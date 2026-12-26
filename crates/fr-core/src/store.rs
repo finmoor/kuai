@@ -1878,7 +1878,8 @@ impl Unreadable {
 }
 
 fn read(path: &Path) -> std::result::Result<Option<Store>, Unreadable> {
-    let text = match std::fs::read_to_string(path) {
+    // 照字节读：混进了不是 UTF-8 的字节也是内容坏了，不是读不了
+    let text = match std::fs::read(path) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
@@ -1887,7 +1888,7 @@ fn read(path: &Path) -> std::result::Result<Option<Store>, Unreadable> {
             return Err(Unreadable::Io(err));
         }
     };
-    serde_json::from_str(&text).map(Some).map_err(|err| {
+    serde_json::from_slice(&text).map(Some).map_err(|err| {
         Unreadable::Broken(
             anyhow::Error::new(err).context(tf!("{path} 格式错误", path = path.display())),
         )
@@ -2005,7 +2006,9 @@ fn write_private(path: &Path, text: &[u8]) -> std::io::Result<()> {
     let mut file = options.open(path)?;
     // 早先留下的临时文件权限可能宽：建的时候给的权限只对新文件作数
     private_mode(path)?;
-    file.write_all(text)
+    file.write_all(text)?;
+    // 落了盘再改名：不然断电以后，改了名的那份可能是空的
+    file.sync_all()
 }
 
 fn private_mode(path: &Path) -> std::io::Result<()> {
@@ -2854,6 +2857,15 @@ mod tests {
         assert_eq!(next.before, first);
         assert!(path.with_extension("json.broken").exists());
         assert_eq!(load(&path).repos, ["/a", "/c"]);
+        // 混进了不是 UTF-8 的字节，也是坏了
+        let (last, mut bytes) = (load(&path), std::fs::read(&path).unwrap());
+        bytes.splice(20..22, [0xff, 0xfe]);
+        std::fs::write(&path, bytes).unwrap();
+        update(&path, &[Op::AddRepo { path: "/e".into() }], false).unwrap();
+        assert_eq!(load(&path).repos.last().unwrap(), "/e");
+        save(&path, &last).unwrap();
+        save(&path, &last).unwrap();
+        save(&path.with_file_name(BACKUP), &first).unwrap();
         // 读不了（这里拿目录顶着）：修改报错、什么都不写；只读的拿上一份顶着
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();

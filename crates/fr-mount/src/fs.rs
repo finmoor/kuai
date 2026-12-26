@@ -1777,7 +1777,7 @@ impl Mount {
                 (true, false) => return Err(STATUS_NOT_A_DIRECTORY),
                 _ => {}
             }
-            channel.fs_rename_over(&self.root, &from, to)
+            channel.fs_rename_over(&self.root, &from, to, cfg!(windows))
         } else {
             channel.fs_rename(&self.root, &from, to)
         };

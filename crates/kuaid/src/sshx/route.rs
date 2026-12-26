@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::protocol::{
     Leg, NetOpen, PathTry, RouteAsk, RoutePlan, RouteReport, RouteStep, method as m,
@@ -122,8 +122,17 @@ pub fn plan(
         None => {}
         Some(pin) if pin == DIRECT || pin == me => return Ok(vec![direct(PINNED_WAIT)]),
         Some(pin) => {
-            let peer = (peers.iter().find(|peer| peer.machine == pin))
-                .with_context(|| tr("固定的路径经过的主机不在名单里"))?;
+            let Some(peer) = peers.iter().find(|peer| peer.machine == pin) else {
+                // 在名单里、眼下用不了的写明是哪台、为什么
+                let found = (store.every_server())
+                    .find(|server| server.machine.as_deref().unwrap_or(&server.id) == pin);
+                bail!(match found {
+                    None => tr("固定的路径经过的主机不在名单里").to_string(),
+                    Some(server) if server.disabled =>
+                        tf!("固定的路径经过的主机「{name}」已停用", name = server.name),
+                    Some(server) => tf!("固定的路径经过的主机「{name}」未连接", name = server.name),
+                });
+            };
             return Ok(vec![Planned {
                 via: Some(peer.clone()),
                 wait: PINNED_WAIT,
@@ -385,7 +394,6 @@ pub fn report(shared: &Shared, report: &RouteReport) {
 
 /// 连 `host:port`，最多等 `wait` 毫秒（解析出几个地址的挨个试）。
 pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
-    let deadline = Instant::now() + Duration::from_millis(wait.max(1));
     let mut addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .with_context(|| tf!("无法解析 {host}", host))?
@@ -394,22 +402,54 @@ pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
         // Windows 上连本机没人听的端口要两秒才说被拒绝，多半的服务只听 127.0.0.1：先试它
         addrs.sort_by_key(std::net::SocketAddr::is_ipv6);
     }
-    let timeout = || anyhow!(tf!("超时（{n} 秒）", n = wait.div_ceil(1000)));
-    let mut last = anyhow!(tf!("无法解析 {host}", host));
-    for addr in addrs {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+    if addrs.is_empty() {
+        bail!(tf!("无法解析 {host}", host));
+    }
+    // 解析花的时间不算在里面
+    first_of(addrs, Duration::from_millis(wait.max(1))).map_err(|err| match said_of(&err) {
+        Some(said) => anyhow!(said),
+        None => anyhow!(tf!("超时（{n} 秒）", n = wait.div_ceil(1000))),
+    })
+}
+
+/// 隔这么久还没通，就接着试下一个地址
+const STAGGER: Duration = Duration::from_millis(250);
+
+/// 几个地址错开 [`STAGGER`] 挨个开始试，先通的用：头一个不回应的（到不了的 IPv6）不耽误后面的。
+fn first_of(addrs: Vec<std::net::SocketAddr>, wait: Duration) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + wait;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let (tell, told) = std::sync::mpsc::channel();
+    let mut addrs = addrs.into_iter();
+    let (mut trying, mut last) = (0, None);
+    while !left().is_zero() {
+        if let Some(addr) = addrs.next() {
+            let (tell, wait) = (tell.clone(), left());
+            trying += 1;
+            std::thread::spawn(move || {
+                let _ = tell.send(TcpStream::connect_timeout(&addr, wait));
+            });
+        } else if trying == 0 {
             break;
         }
-        match TcpStream::connect_timeout(&addr, left) {
-            Ok(stream) => return Ok(stream),
-            Err(err) => last = said_of(&err).map_or_else(timeout, |said| anyhow!(said)),
+        let pause = match addrs.len() {
+            0 => left(),
+            _ => STAGGER.min(left()),
+        };
+        match told.recv_timeout(pause) {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(err)) => {
+                trying -= 1;
+                last = Some(err);
+            }
+            Err(_) => {}
         }
     }
-    if Instant::now() >= deadline {
-        return Err(timeout());
+    let timeout = || std::io::ErrorKind::TimedOut.into();
+    match left().is_zero() {
+        true => Err(timeout()),
+        false => Err(last.unwrap_or_else(timeout)),
     }
-    Err(last)
 }
 
 /// 连不上的原因，写成界面上的一句；超时是 None（由调用的写明等了几秒）。

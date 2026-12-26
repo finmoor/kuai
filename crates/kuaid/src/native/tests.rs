@@ -4084,3 +4084,18 @@ fn 钩子报的开始和做完_并进合成的状态() {
     stage.draw(&idle);
     assert_eq!(stage.step().info.status, Status::Idle);
 }
+
+/// 触发器的插件停用了、卸了：挂着它的任务照样改得了别的；换成别的触发器的照查。
+#[test]
+fn 触发器没改的不再查() {
+    let native = Native::default();
+    let on = |path: &str| fr_core::tasks::On {
+        plugin: "gone".into(),
+        trigger: "file".into(),
+        params: [("path".to_string(), json!(path))].into(),
+    };
+    assert_eq!(native.check_on(&on("/a"), Some(&on("/a"))), Ok(()));
+    let missing = Err(tr("没有这种触发器").to_string());
+    assert_eq!(native.check_on(&on("/a"), Some(&on("/b"))), missing);
+    assert_eq!(native.check_on(&on("/a"), None), missing);
+}

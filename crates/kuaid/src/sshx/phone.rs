@@ -292,7 +292,7 @@ fn session(
     edit: impl FnOnce(&Remote) -> Result<Option<Vec<String>>>,
 ) -> Result<Remote> {
     let (cmd, tags) = super::command(dial, (host, SCRIPT), quiet)?;
-    let result = run(cmd, &dial.run, edit);
+    let result = run(cmd, (&dial.run, LIMIT), edit);
     // 没成的当作没登录上：输入过的密码不留，下次再问
     match &result {
         Ok(_) => answers::confirm(&tags),
@@ -304,7 +304,7 @@ fn session(
 
 fn run(
     mut cmd: std::process::Command,
-    run: &std::path::Path,
+    (run, limit): (&std::path::Path, Duration),
     edit: impl FnOnce(&Remote) -> Result<Option<Vec<String>>>,
 ) -> Result<Remote> {
     let log = super::log_path(run)?;
@@ -322,10 +322,15 @@ fn run(
         // 要密码的人一直不答、对面一直不回：到时候结束它
         let killer = tree.killer();
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
-        std::thread::spawn(move || {
-            if stopped.recv_timeout(LIMIT).is_err() {
+        let watch = std::thread::spawn(move || {
+            let late = matches!(
+                stopped.recv_timeout(limit),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            );
+            if late {
                 killer.kill();
             }
+            late
         });
         let mut text = Vec::new();
         if let Some(stdout) = pipes.stdout {
@@ -356,7 +361,10 @@ fn run(
         }
         drop(stdin);
         let status = tree.wait().context(tr("无法启动 ssh"))?;
-        let _ = stop.send(());
+        drop(stop);
+        if watch.join().unwrap_or(false) {
+            bail!(tf!("跳板机未响应（{n} 秒）", n = limit.as_secs()));
+        }
         let wrote = matches!(outcome, Ok(Some(_)));
         outcome?;
         let Some(read) = read else {
@@ -461,6 +469,24 @@ mod tests {
             writable: true,
             lines: lines.iter().map(|line| line.to_string()).collect(),
         }
+    }
+
+    /// 登录上了、对面一直不回：到时间结束它，说是没回应。
+    #[test]
+    fn 跳板机一直不回_说没有回应() {
+        let dir = crate::files::tests::TempDir::new();
+        let mut cmd = match cfg!(windows) {
+            true => std::process::Command::new("ping"),
+            false => std::process::Command::new("sleep"),
+        };
+        match cfg!(windows) {
+            true => cmd.args(["-n", "30", "127.0.0.1"]),
+            false => cmd.arg("30"),
+        };
+        let start = std::time::Instant::now();
+        let err = run(cmd, (&dir.0, Duration::from_secs(1)), |_| Ok(None)).unwrap_err();
+        assert_eq!(format!("{err:#}"), tf!("跳板机未响应（{n} 秒）", n = 1));
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     /// 送到一半断了：原来的一行都不少。

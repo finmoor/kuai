@@ -113,8 +113,49 @@ fn 固定的只试那一条_分组固定的沿用_固定经自己就是直连() 
         [("直连".into(), 10_000)]
     );
     // 固定经的那台不在名单里：报错
+    let why = |store: &Store| {
+        let err = plan(store, "h2", "m-me", &none).unwrap_err();
+        format!("{err:#}")
+    };
     pinned.hosts[1].route = Some("m-gone".into());
-    assert!(plan(&pinned, "h2", "m-me", &none).is_err());
+    assert_eq!(why(&pinned), tr("固定的路径经过的主机不在名单里"));
+    // 在名单里、眼下用不了的：说是哪台、为什么
+    pinned.hosts[1].route = Some("m-atlas".into());
+    let atlas = |change: fn(&mut Server)| {
+        let mut store = pinned.clone();
+        (store.servers.iter_mut())
+            .filter(|server| server.machine.as_deref() == Some("m-atlas"))
+            .for_each(change);
+        why(&store)
+    };
+    let off = atlas(|server| server.disabled = true);
+    assert_eq!(
+        off,
+        tf!("固定的路径经过的主机「{name}」已停用", name = "atlas")
+    );
+    let away = atlas(|server| server.manual_connect = true);
+    assert_eq!(
+        away,
+        tf!("固定的路径经过的主机「{name}」未连接", name = "atlas")
+    );
+}
+
+/// 几个地址里头一个不回应：不等它用完时限，后面能通的照样连上。
+#[test]
+fn 头一个地址不回应的接着试下一个() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let good = listener.local_addr().unwrap();
+    // 文档专用的地址，没有人回
+    let hole: std::net::SocketAddr = "192.0.2.1:22".parse().unwrap();
+    let wait = Duration::from_secs(5);
+    let start = Instant::now();
+    let stream = first_of(vec![hole, hole, good], wait).unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), good);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // 都不回应：到时间说超时；一个也没有的不等
+    let short = Duration::from_millis(400);
+    assert!(first_of(vec![hole], short).is_err());
+    assert!(start.elapsed() < Duration::from_secs(4));
 }
 
 #[test]

@@ -444,7 +444,15 @@ impl Native {
     }
 
     /// 任务挂的触发器对不对：有这一种、要填的填了。
-    pub fn check_on(&self, on: &fr_core::tasks::On) -> std::result::Result<(), String> {
+    /// 和存着的 `old` 一样的不查（插件停用了的任务照样改得了别的）。
+    pub fn check_on(
+        &self,
+        on: &fr_core::tasks::On,
+        old: Option<&fr_core::tasks::On>,
+    ) -> std::result::Result<(), String> {
+        if old == Some(on) {
+            return Ok(());
+        }
         let kinds = self.0.plugins.triggers();
         let kind = (kinds.iter())
             .find(|kind| kind.plugin == on.plugin && kind.id == on.trigger)

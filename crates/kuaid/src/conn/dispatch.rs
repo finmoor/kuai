@@ -241,10 +241,11 @@ pub(super) fn handle(
                         let fr_core::tasks::TaskOp::Set { task, .. } = op else {
                             continue;
                         };
-                        if let Some(on) = &task.on {
-                            shared.native.check_on(on).map_err(bad)?;
-                        }
                         let old = shared.tasks.task(&task.id);
+                        if let Some(on) = &task.on {
+                            let old = old.as_ref().and_then(|old| old.on.as_ref());
+                            shared.native.check_on(on, old).map_err(bad)?;
+                        }
                         (shared.native.check_steps(task, old.as_ref())).map_err(bad)?;
                         crate::tasks::check_runner(shared, task, old.as_ref())?;
                     }

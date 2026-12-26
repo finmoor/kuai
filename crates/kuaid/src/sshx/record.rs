@@ -11,6 +11,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
+use unicode_width::UnicodeWidthChar as _;
 
 /// 一行攒到这么多字就先写出去（没有换行的输出不能一直攒）
 const LINE_MAX: usize = 16 << 10;
@@ -155,11 +156,37 @@ enum Escape {
     One,
 }
 
-/// 把终端的输出变成一行一行的字。
+/// 宽字（汉字）的后半格
+const HALF: char = '\0';
+/// 占着位置、不算字的：制表符后面跳过的几格、行尾放不下宽字时空出来的一格
+const GAP: char = '\u{1}';
+
+/// 屏幕上的一格。
+#[derive(Clone)]
+struct Cell {
+    c: char,
+    /// 叠在上面的附加字符（声调、变体选择符）
+    marks: String,
+}
+
+impl Cell {
+    fn new(c: char) -> Cell {
+        Cell {
+            c,
+            marks: String::new(),
+        }
+    }
+
+    fn filler(&self) -> bool {
+        matches!(self.c, HALF | GAP)
+    }
+}
+
+/// 把终端的输出变成一行一行的字。位置都按格算，同终端：光标的移动说的是第几列，宽字占两列。
 struct Plain {
-    /// 正在写的这一行
-    line: Vec<char>,
-    /// 光标在这一行的第几个字上
+    /// 正在写的这一行，一格一项
+    line: Vec<Cell>,
+    /// 光标在这一行的第几格上
     at: usize,
     cols: usize,
     escape: Escape,
@@ -184,10 +211,15 @@ impl Plain {
     /// 从半行开始。
     fn seeded(cols: usize, seed: Option<Seed>) -> Plain {
         let mut plain = Plain::new(cols);
-        if let Some((mut line, at)) = seed {
-            line.truncate(LINE_MAX - 1);
-            plain.at = at.min(line.len());
-            plain.line = line;
+        if let Some((line, at)) = seed {
+            let mut cursor = None;
+            for (index, c) in line.into_iter().take(LINE_MAX - 1).enumerate() {
+                if index == at {
+                    cursor = Some(plain.at);
+                }
+                plain.write(c);
+            }
+            plain.at = cursor.unwrap_or(plain.at);
         }
         plain
     }
@@ -224,9 +256,12 @@ impl Plain {
 
     fn flush(&mut self, out: &mut String) {
         let end = (self.line.iter())
-            .rposition(|c| !c.is_whitespace())
+            .rposition(|cell| !cell.filler() && !cell.c.is_whitespace())
             .map_or(0, |at| at + 1);
-        out.extend(&self.line[..end]);
+        for cell in self.line[..end].iter().filter(|cell| !cell.filler()) {
+            out.push(cell.c);
+            out.push_str(&cell.marks);
+        }
         out.push('\n');
         self.line.clear();
         self.at = 0;
@@ -278,7 +313,7 @@ impl Plain {
                 self.at = at / self.cols * self.cols;
             }
             '\u{8}' => self.at = self.at.saturating_sub(1),
-            '\t' => self.write(c),
+            '\t' => self.tab(),
             c if c.is_control() => {}
             c => self.write(c),
         }
@@ -288,14 +323,63 @@ impl Plain {
     }
 
     fn write(&mut self, c: char) {
+        let width = c.width().unwrap_or(1);
+        if width == 0 {
+            // 叠到光标前面那个字上
+            let end = self.at.min(self.line.len());
+            let before = &mut self.line[..end];
+            if let Some(cell) = before.iter_mut().rfind(|cell| !cell.filler()) {
+                cell.marks.push(c);
+            }
+            return;
+        }
+        // 这一行只剩一格，放不下宽字：空着，写到下一行
+        if width == 2 && self.cols > 1 && self.at % self.cols == self.cols - 1 {
+            self.set(GAP);
+        }
+        self.split(self.at + width);
+        self.set(c);
+        if width == 2 {
+            self.set(HALF);
+        }
+    }
+
+    /// 跳到下一个制表位。后面已经有字的只是移动光标。
+    fn tab(&mut self) {
+        let col = self.at % self.cols;
+        let next = ((col / 8 + 1) * 8).min(self.cols - 1).max(col + 1);
+        let end = self.at + next - col;
+        if self.at < self.line.len() {
+            self.at = end;
+            return;
+        }
+        self.set('\t');
+        while self.at < end {
+            self.set(GAP);
+        }
+    }
+
+    /// 光标那一格写成 `c`，光标右移一格。
+    fn set(&mut self, c: char) {
         while self.line.len() < self.at {
-            self.line.push(' ');
+            self.line.push(Cell::new(' '));
+        }
+        if c != HALF {
+            self.split(self.at);
         }
         match self.line.get_mut(self.at) {
-            Some(cell) => *cell = c,
-            None => self.line.push(c),
+            Some(cell) => *cell = Cell::new(c),
+            None => self.line.push(Cell::new(c)),
         }
         self.at += 1;
+    }
+
+    /// 要从第 `at` 格断开：正好在一个宽字中间的，那个字没了，两格都空着（同终端）。
+    fn split(&mut self, at: usize) {
+        if at > 0 && self.line.get(at).is_some_and(|cell| cell.c == HALF) {
+            self.line[at - 1] = Cell::new(' ');
+            self.line[at] = Cell::new(' ');
+        }
     }
 
     /// `ESC [ 参数 字母`：只做行内的那几样，别的（颜色、整屏的移动）不管。
@@ -307,7 +391,10 @@ impl Plain {
         match kind {
             // 清到行尾、清整行
             'K' => match first {
-                0 => self.line.truncate(self.at),
+                0 => {
+                    self.split(self.at);
+                    self.line.truncate(self.at);
+                }
                 2 => {
                     self.line.clear();
                     self.at = 0;
@@ -319,16 +406,19 @@ impl Plain {
             'D' => self.at = self.at.saturating_sub(count),
             // 到第几列
             'G' => self.at = self.at / self.cols * self.cols + (count - 1).min(self.cols - 1),
-            // 删掉几个字
+            // 删掉几格
             'P' => {
                 let end = (self.at + count).min(self.line.len());
                 if self.at < end {
+                    self.split(self.at);
+                    self.split(end);
                     self.line.drain(self.at..end);
                 }
             }
             // 插进几个空格
             '@' if self.at <= self.line.len() => {
-                let blanks = std::iter::repeat_n(' ', count);
+                self.split(self.at);
+                let blanks = std::iter::repeat_n(Cell::new(' '), count);
                 self.line.splice(self.at..self.at, blanks);
             }
             _ => {}
@@ -383,8 +473,35 @@ mod tests {
         assert_eq!(plain(4, &[b"abcd\rxy\r\n"]), "xycd\n\n");
     }
 
+    /// 光标的移动说的是第几列，汉字占两列。
+    #[test]
+    fn 有汉字的行_退格_折行都记得对() {
+        let typed = |cols, text: &str| plain(cols, &[text.as_bytes()]);
+        // readline 退一个汉字：两个退格，再清到行尾
+        assert_eq!(typed(80, "$ echo 你好\x08\x08\x1b[K\r\n"), "$ echo 你\n\n");
+        // 左移过一个汉字，在它前面插进一个：先空出两格再写
+        assert_eq!(typed(80, "$ 你好\x1b[2D\x1b[2@们\r\n"), "$ 你们好\n\n");
+        assert_eq!(typed(80, "$ 你们好\x1b[4D\x1b[2P\r\n"), "$ 你好\n\n");
+        // 写满 10 列，补一个空格和回车到下一行，接着写
+        assert_eq!(typed(10, "$ 一二三四 \r五六\r\n"), "$ 一二三四五六\n\n");
+        // 行尾只剩一格，放不下：空着，字写到下一行，回车只回到那一行的开头
+        assert_eq!(typed(9, "$ 一二三四\r肆五\r\n"), "$ 一二三肆五\n\n");
+        // 盖掉宽字的一半，另一半也没了
+        assert_eq!(typed(80, "你好\x1b[3Dx\r\n"), " x好\n\n");
+        // 附加字符不占列
+        assert_eq!(typed(80, "e\u{301}a\x08b\r\n"), "e\u{301}b\n\n");
+        // 制表符原样留着，后面的列照它跳到的位置算
+        assert_eq!(typed(80, "a\tbc\x1b[10Gd\r\n"), "a\tbd\n\n");
+    }
+
     #[test]
     fn 从半行开始记_垫上已经写着的字() {
+        // 垫底的是一个个字，光标说的也是第几个字
+        let line: Vec<char> = "目录 $ 看看".chars().collect();
+        let mut plain = Plain::seeded(80, Some((line, 7)));
+        let mut out = String::new();
+        plain.feed("\x08\x08\x1b[K下\r\n".as_bytes(), &mut out);
+        assert_eq!(out, "目录 $ 看下\n");
         // 提示符在开始记之前就出来了；命令写满 20 列折了行
         let seed: Vec<char> = "dev@web:~$ ".chars().collect();
         let mut plain = Plain::seeded(20, Some((seed.clone(), seed.len())));
