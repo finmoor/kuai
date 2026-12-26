@@ -52,6 +52,7 @@ import io.github.finmoor.kuai.core.PluginSettings
 import io.github.finmoor.kuai.core.ProgramLine
 import io.github.finmoor.kuai.core.RemoveAsk
 import io.github.finmoor.kuai.core.SessionProvider
+import io.github.finmoor.kuai.front.SyncOdd
 import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.launch
 
@@ -149,10 +150,12 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     val feed = remember(host) { StoreFeed() }
     val turn by feed.turn.collectAsState()
     val list = remember(turn) { store.installed() }
-    val acts = remember(store) { PluginActs(store, scope) }
+    val acts = remember(store) { PluginActs(core, host, store, scope) }
     val app = LocalContext.current.applicationContext as Kuai
     val hosts by app.board.hosts.collectAsState()
     val live = hosts?.firstOrNull { it.id == host }?.status is HostStatus.Connected
+    // 正在按别的主机装的、没装上的，和「复制到…」用不用
+    val shared = rememberSync(core, host, live).plugins
     // 在下面几处 return 之前：从介绍、设置、「前往启用」回来还在原处
     val scroll = rememberScrollState()
     val found = rememberLazyListState()
@@ -181,7 +184,9 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     there?.let { to -> return PluginsScreen(core, to.host, to.name) { there = null } }
     logging?.let { return PluginLogScreen(core, host, it, live) { logging = null } }
     // 进来、从那几页回来、重连上都再读一遍：可能装过、改过
-    LaunchedEffect(store, live) {
+    // 别的主机上装的、改的同步过来，也再读
+    val synced = syncTurn(host)
+    LaunchedEffect(store, live, synced) {
         store.watch(feed)
         if (live) call { store.refresh() }.onFailure { acts.error = it.reason() }
     }
@@ -247,7 +252,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                     introFrom = ""
                     intro = name
                 }
-                Rolling(pad, scroll) { Installed(list, live, acts, onOpen = show, onMore = { more = it }) }
+                Rolling(pad, scroll) { Installed(core, host, list, shared?.odds.orEmpty(), live, acts, onOpen = show, onMore = { more = it }) }
             }
         }
     }
@@ -279,7 +284,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp),
             )
-            PluginMenu(line, onDone = { more = null }, acts) { logging = line.name }
+            PluginMenu(line, copy = line.copy && !(line.travels && shared != null), onDone = { more = null }, acts) { logging = line.name }
         }
     }
     acts.enabling?.let { line ->
@@ -296,11 +301,11 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
             asking.go()
         }
     }
-    acts.removing?.let { (line, closes) ->
-        val ask = line.remove ?: return@let
-        RemoveSheet(ask, closes, onDismiss = { acts.removing = null }) { data ->
+    acts.removing?.let { gone ->
+        val ask = gone.line.remove ?: return@let
+        RemoveSheet(ask, gone.closes, gone.also, onDismiss = { acts.removing = null }) { data ->
             acts.removing = null
-            acts.run { store.remove(line.name, data) }
+            acts.run { store.remove(gone.line.name, data) }
         }
     }
     acts.copying?.let { line ->
@@ -319,15 +324,36 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     }
 }
 
+/** 装着的几个；`odds` 是和别的主机不一样的几条：正在按别的主机装的列在最后。 */
 @Composable
-private fun Installed(list: PluginList?, live: Boolean, acts: PluginActs, onOpen: (String) -> Unit, onMore: (PluginLine) -> Unit) {
+private fun Installed(
+    core: Core,
+    host: String,
+    list: PluginList?,
+    odds: List<SyncOdd>,
+    live: Boolean,
+    acts: PluginActs,
+    onOpen: (String) -> Unit,
+    onMore: (PluginLine) -> Unit,
+) {
+    val p = kuai
     val busy = acts.busy
     ErrorLine(acts.error)
     if (list == null) {
         if (acts.error == null) Waiting(stringResource(if (live) R.string.reading else R.string.host_not_connected))
         return
     }
-    list.plugins.forEach { line -> InstalledLine(line, live && !busy, onOpen = { onOpen(line.name) }) { onMore(line) } }
+    val of = odds.filter { it.key.startsWith(PLUGIN_KEY) && it.act != "join" }.associateBy { it.key.removePrefix(PLUGIN_KEY) }
+    val retry = { odd: SyncOdd -> acts.run { core.syncRetry(host, odd.key, odd.seen) } }
+    list.plugins.forEach { line ->
+        InstalledLine(line, of[line.name], live && !busy, onRetry = retry, onOpen = { onOpen(line.name) }) { onMore(line) }
+    }
+    of.filterKeys { name -> list.plugins.none { it.name == name } }.values.forEach { odd ->
+        val bad = odd.act == "retry"
+        RowItem(odd.name, icon = R.drawable.ic_package, sub = if (bad) odd.text else "", subLines = 4, subColor = p.bad) {
+            if (bad) TextLink(stringResource(R.string.retry), enabled = live && !busy) { retry(odd) } else Doing(odd.text)
+        }
+    }
     Spacer(Modifier.height(18.dp))
     RowItem(stringResource(R.string.plugin_install), icon = R.drawable.ic_plus, enabled = live && !busy, onClick = { acts.adding = true })
     RowItem(
@@ -338,19 +364,30 @@ private fun Installed(list: PluginList?, live: Boolean, acts: PluginActs, onOpen
     ) { if (busy) Sticks(20.dp) }
 }
 
-/** 一个装着的插件：名称，下面是版本、出了什么问题；右边是新版本、状态（启用着的不写）。点开看介绍（内置的没有，打开菜单），按住是菜单。 */
+/** 正在做：是什么，后面是筷子。 */
 @Composable
-private fun InstalledLine(line: PluginLine, on: Boolean, onOpen: () -> Unit, onMore: () -> Unit) {
+private fun Doing(text: String) {
+    Tail(text)
+    Sticks(20.dp)
+}
+
+/** 一个装着的插件：名称，下面是版本、出了什么问题；右边是新版本、状态（启用着的不写）。点开看介绍（内置的没有，打开菜单），按住是菜单。
+ * `odd`：正在换成别的主机上的，或者没换成。 */
+@Composable
+private fun InstalledLine(line: PluginLine, odd: SyncOdd?, on: Boolean, onRetry: (SyncOdd) -> Unit, onOpen: () -> Unit, onMore: () -> Unit) {
     val p = kuai
     val about = listOf(line.version, line.program, line.groups, line.resident).filter { it.isNotEmpty() }.joinToString(" · ")
-    val note = line.failed.ifEmpty { line.note }
-    val bad = line.failed.isNotEmpty() || line.tone == "bad"
+    val undone = odd?.takeIf { it.act == "retry" }
+    val note = line.failed.ifEmpty { undone?.text ?: line.note }
+    val bad = line.failed.isNotEmpty() || undone != null || line.tone == "bad"
+    val doing = line.working.ifEmpty { odd?.takeIf { it.act == "wait" }?.text.orEmpty() }
     Column(Modifier.fillMaxWidth().rowTap(on || line.intro, onLong = onMore, onClick = if (line.intro) onOpen else onMore)) {
         // 停用的：能启用，没有别的问题
         RowItem(line.name, icon = PLUGIN_ICONS[line.icon] ?: R.drawable.ic_package, sub = about, subLines = 2, off = line.enable != null && line.tone.isEmpty()) {
-            if (line.working.isNotEmpty()) {
-                Tail(line.working)
-                Sticks(20.dp)
+            if (doing.isNotEmpty()) {
+                Doing(doing)
+            } else if (undone != null) {
+                TextLink(stringResource(R.string.retry), enabled = on) { onRetry(undone) }
             } else {
                 Tail(line.newer.ifEmpty { line.state.takeIf { line.tone != "ok" }.orEmpty() }, if (line.newer.isNotEmpty()) p.fg else toneColor(line.tone))
             }
@@ -367,9 +404,9 @@ private fun InstalledLine(line: PluginLine, on: Boolean, onOpen: () -> Unit, onM
     }
 }
 
-/** 一个插件的「⋯」、按住它时的菜单：做得了的都在这。 */
+/** 一个插件的「⋯」、按住它时的菜单：做得了的都在这。`copy`：能「复制到…」（自己同步着的不用）。 */
 @Composable
-private fun PluginMenu(line: PluginLine, onDone: () -> Unit, acts: PluginActs, onLog: () -> Unit) {
+private fun PluginMenu(line: PluginLine, copy: Boolean, onDone: () -> Unit, acts: PluginActs, onLog: () -> Unit) {
     val pick = { run: () -> Unit ->
         onDone()
         run()
@@ -379,7 +416,7 @@ private fun PluginMenu(line: PluginLine, onDone: () -> Unit, acts: PluginActs, o
     if (line.settings != null) MenuRow(R.drawable.ic_settings, stringResource(R.string.settings)) { pick { acts.setting = line } }
     if (line.disable) MenuRow(R.drawable.ic_power, stringResource(R.string.disable)) { pick { acts.disable(line.name) } }
     MenuRow(R.drawable.ic_file_text, stringResource(R.string.view_log)) { pick(onLog) }
-    if (line.copy) MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_to)) { pick { acts.copying = line } }
+    if (copy) MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_to)) { pick { acts.copying = line } }
     if (line.remove != null) {
         MenuSep()
         MenuRow(R.drawable.ic_trash, stringResource(R.string.uninstall), danger = true) { pick { acts.remove(line) } }
@@ -503,12 +540,12 @@ private fun CopySheet(core: Core, host: String, name: String, onDismiss: () -> U
     }
 }
 
-/** 卸载前的确认：会断开、关闭哪些（`closes`），删什么；它存过数据的多一个开关（默认不删）。 */
+/** 卸载前的确认：会断开、关闭哪些（`closes`），删什么，别的主机跟着卸的（`also`）；它存过数据的多一个开关（默认不删）。 */
 @Composable
-private fun RemoveSheet(ask: RemoveAsk, closes: String, onDismiss: () -> Unit, onRemove: (Boolean) -> Unit) {
+private fun RemoveSheet(ask: RemoveAsk, closes: String, also: String, onDismiss: () -> Unit, onRemove: (Boolean) -> Unit) {
     var data by remember { mutableStateOf(false) }
     Sheet(onDismiss, ask.title, scroll = true) {
-        SheetText(listOf(closes, ask.body).filter { it.isNotEmpty() }.joinToString("\n"))
+        SheetText(listOf(closes, ask.body, also).filter { it.isNotEmpty() }.joinToString("\n"))
         if (ask.data.isNotEmpty()) SwitchRow(ask.data, data) { data = it }
         Btns {
             Btn(stringResource(R.string.cancel), Modifier.weight(1f), onClick = onDismiss)

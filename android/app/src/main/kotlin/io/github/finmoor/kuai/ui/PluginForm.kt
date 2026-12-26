@@ -19,7 +19,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -72,6 +74,9 @@ internal class FormSide(
     val seen: (String, String) -> Unit = { _, _ -> },
 )
 
+/** 插件在各台主机之间同步着：各台分别填写的格子，名称后面写「仅此主机」 */
+private val LocalShared = compositionLocalOf { false }
+
 /** 从密钥来源挑一条：给哪一格、哪个来源、现在选着的。 */
 private class SecretAsk(val cell: FormCell, val source: ViewTab, val chosen: String)
 
@@ -97,13 +102,14 @@ internal fun PluginForm(
     // 从列表里选的：存的是它的值，名字写在框下面
     val names = remember { mutableStateMapOf<String, PickItem>() }
     val sources = remember(side) { side?.takeIf { it.refs }?.let { it.core.secretSources(it.host) }.orEmpty() }
+    val shared = side != null && cells.any { it.local } && rememberSync(side.core, side.host, live = true).plugins != null
     val put = { cell: FormCell, next: String -> onChange(typed + (cell.id to next)) }
     val line: @Composable (FormCell) -> Unit = { cell ->
         val value = typed[cell.id].orEmpty()
         val error = errors[cell.id]
         when {
             cell.kind == "bool" -> Column(Modifier.padding(top = 14.dp)) {
-                Box(Modifier.outdent()) { SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }) { put(cell, it.toString()) } }
+                Box(Modifier.outdent()) { SwitchRow(cell.label, value == "true", sub = cell.hint.ifEmpty { null }, beside = if (cell.local && shared) ({ OnlyHere() }) else null) { put(cell, it.toString()) } }
                 if (error != null) FieldError(error)
             }
             cell.kind == "secret" -> SecretField(cell, value, error, side, sources, { put(cell, it) }) {
@@ -135,23 +141,25 @@ internal fun PluginForm(
     val more = cells.filter { it.advanced }
     // 收着的那几格有不对的：展开给他看
     val spread = open || more.any { it.id in errors }
-    Column(Modifier.fillMaxWidth()) {
-        cells.filter { !it.advanced }.forEach { line(it) }
-        if (more.isNotEmpty()) {
-            val p = kuai
-            Row(
-                Modifier
-                    .padding(top = 10.dp)
-                    .tap(shape = RoundedCornerShape(12.dp)) { open = !spread }
-                    .heightIn(min = 44.dp)
-                    .padding(end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Ico(if (spread) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 16.dp)
-                Text(stringResource(R.string.advanced_options), color = p.mute, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+    CompositionLocalProvider(LocalShared provides shared) {
+        Column(Modifier.fillMaxWidth()) {
+            cells.filter { !it.advanced }.forEach { line(it) }
+            if (more.isNotEmpty()) {
+                val p = kuai
+                Row(
+                    Modifier
+                        .padding(top = 10.dp)
+                        .tap(shape = RoundedCornerShape(12.dp)) { open = !spread }
+                        .heightIn(min = 44.dp)
+                        .padding(end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Ico(if (spread) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 16.dp)
+                    Text(stringResource(R.string.advanced_options), color = p.mute, fontSize = 14.5.sp, fontWeight = FontWeight.Medium)
+                }
+                if (spread) more.forEach { line(it) }
             }
-            if (spread) more.forEach { line(it) }
         }
     }
     picking?.let { cell ->
@@ -220,7 +228,7 @@ private fun FieldBox(
     val p = kuai
     var writing by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 14.dp)) {
-        FieldName(if (cell.required) cell.label + " *" else cell.label)
+        FieldName(if (cell.required) cell.label + " *" else cell.label, if (cell.local && LocalShared.current) stringResource(R.string.only_here) else "")
         Box(
             Modifier
                 .fillMaxWidth()
@@ -233,6 +241,11 @@ private fun FieldBox(
         // 小按钮的点按区比字大：往左挪，字和框对齐
         if (aside != null) FlowRow(Modifier.offset(x = (-10).dp)) { aside() }
     }
+}
+
+@Composable
+private fun OnlyHere() {
+    Text(stringResource(R.string.only_here), color = kuai.dim, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp))
 }
 
 @Composable

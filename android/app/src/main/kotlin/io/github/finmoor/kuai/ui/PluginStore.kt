@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.PluginLine
 import io.github.finmoor.kuai.core.PluginList
 import io.github.finmoor.kuai.core.PluginStore
@@ -63,15 +64,20 @@ internal class StoreFeed : StoreListener {
 /** 停用、更新前先问的一句，点了「继续」做 [go]。 */
 internal class PluginAsking(val ask: StoreAsk, val go: () -> Unit)
 
+/** 要卸载的：会断开、关闭哪些，别的主机跟着卸的那句。 */
+internal class PluginRemoving(val line: PluginLine, val closes: String, val also: String)
+
+/** 同步里插件的 key：后面是名字 */
+internal const val PLUGIN_KEY = "plg:"
+
 /** 对一个插件做的几样，和先问的几个弹框；「已安装」「插件库」、介绍共用。 */
-internal class PluginActs(val store: PluginStore, private val scope: CoroutineScope) {
+internal class PluginActs(private val core: Core, private val host: String, val store: PluginStore, private val scope: CoroutineScope) {
     var busy by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var enabling by mutableStateOf<PluginLine?>(null)
     var asking by mutableStateOf<PluginAsking?>(null)
 
-    /** 要卸载的，和会断开、关闭哪些 */
-    var removing by mutableStateOf<Pair<PluginLine, String>?>(null)
+    var removing by mutableStateOf<PluginRemoving?>(null)
     var copying by mutableStateOf<PluginLine?>(null)
     var setting by mutableStateOf<PluginLine?>(null)
     var adding by mutableStateOf(false)
@@ -109,7 +115,11 @@ internal class PluginActs(val store: PluginStore, private val scope: CoroutineSc
     fun disable(name: String) = ask(name, "disable") { run { store.disable(name) } }
 
     fun remove(line: PluginLine) {
-        scope.launch { removing = line to call { store.closes(line.name) }.getOrDefault("") }
+        scope.launch {
+            val closes = call { store.closes(line.name) }.getOrDefault("")
+            val also = if (line.travels) call { core.syncAlsoGone(host, PLUGIN_KEY + line.name) }.getOrDefault("") else ""
+            removing = PluginRemoving(line, closes, also)
+        }
     }
 
     /** 有正在使用的先问一句，没有的直接做。 */

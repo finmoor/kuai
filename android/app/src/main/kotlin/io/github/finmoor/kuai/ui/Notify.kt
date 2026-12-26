@@ -39,7 +39,8 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     // 刚往哪个发成了测试通知
     var sent by remember { mutableStateOf<String?>(null) }
-    var removing by remember { mutableStateOf<NotifyLine?>(null) }
+    // 要删除的，和别的主机跟着删的那句
+    var removing by remember { mutableStateOf<Pair<NotifyLine, String>?>(null) }
     // 点开了哪个渠道的菜单
     var menu by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<NotifyDraft?>(null) }
@@ -75,7 +76,9 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
         if (busy) return
         scope.launch { call { core.notifyDraft(host, id) }.fold({ editing = it; error = null }, { error = it.reason() }) }
     }
-    LaunchedEffect(host) { call { core.notifyList(host) }.fold({ list = it }, { error = it.reason() }) }
+    // 别的主机上改的同步过来：重读
+    val turn = syncTurn(host)
+    LaunchedEffect(host, turn) { call { core.notifyList(host) }.fold({ list = it }, { error = it.reason() }) }
     editing?.let { draft ->
         NotifyForm(core, host, draft, onBack = { editing = null }) {
             list = it
@@ -134,13 +137,15 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
                 }
                 MenuSep()
             }
-            MenuRow(R.drawable.ic_trash, stringResource(R.string.delete), danger = true) { pick { removing = line } }
+            MenuRow(R.drawable.ic_trash, stringResource(R.string.delete), danger = true) {
+                pick { scope.launch { removing = line to call { core.syncAlsoGone(host, "not:${line.id}") }.getOrDefault("") } }
+            }
         }
     }
-    removing?.let { line ->
+    removing?.let { (line, also) ->
         Confirm(
             stringResource(R.string.notify_remove_title),
-            stringResource(R.string.notify_remove_body, line.name),
+            listOf(stringResource(R.string.notify_remove_body, line.name), also).filter { it.isNotEmpty() }.joinToString("\n"),
             stringResource(R.string.delete),
             onDismiss = { removing = null },
         ) {

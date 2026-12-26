@@ -40,6 +40,8 @@ pub struct PluginLine {
     pub newer: String,
     /// 能「复制到…」
     pub copy: bool,
+    /// 开着同步的，别的主机跟着装、跟着卸：不用再「复制到…」
+    pub travels: bool,
     /// 「设置」那一页；没有设置的没有
     pub settings: Option<PluginSettings>,
     /// 做哪家程序（名字）
@@ -216,6 +218,7 @@ pub(crate) fn plugin_list(plugins: &Plugins) -> PluginList {
                 resident: row.resident,
                 newer: row.newer,
                 copy: row.copy,
+                travels: row.travels,
                 settings: row.settings.map(|settings| PluginSettings {
                     cells: form::cells(&settings.fields, &settings.values, &settings.set)
                         .into_iter()
