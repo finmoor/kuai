@@ -216,8 +216,10 @@ pub struct WaitingRow {
     /// 通知正文：AI 最后一段文字回复的头一行（认不出的是空的）；定时任务跑完是运行记录的最后一行、
     /// 启动失败是原因
     pub preview: String,
-    /// 停下的时刻（1970 年以来的秒数）
+    /// 停下的时刻（1970 年以来的秒数）。照「多久以前」倒推的，每收一次列表差一点，认是不是同一次用 `mark`
     pub since: u64,
+    /// 同一次等待一直是同一串（在这个会话里）：见过的不再通知
+    pub mark: String,
     /// 对话在等的确认、提问（通知上直接回答）
     pub ask: Option<AskView>,
 }
@@ -687,14 +689,23 @@ impl Board {
                 Some(_) => run.own_chat(),
             };
             let listed = asking.and_then(|id| self.info(id));
-            let (session, why, text, preview, since) = match (state, listed) {
+            let own = |why: WaitWhy| format!("{why:?}");
+            let (session, why, text, preview, since, mark) = match (state, listed) {
                 (fr_core::tasks::RunState::Asking, Some(info)) => {
                     let (why, text, _) = why_of(info, kind_of_info(info));
                     let since = (self.listed.iter())
                         .find(|item| item.info.term == info.term)
                         .and_then(|item| item.active_at(kind_of_info(info)))
                         .map_or(now, |ms| ms / 1000);
-                    (info.term.clone(), why, text, info.reply.clone(), since)
+                    let mark = mark_of(info, why, None, since);
+                    (
+                        info.term.clone(),
+                        why,
+                        text,
+                        info.reply.clone(),
+                        since,
+                        mark,
+                    )
                 }
                 (state, _) if state.failed() => (
                     run.id.clone(),
@@ -702,6 +713,7 @@ impl Board {
                     state.label().to_string(),
                     fr_core::task_text::reason(&run.reason),
                     run.started,
+                    own(WaitWhy::Failed),
                 ),
                 _ => (
                     run.id.clone(),
@@ -709,6 +721,7 @@ impl Board {
                     tr("已完成").to_string(),
                     run.last.clone(),
                     crate::tasks::done_at(run).unwrap_or(run.started),
+                    own(WaitWhy::Done),
                 ),
             };
             rows.push(WaitingRow {
@@ -727,6 +740,7 @@ impl Board {
                 text,
                 preview,
                 since,
+                mark,
                 ask: None,
             });
         }
@@ -742,6 +756,7 @@ impl Board {
                 let kind = kind_of_info(info);
                 let (why, text, ask) = why_of(info, kind);
                 let (place, key) = self.place(&self.dir_of(&info.key, &info.cwd), &[]);
+                let since = item.active_at(kind).unwrap_or(now_ms) / 1000;
                 WaitingRow {
                     host: host.to_string(),
                     host_name: host_name.to_string(),
@@ -757,7 +772,8 @@ impl Board {
                     needs: why.needs(),
                     text,
                     preview: info.reply.clone(),
-                    since: item.active_at(kind).unwrap_or(now_ms) / 1000,
+                    since,
+                    mark: mark_of(info, why, ask.as_ref(), since),
                     ask,
                 }
             })
@@ -1225,6 +1241,19 @@ impl Board {
             .map(|ws| ws.name.clone())
             .unwrap_or_default()
     }
+}
+
+/// 这一次等待的印记（见 [`WaitingRow::mark`]）：在等的确认照它的编号；别的照停下的那一刻，主机的钟。
+/// 主机没给的（旧版）只好用倒推的 `since`。
+fn mark_of(info: &TermInfo, why: WaitWhy, ask: Option<&AskView>, since: u64) -> String {
+    if let Some(ask) = ask {
+        return format!("ask:{}", ask.id);
+    }
+    let at = match kind_of_info(info) {
+        Kind::Agent(_) => info.work_at,
+        Kind::Shell | Kind::Command => info.idle_at,
+    };
+    format!("{why:?}@{}", at.unwrap_or(since * 1000))
 }
 
 /// 待查看的原因、写的那一句、在等的确认（连着对话的）。说法同电脑版「待查看」通知的第二行。
@@ -1944,6 +1973,33 @@ mod tests {
             .map(|row| row.session)
             .collect();
         assert_eq!(left, ["a1", "t1", "t5", "t2"]);
+    }
+
+    /// 通知照印记认是不是同一次等待：同一次隔多久再收列表都一样，又停下一次就换。
+    #[test]
+    fn 同一次等待的印记一直一样() {
+        let marks = |idle_at: u64, passed: u64| {
+            let term = |id: &str, program: &str, hook| TermInfo {
+                idle_ms: Some(passed),
+                work_ms: Some(passed),
+                idle_at: Some(idle_at),
+                work_at: Some(idle_at),
+                hook,
+                programs: Some(vec![program.to_string()]),
+                ..session(id, "/w/app")
+            };
+            let mut board = Board::new(false);
+            board.set_sessions(vec![
+                term("t1", "claude", Some(HookState::Asking)),
+                term("t2", "opencode", None),
+            ]);
+            let rows = board.waiting_rows("hub", "台式机");
+            rows.into_iter().map(|row| row.mark).collect::<Vec<_>>()
+        };
+        let first = marks(1_785_000_000_400, 300_000);
+        assert_eq!(first, ["Ask@1785000000400", "Quiet@1785000000400"]);
+        assert_eq!(marks(1_785_000_000_400, 300_700), first);
+        assert_ne!(marks(1_785_000_100_000, 300_000), first);
     }
 
     #[test]
