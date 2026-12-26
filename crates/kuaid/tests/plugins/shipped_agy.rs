@@ -383,6 +383,14 @@ fn 随_kuai_提供的_agy_休眠_归档_列表_搜索_接着说() {
     let search = ["session", "search", "-q", "醒了", "--program", "agy"];
     assert_eq!(home.kuai(&search), CONVERSATION);
 
+    // 归档时的权限模式也还是它，过一阵不自己变成「自动」
+    let command = format!("{} --conversation {CONVERSATION}", desk.command);
+    let next = home.go_on(&archive, &command, &desk.code);
+    Events::new(home, &next).info("mode", "supervised");
+    std::thread::sleep(LATE);
+    Events::new(home, &next).info("mode", "supervised");
+    home.kuai(&["session", "close", &next, "--yes"]);
+
     let next = desk.open("继续", json!({ "resume": CONVERSATION }));
     desk.said(&next, "收到：记住这句");
     desk.send(&next, "还在吗");

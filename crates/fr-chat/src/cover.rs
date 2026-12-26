@@ -20,13 +20,15 @@ pub struct Cover {
     key: (TermId, u64),
     /// 盖在哪个终端的画面上
     owner: Entity<TerminalView>,
+    /// 画面四周留的边：往外多盖出这些
+    bleed: Edges<Pixels>,
     view: Entity<ChatView>,
     _events: [Subscription; 2],
 }
 
 impl Cover {
-    /// 读终端 `key` 里程序 `agent` 的对话（仓库是 `entry`），读到了盖在 `owner` 上。`heard`：在对话里点了
-    /// 文件这些。
+    /// 读终端 `key` 里程序 `agent` 的对话（仓库是 `entry`），读到了盖在 `owner` 上，四边往外多盖
+    /// `bleed`。`heard`：在对话里点了文件这些。
     #[allow(clippy::too_many_arguments)]
     pub fn new<T: 'static>(
         conn: Arc<Connection>,
@@ -34,6 +36,7 @@ impl Cover {
         agent: Program,
         entry: RepoEntry,
         owner: Entity<TerminalView>,
+        bleed: Edges<Pixels>,
         heard: impl Fn(&ChatEvent, &mut Context<T>) + 'static,
         window: &mut Window,
         cx: &mut Context<T>,
@@ -47,13 +50,14 @@ impl Cover {
         let loaded = cx.observe(&view, move |_, view, cx| {
             if !shown && view.read(cx).transcript_ready() {
                 shown = true;
-                let cover = AnyView::from(view);
+                let cover = (AnyView::from(view), bleed);
                 target.update(cx, |owner, cx| owner.set_cover(Some(cover), cx));
             }
         });
         Cover {
             key,
             owner,
+            bleed,
             view,
             _events: [events, loaded],
         }
@@ -62,6 +66,11 @@ impl Cover {
     /// 盖的是不是终端 `key`、盖在 `owner` 上。
     pub fn covers(&self, key: &(TermId, u64), owner: &Entity<TerminalView>) -> bool {
         self.key == *key && self.over(owner)
+    }
+
+    /// 往外多盖出的边。
+    pub fn bleed(&self) -> Edges<Pixels> {
+        self.bleed
     }
 
     pub fn view(&self) -> &Entity<ChatView> {

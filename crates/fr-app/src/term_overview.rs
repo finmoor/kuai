@@ -57,7 +57,7 @@ use fr_term::term_board::{
     GroupKey, RepoGroup, Row, Shown, TermBoard, TermId, TermState, free_number,
 };
 use fr_term::term_split::{self, Handler};
-use fr_term::terminal::{self, LinkBase, TerminalEvent, TerminalView};
+use fr_term::terminal::{self, FRAME, LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::Lacks;
 use fr_ui::machines::{LOCAL, WorkspaceKey, machine_of, split_relay};
@@ -269,6 +269,8 @@ pub struct TermOverview {
     new_trees: Vec<(TermSlot, Tree)>,
     /// 归档的「继续」开的终端：归档的编号（只在新开的那一次交给 kuaid，接上了它删归档）
     continued: Vec<(TermSlot, String)>,
+    /// 刚点了「继续对话」：新开的会话连上对话以前，右边接着显示归档里的那份
+    raising: Option<archive::Raising>,
     /// 刚新建、重启的会话要输入的预设命令和起的名字（重启时留着原来的）：开出来时用一次
     fresh: Vec<(TermSlot, Option<presets::Start>, String)>,
     /// 右边显示着新建会话页（左边的「新建」）
@@ -510,6 +512,7 @@ impl TermOverview {
             first_runs: Vec::new(),
             new_trees: Vec::new(),
             continued: Vec::new(),
+            raising: None,
             fresh: Vec::new(),
             composer: None,
             _composer: None,

@@ -229,11 +229,15 @@ impl TermOverview {
                         this.new_trees.push((slot.clone(), tree));
                     }
                     if let Some(archive) = continued {
+                        if let Some(raising) = &mut this.raising {
+                            raising.slot = Some(slot.clone());
+                        }
                         this.continued.push((slot.clone(), archive));
                     }
                     this.open(slot, window, cx);
                 }
                 Err(err) => {
+                    this.raising = None;
                     let text = tf!("终端启动失败：{err}", err);
                     window.push_notification(fr_ui::failure::from_text(&text), cx);
                     if let Some(first) = first {

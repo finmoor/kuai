@@ -7,7 +7,7 @@ use fr_core::diff_find::count_text;
 use fr_core::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Escape, Input, InputState};
+use gpui_kit::component::input::{Escape, InputState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex,
 };
@@ -83,8 +83,7 @@ pub fn find_bar<V: 'static>(
     act: impl Fn(&mut V, FindAct, &mut Window, &mut Context<V>) + Clone + 'static,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (border, muted) = (theme.border, theme.muted_foreground);
+    let muted = cx.theme().muted_foreground;
     let any = look.any;
     let id = |part: &str| ElementId::Name(format!("{}-{part}", look.id).into());
     let button = |part: &str, icon: IconName, tip: &'static str| {
@@ -103,13 +102,11 @@ pub fn find_bar<V: 'static>(
     };
     let (keys, escape) = (act.clone(), act.clone());
     h_flex()
-        .h(px(34.))
+        .h(px(40.))
         .flex_none()
-        .pl(px(10.))
+        .pl(px(12.))
         .pr(px(8.))
         .gap(px(4.))
-        .border_b_1()
-        .border_color(border)
         // 在输入框收到之前先拦下来
         .capture_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             let key = &event.keystroke;
@@ -126,13 +123,10 @@ pub fn find_bar<V: 'static>(
             }),
         )
         .child(
-            div().w(px(260.)).flex_shrink(1.).min_w(px(120.)).child(
-                Input::new(look.input)
-                    .small()
-                    .cleanable(true)
-                    .aria_label(tr("查找"))
-                    .prefix(ui::icon(IconName::Search).text_color(muted)),
-            ),
+            ui::find_field(look.input, cx)
+                .w(px(260.))
+                .flex_shrink(1.)
+                .min_w(px(120.)),
         )
         .child(
             div()

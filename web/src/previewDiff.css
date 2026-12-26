@@ -8,7 +8,7 @@
 .pd-bar .ib { width: 26px; height: 26px; }
 .pd-bar .ib + .ib { margin-left: -4px; }
 .pd-bar .ib svg { width: 14px; height: 14px; }
-.dcard > .dfind { position: static; flex: none; height: 34px; }
+.dcard > .dfind { position: static; flex: none; }
 .pd-none { flex: 1; display: grid; place-items: center; color: var(--mute); font-size: calc(13px * var(--k)); }
 .pd-bad { display: flex; align-items: center; gap: 10px; }
 

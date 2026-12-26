@@ -85,7 +85,7 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             "" => "full",
             mode => mode,
         };
-        let mode = Some(mode).filter(|_| meta.agent == Program::CLAUDE);
+        let mode = (meta.agent == Program::CLAUDE).then(|| mode.to_string());
         let recovered = crate::archive::Recovered {
             term: term.clone(),
             key: meta.key,
@@ -100,8 +100,9 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             // 没有画面：显示程序自己存的对话
             dump: crate::archive::EMPTY_FULL_SCREEN.to_vec(),
             work: None,
+            mode,
         };
-        match crate::doze::adopt(shared, recovered, mode) {
+        match crate::doze::recovered(shared, recovered) {
             true => asleep += 1,
             false => {
                 names.forget(&term);

@@ -621,6 +621,11 @@ impl ChatView {
             && !self.state.items.is_empty()
     }
 
+    /// 刚开的会话还没有内容可看：没连上、程序还在启动。
+    pub fn raising(&self) -> bool {
+        self.state.items.is_empty() && (!self.loaded || self.state.info.status == Status::Starting)
+    }
+
     fn build(
         conn: Arc<Connection>,
         id: TermId,

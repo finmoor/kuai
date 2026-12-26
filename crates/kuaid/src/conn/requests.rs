@@ -899,6 +899,7 @@ pub(super) fn term_open(
     if let Some(made) = &made {
         params.cwd = made.path.clone();
     }
+    mode_back(shared, &mut params, runner.is_some());
     let mut env = term_env(shared, conn);
     if let Some(first) = &params.launch {
         let command = &first.launch.command;
@@ -995,6 +996,18 @@ fn name_back(shared: &Shared, params: &mut TermOpen) {
     if let Some(info) = archived.filter(|info| !info.name.is_empty()) {
         params.name = info.name;
     }
+}
+
+/// 归档「继续」开的会话，权限模式照归档时的：预设的命令不写明的，有的程序（Antigravity）开起来会更宽松。
+/// `boxed`：放进运行环境里。
+fn mode_back(shared: &Shared, params: &mut TermOpen, boxed: bool) {
+    let archived = (params.archive.as_ref()).and_then(|id| shared.archive.info(id).ok());
+    let (Some(info), Some(first)) = (archived, &mut params.launch) else {
+        return;
+    };
+    let command = &first.launch.command;
+    first.launch.command =
+        crate::doze::keep_mode(shared, &info, command, &params.cwd, &params.shell, boxed);
 }
 
 /// 终端里的 shell 多带的环境变量：这条连接转发了 ssh-agent 的话，给它一个不随连接变的地址。

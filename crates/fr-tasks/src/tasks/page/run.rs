@@ -14,6 +14,7 @@ use fr_core::tf;
 use fr_front::task_run::{self, AnswerView, RunStep};
 use fr_front::tasks as front;
 use fr_term::term_board::TermId;
+use fr_term::terminal::FRAME;
 use fr_ui::lay::{self, Look as Tint};
 use fr_ui::machines::own_entry;
 use fr_ui::{runner, ui};
@@ -1010,9 +1011,9 @@ fn screen(view: impl IntoElement) -> Div {
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .pl(px(20.))
-        .pr(px(8.))
-        .pb(px(8.))
+        .pl(FRAME.left)
+        .pr(FRAME.right)
+        .pb(FRAME.bottom)
         .overflow_hidden()
         .child(view)
 }

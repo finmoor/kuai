@@ -150,12 +150,13 @@ function useChat(source: ChatSource) {
   return { chat, version, bump, loaded, lost, alive: () => !freed.current };
 }
 
-/** 休眠了的终端盖在存下的画面上的：程序自己存的对话。休眠不改变展示，选的是看对话（`chat`）才盖；全屏的 AI
- *  程序只剩最后一屏，也盖。 */
+/** 休眠了的终端盖在存下的画面上的：程序自己存的对话。休眠不改变展示，选的是看对话（`chat`）才盖，恢复中
+ *  接着盖；全屏的 AI 程序只剩最后一屏，也盖。 */
 export function SleptTalk(props: { id: string; chat: boolean; found?: Found; onFound?: () => void }) {
   const { id } = props;
   const info = sessionInfo(id);
-  const agent = info?.slept && !info.slept.waking ? core()?.transcript_agent(id, props.chat) : undefined;
+  const shown = info?.slept && (props.chat || !info.slept.waking);
+  const agent = shown ? core()?.transcript_agent(id, props.chat) : undefined;
   if (!agent) return null;
   return (
     <div class="tcover slept">

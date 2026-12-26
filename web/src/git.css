@@ -524,10 +524,9 @@ input.field.mono { font-family: var(--mono); }
 .rt-warn p { margin: 0; }
 
 /* 在改动中搜索 */
-.dfind { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: var(--code); font: var(--s) var(--ui); }
-.dfind .f { background: var(--hov); box-shadow: inset 0 0 0 1px var(--line); flex: 0 1 260px; min-width: 120px; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border-radius: 7px; }
-.dfind .f:focus-within { background: var(--cur); box-shadow: inset 0 0 0 1px var(--edge); }
-.dfind .f svg { width: 13px; height: 13px; flex: none; color: var(--mute); }
+.dfind { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 4px; height: 40px; box-sizing: border-box; padding: 0 8px 0 12px; background: var(--code); font: var(--s) var(--ui); }
+.dfind .f { background: var(--hov); flex: 0 1 260px; min-width: 120px; display: flex; align-items: center; gap: 6px; height: 30px; box-sizing: border-box; padding: 0 8px; border-radius: 8px; }
+.dfind .f svg { width: 14px; height: 14px; flex: none; color: var(--mute); }
 .dfind .f input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: inherit; }
 .dfind .cnt { flex: none; min-width: 52px; padding: 0 6px; color: var(--mute); white-space: nowrap; }
 .dfind .case { font: 600 calc(11px * var(--k)) var(--ui); width: 26px; }

@@ -266,6 +266,36 @@ impl Home {
         })
     }
 
+    /// 照命令 `command` 继续归档 `archive`（各端的「继续」），开在 `cwd`。回新会话的编号。
+    fn go_on(&self, archive: &str, command: &str, cwd: &str) -> String {
+        let open = json!({
+            "key": "继续归档", "cwd": cwd, "cols": 120, "rows": 30, "archive": archive,
+            "launch": { "launch": { "command": command, "prompt": "paste" }, "prompt": "" },
+            "start": { "name": "替身", "command": command, "chat": true },
+        });
+        // 接着它的输出不放：开出来就断开
+        let mut opened = (self.command().args(["api", "term.open", &open.to_string()]))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let term = self.wait("开出来", || {
+            let listed = self.json(&["session", "list"]);
+            let mut items = listed["items"].as_array()?.iter();
+            let one = items.find(|one| {
+                one["key"]
+                    .as_str()
+                    .is_some_and(|key| key.contains("继续归档"))
+            })?;
+            Some(one["term"].as_str()?.to_string())
+        });
+        self.talking(&term, "idle");
+        let _ = opened.kill();
+        let _ = opened.wait();
+        term
+    }
+
     /// 运行一条该失败的，回它报的错。
     fn fails(&self, args: &[&str]) -> String {
         let (ok, out, err) = self.run(args);

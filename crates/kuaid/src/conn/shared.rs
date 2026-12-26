@@ -223,7 +223,17 @@ impl Shared {
 
     /// 会话现在连着哪个对话记到归档那边：归档线程隔 10 秒才看一次，刚连上的归档、休眠以后也要接得上。
     pub fn note_talk(&self, session: &Session) {
-        (self.archive).note_talk(session, self.native.term_resume(&session.id));
+        (self.archive).note_talk(session, self.linked(&session.id));
+    }
+
+    /// 终端 `term` 里现在连着的对话。
+    pub fn linked(&self, term: &str) -> Option<crate::archive::Linked> {
+        let (program, conversation) = self.native.term_resume(term)?;
+        Some(crate::archive::Linked {
+            program,
+            conversation,
+            mode: self.native.mode(term),
+        })
     }
 
     /// 会话里的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。

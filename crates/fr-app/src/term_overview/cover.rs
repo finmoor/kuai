@@ -5,13 +5,15 @@ use fr_core::program::Program;
 
 impl TermOverview {
     /// 读终端 `key` 里程序 `agent` 的对话，读到了盖在 `owner` 上；点了回复里仓库 `entry` 中的文件，到文件页
-    /// 打开。
+    /// 打开。`bleed`：画面四周留的边。
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn cover(
         conn: Arc<Connection>,
         key: (TermId, u64),
         agent: Program,
         entry: RepoEntry,
         owner: Entity<TerminalView>,
+        bleed: Edges<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Cover {
@@ -26,7 +28,7 @@ impl TermOverview {
                 });
             }
         };
-        Cover::new(conn, key, agent, entry, owner, heard, window, cx)
+        Cover::new(conn, key, agent, entry, owner, bleed, heard, window, cx)
     }
 
     /// 列表里的终端都勾上、并排查看（界面测试用）。
@@ -88,17 +90,25 @@ impl TermOverview {
                 };
                 let (id, agent, at) = view.asleep_transcript(chat, cx)?;
                 let conn = view.conn()?;
+                let bleed = match single {
+                    true => FRAME,
+                    false => Edges::default(),
+                };
                 Some((
                     (id, at),
                     agent,
                     conn,
                     peek.slot.entry.clone(),
                     peek.view.clone(),
+                    bleed,
                 ))
             })
             .collect();
-        let wanted =
-            |cover: &Cover| (want.iter()).any(|(key, _, _, _, owner)| cover.covers(key, owner));
+        let wanted = |cover: &Cover| {
+            (want.iter()).any(|(key, _, _, _, owner, bleed)| {
+                cover.covers(key, owner) && cover.bleed() == *bleed
+            })
+        };
         let (keep, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.covers)
             .into_iter()
             .partition(|cover| wanted(cover));
@@ -106,9 +116,9 @@ impl TermOverview {
             cover.lift(cx);
         }
         self.covers = keep;
-        for (key, agent, conn, entry, owner) in want {
+        for (key, agent, conn, entry, owner, bleed) in want {
             if !self.covers.iter().any(|cover| cover.covers(&key, &owner)) {
-                let cover = Self::cover(conn, key, agent, entry, owner, window, cx);
+                let cover = Self::cover(conn, key, agent, entry, owner, bleed, window, cx);
                 self.covers.push(cover);
             }
         }

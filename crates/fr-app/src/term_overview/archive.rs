@@ -148,6 +148,18 @@ pub(super) fn full_when(secs: u64) -> String {
     at.format(form).to_string()
 }
 
+/// 点了「继续对话」、新开的会话还没连上对话（见 [`TermOverview::raising`]）。
+pub(super) struct Raising {
+    /// 新开的会话；还没开出来的是 None
+    pub(super) slot: Option<TermSlot>,
+    /// 归档里的那份对话
+    pub(super) view: Entity<fr_chat::chat::ChatView>,
+    at: std::time::Instant,
+}
+
+/// 连上对话最多等这么久，过了照实显示终端（程序没起来、不认它的画面）。
+const RAISE: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// 能「继续」：认得出程序、有会话号（见 [`resume_start`]）。
 fn can_continue(machine: &str, info: &Archived, cx: &App) -> bool {
     resume_start(machine, info, cx).is_some()
@@ -968,6 +980,7 @@ impl TermOverview {
             agent,
             entry,
             owner,
+            FRAME,
             window,
             cx,
         ))
@@ -1058,6 +1071,20 @@ impl TermOverview {
             return;
         };
         log::info!("会话页：继续归档 {}（{}）", peek.id, info.program);
+        let term = archive_term(&machine, &info.id);
+        let talk = (peek.cover.as_ref()).filter(|_| self.wants_talk(&term, info.chat_first(), cx));
+        self.raising = talk.map(|cover| Raising {
+            slot: None,
+            view: cover.view().clone(),
+            at: std::time::Instant::now(),
+        });
+        if self.raising.is_some() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(RAISE).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
         let conn = self.board.read(cx).archive_conn(&peek.machine);
         // 主机认得的：程序接上了 kuaid 再删归档（会话号接不上时归档还在）；旧版的照原来马上删
         let later = (conn.as_ref()).is_some_and(|conn| conn.can(fr_core::protocol::CAP_TERM_SLEEP));
@@ -1080,6 +1107,13 @@ impl TermOverview {
                 .detach();
         }
         cx.notify();
+    }
+
+    /// 右边接着显示的归档里的那份对话：新开的会话连上了、等过头了、换到了别的会话的没有。
+    pub(super) fn raising(&self) -> Option<&Raising> {
+        let raising = (self.raising.as_ref()).filter(|raising| raising.at.elapsed() < RAISE)?;
+        let here = |slot: &TermSlot| self.shown.as_ref() == Some(slot);
+        (raising.slot.as_ref().is_none_or(here)).then_some(raising)
     }
 
     /// 删除一条归档（先问一句）。
@@ -1344,8 +1378,9 @@ impl TermOverview {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .px(px(12.))
-                        .pb(px(8.))
+                        .pl(FRAME.left)
+                        .pr(FRAME.right)
+                        .pb(FRAME.bottom)
                         .overflow_hidden()
                         .child(peek.view.clone()),
                 )

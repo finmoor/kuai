@@ -457,7 +457,37 @@ impl TermOverview {
             .as_ref()
             .filter(|chat| self.shown.as_ref() == Some(&chat.slot))
             .map(|chat| chat.view.clone());
+        // 「继续对话」新开的会话还没连上、还没读到内容：盖着归档里的那份，不露出刚开的 shell、空白的对话
+        let raising = (self.raising())
+            .filter(|_| (chat.as_ref()).is_none_or(|chat| chat.read(cx).raising()))
+            .map(|raising| raising.view.clone());
         let body = match (&self.peek, &self.shown, &self.repo) {
+            _ if raising.is_some() => v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .pl(FRAME.left)
+                        .pr(FRAME.right)
+                        .pb(FRAME.bottom)
+                        .overflow_hidden()
+                        // 新开的终端照样画在底下：它负责去开
+                        .children(self.peek.as_ref().map(|peek| peek.view.clone()))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .occlude()
+                                .bg(bg)
+                                .children(raising),
+                        ),
+                )
+                .child(fr_term::terminal::waking_banner(cx))
+                .into_any_element(),
             // 对话会话、显示成对话的终端：对话页占满（不框起来）
             (_, Some(_), _) if chat.is_some() => div()
                 .relative()
@@ -476,9 +506,9 @@ impl TermOverview {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .pl(px(20.))
-                        .pr(px(8.))
-                        .pb(px(8.))
+                        .pl(FRAME.left)
+                        .pr(FRAME.right)
+                        .pb(FRAME.bottom)
                         .overflow_hidden()
                         // 点进终端里焦点就换了（终端自己接的）：这一页和主窗口跟着重画，「看没看过」
                         // 才跟得上

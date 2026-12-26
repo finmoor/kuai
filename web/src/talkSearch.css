@@ -35,7 +35,7 @@
   .tks-more { margin-left: 10px; }
 }
 /* 在此对话中搜索 */
-.dfind.cfind { flex: none; position: static; height: 35px; }
+.dfind.cfind { flex: none; position: static; }
 .cf-bad { flex: 0 1 auto; min-width: 0; padding-left: 6px; color: var(--bad); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cf-lk { flex: none; padding: 0 6px; color: var(--mute); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; font-size: var(--s); }
 .cf-lk:hover { text-decoration: underline; }

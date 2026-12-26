@@ -35,7 +35,7 @@ use fr_front::runner::Runners;
 use fr_front::task_edit::Kit;
 use fr_front::{task_run, tasks as front};
 use fr_term::term_board::{Shown, TermBoard, TermId};
-use fr_term::terminal::{LinkBase, TerminalEvent, TerminalView};
+use fr_term::terminal::{FRAME, LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::{self, Lacks};
 use fr_ui::lay::{self, Look};
@@ -770,7 +770,7 @@ impl TaskPage {
                 });
             }
         };
-        let cover = Cover::new(conn, key, agent, entry, owner, heard, window, cx);
+        let cover = Cover::new(conn, key, agent, entry, owner, FRAME, heard, window, cx);
         if let Some(peek) = self.peek.as_mut() {
             peek.cover = Some(cover);
         }

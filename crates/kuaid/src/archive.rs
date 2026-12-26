@@ -68,6 +68,17 @@ pub struct Recovered {
     pub dump: Vec<u8>,
     /// 最近一次干活（见 `Live::work`）
     pub work: Option<Moment>,
+    /// 当时的权限模式（统一的编号），恢复的命令带上；不知道的是 None
+    pub mode: Option<String>,
+}
+
+/// 终端里现在连着的对话。
+pub struct Linked {
+    /// 程序的进程名
+    pub program: &'static str,
+    pub conversation: String,
+    /// 状态行上的权限模式（统一的编号）；看不到的是 None
+    pub mode: Option<String>,
 }
 
 /// 补归档时照会话编号、开出来的时刻查到的（见 [`Archive::recover`]）。
@@ -174,6 +185,9 @@ struct Live {
     /// AI 程序用着哪几个目录（哪个账号）；读不到是 None
     #[serde(default, skip_serializing_if = "Option::is_none")]
     used: Option<Used>,
+    /// 最近一次看到的权限模式（见 [`Archived::mode`]）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mode: String,
     /// AI 程序是哪个进程：换了才重读上面那项
     #[serde(skip)]
     pid: Option<u32>,
@@ -216,6 +230,7 @@ struct Identity {
     program: String,
     resume: Option<String>,
     used: Option<Used>,
+    mode: String,
     running: bool,
 }
 
@@ -229,6 +244,7 @@ impl Live {
         self.resume = None;
         self.dir = None;
         self.used = None;
+        self.mode = String::new();
         self.pid = None;
         self.since = None;
         self.agy = Default::default();
@@ -255,6 +271,7 @@ impl Live {
             program: self.program.clone(),
             resume: self.resume.clone(),
             used: self.used.clone(),
+            mode: self.mode.clone(),
             running: self.running,
         }
     }
@@ -435,8 +452,8 @@ impl Archive {
     }
 
     /// 终端里现在连着的对话 `talk` 记到这个会话上（见 `Shared::note_talk`）。
-    pub fn note_talk(&self, session: &Session, talk: Option<(&'static str, String)>) {
-        let Some((program, conversation)) = talk else {
+    pub fn note_talk(&self, session: &Session, talk: Option<Linked>) {
+        let Some(talk) = talk else {
             return;
         };
         let mut state = self.state.locked();
@@ -449,8 +466,9 @@ impl Archive {
                 ..Default::default()
             };
         }
-        live.switch(program);
-        live.resume = Some(conversation);
+        live.switch(talk.program);
+        live.resume = Some(talk.conversation);
+        live.mode = talk.mode.unwrap_or(std::mem::take(&mut live.mode));
         // 连着对话就是在跑
         live.running = true;
     }
@@ -483,6 +501,9 @@ impl Archive {
             live.program = asleep.plan.program.clone();
             live.resume = Some(asleep.plan.resume.clone());
             live.used = asleep.plan.used.clone();
+        }
+        if let Some(asleep) = session.asleep() {
+            live.mode = asleep.plan.mode.clone();
         }
         let live_dir = Self::live_dir(dir);
         let start = start(session.start(), &live, presets);
@@ -521,6 +542,7 @@ impl Archive {
             made: session.made(),
             start,
             full_screen: view.full_screen,
+            mode: live.mode,
         };
         let stored = Stored {
             info: info.clone(),
@@ -863,6 +885,7 @@ impl Archive {
                     work: (live.work)
                         .or(Some(Moment::from_unix_ms(changed.as_millis() as u64)))
                         .filter(|at| at.unix_ms() > 0),
+                    mode: Some(live.mode.clone()).filter(|mode| !mode.is_empty()),
                 };
                 if asleep(recovered) {
                     // 接着记：休眠的会话就是它
@@ -895,6 +918,7 @@ impl Archive {
                 made,
                 start,
                 full_screen: full_screen(&dump),
+                mode: live.mode,
             };
             let stored = Stored { info, next: None };
             match write_pair(dir, &stored.info.id, &stored, &dump) {
@@ -914,7 +938,7 @@ impl Archive {
         &self,
         mut sessions: Vec<Arc<Session>>,
         task: impl Fn(&Session) -> bool,
-        talk: impl Fn(&str) -> Option<(&'static str, String)>,
+        talk: impl Fn(&str) -> Option<Linked>,
         save: bool,
     ) {
         let Some(dir) = &self.dir else {
@@ -990,7 +1014,7 @@ impl Archive {
             }
             let cwd = live.dir.clone().unwrap_or_else(|| session.cwd.clone());
             // 连着对话的：agent 实现认的更准（它问得到程序自己），不用再按目录、标题猜
-            let told = talk(&session.id).filter(|(program, _)| *program == live.program);
+            let told = talk(&session.id).filter(|told| told.program == live.program);
             // 认会话号（程序表的 [`Finder`]）
             match (finder, shell) {
                 (Some(Finder::Claude), Some(shell)) => {
@@ -1079,8 +1103,9 @@ impl Archive {
                 }
                 _ => {}
             }
-            if let Some((_, id)) = told {
-                live.resume = Some(id);
+            if let Some(told) = told {
+                live.resume = Some(told.conversation);
+                live.mode = told.mode.unwrap_or(std::mem::take(&mut live.mode));
             }
             let changed = session.changed_at();
             let identity = live.identity();
@@ -1227,7 +1252,7 @@ impl Archive {
                     shared.archive.tick(
                         shared.terms.all(),
                         |session| shared.tasks.owns(session),
-                        |term| shared.native.term_resume(term),
+                        |term| shared.linked(term),
                         round.is_multiple_of(SAVE_EVERY),
                     );
                     let starts = shared.terms.starts();
@@ -1955,8 +1980,16 @@ mod tests {
         let archive = Archive::new(temp.0.clone());
         let (registry, fakes) = fake_registry();
         let session = opened(&fakes, &registry, None);
+        let linked = |program, id: &str, mode: Option<&str>| {
+            Some(Linked {
+                program,
+                conversation: id.into(),
+                mode: mode.map(str::to_string),
+            })
+        };
+        let mode = |archive: &Archive| archive.state.locked().live[&session.id].mode.clone();
         // 还没轮到看它（隔 10 秒看一次）
-        archive.note_talk(&session, Some(("pi", "s1".into())));
+        archive.note_talk(&session, linked("pi", "s1", Some("supervised")));
         let resume = |archive: &Archive| {
             let state = archive.state.locked();
             let live = &state.live[&session.id];
@@ -1968,18 +2001,25 @@ mod tests {
 
         let dir = Some("/repo/web".to_string());
         (archive.state.locked().live.get_mut(&session.id).unwrap()).dir = dir.clone();
-        archive.note_talk(&session, Some(("pi", "s2".into())));
+        archive.note_talk(&session, linked("pi", "s2", None));
         assert_eq!(resume(&archive), ("pi".into(), Some("s2".into()), dir));
-        archive.note_talk(&session, Some(("codex", "s3".into())));
+        assert_eq!(mode(&archive), "supervised", "这一会儿看不到的照上一次的");
+        archive.note_talk(&session, linked("codex", "s3", None));
         assert_eq!(resume(&archive), ("codex".into(), Some("s3".into()), None));
+        assert_eq!(mode(&archive), "", "换了程序的不带上一个的");
+        archive.note_talk(&session, linked("codex", "s3", Some("plan")));
         // 没连着对话的不动
         archive.note_talk(&session, None);
 
         let info = archive.save(&session, ArchiveReason::Manual, "", true, &[]);
         let info = info.unwrap().unwrap();
         assert_eq!(
-            (info.program.as_str(), info.resume.as_deref()),
-            ("codex", Some("s3"))
+            (
+                info.program.as_str(),
+                info.resume.as_deref(),
+                info.mode.as_str()
+            ),
+            ("codex", Some("s3"), "plan")
         );
     }
 

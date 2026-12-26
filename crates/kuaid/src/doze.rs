@@ -404,18 +404,9 @@ pub fn on_stop(shared: &Shared, session: &Session) -> bool {
 }
 
 /// 常驻进程意外退出前在跑、里面跑着 AI 程序的终端（[`crate::archive::Archive::recover`]）：按休眠放回
-/// 登记表。返回放回去了没有（没放的照旧归档）。
+/// 登记表。旧的对话会话接到终端上（见 `crate::old_chats`）也用它。不知道权限模式的，照存下的画面上状态行写的。
+/// 返回放回去了没有（没放的照旧归档）。
 pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
-    put_back(shared, recovered, None)
-}
-
-/// 旧的对话会话接到终端上（见 `crate::old_chats`）：按休眠放进登记表。`mode`：它当时的权限模式，恢复的命令带上。
-pub fn adopt(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
-    put_back(shared, recovered, mode)
-}
-
-/// `mode`：恢复时带的权限模式；没给的照存下的画面上状态行写的。
-fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
     let Recovered {
         term,
         key,
@@ -429,6 +420,7 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
         used,
         dump,
         work,
+        mode,
     } = recovered;
     if !resumes(&program) || !fr_core::claude_code::valid_session(&resume) {
         return false;
@@ -446,7 +438,7 @@ fn put_back(shared: &Shared, recovered: Recovered, mode: Option<&str>) -> bool {
             dir,
             used,
         },
-        mode.or_else(|| unified_mode(crate::term::dump_claude_mode(&dump, size)?)),
+        (mode.as_deref()).or_else(|| unified_mode(crate::term::dump_claude_mode(&dump, size)?)),
         SleepReason::Restart,
         None,
     ) else {
@@ -493,14 +485,8 @@ fn plan_for(
     let own = shared.terms.names().start(id.0, id.1);
     let base = crate::homes::start_of(own, &program, used.as_ref(), &shared.presets())
         .map_or_else(|| program.clone(), |start| start.command);
-    let mut command = fr_core::preset::resume_command("", &program, &base, &resume)?;
-    match Program::by_bin(&program) {
-        Some(program) if program == Program::CLAUDE => {
-            command = with_mode(&command, mode.and_then(native_mode));
-        }
-        Some(program) => command = start_as(program, &command, mode),
-        None => {}
-    }
+    let command = fr_core::preset::resume_command("", &program, &base, &resume)?;
+    let command = carry(&program, command, mode);
     Some(Plan {
         program,
         resume,
@@ -513,6 +499,46 @@ fn plan_for(
         freed,
         at: unix_now(),
     })
+}
+
+/// 恢复 `program` 的命令 `command` 带上权限模式 `mode`（统一的编号）。
+fn carry(program: &str, command: String, mode: Option<&str>) -> String {
+    match Program::by_bin(program) {
+        Some(program) if program == Program::CLAUDE => {
+            with_mode(&command, mode.and_then(native_mode))
+        }
+        Some(program) => start_as(program, &command, mode),
+        None => command,
+    }
+}
+
+/// 归档 `info`「继续」的命令 `command`（带着会话号）带上归档时的权限模式，同休眠恢复的；没记下的照原样。`dir`、
+/// `shell`：开在哪个目录、哪个 shell 里。`boxed`：放进运行环境里的不请插件拼。
+pub fn keep_mode(
+    shared: &Shared,
+    info: &fr_core::protocol::Archived,
+    command: &str,
+    dir: &str,
+    shell: &[String],
+    boxed: bool,
+) -> String {
+    let resume = info.resume.as_deref().unwrap_or_default();
+    if info.mode.is_empty() || resume.is_empty() {
+        return command.to_string();
+    }
+    let ask = Spell {
+        term: &info.id,
+        program: &info.program,
+        command,
+        resume,
+        dir,
+        shell,
+        mode: &info.mode,
+    };
+    (!boxed)
+        .then(|| by_plugin(shared, &ask))
+        .flatten()
+        .unwrap_or_else(|| carry(&info.program, command.to_string(), Some(&info.mode)))
 }
 
 /// 别家恢复的命令 `command` 带上权限模式 `mode`：照程序表里的参数，没有对应的去掉命令里原来写的。插件在的恢复时重拼
@@ -528,37 +554,50 @@ fn start_as(program: Program, command: &str, mode: Option<&str>) -> String {
     }
 }
 
+/// 要请插件拼的恢复命令：终端（归档）的编号、哪家、照哪条命令、接哪个对话、开在哪个目录、哪个 shell 里、哪种权限
+/// 模式。
+struct Spell<'a> {
+    term: &'a str,
+    program: &'a str,
+    command: &'a str,
+    resume: &'a str,
+    dir: &'a str,
+    shell: &'a [String],
+    mode: &'a str,
+}
+
 /// 恢复的命令请插件照「继续对话」拼，带上休眠前的权限模式：有的写法只有它知道（Antigravity 的「每次询问」没有参数，要
 /// 另给一份设置；不给的过几秒自己变成「自动」）。拼不了的（Claude Code 见 [`with_mode`]）是 None，照存下的。
-fn by_plugin(shared: &Shared, dormant: &Session, plan: &Plan) -> Option<String> {
-    let program = Program::by_bin(&plan.program).filter(|program| *program != Program::CLAUDE)?;
+fn by_plugin(shared: &Shared, ask: &Spell) -> Option<String> {
+    let program = Program::by_bin(ask.program).filter(|program| *program != Program::CLAUDE)?;
     let native = &shared.native;
-    if plan.mode.is_empty() || !native.turns_mode(program) {
+    if ask.mode.is_empty() || !native.turns_mode(program) {
         return None;
     }
-    let base = fr_core::preset::without_resume(program, &plan.command);
+    let base = fr_core::preset::without_resume(program, ask.command);
     let base = fr_core::task::without_confirm(program, base.trim());
-    let options = BTreeMap::from([("mode".to_string(), plan.mode.as_str().into())]);
+    let options = BTreeMap::from([("mode".to_string(), ask.mode.into())]);
     let conversation = Ref {
         program: program.id.to_string(),
-        conversation: plan.resume.clone(),
+        conversation: ask.resume.to_string(),
         ..Ref::default()
     };
-    let cwd = plan.cwd.as_deref().unwrap_or(&dormant.cwd);
-    let made = (native.plan(program.id, &base, cwd, options.clone(), Some(conversation)))
-        .inspect_err(|err| {
-            crate::daemon::log(&format!(
-                "终端 {} 的插件拼不了恢复的命令：{err:#}",
-                dormant.id
-            ));
-        })
-        .ok()
-        .filter(|made| crate::native::runners::unmet(made, &options, true).is_none())?;
-    let shell = shared
-        .terms
-        .names()
-        .shell(&dormant.id, dormant.created_at());
-    let args = (crate::tasks::shell_kind(&shell).args_line(made.argv.get(1..)?)).ok()?;
+    let made = (native.plan(
+        program.id,
+        &base,
+        ask.dir,
+        options.clone(),
+        Some(conversation),
+    ))
+    .inspect_err(|err| {
+        crate::daemon::log(&format!(
+            "终端 {} 的插件拼不了恢复的命令：{err:#}",
+            ask.term
+        ));
+    })
+    .ok()
+    .filter(|made| crate::native::runners::unmet(made, &options, true).is_none())?;
+    let args = (crate::tasks::shell_kind(ask.shell).args_line(made.argv.get(1..)?)).ok()?;
     Some(format!("{base} {args}"))
 }
 
@@ -619,10 +658,20 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             return;
         }
     };
-    if boxed.is_none()
-        && let Some(command) = by_plugin(shared, dormant, &plan)
-    {
-        plan.command = command;
+    if boxed.is_none() {
+        let shell = (shared.terms.names()).shell(&dormant.id, dormant.created_at());
+        let ask = Spell {
+            term: &dormant.id,
+            program: &plan.program,
+            command: &plan.command,
+            resume: &plan.resume,
+            dir: plan.cwd.as_deref().unwrap_or(&dormant.cwd),
+            shell: &shell,
+            mode: &plan.mode,
+        };
+        if let Some(command) = by_plugin(shared, &ask) {
+            plan.command = command;
+        }
     }
     let mut env: Vec<(String, String)> =
         (boxed.iter().flat_map(|boxed| boxed.env.iter().cloned())).collect();

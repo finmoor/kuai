@@ -48,7 +48,7 @@ use missing::{MissingTool, missing_tool, not_found_line};
 use paint::{CursorDraw, Frame, Run, Style, paint_frame, stands_alone};
 use session::{Feed, Geometry, Grid, Link, Proxy, Session, window_size};
 
-pub use asleep::banner as sleep_banner;
+pub use asleep::{FRAME, banner as sleep_banner, waking_banner};
 pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
 pub use attach::{Sees, image_bytes, local_paths, uploads};
 pub use launch::terminal_launch;
@@ -377,8 +377,8 @@ pub struct TerminalView {
     dormant: Cell<bool>,
     /// 休眠着时敲了字：下一帧提示点「继续」
     blocked: Cell<bool>,
-    /// 休眠着时盖在存下的画面上的东西（见 [`Self::set_cover`]）
-    cover: Option<AnyView>,
+    /// 休眠着时盖在存下的画面上的东西，四边往外多盖多少（见 [`Self::set_cover`]）
+    cover: Option<(AnyView, Edges<Pixels>)>,
     /// 远程页的终端：连接中、连不上、断开由外面那一层画（见 [`Self::ssh_state`]），这里不写提示；
     /// 连不上、断开后按 Enter 是重新连接
     ssh: bool,

@@ -969,6 +969,17 @@ fn 休眠的对话_照样发话等回复_读记录_权限模式不变() {
     home.kuai(&["session", "sleep", &term]);
     home.kuai(&["session", "send", &term, "第三句\n也是两行"]);
     starts.heard(&term, "第三句");
+
+    // 归档后继续也是「规划」，命令里写着的跳过确认不算数
+    let talk = home.talking(&term, "idle")["talk"]["session"].clone();
+    let archive = home.archive(&term);
+    let command = format!(
+        "{} --dangerously-skip-permissions --resume {}",
+        starts.command,
+        talk.as_str().unwrap()
+    );
+    let next = home.go_on(&archive, &command, &starts.code);
+    Events::new(home, &next).info("mode", "plan");
 }
 
 /// 归档、外部对话的「继续」：命令是各端给的，也和「新建对话」一样报正在启动，没起来能重新启动。

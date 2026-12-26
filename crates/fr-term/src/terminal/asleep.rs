@@ -19,6 +19,14 @@ use gpui_kit::*;
 
 use super::TerminalView;
 
+/// 会话页、任务的运行页里终端画面四周留的边。
+pub const FRAME: Edges<Pixels> = Edges {
+    top: px(0.),
+    right: px(8.),
+    bottom: px(8.),
+    left: px(20.),
+};
+
 impl TerminalView {
     /// 这个终端休眠了：kuaid 随列表报的（[`crate::term_board::TermBoard::slept_of`]）。
     pub(super) fn slept(&self, cx: &App) -> Option<TermSlept> {
@@ -32,24 +40,26 @@ impl TerminalView {
         self.slept(cx).is_some_and(|slept| !slept.waking)
     }
 
-    /// 休眠着（没在恢复）、要显示里面那个 AI 程序存的对话（`term.transcript`）：哪个终端、哪家程序、
+    /// 休眠着、要显示里面那个 AI 程序存的对话（`term.transcript`）：哪个终端、哪家程序、
     /// 什么时候休眠的。休眠不改变展示：`chat` 说这个终端选的是不是看对话；全屏的 AI 程序休眠后只剩
-    /// 最后一屏、往回翻不了，也显示对话（[`TermSlept::transcript`]）。对话页在 `fr-chat` 里，这里够不着，
-    /// 由外面那一层盖在画面上。
+    /// 最后一屏、往回翻不了，也显示对话（[`TermSlept::transcript`]）。恢复中，选的是看对话的接着显示对话，
+    /// 看终端的露出画面。对话页在 `fr-chat` 里，这里够不着，由外面那一层盖在画面上。
     pub fn asleep_transcript(
         &self,
         chat: impl FnOnce(&crate::term_board::TermId) -> bool,
         cx: &App,
     ) -> Option<(crate::term_board::TermId, fr_core::program::Program, u64)> {
-        let slept = self.slept(cx).filter(|slept| !slept.waking)?;
+        let slept = self.slept(cx)?;
         let id = self.board_id()?;
-        let agent = slept.transcript(chat(&id))?;
+        let chat = chat(&id);
+        let agent = slept.transcript(chat).filter(|_| chat || !slept.waking)?;
         Some((id, agent, slept.at))
     }
 
-    /// 休眠着（没在恢复）、归档的画面上盖的东西：会话页读到了对话就把对话页交进来。终端照旧画在底下
-    /// （焦点、大小都不动，恢复时直接露出来），底栏的提示（敲了字提示点「继续」）露在它上面。
-    pub fn set_cover(&mut self, cover: Option<AnyView>, cx: &mut Context<Self>) {
+    /// 休眠着、归档的画面上盖的东西：会话页读到了对话就把对话页交进来。终端照旧画在底下（焦点、大小都
+    /// 不动，恢复时直接露出来），底栏的提示（敲了字提示点「继续」）露在它上面。画面四周外面那一层留了
+    /// 边的，往外多盖出那些边：对话和恢复以后的对话页在同一个位置。
+    pub fn set_cover(&mut self, cover: Option<(AnyView, Edges<Pixels>)>, cx: &mut Context<Self>) {
         self.cover = cover;
         cx.notify();
     }
@@ -256,10 +266,21 @@ pub fn banner(view: &Entity<TerminalView>, cx: &mut App) -> Option<AnyElement> {
     view.update(cx, |view, cx| {
         let slept = view.slept(cx)?;
         let banner = view.sleep_banner(&slept, cx);
-        let column = div().w_full().max_w(px(760.)).child(banner);
-        let row = h_flex().flex_none().justify_center().px(px(12.)).pt(px(4.));
-        Some(row.child(column).into_any_element())
+        Some(below(banner))
     })
+}
+
+/// 继续归档的对话、新开的会话还没接上时的横幅，和休眠恢复中的一样。
+pub fn waking_banner(cx: &App) -> AnyElement {
+    let sticks = fr_ui::marks::sticks(16.);
+    below(ui::banner("asleep-detail", sticks, tr("正在恢复…"), "", cx))
+}
+
+/// 横幅排在画面下面，和对话页的输入框一样宽。
+fn below(banner: impl IntoElement) -> AnyElement {
+    let column = div().w_full().max_w(px(760.)).child(banner);
+    let row = h_flex().flex_none().justify_center().px(px(12.)).pt(px(4.));
+    row.child(column).into_any_element()
 }
 
 /// 休眠的时刻写成「12-10 15:23」（和归档的横幅一样）。

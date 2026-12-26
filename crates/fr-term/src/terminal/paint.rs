@@ -42,11 +42,14 @@ impl Render for TerminalView {
         let shift = px(if wait.is_some() { WAIT_BAR } else { 0. });
         // 休眠着、归档的：外面交进来的对话盖在存下的画面上（见 `set_cover`），滚轮、点按都归它
         let cover = (self.cover.clone())
-            .filter(|_| self.archived || self.asleep(cx))
-            .map(|view| {
+            .filter(|_| self.archived || self.slept(cx).is_some())
+            .map(|(view, bleed)| {
                 div()
                     .absolute()
-                    .inset_0()
+                    .top(-bleed.top)
+                    .right(-bleed.right)
+                    .bottom(-bleed.bottom)
+                    .left(-bleed.left)
                     .occlude()
                     .bg(background)
                     .cursor_default()

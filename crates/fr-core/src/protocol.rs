@@ -2395,6 +2395,9 @@ pub struct Archived {
     /// 存下的画面在备用屏上（全屏程序）
     #[serde(default, skip_serializing_if = "is_false")]
     pub full_screen: bool,
+    /// 归档时的权限模式（统一的编号）：「继续」时 kuaid 照它开。不知道的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
 }
 
 impl Archived {

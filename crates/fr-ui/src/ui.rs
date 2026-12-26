@@ -788,9 +788,23 @@ pub fn search_field(state: &Entity<gpui_kit::component::input::InputState>, cx: 
     bare_field(state, IconName::Search, cx)
 }
 
+/// 查找条里的搜索框：读屏念「查找」。
+pub fn find_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
+    named_field(state, IconName::Search, Some(tr("查找")), cx)
+}
+
 fn bare_field(
     state: &Entity<gpui_kit::component::input::InputState>,
     icon: IconName,
+    cx: &App,
+) -> Div {
+    named_field(state, icon, None, cx)
+}
+
+fn named_field(
+    state: &Entity<gpui_kit::component::input::InputState>,
+    icon: IconName,
+    name: Option<&'static str>,
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
@@ -805,6 +819,7 @@ fn bare_field(
                 .appearance(false)
                 .small()
                 .cleanable(true)
+                .when_some(name, |input, name| input.aria_label(name))
                 .prefix(Icon::new(icon).size(px(14.)).text_color(tones(cx).dim)),
         )
 }

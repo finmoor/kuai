@@ -102,12 +102,8 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (bar, fg, muted, border) = (
-            theme.secondary,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.border,
-        );
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let bar = fr_ui::ui::tones(cx).card;
         let text = match wait.run.is_empty() {
             true => tf!(
                 "代理 {proxy} 尚未就绪，就绪后运行命令。",
@@ -127,8 +123,6 @@ impl TerminalView {
             .px(px(PADDING))
             .py_1()
             .bg(bar)
-            .border_b_1()
-            .border_color(border)
             .text_xs()
             .text_color(fg)
             .child(
@@ -167,20 +161,14 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (bar, fg, muted, border) = (
-            theme.secondary,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.border,
-        );
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let bar = fr_ui::ui::tones(cx).card;
         div()
             .flex_none()
             .w_full()
             .px(px(PADDING))
             .py_1()
             .bg(bar)
-            .border_b_1()
-            .border_color(border)
             .text_xs()
             .text_color(fg)
             .child(
