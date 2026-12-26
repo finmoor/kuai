@@ -708,10 +708,14 @@ fn 停在用量上限上_接着说了就不算() {
     stage.step();
     let first = stage.talk.limited().unwrap().unwrap();
     assert_eq!(first.resets, None);
+    // 会话列表里带着；没写什么时候重置的当是 5 小时那一档
+    let brief = stage.talk.brief().unwrap();
+    assert_eq!(brief.capped, Some(first.at + 5 * 3600));
 
     say(&mut stage, "u2", Some("e1"));
     stage.step();
     assert_eq!(stage.talk.limited(), Some(None));
+    assert_eq!(stage.talk.brief().unwrap().capped, None);
     // 又撞上一次：是另一条
     full(&mut stage, "e2", "u2");
     stage.step();

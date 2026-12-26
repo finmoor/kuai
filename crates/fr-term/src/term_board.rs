@@ -255,10 +255,10 @@ impl Row {
         self.wants_look() && !self.needs()
     }
 
-    /// 从「新建对话」开的程序没起来、第一句话没交成：一直标着（[`fr_core::agent::Status::stuck`]）。
+    /// 停下了、要人处理的：没起来、第一句话没交成、额度用完，一直标着（[`fr_core::agent::Brief::trouble`]）。
     pub fn failed(&self) -> Option<&fr_core::agent::Brief> {
         (self.talk.as_ref())
-            .filter(|brief| self.online && self.alive && brief.status.stuck().is_some())
+            .filter(|brief| self.online && self.alive && brief.trouble(now()).is_some())
     }
 
     /// 没起来、还没看过：看过以后不再算要人处理。
@@ -281,6 +281,11 @@ impl Row {
             _ => None,
         }
     }
+}
+
+/// 1970 年以来的秒数。
+fn now() -> u64 {
+    fr_core::store::now_ms() / 1000
 }
 
 /// 状态写成一个词（行尾、标签、提示里）：要人处理的、没起来的写是什么，静默的、有新回复的带上多久。
@@ -307,7 +312,7 @@ pub(crate) fn state_words(row: &Row) -> String {
 /// 要人处理的在等什么（[`Row::needs`]）：启动失败，等待回答（提问），等待确认。
 pub fn need_words(row: &Row) -> &'static str {
     use fr_core::agent::AskKind;
-    if let Some(text) = row.failed().and_then(|brief| brief.status.stuck()) {
+    if let Some(text) = row.failed().and_then(|brief| brief.trouble(now())) {
         return text;
     }
     if let Some(told) = row.told.as_ref().filter(|told| !told.needs().is_empty()) {

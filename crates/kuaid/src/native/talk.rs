@@ -510,6 +510,15 @@ pub struct Limited {
     pub which: String,
     /// 什么时候重置（记录里写了的）
     pub resets: Option<u64>,
+    /// 什么时候停下的（1970 年以来的秒数）
+    pub at: u64,
+}
+
+impl Limited {
+    /// 记录里没写什么时候重置的，当是 5 小时那一档。
+    fn until(&self) -> u64 {
+        self.resets.unwrap_or(self.at + 5 * 3600)
+    }
 }
 
 /// 等人批准的是什么，读得准的才有。
@@ -2342,8 +2351,11 @@ impl Talk {
 
     /// 是不是停在用量上限上（接着说过话的不算）；还没读到记录的是 None。
     pub fn limited(&self) -> Option<Option<Limited>> {
+        Self::capped(&self.core())
+    }
+
+    fn capped(core: &Core) -> Option<Option<Limited>> {
         use fr_core::agent::Fail;
-        let core = self.core();
         if core.bound != LocateState::Bound || core.r#gen.is_none() {
             return None;
         }
@@ -2359,6 +2371,7 @@ impl Talk {
                 item: item.id.clone(),
                 which: limit.clone(),
                 resets: *resets,
+                at: item.end.unwrap_or(item.at) / 1000,
             }),
             _ => None,
         }))
@@ -2419,6 +2432,7 @@ impl Talk {
         let mut brief = core.state.info.brief();
         brief.home = Some(self.login.home.clone());
         brief.blank = !core.worked && !self.asked(&core);
+        brief.capped = (Self::capped(&core).flatten()).map(|hit| hit.until());
         let hushed = (core.hushed.as_ref())
             .filter(|(_, since)| since.elapsed() < HUSH)
             .map(|(id, _)| id.as_str());

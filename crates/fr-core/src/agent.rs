@@ -88,6 +88,18 @@ pub struct Brief {
     /// 没起来的（[`Status::Failed`]）：程序最后写的几行；第一句话没交成的（[`Status::Unsent`]）：原因
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// 停在用量上限上：什么时候重置（1970 年以来的秒数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capped: Option<u64>,
+}
+
+impl Brief {
+    /// 停下了、要人处理的写什么：没能开始的（[`Status::stuck`]），额度用完的（重置以后不算）。`now` 是
+    /// 1970 年以来的秒数。
+    pub fn trouble(&self, now: u64) -> Option<&'static str> {
+        let capped = self.capped.is_some_and(|resets| now < resets);
+        (self.status.stuck()).or_else(|| capped.then(|| crate::i18n::tr("额度用完")))
+    }
 }
 
 /// 会话列表里带的等着回答的事（[`Brief::ask`]）：列表、通知里写在问什么，通知上直接允许、拒绝。提问照原样
@@ -268,6 +280,7 @@ impl Info {
                 Some(_) => self.error.clone(),
                 None => String::new(),
             },
+            capped: None,
         }
     }
 }

@@ -111,6 +111,11 @@ pub struct SideLook {
     pub badge: String,
     /// 行尾的字
     pub text: String,
+    /// 行尾那一格画什么（一行只有一格）：`word` 写 [`Self::text`]，`run` 筷子，`new` 蓝点，`moon` 休眠，
+    /// `logo` 程序图标（[`Self::icon`]）
+    pub cell: String,
+    /// 写字时的颜色：`wait` 琥珀，`bad` 红，空的是次要文字
+    pub tint: String,
     /// 屏幕上最后一行（设置里开了「显示最后一行」时画在名字下面）；主机没连着是「—」
     pub last: String,
     /// 鼠标停上去的提示（同电脑版 `term_tip`；主机没连着的那句界面上加）
@@ -863,7 +868,8 @@ impl Board {
         let wants_look = online && (look.state == TermState::Waiting || away);
         let agent = info.talking();
         // 没起来的一直标着，看过以后不再算要人处理
-        let failed = agent.filter(|brief| online && alive && brief.status.stuck().is_some());
+        let now = now_ms / 1000;
+        let failed = agent.filter(|brief| online && alive && brief.trouble(now).is_some());
         let asking = session_state::reported(agent, info.hook) == Some(HookState::Asking);
         let trouble = failed.is_some() && look.state == TermState::Waiting;
         let needs = online && alive && (asking || trouble);
@@ -937,7 +943,7 @@ impl Board {
             _ if !alive => ("exited", tr("已退出").to_string()),
             _ if info.wait.is_some() => ("proxy", tr("等待代理").to_string()),
             _ if failed.is_some() => {
-                let text = failed.and_then(|brief| brief.status.stuck());
+                let text = failed.and_then(|brief| brief.trouble(now));
                 ("trouble", text.unwrap_or_default().to_string())
             }
             _ if needs && answer => ("question", tr("等待回答").to_string()),
@@ -948,6 +954,16 @@ impl Board {
                 ("waking", tr("正在恢复").to_string())
             }
             _ => ("ago", ago.clone()),
+        };
+        let asleep = online && slept.as_ref().is_some_and(|slept| !slept.waking);
+        let (cell, tint) = match badge {
+            "trouble" => ("word", "bad"),
+            "ask" | "question" | "proxy" => ("word", "wait"),
+            "exited" | "waking" => ("word", ""),
+            "unread" => ("new", ""),
+            "running" => ("run", ""),
+            _ if asleep => ("moon", ""),
+            _ => ("logo", ""),
         };
         let last = match (online, info.last.trim()) {
             (false, _) => "—".to_string(),
@@ -1019,6 +1035,8 @@ impl Board {
             dot: dot.to_string(),
             badge: badge.to_string(),
             text,
+            cell: cell.to_string(),
+            tint: tint.to_string(),
             last,
             tip: tip.join("\n"),
         }
@@ -1283,7 +1301,7 @@ fn why_of(info: &TermInfo, kind: Kind) -> (WaitWhy, String, Option<AskView>) {
                 (why, text, Some(ask))
             }
             (Status::Waiting, None) => say(WaitWhy::Ask, "等待确认"),
-            (status, _) => match status.stuck() {
+            _ => match brief.trouble(now_ms() / 1000) {
                 Some(text) => (WaitWhy::Failed, text.to_string(), None),
                 None => say(WaitWhy::Done, "有新回复"),
             },
@@ -1517,6 +1535,43 @@ mod tests {
             ("trouble", false)
         );
         assert_eq!(board.counts(true), (0, 0));
+    }
+
+    #[test]
+    fn 停在用量上限上的_写额度用完_重置以后不算() {
+        use fr_core::agent::{Brief, Status};
+        let info = |resets: u64| TermInfo {
+            programs: Some(vec!["claude".into()]),
+            work_ms: Some(1_000),
+            talk: Some(Brief {
+                agent: fr_core::program::Program::CLAUDE,
+                status: Status::Idle,
+                capped: Some(resets),
+                ..Brief::default()
+            }),
+            ..session("t1", "/work/a")
+        };
+        let mut board = Board::new(false);
+        let row = |board: &Board| board.groups(true)[0].sessions[0].clone();
+        let now = now_ms() / 1000;
+        board.set_sessions(vec![info(now + 600)]);
+        let full = row(&board);
+        assert_eq!(
+            (full.state, full.status.as_str()),
+            (RowState::Failed, tr("额度用完"))
+        );
+        let side = (full.side.cell.as_str(), full.side.tint.as_str());
+        assert_eq!(
+            (side, full.side.text.as_str()),
+            (("word", "bad"), tr("额度用完"))
+        );
+        assert_eq!(board.counts(true), (1, 0));
+        assert_eq!(board.waiting_rows("", "")[0].why, WaitWhy::Failed);
+        // 重置过了：就是一条没看的新回复
+        board.set_sessions(vec![info(now - 1)]);
+        assert_eq!(row(&board).side.cell, "new");
+        board.see("t1");
+        assert_eq!(row(&board).side.cell, "logo");
     }
 
     #[test]
