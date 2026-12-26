@@ -384,7 +384,7 @@ pub(crate) async fn start_ssh(
         key: key.into(),
         cols,
         rows,
-        watch: true,
+        quiet: true,
         ..Default::default()
     });
     let term = loop {

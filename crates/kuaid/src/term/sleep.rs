@@ -915,8 +915,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::term::now_secs;
     use crate::term::tests::{fake_registry, mailbox};
+    use crate::term::{Stay, now_secs};
     use fr_core::protocol::TermOpen;
 
     fn plan() -> Plan {
@@ -1304,7 +1304,7 @@ mod tests {
             conn: 2,
             request: 7,
         };
-        live.attach(caller, &out, Size::new(20, 4), false, false);
+        live.attach(caller, &out, Size::new(20, 4), false, Stay::Whole);
         registry.follow(&live, caller);
         assert!(live.state.locked().clients.is_empty(), "旧的上面不留");
         let moved = (dormant.state.locked().clients.iter())

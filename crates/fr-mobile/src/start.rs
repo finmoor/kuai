@@ -371,7 +371,7 @@ pub(crate) async fn open_term(
     open: &TermOpen,
 ) -> anyhow::Result<String> {
     let open = TermOpen {
-        watch: true,
+        quiet: true,
         ..open.clone()
     };
     let mut stream = conn.term_open(&open);

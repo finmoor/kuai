@@ -1387,10 +1387,10 @@ pub struct TermOpen {
     /// bash，引号没法在客户端加。没有 [`CAP_TERM_ARGV`] 的 kuaid 不认
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub argv: Vec<String>,
-    /// 拿到编号就放下流的（命令行、网页、手机）：同 `term.attach` 的 `watch`，程序问终端的话由 kuaid 回答。不写时
+    /// 拿到编号就放下流的（命令行、网页、手机）：程序问终端的话由 kuaid 回答，有同名的会话时不改它的大小。不写时
     /// 等这条流回答：Windows 上控制台一起来就要问一句，没人答的话它把程序头一次问到的吞掉
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub watch: bool,
+    pub quiet: bool,
 }
 
 /// 会话是从哪个预设开的：会话的名字、图标照它（[`TermInfo::start`]）。
@@ -1574,9 +1574,9 @@ pub struct SshOpen {
     /// 登录后先进这个目录（没给用主机设置的初始目录）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
-    /// 见 [`TermOpen::watch`]
+    /// 见 [`TermOpen::quiet`]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub watch: bool,
+    pub quiet: bool,
 }
 
 /// SSH 会话连到哪一步了。
