@@ -1,4 +1,4 @@
-// 本地修改：左边未暂存、已暂存两栏和提交框，右边是选中文件的改动。
+// 本地修改：左边未暂存、已暂存两栏（或一个列表）和提交框，右边是选中文件的改动。
 import type { ComponentChildren } from "preact";
 import { customItems } from "./gitCustom";
 import { signal } from "@preact/signals";
@@ -26,8 +26,8 @@ import {
   lineCounts,
   loadCounts,
   loadDiff,
-  type ChangesView,
   type Picked,
+  refs,
   repoPath,
   report,
   rtick,
@@ -43,20 +43,21 @@ import {
   type FileRow,
 } from "./gitState";
 import { fullPath, openInFiles } from "./filesState";
-import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, newBranch, opAbort, opContinue, opSkip, push, sideLabels, stashPush } from "./gitActions";
+import { COMMIT_HOOKS, commitFailedWithoutHook, conflictTake, hooksPresent, newBranch, opAbort, opContinue, opSkip, push, sideLabels, stashPop, stashPush } from "./gitActions";
 import { activityOpen } from "./gitActivity";
 import { commitMessage, notifyWritten, undoPoint } from "./gitCurate";
 import { openFixup } from "./FixupDialog";
-import { Badge, DiffBody, DiffHead, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
+import { DiffBody, DiffHead, FileName, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
-import { FileList, fileTree, setFileTree, treeIndent } from "./GitTree";
+import { FileList, fileTree, setFileTree } from "./GitTree";
+import { notesOf } from "./gitNotes";
 import { cardKeys, WsNote } from "./GitFileDiff";
 import { connection, generation, go, keyed, narrow, type Call } from "./state";
 import { encodePath } from "./gitHistory";
 import { commandItems } from "./pluginCommands";
 import { FaceBar, PreviewDiff, useFace } from "./PreviewDiff";
 import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
-import { confirm, confirmAlt, copyText, fail, form, Item, menu, type MenuEntry, MidName, Popup, Sash, say, useSize, useTight, useWidth } from "./ui";
+import { confirm, confirmAlt, copyText, fail, form, Item, menu, type MenuEntry, Popup, Sash, say, useSize, useWidth } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -221,8 +222,7 @@ function entrySource(area: Area, picked: string[]): PatchSource {
   return { kind: "unstaged", paths, untracked: rows.filter((one) => one.kind === "untracked").map((one) => one.path) };
 }
 
-/** 改动文件的右键菜单，最下面是这个文件的自定义命令（选了几个的没有）。 */
-/** 改动列表上方「⋯」（同电脑版 patch_io.rs `patch_menu`）：应用补丁，再导出、复制未暂存和已暂存的改动。 */
+/** 改动列表上方「⋯」里的「补丁」（同电脑版 patch_io.rs `patch_menu`）：应用补丁，再导出、复制未暂存和已暂存的改动。 */
 function patchMenu(list: { unstaged: FileRow[]; unstaged_total: number; staged_total: number } | null): MenuEntry[] {
   const unstaged: PatchSource | null =
     (list?.unstaged_total ?? 0) > 0
@@ -240,6 +240,7 @@ function patchMenu(list: { unstaged: FileRow[]; unstaged_total: number; staged_t
   ];
 }
 
+/** 改动文件的右键菜单，最下面是这个文件的自定义命令（选了几个的没有）。 */
 function rowMenu(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   // 自定义命令、插件的命令只对一个在的文件
   const one = picked.length <= 1 && row.kind !== "deleted";
@@ -319,11 +320,31 @@ function rowItems(row: FileRow, area: Area, picked: string[]): MenuEntry[] {
   return items;
 }
 
-function SingleRow(props: { one: Merged; on: boolean; multi: boolean; depth: number | null; press: (event: MouseEvent) => void; menu: (event: MouseEvent | HTMLElement) => void }) {
+/** 行尾一个字母是改动的种类；有冲突的写「冲突」（同电脑版 kind_mark）。 */
+function KindMark(props: { row: FileRow; conflict: boolean }) {
+  return props.conflict ? <span class="km w">{t("冲突")}</span> : <span class="km">{props.row.letter}</span>;
+}
+
+/** 这个文件有几条批注。 */
+function NoteBadge(props: { path: string }) {
+  const count = notesOf(repoPath.value).filter((note) => note.path === props.path).length;
+  if (count === 0) return null;
+  return (
+    <span class="gnb">
+      <Icon name="msgText" />
+      {count}
+    </span>
+  );
+}
+
+/** 按目录排时往右缩进几层（同电脑版 file_row：左 10，每层 14）。 */
+const rowIndent = (depth: number | null | undefined) => (depth ? { paddingLeft: `${10 + depth * 14}px` } : undefined);
+
+function SingleRow(props: { one: Merged; on: boolean; multi: boolean; depth: number | null; press: (event: MouseEvent) => void; menu: (event: MouseEvent) => void; toggle: () => void }) {
   const { one } = props;
   const state = stagedOf(one);
   const row = (one.staged ?? one.unstaged)!;
-  const shown = one.unstaged ?? one.staged!;
+  const conflict = one.unstaged?.kind === "conflicted";
   let part: [string, string] | null = null;
   if (state === "part") {
     const a = lineCounts.value.staged[one.path];
@@ -332,109 +353,25 @@ function SingleRow(props: { one: Merged; on: boolean; multi: boolean; depth: num
     const total = done + (b ? b[0] + b[1] : 0);
     part = a && b && total > 0 ? [`${done}/${total}`, tf("已暂存 {staged}/{total} 行", { staged: done, total })] : [t("部分"), t("点击复选框暂存其余改动")];
   }
-  const tip =
-    state === "all" ? t("取消暂存此文件") : state === "part" ? t("暂存其余的改动") : shown.kind === "conflicted" ? t("标记为已解决") : t("暂存此文件");
+  const tip = state === "all" ? t("取消暂存此文件") : state === "part" ? t("暂存其余的改动") : conflict ? t("标记为已解决") : t("暂存此文件");
   return (
     <div
-      class={`gfr single ${props.on ? "on" : ""} ${props.multi ? "multi" : ""} ${props.depth == null ? "" : "tree"}`}
+      class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""}`}
       data-area="single"
       data-path={one.path}
-      style={treeIndent(props.depth)}
-      title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
+      style={rowIndent(props.depth)}
       onClick={props.press}
       onContextMenu={props.menu}
     >
-      <TriCheck state={state} title={tip} onClick={() => toggleMerged([one])} />
-      <Badge letter={row.letter} />
-      <MidName class="nm" text={row.name} />
-      {props.depth == null && <span class="dir">{row.dir}</span>}
+      <TriCheck state={state} title={tip} onClick={props.toggle} />
+      <FileName path={one.path} oldPath={row.old_path} bare={props.depth != null} />
+      <NoteBadge path={one.path} />
       {part && (
         <span class="part" title={part[1]}>
           {part[0]}
         </span>
       )}
-      <button
-        class="ib dots"
-        title={t("更多")}
-        onClick={(event) => {
-          event.stopPropagation();
-          props.menu(event.currentTarget);
-        }}
-      >
-        <Icon name="more" />
-      </button>
-    </div>
-  );
-}
-
-/** 单列表：上面一行全选方框、「更改 n」「已暂存 n 个文件」，下面是文件。 */
-function SingleList(props: {
-  list: ChangesView;
-  rows: (area: Area) => FileRow[];
-  filtering: boolean;
-  pick: Picked | null;
-  hidden: number;
-  /** 多选着的（两个以上才算） */
-  multi: Set<string>;
-  box: (el: HTMLDivElement | null) => void;
-  keys: (event: KeyboardEvent) => void;
-  discard: () => void;
-  press: (one: Merged, event: MouseEvent) => void;
-  menu: (one: Merged, at: MouseEvent | HTMLElement) => void;
-}) {
-  const { list, filtering, pick } = props;
-  const picked = props.multi.size;
-  const merged = mergeRows(props.rows("unstaged"), props.rows("staged"));
-  const all: Staged =
-    merged.length === 0 ? "none" : merged.every((one) => stagedOf(one) === "all") ? "all" : merged.every((one) => stagedOf(one) === "none") ? "none" : "part";
-  const tip = all === "all" ? (filtering ? t("取消暂存匹配的文件") : t("全部取消暂存")) : filtering ? t("暂存匹配的文件") : t("全部暂存");
-  const stagedFiles = merged.filter((one) => one.staged).length;
-  const total = list.unstaged_total + list.staged_total;
-  return (
-    <div class="glist" ref={props.box} tabIndex={0} onKeyDown={props.keys}>
-      <div class="gs single">
-        <TriCheck state={all} title={tip} disabled={merged.length === 0} onClick={() => toggleMerged(merged)} />
-        {t("更改")} <span class="n">{merged.length}</span>
-        <span class="sp" />
-        {picked > 1 ? (
-          <button class="act" onClick={props.discard}>
-            {t("丢弃…")}
-          </button>
-        ) : (
-          stagedFiles > 0 && <span class="sn">{tf("已暂存 {n} 个文件", { n: stagedFiles })}</span>
-        )}
-      </div>
-      <FileList
-        items={merged}
-        filtering={filtering}
-        render={(one, depth) => (
-          <SingleRow
-            key={one.path}
-            one={one}
-            depth={depth}
-            on={pick?.path === one.path}
-            multi={picked > 1 && props.multi.has(one.path)}
-            press={(event) => props.press(one, event)}
-            menu={(at) => props.menu(one, at)}
-          />
-        )}
-      />
-      {props.hidden > 0 && (
-        <div class="ghid">
-          {tf("已隐藏 {n} 个未跟踪的文件", { n: props.hidden })}
-          <button
-            class="lnk"
-            onClick={() => {
-              hideUntracked.value = false;
-              localStorage.setItem("kuai.git.hideUntracked", "0");
-            }}
-          >
-            {t("显示")}
-          </button>
-        </div>
-      )}
-      {merged.length === 0 && total === 0 && <div class="gnone">{t("工作区和暂存区均无改动")}</div>}
-      {merged.length === 0 && total > 0 && total !== props.hidden && <div class="gnone">{t("没有匹配的文件")}</div>}
+      <KindMark row={row} conflict={conflict} />
     </div>
   );
 }
@@ -444,59 +381,56 @@ function Row(props: {
   area: Area;
   on: boolean;
   multi: boolean;
+  /** 批注记在工作区的那份上：已暂存的一份只在没有未暂存的改动时标 */
+  noted: boolean;
   press: (event: MouseEvent) => void;
-  menu: (event: MouseEvent | HTMLElement) => void;
-  depth?: number | null;
+  menu: (event: MouseEvent) => void;
+  toggle: () => void;
+  depth: number | null;
 }) {
   const { row, area } = props;
-  const counts = lineCounts.value[area][row.path];
+  const conflict = row.kind === "conflicted";
   return (
     <div
-      class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""} ${props.depth == null ? "" : "tree"}`}
+      class={`gfr ${props.on ? "on" : ""} ${props.multi ? "multi" : ""}`}
       data-area={area}
       data-path={row.path}
-      style={treeIndent(props.depth)}
-      title={row.old_path ? `${row.old_path} → ${row.path}` : row.path}
+      style={rowIndent(props.depth)}
       onClick={props.press}
       onDblClick={() => (area === "unstaged" ? stageOne(row) : void unstage([row.path]))}
       onContextMenu={props.menu}
     >
-      <Badge letter={row.letter} />
-      <MidName class="nm" text={row.name} />
-      {props.depth == null && <span class="dir">{row.dir}</span>}
-      {counts && (
-        <>
-          <span class="pm plus">+{counts[0]}</span>
-          <span class="pm minus">−{counts[1]}</span>
-        </>
-      )}
-      <button
-        class="ib quick"
-        title={area === "unstaged" ? (row.kind === "conflicted" ? t("标记为已解决") : t("暂存")) : t("取消暂存")}
-        onClick={(event) => {
-          event.stopPropagation();
-          if (area === "unstaged") stageOne(row);
-          else void unstage([row.path]);
-        }}
-      >
-        <Icon name={area === "unstaged" ? "plus" : "min"} />
-      </button>
-      <button
-        class="ib dots"
-        title={t("更多")}
-        onClick={(event) => {
-          event.stopPropagation();
-          props.menu(event.currentTarget);
-        }}
-      >
-        <Icon name="more" />
-      </button>
+      <TriCheck
+        state={area === "staged" ? "all" : "none"}
+        title={area === "staged" ? t("取消暂存此文件") : conflict ? t("标记为已解决") : t("暂存此文件")}
+        onClick={props.toggle}
+      />
+      <FileName path={row.path} oldPath={row.old_path} bare={props.depth != null} />
+      {props.noted && <NoteBadge path={row.path} />}
+      <KindMark row={row} conflict={conflict} />
     </div>
   );
 }
 
-/** 「显示」里的「隐藏未跟踪的文件」：记在这个浏览器里 */
+/** 「⋯」里的「隐藏未跟踪的文件」：记在这个浏览器里 */
 const hideUntracked = signal(localStorage.getItem("kuai.git.hideUntracked") === "1");
+function setHideUntracked(on: boolean): void {
+  hideUntracked.value = on;
+  localStorage.setItem("kuai.git.hideUntracked", on ? "1" : "0");
+}
+
+/** 藏起来了几个未跟踪的文件：列表下面说一声，旁边可以直接显示回来。 */
+function HiddenNote(props: { n: number }) {
+  if (props.n === 0) return null;
+  return (
+    <div class="ghid">
+      <span>{tf("已隐藏 {n} 个未跟踪的文件", { n: props.n })}</span>
+      <button class="lnk" onClick={() => setHideUntracked(false)}>
+        {t("显示")}
+      </button>
+    </div>
+  );
+}
 
 /** 「已暂存单独列出」不勾：未暂存、已暂存合成一个列表（按仓库记，同电脑版 changes_single.rs） */
 const singleTick = signal(0);
@@ -539,32 +473,33 @@ function mergeRows(unstaged: FileRow[], staged: FileRow[]): Merged[] {
 function TriCheck(props: { state: Staged; title: string; disabled?: boolean; onClick: () => void }) {
   return (
     <button
-      class={`tri ${props.state}`}
+      class={`tri t-${props.state}`}
       role="checkbox"
       aria-checked={props.state === "all" ? "true" : props.state === "part" ? "mixed" : "false"}
       title={props.title}
-      disabled={props.disabled}
+      disabled={props.disabled || !!busy.value}
       onClick={(event) => {
         event.stopPropagation();
         props.onClick();
       }}
+      onDblClick={(event) => event.stopPropagation()}
     >
-      {props.state === "all" ? <Icon name="check" /> : props.state === "part" ? <i /> : null}
+      {props.state !== "none" && <Icon name={props.state === "all" ? "check" : "min"} />}
     </button>
   );
 }
 
-/** 点方框：有没暂存完的就整个暂存（冲突的一个是「标记为已解决」），都已暂存了就取消暂存。 */
-function toggleMerged(list: Merged[]): void {
+/** 点方框：有没暂存完的就整个暂存，都已暂存了就取消暂存。几个一起时（`batch`）冲突的不跟着暂存；只点名一个冲突文件才是
+ *  「标记为已解决」。 */
+function toggleMerged(list: Merged[], batch = list.length > 1): void {
   if (list.length === 0) return;
   if (list.every((one) => stagedOf(one) === "all")) {
     void unstage(list.map((one) => one.path));
     return;
   }
   const rest = list.filter((one) => stagedOf(one) !== "all");
-  if (rest.length === 1 && rest[0].unstaged) stageOne(rest[0].unstaged);
-  // 几个一起：冲突的不跟着暂存，核心跳过并说明
-  else void stage(rest.map((one) => one.path));
+  if (batch) stageShown(rest.flatMap((one) => one.unstaged ?? []));
+  else if (rest[0].unstaged) stageOne(rest[0].unstaged);
 }
 
 // ---------- 提交框 ----------
@@ -640,7 +575,7 @@ function CommitNote(props: { text: string; children?: ComponentChildren }) {
   );
 }
 
-/** 说明框随内容增高，最多十行；再多在框里滚。 */
+/** 说明框随内容增高，三行到十行；再多在框里滚。 */
 function MessageBox(props: { value: string; compact: boolean; readOnly: boolean; onInput: (text: string) => void; onCommit: () => void }) {
   const area = useRef<HTMLTextAreaElement | null>(null);
   const [width, watch] = useWidth();
@@ -657,7 +592,8 @@ function MessageBox(props: { value: string; compact: boolean; readOnly: boolean;
   return (
     <textarea
       ref={ref}
-      placeholder={t("提交说明（首行为标题）")}
+      // 收成一行时放不下长的
+      placeholder={props.compact ? t("提交说明") : t("提交说明（首行为标题）")}
       aria-label={t("提交说明")}
       value={props.value}
       readOnly={props.readOnly}
@@ -738,9 +674,7 @@ function CommitCard() {
       () => undefined,
     );
   }, [merging, path, round]);
-  const conflicted = (list?.conflicted ?? 0) > 0;
   const staged = list?.staged_total ?? 0;
-  const unstaged = list?.unstaged_total ?? 0;
 
   const toggleAmend = async () => {
     const next = !amend;
@@ -768,11 +702,6 @@ function CommitCard() {
   const commit = async (options: { push?: boolean; noVerify?: boolean } = {}) => {
     if (busy.value) return;
     const sent = text;
-    if (merging) {
-      // 合并没有别的事要做：冲突解决完，提交就是了。说明空着用 git 准备好的
-      if (await opContinue(sent.trim() || undefined)) setText((old) => (old === sent ? "" : old));
-      return;
-    }
     const mine = current();
     if (!mine) return;
     const what = ask<Call>(() => mine.commit(sent, amend, options.noVerify ?? false));
@@ -853,43 +782,30 @@ function CommitCard() {
   // 首行按字算（同电脑版 chars().count()），不按 UTF-16 码元
   const title = [...text.split("\n")[0].trimEnd()].length;
   const writing = useWriting(box, amend || staged > 0);
-  const row = useTight();
-  const can = !writing.busy && (merging ? !conflicted : text.trim() !== "" && (amend || staged > 0));
-  const hint = list?.truncated
-    ? list.truncated
-    : // 有冲突的算在未暂存里，要先解决（横幅里写着），不说「不会提交」
-      unstaged - (list?.conflicted ?? 0) > 0 && (amend || staged > 0)
-      ? tf("{n} 个文件的改动未暂存，不会提交", { n: unstaged - (list?.conflicted ?? 0) })
-      : "";
+  const can = !writing.busy && (amend || staged > 0);
   // 不在任何分支上：变基、挑拣这些进行中的操作也会这样，那时不提醒（同电脑版）
   const detached = !!(now?.ready && now.detached && now.head && !now.op);
   const working = busy.value?.label;
   const committing = working === t("提交") || working === t("修改提交");
-  const label = merging
-    ? t("提交合并")
-    : amend
-      ? t("修改上次提交")
-      : detached
-        ? t("提交到分离的 HEAD")
-        : staged > 0
-          ? tf("提交（{staged} 个文件）", { staged })
-          : t("提交");
-  const short = merging ? t("提交合并") : amend ? t("修改提交") : staged > 0 ? tf("提交（{n}）", { n: staged }) : t("提交");
+  const label = amend ? t("修改提交") : staged > 0 ? tf("提交（{n}）", { n: staged }) : t("提交");
+  // 还没有提交的仓库：没有可修改的
+  const unborn = now?.ready === true && !now.head;
   const input = (
-    <MessageBox value={text} compact={compact} readOnly={writing.busy} onInput={setText} onCommit={() => can && void commit()} />
+    <MessageBox value={text} compact={compact} readOnly={writing.busy} onInput={setText} onCommit={() => commitKey?.()} />
   );
+  // 没写说明、没有已暂存的改动时提交会说原因
   commitKey = () => {
-    if (can) void commit();
+    if (!writing.busy) void commit();
   };
   commitSkipHooks = () => {
-    if (can) void commit({ noVerify: true });
+    if (!writing.busy) void commit({ noVerify: true });
   };
   return (
     <div class={`cbox ${compact ? "compact" : ""}`}>
       {detached && (
         <CommitNote text={tf("分离的 HEAD（{head}）。在此提交后切换分支，新提交将不属于任何分支。", { head: (now?.head ?? "").slice(0, 8) })}>
           <div class="cwarn-b">
-            <button class="btn" onClick={() => void newBranch()}>
+            <button class="btn xs" onClick={() => void newBranch()}>
               {t("新建分支…")}
             </button>
             <span>{t("提交到新分支")}</span>
@@ -902,8 +818,8 @@ function CommitCard() {
           {input}
           <span class={`cbtn ${can ? "" : "off"}`}>
             <button disabled={!can || committing} onClick={() => void commit()}>
-              {committing && <span class="spin" />}
-              {short}
+              {committing && <i class="spin sm" />}
+              {label}
             </button>
           </span>
           <button class="ib" title={t("展开提交框")} onClick={() => setOpen(true)}>
@@ -912,6 +828,15 @@ function CommitCard() {
         </div>
       ) : (
         <div class="ccard">
+          {amend && (
+            <div class="cam">
+              <Icon name="pencil" />
+              <span>{t("修改上次提交")}</span>
+              <button class="ib" title={t("取消")} onClick={() => void toggleAmend()}>
+                <Icon name="x" />
+              </button>
+            </div>
+          )}
           <div class="ctop">
             {input}
             {small && (
@@ -920,20 +845,8 @@ function CommitCard() {
               </button>
             )}
           </div>
-          <div class="row" ref={row}>
-            {!merging && (
-              <button
-                class={`amend ${amend ? "on" : ""}`}
-                aria-pressed={amend}
-                // 还没有提交的仓库：没有可修改的
-                disabled={writing.busy || (now?.ready === true && !now.head)}
-                title={now?.ready === true && !now.head ? t("暂无提交") : t("修改上次提交")}
-                onClick={() => void toggleAmend()}
-              >
-                <Icon name="pen" />
-                <span>{t("修改上次提交")}</span>
-              </button>
-            )}
+          <div class="row">
+            {!merging && <CommitWriter repo={path} look={writing} />}
             <Popup
               align="left"
               up
@@ -963,89 +876,80 @@ function CommitCard() {
                 );
               }}
             </Popup>
-            {!merging && <CommitWriter repo={path} look={writing} />}
             <span class="sp" />
-            {ident !== undefined && (
-              <button
-                class={`who ${ident ? "" : "unset"}`}
-                title={ident ? tf("作者：{name} <{email}>", { name: ident.name, email: ident.email }) : t("未设置提交作者")}
-                onClick={() => void setAuthor(ident).then((saved) => saved && loadIdent())}
-              >
-                {ident ? ident.name.slice(0, 1).toUpperCase() : "?"}
-              </button>
+            {title > 0 && (
+              <span class={`clen ${title > 72 ? "bad" : title > 50 ? "w" : ""}`} title={t("首行建议不超过 50 字符，最多 72 字符")}>
+                {title}/50
+              </span>
             )}
             <span class={`cbtn ${can ? "" : "off"}`}>
-              <button disabled={!can || committing} onClick={() => void commit()}>
-                {committing && <span class="spin" />}
-                <span class="cb-l">{label}</span>
-                <span class="cb-s">{short}</span>
+              <button title="Ctrl+Enter" disabled={!can || committing} onClick={() => void commit()}>
+                {committing && <i class="spin sm" />}
+                {label}
               </button>
-              {!merging && (
-                <Popup
-                  up
-                  button={(_, toggle) => (
-                    <button disabled={!can || committing} title={t("更多")} onClick={toggle}>
-                      <Icon name="down" />
-                    </button>
-                  )}
-                >
-                  {(close) => (
+              <Popup
+                up
+                button={(_, toggle) => (
+                  <button aria-label={t("更多")} onClick={toggle}>
+                    <Icon name="down" />
+                  </button>
+                )}
+              >
+                {(close) => {
+                  const item = (text: string, disabled: boolean, run: () => void, on = false) => (
+                    <Item
+                      text={text}
+                      disabled={disabled}
+                      on={on}
+                      onClick={() => {
+                        close();
+                        run();
+                      }}
+                    />
+                  );
+                  const held = writing.busy || !!busy.value;
+                  return (
                     <>
-                      <Item
-                        text={amend ? t("修改上次提交并推送") : t("提交并推送")}
-                        onClick={() => {
-                          close();
-                          void commit({ push: true });
-                        }}
-                      />
+                      {item(amend ? t("修改上次提交并推送") : t("提交并推送"), !can || held, () => void commit({ push: true }))}
+                      <div class="psep" />
+                      {item(t("修改上次提交"), held || unborn, () => void toggleAmend(), amend)}
                       {/* 把已暂存的改动补进更早的提交，不新增提交 */}
-                      {!amend && (
-                        <Item
-                          text={t("并入之前的提交…")}
-                          onClick={() => {
-                            close();
-                            void openFixup();
-                          }}
-                        />
-                      )}
-                      <Item
-                        text={amend ? t("修改上次提交，跳过钩子（--no-verify）") : t("提交，跳过钩子（--no-verify）")}
-                        onClick={() => {
-                          close();
-                          void commit({ noVerify: true });
-                        }}
-                      />
+                      {item(t("并入之前的提交…"), held || amend || staged === 0, () => void openFixup())}
+                      <div class="psep" />
+                      {item(amend ? t("修改上次提交，跳过钩子（--no-verify）") : t("提交，跳过钩子（--no-verify）"), !can || held, () => void commit({ noVerify: true }))}
                     </>
-                  )}
-                </Popup>
-              )}
+                  );
+                }}
+              </Popup>
             </span>
           </div>
         </div>
       )}
-      {(writing.line || hint || title > 0) && (
+      {/* 正在写说明时是写到哪了；不然列表截断了说一声，没设作者的给「设置…」 */}
+      {writing.line ? (
         <div class="chint">
-          {writing.line ? (
-            <>
-              <span class={`cgl ${writing.line.bad ? "bad" : ""}`} title={writing.line.text}>
-                {writing.line.text}
-              </span>
-              {writing.line.button && (
-                <button class="lk" onClick={() => writing.line && writingAct(box, path, writing.line.act)}>
-                  {writing.line.button}
-                </button>
-              )}
-              <i />
-            </>
-          ) : (
-            <span title={hint}>{hint}</span>
-          )}
-          {title > 0 && (
-            <b class={title > 72 ? "bad" : title > 50 ? "warn" : ""} title={t("首行建议不超过 50 字符，最多 72 字符")}>
-              {tf("首行 {n}/50", { n: title })}
-            </b>
+          <span class={writing.line.bad ? "bad" : ""} title={writing.line.text}>
+            {writing.line.text}
+          </span>
+          {writing.line.button && (
+            <button class="lnk" onClick={() => writing.line && writingAct(box, path, writing.line.act)}>
+              {writing.line.button}
+            </button>
           )}
         </div>
+      ) : list?.truncated ? (
+        <div class="chint">
+          <span title={list.truncated}>{list.truncated}</span>
+        </div>
+      ) : (
+        ident === null && (
+          <div class="chint">
+            <span class="bad">{t("未设置提交作者")}</span>
+            <button class="lnk" onClick={() => void setAuthor(null).then((saved) => saved && loadIdent())}>
+              {t("设置…")}
+            </button>
+          </div>
+        )
       )}
       {amend && pushedTo.length > 0 && (
         <CommitNote
@@ -1072,8 +976,10 @@ export function ChangesPane() {
   const beat = rtick.value;
   const small = narrow.value;
   const single = singleOn(repoPath.value);
+  /** 过滤框开着：占「更改 N」的位置 */
+  const [finding, setFinding] = useState(changesFilter.value !== "");
   /** 文件列表多宽（分隔条拖的，同电脑版 changes_list） */
-  const [listW, setListW, resetListW] = useSize("kuai.git.listW", 340);
+  const [listW, setListW, resetListW] = useSize("kuai.git.listW", 300);
   const [mainW, mainRef] = useWidth();
   const listBox = useRef<HTMLDivElement | null>(null);
   /** Shift 连选从哪个文件开始（同电脑版 anchor） */
@@ -1134,6 +1040,8 @@ export function ChangesPane() {
 
   // 第一份还没到：不说「无改动」
   if (!list || !head.value?.ready) return <div class="gmain" ref={mainRef} />;
+  // 一个改动都没有：左边说一声，右边不画
+  const clean = list.unstaged_total + list.staged_total === 0;
   // 「显示」里隐藏了未跟踪的文件：不列（同电脑版）
   const rows = (area: Area) => (area === "unstaged" ? list.unstaged.filter((row) => !hideUntracked.value || row.kind !== "untracked") : list.staged);
   /** 这一栏列出来的文件，按页面上的顺序（过滤掉的、藏起来的、收起的目录里的不算，同电脑版 file_order） */
@@ -1278,6 +1186,8 @@ export function ChangesPane() {
     event.preventDefault();
     event.stopPropagation();
   };
+  // 多选着几个（同一栏两个以上）：标题上的按钮、点方框都对选中的做
+  const pickedIn = (area: Area) => (multi && multi.area === area && multi.paths.size > 1 ? multi.paths.size : 0);
   const pickedOf = (area: Area, row: FileRow): string[] =>
     multi && multi.area === area && multi.paths.has(row.path) && multi.paths.size > 1
       ? rows(area)
@@ -1285,41 +1195,127 @@ export function ChangesPane() {
           .map((one) => one.path)
       : [row.path];
   const filtering = changesFilter.value.trim() !== "";
+  /** 右键一行：先选中它；在多选里的保持多选，对选中的几个做 */
   const section = (area: Area) => (
     <FileList
       items={rows(area)}
       filtering={filtering}
-      render={(row, depth) => (
-        <Row
-          key={row.path}
-          row={row}
-          area={area}
-          depth={depth}
-          on={pick?.area === area && pick.path === row.path}
-          multi={multi?.area === area && multi.paths.has(row.path)}
-          press={(event) => press(area, row, event)}
-          menu={(at) => {
-            const inMulti = multi?.area === area && multi.paths.has(row.path) && multi.paths.size > 1;
-            if (!inMulti) {
-              setMulti(null);
-              anchor.current = row.path;
-              selected.value = { area, path: row.path };
-            }
-            menu(at, rowMenu(row, area, pickedOf(area, row)));
-          }}
-        />
-      )}
+      indent={10}
+      scroll
+      render={(row, depth) => {
+        const inMulti = pickedIn(area) > 0 && multi!.paths.has(row.path);
+        return (
+          <Row
+            key={row.path}
+            row={row}
+            area={area}
+            depth={depth}
+            on={pick?.area === area && pick.path === row.path}
+            multi={inMulti}
+            noted={area === "unstaged" || !list.unstaged.some((one) => one.path === row.path)}
+            press={(event) => press(area, row, event)}
+            toggle={() => (inMulti ? toggleChosen() : area === "staged" ? void unstage([row.path]) : stageOne(row))}
+            menu={(at) => {
+              if (!inMulti) {
+                setMulti(null);
+                anchor.current = row.path;
+                selected.value = { area, path: row.path };
+              }
+              menu(at, rowMenu(row, area, pickedOf(area, row)));
+            }}
+          />
+        );
+      }}
+    />
+  );
+  const pressSingle = (one: Merged, event: MouseEvent) => {
+    setMulti(null);
+    if (event.ctrlKey || event.metaKey) {
+      const paths = new Set(singleMulti.size > 1 ? singleMulti : pick ? [pick.path] : []);
+      if (paths.has(one.path)) paths.delete(one.path);
+      else paths.add(one.path);
+      setSingleMulti(paths);
+      anchor.current = one.path;
+    } else if (event.shiftKey && pick) {
+      setSingleMulti(between("single", anchor.current ?? pick.path, one.path));
+      return;
+    } else {
+      setSingleMulti(new Set());
+      anchor.current = one.path;
+    }
+    singleSelect(one);
+  };
+  const singleSection = () => (
+    <FileList
+      items={merged}
+      filtering={filtering}
+      indent={10}
+      scroll
+      render={(one, depth) => {
+        const inMulti = singleMulti.size > 1 && singleMulti.has(one.path);
+        return (
+          <SingleRow
+            key={one.path}
+            one={one}
+            depth={depth}
+            on={pick?.path === one.path}
+            multi={inMulti}
+            press={(event) => pressSingle(one, event)}
+            toggle={() => toggleMerged(inMulti ? singleChosen() : [one])}
+            menu={(at) => {
+              if (!inMulti) {
+                setSingleMulti(new Set());
+                anchor.current = one.path;
+                singleSelect(one);
+              }
+              // 对选中的几个：未暂存的那几份
+              const many = inMulti ? singleChosen().filter((row) => row.unstaged) : [];
+              if (many.length > 1) menu(at, rowMenu(many[0].unstaged!, "unstaged", many.map((row) => row.path)));
+              else menu(at, rowMenu((one.unstaged ?? one.staged)!, one.unstaged ? "unstaged" : "staged", [one.path]));
+            }}
+          />
+        );
+      }}
     />
   );
   const hiddenUntracked = hideUntracked.value ? list.unstaged.filter((row) => row.kind === "untracked").length : 0;
   // 列出来的未暂存文件（藏着的未跟踪文件不算）
-  const shownUnstaged = hideUntracked.value ? list.unstaged.filter((row) => row.kind !== "untracked") : list.unstaged;
+  const shownUnstaged = rows("unstaged");
   // 文件列表多宽（同电脑版 changes_list）：右边至少留 300 看改动，窗口窄于 1100、900 时最多 300、240（存的宽度不动）
   const vw = window.innerWidth;
   const widest = Math.max(220, (mainW || vw) - 300);
   const listShown = Math.min(Math.max(Math.min(listW, vw < 900 ? 240 : vw < 1100 ? 300 : Infinity), 220), widest);
-  // 多选着几个（同一栏两个以上）：标题上的按钮改成对选中的
-  const pickedIn = (area: Area) => (multi && multi.area === area && multi.paths.size > 1 ? multi.paths.size : 0);
+  const merged = single ? mergedNow() : [];
+  const stagedCount = merged.filter((one) => one.staged).length;
+  const all: Staged =
+    merged.length === 0 || merged.every((one) => stagedOf(one) === "none") ? "none" : merged.every((one) => stagedOf(one) === "all") ? "all" : "part";
+  const idle = !busy.value;
+  const closeFind = () => {
+    setFinding(false);
+    changesFilter.value = "";
+    listBox.current?.focus();
+  };
+  /** 文件列表的「⋯」（同电脑版 list_menu） */
+  const listMenu = (): MenuEntry[] => [
+    { text: t("目录树"), on: fileTree.value, run: () => setFileTree(!fileTree.value) },
+    { text: t("已暂存单独列出"), on: !single, run: () => setSingle(repoPath.value, !single) },
+    { text: t("隐藏未跟踪的文件"), on: hideUntracked.value, run: () => setHideUntracked(!hideUntracked.value) },
+    { sep: true },
+    { text: t("全部暂存"), disabled: !idle || list.unstaged_total === 0, run: () => void stageAll(hideUntracked.value) },
+    {
+      text: t("全部丢弃…"),
+      disabled: !idle || list.unstaged_total === 0,
+      run: () => {
+        // 列出来的；冲突的不动
+        const paths = shownUnstaged.filter((row) => row.kind !== "conflicted").map((row) => row.path);
+        if (paths.length > 0) void discard(paths);
+      },
+    },
+    { text: t("贮藏…"), disabled: !idle, run: () => void stashPush() },
+    { sep: true },
+    { text: t("补丁"), children: patchMenu(list) },
+  ];
+  const latest = refs.value?.stashes[0];
   return (
     <div
       ref={mainRef}
@@ -1335,160 +1331,137 @@ export function ChangesPane() {
       }}
     >
       <div class="gcol" style={small ? undefined : { width: `${listShown}px` }}>
-        <div class="gsearch">
-          <label class="f">
-            <Icon name="search" />
-            <input
-              type="text"
-              placeholder={t("过滤文件…")}
-              value={changesFilter.value}
-              spellcheck={false}
-              onInput={(event) => (changesFilter.value = event.currentTarget.value)}
-            />
-          </label>
-          {/* 「显示」和补丁（同电脑版改动列表上面那一行） */}
-          <button
-            class="ib"
-            title={t("显示")}
-            onClick={(event) =>
-              menu(event.currentTarget, [
-                { text: t("列表"), on: !fileTree.value, run: () => setFileTree(false) },
-                { text: t("目录树"), on: fileTree.value, run: () => setFileTree(true) },
-                { sep: true },
-                { text: t("已暂存单独列出"), on: !single, run: () => setSingle(repoPath.value, !single) },
-                {
-                  text: t("隐藏未跟踪的文件"),
-                  on: hideUntracked.value,
-                  run: () => {
-                    hideUntracked.value = !hideUntracked.value;
-                    localStorage.setItem("kuai.git.hideUntracked", hideUntracked.value ? "1" : "0");
-                  },
-                },
-              ])
-            }
-          >
-            <Icon name="eye" />
-          </button>
-          <button
-            class="ib"
-            title={t("更多")}
-            onClick={(event) =>
-              menu(event.currentTarget, patchMenu(list))
-            }
-          >
-            <Icon name="more" />
-          </button>
-        </div>
-        {single ? (
-          <SingleList
-            list={list}
-            rows={rows}
-            filtering={filtering}
-            pick={pick}
-            hidden={hiddenUntracked}
-            multi={singleMulti}
-            box={(el) => {
-              listBox.current = el;
-            }}
-            keys={keys}
-            discard={singleDiscard}
-            press={(one, event) => {
-              setMulti(null);
-              if (event.ctrlKey || event.metaKey) {
-                const paths = new Set(singleMulti.size > 1 ? singleMulti : pick ? [pick.path] : []);
-                if (paths.has(one.path)) paths.delete(one.path);
-                else paths.add(one.path);
-                setSingleMulti(paths);
-                anchor.current = one.path;
-              } else if (event.shiftKey && pick) {
-                setSingleMulti(between("single", anchor.current ?? pick.path, one.path));
-                return;
-              } else {
-                setSingleMulti(new Set());
-                anchor.current = one.path;
-              }
-              singleSelect(one);
-            }}
-            menu={(one, at) => {
-              // 右键先选中；在多选里的对选中的几个（未暂存的那几份）
-              const inMulti = singleMulti.size > 1 && singleMulti.has(one.path);
-              if (!inMulti) {
-                setSingleMulti(new Set());
-                anchor.current = one.path;
-                singleSelect(one);
-              }
-              const many = inMulti ? singleChosen().filter((row) => row.unstaged) : [];
-              if (many.length > 1) menu(at, rowMenu(many[0].unstaged!, "unstaged", many.map((row) => row.path)));
-              else {
-                const area: Area = one.unstaged ? "unstaged" : "staged";
-                menu(at, rowMenu((one.unstaged ?? one.staged)!, area, [one.path]));
-              }
-            }}
-          />
+        {clean ? (
+          <div class="gclean">
+            <Icon name="check" />
+            <span>{head.value.head ? t("工作区无改动") : t("暂无提交")}</span>
+            {latest && (
+              <button class="btn sm" disabled={!idle} onClick={() => void stashPop(latest, true)}>
+                {t("弹出最近的贮藏")}
+              </button>
+            )}
+          </div>
         ) : (
-        <div class="glist" ref={listBox} tabIndex={0} onKeyDown={keys}>
-          <div class="gs">
-            {t("未暂存")} <span class="n">{shownUnstaged.length}</span>
-            {/* 多选着的：对选中的几个；过滤框里有字：只作用于列出来的（藏着的未跟踪文件、冲突的不算），名字写明几个（同电脑版） */}
-            {pickedIn("unstaged") ? (
-              <>
-                <button class="act pri" onClick={toggleChosen}>
-                  {tf("暂存选中的 {picked} 项", { picked: pickedIn("unstaged") })}
-                </button>
-                <button class="act" onClick={() => void discard(chosen()?.paths ?? [])}>
+          <>
+            <div class="gtop">
+              {single && (
+                <TriCheck
+                  state={all}
+                  title={all === "all" ? (filtering ? t("取消暂存匹配的文件") : t("全部取消暂存")) : filtering ? t("暂存匹配的文件") : t("全部暂存")}
+                  disabled={merged.length === 0}
+                  onClick={() => toggleMerged(merged, true)}
+                />
+              )}
+              {finding ? (
+                <label class="gfilter">
+                  <Icon name="listFilter" />
+                  <input
+                    ref={(el) => {
+                      if (el && !el.dataset.met) {
+                        el.dataset.met = "1";
+                        el.focus();
+                      }
+                    }}
+                    type="text"
+                    placeholder={t("过滤文件…")}
+                    value={changesFilter.value}
+                    spellcheck={false}
+                    onInput={(event) => (changesFilter.value = event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape") return;
+                      event.stopPropagation();
+                      closeFind();
+                    }}
+                  />
+                </label>
+              ) : (
+                <span class="gt">
+                  <b>{t("更改")}</b>
+                  <span>
+                    {stagedCount > 0
+                      ? tf("{n}/{total} 已暂存", { n: stagedCount, total: merged.length })
+                      : single
+                        ? merged.length
+                        : shownUnstaged.length + list.staged.length}
+                  </span>
+                </span>
+              )}
+              {single && singleMulti.size > 1 && (
+                <button class="btn sm ghost" disabled={!idle} onClick={singleDiscard}>
                   {t("丢弃…")}
                 </button>
-              </>
-            ) : (
-              <button class="act" disabled={shownUnstaged.length === 0} onClick={() => (filtering ? stageShown(shownUnstaged) : void stageAll(hideUntracked.value))}>
-                {filtering ? tf("暂存匹配的 {count} 项", { count: shownUnstaged.length }) : t("全部暂存")}
-              </button>
-            )}
-          </div>
-          {section("unstaged")}
-          {hiddenUntracked > 0 && (
-            <div class="ghid">
-              {tf("已隐藏 {n} 个未跟踪的文件", { n: hiddenUntracked })}
-              <button
-                class="lnk"
-                onClick={() => {
-                  hideUntracked.value = false;
-                  localStorage.setItem("kuai.git.hideUntracked", "0");
-                }}
-              >
-                {t("显示")}
-              </button>
+              )}
+              <span class="gtb">
+                <button class={`ib ${finding ? "on" : ""}`} aria-pressed={finding} title={t("过滤文件")} onClick={() => (finding ? closeFind() : setFinding(true))}>
+                  <Icon name="listFilter" />
+                </button>
+                <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, listMenu(), { end: true })}>
+                  <Icon name="more" />
+                </button>
+              </span>
             </div>
-          )}
-          {list.unstaged_total === 0 ? (
-            <div class="gnone">{t("工作区无改动")}</div>
-          ) : (
-            shownUnstaged.length === 0 && list.unstaged_total !== hiddenUntracked && <div class="gnone">{t("没有匹配的文件")}</div>
-          )}
-          <div class="gs second">
-            {t("已暂存")} <span class="n">{list.staged.length}</span>
-            {pickedIn("staged") ? (
-              <button class="act pri" onClick={toggleChosen}>
-                {tf("取消暂存选中的 {picked} 项", { picked: pickedIn("staged") })}
-              </button>
-            ) : (
-              <button class="act" disabled={list.staged.length === 0} onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
-                {filtering ? tf("取消暂存匹配的 {count} 项", { count: list.staged.length }) : t("全部取消暂存")}
-              </button>
-            )}
-          </div>
-          {section("staged")}
-          {list.staged_total === 0 ? (
-            <div class="gnone">{t("暂无已暂存的改动")}</div>
-          ) : (
-            list.staged.length === 0 && <div class="gnone">{t("没有匹配的文件")}</div>
-          )}
-        </div>
+            <div class="glist" ref={listBox} tabIndex={0} onKeyDown={keys}>
+              {single ? (
+                <div class="gsec all">
+                  {merged.length > 0 ? singleSection() : list.unstaged_total + list.staged_total !== hiddenUntracked && <div class="gnone">{t("没有匹配的文件")}</div>}
+                  <HiddenNote n={hiddenUntracked} />
+                </div>
+              ) : (
+                <>
+                  <div class="gsec">
+                    <div class="gs">
+                      {t("未暂存")} <span>{shownUnstaged.length}</span>
+                      <span class="sp" />
+                      {/* 多选着的：对选中的几个；过滤框里有字：只作用于列出来的，名字写明几个（同电脑版） */}
+                      {pickedIn("unstaged") ? (
+                        <>
+                          <button class="btn xs" disabled={!idle} onClick={toggleChosen}>
+                            {tf("暂存选中的 {picked} 项", { picked: pickedIn("unstaged") })}
+                          </button>
+                          <button class="btn xs ghost" disabled={!idle} onClick={() => void discard(chosen()?.paths ?? [])}>
+                            {t("丢弃…")}
+                          </button>
+                        </>
+                      ) : (
+                        <button class="btn xs ghost" disabled={!idle || shownUnstaged.length === 0} onClick={() => (filtering ? stageShown(shownUnstaged) : void stageAll(hideUntracked.value))}>
+                          {filtering ? tf("暂存匹配的 {count} 项", { count: shownUnstaged.length }) : t("全部暂存")}
+                        </button>
+                      )}
+                    </div>
+                    {shownUnstaged.length > 0
+                      ? section("unstaged")
+                      : list.unstaged_total === 0
+                        ? <div class="gnone">{t("工作区无改动")}</div>
+                        : list.unstaged_total !== hiddenUntracked && <div class="gnone">{t("没有匹配的文件")}</div>}
+                    <HiddenNote n={hiddenUntracked} />
+                  </div>
+                  <div class="gsec">
+                    <div class="gs">
+                      {t("已暂存")} <span>{list.staged.length}</span>
+                      <span class="sp" />
+                      {pickedIn("staged") ? (
+                        <button class="btn xs" disabled={!idle} onClick={toggleChosen}>
+                          {tf("取消暂存选中的 {picked} 项", { picked: pickedIn("staged") })}
+                        </button>
+                      ) : (
+                        <button class="btn xs ghost" disabled={!idle || list.staged.length === 0} onClick={() => void unstage(filtering ? list.staged.map((row) => row.path) : [])}>
+                          {filtering ? tf("取消暂存匹配的 {count} 项", { count: list.staged.length }) : t("全部取消暂存")}
+                        </button>
+                      )}
+                    </div>
+                    {list.staged.length > 0
+                      ? section("staged")
+                      : <div class="gnone">{list.staged_total === 0 ? t("暂无已暂存的改动") : t("没有匹配的文件")}</div>}
+                  </div>
+                </>
+              )}
+            </div>
+          </>
         )}
         <CommitCard />
       </div>
       {!small && <Sash axis="x" value={listShown} min={220} max={widest} onChange={setListW} onReset={resetListW} />}
-      <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} single={single} />
+      {!clean && <FileDiff split={split} toggleSplit={toggleSplit} picked={pickedLines} setPicked={setPickedLines} single={single} />}
     </div>
   );
 }
@@ -1512,23 +1485,17 @@ function FileDiff(props: {
   const viewed = face?.on ? face : null;
   const find = useFind(viewed ? viewed.text : now?.view?.files[0]);
   const [split, fit, strip] = useFitSplit(props.split, viewed?.grid ? t("改动区过窄，暂用合并显示。") : undefined);
-  if (!pick || !now || !list) {
-    // 同电脑版 render_stage_diff：没改动（还没有提交的说「暂无提交」）、在读、没选文件
-    const text = !list
-      ? ""
-      : list.unstaged_total + list.staged_total === 0
-        ? head.value?.head
-          ? t("工作区和暂存区均无改动")
-          : t("暂无提交")
-        : pick
-          ? t("正在读取改动…")
-          : t("选择文件以查看改动");
-    return <div class="dcard empty">{text}</div>;
-  }
+  if (!pick || !now || !list) return <div class="dcard empty">{list && pick ? t("正在读取改动…") : t("选择文件以查看改动")}</div>;
   const file = now.view?.files[0];
   const counts = viewed ? undefined : lineCounts.value[pick.area][pick.path];
   const conflicted = row?.kind === "conflicted";
-  const [ours, theirs] = sideLabels();
+  const staged = pick.area === "staged";
+  const idle = !busy.value;
+  // 忽略空白时显示的补丁和文件对不上：不能按块、按行操作
+  const blocked = diffWs.value ? t("忽略空白：不支持块或行操作") : undefined;
+  const tools = !conflicted && (viewed ? !!viewed.text : !!file || diffWs.value);
+  const canDiscard = !staged && !conflicted && idle;
+  const canOpen = !!row && row.kind !== "deleted" && !row.submodule;
   // 按行暂存只在看文字的那一面
   const n = viewed ? 0 : props.picked.length;
   const lines = viewed ? viewed.text : file && !file.binary ? file : null;
@@ -1536,78 +1503,29 @@ function FileDiff(props: {
   return (
     <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={conflicted ? undefined : (event) => cardKeys(event, viewed, find)}>
       <DiffHead
-        letter={row?.letter ?? "M"}
         path={pick.path}
         oldPath={row?.old_path}
         added={lines ? lines.added : counts?.[0]}
         removed={lines ? lines.removed : counts?.[1]}
         onClose={back}
+        lead={
+          // 单列表里部分暂存的文件：看未暂存还是已暂存的那一份
+          props.single && list.unstaged.some((one) => one.path === pick.path) && list.staged.some((one) => one.path === pick.path) ? (
+            <span class="seg">
+              {(["unstaged", "staged"] as Area[]).map((area) => (
+                <button key={area} class={pick.area === area ? "on" : ""} onClick={() => (selected.value = { area, path: pick.path })}>
+                  {area === "unstaged" ? t("未暂存") : t("已暂存")}
+                </button>
+              ))}
+            </span>
+          ) : undefined
+        }
       >
-        {n > 0 && <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>}
-        {/* 单列表里部分暂存的文件：看未暂存还是已暂存的那一份 */}
-        {props.single && list.unstaged.some((one) => one.path === pick.path) && list.staged.some((one) => one.path === pick.path) && (
-          <span class="seg">
-            {(["unstaged", "staged"] as Area[]).map((area) => (
-              <button key={area} class={pick.area === area ? "on" : ""} onClick={() => (selected.value = { area, path: pick.path })}>
-                {area === "unstaged" ? t("未暂存") : t("已暂存")}
-              </button>
-            ))}
-          </span>
-        )}
-        {conflicted ? (
-          <>
-            <button class="btn pri" onClick={() => openMerge(pick.path)}>
-              {t("解决冲突…")}
-            </button>
-            <button class="btn" onClick={() => void resolve(pick.path)}>
-              {t("标记为已解决")}
-            </button>
-            <button
-              class="ib"
-              title={t("更多")}
-              onClick={(event) =>
-                menu(event.currentTarget, [
-                  { text: tf("整个文件采用{ours}（ours）…", { ours }), run: () => void conflictTake(pick.path, "ours") },
-                  { text: tf("整个文件采用{theirs}（theirs）…", { theirs }), run: () => void conflictTake(pick.path, "theirs") },
-                ])
-              }
-            >
-              <Icon name="more" />
-            </button>
-          </>
-        ) : pick.area === "unstaged" ? (
-          n > 0 ? (
-            <>
-              <button class="btn" onClick={() => void applyLines("stage", undefined, props.picked)}>
-                {t("暂存所选行")}
-              </button>
-              <button class="btn ghost" onClick={() => void applyLines("discard", undefined, props.picked)}>
-                {t("丢弃所选行…")}
-              </button>
-            </>
-          ) : (
-            <>
-              <button class="btn" onClick={() => void stage([pick.path])}>
-                {t("暂存文件")}
-              </button>
-              <button class="btn ghost" onClick={() => void discard([pick.path])}>
-                {t("丢弃文件…")}
-              </button>
-            </>
-          )
-        ) : n > 0 ? (
-          <button class="btn" onClick={() => void applyLines("unstage", undefined, props.picked)}>
-            {t("取消暂存所选行")}
-          </button>
-        ) : (
-          <button class="btn" onClick={() => void unstage([pick.path])}>
-            {t("取消暂存文件")}
-          </button>
-        )}
-        {/* 同电脑版：搜索、忽略空白、显示整个文件、并排；比表格的在它自己的工具栏里 */}
-        {!conflicted && (!viewed || viewed.text) && (
-          <>
+        {/* 怎么看：搜索、并排、忽略空白、显示整个文件；比表格的在它自己的工具栏里 */}
+        {tools && (
+          <span class="tools">
             <FindToggle find={find} />
+            <SplitToggle split={props.split} toggle={props.toggleSplit} />
             {!viewed && (
               <>
                 <button class={`ib ${diffWs.value ? "on" : ""}`} aria-pressed={diffWs.value} title={t("忽略空白")} onClick={toggleDiffWs}>
@@ -1618,18 +1536,63 @@ function FileDiff(props: {
                 </button>
               </>
             )}
-            <SplitToggle split={props.split} toggle={props.toggleSplit} />
+          </span>
+        )}
+        {tools && (canDiscard || canOpen) && <i class="hsep" />}
+        {(canDiscard || canOpen) && (
+          <span class="tools">
+            {canDiscard && (
+              <button class="ib" title={t("丢弃文件…")} onClick={() => void discard([pick.path])}>
+                <Icon name="undo" />
+              </button>
+            )}
+            {canOpen && (
+              <button class="ib" title={t("在文件页中打开")} onClick={() => openInFiles(repoPath.value, pick.path)}>
+                <Icon name="files" />
+              </button>
+            )}
+          </span>
+        )}
+        {/* 选中了行：对整个文件的操作换成对选中行的 */}
+        {n > 0 ? (
+          <>
+            <span class="npick">{tf("已选中 {count} 行", { count: n })}</span>
+            <button class="btn sm" disabled={!idle || !!blocked} title={blocked} onClick={() => void applyLines(staged ? "unstage" : "stage", undefined, props.picked)}>
+              {staged ? t("取消暂存所选行") : t("暂存所选行")}
+            </button>
+            {!staged && (
+              <button class="btn sm ghost" disabled={!idle || !!blocked} title={blocked} onClick={() => void applyLines("discard", undefined, props.picked)}>
+                {t("丢弃所选行…")}
+              </button>
+            )}
           </>
+        ) : conflicted ? (
+          <>
+            <button class="btn sm pri" disabled={!idle} onClick={() => openMerge(pick.path)}>
+              {t("解决冲突…")}
+            </button>
+            <button class="btn sm" disabled={!idle} onClick={() => void resolve(pick.path)}>
+              {t("标记为已解决")}
+            </button>
+          </>
+        ) : (
+          <button class="btn sm" disabled={!idle} onClick={() => void (staged ? unstage([pick.path]) : stage([pick.path]))}>
+            {staged ? t("取消暂存文件") : t("暂存文件")}
+          </button>
         )}
       </DiffHead>
       {!viewed && face && <FaceBar face={face} />}
-      {!conflicted && !viewed && strip}
+      {!conflicted && !viewed && (
+        <>
+          <FindBar find={find} />
+          {strip}
+          {diffWs.value && now.plain && now.view && <WsNote plain={now.plain} shown={now.view.files} />}
+        </>
+      )}
       {viewed ? (
         <PreviewDiff face={viewed} path={pick.path} split={split} wanted={props.split} toggleSplit={props.toggleSplit} strip={strip} find={find} />
       ) : (
         <div class={`dview ${split ? "split" : ""}`}>
-          {!conflicted && <FindBar find={find} />}
-          {diffWs.value && now.plain && now.view && !conflicted && <WsNote plain={now.plain} shown={now.view.files} />}
           {now.loading && <div class="dnote">{t("正在读取…")}</div>}
           {now.error && <div class="dnote bad">{now.error}</div>}
           {conflicted && <ConflictText path={pick.path} />}
@@ -1639,15 +1602,11 @@ function FileDiff(props: {
               file={file}
               area={pick.area}
               split={split}
-              // 忽略空白时显示的补丁和文件对不上：不能按块、按行操作（同电脑版）
-              actions={
-                diffWs.value
-                  ? undefined
-                  : {
-                      hunk: (action, hunk) => void applyLines(action, hunk, []),
-                      lines: (action, lines) => void applyLines(action, undefined, lines),
-                    }
-              }
+              actions={{
+                hunk: (action, hunk) => void applyLines(action, hunk, []),
+                lines: (action, lines) => void applyLines(action, undefined, lines),
+              }}
+              blocked={blocked}
               onPicked={props.setPicked}
               find={find.marks}
               // 批注：已暂存的那份只在文件没有未暂存的改动时能写（不然行号和工作区对不上，同电脑版）
@@ -1665,27 +1624,30 @@ export function OpBanner() {
   const now = banner.value;
   if (!now) return null;
   const idle = !busy.value;
-  // 合并是提交：说明用提交框里写的，按钮也在那里
-  const merge = now.op === "merge";
+  // 合并是提交：说明用提交框里写的，空着用 git 准备好的
+  const next = async () => {
+    if (now.op !== "merge") return void opContinue();
+    const box = commitBox(repoPath.value);
+    const sent = box.text.value;
+    if ((await opContinue(sent.trim() || undefined)) && box.text.value === sent) box.text.value = "";
+  };
   return (
     <div class="opb">
-      <Icon name="warn" />
+      <Icon name="merge" />
       {now.step && <span class="step">{now.step}</span>}
       <div class="tx">
         {now.text}
         {now.more && <div class="mu">{now.more}</div>}
       </div>
-      {!merge && (
-        <button class="btn pri" disabled={!now.can_go || !idle} onClick={() => void opContinue()}>
-          {now.go}
-        </button>
-      )}
+      <button class="btn sm pri" disabled={!now.can_go || !idle} onClick={() => void next()}>
+        {now.go}
+      </button>
       {now.can_skip && (
-        <button class="btn" disabled={!idle} onClick={() => void opSkip()}>
+        <button class="btn sm ghost" disabled={!idle} onClick={() => void opSkip()}>
           {t("跳过此提交")}
         </button>
       )}
-      <button class="btn" disabled={!idle} onClick={() => void opAbort()}>
+      <button class="btn sm ghost" disabled={!idle} onClick={() => void opAbort()}>
         {t("中止")}
       </button>
     </div>

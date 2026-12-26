@@ -274,9 +274,9 @@ export function PreviewDiff(props: { face: Face; path: string; split: boolean; w
           <span class="sp" />
           <Said text={lines([data.old.note, data.new.note])} />
         </div>
+        <FindBar find={find} />
         {props.strip}
         <div class={`dview ${split ? "split" : ""}`}>
-          <FindBar find={find} />
           <DiffBody file={face.text} split={split} find={find.marks} />
         </div>
       </>

@@ -4,7 +4,7 @@
 
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { file_tree_rows } from "./core/fr_web";
 import { sizeText } from "./filesState";
 import { useVisible } from "./GitFileDiff";
@@ -60,13 +60,14 @@ export function TreeToggle() {
 
 /**
  * 文件清单：平铺时照原来的顺序，按目录时排成树（目录可收起，过滤时全展开）。`render` 画文件那一行，
- * `depth` 平铺时是 null（行里写目录），按目录时是第几层（行里只写名字）。
+ * `depth` 平铺时是 null（行里写目录），按目录时是第几层（行里只写名字）。`scroll`：清单自己滚，至少露出三行。
  */
 export function FileList<T extends { path: string }>(props: {
   items: T[];
   filtering?: boolean;
-  /** 目录行从多远缩进起（本地修改 8，提交详情 4） */
+  /** 目录行从多远缩进起（本地修改 10，提交详情 4） */
   indent?: number;
+  scroll?: boolean;
   render: (item: T, depth: number | null) => ComponentChildren;
 }) {
   const [folded, setFolded] = useState<string[]>([]);
@@ -77,21 +78,32 @@ export function FileList<T extends { path: string }>(props: {
     [paths.join("\n"), tree, folded, props.filtering],
   );
   const toggle = (dir: string) => setFolded((old) => (old.includes(dir) ? old.filter((one) => one !== dir) : [...old, dir]));
-  return (
-    <>
-      {rows.map((row) =>
-        row.kind === "dir" ? (
-          <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${(props.indent ?? 8) + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
-            <Icon name={row.open ? "down" : "right"} class="cv" />
-            <Icon name="folder" class="fo" />
-            <span class="nm">{row.label}</span>
-            <span class="n">{row.files}</span>
-          </div>
-        ) : (
-          props.render(props.items[row.index], tree ? row.depth : null)
-        ),
-      )}
-    </>
+  const list = rows.map((row) =>
+    row.kind === "dir" ? (
+      <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${(props.indent ?? 8) + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
+        <Icon name={row.open ? "down" : "right"} class="cv" />
+        <Icon name={row.open ? "folderOpen" : "folder"} class="fo" />
+        <span class="nm">{row.label}</span>
+        <span class="n">{row.files}</span>
+      </div>
+    ) : (
+      props.render(props.items[row.index], tree ? row.depth : null)
+    ),
+  );
+  // 至少露出几行：外面那一栏照它算自己最矮多高
+  const box = useRef<HTMLDivElement>(null);
+  const least = Math.min(3, rows.length);
+  useLayoutEffect(() => {
+    const outer = box.current?.parentElement;
+    outer?.style.setProperty("--least", String(least));
+    return () => outer?.style.removeProperty("--least");
+  }, [least]);
+  return props.scroll ? (
+    <div class="grows" ref={box}>
+      {list}
+    </div>
+  ) : (
+    <>{list}</>
   );
 }
 

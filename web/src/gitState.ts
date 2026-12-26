@@ -706,8 +706,8 @@ async function plainOf(live: NonNullable<ReturnType<typeof connection>>, ask: Ca
 
 /** 正在做的事（顶栏右边转圈的那一条）。 */
 export const busy = signal<{ label: string; progress: string; op: string; net: boolean } | null>(null);
-/** 有几个小的写（暂存、取消暂存）在路上。 */
-export const pending = signal(0);
+/** 小的写（暂存、取消暂存）在路上的几个，写着各是做什么。 */
+export const writing = signal<string[]>([]);
 
 /** 每个写做完（不论成败）都叫一遍：获取的成败、联网的时刻记在这里（见 gitFetch.ts）。 */
 export const afterWrite: ((op: Operation) => void)[] = [];
@@ -738,7 +738,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
     if (busy.value) return ended({ cancelled: true });
     busy.value = { label, progress: "", op: "", net: false };
   } else {
-    pending.value += 1;
+    writing.value = [...writing.value, label];
   }
   let last: Operation | null = null;
   let failed: string | null = null;
@@ -763,7 +763,7 @@ export async function write(label: string, what: Call, options: WriteOptions = {
     if (err instanceof ApiError) failed = err.message;
   } finally {
     if (options.live) busy.value = null;
-    else pending.value -= 1;
+    else writing.value = writing.value.filter((_, at) => at !== writing.value.indexOf(label));
     // 主机回话前已经把变了的推过来了；没变的（只改了文件内容）也要重读看着的改动
     rtick.value += 1;
   }

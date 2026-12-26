@@ -48,7 +48,7 @@ export function CommitWriter(props: { repo: string; look: WritingLook }) {
   return (
     <span class={`cgen ${look.busy ? "busy" : ""}`}>
       <button class="ib" title={look.tip} disabled={!look.usable} onClick={() => void writeMessage(props.repo)}>
-        {look.busy ? <span class="spin" /> : <Icon name="spark" />}
+        {look.busy ? <i class="spin sm" /> : <Icon name="sparkles" />}
       </button>
       <Popup
         up

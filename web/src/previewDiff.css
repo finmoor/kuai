@@ -10,7 +10,7 @@
 .pd-bar .ib svg { width: 14px; height: 14px; }
 .pd-bar + .dview, .dcard > .sg, .dcard > .pd-two, .dcard > .pv { border-top: 1px solid var(--line); }
 .dcard > .sg, .pd-two > .sg, .dcard > .pv { background: var(--bg); }
-.dcard > .dfind { position: static; flex: none; height: 34px; border-top: 1px solid var(--line); }
+.dcard > .dfind { position: static; flex: none; height: 34px; }
 .pd-none { flex: 1; display: grid; place-items: center; color: var(--mute); font-size: calc(13px * var(--k)); }
 .pd-bad { display: flex; align-items: center; gap: 10px; }
 

@@ -1,10 +1,10 @@
-// Git 页的外壳：左栏（仓库、本地修改和所有提交、分支树、远程、标签、贮藏）、主区的顶栏（分支、获取、
-// 拉取、推送、贮藏），下面是本地修改或提交历史。布局照桌面端。
+// Git 页的外壳：左栏（几个去处、分支树、远程、标签、贮藏、子模块）、主区的顶栏（分支、获取、拉取、推送、贮藏），
+// 下面是本地修改或提交历史。布局照电脑版。
 import type { ComponentChildren } from "preact";
 import { signal } from "@preact/signals";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { hint, useKey } from "./keys";
-import { ChangesPane, OpBanner } from "./GitChanges";
+import { ChangesPane, editAuthor, OpBanner } from "./GitChanges";
 import { ActivityDialog } from "./ActivityDialog";
 import { OutputPanel } from "./GitOutput";
 import { NotesChip } from "./gitNotes";
@@ -24,14 +24,15 @@ import { customItems } from "./gitCustom";
 import { commandItems } from "./pluginCommands";
 import { entered, findSubrepos, hasTreesItem, leaveChild, newTreeAsk, openSubmodule, subrepos, treeHolding, updateSubmodules, worktrees } from "./gitTrees";
 // 待推送的提交、拆分时把改动放回工作区：在 Git 页一直看着
-import "./gitCurate";
+import { openCurate } from "./gitCurate";
 import { MergePane } from "./MergePane";
-import { patchItems } from "./gitPatch";
+import { applyFromClipboard, patchItems, pickPatchFile } from "./gitPatch";
 import { PatchDialog } from "./PatchDialog";
 import { FixupDialog } from "./FixupDialog";
 import { Icon } from "./icons";
-import { DetailsButton, DetailsCard } from "./RepoDetails";
+import { DetailsCard, detailsOpen } from "./RepoDetails";
 import { autoFetching, fetchBrief, useFetchClock } from "./gitFetch";
+import { startDefault } from "./termMenu";
 import { t, tf } from "./i18n";
 import {
   busy,
@@ -54,6 +55,7 @@ import {
   repos,
   selected,
   current,
+  writing,
   type Branch,
   type Node,
   type RefsView,
@@ -89,6 +91,7 @@ import {
   forcePush,
   merge,
   newBranch,
+  newTag,
   pull,
   pullAutostash,
   push,
@@ -230,9 +233,9 @@ function multiMenu(kind: "branch" | "tag", name: string): MenuEntry[] | null {
   ];
 }
 
-// ---------- 左栏选中的一行（同电脑版 sidebar.selected）：底部操作条、上下键跟着它 ----------
+// ---------- 左栏选中的一行（同电脑版 sidebar.selected）：上下键跟着它 ----------
 
-/** `b:` 本地分支、`rb:` 远程分支、`t:` 标签、`s:` 贮藏、`m:` 子模块、`f:` 目录、`r:` 远程；按仓库记 */
+/** `b:` 本地分支、`rb:` 远程分支、`t:` 标签、`s:` 贮藏、`m:` 子模块、`f:` 目录、`r:` 远程、`+` 添加远程；按仓库记 */
 const sideSel = signal<{ repo: string; key: string } | null>(null);
 
 function selectSide(repo: string, key: string): void {
@@ -249,14 +252,15 @@ function sideAttrs(key: string, chosen: string | null, extra?: { fold?: boolean;
   };
 }
 
-/** 左栏的按键（同电脑版 sidebar_key）：↑↓ 换选中的行（跳过分组标题，目录只选中，别的等于单击），回车等于双击，←→ 收起、展开目录。 */
+/** 左栏的按键（同电脑版 sidebar_key）：↑↓ 换选中的行（跳过分组标题；目录、「添加远程」只选中，别的等于单击），回车等于双击，
+ *  ←→ 收起、展开目录。 */
 function sideKey(event: KeyboardEvent, repo: string): void {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const box = event.currentTarget as HTMLElement;
   const target = event.target as HTMLElement;
   if (target.closest("input, textarea")) return;
   const rows = [...box.querySelectorAll<HTMLElement>(".nr, .tr[data-side]")];
-  const here = target.closest<HTMLElement>(".nr, .tr[data-side], .gh2");
+  const here = target.closest<HTMLElement>(".nr, .tr[data-side], .sec");
   const at = here ? rows.indexOf(here) : rows.findIndex((row) => row.getAttribute("aria-selected"));
   const row = rows[at];
   switch (event.key) {
@@ -265,20 +269,21 @@ function sideKey(event: KeyboardEvent, repo: string): void {
       event.preventDefault();
       // 焦点在分组标题上：从它后面（前面）的第一行算起
       let next: HTMLElement | undefined;
-      if (here?.classList.contains("gh2")) {
+      if (here?.classList.contains("sec")) {
         const after = rows.filter((one) => here.compareDocumentPosition(one) & Node.DOCUMENT_POSITION_FOLLOWING);
         next = event.key === "ArrowDown" ? after[0] : rows[rows.length - after.length - 1];
       } else next = rows[at < 0 ? 0 : at + (event.key === "ArrowDown" ? 1 : -1)];
       if (!next) return;
       next.focus();
       next.scrollIntoView({ block: "nearest" });
-      if (next.dataset.fold) selectSide(repo, next.dataset.side!);
+      if (next.dataset.fold || next.dataset.side === "+") selectSide(repo, next.dataset.side!);
       else next.click();
       return;
     }
     case "Enter":
-      if (!row) return;
+      if (!row && !here) return;
       event.preventDefault();
+      if (!row) return here!.click();
       if (row.dataset.enter === "dbl") row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
       else row.click();
       return;
@@ -290,70 +295,6 @@ function sideKey(event: KeyboardEvent, repo: string): void {
       }
       return;
   }
-}
-
-/** 本地分支按名字找（目录树里）。 */
-function findBranch(nodes: Node[], name: string): Branch | undefined {
-  for (const node of nodes) {
-    if (node.branch?.name === name) return node.branch;
-    const got = node.children && findBranch(node.children, name);
-    if (got) return got;
-  }
-  return undefined;
-}
-
-/** 左栏底部：选中非当前的本地分支、贮藏时，写全名和常用的几个操作（同电脑版 render_side_actions）。 */
-function SideActions(props: { chosen: string | null }) {
-  const view = refs.value;
-  const key = props.chosen;
-  if (!view || !key || sideMulti.value) return null;
-  const idle = !busy.value;
-  let kind: string;
-  let name: string;
-  let buttons: ComponentChildren;
-  if (key.startsWith("b:")) {
-    const branch = findBranch(view.branches, key.slice(2));
-    if (!branch || branch.current) return null;
-    kind = t("分支");
-    name = branch.name;
-    buttons = (
-      <>
-        <button class="btn" disabled={!idle} title={t("git checkout（也可双击此行）")} onClick={() => void checkoutBranch(branch.name)}>
-          {t("切换")}
-        </button>
-        <button class="btn" disabled={!idle} title={t("git branch -d")} onClick={() => void deleteBranch(branch)}>
-          {t("删除…")}
-        </button>
-      </>
-    );
-  } else if (key.startsWith("s:")) {
-    const stash = view.stashes.find((one) => one.selector === key.slice(2));
-    if (!stash) return null;
-    kind = t("贮藏");
-    name = stash.title;
-    buttons = (
-      <>
-        <button class="btn" disabled={!idle} title={t("git stash apply：恢复改动并保留贮藏")} onClick={() => void stashApply(stash)}>
-          {t("应用")}
-        </button>
-        <button class="btn" disabled={!idle} title={t("git stash pop：恢复改动并删除此贮藏")} onClick={() => void stashPop(stash)}>
-          {t("弹出")}
-        </button>
-        <button class="btn" disabled={!idle} title={t("git stash drop：不恢复改动")} onClick={() => void stashDrop(stash)}>
-          {t("删除…")}
-        </button>
-      </>
-    );
-  } else return null;
-  return (
-    <div class="gacts">
-      <div class="gact-h">
-        <span class="k">{kind}</span>
-        <span class="v">{name}</span>
-      </div>
-      <div class="gact-b">{buttons}</div>
-    </div>
-  );
 }
 
 /** 左栏里看得见的本地分支，按显示的顺序（Shift 连选用）。 */
@@ -543,19 +484,12 @@ function useFold(): [(key: string) => boolean, (key: string) => void] {
   ];
 }
 
-/** 行尾的领先、落后（同电脑版：中间空一格；当前分支蓝色，别的次要色）。 */
-function Tracking(props: { ahead?: number; behind?: number; current?: boolean }) {
-  const parts = [props.ahead ? `↑${props.ahead}` : "", props.behind ? `↓${props.behind}` : ""].filter(Boolean);
-  if (parts.length === 0) return null;
-  return <span class={`ab ${props.current ? "now" : ""}`}>{parts.join(" ")}</span>;
-}
-
 /** 在提交列表里藏起来的、单独看的引用：行尾标一下（同电脑版 mark）。 */
 function RefMarks(props: { hidden: boolean; only: boolean }) {
   return (
     <>
-      {props.hidden && <Icon name="eyeOff" class="rmk" />}
-      {props.only && <Icon name="listFilter" class="rmk only" />}
+      {props.hidden && <Icon name="eyeOff" />}
+      {props.only && <Icon name="listFilter" />}
     </>
   );
 }
@@ -574,13 +508,13 @@ function HeldMark(props: { branch: string }) {
   if (!tree) return null;
   const tip = tree.main ? t("已在主工作树中检出") : tf("已在工作树 {name} 中检出", { name: tree.name });
   return (
-    <span class="held" title={tip}>
-      <Icon name="layers" />
+    <span title={tip}>
+      <Icon name="folderGit" />
     </span>
   );
 }
 
-/** 「分支」一组：置顶的在最上面（完整名字，不进目录树），隔一条线，其余的照树列（同电脑版）。 */
+/** 「分支」一组：置顶的在最上面（完整名字，不进目录树），其余的照树列（同电脑版）。 */
 function PinnedBranches(props: {
   view: RefsView;
   repo: string;
@@ -617,7 +551,6 @@ function PinnedBranches(props: {
   return (
     <>
       <Tree {...tree} nodes={top} pinned />
-      {rest.length > 0 && <div class="tsep" />}
       <Tree {...tree} nodes={rest} />
     </>
   );
@@ -635,6 +568,8 @@ function Tree(props: {
   chosen: string | null;
   /** 这几行是置顶的（行尾画图钉） */
   pinned?: boolean;
+  /** 分支很多的远程：目录先收着，展开的才记 */
+  lazy?: boolean;
 }) {
   const { nodes, depth, scope, remote, shut, toggle, chosen } = props;
   return (
@@ -643,8 +578,9 @@ function Tree(props: {
         const branch = node.branch;
         if (!branch) {
           const key = `${scope}:${node.full}`;
-          // 远程下面的目录默认收着（往往很多）；过滤时都展开
-          const closed = !props.filtering && (remote ? !shut(`open:${key}`) : shut(key));
+          const fold = props.lazy ? `open:${key}` : key;
+          // 过滤时都展开
+          const closed = !props.filtering && shut(fold) !== !!props.lazy;
           return (
             <div key={key}>
               <button
@@ -653,7 +589,7 @@ function Tree(props: {
                 style={{ paddingLeft: `${10 + depth * 16}px` }}
                 onClick={() => {
                   selectSide(props.repo, `f:${key}`);
-                  toggle(remote ? `open:${key}` : key);
+                  toggle(fold);
                 }}
               >
                 <Icon name={closed ? "right" : "down"} class="cv" />
@@ -672,7 +608,7 @@ function Tree(props: {
         return (
           <button
             key={branch.name}
-            class={`tr ${branch.current ? "now" : ""} ${branch.current && dropOver.value ? "gdrop" : ""} ${picked ? "multi" : ""} ${look.hidden ? "hid" : ""} ${branch.gone ? "gone" : ""}`}
+            class={`tr ${remote ? "far" : ""} ${branch.current ? "now" : ""} ${branch.current && dropOver.value ? "gdrop" : ""} ${picked ? "multi" : ""} ${look.hidden ? "hid" : ""} ${branch.gone ? "gone" : ""}`}
             data-branch={remote ? undefined : branch.name}
             {...sideAttrs(side, chosen, { dbl: true })}
             draggable={!branch.current}
@@ -694,18 +630,24 @@ function Tree(props: {
               menu(event, multi || items());
             }}
           >
-            <Icon name={branch.current ? "check" : "branch"} class={branch.current ? "c-cur" : remote ? "c-rm" : "c-br"} />
             <span class="nm">{node.name}</span>
-            {!remote && branch.gone && (
-              <span class="rmk" title={t("上游分支已删除")}>
-                <Icon name="cloudOff" />
+            {remote ? (
+              <span class="tl">
+                <SideMark branch={branch.name} remote />
+                <RefMarks {...look} />
+              </span>
+            ) : (
+              <span class="tl">
+                {props.pinned && <Icon name="pin" />}
+                <RefMarks {...look} />
+                <HeldMark branch={branch.name} />
+                <SideMark branch={branch.name} remote={false} />
+                {!!branch.ahead && <span>↑{branch.ahead}</span>}
+                {!!branch.behind && <span>↓{branch.behind}</span>}
+                {branch.gone && <span title={t("上游分支已删除")}>{t("已删除")}</span>}
+                {branch.current && <Icon name="check" />}
               </span>
             )}
-            {!remote && <HeldMark branch={branch.name} />}
-            <SideMark branch={branch.name} remote={remote} />
-            {!remote && <Tracking ahead={branch.ahead} behind={branch.behind} current={branch.current} />}
-            {props.pinned && <Icon name="pin" class="rmk" />}
-            <RefMarks {...look} />
             <span
               class="dots"
               role="button"
@@ -724,7 +666,11 @@ function Tree(props: {
   );
 }
 
-/** 左栏的一组（同电脑版的分组标题）：过滤时都展开，清掉过滤回到原来的开合。 */
+/** 一个远程的分支多于这么多：下面的目录先收着，不一下子画出几千行 */
+const LAZY_REMOTE = 300;
+
+/** 左栏的一组（同电脑版 render_side_head）：箭头在字后面，收起时才写有几个，悬停出清理、新建。过滤时都展开，清掉过滤
+ *  回到原来的开合。 */
 function Section(props: {
   id: string;
   title: string;
@@ -735,25 +681,42 @@ function Section(props: {
   children: ComponentChildren;
   /** 标题的右键菜单 */
   menu?: () => MenuEntry[];
-  /** 标题行尾的小按钮 */
-  extra?: ComponentChildren;
+  /** 行尾的小按钮 */
+  acts?: { icon: string; title: string; run: () => void }[];
 }) {
   const closed = !props.filtering && props.shut(props.id);
   const items = props.menu;
   return (
     <>
-      <button
-        class="gh2"
+      <div
+        class="sec"
+        role="button"
+        tabIndex={0}
+        aria-expanded={!closed}
         data-sect={props.id}
         onClick={() => !props.filtering && props.toggle(props.id)}
         onContextMenu={items ? (event) => menu(event, items()) : undefined}
       >
-        <span class="ght">{props.title}</span>
-        <span class="n">{props.count}</span>
+        <span class="nm">{props.title}</span>
+        {closed && props.count > 0 && <em>{props.count}</em>}
         <Icon name={closed ? "right" : "down"} class={closed ? "" : "rcv"} />
         <span class="sp" />
-        {props.extra}
-      </button>
+        <span class="acts">
+          {props.acts?.map((act) => (
+            <button
+              key={act.icon}
+              class="ib"
+              title={act.title}
+              onClick={(event) => {
+                event.stopPropagation();
+                act.run();
+              }}
+            >
+              <Icon name={act.icon} />
+            </button>
+          ))}
+        </span>
+      </div>
       {!closed && props.children}
     </>
   );
@@ -807,9 +770,11 @@ function TagTree(props: { nodes: Node[]; depth: number; repo: string; shut: (key
               menu(event, multi || tagMenu(tag));
             }}
           >
-            <Icon name="tag" class="c-tag" />
+            <Icon name="tag" />
             <span class="nm">{node.name}</span>
-            <RefMarks {...look} />
+            <span class="tl">
+              <RefMarks {...look} />
+            </span>
           </button>
         );
       })}
@@ -847,10 +812,8 @@ export function GitSide(props: { at: GitRoute }) {
   const now = head.value;
   const filtering = refsFilter.value.trim() !== "";
   const chosen = path && at.view === "log" && sideSel.value?.repo === path ? sideSel.value.key : null;
-  // 底部操作条出来后列表变矮：选中的行别被它挡住
-  useEffect(() => {
-    if (chosen) document.querySelector(".gside [aria-selected]")?.scrollIntoView({ block: "nearest" });
-  }, [chosen]);
+  // 过滤时：有贮藏、子模块的仓库照样列这两组
+  const all = useMemo(() => (filtering && current() ? (JSON.parse(current()!.refs("")) as RefsView) : view), [filtering, view]);
   const subs = path && !from ? (subrepos.value[path]?.repos.length ?? 0) : 0;
   // 同电脑版：有工作树记录就有这一项，数字只数目录还在的（0 不写）
   const treesItem = !!(path && view && hasTreesItem(path));
@@ -887,9 +850,9 @@ export function GitSide(props: { at: GitRoute }) {
         {path && (
           <div class="gnav">
             <button class={navOn(!!at.repo && at.view === "changes")} onClick={() => go(gitUrl(path, "/changes"))}>
-              <Icon name="fileDiff" />
+              <Icon name="pencil" />
               <span class="nt">{t("本地修改")}</span>
-              {now?.ready && path === repoPath.value && now.changes > 0 && <span class="n">{now.changes}</span>}
+              {now?.ready && path === repoPath.value && ((changes.value?.conflicted ?? 0) > 0 ? <span class="n w">{t("冲突")}</span> : now.changes > 0 && <span class="n">{now.changes}</span>)}
             </button>
             <button
               class={navOn(!!at.repo && !chosen && (at.view === "log" || at.view === "file" || at.view === "blame" || at.view === "curate"))}
@@ -902,23 +865,9 @@ export function GitSide(props: { at: GitRoute }) {
               <span class="nt">{t("所有提交")}</span>
             </button>
             <button class={navOn(!!at.repo && at.view === "compare")} onClick={() => go(gitUrl(path, "/compare"))}>
-              <Icon name="compare" />
+              <Icon name="arrowLR" />
               <span class="nt">{t("比较")}</span>
             </button>
-            {subs > 0 && (
-              <button class={navOn(!!at.repo && at.view === "subrepos")} onClick={() => go(gitUrl(path, "/subrepos"))}>
-                <Icon name="folderTree" />
-                <span class="nt">{t("子仓库")}</span>
-                <span class="n">{subs}</span>
-              </button>
-            )}
-            {treesItem && (
-              <button class={navOn(!!at.repo && at.view === "worktrees")} onClick={() => go(gitUrl(path, "/worktrees"))}>
-                <Icon name="layers" />
-                <span class="nt">{t("工作树")}</span>
-                {trees > 0 && <span class="n">{trees}</span>}
-              </button>
-            )}
             {spot.value?.page && (
               <button class={navOn(!!at.repo && at.view === "requests")} onClick={() => go(requestUrl(path))}>
                 <Icon name="pr" />
@@ -926,8 +875,22 @@ export function GitSide(props: { at: GitRoute }) {
                 {forges()?.blocked() ? <Icon name="triangleAlert" class="px-off" /> : opened !== "" && opened !== "0" && <span class="n">{opened}</span>}
               </button>
             )}
+            {subs > 0 && (
+              <button class={navOn(!!at.repo && at.view === "subrepos")} onClick={() => go(gitUrl(path, "/subrepos"))}>
+                <Icon name="layers" />
+                <span class="nt">{t("子仓库")}</span>
+                <span class="n">{subs}</span>
+              </button>
+            )}
+            {treesItem && (
+              <button class={navOn(!!at.repo && at.view === "worktrees")} onClick={() => go(gitUrl(path, "/worktrees"))}>
+                <Icon name="folderGit" />
+                <span class="nt">{t("工作树")}</span>
+                {trees > 0 && <span class="n">{trees}</span>}
+              </button>
+            )}
             <button class={navOn(!!at.repo && at.view === "recover")} onClick={() => go(gitUrl(path, "/recover"))}>
-              <Icon name="archiveRestore" />
+              <Icon name="fileClock" />
               <span class="nt">{t("找回提交")}</span>
             </button>
           </div>
@@ -935,7 +898,7 @@ export function GitSide(props: { at: GitRoute }) {
         {path && view && path === repoPath.value && (
           <div class="gfw">
             <label class="gfilter">
-              <Icon name="search" />
+              <Icon name="listFilter" />
               <input
                 type="text"
                 placeholder={t("过滤分支、标签…")}
@@ -971,29 +934,16 @@ export function GitSide(props: { at: GitRoute }) {
                   { text: t("新建分支…"), run: newBranchHere },
                   { text: t("清理上游已删除的分支…"), disabled: goneBranches().length === 0, run: () => void sweepGone() },
                 ]}
-                extra={
-                  // 同电脑版：上游没了的本地分支有几个，点了清理
-                  goneBranches().length > 0 && (
-                    <span
-                      class="sweep"
-                      role="button"
-                      title={tf("清理 {n} 个上游已删除的分支…", { n: goneBranches().length })}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void sweepGone();
-                      }}
-                    >
-                      <Icon name="brushCleaning" />
-                      {tf("清理 {n}", { n: goneBranches().length })}
-                    </span>
-                  )
-                }
+                acts={[
+                  ...(goneBranches().length > 0
+                    ? [{ icon: "brushCleaning", title: tf("清理 {n} 个上游已删除的分支…", { n: goneBranches().length }), run: () => void sweepGone() }]
+                    : []),
+                  { icon: "plus", title: t("新建分支…"), run: newBranchHere },
+                ]}
               >
                 <PinnedBranches view={view} repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} />
               </Section>
-              {/* 没有远程也列这一组：右键可以添加（同电脑版） */}
-              {(view.remotes.length > 0 || !filtering) && (
-                <Section
+              <Section
                   id="remotes"
                   title={t("远程|分组")}
                   count={view.remote_count}
@@ -1004,7 +954,14 @@ export function GitSide(props: { at: GitRoute }) {
                     { text: t("添加远程…"), run: () => void addRemote() },
                     { text: t("获取全部远程"), run: () => fetch() },
                   ]}
+                  acts={[{ icon: "plus", title: t("添加远程…"), run: () => void addRemote() }]}
                 >
+                  {view.remotes.length === 0 && !filtering && (
+                    <button class="tr" {...sideAttrs("+", chosen)} onClick={() => void addRemote()}>
+                      <Icon name="plus" />
+                      <span class="nm">{t("添加远程…")}</span>
+                    </button>
+                  )}
                   {view.remotes.map((remote) => {
                     const key = `r:${remote.name}`;
                     const closed = !filtering && shut(key);
@@ -1024,24 +981,28 @@ export function GitSide(props: { at: GitRoute }) {
                           }}
                         >
                           <Icon name={closed ? "right" : "down"} class="cv" />
-                          <Icon name="cloud" class="c-rm" />
                           <span class="nm">{remote.name}</span>
                           {closed && <span class="n">{remote.count}</span>}
                         </button>
                         {!closed && (
-                          <Tree nodes={remote.children} depth={1} scope={key} remote repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} />
+                          <Tree nodes={remote.children} depth={1} scope={key} remote lazy={remote.count > LAZY_REMOTE} repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} />
                         )}
                       </div>
                     );
                   })}
-                </Section>
-              )}
-              {view.tag_total > 0 && (
-                <Section id="tags" title={t("标签|分组")} count={filtering ? view.tags.length : view.tag_total} shut={shut} toggle={toggle} filtering={filtering}>
-                  <TagTree nodes={view.tag_tree} depth={0} repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} order={tagNames} />
-                </Section>
-              )}
-              {view.stashes.length > 0 && (
+              </Section>
+              <Section
+                id="tags"
+                title={t("标签|分组")}
+                count={filtering ? view.tags.length : view.tag_total}
+                shut={shut}
+                toggle={toggle}
+                filtering={filtering}
+                acts={[{ icon: "plus", title: t("新建标签…"), run: () => now?.head && void newTag(now.head, "") }]}
+              >
+                <TagTree nodes={view.tag_tree} depth={0} repo={path} shut={shut} toggle={toggle} filtering={filtering} chosen={chosen} order={tagNames} />
+              </Section>
+              {all!.stashes.length > 0 && (
                 <Section id="stashes" title={t("贮藏|分组")} count={view.stashes.length} shut={shut} toggle={toggle} filtering={filtering}>
                   {view.stashes.map((stash) => (
                     <button
@@ -1060,7 +1021,7 @@ export function GitSide(props: { at: GitRoute }) {
                         menu(event, stashMenu(stash));
                       }}
                     >
-                      <Icon name="archive" class="c-st" />
+                      <Icon name="stash" />
                       <span class="nm">{stash.title}</span>
                       <span
                         class="dots"
@@ -1077,7 +1038,7 @@ export function GitSide(props: { at: GitRoute }) {
                   ))}
                 </Section>
               )}
-              {view.submodules.length > 0 && (
+              {all!.submodules.length > 0 && (
                 <Section
                   id="submodules"
                   title={t("子模块|分组")}
@@ -1132,68 +1093,70 @@ export function GitSide(props: { at: GitRoute }) {
           )}
         </div>
       </div>
-      {path && path === repoPath.value && <SideActions chosen={chosen} />}
     </div>
   );
 }
 
 // ---------- 顶栏 ----------
 
-/** 顶栏上的分体按钮（同电脑版 head.rs render_act）：左边直接做，右边 20 宽的小箭头弹出几种做法，整块右键也弹；
- *  正在做这一项时图标换成转圈、写「正在…」，点了看输出，联网的能取消。 */
+/** 写操作做了这么久才把按钮换成「正在…」：一闪而过的不换（同电脑版 BUSY_AFTER） */
+const BUSY_AFTER = 250;
+
+/** 顶栏该写着的那件事：做了一会儿还没完的写操作。 */
+function useDoing(): { label: string; progress: string; op: string; net: boolean } | null {
+  const now = busy.value ?? (writing.value.length > 0 ? { label: writing.value[0], progress: "", op: "", net: false } : null);
+  const on = !!now;
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!on) return;
+    const timer = window.setTimeout(() => setLate(true), BUSY_AFTER);
+    return () => {
+      window.clearTimeout(timer);
+      setLate(false);
+    };
+  }, [on]);
+  return late ? now : null;
+}
+
+/** 顶栏上的分体按钮（同电脑版 head.rs render_act）：左边直接做，右边的小箭头弹出几种做法，整块右键也弹。 */
 function Split(props: {
   icon: string;
   text: string;
-  count?: string;
+  /** 待拉取、待推送几个 */
+  num?: number;
   enabled: boolean;
-  /** 正在做这一项 */
-  running: boolean;
   /** 只留图标（顶栏右边窄于 760） */
   bare: boolean;
   /** 提示：第一行、第二行 */
   tip: [string, string];
   /** 图标上的点：过期、从未获取是黄的，失败是红的 */
   dot?: "stale" | "failed";
-  /** 后台在做（自动获取）：转圈，不写字 */
+  /** 后台在自动获取 */
   spin?: boolean;
-  /** 能弹菜单（没在做别的写操作） */
-  idle: boolean;
   onClick: () => void;
-  onOutput: () => void;
   menu: () => MenuEntry[];
 }) {
-  const doing = busy.value;
-  const cancel = props.running && !!doing?.net && !!doing.op;
-  const text = props.running ? tf("正在{op}…", { op: props.text }) : props.text;
-  const tip = props.running
-    ? [doing?.progress ? tf("正在{op}：{progress}", { op: props.text, progress: doing.progress }) : text, t("查看完整输出")]
-    : props.bare
-      ? [props.tip[0] ? `${props.text}（${props.tip[0]}）` : props.text, props.tip[1]]
-      : props.tip;
+  const tip = props.bare ? [props.tip[0] ? `${props.text}（${props.tip[0]}）` : props.text, props.tip[1]] : props.tip;
   return (
-    <span class="tb2" onContextMenu={props.idle ? (event) => menu(event, props.menu(), { min: 0 }) : undefined}>
+    <span class="tb2" onContextMenu={(event) => menu(event, props.menu())}>
       <button
         class="tbm"
-        disabled={!props.enabled && !props.running}
+        aria-label={props.text}
+        disabled={!props.enabled}
         title={tip.filter(Boolean).join("\n") || undefined}
-        onClick={props.running ? props.onOutput : props.onClick}
+        // 刚开始做、按钮还没换掉的那一会儿再点不算
+        onClick={() => !busy.value && props.onClick()}
       >
         <span class="tbi">
-          {props.running || props.spin ? <i class="spin" /> : <Icon name={props.icon} />}
-          {!props.running && props.dot && <i class={`tdot ${props.dot}`} />}
+          {props.spin ? <i class="spin sm" /> : <Icon name={props.icon} />}
+          {props.dot && <i class={`tdot ${props.dot}`} />}
         </span>
-        {(!props.bare || props.running) && <span class="lb">{text}</span>}
-        {props.count && !props.running && <span class="n">{props.count}</span>}
+        {!props.bare && <span>{props.text}</span>}
+        {!!props.num && <b>{props.num}</b>}
       </button>
-      {cancel ? (
-        <button class="cv" title={t("取消")} onClick={cancelBusy}>
-          <Icon name="x" />
-        </button>
-      ) : props.running ? null : (
-        <button class="cv" disabled={!props.idle} onClick={(event) => menu(event.currentTarget, props.menu(), { end: true })}>
-          <Icon name="down" />
-        </button>
-      )}
+      <button class="cv" aria-label={t("更多")} onClick={(event) => menu(event.currentTarget, props.menu(), { end: true })}>
+        <Icon name="down" />
+      </button>
     </span>
   );
 }
@@ -1252,41 +1215,41 @@ function BranchPicker(props: { onAll: () => void; onNew: () => void }) {
   };
   return (
     <button
-      class={`brb ${dropOver.value ? "gdrop" : ""}`}
+      class={`brb ${dropOver.value ? "gdrop" : ""} ${now?.ready && !now.branch && now.head ? "loose" : ""}`}
       title={now?.upstream && onBranch ? `${label} → ${now.upstream}` : label}
       onClick={open}
       {...dropTarget}
     >
-      <Icon name="branch" class={onBranch ? "on" : ""} />
+      <Icon name="gitBranch" />
       <span class="nm">{label}</span>
       <Icon name="down" class="cv" />
     </button>
   );
 }
 
+/** 顶栏（同电脑版 head.rs）：左边分支，紧挨着获取、拉取、推送、贮藏，最右新建会话和「⋯」。做着写操作时四个按钮换成
+ *  「正在…」和取消（只有联网的那一步能取消），点它看完整输出。 */
 function GitHead(props: { path: string; back: string; changes: boolean }) {
+  const { path } = props;
   const now = head.value;
   // 不是仓库的目录没有分支
-  const plain = isPlain(props.path);
-  const doing = busy.value;
+  const plain = isPlain(path);
+  const doing = useDoing();
   const stashes = refs.value?.stashes ?? [];
-  const off = !now?.ready || !!doing;
+  // 读状态失败时主区是带「重试」的说明，顶栏的操作也先停用
+  const ready = !!now?.ready && !repoError.value;
+  const off = !ready || !!busy.value;
   // 工具栏的键（同电脑版，默认同 Fork）：Ctrl+1、Ctrl+2、Ctrl+0 换页，获取、拉取、推送、贮藏、新建分支
-  useKey("page.changes", () => go(gitUrl(props.path, "/changes")));
-  useKey("page.history", () => go(gitUrl(props.path, "/log")));
-  useKey("page.head", () => (now?.head ? go(gitUrl(props.path, `/commit/${now.head}`)) : false));
+  useKey("page.changes", () => go(gitUrl(path, "/changes")));
+  useKey("page.history", () => go(gitUrl(path, "/log")));
+  useKey("page.head", () => (now?.head ? go(gitUrl(path, `/commit/${now.head}`)) : false));
   useKey("git.fetch", () => (off ? false : fetch()));
   useKey("git.pull", () => (off ? false : void pull()));
   useKey("git.push", () => (off ? false : void push()));
   useKey("git.stash", () => (off ? false : void stashPush()));
   useKey("git.branch", () => (off ? false : newBranchHere()));
-  const ahead = now?.ahead ? `↑${now.ahead}` : "";
-  const behind = now?.behind ? `↓${now.behind}` : "";
   const hasChanges = (now?.changes ?? 0) > 0;
-  const running = (label: string) => doing?.label === label;
-  // 四个按钮自己显示进度的写操作；别的写操作用胶囊
-  const ownOp = !!doing && [t("获取"), t("拉取"), t("推送"), t("贮藏"), t("弹出贮藏")].includes(doing.label);
-  const toggleOutput = () => (outputOpen.value = outputOpen.value ? null : { repo: props.path });
+  const toggleOutput = () => (outputOpen.value = outputOpen.value ? null : { repo: path });
   // 顶栏右边窄于 760 时四个按钮只留图标（同电脑版 LABELS_MIN），窄于 480 时合并请求的小牌也只留图标
   const bar = useRef<HTMLDivElement>(null);
   const [bare, setBare] = useState(false);
@@ -1304,11 +1267,123 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
   }, []);
 
   useFetchClock();
-  const brief = fetchBrief(props.path);
-  // 子仓库、工作树不在仓库列表里：不能改显示名
-  const sub = !repos.value.some((one) => one.path === props.path);
+  const brief = fetchBrief(path);
   // F5：重读仓库（同电脑版「刷新」）
   useKey("refresh", () => refreshRepo());
+  const newSession = () => go(`/new?dir=${encodeURIComponent(path)}`);
+  const fetchMenu = (): MenuEntry[] => [
+    { text: t("获取全部远程"), run: () => fetch() },
+    { text: t("获取，并清理远程已删除的分支（--prune）"), run: () => fetch({ prune: true }) },
+    // 当前分支的上游、选一个远程（只有一个远程时和「获取全部」一样，不列）
+    upstreamRemote()
+      ? { text: tf("获取当前分支的上游（{remote}）", { remote: upstreamRemote()! }), run: () => fetch({ remote: upstreamRemote()! }) }
+      : { text: t("获取当前分支的上游"), disabled: true },
+    ...((refs.value?.remotes.length ?? 0) > 1
+      ? [{ sep: true } as MenuEntry, ...refs.value!.remotes.map((one) => ({ text: tf("从 {remote} 获取", { remote: one.name }), run: () => fetch({ remote: one.name }) }))]
+      : []),
+  ];
+  const pullMenu = (): MenuEntry[] => [
+    { text: t("拉取"), run: () => void pull() },
+    { text: t("拉取并变基（--rebase）"), run: () => void pull("rebase") },
+    { text: t("仅快进（--ff-only）"), run: () => void pull("ff_only") },
+    { sep: true },
+    { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
+  ];
+  const pushMenu = (): MenuEntry[] => [
+    { text: t("推送"), run: () => void push() },
+    { text: t("推送并设置上游…"), run: pushSetUpstream },
+    { text: t("强制推送（--force-with-lease）…"), run: () => void forcePush() },
+    { sep: true },
+    { text: t("推送所有标签（--tags）"), run: () => void pushTags() },
+    { sep: true },
+    {
+      text: t("查看上次推送的输出"),
+      disabled: !lastPush(path),
+      run: () => (outputOpen.value = { repo: path, op: lastPush(path)! }),
+    },
+  ];
+  const stashesMenu = (): MenuEntry[] => [
+    { text: t("贮藏…"), disabled: !hasChanges, run: () => void stashPush() },
+    // 按暂存状态贮藏；没有已暂存的改动时和普通贮藏一样，不列
+    ...((changes.value?.staged_total ?? 0) > 0
+      ? [
+          {
+            text: t("仅贮藏已暂存的改动…"),
+            disabled: !stagedStashOk(),
+            trail: stagedStashOk() ? undefined : t("需要 git 2.35"),
+            run: () => void stashMode("staged"),
+          } as MenuEntry,
+          { text: t("贮藏并保留已暂存改动…"), run: () => void stashMode("keep_index") } as MenuEntry,
+        ]
+      : []),
+    ...(stashes.length > 0 ? [{ text: t("弹出最近的贮藏…"), run: () => void stashPop(stashes[0], true) } as MenuEntry] : []),
+  ];
+  /** 「⋯」（同电脑版 head_menu）：刷新、详情，在别处打开，补丁、整理、清理、作者，活动、新窗口、路径、改名 */
+  const moreMenu = (): MenuEntry[] => {
+    const count = runningIn(path);
+    const web = webMenu().slice(1);
+    // 子仓库、工作树不在仓库列表里：不能改显示名
+    const listed = repos.value.find((one) => one.path === path);
+    return [
+      // 窄屏上四个按钮不带小箭头，新建会话的按钮也收在这里
+      ...(narrow.value
+        ? [
+            { text: t("新建会话"), icon: "squarePen", run: newSession } as MenuEntry,
+            ...(plain
+              ? []
+              : [
+                  { text: t("获取"), icon: "refresh", children: fetchMenu() },
+                  { text: t("拉取"), icon: "arrowDownToLine", children: pullMenu() },
+                  { text: t("推送"), icon: "arrowUpFromLine", children: pushMenu() },
+                  { text: t("贮藏"), icon: "stash", children: stashesMenu() },
+                ]),
+            { sep: true } as MenuEntry,
+          ]
+        : []),
+      { text: t("刷新"), icon: "refresh", trail: hint("refresh") || undefined, run: () => refreshRepo() },
+      { text: t("仓库详情"), icon: "info", run: () => (detailsOpen.value = !detailsOpen.value) },
+      { sep: true },
+      { text: t("在此新建终端"), icon: "term", run: () => startDefault(path) },
+      ...(web.length > 0 ? [{ text: t("打开"), icon: "ext", children: web.map((item) => ("sep" in item ? item : { ...item, sub: false })) } as MenuEntry] : []),
+      { sep: true },
+      ...(plain
+        ? []
+        : [
+            {
+              text: t("应用补丁"),
+              icon: "filePlus",
+              children: [
+                { text: t("应用补丁…"), run: pickPatchFile },
+                { text: t("从剪贴板应用补丁"), run: () => void applyFromClipboard() },
+              ],
+            } as MenuEntry,
+            { text: t("整理待推送的提交…"), icon: "listOrdered", disabled: !ready || !now.ahead, run: () => openCurate() } as MenuEntry,
+            { text: t("清理上游已删除的分支…"), icon: "brushCleaning", disabled: goneBranches().length === 0, run: () => void sweepGone() } as MenuEntry,
+            { text: t("设置提交作者…"), icon: "pencil", run: () => void editAuthor() } as MenuEntry,
+            { sep: true } as MenuEntry,
+          ]),
+      { text: t("活动"), icon: "activity", trail: count > 0 ? String(count) : undefined, run: () => (activityOpen.value = { repo: path }) },
+      {
+        text: t("在新窗口打开"),
+        icon: "ext",
+        run: () => window.open(gitUrl(path), "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`),
+      },
+      { text: t("复制仓库路径"), icon: "copy", run: () => copy(path) },
+      ...(listed
+        ? [
+            {
+              text: t("重命名…"),
+              run: () => {
+                // 没起过名字（名字就是目录名）的输入框留空
+                const name = listed.name ?? "";
+                void renameRepo(path, name === (path.split(/[\\/]/).pop() ?? "") ? "" : name);
+              },
+            } as MenuEntry,
+          ]
+        : []),
+    ];
+  };
+  const what = doing && tf("正在{op}…", { op: doing.label });
   return (
     <div class="hd ghd" ref={bar}>
       {/* 窄屏一次一栏，一次退一层：看着文件的改动时先回到文件列表 */}
@@ -1324,188 +1399,54 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
       </button>
       {!plain && <BranchPicker onAll={revealBranches} onNew={newBranchHere} />}
       <HeadMark branch={now?.branch ?? ""} bare={tight} />
-      {/* 不归四个按钮的写操作（提交、切换、合并……）：转圈加「正在…」的胶囊，点了看输出，联网的那一步能取消 */}
-      {doing && !ownOp && (
-        <span
-          class="opill"
-          role="button"
-          title={`${doing.progress ? tf("正在{op}：{progress}", { op: doing.label, progress: doing.progress }) : tf("正在{op}…", { op: doing.label })}\n${t("查看完整输出")}`}
-          onClick={toggleOutput}
-        >
-          <i class="spin" />
-          <span class="bt">{tf("正在{op}…", { op: doing.label })}</span>
+      {doing ? (
+        <span class="gdo">
+          <button title={`${doing.progress ? tf("正在{op}：{progress}", { op: doing.label, progress: doing.progress }) : what}\n${t("查看完整输出")}`} onClick={toggleOutput}>
+            <i class="spin sm" />
+            <span>{what}</span>
+          </button>
+          {/* 只有联网的操作能取消：中途结束改暂存区的 git 会留下锁文件 */}
           {doing.net && doing.op && (
-            <button
-              class="btn xs"
-              onClick={(event) => {
-                event.stopPropagation();
-                cancelBusy();
-              }}
-            >
+            <button class="btn sm ghost" onClick={cancelBusy}>
               {t("取消")}
             </button>
           )}
         </span>
+      ) : (
+        !plain && (
+          <>
+            <Split
+              icon="refresh"
+              text={t("获取")}
+              enabled={ready}
+              bare={bare}
+              tip={brief ? [withKeyText(brief.title, hint("git.fetch")), brief.body ?? ""] : [hint("git.fetch"), ""]}
+              dot={brief && brief.level !== "fresh" ? brief.level : undefined}
+              spin={autoFetching(path)}
+              onClick={() => fetch()}
+              menu={fetchMenu}
+            />
+            <Split icon="arrowDownToLine" text={t("拉取")} num={now?.behind} enabled={ready} bare={bare} tip={[hint("git.pull"), ""]} onClick={() => void pull()} menu={pullMenu} />
+            <Split icon="arrowUpFromLine" text={t("推送")} num={now?.ahead} enabled={ready} bare={bare} tip={[hint("git.push"), ""]} onClick={() => void push()} menu={pushMenu} />
+            <Split
+              icon="stash"
+              text={t("贮藏")}
+              enabled={ready && hasChanges}
+              bare={bare}
+              tip={hasChanges ? [hint("git.stash"), ""] : [t("没有可贮藏的改动"), ""]}
+              onClick={() => void stashPush()}
+              menu={stashesMenu}
+            />
+          </>
+        )
       )}
       <span class="sp" />
-      <NotesChip path={props.path} />
-      <Split
-        icon="arrowDownToDot"
-        text={t("获取")}
-        enabled={!off}
-        running={running(t("获取"))}
-        bare={bare}
-        idle={!off}
-        tip={brief ? [withKeyText(brief.title, hint("git.fetch")), brief.body ?? ""] : [hint("git.fetch"), ""]}
-        dot={brief && brief.level !== "fresh" ? brief.level : undefined}
-        spin={autoFetching(props.path)}
-        onClick={() => fetch()}
-        onOutput={toggleOutput}
-        menu={() => [
-          { text: t("获取全部远程"), run: () => fetch() },
-          { text: t("获取，并清理远程已删除的分支（--prune）"), run: () => fetch({ prune: true }) },
-          // 同电脑版：当前分支的上游、选一个远程（只有一个远程时和「获取全部」一样，不列）
-          upstreamRemote()
-            ? { text: tf("获取当前分支的上游（{remote}）", { remote: upstreamRemote()! }), run: () => fetch({ remote: upstreamRemote()! }) }
-            : { text: t("获取当前分支的上游"), disabled: true },
-          ...((refs.value?.remotes.length ?? 0) > 1
-            ? [{ sep: true } as MenuEntry, ...refs.value!.remotes.map((one) => ({ text: tf("从 {remote} 获取", { remote: one.name }), run: () => fetch({ remote: one.name }) }))]
-            : []),
-        ]}
-      />
-      <Split
-        icon="arrowDownToLine"
-        text={t("拉取")}
-        count={behind}
-        enabled={!off}
-        running={running(t("拉取"))}
-        bare={bare}
-        idle={!off}
-        tip={[hint("git.pull"), ""]}
-        onClick={() => void pull()}
-        onOutput={toggleOutput}
-        menu={() => [
-          { text: t("拉取"), run: () => void pull() },
-          { text: t("拉取并变基（--rebase）"), run: () => void pull("rebase") },
-          { text: t("仅快进（--ff-only）"), run: () => void pull("ff_only") },
-          { sep: true },
-          { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
-        ]}
-      />
-      <Split
-        icon="arrowUpFromLine"
-        text={t("推送")}
-        count={ahead}
-        enabled={!off}
-        running={running(t("推送"))}
-        bare={bare}
-        idle={!off}
-        tip={[hint("git.push"), ""]}
-        onClick={() => void push()}
-        onOutput={toggleOutput}
-        menu={() => [
-          { text: t("推送"), run: () => void push() },
-          { text: t("推送并设置上游…"), run: pushSetUpstream },
-          { text: t("强制推送（--force-with-lease）…"), run: () => void forcePush() },
-          { sep: true },
-          { text: t("推送所有标签（--tags）"), run: () => void pushTags() },
-          { sep: true },
-          {
-            text: t("查看上次推送的输出"),
-            disabled: !lastPush(props.path),
-            run: () => (outputOpen.value = { repo: props.path, op: lastPush(props.path)! }),
-          },
-        ]}
-      />
-      <span class="vsep" />
-      <Split
-        icon="archive"
-        text={t("贮藏")}
-        enabled={!off && hasChanges}
-        running={running(t("贮藏")) || running(t("弹出贮藏"))}
-        bare={bare}
-        idle={!off}
-        tip={hasChanges ? [hint("git.stash"), ""] : [t("没有可贮藏的改动"), ""]}
-        onClick={() => void stashPush()}
-        onOutput={toggleOutput}
-        menu={() => [
-          { text: t("贮藏…"), disabled: !hasChanges, run: () => void stashPush() },
-          // 同电脑版：按暂存状态贮藏；没有已暂存的改动时和普通贮藏一样，不列
-          ...((changes.value?.staged_total ?? 0) > 0
-            ? [
-                {
-                  text: t("仅贮藏已暂存的改动…"),
-                  disabled: !stagedStashOk(),
-                  trail: stagedStashOk() ? undefined : t("需要 git 2.35"),
-                  run: () => void stashMode("staged"),
-                } as MenuEntry,
-                { text: t("贮藏并保留已暂存改动…"), run: () => void stashMode("keep_index") } as MenuEntry,
-              ]
-            : []),
-          ...(stashes.length > 0 ? [{ text: t("弹出最近的贮藏…"), run: () => void stashPop(stashes[0], true) } as MenuEntry] : []),
-        ]}
-      />
-      <span class="vsep" />
-      <DetailsButton />
-      {/* 活动、在浏览器中打开；窄屏上四个按钮不带下拉，别的做法也收在这里 */}
-      <button
-        class="ib more"
-        title={t("更多")}
-        onClick={(event) => {
-          const running = runningIn(props.path);
-          const narrowItems: MenuEntry[] = narrow.value
-            ? [
-                { text: t("获取，并清理远程已删除的分支（--prune）"), disabled: off, run: () => fetch({ prune: true }) },
-                { sep: true },
-                { text: t("拉取并变基（--rebase）"), disabled: off, run: () => void pull("rebase") },
-                { text: t("仅快进（--ff-only）"), disabled: off, run: () => void pull("ff_only") },
-                { text: t("拉取前自动贮藏本地修改"), on: pullAutostash(), run: togglePullAutostash },
-                { sep: true },
-                { text: t("推送并设置上游…"), disabled: off, run: pushSetUpstream },
-                { text: t("强制推送（--force-with-lease）…"), disabled: off, run: () => void forcePush() },
-                { text: t("推送所有标签（--tags）"), disabled: off, run: () => void pushTags() },
-                ...(stashes.length > 0
-                  ? [{ sep: true } as MenuEntry, { text: t("弹出最近的贮藏…"), disabled: off, run: () => void stashPop(stashes[0], true) } as MenuEntry]
-                  : []),
-                { sep: true },
-              ]
-            : [];
-          // 同电脑版 head.rs 的「更多」：刷新、活动、打开 ▸（托管平台的网页），在新窗口打开、复制路径、重命名
-          const web = webMenu().filter((item, index) => !(index === 0 && "sep" in item));
-          menu(event.currentTarget, [
-            ...narrowItems,
-            { text: t("刷新"), icon: "refresh", trail: hint("refresh") || undefined, run: () => refreshRepo() },
-            {
-              text: t("活动"),
-              icon: "activity",
-              trail: running > 0 ? String(running) : undefined,
-              run: () => (activityOpen.value = { repo: props.path }),
-            },
-            ...(web.length > 0 ? [{ text: t("打开"), icon: "ext", children: web.map((item) => ("sep" in item ? item : { ...item, sub: false })) } as MenuEntry] : []),
-            { sep: true },
-            {
-              text: t("在新窗口打开"),
-              icon: "ext",
-              run: () => window.open(gitUrl(props.path), "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`),
-            },
-            { text: t("复制仓库路径"), icon: "copy", run: () => copy(props.path) },
-            ...(sub
-              ? []
-              : [
-                  {
-                    text: t("重命名…"),
-                    run: () => {
-                      // 没起过名字（名字就是目录名）的输入框留空
-                      const name = repos.value.find((one) => one.path === props.path)?.name ?? "";
-                      void renameRepo(props.path, name === (props.path.split(/[\\/]/).pop() ?? "") ? "" : name);
-                    },
-                  } as MenuEntry,
-                ]),
-          ]);
-        }}
-      >
+      <NotesChip path={path} />
+      <button class="ib gnew" title={t("在此仓库中新建会话")} onClick={newSession}>
+        <Icon name="squarePen" />
+      </button>
+      <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, moreMenu(), { end: true })}>
         <Icon name="more" />
-        {runningIn(props.path) > 0 && <span class="dotn" />}
       </button>
     </div>
   );

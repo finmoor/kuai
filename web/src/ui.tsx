@@ -274,18 +274,6 @@ export function form(ask: Omit<Form, "kind" | "done">): Promise<Values | null> {
 
 // ---------- 分隔条（同电脑版 layout.rs）：拖着调宽高，双击恢复默认 ----------
 
-/** 放不下时省略中间的名字（同电脑版 text_ellipsis_middle）：开头省略，结尾和扩展名留着。 */
-export function MidName(props: { text: string; class?: string }) {
-  const { text } = props;
-  const cut = text.length > 16 ? text.length - Math.min(10, Math.floor(text.length / 3)) : text.length;
-  return (
-    <span class={`mid ${props.class ?? ""}`}>
-      <span class="ma">{text.slice(0, cut)}</span>
-      {cut < text.length && <span class="mb">{text.slice(cut)}</span>}
-    </span>
-  );
-}
-
 /** 主区（左栏右边）至少 `min` 宽：详情面板排在会话旁边、归档分两栏。 */
 export function useWide(min: number): boolean {
   const main = () => document.querySelector(".col2")?.clientWidth || window.innerWidth;
@@ -314,29 +302,6 @@ export function useWidth(): [number, (el: HTMLElement | null) => void] {
   }, []);
   useEffect(() => () => watch.current?.disconnect(), []);
   return [width, ref];
-}
-
-/** 一行里放不下时给它加上类名 `tight`，还放不下再加 `tighter`、`tightest`，样式照着收起文字。每次重画、变宽变窄都重新量。 */
-export function useTight(): (el: HTMLElement | null) => void {
-  const row = useRef<HTMLElement | null>(null);
-  const watch = useRef<ResizeObserver | null>(null);
-  const fit = useCallback(() => {
-    const el = row.current;
-    const over = () => !!el?.lastElementChild && el.lastElementChild.getBoundingClientRect().right > el.getBoundingClientRect().right + 1;
-    el?.classList.remove("tight", "tighter", "tightest");
-    if (over()) el?.classList.add("tight");
-    if (over()) el?.classList.add("tighter");
-    if (over()) el?.classList.add("tightest");
-  }, []);
-  const ref = useCallback((el: HTMLElement | null) => {
-    watch.current?.disconnect();
-    row.current = el;
-    watch.current = el && new ResizeObserver(fit);
-    if (el) watch.current?.observe(el);
-  }, []);
-  useLayoutEffect(fit);
-  useEffect(() => () => watch.current?.disconnect(), []);
-  return ref;
 }
 
 /** 记在这个浏览器里的一个尺寸（像素）；没调过是 `def`。 */

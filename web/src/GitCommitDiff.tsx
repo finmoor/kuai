@@ -142,7 +142,7 @@ export function CommitDiff(props: {
       {strip}
       <div ref={view} class={`dview ${split ? "split" : ""}`}>
         <FindBar find={find} />
-        {now?.whole && <div class="dnote ws">{now.whole.replace(/ · $/, "")}</div>}
+        {now?.whole && <div class="dnote">{now.whole.replace(/ · $/, "")}</div>}
         {now?.plain && <WsNote plain={now.plain} shown={files} />}
         {!now && <div class="dnote">{tf("正在读取 {id} 的改动…", { id: props.short })}</div>}
         {now?.error && <div class="dnote bad">{now.error}</div>}

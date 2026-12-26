@@ -109,7 +109,6 @@ export function FileDiffCard(props: {
     <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={image ? undefined : (event) => cardKeys(event, viewed, find)}>
       <div onContextMenu={props.onMenu}>
         <DiffHead
-          letter={statusLetter(file.status)}
           path={file.path}
           oldPath={file.old_path}
           added={viewed ? viewed.text?.added : file.added}
@@ -137,15 +136,19 @@ export function FileDiffCard(props: {
         </DiffHead>
       </div>
       {!viewed && face && <FaceBar face={face} />}
-      {!image && !viewed && strip}
+      {!image && !viewed && (
+        <>
+          <FindBar find={find} />
+          {strip}
+          {plain && current && !current.error && <WsNote plain={plain} shown={current.view} />}
+        </>
+      )}
       {image && props.sides ? (
         <ImageDiff repo={repo} path={file.path} oldPath={file.old_path ?? file.path} sides={props.sides} mime={image} />
       ) : viewed ? (
         <PreviewDiff face={viewed} path={file.path} split={split} wanted={wanted} toggleSplit={toggleSplit} strip={strip} find={find} loading={props.loading} />
       ) : (
         <div class={`dview ${split ? "split" : ""}`}>
-          <FindBar find={find} />
-          {plain && current && !current.error && <WsNote plain={plain} shown={current.view} />}
           {!current && <div class="dnote">{props.loading ?? t("正在读取…")}</div>}
           {current?.error && <div class="dnote bad">{current.error}</div>}
           {current && !current.error && !current.view && <div class="dnote">{diffWs.value ? t("忽略空白后无差异") : t("两端没有差异。")}</div>}
@@ -213,7 +216,12 @@ function useWsNote(repo: string, ends: DiffEnds, file: Changed, on: boolean): [n
 /** 改动上面那句：忽略空白以后少显示了几行。 */
 export function WsNote(props: { plain: [number, number]; shown: FileView | FileView[] | null }) {
   const [added, removed] = counts(props.shown ? ([] as FileView[]).concat(props.shown) : []);
-  return <div class="dnote ws">{ws_note(Math.max(0, props.plain[0] - added), Math.max(0, props.plain[1] - removed))}</div>;
+  return (
+    <div class="dstrip">
+      <Icon name="info" />
+      <span class="tx">{ws_note(Math.max(0, props.plain[0] - added), Math.max(0, props.plain[1] - removed))}</span>
+    </div>
+  );
 }
 
 // ---------- 图片对比 ----------

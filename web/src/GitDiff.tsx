@@ -1,10 +1,10 @@
 // 一个文件的改动：按块列出各行，行内改了的词着重标出。本地修改里能点选几行（Shift 连选、Ctrl 加选、
 // 拖着选、双击选整块），只暂存或丢弃这几行；提交详情里是只读的。
 import type { ComponentChildren } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import type { FileView, HunkView, LineView } from "./gitState";
+import { busy, type FileView, type HunkView, type LineView } from "./gitState";
 import { languageOf, paint, type Token } from "./paint";
 import { narrow } from "./state";
 import { useWidth } from "./ui";
@@ -14,15 +14,27 @@ import { lineKey, NotesAfter, startNote, useFileNotes, type Note } from "./gitNo
 /** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
 const MAX_ROWS = 3000;
 
-/** 方块里的字母照改动的种类上色。 */
+/** 改动的种类：灰的一个字母，冲突写成字。 */
 export function Badge(props: { letter: string }) {
-  return <span class={`sb k${props.letter === "?" ? "N" : props.letter}`}>{props.letter}</span>;
+  return props.letter === "!" ? <span class="km w">{t("冲突")}</span> : <span class="sb">{props.letter}</span>;
+}
+
+/** 一行里的文件（同电脑版 file_name）：目录淡，放不下时先省略目录，文件名一直看得全。`bare` 只写文件名（按目录排时）。 */
+export function FileName(props: { path: string; oldPath?: string; bare?: boolean }) {
+  const path = props.path.replace(/\/$/, "");
+  const cut = path.lastIndexOf("/") + 1;
+  return (
+    <span class="fname" title={props.oldPath ? `${props.oldPath} → ${props.path}` : props.path}>
+      {!props.bare && cut > 0 && <span class="d">{path.slice(0, cut)}</span>}
+      <span class="f">{path.slice(cut)}</span>
+    </span>
+  );
 }
 
 /** `repo.diff` 里文件的状态写成方块里的字母。 */
 export function statusLetter(status: string): string {
   return (
-    { added: "A", deleted: "D", renamed: "R", copied: "C", type_changed: "T", unmerged: "U", modified: "M" }[status] ?? "M"
+    { added: "A", deleted: "D", renamed: "R", copied: "C", type_changed: "T", unmerged: "!", modified: "M" }[status] ?? "M"
   );
 }
 
@@ -141,9 +153,13 @@ export function DiffBody(props: {
   base?: number;
   /** 能写批注（本地修改里上下排着看时） */
   notes?: boolean;
+  /** 现在不能按块、按行操作的原因 */
+  blocked?: string;
 }) {
   const { file, area, actions, find } = props;
-  const editable = !!area && !!actions && file.editable;
+  // 忽略空白时按钮照样在，灰着写原因
+  const whole = file.binary || file.combined || file.submodule || file.hunks.length === 0;
+  const editable = !!area && !!actions && (file.editable || (!!props.blocked && !whole));
   const [picked, setPicked] = useState<Set<LineKey>>(new Set());
   const [all, setAll] = useState(false);
   const painted = usePaint(file);
@@ -234,6 +250,15 @@ export function DiffBody(props: {
     if (hitRow !== undefined && hitRow - base >= MAX_ROWS && hitRow - base < flat.length) setAll(true);
   }, [hitRow]);
   const box = useRef<HTMLDivElement>(null);
+  // 看得见多宽（不算滚动条）：块标题左右滚着看时按它贴住
+  useLayoutEffect(() => {
+    const el = box.current;
+    const view = el?.closest<HTMLElement>(".dview");
+    if (!el || !view) return;
+    const watch = new ResizeObserver(() => el.style.setProperty("--seen", `${view.clientWidth}px`));
+    watch.observe(view);
+    return () => watch.disconnect();
+  }, [file.omitted]);
   useFindMarks(box, find, `${all}|${props.split}|${painted ? 1 : 0}`);
   // 不支持自定义高亮的浏览器：标出有匹配的行
   const hitRows = useMemo(() => (find && !canHighlight ? new Set(find.hits.map((hit) => hit.row)) : undefined), [find]);
@@ -266,6 +291,7 @@ export function DiffBody(props: {
         editable={editable}
         area={area}
         actions={actions}
+        blocked={props.blocked}
         press={press}
         drag={drag}
         hitRows={hitRows}
@@ -311,6 +337,7 @@ function Hunk(props: {
   editable: boolean;
   area?: "unstaged" | "staged";
   actions?: DiffActions;
+  blocked?: string;
   press: (index: number, event: MouseEvent) => void;
   drag: (index: number) => void;
   hitRows?: Set<number>;
@@ -318,7 +345,9 @@ function Hunk(props: {
   base: number;
   notes?: { path: string; list: Note[]; add: (index: number) => void };
 }) {
-  const { hunk, h, rows, first, picked, editable, area, actions, notes } = props;
+  const { hunk, h, rows, first, picked, editable, area, actions, notes, blocked } = props;
+  const act = area === "staged" ? "unstage" : "stage";
+  const idle = !blocked && !busy.value;
   const row = (line: LineView, l: number, side?: "old" | "new") => {
     const key = `${h}:${l}` as LineKey;
     const kind = line.k === "+" ? "ad" : line.k === "-" ? "rm" : "";
@@ -344,12 +373,26 @@ function Hunk(props: {
               notes!.add(first + l);
             }}
           >
-            <Icon name="plus" />
+            <Icon name="msgPlus" />
           </button>
         )}
         {side !== "new" && <span class="n">{line.o ?? ""}</span>}
         {side !== "old" && <span class="n">{line.n ?? ""}</span>}
-        <span class="s">{line.k === "+" ? "+" : line.k === "-" ? "−" : ""}</span>
+        <span class="s">
+          <span>{line.k === "+" ? "+" : line.k === "-" ? "−" : ""}</span>
+          {editable && idle && line.k !== " " && (
+            <button
+              title={area === "staged" ? t("取消暂存此行") : t("暂存此行")}
+              onMouseDown={(event) => {
+                event.stopPropagation();
+                event.preventDefault();
+                actions?.lines(act, [[h, l]]);
+              }}
+            >
+              <Icon name={area === "staged" ? "min" : "plus"} />
+            </button>
+          )}
+        </span>
         <span class="tx">
           <LineText line={line} tokens={props.paint?.[l]} />
           {line.nonl && <i class="nonl" title={t("文件末尾没有换行")} />}
@@ -369,23 +412,20 @@ function Hunk(props: {
   return (
     <div class="hunk">
       <div class="hk">
-        <span class="rg">{hunk.range}</span>
-        <span class="fn">{hunk.section}</span>
-        <span class="sp" />
-        {editable && area === "unstaged" && (
-          <>
-            <button class="act" onClick={() => actions?.hunk("stage", h)}>
-              {t("暂存此块")}
+        <span class="rg">
+          {hunk.range} {hunk.section}
+        </span>
+        {editable && area && (
+          <span class="acts" title={blocked}>
+            {area === "unstaged" && (
+              <button class="btn ghost" disabled={!idle} onClick={() => actions?.hunk("discard", h)}>
+                {t("丢弃此块…")}
+              </button>
+            )}
+            <button class="btn" disabled={!idle} onClick={() => actions?.hunk(act, h)}>
+              {area === "unstaged" ? t("暂存此块") : t("取消暂存此块")}
             </button>
-            <button class="act" onClick={() => actions?.hunk("discard", h)}>
-              {t("丢弃此块…")}
-            </button>
-          </>
-        )}
-        {editable && area === "staged" && (
-          <button class="act" onClick={() => actions?.hunk("unstage", h)}>
-            {t("取消暂存此块")}
-          </button>
+          </span>
         )}
       </div>
       {props.split ? <SplitRows rows={rows} render={row} /> : rows.map((line, l) => row(line, l))}
@@ -430,40 +470,36 @@ function SplitRows(props: {
   return <>{out}</>;
 }
 
-/** 文件头：方块、名字、目录、增删的行数，右边是这一处自己的按钮。 */
+/** 文件头（同电脑版 render_stage_diff 的标题栏）：目录和名字、增删的行数，右边是这一处自己的按钮。 */
 export function DiffHead(props: {
-  letter: string;
   path: string;
   oldPath?: string;
   added?: number;
   removed?: number;
   /** 窄屏一次一栏：回到文件列表 */
   onClose?: () => void;
+  /** 挨着行数的（看哪一份的切换） */
+  lead?: ComponentChildren;
   children?: ComponentChildren;
 }) {
-  const at = props.path.replace(/\/$/, "").lastIndexOf("/");
-  const name = at < 0 ? props.path : props.path.slice(at + 1);
-  const dir = at < 0 ? "" : props.path.slice(0, at);
   return (
     <div class="dhd">
       {props.onClose && (
         <button class="ib close" title={t("关闭")} onClick={props.onClose}>
-          <Icon name="x" />
+          <Icon name="left" />
         </button>
       )}
-      <Badge letter={props.letter} />
-      <span class="nm" title={props.oldPath ? `${props.oldPath} → ${props.path}` : props.path}>
-        {name}
+      <span class="dhl">
+        <FileName path={props.path} oldPath={props.oldPath} />
+        {(!!props.added || !!props.removed) && (
+          <span class="pms">
+            {!!props.added && <span class="plus">+{props.added}</span>}
+            {!!props.removed && <span class="minus">−{props.removed}</span>}
+          </span>
+        )}
+        {props.lead}
       </span>
-      <span class="dir">{dir}</span>
-      {props.added !== undefined && (
-        <>
-          <span class="pm plus">+{props.added}</span>
-          <span class="pm minus">−{props.removed ?? 0}</span>
-        </>
-      )}
-      <span class="sp" />
-      {/* 窄屏时按钮单独一行：选中行前后头部一样高，下面的行不跟着跳 */}
+      {/* 放不下时按钮另起一行。窄屏一律单独一行：选中行前后头部一样高，下面的行不跟着跳 */}
       <span class="acts">{props.children}</span>
     </div>
   );
@@ -494,10 +530,10 @@ export function useFitSplit(wanted: boolean, tightText = t("改动区过窄，�
   const [forced, setForced] = useState(false);
   const tight = wanted && !forced && !narrow.value && width > 0 && width < SPLIT_MIN;
   const strip = tight ? (
-    <div class="dnarrow">
+    <div class="dstrip w">
       <Icon name="info" />
       <span class="tx">{tightText}</span>
-      <button class="btn" onClick={() => setForced(true)}>
+      <button class="btn xs" onClick={() => setForced(true)}>
         {t("仍然并排")}
       </button>
     </div>
