@@ -1354,6 +1354,8 @@ fn meaning(label: &str, once: bool) -> (&'static str, String) {
     let cut = (heads.iter()).find(|head| lower.starts_with(*head));
     let scope = cut.and_then(|head| plain.get(head.len()..));
     let scope = scope.unwrap_or(&plain).trim_start_matches([':', ' ']);
+    // 「switch to auto mode · auto mode handles these prompts for you」：点后面的是说明
+    let scope = scope.split_once(" · ").map_or(scope, |(what, _)| what);
     (kind, scope.to_string())
 }
 
@@ -1873,6 +1875,13 @@ mod tests {
         assert_eq!(
             meaning("Yes, for this session", true),
             scoped("session", "for this session")
+        );
+        assert_eq!(
+            meaning(
+                "Yes, and switch to auto mode · auto mode handles these prompts for you",
+                true
+            ),
+            scoped("session", "switch to auto mode")
         );
         assert_eq!(meaning("No", true), scoped("deny", ""));
     }

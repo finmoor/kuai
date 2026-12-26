@@ -1007,19 +1007,25 @@ impl ChatView {
         if !others.is_empty() {
             let (id, label) = others.remove(0);
             let ask_id = ask.id.clone();
+            let whole = SharedString::from(label.clone());
+            let also = Button::new("chat-ask-also")
+                .ghost()
+                .small()
+                .min_w_0()
+                .max_w(px(420.))
+                .child(div().min_w_0().truncate().child(label))
+                .disabled(answering)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.answer(&ask_id, &id, String::new(), Vec::new(), window, cx)
+                }));
             left.push(
-                Button::new("chat-ask-also")
-                    .ghost()
-                    .small()
+                // 放不下的省略，悬停看全：放开的范围要看得见
+                div()
+                    .id("chat-ask-also-whole")
                     .min_w_0()
-                    .max_w(px(420.))
                     .ml(px(-8.))
-                    .tooltip(label.clone())
-                    .label(label)
-                    .disabled(answering)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.answer(&ask_id, &id, String::new(), Vec::new(), window, cx)
-                    }))
+                    .tooltip(move |window, cx| ui::full_text_tip(whole.clone(), window, cx))
+                    .child(also)
                     .into_any_element(),
             );
         }

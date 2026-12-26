@@ -177,7 +177,7 @@ impl HostAdd {
                         .items_start()
                         .gap(px(12.))
                         .text_size(ui::text_px(13.))
-                        .child(div().w(px(40.)).flex_none().text_color(muted).child(label))
+                        .child(div().w(px(46.)).flex_none().text_color(muted).child(label))
                         .child(div().flex_1().min_w_0().child(value))
                 };
                 card.child(

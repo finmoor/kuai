@@ -224,7 +224,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
     <div class={`sdtl ${props.floating ? "float" : ""}`}>
       {git && <Files dir={dir} stat={stat} />}
       <Part
-        title={t("运行环境")}
+        title={t("运行环境|标题")}
         end={
           git && (
             <button class="lnk" onClick={() => go(gitUrl(dir))}>

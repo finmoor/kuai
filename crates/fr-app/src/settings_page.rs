@@ -1522,8 +1522,13 @@ fn chat_size(app: &Entity<AppState>) -> SettingItem {
 fn font_preview() -> SettingItem {
     SettingItem::render(|_, _, cx| {
         let bubble = fr_ui::ui::tones(cx).bubble;
+        // 衬页面的底色：气泡和卡片是同一档灰，直接放在卡片上看不出来
         let body = v_flex()
             .w_full()
+            .px(px(16.))
+            .py(px(12.))
+            .rounded(px(12.))
+            .bg(cx.theme().background)
             .gap(px(10.))
             .when_some(fr_ui::fonts::chat_family(), |text, family| {
                 text.font_family(family)

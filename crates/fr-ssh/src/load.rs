@@ -232,7 +232,7 @@ impl Bar {
             true => self.value.clone(),
             false => self.pair.clone(),
         };
-        self.row(index, 42., cx)
+        self.row(index, 52., cx)
             .h(px(27.))
             .text_size(ui::text_px(13.))
             .when_some(tip, |row, tip| {

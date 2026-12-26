@@ -141,7 +141,7 @@ impl Board {
                 .filter(|now| now.on && awake_on)
                 .and_then(|now| match (now.error.is_empty(), now.held, now.working) {
                     (false, ..) => Some(Line {
-                        text: tf!("无法阻止睡眠：{err}", err = now.error),
+                        text: tf!("无法阻止睡眠：{err}", err = now.why()),
                         tone: "warn",
                     }),
                     (true, true, 0) => Some(Line {

@@ -166,7 +166,7 @@
           "key": "3",
           "kind": "session",
           "label": "Yes, and switch to auto mode · auto mode handles these prompts for you",
-          "scope": "switch to auto mode · auto mode handles these prompts for you"
+          "scope": "switch to auto mode"
         },
         {
           "id": "deny",

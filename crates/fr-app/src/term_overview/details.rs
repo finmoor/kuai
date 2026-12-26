@@ -204,6 +204,11 @@ impl TermOverview {
 
     /// 「目录　~/code/web」这样的一行：左边是什么，右边是值，放不下折行。
     fn fact(id: &'static str, label: &'static str, value: impl IntoElement, cx: &App) -> Div {
+        // 英文的名称长：窄了从单词中间折断
+        let width = match fr_core::i18n::lang() {
+            fr_core::i18n::Lang::Zh => 52.,
+            fr_core::i18n::Lang::En => 76.,
+        };
         h_flex()
             .items_start()
             .gap(px(12.))
@@ -213,7 +218,7 @@ impl TermOverview {
             .child(
                 div()
                     .flex_none()
-                    .w(px(52.))
+                    .w(px(width))
                     .text_color(cx.theme().muted_foreground)
                     .child(label),
             )
@@ -412,7 +417,7 @@ impl TermOverview {
             .id("details-path")
             .child(path)
             .tooltip(move |window, cx| ui::full_text_tip(full.clone(), window, cx));
-        Self::part(tr("运行环境"), to_git, cx)
+        Self::part(trc("标题", "运行环境"), to_git, cx)
             .children(program.map(|name| Self::fact("details-program", tr("程序"), name, cx)))
             .child(Self::fact("details-dir", tr("目录"), path, cx))
             .children(branch.map(|branch| {

@@ -958,7 +958,7 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                 )
                 .child(
                     div()
-                        .w(px(40.))
+                        .w(px(48.))
                         .flex_none()
                         .text_xs()
                         .text_color(tone)

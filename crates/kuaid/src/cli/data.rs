@@ -924,7 +924,7 @@ pub fn awake(ctx: &Ctx, cmd: AwakeCmd) -> Result<()> {
         (false, ..) => tr("AI 工作时阻止系统睡眠：已关闭").to_string(),
         (true, false, ..) => tf!(
             "AI 工作时阻止系统睡眠：已开启 · 无法阻止睡眠：{err}",
-            err = awake.error
+            err = awake.why()
         ),
         (true, true, true, 0) => tr("AI 工作时阻止系统睡眠：已开启 · 稍后允许睡眠").to_string(),
         (true, true, true, n) => tf!(

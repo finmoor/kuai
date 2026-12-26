@@ -55,6 +55,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 
 // 一页的骨架：顶栏和底部的控件浮在内容上面，内容滑到它们下面时渐隐。首页的顶栏、底部的标签也在这里。
 
@@ -188,19 +190,20 @@ private data class InView(val top: Float, val bottom: Float) : BringIntoViewSpec
 internal fun FootMiddle(content: @Composable () -> Unit) = Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { content() }
 
 /** 顶上 `top`、底下 `bottom` 这么高的一截：越靠边越淡。只叠渐变，不模糊：差别很小，滑动时却要每帧多画两遍，模拟器的软件渲染
- * 还会崩。 */
+ * 还会崩。全透明的那一行不画：正好落在渐变的边界上，有的机器会画成实底，露出一道线。 */
 private fun Modifier.fade(color: Color, top: Float, bottom: Float) = drawWithContent {
     drawContent()
     val clear = color.copy(alpha = 0f)
     if (top > 0f) {
         val from = (top - (UNDER_HEAD + HEAD_CLEAR).toPx()).coerceAtLeast(0f) / top
         val stops = arrayOf(0f to color, from to color, from + (1 - from) * 0.45f to color.copy(alpha = 0.78f), 1f to clear)
-        drawRect(Brush.verticalGradient(*stops, endY = top), size = Size(size.width, top))
+        drawRect(Brush.verticalGradient(*stops, endY = top), size = Size(size.width, floor(top) - 1f))
     }
     if (bottom > 0f) {
         val from = size.height - bottom
         val stops = arrayOf(0f to clear, OVER_FOOT.toPx() / bottom to color.copy(alpha = 0.72f), ((OVER_FOOT + FOOT_CLEAR).toPx() / bottom).coerceAtMost(1f) to color, 1f to color)
-        drawRect(Brush.verticalGradient(*stops, startY = from, endY = size.height), Offset(0f, from), Size(size.width, bottom))
+        val first = ceil(from) + 1f
+        drawRect(Brush.verticalGradient(*stops, startY = from, endY = size.height), Offset(0f, first), Size(size.width, size.height - first))
     }
 }
 

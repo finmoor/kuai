@@ -3,7 +3,7 @@
 
 use serde::Serialize;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trc};
 use crate::ledger::{self, CHANNEL, Class, DEFAULT, FORGE, Fields, LOOK, PLUGIN, PRESET, SOURCE};
 use crate::look::Part;
 use crate::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET};
@@ -15,7 +15,7 @@ use crate::tf;
 pub fn title(class: Class) -> &'static str {
     match class {
         Class::Ssh => tr("远程"),
-        Class::Plugins => tr("插件"),
+        Class::Plugins => trc("列表", "插件"),
         Class::Presets => tr("预设"),
         Class::Notify => tr("通知"),
         Class::Forges => tr("托管平台"),

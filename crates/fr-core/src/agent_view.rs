@@ -1148,9 +1148,9 @@ impl Ctx<'_> {
     }
 }
 
-/// 确认框里一个选项怎么说（`plan`：批准计划的）。
+/// 确认框里一个选项怎么说（`plan`：批准计划的）。放开的范围写全，极长的才截：省略了中间，看不出放开的是哪几样。
 pub fn choice_label(kind: ChoiceKind, label: &str, plan: bool) -> String {
-    let scope = middle_cut(label.trim(), 48);
+    let scope = middle_cut(label.trim(), 160);
     match (kind, plan) {
         (ChoiceKind::Session, true) => tr("批准，并自动接受修改").to_string(),
         (ChoiceKind::Allow, _) => tr("批准").to_string(),
@@ -1164,8 +1164,7 @@ pub fn choice_label(kind: ChoiceKind, label: &str, plan: bool) -> String {
         (ChoiceKind::Abort, _) => tr("拒绝并停止").to_string(),
         (ChoiceKind::Cancel, _) => tr("取消").to_string(),
         (ChoiceKind::Other, _) if scope.is_empty() => tr("其他").to_string(),
-        // 是一整句话，只写范围的那么短会把要紧的字截掉
-        (ChoiceKind::Other, _) => middle_cut(label.trim(), 80),
+        (ChoiceKind::Other, _) => scope,
     }
 }
 
@@ -2063,13 +2062,10 @@ mod tests {
         assert_eq!(terminal_note("说明".into(), true), "说明");
         assert_eq!(terminal_note(String::new(), false), "");
         assert!(choice_label(ChoiceKind::Always, "npm test", false).contains("npm test"));
-        let long = "a".repeat(100);
-        assert!(
-            choice_label(ChoiceKind::Session, &long, false)
-                .chars()
-                .count()
-                < 80
-        );
+        let two = "kubectl set * and kubectl rollout * commands in /home/dev/projects/infra";
+        assert!(choice_label(ChoiceKind::Always, two, false).ends_with(two));
+        let long = choice_label(ChoiceKind::Session, &"a".repeat(400), false);
+        assert!(long.chars().count() < 200);
         // 程序照自己的话列的，菜单里写全，主按钮上短一些
         let own = "No, and always deny commands that start with 'echo hi' in this conversation";
         assert_eq!(choice_label(ChoiceKind::Other, own, false), own);

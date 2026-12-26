@@ -451,7 +451,7 @@ pub fn change_line(ix: usize, change: &Change, by: String, cx: &App) -> Div {
         .text_size(ui::text_px(12.5))
         .child(
             div()
-                .w(px(84.))
+                .w(px(96.))
                 .flex_none()
                 .text_color(muted)
                 .child(when(change.at)),

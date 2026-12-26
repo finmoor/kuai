@@ -259,7 +259,7 @@ pub fn render(
             .filter(|now| now.on && on);
         // 现在的状态，和上面的说明分开
         let hint = now.and_then(|now| match (now.error.is_empty(), now.held, now.working) {
-            (false, ..) => Some((tf!("无法阻止睡眠：{err}", err = now.error), warning)),
+            (false, ..) => Some((tf!("无法阻止睡眠：{err}", err = now.why()), warning)),
             (true, true, 0) => Some((tr("稍后允许睡眠").to_string(), muted)),
             (true, true, n) => Some((tf!("已阻止睡眠 · {n} 个会话正在工作", n), muted)),
             (true, false, _) => None,

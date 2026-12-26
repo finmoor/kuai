@@ -34,6 +34,7 @@
 .sdtl .rest { display: flex; align-items: center; min-height: 30px; }
 .sdtl .fact { display: flex; align-items: flex-start; gap: 12px; padding: 3px 0; line-height: 1.54; }
 .sdtl .fact > :first-child { flex: none; width: 52px; color: var(--mute); }
+:lang(en) .sdtl .fact > :first-child { width: 76px; }
 .sdtl .fact > :last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .sdtl .rnr { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .sdtl .rnr > :first-child { flex: none; width: 15px; height: 15px; color: var(--mute); }
