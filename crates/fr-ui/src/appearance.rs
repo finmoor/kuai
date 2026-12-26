@@ -30,7 +30,7 @@ pub fn current_palette(settings: &Settings, window: &Window) -> &'static Palette
 pub fn apply_theme(settings: &Settings, window: &mut Window, cx: &mut App) {
     let palette = current_palette(settings, window);
     let mut config = palette.config();
-    // 语法高亮沿用组件库自带的深色、浅色两套，只把底色和行号换成这套配色的
+    // 语法高亮：默认两套配色自己定（只用三种淡色），别的沿用组件库自带的；底色和行号都用这套配色的
     let registry = ThemeRegistry::global(cx);
     let base = if palette.dark {
         registry.default_dark_theme()
@@ -38,12 +38,15 @@ pub fn apply_theme(settings: &Settings, window: &mut Window, cx: &mut App) {
         registry.default_light_theme()
     };
     let mut highlight = base.highlight.clone().unwrap_or_default();
+    if let Some(syntax) = palette.syntax() {
+        highlight.syntax = serde_json::from_value(syntax).expect("配色里的代码高亮应该合法");
+    }
     let color = |hex: &str| gpui_kit::component::try_parse_color(hex).ok();
     highlight.editor_background = color(palette.bg);
     highlight.editor_foreground = color(palette.fg);
     highlight.editor_line_number = color(&palette.subtle());
     highlight.editor_active_line_number = color(palette.muted);
-    highlight.editor_active_line = color(palette.hover);
+    highlight.editor_active_line = color(&palette.shades().hover);
     highlight.editor_gutter_background = color(palette.bg);
     config.highlight = Some(highlight);
     let config = Rc::new(config);
