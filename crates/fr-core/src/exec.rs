@@ -4,9 +4,9 @@ use crate::i18n::tr;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
@@ -15,6 +15,10 @@ use anyhow::{Context as _, Result};
 const STDERR_LIMIT: usize = 1 << 20;
 /// 读标准输出时每次最多读这么多
 pub const CHUNK_SIZE: usize = 64 * 1024;
+/// git 退出以后，输出最多再等这么久：钩子留在后台的程序（`npm install &`）占着管道，不等它
+const LEFT_BEHIND: Duration = Duration::from_secs(1);
+/// 等输出时每隔这么久看一眼 git 退了没有
+const POLL: Duration = Duration::from_millis(100);
 /// Windows 上取消时，杀掉进程树以后等这么久，让输出读完、最外层回收；到时候还没好，就是有成了
 /// 孤儿的子进程还占着输出，结束作业里剩下的进程（见 [`Tree`]）
 #[cfg(windows)]
@@ -42,6 +46,8 @@ pub struct Tree {
     proc: Mutex<Proc>,
     /// 回收了最外层时通知
     ended: Condvar,
+    /// 叫它结束过
+    killed: AtomicBool,
     #[cfg(windows)]
     job: Option<std::os::windows::io::OwnedHandle>,
     /// 见 [`Tree::spawn_tied`]
@@ -106,6 +112,7 @@ impl Tree {
                 reaped: false,
             }),
             ended: Condvar::new(),
+            killed: AtomicBool::new(false),
             #[cfg(windows)]
             job,
             #[cfg(windows)]
@@ -138,6 +145,18 @@ impl Tree {
             std::thread::sleep(pause);
             pause = (pause * 2).min(Duration::from_millis(50));
         }
+    }
+
+    /// 最外层自己退了，还没回收。叫它结束的不算：那要等占着输出的都结束。
+    fn left(&self) -> bool {
+        if self.killed.load(Ordering::SeqCst) {
+            return false;
+        }
+        let mut proc = self.proc();
+        #[cfg(unix)]
+        return gone(proc.child.id());
+        #[cfg(not(unix))]
+        !matches!(proc.child.try_wait(), Ok(None))
     }
 
     fn proc(&self) -> MutexGuard<'_, Proc> {
@@ -178,17 +197,7 @@ impl Tree {
             let pid = proc.child.id() as libc::pid_t;
             // 看它退没退，先不回收：进程号占着，进程组就还是它的
             let left = |until: Instant| {
-                loop {
-                    // SAFETY: info 只由 waitid 写；子进程是我们的，还没回收
-                    let gone = unsafe {
-                        let mut info: libc::siginfo_t = std::mem::zeroed();
-                        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-                        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) != 0
-                            || info.si_signo != 0
-                    };
-                    if gone || Instant::now() >= until {
-                        return;
-                    }
+                while !gone(pid as u32) && Instant::now() < until {
                     std::thread::sleep(pause);
                 }
             };
@@ -217,6 +226,17 @@ impl Tree {
     }
 }
 
+/// 我们起的、还没回收的 `pid` 退了没有。只看，不回收。
+#[cfg(unix)]
+fn gone(pid: u32) -> bool {
+    // SAFETY: info 只由 waitid 写；子进程是我们的，还没回收
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) != 0 || info.si_signo != 0
+    }
+}
+
 /// 从别的线程结束进程树（见 [`Tree`]）。已经等到它结束了就什么也不做。不会卡住调用的线程：
 /// Windows 上要启动 taskkill、等输出读完，放在别的线程里做；调完马上退出的先 [`wait_kills`]。
 #[derive(Clone)]
@@ -224,6 +244,7 @@ pub struct Killer(Arc<Tree>);
 
 impl Killer {
     pub fn kill(&self) {
+        self.0.killed.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         {
             let proc = self.0.proc();
@@ -258,6 +279,7 @@ impl Killer {
 
     /// 同 [`Self::kill`]，做完才返回：自己马上要退出时用，另起的线程来不及做。
     pub fn kill_wait(&self) {
+        self.0.killed.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         self.kill();
         #[cfg(windows)]
@@ -272,6 +294,7 @@ impl Killer {
 
     /// 强制结束（Unix 上是 SIGKILL，不给清理的机会）：[`Self::kill`] 之后还不退出时用。
     pub fn force(&self) {
+        self.0.killed.store(true, Ordering::SeqCst);
         #[cfg(unix)]
         {
             let proc = self.0.proc();
@@ -457,9 +480,16 @@ mod job {
 pub struct Running {
     tree: Arc<Tree>,
     stdout: ChildStdout,
-    stdin_writer: Option<JoinHandle<()>>,
-    stderr_reader: JoinHandle<Vec<u8>>,
+    stderr: Arc<Mutex<Stderr>>,
+    /// 标准错误读到头了就断开
+    stderr_end: Receiver<()>,
     started: Instant,
+}
+
+/// 读到的标准错误，读的线程和 [`Running::finish`] 共用。
+struct Stderr {
+    buf: Vec<u8>,
+    on: Option<OnStderr>,
 }
 
 /// 标准错误每来一块就调用一次的回调，拿来显示 fetch、push 的进度。
@@ -486,7 +516,7 @@ pub fn spawn_env(
     repo: &Path,
     args: &[String],
     stdin: Option<Vec<u8>>,
-    mut on_stderr: Option<OnStderr>,
+    on_stderr: Option<OnStderr>,
     env: &[(String, String)],
 ) -> Result<(Running, Killer)> {
     let mut cmd = crate::git::command(repo, args);
@@ -503,40 +533,45 @@ pub fn spawn_env(
     let (tree, pipes) = Tree::spawn(&mut cmd).map_err(|err| crate::git::spawn_error(err, args))?;
     let stdout = pipes.stdout.context(tr("无法获取 git 的标准输出"))?;
     let mut stderr = pipes.stderr.context(tr("无法获取 git 的标准错误"))?;
-    let stdin_writer = match (stdin, pipes.stdin) {
-        (Some(data), Some(mut pipe)) => Some(std::thread::spawn(move || {
+    if let (Some(data), Some(mut pipe)) = (stdin, pipes.stdin) {
+        std::thread::spawn(move || {
             // git 提前退出时这里会写失败，结果以退出码为准
             let _ = pipe.write_all(&data);
-        })),
-        _ => None,
-    };
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
+        });
+    }
+    let kept = Arc::new(Mutex::new(Stderr {
+        buf: Vec::new(),
+        on: on_stderr,
+    }));
+    let (ended, stderr_end) = mpsc::channel::<()>();
+    let reading = kept.clone();
+    std::thread::spawn(move || {
+        let _ended = ended;
         let mut chunk = [0u8; 4096];
         loop {
             match stderr.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => {
-                    if let Some(on_stderr) = on_stderr.as_mut() {
+                    let mut kept = reading.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some(on_stderr) = kept.on.as_mut() {
                         on_stderr(&chunk[..n]);
                     }
                     // 超出上限的部分读掉丢弃，免得 git 写不进去卡住
-                    let room = STDERR_LIMIT.saturating_sub(buf.len());
-                    buf.extend_from_slice(&chunk[..n.min(room)]);
+                    let room = STDERR_LIMIT.saturating_sub(kept.buf.len());
+                    kept.buf.extend_from_slice(&chunk[..n.min(room)]);
                 }
                 Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
-        buf
     });
     let killer = tree.killer();
     Ok((
         Running {
             tree,
             stdout,
-            stdin_writer,
-            stderr_reader,
+            stderr: kept,
+            stderr_end,
             started,
         },
         killer,
@@ -646,23 +681,76 @@ pub fn unattended_with(
     })
 }
 
-impl Running {
-    /// 读完标准输出，每读到一块就调用一次 `on_chunk`，然后等进程结束。
-    pub fn finish(mut self, mut on_chunk: impl FnMut(&[u8])) -> Result<Finished> {
-        let mut buf = vec![0u8; CHUNK_SIZE];
+/// 等 git 的输出：它退出以后，总共再等 [`LEFT_BEHIND`]（已经在管道里的不用等）。
+struct Waiting<'a> {
+    tree: &'a Tree,
+    spent: Duration,
+}
+
+impl Waiting<'_> {
+    /// 下一块；到头了、不再等了是 None。
+    fn next<T>(&mut self, from: &Receiver<T>) -> Option<T> {
         loop {
-            match self.stdout.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => on_chunk(&buf[..n]),
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) => return Err(err).context(tr("读取 git 的输出失败")),
+            let left = self.tree.left();
+            let since = Instant::now();
+            let got = from.recv_timeout(match left {
+                true => LEFT_BEHIND.saturating_sub(self.spent),
+                false => POLL,
+            });
+            if left {
+                self.spent += since.elapsed();
+            }
+            match got {
+                Ok(item) => return Some(item),
+                Err(RecvTimeoutError::Timeout) if self.spent < LEFT_BEHIND => {}
+                Err(_) => return None,
             }
         }
-        if let Some(writer) = self.stdin_writer.take() {
-            let _ = writer.join();
+    }
+}
+
+/// 在自己的线程里读到头。没人收了也接着读掉：管道关了，留在后台的程序再写就会出错。
+fn read_on(mut from: ChildStdout) -> Receiver<io::Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::sync_channel(4);
+    std::thread::spawn(move || {
+        let mut buf = vec![0u8; CHUNK_SIZE];
+        let mut wanted = true;
+        loop {
+            let read = match from.read(&mut buf) {
+                Ok(0) => return,
+                Ok(n) => Ok(n),
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) => Err(err),
+            };
+            let failed = read.is_err();
+            wanted = wanted && tx.send(read.map(|n| buf[..n].to_vec())).is_ok();
+            if failed {
+                return;
+            }
         }
-        let stderr = self.stderr_reader.join().unwrap_or_default();
+    });
+    rx
+}
+
+impl Running {
+    /// 读完标准输出，每读到一块就调用一次 `on_chunk`，然后等进程结束。它留在后台的（钩子里的 `… &`）还占着
+    /// 输出时不等，也不结束它。
+    pub fn finish(self, mut on_chunk: impl FnMut(&[u8])) -> Result<Finished> {
+        let stdout = read_on(self.stdout);
+        let mut waiting = Waiting {
+            tree: &self.tree,
+            spent: Duration::ZERO,
+        };
+        while let Some(chunk) = waiting.next(&stdout) {
+            on_chunk(&chunk.context(tr("读取 git 的输出失败"))?);
+        }
+        let _ = waiting.next(&self.stderr_end);
         let status = self.tree.wait().context(tr("等待 git 退出失败"))?;
+        let stderr = {
+            let mut kept = self.stderr.lock().unwrap_or_else(PoisonError::into_inner);
+            kept.on = None;
+            std::mem::take(&mut kept.buf)
+        };
         Ok(Finished {
             code: status.code(),
             stderr: String::from_utf8_lossy(&stderr).trim_end().to_string(),
@@ -881,6 +969,40 @@ mod tests {
             started.elapsed() < Duration::from_secs(10),
             "后台的子进程没被结束"
         );
+    }
+
+    /// 提交后的钩子里 `npm install &`：git 退了就算完，后台的不等也不结束。
+    #[test]
+    fn 钩子留在后台的不等_也不结束() {
+        let dir = std::env::temp_dir().join(format!("fr-left-behind-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let on = Box::new(move |chunk: &[u8]| heard.lock().unwrap().extend_from_slice(chunk));
+        let script = "!f() { (sleep 3; echo late; echo late >&2; echo ok > done.txt) & echo out; echo err >&2; }; f";
+        let alias = format!("alias.frleft={script}");
+        let line = args(&["-c", &alias, "frleft"]);
+        let (running, _) = spawn_with(&dir, &line, None, Some(on)).unwrap();
+        let started = Instant::now();
+        let mut out = Vec::new();
+        let finished = running
+            .finish(|chunk| out.extend_from_slice(chunk))
+            .unwrap();
+        assert!(
+            started.elapsed() < Duration::from_millis(2900),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!((finished.code, finished.stderr.as_str()), (Some(0), "err"));
+        assert_eq!(String::from_utf8_lossy(&out).trim(), "out");
+        // 它接着干完；再说的话不往外报了
+        while !dir.join("done.txt").is_file() {
+            assert!(started.elapsed() < Duration::from_secs(20), "后台的没了");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(String::from_utf8_lossy(&said.lock().unwrap()).trim(), "err");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
