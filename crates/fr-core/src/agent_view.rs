@@ -1122,7 +1122,16 @@ pub fn choice_label(kind: ChoiceKind, label: &str, plan: bool) -> String {
         (ChoiceKind::Abort, _) => tr("拒绝并停止").to_string(),
         (ChoiceKind::Cancel, _) => tr("取消").to_string(),
         (ChoiceKind::Other, _) if scope.is_empty() => tr("其他").to_string(),
-        (ChoiceKind::Other, _) => scope,
+        // 是一整句话，只写范围的那么短会把要紧的字截掉
+        (ChoiceKind::Other, _) => middle_cut(label.trim(), 80),
+    }
+}
+
+/// 主按钮写什么：「批准」；没有单独的批准、拿程序照自己的名字列的第一项顶上时写它的名字，不然看不出点下去选的是哪个。
+pub fn main_label(choice: &Choice) -> String {
+    match (choice.kind, choice.label.trim()) {
+        (ChoiceKind::Other, label) if !label.is_empty() => middle_cut(label, 48),
+        _ => tr("批准").to_string(),
     }
 }
 
@@ -1999,5 +2008,13 @@ mod tests {
                 .count()
                 < 80
         );
+        // 程序照自己的话列的，菜单里写全，主按钮上短一些
+        let own = "No, and always deny commands that start with 'echo hi' in this conversation";
+        assert_eq!(choice_label(ChoiceKind::Other, own, false), own);
+        let main = |kind, label: &str| main_label(&Choice::new("", kind, label));
+        assert_eq!(main(ChoiceKind::Allow, own), "批准");
+        assert_eq!(main(ChoiceKind::Other, ""), "批准");
+        let short = main(ChoiceKind::Other, own);
+        assert_eq!(short, "No, and always d… 'echo hi' in this conversation");
     }
 }
