@@ -1,0 +1,139 @@
+/* 定时任务（Tasks.tsx、TaskRun.tsx）：列表和详情用 lay.css 的，这里是图标、运行记录和一次运行 */
+.tk-rows { padding-top: 4px; }
+.ly-row > .picon svg, .ly-row > .picon .pmark { width: 16px; height: 16px; }
+/* 一次运行怎么样 */
+.tk-st { flex: none; display: inline-flex; align-items: center; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
+.tk-st.warn { color: var(--wait); }
+.tk-st.bad { color: var(--bad); }
+.tk-st .spin { width: 13px; height: 13px; }
+/* 一个任务也没有 */
+.tk-empty { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 0 32px 64px; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); text-align: center; }
+.tk-empty > svg { width: 26px; height: 26px; color: var(--dim); }
+.tk-empty b { margin-top: 4px; font-size: calc(14px * var(--k)); font-weight: 400; color: var(--fg); }
+.tk-empty span { max-width: 460px; }
+
+/* 详情 */
+.tk-dhead { display: flex; align-items: flex-start; gap: 12px; }
+.tk-dhead h2 { flex: 1; min-width: 0; }
+.tk-dhead > span { flex: none; height: calc(26px * var(--k)); display: flex; align-items: center; }
+.tk-strips { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; }
+.tk-strips .ted-w { flex: 1; font-size: inherit; color: inherit; }
+.tk-fact { display: flex; flex-wrap: wrap; gap: 0 10px; min-width: 0; }
+.tk-fact > * { min-width: 0; }
+.ly-facts dd .tk-fact > small { display: inline; font-size: calc(12.5px * var(--k)); line-height: inherit; }
+.tk-fact code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-with { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.tk-with > :last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-with svg, .tk-with .pmark { flex: none; width: 14px; height: 14px; }
+.tk-with > svg, .tk-with > .pmark { color: var(--mute); }
+.tk-fact .tk-with .picon svg, .tk-fact .tk-with .pmark { width: 15px; height: 15px; }
+.tk-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.tk-chain > svg { flex: none; width: 12px; height: 12px; color: var(--dim); }
+.tk-chain .tk-with { max-width: 260px; }
+.tk-chain .tk-with svg, .tk-chain .tk-with .pmark { width: 13px; height: 13px; }
+.tk-chain .gone, .tk-chain .gone > svg { color: var(--wait); }
+.tk-prompt { white-space: pre-wrap; }
+
+/* 运行记录：一行一次，窄了折成两行 */
+.tk-rhd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin: 24px 0 4px; font-size: var(--s); line-height: calc(20px * var(--k)); color: var(--mute); }
+.tk-rhd small { min-width: 0; font-size: inherit; color: var(--dim); }
+.tk-run-r { display: flex; align-items: center; gap: 12px; min-height: 34px; margin: 0 -8px; padding: 0 8px; border-radius: 8px; font-size: calc(12.5px * var(--k)); }
+.tk-run-r.click { cursor: pointer; }
+.tk-run-r.click:hover { background: var(--hov); }
+.tk-run-r .at { flex: none; min-width: 84px; color: var(--mute); }
+.tk-run-r .took { flex: none; color: var(--dim); }
+.tk-run-r .how { flex: none; min-width: 44px; display: flex; justify-content: flex-end; }
+.tk-last { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.tk-last > i { flex: none; font-style: normal; color: var(--dim); }
+/* 放不下时先缩最后一句，再缩小牌 */
+.tk-last .tx { flex: 0 50 auto; min-width: 0; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-last .tx.bad { color: var(--bad); }
+.tk-last .tx.warn { color: var(--wait); }
+.tk-run-r.slim { flex-wrap: wrap; gap: 2px 12px; padding: 7px 8px; }
+.tk-run-r.slim .tk-last { flex: 0 0 100%; }
+.tk-chip2 { flex: 0 1 auto; min-width: 40px; height: 20px; display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border-radius: 6px; background: color-mix(in srgb, var(--fg) 9%, transparent); font-size: var(--s); color: var(--mute); }
+.tk-chip2.on { color: var(--fg); }
+.tk-chip2.bad { color: var(--bad); }
+.tk-chip2 svg, .tk-chip2 .pmark { flex: none; width: 12px; height: 12px; }
+.tk-chip2 > span { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-x { flex: none; display: inline-flex; margin-right: -3px; }
+.tk-x:hover { color: var(--fg); }
+.tk-x svg { width: 11px; height: 11px; }
+
+/* 一次运行：页头，要提醒的一句，下面左边是各步（窄了是顶上一排），右边是点着的那一步 */
+.tk-run { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.tk-rhead { flex: none; display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 14px 6px 24px; }
+.tk-rhead > .ly-pht { margin: 0; }
+.tk-rback { flex: 0 1 auto; min-width: 60px; font-size: calc(15px * var(--k)); line-height: calc(22px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.tk-rback:hover { text-decoration: underline; }
+.tk-rnote { flex: none; padding: 0 24px 8px; }
+.tk-rnote .ly-strip > span:not([class]) { flex: 0 1 auto; }
+.tk-rbody { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.tk-rbody.tkr-body:not(.slim) { flex-direction: row; }
+.tk-center { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 0 24px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.tk-center > svg { width: 28px; height: 28px; }
+.tk-center.bad { color: var(--bad); }
+.tkr-why { max-width: 560px; text-align: center; overflow-wrap: anywhere; white-space: pre-line; }
+
+.tkr-rail { flex: none; width: 232px; overflow-y: auto; padding: 4px 8px 12px; border-right: 1px solid var(--line); }
+.tkr-rail h5 { margin: 0; padding: 10px 12px 2px; font-size: var(--s); font-weight: 400; color: var(--mute); }
+.tkr-s { display: flex; align-items: flex-start; min-height: 34px; border-radius: 10px; }
+.tkr-s > button:first-child { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 10px; padding: 7px 8px 7px 12px; border-radius: 10px; color: inherit; opacity: 1; cursor: default; }
+.tkr-s > button > span:last-child { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.tkr-s b { font-size: calc(13px * var(--k)); font-weight: 400; line-height: calc(20px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tkr-s b code { font: calc(12.5px * var(--k)) var(--mono); line-height: inherit; }
+.tkr-s small { font-size: var(--s); line-height: calc(17px * var(--k)); color: var(--mute); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.tkr-s.fail small { color: var(--bad); }
+.tkr-s:is(.wait, .skip) b { color: var(--mute); }
+.tkr-s.click > button:first-child { cursor: pointer; }
+.tkr-s.click:hover { background: var(--hov); }
+.tkr-s.on, .tkr-s.on:hover { background: var(--cur); }
+.tkr-s .ib { width: 24px; height: 24px; margin: 5px 6px 0 0; }
+.tkr-s .ib svg { width: 13px; height: 13px; }
+.tkr-sign { flex: none; min-width: 15px; height: calc(20px * var(--k)); display: grid; place-items: center; color: var(--dim); }
+.tkr-sign svg { width: 15px; height: 15px; }
+.tkr-sign.ok { color: var(--fg); }
+.tkr-sign.fail { color: var(--bad); }
+.tkr-sign .dot { width: 7px; height: 7px; }
+
+.tkr-strip { flex: none; display: flex; align-items: center; gap: 8px; padding: 0 16px 6px; }
+.tkr-line { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.tkr-line > svg { flex: none; width: 12px; height: 12px; color: var(--dim); }
+.tkr-line button { min-width: 0; max-width: 200px; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 7px; font-size: calc(13px * var(--k)); color: var(--fg); opacity: 1; }
+.tkr-line button > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tkr-line code { font: var(--s) var(--mono); }
+.tkr-line button:is(.wait, .skip) { color: var(--mute); }
+.tkr-line button:not(:disabled):hover { background: var(--hov); }
+.tkr-line button.on, .tkr-line button.on:hover { background: var(--cur); }
+.tkr-link { flex: 0 1 auto; min-width: 0; max-width: 220px; }
+.tkr-link span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.tkr-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+/* 一步的输出：一块代码的底，内容多高它多高，放不下时里面滚 */
+.tkr-text { padding: 6px 24px 16px; }
+.tkr-out { min-height: 0; padding: 13px 16px; overflow-y: auto; border-radius: 12px; background: var(--code); font: calc(12.5px * var(--k))/1.68 var(--mono); outline: none; user-select: text; }
+.tkr-out p, .tkr-out pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tkr-out p { color: var(--mute); }
+.tkr-out p.bad { color: var(--bad); }
+.tkr-out p + pre:not(:empty), .tkr-out pre:not(:empty) + p { margin-top: 10px; }
+
+.tkr-said { flex: none; font-size: calc(12.5px * var(--k)); }
+.pop.tkr-answers { width: 440px; max-width: calc(100vw - 24px); padding: 6px 0; }
+.tkr-a { display: flex; align-items: baseline; gap: 10px; padding: 5px 14px; font-size: calc(12.5px * var(--k)); }
+.tkr-a > span { flex: none; color: var(--mute); }
+.tkr-a code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--s) var(--mono); }
+.tkr-a b { flex: 0 1 auto; max-width: 45%; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tkr-a b.bad { color: var(--bad); }
+
+@media (max-width: 760px) {
+  .tk-rhead { flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; padding: 6px 12px 8px 6px; }
+  .tk-rhead > .ly-pht { flex: 1 1 60%; flex-direction: column; align-items: flex-start; gap: 0; }
+  .tk-rhead > .ly-pht small { max-width: 100%; }
+  .tk-rback { max-width: 100%; }
+  .tk-rnote { padding: 0 12px 8px; }
+  .tkr-strip { flex-wrap: wrap; padding: 0 12px 6px; }
+  .tkr-line { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; }
+  .tkr-line button { flex: none; max-width: 180px; height: 32px; }
+  .tkr-text { padding: 4px 12px 12px; }
+  .ly-acts .btn.h24 { height: 34px; padding: 0 13px; border-radius: 10px; font-size: calc(13.5px * var(--k)); }
+}

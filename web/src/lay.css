@@ -26,6 +26,18 @@
 .ly-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ly-chip svg { width: 14px; height: 14px; }
 .ly-chip svg.cv { width: 12px; height: 12px; }
+/* 占一页的页头：标题、一句小字，右边按钮 */
+.ly-ph { flex: none; display: flex; align-items: center; gap: 6px; min-height: 48px; padding: 6px 14px 6px 24px; }
+.ly-pht { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; margin-right: 8px; white-space: nowrap; }
+.ly-pht h2 { flex: 0 1 auto; min-width: 0; margin: 0; font-size: calc(15px * var(--k)); line-height: calc(22px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.ly-pht small { flex: 0 20 auto; min-width: 0; font-size: calc(12.5px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; }
+.ly-ph > .ib:first-child { margin-left: -10px; }
+/* 要留意的一条 */
+.ly-strip { flex: none; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 8px 6px 14px; border-radius: 11px; background: var(--hov); font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); }
+.ly-strip > svg { color: var(--mute); }
+.ly-strip.warn > svg { color: var(--wait); }
+.ly-strip.bad > svg { color: var(--bad); }
+.ly-strip > span:not([class]) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* ---------- 列表加详情 ---------- */
 .ly-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* 用方向键走的几处：选中的那一行看得出，不画焦点框 */
@@ -52,6 +64,7 @@
 .ly-words b { font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 400; }
 .ly-words small { min-height: calc(17px * var(--k)); font-size: var(--s); line-height: calc(17px * var(--k)); color: var(--mute); }
 .ly-row.gone .ly-words b { color: var(--dim); }
+.ly-row.off .ly-words b { color: var(--mute); }
 .ly-cell { flex: none; display: inline-flex; align-items: center; justify-content: flex-end; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .ly-cell.bad { color: var(--bad); }
 .ly-cell.warn { color: var(--wait); }
@@ -76,9 +89,7 @@
 .ly-nt { margin: 0; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
 /* ---------- 占一页的表单 ---------- */
 .ly-form { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
-.ly-ftop { flex: none; display: flex; align-items: center; gap: 6px; min-height: 48px; padding: 6px 14px 6px 24px; }
-.ly-ftop h2 { flex: 1; min-width: 0; margin: 0 8px 0 0; font-size: calc(15px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ly-ftop .btn, .ly-ffoot .btn { height: 32px; padding: 0 12px; }
+.ly-form > .ly-ph .btn, .ly-ffoot .btn { height: 32px; padding: 0 12px; }
 .ly-fscroll { flex: 1; min-height: 0; overflow-y: auto; }
 .ly-fbody { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px 40px; max-width: 988px; margin: 0 auto; padding: 12px 24px 40px; }
 .ly-fields { flex: 1; min-width: 420px; display: flex; flex-direction: column; gap: 14px; }
@@ -113,7 +124,6 @@
 :lang(en) .ly-crow > :first-child, :lang(en) .ly-crow.tight > :first-child { width: 72px; }
 .ly-crow > :last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
-  .ly-ftop { padding: 6px 12px 6px 6px; gap: 2px; }
   .ly-fbody { padding: 8px 16px 24px; }
   .ly-fields { flex-basis: 100%; min-width: 0; }
   .ly-fr { flex-direction: column; gap: 4px; }
@@ -127,6 +137,7 @@
 }
 @media (max-width: 760px) {
   .ly-sheet { border-radius: 0; }
+  .ly-ph { padding: 6px 12px 6px 16px; }
   .ly-bar { padding: 6px 8px 6px 14px; }
   .ly-line { height: 44px; font-size: calc(14.5px * var(--k)); }
   .ly-chip { height: 32px; border-radius: 16px; padding: 0 12px; }

@@ -1555,9 +1555,12 @@ impl Host {
         json(&self.board.waiting_rows(host, name))
     }
 
-    /// 定时任务。
+    /// 定时任务，照主机上的先后（同电脑版；手机把要处理的排在前面）。
     pub fn tasks(&self) -> String {
-        json(&self.board.tasks(self.online))
+        let mut views = self.board.tasks(self.online);
+        let order = &self.board.task_file().tasks;
+        views.sort_by_key(|view| order.iter().position(|task| task.id == view.id));
+        json(&views)
     }
 
     /// Git、文件页的仓库标签行（[`tab_row::TabRow`]）：`pinned`、`order` 是这一组记下的先后（JSON）；

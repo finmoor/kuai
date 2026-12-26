@@ -51,7 +51,7 @@ export function StepsPage(props: {
           )}
           <span class="sp" />
           <button
-            class="btn sm"
+            class="btn h24"
             onClick={(event) =>
               menu(
                 event.currentTarget,
@@ -115,7 +115,7 @@ export function StepsPage(props: {
       {part("before", t("运行前"), t("任一步失败则不运行"))}
       <div class="te-sec">
         <Label>{t("运行")}</Label>
-        <button class="ted-list ted-core" title={t("编辑运行内容")} onClick={props.onContent}>
+        <button class="ted-core" title={t("编辑运行内容")} onClick={props.onContent}>
           {look.run_icon ? <PresetIcon icon={look.run_icon} /> : kind && <Mark mark={kind.mark} />}
           <b>{look.run_name}</b>
           <small class={look.run_code ? "mono" : ""}>{look.run_text}</small>
@@ -316,7 +316,7 @@ export function RulesPage(props: { draft: Draft; look: Look; set: (change: Parti
             )}
             <span class="sp" />
             <button
-              class="btn sm"
+              class="btn h24"
               onClick={() => {
                 const first = look.asks[0];
                 added.current = true;
@@ -328,7 +328,7 @@ export function RulesPage(props: { draft: Draft; look: Look; set: (change: Parti
             </button>
           </div>
           {rules.answers.length > 0 && (
-            <div class="ted-list" ref={list}>
+            <div class="ted-list rules" ref={list}>
               {rules.answers.map((one, at) => {
                 const ask = look.asks.find((ask) => ask.id === one.on) ?? look.asks[0];
                 return (

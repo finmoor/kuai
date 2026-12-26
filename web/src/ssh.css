@@ -58,7 +58,6 @@
 .shbar { flex: none; display: flex; align-items: center; gap: 6px; height: 54px; padding: 0 16px; }
 .shbar .gfilter { flex: 1; min-width: 120px; }
 .shbar .btn { flex: none; }
-.btn.h30 { height: 30px; }
 .slist { flex: 1; min-height: 0; overflow-y: auto; position: relative; padding: 0 16px 24px; }
 .snone { padding: 40px 0; text-align: center; font-size: calc(13px * var(--k)); color: var(--mute); }
 .snohost { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 20px; color: var(--mute); text-align: center; }

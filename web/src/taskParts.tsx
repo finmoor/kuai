@@ -178,10 +178,10 @@ export interface Look {
   cron_text: string;
 }
 
-/** 一排几个选一个的小按钮（同电脑版 `segmented`）：底槽内 2、隔 2、圆角 6，格 24 高、左右 10、圆角 4。 */
+/** 分段控件，窄了折行。 */
 export function Seg<T>(props: { items: Choice<T>[]; on: T; disabled?: boolean; onPick: (id: T) => void }) {
   return (
-    <span class={`te-seg ${props.disabled ? "off" : ""}`}>
+    <span class={`seg te-seg ${props.disabled ? "off" : ""}`}>
       {props.items.map((item) => (
         <button
           key={String(item.id)}
@@ -197,11 +197,11 @@ export function Seg<T>(props: { items: Choice<T>[]; on: T; disabled?: boolean; o
   );
 }
 
-/** 小牌子（同电脑版 `chip`）：22 高、左右 8、全圆角，选中的主色描边、淡底。 */
-export function Chip(props: { text: string; on?: boolean; mono?: boolean; dashed?: boolean; title?: string; class?: string; onClick: () => void }) {
+/** 小牌子：选中的底深一档。 */
+export function Chip(props: { text: string; on?: boolean; mono?: boolean; title?: string; class?: string; onClick: () => void }) {
   return (
     <button
-      class={`te-chip ${props.on ? "on" : ""} ${props.mono ? "mono" : ""} ${props.dashed ? "dashed" : ""} ${props.class ?? ""}`}
+      class={`te-chip ${props.on ? "on" : ""} ${props.mono ? "mono" : ""} ${props.class ?? ""}`}
       title={props.title}
       onClick={props.onClick}
     >
@@ -214,7 +214,7 @@ export function Chip(props: { text: string; on?: boolean; mono?: boolean; dashed
 export function Drop(props: { label: string; name?: string; disabled?: boolean; items: () => MenuEntry[]; size?: MenuSize }) {
   return (
     <button
-      class="btn sm te-drop"
+      class="btn h24 te-drop"
       disabled={props.disabled}
       title={props.label}
       aria-label={props.name && `${props.name} ${props.label}`}
@@ -272,7 +272,7 @@ export function Lacking(props: { kind: string; plugin: string; id: string; onLea
         {lack.text}
       </span>
       {lack.action && (
-        <button class="btn sm" onClick={() => (lack.action === "install" ? props.onLeave(introUrl("store", name)) : pluginDialog("enable", name))}>
+        <button class="btn h24" onClick={() => (lack.action === "install" ? props.onLeave(introUrl("store", name)) : pluginDialog("enable", name))}>
           {lack.button}
         </button>
       )}

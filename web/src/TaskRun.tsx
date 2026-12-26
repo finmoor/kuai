@@ -10,23 +10,18 @@ import { t, tf } from "./i18n";
 import { RunnerTag } from "./Runner";
 import { exportChat } from "./sessionExport";
 import { askEnd, rename } from "./sessionMenu";
+import { MoreButton, Strip } from "./lay";
+import { StateMark } from "./Tasks";
 import { call, connection, core, generation, go, hostName, narrow, sessionInfo, tick, type AnswerView, type RunStep, type RunView, type TaskView } from "./state";
 import { StillTerm, TermView } from "./Term";
 import { dropPick, rawPicked, showsTalk, toggleTalk } from "./termPrefs";
 import { attempt, confirm, fail, Popup, reason, useWidth } from "./ui";
-import "./taskRun.css";
 
 /** 窄于这么多，左边一栏改成顶上一行 */
 const RAIL = 820;
 
-const SIGNS: Record<RunStep["state"], string> = {
-  ok: "circleCheck",
-  fail: "circleX",
-  skip: "circleMinus",
-  busy: "loaderCircle",
-  ask: "shieldAlert",
-  wait: "circle",
-};
+/** 等人回答的是琥珀的点，正在做的是筷子，别的是图标。 */
+const SIGNS: Partial<Record<RunStep["state"], string>> = { ok: "check", fail: "x", skip: "minus", wait: "circle" };
 
 const web = (url: string) => void window.open(url, "_blank", "noopener");
 
@@ -104,7 +99,8 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
     }
   };
 
-  const meta = [run.elapsed, `${hostName()} / ${task.location}`].filter(Boolean).join(" · ");
+  // 什么时候的、用了多久、为什么结束（闲置、超时）、为什么不能接着聊
+  const meta = [run.at, run.elapsed, run.ended ? run.ended_note.replace(/^· /, "") : ""].filter(Boolean).join(" · ");
   const moves = chat
     ? tf("对话将移至会话页的「{repo}」", { repo })
     : task.stays
@@ -115,19 +111,18 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
   return (
     <div class="tk-run" ref={box}>
       <div class="tk-rhead">
-        <button class="tk-rback" title={t("回到任务")} onClick={() => go(back)}>
-          <Icon name="arrowL" />
-          <span>{task.name}</span>
-        </button>
-        <i class="tk-rsep" />
-        <b class="tk-rtitle">{run.at}</b>
-        <span class={`tk-rstate tk-${run.tone}`}>
-          <i class={`tk-dot ${run.hollow ? "hollow" : ""}`} />
-          {run.label}
-        </span>
-        <span class="tk-rmeta" title={meta}>
-          {meta}
-        </span>
+        {narrow.value && (
+          <button class="ib" title={t("回到任务")} onClick={() => go(back)}>
+            <Icon name="left" />
+          </button>
+        )}
+        <div class="ly-pht">
+          <button class="tk-rback" title={t("回到任务")} onClick={() => go(back)}>
+            {task.name}
+          </button>
+          <small>{meta}</small>
+        </div>
+        <StateMark run={run} />
         {run.runner && <RunnerTag runner={run.runner} />}
         {run.answers.length > 0 && <Answers list={run.answers} />}
         {!open && !side && run.talk_saved && (
@@ -136,38 +131,40 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
           </button>
         )}
         {run.can_detach && (
-          <button class="btn sm" disabled={!live} title={moves} onClick={() => void detach()}>
+          <button class="btn h24" disabled={!live} title={moves} onClick={() => void detach()}>
             <Icon name="ext" />
             {t("转为普通会话")}
           </button>
         )}
         {(run.cancel === "run" || run.cancel === "after") && (
-          <button class="btn sm" disabled={!live} onClick={() => stopRun(run)}>
+          <button class="btn h24" disabled={!live} onClick={() => stopRun(run)}>
             <Icon name="x" />
             {run.cancel === "run" ? t("取消运行") : t("停止步骤")}
           </button>
         )}
         {open && (
-          <button class="btn sm" disabled={!live} onClick={() => void end()}>
+          <button class="btn h24" disabled={!live} onClick={() => void end()}>
             <Icon name="stop" />
             {t("结束")}
           </button>
         )}
+        {run.ended && !open && <Over task={task} run={run} />}
       </div>
       {run.notice && (
-        <div class="tk-rnote tkr-warn">
-          <Icon name="hourglass" />
-          <span>{run.notice}</span>
-          {run.cancel === "retry" && (
-            <button class="lk" disabled={!live} onClick={() => stopRun(run)}>
-              {t("取消重试")}
-            </button>
-          )}
+        <div class="tk-rnote">
+          <Strip icon="hourglass" tone="warn">
+            <span>{run.notice}</span>
+            {run.cancel === "retry" && (
+              <button class="lnk" disabled={!live} onClick={() => stopRun(run)}>
+                {t("取消重试")}
+              </button>
+            )}
+          </Strip>
         </div>
       )}
       <div class={`tk-rbody ${run.steps.length > 0 ? "tkr-body" : ""} ${slim ? "slim" : ""}`}>
         {run.steps.length > 0 && <Steps run={run} seen={seen} look={look} slim={slim} pick={pick} />}
-        {side ? <Output key={side.index} run={run.id} step={side} /> : <Main task={task} run={run} chat={chat} live={live} found={props.found} onFound={props.onFound} />}
+        {side ? <Output key={side.index} run={run.id} step={side} /> : <Main run={run} chat={chat} live={live} found={props.found} onFound={props.onFound} />}
       </div>
     </div>
   );
@@ -175,9 +172,10 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
 
 function Sign(props: { step: RunStep }) {
   const { step } = props;
+  const icon = SIGNS[step.state];
   return (
-    <span class={`tkr-sign tk-${step.tone}`} title={step.label}>
-      <Icon name={SIGNS[step.state]} class={step.state === "busy" ? "tk-spin" : ""} />
+    <span class={`tkr-sign ${step.state}`} title={step.label}>
+      {icon ? <Icon name={icon} /> : step.state === "busy" ? <i class="spin sm" /> : <i class="dot w" />}
     </span>
   );
 }
@@ -219,7 +217,7 @@ function Steps(props: { run: RunView; seen: boolean; look: number; slim: boolean
         {run.steps
           .filter((one) => one.url)
           .map((one) => (
-            <button class="btn sm tkr-link" title={link(one)} onClick={() => web(one.url)}>
+            <button class="btn h24 tkr-link" title={link(one)} onClick={() => web(one.url)}>
               <Icon name="ext" />
               <span>{link(one)}</span>
             </button>
@@ -261,7 +259,7 @@ function Answers(props: { list: AnswerView[] }) {
     <Popup
       class="tkr-answers"
       button={(open, toggle) => (
-        <button class="lk tkr-said" aria-expanded={open} onClick={toggle}>
+        <button class="lnk tkr-said" aria-expanded={open} onClick={toggle}>
           {tf("自动回答 {n} 次", { n: props.list.length })}
         </button>
       )}
@@ -269,10 +267,10 @@ function Answers(props: { list: AnswerView[] }) {
       {() =>
         props.list.map((one) => (
           <div class="tkr-a" title={one.rules}>
-            <span class="tk-mute">{one.at}</span>
-            <span class="tk-mute">{one.on}</span>
+            <span>{one.at}</span>
+            <span>{one.on}</span>
             <code title={one.asked}>{one.asked}</code>
-            <b class={one.denied ? "tk-bad" : ""} title={one.said}>
+            <b class={one.denied ? "bad" : ""} title={one.said}>
               {one.said}
             </b>
           </div>
@@ -330,30 +328,28 @@ function Output(props: { run: string; step: RunStep }) {
   const output = (got.output ?? "").replace(/\n+$/, "");
   const tail = step.end && !output.endsWith(step.end) ? step.end : "";
   return (
-    <div class="tkr-view">
-      <div class="termwrap">
-        <div
-          class="term tkr-out"
-          ref={box}
-          tabIndex={0}
-          onScroll={(event) => {
-            const el = event.currentTarget;
-            bottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
-          }}
-        >
-          {!!got.cut && <p class="tk-mute">{tf("输出过长，前 {size} 未保存", { size: human_size(got.cut) })}</p>}
-          {step.code && !got.cut && <p class="tk-mute">{`$ ${step.name}`}</p>}
-          <pre>{output}</pre>
-          {tail && <p class="tk-bad">{tail}</p>}
-        </div>
+    <div class="tkr-view tkr-text">
+      <div
+        class="tkr-out"
+        ref={box}
+        tabIndex={0}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          bottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+        }}
+      >
+        {!!got.cut && <p>{tf("输出过长，前 {size} 未保存", { size: human_size(got.cut) })}</p>}
+        {step.code && !got.cut && <p>{`$ ${step.name}`}</p>}
+        <pre>{output}</pre>
+        {tail && <p class="bad">{tail}</p>}
       </div>
     </div>
   );
 }
 
 /** 运行内容：开着的是它的终端（或接着聊的对话），结束了的是存下的画面，还没轮到、没开起来的写一句。 */
-function Main(props: { task: TaskView; run: RunView; chat: string | null; live: boolean; found?: Found; onFound: () => void }) {
-  const { task, run, chat, live } = props;
+function Main(props: { run: RunView; chat: string | null; live: boolean; found?: Found; onFound: () => void }) {
+  const { run, chat, live } = props;
   const frame = (body: ComponentChildren) => <div class="tkr-view">{body}</div>;
   const term = (id: string, talk?: boolean) => (
     <TermView key={id} id={id} watch asleep={!!sessionInfo(id)?.slept} head={() => null}>
@@ -373,33 +369,21 @@ function Main(props: { task: TaskView; run: RunView; chat: string | null; live: 
   }
   if (run.term) {
     if (!live || run.state === "unknown") {
-      return <Center icon="cloudOff">{tf("{host} 未连接，终端状态未知。", { host: hostName() })}</Center>;
+      return <Center icon="unplug">{tf("{host} 未连接，终端状态未知。", { host: hostName() })}</Center>;
     }
     return frame(term(run.term));
   }
-  // 命令的没有可继续的，只在工作树留着时有横幅
-  const banner = run.ended && (run.ai || run.kept_tree) && <EndedBanner task={task} run={run} />;
-  if (run.screen || run.answer) {
-    return frame(
-      <>
-        {banner}
-        <RunScreen key={run.id} run={run} found={props.found} onFound={props.onFound} />
-      </>,
-    );
-  }
+  if (run.screen || run.answer) return frame(<RunScreen key={run.id} run={run} found={props.found} onFound={props.onFound} />);
   const mine = run.steps.find((one) => one.part === "run");
-  return frame(
-    <>
-      {banner}
-      <Center bad={mine?.state === "fail"}>
-        {mine?.state === "wait" ? t("运行前的步骤完成后开始。") : mine?.text || (run.ended ? t("未保存画面。") : mine?.label || run.label)}
-      </Center>
-    </>,
+  return (
+    <Center bad={mine?.state === "fail"}>
+      {mine?.state === "wait" ? t("运行前的步骤完成后开始。") : mine?.text || (run.ended ? t("未保存画面。") : mine?.label || run.label)}
+    </Center>
   );
 }
 
-/** 结束了的运行上面的横幅（同电脑版 `render_ended_banner`）：为什么结束、导出对话、打开工作树、继续对话。 */
-function EndedBanner(props: { task: TaskView; run: RunView }) {
+/** 结束了的页头右边：继续对话（接着聊的已经转成了普通会话的到会话页打开它），「⋯」里打开工作树、导出。 */
+function Over(props: { task: TaskView; run: RunView }) {
   const { task, run } = props;
   const [busy, setBusy] = useState(false);
   const resume = async () => {
@@ -413,36 +397,30 @@ function EndedBanner(props: { task: TaskView; run: RunView }) {
       setBusy(false);
     }
   };
+  const talk = run.answer || run.talk_saved;
   return (
-    <div class="sbn">
-      <Icon name="term" />
-      <span class="sbt">{t("已结束")}</span>
-      <span class="sbd" title={run.ended_note}>
-        {run.ended_note}
-      </span>
-      {(run.answer || run.talk_saved) && (
-        <button class="btn ghost sm" onClick={() => exportChat(picks(run).id, task.name)}>
-          {t("导出…")}
-        </button>
-      )}
-      {run.kept_tree && (
-        <button class="btn ghost sm" onClick={() => go(gitUrl(run.kept_tree!))}>
-          {t("打开工作树")}
-        </button>
-      )}
+    <>
       {run.moved_chat ? (
-        <button class="btn pri sm" onClick={() => go(`/s/${encodeURIComponent(run.moved_chat!)}`)}>
+        <button class="btn pri h24" onClick={() => go(`/s/${encodeURIComponent(run.moved_chat!)}`)}>
           {t("打开对话")}
         </button>
       ) : (
         run.can_continue && (
-          <button class="btn pri sm" title={t("在此接续本次运行的对话")} disabled={busy} onClick={() => void resume()}>
+          <button class="btn pri h24" title={t("在此接续本次运行的对话")} disabled={busy} onClick={() => void resume()}>
             {busy && <i class="spin sm" />}
             {t("继续对话")}
           </button>
         )
       )}
-    </div>
+      {(run.kept_tree || talk) && (
+        <MoreButton
+          items={() => [
+            ...(run.kept_tree ? [{ text: t("打开工作树"), run: () => go(gitUrl(run.kept_tree!)) }] : []),
+            ...(talk ? [{ text: t("导出…"), run: () => exportChat(picks(run).id, task.name) }] : []),
+          ]}
+        />
+      )}
+    </>
   );
 }
 
@@ -476,7 +454,7 @@ function RunScreen(props: { run: RunView; found?: Found; onFound: () => void }) 
     };
   }, [round]);
   const [cols, rows] = Array.from(core()?.run_size(run.id) ?? [120, 36]);
-  if (!conn && !bytes) return <Center icon="cloudOff">{tf("{host} 未连接。", { host: hostName() })}</Center>;
+  if (!conn && !bytes) return <Center icon="unplug">{tf("{host} 未连接。", { host: hostName() })}</Center>;
   if (!run.screen || why) {
     return (
       <div class="termwrap still">

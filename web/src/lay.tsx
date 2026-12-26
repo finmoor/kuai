@@ -47,6 +47,34 @@ export function FilterField(props: {
   );
 }
 
+/** 占一页的页头：标题，后面一句小字，右边一排按钮（主按钮在最右）。`onBack` 是标题前的返回。 */
+export function PageHead(props: { title: string; note?: string; onBack?: () => void; children?: ComponentChildren }) {
+  return (
+    <div class="ly-ph">
+      {props.onBack && (
+        <button class="ib" title={t("返回")} onClick={props.onBack}>
+          <Icon name="left" />
+        </button>
+      )}
+      <div class="ly-pht">
+        <h2>{props.title}</h2>
+        {props.note && <small>{props.note}</small>}
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+/** 要留意的一条：淡底，前面一个图标，后面一句话和按钮。 */
+export function Strip(props: { icon: string; tone?: "warn" | "bad"; children: ComponentChildren }) {
+  return (
+    <div class={`ly-strip ${props.tone ?? ""}`}>
+      <Icon name={props.icon} />
+      {props.children}
+    </div>
+  );
+}
+
 // ---------- 列表加详情 ----------
 
 /** 列表加一块圆角的详情：宽时左右两栏，右边窄于 `below` 上下排；手机宽一次一样，`picked` 是看着详情。`top` 是顶上
@@ -89,9 +117,9 @@ export function Top(props: { children: ComponentChildren }) {
 }
 
 /** 顶上右边的主按钮（「创建…」「新建工作树…」）。 */
-export function CreateButton(props: { text: string; disabled?: boolean; onClick: () => void }) {
+export function CreateButton(props: { text: string; title?: string; disabled?: boolean; onClick: () => void }) {
   return (
-    <button class="btn pri ly-create" disabled={props.disabled} onClick={props.onClick}>
+    <button class="btn pri ly-create" title={props.title} disabled={props.disabled} onClick={props.onClick}>
       <Icon name="plus" />
       {props.text}
     </button>
@@ -107,18 +135,23 @@ export function Row(props: {
   onEnter?: () => void;
   menu?: () => MenuEntry[];
   icon?: string;
+  /** 自己画的图标 */
+  lead?: ComponentChildren;
   /** 字淡一档：目录已经不在的 */
   gone?: boolean;
+  /** 名字用次要的字色：停用的 */
+  off?: boolean;
   children?: ComponentChildren;
 }) {
   return (
     <div
-      class={`ly-row ${props.on ? "on" : ""} ${props.gone ? "gone" : ""}`}
+      class={`ly-row ${props.on ? "on" : ""} ${props.gone ? "gone" : ""} ${props.off ? "off" : ""}`}
       onClick={props.onPick}
       onDblClick={props.onEnter}
       onContextMenu={props.menu && ((event) => menu(event, props.menu!()))}
     >
       {props.icon && <Icon name={props.icon} />}
+      {props.lead}
       <span class="ly-words">
         <b>{props.title}</b>
         <small>{props.small}</small>
@@ -146,9 +179,9 @@ export function Info(props: { at: string; title: string; meta?: ComponentChildre
 }
 
 /** 详情里的「⋯」。 */
-export function MoreButton(props: { items: () => MenuEntry[] }) {
+export function MoreButton(props: { disabled?: boolean; items: () => MenuEntry[] }) {
   return (
-    <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, props.items())}>
+    <button class="ib" disabled={props.disabled} title={t("更多")} onClick={(event) => menu(event.currentTarget, props.items())}>
       <Icon name="more" />
     </button>
   );
@@ -202,15 +235,9 @@ export function FormPage(props: {
   const phone = narrow.value;
   return (
     <div class="ly-form">
-      <div class="ly-ftop">
-        {phone && (
-          <button class="ib" title={t("返回")} onClick={props.onBack}>
-            <Icon name="left" />
-          </button>
-        )}
-        <h2>{props.title}</h2>
+      <PageHead title={props.title} onBack={phone ? props.onBack : undefined}>
         {!phone && props.buttons}
-      </div>
+      </PageHead>
       <div class="ly-fscroll">
         <div class="ly-fbody">
           <div class="ly-fields" onKeyDown={props.onKeyDown}>

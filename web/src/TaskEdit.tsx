@@ -380,7 +380,7 @@ function ContentPage(props: {
             <div class="te-sec">
               <Label>{t("运行环境|字段")}</Label>
               <button
-                class="btn sm te-drop"
+                class="btn h24 te-drop"
                 disabled={!box.key && Boolean(box.blocked)}
                 title={box.name}
                 aria-label={`${t("运行环境|字段")} ${box.name}`}
@@ -832,7 +832,7 @@ function ModelSection(props: { draft: Draft; look: Look; host: string; onModel: 
           {view.chips.map((id) => (
             <Chip key={id} text={id} mono on={draft.model.trim() === id} onClick={() => props.onModel(id)} />
           ))}
-          {view.total > 0 && <Chip text={tf("全部 {n}", { n: view.total })} dashed class="te-mall" onClick={() => setOpen(!open)} />}
+          {view.total > 0 && <Chip text={tf("全部 {n}", { n: view.total })} class="te-mall" onClick={() => setOpen(!open)} />}
           {view.status && (
             <span class="te-note te-mstat">
               {view.loading && <i class="spin sm" />}
@@ -876,7 +876,7 @@ function Command(props: { draft: Draft; look: Look; set: (change: Partial<Draft>
             {look.command}
           </code>
         )}
-        <span class="tk-chip" title={look.prompt_via}>
+        <span class="te-via" title={look.prompt_via}>
           {look.prompt_arg ? look.prompt_chip : t("提示词")}
         </span>
         {!draft.custom && <span class="sp" />}

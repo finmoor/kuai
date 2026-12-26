@@ -14,7 +14,6 @@ input.field::placeholder { color: var(--dim); }
 .termwrap .term.over { overflow: auto; scrollbar-width: none; }
 .termwrap .xterm { height: 100%; }
 .termwrap .xterm-viewport { background: transparent !important; }
-.keypop { right: 10px; top: 6px; width: 330px; }
 .ended { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; padding: 4px 8px; font-size: var(--s); color: var(--mute); background: color-mix(in srgb, var(--fg) 6%, var(--bg)); }
 /* 消息刻度、停上去的卡片、回到底部、刚跳到的那一行（同电脑版 scroll.rs）：刻度在左边 16 的留白里，一道 6×2，
    停着的、现在看的 10 宽 */
