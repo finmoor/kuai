@@ -62,11 +62,17 @@ struct Open {
     since: u64,
     how: locate::How,
     claim: Option<locate::Claim>,
+    /// 输入框底下的字（[`view::foot`]）
+    foot: String,
+    /// 同时开着几个对话：底下写的名字换了就是换了一个
+    several: bool,
 }
 
 #[derive(Default)]
 pub struct Codex {
     sessions: Mutex<HashMap<String, Open>>,
+    /// 各个对话最近是哪个终端认的。它另开了一个、休眠了，也不归同一个目录里的别的终端
+    past: Mutex<HashMap<String, String>>,
     scan: Mutex<locate::Scan>,
     books: records::Books,
     watches: fr_plugin::watch::Watches,
@@ -80,6 +86,10 @@ impl Codex {
 
     fn sessions(&self) -> std::sync::MutexGuard<'_, HashMap<String, Open>> {
         self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn past(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.past.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 要读很多份记录，可能拿着好几秒。拿着 `sessions` 的时候不要拿它：认画面要 `sessions`，等久了批准不了。
@@ -111,6 +121,8 @@ impl Agent for Codex {
             },
             how: locate::How::of(&open.argv),
             claim: None,
+            foot: String::new(),
+            several: false,
             open,
         };
         self.sessions().insert(kept.open.at.session.clone(), kept);
@@ -149,7 +161,7 @@ impl Agent for Codex {
     fn locate(&self, ask: LocateAsk) -> Reply<Located> {
         // 从头到尾拿着 `scan`：一个一个认，两个终端不会认成同一个。读记录的时候不拿 `sessions`（见 `scan`）
         let mut scan = self.scan();
-        let (mut taken, mut rivals) = (HashSet::new(), Vec::new());
+        let (mut taken, mut rivals, mut crowded) = (HashSet::new(), Vec::new(), false);
         let open = {
             let sessions = self.sessions();
             let open = match sessions.get(&ask.at.session) {
@@ -162,18 +174,23 @@ impl Agent for Codex {
                 if *id == ask.at.session || other.dir != open.dir {
                     continue;
                 }
+                let beside = locate::place_key(&other.open.ctx.cwd) == place;
+                crowded |= beside;
                 match &other.claim {
                     Some(claim) => {
                         taken.insert(claim.conversation.clone());
                     }
-                    None if locate::place_key(&other.open.ctx.cwd) == place => {
-                        rivals.push(other.since);
-                    }
+                    None if beside => rivals.push(other.since),
                     None => {}
                 }
             }
             open
         };
+        let past = |all: &HashMap<String, String>| -> HashSet<String> {
+            let others = all.iter().filter(|(_, by)| **by != ask.at.session);
+            others.map(|(id, _)| id.clone()).collect()
+        };
+        let past = past(&self.past());
         let (found, claim) = locate::locate(
             &mut scan,
             &locate::Ask {
@@ -182,17 +199,27 @@ impl Agent for Codex {
                 since: open.since,
                 how: &open.how,
                 claim: open.claim.as_ref(),
+                open: &ask.open,
+                foot: &open.foot,
+                elsewhere: &ask.elsewhere,
                 taken: &taken,
+                past: &past,
                 rivals: &rivals,
+                crowded,
+                entered: ask.entered,
                 now: now_ms(),
             },
         );
-        // 认领过的不会回到「还认不出」
-        if let Some(claim) = claim
-            && let Some(kept) = self.sessions().get_mut(&ask.at.session)
+        if let Some(claim) = &claim {
+            let by = ask.at.session.clone();
+            self.past().insert(claim.conversation.clone(), by);
+        }
+        if let Some(kept) = self.sessions().get_mut(&ask.at.session)
             && kept.open.at.run == ask.at.run
         {
-            kept.claim = Some(claim);
+            // 认领过的不会回到「还认不出」
+            kept.claim = claim.or(kept.claim.take());
+            kept.several = ask.open.len() > 1;
         }
         Ok(found)
     }
@@ -302,8 +329,14 @@ impl Agent for Codex {
     fn view(&self, ask: ViewAsk) -> Reply<View> {
         let mut view = view::view(&ask.screen);
         let session = &ask.at.session;
-        let path =
-            (self.sessions().get(session)).and_then(|open| open.claim.as_ref()?.path.clone());
+        let foot = view::foot(&ask.screen);
+        let path = (self.sessions().get_mut(session)).and_then(|open| {
+            if !foot.is_empty() && open.foot != foot {
+                open.foot = foot;
+                view.rebind = open.several;
+            }
+            open.claim.as_ref()?.path.clone()
+        });
         let cols = view::columns(&ask.screen);
         (self.originals).fill(session, path.as_deref(), cols, &mut view);
         Ok(view)
@@ -377,6 +410,47 @@ mod tests {
         assert_eq!(ask.cwd, "/work/app");
     }
 
+    /// 同时开着几个对话的，底下写的会话名换了就是换了一个：马上重新认。
+    #[test]
+    fn 底下的字换了_同时开着几个的重新认() {
+        let sample = include_str!("../samples/0.179.0/agents.json");
+        let sample: serde_json::Value = serde_json::from_str(sample).unwrap();
+        let screen: Screen = serde_json::from_value(sample["screen"].clone()).unwrap();
+        assert!(view::foot(&screen).ends_with(" · go2"));
+        // 列表盖住了对话，看不到底下的
+        let covered = include_str!("../samples/0.179.0/agents-60.json");
+        let covered: serde_json::Value = serde_json::from_str(covered).unwrap();
+        let covered: Screen = serde_json::from_value(covered["screen"].clone()).unwrap();
+        assert_eq!(view::foot(&covered), "");
+
+        let codex = Codex::new();
+        let at = At {
+            session: "t1".into(),
+            run: 1,
+            ..At::default()
+        };
+        let open = serde_json::json!({ "at": at, "group": Group::Session, "started": 1 });
+        codex
+            .session_open(serde_json::from_value(open).unwrap())
+            .unwrap();
+        let mut other = screen.clone();
+        for line in &mut other.lines {
+            line.text = line.text.replace(" · go2", " · go3");
+        }
+        let moved = |screen: &Screen| {
+            let ask = ViewAsk {
+                at: at.clone(),
+                screen: screen.clone(),
+            };
+            codex.view(ask).unwrap().rebind
+        };
+        // 只开着一个
+        assert!(!moved(&screen) && !moved(&other));
+        codex.sessions().get_mut("t1").unwrap().several = true;
+        assert!(!moved(&other) && moved(&screen) && !moved(&screen));
+        assert!(!moved(&covered) && !moved(&screen) && moved(&other));
+    }
+
     /// 存着几千份记录时读一遍要好几秒：这期间照样认画面，不然所有 Codex 终端都批准不了。
     #[test]
     fn 在读记录时_认会话等着_认画面不等() {
@@ -403,9 +477,8 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 codex.locate(LocateAsk {
-                    conversation: None,
                     at: at("t1"),
-                    title: String::new(),
+                    ..LocateAsk::default()
                 })
             });
             scope.spawn(|| {

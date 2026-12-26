@@ -201,6 +201,12 @@ fn main() {
             native::fake::run();
             Ok(())
         }
+        // 照 Codex 开、换对话的替身
+        #[cfg(debug_assertions)]
+        args if args.contains(&"fake-threads") => {
+            native::fake_codex::run(args);
+            Ok(())
+        }
         // 照 Codex 的办法读按键的替身
         #[cfg(all(windows, debug_assertions))]
         ["fake-burst"] => {

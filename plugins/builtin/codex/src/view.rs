@@ -74,6 +74,21 @@ pub fn view(screen: &Screen) -> View {
     view
 }
 
+/// 输入框底下的字（模型、目录、会话名，按键的提示）。输入框不在、窗口太矮放不下的是空的。
+pub fn foot(screen: &Screen) -> String {
+    let talk = beside(screen).map(|(talk, _)| talk);
+    let screen = talk.as_ref().unwrap_or(screen);
+    let end = used(&screen.lines);
+    let Some((_, bottom)) = input_box(&screen.lines, end, screen.cols) else {
+        return String::new();
+    };
+    let rows = &screen.lines[bottom + 1..end];
+    rows.iter()
+        .map(|row| row.text.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 对话那一栏有几格宽：命令照它折行。旁边没有别的栏的是整个屏幕。
 pub fn columns(screen: &Screen) -> u16 {
     beside(screen).map_or(screen.cols, |(talk, _)| columns(&talk))

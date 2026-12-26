@@ -108,6 +108,15 @@ pub(crate) fn dir_of(program: Program, command: &str) -> Option<PathBuf> {
     }
 }
 
+/// 在跑的程序（进程 `pid`、参数 `argv`）用着的配置目录。读不到它的环境、这家没有这个变量的是 None。
+pub(crate) fn dir_in_use(program: Program, pid: u32, argv: &[String]) -> Option<PathBuf> {
+    let home = Used::of(program, pid, argv)?.home(program);
+    match home.is_empty() {
+        true => default_dir(program),
+        false => resolve(&home),
+    }
+}
+
 /// 会话里的程序是用哪个账号、要不要确认跑着的。同一家程序几个账号各用一个配置目录：休眠恢复、归档「继续」照它
 /// （[`start_of`]），不然会接到默认的那个账号上。开会话的预设说不准：普通终端里手动运行的没有预设，从预设开的
 /// 也可能退出来换一个账号。

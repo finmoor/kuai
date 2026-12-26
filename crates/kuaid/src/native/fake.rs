@@ -454,7 +454,7 @@ fn uuid(seed: u64) -> String {
     format!("fa4e0000-0000-4000-8000-{:04x}{:08x}", pid & 0xffff, seed)
 }
 
-fn stamp() -> String {
+pub(super) fn stamp() -> String {
     let ms = fr_core::store::now_ms();
     let at = fr_core::schedule::Wall::from_minutes((ms / 60_000) as i64);
     format!(

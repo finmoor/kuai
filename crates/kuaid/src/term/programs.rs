@@ -647,7 +647,7 @@ pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     }
 }
 
-/// 正开着文件 `path` 的进程（只看得到本人的）；查不了是 None。Windows 上问一次几十到一百多毫秒，别反复问。
+/// 正开着文件 `path` 的进程（只看得到本人的）；查不了是 None。Windows 上问一次一百毫秒左右，别反复问。
 pub fn opened_by(path: &std::path::Path) -> Option<Vec<u32>> {
     #[cfg(windows)]
     {
@@ -655,21 +655,47 @@ pub fn opened_by(path: &std::path::Path) -> Option<Vec<u32>> {
     }
     #[cfg(target_os = "linux")]
     {
-        let path = path.canonicalize().ok()?;
-        let opened = |pid: u32| {
-            std::fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|list| {
-                (list.flatten())
-                    .any(|entry| std::fs::read_link(entry.path()).is_ok_and(|at| at == path))
-            })
-        };
-        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
-        let found = all.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-        Some(found.filter(|pid| opened(*pid)).collect())
+        path.canonicalize().ok()?;
+        opened_by_all(&[path]).pop()
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = path;
         None
+    }
+}
+
+/// 几个文件各被哪些进程开着，见 [`opened_by`]；查不了的是空的。
+pub fn opened_by_all(paths: &[&std::path::Path]) -> Vec<Vec<u32>> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let one = |path: &&std::path::Path| opened_by(path).unwrap_or_default();
+        paths.iter().map(one).collect()
+    }
+    // 看一遍各个进程开着什么，几个文件一起对
+    #[cfg(target_os = "linux")]
+    {
+        let mut by = vec![Vec::new(); paths.len()];
+        let places: std::collections::HashMap<std::path::PathBuf, usize> = (paths.iter())
+            .enumerate()
+            .filter_map(|(at, path)| Some((path.canonicalize().ok()?, at)))
+            .collect();
+        if places.is_empty() {
+            return by;
+        }
+        let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        for pid in all.filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok()) {
+            let open = std::fs::read_dir(format!("/proc/{pid}/fd"));
+            for entry in open.into_iter().flatten().flatten() {
+                let at = std::fs::read_link(entry.path()).ok();
+                if let Some(at) = at.and_then(|path| places.get(&path))
+                    && by[*at].last() != Some(&pid)
+                {
+                    by[*at].push(pid);
+                }
+            }
+        }
+        by
     }
 }
 
@@ -1103,8 +1129,63 @@ mod win {
 
     use super::Proc;
 
-    /// 见 [`super::opened_by`]：问系统的重启管理器（安装程序用它查谁占着要换的文件）。
+    /// 见 [`super::opened_by`]：问文件系统；答不了的（网络盘）问重启管理器，慢好几倍。
     pub fn opened_by(path: &std::path::Path) -> Option<Vec<u32>> {
+        using(path).or_else(|| registered(path))
+    }
+
+    /// 文件系统记着的：哪些进程开着它。
+    fn using(path: &std::path::Path) -> Option<Vec<u32>> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        use std::os::windows::io::AsRawHandle as _;
+
+        use windows_sys::Wdk::Storage::FileSystem::{
+            FileProcessIdsUsingFileInformation, NtQueryInformationFile,
+        };
+        use windows_sys::Win32::Foundation::{
+            STATUS_BUFFER_OVERFLOW, STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS,
+        };
+        use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
+
+        let file = (std::fs::OpenOptions::new())
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .open(path)
+            .ok()?;
+        let mut room = 64;
+        while room <= 4096 {
+            // 头一个是有几个，后面一个个进程号
+            let mut list = vec![0usize; room + 1];
+            // SAFETY: 句柄开着，缓冲区和它的长度如实给了
+            let status = unsafe {
+                let mut io = std::mem::zeroed();
+                NtQueryInformationFile(
+                    file.as_raw_handle(),
+                    &mut io,
+                    list.as_mut_ptr().cast(),
+                    size_of_val(&list[..]) as u32,
+                    FileProcessIdsUsingFileInformation,
+                )
+            };
+            match status {
+                STATUS_SUCCESS => {
+                    let count = list[0] as u32 as usize;
+                    return Some(
+                        list[1..]
+                            .iter()
+                            .take(count)
+                            .map(|pid| *pid as u32)
+                            .collect(),
+                    );
+                }
+                STATUS_INFO_LENGTH_MISMATCH | STATUS_BUFFER_OVERFLOW => room *= 8,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// 问系统的重启管理器（安装程序用它查谁占着要换的文件）。
+    fn registered(path: &std::path::Path) -> Option<Vec<u32>> {
         use std::os::windows::ffi::OsStrExt as _;
 
         use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};

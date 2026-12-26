@@ -145,9 +145,23 @@ bins = ["pi"]
   "conversation": "0f3c2f9e-6a35-4c1e-9d3b-0a1c5f7e2b44",
   "sure": true
 }}
+{"jsonrpc": "2.0", "id": 29, "method": "locate", "params": {
+  "at": {"session": "t16", "run": 1, "bind": 1, "serve": 1},
+  "title": "app",
+  "open": ["01a2b06c-6659-7572-a55a-491caedb4428"],
+  "elsewhere": ["01a2b06b-02f5-72c0-9d86-5fd8cc45d083"],
+  "entered": 1798257335900
+}}
+{"jsonrpc": "2.0", "id": 29, "result": {
+  "state": "bound",
+  "conversation": "01a2b06c-6659-7572-a55a-491caedb4428",
+  "sure": true
+}}
 ```
 
 - 参数里的 `conversation`：kuaid 照进程认出来的会话号，有就照它，不用自己再认。只有插件认不准的程序带着（现在是 `agy`），还没认出来时没有。
+- 参数里的 `open`：这次运行开着的对话，后开的在后；`elsewhere`：别的进程开着的，不会是这次运行的。kuaid 照程序占着的锁文件认，只有写锁的程序有（现在是 `codex`）；都没有就是看不出。刚开的、没说过话的也在里面，可能还没有记录。
+- 参数里的 `entered`：最近一次在这个终端里按回车的时刻（毫秒），没按过、不知道的没有。同一个目录里开着几个时，用来分清新的记录是谁的：开始写记录以前几秒按过回车的才是。
 - `state`：`bound` 认出来了；`pending` 还认不出，过会再问；`ambiguous` 分不清是哪个；`gone` 原来连着的没了。
 - `conversation` 是程序自己的会话号，恢复时照它。认出来以后又回了别的，就是在程序里换了对话。只能是字母、数字、`-`、`_`，最多 64 个字：要拼进命令行，别的样子不能休眠，归档的、定时任务的也不能继续。
 - `records` 写记录在哪，格式自己定，kuaid 不看，存着以后放进 `ref` 带回来。
