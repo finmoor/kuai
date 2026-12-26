@@ -384,14 +384,24 @@ impl Agent for Agy {
     fn view(&self, ask: ViewAsk) -> Reply<View> {
         let names = self.models.names();
         let run = self.running(&ask.at, |run| {
-            (run.config.clone(), run.conversation.clone())
+            (
+                run.config.clone(),
+                run.conversation.clone(),
+                run.file.clone(),
+            )
         });
-        let Ok((config, conversation)) = run else {
+        let Ok((config, conversation, file)) = run else {
             return Ok(view::view(&ask.screen, &names, |_| None));
         };
         let mut seen = view::view(&ask.screen, &names, |name| {
             document(&config, &conversation, name)
         });
+        if seen.ask.about == "edit"
+            && let Some(file) = file
+            && let Some(item) = view::recorded(&seen.ask, &self.books.waiting(&file))
+        {
+            (seen.ask.item, seen.ask.complete) = (item, true);
+        }
         let stopped = match seen.busy {
             Tri::No => view::stopped(&ask.screen),
             _ => None,

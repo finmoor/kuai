@@ -7,6 +7,7 @@
 //! 补全菜单、`/model` 这些面板画在输入框和状态行中间；要人批准、问人时整个输入框换成 `Command`、`Question`
 //! 这样的标题、横线、内容、按键提示。
 
+use fr_core::agent::{Body, FileEdit, Item};
 use fr_core::term_text::{cells, width};
 use fr_plugin::proto::{
     AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
@@ -17,10 +18,13 @@ use sha2::{Digest, Sha256};
 use crate::models::{EFFORTS, Names};
 use crate::re;
 
-/// 提问的上边滚出了屏幕：往回要这么多行
-const OVER: u16 = 200;
+/// 看不到标题下面那条横线时，窗口至少这么高才照「Requesting permission for:」认：矮的窗口里，这一行可能是选项里
+/// 照抄的命令
+const COPIED: usize = 20;
 /// 选项一项折开以后最多几行
 const FOLDS: usize = 6;
+/// 「哪个子代理要批准什么」折开以后最多几行，连同下面那条横线
+const TITLE: usize = 5;
 
 /// 状态行上写的模式 → 统一的权限模式。没写的是「每次询问」。
 fn mode_of(written: &str) -> Option<&'static str> {
@@ -436,6 +440,45 @@ fn rejoin(text: &mut String, more: &str) {
     text.push_str(more);
 }
 
+/// 命令照宽度折开了，一行放得下 `room` 格：下一行头一个词放得下的是它自己换的行，放不下的接回去。
+fn unfold(rows: &[&str], room: usize) -> Vec<String> {
+    let mut body: Vec<String> = Vec::new();
+    let mut last = 0;
+    for row in rows {
+        let first = row.split(' ').next().unwrap_or_default();
+        match body.last_mut() {
+            None => body.push(row.trim_start().into()),
+            Some(_) if row.is_empty() || last + 1 + cells(first) <= room => {
+                body.push(row.to_string());
+            }
+            // 从一个词中间断开的
+            Some(text) if last + first.chars().next().map_or(1, width) > room => text.push_str(row),
+            Some(text) => rejoin(text, row),
+        }
+        last = cells(row);
+    }
+    body
+}
+
+/// 批准框里的命令：本来的每一行前面多三个空格，照宽度折下来的几截顶格。一截放得下 `room` 格，占满的是从词中间断开的。
+fn command_of(rows: &[&str], room: usize) -> Vec<String> {
+    let mut body: Vec<String> = Vec::new();
+    let mut last = 0;
+    for row in rows {
+        match (row.strip_prefix("   "), body.last_mut()) {
+            (None, Some(text)) if !row.is_empty() => {
+                if last < room {
+                    text.push(' ');
+                }
+                text.push_str(row);
+            }
+            (line, _) => body.push(line.unwrap_or(row).into()),
+        }
+        last = cells(row);
+    }
+    body
+}
+
 /// 编了号的一项。
 struct Choice {
     number: usize,
@@ -477,6 +520,29 @@ fn numbered(rows: &[&str], end: usize) -> Option<(usize, Vec<Choice>)> {
         }
     }
     None
+}
+
+/// 批准框的选项。「以后不再问」「一直拒绝」的几项照抄着命令开头的八十来个字，原样换行、空行也在，里面还可能有和选项
+/// 长得一样的行：`rows` 里每个号只有一行、从 1 挨着往下排的才认，不然点「拒绝」可能按成批准。
+fn listed(rows: &[&str]) -> Option<(usize, Vec<Choice>)> {
+    let mut options: Vec<Choice> = Vec::new();
+    let mut from = 0;
+    for (at, row) in rows.iter().enumerate() {
+        match (option_of(row), options.last_mut()) {
+            (Some(one), last) => {
+                if one.number != last.map_or(0, |last| last.number) + 1 {
+                    return None;
+                }
+                if options.is_empty() {
+                    from = at;
+                }
+                options.push(one);
+            }
+            (None, Some(last)) if !row.is_empty() => rejoin(&mut last.label, row.trim()),
+            (None, _) => {}
+        }
+    }
+    Some((from, options))
 }
 
 /// 问的是什么 → 要批准的是什么。
@@ -524,24 +590,16 @@ fn approve(inside: &[&str], cols: usize, title: &str, options: &[Choice]) -> Ask
     }
     let blank = inside.iter().take_while(|row| row.is_empty()).count();
     inside.drain(..blank);
-    // 命令照窗口宽度折开了：下一行头一个词放得下的是它自己换的行，放不下的接回去
-    let room = cols.saturating_sub(6);
-    let mut body: Vec<String> = Vec::new();
-    let mut last = 0;
-    for row in &inside {
-        let first = row.split(' ').next().unwrap_or_default();
-        match body.last_mut() {
-            _ if about == "edit" => body.push(row.to_string()),
-            None => body.push(row.trim_start().into()),
-            Some(_) if row.is_empty() || last + 1 + cells(first) <= room => {
-                body.push(row.to_string());
-            }
-            // 从一个词中间断开的
-            Some(text) if last + first.chars().next().map_or(1, width) > room => text.push_str(row),
-            Some(text) => rejoin(text, row),
-        }
-        last = cells(row);
-    }
+    // 命令多于四行的收起来，写着藏了几行：写成 `…`，全文照记录里的
+    let hidden = re!(r"^\s*⋯ \(\d+ lines? hidden\)$");
+    let body = match about {
+        "edit" => inside.iter().map(|row| row.to_string()).collect(),
+        "command" => (inside.split(|row| hidden.is_match(row)))
+            .map(|rows| command_of(rows, cols.saturating_sub(6)))
+            .collect::<Vec<_>>()
+            .join(&"…".to_string()),
+        _ => unfold(&inside, cols.saturating_sub(6)),
+    };
     let mut choices: Vec<AskChoice> = Vec::new();
     for option in options {
         let seen = |kind: &str| choices.iter().any(|one| one.kind == kind);
@@ -587,6 +645,44 @@ fn approve(inside: &[&str], cols: usize, title: &str, options: &[Choice]) -> Ask
     }
 }
 
+/// 改文件的框问的是记录里的哪一条：同一个文件，画出来的那几行里面都有，而且只有这一条。框里最多画二十行，全的在记录里。
+pub fn recorded(ask: &AskView, calls: &[Item]) -> Option<String> {
+    let file = ask.detail.lines().next()?.replace('\\', "/");
+    let row = re!(r"^\s*\d+  ([+-])  (.*)$");
+    let flat = |text: &str| text.split_whitespace().collect::<String>();
+    let drawn = |sign: &str| -> Vec<String> {
+        let rows = ask.body.iter().filter_map(|text| row.captures(text));
+        (rows.filter(|found| &found[1] == sign))
+            .map(|found| flat(found[2].trim_end_matches('…')))
+            .collect()
+    };
+    let shown = ["-", "+"].map(|sign| (sign, drawn(sign)));
+    if shown.iter().all(|(_, rows)| rows.is_empty()) {
+        return None;
+    }
+    let same = |one: &FileEdit| {
+        let path = one.path.replace('\\', "/");
+        // 主目录写成 `~`，窄了只画得下前半截
+        let named = match file.strip_prefix('~') {
+            Some(rest) => rest.len() > 1 && path.ends_with(rest),
+            None => path.starts_with(&file) || path.ends_with(&format!("/{file}")),
+        };
+        named
+            && shown.iter().all(|(sign, rows)| {
+                let mut lines = (one.hunks.iter().flat_map(|hunk| &hunk.lines))
+                    .filter_map(|line| line.strip_prefix(*sign));
+                // 太长的一行只画了前面
+                (rows.iter()).all(|row| lines.any(|line| flat(line).starts_with(row.as_str())))
+            })
+    };
+    let mut found = calls.iter().filter(|item| match &item.body {
+        Body::Edit { files, .. } => files.iter().any(same),
+        _ => false,
+    });
+    let one = found.next().filter(|_| found.next().is_none())?;
+    Some(one.id.clone())
+}
+
 /// 以后不再问的，放开到什么范围。
 fn scope_of(label: &str) -> String {
     let found = re!(r"\bfor (commands? that .+?)(?: \(Persist to .*)?$").captures(label);
@@ -597,19 +693,19 @@ fn scope_of(label: &str) -> String {
 }
 
 /// 一个子代理要批准的事。
-struct Blocked<'a> {
+struct Blocked {
     /// 工具名
-    tool: &'a str,
+    tool: String,
     /// 哪个子代理
-    who: &'a str,
+    who: String,
     body: Vec<String>,
     choices: Vec<AskChoice>,
 }
 
-impl Blocked<'_> {
+impl Blocked {
     fn view(self, top: usize, foot: &Option<Foot>) -> View {
         let labels = self.choices.iter().map(|one| &*one.label);
-        let parts = (["agent", self.tool, self.who].into_iter())
+        let parts = (["agent", &self.tool, &self.who].into_iter())
             .chain(self.body.iter().map(String::as_str))
             .chain(["\u{1}"])
             .chain(labels);
@@ -621,11 +717,12 @@ impl Blocked<'_> {
                 state: Presence::Present,
                 mark: mark(parts),
                 kind: "approve".into(),
-                title: self.tool.into(),
-                detail: self.who.into(),
+                about: if self.tool == "Bash" { "command" } else { "" }.into(),
+                title: self.tool,
+                detail: self.who,
+                guess: self.body.len() > 1,
                 body: self.body,
                 complete: true,
-                about: if self.tool == "Bash" { "command" } else { "" }.into(),
                 choices: self.choices,
                 ..AskView::default()
             },
@@ -633,74 +730,142 @@ impl Blocked<'_> {
             ..View::default()
         }
     }
+
+    /// 一页放不下，还差 `above` 行。
+    fn cut(who: &str, above: u16, foot: &Option<Foot>) -> View {
+        View {
+            above,
+            ..unclear(&format!("main › {who}"), foot)
+        }
+    }
 }
 
-/// 子代理要批准，主代理停在输入框上，写在输入框上面：` ┃ self: Ping Runner needs approval for Bash`，空一行是要
-/// 做的事，末尾 ` ┃ ctrl+k approve · alt+j manage`。`rule` 是输入框上面那条横线。
-fn blocked(rows: &[&str], rule: usize, foot: &Option<Foot>) -> Option<View> {
+/// 子代理要批准，主代理停在输入框上，写在输入框上面：` ┃ self: Ping Runner needs approval for Bash`，一条横线，空一行
+/// 是要做的事，末尾 ` ┃ ctrl+k approve · alt+j manage`。`rule` 是输入框上面那条横线。
+fn blocked(rows: &[&str], rule: usize, cols: usize, foot: &Option<Foot>) -> Option<View> {
     let last = rule.checked_sub(1)?;
     if !re!(r"^ ┃ ctrl\+k approve\b").is_match(rows[last]) {
         return None;
     }
-    let mut top = last;
-    while top > 0 && !rows[top].contains(" needs approval for ") && rows[top].starts_with(" ┃") {
-        top -= 1;
-    }
-    let found = re!("^ ┃ (.+) needs approval for (.+)$").captures(rows[top])?;
-    let body = (rows[top + 1..last].iter())
-        .map(|row| match row.strip_prefix(" ┃") {
-            Some(row) => row.strip_prefix(' ').unwrap_or(row),
-            None => row,
-        })
-        .filter(|row| !row.is_empty() && !dashes(row));
+    // 从下往上连着的这一段。要做的事里也会有「needs approval for」、横线：只认最上面的
+    let mut inside: Vec<&str> = (rows[..last].iter().rev())
+        .map_while(|row| row.strip_prefix(" ┃"))
+        .map(|row| row.strip_prefix(' ').unwrap_or(row))
+        .collect();
+    inside.reverse();
+    let line = (inside.iter().take(TITLE)).position(|row| dashes(row));
+    let title = inside[..line.unwrap_or(0)].join(" ");
+    let Some(found) = re!("^(.+?) needs approval for (.+)$").captures(&title) else {
+        // 按 Esc 不是答它
+        let mut view = short("Approval Required", foot);
+        view.ask.choices.clear();
+        return Some(view);
+    };
     let ask = Blocked {
-        tool: found.get(2)?.as_str(),
-        who: found.get(1)?.as_str(),
-        body: body.map(str::to_string).collect(),
+        tool: found[2].into(),
+        who: found[1].into(),
+        body: unfold(within(&inside[line? + 1..]), cols.saturating_sub(5)),
         choices: vec![
             choice("allow", "allow", "approve", "ctrl+k"),
             choice("manage", "other", "manage", "alt+j"),
         ],
     };
-    Some(ask.view(top, foot))
+    Some(ask.view(last - inside.len(), foot))
 }
 
-/// 打开了要批准的那个子代理的一页：`⚠ Approval Required`、`> Bash`、要做的事、编了号的选项。
-fn managed(rows: &[&str], foot: &Option<Foot>) -> Option<View> {
-    let from = rows
-        .iter()
-        .position(|row| row.trim_start() == "⚠ Approval Required")?;
-    let tool = rows.get(from + 1)?.trim_start().strip_prefix("> ")?;
-    if tool.starts_with(char::is_whitespace) {
+/// 去掉头尾的空行。
+fn within<'a, 'b>(rows: &'a [&'b str]) -> &'a [&'b str] {
+    let blank = rows.iter().take_while(|row| row.is_empty()).count();
+    let last = rows.iter().rposition(|row| !row.is_empty());
+    &rows[blank..last.map_or(blank, |last| last + 1)]
+}
+
+/// 子代理的一页（`rows` 到按键提示为止）：是哪个子代理、提示上面的几行、提示。窗口窄时提示折成几行，接成一行。
+fn paged<'a, 'b>(rows: &'a [&'b str]) -> Option<(&'b str, &'a [&'b str], String)> {
+    let who = rows.first()?.trim().strip_prefix("main › ")?;
+    let start = re!(r"^\s*↑/↓ (navigate|scroll) · ");
+    let from = (rows.iter()).rposition(|row| start.is_match(row))?;
+    let hint: Vec<&str> = rows[from..].iter().map(|row| row.trim()).collect();
+    (hint.len() < 5).then(|| (who, &rows[..from], hint.join(" · ")))
+}
+
+/// 打开了要批准的那个子代理的一页：`⚠ Approval Required`、`> Bash`、要做的事、编了号的选项，一条横线，
+/// 再下面是它做过的（`Trajectory — …`）。`rows` 到按键提示为止。
+fn managed(rows: &[&str], cols: usize, foot: &Option<Foot>) -> Option<View> {
+    let (who, rows, hint) = paged(rows)?;
+    if !hint.starts_with("↑/↓ navigate · / select · enter confirm") {
         return None;
     }
-    let inside: Vec<&str> = (rows[from + 2..].iter().copied())
-        .take_while(|row| !row.is_empty() && !dashes(row.trim_start()))
+    // 一页放不下，选项可能还在下面：`(1–29 of 79 lines)`
+    let part = re!(r"^\s*\((\d+)–(\d+) of (\d+) lines\)$");
+    if let Some(found) = rows.last().and_then(|row| part.captures(row)) {
+        let number = |nth: usize| found[nth].parse::<u16>().ok();
+        let seen = (number(2)? + 1).checked_sub(number(1)?)?;
+        let above = number(3)?.checked_sub(seen).filter(|more| *more > 0)?;
+        return Some(Blocked::cut(who, above, foot));
+    }
+    // 要做的事里也会有编了号的几行、这样的标题：标题只能有一处，选项只认最下面挨着横线的几行
+    let only = |from: usize, is: &dyn Fn(&str) -> bool| {
+        let mut found = (from..rows.len()).filter(|at| is(rows[*at].trim_start()));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let from = only(0, &|row| row == "⚠ Approval Required")?;
+    let tool = rows.get(from + 1)?.trim_start().strip_prefix("> ")?;
+    let done = only(from, &|row| row.starts_with("Trajectory — "))?;
+    let end = rows[..done].iter().rposition(|row| !row.is_empty())?;
+    if tool.starts_with(char::is_whitespace) || !dashes(rows[end].trim_start()) {
+        return None;
+    }
+    let inside: Vec<&str> = (rows.get(from + 2..end)?.iter())
+        .map(|row| row.strip_prefix("      ").unwrap_or(row.trim_start()))
         .collect();
-    let first = (inside.iter()).position(|row| re!(r"^\s+[> ] 1\. ").is_match(row))?;
-    let one = re!(r"^\s+([> ]) (\d+)\. (\S.*)$");
-    let mut choices: Vec<AskChoice> = (inside[first..].iter())
-        .filter_map(|row| one.captures(row))
-        .map(|found| {
-            let kind = meaning(&found[3]);
+    let inside = within(&inside);
+    let mut options: Vec<Choice> = Vec::new();
+    while options.last().is_none_or(|one| one.number != 1) {
+        let row = inside.iter().rev().nth(options.len())?;
+        options.push(option_of(row)?);
+    }
+    options.reverse();
+    let in_order = (options.iter().enumerate()).all(|(nth, one)| one.number == nth + 1);
+    let pointed = options.iter().filter(|one| one.pointed).count();
+    if options.len() < 2 || !in_order || pointed != 1 {
+        return None;
+    }
+    let mut choices: Vec<AskChoice> = (options.iter())
+        .map(|one| {
+            let (kind, key) = (meaning(&one.label), one.number.to_string());
             AskChoice {
-                selected: &found[1] == ">",
-                ..choice(&format!("{kind}{}", &found[2]), kind, &found[3], &found[2])
+                selected: one.pointed,
+                ..choice(&format!("{kind}{key}"), kind, &one.label, &key)
             }
         })
         .collect();
     choices.push(cancel());
-    let who = (rows.iter()).find_map(|row| row.trim().strip_prefix("main › "));
+    let said = &inside[..inside.len() - options.len()];
     let ask = Blocked {
-        tool,
-        who: who.unwrap_or_default(),
-        body: inside[..first]
-            .iter()
-            .map(|row| row.trim().into())
-            .collect(),
+        tool: tool.into(),
+        who: who.into(),
+        body: unfold(within(said), cols.saturating_sub(6)),
         choices,
     };
     Some(ask.view(0, foot))
+}
+
+/// 一个子代理做到哪了的一页（批准完了还留在上面）：只给人看，盖着输入框。
+fn watched(rows: &[&str], foot: &Option<Foot>) -> Option<View> {
+    let (_, rows, hint) = paged(rows).filter(|(.., hint)| hint.ends_with(" · esc back"))?;
+    Some(View {
+        noise: above(rows.len()),
+        screen: ScreenKind::Terminal,
+        ask: AskView {
+            state: Presence::None,
+            ..AskView::default()
+        },
+        leave: "esc".into(),
+        status: status_of(foot),
+        hint,
+        ..View::default()
+    })
 }
 
 /// `Question 1/2: 题` → 题、第几题。题的下面空一行才是选项。
@@ -790,61 +955,98 @@ fn writing(rows: &[&str], start: usize, from: usize) -> AskView {
     }
 }
 
-/// 要人确认、问人的那一屏：`hint` 是按键提示那一行。不是的是 None。`over` 是滚出屏幕顶上的几行。
-fn asked(
-    shown: &[&str],
-    cols: usize,
-    hint: usize,
-    foot: &Option<Foot>,
-    over: &[&str],
-) -> Option<View> {
-    let rows = [over, &shown[..hint]].concat();
-    let end = rows.iter().rposition(|row| !row.is_empty())?;
-    let seen = View {
-        screen: ScreenKind::Ask,
+/// 有个框要人答，只能到终端答：看不全、认不准。
+fn unclear(title: &str, foot: &Option<Foot>) -> View {
+    View {
+        screen: ScreenKind::Terminal,
         busy: Tri::No,
+        ask: AskView {
+            state: Presence::Present,
+            mark: mark(["dialog", title]),
+            kind: "dialog".into(),
+            title: title.into(),
+            complete: true,
+            choices: vec![cancel()],
+            ..AskView::default()
+        },
         status: status_of(foot),
         ..View::default()
-    };
+    }
+}
+
+/// 比屏幕高：程序只画最下面一屏，上面的在往回翻的记录里也没有。它改大小时整个重画，临时改高就看得全。
+fn short(title: &str, foot: &Option<Foot>) -> View {
+    View {
+        folded: true,
+        stretch: true,
+        ..unclear(title, foot)
+    }
+}
+
+/// 要人确认、问人的那一屏：`hint` 是按键提示那一行。不是的是 None。
+fn asked(rows: &[&str], cols: usize, hint: usize, foot: &Option<Foot>) -> Option<View> {
+    let (tall, keys, rows) = (rows.len(), rows[hint], &rows[..hint]);
+    let end = rows.iter().rposition(|row| !row.is_empty())?;
+    if !rows.iter().any(|row| option_of(row).is_some())
+        && !rows
+            .iter()
+            .any(|row| row.trim_start().starts_with("Your answer:"))
+    {
+        return None;
+    }
+    // 是哪种框照按键提示认：它在最底下，命令里的字到不了
+    let command = re!(r"· (tab Amend|ctrl\+g )").is_match(keys);
     // 标题和它下面的横线
-    let line = (0..=end).rev().find(|at| rule(rows[*at], cols));
+    let line = rows.iter().rposition(|row| rule(row, cols));
     let start = line.map_or(0, |line| line + 1);
     let start = start + (rows[start..=end].iter().take_while(|row| row.is_empty())).count();
     let first = rows.get(start).copied().unwrap_or_default();
-    // 这些框横线下面头一行的样子：滚出去的那几行里照它认
-    let opening =
-        || re!(r"^(Requesting permission for:|Question\b)|^\S.*  (\+\d+|-\d+)").is_match(first);
-    let Some(line) = line.filter(|line| *line > over.len() || opening()) else {
-        // 上边滚出去了
-        if !rows[over.len()..]
-            .iter()
-            .any(|row| option_of(row).is_some())
-        {
+    // 横线下面头一行的样子
+    let opening = match command {
+        true => first == "Requesting permission for:",
+        false => re!(r"^Question\b|^\S.*  (\+\d+|-\d+)").is_match(first),
+    };
+    let known = match line {
+        Some(line) => opening || (!command && line > 0),
+        // 只差标题
+        None => opening && tall >= COPIED,
+    };
+    let named = if command {
+        "Command"
+    } else {
+        "Antigravity CLI"
+    };
+    if !known {
+        return Some(short(named, foot));
+    }
+    let title = (line.and_then(|line| line.checked_sub(1))).map_or("", |at| rows[at].trim());
+    let heading = if title.is_empty() { first } else { title };
+    let answer = (start..=end).find(|at| rows[*at].trim_start().starts_with("Your answer:"));
+    let ask = if let Some(answer) = answer {
+        writing(&rows[..=end], start, answer)
+    } else {
+        let questions = !command && re!(r"^Question\b").is_match(heading);
+        let found = match questions {
+            true => numbered(rows, end),
+            false => listed(&rows[start..=end]).map(|(from, options)| (start + from, options)),
+        };
+        // 命令里有和选项长得一样的行：分不清
+        let Some((from, options)) = found else {
+            return Some(unclear(named, foot));
+        };
+        let pointed = options.iter().filter(|one| one.pointed).count();
+        if from <= start || options.len() < 2 || pointed != 1 {
             return None;
         }
-        return Some(View {
-            above: if over.is_empty() { OVER } else { 0 },
-            ..seen
-        });
-    };
-    let title = line.checked_sub(1).map_or("", |at| rows[at].trim());
-    let answer = (start..=end).find(|at| rows[*at].trim_start().starts_with("Your answer:"));
-    let ask = match answer {
-        Some(answer) => writing(&rows[..=end], start, answer),
-        None => {
-            let (from, options) = numbered(&rows, end)?;
-            let pointed = options.iter().filter(|one| one.pointed).count();
-            if from <= start || options.len() < 2 || pointed != 1 {
-                return None;
-            }
-            let said = &rows[start..from];
-            let heading = if title.is_empty() { first } else { title };
-            match re!(r"^Question\b").is_match(heading) {
-                true => question(said, &options),
-                false => approve(said, cols, title, &options),
-            }
+        let said = &rows[start..from];
+        match questions {
+            true => question(said, &options),
+            false => approve(said, cols, title, &options),
         }
     };
+    if command && ask.about != "command" {
+        return Some(unclear(named, foot));
+    }
     let how = if answer.is_some() { "text" } else { "" };
     let labels = ask.choices.iter().filter(|choice| choice.kind != "text");
     let parts = ([&*ask.kind, how, &*ask.title, &*ask.detail].into_iter())
@@ -852,13 +1054,16 @@ fn asked(
         .chain(["\u{1}"])
         .chain(labels.map(|choice| &*choice.label));
     Some(View {
-        noise: above(line.saturating_sub(1).saturating_sub(over.len())),
+        noise: above(line.map_or(0, |line| line.saturating_sub(1))),
+        screen: ScreenKind::Ask,
+        busy: Tri::No,
         ask: AskView {
             state: Presence::Present,
             mark: mark(parts),
             ..ask
         },
-        ..seen
+        status: status_of(foot),
+        ..View::default()
     })
 }
 
@@ -970,12 +1175,10 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
         rows[last]
     };
 
-    if asking(under) {
-        let over: Vec<String> = screen.over.iter().map(plain).collect();
-        let over: Vec<&str> = over.iter().map(String::as_str).collect();
-        if let Some(found) = asked(&rows, cols, last, &foot, &over) {
-            return found;
-        }
+    if asking(under)
+        && let Some(found) = asked(&rows, cols, last, &foot)
+    {
+        return found;
     }
     if picks(under)
         && let Some(found) = picking(&rows, last, &foot)
@@ -986,7 +1189,9 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
         return typing(screen, &rows, (top, bottom, last), &foot, names, read);
     }
     if keys(under) {
-        return managed(&rows, &foot).unwrap_or_else(|| dialog(None, &rows[..=last], &foot, names));
+        let rows = &rows[..=last];
+        return (managed(rows, cols, &foot).or_else(|| watched(rows, &foot)))
+            .unwrap_or_else(|| dialog(None, rows, &foot, names));
     }
     // 开头那几行在、输入框还没画出来
     match rows
@@ -1048,7 +1253,10 @@ fn typing(
     let said = rows[..top].iter().rfind(|row| !row.is_empty());
     let helping = (under[..agents].iter()).any(|row| row.trim_start().starts_with("● Agent("))
         && !said.is_some_and(|row| interrupted(row));
-    if let Some(waits) = blocked(rows, top, foot) {
+    let below = (!menu && last > bottom).then_some([bottom as u16 + 1, last as u16]);
+    if let Some(mut waits) = blocked(rows, top, usize::from(screen.cols), foot) {
+        // 输入框下面写着它等了几秒
+        waits.noise.extend(below);
         return waits;
     }
     let spinning = (rows[top.saturating_sub(6)..top].iter().rev())
@@ -1070,12 +1278,8 @@ fn typing(
     let secs = (spinning.split_once('('))
         .filter(|_| compact)
         .and_then(|(_, rest)| seconds(rest.split(')').next().unwrap_or_default()));
-    let mut noise = above(top);
-    if !menu && last > bottom {
-        noise.push([bottom as u16 + 1, last as u16]);
-    }
     View {
-        noise,
+        noise: above(top).into_iter().chain(below).collect(),
         screen: ScreenKind::Input,
         busy: if busy { Tri::Yes } else { Tri::No },
         // 这时按 Esc 停不了它们，按两下还会打开回退面板

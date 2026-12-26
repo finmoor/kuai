@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use fr_core::agent::Item;
+use fr_core::agent::{Body, Item};
 use fr_plugin::proto::{ReadMode, RecInfo, Records, RecordsAsk, RecordsState};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
@@ -66,6 +66,19 @@ impl Books {
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         (book.refresh()).map_err(|err| RpcError::other(format!("{}: {err}", file.display())))?;
         Ok(book.answer(&self.boot, ask))
+    }
+
+    /// 这一轮里还没做完的几条；读不成的是空的。
+    pub fn waiting(&self, file: &Path) -> Vec<Item> {
+        let book = self.book(file);
+        let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
+        if book.refresh().is_err() {
+            return Vec::new();
+        }
+        let items = || book.items.list.iter().map(|entry| &entry.rec.item);
+        let said = (items().rev()).position(|item| matches!(item.body, Body::User { .. }));
+        let turn = items().rev().take(said.unwrap_or(usize::MAX));
+        turn.filter(|item| item.running()).cloned().collect()
     }
 
     fn book(&self, file: &Path) -> Shared {
@@ -289,6 +302,10 @@ impl Book {
         if !(follows && self.more(&file)?) {
             self.again(&file)?;
         }
+        let at = (stamp.at).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+        if let (Some(reader), Some(at)) = (&self.reader, at) {
+            reader.written(&mut self.items, at.as_millis() as u64);
+        }
         if self.items.info != info {
             self.info_changed = self.items.epoch;
         }
@@ -302,10 +319,6 @@ impl Book {
         let Some(mut reader) = self.reader.take() else {
             return Ok(false);
         };
-        let at = (stamp.at).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
-        if let (Some(reader), Some(at)) = (&self.reader, at) {
-            reader.written(&mut self.items, at.as_millis() as u64);
-        }
         let mut seam = vec![0; self.seam.len()];
         let mut from = file;
         from.seek(SeekFrom::Start(self.at - seam.len() as u64))?;
@@ -331,6 +344,7 @@ impl Book {
         let (epoch, spoken) = (self.items.epoch, std::mem::take(&mut self.items.spoken));
         let fresh = || Items {
             epoch,
+            spoken: spoken.clone(),
             ..Items::default()
         };
         let (mut items, mut reader) = (fresh(), Reader::new());
@@ -344,7 +358,6 @@ impl Book {
         }
         if turned {
             (items, reader) = (fresh(), Reader::new());
-            spoken: spoken.clone(),
             let mut line = Vec::new();
             let mut from = file;
             // 第一遍读完以后写的下次再读
