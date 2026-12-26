@@ -37,11 +37,7 @@ pub struct Publish {
 
 impl Publish {
     pub fn new() -> Arc<Publish> {
-        // 没说的用自己：kuaid 就是 `kuai` 命令
-        let kuai = (std::env::var_os("KUAI_BIN"))
-            .or_else(|| fr_core::exe::path().ok().map(Into::into))
-            .unwrap_or_else(|| "kuai".into());
-        Arc::new(Publish::with(kuai))
+        Arc::new(Publish::with(crate::kuai()))
     }
 
     fn with(kuai: OsString) -> Publish {

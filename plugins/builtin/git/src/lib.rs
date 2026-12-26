@@ -24,10 +24,19 @@ mod stand;
 mod url;
 mod words;
 
+use std::ffi::OsString;
+
 use fr_core::form::Values;
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Builtin, Reply};
 use serde_json::Value;
+
+/// `kuai` 命令在哪。没说的用自己：kuaid 就是 `kuai` 命令。
+fn kuai() -> OsString {
+    (std::env::var_os("KUAI_BIN"))
+        .or_else(|| fr_core::exe::path().ok().map(Into::into))
+        .unwrap_or_else(|| "kuai".into())
+}
 
 /// 编进 kuaid 的。
 pub const PLUGINS: &[Builtin] = &[
