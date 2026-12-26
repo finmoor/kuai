@@ -269,6 +269,10 @@ fn 盖着几层只给人看的屏幕_先一层层关掉再操作_看不出忙闲
     // 终端里留着没发的字，光标停在中间：两头都清掉再写
     home.kuai(&["session", "send", &term, "--no-paste", "abc def"]);
     home.kuai(&["session", "keys", &term, "Left", "Left", "Left"]);
+    home.wait("字画出来", || {
+        let shown = home.kuai(&["session", "capture", &term, "--area", "screen"]);
+        shown.contains("abc def").then_some(())
+    });
     send("再来");
     home.wait("交到", || (said() == ["你好", "再来"]).then_some(()));
 
