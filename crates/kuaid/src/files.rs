@@ -132,8 +132,14 @@ impl Uploads {
                 let dir = target.parent().context(tr("路径无效"))?;
                 std::fs::create_dir_all(dir)
                     .with_context(|| tf!("无法创建 {path}", path = dir.display()))?;
+                // 盖掉的是符号链接时写进它指向的文件：临时文件放在那边
+                let beside = match params.overwrite {
+                    true => fr_core::files::written_path(&target)
+                        .with_context(|| tf!("无法创建 {path}", path = params.path))?,
+                    false => target.clone(),
+                };
                 (
-                    dir.to_path_buf(),
+                    beside.parent().unwrap_or(dir).to_path_buf(),
                     Some((target, params.overwrite, params.expect)),
                 )
             }
@@ -192,7 +198,8 @@ impl Upload {
                 bail!(tf!("{path} 已被修改，未覆盖", path = shown));
             }
             let placed = match overwrite {
-                true => std::fs::rename(&self.part, target),
+                true => fr_core::files::written_path(target)
+                    .and_then(|real| fr_core::files::place_over(&self.part, &real)),
                 // 再起一个名字指向同一个文件：传的这段时间里别人建了同名的，不盖掉它
                 false => std::fs::hard_link(&self.part, target).or_else(|err| match err.kind() {
                     ErrorKind::AlreadyExists => Err(err),
@@ -401,6 +408,50 @@ pub(crate) mod tests {
     impl Drop for TempDir {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// 覆盖同名文件：可执行权限照原来的；是符号链接的写进它指向的文件，链接留着。
+    #[cfg(unix)]
+    #[test]
+    fn 覆盖时权限和链接照原来的() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = TempDir::new();
+        let repo = temp.0.join("repo");
+        let bin = temp.0.join("bin");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        for file in [repo.join("a.sh"), bin.join("real.sh")] {
+            std::fs::write(&file, "old").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        std::os::unix::fs::symlink(bin.join("real.sh"), repo.join("link.sh")).unwrap();
+        let mut uploads = Uploads::new(temp.0.join("drop"));
+        for name in ["a.sh", "link.sh"] {
+            let ask = FilePut {
+                repo: repo.to_string_lossy().into_owned(),
+                path: name.into(),
+                overwrite: true,
+                done: true,
+                ..Default::default()
+            };
+            let path = uploads.put(ask, b"new").unwrap().path.unwrap();
+            assert!(path.ends_with(name), "{path}");
+        }
+        for file in [repo.join("a.sh"), bin.join("real.sh")] {
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o750, "{}", file.display());
+        }
+        let link = std::fs::symlink_metadata(repo.join("link.sh")).unwrap();
+        assert!(link.file_type().is_symlink());
+        for dir in [&repo, &bin] {
+            let left = std::fs::read_dir(dir).unwrap().flatten();
+            assert_eq!(
+                left.filter(|e| e.path().extension().is_some_and(|x| x == "part"))
+                    .count(),
+                0
+            );
         }
     }
 

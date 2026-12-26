@@ -270,32 +270,135 @@ pub fn copy_ignored(repo: &Path, to: &Path, patterns: &[String]) -> Vec<String> 
     }
     picked.sort();
     picked.dedup();
-    let mut failed = Vec::new();
+    let mut copying = Copying {
+        repo,
+        tree: to,
+        failed: Vec::new(),
+    };
     for entry in picked {
-        if let Err(err) = copy_missing(&repo.join(&entry), &to.join(&entry)) {
-            failed.push(format!("{entry}：{err}"));
-        }
+        copying.copy(Path::new(&entry));
+    }
+    let mut failed = copying.failed;
+    let more = failed.len().saturating_sub(FAILED_MAX);
+    if more > 0 {
+        failed.truncate(FAILED_MAX);
+        failed.push(format!("另有 {more} 项"));
     }
     failed
 }
 
-/// 拷文件或整个目录，目标里已有的不盖。
-fn copy_missing(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
-        std::fs::create_dir_all(to)?;
-        for item in std::fs::read_dir(from)? {
-            let item = item?;
-            copy_missing(&item.path(), &to.join(item.file_name()))?;
+/// 拷不了的最多写出几项。
+const FAILED_MAX: usize = 20;
+
+/// 把 `repo` 里的文件拷进新工作树 `tree`：已有的不盖，拷不了的记下、接着拷别的。
+struct Copying<'a> {
+    repo: &'a Path,
+    tree: &'a Path,
+    failed: Vec<String>,
+}
+
+impl Copying<'_> {
+    /// `path`（相对仓库根）：一个文件，或者整个目录。
+    fn copy(&mut self, path: &Path) {
+        if let Err(err) = self.try_copy(path) {
+            self.failed.push(format!("{}：{err}", path.display()));
         }
-        return Ok(());
     }
-    if to.exists() {
-        return Ok(());
+
+    fn try_copy(&mut self, path: &Path) -> std::io::Result<()> {
+        let (from, to) = (self.repo.join(path), self.tree.join(path));
+        // 新工作树就放在要拷的目录里
+        if from == self.tree {
+            return Ok(());
+        }
+        let meta = std::fs::symlink_metadata(&from)?;
+        if meta.is_dir() {
+            std::fs::create_dir_all(&to)?;
+            for item in std::fs::read_dir(&from)? {
+                self.copy(&path.join(item?.file_name()));
+            }
+            return Ok(());
+        }
+        if std::fs::symlink_metadata(&to).is_ok() {
+            return Ok(());
+        }
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match meta.file_type().is_symlink() {
+            true => self.link(&from, &to),
+            false => std::fs::copy(&from, &to).map(|_| ()),
+        }
     }
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent)?;
+
+    /// 链接、联接照样建一个，不拷它指向的东西（`node_modules` 里工作区的包、pnpm 的都是链接，跟着走会
+    /// 拷成一份旧的，互相指着的没个完）：指到仓库里的，改成指到新工作树里对应的位置；指到外面的照原来的。
+    fn link(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        let written = std::fs::read_link(from)?;
+        let full = lexical(&from.parent().unwrap_or(self.repo).join(&written));
+        let inner = below(&full, self.repo).or_else(|| {
+            // 联接里写的是真实路径，仓库的路径可以经过链接、短文件名
+            let real = self.repo.canonicalize().ok()?;
+            below(&full, Path::new(&fr_core::dir::show(&real)))
+        });
+        let target = match inner {
+            Some(_) if written.is_relative() => written,
+            Some(inner) => self.tree.join(inner),
+            None => full,
+        };
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, to);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::{FileTypeExt as _, symlink_dir, symlink_file};
+            let kind = std::fs::symlink_metadata(from)?.file_type();
+            let beside = || lexical(&to.parent().unwrap_or(self.tree).join(&target));
+            match kind.is_symlink_dir() {
+                _ if crate::junction::is_junction(from) => crate::junction::create(&beside(), to),
+                // 符号链接要管理员权限或开发者模式：建不了的，目录改用联接，文件拷一份
+                true => {
+                    symlink_dir(&target, to).or_else(|_| crate::junction::create(&beside(), to))
+                }
+                false => symlink_file(&target, to).or_else(|_| std::fs::copy(from, to).map(|_| ())),
+            }
+        }
     }
-    std::fs::copy(from, to).map(|_| ())
+}
+
+/// 去掉路径里的 `.`、`..`，不看磁盘。
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            part => out.push(part),
+        }
+    }
+    out
+}
+
+/// `path` 在目录 `dir` 里时，相对它的路径（Windows 上不分大小写）。
+fn below(path: &Path, dir: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    for want in dir.components() {
+        let got = parts.next()?;
+        let same = match cfg!(windows) {
+            true => {
+                let lower =
+                    |part: std::path::Component| part.as_os_str().to_string_lossy().to_lowercase();
+                lower(got) == lower(want)
+            }
+            false => got == want,
+        };
+        if !same {
+            return None;
+        }
+    }
+    Some(parts.as_path().to_path_buf())
 }
 
 /// 执行 git（多带 `env`），最多等 `wait`，到了连同子进程（ssh）结束掉、报错。网络不通时 `fetch`
@@ -983,6 +1086,88 @@ mod tests {
         );
         let task = make(&repo, "nightly", WorktreeBase::Head, "").unwrap();
         assert_eq!(task.branch, "nightly-2");
+        clean(&root);
+    }
+
+    /// 工作区的包、互相指着的包都是链接：照样是链接，指到新工作树里的那份；指到仓库外面的照原来的。
+    #[test]
+    fn 新工作树_拷的目录里有链接的_照样建成链接() {
+        use crate::junction::tests::link;
+        let root = repo("links");
+        let repo = root.to_string_lossy().into_owned();
+        let out = root.with_extension("outside");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("o.txt"), "outside").unwrap();
+        for name in ["a", "b"] {
+            let dir = root.join("packages").join(name);
+            std::fs::create_dir_all(dir.join("node_modules")).unwrap();
+            std::fs::write(dir.join("index.js"), name).unwrap();
+        }
+        git(&root, &["add", "packages"]);
+        git(&root, &["commit", "-q", "-m", "packages"]);
+        let packages = root.join("packages");
+        let modules = root.join("node_modules");
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(modules.join("z.js"), "z").unwrap();
+        link(&modules.join("a"), &packages.join("a"));
+        link(&modules.join("b"), &packages.join("b"));
+        link(&modules.join("out"), &out);
+        link(&modules.join("up"), &modules);
+        link(
+            &packages.join("a").join("node_modules").join("b"),
+            &packages.join("b"),
+        );
+        link(
+            &packages.join("b").join("node_modules").join("a"),
+            &packages.join("a"),
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("../packages/a", modules.join("rel")).unwrap();
+            std::os::unix::fs::symlink("../../kuaid-none/x", modules.join("far")).unwrap();
+        }
+
+        let setup = WorktreeSetup {
+            copy: ["node_modules", "packages/a/node_modules"]
+                .map(String::from)
+                .to_vec(),
+            ..WorktreeSetup::default()
+        };
+        let (made, failed) = for_session(&repo, &new("links"), &setup, &[]).unwrap();
+        assert!(failed.is_empty(), "{failed:?}");
+        let wt = PathBuf::from(&made.path);
+        let is_link = |path: &str| {
+            std::fs::symlink_metadata(wt.join(path)).is_ok_and(|meta| meta.file_type().is_symlink())
+        };
+        for path in ["a", "b", "out", "up"] {
+            assert!(is_link(&format!("node_modules/{path}")), "{path}");
+        }
+        assert!(is_link("packages/a/node_modules/b"));
+        assert!(wt.join("node_modules/z.js").is_file());
+        // 在新工作树里改，链接过去看到的就是新的
+        std::fs::write(wt.join("packages/a/index.js"), "new").unwrap();
+        let text = |path: &str| std::fs::read_to_string(wt.join(path)).unwrap();
+        assert_eq!(text("node_modules/a/index.js"), "new");
+        assert_eq!(text("node_modules/up/a/index.js"), "new");
+        assert_eq!(text("node_modules/out/o.txt"), "outside");
+        assert_eq!(
+            std::fs::read_to_string(packages.join("a/index.js")).unwrap(),
+            "a"
+        );
+        #[cfg(unix)]
+        {
+            let to = |path: &str| std::fs::read_link(wt.join(path)).unwrap();
+            assert_eq!(to("node_modules/rel"), Path::new("../packages/a"));
+            assert_eq!(
+                to("node_modules/far"),
+                lexical(&root.join("../kuaid-none/x"))
+            );
+        }
+        // 删工作树时外面的还在
+        std::fs::write(wt.join("packages/a/index.js"), "a").unwrap();
+        remove_keep_branch(&made.repo, &made.path).unwrap();
+        assert!(out.join("o.txt").is_file() && packages.join("a/index.js").is_file());
+        let _ = std::fs::remove_dir_all(&out);
         clean(&root);
     }
 

@@ -466,7 +466,7 @@ fn create_temp(target: &Path) -> std::io::Result<(PathBuf, File)> {
 
 /// 写符号链接时真正要写的文件：它指向的那个。指向的东西不在了（悬空的链接）照链接里写的位置建，
 /// 相对的按链接所在的目录算；不是链接就是它自己。
-fn written_path(target: &Path) -> std::io::Result<PathBuf> {
+pub fn written_path(target: &Path) -> std::io::Result<PathBuf> {
     let is_link = fs::symlink_metadata(target).is_ok_and(|meta| meta.file_type().is_symlink());
     if !is_link {
         return Ok(target.to_path_buf());
@@ -524,9 +524,7 @@ fn replace(
         Err(err) => return Err(err),
     };
     if let Some(meta) = &existing {
-        let _ = fs::set_permissions(&temp, meta.permissions());
-        #[cfg(unix)]
-        keep_owner(&temp, meta);
+        keep_like(&temp, meta);
     }
     if !unchanged() {
         let _ = fs::remove_file(&temp);
@@ -617,6 +615,23 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         fs::rename(from, to)
     }
+}
+
+/// 写好的临时文件 `temp`（在 `target` 旁边）换上去：权限（和 Linux 上的属主）照原来的。`target` 是
+/// [`written_path`] 给的。
+pub fn place_over(temp: &Path, target: &Path) -> std::io::Result<()> {
+    if let Ok(meta) = fs::metadata(target) {
+        keep_like(temp, &meta);
+    }
+    fs::rename(temp, target)
+}
+
+/// `temp` 的权限（和 Linux 上的属主）照原文件的。改不了就算了。
+fn keep_like(temp: &Path, meta: &Metadata) {
+    // 先换属主：换的时候系统会去掉 setuid 这类位
+    #[cfg(unix)]
+    keep_owner(temp, meta);
+    let _ = fs::set_permissions(temp, meta.permissions());
 }
 
 /// 属主照原文件的（root 改别人的文件时，新文件不该变成 root 的）。改不了就算了。
