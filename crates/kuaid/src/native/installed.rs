@@ -949,11 +949,22 @@ impl Installed {
         .map_err(text)
     }
 
+    /// 从插件源装过的 `name`：插件源的地址，它的保密项归谁。目录已经没了的也算。
+    pub fn shelved(&self, name: &str) -> Option<(String, Owner)> {
+        let entry = self.entry(name)?;
+        let shelved = entry.dev.is_empty() && !entry.path.is_empty();
+        shelved.then(|| (entry.source.clone(), entry.owner(name)))
+    }
+
     /// 装过的 `name` 现在随 Kuai 提供：装的这份代码不要了，数据、指定它的选择接着用；停用着的还是停用。
     pub fn hand_over(&self, name: &str) -> Result<(), String> {
-        let found = self.one(name).ok_or_else(|| gone(name))?;
-        let moved = aside(&self.plugins_dir()?, name);
-        tree::rename(&found.dir, &moved).map_err(busy)?;
+        let plugins = self.plugins_dir()?;
+        let (dir, moved) = (plugins.join(name), aside(&plugins, name));
+        // 上次换到一半退出的，目录已经挪走了
+        let there = dir.is_dir();
+        if there {
+            tree::rename(&dir, &moved).map_err(busy)?;
+        }
         let done = self.file.locked().change(|file| {
             let entry = file.plugins.remove(name);
             // 启用过又停用的；装了还没启用的不算
@@ -962,7 +973,9 @@ impl Installed {
             }
         });
         if let Err(err) = done {
-            let _ = tree::rename(&moved, &found.dir);
+            if there {
+                let _ = tree::rename(&moved, &dir);
+            }
             return Err(text(err));
         }
         self.digests.locked().remove(name);

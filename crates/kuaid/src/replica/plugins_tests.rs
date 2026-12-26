@@ -437,6 +437,51 @@ fn 插件改成随_kuai_提供_没更新的主机照用装着的_设置接着同
 }
 
 #[test]
+fn 换成随_kuai_提供的_换到一半退出了_下次接着换_停用着的还是停用() {
+    let dir = TempDir::new();
+    let hub = Hub::new(&dir, "official");
+    hub.shelve("todo", "1.0.0");
+    let pc = with_hub(&dir, "pc", &hub);
+    install(&pc, "todo");
+    pc.native.plugins().disable("todo").unwrap();
+    // 目录挪走了，还没来得及记下
+    std::fs::remove_dir_all(dir.0.join("pc/kuai/plugins/todo")).unwrap();
+    let pc = upgrade(&dir, "pc", &hub, pc);
+    assert_eq!(seen(&pc, "todo"), ("2.0.0".to_string(), Now::Disabled));
+    // 没有留下装过的记录：能关联同名的开发目录
+    let mine = hub.0.join("plugins/todo");
+    let name = pc.native.plugins().add(&mine.to_string_lossy(), true);
+    assert_eq!(name.as_deref(), Ok("todo"));
+    assert_eq!(seen(&pc, "todo"), on("1.0.0"));
+}
+
+/// 两台都装着别的源的同名插件，随 Kuai 提供的让开了：接着跟着更新。
+#[test]
+fn 和随_kuai_提供的同名_装着别处那份的照样一起更新() {
+    let dir = TempDir::new();
+    let (hub, acme) = (Hub::new(&dir, "official"), Hub::new(&dir, "acme"));
+    acme.shelve("todo", "1.0.0");
+    let Some(daemon) = Daemon::new(&dir.0) else {
+        return;
+    };
+    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    let plugins = pc.native.plugins();
+    plugins.add_source(&daemon.url("acme")).unwrap();
+    plugins.add_shelved("todo", &daemon.url("acme")).unwrap();
+    enable(&pc, "todo");
+    follow(&pc, &server);
+    let pc = upgrade(&dir, "pc", &hub, pc);
+    let server = upgrade(&dir, "server", &hub, server);
+    assert_eq!(seen(&server, "todo"), on("1.0.0"));
+    acme.shelve("todo", "1.1.0");
+    update(&pc, "todo");
+    enable(&pc, "todo");
+    follow(&pc, &server);
+    assert_eq!(seen(&server, "todo"), on("1.1.0"));
+    settled(&server);
+}
+
+#[test]
 fn 正在用着的不打断_用完再换() {
     let dir = TempDir::new();
     let hub = Hub::new(&dir, "official");

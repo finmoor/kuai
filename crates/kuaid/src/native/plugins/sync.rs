@@ -508,7 +508,8 @@ impl Plugins {
         if !valid_name(name) || !is_git(&code.source) || !split_login(&code.source).1.is_empty() {
             return Err(tr("插件的来源无效").to_string());
         }
-        match self.reserved(name) {
+        // 已经装着别处那份的照样更新
+        match self.reserved(name) && self.store.one(name).is_none() {
             true => Err(taken_name(name)),
             false => Ok(()),
         }
