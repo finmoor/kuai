@@ -14,7 +14,7 @@ Run Claude Code and Codex on a server and stay in control from one desktop windo
 Builds, tests and several AI assistants at once use the server's CPU and memory; your computer only draws the screen.
 </p>
 
-<p><sub>Windows · Linux · connects over SSH · no relay server, no account · no root and no open port on the server · open source</sub></p>
+<p><sub>Windows · Linux · Android · browser · connects over SSH · no relay server, no account · no root and no open port on the server · open source</sub></p>
 
 <p>
 <a href="https://github.com/finmoor/kuai/releases/latest"><img src="https://img.shields.io/github/v/release/finmoor/kuai?style=flat-square&label=release&color=3b82f6" alt="Latest release"></a>
@@ -28,6 +28,8 @@ Builds, tests and several AI assistants at once use the server's CPU and memory;
 <p>
 <a href="#download"><b>Download</b></a> ·
 <a href="#three-jobs-one-window">Features</a> ·
+<a href="#phone-and-browser">Phone and browser</a> ·
+<a href="#plugins">Plugins</a> ·
 <a href="#command-line">Command line</a> ·
 <a href="#up-and-running-in-five-minutes">Getting started</a> ·
 <a href="#how-it-works">How it works</a> ·
@@ -38,7 +40,7 @@ Builds, tests and several AI assistants at once use the server's CPU and memory;
 
 <img src="assets/screenshots/en/hero.png" alt="Three pages of the same window: Claude Code running on the Sessions page, the commit graph and diff on the Git page, and the file tree and editor on the Files page">
 
-<sub>Three pages of one window: Sessions, Git and Files, on the remote host dev-server. Projects and people shown are demo data.</sub>
+<sub>Three pages of one window: Sessions, Git and Files, on the remote host dev-server. Projects, people and conversations shown are demo data.</sub>
 
 </div>
 
@@ -50,13 +52,14 @@ Run Claude Code on your own computer and the laptop runs hot with the fans on; c
 |---|---|
 | The SSH session drops and the half-finished task goes with it, so you wrap everything in tmux | Terminals live on the server: lose the network, close the window or the laptop, and they keep running. Open Kuai again and the screen is as you left it |
 | Several tasks are running and you cannot tell which one is waiting for you | One page lists the terminals of every repository on this host (one host per window) and tells you when one stops |
+| It stops and waits for your approval while you are away from the computer | Your phone gets a notification: read the exact command, approve it, or hand out the next task |
 | To show it a screenshot you upload the file first, then paste the path | Paste the screenshot or drop the file on the terminal; it is uploaded for you |
 | It changed dozens of files and all you have is `git diff` in a terminal | Review side by side, stage the lines you want, discard the rest |
 | It rebased or reset a branch into a mess and you dig through the reflog to get it back | Recover commits lists every move of your branches, and you create a branch at any step; a rebase, reset or merge done in Kuai can simply be undone |
 | To fix two lines you reach for vim or set up a remote editor | The file tree and editor are right there; Ctrl-click a path in the terminal to land on that line |
 | On another computer you set everything up again | Workspaces are stored on the server: connect from another computer and the repositories and terminals are there |
 
-Kuai installs a small resident program, `kuaid` (about 3 MB, no root, no open port), on the host and talks to it over SSH: terminals run on the host, git runs on the host, files are read and written on the host, and Kuai on your computer only draws the result. Repositories on this computer work the same way.
+Kuai installs a resident program, `kuaid` (a single file, no root, no open port), on the host and talks to it over SSH: terminals run on the host, git runs on the host, files are read and written on the host, and Kuai on your computer only draws the result. Repositories on this computer work the same way.
 
 > The name is the Chinese word for chopsticks (筷子, *kuàizi*): chopsticks instead of a fork. 筷 also sounds like 快, "fast".
 
@@ -68,18 +71,25 @@ Sessions, Git and Files sit side by side in the title bar, next to the Remote pa
 
 Sessions run on the host: inside a repository, or without one, in a scratch directory on the host. Close the window, quit Kuai, lose the network or close the laptop: Claude Code inside keeps running. Open Kuai again and you are back where you left, screen contents intact. No tmux needed.
 
-![The Sessions page: terminals of each repository listed on the left, a Claude Code session on the right](assets/screenshots/en/terminals.png)
+![The Sessions page: sessions of each repository on the left, a conversation with Claude Code on the right](assets/screenshots/en/chat.png)
 
-- **Told when it stops**: the Sessions page gathers the terminals of every repository on this host (one host per window; open another window for another host) and tells running, waiting and idle ones apart. You are notified when an AI assistant stops and waits for you, with a system notification when Kuai is in the background
+- **Told when it stops**: the Sessions page gathers the sessions of every repository on this host (one host per window; open another window for another host) and lists the ones that wait for you or have a new reply first, with a system notification when Kuai is in the background
 - **Several tasks at once**: a repository can have several terminals; rename them, or view 2 to 4 side by side
 - **Hand it a screenshot**: copy a screenshot and paste, or drop images and files on the terminal; they are uploaded to the host
-- **Chat or terminal, switch any time**: Claude Code, Codex and OpenCode run as the native programs in a terminal; the same session can be shown as a chat or as the terminal, and approvals and model changes are one click in the chat
+- **Chat or terminal, switch any time**: Claude Code, Codex, OpenCode and Antigravity CLI run as the native programs in a terminal; the same session can be shown as a chat or as the terminal
+- **Read it before you approve it**: approval cards spell out the full command, the changes and the working directory; questions, plans and model changes are answered in the chat too
+- **Find an earlier conversation**: search every conversation on the host and pick up where it left off
 - **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI, Qwen Code, Kimi Code CLI, GitHub Copilot CLI or a command of your own, or continue the last conversation
 - **Work that starts on time**: scheduled tasks open a terminal on the host at the set time and start Claude Code, Codex and others with the model, reasoning effort and prompt you chose, say to review yesterday's commits every morning. The host runs them, so Kuai can stay closed, and each run can get a fresh worktree
 - **Find your way in a long conversation**: the input area stays pinned at the bottom while you scroll back; the marks on the left are the messages you sent, with a preview on hover and a jump on click
 - Terminals of local repositories also keep running after Kuai quits
 
-![Two terminals side by side: Claude Code and a shell in the same view; up to four panes](assets/screenshots/en/split.png)
+<table>
+  <tr>
+    <td width="50%" valign="top"><img src="assets/screenshots/en/terminals.png" alt="The terminal of the same session"><br><sub><b>Terminal</b> · switch the same session back and it is plain Claude Code</sub></td>
+    <td width="50%" valign="top"><img src="assets/screenshots/en/split.png" alt="Two sessions side by side"><br><sub><b>Side by side</b> · several sessions at work, all in view</sub></td>
+  </tr>
+</table>
 
 ### ② Review: every line it changed, in front of you
 
@@ -110,7 +120,7 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Conflict resolution**: current and incoming side by side on top (with the common ancestor if you like), take a side for each conflict, and edit the result below; or hand the file to an external tool such as Beyond Compare, WinMerge or Meld
 - **Compare and history**: compare any two branches, tags, commits or the local changes; file and directory history, blame; restore a file to the version in any commit
 - **Patches**: export or copy local changes, commits, stashes or a comparison as a patch; apply a patch from a file, the clipboard or by dropping it in, checked before it is applied
-- **Hosting sites**: open the repository, a commit or a branch in the browser and create a pull request (GitHub, GitLab, Gitee, Gitea, Bitbucket), no sign-in needed
+- **Hosting sites**: see the pull requests and checks of branches and commits and create pull requests (GitHub, GitLab); open the repository, a commit or a branch in the browser (also Gitee, Gitea, Bitbucket), no sign-in needed
 - **Custom commands**: add your own commands to the context menus of commits, branches and files, for example to have Claude Code review the selected commit
 - **Worktrees, sub-repository overview, submodules**; background auto-fetch; the full output of pushes and pulls, including what server hooks say, in the Output panel at the bottom
 
@@ -135,6 +145,33 @@ The Remote page is for machines without `kuaid`: sign in to any host's terminal 
 
 Also: Chinese and English UI, 13 color themes, start at sign-in, several windows for the same host, customizable shortcuts, and one-click updates verified by SHA-256.
 
+## Phone and browser
+
+![The Android app: the session list, a conversation with Claude Code, a command waiting for approval](assets/screenshots/en/phone.png)
+
+**The Android app** connects to your hosts directly over SSH, again without a relay server or an account; scan the QR code under "Settings → Phone" in the desktop app to add it. It notifies you when a session waits for approval or has a new reply, and you can allow a request right from the notification. Chats, terminals, changes, files and scheduled tasks can all be viewed and operated.
+
+On a computer without Kuai, use **a browser** to open the sessions on a host. `kuaid` ships with a web page that is off by default:
+
+```bash
+kuai web enable                               # on the host: listens on 127.0.0.1:5824 only
+ssh -N -L 5824:127.0.0.1:5824 user@host       # on your computer: forward the port
+```
+
+Open `http://localhost:5824` and sign in with the password of your account on the host; for accounts that sign in with keys only, `kuai web login` creates a single-use sign-in code. You can also turn it on in Kuai under "Manage this host › Web" and click "Open in browser" to go straight in. The web page looks and works nearly the same as the desktop app; what a browser cannot do, such as directory mapping and external diff and merge tools, is left out. It works in phone browsers too.
+
+## Plugins
+
+![The plugin library: browse by category, read about a plugin, install it](assets/screenshots/en/plugins.png)
+
+Find and install plugins under "Manage this host › Plugins". They live on the host, so the desktop app, the web page and the phone share them:
+
+- **Connect more**: chats with CodeBuddy Code and pi, Docker containers, Telnet, FTP and VNC, the hosts in your Tailscale network, passwords in KeePassXC and 1Password
+- **Extend the UI**: pages in the title bar, panels in the session details, commands in menus and under "/", file previews, notification channels, steps and triggers for scheduled tasks
+- **Write your own**: in any language, over standard input and output; any git repository can be added as a plugin source. The docs are in [plugins/README.md](plugins/README.md), and the SDK is MIT licensed
+
+Common features such as GitHub, GitLab, prompts and previews of archives and Jupyter notebooks are built in, with nothing to install. Before you enable a plugin, Kuai lists what it will connect to, run, read and write.
+
 ## Command line
 
 The sessions, repositories, workspaces, presets, scheduled tasks, hosts, SSH hosts and files you see in the window can also be listed and changed with the `kuai` command: run on a host, it works on that host; run on your computer with `--host <host>`, it works on that host. Its entry point `~/.kuai/bin/kuai` is on PATH (through `~/.local/bin` on Linux), so just run `kuai` in a terminal; `--current` means the terminal you are in.
@@ -152,28 +189,15 @@ kuai task run nightly-review --wait         # run a scheduled task now and wait 
 - **For scripts**: `--json` gives stable fields and `-q` prints only IDs; deleting, stopping and the like list what will be affected and ask first in a terminal, and need `--yes` in a script
 - Changes made on the command line show up in Kuai's window right away; help follows the system language, and `kuai completion` generates completions for bash, zsh, fish and PowerShell
 
-## In the browser
-
-On a computer without Kuai, a browser can open the sessions on a host. `kuaid` ships with a web page that is off by default:
-
-```bash
-kuai web enable                               # on the host: listens on 127.0.0.1:5824 only
-ssh -N -L 5824:127.0.0.1:5824 user@host       # on your computer: forward the port
-```
-
-Open `http://localhost:5824` and sign in with the password of your account on the host; for accounts that sign in with keys only, `kuai web login` creates a single-use sign-in code. You can also turn it on in Kuai under "Manage this host › Web" and click "Open in browser" to go straight in.
-
-It does nearly everything the desktop app does: sessions, terminals, chats, the archive, scheduled tasks, the Git, Files and Remote pages and "Manage this host"; what a browser cannot do, such as directory mapping and external diff and merge tools, is left out. It works in phone browsers too.
-
 ## Leave the heavy lifting to the server
 
 Running Claude Code on your own computer takes more than a terminal window: each Claude Code process uses a few hundred MB of memory, and the installs, builds, tests and dev servers it starts each take their share. Put them on a server and drive them from Kuai:
 
-- **The CPU, memory and battery in use are the server's.** Your computer runs one native program, Kuai (written in Rust, not Electron, about 150 MB of memory); a thin or ageing laptop is enough.
+- **The CPU, memory and battery in use are the server's.** Your computer runs one native program, Kuai (written in Rust, not Electron, under 200 MB of memory); a thin or ageing laptop is enough.
 - **How many tasks run at once depends on the server, not on your computer.** When that is not enough, resize the server and keep the laptop.
 - **The development environment stays off your computer.** Node, dependencies, Docker and databases live on the server and can be rebuilt when they get messy; besides Kuai, your computer only needs git and ssh.
 - **All it can touch is that server.** Claude Code has every right of the signed-in user on the server, and its reach ends there: the files on your computer, your SSH private keys and your browser sessions are out of its sight and out of its hands. If you want it to skip permission prompts and just get on with it, a VPS you can rebuild at any time is a safer place for that than your own computer; the limits and the one exception are under [Security](#security).
-- **Light on the server too.** `kuaid` is a single program of about 3 MB that stays resident in a few MB of memory and needs no runtime such as Node, so a small VPS keeps its resources for Claude Code.
+- **Light on the server too.** `kuaid` is a single program that stays resident in a few dozen MB of memory and needs no runtime such as Node, so a small VPS keeps its resources for Claude Code.
 
 ## Up and running in five minutes
 
@@ -260,7 +284,7 @@ flowchart LR
 ```
 
 - **git runs on the host.** The client only receives the output and draws it; the code that parses it and lays out the commit graph (`fr-core`) is shared by the client and `kuaid`.
-- **`kuaid` is a single statically linked binary** (about 3 MB on Linux), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot under the host button in the title bar → "Manage …" → "Daemon" (on Linux through the user's crontab, no root needed).
+- **`kuaid` is a single statically linked binary** (about 33 MB on Linux, web page included), uploaded over SSH into `~/.kuai`. It exits by itself 10 minutes after the last client has disconnected and the last terminal has ended, unless scheduled tasks are enabled. It can be set to start at boot under the host button in the title bar → "Manage …" → "Daemon" (on Linux through the user's crontab, no root needed).
 - **All traffic goes through the stdin and stdout of SSH**, using the keys and configuration you already have: no port to open in a firewall, no extra account.
 - **One interface for the window and the command line.** Kuai and the `kuai` command both reach the `kuaid` on your computer through a local channel (a Unix socket on Linux, a named pipe on Windows), and it reaches the `kuaid` on each host over SSH, with one connection per host that everything shares. Whatever the window can do, the command line can too, on your computer or on the host.
 - **A native UI.** The client is written in Rust with [GPUI](https://www.gpui.rs/) (via [gpui-kit](https://github.com/longbridge/gpui-kit)) and drawn on the GPU. In the feasibility test, on a repository with 200,000 commits and up to 13 parallel lanes, parsing the history took 79 ms, laying out the lanes 14 ms, and a frame while scrolling 2.7 ms on average.
@@ -270,7 +294,7 @@ flowchart LR
 Kuai does not implement its own connection or authentication; it leaves both to SSH. The approach is close to VS Code's Remote - SSH: sign in over SSH and install a server program in the user's home directory.
 
 - **The connection is SSH.** Kuai runs the system OpenSSH client (the one that ships with Windows, or ssh on Linux), which does the authentication and encryption with your `~/.ssh/config`, keys and ssh-agent. Everything between Kuai and `kuaid` travels through the stdin and stdout of that SSH connection.
-- **No relay server, no account.** Data moves only between your computer and your host, never through a third-party server. Kuai collects no usage data; apart from the SSH connections and git's own operations, it only contacts GitHub to check for and download updates, which you can turn off in Settings.
+- **No relay server, no account.** Data moves only between your computer and your host, never through a third-party server. Kuai collects no usage data; apart from the SSH connections and git's own operations, it only contacts GitHub, to check for and download updates (you can turn the check off in Settings) and to read the list of official plugins.
 - **No root and no port open to the network on the host.** `kuaid` lives in the user's home directory and runs as the signed-in user, with no more rights than that user already has over SSH. On Linux hosts it listens on no port at all, only on a Unix socket in `~/.kuai/run`; the directory and the socket are accessible to that user alone, and it checks that whoever connects is that user. On Windows hosts it accepts connections only from that user's account through a named pipe; it listens on no port and refuses connections from the network.
 - **The web page is off by default.** When turned on, `kuaid` listens on 127.0.0.1 only and accepts nothing from the network; reaching it from another computer takes SSH port forwarding or an HTTPS reverse proxy you set up. You sign in with the password of your account on the host, which the system checks and Kuai never stores; five wrong attempts in a row mean a five-minute wait. The web page cannot reach passwords and private keys stored on the host, nor upgrade or shut down `kuaid`.
 - **Programs on the host cannot reach your computer.** In Kuai's protocol only your computer sends requests to the host (the host side only ever asks you to type a password when one is needed), so programs on the host, Claude Code included, cannot read or write files on your computer; files on the host arrive on your computer only when you open, download or map them. Clipboard read requests from the terminal (OSC 52) go unanswered: a program can write to the clipboard but cannot read what is in it. URLs and paths printed in a terminal open only when you click them, and Kuai asks before forwarding a `localhost` port from the host. The exception is ssh-agent forwarding: when it is on (the option in the host's settings, or `ForwardAgent yes` in `~/.ssh/config`), programs on the host can use your keys to sign in to other machines for as long as you are connected, so leave it off unless you need it.
@@ -285,7 +309,7 @@ Found a security issue? Please report it privately through [Report a vulnerabili
 
 ## How it compares
 
-- **With [Fork](https://fork.dev/)**: Kuai's Git UI follows Fork closely, and aims to replace it for everyday use. It adds repositories on remote hosts, built-in terminals that outlive the app, the Files page and directory mapping, a Chinese UI, and it is open source. Still missing: bisect, a dedicated Git LFS UI, git-flow, and account integration for GitHub, GitLab and the like (creating a pull request only opens the web page; you cannot view or review one inside Kuai).
+- **With [Fork](https://fork.dev/)**: Kuai's Git UI follows Fork closely, and aims to replace it for everyday use. It adds repositories on remote hosts, built-in terminals that outlive the app, the Files page and directory mapping, a Chinese UI, and it is open source. Still missing: bisect, a dedicated Git LFS UI, git-flow, and reviewing or merging GitHub and GitLab pull requests in Kuai (you can view and create them; comments and merges happen on the web page).
 - **With an IDE**: Kuai is not an IDE. The Files page is for reading and small edits: there is no code completion, go-to-definition or debugger. For heavier editing, map the directory on the host to this computer and open it in VS Code or another editor. The editor then reads and writes files carried over SSH, which suits editing; git, running and building are still best done on the host. If you need VS Code extensions or a debugger running on the host, use VS Code's Remote - SSH.
 
 ## Feedback
