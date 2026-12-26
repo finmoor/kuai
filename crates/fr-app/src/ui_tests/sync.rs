@@ -101,6 +101,24 @@ async fn 同步页_各类点开看各台_关掉一类_删预设先说别处也�
     })
     .await;
 
+    // 在服务器的窗口里关了再打开：本机跟着关；它说重新打开了本机不收，拨开关的这台自己也打开
+    let id = cx.update(|cx| store(&app, cx, |store| store.servers[0].id.clone()));
+    let id = id.expect("名单里的服务器");
+    app.update(cx, |app, cx| drop(app.connect(&id, cx)));
+    let (state, key) = (app.clone(), id.clone());
+    wait(cx, "连上服务器", move |cx| {
+        (state.read(cx).machine(&key)).is_some_and(|machine| machine.live)
+    })
+    .await;
+    for on in [false, true] {
+        app.update(cx, |app, cx| app.set_sync(&id, Class::Notify, "", on, cx));
+        let state = app.clone();
+        wait(cx, "本机也跟着", move |cx| {
+            store(&state, cx, |store| store.replica.class_on(Class::Notify)) == Some(on)
+        })
+        .await;
+    }
+
     // 预设页：同步着的不用一台台复制；删之前写明别处也删
     open(Section::Presets, &ws, handle, cx).await;
     until(cx, handle, "预设页的「已同步」", |window, _| {
@@ -140,6 +158,46 @@ async fn 同步页_各类点开看各台_关掉一类_删预设先说别处也�
     wait(cx, "这边改的传过去", |_| {
         let said: Value = serde_json::from_str(&server.kuai(&["api", "state.get", "{}"])).unwrap();
         said["look"]["theme"].get("theme") != Some(&json!("light"))
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 头一次对界面设置_和同步来的不一样_先用自己的_在同步页选(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    // 电脑版打开以前，别的电脑的设置已经传到了本机的常驻进程
+    let set = |fields: Value| {
+        let ops = json!({ "ops": [{ "op": "set_look", "part": "theme", "fields": fields }] });
+        ui.kuai(&["api", "state.apply", &ops.to_string()]);
+    };
+    set(json!({ "theme": "light", "tab_width": 8 }));
+    let mut settings = Ui::settings();
+    settings.tab_width = 2;
+    let (_, _, app) = ui.workspace(settings, cx);
+    ui.local_ready(&app, cx).await;
+    let state = app.clone();
+    wait(cx, "本机的存进去了", move |cx| {
+        let theme = store(&state, cx, |store| store.look["theme"].clone());
+        theme.is_some_and(|theme| json!(theme) == json!({ "tab_width": 2 }))
+    })
+    .await;
+    cx.update(|cx| {
+        let settings = &app.read(cx).settings;
+        assert_eq!(settings.tab_width, 2);
+        assert_ne!(settings.theme, ThemeChoice::Light, "没撞上的几项也先不动");
+    });
+    // 这一部分不参与，等着选
+    let said: Value = serde_json::from_str(&ui.kuai(&["api", "sync.status", "{}"])).unwrap();
+    assert_eq!(said["items"][0]["state"], "alone", "{said}");
+
+    // 对过以后，存着的变了照样跟着换
+    set(json!({ "theme": "light" }));
+    let state = app.clone();
+    wait(cx, "跟着换", move |cx| {
+        state.read(cx).settings.theme == ThemeChoice::Light
     })
     .await;
     ui.finish(cx);

@@ -378,6 +378,15 @@ impl AppState {
         self.apply(home, vec![Op::PutHost { host }], cx)
     }
 
+    /// 主机 `key` 和本机一起同步：在本机的参与名单里。
+    fn synced_with(&self, key: &str) -> bool {
+        let (Some(local), Some(machine)) = (self.machines.get(LOCAL), self.ssh_machine(key)) else {
+            return false;
+        };
+        let members = &local.store.replica.members;
+        (members.get(&machine)).is_some_and(|member| !member.is_gone())
+    }
+
     /// 开、关一台主机（机器标识，空的是总开关）上 `class` 这一类的同步：各台都照这个。
     pub fn set_sync(
         &mut self,
@@ -392,6 +401,20 @@ impl AppState {
             machine: machine.to_string(),
             on,
         };
+        // 在别的主机的窗口里打开：那台登录不了本机，它说打开了本机不收（见 `fr_core::replica`）。开关是在本机
+        // 上拨的，本机也打开
+        let shut = |local: &crate::machines::Machine| {
+            let replica = &local.store.replica;
+            let off = match machine.is_empty() {
+                true => !replica.class_on(class),
+                false => !replica.on(class, machine),
+            };
+            local.live && off
+        };
+        let here = on && home != LOCAL && self.machines.get(LOCAL).is_some_and(shut);
+        if here && self.synced_with(home) {
+            self.apply(LOCAL, vec![op.clone()], cx);
+        }
         self.apply(home, vec![op], cx);
     }
 

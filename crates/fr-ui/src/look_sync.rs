@@ -2,17 +2,26 @@
 //! 这边改了写过去，别的电脑改的同步过来以后用上。
 //!
 //! 存在这台电脑设置文件里的照旧是界面用的那份，本机 kuaid 连不上时也有。上次对过以后这边改了哪几项，照
-//! [`Settings::look_seen`] 看出来。
+//! [`Settings::look_seen`] 看出来，kuaid 存成了才记。
+//!
+//! 头一次对，这边写着的和别的电脑同步来的不一样：这台照旧用自己的，不参与那一部分（[`method::SYNC_LEAVE`]），
+//! 照哪边在「同步」页选。
 
-use fr_core::ledger::Fields;
+use std::time::Duration;
+
+use fr_core::ledger::{self, Fields};
 use fr_core::look::Part;
+use fr_core::protocol::method;
 use fr_core::store::Op;
+use fr_core::sync::Pick;
+use fr_core::tf;
 use gpui_kit::Context;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::app_state::AppState;
 use crate::machines::LOCAL;
+use crate::mapping::Notice;
 use crate::settings::{Settings, ThemeChoice};
 
 /// 外观的几项。
@@ -137,14 +146,44 @@ fn settle(seen: Option<&Fields>, mine: &Fields, theirs: Option<&Fields>) -> Fiel
     out
 }
 
+/// 两份都写了、写得不一样。
+fn clash(mine: &Fields, theirs: &Fields) -> bool {
+    (mine.iter()).any(|(name, value)| theirs.get(name).is_some_and(|other| other != value))
+}
+
+/// 没存成的过这么久再交
+const REST: Duration = Duration::from_secs(30);
+
+/// 往本机 kuaid 交界面设置的情况。
+#[derive(Default)]
+pub(crate) struct LookSync {
+    /// 正在交，或者刚没存成：等回话、等一会儿再对
+    wait: bool,
+    /// 上一次没存成，已经提示过
+    failed: bool,
+}
+
+/// 要交给本机 kuaid 的。
+#[derive(Default)]
+struct Sending {
+    ops: Vec<Op>,
+    /// 先不参与的
+    leave: Vec<Part>,
+    /// 存成以后记的 [`Settings::look_seen`]
+    seen: Vec<(Part, Fields)>,
+}
+
 impl AppState {
     /// 和本机 kuaid 存的对一遍：设置改了、那边变了都来。没连着的等连上。
     pub(crate) fn sync_look(&mut self, cx: &mut Context<Self>) {
         let Some(local) = self.machines.get(LOCAL).filter(|one| one.live && one.heard) else {
             return;
         };
+        if self.look.wait {
+            return;
+        }
         let store = local.store.look.clone();
-        let mut ops = Vec::new();
+        let mut sending = Sending::default();
         let (mut looks, mut noted) = (false, false);
         for part in Part::ALL {
             let theirs = store.get(part.id());
@@ -153,33 +192,99 @@ impl AppState {
             if theirs.is_none() && mine.is_empty() {
                 continue;
             }
-            let agreed = settle(seen, &mine, theirs);
+            let split = seen.is_none() && theirs.is_some_and(|theirs| clash(&mine, theirs));
+            let agreed = match split {
+                true => mine.clone(),
+                false => settle(seen, &mine, theirs),
+            };
             if agreed != mine {
                 self.settings.set_look(part, &agreed);
                 looks = true;
             }
             // 别的版本写的、这里认不出的不在里面：不当成这边删了
             let now = self.settings.look(part);
-            if self.settings.look_seen.get(part.id()) != Some(&now) {
-                self.settings.look_seen.insert(part.id().to_string(), now);
-                noted = true;
+            if theirs == Some(&agreed) {
+                if self.settings.look_seen.get(part.id()) != Some(&now) {
+                    self.settings.look_seen.insert(part.id().to_string(), now);
+                    noted = true;
+                }
+                continue;
             }
-            if theirs != Some(&agreed) {
-                let fields = agreed;
-                ops.push(Op::SetLook { part, fields });
+            if split {
+                sending.leave.push(part);
             }
+            let fields = agreed;
+            sending.ops.push(Op::SetLook { part, fields });
+            sending.seen.push((part, now));
         }
         if looks {
             crate::hooks::settings_changed(&self.settings, cx);
             crate::keymap::sync(&self.settings, cx);
             cx.notify();
         }
-        if noted {
+        if looks || noted {
             self.save();
         }
-        if !ops.is_empty() {
-            self.apply(LOCAL, ops, cx);
+        if !sending.ops.is_empty() {
+            self.send_look(sending, cx);
         }
+    }
+
+    /// 交给本机 kuaid，存成了记下，再对一遍（交的时候各台又改了的）。没存成的提示一次，隔一会儿再交。
+    fn send_look(&mut self, sending: Sending, cx: &mut Context<Self>) {
+        self.look.wait = true;
+        let Sending { ops, leave, seen } = sending;
+        let conn = self.live_conn(LOCAL);
+        let leaving: Vec<_> = (conn.iter())
+            .flat_map(|conn| {
+                leave.iter().map(|part| {
+                    let key = ledger::key(ledger::LOOK, part.id());
+                    let pick = Pick {
+                        key,
+                        ..Pick::default()
+                    };
+                    let pick = serde_json::to_value(pick).unwrap_or_default();
+                    conn.sync_act(method::SYNC_LEAVE, pick)
+                })
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let mut done = Ok(());
+            for call in leaving {
+                done = done.and(call.await.map_err(|err| format!("{err:#}")));
+            }
+            if done.is_ok() {
+                let heard = this.update(cx, |this, cx| this.apply_heard(LOCAL, ops, cx));
+                let Ok(heard) = heard else { return };
+                done = heard.await;
+            }
+            let Err(err) = done else {
+                this.update(cx, |this, cx| {
+                    let seen = seen.into_iter().map(|(part, now)| (part.id().into(), now));
+                    this.settings.look_seen.extend(seen);
+                    this.save();
+                    this.look = LookSync::default();
+                    this.sync_look(cx);
+                })
+                .ok();
+                return;
+            };
+            let told = this.update(cx, |this, cx| {
+                if !std::mem::replace(&mut this.look.failed, true) {
+                    cx.emit(Notice::Error(tf!("保存失败：{err}", err).into()));
+                }
+            });
+            if told.is_err() {
+                return;
+            }
+            cx.background_executor().timer(REST).await;
+            this.update(cx, |this, cx| {
+                this.look.wait = false;
+                this.sync_look(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 
@@ -226,6 +331,18 @@ mod tests {
         );
         assert_eq!(other.terminal.font_size, 13.);
         assert_eq!(other.terminal.cursor, TerminalCursor::Block);
+    }
+
+    #[test]
+    fn 都写了又不一样才算撞上() {
+        let mine = fields(json!({ "theme": "light", "tab_width": 2 }));
+        assert!(clash(&mine, &fields(json!({ "theme": "dark" }))));
+        assert!(!clash(
+            &mine,
+            &fields(json!({ "theme": "light", "ui_font_size": 15 }))
+        ));
+        assert!(!clash(&mine, &fields(json!({ "ui_font_size": 15 }))));
+        assert!(!clash(&Fields::new(), &mine));
     }
 
     #[test]

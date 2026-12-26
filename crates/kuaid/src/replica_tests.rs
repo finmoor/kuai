@@ -120,6 +120,49 @@ fn 两台交换_主机和密码都过去_删了也跟着删() {
     assert_eq!(password(&a, "h1"), None);
 }
 
+/// 命令行、网页删主机：密码由常驻进程整理掉，不留墓碑。对方还没收到删除，给来的密码不能又存回来。
+#[test]
+fn 发起的那台删了主机_密码不从别处回来() {
+    let dir = TempDir::new();
+    let (a, b) = (machine(&dir, "a"), machine(&dir, "b"));
+    let put = |shared: &Shared, id: &str, destination: &str| {
+        let host = host(id, id, destination);
+        shared.workspaces.apply(&[Op::PutHost { host }]).unwrap();
+    };
+    let tidy = |shared: &Shared, id: &str| {
+        let (path, store) = (shared.ssh_secrets(), shared.workspaces.get());
+        crate::sshx::secrets::prune(&path, &store, &[id.to_string()])
+    };
+    let kept = |shared: &Shared| {
+        let path = shared.ssh_secrets();
+        let files = [path.clone(), path.with_file_name("ssh-secrets-meta.json")];
+        files.map(|file| std::fs::read_to_string(file).unwrap_or_default())
+    };
+    for (id, destination) in [("h1", "deploy@10.0.0.1"), ("h2", "deploy@10.0.0.2")] {
+        put(&a, id, destination);
+        let store = a.workspaces.get();
+        crate::sshx::secrets::set(&a.ssh_secrets(), &store, id, Some("pw")).unwrap();
+    }
+    sync(&a, &b);
+    assert_eq!(password(&b, "h1").as_deref(), Some("pw"));
+
+    a.workspaces
+        .apply(&[Op::RemoveHost { id: "h1".into() }])
+        .unwrap();
+    assert_eq!(tidy(&a, "h1"), ["h1"]);
+    // 改了地址的：原来的密码不再作数，也不回来
+    put(&a, "h2", "deploy@10.0.0.9");
+    assert_eq!(tidy(&a, "h2"), ["h2"]);
+    sync(&a, &b);
+    for shared in [&a, &b] {
+        assert_eq!(names(shared), ["h2"]);
+        for id in ["h1", "h2"] {
+            assert!(!kept(shared).iter().any(|text| text.contains(id)), "{id}");
+        }
+    }
+    assert_eq!(a.replica.status(&a).digests, b.replica.status(&b).digests);
+}
+
 #[test]
 fn 插件连的主机和密码也过去_没装插件也行_一样的并起来() {
     use fr_core::store::Connect;

@@ -503,7 +503,11 @@ pub fn pill(app: &Entity<AppState>, key: &str, class: Class, cx: &mut App) -> Op
             let close = move |window: &mut Window, cx: &mut App| {
                 state.update(cx, |state, cx| state.dismiss(window, cx)).ok();
             };
-            card(&sync, class, close, cx)
+            let page = match sync.read(cx).key == crate::machines::LOCAL {
+                true => HostPage::LocalSync,
+                false => HostPage::Sync,
+            };
+            card(&sync, class, page, close, cx)
         });
     Some(popover.into_any_element())
 }
@@ -512,6 +516,7 @@ pub fn pill(app: &Entity<AppState>, key: &str, class: Class, cx: &mut App) -> Op
 fn card(
     sync: &Entity<HostSync>,
     class: Class,
+    page: HostPage,
     close: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -590,7 +595,7 @@ fn card(
             ui::note_button(Button::new("sync-settings").secondary(), more).on_click(
                 move |_, window, cx| {
                     close(window, cx);
-                    window.defer(cx, |_, cx| hooks::host_page(HostPage::Sync, cx));
+                    window.defer(cx, move |_, cx| hooks::host_page(page, cx));
                 },
             ),
         ))

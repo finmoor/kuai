@@ -723,3 +723,95 @@ fn 界面设置_一项一项地跟着() {
     assert_eq!(look(&laptop, Part::Keys), look(&pc, Part::Keys));
     settled(&laptop);
 }
+
+/// 常驻进程先起来、记过账，电脑版后来才打开、报来原来就有的设置：也是头一次，写得不一样的各用各的。
+#[test]
+fn 界面设置_常驻进程记过账以后才报来的_不一样也各用各的() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    let laptop = machine(&dir, "laptop");
+    for shared in [&pc, &server, &laptop] {
+        refresh(shared);
+    }
+    sync(&pc, &server);
+    sync(&laptop, &server);
+    let (dark, light) = (json!({ "theme": "dark" }), json!({ "theme": "light" }));
+    set_look(&pc, Part::Theme, dark.clone());
+    set_look(&laptop, Part::Theme, light.clone());
+    refresh(&laptop);
+    sync(&pc, &server);
+    sync(&laptop, &server);
+    sync(&pc, &server);
+    assert_eq!(look(&pc, Part::Theme), dark);
+    assert_eq!(look(&laptop, Part::Theme), light);
+    let state = |shared: &Shared| {
+        let items = shared.replica.status(shared).items;
+        items.into_iter().map(|item| item.state).collect::<Vec<_>>()
+    };
+    assert_eq!(state(&laptop), [State::Alone]);
+    assert_eq!(state(&pc), []);
+    // 定了照这台的：各台换过去
+    let pick = Pick {
+        key: ledger::key(ledger::LOOK, Part::Theme.id()),
+        mine: true,
+        ..Default::default()
+    };
+    join(&laptop, &pick).unwrap();
+    sync(&laptop, &server);
+    sync(&pc, &server);
+    assert_eq!(look(&pc, Part::Theme), light);
+
+    // 都用着默认的，只有一台改了：别处直接跟着
+    set_look(&pc, Part::Terminal, json!({ "font_size": 15 }));
+    sync(&pc, &server);
+    sync(&laptop, &server);
+    assert_eq!(look(&laptop, Part::Terminal), json!({ "font_size": 15 }));
+    settled(&laptop);
+}
+
+/// 不参与的那条在这台删掉以后，「应用到其他主机」是别处也删，不是把别处的装回来。
+#[test]
+fn 不参与的删掉了_应用到其他主机就是都删() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    edit(&pc, |list| {
+        list.push(preset("custom-1", "审查", "claude --a"))
+    });
+    edit(&server, |list| {
+        list.push(preset("custom-1", "审查", "claude --b"))
+    });
+    sync(&pc, &server);
+    let alone = |shared: &Shared| {
+        let items = shared.replica.status(shared).items;
+        items.iter().any(|item| item.state == State::Alone)
+    };
+    let (own, other) = match alone(&pc) {
+        true => (&pc, &server),
+        false => (&server, &pc),
+    };
+    assert!(alone(own));
+    edit(own, |list| list.retain(|one| one.id != "custom-1"));
+    refresh(own);
+    let pick = Pick {
+        key: key("custom-1"),
+        mine: true,
+        ..Default::default()
+    };
+    join(own, &pick).unwrap();
+    assert!(presets(own).is_empty());
+    sync(&pc, &server);
+    if let Some(item) =
+        (other.replica.status(other).items.iter()).find(|item| item.state == State::Pending)
+    {
+        adopt(
+            other,
+            &Pick {
+                key: item.key.clone(),
+                seen: item.at.clone(),
+                mine: false,
+            },
+        )
+        .unwrap();
+    }
+    assert!(presets(other).is_empty(), "{:?}", presets(other));
+}

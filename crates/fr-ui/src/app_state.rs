@@ -167,6 +167,8 @@ pub struct AppState {
     pub(crate) sending: HashMap<String, Vec<u64>>,
     /// 下一批改动的号
     pub(crate) next_batch: u64,
+    /// 往本机 kuaid 交界面设置的情况（见 `look_sync.rs`）
+    pub(crate) look: crate::look_sync::LookSync,
     /// 见 `sending`：交的这会儿收到的最新一份
     pub(crate) held: HashMap<String, fr_core::store::Store>,
     /// 等某台电脑的改动都交到它那里的，按电脑（见 `AppState::synced`）
@@ -209,6 +211,7 @@ impl AppState {
             pending: HashMap::new(),
             sending: HashMap::new(),
             next_batch: 0,
+            look: Default::default(),
             held: HashMap::new(),
             waiters: HashMap::new(),
             watches: HashMap::new(),

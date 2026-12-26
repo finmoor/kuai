@@ -234,6 +234,9 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         },
         front_window: |cx, f| windows::with_front_window(cx, f),
         host_page: |page, cx| {
+            if matches!(page, hooks::HostPage::LocalSync) {
+                return windows::open_section(fr_ui::machines::LOCAL, manager::Section::Sync, cx);
+            }
             windows::with_front(cx, move |ws, window, cx| match page {
                 hooks::HostPage::Presets => ws.open_host_presets(window, cx),
                 hooks::HostPage::Daemon => {
@@ -242,7 +245,9 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 hooks::HostPage::Programs => {
                     ws.open_host_section(manager::Section::Programs, window, cx)
                 }
-                hooks::HostPage::Sync => ws.open_host_section(manager::Section::Sync, window, cx),
+                hooks::HostPage::Sync | hooks::HostPage::LocalSync => {
+                    ws.open_host_section(manager::Section::Sync, window, cx)
+                }
             })
         },
         go_to_workspace: workspace::go_to_workspace,

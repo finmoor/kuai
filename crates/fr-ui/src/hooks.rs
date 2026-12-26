@@ -18,6 +18,8 @@ pub enum HostPage {
     Programs,
     /// 同步
     Sync,
+    /// 本机的同步：外观、快捷键这些存在本机，窗口看着别的主机时也是到本机的
+    LocalSync,
 }
 
 /// 主机的插件页里打开哪一处。

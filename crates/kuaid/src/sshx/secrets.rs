@@ -11,7 +11,7 @@
 //!
 //! 同步（见 `crate::replica`）：各条存、删的时间戳记在旁边的 `ssh-secrets-meta.json`（[`Mark`]，删的留
 //! 墓碑），交换时连同密码一起给出去（[`export`]），收到的按时间戳合并写回（[`import`]）。整理掉的
-//! （主机没了、登录改了）不留墓碑：各台收到同样的改动，各自整理。
+//! （主机没了、登录改了）不留墓碑：各台收到同样的改动，各自整理；还没收到的给来的也不收。
 
 use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
@@ -384,8 +384,16 @@ pub fn import(
         }
     }
     let before = mine.clone();
-    let changed = replica::merge_secrets(&mut mine, theirs, merged) || moved;
-    if !changed {
+    replica::merge_secrets(&mut mine, theirs, merged);
+    // 主机、密钥已经没了的，登录改了的不收：给的那台还没收到删除、改动
+    mine.retain(
+        |key, secret| match (secret.value.is_some(), key.split_once(':')) {
+            (true, Some((replica::KEY, id))) => store.key(id).is_some(),
+            (true, Some((_, id))) => current(store, id).is_some_and(|now| now == secret.binding),
+            _ => true,
+        },
+    );
+    if !moved && mine == before {
         return Ok(false);
     }
     let mut file_changed = false;

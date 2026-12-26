@@ -802,16 +802,22 @@ impl Ledger {
                 self.lose(&key, now.cloned());
                 continue;
             }
-            // 早就有的，一直读不出来：不是刚加的，照原来就有的来，不盖掉别处的
-            if let (None, Some(now), true) = (&used, now, self.back.contains(&key)) {
+            // 早就有的，一直读不出来：不是刚加的，照原来就有的来，不盖掉别处的。界面设置也是原来就有的，电脑版
+            // 头一次打开才报来
+            let back = self.back.contains(&key);
+            if let (None, Some(now), true) = (&used, now, back || kind.id == LOOK) {
                 if let Some(row) = self.rows.get(&key) {
-                    if clash(kind, &row.fields, now) {
+                    let split = clash(kind, &row.fields, now);
+                    if split {
                         self.alone.insert(key.clone());
                     }
-                    self.hold(&key, Some(now.clone()));
-                    continue;
+                    if split || back {
+                        self.hold(&key, Some(now.clone()));
+                        continue;
+                    }
+                } else {
+                    self.fresh.insert(key.clone());
                 }
-                self.fresh.insert(key.clone());
             }
             let at = match &stamp {
                 Some(at) => at.clone(),
@@ -1464,9 +1470,13 @@ impl Ledger {
         (doubt.at == *seen).then_some((Kind::of(key)?, doubt))
     }
 
-    /// 这台不参与 `key`。
+    /// 这台不参与 `key`。已经不参与的也算成。
     pub fn leave(&mut self, key: &str) -> bool {
-        Kind::of(key).is_some() && self.alone.insert(key.to_string())
+        let known = Kind::of(key).is_some();
+        if known {
+            self.alone.insert(key.to_string());
+        }
+        known
     }
 
     /// 这台重新参与 `key`。`mine` 为真时各台换成这台的，不然这台换成各台的。
@@ -1474,13 +1484,23 @@ impl Ledger {
         if !self.alone.remove(key) {
             return false;
         }
-        if let (true, Some(kind), Some(used)) = (mine, Kind::of(key), self.used(key).cloned()) {
-            let other = self.rows.get(key).map(|row| row.fields.clone());
-            if other.as_ref() != Some(&used) {
+        let Some(kind) = Kind::of(key).filter(|_| mine) else {
+            return true;
+        };
+        let other = self.rows.get(key).map(|row| row.fields.clone());
+        match (self.used(key).cloned(), other) {
+            (Some(used), other) if other.as_ref() != Some(&used) => {
                 let at = self.next(hand);
                 self.edit(kind, key, (other.as_ref(), &used), &at, hand);
                 self.hold(key, Some(used));
             }
+            // 不参与以后在这台删掉了的：别处也删
+            (None, Some(other)) if kind.id != LOOK => {
+                let at = self.next(hand);
+                self.bury(key, name_of(&other), &at, hand);
+                self.hold(key, None);
+            }
+            _ => {}
         }
         true
     }
