@@ -13,6 +13,9 @@
 //! 那个提交：`git commit --amend -F` 读编辑器事先写在清单旁边的说明文件（带 `--allow-empty`：
 //! 没有改动的提交变基时照样留着，改它的说明也得行）。
 //!
+//! 并入时两边的说明都留着的（[`Action::Squash`]）也不用 git 的 `squash`：它合并说明时把 `#` 开头的行（小标题、
+//! `#12 …`）当注释删掉。写成 `fixup`，并完用一行 `exec` 把几条说明接上。
+//!
 //! 合并提交不能这样整理：清单里的 `pick` 重放不了合并提交，保留合并关系要用 `--rebase-merges`
 //! 的另一套清单。范围里有合并提交时界面不打开整理（见 [`Candidate::parents`]）。
 
@@ -171,33 +174,62 @@ impl Problem {
 /// 改说明那行 `exec` 的前半截（[`Paused::reword_failed`] 按它认）。
 const REWORD_EXEC: &str = "exec git commit --amend --allow-empty -q -F";
 
-/// 清单的每一行，旧的在前。丢掉的提交写成 `drop`，这样 git 报告里看得到。改说明的第 k 个提交
-/// （从 1 数），新的说明从清单旁边的 `fr-msg-k` 里读（[`input`] 交给编辑器写下的）。
+/// 起变基、继续变基时带上：编辑器是 `true`，git 当成编辑过，照默认的规矩会把说明里 `#` 开头的行全删掉。
+/// 这样只去掉它自己在末尾加的那段（冲突的文件），认剪刀线。
+pub const KEEP_LINES: [&str; 2] = ["-c", "commit.cleanup=scissors"];
+
+/// 要并入的提交（[`Action::Squash`]）的完整说明，按提交的完整哈希。
+pub type Notes = std::collections::HashMap<String, String>;
+
+/// 清单的每一行，旧的在前，和写在清单旁边的 `fr-msg-1`、`fr-msg-2`……（[`input`] 交给编辑器写下）。丢掉的
+/// 提交写成 `drop`，这样 git 报告里看得到。改说明的、并入后接说明的，都用一行 `exec` 从 `fr-msg-k` 里读。
 ///
 /// `moved` 是要跟着一起移动的别的分支：（它指着的提交，完整的引用名）。在那个提交（连同并进它的
 /// 那几个）重放完以后写一行 `update-ref`（git 2.38 起；`--update-refs` 自己生成的那几行在我们
 /// 换掉清单时就没了，所以自己写）。提交被丢掉的，分支落在它前面那个提交上。
-pub fn todo(items: &[Item], moved: &[(String, String)]) -> Vec<String> {
+fn todo(items: &[Item], moved: &[(String, String)], notes: &Notes) -> (Vec<String>, Vec<Vec<u8>>) {
     let mut lines = Vec::new();
-    let mut reworded = 0;
+    let mut texts: Vec<Vec<u8>> = Vec::new();
+    // 并进前一个提交的几条说明，等这一组并完再接上
+    let mut melded = String::new();
+    let meld = |melded: &mut String, lines: &mut Vec<String>, texts: &mut Vec<Vec<u8>>| {
+        if melded.is_empty() {
+            return;
+        }
+        texts.push(std::mem::take(melded).into_bytes());
+        // 前一个提交的说明在这时读：中途停下时可能改过。不跑提交前的钩子（git 的 squash 也不跑）
+        lines.push(format!(
+            "exec {{ git log -1 --format=%B; cat \"$(git rev-parse --git-path \
+             rebase-merge/fr-msg-{})\"; }} | git commit --amend --allow-empty --no-verify -q -F -",
+            texts.len()
+        ));
+    };
     // 等着写的 `update-ref`：后面紧跟着并入的提交时，等它们并完再写
     let mut pending: Vec<&str> = Vec::new();
     for item in items {
         // 丢弃行不触发：它后面仍可能有并进前一个提交的行（界面允许跳过丢弃行并入）
         if !matches!(item.action, Action::Squash | Action::Fixup | Action::Drop) {
+            meld(&mut melded, &mut lines, &mut texts);
             lines.extend(pending.drain(..).map(|name| format!("update-ref {name}")));
         }
         match &item.action {
             Action::Pick => lines.push(format!("pick {}", item.id)),
-            Action::Squash => lines.push(format!("squash {}", item.id)),
+            Action::Squash => {
+                lines.push(format!("fixup {}", item.id));
+                let note = notes.get(&item.id).map_or("", |note| note.trim());
+                if !note.is_empty() {
+                    melded.push_str(&format!("\n{}\n", note.replace('\r', "")));
+                }
+            }
             Action::Fixup => lines.push(format!("fixup {}", item.id)),
             Action::Edit | Action::Split => lines.push(format!("edit {}", item.id)),
             Action::Drop => lines.push(format!("drop {}", item.id)),
-            Action::Reword(_) => {
-                reworded += 1;
+            Action::Reword(text) => {
+                texts.push(format!("{}\n", text.trim_end().replace('\r', "")).into_bytes());
                 lines.push(format!("pick {}", item.id));
                 lines.push(format!(
-                    "{REWORD_EXEC} \"$(git rev-parse --git-path rebase-merge/fr-msg-{reworded})\""
+                    "{REWORD_EXEC} \"$(git rev-parse --git-path rebase-merge/fr-msg-{})\"",
+                    texts.len()
                 ));
             }
         }
@@ -208,8 +240,9 @@ pub fn todo(items: &[Item], moved: &[(String, String)]) -> Vec<String> {
                 .map(|(_, name)| name.as_str()),
         );
     }
+    meld(&mut melded, &mut lines, &mut texts);
     lines.extend(pending.drain(..).map(|name| format!("update-ref {name}")));
-    lines
+    (lines, texts)
 }
 
 /// 清单编辑器（git 在后面接上清单文件的路径）。标准输入的第一行是各条新说明的字节数，接着是
@@ -222,14 +255,15 @@ const EDITOR: &str = r#"f(){ d=$(dirname "$1"); : > "$d/fr-curate"; read -r lens
 /// `git rebase -i` 的参数：把 `base` 之后的提交重做，清单和新的说明（[`input`]）从标准输入给。
 /// 总是带 `--autostash`：工作区干净时它什么都不做，有改动时先贮藏、做完放回去。
 pub fn args(base: &str) -> Vec<String> {
-    vec![
-        "-c".into(),
-        format!("sequence.editor={EDITOR}"),
-        "rebase".into(),
-        "-i".into(),
-        "--autostash".into(),
-        base.into(),
+    let editor = format!("sequence.editor={EDITOR}");
+    [
+        KEEP_LINES.as_slice(),
+        &["-c", &editor, "rebase", "-i", "--autostash", base],
     ]
+    .concat()
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 /// [`args`] 给人看的写法（活动记录、失败的详情）：不露出清单编辑器那段脚本。
@@ -238,18 +272,8 @@ pub fn shown(base: &str) -> String {
 }
 
 /// 交给 [`args`] 的标准输入（格式见 [`EDITOR`]），`items` 是旧的在前；`moved` 见 [`todo`]。
-pub fn input(items: &[Item], moved: &[(String, String)]) -> Vec<u8> {
-    let messages: Vec<Vec<u8>> = items
-        .iter()
-        .filter_map(|item| match &item.action {
-            Action::Reword(text) => {
-                let mut text = text.trim_end().replace('\r', "");
-                text.push('\n');
-                Some(text.into_bytes())
-            }
-            _ => None,
-        })
-        .collect();
+pub fn input(items: &[Item], moved: &[(String, String)], notes: &Notes) -> Vec<u8> {
+    let (lines, messages) = todo(items, moved, notes);
     let lens: Vec<String> = messages.iter().map(|text| text.len().to_string()).collect();
     let mut out = lens.join(" ").into_bytes();
     out.push(b'\n');
@@ -263,7 +287,7 @@ pub fn input(items: &[Item], moved: &[(String, String)]) -> Vec<u8> {
         .collect();
     out.extend_from_slice(split.join(" ").as_bytes());
     out.push(b'\n');
-    for line in todo(items, moved) {
+    for line in lines {
         out.extend_from_slice(line.as_bytes());
         out.push(b'\n');
     }
@@ -328,17 +352,27 @@ pub fn paths_args() -> Vec<String> {
     .to_vec()
 }
 
-/// 读变基停在哪（见 [`Paused`]）：`paths` 是 [`paths_args`] 的输出，`head` 是现在的 HEAD。不在变基时
-/// None。`rebase-apply` 也是 `git am` 用的目录，里面有 `rebasing` 才是变基。
-pub fn read_state(root: &std::path::Path, paths: &[u8], head: &str) -> Option<Paused> {
+/// 变基目录；不在变基时 None。`paths` 是 [`paths_args`] 的输出。
+fn state_dir(root: &std::path::Path, paths: &[u8]) -> Option<std::path::PathBuf> {
     let text = String::from_utf8_lossy(paths);
     let mut lines = text.lines().map(|line| root.join(line.trim()));
     let (merge, apply) = (lines.next()?, lines.next()?);
-    let dir = match () {
-        _ if merge.is_dir() => merge,
-        _ if apply.join("rebasing").is_file() => apply,
-        _ => return None,
-    };
+    match () {
+        _ if merge.is_dir() => Some(merge),
+        _ if apply.join("rebasing").is_file() => Some(apply),
+        _ => None,
+    }
+}
+
+/// 变基还没做完（停着，或正在做）。`paths` 是 [`paths_args`] 的输出。
+pub fn under_way(root: &std::path::Path, paths: &[u8]) -> bool {
+    state_dir(root, paths).is_some()
+}
+
+/// 读变基停在哪（见 [`Paused`]）：`paths` 是 [`paths_args`] 的输出，`head` 是现在的 HEAD。不在变基时
+/// None。`rebase-apply` 也是 `git am` 用的目录，里面有 `rebasing` 才是变基。
+pub fn read_state(root: &std::path::Path, paths: &[u8], head: &str) -> Option<Paused> {
+    let dir = state_dir(root, paths)?;
     let read = |name: &str| {
         let bytes = std::fs::read(dir.join(name)).ok()?;
         Some(String::from_utf8_lossy(&bytes).trim().to_string())
@@ -455,7 +489,8 @@ mod tests {
 
     #[test]
     fn 清单按做法写() {
-        let lines = todo(
+        let notes = Notes::from([("b2".to_string(), "标题\r\n\r\n## 小节\n".to_string())]);
+        let (lines, texts) = todo(
             &[
                 item("a1", Action::Pick),
                 item("b2", Action::Squash),
@@ -469,20 +504,24 @@ mod tests {
                 item("g7", Action::Split),
             ],
             &[],
+            &notes,
         );
         assert_eq!(
             lines,
             vec![
                 "pick a1",
-                "squash b2",
+                "fixup b2",
                 "fixup c3",
                 "drop d4",
+                r#"exec { git log -1 --format=%B; cat "$(git rev-parse --git-path rebase-merge/fr-msg-1)"; } | git commit --amend --allow-empty --no-verify -q -F -"#,
                 "pick e5",
-                r#"exec git commit --amend --allow-empty -q -F "$(git rev-parse --git-path rebase-merge/fr-msg-1)""#,
+                r#"exec git commit --amend --allow-empty -q -F "$(git rev-parse --git-path rebase-merge/fr-msg-2)""#,
                 "edit f6",
                 "edit g7",
             ]
         );
+        assert_eq!(texts.len(), 2);
+        assert_eq!(texts[0], "\n标题\n\n## 小节\n".as_bytes());
     }
 
     #[test]
@@ -492,7 +531,7 @@ mod tests {
             ("b2".to_string(), "refs/heads/two".to_string()),
             ("d4".to_string(), "refs/heads/four".to_string()),
         ];
-        let lines = todo(
+        let (lines, _) = todo(
             &[
                 item("a1", Action::Pick),
                 item("b2", Action::Fixup),
@@ -500,6 +539,7 @@ mod tests {
                 item("d4", Action::Drop),
             ],
             &moved,
+            &Notes::new(),
         );
         // a1 后面跟着并入的 b2：两个分支都等并完再写；d4 丢掉了，分支落在它前面的提交上
         assert_eq!(
@@ -519,13 +559,14 @@ mod tests {
     #[test]
     fn 丢弃行夹在提交和并入它的行之间不提前写引用() {
         let moved = [("a1".to_string(), "refs/heads/one".to_string())];
-        let lines = todo(
+        let (lines, _) = todo(
             &[
                 item("a1", Action::Pick),
                 item("b2", Action::Drop),
                 item("c3", Action::Fixup),
             ],
             &moved,
+            &Notes::new(),
         );
         assert_eq!(
             lines,
@@ -615,6 +656,7 @@ mod tests {
                 item("c3", Action::Reword("x".into())),
             ],
             &[],
+            &Notes::new(),
         );
         let text = String::from_utf8(input).unwrap();
         // 「一\n二\n」是 8 个字节（汉字 3 个字节）；去掉了 \r 和末尾的空行，末尾补一个换行。
@@ -624,7 +666,11 @@ mod tests {
             "{text}"
         );
         assert!(text.ends_with("fr-msg-2)\"\n"), "{text}");
-        let split = super::input(&[item("a1", Action::Split), item("b2", Action::Split)], &[]);
+        let split = super::input(
+            &[item("a1", Action::Split), item("b2", Action::Split)],
+            &[],
+            &Notes::new(),
+        );
         assert_eq!(
             String::from_utf8(split).unwrap(),
             "\na1 b2\nedit a1\nedit b2\n"
@@ -684,7 +730,8 @@ mod tests {
             .map(|(n, id)| item(id, Action::Reword(long(n))))
             .collect();
         let (running, _) =
-            crate::exec::spawn(&dir, &args(&base), Some(input(&items, &[]))).unwrap();
+            crate::exec::spawn(&dir, &args(&base), Some(input(&items, &[], &Notes::new())))
+                .unwrap();
         let (_, finished) = running.collect().unwrap();
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
         let body = String::from_utf8(git(&["log", "-1", "--format=%B"])).unwrap();
@@ -732,7 +779,8 @@ mod tests {
         ];
         assert_eq!(check(&items), Ok(()));
         let (running, _) =
-            crate::exec::spawn(&dir, &args(&base), Some(input(&items, &[]))).unwrap();
+            crate::exec::spawn(&dir, &args(&base), Some(input(&items, &[], &Notes::new())))
+                .unwrap();
         let (_, finished) = running.collect().unwrap();
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
 
@@ -748,6 +796,64 @@ mod tests {
         let files =
             String::from_utf8(git(&["show", "--format=", "--name-only", "HEAD~1"])).unwrap();
         assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "c.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 并入：几条说明都留着，`#` 开头的行一行不少；停下时改过的说明也认。
+    #[test]
+    fn 并入时说明一行不少() {
+        let dir = std::env::temp_dir().join(format!("fr-rebase-meld-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| crate::git::run(&dir, args).unwrap();
+        let text = |args: &[&str]| String::from_utf8(git(args)).unwrap().trim().to_string();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        let commit = |name: &str, message: &str| {
+            std::fs::write(dir.join(name), name).unwrap();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "--cleanup=whitespace", "-m", message]);
+            text(&["rev-parse", "HEAD"])
+        };
+        let base = commit("base", "base");
+        let a = commit("a", "#12 先做\n\n## 说明\n- 一");
+        let b = commit("b", "再做\n\n#34 顺带修了\n; 分号");
+        let c = commit("c", "不要的说明");
+        let d = commit("d", "## 三\n\n正文");
+        let e = commit("e", "e");
+        let f = commit("f", "# f");
+        git(&["branch", "mid", &d]);
+        let listed = list_args(&base);
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        let notes: Notes = (parse_list(&git(&listed)).into_iter())
+            .map(|commit| (commit.id, commit.message))
+            .collect();
+        let items = [
+            item(&a, Action::Pick),
+            item(&b, Action::Squash),
+            item(&c, Action::Fixup),
+            item(&d, Action::Squash),
+            item(&e, Action::Reword("# 新的".into())),
+            item(&f, Action::Squash),
+        ];
+        let moved = [(d.clone(), "refs/heads/mid".to_string())];
+        let stdin = Some(input(&items, &moved, &notes));
+        let (running, _) = crate::exec::spawn(&dir, &args(&base), stdin).unwrap();
+        let (_, finished) = running.collect().unwrap();
+        assert_eq!(finished.code, Some(0), "{}", finished.stderr);
+        assert_eq!(
+            text(&["log", "-1", "--format=%B", "HEAD~1"]),
+            "#12 先做\n\n## 说明\n- 一\n\n再做\n\n#34 顺带修了\n; 分号\n\n## 三\n\n正文"
+        );
+        assert_eq!(text(&["log", "-1", "--format=%B"]), "# 新的\n\n# f");
+        assert_eq!(text(&["rev-parse", "mid"]), text(&["rev-parse", "HEAD~1"]));
+        assert_eq!(text(&["rev-parse", "HEAD~2"]), base);
+        assert!(
+            ["a", "b", "c", "d", "e", "f"]
+                .iter()
+                .all(|name| dir.join(name).is_file())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -794,7 +900,7 @@ mod tests {
             item(&c, Action::Pick),
         ];
         let moved = [(b.clone(), "refs/heads/mid".to_string())];
-        let (_, finished) = run(args(&base), Some(input(&items, &moved)));
+        let (_, finished) = run(args(&base), Some(input(&items, &moved, &Notes::new())));
         assert_eq!(finished.code, Some(0), "{}", finished.stderr);
 
         // 停在 a 上：等着修改
@@ -888,7 +994,7 @@ mod tests {
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let items = [item(&a, Action::Reword("新的说明".into()))];
-        let (_, finished) = run(args(&base), Some(input(&items, &[])));
+        let (_, finished) = run(args(&base), Some(input(&items, &[], &Notes::new())));
         assert_ne!(finished.code, Some(0), "钩子拒绝时变基应当停下");
         let paths = run(paths_args(), None).0;
         let head = text(&["rev-parse", "HEAD"]);

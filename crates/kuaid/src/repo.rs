@@ -213,6 +213,13 @@ struct Snapshot {
     items: Vec<(&'static str, String, Value)>,
 }
 
+/// 停在一半的操作：`out` 是 [`state::args`] 的输出。
+fn in_progress(dir: &Path, out: &[u8]) -> Option<state::InProgress> {
+    state::parse(out, || {
+        rebase::under_way(dir, &git_ok(dir, rebase::paths_args(), None))
+    })
+}
+
 /// 读一遍：几条 git 一起跑。读不了状态（不是仓库了）算失败，别的读不了按空的算。
 fn read(root: &str, fetch_head: &Path) -> Result<Snapshot> {
     let dir = Path::new(root);
@@ -244,7 +251,7 @@ fn read(root: &str, fetch_head: &Path) -> Result<Snapshot> {
     let parsed = status::parse(&st);
     let found = refs::parse(&rf, &sh);
     let counts = Counts::of(&parsed.entries);
-    let op = state::parse(&op);
+    let op = in_progress(dir, &op);
     // 分离的 HEAD 上、在变基时读变基停在哪（按清单停下时没有 REBASE_HEAD）
     let detached = parsed.branch.is_none() && parsed.head.is_some();
     let rebase = match detached || op == Some(state::InProgress::Rebase) {
@@ -971,7 +978,7 @@ fn read_head(root: &str, fetch_head: &Path) -> Result<Head> {
         upstream: parsed.upstream,
         ahead: parsed.ahead,
         behind: parsed.behind,
-        op: state::parse(&op),
+        op: in_progress(dir, &op),
         last: r::parse_last(&last),
         fetched: modified(fetch_head),
         ..Head::default()

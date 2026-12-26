@@ -748,7 +748,7 @@ pub struct HooksAsk {
     pub names: Vec<String>,
 }
 
-/// `repo.op.message` 的结果：git 给停在一半的合并、挑拣、还原准备的提交说明（`MERGE_MSG`，注释行已去掉）；
+/// `repo.op.message` 的结果：git 给停在一半的合并、挑拣、还原准备的提交说明（`MERGE_MSG`，去掉末尾列冲突文件的那段）；
 /// 没有时没有。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpMessage {
@@ -756,14 +756,34 @@ pub struct OpMessage {
     pub message: Option<String>,
 }
 
-/// 去掉提交说明里的注释行（`#` 开头），前后的空白也去掉。
-pub fn strip_comments(text: &str) -> String {
-    text.lines()
-        .filter(|line| !line.starts_with('#'))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string()
+/// 去掉 git 在停下时的提交说明末尾加的那段：`# Conflicts:` 和下面一行一个的文件，前面的剪刀线；前后的空白
+/// 也去掉。别的 `#` 开头的行是说明本来就有的（小标题、`#12 …`），留着。注释符照那一行写的认（可以用
+/// `core.commentChar` 换）。
+pub fn strip_conflicts(text: &str) -> String {
+    let mut lines: Vec<&str> = text.trim_end().lines().collect();
+    let found = (lines.iter().enumerate().rev()).find_map(|(at, line)| {
+        let mark = line.strip_suffix(" Conflicts:")?;
+        let listed =
+            |line: &&str| (line.strip_prefix(mark)).is_some_and(|rest| rest.starts_with('\t'));
+        (!mark.is_empty() && lines[at + 1..].iter().all(listed)).then_some((at, mark))
+    });
+    if let Some((at, mark)) = found {
+        let block = lines[..at]
+            .iter()
+            .rev()
+            .take_while(|line| line.starts_with(mark));
+        let above = block.count();
+        let cut = (at - above..at).find(|at| is_scissors(lines[*at]));
+        lines.truncate(cut.unwrap_or(at));
+    }
+    // 合并签名的标签时，git 把核对签名的结果也写成注释
+    lines.retain(|line| !line.starts_with("# gpg: "));
+    lines.join("\n").trim().to_string()
+}
+
+/// 剪刀线：`commit.cleanup=scissors` 时 git 只去掉它下面的。
+pub fn is_scissors(line: &str) -> bool {
+    line.contains("------------------------ >8 ------------------------")
 }
 
 /// `repo.branch.contains` 的参数：哪些分支含有这个提交。结果 `{items}`：分支名，远程的写成
@@ -1121,9 +1141,21 @@ mod read_tests {
             parse_contains(b"origin/HEAD\norigin/main\nupstream/dev\n"),
             ["origin/main", "upstream/dev"]
         );
+        let strip = strip_conflicts;
+        let plain = "Merge branch 'x'\n\n# Conflicts:\n#\ta.txt\n#\tb c.txt\n";
+        assert_eq!(strip(plain), "Merge branch 'x'");
+        // 说明本来就有的 `#` 行留着；注释符换过的照样认
+        let own = "#12 做\n\n## 小节\n# 一\n\n; Conflicts:\n;\ta.txt\n";
+        assert_eq!(strip(own), "#12 做\n\n## 小节\n# 一");
+        let line = "------------------------ >8 ------------------------";
+        let cut = format!("做\n\n# 二\n# {line}\n# 下面的都不要\n#\n# Conflicts:\n#\ta.txt\n");
+        assert_eq!(strip(&cut), "做\n\n# 二");
+        // 说明里自己写的，后面不是文件的
+        let said = "做\n\n# Conflicts:\n- 和 a 撞了";
+        assert_eq!(strip(said), said);
         assert_eq!(
-            strip_comments("Merge branch 'x'\n\n# Conflicts:\n#\ta.txt\n"),
-            "Merge branch 'x'"
+            strip("Merge tag 'v1'\n\n# gpg: Good signature\n"),
+            "Merge tag 'v1'"
         );
         assert_eq!(files_args(FilesKind::Tracked), ["ls-files", "-z"]);
     }

@@ -2,6 +2,7 @@
 //! 中止。做成了 `data.head` 是做完时的 HEAD（[`super::Job::history`]）。
 
 use fr_core::rebase;
+use fr_core::repo::{is_scissors, strip_conflicts};
 use fr_core::state::InProgress;
 use fr_core::write as w;
 use serde_json::{Value, json};
@@ -64,10 +65,15 @@ pub fn merge(run: &Run, ask: w::Merge) -> Done {
     Ok(Some(json!({ "result": result })))
 }
 
+/// 起变基、继续变基的一步（见 [`rebase::KEEP_LINES`]）。
+fn rebasing(args: &[&str]) -> Step {
+    Step::new(&[&rebase::KEEP_LINES, args].concat())
+}
+
 /// `repo.rebase`
 pub fn rebase(run: &Run, ask: w::Rebase) -> Done {
     plain(&ask.onto, "onto")?;
-    run.must(Step::new(&["rebase", "--autostash", &ask.onto]))?;
+    run.must(rebasing(&["rebase", "--autostash", &ask.onto]))?;
     Ok(None)
 }
 
@@ -93,8 +99,20 @@ pub fn curate(run: &Run, ask: w::Curate) -> Done {
             return Err(Fail::Changed(None));
         }
     }
+    // 并入时要接上的说明
+    let mut notes = rebase::Notes::new();
+    if ask
+        .items
+        .iter()
+        .any(|item| item.action == rebase::Action::Squash)
+    {
+        let args = rebase::list_args(&ask.base);
+        let out = run.read(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        let listed = rebase::parse_list(&out).into_iter();
+        notes = listed.map(|commit| (commit.id, commit.message)).collect();
+    }
     let step = Step::args(rebase::args(&ask.base))
-        .input(rebase::input(&ask.items, &ask.moved))
+        .input(rebase::input(&ask.items, &ask.moved, &notes))
         .shown(rebase::shown(&ask.base));
     run.must(step)?;
     let names: Vec<String> = ask.moved.into_iter().map(|(_, name)| name).collect();
@@ -121,7 +139,7 @@ pub fn fixup(run: &Run, ask: w::Fixup) -> Done {
         "--autostash",
         &base,
     ];
-    run.must(Step::new(&rebase))?;
+    run.must(rebasing(&rebase))?;
     Ok(None)
 }
 
@@ -285,6 +303,27 @@ fn same_step(run: &Run, op: InProgress, at: Option<&str>) -> Result<(), Fail> {
     }
 }
 
+/// 挑拣、还原的「继续」：说明由我们交给 `git commit`（作者 git 照 `CHERRY_PICK_HEAD` 写）。`--continue` 自己
+/// 提交时写死了去掉 `#` 开头的行，只有一行 `#34 …` 的说明就空了、继续不下去。后面还有的再 `--continue`。
+fn go_on(run: &Run, op: InProgress) -> Result<(), Fail> {
+    let message = prepared(run).map(|text| strip_conflicts(&text));
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        let args = ["commit", "--cleanup=whitespace", "-F", "-"];
+        run.must(Step::new(&args).input(message.into_bytes()))?;
+        let rest = run.probe(&["rev-parse", "--git-path", "sequencer"]);
+        if !rest.is_some_and(|path| run.root.join(path).is_dir()) {
+            return Ok(());
+        }
+    }
+    run.must(Step::new(&[op.command(), "--continue"]))?;
+    Ok(())
+}
+
+/// git 停下时准备的提交说明，原样的。
+fn prepared(run: &Run) -> Option<String> {
+    super::super::read::prepared(&run.root).ok().flatten()
+}
+
 /// `repo.op.continue`：合并是提交（`message` 不给用 git 准备的说明）。变基一并移动的分支现在在哪
 /// 放进 `data.refs`。
 pub fn resume(run: &Run, ask: w::Continue) -> Done {
@@ -294,14 +333,30 @@ pub fn resume(run: &Run, ask: w::Continue) -> Done {
         return Err(Fail::Changed(None));
     }
     same_step(run, ask.op, ask.at.as_deref())?;
-    let step = match (ask.op, ask.message.filter(|text| !text.trim().is_empty())) {
-        (InProgress::Merge, Some(message)) => {
-            Step::new(&["commit", "-F", "-"]).input(message.into_bytes())
+    match ask.op {
+        InProgress::Merge => {
+            let given = ask.message.filter(|text| !text.trim().is_empty());
+            let message = given.or_else(|| {
+                let text = strip_conflicts(&prepared(run)?);
+                (!text.is_empty()).then_some(text)
+            });
+            run.must(match message {
+                Some(message) => Step::new(&["commit", "-F", "-"]).input(message.into_bytes()),
+                None => Step::new(&["commit", "--no-edit"]),
+            })?;
         }
-        (InProgress::Merge, None) => Step::new(&["commit", "--no-edit"]),
-        (op, _) => Step::new(&[op.command(), "--continue"]),
-    };
-    run.must(step)?;
+        InProgress::Rebase => {
+            // 终端里起的变基没有剪刀线：带上的话，冲突的文件那段会留在说明里
+            let text = prepared(run).unwrap_or_default();
+            let bare = strip_conflicts(&text) != text.trim() && !text.lines().any(is_scissors);
+            let args = ["rebase", "--continue"];
+            run.must(match bare {
+                true => Step::new(&args),
+                false => rebasing(&args),
+            })?;
+        }
+        op => go_on(run, op)?,
+    }
     let names: Vec<String> = (paused.into_iter())
         .flat_map(|paused| paused.moved)
         .map(|(name, _)| name)
