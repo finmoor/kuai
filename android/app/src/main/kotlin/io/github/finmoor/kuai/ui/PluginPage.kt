@@ -171,6 +171,12 @@ private fun PageBlocked(core: Core, host: String, plugin: String, places: Plugin
         return
     }
     val ask = line?.enable
+    fun enable(digest: String) {
+        asking = false
+        error = null
+        // 启用好了主机会报多了一个页面，这里自己换成那一页
+        scope.launch { call { core.pluginEnable(host, plugin, digest) }.onFailure { error = it.reason() } }
+    }
     ViewNotes(
         when (now.look) {
             "changed" -> R.drawable.ic_shield_alert
@@ -180,17 +186,13 @@ private fun PageBlocked(core: Core, host: String, plugin: String, places: Plugin
         now.title,
         listOfNotNull(now.text.ifEmpty { null }, error).joinToString("\n"),
         buildList {
-            if (now.action.isNotEmpty() && ask != null) add(now.action to { asking = true })
+            // 随 Kuai 提供的不用确认
+            if (now.action.isNotEmpty() && ask != null) add(now.action to { if (ask.asks) asking = true else enable(ask.digest) })
             add(stringResource(R.string.manage_plugins) to onManage)
         },
     )
     if (asking && ask != null) {
-        Confirm(ask.title, ask.body, stringResource(R.string.enable), danger = false, onDismiss = { asking = false }) {
-            asking = false
-            error = null
-            // 启用好了主机会报多了一个页面，这里自己换成那一页
-            scope.launch { call { core.pluginEnable(host, plugin, ask.digest) }.onFailure { error = it.reason() } }
-        }
+        Confirm(ask.title, ask.body, stringResource(R.string.enable), danger = false, onDismiss = { asking = false }) { enable(ask.digest) }
     }
 }
 
