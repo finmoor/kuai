@@ -198,6 +198,9 @@ struct HandoffSession {
     /// 是一条 SSH 连接：连到哪一步了
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ssh: Option<crate::sshx::Kept>,
+    /// 还没看过生效了没有的权限模式（见 `term::Frozen`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    mode: String,
 }
 
 fn minus_one() -> i32 {
@@ -557,6 +560,7 @@ fn write_handoff(
                 talk: f.talk.clone(),
                 start: f.start.clone(),
                 ssh: f.ssh.clone(),
+                mode: f.mode.clone(),
             })
             .collect(),
     };
@@ -633,6 +637,7 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                 talk: session.talk,
                 start: session.start,
                 ssh: session.ssh,
+                mode: session.mode,
             },
             backend,
         );
@@ -721,6 +726,7 @@ mod tests {
                     step: serde_json::json!({"text": "第一句"}),
                 }),
                 ssh: None,
+                mode: "plan".into(),
             },
             Frozen {
                 id: "t4".into(),
@@ -739,6 +745,7 @@ mod tests {
                 talk: None,
                 start: None,
                 ssh: None,
+                mode: String::new(),
             },
         ];
         write_handoff(&path, "secret", 7, Vec::new(), &frozen).unwrap();
@@ -759,6 +766,7 @@ mod tests {
             "屏幕变、干活、有人看的时刻带过去"
         );
         assert_eq!(live.told, frozen[0].told, "程序往终端报的带过去");
+        assert_eq!(live.mode, "plan");
         assert_eq!((ended.port, ended.exited, ended.exit), (-1, true, Some(2)));
         assert_eq!(
             (ended.changed_at, ended.work_at, ended.viewed_at),

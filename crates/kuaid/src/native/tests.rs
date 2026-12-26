@@ -2100,6 +2100,36 @@ fn 换了对话时屏幕上正有确认框_卡片重新出来() {
     assert!(!program.asking);
 }
 
+/// 启动时选的权限模式：看到生效了就不再管，之后不一样的是人自己换的；没生效的留到头一次发话时看。
+#[test]
+fn 选的权限模式_生效了_人换过的_不再看() {
+    let stage = Stage::new("vouch");
+    stage.register(FIRST);
+    let left = |mode: &str, want: &str| {
+        let mode = MODES_FULL.iter().position(|one| *one == mode).unwrap();
+        let mut program = Mock {
+            modes: &MODES_FULL,
+            mode,
+            ..Mock::default()
+        };
+        stage.session.prove(want);
+        stage.show(&mut program);
+        stage.step();
+        stage.session.unproven()
+    };
+    assert_eq!(left("accept edits on", "edits"), None);
+    // 更严的也算
+    assert_eq!(left("plan mode on", "edits"), None);
+    let kept = left("auto mode on", "supervised");
+    assert_eq!(kept.as_deref(), Some("supervised"));
+
+    // 人按了别的键不算，按了轮换的键就是自己换的
+    stage.session.fingers(b"\x1b[A");
+    assert!(stage.session.unproven().is_some());
+    stage.session.fingers(b"\x1b[Z");
+    assert_eq!(stage.session.unproven(), None);
+}
+
 /// 官方的轮换次序里「规划」和「自动」之间隔着「完全访问」：干活时不途经它，停着时换不下去的不停在它上面。
 #[test]
 fn 换权限模式_不在完全访问上停留() {

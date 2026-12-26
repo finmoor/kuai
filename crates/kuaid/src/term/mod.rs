@@ -1057,6 +1057,14 @@ impl Session {
         if !is_report(bytes) {
             self.state.locked().touched = Some(Moment::now());
         }
+        self.turned(bytes);
+    }
+
+    /// 人按了 Shift+Tab，自己换了权限模式：启动时选的不用再看。
+    pub fn turned(&self, bytes: &[u8]) {
+        if bytes.starts_with(b"\x1b[Z") {
+            self.prove("");
+        }
     }
 
     /// 客户端 `conn` 发来 `bytes`：是答程序问的光标位置（`CSI 6n`）的话，把这里的画面挪到和它答的一样，
@@ -1879,6 +1887,8 @@ pub struct Frozen {
     pub start: Option<Started>,
     /// 是一条 SSH 连接：连到哪一步了
     pub ssh: Option<crate::sshx::Kept>,
+    /// 还没看过生效了没有的权限模式（[`Session::unproven`]）；没有是空的
+    pub mode: String,
 }
 
 /// 更早的程序（2.24 及以前）交过来的：[`Frozen`] 里那三个时刻写的是多久以前（毫秒）。
@@ -2975,6 +2985,7 @@ impl Registry {
                             step,
                         }),
                     ssh: session.ssh.as_ref().map(|link| link.kept()),
+                    mode: session.unproven().unwrap_or_default(),
                 }
             })
             .collect();
@@ -3044,6 +3055,7 @@ impl Registry {
             ssh: (frozen.ssh).map(|kept| crate::sshx::Link::adopt(kept, cols, line)),
             launch: Launch {
                 keys: AtomicU64::new(frozen.start.as_ref().map_or(0, |start| start.keys)),
+                mode: Mutex::new(Some(frozen.mode).filter(|mode| !mode.is_empty())),
                 ..Launch::default()
             },
             asleep: None,
@@ -3794,6 +3806,7 @@ pub(crate) mod tests {
         registry.starts().keep(&term, serde_json::json!("第一步"));
         session.typed(b"x".to_vec());
         let keys = session.keystrokes();
+        session.prove("plan");
         let (next, mut frozen) = registry.freeze();
         assert_eq!(frozen.len(), 1);
         assert_eq!(frozen[0].handle, Some((7, 4242)));
@@ -3809,6 +3822,8 @@ pub(crate) mod tests {
         assert!(fake.session.locked().is_some(), "没有接着读输出");
         assert_eq!(fresh.starts().get(&term), Some("第一步".into()));
         assert_eq!((keys, fresh.get(&term).unwrap().keystrokes()), (1, 1));
+        let unproven = fresh.get(&term).unwrap().unproven();
+        assert_eq!(unproven.as_deref(), Some("plan"), "还要看生效了没有");
         // 屏幕多久没变接着算（定时任务的用时靠它）
         let quiet = fresh.get(&term).unwrap().glance().quiet.unwrap();
         assert!((35..45).contains(&quiet.as_secs()), "{quiet:?}");

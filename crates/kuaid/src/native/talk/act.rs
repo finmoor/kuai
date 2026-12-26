@@ -429,6 +429,14 @@ impl std::fmt::Display for Absent {
 
 impl std::error::Error for Absent {}
 
+/// 状态行上写着 `now` 的，实际是哪种：以「完全访问」启动的（`loose`）在「规划」里也不问。
+fn acts_as(now: &str, loose: bool) -> &str {
+    match loose && now == PLAN {
+        true => FULL,
+        false => now,
+    }
+}
+
 /// 起来时比选的权限模式宽松：写给人看的原因。
 fn started_as(now: &str, want: &str) -> String {
     let name = |id: &str| tr(fr_core::agent_view::mode_text(id).map_or("", |mode| mode.name));
@@ -1643,10 +1651,12 @@ impl Talk {
         else {
             return Ok(None);
         };
-        if !fr_core::agent::looser(&now, want) {
+        let loose = self.core().loose;
+        let now = acts_as(&now, loose);
+        if !fr_core::agent::looser(now, want) {
             return Ok(None);
         }
-        let barred = want == PLAN && (now == FULL || self.core().loose);
+        let barred = want == PLAN && (now == FULL || loose);
         if !barred {
             match self.turn_mode(want) {
                 Ok(()) => return Ok(None),
@@ -1657,7 +1667,25 @@ impl Talk {
                 )),
             }
         }
-        Ok(Some(started_as(&now, want)))
+        Ok(Some(started_as(if barred { FULL } else { now }, want)))
+    }
+
+    /// 启动时选的权限模式生效了，以后换了的是人自己换的：不用再看。刚起来的还会变，过一会儿再认。
+    pub(super) fn vouch(&self, session: &Session) {
+        let since = self.started.max(self.opened);
+        if now_ms().saturating_sub(since) < FRESH.as_millis() as u64 {
+            return;
+        }
+        let Some(want) = session.unproven() else {
+            return;
+        };
+        let core = self.core();
+        let view = (core.view.as_ref()).filter(|view| view.screen == ScreenKind::Input);
+        let now = view.and_then(|view| view.status.mode.as_deref());
+        let drifted = |now| fr_core::agent::looser(acts_as(now, core.loose), &want);
+        if now.is_some_and(|now| !drifted(now)) {
+            session.prove("");
+        }
     }
 
     /// 按轮换的键，按到状态行上的 `id`（`mode`、`effort`、`model`）是 `value` 为止；转了一圈没有的不再按

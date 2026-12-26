@@ -302,8 +302,13 @@ impl Agent for Agy {
                 _ if !run.conversation.is_empty() => run.conversation.clone(),
                 _ => sessions::flag(&run.argv, &["--conversation", "--resume", "-r"]).into(),
             };
+            // 启动时给了完全访问的，在哪种模式下都不问
+            let loose = run.argv.iter().any(|arg| arg == SKIP);
             if !sessions::proper(&id) {
-                return Located::default();
+                return Located {
+                    loose,
+                    ..Located::default()
+                };
             }
             if id != run.conversation {
                 run.halts.rebind(run.conversation.is_empty());
@@ -322,8 +327,7 @@ impl Agent for Agy {
                     None => json!({}),
                 },
                 sure,
-                // 启动时给了完全访问的，在哪种模式下都不问
-                loose: run.argv.iter().any(|arg| arg == SKIP),
+                loose,
                 ..Located::default()
             }
         })?;

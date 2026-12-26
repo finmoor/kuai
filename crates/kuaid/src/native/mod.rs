@@ -1068,14 +1068,11 @@ impl Native {
 
     /// 替人往终端里交话以前：权限比 `want` 宽松、也换不过去的是真（见 [`talk::Talk::astray`]）。
     pub fn too_loose(&self, session: &Session, eye: Option<&mut talk::Eye>, want: &str) -> bool {
-        let seen = eye.and_then(|eye| eye.mode(session));
-        let looser = |now: &String| fr_core::agent::looser(now, want);
-        if seen.as_ref().is_some_and(|now| !looser(now)) {
-            return false;
-        }
+        // 以「完全访问」启动的 Antigravity 不写在状态行上：连着的对话才知道
         match self.linked(session).and_then(|talk| talk.astray(want)) {
             Ok(why) => why.is_some(),
-            Err(_) => seen.as_ref().is_some_and(looser),
+            Err(_) => (eye.and_then(|eye| eye.mode(session)))
+                .is_some_and(|now| fr_core::agent::looser(&now, want)),
         }
     }
 
@@ -1961,6 +1958,12 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
         if gone {
             // 「新建对话」开的，没起来就退出了：订阅还给垫着的，各端留在对话里
             let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
+            // 再起的是人自己起的，和启动时选的权限模式没关系
+            if !pending.contains_key(term)
+                && let Some(session) = entry.talk.session()
+            {
+                session.prove("");
+            }
             let begun = pending
                 .get_mut(term)
                 .filter(|entry| entry.recalled.is_none());
