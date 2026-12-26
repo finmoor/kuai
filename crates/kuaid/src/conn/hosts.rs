@@ -367,21 +367,20 @@ pub(super) fn open_ssh(
         .host(&params.host)
         .filter(|host| host.connect.is_some())
     {
-        let created =
-            (shared.terms).open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
-                let dial = shared.ssh_dial(Some(conn), params.secrets.clone())?;
-                let plan = crate::sshx::plugged::terminal(&dial, host)?;
-                match caller::current().is_some_and(|caller| caller.stopped()) {
-                    true => Err(ApiError::new(ErrorCode::Cancelled, tr("已取消")).into()),
-                    false => Ok(plan),
-                }
-            })?;
+        let created = (shared.terms).open_ssh(&params, size, conn.caller(id), &conn.out, || {
+            let dial = shared.ssh_dial(Some(conn), params.secrets.clone())?;
+            let plan = crate::sshx::plugged::terminal(&dial, host)?;
+            match caller::current().is_some_and(|caller| caller.stopped()) {
+                true => Err(ApiError::new(ErrorCode::Cancelled, tr("已取消")).into()),
+                false => Ok(plan),
+            }
+        })?;
         opened(shared, created);
         return Ok(());
     }
     let created = shared
         .terms
-        .open_ssh(&params.key, size, conn.caller(id), &conn.out, || {
+        .open_ssh(&params, size, conn.caller(id), &conn.out, || {
             let helper = own_exe()?;
             let store = shared.workspaces.get();
             // 请求里带的优先（这次连接期间输入的），没带的用这台电脑存的

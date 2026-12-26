@@ -424,7 +424,8 @@ export function open(what: Call): Promise<string> {
   }
   return new Promise((resolve, reject) => {
     let got = false;
-    const stream = live.stream(what.method, what.params, (head) => {
+    // `watch`：这条流不回答程序问终端的话，见 `TermOpen.watch`
+    const stream = live.stream(what.method, { ...(what.params as object), watch: true }, (head) => {
       const term = (head.result as { term?: string } | undefined)?.term;
       if (term && !got) {
         got = true;

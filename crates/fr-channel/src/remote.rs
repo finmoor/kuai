@@ -1594,26 +1594,9 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 开一个 SSH 会话：有叫 `key` 的会话就接上，没有就由这台电脑的 kuaid 起 ssh 连
-    /// `host`（它保存的主机的 id）。`secrets` 是这边存着的密码、口令（按主机 id，目标和跳板机），
-    /// 没带的用那台电脑自己存的。返回的流和 [`Self::term_open`] 一样，多了 [`TermItem::Ssh`]。
-    pub fn ssh_open(
-        &self,
-        host: &str,
-        key: &str,
-        secrets: std::collections::BTreeMap<String, String>,
-        dir: Option<&str>,
-        cols: u16,
-        rows: u16,
-    ) -> TermStream {
-        let params = fr_core::protocol::SshOpen {
-            host: host.to_string(),
-            key: key.to_string(),
-            cols,
-            rows,
-            secrets,
-            dir: dir.map(str::to_string),
-        };
+    /// 开一个 SSH 会话：有同名的会话就接上，没有就由这台电脑的 kuaid 起 ssh 连。返回的流和
+    /// [`Self::term_open`] 一样，多了 [`TermItem::Ssh`]。
+    pub fn ssh_open(&self, params: &fr_core::protocol::SshOpen) -> TermStream {
         self.term_stream(m::SSH_OPEN, json!(params))
     }
 
