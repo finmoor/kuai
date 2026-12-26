@@ -1,6 +1,7 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -129,6 +130,21 @@ internal fun PaddingValues.wideIn(width: Dp, extra: Dp = 0.dp): PaddingValues {
 internal fun Below(pad: PaddingValues, content: @Composable ColumnScope.() -> Unit) =
     Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding()), content = content)
 
+/** 一页从上往下滚的内容：从顶栏下面滚过，横屏时限宽居中；各行自己带边距。 */
+@Composable
+internal fun Rolling(pad: PaddingValues, scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(pad).wide(), content = content)
+
+/** 终端在中间的一页：一行都不能盖住，排在顶栏下面、底部的控件上面。 */
+@Composable
+internal fun TermPage(head: @Composable () -> Unit, foot: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
+        head()
+        Box(Modifier.weight(1f)) { content() }
+        if (foot != null) Box(Modifier.navigationBarsPadding().wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) { foot() }
+    }
+}
+
 /** 一页表单：内容从顶栏下面滚过；正填的那一格滚到看得见的地方，输入法弹出来也跟着。底下到浮着的按钮为止，不从它们后面过：
  * 滚动区跟着输入法变矮，才知道要滚。 */
 @OptIn(ExperimentalFoundationApi::class)
@@ -248,8 +264,15 @@ internal fun Dock(items: List<DockItem>, at: Int, onPick: (Int) -> Unit, add: (@
     }
 }
 
-/** 竖着叠放的底部控件。 */
+/** 竖着叠放的底部控件，最上面写 `error`（出错，红的）、`note`（结果、原因）。 */
 @Composable
-internal fun FootColumn(content: @Composable () -> Unit) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+internal fun FootColumn(note: String = "", error: String? = null, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val lines = listOf(error.orEmpty() to kuai.bad, note to kuai.mute).filter { it.first.isNotEmpty() }
+        // 上面让出一截：滚过来的内容到文字这里已经看不见
+        if (lines.isNotEmpty()) Column(Modifier.padding(start = 4.dp, end = 4.dp, top = FOOT_CLEAR), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            lines.forEach { (text, color) -> Text(text, color = color, fontSize = 14.5.sp, lineHeight = 21.sp) }
+        }
+        content()
+    }
 }

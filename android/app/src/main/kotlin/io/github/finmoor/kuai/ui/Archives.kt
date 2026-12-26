@@ -1,25 +1,17 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -32,9 +24,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
@@ -52,16 +42,10 @@ internal fun ArchiveGroup.id(): String = kind.name + key
 @Composable
 fun ArchivesScreen(groups: List<ArchiveGroup>, onBack: () -> Unit, onOpen: (ArchiveGroup) -> Unit) {
     BackHandler(onBack = onBack)
-    val p = kuai
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(stringResource(R.string.archived), onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
-            if (groups.isEmpty()) {
-                Blank(R.drawable.ic_archive, stringResource(R.string.no_archives))
-            } else {
-                groups.forEach { group -> RowItem(group.name, onClick = { onOpen(group) }) { Tail(group.rows.size.toString()) } }
-            }
-            Spacer(Modifier.height(24.dp).navigationBarsPadding())
+    Page(head = { TopBar(stringResource(R.string.archived), onBack) }) { pad ->
+        Rolling(pad) {
+            if (groups.isEmpty()) Blank(R.drawable.ic_archive, stringResource(R.string.no_archives))
+            groups.forEach { group -> RowItem(group.name, onClick = { onOpen(group) }) { Tail(group.rows.size.toString()) } }
         }
     }
 }
@@ -71,27 +55,25 @@ fun ArchivesScreen(groups: List<ArchiveGroup>, onBack: () -> Unit, onOpen: (Arch
 fun ArchiveGroupScreen(group: ArchiveGroup, onBack: () -> Unit, onRow: (ArchivedRow) -> Unit) {
     BackHandler(onBack = onBack)
     val p = kuai
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(group.name, onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
-            group.rows.forEach { row ->
-                RowItem(
-                    row.title,
-                    sub = row.reason,
-                    beside = row.runner?.let { { Box(Modifier.padding(start = 8.dp)) { RunnerIcon(it, p.dim, 15.dp) } } },
-                    onClick = { onRow(row) },
-                ) {
-                    Tail(whenText(row.ended))
-                    Glyph(toolIcon(row.tool))
+    Page(head = { TopBar(group.name, onBack, sub = stringResource(R.string.archived)) }) { pad ->
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = pad.wideIn(maxWidth)) {
+                items(group.rows, key = { it.id }) { row ->
+                    RowItem(
+                        row.title,
+                        sub = row.reason,
+                        icon = toolIcon(row.tool),
+                        beside = row.runner?.let { { Box(Modifier.padding(start = 8.dp)) { RunnerIcon(it, p.dim, 15.dp) } } },
+                        onClick = { onRow(row) },
+                    ) { Tail(whenText(row.ended)) }
                 }
             }
-            Spacer(Modifier.height(24.dp).navigationBarsPadding())
         }
     }
 }
 
-/** 一条归档：存下的对话或最后的终端画面（只看）；底栏写原因和结束时间，「删除…」「继续」。继续开出的会话
- * 交给 `onOpen`。`found`：从「搜索对话」来的，显示对话、停在搜到的那一处。 */
+/** 一条归档：存下的对话或最后的终端画面（只看）；底下写原因和结束时间，「继续」，删除在「⋯」里。继续开出的会话交给 `onOpen`。
+ *`found`：从「搜索对话」来的，显示对话、停在搜到的那一处。 */
 @Composable
 fun ArchiveScreen(
     core: Core,
@@ -123,46 +105,32 @@ fun ArchiveScreen(
     var menu by remember { mutableStateOf(false) }
     val readable = row.transcript || row.talkSaved
     LinkHost(rememberFileNav(core, host, "archive:" + row.id)) {
-        Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-            TopBar(
-                row.title,
-                onBack,
-                sub = listOf(stringResource(R.string.archived), group.name, host.name).joinToString(" · "),
-                lead = { Ico(toolIcon(row.tool), p.mute, 20.dp) },
-                mark = row.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } },
-            ) {
-                // 存下的画面和对话能切换时
-                if (row.talkSaved) TalkSwitch(wants) { picked = !wants }
-                if (readable) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
-            }
-            // 底栏让开了导航条：里面的对话、终端不再让
-            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-                CompositionLocalProvider(LocalChatFind provides find) {
-                    ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
+        TermPage(
+            head = {
+                TopBar(
+                    row.title,
+                    onBack,
+                    sub = listOf(group.name, host.name).joinToString(" · "),
+                    lead = { Ico(toolIcon(row.tool), p.mute, 20.dp) },
+                    mark = row.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } },
+                ) {
+                    // 存下的画面和对话能切换时
+                    if (row.talkSaved) TalkSwitch(wants) { picked = !wants }
+                    BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
                 }
-            }
-            error?.let { Strip(R.drawable.ic_triangle_alert, it) }
-            // 开着它的插件不在了：继续不了，先写这个
-            row.runner?.takeIf { canContinue }?.let { runner ->
-                LackLines(core, host.id, listOf(runner.key), Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp)) {
-                    listOfNotNull(core.runnerLack(host.id, runner.key)).also { lacking = it.isNotEmpty() }
-                }
-            }
-            Column(Modifier.navigationBarsPadding().wide().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
-                val about = listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }
-                Text(
-                    about.joinToString(" · "),
-                    color = p.mute,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-                Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Btn(stringResource(R.string.delete_ellipsis), Modifier.weight(1f)) { deleting = true }
+            },
+            foot = {
+                FootColumn(listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }.joinToString(" · "), error) {
+                    // 开着它的插件不在了：继续不了，先写这个
+                    row.runner?.takeIf { canContinue }?.let { runner ->
+                        Column(Modifier.outdent(20.dp)) {
+                            LackLines(core, host.id, listOf(runner.key)) {
+                                listOfNotNull(core.runnerLack(host.id, runner.key)).also { lacking = it.isNotEmpty() }
+                            }
+                        }
+                    }
                     if (canContinue && !lacking) {
-                        Btn(stringResource(R.string.continue_label), Modifier.weight(1f), Kind.MAIN, busy = busy) {
+                        Btn(stringResource(R.string.continue_label), kind = Kind.MAIN, wide = true, busy = busy) {
                             busy = true
                             scope.launch {
                                 call { core.continueArchive(host.id, row.id) }.fold({ onOpen(it) }, { error = it.reason(); busy = false })
@@ -170,10 +138,23 @@ fun ArchiveScreen(
                         }
                     }
                 }
+            },
+        ) {
+            // 底下让开了导航条：里面的对话、终端不再让
+            Box(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.navigationBars)) {
+                CompositionLocalProvider(LocalChatFind provides find) {
+                    ArchiveScreenBody(core, host.id, row.id, row.transcript || row.talkSaved && wants)
+                }
             }
         }
     }
-    if (menu) RecordMenu(core, host.id, "archive:" + row.id, find) { menu = false }
+    if (menu) {
+        val delete = {
+            menu = false
+            deleting = true
+        }
+        RecordMenu(core, host.id, "archive:" + row.id, find, readable, delete) { menu = false }
+    }
     if (deleting) {
         Confirm(
             title = stringResource(R.string.delete_archive_title),

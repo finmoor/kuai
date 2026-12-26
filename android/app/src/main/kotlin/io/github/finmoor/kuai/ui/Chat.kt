@@ -435,19 +435,9 @@ private fun textsOf(rows: List<ChatRow>, item: String): List<String> {
 /** 对话顶上一条：程序的界面认不出了，要到终端操作（同电脑版）。 */
 @Composable
 private fun UnseenBar(onSwap: (() -> Unit)?, onTerminal: (() -> Unit)?) {
-    val p = kuai
-    Column(Modifier.wide().padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth().background(kuai.f1, RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Ico(R.drawable.ic_triangle_alert, p.wait, size = 17.dp)
-            Text(
-                stringResource(R.string.screen_unseen),
-                color = p.fg,
-                fontSize = 14.5.sp,
-                lineHeight = 21.sp,
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-            )
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+    Column(Modifier.wide().fillMaxWidth()) {
+        Notice(R.drawable.ic_triangle_alert, stringResource(R.string.screen_unseen), lines = 4)
+        Row(Modifier.fillMaxWidth().padding(end = EDGE - 10.dp), horizontalArrangement = Arrangement.End) {
             if (onSwap != null) TextLink(stringResource(R.string.swap_provider), onClick = onSwap)
             if (onTerminal != null) TextLink(stringResource(R.string.switch_to_terminal), onClick = onTerminal)
         }
@@ -464,7 +454,7 @@ private enum class ChatSheet { MODEL, MODE, CONTEXT }
  * `run`：`id` 是定时任务的一次运行（`run:` 加编号），看的是它的对话，读不到的写原因；`asleep`：`id` 是休眠的、归档的终端，看的是里面
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）；`outside`：外部对话
  * （[io.github.finmoor.kuai.core.OutsideTalk.talk]），读不到的写原因。这三种只看，没有输入框。`onTerminal`：换成看终端（会话页里才有）。
- * `head`：这一页的顶栏，浮在对话上面；没给的是放在别的页里，顶栏归那一页。 */
+ * `head`：这一页的顶栏，浮在对话上面；没给的是放在别的页里，顶栏归那一页。`foot`：只看的，底部浮着的按钮。 */
 @Composable
 fun ChatBody(
     core: Core,
@@ -476,6 +466,7 @@ fun ChatBody(
     outside: String? = null,
     onTerminal: (() -> Unit)? = null,
     head: (@Composable () -> Unit)? = null,
+    foot: (@Composable () -> Unit)? = null,
 ) {
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
@@ -680,7 +671,7 @@ fun ChatBody(
                 }
             }
         },
-        foot = if (!dock) null else ({
+        foot = if (!dock) foot.takeIf { still } else ({
             Column(Modifier.fillMaxWidth().then(calm.watch)) {
                 error?.let {
                     Strip(

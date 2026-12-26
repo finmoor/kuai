@@ -72,7 +72,7 @@ internal fun RunnerLine(core: Core, host: String, runner: RunnerMark) {
             }
         }
     }
-    LackLines(core, host, listOf(runner.key), Modifier.padding(start = EDGE, end = EDGE, bottom = 6.dp)) { listOfNotNull(core.runnerLack(host, runner.key)) }
+    LackLines(core, host, listOf(runner.key)) { listOfNotNull(core.runnerLack(host, runner.key)) }
 }
 
 /**
@@ -117,10 +117,10 @@ internal fun RunnerSheet(
 /** 选中的那一种要填的，和里面看得到主机上的哪些地方；插件停用、卸载了的写原因、去处理。 */
 @Composable
 private fun RunnerFields(core: Core, host: String, look: RunnerLook, now: RunnerNow?, tried: Boolean, onChange: (RunnerNow?) -> Unit) {
-    Column(Modifier.padding(start = EDGE, end = EDGE, bottom = 6.dp)) {
-        if (look.gone) {
-            LackLines(core, host, listOf(look.key), Modifier.padding(top = 10.dp)) { listOfNotNull(core.runnerLack(host, look.key)) }
-        } else if (look.cells.isNotEmpty()) {
+    if (look.gone) {
+        LackLines(core, host, listOf(look.key)) { listOfNotNull(core.runnerLack(host, look.key)) }
+    } else if (look.cells.isNotEmpty()) {
+        Column(Modifier.padding(start = EDGE, end = EDGE, bottom = 6.dp)) {
             PluginForm(
                 look.cells,
                 now?.typed ?: typedOf(look.cells),

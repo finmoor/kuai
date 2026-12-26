@@ -60,9 +60,9 @@ internal fun ExportSheet(core: Core, host: String, term: String, onDismiss: () -
     }
 }
 
-/** 只看的对话（归档的、任务的一次运行）的「⋯」：在此对话中搜索，导出对话（`exports`：读得出的才有；长按选格式）。 */
+/** 只看的对话（归档的、任务的一次运行）的「⋯」：在此对话中搜索，导出对话（`exports`：读得出的才有；长按选格式），删除。 */
 @Composable
-internal fun RecordMenu(core: Core, host: String, term: String, find: ChatFind, exports: Boolean = true, onDismiss: () -> Unit) {
+internal fun RecordMenu(core: Core, host: String, term: String, find: ChatFind, exports: Boolean = true, onDelete: (() -> Unit)? = null, onDismiss: () -> Unit) {
     var formats by remember { mutableStateOf(false) }
     if (formats) return ExportSheet(core, host, term, onDismiss)
     var error by remember { mutableStateOf<String?>(null) }
@@ -70,6 +70,10 @@ internal fun RecordMenu(core: Core, host: String, term: String, find: ChatFind, 
         FindRow(find, onDismiss)
         if (exports) ExportRow(core, host, term, onDismiss, onFormats = { formats = true }) { error = it }
         ErrorLine(error)
+        if (onDelete != null) {
+            if (exports || find.ready) MenuSep()
+            MenuRow(R.drawable.ic_trash, stringResource(R.string.delete_ellipsis), danger = true, onClick = onDelete)
+        }
     }
 }
 

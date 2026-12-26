@@ -229,11 +229,9 @@
     <string name="license">License</string>
     <string name="license_text">Released under GNU GPL 3.0 or later. Free to use, modify and redistribute, with no warranty.</string>
     <string name="no_tasks">No scheduled tasks</string>
-    <string name="task_enabled">Enabled</string>
     <string name="task_paused">Paused</string>
     <string name="enable_task">Enable task</string>
-    <string name="location">Location</string>
-    <string name="next_run">Next run</string>
+    <string name="task_next">Next: %1$s</string>
     <string name="trigger">Trigger</string>
     <string name="trigger_error">Trigger not active: %1$s</string>
     <string name="run_now">Run now</string>
@@ -241,7 +239,6 @@
     <string name="no_runs">No runs yet</string>
     <string name="tab_tasks">Tasks</string>
     <string name="tasks_footer">Add and edit tasks under Scheduled tasks in the desktop or web app.</string>
-    <string name="task_when_next">%1$s · next %2$s</string>
     <string name="run_screen">Terminal screen</string>
     <string name="continue_chat">Continue chat</string>
     <string name="open_chat">Open chat</string>
@@ -250,6 +247,8 @@
     <string name="run_failed_sub">No terminal was opened. Fix the problem, then tap Run now to try again.</string>
     <string name="took">Took %1$s</string>
     <string name="task_content">What to run</string>
+    <string name="task_when">Time</string>
+    <string name="task_prompt">Prompt</string>
     <string name="will_run">Runs</string>
     <string name="before_run">Before the run</string>
     <string name="after_run">After the run</string>
@@ -481,6 +480,7 @@
     <string name="notify_add">Add channel…</string>
     <string name="notify_add_title">Add notification channel</string>
     <string name="notify_edit_title">Edit notification channel</string>
+    <string name="type_label">Type</string>
     <string name="notify_type">Type</string>
     <string name="notify_kinds">Notification types</string>
     <string name="notify_test">Test</string>

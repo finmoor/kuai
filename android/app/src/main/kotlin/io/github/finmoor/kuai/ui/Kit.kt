@@ -570,6 +570,17 @@ internal fun Lead(text: String, modifier: Modifier = Modifier, color: Color = ku
     Text(text, color = color, fontSize = 14.5.sp, lineHeight = 23.sp, modifier = modifier.padding(start = EDGE, end = EDGE, top = 2.dp, bottom = 12.dp))
 }
 
+/** 一句提示：图标（`spin`：筷子）和字，能点的后面带文字按钮。 */
+@Composable
+internal fun Notice(
+    icon: Int,
+    text: String,
+    tint: Color = kuai.wait,
+    lines: Int = 5,
+    spin: Boolean = false,
+    trail: (@Composable RowScope.() -> Unit)? = null,
+) = RowItem(text, lines = lines, size = 15.sp, lead = { if (spin) Sticks(20.dp) else Ico(icon, tint, 18.dp) }, trail = trail)
+
 @Composable
 internal fun ErrorLine(text: String?) {
     if (!text.isNullOrEmpty()) Text(text, color = kuai.bad, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(horizontal = EDGE, vertical = 6.dp))
@@ -593,7 +604,7 @@ internal fun ValueRow(
 
 /** 一行开关：名称，下面可有一句说明；点整行切换。 */
 @Composable
-internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, icon: Int = 0, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val source = remember { MutableInteractionSource() }
     RowItem(
         title,
@@ -601,6 +612,7 @@ internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, enabled:
         sub = sub.orEmpty(),
         subLines = 4,
         lines = 2,
+        icon = icon,
         enabled = enabled,
     ) { Toggle(on, title, enabled, onChange = null) }
 }
@@ -778,7 +790,14 @@ internal fun Levels(items: List<Pair<String, String>>, current: String, onPick: 
 
 /** 横着一排里选一个的小牌（工作区、种类、工作表）。 */
 @Composable
-internal fun Tag(text: String, on: Boolean, modifier: Modifier = Modifier, trail: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+internal fun Tag(
+    text: String,
+    on: Boolean,
+    modifier: Modifier = Modifier,
+    lead: (@Composable () -> Unit)? = null,
+    trail: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val p = kuai
     Row(
         modifier
@@ -789,6 +808,7 @@ internal fun Tag(text: String, on: Boolean, modifier: Modifier = Modifier, trail
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
+        lead?.invoke()
         Text(text, color = if (on) p.fg else p.mute, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         trail?.invoke()
     }

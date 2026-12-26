@@ -7,17 +7,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -183,12 +177,16 @@ fun TalksScreen(host: HostView, book: TalkBook, onBack: () -> Unit, onOpen: (Fou
                         if (it.blocked.isEmpty()) program = it.id
                     }
                 }
-                if (!connected) Strip(null, stringResource(R.string.connecting_to, host.name), spin = true)
-                if (blocked.isNotEmpty()) Strip(R.drawable.ic_info, blocked)
+                if (!connected) Notice(0, stringResource(R.string.connecting_to, host.name), spin = true)
+                if (blocked.isNotEmpty()) Notice(R.drawable.ic_info, blocked, p.mute)
                 page?.failed.orEmpty().forEachIndexed { nth, line ->
-                    Strip(R.drawable.ic_triangle_alert, line, action = if (nth == 0) stringResource(R.string.retry) else null) {
-                        scope.launch { call { book.search.again() } }
-                        book.changed()
+                    Notice(R.drawable.ic_triangle_alert, line) {
+                        if (nth == 0) {
+                            TextLink(stringResource(R.string.retry)) {
+                                scope.launch { call { book.search.again() } }
+                                book.changed()
+                            }
+                        }
                     }
                 }
             }
@@ -205,8 +203,7 @@ fun TalksScreen(host: HostView, book: TalkBook, onBack: () -> Unit, onOpen: (Fou
         },
     ) { pad ->
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            val side = sideOf(maxWidth)
-            LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(side, pad.calculateTopPadding(), side, pad.calculateBottomPadding())) {
+            LazyColumn(Modifier.fillMaxSize(), list, pad.wideIn(maxWidth)) {
                 items(page?.cards.orEmpty(), key = { it.key }) { card ->
                     val whole = card.key in book.unfolded
                     val hits = if (whole) card.hits else card.hits.take(SHOWN)
@@ -240,24 +237,40 @@ private fun Programs(programs: List<TalkProgram>, picked: String, onPick: (TalkP
                 one.name,
                 one.id == picked,
                 Modifier.alpha(if (one.blocked.isEmpty()) 1f else 0.5f),
-                trail = if (one.id.isEmpty()) null else ({ Ico(toolIcon(Tool.Program(one.id)), p.mute, size = 15.dp) }),
+                if (one.id.isEmpty()) null else ({ Ico(toolIcon(Tool.Program(one.id)), if (one.id == picked) p.fg else p.mute, 15.dp) }),
             ) { onPick(one) }
         }
     }
 }
 
-/** 一个对话：标题、在哪、什么时候，下面各处命中的字。 */
+/** 图标占的宽：在哪、各处命中的字和标题对齐 */
+private val UNDER_TITLE = 24.dp
+
+/** 一个对话：程序、标题，右边是什么时候；下面是在哪、各处命中的字。 */
 @Composable
 private fun TalkFound(card: TalkCard, hits: List<TalkHit>, onOpen: (String) -> Unit, onMore: () -> Unit) {
     val p = kuai
     val more = card.hits.size - hits.size + card.more.toInt()
     Column(Modifier.padding(bottom = 10.dp)) {
-        RowItem(
-            card.title,
-            sub = listOf(card.tag, card.place, whenText(card.updated)).filter { it.isNotEmpty() }.joinToString(" · "),
-            beside = card.runner?.let { { Box(Modifier.padding(start = 8.dp)) { RunnerIcon(it, p.dim, 15.dp) } } },
-            onClick = { card.hits.firstOrNull()?.let { onOpen(it.item) } },
-        ) { Glyph(toolIcon(Tool.Program(card.key.substringBefore('/')))) }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .rowTap { card.hits.firstOrNull()?.let { onOpen(it.item) } }
+                .padding(start = EDGE, end = EDGE, top = 10.dp, bottom = 4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Ico(toolIcon(Tool.Program(card.key.substringBefore('/'))), p.mute, 15.dp)
+                Row(Modifier.weight(1f).padding(start = UNDER_TITLE - 15.dp, end = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Text(card.title, color = p.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    card.runner?.let { RunnerIcon(it, p.dim, 15.dp) }
+                }
+                Tail(whenText(card.updated))
+            }
+            val where = listOf(card.tag, card.place).filter { it.isNotEmpty() }.joinToString(" · ")
+            if (where.isNotEmpty()) {
+                Text(where, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.padding(start = UNDER_TITLE))
+            }
+        }
         hits.forEach { hit ->
             val text = remember(hit) {
                 buildAnnotatedString {
@@ -271,10 +284,10 @@ private fun TalkFound(card: TalkCard, hits: List<TalkHit>, onOpen: (String) -> U
                 lineHeight = 22.sp,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().rowTap { onOpen(hit.item) }.padding(horizontal = EDGE, vertical = 6.dp),
+                modifier = Modifier.fillMaxWidth().rowTap { onOpen(hit.item) }.padding(start = EDGE + UNDER_TITLE, end = EDGE, top = 5.dp, bottom = 5.dp),
             )
         }
-        if (more > 0) Box(Modifier.padding(start = EDGE - 10.dp)) { TextLink(pluralStringResource(R.plurals.more_hits, more, more), onClick = onMore) }
+        if (more > 0) Box(Modifier.padding(start = EDGE + UNDER_TITLE - 10.dp)) { TextLink(pluralStringResource(R.plurals.more_hits, more, more), onClick = onMore) }
     }
 }
 
@@ -311,34 +324,16 @@ fun OutsideScreen(core: Core, host: HostView, talk: OutsideTalk, found: Found?, 
     LaunchedEffect(host.status is HostStatus.Connected) { error = null }
     val find = remember(talk, found) { ChatFind(found) }
     LinkHost(rememberFileNav(core, host, "dir:" + talk.cwd)) {
-        Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
+        val head = @Composable {
             val sub = listOf(stringResource(R.string.outside_chat), talk.program, talk.dir).joinToString(" · ")
             TopBar(talk.title, onBack, sub = sub, lead = { Ico(toolIcon(Tool.Program(talk.agent)), p.mute, 20.dp) }) {
                 if (find.ready) BarButton(R.drawable.ic_search, stringResource(R.string.find_in_chat)) { find.show() }
             }
-            // 底栏让开了导航条：里面的对话不再让
-            Box(Modifier.weight(1f).fillMaxWidth().consumeWindowInsets(WindowInsets.navigationBars)) {
-                CompositionLocalProvider(LocalChatFind provides find) {
-                    ChatBody(core, host.id, talk.talk, tool = null, outside = talk.talk)
-                }
-            }
-            error?.let { Strip(R.drawable.ic_triangle_alert, it) }
-            Row(
-                Modifier.navigationBarsPadding().wide().fillMaxWidth().padding(start = EDGE, end = 20.dp, top = 8.dp, bottom = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    if (talk.canContinue) whenText(talk.updated) else stringResource(R.string.no_continue),
-                    color = p.mute,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+        }
+        val foot = @Composable {
+            FootColumn(if (talk.canContinue) whenText(talk.updated) else stringResource(R.string.no_continue), error) {
                 if (talk.canContinue) {
-                    Btn(stringResource(R.string.continue_chat), kind = Kind.MAIN, busy = busy) {
+                    Btn(stringResource(R.string.continue_chat), kind = Kind.MAIN, wide = true, busy = busy) {
                         busy = true
                         error = null
                         scope.launch {
@@ -348,6 +343,9 @@ fun OutsideScreen(core: Core, host: HostView, talk: OutsideTalk, found: Found?, 
                     }
                 }
             }
+        }
+        CompositionLocalProvider(LocalChatFind provides find) {
+            ChatBody(core, host.id, talk.talk, tool = null, outside = talk.talk, head = head, foot = foot)
         }
     }
 }
