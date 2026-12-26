@@ -1916,8 +1916,7 @@ impl RepoView {
         let hover = cx.theme().list_hover;
         let rows: Vec<AnyElement> = (changed.iter().take(EMPTY_MAX).enumerate())
             .map(|(ix, (path, kind))| {
-                let (letter, color) = mark_of(*kind, cx);
-                let (dir, name) = super::files::split(path);
+                let (letter, _) = mark_of(*kind, cx);
                 let open = path.clone();
                 h_flex()
                     .id(("files-empty-changed", ix))
@@ -1928,24 +1927,14 @@ impl RepoView {
                     .cursor_pointer()
                     .hover(|s| s.bg(hover))
                     .text_size(ui::text_px(13.5))
-                    .child(file_tree::kind_badge(letter, color))
-                    .child(
-                        div()
-                            .flex_shrink(1.)
-                            .min_w_0()
-                            .truncate()
-                            .text_color(fg)
-                            .child(ui::one_line(name.to_string())),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui::text_px(12.))
-                            .text_color(dim)
-                            .child(ui::one_line(dir.to_string())),
-                    )
+                    .child(file_tree::file_name(
+                        ("files-empty-name", ix),
+                        path,
+                        path.clone(),
+                        false,
+                        cx,
+                    ))
+                    .child(file_tree::kind_mark(letter, *kind == Kind::Conflicted, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_file(open.clone(), true, window, cx)
                     }))

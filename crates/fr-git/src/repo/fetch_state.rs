@@ -95,7 +95,7 @@ impl RepoView {
         Some(FetchBrief {
             dot: match brief.level {
                 Level::Fresh => None,
-                Level::Stale => Some(theme.warning),
+                Level::Stale => Some(theme.muted_foreground),
                 Level::Failed => Some(theme.danger),
             },
             title: brief.title.into(),

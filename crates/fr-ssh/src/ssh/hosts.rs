@@ -2535,7 +2535,7 @@ impl SshPage {
                         div()
                             .flex_1()
                             .max_w(px(560.))
-                            .child(ui::filter_field(&self.search, cx)),
+                            .child(ui::search_field(&self.search, cx)),
                     ),
                 )
                 .child(middle)
@@ -2643,7 +2643,7 @@ impl SshPage {
                         div()
                             .flex_1()
                             .max_w(px(560.))
-                            .child(ui::filter_field(&self.search, cx)),
+                            .child(ui::search_field(&self.search, cx)),
                     )
                     .child(
                         h_flex()

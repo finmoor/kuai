@@ -2200,6 +2200,12 @@ impl Workspace {
             RepoEvent::Open(entry) => this.open_in_side(entry.clone(), window, cx),
             RepoEvent::Rename(entry) => this.rename_repo(entry.clone(), window, cx),
             RepoEvent::Sessions(entry) => this.show_terminals_of(entry, window, cx),
+            RepoEvent::NewSession(entry) => {
+                this.show_terms(window, cx);
+                let entry = entry.clone();
+                this.overview
+                    .update(cx, |overview, cx| overview.compose(Some(entry), window, cx));
+            }
             RepoEvent::Window(entry) => {
                 let files = this.side(cx) == Some(bar::Side::Files);
                 let host = this.host.clone();

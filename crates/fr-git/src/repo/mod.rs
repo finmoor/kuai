@@ -145,7 +145,9 @@ pub enum RepoEvent {
     Rename(RepoEntry),
     /// 到会话页看这个仓库的会话
     Sessions(RepoEntry),
-    /// 在这个仓库里新建会话（到会话页开）：开在仓库里的 `dir` 目录，输入 `start`
+    /// 到会话页的「新建会话」，仓库先填上这个
+    NewSession(RepoEntry),
+    /// 在这个仓库里新开终端（到会话页开）：开在仓库里的 `dir` 目录，输入 `start`
     NewTerminal {
         entry: RepoEntry,
         dir: String,
@@ -250,6 +252,8 @@ pub struct RepoView {
     sidebar: sidebar::Sidebar,
     /// 正在执行的写操作；同一时间只做一个
     op: Option<SharedString>,
+    /// 它什么时候开始的（见 [`head::BUSY_AFTER`]）
+    op_since: Option<std::time::Instant>,
     /// 写操作期间占着这个仓库的「正在写」（见 [`ops::Writing`]）：别的页面同时写同一个仓库会被挡住
     op_writing: Option<ops::Writing>,
     op_task: Option<Task<()>>,
@@ -404,6 +408,7 @@ impl RepoView {
             sidebar,
             op: None,
             op_writing: None,
+            op_since: None,
             op_task: None,
             op_progress: None,
             op_live: None,
@@ -1054,12 +1059,7 @@ impl RepoView {
             Resolved,
         }
         let theme = cx.theme();
-        let (border, warning, muted, chip) = (
-            theme.border,
-            theme.warning,
-            theme.muted_foreground,
-            theme.secondary,
-        );
+        let (warning, muted, hover) = (theme.warning, theme.muted_foreground, theme.list_hover);
         let entries = self
             .status
             .as_ref()
@@ -1175,28 +1175,30 @@ impl RepoView {
             && matches!(stop, Stop::Conflict | Stop::Empty | Stop::Resolved);
         let step = paused.and_then(|p| p.step).filter(|(_, total)| *total > 1);
         h_flex()
-            .min_h(px(34.))
-            .py_1()
+            .min_h(px(38.))
             .flex_none()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .bg(warning.opacity(0.15))
-            .text_sm()
+            .ml(px(8.))
+            .mr(px(14.))
+            .mb(px(8.))
+            .pl(px(12.))
+            .pr(px(8.))
+            .py(px(4.))
+            .gap(px(9.))
+            .rounded(px(12.))
+            .bg(hover)
+            .text_size(ui::text_px(13.))
+            .child(
+                Icon::new(IconName::GitMerge)
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(warning),
+            )
             .when_some(step, |bar, (done, total)| {
-                bar.child(
-                    div()
-                        .flex_none()
-                        .px(px(8.))
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(10.))
-                        .bg(chip)
-                        .text_xs()
-                        .child(tf!("步骤 {done}/{total}", done, total)),
-                )
+                bar.child(div().flex_none().text_color(muted).child(tf!(
+                    "步骤 {done}/{total}",
+                    done,
+                    total
+                )))
             })
             // 窗口窄的时候折成几行：这里写的是下一步该做什么，不能用省略号截掉
             .child(
@@ -1210,10 +1212,7 @@ impl RepoView {
                     }),
             )
             .child(
-                Button::new("op-continue")
-                    .small()
-                    .primary()
-                    .label(go)
+                ui::note_button(Button::new("op-continue").primary(), go)
                     .disabled(!can_go)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.continue_in_progress(state, window, cx)
@@ -1221,9 +1220,7 @@ impl RepoView {
             )
             .when(can_skip, |bar| {
                 bar.child(
-                    Button::new("op-skip")
-                        .small()
-                        .label(tr("跳过此提交"))
+                    ui::note_button(Button::new("op-skip").ghost(), tr("跳过此提交"))
                         .disabled(!idle)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.skip_in_progress(state, window, cx)
@@ -1231,9 +1228,7 @@ impl RepoView {
                 )
             })
             .child(
-                Button::new("op-abort")
-                    .small()
-                    .label(tr("中止"))
+                ui::note_button(Button::new("op-abort").ghost(), tr("中止"))
                     .disabled(!idle)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.abort_in_progress(state, window, cx)
@@ -1425,6 +1420,19 @@ impl RepoView {
             .into_any_element()
     }
 }
+
+/// 右边看内容的那一块圆角的面（改动、提交详情……）：比底色高一点，里面竖着排。外面右边、下面让开
+/// [`SHEET_GAP`]。
+pub(super) fn sheet(cx: &App) -> Div {
+    v_flex()
+        .size_full()
+        .rounded(px(14.))
+        .bg(ui::tones(cx).sheet)
+        .overflow_hidden()
+}
+
+/// 见 [`sheet`]
+pub(super) const SHEET_GAP: f32 = 10.;
 
 /// 快捷键直接做的几个 Git 操作（见 [`RepoView::git_shortcut`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

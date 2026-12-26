@@ -1,5 +1,5 @@
-//! 左栏（`docs/design/git-files/`）：这一页的内容（工作区和仓库在窗口的标签行上）。Git 页：本地修改、
-//! 所有提交等导航几行，过滤框，分支、远程、标签、贮藏、子模块；
+//! 左栏（`docs/design/visual-refresh/`）：这一页的内容（工作区和仓库在窗口的标签行上）。Git 页：本地
+//! 修改、所有提交等几个去处固定在上面，下面过滤框、分支、远程、标签、贮藏、子模块单独滚；
 //! 文件页见 [`super::files_view`]。
 //!
 //! 分支、远程分支、标签按名字里的 `/` 排成目录树；远程分支先按远程分，每个远程一个文件夹
@@ -20,24 +20,27 @@ use std::rc::Rc;
 use fr_core::i18n::{tr, trc};
 use fr_core::refs::Refs;
 use fr_core::tf;
+use fr_ui::side_row::{self, PAD_LEFT, PAD_RIGHT, ROW_HEIGHT, ROW_LEFT, ROW_RADIUS, ROW_RIGHT};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Icon, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::layout::Split;
 use super::{Mode, Page, RepoView};
 
-/// 左栏分组里一行的高度（第五版 `.tr`；虚拟列表要求一样高，分组标题也用它）
-const ROW_HEIGHT: f32 = 30.;
-/// 上面导航那几行（本地修改、所有提交……，第五版 `.nr`）的高度：不在虚拟列表里，可以高一些
-const NAV_HEIGHT: f32 = 34.;
+/// 分组标题的高度，和它上面空出来的
+const HEAD_HEIGHT: f32 = 30.;
+const HEAD_GAP: f32 = 10.;
 /// 目录树每深一层往右缩进多少。
 const INDENT: f32 = 16.;
+/// 分组标题的悬停：「+」、清理、收起的箭头这时才出现
+const HEAD_GROUP: &str = "side-head";
 
 /// 左栏最前面导航的几行（本地修改……找回提交）有几个：它们固定在上面，不进虚拟列表。
 fn nav_len(rows: &[SideRow]) -> usize {
@@ -94,6 +97,8 @@ pub(super) enum SideItem {
     /// 找回提交
     Recover,
     Header(SideSection),
+    /// 没有远程时「远程」下面那一行
+    AddRemote,
     /// 目录树里的文件夹；数字是它的键（`前缀/路径`）的哈希
     Folder(u64),
     /// 一个远程（远程分支树的第一层）；下标对着 [`RepoView::side_remotes`]
@@ -135,16 +140,29 @@ struct SideRow {
     /// 文件夹、分组里有几项
     count: usize,
     /// 置顶的分支（排在「分支」最上面的那几行）
-    pin: Pin,
+    pinned: bool,
 }
 
-/// 一行是不是置顶的分支。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pin {
-    None,
-    Pinned,
-    /// 置顶的最后一个：下面画一条细线，和目录树分开
-    Last,
+impl SideRow {
+    /// 单独占一页的那几行、分组标题：没有缩进、没有收起键。
+    fn flat(item: SideItem, count: usize) -> Self {
+        Self {
+            item,
+            depth: 0,
+            label: String::new(),
+            key: None,
+            open: false,
+            count,
+            pinned: false,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match self.item {
+            SideItem::Header(_) => HEAD_GAP + HEAD_HEIGHT,
+            _ => ROW_HEIGHT,
+        }
+    }
 }
 
 /// 目录树里的一行（还没对应到侧栏的具体项）。
@@ -245,7 +263,7 @@ pub(super) struct Sidebar {
     /// 收起的文件夹和远程，按键（`前缀/路径`）记
     folded: HashSet<String>,
     filter: Entity<InputState>,
-    scroll: UniformListScrollHandle,
+    scroll: VirtualListScrollHandle,
     /// 选中的项
     pub(super) selected: SideItem,
     /// 侧栏的键盘焦点：上下键换选中的项，回车等于双击
@@ -272,7 +290,7 @@ impl Sidebar {
             collapsed: HashSet::from([SideSection::Tags]),
             folded: HashSet::new(),
             filter,
-            scroll: UniformListScrollHandle::new(),
+            scroll: VirtualListScrollHandle::new(),
             selected: SideItem::History,
             focus: cx.focus_handle(),
             rows: Rc::default(),
@@ -311,77 +329,24 @@ impl RepoView {
         let matches = |name: &str| !filtering || name.to_lowercase().contains(&needle);
         let folded = &self.sidebar.folded;
         let mut rows = vec![
-            SideRow {
-                item: SideItem::Changes,
-                depth: 0,
-                label: String::new(),
-                key: None,
-                open: false,
-                count: self.change_count(),
-                pin: Pin::None,
-            },
-            SideRow {
-                item: SideItem::History,
-                depth: 0,
-                label: String::new(),
-                key: None,
-                open: false,
-                count: 0,
-                pin: Pin::None,
-            },
-            SideRow {
-                item: SideItem::Compare,
-                depth: 0,
-                label: String::new(),
-                key: None,
-                open: false,
-                count: 0,
-                pin: Pin::None,
-            },
+            SideRow::flat(SideItem::Changes, self.change_count()),
+            SideRow::flat(SideItem::History, 0),
+            SideRow::flat(SideItem::Compare, 0),
         ];
-        if self.has_subs() {
-            rows.push(SideRow {
-                item: SideItem::SubRepos,
-                depth: 0,
-                label: String::new(),
-                key: None,
-                open: false,
-                count: self.sub_count(),
-                pin: Pin::None,
-            });
-        }
-        if self.has_worktrees_item() {
-            rows.push(SideRow {
-                item: SideItem::Worktrees,
-                depth: 0,
-                label: String::new(),
-                key: None,
-                open: false,
-                count: self.live_worktrees(),
-                pin: Pin::None,
-            });
-        }
         // 名字照平台的叫法
         if let Some(spot) = self.forge_spot().filter(|spot| spot.page) {
             rows.push(SideRow {
-                item: SideItem::Requests,
-                depth: 0,
                 label: spot.heading.clone(),
-                key: None,
-                open: false,
-                count: 0,
-                pin: Pin::None,
+                ..SideRow::flat(SideItem::Requests, 0)
             });
         }
-        rows.push(SideRow {
-            item: SideItem::Recover,
-            depth: 0,
-            label: String::new(),
-            key: None,
-            open: false,
-            count: 0,
-            pin: Pin::None,
-        });
+        if self.has_subs() {
+            rows.push(SideRow::flat(SideItem::SubRepos, self.sub_count()));
+        }
+        if self.has_worktrees_item() {
+            rows.push(SideRow::flat(SideItem::Worktrees, self.live_worktrees()));
+        }
+        rows.push(SideRow::flat(SideItem::Recover, 0));
         // 一棵目录树 → 侧栏的行。`prefix` 是收起键的前缀，`base` 是这棵树整体缩进几层
         let push_tree = |rows: &mut Vec<SideRow>,
                          names: &[(&str, usize)],
@@ -406,7 +371,7 @@ impl RepoView {
                             key: Some(key),
                             open,
                             count: leaves,
-                            pin: Pin::None,
+                            pinned: false,
                         }
                     }
                     TreeRow::Leaf { index, name, depth } => SideRow {
@@ -416,7 +381,7 @@ impl RepoView {
                         key: None,
                         open: false,
                         count: 0,
-                        pin: Pin::None,
+                        pinned: false,
                     },
                 });
             }
@@ -424,13 +389,8 @@ impl RepoView {
         let header = |rows: &mut Vec<SideRow>, section: SideSection, count: usize| -> bool {
             let open = filtering || !self.sidebar.collapsed.contains(&section);
             rows.push(SideRow {
-                item: SideItem::Header(section),
-                depth: 0,
-                label: String::new(),
-                key: None,
                 open,
-                count,
-                pin: Pin::None,
+                ..SideRow::flat(SideItem::Header(section), count)
             });
             open
         };
@@ -456,8 +416,7 @@ impl RepoView {
                 .filter(|(name, _)| !pinned.iter().any(|(pinned, _)| pinned == name))
                 .copied()
                 .collect();
-            let last = pinned.len().saturating_sub(1);
-            for (at, (name, index)) in pinned.iter().enumerate() {
+            for (name, index) in &pinned {
                 rows.push(SideRow {
                     item: SideItem::Branch(*index),
                     depth: 1,
@@ -465,10 +424,7 @@ impl RepoView {
                     key: None,
                     open: false,
                     count: 0,
-                    pin: match at == last && !rest.is_empty() {
-                        true => Pin::Last,
-                        false => Pin::Pinned,
-                    },
+                    pinned: true,
                 });
             }
             push_tree(&mut rows, &rest, "b", 1, &SideItem::Branch);
@@ -485,6 +441,12 @@ impl RepoView {
             .map(|(i, b)| (b.name.as_ref(), i))
             .collect();
         if header(&mut rows, SideSection::Remotes, remote_branches.len()) {
+            if remotes.is_empty() && !filtering {
+                rows.push(SideRow {
+                    depth: 1,
+                    ..SideRow::flat(SideItem::AddRemote, 0)
+                });
+            }
             for (ri, remote) in remotes.iter().enumerate() {
                 let under: Vec<(&str, usize)> = remote_branches
                     .iter()
@@ -507,7 +469,7 @@ impl RepoView {
                     key: Some(key.clone()),
                     open,
                     count: under.len(),
-                    pin: Pin::None,
+                    pinned: false,
                 });
                 if open {
                     push_tree(&mut rows, &under, &key, 2, &SideItem::Remote);
@@ -541,7 +503,7 @@ impl RepoView {
                     key: None,
                     open: false,
                     count: 0,
-                    pin: Pin::None,
+                    pinned: false,
                 }));
             }
         };
@@ -553,7 +515,9 @@ impl RepoView {
             .map(|(i, s)| (stash_label(&s.message), i))
             .filter(|(label, _)| matches(label))
             .collect();
-        flat(&mut rows, SideSection::Stashes, stashes, &SideItem::Stash);
+        if !self.refs.stashes.is_empty() {
+            flat(&mut rows, SideSection::Stashes, stashes, &SideItem::Stash);
+        }
         // 没有子模块的仓库不显示这一组
         if !self.submodules.is_empty() {
             let submodules: Vec<(String, usize)> = self
@@ -719,18 +683,15 @@ impl RepoView {
         if self.sidebar_hidden(cx) || (self.plain && self.page == Page::Git) {
             return None;
         }
-        let theme = cx.theme();
-        let (bg, border) = (theme.sidebar, theme.sidebar_border);
+        let panel = cx.theme().sidebar;
         let width = self.sizes(cx).sidebar;
         let side = v_flex()
             .w(px(width))
             .flex_none()
             .h_full()
             .relative()
-            .bg(bg)
-            .border_r_1()
-            .border_color(border)
-            .pt(px(8.))
+            .bg(panel)
+            .pt(px(6.))
             // 子仓库的页面：顶上一个整行的「返回 <根仓库>」
             .children(self.render_back(cx));
         let side = match self.page {
@@ -738,10 +699,13 @@ impl RepoView {
             Page::Git => {
                 let rows = Rc::new(self.sidebar_rows(cx));
                 let nav = nav_len(&rows);
-                let count = rows.len() - nav;
+                let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+                    (rows.iter().skip(nav))
+                        .map(|row| size(px(0.), px(row.height())))
+                        .collect(),
+                );
                 self.sidebar.rows = rows;
                 let nav_rows = self.render_sidebar_rows(0..nav, cx);
-                let actions = self.render_side_actions(cx);
                 side.child(
                     v_flex()
                         .flex_1()
@@ -752,128 +716,40 @@ impl RepoView {
                         .child(
                             div()
                                 .flex_none()
-                                .px(px(8.))
-                                .pt(px(8.))
+                                .pl(px(PAD_LEFT))
+                                .pr(px(PAD_RIGHT))
+                                .pt(px(12.))
                                 .pb(px(2.))
                                 .child(ui::filter_field(&self.sidebar.filter, cx)),
                         )
                         .child(
-                            div().flex_1().min_h_0().pb(px(6.)).child(
-                                uniform_list(
-                                    "sidebar",
-                                    count,
-                                    cx.processor(move |this, range: Range<usize>, _window, cx| {
-                                        this.render_sidebar_rows(
-                                            range.start + nav..range.end + nav,
-                                            cx,
-                                        )
-                                    }),
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .child(
+                                    v_virtual_list(
+                                        cx.entity(),
+                                        "sidebar",
+                                        sizes,
+                                        move |this, range: Range<usize>, _window, cx| {
+                                            this.render_sidebar_rows(
+                                                range.start + nav..range.end + nav,
+                                                cx,
+                                            )
+                                        },
+                                    )
+                                    .track_scroll(&self.sidebar.scroll)
+                                    .size_full(),
                                 )
-                                .track_scroll(&self.sidebar.scroll)
-                                .size_full(),
-                            ),
+                                .child(side_row::fade(panel)),
                         ),
                 )
-                .children(actions)
             }
         };
-        // 右边那条线就是分隔条：拖它改侧栏的宽度，双击回到默认
+        // 右边是分隔条：拖它改侧栏的宽度，双击回到默认
         Some(
             side.child(self.split_handle(Split::Sidebar, cx))
-                .into_any_element(),
-        )
-    }
-
-    /// 侧栏底部的一条：选中的分支或贮藏的全名，和对它的常用操作。
-    /// 按钮不放在那一行上：侧栏只有 230 宽，三个按钮会把名字挤得只剩七八个字。
-    fn render_side_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.sidebar_border);
-        let idle = self.op.is_none();
-        let (kind, name, buttons): (&str, String, Vec<Button>) = match self.sidebar.selected {
-            SideItem::Branch(i) => {
-                let branch = self.refs.branches.get(i)?;
-                if branch.current {
-                    return None;
-                }
-                let (checkout, delete) = (branch.name.clone(), branch.name.clone());
-                (
-                    tr("分支"),
-                    branch.name.to_string(),
-                    vec![
-                        Button::new("branch-checkout")
-                            .label(tr("切换"))
-                            .tooltip(tr("git checkout（也可双击此行）"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.checkout_branch(&checkout, window, cx)
-                            })),
-                        Button::new("branch-delete")
-                            .label(tr("删除…"))
-                            .tooltip(tr("git branch -d"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.delete_branch(delete.clone(), window, cx)
-                            })),
-                    ],
-                )
-            }
-            SideItem::Stash(i) => {
-                let stash = self.refs.stashes.get(i)?;
-                let (apply, pop, drop) = (
-                    stash.selector.clone(),
-                    stash.selector.clone(),
-                    (stash.selector.clone(), stash.message.clone()),
-                );
-                (
-                    tr("贮藏"),
-                    stash_label(&stash.message),
-                    vec![
-                        Button::new("stash-apply")
-                            .label(tr("应用"))
-                            .tooltip(tr("git stash apply：恢复改动并保留贮藏"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.stash_apply(apply.clone(), window, cx)
-                            })),
-                        Button::new("stash-pop")
-                            .label(tr("弹出"))
-                            .tooltip(tr("git stash pop：恢复改动并删除此贮藏"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.stash_pop(pop.clone(), window, cx)
-                            })),
-                        Button::new("stash-drop")
-                            .label(tr("删除…"))
-                            .tooltip(tr("git stash drop：不恢复改动"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.stash_drop(drop.0.clone(), drop.1.clone(), window, cx)
-                            })),
-                    ],
-                )
-            }
-            _ => return None,
-        };
-        Some(
-            v_flex()
-                .flex_none()
-                .px_2()
-                .py_2()
-                .gap_1()
-                .border_t_1()
-                .border_color(border)
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .items_start()
-                        .text_xs()
-                        .child(div().flex_none().text_color(muted).child(kind))
-                        // 名字长就折行，这里要能看到全名
-                        .child(div().flex_1().min_w_0().whitespace_normal().child(name)),
-                )
-                .child(
-                    h_flex().gap_1().children(
-                        buttons
-                            .into_iter()
-                            .map(|button| button.xsmall().disabled(!idle)),
-                    ),
-                )
                 .into_any_element(),
         )
     }
@@ -888,25 +764,20 @@ impl RepoView {
         let hidden = self.hidden_refs(cx);
         let gone = self.gone_count();
         let multi = self.side_multi();
-        let border = cx.theme().border;
+        let conflicts = (self.status.as_ref()).is_some_and(|status| {
+            (status.entries.iter())
+                .any(|entry| entry.unstaged == Some(fr_core::status::Kind::Conflicted))
+        });
         let theme = cx.theme();
-        let (fg, muted, active, hover, warning, accent) = (
+        let (fg, muted, active, hover, warning, target) = (
             theme.sidebar_foreground,
             theme.muted_foreground,
             theme.sidebar_accent,
             theme.list_hover,
             theme.warning,
-            theme.primary,
+            theme.drop_target,
         );
         let dim = ui::tones(cx).dim;
-        // 图标按类别上色，和提交图里的标签一致（第五版 `.ig`）
-        let (green, violet, amber, teal, blue) = (
-            theme.green,
-            theme.magenta,
-            theme.yellow,
-            theme.cyan,
-            theme.blue,
-        );
         range
             .filter_map(|ix| {
                 let row = rows.get(ix)?.clone();
@@ -923,71 +794,47 @@ impl RepoView {
                     false => picked,
                 };
                 let is_header = matches!(item, SideItem::Header(_));
+                let height = row.height();
                 // 行本身占满宽度（好点），里面一块圆角的底显示选中、悬停
-                let nav = matches!(
-                    item,
-                    SideItem::Changes
-                        | SideItem::History
-                        | SideItem::Compare
-                        | SideItem::Recover
-                        | SideItem::SubRepos
-                        | SideItem::Worktrees
-                        | SideItem::Requests
-                );
-                let height = px(if nav { NAV_HEIGHT } else { ROW_HEIGHT });
                 let inner = h_flex()
                     // 要有 id：悬停样式只有带 id 的元素才会在鼠标进出时重画，不然颜色要等别的事触发重画才变
                     .id("inner")
-                    .h(height)
+                    .h(px(ROW_HEIGHT))
                     .flex_1()
                     .min_w_0()
-                    .mx(px(8.))
-                    .pl(px(10. + INDENT * row.depth as f32))
-                    .pr(px(10.))
-                    .gap(px(if nav { 10. } else { 8. }))
-                    .rounded(px(if nav { 9. } else { 8. }))
-                    .text_size(fr_ui::ui::text_px(if nav { 14. } else { 13.5 }))
+                    .ml(px(PAD_LEFT))
+                    .mr(px(PAD_RIGHT))
+                    .pl(px(ROW_LEFT + INDENT * row.depth.saturating_sub(1) as f32))
+                    .pr(px(ROW_RIGHT))
+                    .gap(px(10.))
+                    .rounded(px(ROW_RADIUS))
+                    .text_size(ui::text_px(13.5))
                     .text_color(fg)
                     .when(selected, |d| d.bg(active))
                     .when(!selected && !is_header, |d| d.hover(|s| s.bg(hover)));
+                // 前面的图标：一律灰的
+                let glyph =
+                    |icon: IconName| Icon::new(icon).size(px(16.)).flex_none().text_color(muted);
                 let chevron = |open: bool| {
-                    Icon::new(if open {
-                        IconName::ChevronDown
-                    } else {
-                        IconName::ChevronRight
+                    Icon::new(match open {
+                        true => IconName::ChevronDown,
+                        false => IconName::ChevronRight,
                     })
-                    .size(px(12.))
+                    .size(px(13.))
                     .flex_none()
-                    .text_color(dim)
-                };
-                // 叶子前面的图标
-                let glyph = |icon: IconName, color: Hsla| {
-                    Icon::new(icon).size(px(15.)).flex_none().text_color(color)
-                };
-                // 导航那几行的图标：选中时和字同色
-                let nav_icon = |icon: IconName| {
-                    Icon::new(icon)
-                        .size(px(16.))
-                        .flex_none()
-                        .text_color(if selected { fg } else { muted })
+                    .text_color(muted)
                 };
                 // 在提交列表里藏起来的、单独看的：名字变淡或者行尾标一下
                 let full = match item {
-                    SideItem::Branch(i) => self
-                        .refs
-                        .branches
-                        .get(i)
-                        .map(|b| format!("refs/heads/{}", b.name)),
-                    SideItem::Remote(i) => self
-                        .refs
-                        .remotes
-                        .get(i)
-                        .map(|b| format!("refs/remotes/{}", b.name)),
-                    SideItem::Tag(i) => self
-                        .refs
-                        .tags
-                        .get(i)
-                        .map(|t| format!("refs/tags/{}", t.name)),
+                    SideItem::Branch(i) => {
+                        (self.refs.branches.get(i)).map(|b| format!("refs/heads/{}", b.name))
+                    }
+                    SideItem::Remote(i) => {
+                        (self.refs.remotes.get(i)).map(|b| format!("refs/remotes/{}", b.name))
+                    }
+                    SideItem::Tag(i) => {
+                        (self.refs.tags.get(i)).map(|t| format!("refs/tags/{}", t.name))
+                    }
                     _ => None,
                 };
                 let is_hidden = full.as_ref().is_some_and(|full| hidden.contains(full));
@@ -998,53 +845,51 @@ impl RepoView {
                     .map(|full| full.splitn(3, '/').nth(2).unwrap_or(full).to_string());
                 let name = |text: String| {
                     let tip = full_name.clone().unwrap_or_else(|| text.clone());
-                    ui::clipped_with_tip(("side-name", ix), text, tip).flex_1()
+                    ui::clipped_with_tip(("side-name", ix), text, tip)
+                        .flex_1()
+                        .when(is_hidden, |name| name.text_color(dim))
                 };
-                let mark = |row: gpui_kit::Stateful<Div>| {
-                    row.when(is_hidden, |r| {
-                        r.child(
-                            ui::icon_small(IconName::EyeOff)
-                                .flex_none()
-                                .text_color(muted),
-                        )
-                    })
-                    .when(is_only, |r| {
-                        r.child(
-                            ui::icon_small(IconName::ListFilter)
-                                .flex_none()
-                                .text_color(accent),
-                        )
-                    })
-                };
-                let inner = inner.when(is_hidden, |row| row.text_color(muted));
-                let count = |n: usize| {
+                // 行尾：一段字，或者几个小图标
+                let note = |text: String, color: Hsla| {
                     div()
                         .flex_none()
-                        .text_size(fr_ui::ui::text_px(12.))
-                        .text_color(muted)
-                        .child(n.to_string())
+                        .text_size(ui::text_px(12.))
+                        .text_color(color)
+                        .child(text)
                 };
+                let mark =
+                    |icon: IconName| Icon::new(icon).size(px(13.)).flex_none().text_color(muted);
+                let tail = || h_flex().flex_none().gap(px(5.)).pr(px(2.));
+                let marks = move |tail: Div| {
+                    tail.when(is_hidden, |tail| tail.child(mark(IconName::EyeOff)))
+                        .when(is_only, |tail| tail.child(mark(IconName::ListFilter)))
+                };
+                let count = |n: usize| note(n.to_string(), muted);
                 let inner = match item {
                     SideItem::Changes => inner
-                        .child(nav_icon(IconName::FileDiff))
+                        .child(glyph(IconName::Pencil))
                         .child(name(said.to_string()))
-                        .when(row.count > 0, |r| r.child(count(row.count))),
+                        .map(|r| match (conflicts, row.count) {
+                            (true, _) => r.child(note(tr("冲突").into(), warning)),
+                            (false, 0) => r,
+                            (false, n) => r.child(count(n)),
+                        }),
                     SideItem::History => inner
-                        .child(nav_icon(IconName::GitCommitHorizontal))
+                        .child(glyph(IconName::GitCommitHorizontal))
                         .child(name(said.to_string())),
                     SideItem::Compare => inner
-                        .child(nav_icon(IconName::GitCompare))
+                        .child(glyph(IconName::ArrowLeftRight))
                         .child(name(said.to_string())),
                     SideItem::Recover => inner
-                        .child(nav_icon(IconName::ArchiveRestore))
+                        .child(glyph(IconName::FileClock))
                         .child(name(said.to_string())),
                     SideItem::SubRepos => inner
-                        .child(nav_icon(IconName::FolderTree))
+                        .child(glyph(IconName::Layers))
                         .child(name(said.to_string()))
                         .child(count(row.count)),
                     // 只有主工作树时不写数字
                     SideItem::Worktrees => inner
-                        .child(nav_icon(IconName::Layers))
+                        .child(glyph(IconName::FolderGit))
                         .child(name(said.to_string()))
                         .when(row.count > 0, |r| r.child(count(row.count))),
                     // 去做点什么就能读到的：画成要处理的
@@ -1052,172 +897,100 @@ impl RepoView {
                         let opened = self.forges.book.count();
                         let blocked = self.forges.book.blocked();
                         inner
-                            .child(nav_icon(IconName::GitPullRequest))
+                            .child(glyph(IconName::GitPullRequest))
                             .child(name(said.to_string()))
-                            .when(blocked, |r| {
-                                r.child(
+                            .map(|r| match (blocked, opened.as_str()) {
+                                (true, _) => r.child(
                                     Icon::new(IconName::TriangleAlert)
                                         .size(px(13.))
                                         .flex_none()
                                         .text_color(warning),
-                                )
-                            })
-                            .when(!blocked && !matches!(opened.as_str(), "" | "0"), |r| {
-                                r.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(fr_ui::ui::text_px(12.))
-                                        .text_color(muted)
-                                        .child(opened),
-                                )
+                                ),
+                                (false, "" | "0") => r,
+                                (false, n) => r.child(note(n.to_string(), muted)),
                             })
                     }
-                    // 分组标题（第五版 `.gh`）：字靠下，上面空出来和上一组分开
-                    SideItem::Header(section) => inner
-                        .items_end()
-                        .pb(px(5.))
-                        .gap(px(6.))
-                        .text_size(fr_ui::ui::text_px(12.))
-                        .text_color(muted)
-                        .child(
-                            Icon::new(if row.open {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(11.))
-                            .flex_none()
-                            .mb(px(2.)),
-                        )
-                        .child(div().flex_1().child(section.title()))
-                        // 有上游已删除的分支：标题右边一个带字的「清理 N」
-                        .when(section == SideSection::Branches && gone > 0, |r| {
-                            r.child(
-                                h_flex()
-                                    .id("sweep-gone")
-                                    .flex_none()
-                                    .h(px(18.))
-                                    .px(px(7.))
-                                    .gap(px(3.))
-                                    .rounded_full()
-                                    .bg(warning.opacity(0.16))
-                                    .text_size(fr_ui::ui::text_px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(warning)
-                                    .hover(|s| s.bg(warning.opacity(0.28)))
-                                    .child(ui::icon_small(IconName::BrushCleaning))
-                                    .child(tf!("清理 {n}", n = gone))
-                                    .tooltip(move |window, cx| {
-                                        let text = tf!("清理 {n} 个上游已删除的分支…", n = gone);
-                                        ui::tip(text, window, cx)
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        // 不让这一下再去收起、展开「分支」这一组
-                                        cx.stop_propagation();
-                                        this.sweep_gone_branches(window, cx);
-                                    })),
-                            )
-                        })
-                        .child(count(row.count)),
-                    SideItem::Folder(_) => inner
+                    SideItem::Header(section) => {
+                        self.render_side_head(inner, section, row.open, row.count, gone, cx)
+                    }
+                    SideItem::AddRemote => inner
+                        .child(glyph(IconName::Plus))
+                        .child(name(tr("添加远程…").into())),
+                    SideItem::Folder(_) | SideItem::RemoteRoot(_) => inner
                         .child(chevron(row.open))
-                        .child(name(row.label))
-                        .when(!row.open, |r| r.child(count(row.count))),
-                    SideItem::RemoteRoot(_) => inner
-                        .child(chevron(row.open))
-                        .child(glyph(IconName::Cloud, violet))
                         .child(name(row.label))
                         .when(!row.open, |r| r.child(count(row.count))),
                     SideItem::Branch(i) => {
                         let branch = self.refs.branches.get(i)?;
-                        let mut detail = String::new();
-                        if branch.ahead > 0 {
-                            detail.push_str(&format!("↑{}", branch.ahead));
-                        }
-                        if branch.behind > 0 {
-                            if !detail.is_empty() {
-                                detail.push(' ');
-                            }
-                            detail.push_str(&format!("↓{}", branch.behind));
-                        }
                         // 已经在别的工作树里检出了：行尾一个标记，提示里写是哪个
                         let held = self.tree_holding(&branch.name).map(|tree| match tree.main {
                             true => tr("已在主工作树中检出").to_string(),
                             false => tf!("已在工作树 {name} 中检出", name = tree.name()),
                         });
-                        // 当前分支：打勾、加粗，颜色用主色
+                        // 当前分支：字重一点，行尾打勾；上游已删除的淡一档
                         inner
-                            .child(match branch.current {
-                                true => glyph(IconName::Check, blue),
-                                false => glyph(IconName::GitBranch, green),
-                            })
                             .child(
                                 name(row.label)
-                                    .when(branch.current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                    // 上游已删除：名字变淡，行尾一个云上划斜线的图标
-                                    .when(branch.gone, |d| d.text_color(muted)),
+                                    .when(branch.current, |d| d.font_weight(FontWeight::MEDIUM))
+                                    .when(branch.gone, |d| d.text_color(dim)),
                             )
-                            .when(branch.gone, |r| {
-                                r.child(
-                                    div()
-                                        .id(("gone", ix))
-                                        .flex_none()
-                                        .text_color(muted.opacity(0.8))
-                                        .child(ui::icon_small(IconName::CloudOff))
-                                        .tooltip(|window, cx| {
-                                            ui::tip(tr("上游分支已删除"), window, cx)
-                                        }),
-                                )
-                            })
-                            .when_some(held, |r, tip| {
-                                r.child(
-                                    div()
-                                        .id(("held", ix))
-                                        .flex_none()
-                                        .text_color(muted.opacity(0.8))
-                                        .child(ui::icon_small(IconName::Layers))
-                                        .tooltip(move |window, cx| {
-                                            ui::tip(tip.clone(), window, cx)
-                                        }),
-                                )
-                            })
-                            .children(self.side_mark(&branch.name, false, cx))
-                            .when(!detail.is_empty(), |r| {
-                                r.child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(fr_ui::ui::text_px(12.))
-                                        .text_color(if branch.current { blue } else { muted })
-                                        .child(detail),
-                                )
-                            })
-                            .when(row.pin != Pin::None, |r| {
-                                r.child(
-                                    ui::icon_small(IconName::Pin)
-                                        .flex_none()
-                                        .text_color(muted.opacity(0.8)),
-                                )
-                            })
-                            .map(mark)
+                            .child(
+                                tail()
+                                    .when(row.pinned, |tail| tail.child(mark(IconName::Pin)))
+                                    .map(marks)
+                                    .when_some(held, |tail, tip| {
+                                        tail.child(
+                                            div()
+                                                .id(("held", ix))
+                                                .flex_none()
+                                                .child(mark(IconName::FolderGit))
+                                                .tooltip(move |window, cx| {
+                                                    ui::tip(tip.clone(), window, cx)
+                                                }),
+                                        )
+                                    })
+                                    .children(self.side_mark(&branch.name, false, cx))
+                                    .when(branch.ahead > 0, |tail| {
+                                        tail.child(note(format!("↑{}", branch.ahead), muted))
+                                    })
+                                    .when(branch.behind > 0, |tail| {
+                                        tail.child(note(format!("↓{}", branch.behind), muted))
+                                    })
+                                    .when(branch.gone, |tail| {
+                                        tail.child(
+                                            div()
+                                                .id(("gone", ix))
+                                                .flex_none()
+                                                .child(note(tr("已删除").into(), muted))
+                                                .tooltip(|window, cx| {
+                                                    ui::tip(tr("上游分支已删除"), window, cx)
+                                                }),
+                                        )
+                                    })
+                                    .when(branch.current, |tail| tail.child(mark(IconName::Check))),
+                            )
                     }
                     SideItem::Remote(i) => {
                         let far = self.refs.remotes.get(i)?;
                         inner
-                            .child(glyph(IconName::GitBranch, violet))
+                            .when(!is_hidden, |r| r.text_color(muted))
                             .child(name(row.label))
-                            .children(self.side_mark(&far.name, true, cx))
-                            .map(mark)
+                            .child(
+                                tail()
+                                    .children(self.side_mark(&far.name, true, cx))
+                                    .map(marks),
+                            )
                     }
                     SideItem::Tag(_) => inner
-                        .child(glyph(IconName::Tag, amber))
+                        .child(glyph(IconName::Tag))
                         .child(name(row.label))
-                        .map(mark),
-                    SideItem::Submodule(_) => inner
-                        .child(glyph(IconName::Package, muted))
-                        .child(name(row.label)),
-                    SideItem::Stash(_) => inner
-                        .child(glyph(IconName::Archive, teal))
-                        .child(name(row.label)),
+                        .child(marks(tail())),
+                    SideItem::Submodule(_) => {
+                        inner.child(glyph(IconName::Package)).child(name(row.label))
+                    }
+                    SideItem::Stash(_) => {
+                        inner.child(glyph(IconName::Layers2)).child(name(row.label))
+                    }
                 };
                 // 拖分支：别的本地分支、远程分支可以拖起来，放到当前分支上（这一行、工具栏上
                 // 的分支名）选合并还是变基
@@ -1234,28 +1007,23 @@ impl RepoView {
                 };
                 let drop_here = matches!(item, SideItem::Branch(i)
                     if self.refs.branches.get(i).is_some_and(|b| b.current));
-                let last_pinned = row.pin == Pin::Last;
                 let outer = h_flex()
                     .id(ix)
                     .aria_label(said)
                     .test_support()
-                    .h(height)
+                    .h(px(height))
                     .w_full()
                     .cursor_pointer()
-                    // 置顶的最后一行下面一条细线，和下面的目录树分开
-                    .when(last_pinned, |row| row.border_b_1().border_color(border))
+                    // 分组标题贴着下面自己的那几行，上面空出来
+                    .when(is_header, |row| row.group(HEAD_GROUP).items_end())
                     .when_some(dragged, |row, dragged| {
                         row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     })
                     .when(drop_here, |row| {
-                        row.drag_over::<DraggedRef>(move |style, _, _, _| {
-                            style.bg(accent.opacity(0.18))
-                        })
-                        .on_drop(cx.listener(
-                            |this, dragged: &DraggedRef, window, cx| {
+                        row.drag_over::<DraggedRef>(move |style, _, _, _| style.bg(target))
+                            .on_drop(cx.listener(|this, dragged: &DraggedRef, window, cx| {
                                 this.drop_ref(dragged.clone(), window, cx)
-                            },
-                        ))
+                            }))
                     })
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         this.sidebar.focus.focus(window, cx);
@@ -1310,6 +1078,95 @@ impl RepoView {
                 })
             })
             .collect()
+    }
+
+    /// 分组标题：名字、收起的箭头（收着时才写有几个），悬停时右边出现清理、新建。
+    fn render_side_head(
+        &self,
+        inner: Stateful<Div>,
+        section: SideSection,
+        open: bool,
+        count: usize,
+        gone: usize,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let act = |id: &'static str,
+                   icon: IconName,
+                   tip: SharedString,
+                   run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            side_row::row_button(id, icon, cx)
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // 不让这一下再去收起、展开这一组
+                    cx.stop_propagation();
+                    run(this, window, cx);
+                }))
+        };
+        let add = match section {
+            SideSection::Branches => Some(act(
+                "side-new-branch",
+                IconName::Plus,
+                tr("新建分支…").into(),
+                |this, window, cx| this.new_branch_dialog(window, cx),
+            )),
+            SideSection::Remotes => Some(act(
+                "side-add-remote",
+                IconName::Plus,
+                tr("添加远程…").into(),
+                |this, window, cx| this.add_remote_dialog(window, cx),
+            )),
+            SideSection::Tags => Some(act(
+                "side-new-tag",
+                IconName::Plus,
+                tr("新建标签…").into(),
+                |this, window, cx| {
+                    if let Some(head) = this.status.as_ref().and_then(|s| s.head.clone()) {
+                        this.new_tag_dialog(head, String::new(), window, cx)
+                    }
+                },
+            )),
+            SideSection::Stashes | SideSection::Submodules => None,
+        };
+        let sweep = (section == SideSection::Branches && gone > 0).then(|| {
+            act(
+                "sweep-gone",
+                IconName::BrushCleaning,
+                tf!("清理 {n} 个上游已删除的分支…", n = gone).into(),
+                |this, window, cx| this.sweep_gone_branches(window, cx),
+            )
+        });
+        let arrow = Icon::new(match open {
+            true => IconName::ChevronDown,
+            false => IconName::ChevronRight,
+        })
+        .size(px(12.))
+        .flex_none();
+        inner
+            .h(px(HEAD_HEIGHT))
+            .gap(px(4.))
+            .text_size(ui::text_px(12.))
+            .text_color(muted)
+            .group_hover(HEAD_GROUP, |s| s.text_color(fg))
+            .child(section.title())
+            .when(!open && count > 0, |head| {
+                head.child(div().ml(px(2.)).child(count.to_string()))
+            })
+            .child(
+                div()
+                    .when(open, |el| {
+                        el.invisible().group_hover(HEAD_GROUP, |s| s.visible())
+                    })
+                    .child(arrow),
+            )
+            .child(div().flex_1())
+            .child(
+                h_flex()
+                    .invisible()
+                    .group_hover(HEAD_GROUP, |s| s.visible())
+                    .children(sweep)
+                    .children(add),
+            )
     }
 
     /// 一个分支拖到了当前分支上（侧栏里的那一行、工具栏上的分支名）：问合并还是变基，再照右键菜单里
@@ -1463,13 +1320,11 @@ impl RepoView {
                 Some(row) if matches!(row.item, SideItem::Header(_)) => continue,
                 Some(row) => {
                     if let Some(at) = at.checked_sub(nav_len(&rows)) {
-                        self.sidebar
-                            .scroll
-                            .scroll_to_item(at, ScrollStrategy::Nearest);
+                        self.sidebar.scroll.scroll_to_item(at, ScrollStrategy::Top);
                     }
                     match row.item {
-                        // 文件夹只是选中，不因为路过就收起、展开
-                        SideItem::Folder(_) | SideItem::RemoteRoot(_) => {
+                        // 文件夹只是选中，不因为路过就收起、展开；「添加远程」不因为路过就弹框
+                        SideItem::Folder(_) | SideItem::RemoteRoot(_) | SideItem::AddRemote => {
                             self.sidebar.selected = row.item;
                             cx.notify();
                         }
@@ -1504,13 +1359,12 @@ impl RepoView {
         self.sidebar
             .filter
             .update(cx, |state, cx| state.set_value("", window, cx));
-        let rows = self.sidebar_rows(cx);
-        let at = (rows.iter())
-            .position(|row| row.item == SideItem::Header(section))
-            .and_then(|at| at.checked_sub(nav_len(&rows)));
-        if let Some(at) = at {
-            self.sidebar.scroll.scroll_to_item(at, ScrollStrategy::Top);
-        }
+        let above: f32 = (self.sidebar_rows(cx).iter())
+            .skip_while(|row| !matches!(row.item, SideItem::Header(_)))
+            .take_while(|row| row.item != SideItem::Header(section))
+            .map(SideRow::height)
+            .sum();
+        self.sidebar.scroll.set_offset(point(px(0.), px(-above)));
         cx.notify();
     }
 
@@ -1545,6 +1399,7 @@ impl RepoView {
                     self.sidebar.collapsed.insert(section);
                 }
             }
+            SideItem::AddRemote => self.add_remote_dialog(window, cx),
             SideItem::Folder(hash) => {
                 // 文件夹：点一下收起或展开
                 let key = self

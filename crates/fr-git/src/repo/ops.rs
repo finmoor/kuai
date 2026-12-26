@@ -401,6 +401,13 @@ impl RepoView {
         let (net_op, push_op) = (ask.write.live(), ask.write.push());
         self.output_start(label.clone(), net_op, push_op);
         self.op = Some(label.clone());
+        self.op_since = Some(std::time::Instant::now());
+        cx.spawn(async move |this, cx| {
+            let wait = super::head::BUSY_AFTER + std::time::Duration::from_millis(10);
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
         self.op_writing = Some(writing);
         self.op_progress = None;
         self.op_cancel = Some(cancel_tx);

@@ -2990,7 +2990,7 @@ impl RepoView {
                                 .w(px(360.))
                                 .flex_shrink(1.)
                                 .min_w(px(140.))
-                                .child(ui::filter_field(&self.history.search, cx)),
+                                .child(ui::search_field(&self.history.search, cx)),
                         )
                         .child(
                             ui::clipped_with_tip("match-info", match_info, match_tip)
@@ -3300,25 +3300,16 @@ impl RepoView {
         let Some(single) = &self.history.single else {
             return div().into_any_element();
         };
-        let theme = cx.theme();
-        let (added, removed) = (theme.success, theme.danger);
-        let (fg, dim) = (theme.foreground, ui::tones(cx).dim);
+        let fg = cx.theme().foreground;
         let file = &single.file;
-        let color = match file.letter {
-            "A" => theme.green,
-            "D" => theme.red,
-            _ => theme.yellow,
-        };
         // 比预览时写它的；比表格的、二进制的不写
         let counts = match single.preview.read(cx).on(cx) {
             true => single.preview.read(cx).counts(),
             false => (!file.binary).then_some((file.additions, file.deletions)),
         };
-        let (dir, name) = file_tree::split_name(&file.path);
-        let (dir, name) = (dir.trim_end_matches('/').to_string(), name.to_string());
-        let full: SharedString = match &file.orig {
-            Some(orig) => format!("{orig} → {}", file.path).into(),
-            None => file.path.clone(),
+        let full = match &file.orig {
+            Some(orig) => format!("{orig} → {}", file.path),
+            None => file.path.to_string(),
         };
         let row = h_flex()
             .id("commit-file-title")
@@ -3328,30 +3319,15 @@ impl RepoView {
             .overflow_hidden()
             .h_full()
             .gap(px(8.))
-            .child(file_tree::kind_badge(file.letter, color))
             .child(
-                ui::clipped("commit-file-name", name)
-                    .flex_shrink(1.)
+                file_tree::file_name("commit-file-name", &file.path, full, false, cx)
+                    .flex_initial()
                     .min_w(px(40.))
                     .text_size(ui::text_px(13.5))
-                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(fg),
             )
-            .child(
-                ui::clipped("commit-file-dir", dir)
-                    .flex_shrink(4.)
-                    .text_size(ui::text_px(12.))
-                    .text_color(dim),
-            )
-            .children(counts.map(|(plus, minus)| {
-                h_flex()
-                    .flex_none()
-                    .gap(px(8.))
-                    .text_size(ui::text_px(12.))
-                    .child(div().text_color(added).child(format!("+{plus}")))
-                    .child(div().text_color(removed).child(format!("−{minus}")))
-            }))
-            .tooltip(move |window, cx| ui::tip(full.clone(), window, cx));
+            .children(counts.map(|(plus, minus)| ui::plus_minus(plus, minus, cx)))
+            .child(file_tree::kind_mark(file.letter, false, cx));
         let mut files = self.history.files.iter();
         let row = match files.position(|one| one.path == file.path) {
             Some(ix) => row

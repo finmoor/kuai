@@ -13,20 +13,15 @@ use fr_core::repo::{ChangedFile, DiffAsk, End};
 use fr_core::status::{Entry, Kind};
 use fr_core::tf;
 use fr_ui::ui;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
-    h_flex, v_flex,
-};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::super::RepoView;
 use super::super::file_tree::{self, Row as ListRow};
-use super::{Area, Colors, FILE_ROW_HEIGHT, kind_color};
+use super::{Area, Colors, Tint, file_row, renamed, row_slot};
 
 /// 一个文件暂存了多少。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -464,36 +459,74 @@ impl RepoView {
         }
         let (a, b) = (path.clone(), path);
         Some(
-            ButtonGroup::new("single-area")
-                .outline()
-                .xsmall()
+            ui::segs(cx)
                 .child(
-                    Button::new("single-area-unstaged")
-                        .label(tr("未暂存"))
-                        .selected(area == Area::Unstaged)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let at = this.changes.unstaged.iter().position(|e| e.path == a);
-                            if let Some(at) = at {
-                                this.select_file(Area::Unstaged, a.clone(), at, cx);
-                            }
-                        })),
+                    ui::seg(
+                        "single-area-unstaged",
+                        tr("未暂存"),
+                        area == Area::Unstaged,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let at = this.changes.unstaged.iter().position(|e| e.path == a);
+                        if let Some(at) = at {
+                            this.select_file(Area::Unstaged, a.clone(), at, cx);
+                        }
+                    })),
                 )
                 .child(
-                    Button::new("single-area-staged")
-                        .label(tr("已暂存"))
-                        .selected(area == Area::Staged)
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    ui::seg("single-area-staged", tr("已暂存"), area == Area::Staged, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             let at = this.changes.staged.iter().position(|e| e.path == b);
                             if let Some(at) = at {
                                 this.select_file(Area::Staged, b.clone(), at, cx);
                             }
-                        })),
+                        }),
+                    ),
                 )
                 .into_any_element(),
         )
     }
 
-    /// 单列表：上面一行全选方框、「更改 n」「已暂存 n 个文件」，下面是文件。
+    /// 列出来的文件、其中暂存了的（一部分也算）。
+    pub(super) fn single_counts(&self, cx: &App) -> (usize, usize) {
+        let shown = self.single_shown(cx);
+        let staged = (shown.iter())
+            .filter(|ix| self.changes.single[**ix].staged.is_some())
+            .count();
+        (shown.len(), staged)
+    }
+
+    /// 全选方框：列出来的全部暂存了是勾，一个都没暂存是空，其余是「—」。
+    pub(super) fn render_single_all(&self, cx: &mut Context<Self>) -> AnyElement {
+        let entries: Vec<Entry> = (self.single_shown(cx).into_iter())
+            .map(|ix| self.changes.single[ix].clone())
+            .collect();
+        let all = |state: Staged| entries.iter().all(|entry| staged_of(entry) == state);
+        let state = match entries.is_empty() || all(Staged::None) {
+            true => Some(false),
+            false => all(Staged::All).then_some(true),
+        };
+        let filtering = !self.changes.filter.read(cx).value().trim().is_empty();
+        let tip = match (state, filtering) {
+            (Some(true), false) => tr("全部取消暂存"),
+            (Some(true), true) => tr("取消暂存匹配的文件"),
+            (_, false) => tr("全部暂存"),
+            (_, true) => tr("暂存匹配的文件"),
+        };
+        let on = self.op.is_none() && !entries.is_empty();
+        ui::check_box("single-all", state, on, cx)
+            .tooltip(move |window, cx| ui::tip(tip, window, cx))
+            .when(on, |el| {
+                el.on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.toggle_single(entries.clone(), true, window, cx);
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// 单列表：文件（上面那一行见 `render_list_bar`）。
     pub(super) fn render_single_section(
         &mut self,
         c: Colors,
@@ -502,40 +535,17 @@ impl RepoView {
         let shown = self.single_shown(cx);
         let total = self.changes.single.len();
         let hidden = self.hidden_untracked(cx);
-        let staged_files = self
-            .changes
-            .single
-            .iter()
-            .filter(|e| e.staged.is_some())
-            .count();
-        let shown_entries: Vec<Entry> = shown
-            .iter()
-            .map(|ix| self.changes.single[*ix].clone())
-            .collect();
-        // 全选方框：列出来的全部暂存了是勾，一个都没暂存是空，其余是「—」
-        let all_state = if shown_entries.is_empty() {
-            Staged::None
-        } else if shown_entries.iter().all(|e| staged_of(e) == Staged::All) {
-            Staged::All
-        } else if shown_entries.iter().all(|e| staged_of(e) == Staged::None) {
-            Staged::None
-        } else {
-            Staged::Part
-        };
-        let busy = self.op.is_some();
-        let picked = self.changes.multi.len();
-        let filtering = !self.changes.filter.read(cx).value().trim().is_empty();
         let rows = Rc::new(self.single_rows(cx));
         let scroll = self.changes.single_scroll.clone();
         let body = if shown.is_empty() {
-            let text = match (total, total == hidden) {
-                (0, _) => tr("工作区和暂存区均无改动"),
-                (_, true) => "",
-                (_, false) => tr("没有匹配的文件"),
+            let text = match total == hidden {
+                true => "",
+                false => tr("没有匹配的文件"),
             };
             div()
-                .p_3()
-                .text_sm()
+                .px(px(18.))
+                .py(px(6.))
+                .text_size(ui::text_px(13.))
                 .text_color(c.muted)
                 .child(text)
                 .into_any_element()
@@ -552,19 +562,13 @@ impl RepoView {
             .size_full()
             .into_any_element()
         };
-        let all_tip: SharedString = match (all_state, filtering) {
-            (Staged::All, false) => tr("全部取消暂存").into(),
-            (Staged::All, true) => tr("取消暂存匹配的文件").into(),
-            (_, false) => tr("全部暂存").into(),
-            (_, true) => tr("暂存匹配的文件").into(),
-        };
         let hidden_note = (hidden > 0).then(|| {
             h_flex()
                 .flex_none()
                 .h(px(26.))
-                .px_2()
+                .px(px(18.))
                 .gap_2()
-                .text_xs()
+                .text_size(ui::text_px(12.))
                 .text_color(c.muted)
                 .child(
                     ui::clipped(
@@ -587,64 +591,6 @@ impl RepoView {
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(
-                h_flex()
-                    .h(px(30.))
-                    .flex_none()
-                    .px_2()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(c.border)
-                    .child(
-                        tri_check(
-                            "single-all",
-                            all_state,
-                            !busy && !shown_entries.is_empty(),
-                            cx,
-                        )
-                        .tooltip(move |window, cx| ui::tip(all_tip.clone(), window, cx))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                let entries = shown_entries.clone();
-                                this.toggle_single(entries, true, window, cx);
-                            },
-                        )),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(c.muted)
-                            .child(tr("更改")),
-                    )
-                    .child(fr_ui::ui::count_pill(shown.len(), false, cx))
-                    .child(div().flex_1().min_w(px(4.)))
-                    .when(picked > 1, |bar| {
-                        bar.child(
-                            Button::new("single-picked-discard")
-                                .xsmall()
-                                .ghost()
-                                .label(tr("丢弃…"))
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.discard_single_picked(window, cx)
-                                })),
-                        )
-                    })
-                    .when(picked <= 1, |bar| {
-                        bar.child(
-                            ui::clipped(
-                                "single-staged-count",
-                                tf!("已暂存 {n} 个文件", n = staged_files),
-                            )
-                            .flex_shrink(1.)
-                            .text_xs()
-                            .text_color(c.muted),
-                        )
-                    }),
-            )
             .child(div().flex_1().min_h_0().child(body))
             .children(hidden_note)
             .into_any_element()
@@ -664,7 +610,6 @@ impl RepoView {
         let busy = self.op.is_some();
         range
             .filter_map(|row_ix| {
-                let indent = |depth: usize| px(8. + depth as f32 * file_tree::INDENT);
                 let (ix, depth) = match rows.get(row_ix)? {
                     ListRow::File { index, depth } => (*index, *depth),
                     ListRow::Dir {
@@ -683,28 +628,17 @@ impl RepoView {
                             *open,
                             cx,
                         );
-                        return Some(
-                            h_flex()
-                                .id(("single-dir", row_ix))
-                                .h(px(FILE_ROW_HEIGHT))
-                                .w_full()
-                                .pl(indent(*depth))
-                                .pr_2()
-                                .gap(px(5.))
-                                .text_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(c.hover))
-                                .children(cells)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.changes.focus.focus(window, cx);
-                                    if !this.changes.folded.remove(&key) {
-                                        this.changes.folded.insert(key.clone());
-                                    }
-                                    this.keep_selection_visible(cx);
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
-                        );
+                        let row = file_row(("single-dir", row_ix), *depth, Tint::Plain, c)
+                            .children(cells)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.changes.focus.focus(window, cx);
+                                if !this.changes.folded.remove(&key) {
+                                    this.changes.folded.insert(key.clone());
+                                }
+                                this.keep_selection_visible(cx);
+                                cx.notify();
+                            }));
+                        return Some(row_slot(row));
                     }
                 };
                 let entry = self.changes.single.get(ix)?.clone();
@@ -713,16 +647,12 @@ impl RepoView {
                 let kind = entry.staged.or(entry.unstaged)?;
                 let is_primary = selected.as_ref().is_some_and(|(_, p)| *p == entry.path);
                 let in_multi = multi && self.changes.multi.contains(&entry.path);
-                let is_selected = is_primary || in_multi;
-                let (dir, name) = match entry.path.rsplit_once('/') {
-                    Some((dir, name)) => (dir.to_string(), name.to_string()),
-                    None => (String::new(), entry.path.clone()),
+                let tint = match (is_primary, in_multi) {
+                    (true, _) => Tint::Current,
+                    (false, true) => Tint::Picked,
+                    (false, false) => Tint::Plain,
                 };
-                let full: SharedString = match &entry.orig_path {
-                    Some(orig) => format!("{orig} → {}", entry.path).into(),
-                    None => entry.path.clone().into(),
-                };
-                let bare = dir.is_empty() && entry.orig_path.is_none();
+                let conflict = entry.unstaged == Some(Kind::Conflicted);
                 // 右键菜单：照右边看的那一份（部分暂存的按未暂存）
                 let area = match entry.unstaged.is_some() {
                     true => Area::Unstaged,
@@ -753,9 +683,8 @@ impl RepoView {
                     Staged::None => tr("暂存此文件").into(),
                 };
                 let toggle = entry.clone();
-                Some(
-                    h_flex()
-                        .id(("single-file", row_ix))
+                Some(row_slot(
+                    file_row(("single-file", row_ix), depth, tint, c)
                         .on_mouse_down(
                             MouseButton::Right,
                             cx.listener(move |this, _, window, cx| {
@@ -764,28 +693,23 @@ impl RepoView {
                                 }
                             }),
                         )
-                        .h(px(FILE_ROW_HEIGHT))
-                        .w_full()
-                        .pl(indent(depth))
-                        .pr_2()
-                        .gap(px(if tree { 4. } else { 7. }))
-                        .text_sm()
-                        .cursor_pointer()
-                        .when(is_selected, |d| d.bg(c.selected))
-                        .when(!is_selected, |d| d.hover(|s| s.bg(c.hover)))
-                        .border_l_2()
-                        .border_color(if is_primary {
-                            c.info
-                        } else {
-                            gpui_kit::transparent_black()
-                        })
                         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                             this.click_single(ix, event.modifiers(), window, cx);
                         }))
                         .child(
-                            tri_check(("single-check", row_ix), state, !busy, cx)
-                                .tooltip(move |window, cx| ui::tip(check_tip.clone(), window, cx))
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            ui::check_box(
+                                ("single-check", row_ix),
+                                match state {
+                                    Staged::All => Some(true),
+                                    Staged::Part => None,
+                                    Staged::None => Some(false),
+                                },
+                                !busy,
+                                cx,
+                            )
+                            .tooltip(move |window, cx| ui::tip(check_tip.clone(), window, cx))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     // 点在多选里的文件上：一起暂存；否则只管这一个
                                     let entries = match in_multi {
@@ -794,32 +718,16 @@ impl RepoView {
                                     };
                                     let batch = entries.len() > 1;
                                     this.toggle_single(entries, batch, window, cx);
-                                })),
+                                },
+                            )),
                         )
-                        .child(file_tree::kind_badge(kind.letter(), kind_color(kind, c)))
-                        .child(match bare {
-                            true => ui::clipped(("single-name", row_ix), name)
-                                .flex_shrink(1.)
-                                .text_ellipsis_middle()
-                                .into_any_element(),
-                            false => div()
-                                .flex_shrink(1.)
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis_middle()
-                                .child(ui::one_line(name))
-                                .into_any_element(),
-                        })
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(if tree || dir.is_empty() { 0. } else { 30. }))
-                                .truncate()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .when(!tree, |cell| cell.child(ui::one_line(dir))),
-                        )
+                        .child(file_tree::file_name(
+                            ("single-name", row_ix),
+                            &entry.path,
+                            renamed(&entry),
+                            tree,
+                            cx,
+                        ))
                         .children(
                             (counts.get(&entry.path)).map(|n| super::notes_view::note_badge(*n, c)),
                         )
@@ -829,52 +737,18 @@ impl RepoView {
                                 div()
                                     .id(("single-part", row_ix))
                                     .flex_none()
-                                    .px(px(5.))
-                                    .rounded(px(7.))
-                                    .bg(c.hunk)
-                                    .text_size(fr_ui::ui::text_px(10.5))
+                                    .text_size(ui::text_px(12.))
                                     .text_color(c.muted)
                                     .child(text)
                                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
                             )
                         })
-                        .when(!bare, |row| {
-                            row.tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
-                        })
-                        .context_menu(menu)
-                        .into_any_element(),
-                )
+                        .child(file_tree::kind_mark(kind.letter(), conflict, cx))
+                        .context_menu(menu),
+                ))
             })
             .collect()
     }
-}
-
-/// 三态的方框：全部暂存是勾，部分暂存是「—」，没暂存是空的。
-fn tri_check(id: impl Into<ElementId>, state: Staged, enabled: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (primary, border, fg) = (theme.primary, theme.input, theme.primary_foreground);
-    let filled = state != Staged::None;
-    div()
-        .id(id)
-        .flex_none()
-        .size(px(14.))
-        .rounded(px(3.))
-        .border_1()
-        .border_color(if filled { primary } else { border })
-        .when(filled, |d| d.bg(primary))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_color(fg)
-        .when(enabled, |d| {
-            d.cursor_pointer().hover(|s| s.border_color(primary))
-        })
-        .when(!enabled, |d| d.opacity(0.5))
-        .child(match state {
-            Staged::All => Icon::new(IconName::Check).size(px(11.)).into_any_element(),
-            Staged::Part => Icon::new(IconName::Minus).size(px(11.)).into_any_element(),
-            Staged::None => div().into_any_element(),
-        })
 }
 
 /// 同一个路径两条（取消跟踪了、文件还在磁盘上：已暂存的删除加未跟踪）：单列表按路径选中、多选，

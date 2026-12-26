@@ -3,7 +3,7 @@
 use gpui_kit::MouseButton;
 
 use super::*;
-use crate::testkit::{find_label, press, until};
+use crate::testkit::{click_label, find_label, press, until};
 
 /// 在 `repo` 上提交一次，返回确认框里列的那一行。
 fn commit(repo: &Path, message: &str) -> String {
@@ -33,23 +33,21 @@ async fn open(
     (handle, ws)
 }
 
-/// 点左栏里的分支 `branch`，再点底下的按钮 `button`。
-async fn on_branch(
-    cx: &mut TestAppContext,
-    handle: AnyWindowHandle,
-    branch: &str,
-    button: &'static str,
-) {
+/// 在左栏里的分支 `branch` 的右键菜单里点 `what`。
+async fn on_branch(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str, what: &str) {
     until(cx, handle, "左栏里的分支", |window, _| {
         find_label(window, branch).is_some()
     })
     .await;
     in_window(cx, handle, |window, cx| {
         let at = find_label(window, branch).unwrap();
-        press(window, at, MouseButton::Left, cx);
+        press(window, at, MouseButton::Right, cx);
     });
-    cx.wait_for(handle, WAIT, settled(button)).await;
-    in_window(cx, handle, |window, cx| window.click(button, cx));
+    until(cx, handle, "分支的菜单", |window, _| {
+        find_label(window, what).is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_label(window, what, cx));
 }
 
 /// 等确认框列出 `line`，点里面的按钮 `button`，等它收起。
@@ -83,12 +81,12 @@ async fn 离开分离的_head_先列出提交_取消_新建分支留住_直接�
     let first = commit(&repo, "分离时的提交");
     let (handle, _ws) = open(&ui, &repo, cx).await;
 
-    on_branch(cx, handle, "main", "branch-checkout").await;
+    on_branch(cx, handle, "main", "切换到 main").await;
     choose(cx, handle, &first, "cancel").await;
     assert_eq!(head(&repo), "HEAD");
 
     // 新建分支留住它，再切换
-    on_branch(cx, handle, "main", "branch-checkout").await;
+    on_branch(cx, handle, "main", "切换到 main").await;
     choose(cx, handle, &first, ("choice", 1usize)).await;
     cx.wait_for(handle, WAIT, settled("ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
@@ -100,7 +98,7 @@ async fn 离开分离的_head_先列出提交_取消_新建分支留住_直接�
     // 又分离、又提交：直接切换，不留
     git(&repo, &["checkout", "-q", "--detach"]);
     let second = commit(&repo, "不要了的");
-    on_branch(cx, handle, "main", "branch-checkout").await;
+    on_branch(cx, handle, "main", "切换到 main").await;
     choose(cx, handle, &second, ("choice", 0usize)).await;
     wait(cx, "切到 main", |_| head(&repo) == "main").await;
     ui.finish(cx);
@@ -151,7 +149,7 @@ async fn 强制删除分支_列出只在它上面的提交(cx: &mut TestAppConte
     git(&repo, &["checkout", "-q", "main"]);
     let (handle, _ws) = open(&ui, &repo, cx).await;
 
-    on_branch(cx, handle, "side", "branch-delete").await;
+    on_branch(cx, handle, "side", "删除…").await;
     cx.wait_for(handle, WAIT, settled("ok")).await;
     in_window(cx, handle, |window, cx| window.click("ok", cx));
     // git 说没合并：列出会丢的提交再问

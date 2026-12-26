@@ -12,14 +12,12 @@ use std::ops::Range;
 use fr_core::i18n::tr;
 use fr_core::patch::{self, LineKind};
 use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
-use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::diff::{
     DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide, DiffState,
 };
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -437,21 +435,21 @@ impl RepoView {
     }
 
     /// 改动上方打开搜索条的按钮。
-    pub(super) fn search_toggle(&self, at: Where, cx: &mut Context<Self>) -> Button {
+    pub(super) fn search_toggle(&self, at: Where, cx: &mut Context<Self>) -> AnyElement {
         let tip = match at {
             // 提交历史里 Ctrl+F 是搜提交
             Where::History => tr("在改动中搜索").into(),
             _ => fr_ui::keymap::with_key(tr("在改动中搜索（Ctrl+F）"), "git.find", cx),
         };
-        Button::new(("diff-search-toggle", at as usize))
-            .xsmall()
-            .ghost()
-            .icon(ui::icon(IconName::Search))
-            .selected(self.diff_search.at(at).open)
-            .tooltip(tip)
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.toggle_diff_search(at, window, cx)),
-            )
+        let on = cx.listener(move |this, _, window, cx| this.toggle_diff_search(at, window, cx));
+        super::diff_tools::tool(
+            ("diff-search-toggle", at as usize),
+            IconName::Search,
+            self.diff_search.at(at).open,
+            tip,
+            cx,
+            on,
+        )
     }
 }
 

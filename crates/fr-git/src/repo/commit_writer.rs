@@ -306,7 +306,6 @@ impl RepoView {
     pub(super) fn render_writer(
         &self,
         look: &WritingLook,
-        tight: bool,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !look.shown {
@@ -316,7 +315,7 @@ impl RepoView {
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let write = Button::new("commit-write")
             .ghost()
-            .w(px(if tight { 24. } else { 28. }))
+            .w(px(28.))
             .h(px(28.))
             .p_0()
             .rounded(px(7.))
@@ -334,7 +333,7 @@ impl RepoView {
         let (opened, search) = (view.clone(), self.writer.searches());
         let query = self.writer.query.clone();
         let caret = Caret {
-            width: if tight { 14. } else { 16. },
+            width: 16.,
             off: look.busy || !matches!(self.writer.setting, Some(Some(_))),
             open: false,
         };

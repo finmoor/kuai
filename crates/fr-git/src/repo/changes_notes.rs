@@ -29,7 +29,7 @@ use gpui_kit::*;
 
 use super::super::stage_diff::{Row, StageDiff};
 use super::super::{RepoEvent, RepoView, file_tree};
-use super::{Area, Colors, colors, kind_color};
+use super::{Area, Colors, colors};
 
 /// 正在写的框占几行
 const EDITOR_ROWS: usize = 6;
@@ -833,7 +833,11 @@ fn notes_tray(
     let items: Vec<AnyElement> = (all.iter().enumerate())
         .map(|(i, note)| {
             let badge = match kind(&note.path) {
-                Some(kind) => file_tree::kind_badge(kind.letter(), kind_color(kind, c)),
+                Some(kind) => file_tree::kind_mark(
+                    kind.letter(),
+                    kind == fr_core::status::Kind::Conflicted,
+                    cx,
+                ),
                 None => div().flex_none().size(px(16.)),
             };
             let (id, picked) = (note.id, note.clone());

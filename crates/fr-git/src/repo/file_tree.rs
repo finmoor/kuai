@@ -19,21 +19,55 @@ pub(super) const FILE_LEAD: f32 = 12.;
 
 pub(super) use fr_core::file_tree::{Row, matches, rows, split_name};
 
-/// 改动的种类：一个带底色的小方块，里面一个字母，颜色分新增、修改、删除。
-pub(super) fn kind_badge(letter: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
-        .size(px(16.))
+/// 改动的种类：行尾一个字母，不上色；有冲突的写「冲突」。
+pub(super) fn kind_mark(letter: impl Into<SharedString>, conflict: bool, cx: &App) -> Div {
+    let theme = cx.theme();
+    let cell = div()
         .flex_none()
-        .rounded(px(4.))
-        .bg(color.opacity(0.16))
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(10.5))
-        .line_height(px(16.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(color)
-        .child(letter.into())
+        .min_w(px(12.))
+        .text_right()
+        .text_size(ui::text_px(12.));
+    match conflict {
+        true => cell.text_color(theme.warning).child(tr("冲突")),
+        false => (cell.font_family(fr_ui::fonts::mono()))
+            .text_color(theme.muted_foreground)
+            .child(letter.into()),
+    }
+}
+
+/// 一行里的文件：目录淡、放不下时先省略目录，文件名一直看得全。树形里（`bare`）只写文件名，目录在上面的
+/// 行里。悬停看 `tip`（改了名的写旧的和新的）。
+pub(super) fn file_name(
+    id: impl Into<ElementId>,
+    path: &str,
+    tip: String,
+    bare: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let cut = path.rfind('/').map_or(0, |at| at + 1);
+    let (dir, name) = (path[..cut].to_string(), path[cut..].to_string());
+    h_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .whitespace_nowrap()
+        .when(!bare && !dir.is_empty(), |line| {
+            line.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui::one_line(dir)),
+            )
+        })
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .child(ui::one_line(name)),
+        )
+        .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
 }
 
 /// 目录那一行里面的东西：箭头、文件夹图标、名字、文件数。外面的行（高度、点击）调用的人自己包。

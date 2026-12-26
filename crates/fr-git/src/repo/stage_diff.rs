@@ -588,6 +588,16 @@ impl StageDiff {
         self.selected.fill(false);
     }
 
+    /// 加了几行、删了几行。
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let lines = self.file.hunks.iter().flat_map(|hunk| &hunk.lines);
+        lines.fold((0, 0), |(added, removed), line| match line.kind {
+            LineKind::Added => (added + 1, removed),
+            LineKind::Removed => (added, removed + 1),
+            LineKind::Context => (added, removed),
+        })
+    }
+
     pub(super) fn selected_count(&self) -> usize {
         self.selected.iter().filter(|s| **s).count()
     }

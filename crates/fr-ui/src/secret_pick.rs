@@ -294,7 +294,7 @@ impl Render for SecretPick {
         };
         v_flex()
             .gap(px(8.))
-            .child(ui::filter_field(&self.query, cx))
+            .child(ui::search_field(&self.query, cx))
             .child(body)
             .child(
                 div()

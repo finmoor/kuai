@@ -18,7 +18,7 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -503,6 +503,95 @@ pub fn busy(button: Button, icon: IconName, label: &'static str, busy: bool) -> 
     }
 }
 
+/// 长条的主按钮带下拉（「提交 ⌄」）：两半挨着，中间一道缝。`off` 时左半边点不动、两半都变灰，菜单照样能开。
+pub fn split_primary(
+    id: &'static str,
+    main: Button,
+    off: bool,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> Div {
+    let look = |button: Button| match off {
+        true => button.secondary(),
+        false => button.primary(),
+    };
+    h_flex()
+        .flex_none()
+        .gap(px(1.))
+        .child(
+            look(main)
+                .h(px(30.))
+                .pl(px(13.))
+                .pr(px(10.))
+                .rounded_l(px(9.))
+                .rounded_r(px(0.))
+                .disabled(off),
+        )
+        .child(
+            look(Button::new(id))
+                .h(px(30.))
+                .w(px(26.))
+                .p_0()
+                .rounded_l(px(0.))
+                .rounded_r(px(9.))
+                .icon(Icon::new(IconName::ChevronDown).size(px(12.)))
+                .accessibility_label(tr("更多"))
+                // 按钮多在窗口底下，菜单往上开
+                .dropdown_menu_with_anchor(Anchor::BottomRight, menu),
+        )
+}
+
+/// 加了几行、删了几行（「+12 −3」）；没有的那一半不写。
+pub fn plus_minus(added: usize, removed: usize, cx: &App) -> Div {
+    let tones = tones(cx);
+    let one = |sign: &str, n: usize, color: Hsla| {
+        (n > 0).then(|| div().text_color(color).child(format!("{sign}{n}")))
+    };
+    h_flex()
+        .flex_none()
+        .gap(px(6.))
+        .font_family(crate::fonts::mono())
+        .text_size(text_px(12.))
+        .children(one("+", added, tones.add_fg))
+        .children(one("−", removed, tones.del_fg))
+}
+
+/// 三态的勾选框：`Some(true)` 是勾，`None` 是一部分（「—」），`Some(false)` 是空的。
+pub fn check_box(
+    id: impl Into<ElementId>,
+    state: Option<bool>,
+    enabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (primary, on_primary, fg, muted) = (
+        theme.primary,
+        theme.primary_foreground,
+        theme.foreground,
+        theme.muted_foreground,
+    );
+    let empty = state == Some(false);
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(16.))
+        .rounded(px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .map(|el| match empty {
+            true => (el.border(px(1.5)).border_color(fg.opacity(0.34)))
+                .when(enabled, |el| el.hover(|s| s.border_color(muted))),
+            false => el.bg(primary).text_color(on_primary),
+        })
+        .when(enabled, |el| el.cursor_pointer())
+        .when(!enabled, |el| el.opacity(0.4))
+        .children(match state {
+            Some(true) => Some(Icon::new(IconName::Check).size(px(12.))),
+            None => Some(Icon::new(IconName::Minus).size(px(12.))),
+            Some(false) => None,
+        })
+}
+
 /// 分段控件的底：里面放几个 [`seg`]。
 pub fn segs(cx: &App) -> Div {
     h_flex()
@@ -574,8 +663,21 @@ pub fn icon_button(
         .child(Icon::new(icon).size(px(glyph)))
 }
 
-/// 左栏的过滤框（第五版 `.flt`）：浅底、圆角，前面放大镜，没有边框。
+/// 左栏的过滤框：浅底、圆角，没有边框。
 pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
+    bare_field(state, IconName::ListFilter, cx)
+}
+
+/// 搜索框：和 [`filter_field`] 一样，前面是放大镜。
+pub fn search_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
+    bare_field(state, IconName::Search, cx)
+}
+
+fn bare_field(
+    state: &Entity<gpui_kit::component::input::InputState>,
+    icon: IconName,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     div()
         .h(px(30.))
@@ -588,11 +690,7 @@ pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: 
                 .appearance(false)
                 .small()
                 .cleanable(true)
-                .prefix(
-                    Icon::new(IconName::Search)
-                        .size(px(14.))
-                        .text_color(tones(cx).dim),
-                ),
+                .prefix(Icon::new(icon).size(px(14.)).text_color(tones(cx).dim)),
         )
 }
 

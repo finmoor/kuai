@@ -405,17 +405,6 @@ fn short(id: &str) -> &str {
     &id[..id.len().min(8)]
 }
 
-/// 改动种类的颜色：新增绿、删除红、改名和复制蓝，其余黄。
-fn status_color(status: char, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match status {
-        'A' => theme.success,
-        'D' => theme.danger,
-        'R' | 'C' => theme.info,
-        _ => theme.warning,
-    }
-}
-
 impl RepoView {
     /// 比较里一个文件逐行追溯时看哪个版本（见 `tracked_file_menu`）：一般是「对比」那一端；文件在
     /// 对比那端没了（`deleted`），看基准那一端的。那一端是本地修改时就是当前版本，返回 None。
@@ -1739,10 +1728,7 @@ impl RepoView {
                     Row::File { index, depth } => {
                         let item = self.compare.files.get(*index)?;
                         let path = item.file.path.clone();
-                        let (dir, name) = file_tree::split_name(&item.file.path);
-                        let (dir, name) = (dir.trim_end_matches('/').to_string(), name.to_string());
                         let is_selected = self.compare.selected.as_deref() == Some(path.as_str());
-                        let color = status_color(item.file.status, cx);
                         let stats: AnyElement = match (&item.origin, item.file.lines) {
                             (Origin::Untracked, _) => div()
                                 .flex_none()
@@ -1764,12 +1750,10 @@ impl RepoView {
                                 .child(div().text_color(removed_color).child(format!("−{removed}")))
                                 .into_any_element(),
                         };
-                        let full: SharedString = match &item.file.orig_path {
-                            Some(orig) => format!("{orig} → {path}").into(),
-                            None => path.clone().into(),
+                        let full = match &item.file.orig_path {
+                            Some(orig) => format!("{orig} → {path}"),
+                            None => path.clone(),
                         };
-                        // 根目录下、没改名的：提示里的全名就是行里的名字，只在名字被省略时弹
-                        let bare = dir.is_empty() && item.file.orig_path.is_none();
                         let row = h_flex()
                             .id(("compare-file", ix))
                             .aria_label(path.clone())
@@ -1798,38 +1782,19 @@ impl RepoView {
                                     this.select_compare_file(path.clone(), cx);
                                 }
                             }))
-                            .when(tree, |row| {
-                                row.child(div().flex_none().w(px(file_tree::FILE_LEAD)))
-                            })
-                            .child(file_tree::kind_badge(item.file.status.to_string(), color))
-                            // 名字先占地方，放不下时省略中间；平铺时后面跟着目录
-                            .child(match bare {
-                                true => ui::clipped(("compare-name", ix), name)
-                                    .flex_shrink(1.)
-                                    .text_ellipsis_middle()
-                                    .into_any_element(),
-                                false => div()
-                                    .flex_shrink(1.)
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis_middle()
-                                    .child(ui::one_line(name))
-                                    .into_any_element(),
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w(px(if tree || dir.is_empty() { 0. } else { 36. }))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .when(!tree, |cell| cell.child(ui::one_line(dir))),
-                            )
+                            .child(file_tree::file_name(
+                                ("compare-name", ix),
+                                &path,
+                                full,
+                                tree,
+                                cx,
+                            ))
                             .child(stats)
-                            .when(!bare, |row| {
-                                row.tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
-                            });
+                            .child(file_tree::kind_mark(
+                                item.file.status.to_string(),
+                                false,
+                                cx,
+                            ));
                         // 没跟踪的文件没有历史可看
                         // 逐行追溯看「对比」那一端的版本；文件在对比那端被删了，看基准那端的
                         let at = self.compare_blame_at(item.file.status == 'D');

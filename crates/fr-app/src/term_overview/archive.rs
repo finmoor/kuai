@@ -694,7 +694,7 @@ impl TermOverview {
                             .child(tf!("{n} 个会话", n = total)),
                     ),
             )
-            .child(ui::filter_field(&browse.search, cx).flex_none().w(px(220.)));
+            .child(ui::search_field(&browse.search, cx).flex_none().w(px(220.)));
         let detail = self
             .archive_wide
             .then(|| self.archive_detail(false, window, cx));
