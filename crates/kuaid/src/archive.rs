@@ -31,7 +31,7 @@ use crate::homes::Used;
 use crate::out::Outbox;
 use crate::term::{Procs, Session, holds};
 
-/// 多久看一次在跑的会话
+/// 多久看一次在跑的会话（`FR_KUAID_ARCHIVE_TICK` 毫秒可以改，测试用）
 const TICK: Duration = Duration::from_secs(10);
 /// 每看这么多次存一次画面（变了的）
 const SAVE_EVERY: u64 = 3;
@@ -86,6 +86,47 @@ pub const EMPTY_FULL_SCREEN: &[u8] = b"\x1b[?1049h";
 pub fn full_screen(dump: &[u8]) -> bool {
     const ALT: &[u8] = b"\x1b[?1049h";
     dump.windows(ALT.len()).any(|bytes| bytes == ALT)
+}
+
+/// 在跑的会话最后存下的画面。
+#[cfg(windows)]
+pub struct Saved {
+    pub size: crate::term::Size,
+    /// 画到第几个字节的输出（见 `term::Frozen::fed`）
+    pub fed: u64,
+    dump: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl Saved {
+    /// 还原画面用的输出，终端现在是 `size` 这么大。
+    pub fn at(&self, size: crate::term::Size) -> Vec<u8> {
+        if self.size == size {
+            return self.dump.clone();
+        }
+        let mut screen = crate::term::screen::Screen::new(self.size);
+        screen.advance(&self.dump);
+        screen.resize(size);
+        screen.dump()
+    }
+}
+
+/// 上一个常驻进程给会话 `term`（`created` 开出来的）最后存下的画面。没存过、不知道画到哪了的是 None。
+#[cfg(windows)]
+pub fn last_picture(term: &str, created: u64) -> Option<Saved> {
+    let dir = Archive::live_dir(&crate::dirs::kuai_root().join("archive"));
+    let text = std::fs::read_to_string(dir.join(format!("{term}.json"))).ok()?;
+    let live = serde_json::from_str::<Live>(&text)
+        .ok()
+        .filter(|live| live.created == created)?;
+    let dump = std::fs::read(dir.join(format!("{term}.bin"))).ok()?;
+    // 存的是给人看的，末尾关掉了程序要的鼠标、焦点：接着跑的不关
+    let dump = dump.strip_suffix(crate::term::READ_ONLY_MODES)?.to_vec();
+    Some(Saved {
+        size: crate::term::Size::new(live.cols, live.rows),
+        fed: live.fed?,
+        dump,
+    })
 }
 
 /// 盘上的一条。
@@ -146,6 +187,9 @@ struct Live {
     /// 留着，不归档（见 `crate::doze`）
     #[serde(default)]
     running: bool,
+    /// 画面画到第几个字节的输出（见 `term::Frozen::fed`）；更早的程序存的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fed: Option<u64>,
     /// Claude Code 登记的状态（`idle`、`busy`、`waiting`）：休眠只挑闲着的
     #[serde(skip)]
     status: Option<String>,
@@ -1047,6 +1091,7 @@ impl Archive {
                 live.cols = view.cols;
                 live.rows = view.rows;
                 live.entered |= view.entered;
+                live.fed = Some(view.fed);
                 live.work = session.last_work().or(Some(Moment::from_unix_ms(0)));
                 match write_pair(&Self::live_dir(dir), &session.id, &live, &view.dump) {
                     Ok(()) => {
@@ -1165,12 +1210,16 @@ impl Archive {
             return;
         }
         let weak = Arc::downgrade(shared);
+        let tick = std::env::var("FR_KUAID_ARCHIVE_TICK")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map_or(TICK, Duration::from_millis);
         let _ = std::thread::Builder::new()
             .name("kuaid-archive".into())
             .spawn(move || {
                 let mut round = 0u64;
                 loop {
-                    std::thread::sleep(TICK);
+                    std::thread::sleep(tick);
                     let Some(shared) = weak.upgrade() else {
                         return;
                     };

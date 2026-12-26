@@ -16,7 +16,7 @@ pub(super) fn open_scope(
     }
     let lang = Lang::parse(&open.lang);
     let _lang = fr_core::i18n::scoped(lang);
-    let greeted = hello(
+    let mut greeted = hello(
         shared,
         &HelloAsk {
             api: open.api,
@@ -25,6 +25,10 @@ pub(super) fn open_scope(
         },
     )?;
     let conn = Conn::join(shared, wire.outbox(open.scope), Some(root), Arc::new(|| {}));
+    if open.ack {
+        conn.out.expect_acks();
+        greeted["ack"] = json!(true);
+    }
     *conn.lang.locked() = lang;
     *conn.client.locked() = open.client;
     root.carrier.store(true, Ordering::Relaxed);
@@ -839,7 +843,7 @@ pub(super) fn worktree_request(shared: &Shared, method: &str, params: Value) -> 
 }
 
 /// `term.open` 用哪个运行环境：开它的预设选的，继续归档的照它原来的。只开 shell、不运行命令的没有。
-pub(super) fn term_runner(shared: &Shared, params: &TermOpen) -> Option<fr_core::runners::Picked> {
+fn term_runner(shared: &Shared, params: &TermOpen) -> Option<fr_core::runners::Picked> {
     params.launch.as_ref()?;
     let own = (params.start.as_ref()).and_then(|start| start.runner.clone());
     let archived = || {
@@ -850,12 +854,12 @@ pub(super) fn term_runner(shared: &Shared, params: &TermOpen) -> Option<fr_core:
     fr_core::runners::chosen(own.or_else(archived).as_ref(), None)
 }
 
-/// `term.open` 里要先做别的、可能等一会儿的：
+/// `term.open`：接上同名的，没有就新开一个，里面有要输入的命令的等提示符出来替用户输入。要先做别的：
 /// - 带 `worktree`（按仓库的设置新开工作树、拷文件，见 `crate::worktree`）或 `made`（继续归档的会话：工作树
 ///   删了照分支建回来）：终端开在里面；建了的、仓库设了准备命令的先输入它，运行完再输入要运行的命令。
 /// - 选了运行环境（[`term_runner`]）：先请插件把命令包起来。
 /// - 「继续」的对话（[`start::continued`]）：和「新建对话」一样盯着它起来。
-pub(super) fn term_open_slow(
+pub(super) fn term_open(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
     id: u64,
@@ -985,7 +989,7 @@ pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
 }
 
 /// 归档「继续」开的会话，名字照归档时起的；没起的不动。
-pub(super) fn name_back(shared: &Shared, params: &mut TermOpen) {
+fn name_back(shared: &Shared, params: &mut TermOpen) {
     let archived = (params.archive.as_ref()).and_then(|id| shared.archive.info(id).ok());
     if let Some(info) = archived.filter(|info| !info.name.is_empty()) {
         params.name = info.name;

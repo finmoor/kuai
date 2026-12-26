@@ -6,6 +6,8 @@
 //! [`hosted`]。这里不碰系统调用，测试里换成假的。
 
 #[cfg(windows)]
+pub mod card;
+#[cfg(windows)]
 pub mod conpty;
 pub(crate) mod holds;
 #[cfg(windows)]
@@ -24,6 +26,7 @@ mod shells;
 mod sleep;
 mod starts;
 mod tall;
+mod tree;
 
 pub use shells::{default_shell, installed_shells};
 
@@ -32,9 +35,8 @@ use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 use fr_core::tf;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result};
@@ -51,14 +53,16 @@ use serde_json::json;
 use crate::events::{Events, Item, Now};
 use crate::native::runners::Wrapped;
 use crate::out::Outbox;
-#[cfg(windows)]
-pub use programs::process_image;
 pub use programs::{
     Procs, descendants, descends, find_program, is_program, is_service, opened_by, process_args,
     process_cwd, process_env, process_started, process_var, started_as, tree_memory,
 };
+#[cfg(windows)]
+pub use programs::{process_image, started_after};
 pub use screen::Size;
 use screen::{Said, Screen};
+use tree::Tree;
+
 pub(crate) use sleep::READ_ONLY_MODES;
 pub use sleep::{Pending, Plan, Sleep, Snapshot, dump_claude_mode};
 pub use starts::{Started, Starts, Writing};
@@ -292,10 +296,10 @@ pub struct Spawn {
     /// 不开 shell，直接起这个程序（SSH 会话的 ssh 和它的参数）；空着就是开 shell
     pub program: Vec<String>,
     /// 客户端起的名字和会话开的时刻：常驻进程意外退出后，新的常驻进程照它们把会话登记回去
-    /// （见 `keep`，只有 Linux 上有）
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// （Linux 上见 `keep`，Windows 上见 `card`）
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub key: String,
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     pub created: u64,
 }
 
@@ -341,8 +345,8 @@ pub struct Session {
     /// 客户端起的名字（仓库路径）
     pub key: String,
     pub cwd: String,
-    /// 见 [`TermInfo::tree`]：头一次报的时候查
-    tree: OnceLock<String>,
+    /// 见 [`TermInfo::tree`]
+    tree: Tree,
     /// 什么时候开的（1970 年以来的秒数，升级换程序后还对）
     created: u64,
     backend: Box<dyn Backend>,
@@ -442,6 +446,10 @@ struct State {
     sized: Option<tall::Sized>,
     /// 程序最近一次输出
     heard: Option<Moment>,
+    /// 从开出来起一共收了多少字节的输出（见 [`Frozen::fed`]）
+    fed: u64,
+    /// 到第几个字节为止是补发的（见 [`Frozen::again`]）
+    again: u64,
     /// 最近一次有客户端敲键、改大小的时候（终端自己的应答不算）
     touched: Option<Moment>,
     /// 程序问了光标在哪、等客户端答：那时在第几行、第几列。之后又有输出的不算（见 [`Session::placed`]）
@@ -682,6 +690,9 @@ impl Session {
         let reply = state.screen.advance(bytes);
         let now = Moment::now();
         state.heard = Some(now);
+        // 补发的：里面程序问终端的话，上一个常驻进程答过了
+        let again = state.fed < state.again;
+        state.fed += bytes.len() as u64;
         if title.is_some_and(|title| title.as_deref() != state.screen.title())
             && let Some(told) = &state.told
         {
@@ -689,7 +700,7 @@ impl Session {
         }
         // SSH 会话里的不认：那边的程序什么时候退出的看不到，等人的会一直挂着
         let said = state.screen.take_said();
-        let asked = self.ssh.is_none() && !said.is_empty() && state.hear(said);
+        let asked = self.ssh.is_none() && !said.is_empty() && state.hear(said) && !again;
         if let Some(sized) = state.sized.as_mut() {
             sized.output(&state.screen, state.activity.digest, !reply.is_empty(), now);
         }
@@ -702,7 +713,7 @@ impl Session {
         let cols = usize::from(state.screen.size().cols);
         let unrecorded = (self.ssh.as_ref()).is_some_and(|link| link.output(bytes, cols));
         // 没人接着（只看的不算）、接着的眼下收不到输出：程序问终端的话由我们回答，不然它会一直等
-        let answer = !reply.is_empty() && (state.tall.is_some() || !state.attended());
+        let answer = !reply.is_empty() && !again && (state.tall.is_some() || !state.attended());
         state.asking = state.screen.take_asked().filter(|_| !answer);
         // 连接已经断了的不再发（断开的连接随后会整个摘掉）
         state.clients.retain(|client| !client.out.is_closed());
@@ -861,6 +872,7 @@ impl Session {
             dump: [state.screen.dump(), READ_ONLY_MODES.to_vec()].concat(),
             exit: state.exit,
             entered: !state.marks.is_empty() || state.asked.is_some(),
+            fed: state.fed,
         }
     }
 
@@ -1409,15 +1421,6 @@ impl Session {
         (state.screen.dump(), size)
     }
 
-    fn tree(&self) -> String {
-        let find = || {
-            let dir = Path::new(&self.cwd);
-            let root = fr_core::files::worktree_root(dir).filter(|_| self.ssh.is_none());
-            root.map(fr_core::dir::show).unwrap_or_default()
-        };
-        self.tree.get_or_init(find).clone()
-    }
-
     /// 会话列表里的一项。`seen`：最近一次有人看它的时刻；「多久以前」都从 `now` 算。
     fn info(&self, procs: &programs::Procs, now: Moment, seen: Option<Moment>) -> TermInfo {
         // 先问在跑的程序，再拿锁：问的时候要读进程表，别让输出等着。休眠的报休眠前的程序（图标照它）
@@ -1425,7 +1428,7 @@ impl Session {
             Some(asleep) => vec![asleep.plan.program.clone()],
             None => self.running(procs),
         };
-        let tree = self.tree();
+        let tree = self.tree.get(&self.cwd);
         let mut state = self.state.locked();
         if programs.is_empty() {
             state.left();
@@ -1747,6 +1750,8 @@ pub struct ArchiveView {
     pub exit: Option<Option<i32>>,
     /// 往里按过回车（客户端敲的、替用户输入的都算）
     pub entered: bool,
+    /// 画到第几个字节的输出（见 [`Frozen::fed`]）
+    pub fed: u64,
 }
 
 /// [`Session::glance`] 看到的。
@@ -1919,6 +1924,12 @@ pub struct Frozen {
     pub ssh: Option<crate::sshx::Kept>,
     /// 还没看过生效了没有的权限模式（[`Session::unproven`]）；没有是空的
     pub mode: String,
+    /// 手机正看着、改了大小的：改之前的大小（见 [`Held`]）。手机重连、离开以后才改得回去
+    pub held: Option<Size>,
+    /// `dump` 画到第几个字节的输出：常驻进程意外退出后，Windows 的托管进程从这里起补发（见 `host`）
+    pub fed: u64,
+    /// 接过来以后先收到的这么多个字节是补发的
+    pub again: u64,
 }
 
 /// 更早的程序（2.24 及以前）交过来的：[`Frozen`] 里那三个时刻写的是多久以前（毫秒）。
@@ -2336,7 +2347,8 @@ impl Registry {
         Registry::new(Box::new(|_| anyhow::bail!("当前系统上的 kuaid 不支持终端")))
     }
 
-    /// `term.open`：有同名的会话就接上，没有就开一个。
+    /// 同 [`Self::open_made`]，不带工作树。
+    #[cfg(test)]
     pub fn open(
         &self,
         params: &TermOpen,
@@ -2347,7 +2359,7 @@ impl Registry {
         self.open_made(params, None, None, env, caller, out)
     }
 
-    /// 同 [`Self::open`]；`made`：为它新建的工作树（`term.open` 带 `worktree`，见 `crate::worktree`），
+    /// `term.open`：有同名的会话就接上，没有就开一个。`made`：为它新建的工作树（`term.open` 带 `worktree`，见 `crate::worktree`），
     /// 记下来报在列表里（[`TermInfo::made`]）；`before`：会话的编号定了、还没进列表时调用。
     pub fn open_made(
         &self,
@@ -2560,11 +2572,15 @@ impl Registry {
         let backend = (self.0.spawner)(&spawn)
             .with_context(|| tf!("无法在 {dir} 中打开终端", dir = spawn.cwd.as_str()))?;
         let screen = Screen::new(spawn.size);
+        let tree = match &ssh {
+            Some(_) => Tree::none(),
+            None => Tree::at(&spawn.cwd),
+        };
         Ok(Arc::new(Session {
             id,
             key: spawn.key,
             cwd: spawn.cwd,
-            tree: OnceLock::new(),
+            tree,
             created: spawn.created,
             backend,
             sending: Mutex::default(),
@@ -2587,6 +2603,8 @@ impl Registry {
                 odd: false,
                 sized: None,
                 heard: None,
+                fed: 0,
+                again: 0,
                 touched: None,
                 asking: None,
             }),
@@ -3017,6 +3035,9 @@ impl Registry {
                         }),
                     ssh: session.ssh.as_ref().map(|link| link.kept()),
                     mode: session.unproven().unwrap_or_default(),
+                    held: state.held.as_ref().map(|held| held.base),
+                    fed: state.fed,
+                    again: 0,
                 }
             })
             .collect();
@@ -3049,11 +3070,15 @@ impl Registry {
             stopped: frozen.work,
             ..told
         });
+        let tree = match &frozen.ssh {
+            Some(_) => Tree::none(),
+            None => Tree::find(&frozen.cwd),
+        };
         let session = Arc::new(Session {
             id: frozen.id.clone(),
             key: frozen.key,
             cwd: frozen.cwd,
-            tree: OnceLock::new(),
+            tree,
             created: frozen.created,
             backend,
             sending: Mutex::default(),
@@ -3072,11 +3097,18 @@ impl Registry {
                 hook: None,
                 turn: None,
                 told,
-                held: None,
+                // 那条连接跟着上一个程序断了：没人接着看就改回去
+                held: frozen.held.map(|base| Held {
+                    conn: 0,
+                    base,
+                    left: Some(Moment::now()),
+                }),
                 tall: None,
                 odd: false,
                 sized: None,
                 heard: None,
+                fed: frozen.fed,
+                again: frozen.fed + frozen.again,
                 touched: None,
                 asking: None,
             }),

@@ -8,7 +8,10 @@
 //! - **升级**：没有 `exec`，换不了自己。终端都开在托管进程里（`term::host`），升级时先让它们停止
 //!   发输出、把每个终端的屏幕拍进交接文件，再启动新程序、自己退出；新程序读交接文件，重新连上
 //!   各个托管进程。终端里的程序一直是托管进程的子进程，不受影响。进程号会变。
-//!   交接文件的格式只加字段：永远是旧程序写、新程序读。
+//!   交接文件的格式只加字段：永远是旧程序写、新程序读。新程序读到交接文件先报到（[`Paths::taken`]），
+//!   旧的见了才退出；没报到就没了的（被安全软件拦下、起不来），旧的接着管原来的终端。
+//! - **意外退出**：终端还在托管进程里跑。新起来的先认留下的交接文件（报到以后没接成），再照各终端的
+//!   说明（`term::card`）一个个接回来，画面从最后存下的那一刻起由托管进程补发。
 
 use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
@@ -25,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::conn::{self, Control, Shared};
 use crate::files;
+use crate::term::card::{self, Card};
 use crate::term::hosted::{self, Hosted};
 use crate::term::{Backend, Ended, Frozen, Pending, Registry, Size};
 use fr_core::moment::Moment;
@@ -42,8 +46,10 @@ const IDLE_CHECK: Duration = Duration::from_secs(5);
 const SWEEP_EVERY: Duration = Duration::from_secs(3600);
 /// 交接文件的格式版本
 const HANDOFF_FORMAT: u32 = 1;
-/// 交接文件写下这么久以内，算是正在升级：这时不另起一个常驻进程
-const HANDOFF_FRESH: Duration = Duration::from_secs(30);
+/// 有交接文件：多半正在升级，让等着锁的新程序先拿
+const HANDOFF_YIELD: Duration = Duration::from_millis(300);
+/// 旧程序等新程序报到，最多等这么久。更早的版本不报到：等到了时候它还在跑就算接手了
+const TAKE_WAIT: Duration = Duration::from_secs(5);
 /// 升级换过来的新程序等旧程序放开锁，最多等这么久
 const LOCK_WAIT: Duration = Duration::from_secs(15);
 /// 退出前等对话程序、ssh 结束完，最多等这么久（要比 `LOCK_WAIT` 短）
@@ -89,6 +95,11 @@ impl Paths {
 
     fn handoff(&self) -> PathBuf {
         self.run.join("handoff")
+    }
+
+    /// 新程序读到交接文件、等着接手了
+    fn taken(&self) -> PathBuf {
+        self.run.join("handoff.taken")
     }
 
     /// 退出前删掉只在跑着的时候有用的文件。锁文件和日志留着。
@@ -201,6 +212,12 @@ struct HandoffSession {
     /// 还没看过生效了没有的权限模式（见 `term::Frozen`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     mode: String,
+    /// 手机看着时改之前的列数、行数（见 `term::Frozen`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<(u16, u16)>,
+    /// 画到第几个字节的输出（见 `term::Frozen`）
+    #[serde(default)]
+    fed: u64,
 }
 
 fn minus_one() -> i32 {
@@ -211,6 +228,52 @@ struct Daemon {
     paths: Paths,
     host_token: String,
     upgrading: AtomicBool,
+}
+
+impl Daemon {
+    /// 启动新程序，等它报到。
+    fn hand_over(&self, exe: &Path, handoff: &Path) -> Result<()> {
+        let taken = self.paths.taken();
+        let _ = std::fs::remove_file(&taken);
+        let state = handoff.to_string_lossy();
+        let since = SystemTime::now();
+        // 运行着 Kuai 就请它来起：新的常驻进程落在桌面上（原来在会话 0 的就此搬过去）
+        if crate::win::ask_kuai(&self.paths.run, exe, Some(&state)) {
+            log("已请 Kuai 启动新程序");
+            if wait_taken(&taken, || crate::term::started_after(exe, since)) {
+                return Ok(());
+            }
+            log("Kuai 启动的新程序没有接手，改为自己启动");
+        }
+        let mut child = crate::win::spawn_detached(exe, &["--daemon", "--resume", &state])
+            .with_context(|| tf!("无法启动 {program}", program = exe.display()))?;
+        let alive = || !matches!(child.try_wait(), Ok(Some(())));
+        if !wait_taken(&taken, alive) {
+            bail!(tr("新版本的 kuaid 启动后退出，仍使用原来的版本"));
+        }
+        Ok(())
+    }
+}
+
+/// 等新程序报到；到了时候没报到的，看它还在不在跑（`alive`）。
+fn wait_taken(taken: &Path, mut alive: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + TAKE_WAIT;
+    // 刚起的进程可能还看不到：头一秒不看
+    let sure = Instant::now() + Duration::from_secs(1);
+    loop {
+        if taken.exists() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= sure && !alive() {
+            // 退出前可能刚报到
+            return taken.exists();
+        }
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 impl Control for Daemon {
@@ -251,17 +314,7 @@ impl Control for Daemon {
         let pending = shared.terms.pending();
         let path = self.paths.handoff();
         let written = write_handoff(&path, &self.host_token, next_term, pending, &frozen);
-        let started = written.and_then(|()| {
-            let state = path.to_string_lossy();
-            // 运行着 Kuai 就请它来起：新的常驻进程落在桌面上（原来在会话 0 的就此搬过去）
-            if crate::win::ask_kuai(&self.paths.run, exe, Some(&state)) {
-                log("已请 Kuai 启动新程序");
-                return Ok(());
-            }
-            crate::win::spawn_detached(exe, &["--daemon", "--resume", &state])
-                .map(drop)
-                .with_context(|| tf!("无法启动 {program}", program = exe.display()))
-        });
+        let started = written.and_then(|()| self.hand_over(exe, &path));
         match started {
             Ok(()) => {
                 // 转发用的 ssh 也结束（不然占着端口），新程序照存着的再起
@@ -339,35 +392,45 @@ pub fn run(resume: Option<&str>) -> Result<()> {
 
     let (lock, handoff) = match resume {
         Some(state) => {
+            let state = Path::new(state);
+            // 读到了才报到：旧程序见了就退出
+            let read = read_handoff(state)?;
+            let _ = std::fs::write(paths.taken(), std::process::id().to_string());
             let lock = wait_lock(&paths)?;
-            (lock, Some(read_handoff(Path::new(state))?))
+            // 等锁的时候别的常驻进程先接了手：交接的那些不作数了，照说明接
+            let ours = state.is_file();
+            let _ = std::fs::remove_file(state);
+            (lock, ours.then_some(read))
         }
         None => {
-            // 正在升级：新程序马上接手，这里不抢
-            if handoff_is_fresh(&paths) {
-                return Ok(());
+            if paths.handoff().is_file() {
+                std::thread::sleep(HANDOFF_YIELD);
             }
             let Some(lock) = try_lock(&paths) else {
                 // 已经有一个在跑了
                 return Ok(());
             };
-            if handoff_is_fresh(&paths) {
-                return Ok(());
-            }
-            (lock, None)
+            (lock, left_behind(&paths.handoff()))
         }
     };
+    let _ = std::fs::remove_file(paths.taken());
+    // 上一个常驻进程意外退出了：终端还在跑，照说明接
+    let cards = card::collect(&card::dir());
     // 1.x 听端口时留下的（过渡用，只留一版）
     let _ = std::fs::remove_file(paths.run.join("kuaid.port"));
     let host_token = match &handoff {
         Some((handoff, _)) if !handoff.host_token.is_empty() => handoff.host_token.clone(),
-        _ => fr_core::askpass::random_token(),
+        // 接回来的和新开的用同一个口令：下次升级只交一个过去
+        _ => (cards.iter().map(|card| card.token.clone()))
+            .find(|token| !token.is_empty())
+            .unwrap_or_else(fr_core::askpass::random_token),
     };
     let terms = Registry::new(hosted::spawner(host_token.clone()));
     let adopted = match handoff {
         Some((handoff, dumps)) => adopt(&terms, handoff, dumps, &host_token),
         None => 0,
     };
+    let adopted = adopted + recover(&terms, cards);
 
     let mut listener = crate::pipe::Listener::bind(&paths.pipe).context("无法打开本机通道")?;
     let build = crate::build();
@@ -516,14 +579,32 @@ fn wait_lock(paths: &Paths) -> Result<File> {
     }
 }
 
-fn handoff_is_fresh(paths: &Paths) -> bool {
-    std::fs::metadata(paths.handoff())
+/// 新程序报到以后没接成（没等到锁、崩了），留下的交接文件：里面有终端还在跑的，照它接；都没了的是很久
+/// 以前的，不要。读完就删。
+fn left_behind(path: &Path) -> Option<(Handoff, Vec<Vec<u8>>)> {
+    let at = std::fs::metadata(path)
         .and_then(|meta| meta.modified())
-        .is_ok_and(|at| {
-            SystemTime::now()
-                .duration_since(at)
-                .is_ok_and(|age| age < HANDOFF_FRESH)
-        })
+        .ok();
+    let read = at.and_then(|at| {
+        let read = read_handoff(path)
+            .inspect_err(|err| log(&format!("上次升级留下的交接文件用不了：{err:#}")))
+            .ok()?;
+        // 进程号可能被别的进程用了：比交接文件晚启动的不是
+        let at = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis() as u64;
+        let running = |session: &HandoffSession| {
+            !session.exited
+                && u32::try_from(session.pid)
+                    .ok()
+                    .and_then(crate::term::process_started)
+                    .is_some_and(|started| started <= at)
+        };
+        read.0.sessions.iter().any(running).then_some(read)
+    });
+    let _ = std::fs::remove_file(path);
+    if read.is_some() {
+        log("上次升级没有完成，照留下的交接文件接管终端");
+    }
+    read
 }
 
 fn write_handoff(
@@ -562,6 +643,8 @@ fn write_handoff(
                 start: f.start.clone(),
                 ssh: f.ssh.clone(),
                 mode: f.mode.clone(),
+                held: f.held.map(|size| (size.cols, size.rows)),
+                fed: f.fed,
             })
             .collect(),
     };
@@ -577,29 +660,25 @@ fn write_handoff(
     Ok(())
 }
 
-/// 读交接文件（读完就删）：开头那一行，和每个会话还原屏幕用的字节。
+/// 读交接文件：开头那一行，和每个会话还原屏幕用的字节。
 fn read_handoff(path: &Path) -> Result<(Handoff, Vec<Vec<u8>>)> {
-    let file = File::open(path).with_context(|| format!("无法读取 {}", path.display()));
-    let read = file.and_then(|file| {
-        let mut reader = BufReader::new(file);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        let handoff: Handoff = serde_json::from_str(&line).context("交接文件格式错误")?;
-        if handoff.format == 0 {
-            bail!("交接文件不完整");
-        }
-        let mut dumps = Vec::new();
-        for session in &handoff.sessions {
-            let mut dump = vec![0u8; session.dump as usize];
-            reader
-                .read_exact(&mut dump)
-                .context("交接文件中的屏幕内容不完整")?;
-            dumps.push(dump);
-        }
-        Ok((handoff, dumps))
-    });
-    let _ = std::fs::remove_file(path);
-    read
+    let file = File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
+    reader.read_line(&mut line)?;
+    let handoff: Handoff = serde_json::from_str(&line).context("交接文件格式错误")?;
+    if handoff.format == 0 {
+        bail!("交接文件不完整");
+    }
+    let mut dumps = Vec::new();
+    for session in &handoff.sessions {
+        let mut dump = vec![0u8; session.dump as usize];
+        reader
+            .read_exact(&mut dump)
+            .context("交接文件中的屏幕内容不完整")?;
+        dumps.push(dump);
+    }
+    Ok((handoff, dumps))
 }
 
 /// 把上一个程序留下的终端会话接过来。返回接过来几个。
@@ -607,13 +686,39 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
     terms.set_next(handoff.next_term);
     terms.set_pending(handoff.pending);
     let mut adopted = 0;
+    let cards = card::dir();
     for (session, dump) in handoff.sessions.into_iter().zip(dumps) {
         let exit = session.exited.then_some(session.exit);
         let backend: Box<dyn Backend> = if exit.is_some() {
             Box::new(Ended)
         } else {
+            // 托管进程拿着 shell 的句柄，shell 刚退出的也查得到：查不到就是两个都没了
+            if crate::term::process_started(session.pid as u32).is_none() {
+                log(&format!("终端 {} 已经没了，不接", session.id));
+                continue;
+            }
             match Hosted::adopt(session.port, session.pid, host_token) {
-                Ok(hosted) => Box::new(hosted),
+                Ok(hosted) => {
+                    let (pid, port) = (session.pid as u32, session.port as u16);
+                    // 更早的版本开的终端没有说明
+                    if session.ssh.is_none() && !card::path(&cards, pid).is_file() {
+                        let card = Card {
+                            id: session.id.clone(),
+                            key: session.key.clone(),
+                            cwd: session.cwd.clone(),
+                            created: session.created,
+                            pid,
+                            started: 0,
+                            port,
+                            token: host_token.to_string(),
+                            rewind: false,
+                        };
+                        if let Err(err) = card::write(&cards, card) {
+                            log(&format!("终端 {} 没有留下说明：{err:#}", session.id));
+                        }
+                    }
+                    Box::new(hosted)
+                }
                 Err(err) => {
                     log(&format!("无法接管终端 {}：{err:#}", session.id));
                     continue;
@@ -639,12 +744,97 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                 start: session.start,
                 ssh: session.ssh,
                 mode: session.mode,
+                held: session.held.map(|(cols, rows)| Size::new(cols, rows)),
+                fed: session.fed,
+                again: 0,
             },
             backend,
         );
         adopted += 1;
     }
     adopted
+}
+
+/// 上一个常驻进程意外退出了：照说明把还在跑、没接过来的终端接回来，返回接回了几个。
+///
+/// 画面从最后存下的那份（见 `archive::Archive`）接着画：托管进程从那一刻起补发输出，一个字不差。没有存下、
+/// 留着的输出不够了，从能补的那里画起，前面写一行说明，再让程序重画一遍。
+fn recover(terms: &Registry, cards: Vec<Card>) -> usize {
+    let mut recovered = 0;
+    let mut next = 0;
+    for card in cards {
+        next = next.max(card::number(&card.id).map_or(0, |n| n + 1));
+        if terms.get(&card.id).is_some() {
+            continue;
+        }
+        let saved = crate::archive::last_picture(&card.id, card.created);
+        let from = saved.as_ref().map_or(0, |saved| saved.fed);
+        let (hosted, rewound) = match Hosted::recover(&card, from) {
+            Ok(connected) => connected,
+            Err(err) => {
+                log(&format!("无法接回终端 {}：{err:#}", card.id));
+                card::forget(&card::dir(), card.pid);
+                continue;
+            }
+        };
+        // 补得上存下的那份；一开始就没存过、从头补的也算
+        let whole = rewound.is_some_and(|rewound| rewound.from == from);
+        let picture = saved.filter(|_| whole);
+        let size = rewound
+            .map(|rewound| Size::new(rewound.cols, rewound.rows))
+            .or(picture.as_ref().map(|saved| saved.size))
+            .unwrap_or_else(|| Size::new(80, 24));
+        let dump = match (&picture, whole) {
+            (Some(saved), _) => saved.at(size),
+            (None, true) => Vec::new(),
+            (None, false) => format!(
+                "\x1b[2m[{}]\x1b[m\r\n",
+                tr("kuaid 意外退出过，这个终端已接回；更早的画面没能保留")
+            )
+            .into_bytes(),
+        };
+        log(&format!(
+            "接回终端 {}（shell 进程号 {}，{}）",
+            card.id,
+            card.pid,
+            if whole {
+                "画面完整"
+            } else {
+                "画面不全"
+            }
+        ));
+        terms.adopt(
+            Frozen {
+                id: card.id.clone(),
+                key: card.key,
+                cwd: card.cwd,
+                created: card.created,
+                size,
+                handle: None,
+                exit: None,
+                dump,
+                marks: Vec::new(),
+                changed: None,
+                work: None,
+                told: Records::default(),
+                viewed: None,
+                talk: None,
+                start: None,
+                ssh: None,
+                mode: String::new(),
+                held: None,
+                fed: rewound.map_or(0, |rewound| rewound.from),
+                again: rewound.map_or(0, |rewound| rewound.len),
+            },
+            Box::new(hosted),
+        );
+        if !whole && let Some(session) = terms.get(&card.id) {
+            std::thread::spawn(move || session.redraw());
+        }
+        recovered += 1;
+    }
+    terms.set_next(next);
+    recovered
 }
 
 /// `kuaid --installed`：刚装好这一版时调用，删掉 `~/.kuai/` 下别的版本的目录（名字以数字开头的），
@@ -728,6 +918,9 @@ mod tests {
                 }),
                 ssh: None,
                 mode: "plan".into(),
+                held: Some(Size::new(150, 40)),
+                fed: 1 << 40,
+                again: 0,
             },
             Frozen {
                 id: "t4".into(),
@@ -747,11 +940,13 @@ mod tests {
                 start: None,
                 ssh: None,
                 mode: String::new(),
+                held: None,
+                fed: 0,
+                again: 0,
             },
         ];
         write_handoff(&path, "secret", 7, Vec::new(), &frozen).unwrap();
         let (handoff, dumps) = read_handoff(&path).unwrap();
-        assert!(!path.exists(), "读完要删掉");
         assert_eq!((handoff.format, handoff.next_term), (1, 7));
         assert_eq!(handoff.host_token, "secret");
         let [live, ended] = handoff.sessions.as_slice() else {
@@ -768,6 +963,8 @@ mod tests {
         );
         assert_eq!(live.told, frozen[0].told, "程序往终端报的带过去");
         assert_eq!(live.mode, "plan");
+        assert_eq!(live.held, Some((150, 40)), "手机看之前的大小带过去");
+        assert_eq!(live.fed, 1 << 40, "画到第几个字节带过去");
         assert_eq!((ended.port, ended.exited, ended.exit), (-1, true, Some(2)));
         assert_eq!(
             (ended.changed_at, ended.work_at, ended.viewed_at),

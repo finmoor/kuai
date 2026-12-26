@@ -13,10 +13,13 @@
 //!   那条连接。
 //! - 输出：程序的输出一块块发给连着的常驻进程；没有连着的就留在手里等，不丢。常驻进程升级前发
 //!   「先停一下」，它回「停好了」之后不再发，直到「接着发」或者新的连接。
-//! - 没人管：超过 [`ORPHAN`] 没有常驻进程连着（它崩了），结束里面的程序，自己退出。
+//! - 没人管：常驻进程意外退出后，新起来的照说明（`term::card`）连回来，说从第几个字节起没画
+//!   （[`wire::rewind`]），这里把留着的那段（[`KEEP`]）补发给它，画面一个字不差。说明还在就等
+//!   [`ABANDONED`]，没有说明的等 [`ORPHAN`]，之后结束里面的程序，自己退出。
 
 use crate::sync::{CondvarExt as _, LockExt as _};
 use fr_core::i18n::{Lang, tr};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -34,6 +37,12 @@ use super::conpty::Console;
 
 /// 没有常驻进程连着这么久，就当它不会回来了
 const ORPHAN: Duration = Duration::from_secs(60);
+/// 说明还在的（新的常驻进程接得回来），等这么久：没有客户端连上来，就没有人把常驻进程再起起来
+const ABANDONED: Duration = Duration::from_secs(12 * 3600);
+/// 发出去的输出留着最近这么多，常驻进程意外退出后补发用。画面每 30 秒存一次，要够这么久的
+const KEEP: usize = 1 << 20;
+/// 补发时留着的不够了，从头几个换行后面起：不从一条转义序列、一个字的中间开始
+const SKIP: usize = 64 * 1024;
 /// 让程序结束（关掉伪控制台）以后等这么久，还不退就强杀
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
@@ -59,6 +68,9 @@ pub struct Launch {
     /// 起不来时的原因用什么语言写（[`Lang::code`]）
     #[serde(default)]
     pub lang: String,
+    /// 各终端的说明放在哪个目录（见 `term::card`）；空的是这个终端没有说明
+    #[serde(default)]
+    pub cards: String,
 }
 
 /// 托管进程的回答（一个文件，里面是 JSON）。
@@ -72,11 +84,14 @@ pub struct Launched {
     pub pid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// 认得 [`wire::rewind`]
+    #[serde(default)]
+    pub rewind: bool,
 }
 
 /// 常驻进程和托管进程之间的约定。只加不改：托管进程是旧版本留下来的，新的常驻进程要认得它。
 ///
-/// 连上以后常驻进程先发一行 [`greeting`]，之后两边都是一帧帧的：1 个字节的种类、
+/// 连上以后常驻进程先发一行 [`greeting`]（意外退出后重新接的发 [`rewind`]），之后两边都是一帧帧的：1 个字节的种类、
 /// 4 个字节的长度（小端）、内容。不认得的种类跳过。
 pub mod wire {
     use std::io::{Read, Write};
@@ -98,12 +113,66 @@ pub mod wire {
     pub const EXIT: u8 = 2;
     /// 停好了
     pub const PAUSED: u8 = 3;
+    /// 回答 [`rewind`]，在补发的输出前面，见 [`Rewound`]
+    pub const REWOUND: u8 = 4;
 
     /// 一帧的内容最长这么多，再长就是对面乱了
     pub const MAX_FRAME: usize = 1 << 20;
 
     pub fn greeting(token: &str) -> String {
         format!("KUAI-PTY 1 {token}\n")
+    }
+
+    /// 同 [`greeting`]，并且要从头数第 `from` 个字节起的输出，发过的也再发一遍；留着的不够了从最早的
+    /// 起。先回一帧 [`REWOUND`]。
+    pub fn rewind(token: &str, from: u64) -> String {
+        format!("KUAI-PTY 2 {token} {from}\n")
+    }
+
+    /// 连接开头的那一行：口令对得上才有，里面是要不要从哪个字节起补发。
+    pub fn parse_greeting(line: &str, token: &str) -> Option<Option<u64>> {
+        if line == greeting(token) {
+            return Some(None);
+        }
+        let from = line.strip_prefix("KUAI-PTY 2 ")?.strip_prefix(token)?;
+        Some(Some(from.strip_prefix(' ')?.trim_end().parse().ok()?))
+    }
+
+    /// 接着补发哪一段：从第 `from` 个字节起的 `len` 个（各 8 个字节），终端现在的列数、行数（各 2 个
+    /// 字节），都是小端。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Rewound {
+        pub from: u64,
+        pub len: u64,
+        pub cols: u16,
+        pub rows: u16,
+    }
+
+    impl Rewound {
+        pub fn payload(&self) -> Vec<u8> {
+            let mut payload = self.from.to_le_bytes().to_vec();
+            payload.extend(self.len.to_le_bytes());
+            payload.extend(self.cols.to_le_bytes());
+            payload.extend(self.rows.to_le_bytes());
+            payload
+        }
+
+        pub fn parse(payload: &[u8]) -> Option<Rewound> {
+            let u64_at = |at| {
+                let bytes = payload.get(at..at + 8)?;
+                Some(u64::from_le_bytes(bytes.try_into().ok()?))
+            };
+            let u16_at = |at| {
+                let bytes = payload.get(at..at + 2)?;
+                Some(u16::from_le_bytes(bytes.try_into().ok()?))
+            };
+            Some(Rewound {
+                from: u64_at(0)?,
+                len: u64_at(8)?,
+                cols: u16_at(16)?,
+                rows: u16_at(18)?,
+            })
+        }
     }
 
     pub fn write_frame(to: &mut impl Write, kind: u8, payload: &[u8]) -> std::io::Result<()> {
@@ -154,10 +223,48 @@ struct Link {
     paused: bool,
     /// 从什么时候起没人连着
     alone_since: Option<Instant>,
+    sent: Sent,
+}
+
+/// 发出去的输出。
+#[derive(Default)]
+struct Sent {
+    /// 最近的 [`KEEP`] 个字节
+    tail: VecDeque<u8>,
+    /// 一共多少个字节
+    total: u64,
+}
+
+impl Sent {
+    fn push(&mut self, bytes: &[u8]) {
+        self.total += bytes.len() as u64;
+        self.tail.extend(bytes);
+        let extra = self.tail.len().saturating_sub(KEEP);
+        self.tail.drain(..extra);
+    }
+
+    /// 从第 `from` 个字节起的，和实际从第几个起：留着的不够了从最早的起，对齐到一行的开头。
+    fn since(&mut self, from: u64) -> (u64, &[u8]) {
+        let first = self.total - self.tail.len() as u64;
+        let tail = &*self.tail.make_contiguous();
+        if let Some(skip) = from.checked_sub(first).filter(|_| from <= self.total) {
+            return (from, &tail[skip as usize..]);
+        }
+        let head = &tail[..tail.len().min(SKIP)];
+        let skip = match first {
+            0 => 0,
+            _ => (head.iter().position(|byte| *byte == b'\n')).map_or(0, |at| at + 1),
+        };
+        (first + skip as u64, &tail[skip..])
+    }
 }
 
 struct Host {
     console: Console,
+    /// 伪控制台现在的大小
+    size: Mutex<Size>,
+    /// 这个终端的说明（见 `term::card`）；没有的不多等
+    card: Option<PathBuf>,
     link: Mutex<Link>,
     changed: Condvar,
     input: Sender<Vec<u8>>,
@@ -181,6 +288,9 @@ impl Host {
             }
             let stream = link.stream.as_mut().expect("刚看过");
             if wire::write_frame(stream, kind, payload).is_ok() {
+                if kind == wire::OUTPUT {
+                    link.sent.push(payload);
+                }
                 return;
             }
             // 这条连接坏了：等下一条
@@ -200,6 +310,7 @@ impl Host {
     /// 结束里面的程序：先关伪控制台（程序收到「窗口关了」），过一会儿还没退就强杀。
     fn kill(self: &Arc<Self>) {
         self.killed.store(true, Ordering::Release);
+        self.forget();
         let host = self.clone();
         std::thread::spawn(move || {
             let closer = host.clone();
@@ -214,19 +325,58 @@ impl Host {
         });
     }
 
+    /// 结束了，或者马上要结束：说明不要了。
+    fn forget(&self) {
+        if let Some(card) = &self.card {
+            let _ = std::fs::remove_file(card);
+        }
+    }
+
+    /// 没有常驻进程连着，等多久当它不会回来了。
+    fn patience(&self) -> Duration {
+        match self.card.as_ref().is_some_and(|card| card.is_file()) {
+            true => ABANDONED,
+            false => ORPHAN,
+        }
+    }
+
+    /// 从第 `from` 个字节起补发给刚连上来的。
+    fn rewind(&self, sent: &mut Sent, stream: &mut TcpStream, from: u64) -> std::io::Result<()> {
+        let size = *self.size.locked();
+        let (from, bytes) = sent.since(from);
+        let head = wire::Rewound {
+            from,
+            len: bytes.len() as u64,
+            cols: size.cols,
+            rows: size.rows,
+        };
+        wire::write_frame(stream, wire::REWOUND, &head.payload())?;
+        for part in bytes.chunks(wire::MAX_FRAME / 2) {
+            wire::write_frame(stream, wire::OUTPUT, part)?;
+        }
+        Ok(())
+    }
+
     /// 服务一条连上来的连接，直到它断开。
-    fn serve(self: &Arc<Self>, stream: TcpStream, token: &str) {
+    fn serve(self: &Arc<Self>, mut stream: TcpStream, token: &str) {
         let _ = stream.set_nodelay(true);
         let Ok(mut reader) = stream.try_clone() else {
             return;
         };
-        if !greeted(&mut reader, token) {
+        let Some(from) = greeted(&mut reader, token) else {
             return;
-        }
+        };
         let generation = {
             let mut link = self.link.locked();
             if let Some(old) = link.stream.take() {
                 let _ = old.shutdown(Shutdown::Both);
+            }
+            // 拿着锁补：之后的输出接在后面
+            if let Some(from) = from
+                && self.rewind(&mut link.sent, &mut stream, from).is_err()
+            {
+                self.drop_link(&mut link);
+                return;
             }
             link.stream = Some(stream);
             link.generation += 1;
@@ -243,10 +393,12 @@ impl Host {
                 wire::RESIZE => {
                     // 照常驻进程给的：客户端报的它收过边了，临时改高的可以更高
                     if let [a, b, c, d, ..] = payload[..] {
-                        self.console.resize(Size {
+                        let size = Size {
                             cols: u16::from_le_bytes([a, b]),
                             rows: u16::from_le_bytes([c, d]),
-                        });
+                        };
+                        *self.size.locked() = size;
+                        self.console.resize(size);
                     }
                 }
                 wire::KILL => self.kill(),
@@ -281,13 +433,13 @@ impl Host {
     }
 }
 
-/// 读连接开头的那一行，对上口令才算数。一个字节一个字节地读，不多读后面的帧。
-fn greeted(reader: &mut TcpStream, token: &str) -> bool {
+/// 读连接开头的那一行（见 [`wire::parse_greeting`]）。一个字节一个字节地读，不多读后面的帧。
+fn greeted(reader: &mut TcpStream, token: &str) -> Option<Option<u64>> {
     let _ = reader.set_read_timeout(Some(Duration::from_secs(5)));
-    let expected = wire::greeting(token);
+    let longest = wire::rewind(token, u64::MAX).len();
     let mut line = Vec::new();
     let mut byte = [0u8; 1];
-    while line.len() < expected.len() + 16 {
+    while line.len() < longest {
         match reader.read(&mut byte) {
             Ok(1) => {
                 line.push(byte[0]);
@@ -296,11 +448,11 @@ fn greeted(reader: &mut TcpStream, token: &str) -> bool {
                 }
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-            _ => return false,
+            _ => return None,
         }
     }
     let _ = reader.set_read_timeout(None);
-    line == expected.as_bytes()
+    wire::parse_greeting(std::str::from_utf8(&line).ok()?, token)
 }
 
 /// `kuaid --pty-host <启动参数文件>` 的入口。
@@ -354,10 +506,14 @@ pub fn run(launch_path: &str) -> Result<()> {
         port,
         pid: console.pid,
         error: None,
+        rewind: true,
     });
 
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let host = Arc::new(Host {
+        size: Mutex::new(Size::new(launch.cols, launch.rows)),
+        card: (!launch.cards.is_empty())
+            .then(|| super::card::path(Path::new(&launch.cards), console.pid)),
         console,
         link: Mutex::new(Link {
             alone_since: Some(Instant::now()),
@@ -419,7 +575,10 @@ pub fn run(launch_path: &str) -> Result<()> {
             loop {
                 std::thread::sleep(Duration::from_secs(1));
                 let alone = host.link.locked().alone_since;
-                if alone.is_some_and(|since| since.elapsed() >= ORPHAN) {
+                if alone.is_some_and(|since| {
+                    since.elapsed() >= ORPHAN && since.elapsed() >= host.patience()
+                }) {
+                    host.forget();
                     host.console.terminate();
                     std::process::exit(0);
                 }
@@ -440,6 +599,7 @@ pub fn run(launch_path: &str) -> Result<()> {
 
 /// 退出码送到了：结束剩下的程序，把连接好好关掉再退出。
 fn finish(host: &Host) -> ! {
+    host.forget();
     host.console.terminate();
     if let Some(stream) = host.link.locked().stream.take() {
         let _ = stream.shutdown(Shutdown::Write);
@@ -454,7 +614,7 @@ fn finish(host: &Host) -> ! {
 
 #[cfg(test)]
 mod tests {
-    use super::wire;
+    use super::{KEEP, Sent, wire};
 
     #[test]
     fn 帧写出去读得回来() {
@@ -475,5 +635,52 @@ mod tests {
         assert_eq!((kind, wire::parse_exit(&payload)), (wire::EXIT, Some(-3)));
         assert_eq!(wire::read_frame(&mut reader).unwrap(), None);
         assert_eq!(wire::parse_exit(&wire::exit_payload(None)), None);
+        let rewound = wire::Rewound {
+            from: 1 << 40,
+            len: 7,
+            cols: 120,
+            rows: 36,
+        };
+        let payload = rewound.payload();
+        assert_eq!(wire::Rewound::parse(&payload), Some(rewound));
+        assert_eq!(wire::Rewound::parse(&payload[..19]), None);
+    }
+
+    #[test]
+    fn 开头那一行_口令对得上才认() {
+        let parse = |line: &str| wire::parse_greeting(line, "abc");
+        assert_eq!(parse(&wire::greeting("abc")), Some(None));
+        assert_eq!(parse(&wire::rewind("abc", 77)), Some(Some(77)));
+        for bad in [
+            wire::greeting("abcd"),
+            wire::rewind("ab", 7),
+            wire::rewind("abcd", 7),
+            "KUAI-PTY 2 abc\n".into(),
+            "KUAI-PTY 2 abc x\n".into(),
+            String::new(),
+        ] {
+            assert_eq!(parse(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn 补发从要的那个字节起_留着的不够了从一行的开头起() {
+        let mut sent = Sent::default();
+        sent.push(b"one\ntwo\n");
+        assert_eq!(sent.since(0), (0, &b"one\ntwo\n"[..]));
+        assert_eq!(sent.since(5), (5, &b"wo\n"[..]));
+        assert_eq!(sent.since(8), (8, &b""[..]));
+        // 对不上的（比发过的还多）：有多少给多少
+        assert_eq!(sent.since(9), (0, &b"one\ntwo\n"[..]));
+        let line = [b"x".repeat(99), b"\n".to_vec()].concat();
+        for _ in 0..KEEP / 100 + 1 {
+            sent.push(&line);
+        }
+        assert_eq!(sent.tail.len(), KEEP);
+        let total = sent.total;
+        let (from, bytes) = sent.since(5);
+        assert_eq!(from + bytes.len() as u64, total);
+        assert_eq!(bytes[..100], line);
+        assert_eq!(sent.since(total - 3).1, b"xx\n");
     }
 }

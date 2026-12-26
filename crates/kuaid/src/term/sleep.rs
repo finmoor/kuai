@@ -14,7 +14,7 @@
 use crate::sync::LockExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
@@ -23,6 +23,7 @@ use fr_core::protocol::{HookState, SleepReason, TermMark, TermSlept};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 
+use super::tree::Tree;
 use crate::homes::Used;
 
 use super::{
@@ -612,7 +613,7 @@ impl Registry {
             id: dormant.id.clone(),
             key: dormant.key.clone(),
             cwd: dormant.cwd.clone(),
-            tree: OnceLock::new(),
+            tree: dormant.tree.clone(),
             created: dormant.created,
             backend,
             sending: Mutex::default(),
@@ -636,6 +637,8 @@ impl Registry {
                 odd: false,
                 sized: None,
                 heard: None,
+                fed: 0,
+                again: 0,
                 touched: None,
                 asking: None,
             }),
@@ -780,7 +783,7 @@ impl Registry {
             id: snapshot.id.clone(),
             key: snapshot.key.clone(),
             cwd: snapshot.cwd.clone(),
-            tree: OnceLock::new(),
+            tree: Tree::find(&snapshot.cwd),
             created: snapshot.created,
             backend: Box::new(Ended),
             sending: Mutex::default(),
@@ -803,6 +806,8 @@ impl Registry {
                 odd: false,
                 sized: None,
                 heard: None,
+                fed: 0,
+                again: 0,
                 touched: None,
                 asking: None,
             }),

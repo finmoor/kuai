@@ -59,7 +59,16 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
         // 先接通再回话：客户端收到结果以后发的头一条就要转过去
         let mut via = conn.via.locked();
         match &*via {
-            Via::No => *via = Via::Open(Arc::new(tunnel)),
+            Via::No => {
+                let tunnel = Arc::new(tunnel);
+                let acks = Arc::downgrade(&tunnel);
+                conn.out.on_written(move |size| {
+                    if let Some(tunnel) = acks.upgrade() {
+                        tunnel.acked(size);
+                    }
+                });
+                *via = Via::Open(tunnel);
+            }
             // 等的时候客户端走了，或者这条连接已经通到一台主机了
             Via::Gone | Via::Open(_) => {
                 let again = matches!(&*via, Via::Open(_));

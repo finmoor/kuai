@@ -156,6 +156,8 @@ pub fn connect() -> Result<()> {
 /// `kuaid --attach`：只接到在跑的常驻进程上，不拉起、不换版本。没在跑的替它回答握手：说没在跑。
 pub fn attach() -> Result<()> {
     if let Ok(stream) = dial(&Paths::new()?) {
+        // 开头这几步可能设了读超时（Windows），之后客户端多久不说话都行
+        let _ = stream.set_read_timeout(None);
         return pump(stream);
     }
     let response = Response {

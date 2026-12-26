@@ -472,6 +472,7 @@ pub mod method {
     /// 见 [`super::ScopeOpen`]
     pub const SCOPE_OPEN: &str = "scope.open";
     pub const SCOPE_CLOSE: &str = "scope.close";
+    pub const SCOPE_ACK: &str = "scope.ack";
 
     /// 名单的增删改和别的记录一样走 `state.apply`（[`crate::store::Op::AddServer`] 等）
     pub const HOST_TEST: &str = "host.test";
@@ -965,7 +966,10 @@ pub struct HostTested {
 
 /// `scope.open` 的参数：在这条链路上开一个虚拟连接，之后带这个 `scope` 的消息都归它。它和单独连
 /// 上来的客户端一样：自己的请求编号、语言、订阅、提问。结果是 [`Hello`]。`scope.close {scope}` 关掉它
-/// （等于那个客户端断开）；链路断了，上面的虚拟连接一起断开。两个方法都只能在链路自己的连接上发。
+/// （等于那个客户端断开）；链路断了，上面的虚拟连接一起断开。这几个方法都只能在链路自己的连接上发。
+///
+/// 发起的一端是替它的前端转的：带 `ack`，认得的在 [`Hello`] 里也带上 `ack`；之后它把前端又收下了多少负载
+/// 报过去（`scope.ack {scope, bytes}`，不回答），前端收得慢时终端停发、不积在中间。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScopeOpen {
     /// 发起的一端在这条链路上编的号，不为 0，不重用
@@ -977,6 +981,8 @@ pub struct ScopeOpen {
     pub client: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ack: bool,
 }
 
 /// `host.forward` 的参数：把名单里一台主机上的端口转到 kuaid 这台电脑上。kuaid 另起一个只做转发的

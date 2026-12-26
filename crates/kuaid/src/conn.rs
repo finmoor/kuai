@@ -6,7 +6,7 @@
 //! 终端会话不属于哪个客户端，记在 [`Shared`] 里，客户端断开时只是从会话上断开。
 
 use crate::sync::LockExt as _;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,9 +64,9 @@ use hosts::{
 pub(crate) use requests::refind_git;
 use requests::{
     agent_request, archive_session, daemon_log, export_chat, fs_request, git_version, made_of,
-    name_back, open_scope, repo_request, simple, sleep_session, start_git, subscribe, term_env,
-    term_open_slow, term_params, term_request, term_runner, term_transcript, wait_operation,
-    worktree_after, worktree_busy, worktree_request,
+    open_scope, repo_request, simple, sleep_session, start_git, subscribe, term_env, term_open,
+    term_params, term_request, term_transcript, wait_operation, worktree_after, worktree_busy,
+    worktree_request,
 };
 
 use start::handoff_text;
@@ -137,6 +137,8 @@ pub struct Conn {
     running: Mutex<HashMap<u64, Stop>>,
     /// 问了客户端、还没答的，按询问的编号记：引起它的请求、答复交给谁
     asks: Mutex<HashMap<u64, (u64, mpsc::Sender<Option<String>>)>>,
+    /// 正在开的终端（`term.open` 的请求编号）：取消了的去掉，开好时不在了的马上断开
+    opening: Mutex<HashSet<u64>>,
     /// 正在替它向密钥来源取几个密码：同等着回答一样，不算进连接的时限
     fetching: AtomicU32,
     next_ask: AtomicU64,
@@ -719,6 +721,7 @@ impl Conn {
             out,
             running: Mutex::default(),
             asks: Mutex::default(),
+            opening: Mutex::default(),
             fetching: AtomicU32::new(0),
             next_ask: AtomicU64::new(1),
             auth_sock: link.map_or_else(Arc::default, |link| link.auth_sock.clone()),
@@ -974,6 +977,14 @@ fn serve_from(
                     conn.leave(shared, watchers);
                 }
                 root.reply(request.id, Ok(json!({})));
+            }
+            (protocol::ROOT, m::SCOPE_ACK) => {
+                let ask = |key: &str| request.params.get(key).and_then(Value::as_u64);
+                if let (Some(scope), Some(bytes)) = (ask("scope"), ask("bytes"))
+                    && let Some((conn, _)) = scopes.get(&scope)
+                {
+                    conn.out.acked(usize::try_from(bytes).unwrap_or(usize::MAX));
+                }
             }
             _ => handle(shared, conn, request, payload, watchers),
         }
