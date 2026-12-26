@@ -147,7 +147,7 @@
     <string name="add">添加</string>
     <string name="pair_running">正在添加主机…</string>
     <string name="confirm_code">确认码</string>
-    <string name="confirm_on_computer">请在电脑上核对确认码并允许。</string>
+    <string name="confirm_on_computer">请在电脑上核对确认码并允许</string>
     <string name="step_waiting">正在等待电脑确认…</string>
     <string name="pair_added">已添加 %1$d 台主机</string>
     <string name="done">完成</string>

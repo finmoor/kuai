@@ -6,7 +6,6 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,11 +48,8 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -760,20 +755,14 @@ private fun NoHosts(updater: Updater, legacy: Boolean, onUpdate: () -> Unit, onS
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Box(
-                Modifier.size(84.dp).clip(RoundedCornerShape(22.dp)).background(colorResource(R.color.ic_launcher_background)),
-                contentAlignment = Alignment.Center,
-            ) {
-                // 自适应图标的前景是 108 格、中间 72 格可见：放大到让可见的部分填满
-                Image(painterResource(R.mipmap.ic_launcher_foreground), contentDescription = null, modifier = Modifier.requiredSize(126.dp))
-            }
+            Mark(84.dp)
             Text(
                 stringResource(R.string.no_hosts),
                 color = p.fg,
-                fontSize = 24.sp,
-                lineHeight = 34.sp,
+                fontSize = 21.sp,
+                lineHeight = 30.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 22.dp),
+                modifier = Modifier.padding(top = 26.dp),
             )
             Text(
                 stringResource(if (legacy) R.string.legacy_hosts_body else R.string.no_hosts_body),
@@ -781,9 +770,11 @@ private fun NoHosts(updater: Updater, legacy: Boolean, onUpdate: () -> Unit, onS
                 fontSize = 14.5.sp,
                 lineHeight = 23.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 6.dp, bottom = 26.dp),
+                modifier = Modifier.padding(top = 4.dp),
             )
-            Btn(stringResource(R.string.scan_qr), kind = Kind.MAIN, icon = R.drawable.ic_scan_line, onClick = onScan)
+        }
+        Box(Modifier.wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
+            Btn(stringResource(R.string.scan_qr), kind = Kind.MAIN, wide = true, icon = R.drawable.ic_scan_line, onClick = onScan)
         }
     }
 }

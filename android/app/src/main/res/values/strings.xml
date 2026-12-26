@@ -148,7 +148,7 @@
     <string name="add">Add</string>
     <string name="pair_running">Adding hosts…</string>
     <string name="confirm_code">Confirmation code</string>
-    <string name="confirm_on_computer">Check the code on your computer and allow.</string>
+    <string name="confirm_on_computer">Check the code on your computer and allow</string>
     <string name="step_waiting">Waiting for the computer to allow…</string>
     <string name="pair_added">Added %1$d host(s)</string>
     <string name="done">Done</string>

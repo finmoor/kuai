@@ -14,31 +14,25 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,12 +43,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -229,54 +231,77 @@ private fun ScanScreen(onClose: () -> Unit, onText: (String) -> Unit) {
         asked = true
     }
     LaunchedEffect(Unit) { if (!granted) ask.launch(Manifest.permission.CAMERA) }
-    Column(Modifier.fillMaxSize().background(if (granted) androidx.compose.ui.graphics.Color.Black else p.bg).statusBarsPadding()) {
-        // 相机画面上一律是深色的样子
-        CompositionLocalProvider(LocalPalette provides if (granted) DarkPalette else p) { TopBar(stringResource(R.string.scan_title), onClose, close = true) }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            when {
-                granted -> {
-                    Camera(onText)
-                    Box(
-                        Modifier
-                            .size(250.dp)
-                            .border(3.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.9f), RoundedCornerShape(22.dp)),
-                    )
-                }
-                asked -> Empty(
+    Page(head = { TopBar(stringResource(R.string.add_host), onClose, close = true) }) { pad ->
+        Rolling(pad) {
+            if (!granted) {
+                if (!asked) return@Rolling
+                return@Rolling Empty(
                     icon = R.drawable.ic_camera,
                     title = stringResource(R.string.camera_needed),
                     body = stringResource(R.string.camera_needed_body),
                     action = stringResource(R.string.grant),
                     onAction = { ask.launch(Manifest.permission.CAMERA) },
                 )
-                else -> {}
             }
-        }
-        Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                stringResource(R.string.scan_hint),
-                color = if (granted) androidx.compose.ui.graphics.Color.White else p.mute,
-                fontSize = 14.5.sp,
-                lineHeight = 23.sp,
-                textAlign = TextAlign.Center,
-            )
-            // 调试版：模拟器没有能对准屏幕的相机，从 adb 推进外部目录的 pair.png（截图）或 pair.txt 读
-            if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
-                Text(
-                    "pair.png / pair.txt",
-                    color = p.dim,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(top = 14.dp).clickable {
-                        readDebug(context)?.let(onText)
-                    },
-                )
+            Middle {
+                Box(Modifier.padding(top = 34.dp).size(268.dp).clip(RoundedCornerShape(40.dp)).background(Color.Black)) {
+                    Camera(onText)
+                    Corners()
+                }
+                Headline(stringResource(R.string.scan_title))
+                Said(stringResource(R.string.scan_hint))
+                // 调试版：模拟器没有能对准屏幕的相机，从 adb 推进外部目录的 pair.png（截图）或 pair.txt 读
+                if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                    Text(
+                        "pair.png / pair.txt",
+                        color = p.dim,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(top = 14.dp).clickable {
+                            readDebug(context)?.let(onText)
+                        },
+                    )
+                }
             }
         }
     }
 }
+
+/** 取景框的四个角。 */
+@Composable
+private fun Corners() {
+    Canvas(Modifier.fillMaxSize().padding(27.dp)) {
+        val (leg, round, width) = Triple(22.dp.toPx(), 24.dp.toPx(), 3.dp.toPx())
+        // 左上角的画四次，每次转 90 度
+        val corner = Path().apply {
+            moveTo(0f, round + leg)
+            lineTo(0f, round)
+            arcTo(Rect(0f, 0f, round * 2, round * 2), 180f, 90f, false)
+            lineTo(round + leg, 0f)
+        }
+        repeat(4) { rotate(90f * it) { drawPath(corner, Color.White, style = Stroke(width, cap = StrokeCap.Round)) } }
+    }
+}
+
+/** 居中排的一屏。 */
+@Composable
+private fun Middle(content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxWidth().padding(horizontal = 30.dp), horizontalAlignment = Alignment.CenterHorizontally, content = content)
+
+@Composable
+private fun Headline(text: String) {
+    Text(
+        text,
+        color = kuai.fg,
+        fontSize = 21.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.SemiBold,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(top = 28.dp, bottom = 4.dp).semantics { heading() },
+    )
+}
+
+@Composable
+private fun Said(text: String) = Text(text, color = kuai.mute, fontSize = 15.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
 
 private fun readDebug(context: android.content.Context): String? {
     val dir = context.getExternalFilesDir(null) ?: return null
@@ -312,7 +337,8 @@ private fun Camera(onText: (String) -> Unit) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
-            val view = PreviewView(ctx)
+            // 画在 TextureView 上：别的不照圆角裁
+            val view = PreviewView(ctx).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE }
             val future = ProcessCameraProvider.getInstance(ctx)
             future.addListener({
                 val provider = future.get()
@@ -360,153 +386,123 @@ private fun HostList(plan: PairPlan, hosts: List<String>) {
 
 @Composable
 private fun ConfirmScreen(plan: PairPlan, name: String, onName: (String) -> Unit, onBack: () -> Unit, onGo: () -> Unit) {
-    val p = kuai
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        TopBar(stringResource(R.string.add_host), onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            SectionLabel(stringResource(R.string.hosts_to_access), first = true)
-            HostList(plan, plan.hosts)
-            SectionLabel(stringResource(R.string.phone_name))
-            BasicTextField(
-                value = name,
-                onValueChange = { onName(it.take(40)) },
-                singleLine = true,
-                textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
-                cursorBrush = SolidColor(p.fg),
-                modifier = Modifier
-                    .padding(horizontal = EDGE)
-                    .fillMaxWidth()
-                    .field()
-                    .padding(horizontal = 16.dp, vertical = 15.dp),
-            )
-            Row(
-                Modifier.padding(start = EDGE, end = EDGE, top = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-            ) {
-                Ico(R.drawable.ic_shield_check, p.mute, size = 17.dp, modifier = Modifier.padding(top = 2.dp))
-                Text(stringResource(R.string.hub_key_checked, plan.hub.name), color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp)
+    Page(
+        head = { TopBar(stringResource(R.string.add_host), onBack) },
+        foot = { Btn(stringResource(R.string.add), kind = Kind.MAIN, wide = true, onClick = onGo) },
+    ) { pad ->
+        FormBody(pad) {
+            Column(Modifier.outdent()) {
+                SectionLabel(stringResource(R.string.hosts_to_access), first = true)
+                HostList(plan, plan.hosts)
             }
-        }
-        Box(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
-            Btn(stringResource(R.string.add), kind = Kind.MAIN, wide = true, onClick = onGo)
+            FormField(stringResource(R.string.phone_name), name, { onName(it.take(40)) }, Modifier.padding(top = 6.dp), mono = false)
+            Text(
+                stringResource(R.string.hub_key_checked, plan.hub.name),
+                color = kuai.mute,
+                fontSize = 14.5.sp,
+                lineHeight = 23.sp,
+                modifier = Modifier.padding(top = 14.dp),
+            )
         }
     }
 }
 
 /** 一步做完了、在做、还没到。 */
-private enum class Mark { OK, RUN, TODO }
+private enum class Turn { OK, NOW, LATER }
 
+/** 正在添加：等电脑上允许时，最上面是确认码。 */
 @Composable
 private fun RunScreen(plan: PairPlan, progress: Progress, onCancel: () -> Unit) {
-    val p = kuai
     val code by progress.code.collectAsState()
     val step by progress.step.collectAsState()
     val viaJump by progress.viaJump.collectAsState()
     val hub = plan.hub.name
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Text(
-            stringResource(R.string.pair_running),
-            color = p.fg,
-            fontSize = 24.sp,
-            lineHeight = 34.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 11.dp, bottom = 11.dp),
-        )
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            // 等电脑上允许：显示确认码
-            if (step == PairStep.Waiting && code.isNotEmpty()) {
-                Column(
-                    Modifier.fillMaxWidth().padding(vertical = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(stringResource(R.string.confirm_code), color = p.mute, fontSize = 14.5.sp)
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        code.forEach {
-                            Box(
-                                Modifier.size(54.dp, 64.dp).background(well, RoundedCornerShape(17.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(it.toString(), color = p.fg, fontSize = 32.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
-                            }
-                        }
+    Page(
+        head = { TopBar(stringResource(R.string.add_host), onCancel, close = true) },
+        foot = { Btn(stringResource(R.string.cancel), kind = Kind.SOFT, wide = true, onClick = onCancel) },
+    ) { pad ->
+        Rolling(pad) {
+            Middle {
+                val asks = step == PairStep.Waiting && code.isNotEmpty()
+                Box(Modifier.padding(top = 46.dp).heightIn(min = 78.dp), contentAlignment = Alignment.Center) {
+                    if (asks) {
+                        val label = stringResource(R.string.confirm_code)
+                        // 两位一组，好念
+                        Text(
+                            code.chunked(2).joinToString(" "),
+                            color = kuai.fg,
+                            fontSize = 54.sp,
+                            lineHeight = 64.sp,
+                            letterSpacing = 2.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            modifier = Modifier.semantics { contentDescription = "$label $code" },
+                        )
+                    } else {
+                        Mark(72.dp)
                     }
-                    Spacer(Modifier.height(12.dp))
-                    Text(stringResource(R.string.confirm_on_computer), color = p.mute, fontSize = 14.5.sp)
                 }
-            }
-            when (val s = step) {
-                PairStep.Connecting -> StepLine(Mark.RUN, stringResource(R.string.connecting_to, hub))
-                PairStep.Waiting -> {
-                    StepLine(Mark.OK, stringResource(R.string.pair_connected_to, hub))
-                    StepLine(Mark.OK, stringResource(R.string.pair_key_matches))
-                    StepLine(Mark.RUN, stringResource(R.string.step_waiting))
-                }
-                else -> {
+                Headline(stringResource(if (asks) R.string.confirm_on_computer else R.string.pair_running))
+                Column(Modifier.padding(top = 26.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val now = step
+                    if (now == PairStep.Connecting) return@Column StepLine(Turn.NOW, stringResource(R.string.connecting_to, hub))
+                    StepLine(Turn.OK, stringResource(R.string.pair_connected_to, hub))
+                    StepLine(Turn.OK, stringResource(R.string.pair_key_matches))
+                    if (now == PairStep.Waiting) return@Column StepLine(Turn.NOW, stringResource(R.string.step_waiting))
+                    StepLine(Turn.OK, stringResource(R.string.pair_allowed))
                     val jump = plan.jump?.name?.takeIf { viaJump }
-                    StepLine(Mark.OK, stringResource(R.string.pair_allowed))
                     StepLine(
-                        if (s is PairStep.Testing) Mark.RUN else Mark.OK,
+                        if (now is PairStep.Testing) Turn.NOW else Turn.OK,
                         jump?.let { stringResource(R.string.pair_testing_via, it, hub) } ?: stringResource(R.string.pair_testing, hub),
                     )
                     StepLine(
-                        when (s) {
-                            is PairStep.Testing -> Mark.TODO
-                            PairStep.Listing -> Mark.RUN
-                            else -> Mark.OK
+                        when (now) {
+                            is PairStep.Testing -> Turn.LATER
+                            PairStep.Listing -> Turn.NOW
+                            else -> Turn.OK
                         },
                         stringResource(R.string.pair_listing),
                     )
                 }
             }
         }
-        Box(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
-            Btn(stringResource(R.string.cancel), wide = true, onClick = onCancel)
-        }
     }
 }
 
 @Composable
-private fun StepLine(mark: Mark, text: String) {
+private fun StepLine(turn: Turn, text: String) {
     val p = kuai
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = EDGE, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            when (mark) {
-                Mark.OK -> Ico(R.drawable.ic_check, p.fg, size = 20.dp)
-                Mark.RUN -> Sticks(20.dp)
-                Mark.TODO -> Box(Modifier.size(8.dp).background(p.f2, CircleShape))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(18.dp), contentAlignment = Alignment.Center) {
+            when (turn) {
+                Turn.OK -> Ico(R.drawable.ic_check, p.mute, size = 18.dp)
+                Turn.NOW -> Sticks(18.dp)
+                Turn.LATER -> Box(Modifier.size(6.dp).background(p.dim, CircleShape))
             }
         }
-        Text(text, color = if (mark == Mark.TODO) p.mute else p.fg)
+        val color = when (turn) {
+            Turn.OK -> p.mute
+            Turn.NOW -> p.fg
+            Turn.LATER -> p.dim
+        }
+        Text(text, color = color, fontSize = 15.5.sp, lineHeight = 24.sp)
     }
 }
 
 @Composable
 private fun DoneScreen(plan: PairPlan, hosts: List<String>, onClose: () -> Unit) {
-    val p = kuai
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 48.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Ico(R.drawable.ic_check, p.fg, size = 30.dp)
-            Spacer(Modifier.height(18.dp))
-            Text(
-                stringResource(R.string.pair_added, hosts.size + 1),
-                color = p.fg,
-                fontSize = 19.sp,
-                lineHeight = 28.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+    Page(
+        head = { TopBar(stringResource(R.string.add_host), onClose, close = true) },
+        foot = { Btn(stringResource(R.string.done), kind = Kind.MAIN, wide = true, onClick = onClose) },
+    ) { pad ->
+        Rolling(pad) {
+            Middle {
+                Box(Modifier.padding(top = 46.dp)) { Mark(72.dp) }
+                Headline(stringResource(R.string.pair_added, hosts.size + 1))
+            }
             Spacer(Modifier.height(20.dp))
             HostList(plan, hosts)
-        }
-        Box(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
-            Btn(stringResource(R.string.done), kind = Kind.MAIN, wide = true, onClick = onClose)
         }
     }
 }
@@ -520,17 +516,13 @@ private fun FailScreen(
     secondary: String,
     onClose: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        TopBar(stringResource(R.string.add_host), onClose, close = true)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Empty(icon = R.drawable.ic_circle_x, title = title, body = body, bad = true)
-        }
-        Column(
-            Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Btn(primary, kind = Kind.MAIN, wide = true, onClick = onPrimary)
-            Btn(secondary, wide = true, onClick = onClose)
-        }
-    }
+    Page(
+        head = { TopBar(stringResource(R.string.add_host), onClose, close = true) },
+        foot = {
+            FootColumn {
+                Btn(secondary, kind = Kind.SOFT, wide = true, onClick = onClose)
+                Btn(primary, kind = Kind.MAIN, wide = true, onClick = onPrimary)
+            }
+        },
+    ) { pad -> Rolling(pad) { Empty(icon = R.drawable.ic_circle_x, title = title, body = body, bad = true) } }
 }
