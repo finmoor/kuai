@@ -1,4 +1,4 @@
-// 「插件源」对话框（照原型 plugin-sources.html）：插件库里的插件来自哪些 git 仓库。官方的内置，别人的在这里添加、
+// 「插件源」对话框（同电脑版 plugins_page/sources.rs）：插件库里的插件来自哪些 git 仓库。官方的内置，别人的在这里添加、
 // 移除。一行一行由核心算（`fr_front::store::source_rows`）。
 import { signal } from "@preact/signals";
 import { plugin_sources } from "./core/fr_web";
@@ -6,6 +6,7 @@ import { t } from "./i18n";
 import { Icon } from "./icons";
 import { here, listing, loadListing, NONE, reading, sourcesChanged } from "./pluginListing";
 import { pluginsRaw } from "./plugins";
+import { Btn, Nothing } from "./prefs";
 import { call, link } from "./state";
 import { confirm, Dialog, fail, reason } from "./ui";
 
@@ -76,36 +77,32 @@ export function PluginSources() {
   return (
     <Dialog title={t("插件源")} onClose={close} width={580}>
       <div class="pls-srcs">
-        {rows.length === 0 && <div class="ai-msg">{live ? t("正在读取…") : t("主机未连接")}</div>}
+        {rows.length === 0 && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
         {rows.map((row) => (
           <div key={row.url} class="pls-src">
-            <span class="pls-ic">
-              <Icon name={row.removable ? "folderGit" : "pkg"} />
-            </span>
-            <span class="pls-m">
-              <span class="pls-n">
-                <b title={row.label}>{row.label}</b>
+            <Icon name={row.removable ? "folderGit" : "pkg"} />
+            <span class="ly-words">
+              <span class="plg-n">
+                <b>{row.label}</b>
                 {row.chip && <span class="plg-chip">{row.chip}</span>}
               </span>
               {row.address && (
-                <small class="pls-url" title={row.url}>
+                <small class="mono" title={row.url}>
                   {row.address}
                 </small>
               )}
               <small class={row.bad ? "bad" : ""}>{row.note}</small>
             </span>
-            <span class="pls-sa">
-              {row.bad && (
-                <button class="btn sm" disabled={!live || reading.value} onClick={() => void loadListing(true)}>
-                  {t("重试")}
-                </button>
-              )}
-              {row.removable && (
-                <button class="btn sm" disabled={!live || removing.value} onClick={() => void remove(row)}>
-                  {t("移除")}
-                </button>
-              )}
-            </span>
+            {row.bad && (
+              <Btn disabled={!live || reading.value} onClick={() => void loadListing(true)}>
+                {t("重试")}
+              </Btn>
+            )}
+            {row.removable && (
+              <Btn disabled={!live || removing.value} onClick={() => void remove(row)}>
+                {t("移除")}
+              </Btn>
+            )}
           </div>
         ))}
       </div>

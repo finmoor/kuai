@@ -3,14 +3,14 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { proxy_typed } from "./core/fr_web";
-import { Back } from "./Head";
 import { t, tf } from "./i18n";
-import { call, core, generation, handshake, hostName, link, narrow, tick } from "./state";
-import { attempt, Check, confirm, fail, Item, Popup, reason, Switch } from "./ui";
+import { call, core, generation, handshake, hostName, link, tick } from "./state";
+import { Btn, Card, Drop, Lead, Line, PrefPage } from "./prefs";
+import { attempt, Check, confirm, fail, reason, Switch } from "./ui";
 import { Disconnected } from "./conn";
 import { Icon } from "./icons";
 
-interface Line {
+interface Said {
   text: string;
   tone: "ok" | "warn" | "mut";
 }
@@ -23,40 +23,35 @@ interface View {
   autostart_usable: boolean;
   autostart_error: string;
   autostart_warn?: string;
-  logon?: Line;
+  logon?: Said;
   logon_warn?: string;
   awake?: boolean;
-  awake_state?: Line;
+  awake_state?: Said;
   sleep?: boolean;
   sleep_after: number;
   sleep_text: string;
   sleep_choices: [number, string][];
-  proxy?: { saved: string; opencode_standalone: boolean; state?: Line; waiting: number };
+  proxy?: { saved: string; opencode_standalone: boolean; state?: Said; waiting: number };
 }
 
 function apply(ops: unknown): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));
 }
 
-/** 黄色的提示条：图标加一句话（同电脑版 warning_note）。 */
+/** 要留意的一句：前面一个三角（同电脑版 warning_note）。 */
 export function WarnNote(props: { text: string }) {
   return (
-    <div class="mset-warn">
-      <Icon name="warn" />
+    <span class="pf-warn">
+      <Icon name="triangleAlert" />
       <span>{props.text}</span>
-    </div>
+    </span>
   );
 }
 
-/** 一行状态：点加文字（没设的不画点）。 */
-function State(props: { line: Line; dot?: boolean; children?: ComponentChildren }) {
-  return (
-    <span class={`mset-state ${props.line.tone}`}>
-      {(props.dot ?? props.line.tone !== "mut") && <i class="mset-dot" />}
-      {props.line.text}
-      {props.children}
-    </span>
-  );
+/** 一句状态，不好的有颜色。 */
+function State(props: { line: Said }) {
+  const { tone, text } = props.line;
+  return <span class={tone === "warn" ? tone : undefined}>{text}</span>;
 }
 
 export function DaemonSection() {
@@ -110,16 +105,15 @@ export function DaemonSection() {
   // 没连着（不是在重启）：同电脑版只写一行，不留上次问到的运行时长、终端数
   if (!host || !view || (!live && !restarting))
     return (
-      <div class="pg mpg mdae">
-        {narrow.value && (
-          <h2>
-            <Back to="/manage" />
-            {t("常驻进程|标题")}
-          </h2>
-        )}
-        <div class="mset-plain">{t("主机未连接")}</div>
-      </div>
+      <PrefPage title={t("常驻进程|标题")} back="/manage">
+        <Lead>{t("主机未连接")}</Lead>
+      </PrefPage>
     );
+  const page = (body: ComponentChildren) => (
+    <PrefPage title={t("常驻进程|标题")} note={t("kuaid · 管理终端和定时任务")} back="/manage">
+      {body}
+    </PrefPage>
+  );
   const recheck = (after: number) => window.setTimeout(() => setRound((n) => n + 1), after);
   const saved = view.proxy?.saved ?? "";
   const typed = proxy ?? saved;
@@ -140,121 +134,101 @@ export function DaemonSection() {
     }
   };
   const busy = !live || restarting;
-  return (
-    <div class="pg mpg mdae">
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("常驻进程|标题")}
-        <small>{t("kuaid · 管理终端和定时任务")}</small>
-      </h2>
-      <div class="mset">
-        {/* 第一行（同电脑版）：点、「运行中」、运行了多久这些写在一行里 */}
-        <div class={`mdae-live ${restarting ? "" : "ok"}`}>
-          <i class="mset-dot" />
-          <span class="mdae-st">{restarting ? t("正在重启…") : t("运行中")}</span>
-          <span class="mdae-facts">{view.facts}</span>
-          <button class="btn sm" disabled={busy} onClick={() => void restart()}>
-            <Icon name="rotate" />
-            {t("重启…")}
-          </button>
-        </div>
-        {view.guarded && !restarting && (
-          <div class="mdae-guard">
-            <WarnNote text={t("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")} />
-          </div>
-        )}
-        <div class="mset-col">
-          <div class="mset-row">
-            <span class="mset-main">
-              <b>{view.autostart_title}</b>
-              <small>{view.autostart_text}</small>
-            </span>
-            <Switch
-              on={view.autostart_on}
-              label={view.autostart_title}
-              disabled={busy || !view.autostart_usable}
-              onChange={(on) =>
-                void attempt(async () => {
-                  setStatus(await call("autostart.set", { enabled: on }));
-                })
-              }
-            />
-          </div>
-          {view.autostart_error && <div class="mset-note">{view.autostart_error}</div>}
-          {view.autostart_warn && <WarnNote text={view.autostart_warn} />}
-        </div>
-        {view.logon && (
-          <div class="mset-col">
-            <div class="mset-row">
-              <span class="mset-main">
-                <b>{t("Windows 密码")}</b>
-                <small>{t("无人登录时，常驻进程用此密码读取凭据管理器（例如 Antigravity CLI 的登录）。由任务计划程序保存。")}</small>
-                <small>{t("在该主机上的 Kuai 中设置。")}</small>
+  const proxyState = proxyBad ? (
+    <span class="bad">{proxyBad}</span>
+  ) : (
+    !proxyChanged &&
+    view.proxy?.state && (
+      <>
+        <State line={view.proxy.state} />
+        {view.proxy.waiting > 0 && ` · ${tf("{n} 个会话等待中", { n: view.proxy.waiting })}`}
+      </>
+    )
+  );
+  return page(
+    <>
+      <Card>
+        {/* 第一行：「运行中」，下面写运行了多久这些 */}
+        <Line
+          title={
+            restarting ? (
+              <span class="mdae-now">
+                <i class="spin sm" />
+                {t("正在重启…")}
               </span>
-              <State line={view.logon} />
-            </div>
-            {view.logon_warn && <WarnNote text={view.logon_warn} />}
-          </div>
+            ) : (
+              t("运行中")
+            )
+          }
+          note={view.facts}
+          more={
+            view.guarded &&
+            !restarting && <WarnNote text={t("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")} />
+          }
+        >
+          <Btn disabled={busy} onClick={() => void restart()}>
+            {t("重启…")}
+          </Btn>
+        </Line>
+        <Line
+          title={view.autostart_title}
+          note={view.autostart_text}
+          more={
+            (view.autostart_error || view.autostart_warn) && (
+              <>
+                {view.autostart_error && <span>{view.autostart_error}</span>}
+                {view.autostart_warn && <WarnNote text={view.autostart_warn} />}
+              </>
+            )
+          }
+        >
+          <Switch
+            small
+            on={view.autostart_on}
+            label={view.autostart_title}
+            disabled={busy || !view.autostart_usable}
+            onChange={(on) =>
+              void attempt(async () => {
+                setStatus(await call("autostart.set", { enabled: on }));
+              })
+            }
+          />
+        </Line>
+        {view.logon && (
+          <Line
+            title={t("Windows 密码")}
+            note={`${t("无人登录时，常驻进程用此密码读取凭据管理器（例如 Antigravity CLI 的登录）。由任务计划程序保存。")}\n${t("在该主机上的 Kuai 中设置。")}`}
+            more={view.logon_warn && <WarnNote text={view.logon_warn} />}
+          >
+            <State line={view.logon} />
+          </Line>
         )}
         {view.awake !== undefined && (
-          <div class="mset-col g6">
-            <div class="mset-row">
-              <span class="mset-main">
-                <b>{t("AI 工作时阻止系统睡眠")}</b>
-                <small>{t("屏幕照常关闭。")}</small>
-              </span>
-              <Switch
-                on={view.awake}
-                label={t("AI 工作时阻止系统睡眠")}
-                disabled={busy}
-                onChange={(on) => void apply(JSON.parse(host.set_awake(on))).then((ok) => ok && recheck(1000))}
-              />
-            </div>
-            {view.awake_state && <State line={view.awake_state} dot />}
-          </div>
+          <Line title={t("AI 工作时阻止系统睡眠")} note={t("屏幕照常关闭。")} more={view.awake_state && <State line={view.awake_state} />}>
+            <Switch
+              small
+              on={view.awake}
+              label={t("AI 工作时阻止系统睡眠")}
+              disabled={busy}
+              onChange={(on) => void apply(JSON.parse(host.set_awake(on))).then((ok) => ok && recheck(1000))}
+            />
+          </Line>
         )}
         {view.sleep !== undefined && (
-          <div class="mset-row">
-            <span class="mset-main">
-              <b>{t("休眠闲置的 AI 会话")}</b>
-              <small>{t("结束程序以释放内存，可随时恢复。")}</small>
-            </span>
-            <Popup
-              button={(open, toggle) => (
-                <button class={`btn sm sel ${open ? "on" : ""}`} disabled={busy || !view.sleep} onClick={toggle}>
-                  <span class="tx">{view.sleep_text}</span>
-                  <Icon name="down" />
-                </button>
-              )}
-            >
-              {(close) => (
-                <>
-                  {view.sleep_choices.map(([minutes, text]) => (
-                    <Item
-                      key={minutes}
-                      text={text}
-                      on={minutes === view.sleep_after}
-                      onClick={() => {
-                        close();
-                        void apply(JSON.parse(host.set_sleep(true, minutes)));
-                      }}
-                    />
-                  ))}
-                </>
-              )}
-            </Popup>
-            <Switch on={view.sleep} label={t("休眠闲置的 AI 会话")} disabled={busy} onChange={(on) => void apply(JSON.parse(host.set_sleep(on, 0)))} />
-          </div>
+          <Line title={t("休眠闲置的 AI 会话")} note={t("结束程序以释放内存，可随时恢复。")}>
+            <Drop
+              text={view.sleep_text}
+              disabled={busy || !view.sleep}
+              items={() => view.sleep_choices.map(([minutes, text]) => ({ text, on: minutes === view.sleep_after, run: () => void apply(JSON.parse(host.set_sleep(true, minutes))) }))}
+            />
+            <Switch small on={view.sleep} label={t("休眠闲置的 AI 会话")} disabled={busy} onChange={(on) => void apply(JSON.parse(host.set_sleep(on, 0)))} />
+          </Line>
         )}
         {view.proxy && (
-          <div class="mset-col">
-            <span class="mset-main">
-              <b>{t("代理|标题")}</b>
-              <small>{t("终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。")}</small>
-            </span>
+          <Line below title={t("代理|标题")} note={t("终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。")}>
             <div class="mdae-proxy">
               <input
-                class="field fsm"
+                class="field"
                 placeholder={tf("例如 {example}", { example: "http://127.0.0.1:7890" })}
                 value={typed}
                 disabled={busy}
@@ -263,31 +237,22 @@ export function DaemonSection() {
                 onInput={(event) => setProxy(event.currentTarget.value)}
                 onKeyDown={(event) => event.key === "Enter" && !event.isComposing && void saveProxy()}
               />
-              <button class={`btn sm ${proxyChanged ? "pri" : ""}`} disabled={busy || !proxyChanged} onClick={() => void saveProxy()}>
+              <Btn tone={proxyChanged ? "pri" : undefined} disabled={busy || !proxyChanged} onClick={() => void saveProxy()}>
                 {t("保存")}
-              </button>
-              {proxyBad ? (
-                <span class="mset-state bad">{proxyBad}</span>
-              ) : (
-                !proxyChanged &&
-                view.proxy.state && (
-                  <State line={view.proxy.state}>
-                    {view.proxy.waiting > 0 && <span class="mut"> · {tf("{n} 个会话等待中", { n: view.proxy.waiting })}</span>}
-                  </State>
-                )
+              </Btn>
+              {proxyState && <span class="mdae-ps">{proxyState}</span>}
+              {saved && (
+                <Check
+                  label={t("OpenCode 也经此代理（以 --standalone 启动）")}
+                  on={view.proxy.opencode_standalone}
+                  onChange={(on) => void (!busy && apply(JSON.parse(host.set_opencode_standalone(on))))}
+                />
               )}
             </div>
-            {saved && (
-              <Check
-                label={t("OpenCode 也经此代理（以 --standalone 启动）")}
-                on={view.proxy.opencode_standalone}
-                onChange={(on) => void (!busy && apply(JSON.parse(host.set_opencode_standalone(on))))}
-              />
-            )}
-          </div>
+          </Line>
         )}
-        <div class="mdae-foot">{t("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。")}</div>
-      </div>
-    </div>
+      </Card>
+      <p class="pf-lead after">{t("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。")}</p>
+    </>,
   );
 }

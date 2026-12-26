@@ -8,7 +8,6 @@
 .plog-r i { flex: none; width: 10px; font-style: normal; cursor: default; }
 .plog-r span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .plog-r.sent i { color: var(--mute); }
-.plog-r.received i { color: var(--mute); }
 .plog-r.stderr i { color: var(--bad); }
 .plog-r.kuai i, .plog-r.kuai span { color: var(--mute); }
 .plog-no { padding: 6px 12px; color: var(--mute); }

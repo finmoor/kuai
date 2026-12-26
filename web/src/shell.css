@@ -222,7 +222,7 @@ html:not(.noside) .hist { margin-left: auto; }
   .ptab { height: 40px; padding: 0 9px; border-radius: 10px; }
   .ptab svg { width: 18px; height: 18px; }
   .tb .ib svg { width: 18px; height: 18px; }
-  .ptabs.admin { flex: 0 1 auto; }
+  .ptabs.admin { flex: none; }
   .ptabs.admin .pl { display: none; }
   .tb .ax { width: 28px; }
   .load { height: 40px; border-radius: 10px; }
@@ -253,7 +253,13 @@ html:not(.noside) .hist { margin-left: auto; }
   .foot .ib.pri svg { width: 20px; height: 20px; }
   .pop.p-now { position: fixed; top: 54px; right: 8px; }
 }
-@media (max-width: 520px) { .hist { display: none; } }
+@media (max-width: 520px) {
+  .hist { display: none; }
+  /* 「管理此主机」开着时地方不够：各页挨近些，占用在它的概览里看 */
+  .tb:has(.admin) .ptab { padding: 0 6px; }
+  .tb .ax { width: 24px; margin-left: 0; }
+  .tb:has(.admin) .popbox:has(> .load) { display: none; }
+}
 /* 触屏没有悬停：长按出菜单 */
 @media (hover: none) {
   .sr:hover .cell { display: inline-flex; }

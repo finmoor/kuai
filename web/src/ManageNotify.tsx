@@ -3,12 +3,14 @@
 import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { notify_build, notify_draft, notify_toggled, notify_view } from "./core/fr_web";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { Cell, CreateButton } from "./lay";
 import { FormRow, PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
-import { call, generation, link, narrow } from "./state";
-import { autofocus, Cancel, Check, confirm, Dialog, fail, reason, useChanged } from "./ui";
+import { Btn, List, ListRow, Nothing, PrefPage, Words } from "./prefs";
+import { call, generation, link } from "./state";
+import { SyncButton, withAlso } from "./sync";
+import { autofocus, Cancel, Check, confirm, Dialog, fail, menu, reason, Switch, useChanged, type MenuEntry } from "./ui";
 import "./manageNotify.css";
 
 /** `notify.list` 回的；内容只有核心认得，原样传。 */
@@ -83,7 +85,7 @@ async function test(id: string): Promise<void> {
 async function remove(row: Row): Promise<void> {
   const ok = await confirm({
     title: t("删除通知渠道？"),
-    body: tf("将删除「{name}」及其设置，此操作无法撤销。", { name: row.name }),
+    body: withAlso(`not:${row.id}`, tf("将删除「{name}」及其设置，此操作无法撤销。", { name: row.name })),
     action: t("删除"),
     danger: true,
   });
@@ -220,6 +222,43 @@ function EditDialog(props: { board: Board; id: string; onClose: () => void }) {
   );
 }
 
+/** 一个渠道：名称，下面是种类和收哪些；中间写测试通知发成没有、没发出去的原因；右边是测试、开关、「⋯」。 */
+function NotifyRow(props: { row: Row; now: Board; off: boolean; onEdit: () => void }) {
+  const { row, off } = props;
+  const good = sent.value === row.id;
+  // 平常的不写状态
+  const said = good ? t("测试通知已发送") : [row.tone === "ok" || row.tone === "" ? "" : row.state, row.note].filter(Boolean).join(" · ");
+  const items = (): MenuEntry[] => [
+    ...(row.usable ? [{ text: t("编辑…"), run: props.onEdit }, { sep: true } as MenuEntry] : []),
+    { text: t("删除…"), danger: true, run: () => void remove(row) },
+  ];
+  const toggle = () => {
+    const wanted = JSON.parse(notify_toggled(JSON.stringify(props.now), row.id)) as object | null;
+    if (wanted) void run("notify.set", wanted);
+  };
+  return (
+    <ListRow class="ntf-row">
+      <Words title={row.name} small={[row.channel, row.kinds].filter(Boolean).join(" · ")} />
+      {said && (
+        <Cell class="plg-said" tone={!good && (row.tone === "bad" || row.tone === "warn") ? row.tone : undefined}>
+          <span>{said}</span>
+        </Cell>
+      )}
+      {row.usable && (
+        <>
+          <Btn disabled={off} onClick={() => void test(row.id)}>
+            {t("测试")}
+          </Btn>
+          <Switch small on={row.enabled} label={row.name} disabled={off} onChange={toggle} />
+        </>
+      )}
+      <button class="ib plg-ib" title={t("更多")} disabled={off} onClick={(event) => menu(event.currentTarget, items(), { end: true, min: 130 })}>
+        <Icon name="more" />
+      </button>
+    </ListRow>
+  );
+}
+
 export function NotifySection() {
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再读一遍（可能刚有一条没发出去，别处可能改过）
@@ -230,81 +269,21 @@ export function NotifySection() {
   const now = board.value;
   const off = busy.value || !live;
   const rows = now?.now ? (JSON.parse(notify_view(JSON.stringify(now.now))) as Row[]) : [];
+  const side = (
+    <>
+      <SyncButton of="notify" />
+      <CreateButton text={t("添加通知渠道…")} disabled={off || !now?.now} onClick={() => setEditing("")} />
+    </>
+  );
   return (
-    <div class="pg mpg mprog">
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("通知")}
-        <small class="ai-node plg-sub">{t("此主机将通知发送到以下渠道，Kuai 未打开时也发送。")}</small>
-        <span class="sp" />
-        <button class="btn sm" disabled={off || !now?.now} onClick={() => setEditing("")}>
-          <Icon name="plus" />
-          {t("添加通知渠道…")}
-        </button>
-      </h2>
-      <div class="tbl2 aitbl plgtbl ntftbl">
-        <div class="trw h">
-          <span class="plc-name">{t("名称")}</span>
-          <span class="ntc-kinds">{t("通知类型")}</span>
-          <span class="plc-st">{t("状态")}</span>
-          <span class="plc-act" />
-        </div>
-        {!now && <div class="ai-msg">{live ? t("正在读取…") : t("主机未连接")}</div>}
-        {now?.error && <div class="ai-msg">{now.error}</div>}
-        {now?.now && rows.length === 0 && <div class="ai-msg">{t("暂无通知渠道")}</div>}
-        {rows.map((row) => {
-          const note = sent.value === row.id ? t("测试通知已发送") : row.note;
-          return (
-            <div key={row.id} class="trw">
-              <span class="plc-name">
-                <span class="plg-name">
-                  <b title={row.name}>{row.name}</b>
-                </span>
-                <small class="ntc-ch" title={row.channel}>
-                  {row.channel}
-                </small>
-              </span>
-              <span class="ntc-kinds" title={row.kinds}>
-                {row.kinds}
-              </span>
-              <span class="plc-st">
-                <span class={`plg-chip ${row.tone}`}>{row.state}</span>
-                {note && (
-                  <small class="plg-note" title={note}>
-                    {note}
-                  </small>
-                )}
-              </span>
-              <span class="plc-act">
-                {row.usable && (
-                  <>
-                    <button class="btn sm ghost" disabled={off} onClick={() => void test(row.id)}>
-                      {t("测试")}
-                    </button>
-                    <button class="btn sm ghost" disabled={off} onClick={() => setEditing(row.id)}>
-                      {t("编辑")}
-                    </button>
-                    <button
-                      class="btn sm ghost"
-                      disabled={off}
-                      onClick={() => {
-                        const wanted = JSON.parse(notify_toggled(JSON.stringify(now?.now), row.id)) as object | null;
-                        if (wanted) void run("notify.set", wanted);
-                      }}
-                    >
-                      {row.enabled ? t("停用") : t("启用")}
-                    </button>
-                  </>
-                )}
-                <button class="btn sm ghost" disabled={off} onClick={() => void remove(row)}>
-                  {t("删除")}
-                </button>
-              </span>
-            </div>
-          );
-        })}
-      </div>
+    <PrefPage title={t("通知")} note={t("此主机将通知发送到以下渠道，Kuai 未打开时也发送。")} side={side} back="/manage" wide>
+      <List>
+        {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
+        {now?.error && <Nothing>{now.error}</Nothing>}
+        {now?.now && rows.length === 0 && <Nothing>{t("暂无通知渠道")}</Nothing>}
+        {now?.now && rows.map((row) => <NotifyRow key={row.id} row={row} now={now.now!} off={off} onEdit={() => setEditing(row.id)} />)}
+      </List>
       {editing !== null && now?.now && <EditDialog board={now.now} id={editing} onClose={() => setEditing(null)} />}
-    </div>
+    </PrefPage>
   );
 }

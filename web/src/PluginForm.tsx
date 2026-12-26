@@ -10,6 +10,7 @@ import { Icon } from "./icons";
 import { viewTabs } from "./pluginOpen";
 import { SecretPick } from "./SecretPick";
 import { call, machine } from "./state";
+import { syncShared, useSync } from "./sync";
 import { menu, reason, Switch } from "./ui";
 
 /** 清单里声明的一个字段；内容只有核心认得，原样传。 */
@@ -64,6 +65,8 @@ export interface FormCell {
   source?: boolean;
   /** 能写几行 */
   multiline?: boolean;
+  /** 各台分别填写的：开着同步的，名字后面写「仅此主机」 */
+  local?: boolean;
 }
 
 /** 字段和存着的值列成各格；`set` 是已经填了的密码类。 */
@@ -91,6 +94,8 @@ export function FormRow(props: {
   hint?: string;
   error?: string;
   aside?: ComponentChildren;
+  /** 各台分别填写的 */
+  own?: boolean;
   children: ComponentChildren;
 }) {
   return (
@@ -98,6 +103,7 @@ export function FormRow(props: {
       <span class="pfm-l">
         {props.label}
         {props.required && <i>*</i>}
+        {props.own && <small>{t("仅此主机")}</small>}
       </span>
       <div class="pfm-c">
         {props.children}
@@ -131,6 +137,7 @@ export function SecretRow(props: {
   /** 清掉以后格子里写的；不写的是空的 */
   gone?: string;
   refs: boolean;
+  own?: boolean;
   where?: Where;
   /** 存着的点「显示」时怎么读；不写的只看得到这次填的 */
   read?: () => Promise<string>;
@@ -211,7 +218,7 @@ export function SecretRow(props: {
     </>
   );
   return (
-    <FormRow label={cell.label} required={cell.required} hint={cell.hint} error={props.error ?? (unread || undefined)} aside={aside}>
+    <FormRow label={cell.label} required={cell.required} own={props.own} hint={cell.hint} error={props.error ?? (unread || undefined)} aside={aside}>
       {ref ? (
         <button type="button" class="field pfm-ref" title={`${source} · ${ref.name}`} disabled={sources.length === 0} onClick={pick}>
           <Icon name="keyRound" />
@@ -549,6 +556,9 @@ export function PluginForm(props: {
   onSeen?: (id: string, text: string) => void;
 }) {
   const { cells, typed, source, page } = props;
+  useSync();
+  // 在别的主机上的不知道它同步着没有
+  const apart = !props.where && cells.some((cell) => cell.local) && syncShared("plugins");
   const [open, setOpen] = useState(false);
   const errors = props.errors ?? {};
   const more = cells.filter((cell) => cell.advanced);
@@ -573,6 +583,7 @@ export function PluginForm(props: {
           value={value}
           error={errors[cell.id]}
           refs={Boolean(props.refs)}
+          own={apart && cell.local}
           where={props.where}
           read={read && (() => read(cell.id))}
           onSeen={onSeen && ((text) => onSeen(cell.id, text))}
@@ -614,7 +625,7 @@ export function PluginForm(props: {
         return found.options ?? [];
       });
     return (
-      <FormRow key={cell.id} label={cell.label} required={cell.required} hint={under ? "" : cell.hint} error={under ? "" : errors[cell.id]}>
+      <FormRow key={cell.id} label={cell.label} required={cell.required} own={apart && cell.local} hint={under ? "" : cell.hint} error={under ? "" : errors[cell.id]}>
         <Control cell={cell} value={value} page={page} ask={ask} onChange={change} />
       </FormRow>
     );

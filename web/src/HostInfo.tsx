@@ -5,11 +5,11 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { computed, signal } from "@preact/signals";
 import { system_hosts, system_view } from "./core/fr_web";
 import type { Conn, Stream } from "./conn";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { can, connection, generation, go, hostName, link, narrow, quietOn, via } from "./state";
+import { can, connection, generation, go, hostName, link, quietOn, via } from "./state";
 import { Bar as LoadBar } from "./marks";
+import { Lead, PrefPage } from "./prefs";
 import { Popup } from "./ui";
 import "./host.css";
 
@@ -322,14 +322,9 @@ export function OverviewSection() {
   // 分区名长短不一：各条从同一处开始
   const label = Math.min(120, Math.max(40, Math.max(0, ...(info?.disks ?? []).map((one) => one.name.length)) * 8));
   return (
-    <div class="pg mpg" ref={page}>
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("概览")}
-        {live && <small>{info ? info.system.join(" · ") : t("正在读取…")}</small>}
-      </h2>
+    <PrefPage title={t("概览")} note={live ? (info ? info.system.join(" · ") : t("正在读取…")) : undefined} back="/manage" wide box={page}>
       {!live ? (
-        <div class="mset-plain">{t("主机未连接")}</div>
+        <Lead>{t("主机未连接")}</Lead>
       ) : (
         <div class="hi-tiles">
           <Tile
@@ -399,7 +394,7 @@ export function OverviewSection() {
           </Tile>
         </div>
       )}
-    </div>
+    </PrefPage>
   );
 }
 

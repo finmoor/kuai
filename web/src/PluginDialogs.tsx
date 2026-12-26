@@ -10,6 +10,7 @@ import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
 import { viewTabs } from "./pluginOpen";
 import { plugins, pluginsRaw, runPlugin, updatePlugin, type Confirm, type PluginRow } from "./plugins";
 import { call } from "./state";
+import { useSync, withAlso } from "./sync";
 import { confirm, Dialog, reason } from "./ui";
 
 type Kind = "enable" | "settings" | "copy" | "log" | "remove";
@@ -137,13 +138,14 @@ function useUsing(name: string, text: (using: string) => string): string {
 /** 卸载前的确认：删什么；它存过数据的多一个勾选项（默认不删）。回车不算。 */
 function RemoveDialog(props: { name: string; ask: NonNullable<PluginRow["remove"]>; onClose: () => void }) {
   const { ask } = props;
+  useSync();
   const [data, setData] = useState(false);
   const closes = useUsing(props.name, plugin_using_text);
   return (
     <Dialog title={ask.title} onClose={props.onClose} width={460}>
       <p class="dbody">
         {closes}
-        {ask.body}
+        {pluginRow(props.name)?.travels ? withAlso(`plg:${props.name}`, ask.body) : ask.body}
       </p>
       {ask.data && (
         <label class="plg-data">

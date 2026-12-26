@@ -17,16 +17,17 @@ import {
   type SiteLine,
 } from "./forge";
 import { nameOf } from "./gitState";
-import { Back } from "./Head";
-import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { Cell, CreateButton } from "./lay";
 import { pluginRow } from "./PluginDialogs";
 import { formCells, FormRow, formSubmit, PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
 import { forgePlugin, loadListing } from "./pluginListing";
 import { introUrl } from "./PluginStore";
 import { loadPlugins } from "./plugins";
-import { generation, go, link, narrow } from "./state";
-import { autofocus, Cancel, confirm, Dialog, menu, reason, useChanged } from "./ui";
+import { Btn, Drop, List, ListRow, Nothing, PrefPage, RefreshButton } from "./prefs";
+import { generation, go, link } from "./state";
+import { SyncButton, useSync, withAlso } from "./sync";
+import { autofocus, Cancel, confirm, Dialog, reason, useChanged } from "./ui";
 import "./forge.css";
 
 /** 正填着的：哪种平台，各种平台的几格（换来换去都在）。 */
@@ -102,6 +103,7 @@ function OnlyWeb(props: { kind?: ForgeKind; onLeave: () => void }) {
 /** 添加一个、改一个。 */
 function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => void }) {
   const { open, close } = props;
+  useSync();
   const fresh = open.kind === "add";
   useEffect(() => void loadListing(false), []);
   const [host, setHost] = useState(open.host);
@@ -129,7 +131,7 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
   const remove = async () => {
     const ok = await confirm({
       title: t("删除托管平台？"),
-      body: tf("将删除 {host} 的设置和令牌，此操作无法撤销。", { host: open.host }),
+      body: withAlso(`frg:${open.host}`, tf("将删除 {host} 的设置和令牌，此操作无法撤销。", { host: open.host })),
       action: t("删除"),
       danger: true,
     });
@@ -159,18 +161,11 @@ function SiteForm(props: { open: SiteDialog; close: (forge: string | null) => vo
             </FormRow>
           )}
           <FormRow label={t("平台")}>
-            <button
-              type="button"
-              class="btn pickb"
-              aria-label={t("平台")}
-              onClick={(event) => {
-                const items = form.kinds.map((one) => ({ text: one.name, on: one.key === form.key, run: () => form.pick(one.key) }));
-                menu(event.currentTarget, items);
-              }}
-            >
-              <span class="tx">{form.kind?.name}</span>
-              <Icon name="down" />
-            </button>
+            <Drop
+              label={t("平台")}
+              text={form.kind?.name}
+              items={() => form.kinds.map((one) => ({ text: one.name, on: one.key === form.key, run: () => form.pick(one.key) }))}
+            />
           </FormRow>
         </div>
         {form.form}
@@ -261,39 +256,37 @@ export function ForgeDialogs() {
   return open.kind === "ask" ? <AskForge key={open.host} open={open} close={close} /> : <SiteForm key={open.host} open={open} close={close} />;
 }
 
-function Row(props: { site: SiteLine; off: boolean; plugin: ReturnType<typeof pluginFor> }) {
+/** 一个主机名：哪种平台，哪几个仓库用到它（悬停看目录），能不能用。 */
+function SiteRow(props: { site: SiteLine; off: boolean; plugin: ReturnType<typeof pluginFor> }) {
   const { site, off, plugin } = props;
-  const names = site.repos.map(nameOf).join(t("、"));
+  const small = [site.name, site.repos.map(nameOf).join(t("、"))].filter(Boolean).join(" · ");
   const edit = () => void openSite("edit", site.host);
   return (
-    <div class="trw">
-      <span class="px-f1" title={site.host}>
-        {site.host}
+    <ListRow class="px-site">
+      <span class="ly-words">
+        <b>{site.host}</b>
+        <small title={site.repos.join("\n") || small}>{small}</small>
       </span>
-      <span class="px-f2">{site.name}</span>
-      <span class="px-f3 mut" title={site.repos.join("\n")}>
-        {names}
-      </span>
-      <span class={`px-f4 ${site.tone}`} title={site.tip}>
-        {site.state}
-      </span>
-      <span class="px-f5">
+      <Cell tone={site.tone === "warn" || site.tone === "bad" ? site.tone : undefined}>
+        <span title={site.tip || undefined}>{site.state}</span>
+      </Cell>
+      <span class="px-acts">
         {site.button ? (
-          <button class="btn sm" disabled={off} onClick={() => (site.fix === "plugins" ? go("/manage/plugins") : edit())}>
+          <Btn disabled={off} onClick={() => (site.fix === "plugins" ? go("/manage/plugins") : edit())}>
             {site.button}
-          </button>
+          </Btn>
         ) : (
           plugin && (
-            <button class="btn sm" disabled={off} onClick={() => go(plugin.url)}>
+            <Btn disabled={off} onClick={() => go(plugin.url)}>
               {plugin.had ? t("管理插件") : t("安装插件…")}
-            </button>
+            </Btn>
           )
         )}
-        <button class="ib sm" title={t("编辑")} disabled={off} onClick={edit}>
-          <Icon name="pen" />
-        </button>
+        <Btn disabled={off} onClick={edit}>
+          {t("编辑…")}
+        </Btn>
       </span>
-    </div>
+    </ListRow>
   );
 }
 
@@ -311,33 +304,21 @@ export function ForgesSection() {
   const rows = now?.now ? siteLines(now.now) : [];
   const kindOf = (all: ForgeBoard, host: string) =>
     all.kinds.find((one) => one.key === all.sites.find((site) => site.host === host)?.forge);
+  const side = (
+    <>
+      <SyncButton of="forges" />
+      <RefreshButton busy={checking.value} disabled={off || checking.value} onClick={() => void loadForges(true)} />
+      <CreateButton text={t("添加…")} disabled={off || !now?.now} onClick={() => void openSite("add")} />
+    </>
+  );
   return (
-    <div class="pg mpg">
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("托管平台")}
-        <span class="sp" />
-        <button class="ib sm" title={t("刷新")} disabled={off || checking.value} onClick={() => void loadForges(true)}>
-          {checking.value ? <i class="spin sm" /> : <Icon name="refresh" />}
-        </button>
-        <button class="btn sm" disabled={off || !now?.now} onClick={() => void openSite("add")}>
-          <Icon name="plus" />
-          {t("添加…")}
-        </button>
-      </h2>
-      <div class="tbl2 aitbl px-ftbl">
-        <div class="trw h">
-          <span class="px-f1">{t("网址")}</span>
-          <span class="px-f2">{t("平台")}</span>
-          <span class="px-f3">{t("仓库")}</span>
-          <span class="px-f4">{t("状态")}</span>
-          <span class="px-f5" />
-        </div>
-        {!now && <div class="ai-msg">{live ? t("正在读取…") : t("主机未连接")}</div>}
-        {now?.error && <div class="ai-msg">{now.error}</div>}
-        {now?.now && rows.length === 0 && <div class="ai-msg">{t("暂无托管平台")}</div>}
-        {now?.now && rows.map((site) => <Row key={site.host} site={site} off={off} plugin={pluginFor(kindOf(now.now!, site.host))} />)}
-      </div>
-    </div>
+    <PrefPage title={t("托管平台")} side={side} back="/manage" wide>
+      <List>
+        {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
+        {now?.error && <Nothing>{now.error}</Nothing>}
+        {now?.now && rows.length === 0 && <Nothing>{t("暂无托管平台")}</Nothing>}
+        {now?.now && rows.map((site) => <SiteRow key={site.host} site={site} off={off} plugin={pluginFor(kindOf(now.now!, site.host))} />)}
+      </List>
+    </PrefPage>
   );
 }

@@ -2,10 +2,10 @@
 // 主机换了整页重开，不用按主机分。
 import { effect, signal, untracked } from "@preact/signals";
 import { plugins_view } from "./core/fr_web";
-import { Icon } from "./icons";
+import { Drop } from "./prefs";
 import type { FormField, FormValues } from "./PluginForm";
 import { call, can, go, link, pluginsTurn } from "./state";
-import { fail, menu, reason } from "./ui";
+import { fail, reason } from "./ui";
 
 /** 启用前的确认框（同核心 `plugins::Confirm`）。 */
 export interface Confirm {
@@ -26,8 +26,12 @@ export interface PluginRow {
   newer: string;
   /** 「设置」对话框；没有设置的是空的 */
   settings: { title: string; fields: FormField[]; values: FormValues; set: string[]; lacks: boolean } | null;
+  /** 做什么 */
+  about: string;
   /** 能「复制到…」 */
   copy: boolean;
+  /** 会跟着同步到别的主机 */
+  travels: boolean;
   program: string;
   groups: string;
   state: string;
@@ -37,7 +41,7 @@ export interface PluginRow {
   /** 点名称打开介绍 */
   intro: boolean;
   /** 「启用」「重新确认」；没有 `confirm` 的点了就启用 */
-  enable?: { label: string; primary: boolean; confirm?: Confirm };
+  enable?: { label: string; primary: boolean; confirm?: Confirm } | null;
   disable: boolean;
   update: boolean;
   /** 卸载前的确认；`data` 是「同时删除它保存的数据」那一项的字，空的不出 */
@@ -171,27 +175,20 @@ export async function runPlugin(method: string, params: object): Promise<void> {
 /** 提供方的下拉（同电脑版的下拉按钮）：选了就让主机改；`group` 空着是整家。 */
 export function Pick(props: { program: string; group: string; choice: Choice }) {
   const { choice } = props;
-  const label = choice.options.find((one) => one.value === choice.picked)?.label ?? "";
   return (
-    <button
-      class="btn sm pickb"
-      disabled={pluginsBusy.value}
-      onClick={(event) => {
-        // 行本身点了是展开
-        event.stopPropagation();
-        menu(
-          event.currentTarget,
+    <span onClick={(event) => event.stopPropagation()}>
+      <Drop
+        text={choice.options.find((one) => one.value === choice.picked)?.label ?? ""}
+        disabled={pluginsBusy.value}
+        min={160}
+        items={() =>
           choice.options.map((one) => ({
             text: one.label,
             on: one.value === choice.picked,
             run: () => void runPlugin("plugin.pick", { program: props.program, group: props.group, plugin: one.value }),
-          })),
-          { min: 160 },
-        );
-      }}
-    >
-      <span class="tx">{label}</span>
-      <Icon name="down" />
-    </button>
+          }))
+        }
+      />
+    </span>
   );
 }

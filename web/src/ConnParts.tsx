@@ -179,7 +179,7 @@ export function DiagnoseDialog(props: {
           {checks.map((check) => (
             <div key={check.name} class={`cdg-row ${check.state}`}>
               <span class="cdg-ic">
-                <Icon name={STEP_ICON[check.state]} />
+                {check.state === "wait" ? <i class="spin sm" /> : <Icon name={STEP_ICON[check.state]} />}
               </span>
               <span class="cdg-name">{check.name}</span>
               <span class="cdg-text">

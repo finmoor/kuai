@@ -1,10 +1,11 @@
 // 仓库的工作树设置（同电脑版 fr-app/src/worktree_page.rs）：新工作树放哪、准备命令、复制的文件、会话结束后
 // 怎么处理，下面列出此仓库的工作树。设置存在主机上，此仓库的会话共用。
 import { useEffect, useState } from "preact/hooks";
-import { Back } from "./Head";
 import { gitUrl, nameOf } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { Cell } from "./lay";
+import { Btn, Card, Line, List, ListRow, PrefPage, Section, Words } from "./prefs";
 import { call, core, generation, go, handshake, link, tick } from "./state";
 import { attempt } from "./ui";
 
@@ -111,21 +112,18 @@ export function WorktreePage(props: { repo: string }) {
   const enter = (event: KeyboardEvent) => event.key === "Enter" && !event.isComposing && void save();
   const off = !live || Boolean(tooOld);
   return (
-    <div class="pg mpg mwt">
-      <h2>
-        <Back to="/manage/repos" />
-        {tf("{name} · 工作树", { name: nameOf(repo) })}
-        <small class="mwt-note" title={repo}>
-          {tf("{path} · 保存在此主机，此仓库的会话共用", { path: repo })}
-        </small>
-      </h2>
-      <div class="mwt-form">
-        <div class="mwt-row">
-          <span class="lb">
-            <b>{t("新工作树的位置")}</b>
-          </span>
+    <PrefPage
+      title={tf("{name} · 工作树", { name: nameOf(repo) })}
+      note={tf("{path} · 保存在此主机，此仓库的会话共用", { path: repo })}
+      onBack={() => go("/manage/repos")}
+      wide
+      class="mwt"
+    >
+      <Card>
+        <Line title={t("新工作树的位置")}>
           <input
-            class="field fsm"
+            class="field"
+            aria-label={t("新工作树的位置")}
             disabled={!live}
             spellcheck={false}
             autocomplete="off"
@@ -134,14 +132,11 @@ export function WorktreePage(props: { repo: string }) {
             onInput={(event) => setDir(event.currentTarget.value)}
             onKeyDown={enter}
           />
-        </div>
-        <div class="mwt-row">
-          <span class="lb">
-            <b>{t("准备命令")}</b>
-            <small>{t("创建工作树后运行")}</small>
-          </span>
+        </Line>
+        <Line title={t("准备命令")} note={t("创建工作树后运行")}>
           <input
-            class="field fsm"
+            class="field"
+            aria-label={t("准备命令")}
             disabled={!live}
             spellcheck={false}
             autocomplete="off"
@@ -150,15 +145,12 @@ export function WorktreePage(props: { repo: string }) {
             onInput={(event) => setPrep(event.currentTarget.value)}
             onKeyDown={enter}
           />
-        </div>
-        <div class="mwt-row">
-          <span class="lb">
-            <b>{t("复制的文件")}</b>
-            <small>{t("从原目录复制被忽略的文件，每行一个模式")}</small>
-          </span>
+        </Line>
+        <Line title={t("复制的文件")} note={t("从原目录复制被忽略的文件，每行一个模式")}>
           {/* 3 到 8 行，跟着内容长高（同电脑版 auto_grow） */}
           <textarea
             class="field"
+            aria-label={t("复制的文件")}
             rows={Math.min(8, Math.max(3, copy.split("\n").length))}
             disabled={!live}
             spellcheck={false}
@@ -166,64 +158,43 @@ export function WorktreePage(props: { repo: string }) {
             value={copy}
             onInput={(event) => setCopy(event.currentTarget.value)}
           />
-        </div>
-        <div class="mwt-row">
-          <span class="lb">
-            <b>{t("会话结束后")}</b>
-          </span>
-          <span class="mwt-seg">
+        </Line>
+        <Line title={t("会话结束后")}>
+          <span class="seg">
             {afters.map(([value, text]) => (
-              <button key={value} class={saved.after === value ? "on" : ""} disabled={off} onClick={() => void save(value)}>
+              <button key={value} class={saved.after === value ? "on" : ""} aria-pressed={saved.after === value} disabled={off} onClick={() => void save(value)}>
                 {text}
               </button>
             ))}
           </span>
-        </div>
-        <div class="mwt-foot">
-          <button class={`btn sm ${changed ? "pri" : ""}`} disabled={off || !changed} onClick={() => void save()}>
-            {t("保存")}
-          </button>
-        </div>
+        </Line>
+      </Card>
+      <div class="mwt-save">
+        <Btn tone={changed ? "pri" : undefined} disabled={off || !changed} onClick={() => void save()}>
+          {t("保存")}
+        </Btn>
       </div>
-      <h3 class="mwt-h">{t("此仓库的工作树")}</h3>
-      {error ? (
-        <div class="mwt-err">
-          <span>{error}</span>
-          <button class="btn sm" onClick={() => setRound((n) => n + 1)}>
-            {t("重新读取")}
-          </button>
-        </div>
-      ) : (
-        rows && (
-          <div class="tbl2 mwt-tbl">
-            <div class="trw h">
-              <span class="wt-br">{t("分支")}</span>
-              <span class="wt-dir">{t("目录")}</span>
-              <span class="wt-st">{t("状态")}</span>
-              <span class="wt-act" />
-            </div>
-            {rows.map((row) => (
-              <div key={row.path} class="trw">
-                <span class="wt-br">
-                  <Icon name="branch" />
-                  <span class="tx">{row.branch}</span>
-                </span>
-                <span class="wt-dir" title={row.path}>
-                  {row.path}
-                </span>
-                <span class={`wt-st ${row.tone}`}>{row.state}</span>
-                <span class="wt-act">
-                  {row.open && (
-                    <button class="btn xs" onClick={() => go(gitUrl(row.open))}>
-                      {t("打开")}
-                    </button>
-                  )}
-                </span>
-              </div>
-            ))}
+      <Section title={t("此仓库的工作树")}>
+        {error ? (
+          <div class="mwt-err">
+            <span>{error}</span>
+            <Btn onClick={() => setRound((n) => n + 1)}>{t("重新读取")}</Btn>
           </div>
-        )
-      )}
-    </div>
+        ) : (
+          rows && (
+            <List>
+              {rows.map((row) => (
+                <ListRow key={row.path}>
+                  <Icon name="gitBranch" />
+                  <Words title={row.branch} small={row.path} />
+                  {row.state && <Cell tone={row.tone === "warn" ? "warn" : undefined}>{row.state}</Cell>}
+                  {row.open && <Btn onClick={() => go(gitUrl(row.open))}>{t("打开")}</Btn>}
+                </ListRow>
+              ))}
+            </List>
+          )
+        )}
+      </Section>
+    </PrefPage>
   );
 }

@@ -1,4 +1,4 @@
-// 「插件」页的插件库和介绍（照原型 plugin-store.html、plugin-sources.html）。一行一行、按钮、介绍画成什么由核心算
+// 「插件」页的插件库和介绍（同电脑版 fr-app/src/plugins_page/store.rs）。一行一行、按钮、介绍画成什么由核心算
 // （`fr_front::store`），有哪些由主机去各个插件源取（pluginListing.ts）。
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
@@ -6,14 +6,16 @@ import { Markdown } from "./ChatRows";
 import { plugin_intro, plugin_store } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
+import { FilterField, PickChip, Strip } from "./lay";
 import { installAsked, PluginMenuButton } from "./ManagePlugins";
 import { ViewIcon } from "./PluginBlocks";
 import { pluginDialog, pluginRow, updateAsked } from "./PluginDialogs";
 import { here, listing, loadListing, NONE, reading } from "./pluginListing";
 import { openSources } from "./PluginSources";
+import { Aside, Btn, Drop, Lead, List, ListRow, Nothing, PrefPage, RefreshButton } from "./prefs";
 import { installPlugin, plugins, pluginsBusy, pluginsRaw, works } from "./plugins";
 import { call, can, generation, go, link, narrow } from "./state";
-import { menu, reason } from "./ui";
+import { reason } from "./ui";
 
 /** 右边那一格（同公用层 `StoreAct`）；没更新成那一行的按钮也是它：重试、去看各个插件源。 */
 interface StoreAct {
@@ -99,7 +101,7 @@ function ActCell(props: { name: string; source: string; act: StoreAct; big?: boo
   if (act.act) {
     return (
       <button
-        class={`btn ${big ? "" : "sm"} ${act.primary ? "pri" : ""}`}
+        class={`btn ${big ? "h32" : "h24"} ${act.primary ? "pri" : ""}`}
         disabled={link.value.phase !== "live" || pluginsBusy.value}
         onClick={(event) => {
           event.stopPropagation();
@@ -113,32 +115,8 @@ function ActCell(props: { name: string; source: string; act: StoreAct; big?: boo
   return (
     <span class={`pls-no ${act.tone}`} title={act.tip || undefined}>
       {act.tone === "busy" && <i class="spin sm" />}
-      {act.tone === "ok" && <Icon name="check" />}
       {act.label}
     </span>
-  );
-}
-
-/** 插件库的页头右边：什么时候的，刷新，插件源。 */
-export function StoreTools() {
-  const live = link.value.phase === "live";
-  const view = listing.value ? draw() : null;
-  return (
-    <>
-      {view?.fetched && <small class="pls-when">{view.fetched}</small>}
-      <button class="ib sm" title={view?.fetched ? `${t("刷新")}\n${view.fetched}` : t("刷新")} aria-label={t("刷新")} disabled={!live || reading.value} onClick={() => void loadListing(true)}>
-        {reading.value && listing.value ? <i class="spin sm" /> : <Icon name="rotate" />}
-      </button>
-      {narrow.value ? (
-        <button class="ib sm" title={t("插件源…")} aria-label={t("插件源…")} disabled={!live} onClick={openSources}>
-          <Icon name="folderGit" />
-        </button>
-      ) : (
-        <button class="btn sm" disabled={!live} onClick={openSources}>
-          {t("插件源…")}
-        </button>
-      )}
-    </>
   );
 }
 
@@ -146,21 +124,62 @@ function draw(): StoreView {
   return JSON.parse(plugin_store(listing.value || NONE, pluginsRaw.value || NONE, JSON.stringify(works.value), here(), query.value, tag.value, from.value)) as StoreView;
 }
 
-/** 只看一个插件源里的。 */
-function SourcePick(props: { view: StoreView }) {
-  const { sources, source } = props.view;
-  if (sources.length === 0) return null;
-  const items = sources.map((one) => ({
-    text: one.label,
-    on: one.id === source,
-    trail: one.id ? String(one.count) : "",
-    run: () => (from.value = one.id),
-  }));
+/** 目录是什么时候取的，写在页头。 */
+export function storeWhen(): string | undefined {
+  return listing.value ? draw().fetched : undefined;
+}
+
+/** 插件库的页头右边：刷新，插件源。 */
+export function StoreTools() {
+  const live = link.value.phase === "live";
   return (
-    <button class="btn sm pickb pls-pick" title={t("插件源")} onClick={(event) => menu(event.currentTarget, items, { end: true, min: 200 })}>
-      <span class="tx">{sources.find((one) => one.id === source)?.label}</span>
-      <Icon name="down" />
-    </button>
+    <>
+      <RefreshButton busy={reading.value && listing.value !== ""} disabled={!live || reading.value} onClick={() => void loadListing(true)} />
+      {narrow.value ? (
+        <button class="ib" title={t("插件源…")} disabled={!live} onClick={openSources}>
+          <Icon name="folderGit" />
+        </button>
+      ) : (
+        <Aside disabled={!live} onClick={openSources}>
+          {t("插件源…")}
+        </Aside>
+      )}
+    </>
+  );
+}
+
+/** 分栏那一行后面接的：搜索，只看一个插件源里的（只有一个源时没有）。 */
+export function StoreBar() {
+  if (!listing.value) return null;
+  const { failed, waiting, sources, source } = draw();
+  if (failed || waiting) return null;
+  return (
+    <>
+      <FilterField search class="pls-find" value={query.value} placeholder={t("搜索插件")} onInput={(text) => (query.value = text)} onKeyDown={(event) => {
+        if (event.key !== "Escape" || !query.value) return;
+        event.stopPropagation();
+        query.value = "";
+      }} />
+      {sources.length > 0 && (
+        <span class="pls-from1">
+          <Drop
+            label={t("插件源")}
+            text={sources.find((one) => one.id === source)?.label}
+            min={200}
+            items={() => sources.map((one) => ({ text: one.label, on: one.id === source, trail: one.id ? String(one.count) : "", run: () => (from.value = one.id) }))}
+          />
+        </span>
+      )}
+    </>
+  );
+}
+
+/** 一块小牌：状态、「常驻」、来自哪个插件源。 */
+function Chip(props: { text: string; tone?: string; title?: string; from?: boolean }) {
+  return (
+    <span class={`plg-chip ${props.tone ?? ""} ${props.from ? "from" : ""}`} title={props.title}>
+      {props.text}
+    </span>
   );
 }
 
@@ -171,7 +190,7 @@ export function StoreList() {
   const ready = listing.value !== "";
   // 看完介绍回来停在原处
   useLayoutEffect(() => {
-    const page = top.current?.closest<HTMLElement>(".pg");
+    const page = top.current?.closest<HTMLElement>(".pf-scroll");
     if (!page || !ready) return;
     page.scrollTop = scrolled;
     return () => {
@@ -180,27 +199,27 @@ export function StoreList() {
   }, [ready]);
   // 重连、启用停用以后，按钮跟着变
   void plugins.value;
-  if (!ready) {
+  const view = ready ? draw() : null;
+  if (!view || view.waiting) {
     return (
-      <div class="tbl2 aitbl pls-tbl" ref={top}>
-        <div class="ai-msg">{live ? t("正在读取…") : t("主机未连接")}</div>
+      <div ref={top}>
+        <Lead>{live ? t("正在读取…") : t("主机未连接")}</Lead>
       </div>
     );
   }
-  const view = draw();
   if (view.failed) {
     return (
-      <div class="snohost pls-fail" ref={top}>
-        <Icon name="cloudOff" class="big" />
+      <div class="pls-fail" ref={top}>
+        <Icon name="cloudOff" />
         <b>{t("无法加载插件库")}</b>
         <p>{view.failed}</p>
-        <div class="sbtns">
-          <button class="btn sm pri" disabled={!live || reading.value} onClick={() => void loadListing(true)}>
+        <div>
+          <Btn tone="pri" disabled={!live || reading.value} onClick={() => void loadListing(true)}>
             {reading.value ? t("正在读取…") : t("重试")}
-          </button>
-          <button class="btn sm" disabled={!live} onClick={() => void installAsked()}>
+          </Btn>
+          <Btn disabled={!live} onClick={() => void installAsked()}>
             {t("从目录或 git 地址安装…")}
-          </button>
+          </Btn>
         </div>
       </div>
     );
@@ -209,90 +228,46 @@ export function StoreList() {
     <div ref={top}>
       {view.stale && (
         <div class="pls-warn">
-          <Icon name="triangleAlert" />
-          <span>{view.stale}</span>
-          <button
-            class="btn sm"
-            disabled={!live || (reading.value && view.stale_act.act !== "sources")}
-            onClick={() => (view.stale_act.act === "sources" ? openSources() : void loadListing(true))}
-          >
-            {view.stale_act.label}
-          </button>
+          <Strip icon="triangleAlert" tone="warn">
+            <span>{view.stale}</span>
+            <Btn
+              disabled={!live || (reading.value && view.stale_act.act !== "sources")}
+              onClick={() => (view.stale_act.act === "sources" ? openSources() : void loadListing(true))}
+            >
+              {view.stale_act.label}
+            </Btn>
+          </Strip>
         </div>
       )}
-      <div class="pls-top">
-        <label class="pls-find">
-          <Icon name="search" />
-          <input
-            placeholder={t("搜索插件")}
-            value={query.value}
-            onInput={(event) => (query.value = event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape" || !query.value) return;
-              event.stopPropagation();
-              query.value = "";
-            }}
-          />
-          {query.value && (
-            <button type="button" class="ib" title={t("清除")} aria-label={t("清除")} onClick={() => (query.value = "")}>
-              <Icon name="x" />
-            </button>
-          )}
-        </label>
-        <div class="pls-tags">
-          {view.tags.map((one) => (
-            <button key={one.id} class={`te-chip ${tag.value === one.id ? "on" : ""}`} aria-pressed={tag.value === one.id} onClick={() => (tag.value = one.id)}>
-              {one.label}
-              <i>{one.count}</i>
-            </button>
-          ))}
-        </div>
-        <SourcePick view={view} />
+      <div class="pls-tags">
+        {view.tags.map((one) => (
+          <PickChip key={one.id} text={one.label} count={one.count} on={tag.value === one.id} onClick={() => (tag.value = one.id)} />
+        ))}
       </div>
-      <div class="tbl2 aitbl pls-tbl">
-        {view.waiting ? <div class="ai-msg">{t("正在读取…")}</div> : view.empty && <div class="ai-msg">{view.empty}</div>}
-        {view.rows.map((row) => {
-          const open = () => go(introUrl("store", row.name, row.source));
-          return (
-            <div
-              key={`${row.source} ${row.name}`}
-              class="trw pls-r"
-              role="button"
-              tabIndex={0}
-              onClick={open}
-              onKeyDown={(event) => {
-                if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
-                event.preventDefault();
-                open();
-              }}
-            >
-              <span class="pls-ic">
-                <ViewIcon name={row.icon} />
+      <List>
+        {view.empty && <Nothing>{view.empty}</Nothing>}
+        {view.rows.map((row) => (
+          <ListRow key={`${row.source} ${row.name}`} class="plg" onClick={() => go(introUrl("store", row.name, row.source))}>
+            <span class="plg-ic">
+              <ViewIcon name={row.icon} />
+            </span>
+            <span class="ly-words">
+              <span class="plg-n">
+                <b>
+                  <button>{row.name}</button>
+                </b>
+                <i>{row.version}</i>
+                {row.from && <Chip from text={row.from} title={row.source} />}
               </span>
-              <span class="pls-m">
-                <span class="pls-n">
-                  <b>{row.name}</b>
-                  <code>{row.version}</code>
-                  {row.from && (
-                    <span class="plg-chip pls-from" title={row.source}>
-                      {row.from}
-                    </span>
-                  )}
-                </span>
-                <small class={row.failed ? "bad" : ""} title={row.about}>
-                  {row.about}
-                </small>
-              </span>
-              <span class="pls-k" title={row.kinds}>
-                {row.kinds}
-              </span>
-              <span class="pls-a">
-                <ActCell name={row.name} source={row.source} act={row.act} />
-              </span>
-            </div>
-          );
-        })}
-      </div>
+              <small class={row.failed ? "bad" : ""}>{row.about}</small>
+            </span>
+            <span class="pls-k">{row.kinds}</span>
+            <span class="pls-a">
+              <ActCell name={row.name} source={row.source} act={row.act} />
+            </span>
+          </ListRow>
+        ))}
+      </List>
     </div>
   );
 }
@@ -334,50 +309,43 @@ export function PluginIntro(props: { name: string; source: string; from: "store"
   }, [key, live, generation.value]);
   const got = intros.value[key];
   const view = got?.raw ? drawn(got.raw) : bare;
-  const back = props.from === "store" ? "/manage/plugins/store" : "/manage/plugins";
-  const top = (
-    <button class="btn sm ghost pls-back" onClick={() => go(back)}>
-      <Icon name="arrowL" />
-      {props.from === "store" ? t("插件库") : t("已安装")}
-    </button>
+  const head = (
+    <div class="pls-back">
+      <button class="btn ghost h24" onClick={() => go(props.from === "store" ? "/manage/plugins/store" : "/manage/plugins")}>
+        <Icon name="arrowL" />
+        {props.from === "store" ? t("插件库") : t("已安装")}
+      </button>
+    </div>
   );
   if (!view) {
     // 目录、装着的都还没读到
     const waits = !listing.value || !pluginsRaw.value || reading.value;
     return (
-      <>
-        {top}
-        <div class="tbl2 aitbl pls-tbl">
-          <div class="ai-msg">{!live ? t("主机未连接") : waits ? t("正在读取…") : tf("插件库中没有「{name}」", { name })}</div>
-        </div>
-      </>
+      <PrefPage head={head} wide>
+        <Lead>{!live ? t("主机未连接") : waits ? t("正在读取…") : tf("插件库中没有「{name}」", { name })}</Lead>
+      </PrefPage>
     );
   }
   return (
-    <>
-      {top}
+    <PrefPage head={head} wide>
       <div class="pls-ih">
-        <span class="pls-ic big">
+        <span class="pls-tile">
           <ViewIcon name={view.icon} />
         </span>
         <div class="pls-it">
-          <div class="pls-n">
+          <div class="plg-n">
             <b>{view.name}</b>
-            <code>{view.version}</code>
-            {view.resident && <span class="plg-chip">{view.resident}</span>}
-            {view.from && (
-              <span class="plg-chip pls-from" title={view.from_tip}>
-                {view.from}
-              </span>
-            )}
-            {view.state && <span class={`plg-chip ${view.tone}`}>{view.state}</span>}
+            <i>{view.version}</i>
+            {view.resident && <Chip text={view.resident} />}
+            {view.from && <Chip from text={view.from} title={view.from_tip} />}
+            {view.state && <Chip text={view.state} tone={view.tone} />}
           </div>
           <p>{view.about}</p>
         </div>
         <div class="pls-ia">
           <ActCell name={name} source={view.source} act={view.act} big />
           {row?.settings && (
-            <button class="btn" disabled={!live || pluginsBusy.value} onClick={() => pluginDialog("settings", name)}>
+            <button class="btn h32" disabled={!live || pluginsBusy.value} onClick={() => pluginDialog("settings", name)}>
               {t("设置")}
             </button>
           )}
@@ -385,21 +353,21 @@ export function PluginIntro(props: { name: string; source: string; from: "store"
         </div>
       </div>
       {view.trouble && (
-        <div class="pls-warn bad">
-          <Icon name="triangleAlert" />
-          <span>{view.trouble}</span>
+        <div class="pls-warn in">
+          <Strip icon="triangleAlert" tone="bad">
+            <span>{view.trouble}</span>
+          </Strip>
         </div>
       )}
       {view.wrong.length > 0 && (
-        <div class="pls-warn">
-          <Icon name="triangleAlert" />
-          <span>
-            {view.wrong.map((line) => (
-              <span key={line} class="pls-w">
-                {line}
-              </span>
-            ))}
-          </span>
+        <div class="pls-warn in">
+          <Strip icon="triangleAlert" tone="warn">
+            <span>
+              {view.wrong.map((line) => (
+                <div key={line}>{line}</div>
+              ))}
+            </span>
+          </Strip>
         </div>
       )}
       <div class="pls-ib">
@@ -465,6 +433,6 @@ export function PluginIntro(props: { name: string; source: string; from: "store"
           )}
         </aside>
       </div>
-    </>
+    </PrefPage>
   );
 }

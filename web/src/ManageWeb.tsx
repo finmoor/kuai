@@ -2,10 +2,11 @@
 // 跑在这上面：关掉会断开这一页，先问；改了端口且是从旧端口直接打开的就跳到新端口（Cookie 不分端口）。
 import { useEffect, useRef, useState } from "preact/hooks";
 import { qr, web_port_typed, web_view } from "./core/fr_web";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { call, generation, handshake, link, narrow, via } from "./state";
+import { Strip } from "./lay";
+import { Aside, Btn, Card, Lead, Line, List, ListRow, Nothing, PrefPage, Section, Words } from "./prefs";
+import { call, generation, handshake, link, via } from "./state";
 import { confirm, copyText, Dialog, fail, reason, Switch } from "./ui";
 
 interface BrowserRow {
@@ -122,15 +123,9 @@ export function WebSection() {
   }, [can, generation.value]);
   // 读到之前、没连着、读不到：同电脑版只写一行
   const plain = (text: string) => (
-    <div class="pg mpg mweb">
-      {narrow.value && (
-        <h2>
-          <Back to="/manage" />
-          {t("网页")}
-        </h2>
-      )}
-      <div class="mset-plain">{text}</div>
-    </div>
+    <PrefPage title={t("网页")} back="/manage">
+      <Lead>{text}</Lead>
+    </PrefPage>
   );
   if (!can) return plain(t("主机未连接"));
   if (!status) return plain(t("正在读取…"));
@@ -232,52 +227,43 @@ export function WebSection() {
     load();
   };
   const enter = (event: KeyboardEvent, commit: () => void) => event.key === "Enter" && !event.isComposing && commit();
+  const side = (
+    <Aside
+      disabled={!running || !reachable}
+      title={running && !reachable ? t("仅监听 127.0.0.1，从其他电脑访问须经 SSH 转发或反向代理。") : undefined}
+      onClick={openBrowser}
+    >
+      {t("在浏览器中打开")}
+    </Aside>
+  );
   return (
-    <div class="pg mpg mweb">
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("网页")}
-        <span class="sp" />
-        <button
-          class="btn sm"
-          disabled={!running || !reachable}
-          title={running && !reachable ? t("仅监听 127.0.0.1，从其他电脑访问须经 SSH 转发或反向代理。") : undefined}
-          onClick={openBrowser}
-        >
-          <Icon name="ext" />
-          {t("在浏览器中打开")}
-        </button>
-      </h2>
-      <div class="mweb-settings">
-        <div class="mset">
-          <div class="mset-row">
-            <span class="mset-main">
-              <b>{t("网页访问")}</b>
-              <small>{view.enabled_text}</small>
-            </span>
-            <Switch on={view.enabled} label={t("网页访问")} disabled={busy} onChange={(on) => void toggle(on)} />
-          </div>
-          <div class="mset-row stack">
-            <span class="mset-main">
-              <b>{t("地址")}</b>
-              <small class={view.address_bad ? "warn" : ""}>{view.address_note}</small>
-            </span>
+    <PrefPage title={t("网页")} side={side} back="/manage">
+      {view.missing && (
+        <div class="pls-warn">
+          <Strip icon="triangleAlert" tone="warn">
+            <span>{t("此版本未包含网页。")}</span>
+          </Strip>
+        </div>
+      )}
+      <Section>
+        <Card>
+          <Line title={t("网页访问")} note={view.enabled_text}>
+            <Switch small on={view.enabled} label={t("网页访问")} disabled={busy} onChange={(on) => void toggle(on)} />
+          </Line>
+          <Line title={t("地址")} note={view.address_note} tone={view.address_bad ? "warn" : undefined}>
             {view.address && (
               <span class="mweb-addr">
                 {view.address}
-                <button class="ib sm" title={t("复制")} onClick={() => copy(view.address)}>
+                <button class="ib" title={t("复制")} onClick={() => copy(view.address)}>
                   <Icon name="copy" />
                 </button>
               </span>
             )}
-          </div>
-          <div class="mset-row">
-            <span class="mset-main">
-              <b>{t("端口")}</b>
-              <small class={view.port_bad ? "warn" : ""}>{view.port_note}</small>
-            </span>
+          </Line>
+          <Line title={t("端口")} note={view.port_note} tone={view.port_bad ? "warn" : undefined}>
             <input
               class="field mweb-port"
+              aria-label={t("端口")}
               inputMode="numeric"
               autocomplete="off"
               value={port ?? String(view.port)}
@@ -286,14 +272,11 @@ export function WebSection() {
               onBlur={() => void commitPort()}
               onKeyDown={(event) => enter(event, () => void commitPort())}
             />
-          </div>
-          <div class="mset-row stack">
-            <span class="mset-main">
-              <b>{t("外部地址")}</b>
-              <small>{t("经反向代理访问时填写。")}</small>
-            </span>
+          </Line>
+          <Line title={t("外部地址")} note={t("经反向代理访问时填写。")}>
             <input
               class="field mweb-origin"
+              aria-label={t("外部地址")}
               placeholder={t("例如 https://kuai.example.com")}
               autocomplete="off"
               spellcheck={false}
@@ -303,35 +286,29 @@ export function WebSection() {
               onBlur={commitOrigin}
               onKeyDown={(event) => enter(event, commitOrigin)}
             />
-          </div>
-        </div>
-        {view.missing && <div class="mweb-missing">{t("此版本未包含网页。")}</div>}
-      </div>
-      <h3 class="mweb-h">
-        {t("已登录的浏览器")}
-        <span class="sp" />
-        <button class="btn sm" disabled={!view.enabled} onClick={newCode}>
-          <Icon name="keyRound" />
-          {t("生成登录码…")}
-        </button>
-      </h3>
-      <div class="mset">
-        {view.browsers.length === 0 && <div class="mweb-empty">{t("暂无已登录的浏览器")}</div>}
-        {view.browsers.map((row) => (
-          <div key={row.id} class="mset-row">
-            <span class="mset-main">
-              <b class="mweb-name" title={row.name}>
-                {row.name}
-              </b>
-              <small>{row.line}</small>
-            </span>
-            <button class="ib sm" title={t("移除")} onClick={() => void revoke(row)}>
-              <Icon name="trash" />
-            </button>
-          </div>
-        ))}
-      </div>
+          </Line>
+        </Card>
+      </Section>
+      <Section
+        title={t("已登录的浏览器")}
+        side={
+          <Btn disabled={!view.enabled} onClick={newCode}>
+            {t("生成登录码…")}
+          </Btn>
+        }
+      >
+        <List>
+          {view.browsers.length === 0 && <Nothing>{t("暂无已登录的浏览器")}</Nothing>}
+          {view.browsers.map((row) => (
+            <ListRow key={row.id} class="mweb-row">
+              <Icon name="globe" />
+              <Words title={row.name} small={row.line} />
+              <Btn onClick={() => void revoke(row)}>{t("移除")}</Btn>
+            </ListRow>
+          ))}
+        </List>
+      </Section>
       {code && <CodeDialog code={code} share={Boolean(view.origin)} onClose={() => setCode(null)} />}
-    </div>
+    </PrefPage>
   );
 }

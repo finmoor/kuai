@@ -23,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::board::Board;
 
-/// 预设的图标怎么画：`logo` 是程序的标志（实心），不然是线条图标。`color`：`#rrggbb`（标志的颜色）、
-/// `hue<n>`（自己挑的第几种颜色）、`fg`（黑白的标志用文字的颜色）、空的（线条图标用次要文字的颜色）。
+/// 预设的图标怎么画：`logo` 是程序的标志（实心），不然是线条图标。`color`：自己挑的第几种颜色（`hue<n>`），没挑的空着，
+/// 用次要文字的颜色。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct IconView {
     pub name: String,
@@ -33,18 +33,10 @@ pub struct IconView {
 }
 
 pub fn icon_view(icon: &str, hue: Option<usize>) -> IconView {
-    let program = Program::all().find(|program| program.logo == Some(icon));
-    let logo = program.is_some();
-    let color = match (hue, program.and_then(|program| program.hue)) {
-        (Some(hue), _) => format!("hue{}", hue % 6),
-        (None, Some(hex)) => format!("#{hex:06x}"),
-        (None, None) if logo => "fg".to_string(),
-        (None, None) => String::new(),
-    };
     IconView {
         name: icon.to_string(),
-        logo,
-        color,
+        logo: Program::all().any(|program| program.logo == Some(icon)),
+        color: hue.map_or_else(String::new, |hue| format!("hue{}", hue % 6)),
     }
 }
 

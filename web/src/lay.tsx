@@ -47,6 +47,16 @@ export function FilterField(props: {
   );
 }
 
+/** 筛选用的一块小牌：选中的有底，后面跟个数。 */
+export function PickChip(props: { text: string; count?: number; on: boolean; onClick: () => void }) {
+  return (
+    <button class={`ly-pick ${props.on ? "on" : ""}`} aria-pressed={props.on} onClick={props.onClick}>
+      {props.text}
+      {props.count !== undefined && <span>{props.count}</span>}
+    </button>
+  );
+}
+
 /** 占一页的页头：标题，后面一句小字，右边一排按钮（主按钮在最右）。`onBack` 是标题前的返回。 */
 export function PageHead(props: { title: string; note?: string; onBack?: () => void; children?: ComponentChildren }) {
   return (

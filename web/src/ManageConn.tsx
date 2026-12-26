@@ -20,13 +20,13 @@ import {
   form_cleared,
   server_way,
 } from "./core/fr_web";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { AdvancedHead, FormLine, FormNote, SwitchLine } from "./lay";
+import { AdvancedHead, FormCard, FormLine, FormNote, PageHead, SwitchLine } from "./lay";
 import { losable } from "./leave";
 import { refOf, SecretRow, type SecretRef } from "./PluginForm";
 import { introUrl } from "./PluginStore";
+import { Btn, Lead, PrefPage } from "./prefs";
 import { JumpPick } from "./RemoteParts";
 import { SourceSettings } from "./RemoteSource";
 import type { ServerWay } from "./ServerList";
@@ -37,6 +37,7 @@ import {
   connection,
   core,
   failure,
+  go,
   handshake,
   held,
   learnName,
@@ -599,41 +600,24 @@ export function ConnSection() {
       opened?.close();
     };
   }, [round]);
-  const head = narrow.value && (
-    <h2>
-      <Back to="/manage" />
-      {t("连接")}
-    </h2>
+  const plain = (body: ComponentChildren) => (
+    <PrefPage title={t("连接")} back="/manage" wide>
+      {body}
+    </PrefPage>
   );
   if (error)
-    return (
-      <div class="pg mpg mconn">
-        {head}
-        <p class="cfail">
-          {error}
-          <button class="btn sm" onClick={() => setRound((n) => n + 1)}>
-            {t("重试")}
-          </button>
-        </p>
-      </div>
+    return plain(
+      <>
+        <p class="pf-lead bad">{error}</p>
+        <Btn onClick={() => setRound((n) => n + 1)}>{t("重试")}</Btn>
+      </>,
     );
-  if (!owner || !store)
-    return (
-      <div class="pg mpg mconn">
-        {head}
-        <p class="cmut">{t("正在读取…")}</p>
-      </div>
-    );
+  if (!owner || !store) return plain(<Lead>{t("正在读取…")}</Lead>);
   const text = JSON.stringify(store);
   const way = JSON.parse(server_way(text, owner.hello.machine, id)) as ServerWay | null;
   const server = serverOf(store, id);
   if (!way || !server)
-    return (
-      <div class="pg mpg mconn">
-        {head}
-        <p class="cmut">{tf("未找到主机 {id}", { id })}</p>
-      </div>
-    );
+    return plain(<Lead>{tf("未找到主机 {id}", { id })}</Lead>);
   // 改了名字的，标题跟着变
   const onStore = (store: unknown) => {
     learnName(store);
@@ -672,7 +656,6 @@ export function ConnSection() {
       }),
     ),
   ) as Card;
-  const mark = card.mark === "spin" ? <span class="cspin" /> : <i class={`cdot ${card.mark}`} />;
   const at = { owner, store, id, onStore };
   // 登录设置变了，名单所在的那台已经断开了旧的连接：马上连，不等重试
   const onSaved = (saved: Saved) => saved.reconnect && reconnect();
@@ -680,80 +663,61 @@ export function ConnSection() {
   const onMend = (page: "store" | "installed", plugin: string) =>
     location.assign(`${parent ? `/h/${encodeURIComponent(parent)}` : ""}${introUrl(page, plugin)}`);
   const kept = (made: string, name: string) => switchHost(parent ? `${parent}>${made}` : made, name);
+  const { notice } = card;
   return (
-    <div class="pg mpg mconn">
-      {head}
-      <div class="cgrid">
-        {way.source ? (
-          <ListedHost {...at} name={String(server.name || server.destination)} way={way} onSource={() => setSource(true)} onKept={kept} />
-        ) : way.missing ? (
-          <LackHost {...at} way={way} onMend={onMend} />
-        ) : way.id ? (
-          <ReachFormView key={id} {...at} way={way.id} chain={via} onSaved={onSaved} />
-        ) : (
-          <ConnFormView key={id} {...at} onSaved={onSaved} />
-        )}
-        <div class="ccardw">
-          <div class="ccard">
-            <div class="ccard-h">
-              {mark}
-              <b>{card.title}</b>
-            </div>
+    <div class="ly-form">
+      <PageHead title={t("连接")} onBack={narrow.value ? () => go("/manage") : undefined} />
+      <div class="ly-fscroll">
+        <div class="ly-fbody">
+          <div class="ly-fields">
+            {way.source ? (
+              <ListedHost {...at} name={String(server.name || server.destination)} way={way} onSource={() => setSource(true)} onKept={kept} />
+            ) : way.missing ? (
+              <LackHost {...at} way={way} onMend={onMend} />
+            ) : way.id ? (
+              <ReachFormView key={id} {...at} way={way.id} chain={via} onSaved={onSaved} />
+            ) : (
+              <ConnFormView key={id} {...at} onSaved={onSaved} />
+            )}
+          </div>
+          <FormCard>
+            <h4 class={`ly-chead ccard-h ${card.mark}`}>
+              {card.mark === "spin" && <i class="spin sm" />}
+              <span>{card.title}</span>
+            </h4>
             {card.detail && <div class="ccard-d">{card.detail}</div>}
-            {card.notice && (
-              <div class={`cnotice ${card.notice.warning ? "warn" : "bad"}`}>
-                <div class="cnt">{card.notice.text}</div>
-                {card.notice.command && (
-                  <div class="ccmd">
-                    <code>{card.notice.command}</code>
-                    <button class="btn xs" onClick={() => copy(card.notice!.command!)}>
-                      <Icon name="copy" />
-                      {t("复制命令")}
-                    </button>
+            {notice && (
+              <>
+                <div class={notice.warning ? "cnt warn" : "cnt"}>{notice.text}</div>
+                {notice.command && <code class="ccmd">{notice.command}</code>}
+                {(notice.command || notice.diagnose) && (
+                  <div class="ccard-b">
+                    {notice.command && <Btn onClick={() => copy(notice.command!)}>{t("复制命令")}</Btn>}
+                    {notice.diagnose && <Btn onClick={() => setDiagnose(true)}>{t("诊断…")}</Btn>}
                   </div>
                 )}
-                {card.notice.diagnose && (
-                  <div>
-                    <button class="btn xs" onClick={() => setDiagnose(true)}>
-                      <Icon name="stethoscope" />
-                      {t("诊断…")}
-                    </button>
-                  </div>
-                )}
-              </div>
+              </>
             )}
             <div class="ccard-b">
               {card.enable && (
-                <button class="btn sm pri" onClick={() => void disable(card.enable![0], false)}>
+                <Btn tone="pri" onClick={() => void disable(card.enable![0], false)}>
                   {card.enable[1]}
-                </button>
+                </Btn>
               )}
               {card.connect && (
-                <button class="btn sm pri" onClick={() => reconnect()}>
-                  <Icon name="plug" />
+                <Btn tone="pri" onClick={() => reconnect()}>
                   {t("连接")}
-                </button>
+                </Btn>
               )}
-              {card.reconnect && (
-                <button class="btn sm" onClick={() => reconnect(true)}>
-                  {t("重新连接")}
-                </button>
-              )}
-              {card.diagnose && (
-                <button class="btn sm" onClick={() => setDiagnose(true)}>
-                  {t("诊断…")}
-                </button>
-              )}
+              {card.reconnect && <Btn onClick={() => reconnect(true)}>{t("重新连接")}</Btn>}
+              {card.diagnose && <Btn onClick={() => setDiagnose(true)}>{t("诊断…")}</Btn>}
               {card.disable && (
-                <>
-                  <span class="sp" />
-                  <button class="btn sm ghost" onClick={() => void disable(id, true)}>
-                    {t("停用")}
-                  </button>
-                </>
+                <Btn ghost onClick={() => void disable(id, true)}>
+                  {t("停用")}
+                </Btn>
               )}
             </div>
-          </div>
+          </FormCard>
         </div>
       </div>
       {diagnose && (

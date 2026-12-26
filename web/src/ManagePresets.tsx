@@ -4,14 +4,16 @@ import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { preset_home_choices, preset_home_ok, preset_lift, preset_suggest, skill_rows } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
-import { Back } from "./Head";
 import { Icon, Logo } from "./icons";
 import { lang, t, tf, tk } from "./i18n";
+import { Cell, Strip } from "./lay";
 import { PluginForm, sourceOf, typedOf, type FormCell } from "./PluginForm";
+import { Btn, Card, Drop, Lead, Line, List, ListRow, Nothing, PrefPage, Section } from "./prefs";
 import { focusWrong, pickRunner, runnerErrors, runnerItems, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
-import { call, can, core, generation, go, handshake, hostName, link, narrow, otherHosts, reconnect, storeOf, tick } from "./state";
+import { call, can, core, generation, go, handshake, hostName, link, otherHosts, reconnect, storeOf, tick } from "./state";
+import { SyncButton, syncShared, useSync, withAlso } from "./sync";
 import { Lacking, Mark, type Filling } from "./taskParts";
-import { attempt, autofocus, Cancel, Dialog, menu, Popup, reason, say, Switch, useChanged } from "./ui";
+import { attempt, autofocus, Cancel, confirm, Dialog, menu, Popup, reason, say, Switch, useChanged } from "./ui";
 
 export interface IconView {
   name: string;
@@ -69,11 +71,11 @@ interface FormView {
   runner: RunnerLook;
 }
 
-/** 预设的图标：程序的标志用它的颜色，自己挑的颜色用第几种，线条图标用次要文字的颜色。 */
+/** 预设的图标：挑了颜色的用挑的，没挑的用次要文字的颜色。 */
 export function PresetIcon(props: { icon: IconView; class?: string }) {
   const { color } = props.icon;
   return (
-    <span class={`picon ${color.startsWith("hue") ? `p${color}` : "pmut"} ${props.class ?? ""}`}>
+    <span class={`picon ${color ? `p${color}` : "pmut"} ${props.class ?? ""}`}>
       <Logo name={props.icon.name} />
     </span>
   );
@@ -131,9 +133,16 @@ export function dragImage(event: DragEvent, name: string): void {
   window.setTimeout(() => ghost.remove(), 0);
 }
 
+/** 删除一个。别的主机上的也跟着删时先确认。 */
+async function remove(row: Row): Promise<void> {
+  const also = withAlso(`pre:${row.id}`);
+  if (also && !(await confirm({ title: tf("删除预设「{name}」？", { name: row.name }), body: also, action: t("删除"), danger: true }))) return;
+  const host = core();
+  if (host) await apply(JSON.parse(host.preset_delete(row.id)));
+}
+
 export function PresetsSection() {
-  void tick.value;
-  void lang.value;
+  useSync();
   const host = core();
   const live = link.value.phase === "live";
   const [editing, setEditing] = useState<Preset | null>(null);
@@ -141,32 +150,23 @@ export function PresetsSection() {
   const [drag, setDrag] = useState<{ from: number; over: number | null } | null>(null);
   // 按下的是行里的按钮、开关：不拖行
   const pressed = useRef<EventTarget | null>(null);
-  const heading = (sub?: string) => (
-    <>
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("预设")}
-      </h2>
-      {sub && <p class="mnote">{sub}</p>}
-    </>
+  const head = (note: string, body: ComponentChildren) => (
+    <PrefPage title={t("预设")} note={note} side={<SyncButton of="presets" />} back="/manage" wide>
+      {body}
+    </PrefPage>
   );
   // 这次还没连上过：只写「主机未连接」（同电脑版）
   if (!host)
-    return (
-      <div class="pg mpg mpre">
-        {heading()}
-        <div class="poff">
-          <span>{t("主机未连接")}</span>
-          <button class="btn sm" onClick={() => reconnect()}>
-            {t("连接")}
-          </button>
-        </div>
-      </div>
+    return head(
+      "",
+      <>
+        <Lead>{t("主机未连接")}</Lead>
+        <Btn onClick={() => reconnect()}>{t("连接")}</Btn>
+      </>,
     );
   const page = JSON.parse(host.presets_page()) as Page;
   const draft = (id: string, copy: boolean) => setEditing(JSON.parse(host.preset_draft(id, copy)) as Preset);
   const others = otherHosts();
-  const defaultRow = page.rows.find((row) => row.id === page.default);
   const drop = (index: number) => {
     if (drag) void apply(JSON.parse(host.preset_move(drag.from, index)));
     setDrag(null);
@@ -177,122 +177,82 @@ export function PresetsSection() {
     if (drag.over !== index) setDrag({ ...drag, over: index });
   };
   const end = page.rows.length;
-  return (
-    <div class="pg mpg mpre">
-      {heading(tf("{name} · {n} 个预设 · 连接此主机的设备共用", { name: hostName(), n: page.rows.length }))}
+  return head(
+    tf("{n} 个预设 · 连接此主机的设备共用", { n: page.rows.length }),
+    <>
       {/* 断开了：照旧列出来、不能改，上面一条说明（同电脑版） */}
       {!live && (
-        <div class="pbanner">
-          <span>{tf("{name} 未连接，无法修改。", { name: hostName() })}</span>
-          <button class="btn sm" onClick={() => reconnect()}>
-            {t("重新连接")}
-          </button>
+        <div class="pre-off">
+          <Strip icon="triangleAlert" tone="warn">
+            <span>{tf("{name} 未连接，无法修改。", { name: hostName() })}</span>
+            <Btn onClick={() => reconnect()}>{t("重新连接")}</Btn>
+          </Strip>
         </div>
       )}
-      <div class="pdef">
-        <span class="lb">
-          <span>{t("默认运行")}</span>
-          <small>{t("「新建会话」页的初始选择。")}</small>
-        </span>
-        <Popup
-          button={(open, toggle) => (
-            <button class={`btn sm pdd ${open ? "on" : ""}`} disabled={!live} onClick={toggle}>
-              <Caret>
-                <span class="tx">{defaultRow?.name ?? t("仅 shell")}</span>
-              </Caret>
-            </button>
-          )}
-        >
-          {(close) => (
-            <>
-              {[{ id: "", name: t("仅 shell") }, ...page.rows].map((row) => (
-                <PickItem
-                  key={row.id}
-                  text={row.name}
-                  on={row.id === page.default}
-                  onClick={() => {
-                    close();
-                    void apply(JSON.parse(host.preset_set_default(row.id)));
-                  }}
-                />
-              ))}
-            </>
-          )}
-        </Popup>
-      </div>
-      <div class="ptbox">
-        <div class="ptrow ph">
-          <span class="pgrip" />
-          <span class="pnm">{t("预设")}</span>
-          <span class="pcmd">{t("命令")}</span>
-          <span class="pcmd">{t("继续上次的对话")}</span>
-          <span class="pshow">{t("显示")}</span>
-          <span class="pact" />
-        </div>
-        {page.rows.map((row, index) => (
-          <div
-            key={row.id}
-            class={`ptrow ${drag?.over === index && drag.from !== index ? "over" : ""}`}
-            draggable={live}
-            onPointerDown={(event) => (pressed.current = event.target)}
-            onDragStart={(event) => {
-              const on = pressed.current;
-              if (on instanceof Element && on.closest("button")) {
-                event.preventDefault();
-                return;
+      <Section>
+        <Card>
+          <Line title={t("默认运行")} note={t("「新建会话」页的初始选择。")}>
+            <Drop
+              text={page.rows.find((row) => row.id === page.default)?.name ?? t("仅 shell")}
+              disabled={!live}
+              items={() =>
+                [{ id: "", name: t("仅 shell") }, ...page.rows].map((row) => ({
+                  text: row.name,
+                  on: row.id === page.default,
+                  run: () => void apply(JSON.parse(host.preset_set_default(row.id))),
+                }))
               }
-              event.dataTransfer?.setData("text/plain", row.id);
-              dragImage(event, row.name);
-              setDrag({ from: index, over: null });
-            }}
-            onDragEnd={() => setDrag(null)}
-            onDragOver={over(index)}
-            onDrop={(event) => {
-              event.preventDefault();
-              drop(index);
-            }}
-          >
-            <span class="pgrip">
-              <Icon name="grip" />
-            </span>
-            <span class="pnm">
-              <span class="l1">
-                <PresetIcon icon={row.icon} />
-                <span class="tx" title={row.name}>
-                  {row.name}
-                </span>
-                {row.builtin && <span class="ptag">{t("内置")}</span>}
+            />
+          </Line>
+        </Card>
+      </Section>
+      <Section title={t("新建终端")}>
+        <List>
+          {page.rows.map((row, index) => (
+            <div
+              key={row.id}
+              class={`pf-row pre-row ${drag?.over === index && drag.from !== index ? "over" : ""}`}
+              draggable={live}
+              onPointerDown={(event) => (pressed.current = event.target)}
+              onDragStart={(event) => {
+                const on = pressed.current;
+                if (on instanceof Element && on.closest("button")) {
+                  event.preventDefault();
+                  return;
+                }
+                event.dataTransfer?.setData("text/plain", row.id);
+                dragImage(event, row.name);
+                setDrag({ from: index, over: null });
+              }}
+              onDragEnd={() => setDrag(null)}
+              onDragOver={over(index)}
+              onDrop={(event) => {
+                event.preventDefault();
+                drop(index);
+              }}
+            >
+              <PresetIcon icon={row.icon} />
+              <span class="ly-words">
+                <b>{row.name}</b>
+                {(row.runs || row.places) && <small>{[row.runs, row.places].filter(Boolean).join(" · ")}</small>}
+                {row.runner && (
+                  <small class="pre-in" title={row.runner.tip}>
+                    <Mark mark={row.runner.mark} />
+                    <span>{row.runner.label || row.runner.name}</span>
+                  </small>
+                )}
               </span>
-              {row.runs && (
-                <small class="l2" title={row.runs}>
-                  {row.runs}
-                </small>
-              )}
-              {row.runner && (
-                <small class="l2 pl2" title={row.runner.tip}>
-                  <Mark mark={row.runner.mark} />
-                  <span>{row.runner.label || row.runner.name}</span>
-                </small>
-              )}
-              {row.places && (
-                <small class="l2" title={row.places}>
-                  {row.places}
-                </small>
-              )}
-            </span>
-            <span class="pcmd mono" title={row.command}>
-              {row.command}
-            </span>
-            {row.resume ? (
-              <span class="pcmd mono" title={row.resume}>
-                {row.resume}
+              {/* 继续上次的对话用的命令：自己写了的写在下面，留空的悬停看照程序表得出的是哪一条 */}
+              <span class="pre-cmd">
+                <span title={!row.resume && row.resume_auto ? `${row.command}\n${t("继续上次的对话")}\n${row.resume_auto}` : row.command}>{row.command}</span>
+                {row.resume && (
+                  <small title={t("继续上次的对话")}>
+                    <Icon name="rotate" />
+                    <span>{row.resume}</span>
+                  </small>
+                )}
               </span>
-            ) : (
-              <span class="pcmd mut" title={row.resume_auto || undefined}>
-                {row.resume_auto ? t("自动") : "—"}
-              </span>
-            )}
-            <span class="pshow">
+              <span class="ly-cell pre-own">{row.builtin && t("内置")}</span>
               <Switch
                 small
                 on={row.shown}
@@ -300,76 +260,64 @@ export function PresetsSection() {
                 disabled={!live}
                 onChange={(on) => void apply(JSON.parse(host.preset_set_shown(row.id, on)))}
               />
-            </span>
-            <span class={`pact ${row.builtin ? "end" : ""}`}>
-              {row.builtin ? (
-                <button class="ib xs" title={t("复制为新预设")} disabled={!live} onClick={() => draft(row.id, true)}>
-                  <Icon name="copy" />
-                </button>
-              ) : (
-                <>
-                  <button class="ib xs" title={t("编辑")} disabled={!live} onClick={() => draft(row.id, false)}>
-                    <Icon name="pen" />
+              <span class="pre-act">
+                {row.builtin ? (
+                  <button class="ib" title={t("复制为新预设")} disabled={!live} onClick={() => draft(row.id, true)}>
+                    <Icon name="copy" />
                   </button>
-                  <button class="ib xs" title={t("删除")} disabled={!live} onClick={() => void apply(JSON.parse(host.preset_delete(row.id)))}>
-                    <Icon name="trash" />
-                  </button>
-                </>
-              )}
-            </span>
-          </div>
-        ))}
-        {/* 按钮这一行（同电脑版，在框里）：拖到这里排到最后 */}
+                ) : (
+                  <>
+                    <button class="ib" title={t("编辑")} disabled={!live} onClick={() => draft(row.id, false)}>
+                      <Icon name="pencil" />
+                    </button>
+                    <button class="ib" title={t("删除")} disabled={!live} onClick={() => void remove(row)}>
+                      <Icon name="trash" />
+                    </button>
+                  </>
+                )}
+              </span>
+            </div>
+          ))}
+        </List>
+        {/* 拖到这一行排到最后 */}
         <div
-          class={`pfoot ${drag?.over === end ? "over" : ""}`}
+          class={`pre-foot ${drag?.over === end ? "over" : ""}`}
           onDragOver={over(end)}
           onDrop={(event) => {
             event.preventDefault();
             drop(end);
           }}
         >
-          <button class="btn sm" disabled={!live} onClick={() => draft("", false)}>
-            <Icon name="plus" />
+          <Btn icon="plus" disabled={!live} onClick={() => draft("", false)}>
             {t("添加预设…")}
-          </button>
-          <Popup
-            align="left"
-            button={(open, toggle) => (
-              <button class={`btn sm ${open ? "on" : ""}`} disabled={!live} onClick={toggle}>
-                <Caret>{t("添加示例")}</Caret>
-              </button>
-            )}
+          </Btn>
+          <button
+            class="btn h24 pf-drop"
+            disabled={!live}
+            onClick={(event) =>
+              menu(event.currentTarget, [
+                ...page.examples.map((name, index) => ({ text: name, run: () => void apply(JSON.parse(host.preset_add_example(index))) })),
+                { sep: true },
+                { text: t("示例显示在提交和文件的右键菜单中。$sha 为提交哈希，$file 为文件路径。"), note: true },
+              ])
+            }
           >
-            {(close) => (
-              <>
-                {page.examples.map((name, index) => (
-                  <button
-                    key={name}
-                    class="mi"
-                    onClick={() => {
-                      close();
-                      void apply(JSON.parse(host.preset_add_example(index)));
-                    }}
-                  >
-                    <span class="mt">{name}</span>
-                  </button>
-                ))}
-                <div class="psep" />
-                <p class="pnote">{t("示例显示在提交和文件的右键菜单中。$sha 为提交哈希，$file 为文件路径。")}</p>
-              </>
-            )}
-          </Popup>
-          <button class="btn sm" disabled={!live || others.length === 0} onClick={() => setCopying(true)}>
-            <Icon name="copy" />
-            {t("从其他主机复制…")}
+            <span class="tx">{t("添加示例")}</span>
+            <Icon name="down" />
           </button>
+          {/* 同步着的不用一台台复制 */}
+          {!syncShared("presets") && (
+            <Btn icon="copy" disabled={!live || others.length === 0} onClick={() => setCopying(true)}>
+              {t("从其他主机复制…")}
+            </Btn>
+          )}
         </div>
-        <p class="ptail">{t("在仓库目录中运行，程序退出后返回 shell。")}</p>
-      </div>
+        <p class="pf-lead after">{t("在仓库目录中运行，程序退出后返回 shell。")}</p>
+      </Section>
       {can("skill") && <SkillCard presets={page.rows} />}
       {editing && <PresetForm draft={editing} onClose={() => setEditing(null)} />}
       {copying && <CopyDialog onClose={() => setCopying(false)} />}
-    </div>
+    </>,
   );
 }
 
@@ -489,8 +437,6 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
   const places = draft.places ?? [];
   const togglePlace = (place: Place, on: boolean) => set({ places: on ? [...places, place] : places.filter((one) => one !== place) });
   const hues: (number | null)[] = [null, 0, 1, 2, 3, 4, 5];
-  // 「默认颜色」那一格：选着的图标自己的颜色
-  const ownColor = view.icons.find((one) => one.name === icon)?.color ?? "";
   const programIcon = view.icons.find((one) => one.name === view.auto_icon);
   const suggestion = found && found.command === command && found.program && !draft.program ? preset_suggest(found.file, found.program, found.home ?? "") : undefined;
   return (
@@ -651,11 +597,7 @@ function PresetForm(props: { draft: Preset; onClose: () => void }) {
                   title={hue === null ? t("默认颜色") : undefined}
                   onClick={() => set({ hue })}
                 >
-                  {hue === null ? (
-                    <i class={ownColor.startsWith("#") ? "" : ownColor === "fg" ? "pfg" : "pmut"} style={ownColor.startsWith("#") ? { color: ownColor } : undefined} />
-                  ) : (
-                    <i class={`phue${hue}`} />
-                  )}
+                  <i class={hue === null ? "pmut" : `phue${hue}`} />
                 </button>
               ))}
             </div>
@@ -913,67 +855,52 @@ function SkillCard(props: { presets: Row[] }) {
   const uninstall = (dir: string) => run(dir, "skill.uninstall", { dir }, tk("卸载技能失败：{err}"));
   const rows = here.list ? (JSON.parse(skill_rows(JSON.stringify(here.list), hello?.home ?? "", hello?.os === "windows")) as SkillRow[]) : null;
   return (
-    <div class={`pskill ${live ? "" : "off"}`}>
-      <div class="pskh">
-        <span class="lb">
-          <b>{t("kuai 技能")}</b>
-          <small>{t("供 AI 程序调用 kuai，随常驻进程更新。")}</small>
-        </span>
-        <button class="btn sm" disabled={!live} onClick={() => setAdding(true)}>
-          <Icon name="plus" />
-          {t("添加目录…")}
-        </button>
-      </div>
-      {!rows && !here.failed && <div class="pskr mut">{t("正在读取…")}</div>}
-      {!rows && here.failed && (
-        <div class="pskr">
-          <span class="pskbad">{tf("无法读取：{err}", { err: here.failed })}</span>
-          <button class="btn sm" disabled={!live || asking} onClick={load}>
-            {t("重试")}
-          </button>
-        </div>
-      )}
-      {rows?.map((row) => {
-        const enabled = live && !busy.includes(row.dir);
-        return (
-          <div key={row.dir || row.who} class="pskr">
-            <span class={`pskdir ${row.dir ? "mono" : "warn"}`} title={row.dir ? row.shown : row.error}>
-              {row.shown}
-            </span>
-            <span class="pskwho" title={row.who}>
-              {row.who}
-            </span>
-            <span class="pskst">
-              {row.state === "installed" && (
-                <>
-                  <span class="ok">
-                    <Icon name="check" />
-                    {t("已安装")}
-                  </span>
-                  <span class="mut">{row.note}</span>
-                  <button class="plink" disabled={!enabled} onClick={() => uninstall(row.dir)}>
+    <div class={live ? "" : "pre-dim"}>
+      <Section
+        title={t("kuai 技能")}
+        side={
+          <Btn disabled={!live} onClick={() => setAdding(true)}>
+            {t("添加目录…")}
+          </Btn>
+        }
+      >
+        <List>
+          {!rows && !here.failed && <Nothing>{t("正在读取…")}</Nothing>}
+          {!rows && here.failed && (
+            <ListRow class="wrap">
+              <span class="pre-bad">{tf("无法读取：{err}", { err: here.failed })}</span>
+              <Btn disabled={!live || asking} onClick={load}>
+                {t("重试")}
+              </Btn>
+            </ListRow>
+          )}
+          {rows?.map((row) => {
+            const enabled = live && !busy.includes(row.dir);
+            const install1 = (text: string) => (
+              <Btn disabled={!enabled} onClick={() => install(row.dir)}>
+                {text}
+              </Btn>
+            );
+            return (
+              <ListRow key={row.dir || row.who} class="pre-skill">
+                <span class="pre-who">{row.who}</span>
+                <span class={`pre-dir ${row.dir ? "mono" : "warn"}`} title={row.dir ? undefined : row.error}>
+                  {row.shown}
+                </span>
+                {row.note && <Cell tone={row.state === "installed" ? undefined : "warn"}>{row.state === "installed" ? `${t("已安装")} · ${row.note}` : row.note}</Cell>}
+                {row.state === "installed" && (
+                  <Btn disabled={!enabled} onClick={() => uninstall(row.dir)}>
                     {t("卸载")}
-                  </button>
-                </>
-              )}
-              {row.state === "outdated" && (
-                <>
-                  <span class="warn">{row.note}</span>
-                  <button class="btn sm" disabled={!enabled} onClick={() => install(row.dir)}>
-                    {t("更新")}
-                  </button>
-                </>
-              )}
-              {row.state === "foreign" && <span class="warn">{row.note}</span>}
-              {row.state === "absent" && (
-                <button class="btn sm" disabled={!enabled} onClick={() => install(row.dir)}>
-                  {t("安装")}
-                </button>
-              )}
-            </span>
-          </div>
-        );
-      })}
+                  </Btn>
+                )}
+                {row.state === "outdated" && install1(t("更新"))}
+                {row.state === "absent" && install1(t("安装"))}
+              </ListRow>
+            );
+          })}
+        </List>
+        <p class="pf-lead after">{t("供 AI 程序调用 kuai，随常驻进程更新。")}</p>
+      </Section>
       {adding && (
         <SkillAdd
           onClose={() => setAdding(false)}

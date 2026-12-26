@@ -1,78 +1,59 @@
-/* 「插件」页（原型 plugin-store.html）：已安装、插件库、介绍。基本的表格、小牌在 manage.css 的 .plgtbl、.plg-* */
-.mpg h2 .pls-seg { margin-left: 12px; font-weight: 400; }
-.pls-seg button { padding: 0 13px; white-space: nowrap; }
-.pls-when { font-size: var(--s); font-weight: 400; color: var(--mute); white-space: nowrap; }
-.pls-lk { max-width: 100%; overflow: hidden; text-overflow: ellipsis; font: inherit; color: inherit; }
-.pls-lk:hover { text-decoration: underline; text-underline-offset: 3px; }
-/* 已安装：不常用的操作收进「更多操作」，那一列就窄了 */
-.plgtbl.plgmine .plc-act { width: 214px; flex-wrap: nowrap; }
-
+/* 「插件」页（同电脑版 fr-app/src/plugins_page.rs、plugins_page/）：已安装、插件库、介绍、插件源 */
+/* 名字那一行：名字、版本、几块小牌；放不下时先截来源，再截名字 */
+.plg-n { display: flex; align-items: baseline; gap: 8px; min-width: 0; white-space: nowrap; }
+.plg-n b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 400; }
+.plg-n b button { font: inherit; color: inherit; }
+.plg-n b button:hover { text-decoration: underline; text-underline-offset: 3px; }
+.plg-n i { flex: none; font-size: var(--s); font-style: normal; color: var(--mute); }
+.plg-n i.new { color: var(--fg); }
+.plg-chip.from { flex: 0 9999 auto; min-width: 44px; max-width: 240px; }
+.plg-said { flex: 0 1 auto; min-width: 0; max-width: 260px; }
+.plg-said > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.plg-act { flex: none; display: flex; align-items: center; gap: 8px; cursor: default; }
+.plg-sw { flex: none; width: 36px; display: flex; justify-content: flex-end; }
+.ib.plg-ib { width: 24px; height: 24px; }
 /* 插件库 */
-.pls-top { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; margin-bottom: 12px; }
-.pls-find { background: var(--hov); box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: center; gap: 8px; width: 220px; height: 32px; padding: 0 4px 0 10px; border-radius: 7px; }
-.pls-find:focus-within { background: var(--cur); box-shadow: inset 0 0 0 1px var(--edge); }
-.pls-find > svg { width: 14px; height: 14px; flex: none; color: var(--mute); }
-.pls-find input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: inherit; font: calc(13px * var(--k)) var(--ui); }
-.pls-find .ib { width: 24px; height: 24px; }
-.pls-find .ib svg { width: 13px; height: 13px; }
-.pls-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.pls-tags .te-chip { height: 26px; padding: 0 10px; }
-.pls-tags .te-chip i { font-style: normal; color: var(--dim); }
-.pls-tags .te-chip.on i { color: inherit; opacity: .75; }
-.pls-tbl .trw.pls-r { min-height: 56px; gap: 12px; cursor: pointer; white-space: nowrap; }
-.pls-tbl .trw.pls-r:hover { background: var(--hov); }
-.pls-tbl .trw.pls-r:focus-visible { outline: 2px solid var(--new); outline-offset: -2px; }
-.pls-tbl > .trw:first-child, .pls-tbl > .ai-msg:first-child { border-top: 0; }
-.pls-ic { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 8px; background: var(--hov); color: var(--mute); }
-.pls-ic svg { width: 16px; height: 16px; }
-.pls-ic.big { width: 48px; height: 48px; border-radius: 12px; }
-.pls-ic.big svg { width: 23px; height: 23px; }
-.pls-ic svg, .pls-gives svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.pls-m { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.pls-m small { overflow: hidden; text-overflow: ellipsis; font-size: calc(13px * var(--k)); color: var(--mute); }
-.pls-m small.bad { color: var(--bad); }
-.pls-n { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.pls-n b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.pls-n code, .pls-log code { flex: none; font: var(--s) var(--mono); color: var(--mute); }
-.pls-k { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; font-size: calc(13px * var(--k)); color: var(--mute); }
-.pls-a { width: calc(124px * var(--k)); flex: none; display: flex; justify-content: flex-end; }
-/* 放不下时先截来源，再截名字 */
-.plg-chip.pls-from { flex: 0 9999 auto; min-width: 44px; max-width: 240px; white-space: nowrap; }
-.pls-top .btn.pls-pick { height: 28px; margin-left: auto; max-width: 240px; }
-.pls-no { display: inline-flex; align-items: center; gap: 6px; font-size: calc(13px * var(--k)); color: var(--mute); text-align: right; white-space: normal; }
-.pls-no.ok svg { width: 13px; height: 13px; color: var(--mute); }
+.gfilter.pls-find { width: 240px; }
+.pls-from1 { margin-left: auto; min-width: 0; display: flex; }
+.pls-tags { display: flex; flex-wrap: wrap; gap: 3px; margin: 0 0 10px -11px; }
+.plg-ic { flex: none; display: grid; color: var(--mute); }
+.plg-ic svg { width: 17px; height: 17px; }
+:is(.plg-ic, .pls-tile, .pls-gives) svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pf-row.plg .pls-k { flex: none; width: 150px; overflow: hidden; text-overflow: ellipsis; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.pls-a { flex: none; width: calc(124px * var(--k)); display: flex; justify-content: flex-end; cursor: default; }
+.pls-no { display: inline-flex; align-items: center; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); text-align: right; white-space: normal; }
 .pls-no.bad { color: var(--bad); }
-.pls-warn { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 7px 8px 7px 12px; min-height: 36px; box-sizing: border-box; border: 1px solid color-mix(in srgb, var(--wait) 35%, transparent); border-radius: 9px; background: color-mix(in srgb, var(--wait) 8%, transparent); font-size: calc(13px * var(--k)); }
-.pls-warn > svg { flex: none; width: 15px; height: 15px; color: var(--wait); }
-.pls-warn > span { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
-.pls-warn .pls-w { display: block; }
-.pls-warn.bad { background: color-mix(in srgb, var(--bad) 7%, transparent); }
-.pls-warn.bad > svg { color: var(--bad); }
-.pls-fail { min-height: 420px; }
-.pls-fail p { max-width: 640px; overflow-wrap: anywhere; user-select: text; }
+.pls-warn { margin-bottom: 12px; }
+.pls-warn.in { margin: 14px 0 0; }
+.pls-fail { min-height: 420px; padding: 20px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--mute); text-align: center; }
+.pls-fail > svg { width: 34px; height: 34px; }
+.pls-fail b { font-size: calc(15px * var(--k)); font-weight: 500; color: var(--fg); }
+.pls-fail p { max-width: 640px; margin: 0; font-size: calc(13px * var(--k)); overflow-wrap: anywhere; user-select: text; }
+.pls-fail > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 /* 介绍 */
-.mpg .btn.pls-back { margin: -6px 0 10px -8px; color: var(--mute); }
-.pls-ih { display: flex; align-items: center; gap: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--line); }
-.pls-ih + .pls-warn { margin: 14px 0 0; }
-.pls-warn + .pls-warn { margin-top: 10px; }
+.pls-back { flex: none; min-height: 48px; padding: 0 16px; display: flex; align-items: center; }
+.pls-back .btn { font-size: calc(13px * var(--k)); }
+.pls-ih { display: flex; align-items: center; gap: 14px; }
+.pls-tile { flex: none; width: 48px; height: 48px; display: grid; place-items: center; border-radius: 12px; background: var(--hov); color: var(--mute); }
+.pls-tile svg { width: 23px; height: 23px; }
 .pls-it { flex: 1; min-width: 0; }
-.pls-it .pls-n { flex-wrap: wrap; }
-.pls-it b { font-size: calc(18px * var(--k)); }
-.pls-it p { margin: 3px 0 0; font-size: var(--t); color: var(--mute); overflow-wrap: anywhere; }
-.pls-ia { display: flex; align-items: center; gap: 8px; flex: none; }
+.pls-it .plg-n { flex-wrap: wrap; }
+.pls-it .plg-n b { font-size: calc(18px * var(--k)); line-height: calc(27px * var(--k)); font-weight: 600; }
+.pls-it p { margin: 3px 0 0; font-size: calc(14px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.pls-ia { flex: none; display: flex; align-items: center; gap: 8px; }
 .pls-ib { display: grid; grid-template-columns: minmax(0, 1fr) 268px; gap: 36px; padding-top: 20px; }
 .pls-ib h4 { margin: 22px 0 8px; font-size: calc(12.5px * var(--k)); font-weight: 600; color: var(--mute); }
 .pls-ib aside h4:first-child { margin-top: 0; }
 .pls-doc { min-width: 0; user-select: text; }
-.pls-doc .md { font-size: var(--t); line-height: 1.65; }
+.pls-doc .md { font-size: calc(14px * var(--k)); line-height: 1.65; }
 .pls-doc .md > :first-child { margin-top: 0; }
-.pls-wait { margin: 0; font-size: var(--t); color: var(--mute); }
+.pls-wait { margin: 0; font-size: calc(14px * var(--k)); color: var(--mute); }
 .pls-doc .md + .pls-wait { margin-top: 10px; }
-.pls-log { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; padding: 9px 0; border-top: 1px solid var(--line); font-size: var(--t); }
-.pls-log > div { display: flex; flex-direction: column; gap: 2px; }
-.pls-log code { color: var(--fg); }
-.pls-log span { font-size: var(--s); color: var(--mute); }
+.pls-log { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; padding: 7px 0; font-size: var(--t); }
+.pls-log > div { display: flex; flex-direction: column; gap: 2px; font-size: var(--s); }
+.pls-log code { font: var(--s) var(--mono); }
+.pls-log span { color: var(--mute); }
 .pls-log ul { margin: 0; padding-left: 16px; line-height: 1.6; }
 .pls-gives { list-style: none; margin: 0; padding: 0; }
 .pls-gives li { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: var(--t); }
@@ -88,41 +69,40 @@
 .pls-kv .m { font: var(--s)/1.7 var(--mono); }
 .pls-kv a { color: inherit; text-decoration: none; }
 .pls-kv a:hover { text-decoration: underline; text-underline-offset: 3px; }
+
 /* 插件源 */
-.pls-srcs { border-radius: 8px; background: var(--code); max-height: 330px; overflow-y: auto; }
-.pls-src { display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 9px 12px 9px 14px; box-sizing: border-box; border-top: 1px solid var(--line); }
-.pls-src:first-child { border-top: 0; }
-.pls-src .pls-n b { font-size: var(--t); white-space: nowrap; }
-.pls-src .pls-m small { font-size: calc(12.5px * var(--k)); white-space: nowrap; }
-.pls-src .pls-m small.pls-url { font: var(--s) var(--mono); }
-.pls-src .pls-m small.bad { white-space: normal; overflow-wrap: anywhere; user-select: text; }
-.pls-sa { flex: none; display: flex; gap: 8px; }
+.pls-srcs { max-height: max(130px, min(330px, calc(90vh - 220px))); border-radius: 14px; background: var(--hov); overflow-y: auto; }
+.pls-src { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 12px 8px 16px; white-space: nowrap; }
+.pls-src > svg { flex: none; width: 17px; height: 17px; color: var(--mute); }
+.pls-src .ly-words small { font-size: calc(12.5px * var(--k)); }
+.pls-src .ly-words small.mono { font-size: var(--s); }
+.pls-src .ly-words small.bad { color: var(--bad); white-space: normal; overflow-wrap: anywhere; user-select: text; }
 .pls-add { display: flex; gap: 8px; margin-top: 16px; }
-.pls-add .field { flex: 1; min-width: 0; margin: 0; }
-.pls-add .btn { flex: none; min-width: 64px; justify-content: center; }
+.pls-add .field { flex: 1; min-width: 0; height: 32px; margin: 0; }
+.pls-add .btn { flex: none; min-width: 64px; height: 32px; }
 .pls-tip { margin: 7px 0 0; font-size: calc(12.5px * var(--k)); line-height: 1.55; color: var(--mute); overflow-wrap: anywhere; user-select: text; }
 .pls-tip.bad { color: var(--bad); }
 .dbtns .pls-note { flex: 1; align-self: center; font-size: calc(13px * var(--k)); color: var(--wait); }
 
 @media (max-width: 1100px) {
-  .pls-when { display: none; }
-  .mpg > h2:has(.pls-seg) { flex-wrap: wrap; row-gap: 8px; }
-  .plgmine .plc-prog, .plgmine .pls-sec { display: none; }
-  .plgtbl.plgmine .plc-act { width: 118px; min-width: 0; }
-  .pls-ib { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .pls-ib aside { order: -1; padding-bottom: 18px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
-  .pls-k { width: 84px; }
+  .pf-row.plg .pls-k { width: 116px; }
+  .pls-ib { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .pls-ib aside { order: -1; }
 }
 @media (max-width: 760px) {
-  .pls-tbl .trw.pls-r { flex-wrap: nowrap; padding-block: 8px; }
-  .pls-k { display: none; }
+  .pf-row.plg .pls-k { display: none; }
   .pls-a { width: auto; max-width: 40%; }
-  .pls-m small { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .pls-tags { margin-left: 0; }
+  .gfilter.pls-find { width: 100%; height: 36px; order: 3; }
+  /* 说明放得下两行；状态换到下面一行 */
+  .pf-row.plg { flex-wrap: wrap; row-gap: 6px; padding-block: 10px; }
+  .pf-row.plg .ly-words { flex-basis: 45%; }
+  .pf-row.plg .ly-words small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; }
+  .plg-said { order: 3; flex-basis: 100%; max-width: 100%; justify-content: flex-start; }
+  .plg-set { display: none; }
+  .ib.plg-ib { width: 34px; height: 34px; }
   .pls-src { flex-wrap: wrap; justify-content: flex-end; }
-  .pls-src .pls-m { flex-basis: 180px; }
-  .pls-src .pls-m small { display: block; }
-  .pls-find { width: 100%; height: 36px; }
+  .pls-src .ly-words { flex-basis: 180px; }
   .pls-ih { flex-wrap: wrap; }
   .pls-ia { flex-basis: 100%; }
-  .plgtbl.plgmine .plc-act { width: auto; }
 }

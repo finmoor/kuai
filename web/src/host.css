@@ -37,17 +37,17 @@
 .hi-proc.h > .nm { color: var(--mute); }
 
 /* 概览：两栏的格子，窄了一栏 */
-.hi-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.hi-tile { min-width: 0; padding: 11px 14px 10px; border-radius: 10px; background: var(--code); }
+.hi-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.hi-tile { min-width: 0; padding: 11px 16px 12px; border-radius: 14px; background: var(--hov); }
 .hi-tile.cpu { grid-area: 1 / 1 / span 2 / auto; display: flex; flex-direction: column; }
 .hi-tile.mem { grid-area: 1 / 2; }
-.hi-tile.flow { grid-area: 2 / 2; padding-bottom: 11px; }
+.hi-tile.flow { grid-area: 2 / 2; }
 .hi-tile.disk { grid-area: 3 / 2; }
 .hi-tile.disk.last { align-self: start; }
 .hi-tile.gpu { grid-column: 2; }
 .hi-tile.top { grid-area: 3 / 1 / span 2 / auto; display: flex; flex-direction: column; }
 .hi-tile > header { display: flex; align-items: center; gap: 10px; min-height: 24px; }
-.hi-tile > header > b { flex: none; font-size: var(--t); font-weight: 500; }
+.hi-tile > header > b { flex: none; font-size: calc(14px * var(--k)); font-weight: 500; }
 .hi-tile > header > small { flex: 1; min-width: 0; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hi-tile > header > .hi-net, .hi-tile > header > .seg { margin-left: auto; }
 .hi-tile .ldl { width: var(--lab, 52px); }

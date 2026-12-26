@@ -1,0 +1,73 @@
+/* 设置、「管理此主机」各页（同电脑版 fr-ui/src/prefs.rs） */
+.pf-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.pf-page > .ly-ph { flex-wrap: wrap; }
+.pf-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.pf-col { max-width: 728px; margin: 0 auto; padding: 6px 24px 40px; }
+.pf-col.wide { max-width: 968px; }
+.pf-bar { flex: none; width: 100%; max-width: 728px; margin: 0 auto; padding: 6px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pf-bar.wide { max-width: 968px; }
+/* 一组：标题、一块 */
+.pf-sec { margin-bottom: 18px; }
+.pf-h { display: flex; align-items: center; gap: 6px; min-height: 26px; font-size: var(--s); color: var(--mute); }
+.pf-h:has(.sp) { margin-bottom: 4px; }
+.pf-card, .pf-list { border-radius: 14px; background: var(--hov); overflow: hidden; }
+.pf-card > * + * { border-top: 1px solid var(--line); }
+.pf-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 16px; white-space: nowrap; }
+.pf-row:hover { background: var(--hov); }
+.pf-row.click { cursor: pointer; }
+.pf-row > svg { color: var(--mute); }
+.pf-row .ly-words small.bad { color: var(--bad); }
+.pf-row .ly-words small.warn { color: var(--wait); }
+.pf-line { display: flex; align-items: center; gap: 20px; min-height: 50px; padding: 8px 14px 8px 16px; }
+.pf-line.sub { padding-left: 32px; }
+.pf-line.off { opacity: .45; }
+.pf-line.below { flex-direction: column; align-items: stretch; gap: 6px; padding-bottom: 12px; }
+.pf-line.below > .pf-name { flex: none; }
+.pf-line.below > .pf-ctl { justify-content: stretch; }
+.pf-line.below > .pf-ctl > :is(.field, textarea) { flex: 1; }
+.pf-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.pf-name > b { font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 400; overflow-wrap: anywhere; }
+.pf-name > small { max-width: 480px; font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); color: var(--mute); white-space: pre-line; overflow-wrap: anywhere; }
+.pf-name > small.warn { color: var(--wait); }
+.pf-name > small.bad { color: var(--bad); }
+.pf-ctl { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: calc(13px * var(--k)); }
+.pf-ctl .field { min-width: 0; height: 24px; padding: 0 8px; border-radius: 6px; font-size: calc(14px * var(--k)); }
+.pf-ctl .ib { width: 24px; height: 24px; }
+.pf-ctl .ib svg { width: 14px; height: 14px; }
+.pf-ctl .warn { color: var(--wait); } .pf-ctl .bad { color: var(--bad); }
+/* 接在一项下面的几句 */
+.pf-more { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 12px 16px; font-size: calc(12.5px * var(--k)); line-height: calc(18px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.pf-warn { display: flex; align-items: flex-start; gap: 8px; color: var(--fg); }
+.pf-warn svg { flex: none; width: 14px; height: 14px; margin-top: 2px; color: var(--wait); }
+.pf-free { padding: 12px 14px 12px 16px; }
+.pf-none { padding: 12px 16px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.pf-lead { margin: 0 0 14px; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.pf-lead.after { margin: 8px 0 0; }
+.pf-lead.bad { color: var(--bad); }
+.pf-acts { display: flex; flex-wrap: wrap; gap: 6px; margin: -6px 0 20px; }
+.pf-refresh { width: 30px; height: 30px; }
+.pf-refresh:disabled { opacity: 1; }
+/* 控件 */
+.pf-drop { min-width: 0; max-width: 280px; }
+.pf-drop > .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pf-drop > svg:last-child { width: 14px; height: 14px; opacity: .75; }
+.pf-step { flex: none; display: inline-flex; align-items: center; border-radius: 8px; background: var(--cur); }
+.pf-step button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--mute); }
+.pf-step button:hover { color: var(--fg); }
+.pf-step button:disabled { opacity: .35; }
+.pf-step svg { width: 13px; height: 13px; }
+.pf-step i { min-width: 26px; font-style: normal; font-size: calc(13px * var(--k)); text-align: center; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  /* 标题写不全时按钮另起一行 */
+  .pf-page > .ly-ph > .ly-pht { flex-wrap: wrap; height: calc(22px * var(--k)); min-width: min(100%, min-content); overflow: hidden; }
+  .pf-page > .ly-ph > .ly-pht small { flex: 1 1 0; width: 0; min-width: 56px; line-height: calc(22px * var(--k)); }
+  .pf-col { padding: 2px 12px 28px; }
+  .pf-bar { padding: 2px 12px 8px; }
+  .pf-row { min-height: 56px; }
+  .pf-line { gap: 8px 16px; padding: 10px 14px; }
+  .pf-name > b, .pf-row .ly-words b { font-size: calc(14.5px * var(--k)); }
+  .pf-ctl .btn.h24, .pf-row .btn.h24, .pf-acts .btn.h24, .pf-h .btn.h24 { height: 32px; padding: 0 12px; }
+  .pf-ctl .field { height: 34px; }
+  .pf-ctl .seg button { height: 30px; }
+  .pf-step button { width: 36px; height: 34px; }
+}

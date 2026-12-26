@@ -32,7 +32,7 @@ import { CreateButton, Head, MoreButton, Nt } from "./lay";
 import { HostForwards, OpenDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { PicksPanel, SplitButton, SplitView } from "./SshSplit";
-import { SyncButton } from "./SshSync";
+import { SyncButton } from "./sync";
 import { ExportDialog, ImportDialog } from "./SshPort";
 import { ForwardsPage, KeysPage, SnippetMenu, SnippetsPage, forwardCount } from "./SshTools";
 import { core, generation, go, link, narrow, reconnect, sideHidden, tick, type Route } from "./state";
@@ -373,7 +373,7 @@ function HostsPage() {
   const bar = (
     <div class="shbar">
       {search}
-      <SyncButton />
+      <SyncButton of="ssh" />
       {!narrow.value && ports}
       {narrow.value && (
         <button

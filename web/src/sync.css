@@ -1,0 +1,47 @@
+/* 几台主机之间的同步（同电脑版 fr-ui/src/sync.rs、fr-app/src/sync_page.rs） */
+.sybtn { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); white-space: nowrap; }
+.sybtn:hover { background: var(--hov); color: var(--fg); }
+.sybtn.on { background: var(--cur); color: var(--fg); }
+.syds { flex: none; display: inline-flex; align-items: center; gap: 4px; }
+.syd { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--mute); }
+.syd.full { background: var(--mute); }
+.syd.off { opacity: .4; }
+.pop.sypop { width: 340px; max-width: calc(100vw - 16px); padding: 0; }
+.syhead { display: flex; align-items: center; gap: 12px; padding: 12px 14px 8px; }
+.syhead > span { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.syhead b { font-size: calc(13.5px * var(--k)); font-weight: 600; }
+.syhead small { font-size: var(--s); color: var(--mute); }
+/* 一台主机、一条不一样的：左边名称和一行小字，右边按钮、开关 */
+.syr { display: flex; align-items: center; gap: 10px; }
+.sypop .syr { padding: 6px 14px; }
+.syn { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.syn > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syn b { font-size: calc(13.5px * var(--k)); font-weight: 400; }
+.syn small { font-size: var(--s); color: var(--mute); }
+.syn small.warn { color: var(--wait); }
+.syn.bad, .syn.bad small { color: var(--bad); }
+.syr .ib { width: 24px; height: 24px; }
+.syr .ib svg { width: 14px; height: 14px; }
+.sylog { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
+.sypop .sylog { padding: 10px 14px 0; }
+.sylog h5 { margin: 0; font-size: var(--s); font-weight: 400; color: var(--mute); }
+.syc { display: flex; align-items: center; gap: 10px; font-size: calc(12.5px * var(--k)); white-space: nowrap; }
+.syw { flex: none; width: calc(84px * var(--k)); color: var(--mute); }
+.syt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.syb { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--mute); }
+.syfoot { padding: 10px 14px 12px; }
+/* 「同步」页 */
+.sycl > svg { width: 16px; height: 16px; }
+.sycv { flex: none; color: var(--mute); }
+.sycv svg { display: block; width: 14px; height: 14px; }
+.sybody { display: flex; flex-direction: column; gap: 10px; padding: 0 16px 14px 58px; }
+.syall { padding: 6px 0; }
+.syall .syc { padding: 6px 16px; }
+.sytail { margin: 0; padding-bottom: 20px; font-size: calc(12.5px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.sytail span { display: block; user-select: text; }
+@media (max-width: 760px) {
+  .sybody { padding: 0 14px 14px; }
+  .sybody .syr { flex-wrap: wrap; }
+  .sybody .syn { flex-basis: 50%; }
+  .syw { width: calc(72px * var(--k)); }
+}

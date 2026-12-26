@@ -809,6 +809,8 @@ export type MenuEntry =
       trail?: string;
       /** 名称下面一行小字（连接路径的上次结果，主机的系统） */
       desc?: ComponentChildren;
+      /** 用这种字体写（选字体的） */
+      font?: string;
       /** 名称后面带个勾（主机菜单里当前这台，行尾留给占用） */
       mark?: boolean;
       /** 子菜单：悬停或点这一项时在旁边弹出（窄屏上就地展开） */
@@ -911,7 +913,9 @@ function MenuRows(props: { items: MenuEntry[]; close: () => void; hover: (index:
                 <small>{item.desc}</small>
               </span>
             ) : (
-              <span class="mt">{item.text}</span>
+              <span class="mt" style={item.font ? { fontFamily: `"${item.font}"` } : undefined}>
+                {item.text}
+              </span>
             )}
             {item.tail}
             {item.trail && (

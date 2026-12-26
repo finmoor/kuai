@@ -44,8 +44,7 @@ pub struct RepoRow {
     pub workspaces: Vec<WorkspaceRef>,
     /// 还在的终端（不算对话、定时任务、已退出的；同电脑版 `terminal_summary`）
     pub terms: usize,
-    /// 终端徽标的圆点：最要紧的那个的状态（`need` 要人处理、`run` 运行中或有新回复、`quiet`、`idle`、
-    /// `unknown`）；没有终端是空的
+    /// 几个会话前面的标记：最要紧的那个的状态（`need` 要人处理、`new` 有新回复、`run` 运行中），别的不标，是空的
     pub term_dot: &'static str,
 }
 
@@ -217,17 +216,15 @@ impl Board {
                     .collect();
                 let rank = |state: &RowState| match state {
                     RowState::Waiting | RowState::Failed => 0,
-                    RowState::Running | RowState::Unread | RowState::Waking => 1,
-                    RowState::Quiet => 2,
-                    RowState::Idle | RowState::Asleep => 3,
-                    _ => 4,
+                    RowState::Unread => 1,
+                    RowState::Running | RowState::Waking => 2,
+                    _ => 3,
                 };
                 let dot = match alive.iter().min_by_key(|state| rank(state))? {
                     RowState::Waiting | RowState::Failed => "need",
-                    RowState::Running | RowState::Unread | RowState::Waking => "run",
-                    RowState::Quiet => "quiet",
-                    RowState::Idle | RowState::Asleep => "idle",
-                    _ => "unknown",
+                    RowState::Unread => "new",
+                    RowState::Running | RowState::Waking => "run",
+                    _ => "",
                 };
                 Some((group.key, alive.len(), dot))
             })

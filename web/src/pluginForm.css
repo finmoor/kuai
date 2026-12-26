@@ -1,7 +1,8 @@
 /* 插件的表单（同电脑版 plugin_form.rs）：左边名字 128 宽，右边是框，行距 10；`above` 是名字在上面、小号的框（任务编辑） */
 .pfm { display: flex; flex-direction: column; gap: 10px; }
 .pfm-r { display: flex; align-items: flex-start; gap: 12px; font-size: var(--t); }
-.pfm-l { flex: none; width: 146px; min-height: 32px; display: flex; align-items: center; gap: 3px; color: var(--mute); }
+.pfm-l { flex: none; width: 146px; min-height: 32px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 3px; color: var(--mute); }
+.pfm-l small { font-size: calc(11.5px * var(--k)); }
 .pfm-l i { font-style: normal; color: var(--bad); }
 .pfm-c { flex: 1; min-width: 0; min-height: 32px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 4px; }
 .pfm-c > small { font-size: var(--s); color: var(--mute); }

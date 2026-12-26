@@ -1,15 +1,17 @@
 // 管理此主机 → 插件（同电脑版 fr-app/src/plugins_page.rs）：「已安装」是此主机上的插件，启用（先确认）、停用、
 // 更新、设置、复制、卸载；「插件库」和介绍在 PluginStore.tsx。
 import { useEffect } from "preact/hooks";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t } from "./i18n";
+import { Cell, CreateButton } from "./lay";
 import { disablePlugin, pluginDialog, updateAsked } from "./PluginDialogs";
 import { PluginSources } from "./PluginSources";
-import { introUrl, PluginIntro, StoreList, StoreTools } from "./PluginStore";
+import { introUrl, PluginIntro, StoreBar, StoreList, StoreTools, storeWhen } from "./PluginStore";
 import { loadPlugins, plugins, pluginsBusy, runPlugin, works, type PluginRow } from "./plugins";
-import { generation, go, link, narrow, otherHosts } from "./state";
-import { fail, input, menu, type MenuEntry } from "./ui";
+import { Aside, Btn, List, ListRow, Nothing, PrefPage } from "./prefs";
+import { generation, go, link, otherHosts } from "./state";
+import { RetryButton, SyncButton, syncOf, syncShared, useSync, type SyncOdd } from "./sync";
+import { fail, input, menu, Switch, type MenuEntry } from "./ui";
 import "./pluginStore.css";
 
 /** 从此主机上的目录、git 地址安装。 */
@@ -26,13 +28,14 @@ export async function installAsked(): Promise<void> {
   if (source) await runPlugin("plugin.add", { source });
 }
 
-/** 一个装着的插件能做的，都在这里；行里、介绍里另给常用的几个按钮。 */
+/** 一个装着的插件能做的，都在这里；行里、介绍里另给常用的几个。 */
 function rowMenu(row: PluginRow): MenuEntry[] {
   const items: MenuEntry[] = [];
   if (row.settings) items.push({ text: t("设置…"), run: () => pluginDialog("settings", row.name) });
   if (row.disable) items.push({ text: t("停用"), run: () => void disablePlugin(row.name) });
   if (row.update) items.push({ text: t("更新"), run: () => void updateAsked(row.name) });
-  if (row.copy && otherHosts().length > 0) items.push({ text: t("复制到…"), run: () => pluginDialog("copy", row.name) });
+  // 同步着的那边自己会装
+  if (row.copy && otherHosts().length > 0 && !(row.travels && syncShared("plugins"))) items.push({ text: t("复制到…"), run: () => pluginDialog("copy", row.name) });
   items.push({ text: t("查看日志"), run: () => pluginDialog("log", row.name) });
   if (row.remove) {
     items.push({ sep: true });
@@ -44,9 +47,8 @@ function rowMenu(row: PluginRow): MenuEntry[] {
 export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
   return (
     <button
-      class={props.big ? "ib" : "ib sm"}
+      class={`ib ${props.big ? "" : "plg-ib"}`}
       title={t("更多")}
-      aria-label={t("更多")}
       disabled={link.value.phase !== "live" || pluginsBusy.value}
       onClick={(event) => {
         event.stopPropagation();
@@ -58,106 +60,114 @@ export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
   );
 }
 
-function Row(props: { row: PluginRow }) {
-  const { row } = props;
-  const work = works.value.find((one) => one.name === row.name);
-  const working = work !== undefined && !work.error;
-  const busy = pluginsBusy.value || working || link.value.phase !== "live";
+/** 正在做的：两根筷子，写在做什么。 */
+function Doing(props: { text: string }) {
   return (
-    <div class="trw">
-      <span class="plc-name">
-        <span class="plg-name">
-          <b title={row.name}>
-            {row.intro ? (
-              <button class="pls-lk" onClick={() => go(introUrl("installed", row.name))}>
-                {row.name}
-              </button>
-            ) : (
-              row.name
-            )}
-          </b>
-          <code>{row.version}</code>
-          {row.resident && <span class="plg-chip plg-stay">{row.resident}</span>}
-          {row.newer && <span class="plg-new">{row.newer}</span>}
+    <Cell>
+      <i class="spin sm" />
+      {props.text}
+    </Cell>
+  );
+}
+
+/** `odd`：和别的主机不一样的那一条（正在照它们换、没换成）。 */
+function Row(props: { row: PluginRow; odd?: SyncOdd }) {
+  const { row, odd } = props;
+  const own = works.value.some((one) => one.name === row.name && !one.error);
+  const doing = odd?.act === "wait" ? odd.text : own ? t("正在更新…") : "";
+  const failed = odd?.act === "retry" ? odd : undefined;
+  const busy = pluginsBusy.value || doing !== "" || link.value.phase !== "live";
+  const open = row.intro ? () => go(introUrl("installed", row.name)) : undefined;
+  // 做什么；没写的写它给哪家程序、提供哪几样。悬停看全，另装的后面写来源
+  const gives = [row.program, row.groups].filter(Boolean).join(" · ");
+  // 平常启用着的不写状态
+  const rare = Boolean(row.enable) || row.tone === "warn" || row.tone === "bad";
+  const said = failed ? failed.text : [rare ? row.state : "", row.note].filter(Boolean).join(" · ");
+  const tone = failed || row.tone === "bad" ? "bad" : row.tone === "warn" || row.note ? "warn" : undefined;
+  return (
+    <ListRow class="plg" onClick={open}>
+      <span class="ly-words">
+        <span class="plg-n">
+          <b>{row.intro ? <button onClick={open}>{row.name}</button> : row.name}</b>
+          <i>{row.version}</i>
+          {row.resident && <i>{row.resident}</i>}
+          {row.newer && <i class="new">{row.newer}</i>}
         </span>
-        {row.source && (
-          <code class="plg-src" title={row.source}>
-            {row.source}
-          </code>
-        )}
+        <small title={[row.about, gives, row.source].filter(Boolean).join("\n")}>{row.about || gives}</small>
       </span>
-      <span class="plc-prog" title={row.program}>
-        {row.program}
-      </span>
-      <span class="plc-grp" title={row.groups}>
-        {row.groups}
-      </span>
-      <span class="plc-st">
-        <span class={`plg-chip ${row.tone}`} title={row.state}>
-          {row.state}
-        </span>
-        {row.note && (
-          <small class="plg-note" title={row.note}>
-            {row.note}
-          </small>
-        )}
-      </span>
-      <span class="plc-act">
-        {working ? (
-          <span class="pls-no">
-            <i class="spin sm" />
-            {t("正在更新…")}
-          </span>
+      {said && (
+        <Cell tone={tone} class="plg-said">
+          <span>{said}</span>
+        </Cell>
+      )}
+      <span class="plg-act" onClick={(event) => event.stopPropagation()}>
+        {doing ? (
+          <Doing text={doing} />
         ) : (
           <>
-            {row.enable && (
-              <button class={`btn sm ${row.enable.primary ? "pri" : ""}`} disabled={busy} onClick={() => pluginDialog("enable", row.name)}>
-                {row.enable.label}
-              </button>
-            )}
+            {failed && <RetryButton odd={failed} disabled={busy} />}
+            {/* 来源里有新版本的给按钮；没有的在菜单里 */}
             {row.update && row.newer && (
-              <button class="btn sm pri" disabled={busy} onClick={() => void updateAsked(row.name)}>
+              <Btn disabled={busy} onClick={() => void updateAsked(row.name)}>
                 {t("更新")}
-              </button>
+              </Btn>
             )}
             {row.settings && (
-              <button class="btn sm pls-sec" disabled={busy} onClick={() => pluginDialog("settings", row.name)}>
-                {t("设置")}
+              <button class="ib plg-ib plg-set" title={t("设置…")} disabled={busy} onClick={() => pluginDialog("settings", row.name)}>
+                <Icon name="gear" />
               </button>
             )}
-            {row.disable && (
-              <button class="btn sm pls-sec" disabled={busy} onClick={() => void disablePlugin(row.name)}>
-                {t("停用")}
-              </button>
-            )}
+            {/* 没启用的点了先确认，确认了才开 */}
+            <span class="plg-sw" title={row.enable ? row.enable.label : row.disable ? t("停用") : undefined}>
+              {(row.enable || row.disable) && (
+                <Switch small on={!row.enable} label={row.name} disabled={busy} onChange={() => (row.enable ? pluginDialog("enable", row.name) : void disablePlugin(row.name))} />
+              )}
+            </span>
           </>
         )}
         <PluginMenuButton row={row} />
       </span>
-    </div>
+    </ListRow>
   );
 }
 
 function Installed() {
   const live = link.value.phase === "live";
   const now = plugins.value;
+  const odds = syncOf("plugins")?.odds ?? [];
+  const rows = now?.view?.rows ?? [];
+  // 别的主机上装了、这台还没装上的
+  const coming = now?.view ? odds.filter((odd) => odd.key.startsWith("plg:") && odd.act !== "join" && !rows.some((row) => `plg:${row.name}` === odd.key)) : [];
   return (
-    <div class="tbl2 aitbl plgtbl plgmine">
-      <div class="trw h">
-        <span class="plc-name">{t("名称")}</span>
-        <span class="plc-prog">{t("用途")}</span>
-        <span class="plc-grp">{t("提供")}</span>
-        <span class="plc-st">{t("状态")}</span>
-        <span class="plc-act" />
-      </div>
-      {!now && <div class="ai-msg">{live ? t("正在读取…") : t("主机未连接")}</div>}
-      {now?.error && <div class="ai-msg">{now.error}</div>}
-      {now?.view?.rows.map((row) => <Row key={row.name} row={row} />)}
-    </div>
+    <List>
+      {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
+      {now?.error && <Nothing>{now.error}</Nothing>}
+      {rows.map((row) => (
+        <Row key={row.name} row={row} odd={odds.find((odd) => odd.key === `plg:${row.name}`)} />
+      ))}
+      {coming.map((odd) => (
+        <ListRow key={odd.key} class="plg">
+          <span class="ly-words">
+            <b>{odd.name}</b>
+          </span>
+          {odd.act === "retry" ? (
+            <>
+              <Cell tone="bad" class="plg-said">
+                <span>{odd.text}</span>
+              </Cell>
+              <RetryButton odd={odd} disabled={!live} />
+            </>
+          ) : (
+            <Doing text={odd.text} />
+          )}
+        </ListRow>
+      ))}
+    </List>
   );
 }
 
 export function PluginsSection(props: { view?: "store" | "installed"; plugin?: string; source?: string }) {
+  useSync();
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再读一遍（命令行可能装过、改过，文件可能变了）
   useEffect(() => {
@@ -171,58 +181,39 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
     fail(failed.error);
     works.value = works.value.filter((one) => one !== failed);
   }, [store, failed]);
-  if (props.plugin) {
-    return (
-      <div key="intro" class="pg mpg mprog">
-        <PluginIntro key={`${props.plugin} ${props.source ?? ""}`} name={props.plugin} source={props.source ?? ""} from={props.view ?? "installed"} />
-      </div>
-    );
-  }
+  if (props.plugin) return <PluginIntro key={`${props.plugin} ${props.source ?? ""}`} name={props.plugin} source={props.source ?? ""} from={props.view ?? "installed"} />;
   const busy = pluginsBusy.value;
-  const check = () => void runPlugin("plugin.outdated", {});
-  // 窄屏的页头放不下字：只留图标
-  const tool = (icon: "rotate" | "plus", text: string, run: () => void) => (
-    <button class="ib sm" title={text} aria-label={text} disabled={!live || busy} onClick={run}>
-      <Icon name={icon} />
-    </button>
+  const side = (
+    <>
+      <SyncButton of="plugins" />
+      {store ? (
+        <StoreTools />
+      ) : (
+        <Aside disabled={!live || busy} onClick={() => void runPlugin("plugin.outdated", {})}>
+          {t("检查更新")}
+        </Aside>
+      )}
+      <CreateButton text={t("安装插件…")} disabled={!live || busy} onClick={() => void installAsked()} />
+    </>
+  );
+  // 分栏、搜索不跟着滚
+  const bar = (
+    <>
+      <div class="seg">
+        <button class={store ? "" : "on"} aria-pressed={!store} onClick={() => go("/manage/plugins")}>
+          {t("已安装")}
+        </button>
+        <button class={store ? "on" : ""} aria-pressed={store} onClick={() => go("/manage/plugins/store")}>
+          {t("插件库")}
+        </button>
+      </div>
+      {store && <StoreBar />}
+    </>
   );
   return (
-    // 和介绍页各是各的框：换过去时先拆页头，共用一个框的话滚动位置会跟着挪
-    <div key="list" class="pg mpg mprog">
-      <h2>
-        {narrow.value && <Back to="/manage" />}
-        {t("插件|列表")}
-        <span class="seg pls-seg">
-          <button class={store ? "" : "on"} aria-pressed={!store} onClick={() => go("/manage/plugins")}>
-            {t("已安装")}
-          </button>
-          <button class={store ? "on" : ""} aria-pressed={store} onClick={() => go("/manage/plugins/store")}>
-            {t("插件库")}
-          </button>
-        </span>
-        <span class="sp" />
-        {store && <StoreTools />}
-        {narrow.value ? (
-          <>
-            {!store && tool("rotate", t("检查更新"), check)}
-            {tool("plus", t("安装插件…"), () => void installAsked())}
-          </>
-        ) : (
-          <>
-            {!store && (
-              <button class="btn sm ghost" disabled={!live || busy} onClick={check}>
-                {t("检查更新")}
-              </button>
-            )}
-            <button class="btn sm" disabled={!live || busy} onClick={() => void installAsked()}>
-              <Icon name="plus" />
-              {t("安装插件…")}
-            </button>
-          </>
-        )}
-      </h2>
+    <PrefPage key={store ? "store" : "installed"} title={t("插件|列表")} note={store ? storeWhen() : undefined} side={side} bar={bar} back="/manage" wide>
       {store ? <StoreList /> : <Installed />}
       {store && <PluginSources />}
-    </div>
+    </PrefPage>
   );
 }
