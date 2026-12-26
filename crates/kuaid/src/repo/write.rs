@@ -212,8 +212,25 @@ pub fn plain(value: &str, name: &str) -> Result<(), Fail> {
     }
 }
 
-/// `git clean` 一次在命令行上最多写这么多字节的路径（Windows 的命令行上限约 32K 个字）。
-const CLEAN_BYTES: usize = 8 * 1024;
+/// 一次在命令行上最多写这么多字节的路径（Windows 的命令行上限约 32K 个字）。
+const PATHS_BYTES: usize = 8 * 1024;
+
+/// 路径只能写在命令行上的（`clean`、`diff`、`ls-files` 不认 `--pathspec-from-file`）分成几批，一批不超过
+/// [`PATHS_BYTES`]。
+pub fn batches(paths: &[String]) -> impl Iterator<Item = &[String]> {
+    let mut rest = paths;
+    std::iter::from_fn(move || {
+        let mut bytes = 0;
+        let fits = |path: &&String| {
+            bytes += path.len() + 1;
+            bytes <= PATHS_BYTES
+        };
+        let n = rest.iter().take_while(fits).count().max(1);
+        let batch;
+        (batch, rest) = rest.split_at_checked(n)?;
+        Some(batch)
+    })
+}
 
 /// 路径能不能交给 git：空的、读状态时认不出的字符换成了 U+FFFD 的不行（交给 git 的名字和真的对不上，
 /// 碰巧和别的文件同名还会改错）。
@@ -263,31 +280,16 @@ pub fn with_paths(base: &[&str], paths: &[String]) -> Result<Step, Fail> {
     Ok(Step::args(args).input(stdin).shown(shown))
 }
 
-/// `git clean <base> -- 路径`：clean 不认 `--pathspec-from-file`，路径多的分几次写在命令行上。
+/// `git clean <base> -- 路径`，路径多的分几次（见 [`batches`]）。
 pub fn clean_steps(base: &[&str], paths: &[String]) -> Result<Vec<Step>, Fail> {
     check_paths(paths)?;
-    let mut steps = Vec::new();
-    let mut chunk: Vec<String> = Vec::new();
-    let mut bytes = 0;
-    let head: Vec<&str> = std::iter::once("clean")
-        .chain(base.iter().copied())
-        .collect();
-    let flush = |chunk: &mut Vec<String>, steps: &mut Vec<Step>| {
-        let mut args: Vec<String> = head.iter().map(|arg| arg.to_string()).collect();
-        args.push("--".into());
-        args.append(chunk);
-        steps.push(Step::args(args));
-    };
-    for path in paths {
-        if !chunk.is_empty() && bytes + path.len() > CLEAN_BYTES {
-            flush(&mut chunk, &mut steps);
-            bytes = 0;
-        }
-        bytes += path.len() + 1;
-        chunk.push(path.clone());
-    }
-    flush(&mut chunk, &mut steps);
-    Ok(steps)
+    Ok(batches(paths)
+        .map(|batch| {
+            let head = ["clean"].iter().chain(base).chain(&["--"]);
+            let args = head.map(|arg| arg.to_string());
+            Step::args(args.chain(batch.iter().cloned()).collect())
+        })
+        .collect())
 }
 
 /// 一步的结果。
@@ -715,8 +717,10 @@ pub fn fingerprint(
             "--full-index",
             "--",
         ];
-        let (code, out, err) = run(list(&base, tracked), None)?;
-        feed(code, &out, &err);
+        for batch in batches(tracked) {
+            let (code, out, err) = run(list(&base, batch), None)?;
+            feed(code, &out, &err);
+        }
         // git diff 按过滤后的内容比：只改了换行写法这类原样字节的变化看不出来，点名的文件再看大小、
         // 修改时间（目录不看：里面多个文件就会变）
         for path in tracked {
@@ -730,8 +734,13 @@ pub fn fingerprint(
     }
     if !untracked.is_empty() {
         let base = ["ls-files", "--others", "--exclude-standard", "-z", "--"];
-        let (code, listed, err) = run(list(&base, untracked), None)?;
-        feed(code, &listed, &err);
+        let (mut code, mut listed) = (Some(0), Vec::new());
+        for batch in batches(untracked) {
+            let (ended, out, err) = run(list(&base, batch), None)?;
+            feed(ended, &out, &err);
+            listed.extend(out);
+            code = code.and(ended).filter(|code| *code == 0);
+        }
         // 原样字节（--no-filters，和撤销用的快照一样）。--stdin-paths 一行一个：名字里带换行的单独算
         let (plain, odd): (Vec<&[u8]>, Vec<&[u8]>) = (listed.split(|b| *b == 0))
             .filter(|name| !name.is_empty())
@@ -1122,7 +1131,7 @@ mod tests {
         assert!(matches!(with_paths(&["add"], &lossy), Err(Fail::Other(_))));
     }
 
-    /// clean 两样都不认：路径写在命令行上，多了分几次，一次不超过 [`CLEAN_BYTES`]。
+    /// clean 两样都不认：路径写在命令行上，多了分几次，一次不超过 [`PATHS_BYTES`]。
     #[test]
     fn clean_路径多的分几次() {
         let few: Vec<String> = vec!["a".into(), "d/".into()];
@@ -1136,7 +1145,7 @@ mod tests {
         let mut all = Vec::new();
         for step in &steps {
             let paths = &step.args[3..];
-            assert!(paths.iter().map(|p| p.len() + 1).sum::<usize>() <= CLEAN_BYTES + 61);
+            assert!(paths.iter().map(|p| p.len() + 1).sum::<usize>() <= PATHS_BYTES);
             all.extend(paths.iter().cloned());
         }
         assert_eq!(all, long);

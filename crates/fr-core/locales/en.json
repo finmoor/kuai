@@ -6172,5 +6172,6 @@
   "{text}\n\n改动保留在侧栏「贮藏」中。": "{text}\n\nChanges remain under “Stash” in the sidebar.",
   "{path} 是另一个 Git 仓库，请自行删除。": "{path} is another Git repository. Delete it manually.",
   "新版本的 kuaid 启动后退出，仍使用原来的版本": "The new kuaid exited right after starting. The previous version is still in use",
-  "kuaid 意外退出过，这个终端已接回；更早的画面没能保留": "kuaid stopped unexpectedly. This terminal has been reconnected, but earlier output was lost"
+  "kuaid 意外退出过，这个终端已接回；更早的画面没能保留": "kuaid stopped unexpectedly. This terminal has been reconnected, but earlier output was lost",
+  "所选文件过多，超出 Windows 的命令行长度，操作未执行。请减少所选文件，或贮藏全部改动。": "Too many files selected: the paths exceed the Windows command-line length, so nothing was changed. Select fewer files, or stash all changes."
 }

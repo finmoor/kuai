@@ -306,12 +306,60 @@ pub fn tag_delete(run: &Run, ask: w::Names) -> Done {
     Ok(None)
 }
 
+/// 按文件贮藏时，git 自己也把路径写在命令行上起子进程，太长的（Windows）做到一半才失败、工作区没清。所以
+/// 太长时，里面的改动全选了的目录只给目录名；还是太长就不做。
+fn shorten(run: &Run, paths: &[String], untracked: bool) -> Result<Vec<String>, Fail> {
+    /// Windows 的命令行上限约 32K 个字，git 每个路径前面还要加 `:(literal)`
+    const MOST: usize = 24 * 1024;
+    let long = |paths: &[String]| {
+        cfg!(windows) && paths.iter().map(|path| path.len() + 13).sum::<usize>() > MOST
+    };
+    if !long(paths) {
+        return Ok(paths.to_vec());
+    }
+    let mut changed = run.read(&["diff", "--name-only", "--no-renames", "-z", "HEAD"])?;
+    if untracked {
+        changed.extend(run.read(&["ls-files", "-o", "--exclude-standard", "-z", "--full-name"])?);
+    }
+    let changed = String::from_utf8_lossy(&changed);
+    let short = by_dir(paths, changed.split('\0').filter(|path| !path.is_empty()));
+    match long(&short) {
+        true => Err(Fail::Other(
+            tr("所选文件过多，超出 Windows 的命令行长度，操作未执行。请减少所选文件，或贮藏全部改动。").into(),
+        )),
+        false => Ok(short),
+    }
+}
+
+/// `paths` 里，改动（`changed`）全在里面的目录换成目录名，取最靠上的。
+fn by_dir<'a>(paths: &[String], changed: impl Iterator<Item = &'a str>) -> Vec<String> {
+    use std::collections::{BTreeSet, HashSet};
+    // 上级目录，从里往外；`a/b/` 这样写的目录从 `a` 起
+    fn above(path: &str) -> impl Iterator<Item = &str> {
+        let path = path.trim_end_matches('/');
+        (path.rmatch_indices('/')).map(move |(at, _)| &path[..at])
+    }
+    let picked: HashSet<&str> = paths
+        .iter()
+        .map(|path| path.trim_end_matches('/'))
+        .collect();
+    let left = changed
+        .filter(|path| !picked.contains(path) && !above(path).any(|dir| picked.contains(dir)));
+    let mixed: HashSet<&str> = left.flat_map(above).collect();
+    let short: BTreeSet<&str> = (paths.iter())
+        .map(|path| (above(path).filter(|dir| !mixed.contains(dir)).last()).unwrap_or(path))
+        .collect();
+    short.into_iter().map(String::from).collect()
+}
+
 /// `repo.stash.push`
 pub fn stash_push(run: &Run, ask: w::StashPush) -> Done {
     let message = ask.message.as_deref().filter(|m| !m.is_empty());
     let args = match (&ask.paths, ask.mode) {
         (Some(paths), _) => {
-            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            super::check_paths(paths)?;
+            let short = shorten(run, paths, ask.include_untracked)?;
+            let paths: Vec<&str> = short.iter().map(String::as_str).collect();
             stash::push_paths_args(message, ask.include_untracked, &paths)
         }
         (None, Some(mode)) => stash::push_mode_args(message, ask.include_untracked, mode),
@@ -512,6 +560,18 @@ pub fn submodule_update(run: &Run, ask: w::SubmoduleUpdate) -> Done {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 改动全选了的目录只给目录名() {
+        let list = |text: &str| -> Vec<String> { text.split(' ').map(String::from).collect() };
+        let short = |paths: &str, changed: &str| by_dir(&list(paths), changed.split(' ')).join(" ");
+        assert_eq!(short("a/x a/b/y c", "a/x a/b/y c d"), "a c");
+        // 有一个没选：它上面的几级都不能整个给
+        assert_eq!(short("a/x a/b/y a/b/z", "a/x a/b/y a/b/z a/w"), "a/b a/x");
+        // 列表里本来就是目录的（没跟踪的）
+        assert_eq!(short("a/n/ a/x", "a/n/1 a/n/2 a/x"), "a");
+        assert_eq!(short("a/n/", "a/n/1 a/n/2 a/x"), "a/n/");
+    }
 
     #[test]
     fn 认出文字里的提交号() {

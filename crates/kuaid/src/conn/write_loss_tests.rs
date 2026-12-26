@@ -320,3 +320,89 @@ fn 写_没有上下文的改动不按行做() {
     assert_eq!(outcome(&op), "changed", "{op:?}");
     assert_eq!(git(&repo, &["show", ":a.txt"]), "1\n2\n3\n4\n5\n6\n");
 }
+
+/// 几百个长路径写在一条命令行上，Windows 就起不来了：指纹、丢弃、撤销、按文件贮藏都要做得到。
+#[test]
+fn 写_选中的文件很多_照样做得了() {
+    let dir = TempDir::new();
+    let (repo, path, _shared, mut client) = setup(&dir, &[("a.txt", "1\n")]);
+    let name = |kind: &str, n: usize| format!("{kind}/{n:0>60}.txt");
+    let some = |kind: &str| (0..700).map(|n| name(kind, n)).collect::<Vec<_>>();
+    let (tracked, untracked) = (some("old"), some("new"));
+    let put = |files: &[String], text: &str| {
+        for file in files {
+            std::fs::create_dir_all(repo.join(file).parent().unwrap()).unwrap();
+            std::fs::write(repo.join(file), text).unwrap();
+        }
+    };
+    put(&tracked, "1\n");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "many"]);
+    put(&tracked, "2\n");
+    put(&untracked, "new\n");
+    let same = |files: &[String], text: &str| {
+        (files.iter()).all(|file| std::fs::read_to_string(repo.join(file)).is_ok_and(|t| t == text))
+    };
+
+    let gone = |files: &[String]| files.iter().all(|file| !repo.join(file).exists());
+    let both = json!({ "repo": path, "tracked": tracked, "untracked": untracked });
+    let before = client.call("repo.fingerprint", both.clone());
+    std::fs::write(repo.join(&untracked[699]), "newer\n").unwrap();
+    assert_ne!(client.call("repo.fingerprint", both.clone()), before);
+    std::fs::write(repo.join(&untracked[699]), "new\n").unwrap();
+
+    let (_, op) = write(&mut client, "repo.index.discard", both);
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert!(same(&tracked, "1\n"));
+    assert!(gone(&untracked));
+    let undo = json!({ "repo": path, "record": data(&op)["overwritten"] });
+    let (_, op) = write(&mut client, "repo.undo.overwrite", undo);
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert!(same(&tracked, "2\n") && same(&untracked, "new\n"));
+
+    std::fs::write(repo.join("a.txt"), "2\n").unwrap();
+    let all = [tracked.clone(), untracked.clone()].concat();
+    #[cfg(windows)]
+    {
+        // 每个目录都有没选的，只能一个个写：放不下，什么也没动
+        let ask = json!({ "repo": path, "paths": all[1..1399], "include_untracked": true });
+        let (_, op) = write(&mut client, "repo.stash.push", ask);
+        assert_eq!(outcome(&op), "failed", "{op:?}");
+        assert!(message(&op).starts_with("所选文件过多"), "{op:?}");
+        assert!(stash_list(&repo).is_empty() && same(&tracked, "2\n"));
+    }
+    let ask = json!({ "repo": path, "paths": all, "include_untracked": true });
+    let (_, op) = write(&mut client, "repo.stash.push", ask);
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert!(same(&tracked, "1\n"));
+    assert!(gone(&untracked));
+    assert_eq!(read(&repo, "a.txt"), "2\n", "没选的留着");
+    git(&repo, &["stash", "pop", "-q"]);
+    assert!(same(&tracked, "2\n") && same(&untracked, "new\n"));
+}
+
+/// 硬重置到目录还是同名文件的提交：里面都是跟踪着的，git 自己会换；有没跟踪的才拦。
+#[test]
+fn 写_硬重置跨过目录换成文件的提交() {
+    let dir = TempDir::new();
+    let (repo, path, _shared, mut client) = setup(&dir, &[("lib", "file\n")]);
+    let file = head(&repo);
+    std::fs::remove_file(repo.join("lib")).unwrap();
+    std::fs::create_dir_all(repo.join("lib").join("sub")).unwrap();
+    std::fs::write(repo.join("lib/sub/a.txt"), "1\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "dir"]);
+    let tree = head(&repo);
+    let to = |target: &str| json!({ "repo": path, "target": target, "mode": "hard" });
+    let (_, op) = write(&mut client, "repo.reset", to(&file));
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    assert_eq!(read(&repo, "lib"), "file\n");
+    let (_, op) = write(&mut client, "repo.reset", to(&tree));
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    // 里面有没跟踪的：拦下，都还在
+    std::fs::write(repo.join("lib/sub/new.txt"), "new\n").unwrap();
+    let (_, op) = write(&mut client, "repo.reset", to(&file));
+    assert_eq!(outcome(&op), "failed", "{op:?}");
+    assert!(message(&op).contains("lib"), "{op:?}");
+    assert_eq!(read(&repo, "lib/sub/new.txt"), "new\n");
+}
