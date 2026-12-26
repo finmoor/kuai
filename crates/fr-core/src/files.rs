@@ -53,9 +53,11 @@ pub fn resolve(repo: &str, path: &str) -> Result<PathBuf> {
 /// Windows 上有特殊意思、不是普通文件的名字：设备名（CON、NUL、COM1，带不带扩展名都是）、
 /// 带冒号的（`文件:流` 是文件的数据流）、结尾是点或空格的（系统会去掉，成了另一个文件的别名）。
 fn win32_special(part: &str) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
+    cfg!(windows) && windows_reserved(part)
+}
+
+/// 见 [`win32_special`]，不管自己跑在哪。
+pub(crate) fn windows_reserved(part: &str) -> bool {
     if part.contains(':') || part.ends_with(['.', ' ']) {
         return true;
     }

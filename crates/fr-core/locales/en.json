@@ -6153,5 +6153,16 @@
   "插件「{name}」随 Kuai 提供，无需安装": "Plugin “{name}” comes with Kuai and does not need to be installed",
   "插件「{name}」随 Kuai 提供，随 Kuai 更新": "Plugin “{name}” comes with Kuai and is updated with it",
   "程序以「{now}」启动，所选的「{want}」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数。": "The program started in “{now}”, so “{want}” has no effect. Check whether the preset’s command, script or alias skips confirmation.",
-  "提示词未发送：程序以更高的权限启动，「需要确认时」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数": "Prompt not sent: the program started with broader permissions, so “When confirmation is needed” has no effect. Check whether the preset’s command, script or alias skips confirmation"
+  "提示词未发送：程序以更高的权限启动，「需要确认时」未生效。请检查预设的命令、脚本或别名是否写有跳过确认的参数": "Prompt not sent: the program started with broader permissions, so “When confirmation is needed” has no effect. Check whether the preset’s command, script or alias skips confirmation",
+  "名称含有不支持的字符": "The name contains unsupported characters",
+  "Windows 不支持此名称": "This name is not supported on Windows",
+  "名称与另一个文件仅大小写不同": "The name differs from another file only in case",
+  "名称不是 UTF-8 编码": "The name is not UTF-8 encoded",
+  "所在目录未创建": "The parent folder was not created",
+  "{path}（{reason}）": "{path} ({reason})",
+  "{count} 项未传输，其余 {files} 个文件已传输：{list}": "{count} {count|item|items} not transferred, {files} {files|file|files} transferred: {list}",
+  "主机上此公钥已设有使用限制，未作更改": "This public key already has restrictions on the host. No changes were made.",
+  "跳板机未响应（{n} 秒）": "The jump host did not respond ({n} s)",
+  "固定的路径经过的主机「{name}」已停用": "The host on the pinned path, “{name}”, is disabled",
+  "固定的路径经过的主机「{name}」未连接": "The host on the pinned path, “{name}”, is not connected"
 }

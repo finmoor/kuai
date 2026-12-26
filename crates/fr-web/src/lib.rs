@@ -3000,6 +3000,44 @@ pub fn human_size(bytes: f64) -> String {
     fr_core::files::human_size(bytes.max(0.) as u64)
 }
 
+/// 传目录时没传成的（同常驻进程，见 [`fr_core::transfer::Unsent`]）。
+#[wasm_bindgen]
+pub struct Unsent(fr_core::transfer::Unsent);
+
+#[wasm_bindgen]
+impl Unsent {
+    #[wasm_bindgen(constructor)]
+    pub fn new(to: &str) -> Unsent {
+        Unsent(fr_core::transfer::Unsent::new(to))
+    }
+
+    pub fn name_ok(&mut self, path: &str, name: &str) -> bool {
+        self.0.name_ok(path, name)
+    }
+
+    pub fn begin(&mut self, path: &str) -> bool {
+        self.0.begin(path)
+    }
+
+    pub fn within_closed(&self, path: &str) -> bool {
+        self.0.within_closed(path)
+    }
+
+    pub fn close(&mut self, path: &str, reason: &str) {
+        self.0.close(path, reason);
+    }
+
+    pub fn add(&mut self, path: &str, reason: &str) {
+        self.0.add(path, reason);
+    }
+
+    /// 传完了，传成了 `files` 个文件：有没传成的，写明是哪几项。
+    pub fn outcome(&mut self, files: u32) -> Option<String> {
+        let outcome = std::mem::take(&mut self.0).outcome(files, 0);
+        outcome.err().map(|err| err.to_string())
+    }
+}
+
 /// 终端的 16 个基本色（同电脑版，跟着界面深浅各一套），`#rrggbb`。
 #[wasm_bindgen]
 pub fn term_palette(dark: bool) -> Vec<String> {

@@ -10,7 +10,7 @@ import { signal } from "@preact/signals";
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
-import { human_size } from "./core/fr_web";
+import { human_size, Unsent } from "./core/fr_web";
 import { dropped, pickFiles, type Picked } from "./filesState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -703,11 +703,12 @@ function FilesView(props: { host: string; term: string }) {
       // 先数清楚有多少：一层层列
       const items: { path: string; rel: string; entry: Entry }[] = [];
       const dirs: string[] = [];
+      const unsent = new Unsent("");
       const walk = async (path: string, rel: string): Promise<void> => {
-        const listing = await conn.call<Listing>("sftp.list", place(from.host, path));
-        for (const entry of listing.entries) {
-          if (!nameOk(entry.name)) continue;
+        const entries = await listed(conn, from.host, path, rel, unsent);
+        for (const entry of entries) {
           const sub = rel ? `${rel}/${entry.name}` : entry.name;
+          if (!unsent.name_ok(sub, entry.name)) continue;
           if (entry.dir && !entry.link) {
             dirs.push(sub);
             await walk(joinPath(path, entry.name), sub);
@@ -733,14 +734,25 @@ function FilesView(props: { host: string; term: string }) {
         update({ state: "stop" });
         return;
       }
+      let opened = 0;
       const zip: ZipItem[] = [
         ...dirs.map((rel) => ({ path: `${rel}/`, mtime: 0, read: null })),
         ...items.map((item) => ({
           path: item.rel,
           mtime: item.entry.mtime * 1000,
+          ready: async () => {
+            try {
+              opened = await openRead(conn, from.host, item.path);
+              return true;
+            } catch (err) {
+              if (await gone(conn, from.host, dir)) throw err;
+              unsent.add(item.rel, reason(err));
+              return false;
+            }
+          },
           // 一块块读：读到一块交出去一块
           read: async function* () {
-            const handle = await openRead(conn, from.host, item.path);
+            const handle = opened;
             try {
               for (;;) {
                 if (job.state === "stop") throw new Error("");
@@ -763,6 +775,7 @@ function FilesView(props: { host: string; term: string }) {
         await out.abort().catch(() => undefined);
         throw err;
       }
+      settle(unsent, job);
     });
   };
 
@@ -940,11 +953,42 @@ function placeable(there: Entry | null, dir: boolean, overwrite: boolean): void 
   if (!dir && there.dir) throw new Error(t("目标已存在同名目录"));
 }
 
-/** 目录 `path`（相对目标的 `rel`）建出来；已有的目录合并，已有同名文件的报错。 */
-async function ensureDir(conn: Conn, host: string | null, path: string, rel: string): Promise<void> {
-  const there = await statOf(conn, host, path);
-  if (there && !there.dir) throw new Error(tf("目标已存在同名文件：{path}", { path: rel }));
-  if (!there) await conn.call("sftp.mkdir", place(host, path));
+/** 目录 `path`（相对目标的 `rel`）建出来；已有的目录合并。建不成的记下，`lost` 说断了的不再往下传。 */
+async function ensureDir(conn: Conn, host: string | null, path: string, rel: string, unsent: Unsent, lost: () => Promise<boolean>): Promise<void> {
+  if (unsent.within_closed(rel)) return;
+  try {
+    const there = await statOf(conn, host, path);
+    if (there && !there.dir) throw new Error(t("目标已存在同名文件"));
+    if (!there) await conn.call("sftp.mkdir", place(host, path));
+  } catch (err) {
+    if (await lost()) throw err;
+    unsent.close(rel, reason(err));
+  }
+}
+
+/** 一处连不上了（`path` 是一直在的目录）。有一项没传成时看：断了的，后面的也不用传。 */
+async function gone(conn: Conn, host: string | null, path: string): Promise<boolean> {
+  return statOf(conn, host, path).then(
+    () => false,
+    () => true,
+  );
+}
+
+/** 要传的目录里的一个目录 `rel` 列着什么；打不开的记下、当成空的。最外层的（`rel` 是空的）照常报错。 */
+async function listed(conn: Conn, host: string | null, path: string, rel: string, unsent: Unsent): Promise<Entry[]> {
+  try {
+    return (await conn.call<Listing>("sftp.list", place(host, path))).entries;
+  } catch (err) {
+    if (!rel || (await gone(conn, host, path.slice(0, path.lastIndexOf("/")) || "/"))) throw err;
+    unsent.add(rel, reason(err));
+    return [];
+  }
+}
+
+/** 传完了：有没传成的就是出错，写明是哪几项。 */
+function settle(unsent: Unsent, job: Job): void {
+  const left = unsent.outcome(job.files);
+  if (left) throw new Error(left);
 }
 
 /** 这台电脑上的一项（文件，或目录连同里面的 `group`）传到 `dir` 下面的 `top`。`overwrite`：问过、可以覆盖。 */
@@ -958,27 +1002,33 @@ async function uploadJob(
   group: Picked[],
   overwrite: boolean,
 ): Promise<void> {
-  const folder = group.some((one) => one.rel.includes("/"));
+  const folder = group.some((one) => one.rel.includes("/") || (!one.file && !one.error));
+  // 只有它一项又读不到
+  if (!folder && group[0]?.error) throw new Error(group[0].error);
   placeable(await statOf(conn, host, joinPath(dir, top)), folder, overwrite);
+  const unsent = new Unsent(dir);
+  const lost = async () => job.state === "stop" || (await gone(conn, host, dir));
   // 子目录先建出来
   const made = new Set<string>();
   for (const one of group) {
     // 空目录（拖进来的）自己也要建
-    const parts = one.file ? one.rel.split("/").slice(0, -1) : one.rel.split("/");
+    const parts = one.file || one.error ? one.rel.split("/").slice(0, -1) : one.rel.split("/");
     for (let at = 1; at <= parts.length; at++) {
       const sub = parts.slice(0, at).join("/");
       if (made.has(sub)) continue;
       made.add(sub);
-      await ensureDir(conn, host, joinPath(dir, sub), sub);
+      await ensureDir(conn, host, joinPath(dir, sub), sub, unsent, lost);
     }
   }
   let sent = 0;
   for (const one of group) {
     const file = one.file;
+    if (one.error) unsent.add(one.rel, one.error);
     if (!file) continue;
     if (group.length > 1) update({ name: one.rel.split("/").pop() ?? one.rel });
+    if (!unsent.name_ok(one.rel, one.rel.split("/").pop() ?? "") || !unsent.begin(one.rel)) continue;
     const from = { name: file.name, size: file.size, mtime: Math.floor(file.lastModified / 1000), mode: 0 };
-    await writeFile(conn, host, joinPath(dir, one.rel), from, async (handle) => {
+    const written = writeFile(conn, host, joinPath(dir, one.rel), from, async (handle) => {
       for (let at = 0; at < file.size; at += WRITE) {
         if (job.state === "stop") throw new Error("");
         const chunk = new Uint8Array(await file.slice(at, at + WRITE).arrayBuffer());
@@ -987,9 +1037,16 @@ async function uploadJob(
         update({ done: sent });
       }
     });
-    update({ files: job.files + 1 });
+    try {
+      await written;
+      update({ files: job.files + 1 });
+    } catch (err) {
+      if (!folder || (await lost())) throw err;
+      unsent.add(one.rel, reason(err));
+    }
   }
   if (group.length > 1) update({ name: top });
+  settle(unsent, job);
 }
 
 /** 由一台的 kuaid 传一项：`sftp.copy` 一路报传到哪。 */
@@ -1041,14 +1098,16 @@ async function pumpJob(
     return;
   }
   // 要传的：目录排在它里面的东西前面。指向目录的符号链接不跟（可能绕回来）
+  const unsent = new Unsent(to.path);
+  const lost = async () =>
+    job.state === "stop" || (await gone(src, fromHost, from.path)) || (await gone(dst, toHost, to.path));
   const items: [string, Entry][] = [];
   const dirs = [""];
   while (dirs.length > 0) {
     const rel = dirs.pop()!;
-    const listing = await src.call<Listing>("sftp.list", place(fromHost, joinPath(from.path, rel)));
-    for (const entry of listing.entries) {
-      if (!nameOk(entry.name)) throw new Error(tf("无法传输 {name}：名称含有不支持的字符", { name: entry.name }));
+    for (const entry of await listed(src, fromHost, joinPath(from.path, rel), rel, unsent)) {
       const child = joinPath(rel, entry.name);
+      if (!unsent.name_ok(child, entry.name)) continue;
       if (entry.dir && entry.link) continue;
       if (entry.dir) dirs.push(child);
       items.push([child, entry]);
@@ -1061,12 +1120,19 @@ async function pumpJob(
     if (job.state === "stop") throw new Error("");
     const dest = joinPath(to.path, rel);
     if (entry.dir) {
-      await ensureDir(dst, toHost, dest, rel);
+      await ensureDir(dst, toHost, dest, rel, unsent, lost);
       continue;
     }
-    await pump(joinPath(from.path, rel), dest, entry, (len) => update({ done: (sent += len) }));
-    update({ files: job.files + 1 });
+    if (!unsent.begin(rel)) continue;
+    try {
+      await pump(joinPath(from.path, rel), dest, entry, (len) => update({ done: (sent += len) }));
+      update({ files: job.files + 1 });
+    } catch (err) {
+      if (await lost()) throw err;
+      unsent.add(rel, reason(err));
+    }
   }
+  settle(unsent, job);
 }
 
 /** 经 `via` 那台中转（两台 SSH 主机之间、SSH 主机和这台电脑之间）。 */

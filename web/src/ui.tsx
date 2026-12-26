@@ -80,6 +80,9 @@ function copyByHand(text: string): boolean {
 /** 接口报的错写成一句。 */
 export function reason(err: unknown): string {
   if (err instanceof Disconnected) return t("主机未连接");
+  // 这台电脑上的文件，浏览器读不到（它自己的话是英文）
+  if (err instanceof DOMException && err.name === "NotFoundError") return t("文件已被删除或移走");
+  if (err instanceof DOMException && err.name === "NotReadableError") return t("无法读取");
   if (err instanceof ApiError || err instanceof Error) return err.message;
   return String(err);
 }
