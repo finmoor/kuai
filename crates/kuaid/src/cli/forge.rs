@@ -277,7 +277,7 @@ fn types(ctx: &Ctx, board: &Board) -> Result<()> {
     if ctx.quiet {
         return out::ids(board.kinds.iter().map(|one| one.key.as_str()));
     }
-    let mut table = Table::new(&[tr("编号"), tr("名称"), tr("支持"), tr("要填的")]);
+    let mut table = Table::new(&[tr("编号"), tr("名称"), tr("功能"), tr("要填的")]);
     for kind in &board.kinds {
         let features: Vec<&str> = (kind.features.iter())
             .map(|feature| match feature.as_str() {

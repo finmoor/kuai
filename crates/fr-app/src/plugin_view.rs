@@ -836,7 +836,6 @@ impl PluginView {
             .w_full()
             .gap(px(8.))
             .pt(px(2.))
-            .px(px(10.))
             .pb(px(8.));
         if let Some(web) = &drawn.web {
             let height = if web.height == 0 { 240 } else { web.height };

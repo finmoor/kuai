@@ -1665,7 +1665,6 @@ impl SshPage {
         let id = host.id.clone();
         let own = self.app.read(cx).ssh_found(&self.home, &id).is_none();
         let (lost, can, term) = (!way.missing.is_empty(), usable(way), opens_term(way));
-        let icon = open::first_look(way).icon();
         let (groups, group) = match lost && own {
             true => (self.app.read(cx).ssh_groups(&self.home), host.group.clone()),
             false => Default::default(),
@@ -1702,6 +1701,12 @@ impl SshPage {
                     ),
                 );
             }
+            // 右键菜单不带图标，「⋯」的带
+            let muted = cx.theme().muted_foreground;
+            let mark = move |item: PopupMenuItem, icon: IconName| match brief {
+                true => item.icon(ui::menu_icon(icon, muted)),
+                false => item,
+            };
             let mut menu = menu;
             if can && !brief {
                 let text = match (open, term) {
@@ -1709,16 +1714,11 @@ impl SshPage {
                     (true, true) => tr("打开终端"),
                     (true, false) => tr("打开"),
                 };
-                menu = menu.item(
-                    PopupMenuItem::new(text)
-                        .icon(ui::menu_icon(icon.clone(), cx.theme().muted_foreground))
-                        .on_click(act(SshPage::connect_host)),
-                );
+                menu = menu.item(PopupMenuItem::new(text).on_click(act(SshPage::connect_host)));
             }
             if can && term {
                 menu = menu.item(
-                    PopupMenuItem::new(tr("新建终端"))
-                        .icon(ui::menu_icon(IconName::Plus, cx.theme().muted_foreground))
+                    mark(PopupMenuItem::new(tr("新建终端")), IconName::Plus)
                         .on_click(act(SshPage::open_terminal)),
                 );
             }
@@ -1726,23 +1726,16 @@ impl SshPage {
                 return match brief {
                     true => menu,
                     false => menu.item(
-                        PopupMenuItem::new(tr("另存为我的主机…"))
-                            .icon(ui::menu_icon(IconName::Copy, cx.theme().muted_foreground))
-                            .on_click(act(SshPage::keep_as)),
+                        PopupMenuItem::new(tr("另存为我的主机…")).on_click(act(SshPage::keep_as)),
                     ),
                 };
             }
             if !brief {
-                menu = menu.item(
-                    PopupMenuItem::new(tr("编辑…"))
-                        .icon(ui::menu_icon(IconName::Pencil, cx.theme().muted_foreground))
-                        .on_click(act(SshPage::edit_host)),
-                );
+                menu = menu.item(PopupMenuItem::new(tr("编辑…")).on_click(act(SshPage::edit_host)));
             }
             removal(
                 menu.item(
-                    PopupMenuItem::new(tr("复制主机"))
-                        .icon(ui::menu_icon(IconName::Copy, cx.theme().muted_foreground))
+                    mark(PopupMenuItem::new(tr("复制主机")), IconName::Copy)
                         .on_click(act(SshPage::duplicate_host)),
                 ),
             )

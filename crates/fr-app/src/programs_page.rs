@@ -485,7 +485,7 @@ fn login_text(text: &'static str, cx: &App) -> Div {
 const INNER: f32 = 69.;
 /// 「提供方」、按钮两格：定宽，各行对得齐
 const PROVIDER: f32 = 140.;
-const ACTIONS: f32 = 84.;
+const ACTIONS: f32 = 110.;
 
 fn place(width: f32) -> Div {
     h_flex()
