@@ -10,9 +10,7 @@ use fr_ui::forge_site::{self, PluginFor, Which};
 use fr_ui::hooks::{self, PluginPlace};
 use fr_ui::plugin_host::HostPlugins;
 use fr_ui::{lay, prefs, ui};
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -238,16 +236,9 @@ impl Render for ForgesPage {
             .flex_none()
             .gap(px(6.))
             .child(
-                ui::busy(
-                    Button::new("forges-refresh").ghost(),
-                    IconName::RefreshCw,
-                    "",
-                    self.checking,
-                )
-                .small()
-                .tooltip(tr("刷新"))
-                .disabled(off || self.checking)
-                .on_click(cx.listener(|this, _, _, cx| this.read(true, cx))),
+                lay::refresh("forges-refresh", self.checking, cx)
+                    .disabled(off || self.checking)
+                    .on_click(cx.listener(|this, _, _, cx| this.read(true, cx))),
             )
             .child(
                 lay::create("forges-add", tr("添加…"))

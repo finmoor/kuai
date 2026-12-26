@@ -2362,7 +2362,7 @@ impl Render for HostForm {
                     .label(tr("选择 ~/.ssh/config 中的主机"))
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
-                        menu = menu.max_h(px(360.)).scrollable(true);
+                        menu = ui::long_menu(menu, hosts.len(), 360.);
                         for name in &hosts {
                             let (name, address) = (name.clone(), address.clone());
                             menu = menu.item(PopupMenuItem::new(name.clone()).on_click(

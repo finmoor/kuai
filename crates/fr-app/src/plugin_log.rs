@@ -208,7 +208,7 @@ impl PluginLog {
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let color = match line.kind {
             LogKind::Sent => theme.info,
-            LogKind::Received => theme.success,
+            LogKind::Received => theme.foreground,
             LogKind::Stderr => theme.danger,
             LogKind::Kuai => muted,
         };

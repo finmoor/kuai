@@ -1278,6 +1278,7 @@ impl SshPage {
             Button::new(("ssh-card-go", index))
                 .secondary()
                 .xsmall()
+                .rounded(px(7.))
                 .label(text)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
@@ -1710,14 +1711,14 @@ impl SshPage {
                 };
                 menu = menu.item(
                     PopupMenuItem::new(text)
-                        .icon(ui::icon(icon.clone()))
+                        .icon(ui::menu_icon(icon.clone(), cx.theme().muted_foreground))
                         .on_click(act(SshPage::connect_host)),
                 );
             }
             if can && term {
                 menu = menu.item(
                     PopupMenuItem::new(tr("新建终端"))
-                        .icon(ui::icon(IconName::Plus))
+                        .icon(ui::menu_icon(IconName::Plus, cx.theme().muted_foreground))
                         .on_click(act(SshPage::open_terminal)),
                 );
             }
@@ -1726,7 +1727,7 @@ impl SshPage {
                     true => menu,
                     false => menu.item(
                         PopupMenuItem::new(tr("另存为我的主机…"))
-                            .icon(ui::icon(IconName::Copy))
+                            .icon(ui::menu_icon(IconName::Copy, cx.theme().muted_foreground))
                             .on_click(act(SshPage::keep_as)),
                     ),
                 };
@@ -1734,14 +1735,14 @@ impl SshPage {
             if !brief {
                 menu = menu.item(
                     PopupMenuItem::new(tr("编辑…"))
-                        .icon(ui::icon(IconName::Pencil))
+                        .icon(ui::menu_icon(IconName::Pencil, cx.theme().muted_foreground))
                         .on_click(act(SshPage::edit_host)),
                 );
             }
             removal(
                 menu.item(
                     PopupMenuItem::new(tr("复制主机"))
-                        .icon(ui::icon(IconName::Copy))
+                        .icon(ui::menu_icon(IconName::Copy, cx.theme().muted_foreground))
                         .on_click(act(SshPage::duplicate_host)),
                 ),
             )
@@ -2143,7 +2144,8 @@ impl SshPage {
                                 .ok();
                         }
                     };
-                    let mut menu = menu.min_w(px(260.)).max_h(px(360.)).scrollable(true).item(
+                    let menu = ui::long_menu(menu.min_w(px(260.)), choices.len() + 2, 360.);
+                    let mut menu = menu.item(
                         PopupMenuItem::new(tr("无（顶层）"))
                             .checked(now.is_none())
                             .on_click(pick(None)),

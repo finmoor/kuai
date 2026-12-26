@@ -41,7 +41,8 @@ pub(crate) fn group_items(
         let pick = pick.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| pick(to.clone(), window, cx)
     };
-    let mut menu = menu.min_w(px(250.)).max_h(px(360.)).scrollable(true).item(
+    let menu = ui::long_menu(menu.min_w(px(250.)), groups.len() + 2, 360.);
+    let mut menu = menu.item(
         PopupMenuItem::new(tr("未分组"))
             .checked(now.is_none())
             .on_click(choose(None)),

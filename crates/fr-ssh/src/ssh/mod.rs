@@ -185,14 +185,14 @@ impl HostLines {
             let text = tf!("{n} 个终端", n = self.lines.len().to_string());
             let on = self.lines.iter().any(|line| line.mark == Mark::On);
             let color = match (on, mark) {
-                (true, _) => theme.success,
+                (true, _) => ui::tones(cx).add_fg,
                 (false, Mark::Failed) => theme.danger,
                 _ => ui::tones(cx).dim,
             };
             return (color, text.into());
         }
         let color = match mark {
-            Mark::On => theme.success,
+            Mark::On => ui::tones(cx).add_fg,
             Mark::Failed => theme.danger,
             _ => ui::tones(cx).dim,
         };

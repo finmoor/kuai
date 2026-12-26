@@ -699,8 +699,13 @@ impl RepoView {
                             d.border_color(accent).bg(accent.opacity(0.12))
                         })
                         .when(row.ignored, |d| d.opacity(0.5))
+                        // 和文件的图标一样宽：同一层的名字对齐
                         .children(chevron.map(|chevron| {
-                            Icon::new(chevron).size(px(12.)).flex_none().text_color(dim)
+                            h_flex()
+                                .flex_none()
+                                .w(px(15.))
+                                .justify_center()
+                                .child(Icon::new(chevron).size(px(12.)).text_color(dim))
                         }))
                         .children(glyph.map(|glyph| {
                             Icon::new(glyph).size(px(15.)).flex_none().text_color(muted)
@@ -1169,7 +1174,14 @@ impl RepoView {
                 Button::new("file-session")
                     .ghost()
                     .small()
-                    .icon(ui::icon(IconName::SquarePen))
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded(px(7.))
+                    .icon(
+                        Icon::new(IconName::SquarePen)
+                            .size(px(16.))
+                            .text_color(muted),
+                    )
                     .dropdown_menu_with_anchor(Anchor::TopRight, self.presets_menu_in(dir, cx)),
             );
         // 网页、SVG 多一个「在浏览器中打开」

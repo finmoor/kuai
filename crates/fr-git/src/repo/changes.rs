@@ -3554,7 +3554,8 @@ impl RepoView {
                             split.then(|| self.width_guard(super::diff_tools::DiffAt::Changes)),
                         )
                         .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
-                );
+                )
+                .child(fr_ui::lay::corners(cx));
         frame.into_any_element()
     }
 

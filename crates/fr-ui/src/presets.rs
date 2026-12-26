@@ -849,7 +849,7 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
         let (muted, border, success, warning, mono) = (
             theme.muted_foreground,
             theme.border,
-            theme.success,
+            theme.foreground,
             theme.warning,
             theme.mono_font_family.clone(),
         );

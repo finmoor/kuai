@@ -19,33 +19,33 @@
  * --str --cmt 代码里的字符串、注释（关键字用 --sb）；--add --del 改动行，--add2 --del2 行里改动的字，--ga --gd 改动的字色。
  */
 :root {
-  --bg: #171716; --fg: #ecebe7; --mute: #a5a39c; --dim: #908e86; --f1: #232321; --f2: #32312e; --pop: #282724; --code: #1d1d1b;
-  --pri: #e9e6de; --on: #1a1917; --pw: #5b5851; --pwo: #fbf9f4; --new: #6ba3f3; --wait: #e6ad4d; --bad: #f0746b;
-  --sa: #ece3cf; --sb: #cfa36b; --str: #a9bf98; --cmt: #908e86;
-  --line: rgba(255, 250, 240, .08); --hov: rgba(255, 250, 240, .055); --cur: rgba(255, 250, 240, .105);
+  --bg: #171716; --fg: #ecebe7; --mute: #b0aea7; --dim: #9d9b93; --f1: #292826; --f2: #3b3936; --pop: #2e2d2a; --code: #20201e;
+  --pri: #e9e6de; --on: #1a1917; --pw: #716d65; --pwo: #fbf9f4; --new: #6ba3f3; --wait: #e6ad4d; --bad: #f0746b;
+  --sa: #ece3cf; --sb: #cfa36b; --str: #a9bf98; --cmt: #9d9b93;
+  --line: rgba(255, 250, 240, .12); --hov: rgba(255, 250, 240, .075); --cur: rgba(255, 250, 240, .145);
   --add: rgba(126, 190, 120, .11); --del: rgba(240, 116, 107, .11); --add2: rgba(126, 190, 120, .27); --del2: rgba(240, 116, 107, .28); --ga: #8fc18a; --gd: #ee8d85;
-  --sh: rgba(0, 0, 0, .34); --gst: #212120; --gsh: rgba(0, 0, 0, .5);
+  --sh: rgba(0, 0, 0, .34); --gst: #272624; --gsh: rgba(0, 0, 0, .5);
   /* 自己挑的颜色（SSH 主机、预设）：蓝、紫、青、绿、橙、粉 */
   --hue0: #6ba3f3; --hue1: #c3a3d6; --hue2: #8abcc0; --hue3: #8fc18a; --hue4: #eb915c; --hue5: #da8ca1;
   --bado: #1d0b09;
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #fbfaf8; --fg: #1c1b19; --mute: #66645e; --dim: #6e6b64; --f1: #f0eeea; --f2: #e4e1da; --pop: #ffffff; --code: #f5f3ef;
-  --pri: #1e1d1b; --on: #fbfaf8; --pw: #1e1d1b; --pwo: #fbfaf8; --new: #2a66cf; --wait: #8f5a00; --bad: #c0342c;
-  --sa: #c9a36a; --sb: #8a5a26; --str: #4d6b36; --cmt: #6e6b64;
-  --line: rgba(40, 34, 22, .10); --hov: rgba(40, 34, 22, .045); --cur: rgba(40, 34, 22, .085);
-  --add: rgba(40, 130, 60, .09); --del: rgba(200, 50, 40, .08); --add2: rgba(40, 130, 60, .22); --del2: rgba(200, 50, 40, .20); --ga: #2f7a3d; --gd: #b8382f;
-  --sh: rgba(40, 34, 22, .12); --gst: #f3f1ed; --gsh: rgba(40, 34, 22, .16);
-  --hue0: #2a66cf; --hue1: #7a4e96; --hue2: #2f6f76; --hue3: #2f7a3d; --hue4: #a84716; --hue5: #9d4161;
+  --bg: #fbfaf8; --fg: #1c1b19; --mute: #54524c; --dim: #626059; --f1: #ebe9e4; --f2: #dbd8d1; --pop: #ffffff; --code: #f0eeea;
+  --pri: #1e1d1b; --on: #fbfaf8; --pw: #1e1d1b; --pwo: #fbfaf8; --new: #245bbd; --wait: #845300; --bad: #b52f27;
+  --sa: #c9a36a; --sb: #8a5a26; --str: #4d6b36; --cmt: #626059;
+  --line: rgba(40, 34, 22, .15); --hov: rgba(40, 34, 22, .065); --cur: rgba(40, 34, 22, .135);
+  --add: rgba(40, 130, 60, .09); --del: rgba(200, 50, 40, .08); --add2: rgba(40, 130, 60, .22); --del2: rgba(200, 50, 40, .20); --ga: #286a35; --gd: #ab332b;
+  --sh: rgba(40, 34, 22, .12); --gst: #edebe6; --gsh: rgba(40, 34, 22, .16);
+  --hue0: #245bbd; --hue1: #7a4e96; --hue2: #2f6f76; --hue3: #286a35; --hue4: #a84716; --hue5: #9d4161;
   --bado: #ffffff;
   color-scheme: light;
 }
 /* 从上面算出来的 */
 :root {
   /* 次要按钮悬停、分段控件选中、输入框焦点的边、勾选框的边、槽 */
-  --press: color-mix(in srgb, var(--fg) 16%, transparent);
-  --seg: color-mix(in srgb, var(--fg) 13%, transparent);
+  --press: color-mix(in srgb, var(--fg) 20%, transparent);
+  --seg: color-mix(in srgb, var(--fg) 18%, transparent);
   --edge: color-mix(in srgb, var(--fg) 28%, transparent);
   --box: color-mix(in srgb, var(--fg) 34%, transparent);
   --rail: color-mix(in srgb, var(--fg) 14%, transparent);

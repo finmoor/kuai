@@ -37,8 +37,8 @@ use super::{Mode, Page, RepoView};
 /// 分组标题的高度，和它上面空出来的
 const HEAD_HEIGHT: f32 = 30.;
 const HEAD_GAP: f32 = 10.;
-/// 目录树每深一层往右缩进多少。
-const INDENT: f32 = 16.;
+/// 目录树每深一层往右缩进多少：和上一层的名字对齐（箭头 13 加间距 10）。
+const INDENT: f32 = 23.;
 /// 分组标题的悬停：「+」、清理、收起的箭头这时才出现
 const HEAD_GROUP: &str = "side-head";
 

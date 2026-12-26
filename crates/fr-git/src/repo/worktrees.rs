@@ -893,7 +893,7 @@ impl RepoView {
                         )
                         .dropdown_caret(true)
                         .dropdown_menu(move |mut menu, _, _| {
-                            menu = menu.min_w(px(360.)).max_h(px(320.)).scrollable(true);
+                            menu = ui::long_menu(menu.min_w(px(360.)), free.len(), 320.);
                             for branch in free.iter() {
                                 let (picked, existing) = (picked.clone(), existing.clone());
                                 let sync_place = sync_place.clone();

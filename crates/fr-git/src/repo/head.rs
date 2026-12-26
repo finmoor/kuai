@@ -221,7 +221,11 @@ impl RepoView {
             .collect();
         let view = cx.entity().downgrade();
         let menu = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
-            menu = menu.min_w(px(260.)).max_h(px(480.)).scrollable(true);
+            menu = ui::long_menu(
+                menu.min_w(px(260.)),
+                branches.len().min(BRANCH_MENU_MAX) + 2,
+                480.,
+            );
             if branches.is_empty() {
                 menu = menu.item(PopupMenuItem::new(tr("暂无分支")).disabled(true));
             }
@@ -245,14 +249,13 @@ impl RepoView {
                 }));
             }
             let view = view.clone();
-            menu.separator().item(
-                PopupMenuItem::new(tr("新建分支…"))
-                    .icon(ui::icon(IconName::GitBranchPlus))
-                    .on_click(move |_, window, cx| {
+            menu.separator()
+                .item(
+                    PopupMenuItem::new(tr("新建分支…")).on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| this.new_branch_dialog(window, cx))
                             .ok();
                     }),
-            )
+                )
         };
         let tip = branch.clone();
         div()
@@ -485,6 +488,7 @@ impl RepoView {
         let commands: std::rc::Rc<Vec<super::palette::RepoCommand>> =
             std::rc::Rc::new(super::palette::commands(Some(self), cx));
         Box::new(move |menu, window, cx| {
+            let muted = cx.theme().muted_foreground;
             // 名称，行尾一段弱化的字（快捷键、个数）
             let item =
                 |icon: IconName,
@@ -504,7 +508,7 @@ impl RepoView {
                                     .map(|trail| div().text_xs().text_color(muted).child(trail)),
                             )
                     })
-                    .icon(ui::icon(icon))
+                    .icon(ui::menu_icon(icon, muted))
                     .on_click(move |_, window, cx| {
                         view.update(cx, |this, cx| run(this, window, cx)).ok();
                     })
@@ -551,7 +555,7 @@ impl RepoView {
             );
             let menu = menu
                 .submenu_with_icon(
-                    Some(ui::icon(IconName::SquareArrowOutUpRight)),
+                    Some(ui::menu_icon(IconName::SquareArrowOutUpRight, muted)),
                     tr("打开"),
                     window,
                     cx,
@@ -569,7 +573,7 @@ impl RepoView {
                 false => {
                     let patch = command.clone();
                     let menu = menu.submenu_with_icon(
-                        Some(ui::icon(IconName::FilePlusCorner)),
+                        Some(ui::menu_icon(IconName::FilePlusCorner, muted)),
                         tr("应用补丁"),
                         window,
                         cx,
@@ -587,7 +591,7 @@ impl RepoView {
                         ("git.author", IconName::Pencil),
                     ]
                     .into_iter()
-                    .filter_map(|(id, icon)| Some(command(id)?.icon(ui::icon(icon))))
+                    .filter_map(|(id, icon)| Some(command(id)?.icon(ui::menu_icon(icon, muted))))
                     .fold(menu, |menu, item| menu.item(item))
                     .separator()
                 }
@@ -603,7 +607,7 @@ impl RepoView {
                 ))
                 .item(
                     PopupMenuItem::new(tr("在新窗口打开"))
-                        .icon(ui::icon(IconName::ExternalLink))
+                        .icon(ui::menu_icon(IconName::ExternalLink, muted))
                         .on_click(move |_, _, cx| {
                             window_view
                                 .update(cx, |_, cx| {
@@ -614,7 +618,7 @@ impl RepoView {
                 )
                 .item(
                     PopupMenuItem::new(tr("复制仓库路径"))
-                        .icon(ui::icon(IconName::Copy))
+                        .icon(ui::menu_icon(IconName::Copy, muted))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
                         }),
@@ -624,13 +628,15 @@ impl RepoView {
                 true => menu,
                 false => {
                     let (view, entry) = (view.clone(), entry.clone());
-                    menu.item(PopupMenuItem::new(tr("重命名…")).on_click(move |_, _, cx| {
+                    let item = PopupMenuItem::new(tr("重命名…"))
+                        .icon(ui::menu_icon(IconName::PencilLine, muted));
+                    menu.item(item.on_click(move |_, _, cx| {
                         view.update(cx, |_, cx| cx.emit(RepoEvent::Rename(entry.clone())))
                             .ok();
                     }))
                 }
             };
-            fr_ui::mapping::entry_items(menu, &app, &entry, cx)
+            fr_ui::mapping::entry_items_aligned(menu, &app, &entry, cx)
         })
     }
 }

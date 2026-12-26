@@ -502,11 +502,7 @@ impl Render for ProgramsPage {
             Some(Ok(status)) if !status.node.is_empty() => format!("node {}", status.node),
             _ => String::new(),
         };
-        let refresh = Button::new("programs-refresh")
-            .ghost()
-            .small()
-            .icon(ui::icon(IconName::RefreshCw))
-            .tooltip(tr("刷新"))
+        let refresh = lay::refresh("programs-refresh", self.loading, cx)
             .disabled(self.loading)
             .on_click(cx.listener(|this, _, _, cx| this.load(true, cx)));
         let head = lay::page_head(tr("AI 程序"), node, refresh, cx);

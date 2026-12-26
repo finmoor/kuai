@@ -1315,7 +1315,8 @@ impl SettingsPage {
             .child(
                 div()
                     .flex_none()
-                    .px(px(side_row::PAD_LEFT))
+                    .pl(px(side_row::PAD_LEFT))
+                    .pr(px(side_row::PAD_RIGHT))
                     .pt(px(8.))
                     .pb(px(8.))
                     .child(fr_ui::ui::search_field(query, cx)),
@@ -1571,7 +1572,7 @@ fn font_dropdown(
                         .on_click(move |_, _, cx| pick(value.clone(), cx)),
                 )
             });
-            menu.scrollable(true).max_h(px(320.))
+            fr_ui::ui::long_menu(menu, fonts.len(), 320.)
         })
 }
 

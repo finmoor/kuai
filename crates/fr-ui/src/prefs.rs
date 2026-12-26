@@ -395,15 +395,11 @@ impl SettingPage {
     pub fn draw(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let dirty = self.dirty(cx);
         let reset = (!dirty.is_empty()).then(|| {
-            Button::new("settings-reset")
-                .secondary()
-                .small()
-                .label(tr("恢复默认"))
-                .on_click(move |_, window, cx| {
-                    for one in &dirty {
-                        (one.reset)(window, cx);
-                    }
-                })
+            crate::lay::aside("settings-reset", tr("恢复默认")).on_click(move |_, window, cx| {
+                for one in &dirty {
+                    (one.reset)(window, cx);
+                }
+            })
         });
         let buttons = h_flex().flex_none().children(reset);
         let head = crate::lay::page_head(self.title.clone(), self.note, buttons, cx);
@@ -755,7 +751,7 @@ fn drop(
                         .on_click(move |_, _, cx| write(value.clone(), cx)),
                 )
             });
-            menu.scrollable(true).max_h(px(320.))
+            ui::long_menu(menu, options.len(), 320.)
         })
         .into_any_element()
 }

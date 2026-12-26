@@ -158,14 +158,15 @@ impl TermOverview {
                     )
                     .child(side_row::fade(panel)),
             )
-            .child(self.render_foot(cx))
+            .child(self.render_foot(width, cx))
             .children(self.render_picks(cx))
             .child(fr_ui::side_split::handle("hub-side-split", &self.app))
             .into_any_element()
     }
 
-    /// 左栏底下：额度的双圈、「搜索对话」、新建会话。
-    fn render_foot(&self, cx: &mut Context<Self>) -> Div {
+    /// 左栏底下：额度的双圈、「搜索对话」、新建会话。左栏很窄时搜索只剩图标。
+    fn render_foot(&self, width: f32, cx: &mut Context<Self>) -> Div {
+        let slim = width < 210.;
         let theme = cx.theme();
         let (fg, muted, hover, selected, accent, on_accent, accent_hover) = (
             theme.foreground,
@@ -192,7 +193,12 @@ impl TermOverview {
             .bg(if searching { selected } else { hover })
             .hover(|s| s.bg(selected).text_color(fg))
             .child(Icon::new(IconName::Search).size(px(15.)).flex_none())
-            .child(div().flex_1().min_w_0().truncate().child(tr("搜索对话")))
+            .map(|search| match slim {
+                true => search
+                    .justify_center()
+                    .tooltip(|window, cx| ui::tip(tr("搜索对话"), window, cx)),
+                false => search.child(div().flex_1().min_w_0().truncate().child(tr("搜索对话"))),
+            })
             .on_click(cx.listener(|this, _, window, cx| this.show_search(None, window, cx)));
         let new = div()
             .id("overview-new")

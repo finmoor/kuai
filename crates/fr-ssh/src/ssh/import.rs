@@ -83,20 +83,12 @@ impl SshPage {
         h_flex()
             .gap(px(6.))
             .child(
-                Button::new("ssh-import")
-                    .secondary()
-                    .small()
-                    .h(px(30.))
-                    .label(tr("导入…"))
+                ui::page_button(Button::new("ssh-import").secondary(), tr("导入…"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))),
             )
             .when(!self.app.read(cx).ssh_hosts(&self.home).is_empty(), |el| {
                 el.child(
-                    Button::new("ssh-export")
-                        .secondary()
-                        .small()
-                        .h(px(30.))
-                        .label(tr("导出…"))
+                    ui::page_button(Button::new("ssh-export").secondary(), tr("导出…"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
                 )
             })
@@ -652,15 +644,12 @@ impl ImportDialog {
                 for (key, name) in &machines {
                     let (this, key) = (this.clone(), key.clone());
                     let checked = key == current;
-                    menu = menu.item(
-                        PopupMenuItem::new(name.clone())
-                            .icon(Icon::new(machine_icon(&key)))
-                            .checked(checked)
-                            .on_click(move |_, _, cx| {
-                                let key = key.clone();
-                                this.update(cx, |this, cx| this.pick_machine(key, cx)).ok();
-                            }),
-                    );
+                    menu = menu.item(PopupMenuItem::new(name.clone()).checked(checked).on_click(
+                        move |_, _, cx| {
+                            let key = key.clone();
+                            this.update(cx, |this, cx| this.pick_machine(key, cx)).ok();
+                        },
+                    ));
                 }
                 menu
             });

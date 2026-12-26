@@ -999,8 +999,8 @@ impl ChatView {
             theme.foreground,
             theme.list_hover,
             theme.warning,
-            theme.success,
-            theme.danger,
+            ui::tones(cx).add_fg,
+            ui::tones(cx).del_fg,
         );
         let target = ui::clipped(SharedString::from(format!("{id}-t")), line.target)
             .flex_shrink(1.)
@@ -1872,8 +1872,8 @@ pub(super) fn diff_view(hunks: &[Hunk], cx: &App) -> AnyElement {
     let (muted, hunk_bg, success, danger) = (
         theme.muted_foreground,
         theme.secondary,
-        theme.success,
-        theme.danger,
+        tones.add_fg,
+        tones.del_fg,
     );
     let mut rows: Vec<AnyElement> = Vec::new();
     let mut left = MAX_LINES;

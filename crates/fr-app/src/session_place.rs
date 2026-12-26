@@ -227,7 +227,7 @@ impl NewSession {
                 .label(tf!("其他工作树（{n}）", n = more.len().to_string()))
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
-                    let menu = menu.min_w(px(220.)).max_h(px(320.)).scrollable(true);
+                    let menu = ui::long_menu(menu.min_w(px(220.)), more.len(), 320.);
                     more.iter().fold(menu, |menu, (name, spot)| {
                         let (view, spot) = (view.clone(), spot.clone());
                         menu.item(PopupMenuItem::new(name.clone()).on_click(

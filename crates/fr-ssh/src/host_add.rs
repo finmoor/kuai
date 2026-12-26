@@ -166,7 +166,7 @@ impl HostAdd {
     /// 右边：还没开始连时列主机要求，开始以后是连接到哪一步了。
     fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        let (muted, success, danger) = (theme.muted_foreground, theme.foreground, theme.danger);
         let card = lay::form_card(cx);
         let (step, id) = self.step(cx);
         let name = self.app.read(cx).machine_name(&id);

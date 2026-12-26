@@ -196,7 +196,7 @@ impl CopyDialog {
 
     fn render_target(&self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        let (muted, success, danger) = (theme.muted_foreground, theme.foreground, theme.danger);
         let target = &self.targets[at];
         let note = |text: String, color: Hsla| {
             ui::clipped(("plugin-copy-note", at), text)

@@ -541,7 +541,7 @@ impl CreateForm {
             )
             .when(!value.is_empty(), |button| button.tooltip(value.clone()))
             .dropdown_menu(move |menu, _, _| {
-                let mut menu = menu.min_w(px(240.)).max_h(px(440.)).scrollable(true);
+                let mut menu = ui::long_menu(menu.min_w(px(240.)), all.len(), 440.);
                 for name in &all {
                     let (view, to) = (view.clone(), name.clone());
                     menu = menu.item(

@@ -94,6 +94,30 @@ pub fn icon(name: IconName) -> Icon {
     Icon::new(name).size_3p5()
 }
 
+/// 菜单里的图标：组件把它定成 12 像素、离字 4 像素，这里撑到 15、离字 10，字色弱一档。同一个菜单里
+/// 没有图标的项用 [`menu_blank`]，字才对得齐。
+pub fn menu_icon(icon: impl Into<Icon>, muted: Hsla) -> Icon {
+    menu_blank_of(icon.into()).text_color(muted)
+}
+
+/// 带图标的菜单里没有图标的那一项。
+pub fn menu_blank() -> Icon {
+    menu_blank_of(Icon::empty())
+}
+
+fn menu_blank_of(icon: Icon) -> Icon {
+    icon.min_w(px(15.)).min_h(px(15.)).mr(px(6.))
+}
+
+/// 可能很长的菜单：`rows` 行超过 `most` 高才能滚。组件给可以滚的菜单多算一截高度，放得下时打开也会
+/// 往下滚一点，第一项只露半截。
+pub fn long_menu(menu: PopupMenu, rows: usize, most: f32) -> PopupMenu {
+    match rows as f32 * 28. + 8. > most {
+        true => menu.max_h(px(most)).scrollable(true),
+        false => menu,
+    }
+}
+
 /// 小一号的图标：行尾的关闭、展开箭头。
 pub fn icon_small(name: IconName) -> Icon {
     Icon::new(name).xsmall()
@@ -398,6 +422,19 @@ pub fn menu_tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App
     tracked(tip, cx)
 }
 
+/// 办成了的通知：图标用正文色的勾。组件自带的 `Notification::success` 是绿的（那个绿留给差异里新增的行）。
+pub fn done_note(text: impl Into<SharedString>) -> Notification {
+    noted(NotificationType::Success).message(text)
+}
+
+/// 空的通知，图标按类型：成功的不用组件的绿色。
+fn noted(kind: NotificationType) -> Notification {
+    match kind {
+        NotificationType::Success => Notification::new().icon(Icon::new(IconName::CircleCheck)),
+        kind => Notification::new().with_type(kind),
+    }
+}
+
 /// 带一个按钮的通知。文字和按钮一行放得下时并排；放不下时按钮换到下一行、靠右，文字占满整行。
 /// 组件自带的 `Notification::action` 总把按钮放在文字右边，文字那一栏只剩一百来宽，稍长的句子
 /// 会折成四五行。和 `action` 一样默认不自动消失，要自动消失的在后面接 `.autohide(true)`。
@@ -407,8 +444,7 @@ pub fn action_note(
     button: impl Fn(&mut Notification, &mut Window, &mut Context<Notification>) -> Button + 'static,
 ) -> Notification {
     let text: SharedString = text.into();
-    Notification::new()
-        .with_type(kind)
+    noted(kind)
         .content(move |note, window, cx| {
             h_flex()
                 .flex_wrap()
@@ -442,7 +478,7 @@ pub fn actions_note(
     + 'static,
 ) -> Notification {
     let text: SharedString = text.into();
-    let note = Notification::new().with_type(kind);
+    let note = noted(kind);
     let note = match title {
         Some(title) => note.title(title),
         None => note,

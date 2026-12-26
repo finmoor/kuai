@@ -551,7 +551,13 @@ pub(crate) fn picker(
     };
     button.dropdown_menu(move |menu, _, cx| {
         let muted = cx.theme().muted_foreground;
-        let mut menu = menu.min_w(px(240.)).max_h(px(360.)).scrollable(true);
+        // 带小字的一行顶一行半
+        let rows = list
+            .iter()
+            .map(|choice| 2 + usize::from(choice.sub.is_some()))
+            .sum::<usize>()
+            / 2;
+        let mut menu = ui::long_menu(menu.min_w(px(240.)), rows + 1, 360.);
         for (at, choice) in list.iter().enumerate() {
             // 沿用、自动之后隔开
             if at > 0 && choice.value.as_deref() == Some(DIRECT) {

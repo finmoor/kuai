@@ -560,6 +560,7 @@ impl PluginsPage {
                     match (&row.enable, row.disable) {
                         (Some(enable), _) => Some(
                             Switch::new(("plugin-enable", index))
+                                .small()
                                 .accessibility_label(row.name.clone())
                                 .checked(false)
                                 .disabled(busy)
@@ -573,6 +574,7 @@ impl PluginsPage {
                         ),
                         (None, true) => Some(
                             Switch::new(("plugin-disable", index))
+                                .small()
                                 .accessibility_label(row.name.clone())
                                 .checked(true)
                                 .disabled(busy)
@@ -714,7 +716,7 @@ impl Render for PluginsPage {
             .when(store, |head| head.child(self.store_tools(window, cx)))
             .when(!store, |head| {
                 head.child(
-                    prefs::button("plugins-check", tr("检查更新"))
+                    lay::aside("plugins-check", tr("检查更新"))
                         .disabled(!live || busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.run(method::OUTDATED, json!({}), window, cx)

@@ -74,6 +74,8 @@ const NOTE_NAME_MAX: usize = 24;
 const TITLE_HEIGHT: f32 = 44.;
 /// 标题栏两行左边留多少
 const BAR_LEFT: f32 = 10.;
+/// 标题栏左段（收侧栏、主机名、后退前进）至少多宽：两三个字的主机名放得下
+const LEFT_LEAST: f32 = 184.;
 /// 窗口比这窄时，标题栏上的主机按钮和三个页面只留图标
 const NARROW_WIDTH: f32 = 980.;
 /// 看过的仓库页最多留这么多个，再多就放掉最久没看的
@@ -3779,7 +3781,7 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
         return (tr("已停用").into(), theme.muted_foreground);
     }
     match state.machine(machine) {
-        Some(loaded) if loaded.live => (tr("已连接").into(), theme.success),
+        Some(loaded) if loaded.live => (tr("已连接").into(), theme.foreground),
         Some(_) => (tr("已断开").into(), theme.muted_foreground),
         None => match state.status(machine) {
             fr_ui::app_state::ConnStatus::Connecting => {

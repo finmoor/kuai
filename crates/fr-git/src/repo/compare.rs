@@ -1510,12 +1510,10 @@ impl RepoView {
                     n => tf!("指定提交（{n} 项未列出）…", n),
                 };
                 menu.separator()
-                    .item(PopupMenuItem::new(label).icon(IconName::Search).on_click(
-                        move |_, window, cx| {
-                            view.update(cx, |this, cx| this.ask_compare_rev(side, window, cx))
-                                .ok();
-                        },
-                    ))
+                    .item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        view.update(cx, |this, cx| this.ask_compare_rev(side, window, cx))
+                            .ok();
+                    }))
             })
             .into_any_element()
     }
@@ -2048,6 +2046,7 @@ impl RepoView {
                     // 按住 Ctrl 滚滚轮调代码字号
                     .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
             )
+            .child(fr_ui::lay::corners(cx))
             .into_any_element()
     }
 }

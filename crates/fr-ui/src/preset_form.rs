@@ -524,7 +524,7 @@ impl PresetForm {
         let theme = cx.theme();
         let (muted, success, warning, danger, mono) = (
             theme.muted_foreground,
-            theme.success,
+            theme.foreground,
             theme.warning,
             theme.danger,
             theme.mono_font_family.clone(),

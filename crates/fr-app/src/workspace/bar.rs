@@ -487,7 +487,7 @@ impl Workspace {
             .flex_none()
             .child(self.render_travel(true, cx))
             .child(self.render_travel(false, cx));
-        // 左边这一段和左栏一样宽：页面从左栏右边 12 的地方开始，和下面的标题对齐
+        // 左边这一段和左栏一样宽：页面从左栏右边 12 的地方开始，和下面的标题对齐。左栏很窄时留够主机名
         let left = h_flex()
             .occlude()
             .flex_none()
@@ -496,7 +496,7 @@ impl Workspace {
             .child(host)
             .map(|left| match self.side_edge(window, cx) {
                 Some(edge) => left
-                    .w(px(edge - BAR_LEFT + 8.))
+                    .w(px((edge - BAR_LEFT + 8.).max(LEFT_LEAST)))
                     .pr(px(8.))
                     .child(travel.ml_auto()),
                 None => left.child(travel),

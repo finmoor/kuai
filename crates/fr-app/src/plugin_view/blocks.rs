@@ -670,8 +670,8 @@ fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
     let theme = cx.theme();
     let (muted, success, danger, bg) = (
         theme.muted_foreground,
-        theme.success,
-        theme.danger,
+        ui::tones(cx).add_fg,
+        ui::tones(cx).del_fg,
         theme.background,
     );
     let path = match file.path.is_empty() {
@@ -716,8 +716,8 @@ fn diff_lines(file: &FileView, cx: &App) -> Div {
     let (muted, hunk, success, danger) = (
         theme.muted_foreground,
         theme.secondary,
-        theme.success,
-        theme.danger,
+        tones.add_fg,
+        tones.del_fg,
     );
     let number = |no: u32| {
         div()

@@ -1351,7 +1351,7 @@ impl AppState {
 /// - 配了映射、现在没映射着：「立即映射」；
 /// - 都没有：「将此目录映射到本机…」（文件的话映射的是 `root`，一般是仓库的根目录）。
 pub fn menu_items(
-    mut menu: PopupMenu,
+    menu: PopupMenu,
     app: &Entity<AppState>,
     server: &str,
     path: &str,
@@ -1359,28 +1359,37 @@ pub fn menu_items(
     root: &str,
     cx: &App,
 ) -> PopupMenu {
+    items(app, server, path, dir, root, cx)
+        .into_iter()
+        .fold(menu, |menu, item| menu.item(item))
+}
+
+fn items(
+    app: &Entity<AppState>,
+    server: &str,
+    path: &str,
+    dir: bool,
+    root: &str,
+    cx: &App,
+) -> Vec<PopupMenuItem> {
     // 经别的服务器连的（A>B）：本机连不到它，不能映射
     if crate::machines::split_relay(server).is_some() {
-        return menu;
+        return Vec::new();
     }
     let state = app.read(cx);
     if let Some(local) = state.local_path(server, path) {
         let (copy, reveal) = (local.clone(), local.clone());
-        menu = menu
-            .item(
-                PopupMenuItem::new(tr("复制本机路径")).on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                }),
-            )
-            .item(PopupMenuItem::new(crate::shell::reveal_label()).on_click(
-                move |_, window, cx| {
-                    let result = crate::shell::reveal_in_explorer(&reveal);
-                    crate::shell::report(result, window, cx);
-                },
-            ));
-        return menu;
+        return vec![
+            PopupMenuItem::new(tr("复制本机路径")).on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+            }),
+            PopupMenuItem::new(crate::shell::reveal_label()).on_click(move |_, window, cx| {
+                let result = crate::shell::reveal_in_explorer(&reveal);
+                crate::shell::report(result, window, cx);
+            }),
+        ];
     }
-    menu_map_item(menu, app, server, path, dir, root, cx)
+    vec![map_item(app, server, path, dir, root, cx)]
 }
 
 /// 同 [`menu_items`]，按仓库条目给：本机的仓库什么都不加。
@@ -1396,48 +1405,59 @@ pub fn entry_items(
     }
 }
 
-/// 没有本机路径时的那一项：配了映射、现在没映射着是「立即映射」，否则是「映射到本机…」。
-fn menu_map_item(
+/// 同 [`entry_items`]，接在每项都有图标的菜单后面：留出图标的位置。
+pub fn entry_items_aligned(
     menu: PopupMenu,
+    app: &Entity<AppState>,
+    entry: &crate::settings::RepoEntry,
+    cx: &App,
+) -> PopupMenu {
+    let items = match &entry.server {
+        Some(server) => items(app, server, &entry.path, true, &entry.path, cx),
+        None => Vec::new(),
+    };
+    items.into_iter().fold(menu, |menu, item| {
+        menu.item(item.icon(crate::ui::menu_blank()))
+    })
+}
+
+/// 没有本机路径时的那一项：配了映射、现在没映射着是「立即映射」，否则是「映射到本机…」。
+fn map_item(
     app: &Entity<AppState>,
     server: &str,
     path: &str,
     dir: bool,
     root: &str,
     cx: &App,
-) -> PopupMenu {
+) -> PopupMenuItem {
     let state = app.read(cx);
     if let Some(mapping) = state.covering(server, path) {
         let (app, id) = (app.clone(), mapping.id.clone());
         let busy = state.mount_status(&mapping.id) == MountStatus::Busy;
-        return menu.item(
-            PopupMenuItem::new(tf!("立即映射到 {local}", local = mapping.local_root()))
-                .disabled(busy)
-                .on_click(move |_, _, cx| app.update(cx, |app, cx| app.mount_mapping(&id, cx))),
-        );
+        return PopupMenuItem::new(tf!("立即映射到 {local}", local = mapping.local_root()))
+            .disabled(busy)
+            .on_click(move |_, _, cx| app.update(cx, |app, cx| app.mount_mapping(&id, cx)));
     }
     let (app, server) = (app.clone(), server.to_string());
     let target = match dir {
         true => path.to_string(),
         false => root.to_string(),
     };
-    menu.item(
-        PopupMenuItem::new(if dir {
-            tr("将此目录映射到本机…")
-        } else {
-            tr("映射到本机…")
-        })
-        .on_click(move |_, window, cx| {
-            map_dialog(
-                app.clone(),
-                server.clone(),
-                target.clone(),
-                None,
-                window,
-                cx,
-            )
-        }),
-    )
+    PopupMenuItem::new(if dir {
+        tr("将此目录映射到本机…")
+    } else {
+        tr("映射到本机…")
+    })
+    .on_click(move |_, window, cx| {
+        map_dialog(
+            app.clone(),
+            server.clone(),
+            target.clone(),
+            None,
+            window,
+            cx,
+        )
+    })
 }
 
 /// 一条映射现在的情况，写成跟在「自动 · 读写」后面的一个词；映射着就不写。

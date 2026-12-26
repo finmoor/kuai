@@ -217,31 +217,26 @@ impl PluginsPage {
     pub(super) fn store_tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let live = self.live(cx).is_some();
         let narrow = window.viewport_size().width.as_f32() <= NARROW;
-        let sources = Button::new("store-sources")
-            .secondary()
-            .small()
-            .disabled(!live)
-            .on_click(cx.listener(|this, _, window, cx| this.sources_dialog(window, cx)));
+        let sources = match narrow {
+            true => Button::new("store-sources")
+                .ghost()
+                .small()
+                .icon(ui::icon(IconName::FolderGit2).text_color(cx.theme().muted_foreground))
+                .tooltip(tr("插件源…")),
+            false => lay::aside("store-sources", tr("插件源…")),
+        };
         h_flex()
             .gap(px(6.))
             .child(
-                Button::new("store-refresh")
-                    .ghost()
-                    .small()
-                    .map(|button| {
-                        let busy = self.reading && self.listing.is_some();
-                        ui::busy(button, IconName::RotateCw, "", busy)
-                    })
+                lay::refresh("store-refresh", self.reading && self.listing.is_some(), cx)
                     .disabled(!live || self.reading)
-                    .tooltip(tr("刷新"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_store(true, cx))),
             )
-            .child(match narrow {
-                true => (sources.ghost())
-                    .icon(ui::icon(IconName::FolderGit2))
-                    .tooltip(tr("插件源…")),
-                false => sources.label(tr("插件源…")),
-            })
+            .child(
+                sources
+                    .disabled(!live)
+                    .on_click(cx.listener(|this, _, window, cx| this.sources_dialog(window, cx))),
+            )
     }
 
     /// 右边那一格：能点的是按钮，不能点的只写字。`source` 是哪个插件源里的，`big` 是介绍里的。
@@ -498,7 +493,7 @@ impl PluginsPage {
         let (name, source) = (row.name.clone(), row.source.clone());
         let kinds = match width > WIDE {
             true => 150.,
-            false => 84.,
+            false => 116.,
         };
         prefs::list_row(("store-row", at), cx)
             .test_support()
@@ -763,7 +758,6 @@ fn name_line(at: usize, name: &str, version: &str, size: f32, cx: &App) -> Div {
             div()
                 .flex_none()
                 .text_xs()
-                .font_family(fr_ui::fonts::mono())
                 .text_color(cx.theme().muted_foreground)
                 .child(version.to_string()),
         )

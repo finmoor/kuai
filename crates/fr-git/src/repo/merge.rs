@@ -1005,7 +1005,7 @@ impl RepoView {
             .gap_y(px(4.))
             .child(
                 file_tree::file_name("merge-path", &path, path.to_string(), false, cx)
-                    .flex_shrink(1.)
+                    .flex_initial()
                     .text_size(ui::text_px(13.5)),
             )
             .child(
@@ -1066,7 +1066,13 @@ impl RepoView {
                         .flex_none()
                         .h(relative(if view.error.is_some() { 1. } else { 0.52 }))
                         .min_h(px(120.))
-                        .child(compare),
+                        .px(px(SHEET_GAP))
+                        .child(
+                            sheet(cx)
+                                .py(px(8.))
+                                .child(compare)
+                                .child(fr_ui::lay::corners(cx)),
+                        ),
                 )
             })
             .when(ready, |page| {
@@ -1090,11 +1096,11 @@ impl RepoView {
                                         .child(result_head),
                                 )
                                 .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .child(Editor::new(&view.editor).h_full()),
-                                ),
+                                    div().flex_1().min_h_0().child(
+                                        Editor::new(&view.editor).appearance(false).h_full(),
+                                    ),
+                                )
+                                .child(fr_ui::lay::corners(cx)),
                         ),
                 )
             })
@@ -1145,7 +1151,7 @@ impl RepoView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .px(px(12.))
+                .px(px(20.))
                 .when_some(bg, |d, bg| d.bg(if chosen { taken } else { bg }))
                 .when(faded, |d| d.opacity(0.5))
                 .overflow_hidden()
@@ -1177,7 +1183,7 @@ impl RepoView {
                         .id(("merge-fold", from))
                         .h(px(row_h))
                         .w_full()
-                        .px(px(12.))
+                        .px(px(20.))
                         .gap_2()
                         .text_xs()
                         .text_color(muted)
@@ -1209,7 +1215,13 @@ impl RepoView {
                         };
                         let resettable = choice.is_some();
                         let head_cell = |side: Side| -> AnyElement {
-                            let base = h_flex().flex_1().min_w_0().h_full().px(px(6.)).gap(px(6.));
+                            let base = h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .pl(px(20.))
+                                .pr(px(10.))
+                                .gap(px(6.));
                             match side {
                                 Side::Current => base
                                     .child(
@@ -1330,7 +1342,8 @@ impl RepoView {
                                     .flex_1()
                                     .min_w_0()
                                     .h_full()
-                                    .px(px(6.))
+                                    .pl(px(20.))
+                                    .pr(px(10.))
                                     .gap(px(6.))
                                     .child(
                                         div()

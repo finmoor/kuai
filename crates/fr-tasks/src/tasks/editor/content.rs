@@ -227,7 +227,7 @@ impl TaskEditor {
                         },
                     ));
                 }
-                menu.max_h(px(360.)).scrollable(true)
+                ui::long_menu(menu, items.len(), 360.)
             });
         let note = (self.repo.is_none() && self.host_live(cx)).then(|| {
             let dir = text::task_dir(&self.dir_name(cx));

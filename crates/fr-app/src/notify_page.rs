@@ -294,6 +294,7 @@ impl NotifyPage {
                 )
                 .child(
                     Switch::new(("notify-toggle", index))
+                        .small()
                         .accessibility_label(row.name.clone())
                         .checked(row.enabled)
                         .disabled(busy)

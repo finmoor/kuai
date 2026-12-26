@@ -1565,7 +1565,7 @@ impl ManagerView {
                     Section::Forges,
                     IconName::GitPullRequest,
                     tr("托管平台"),
-                    count,
+                    count.filter(|n| *n > 0),
                 )
                 .into_any_element(),
             );
@@ -2221,7 +2221,11 @@ impl ManagerView {
     ) -> Div {
         let button = |id: &'static str, label: &'static str, what: AddRepo| {
             let (key, into) = (key.to_string(), into.clone());
-            prefs::button(id, label)
+            let button = match what {
+                AddRepo::Open => lay::create(id, label),
+                _ => lay::aside(id, label),
+            };
+            button
                 .disabled(!live)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.add_repo_on(&key, what, into.clone(), window, cx)
@@ -2239,7 +2243,7 @@ impl ManagerView {
                     .tooltip(tr("新建文件夹并初始化为 Git 仓库")),
             )
             .child(button("server-clone", tr("克隆…"), AddRepo::Clone))
-            .child(button(id, label, AddRepo::Open).primary())
+            .child(button(id, label, AddRepo::Open))
     }
 
     /// 这次还没连上的服务器：不知道上面有什么（不做缓存，见 2.26 节），给一个「连接」。

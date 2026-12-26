@@ -47,10 +47,42 @@ impl Look {
 /// 让开 [`SHEET_GAP`]。
 pub fn sheet(cx: &App) -> Div {
     v_flex()
+        .relative()
         .size_full()
-        .rounded(px(14.))
+        .rounded(px(SHEET_RADIUS))
         .bg(ui::tones(cx).sheet)
         .overflow_hidden()
+}
+
+const SHEET_RADIUS: f32 = 14.;
+
+/// 盖在 [`sheet`] 最上面的下面两个圆角（放在最后一个）：GPUI 按方的裁，里面带底色的行（改动的行）滚到底会把
+/// 圆角填成直角，这里用外面的底色把角补回来。
+pub fn corners(cx: &App) -> impl IntoElement + use<> {
+    let ground = cx.theme().background;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let r = px(SHEET_RADIUS);
+            let (top, low) = (bounds.bottom() - r, bounds.bottom());
+            for (side, to, sweep) in [
+                (bounds.left(), bounds.left() + r, false),
+                (bounds.right(), bounds.right() - r, true),
+            ] {
+                let mut path = PathBuilder::fill();
+                path.move_to(point(side, low));
+                path.line_to(point(side, top));
+                path.arc_to(point(r, r), px(0.), false, sweep, point(to, low));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, ground);
+                }
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .size_full()
 }
 
 /// 见 [`sheet`]
@@ -158,6 +190,30 @@ pub fn create(id: &'static str, label: &'static str) -> Button {
         )
 }
 
+/// 页头上的次要按钮，和 [`create`] 一样高。
+pub fn aside(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    ui::page_button(Button::new(id).secondary().flex_none(), label)
+}
+
+/// 页头上的「刷新」；`busy` 时图标换成筷子。
+pub fn refresh(id: &'static str, busy: bool, cx: &App) -> Button {
+    let button = Button::new(id)
+        .ghost()
+        .small()
+        .flex_none()
+        .size(px(30.))
+        .rounded(px(8.))
+        .tooltip(tr("刷新"));
+    match busy {
+        true => (button.loading(true)).child(crate::marks::sticks(15.)),
+        false => button.icon(
+            Icon::new(IconName::RefreshCw)
+                .size(px(16.))
+                .text_color(cx.theme().muted_foreground),
+        ),
+    }
+}
+
 /// 详情里的「⋯」。
 pub fn more(id: &'static str) -> Button {
     Button::new(id)
@@ -182,7 +238,7 @@ pub fn split(
     cx: &App,
 ) -> AnyElement {
     let list = div().overflow_hidden().child(list);
-    let pane = sheet(cx).child(detail);
+    let pane = sheet(cx).child(detail).child(corners(cx));
     match stacked {
         false => h_flex()
             .flex_1()

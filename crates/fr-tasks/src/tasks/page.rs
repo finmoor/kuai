@@ -199,7 +199,7 @@ fn tone_color(tone: &str, cx: &App) -> Hsla {
     match tone {
         "acc" => theme.foreground,
         "warn" => theme.warning,
-        "ok" => theme.success,
+        "ok" => theme.foreground,
         "bad" => theme.danger,
         _ => theme.muted_foreground,
     }

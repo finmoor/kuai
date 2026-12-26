@@ -138,7 +138,7 @@ pub fn add_button<T: MenuHost>(
         IconName::Plus,
         tr("添加"),
         Anchor::BottomLeft,
-        move |menu, _, _| {
+        move |menu, _, cx| {
             let put = |mark: &'static str| {
                 let view = view.clone();
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -146,7 +146,9 @@ pub fn add_button<T: MenuHost>(
                         .ok();
                 }
             };
-            let item = |text: &'static str, icon: IconName| PopupMenuItem::new(text).icon(icon);
+            let item = |text: &'static str, icon: IconName| {
+                PopupMenuItem::new(text).icon(ui::menu_icon(icon, cx.theme().muted_foreground))
+            };
             let view = view.clone();
             menu.min_w(px(200.))
                 .item(

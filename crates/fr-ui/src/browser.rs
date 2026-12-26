@@ -604,9 +604,8 @@ impl Render for RemoteBrowser {
             theme.muted_foreground,
             theme.list_hover,
             theme.danger,
-            theme.success,
+            theme.foreground,
         );
-        // 「仓库」标签用主题的绿色：换主题跟着换
         let repo_color = success;
         // 打开仓库时，标有「仓库」的目录前面有勾选框；其他行留出同样宽的一格，目录名对齐
         let pickable = !self.pick_dir;

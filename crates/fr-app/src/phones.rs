@@ -1129,7 +1129,7 @@ impl Render for JumpPicker {
             Some(Ok(user)) => h_flex()
                 .gap_2()
                 .text_xs()
-                .text_color(cx.theme().success)
+                .text_color(cx.theme().foreground)
                 .child(Icon::new(IconName::Check).small())
                 .child(tf!("检查通过 · 账户 {user}", user = user)),
             Some(Err(why)) => danger_text(why.clone(), cx),
@@ -2213,7 +2213,7 @@ impl AddPhone {
                 h_flex()
                     .gap_1()
                     .text_xs()
-                    .text_color(cx.theme().success)
+                    .text_color(cx.theme().foreground)
                     .child(Icon::new(IconName::Check).small())
                     .child(local.passed(jump.as_deref()))
                     .into_any_element(),
@@ -2529,7 +2529,7 @@ impl AddPhone {
                     Phase::Done => (
                         Icon::new(IconName::Check)
                             .small()
-                            .text_color(cx.theme().success)
+                            .text_color(cx.theme().foreground)
                             .into_any_element(),
                         None,
                     ),

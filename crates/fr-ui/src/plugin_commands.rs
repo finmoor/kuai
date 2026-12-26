@@ -33,7 +33,6 @@ pub fn items(
         let (app, machine, target) = (app.clone(), machine.to_string(), target.clone());
         let id = SharedString::from(format!("plugin-command-{}-{}", command.plugin, command.id));
         let (name, by) = (command.shown().to_string(), command.by().to_string());
-        let icon = command.icon.clone();
         let item = PopupMenuItem::element(move |_, cx| {
             let muted = cx.theme().muted_foreground;
             h_flex()
@@ -41,9 +40,6 @@ pub fn items(
                 .test_support()
                 .w_full()
                 .gap(px(8.))
-                .when(!icon.is_empty(), |row| {
-                    row.child(crate::ui::plugin_mark(&icon, 14., muted))
-                })
                 .child(div().flex_1().min_w_0().child(name.clone()))
                 .when(!by.is_empty(), |row| {
                     row.child(

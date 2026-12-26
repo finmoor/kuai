@@ -448,7 +448,7 @@ impl FormPage {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (success, danger) = (theme.success, theme.danger);
+        let (success, danger) = (theme.foreground, theme.danger);
         let (outline, id) = {
             let form = form.read(cx);
             let id = match &self.mode {

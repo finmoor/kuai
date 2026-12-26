@@ -115,7 +115,7 @@ fn popover_body(
         theme.muted_foreground,
         theme.primary,
         theme.danger,
-        theme.success,
+        theme.foreground,
     );
     let body = v_flex().w(px(340.)).gap_3().p_1();
     // 要点多、窗口矮（小屏幕、放大显示）时要点滚动，下面的按钮不能被挤出窗口：

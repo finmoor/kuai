@@ -41,6 +41,8 @@ pub struct Columns {
     terms: bool,
     /// 窗口窄
     compact: bool,
+    /// 有仓库带子仓库时才留箭头那一格
+    folds: bool,
 }
 
 impl Columns {
@@ -48,6 +50,10 @@ impl Columns {
         Self {
             terms: blocks.iter().any(|block| block.terms.is_some()),
             compact,
+            folds: (blocks.iter()).any(|block| {
+                let scanned = block.scanned.as_ref();
+                scanned.is_some_and(|one| one.subs.as_ref().is_some_and(|subs| !subs.is_empty()))
+            }),
         }
     }
 }
@@ -190,7 +196,12 @@ pub fn render_block<T: 'static>(
         offline: block.offline,
         menu: Some(menu.into_any_element()),
     };
-    let head = head.draw(Some(caret.into_any_element()), columns, handlers, cx);
+    let head = head.draw(
+        columns.folds.then(|| caret.into_any_element()),
+        columns,
+        handlers,
+        cx,
+    );
     let rows = subs
         .iter()
         .enumerate()
@@ -283,7 +294,11 @@ impl Line {
         prefs::list_row(self.id, cx)
             .cursor_pointer()
             .gap(px(10.))
-            .pl(px(if sub { 40. } else { 8. }))
+            .pl(px(match (sub, columns.folds) {
+                (true, _) => 40.,
+                (false, true) => 8.,
+                (false, false) => 16.,
+            }))
             .children(caret)
             .child(
                 v_flex()

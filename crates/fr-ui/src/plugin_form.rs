@@ -1344,6 +1344,7 @@ impl PluginForm {
             Control::Picked(value) if cell.kind == "bool" => h_flex()
                 .child(
                     Switch::new(("plugin-field", index))
+                        .small()
                         .checked(value == "true")
                         .on_click(cx.listener(move |this, on: &bool, _, cx| {
                             this.pick(index, on.to_string(), cx)

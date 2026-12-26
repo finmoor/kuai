@@ -1344,7 +1344,7 @@ fn steps_box(steps: &[Step], cx: &App) -> Div {
     let theme = cx.theme();
     let (muted, success, danger, fg, secondary) = (
         theme.muted_foreground,
-        theme.success,
+        theme.foreground,
         theme.danger,
         theme.foreground,
         theme.secondary,

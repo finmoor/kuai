@@ -177,7 +177,7 @@ impl RepoView {
                                     })
                             },
                         ),
-                        None => Notification::success(text),
+                        None => fr_ui::ui::done_note(text),
                     };
                     window.push_notification(note, cx);
                 }

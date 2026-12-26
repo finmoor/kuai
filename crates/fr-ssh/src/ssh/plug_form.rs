@@ -560,7 +560,7 @@ impl PlugForm {
     /// 右边的卡片里的内容。
     pub(super) fn render_card(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (success, danger) = (theme.success, theme.danger);
+        let (success, danger) = (theme.foreground, theme.danger);
         let stops = self.stops(cx);
         let last = stops.len() - 1;
         let target = SharedString::from(stops[last].name.clone());

@@ -729,7 +729,7 @@ impl SshPage {
                 if choices.is_empty() {
                     return menu.item(PopupMenuItem::new(tr("暂无主机")).disabled(true));
                 }
-                menu = menu.max_h(px(360.)).scrollable(true);
+                menu = ui::long_menu(menu, choices.len(), 360.);
                 for (id, name) in &choices {
                     let on = current.as_ref() == Some(id);
                     let (this, id) = (this.clone(), id.clone());

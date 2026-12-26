@@ -210,6 +210,7 @@ pub fn render(
     let toggle = {
         let (app, key) = (app.clone(), key.to_string());
         Switch::new("daemon-autostart")
+            .small()
             .accessibility_label(title)
             .checked(on)
             .disabled(!usable)
@@ -267,6 +268,7 @@ pub fn render(
         let toggle = {
             let (app, key) = (app.clone(), key.to_string());
             Switch::new("daemon-awake")
+                .small()
                 .accessibility_label(title)
                 .checked(on)
                 .disabled(restarting)
@@ -319,6 +321,7 @@ pub fn render(
         let toggle = {
             let (app, key) = (app.clone(), key.to_string());
             Switch::new("daemon-sleep")
+                .small()
                 .accessibility_label(title)
                 .checked(on)
                 .disabled(restarting)

@@ -206,8 +206,8 @@ impl DiffGrid {
             Half::New => new,
         };
         let color = match row.state {
-            Change::Added if !self.whole() => Some(cx.theme().success),
-            Change::Removed if !self.whole() => Some(cx.theme().danger),
+            Change::Added if !self.whole() => Some(ui::tones(cx).add_fg),
+            Change::Removed if !self.whole() => Some(ui::tones(cx).del_fg),
             _ => None,
         };
         (number, color)
@@ -266,7 +266,8 @@ impl DiffGrid {
             return div().into_any_element();
         };
         let spot = (at, col);
-        let (add, del, warn) = (theme.success, theme.danger, theme.warning);
+        let tones = ui::tones(cx);
+        let (add, del, warn) = (tones.add_fg, tones.del_fg, theme.warning);
         let ghost = self.ghost(row);
         let (old, new) = row.cells.get(col).map_or(("", ""), |cell| cell.both());
         let changed = !ghost && old != new;

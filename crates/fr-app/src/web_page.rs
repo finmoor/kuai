@@ -438,12 +438,13 @@ impl Render for WebPage {
             Some(Ok(status)) => status.clone(),
         };
         let running = status.enabled && status.listening.is_some();
-        let open = prefs::button("web-open", tr("在浏览器中打开"))
+        let open = lay::aside("web-open", tr("在浏览器中打开"))
             .disabled(!running)
             .on_click(cx.listener(|this, _, _, cx| this.open_browser(cx)));
         let head = lay::page_head(tr("网页"), "", open, cx);
         // 网页访问
         let toggle = Switch::new("web-enabled")
+            .small()
             .accessibility_label(tr("网页访问"))
             .checked(status.enabled)
             .on_click(cx.listener(|this, on: &bool, _, cx| {

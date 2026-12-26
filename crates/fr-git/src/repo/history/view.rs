@@ -828,6 +828,7 @@ impl RepoView {
                     .into_any_element(),
                 false => self.render_commit_body(look, cx),
             })
+            .child(fr_ui::lay::corners(cx))
             .into_any_element()
     }
 

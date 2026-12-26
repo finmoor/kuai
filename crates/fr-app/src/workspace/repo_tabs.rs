@@ -749,12 +749,13 @@ impl Workspace {
                 .rounded(px(7.))
                 .icon(Icon::new(IconName::Plus).size(px(16.)).text_color(muted))
                 .tooltip(tr("添加仓库"))
-                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
                     // 看着的是工作区：加的仓库也放进来，成为一个标签
                     let item = |label: &'static str, icon: IconName, what: AddRepo| {
                         let (this, into) = (this.clone(), home.clone());
-                        PopupMenuItem::new(label).icon(ui::icon(icon)).on_click(
-                            move |_, window, cx| {
+                        PopupMenuItem::new(label)
+                            .icon(ui::menu_icon(icon, cx.theme().muted_foreground))
+                            .on_click(move |_, window, cx| {
                                 let into = into.clone();
                                 this.update(cx, |this, cx| {
                                     this.manager.update(cx, |manager, cx| {
@@ -762,15 +763,17 @@ impl Workspace {
                                     })
                                 })
                                 .ok();
-                            },
-                        )
+                            })
                     };
                     let menu = match home.clone() {
                         Some(key) => {
                             let this = this.clone();
                             menu.item(
                                 PopupMenuItem::new(tr("此主机上的仓库…"))
-                                    .icon(ui::icon(IconName::FolderGit2))
+                                    .icon(ui::menu_icon(
+                                        IconName::FolderGit2,
+                                        cx.theme().muted_foreground,
+                                    ))
                                     .on_click(move |_, window, cx| {
                                         let key = key.clone();
                                         this.update(cx, |this, cx| this.pick_into(key, window, cx))
@@ -859,7 +862,7 @@ impl Workspace {
                 )
                 .tooltip(tr("更多仓库"))
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, window, cx| {
-                    menu = menu.min_w(px(240.)).max_h(px(480.)).scrollable(true);
+                    menu = ui::long_menu(menu.min_w(px(240.)), rows.len(), 480.);
                     for (entry, name, said, pinned, plain) in rows.iter() {
                         let (this, entry, name) = (this.clone(), entry.clone(), name.clone());
                         let (said, pinned, plain) = (said.clone(), *pinned, *plain);
@@ -1131,7 +1134,7 @@ impl Workspace {
                     .icon(ui::icon_small(IconName::ChevronDown))
                     .tooltip(tf!("子仓库（{n}）", n = subs.len().to_string()))
                     .dropdown_menu(move |mut menu, window, cx| {
-                        menu = menu.min_w(px(260.)).max_h(px(520.)).scrollable(true);
+                        menu = ui::long_menu(menu.min_w(px(260.)), subs.len() + 2, 520.);
                         let at_root = current
                             .as_ref()
                             .is_some_and(|current| root.same_repo(current));

@@ -21,7 +21,7 @@ pub fn glyph(name: &str) -> Icon {
 pub fn status_dot(id: impl Into<ElementId>, item: &ViewItem, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
     let color = match item.status.as_str() {
-        "ok" => theme.success,
+        "ok" => theme.foreground,
         "warn" => theme.warning,
         "error" => theme.danger,
         "busy" => {

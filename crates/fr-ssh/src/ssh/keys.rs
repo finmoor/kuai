@@ -101,7 +101,7 @@ pub(crate) fn key_picker(
                     .checked(checked)
                     .on_click(move |_, window, cx| pick(to.clone(), window, cx))
             };
-            let mut menu = (menu.min_w(px(260.)).max_h(px(360.)).scrollable(true))
+            let mut menu = ui::long_menu(menu.min_w(px(260.)), keys.len() + 2, 360.)
                 .item(item(none.clone(), None));
             if !keys.is_empty() {
                 menu = menu.separator();
@@ -394,7 +394,7 @@ impl SshPage {
                         true => tf!("公钥 {key} 已安装到 {host}，此后用它登录", key, host),
                         false => tf!("公钥 {key} 已安装到 {host}", key, host),
                     };
-                    window.push_notification(Notification::success(text), cx);
+                    window.push_notification(ui::done_note(text), cx);
                 }
                 Err(err) => complain(
                     tf!(
@@ -505,7 +505,7 @@ impl SshPage {
             if hosts.is_empty() {
                 return menu.item(PopupMenuItem::new(tr("暂无主机")).disabled(true));
             }
-            menu = menu.max_h(px(360.)).scrollable(true);
+            menu = ui::long_menu(menu, hosts.len(), 360.);
             for host in &hosts {
                 let (this, key, host) = (this.clone(), key.clone(), host.clone());
                 menu = menu.item(PopupMenuItem::new(host.1.clone()).on_click(
@@ -771,11 +771,7 @@ impl SshPage {
         let head = table::head(trc("列表", "密钥"), Vec::new(), cx)
             .children(self.render_sync(cx))
             .child(
-                Button::new("key-import")
-                    .secondary()
-                    .small()
-                    .h(px(30.))
-                    .label(tr("导入…"))
+                fr_ui::ui::page_button(Button::new("key-import").secondary(), tr("导入…"))
                     .disabled(state.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.import_key(window, cx))),
             )
