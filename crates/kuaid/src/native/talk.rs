@@ -550,6 +550,16 @@ enum HeldAt {
     Stuck { why: String, said: String },
 }
 
+/// 人自己打开的菜单、对话框（见 [`OWN`]）。
+#[derive(Clone)]
+struct Own {
+    ask: String,
+    /// 什么时候冒出来的（毫秒）
+    at: u64,
+    /// 插件说只有人自己打得开（[`fr_plugin::proto::AskView::opened`]）：不用再看是不是刚交过一句话
+    sure: bool,
+}
+
 struct Core {
     /// 两个组各是第几次接手
     serve: BTreeMap<Group, u64>,
@@ -630,7 +640,7 @@ struct Core {
     hushed: Option<(String, Instant)>,
     /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
     /// 等人
-    own: Option<(String, u64)>,
+    own: Option<Own>,
     /// 人最近一次在对话里说话
     spoke: Option<Instant>,
     full: Option<Full>,
@@ -1918,6 +1928,8 @@ impl Talk {
                         id: core.ask_id.clone(),
                     });
                 }
+                // 自己打开的换了样子、换成了下一层，还是自己打开的
+                let before = (core.own.take()).filter(|own| own.ask == core.ask_id);
                 core.asks += 1;
                 core.ask_id = format!("q{}", core.asks);
                 core.hushed = (core.guarded).then(|| (core.ask_id.clone(), Instant::now()));
@@ -1925,8 +1937,17 @@ impl Talk {
                 let menu = matches!(ask.kind.as_str(), "menu" | "dialog");
                 let spoke = core.spoke.is_some_and(|at| at.elapsed() < OWN);
                 // 盖着的一屏底下有框在等（[`View::leave`]）：那个框是程序弹的
-                core.own = (menu && view.leave.is_empty() && (hands || spoke))
-                    .then(|| (core.ask_id.clone(), now_ms()));
+                let fresh = (ask.opened || hands || spoke).then(|| Own {
+                    ask: String::new(),
+                    at: now_ms(),
+                    sure: ask.opened,
+                });
+                core.own = (fresh.or(before))
+                    .filter(|_| menu && view.leave.is_empty())
+                    .map(|own| Own {
+                        ask: core.ask_id.clone(),
+                        ..own
+                    });
                 let ask = card(&core.ask_id, view, &core.state.items);
                 events.push(Event::Ask(Box::new(ask)));
                 core.emit(events);
@@ -1972,9 +1993,12 @@ impl Talk {
         let hooked = |want: HookState| hook.is_some_and(|(state, _)| state == want);
         // 没人认画面的：等确认照钩子报的。程序自己登记的改得慢，画面上已经是输入框的不算
         let typing = (view.as_ref()).is_some_and(|view| view.screen == ScreenKind::Input);
-        let asking = !core.ask_id.is_empty()
-            || (core.registered == "waiting" && !typing)
-            || (view.is_none() && hooked(HookState::Asking));
+        // 人自己打开的面板不算在等人
+        let own = !core.ask_id.is_empty() && self.opened_by_hand(&core, &core.ask_id);
+        let asking = !own
+            && (!core.ask_id.is_empty()
+                || (core.registered == "waiting" && !typing)
+                || (view.is_none() && hooked(HookState::Asking)));
         // 钩子报了开始：画面上还没转起来的那一下、画面看不清时就算在干活；画面明说没在干的照画面
         // （打断、答了「不」，钩子要过一阵才改回来）
         let started = hook.is_some_and(|(state, at)| {
@@ -2400,12 +2424,7 @@ impl Talk {
             .map(|(id, _)| id.as_str());
         match core.state.asks.first() {
             Some(ask) if Some(ask.id.as_str()) == hushed => brief.status = Status::Running,
-            Some(ask) if self.opened_by_hand(&core, &ask.id) => {
-                brief.status = match core.open_turn {
-                    true => Status::Running,
-                    false => Status::Idle,
-                }
-            }
+            Some(ask) if self.opened_by_hand(&core, &ask.id) => {}
             ask => {
                 brief.ask = ask.map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
             }
@@ -2415,13 +2434,13 @@ impl Talk {
 
     /// 提问 `ask` 是人自己打开的菜单。刚交过一句话的不算：是程序接着问的（用量上限、退出规划模式）。
     fn opened_by_hand(&self, core: &Core, ask: &str) -> bool {
-        let Some((_, at)) = core.own.as_ref().filter(|(id, _)| id == ask) else {
+        let Some(Own { at, sure, .. }) = core.own.as_ref().filter(|own| own.ask == ask) else {
             return false;
         };
         // 记录里写的时刻和敲键的差一点
         let near = OWN.as_millis() as u64 + 1000;
         let said = self.session.upgrade().map_or(0, |session| session.said());
-        said + near < *at || said > *at
+        *sure || said + near < *at || said > *at
     }
 
     /// 在这个终端里问过它：记录的最后一条比终端还早的是接着以前的对话开的，没问过。没写时间的当问过。

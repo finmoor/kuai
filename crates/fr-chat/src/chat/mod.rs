@@ -336,6 +336,8 @@ enum ListRow {
     Fold(usize),
     /// 进行中的一轮里连着的几次工具调用（[`Layout::runs`] 里的位置）：只露最新的一步
     Run(usize),
+    /// 上面那一行过程里的图（[`Layout::shots`] 里的位置）
+    Shots(usize),
     /// 回答下面的复制
     Copy(usize),
     /// 这一轮改了的文件
@@ -370,6 +372,28 @@ struct Layout {
     runs: Vec<Vec<usize>>,
     /// 最后一段：露出最新的一步；之前的几段写做了什么
     active_run: Option<usize>,
+    /// 摆在过程下面的图：行的 key、里面的图
+    shots: Vec<(String, Vec<AgentImage>)>,
+}
+
+impl Layout {
+    /// 这几步（`steps` 里的位置）的结果里有图的，跟着 `key` 那一行摆一行。
+    fn push_shots(&mut self, items: &[fr_core::agent::Item], key: &str, steps: &[usize]) {
+        let images = model::step_shots(items, steps.iter().map(|&at| &self.steps[at]));
+        if !images.is_empty() {
+            self.rows.push(ListRow::Shots(self.shots.len()));
+            self.shots.push((format!("{key}~shots"), images));
+        }
+    }
+}
+
+/// 正看着的大图。
+#[derive(Clone)]
+enum Zoom {
+    /// 还没发出去的一张
+    One(ImageSource),
+    /// 对话里的几张，看着第几张
+    Among(Vec<AgentImage>, usize),
 }
 
 pub struct ChatView {
@@ -430,7 +454,7 @@ pub struct ChatView {
     picture_used: HashMap<String, u64>,
     picture_tick: u64,
     /// 正看着的大图
-    zoom: Option<ImageSource>,
+    zoom: Option<Zoom>,
     /// 在此对话中搜索：打开着的查找条
     find: Option<find::FindBar>,
     /// 回复里的路径、网址链接（见 `links.rs`）
@@ -903,7 +927,7 @@ impl ChatView {
 
     /// 程序在启动、在干活、在等人回答。
     fn live(&self) -> bool {
-        self.state.info.status.busy() || !self.state.asks.is_empty()
+        self.state.info.status.busy()
     }
 
     /// 同 [`Self::live`]，还没起来的不算：没有一轮可停，说的话也不是插进去的。
@@ -993,7 +1017,11 @@ impl ChatView {
                     match live {
                         // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
                         model::Live::One(at) if asked(&out.steps[base + at]) => {}
-                        model::Live::One(at) => out.rows.push(ListRow::Step(base + at, Role::Step)),
+                        model::Live::One(at) => {
+                            out.rows.push(ListRow::Step(base + at, Role::Step));
+                            let key = self.step_key(&out.steps[base + at]);
+                            out.push_shots(items, &key, &[base + at]);
+                        }
                         model::Live::Run(run) => {
                             let run: Vec<usize> = run.into_iter().map(|at| base + at).collect();
                             let r = out.runs.len();
@@ -1006,6 +1034,7 @@ impl ChatView {
                                 out.rows
                                     .extend(run.iter().map(|&at| ListRow::Step(at, Role::Inner)));
                             }
+                            out.push_shots(items, &key, &run);
                             out.runs.push(run);
                         }
                     }
@@ -1026,6 +1055,8 @@ impl ChatView {
                         (base..base + turn.steps.len()).map(|at| ListRow::Step(at, Role::Inner)),
                     );
                 }
+                let steps: Vec<usize> = (base..base + turn.steps.len()).collect();
+                out.push_shots(items, &key, &steps);
                 out.rows.extend(
                     turn.plans
                         .iter()
@@ -1146,6 +1177,10 @@ impl ChatView {
                     (self.layout.active_run == Some(r), self.is_open(&key, false)).hash(h);
                 });
                 (key, sig)
+            }
+            ListRow::Shots(at) => {
+                let (key, images) = &self.layout.shots[at];
+                (key.clone(), images.len() as u64)
             }
             ListRow::Copy(t) => {
                 let turn = &self.layout.turns[t];
@@ -2039,8 +2074,21 @@ impl ChatView {
     }
 
     fn show_image(&mut self, image: impl Into<ImageSource>, cx: &mut Context<Self>) {
-        self.zoom = Some(image.into());
+        self.zoom = Some(Zoom::One(image.into()));
         cx.notify();
+    }
+
+    /// 看着大图时换到前一张、后一张；到头了不动。没在看、只有一张的是 false。
+    fn turn_zoom(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(Zoom::Among(images, at)) = &mut self.zoom else {
+            return false;
+        };
+        *at = match forward {
+            true => (*at + 1).min(images.len() - 1),
+            false => at.saturating_sub(1),
+        };
+        cx.notify();
+        true
     }
 
     /// 收起正看着的大图；没在看是 false。归档的对话没有输入框，焦点不在这一页里时 Esc 到不了这里，

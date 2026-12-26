@@ -95,6 +95,7 @@ import io.github.finmoor.kuai.core.fileKind
 import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.core.rootLabel
+import io.github.finmoor.kuai.front.ImageRef
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -132,8 +133,8 @@ internal sealed class FilePage {
         var width by mutableStateOf(PageWidth.AUTO)
     }
 
-    /** 对话里的一张图，[read] 向主机取。 */
-    class Shot(val name: String, val read: suspend () -> Result<ByteArray>) : FilePage()
+    /** 对话里的几张图，从第 [start] 张看起，左右滑动换。 */
+    class Shot(val shots: Shots, val images: List<ImageRef>, val start: Int) : FilePage()
 
     /** 主机上没有（`reason` 不为空是没查成的原因）。 */
     class Missing(val shown: String, val reason: String?) : FilePage()

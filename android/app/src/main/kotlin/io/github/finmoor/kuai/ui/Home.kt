@@ -858,8 +858,8 @@ private fun Home(
             Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HostButton(host, others, onHosts)
-            Spacer(Modifier.weight(1f))
+            // 名字长的省略，右边的按钮不让它挤
+            Box(Modifier.weight(1f)) { HostButton(host, others, onHosts) }
             UpdatePill(updater, onUpdate)
             if (onSearch != null) {
                 val search = stringResource(R.string.search_chats)

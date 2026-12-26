@@ -3160,6 +3160,8 @@ fn 人自己打开的菜单_对话里能选_列表里不当成等人() {
             let state = stage.step();
             assert_eq!(state.asks.len(), 1, "{name}");
             let brief = stage.talk.brief().unwrap();
+            // 对话里写的和列表里的一样
+            assert_eq!(state.info.status, brief.status, "{name}");
             (brief.status, brief.ask.is_some())
         };
         program.overlay = Some(("export", 0));
@@ -3167,6 +3169,12 @@ fn 人自己打开的菜单_对话里能选_列表里不当成等人() {
         let quiet = (Status::Idle, false);
         let waiting = (Status::Waiting, true);
         assert_eq!(listed(&mut program), if own { quiet } else { waiting });
+        // 换成了下一层，隔久了也还是自己打开的
+        stage.talk.hushed();
+        program.overlay = Some(("switch", 0));
+        if own && !hands {
+            assert_eq!(listed(&mut program), quiet, "{name}");
+        }
         // 要批准的总是等人
         (program.overlay, program.asking) = (None, true);
         assert_eq!(listed(&mut program), waiting, "{name}");

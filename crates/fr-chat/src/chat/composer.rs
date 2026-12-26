@@ -741,7 +741,12 @@ impl ChatView {
                 });
                 // 让人选一样的：标题就是程序写的那一句
                 let head = match (*custom, *terminal) {
-                    (true, true) => head(IconName::SquareTerminal, title.clone(), warning),
+                    (true, true) => {
+                        // 人自己打开的面板不是程序在等
+                        let waits = fr_front::chat::waited(&self.state).is_some();
+                        let color = if waits { warning } else { muted };
+                        head(IconName::SquareTerminal, title.clone(), color)
+                    }
                     (true, false) => head(IconName::ListTodo, title.clone(), primary),
                     _ => head(IconName::ShieldAlert, tr("需要确认").into(), warning),
                 };

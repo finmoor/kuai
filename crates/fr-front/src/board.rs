@@ -856,7 +856,7 @@ impl Board {
     /// 电脑版会话页左栏里这一行的样子：名字、图标（`term_look::agent_icon`）、行尾（`row_status`）、提示
     /// （`rows.rs` 的 `term_tip`）。
     fn side_look(&self, item: &Listed, look: &Look, kind: Kind, now_ms: u64) -> SideLook {
-        use fr_core::agent::{AskKind, Status};
+        use fr_core::agent::AskKind;
         let info = &item.info;
         let (online, alive) = (look.online, info.alive);
         let away = online && self.away.contains(&info.term);
@@ -864,8 +864,7 @@ impl Board {
         let agent = info.talking();
         // 没起来的一直标着，看过以后不再算要人处理
         let failed = agent.filter(|brief| online && alive && brief.status.stuck().is_some());
-        let asking = agent.is_some_and(|brief| brief.status == Status::Waiting)
-            || info.hook == Some(fr_core::protocol::HookState::Asking);
+        let asking = session_state::reported(agent, info.hook) == Some(HookState::Asking);
         let trouble = failed.is_some() && look.state == TermState::Waiting;
         let needs = online && alive && (asking || trouble);
         let unread = wants_look && !needs;
@@ -1890,7 +1889,11 @@ mod tests {
                 10_000,
             ),
             chat("a2", Status::Idle, None, 120_000),
-            chat("a3", Status::Running, None, 0),
+            // 在别处答过了，钩子还报着等确认：照对话
+            TermInfo {
+                hook: Some(HookState::Asking),
+                ..chat("a3", Status::Running, None, 0)
+            },
             TermInfo {
                 hook: Some(HookState::Asking),
                 ..term("t1", "claude", 30_000)
@@ -1932,6 +1935,7 @@ mod tests {
         let Some(AskView {
             id,
             kind: AskViewKind::Approve { allow, deny, .. },
+            own: false,
         }) = &rows[0].ask
         else {
             panic!("对话的确认带上选项");

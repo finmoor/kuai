@@ -369,6 +369,7 @@ pub(super) fn term_request(shared: &Shared, request: Request) -> Result<Value> {
         m::TERM_SEND => {
             let ask: TermSend = serde_json::from_value(request.params).map_err(bad)?;
             session(&ask.term)?.send(&ask.text, ask.paste, ask.enter);
+            shared.native.spoken(&ask.term);
             Ok(json!({}))
         }
         _ => {

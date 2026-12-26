@@ -21,13 +21,16 @@ use gpui_kit::*;
 
 use super::find::{LIST_BOTTOM, LIST_TOP, Target};
 use super::model::{self, End, Glyph, Line, Step, chip_of, edit_verb, read_verb};
-use super::{Banner, ChatView, HISTORY_PAGE, ListRow, Picture, Role};
+use super::{Banner, ChatView, HISTORY_PAGE, ListRow, Picture, Role, Zoom};
 
 /// 一栏最宽（第六版 `.col` 784 减去两边的 24）
 pub(super) const COLUMN: f32 = 736.;
 /// 缩略图最高、最宽
 const THUMB_HIGH: f32 = 190.;
 const THUMB_WIDE: f32 = 360.;
+/// 摆在过程下面的：只有一张的大一些，几张的小一些
+const SHOT_ONE: (f32, f32) = (480., 260.);
+const SHOT_MANY: (f32, f32) = (240., 130.);
 /// 对比、命令输出最多显示这么多行
 pub(super) const MAX_LINES: usize = 80;
 
@@ -101,6 +104,7 @@ impl ChatView {
             ListRow::Answer(at) => self.render_answer(at, cx),
             ListRow::Fold(t) => self.render_fold(t, cx),
             ListRow::Run(r) => self.render_run(r, cx),
+            ListRow::Shots(at) => self.render_shown(at, cx),
             ListRow::Copy(t) => self.render_copy(t, cx),
             ListRow::Changes(t) => self.render_changes(t, cx),
             ListRow::Queued(at) => self.render_queued(at, cx),
@@ -168,6 +172,8 @@ impl ChatView {
             ListRow::Answer(_) => 8.,
             ListRow::Fold(_) => 22.,
             ListRow::Run(_) | ListRow::Copy(_) => 2.,
+            ListRow::Shots(_) if after_fold => 14.,
+            ListRow::Shots(_) => 6.,
             ListRow::Changes(_) => 6.,
             ListRow::Queued(_) | ListRow::Pending => 16.,
             ListRow::Working => 10.,
@@ -175,6 +181,7 @@ impl ChatView {
         // 紧挨着用户的话的，和气泡隔开一点
         match before {
             Some(ListRow::User(_)) => space.max(10.),
+            Some(ListRow::Shots(_)) => space.max(12.),
             _ => space,
         }
     }
@@ -212,12 +219,10 @@ impl ChatView {
         };
         let undelivered = item.status == ItemStatus::Failed;
         let danger = cx.theme().danger;
-        let thumbs: Vec<AnyElement> = images
-            .iter()
-            .enumerate()
-            .map(|(index, image)| {
+        let thumbs: Vec<AnyElement> = (0..images.len())
+            .map(|index| {
                 let id = SharedString::from(format!("chat-img-{}-{index}", item.id));
-                self.render_image(id, image, THUMB_HIGH, cx)
+                self.render_image(id, images, index, (THUMB_WIDE, THUMB_HIGH), cx)
             })
             .collect();
         v_flex()
@@ -259,33 +264,81 @@ impl ChatView {
         if images.is_empty() {
             return None;
         }
-        let thumbs: Vec<AnyElement> = images
-            .iter()
-            .enumerate()
-            .map(|(index, image)| {
+        let thumbs: Vec<AnyElement> = (0..images.len())
+            .map(|index| {
                 let id = SharedString::from(format!("chat-shot-{key}-{index}"));
-                self.render_image(id, image, THUMB_HIGH, cx)
+                self.render_image(id, images, index, (THUMB_WIDE, THUMB_HIGH), cx)
             })
             .collect();
         Some(h_flex().p(px(8.)).gap(px(6.)).flex_wrap().children(thumbs))
     }
 
-    /// 会话里的一张图：缩略图，点了看大图。
+    /// 折起来的过程下面的一行图：最后几张，更早的合成「+N」。
+    fn render_shown(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some((key, images)) = self.layout.shots.get(at).cloned() else {
+            return div().into_any_element();
+        };
+        let hidden = images.len().saturating_sub(model::SHOTS);
+        let size = match images.len() {
+            1 => SHOT_ONE,
+            _ => SHOT_MANY,
+        };
+        let more = (hidden > 0).then(|| {
+            let theme = cx.theme();
+            let images = images.clone();
+            h_flex()
+                .id(SharedString::from(format!("chat-more-{key}")))
+                .test_support()
+                .flex_none()
+                .w(px(64.))
+                .h(px(SHOT_MANY.1))
+                .justify_center()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .text_size(fonts::chat_px(13.))
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|s| s.border_color(theme.primary))
+                .child(format!("+{hidden}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_among(images.clone(), hidden - 1, window, cx)
+                }))
+        });
+        let thumbs: Vec<AnyElement> = (hidden..images.len())
+            .map(|index| {
+                let id = SharedString::from(format!("chat-shown-{key}-{index}"));
+                self.render_image(id, &images, index, size, cx)
+            })
+            .collect();
+        h_flex()
+            .gap(px(6.))
+            .flex_wrap()
+            .children(more)
+            .children(thumbs)
+            .into_any_element()
+    }
+
+    /// 会话里的一张图（`images` 里的第 `at` 张）：缩略图，点了看大图，能换到别的几张。
     fn render_image(
         &mut self,
         id: SharedString,
-        image: &AgentImage,
-        max_h: f32,
+        images: &[AgentImage],
+        at: usize,
+        (max_w, max_h): (f32, f32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let image = &images[at];
         let theme = cx.theme();
         let (border, muted, primary) = (theme.border, theme.muted_foreground, theme.primary);
         match self.picture(image, cx) {
             Some((data, width, height)) => {
-                let (w, h) = fit(width, height, THUMB_WIDE, max_h);
+                let (w, h) = fit(width, height, max_w, max_h);
+                let images = images.to_vec();
                 let tip = format!("{width} × {height}");
                 div()
                     .id(id)
+                    .test_support()
                     .flex_none()
                     .w(px(w))
                     .h(px(h))
@@ -298,7 +351,9 @@ impl ChatView {
                     .hover(|s| s.border_color(primary))
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                     .child(img(data.clone()).size_full().object_fit(ObjectFit::Contain))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_image(data.clone(), cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_among(images.clone(), at, window, cx)
+                    }))
                     .into_any_element()
             }
             None => {
@@ -1591,15 +1646,57 @@ impl ChatView {
         )
     }
 
-    fn render_zoom(&self, image: ImageSource, cx: &mut Context<Self>) -> AnyElement {
+    fn show_among(
+        &mut self,
+        images: Vec<AgentImage>,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.zoom = Some(Zoom::Among(images, at));
+        // 归档的没有输入框：焦点拿过来，左右键才到得了这里
+        if self.archived {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn render_zoom(&mut self, zoom: Zoom, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.weak_entity();
-        super::attach::zoom("chat-zoom", image, move |_, cx| {
-            view.update(cx, |this, cx| {
-                this.zoom = None;
-                cx.notify();
-            })
-            .ok();
-        })
+        let close = {
+            let view = view.clone();
+            move |_: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| {
+                    this.zoom = None;
+                    cx.notify();
+                })
+                .ok();
+            }
+        };
+        let (images, at) = match zoom {
+            Zoom::One(image) => return super::attach::zoom("chat-zoom", image, close),
+            Zoom::Among(images, at) => (images, at),
+        };
+        let shown = self.picture(&images[at], cx);
+        // 前后两张先取着
+        for near in [at.checked_sub(1), Some(at + 1)].into_iter().flatten() {
+            if let Some(image) = images.get(near) {
+                self.picture(image, cx);
+            }
+        }
+        let body = match shown {
+            Some((image, ..)) => super::attach::whole(ImageSource::Image(image)),
+            None if matches!(self.pictures.get(&images[at].id), Some(Picture::Failed)) => div()
+                .text_size(fonts::chat_px(14.))
+                .text_color(white())
+                .child(tr("图片无法显示"))
+                .into_any_element(),
+            None => Busy::new().color(white()).into_any_element(),
+        };
+        let turn = move |forward: bool, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.turn_zoom(forward, cx)).ok();
+        };
+        super::attach::gallery("chat-zoom", body, (at, images.len()), turn, close)
     }
 }
 
@@ -1656,9 +1753,14 @@ impl Render for ChatView {
             // 弹着 `/ $ @` 菜单时：上下、回车、Tab、Esc 归菜单
             .map(|el| super::menu::keys(el, cx))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.zoom.take().is_some() {
+                let done = match event.keystroke.key.as_str() {
+                    "escape" => this.close_zoom(cx),
+                    "left" => this.turn_zoom(false, cx),
+                    "right" => this.turn_zoom(true, cx),
+                    _ => false,
+                };
+                if done {
                     cx.stop_propagation();
-                    cx.notify();
                 }
             }))
             .on_key_down(cx.listener(Self::type_elsewhere))

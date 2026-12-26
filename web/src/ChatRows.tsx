@@ -2,10 +2,11 @@
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
+import { fetchImage } from "./attach";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { markdown } from "./md";
-import { connection, generation } from "./state";
+import { generation } from "./state";
 import { clock, copyText, menu, type MenuEntry } from "./ui";
 
 const STEP_ICON: Record<StepIcon, string> = {
@@ -34,8 +35,8 @@ export interface RowActions {
   /** 记着哪些行点开了（重画时不丢） */
   open: Set<string>;
   toggle(key: string): void;
-  /** 看大图；没给的不显示结果里的图 */
-  zoom: (url: string) => void;
+  /** 看大图：这几张里从第几张看起 */
+  zoom: (images: ImageRef[], at: number) => void;
   /** 对着一条回复的插件命令，一条都没有的不给 */
   more?: (item: string) => MenuEntry[];
 }
@@ -145,8 +146,8 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
           {!detail.output && detail.note && <div class="nt">{detail.note}</div>}
           {detail.images.length > 0 && (
             <div class="pics">
-              {detail.images.map((image) => (
-                <Picture key={image.id} of={props.actions.of} image={image} onZoom={props.actions.zoom} />
+              {detail.images.map((image, at) => (
+                <Picture key={image.id} of={props.actions.of} image={image} onZoom={() => props.actions.zoom(detail.images, at)} />
               ))}
             </div>
           )}
@@ -220,7 +221,7 @@ function Step(props: { step: StepView; actions: RowActions }) {
 }
 
 /** 话里附的一张图：取来以后显示缩略图，点开看大图。 */
-function Picture(props: { of: object; image: ImageRef; onZoom: (url: string) => void }) {
+function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState("");
@@ -239,12 +240,11 @@ function Picture(props: { of: object; image: ImageRef; onZoom: (url: string) => 
     if (made.current) return;
     let gone = false;
     setFailed(false);
-    void connection()
-      ?.fetch<{ mime: string }>("chat.image", { ...props.of, image: props.image.id })
-      .then(({ result, payload }) => {
-        if (gone) return;
-        made.current = URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
-        setUrl(made.current);
+    void fetchImage(props.of, props.image.id)
+      .then((url) => {
+        if (gone) return URL.revokeObjectURL(url);
+        made.current = url;
+        setUrl(url);
       })
       .catch(() => !gone && setFailed(true));
     return () => {
@@ -255,7 +255,7 @@ function Picture(props: { of: object; image: ImageRef; onZoom: (url: string) => 
     return <span class="pic ld">{failed ? t("图片无法显示") : <i class="spin sm" />}</span>;
   }
   return (
-    <button class="pic" title={size} onClick={() => props.onZoom(url)}>
+    <button class="pic" title={size} onClick={props.onZoom}>
       <img
         src={url}
         alt={props.image.name}
@@ -274,8 +274,8 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
         <div class="urow">
           {row.images.length > 0 && (
             <div class="pics">
-              {row.images.map((image) => (
-                <Picture key={image.id} of={actions.of} image={image} onZoom={actions.zoom} />
+              {row.images.map((image, at) => (
+                <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, at)} />
               ))}
             </div>
           )}
@@ -332,6 +332,19 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
         </div>
       );
     }
+    case "shots":
+      return (
+        <div class={`pics shots ${row.images.length === 1 ? "one" : ""}`}>
+          {row.hidden > 0 && (
+            <button class="pic more" onClick={() => actions.zoom(row.images, row.hidden - 1)}>
+              +{row.hidden}
+            </button>
+          )}
+          {row.images.slice(row.hidden).map((image, at) => (
+            <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, row.hidden + at)} />
+          ))}
+        </div>
+      );
     case "answer":
       return <Markdown text={row.md} class="a" item={row.key} />;
     case "plan": {

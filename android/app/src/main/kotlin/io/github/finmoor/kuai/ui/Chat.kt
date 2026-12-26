@@ -232,6 +232,7 @@ private val ChatRow.key: String
         is ChatRow.Fold -> key
         is ChatRow.Step -> key
         is ChatRow.Run -> key
+        is ChatRow.Shots -> key
         is ChatRow.Answer -> key
         is ChatRow.Plan -> key
         is ChatRow.Copy -> key
@@ -315,6 +316,7 @@ private class RowEntry(val row: ChatRow) : Entry {
             is ChatRow.Notice -> 11
             is ChatRow.Error -> 12
             is ChatRow.Limit -> 13
+            is ChatRow.Shots -> 14
         }
 }
 
@@ -953,6 +955,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
                 }
             }
         }
+        is ChatRow.Shots -> ShotStrip(row.images, row.hidden.toInt())
         is ChatRow.Answer -> Markdown(row.md, modifier = Modifier.padding(vertical = 6.dp))
         is ChatRow.Plan -> Card(Modifier.padding(vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1553,19 +1556,24 @@ private fun AskDock(
             .padding(start = 8.dp, end = 8.dp, top = 4.dp)
             .fillMaxWidth()
             .heightIn(max = 388.dp)
-            .border(4.dp, p.wait.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
+            .border(4.dp, if (ask.own) Color.Transparent else p.wait.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
             .padding(4.dp)
             .shadow(10.dp, card)
             .clip(card)
             .background(p.raised)
-            .border(1.dp, p.waitLine, card)
+            .border(1.dp, if (ask.own) p.line else p.waitLine, card)
             .verticalScroll(rememberScrollState())
             .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
-                AskHead(R.drawable.ic_shield_alert, p.waitText, p.waitBg, kind.title, stringResource(R.string.agent_waiting, agent))
+                if (ask.own) {
+                    // 人自己打开的面板：不是程序在等
+                    AskHead(R.drawable.ic_terminal, p.dim, p.high, kind.title)
+                } else {
+                    AskHead(R.drawable.ic_shield_alert, p.waitText, p.waitBg, kind.title, stringResource(R.string.agent_waiting, agent))
+                }
                 if (kind.what.isNotEmpty()) if (kind.shell) CommandBox(kind.what) else CodeBox(kind.what)
                 kind.files.forEachIndexed { index, file ->
                     FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)

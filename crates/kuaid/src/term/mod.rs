@@ -4450,6 +4450,14 @@ pub(crate) mod tests {
         session.tick();
         assert_eq!(hook(), Some(HookState::Working));
         assert_eq!(registry.list()[0].work_ms, Some(0));
+        // 等确认：确认框换掉了那一行；没人按键（在别处答的），又干起来了
+        session.hook("claude", HookEvent::Ask);
+        session.output(b"\x1b[2J\x1b[HDo you want to proceed?");
+        session.tick();
+        assert_eq!(hook(), Some(HookState::Asking));
+        session.output(b"\x1b[2J\x1b[H* Hashing (9s) esc to interrupt");
+        session.tick();
+        assert_eq!(hook(), Some(HookState::Working));
         session.hook("claude", HookEvent::Stop);
         assert_eq!(hook(), Some(HookState::Done));
     }

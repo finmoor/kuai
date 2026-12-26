@@ -3,13 +3,22 @@ package io.github.finmoor.kuai.ui
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,8 +47,9 @@ import io.github.finmoor.kuai.front.ImageRef
 /** 缩略图一共记这么多字节 */
 private const val KEPT = 24 * 1024 * 1024
 
-/** 缩略图的边长（像素），再大的按 2 的倍数缩小 */
+/** 缩略图的边长（像素），再大的按 2 的倍数缩小；单独摆一张的大一些 */
 private const val THUMB = 640
+private const val WHOLE = 1280
 
 private val HEIGHT = 112.dp
 
@@ -57,8 +67,8 @@ internal class Shots(private val handle: ChatHandle) {
     suspend fun read(id: String): Result<ByteArray> = call { handle.image(id) }
 
     /** 没取到、认不出的是空。 */
-    suspend fun thumb(id: String): ImageBitmap? = kept(id)
-        ?: call { decodeImage(handle.image(id), THUMB)?.first?.asImageBitmap() }.getOrNull()?.also { thumbs.put(id, it) }
+    suspend fun thumb(id: String, side: Int): ImageBitmap? = kept(id)
+        ?: call { decodeImage(handle.image(id), side)?.first?.asImageBitmap() }.getOrNull()?.also { thumbs.put(id, it) }
 }
 
 internal val LocalShots = staticCompositionLocalOf<Shots?> { null }
@@ -72,12 +82,43 @@ internal fun ShotRow(images: List<ImageRef>, modifier: Modifier = Modifier, end:
         horizontalArrangement = Arrangement.spacedBy(6.dp, if (end) Alignment.End else Alignment.Start),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        images.forEach { image -> key(image.id) { ShotThumb(shots, image) } }
+        images.forEachIndexed { at, image -> key(image.id) { ShotThumb(shots, images, at) } }
     }
 }
 
+/** 折起来的过程下面的一行图：只有一张的摆大，几张的一排、能横着滑，更早的 [hidden] 张合成「+N」。 */
 @Composable
-private fun ShotThumb(shots: Shots, image: ImageRef) {
+internal fun ShotStrip(images: List<ImageRef>, hidden: Int) {
+    val shots = LocalShots.current ?: return
+    val p = kuai
+    val nav = LocalFileNav.current
+    if (images.size == 1) {
+        ShotThumb(shots, images, 0, Modifier.padding(top = 6.dp, bottom = 10.dp), whole = true)
+        return
+    }
+    Row(
+        Modifier.padding(top = 6.dp, bottom = 10.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (hidden > 0) {
+            Box(
+                Modifier
+                    .height(HEIGHT)
+                    .width(56.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(p.surf)
+                    .clickable { nav?.push(FilePage.Shot(shots, images, hidden - 1)) },
+                contentAlignment = Alignment.Center,
+            ) { Text("+$hidden", color = p.mute, fontSize = 14.sp) }
+        }
+        for (at in hidden until images.size) key(images[at].id) { ShotThumb(shots, images, at) }
+    }
+}
+
+/** [images] 里的第 [at] 张，点开能滑到别的几张。[whole]：不裁，占满一行。 */
+@Composable
+private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: Modifier = Modifier, whole: Boolean = false) {
+    val image = images[at]
     val p = kuai
     val nav = LocalFileNav.current
     var thumb by remember(image.id) { mutableStateOf(shots.kept(image.id)) }
@@ -86,19 +127,28 @@ private fun ShotThumb(shots: Shots, image: ImageRef) {
     LaunchedEffect(image.id, shots.turn, round) {
         if (thumb != null) return@LaunchedEffect
         failed = false
-        thumb = shots.thumb(image.id)
+        thumb = shots.thumb(image.id, if (whole) WHOLE else THUMB)
         failed = thumb == null
     }
     val shown = thumb
-    val wide = if (shown == null) HEIGHT else (HEIGHT * (shown.width.toFloat() / shown.height)).coerceIn(56.dp, 220.dp)
+    val ratio = if (shown == null) 1f else shown.width.toFloat() / shown.height
+    val size = when {
+        // 占满一行；太高的按高度缩窄，本来就小的不放大
+        whole && shown != null -> Modifier.widthIn(max = shown.width.dp).heightIn(max = 260.dp).aspectRatio(ratio.coerceIn(0.4f, 6f))
+        else -> Modifier.height(HEIGHT).width((HEIGHT * ratio).coerceIn(56.dp, 220.dp))
+    }
     Box(
-        Modifier
-            .height(HEIGHT)
-            .width(wide)
+        modifier
+            .then(size)
             .clip(RoundedCornerShape(12.dp))
             .background(p.surf)
+            .border(1.dp, p.line, RoundedCornerShape(12.dp))
             .clickable(enabled = failed || shown != null) {
-                if (shown == null) round++ else nav?.push(FilePage.Shot(image.name) { shots.read(image.id) })
+                if (shown == null) {
+                    round++
+                } else {
+                    nav?.push(FilePage.Shot(shots, images, at))
+                }
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -107,7 +157,7 @@ private fun ShotThumb(shots: Shots, image: ImageRef) {
                 shown,
                 contentDescription = image.name.ifEmpty { stringResource(R.string.image) },
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.height(HEIGHT).width(wide),
+                modifier = Modifier.fillMaxSize(),
             )
             failed -> Text(
                 stringResource(R.string.image_failed),

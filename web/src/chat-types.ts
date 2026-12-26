@@ -79,6 +79,7 @@ export type ChatRow =
   | { kind: "fold"; key: string; label: string; failed: boolean; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
+  | { kind: "shots"; key: string; images: ImageRef[]; hidden: number }
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
   | { kind: "copy"; key: string; text: string; item: string }
@@ -150,6 +151,8 @@ export type AskKind =
 export interface AskView {
   id: string;
   kind: AskKind;
+  /** 人自己打开的面板：不是程序在等 */
+  own: boolean;
 }
 
 export interface CommandView {

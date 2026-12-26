@@ -12,7 +12,7 @@ import type {
 } from "./chat-types";
 import { ChatFind } from "./ChatFind";
 import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
-import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
+import { AttachStrip, dropDraft, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
 import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
 import { ApiError } from "./conn";
@@ -202,6 +202,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   };
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<string | null>(null);
+  const [gallery, setGallery] = useState<Shown | null>(null);
   const [draft, setDraft] = useState<{ text: string; images: Draft[] } | null>(null);
   // Git 页「批注」填进来的：放进输入框，发出去以后清掉那几条批注（同电脑版）
   const noted = useRef<{ repo: string; ids: number[] } | null>(null);
@@ -296,7 +297,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
       if (!next.delete(key)) next.add(key);
       setOpen(next);
     },
-    zoom: setZoom,
+    zoom: (images, at) => setGallery({ of: paged.of, images, at }),
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 
@@ -416,6 +417,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
         />
       )}
       {zoom && <Zoom url={zoom} onClose={() => setZoom(null)} />}
+      {gallery && <Gallery {...gallery} onClose={() => setGallery(null)} />}
     </>
   );
 }
@@ -571,7 +573,7 @@ function AskPanel(props: {
         <div class="akp">
           {kind.custom ? (
             // 让人选一样的：标题就是程序写的那一句
-            head(kind.terminal ? "term" : "list", kind.title, kind.terminal ? "warn" : "acc")
+            head(kind.terminal ? "term" : "list", kind.title, ask.own ? "" : kind.terminal ? "warn" : "acc")
           ) : (
             <>
               {head("shieldAlert", t("需要确认"), "warn")}

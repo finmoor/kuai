@@ -1,7 +1,8 @@
 // 输入框的附件（同电脑版 fr-chat 的 attach.rs）：对话里图片随消息发（8 MB 以内的 PNG、JPEG、GIF、WebP），
 // 别的文件先传到主机，消息后面接上它们在主机上的路径；终端的首条消息，图片也这样传。
-import { useEffect } from "preact/hooks";
-import type { Attached } from "./chat-types";
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import type { Attached, ImageRef } from "./chat-types";
 import type { Conn } from "./conn";
 import { human_size, with_paths } from "./core/fr_web";
 import { Icon } from "./icons";
@@ -154,18 +155,124 @@ export function AttachStrip(props: { drafts: Draft[]; onRemove: (index: number) 
 
 /** 看大图：盖住整页，点一下或按 Esc 关掉。 */
 export function Zoom(props: { url: string; onClose: () => void }) {
+  return (
+    <Cover onClose={props.onClose}>
+      <img src={props.url} alt="" />
+    </Cover>
+  );
+}
+
+function Cover(props: { onClose: () => void; onTurn?: (step: 1 | -1) => void; children: ComponentChildren }) {
+  const now = useRef(props);
+  now.current = props;
+  const down = useRef<number | null>(null);
+  // 滑过去的那一下不算点
+  const slid = useRef(false);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      const { onClose, onTurn } = now.current;
+      if (event.key === "Escape") onClose();
+      else if (onTurn && event.key === "ArrowLeft") onTurn(-1);
+      else if (onTurn && event.key === "ArrowRight") onTurn(1);
+      else return;
+      event.preventDefault();
       event.stopPropagation();
-      props.onClose();
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, []);
   return (
-    <div class="zoom" onClick={props.onClose}>
-      <img src={props.url} alt="" />
+    <div
+      class="zoom"
+      onClick={() => !slid.current && props.onClose()}
+      onTouchStart={(event) => {
+        slid.current = false;
+        down.current = event.touches.length === 1 ? event.touches[0].clientX : null;
+      }}
+      onTouchEnd={(event) => {
+        const gone = down.current === null ? 0 : event.changedTouches[0].clientX - down.current;
+        down.current = null;
+        if (Math.abs(gone) < 48) return;
+        slid.current = true;
+        props.onTurn?.(gone > 0 ? -1 : 1);
+      }}
+    >
+      {props.children}
     </div>
+  );
+}
+
+/** 对话里的几张图，从第 `at` 张看起；`of` 是取图时带上的（哪个对话）。 */
+export interface Shown {
+  of: object;
+  images: ImageRef[];
+  at: number;
+}
+
+/** 取对话里的一张图，返回它的地址（用完要 `revokeObjectURL`）。 */
+export async function fetchImage(of: object, image: string): Promise<string> {
+  const conn = connection();
+  if (!conn) throw new Error(t("主机未连接"));
+  const { result, payload } = await conn.fetch<{ mime: string }>("chat.image", { ...of, image });
+  return URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
+}
+
+/** 看对话里的大图：左右键、两边的箭头、手指滑动换一张。 */
+export function Gallery(props: Shown & { onClose: () => void }) {
+  const { images } = props;
+  const [at, setAt] = useState(props.at);
+  // 取来的地址，取不到的是空串
+  const [urls, setUrls] = useState<Record<string, string>>({});
+  const asked = useRef(new Set<string>());
+  const made = useRef<string[]>([]);
+  const gone = useRef(false);
+  useEffect(
+    () => () => {
+      gone.current = true;
+      made.current.forEach((url) => URL.revokeObjectURL(url));
+    },
+    [],
+  );
+  useEffect(() => {
+    // 前后两张先取着
+    for (const image of [images[at], images[at + 1], images[at - 1]]) {
+      if (!image || asked.current.has(image.id)) continue;
+      asked.current.add(image.id);
+      const put = (url: string) => setUrls((old) => ({ ...old, [image.id]: url }));
+      void fetchImage(props.of, image.id).then(
+        (url) => {
+          if (gone.current) return URL.revokeObjectURL(url);
+          made.current.push(url);
+          put(url);
+        },
+        () => !gone.current && put(""),
+      );
+    }
+  }, [at]);
+  const turn = (step: 1 | -1) => setAt((at) => Math.min(Math.max(at + step, 0), images.length - 1));
+  const arrow = (step: 1 | -1) => (
+    <button
+      class={`zoom-go ${step > 0 ? "next" : "prev"}`}
+      title={step > 0 ? t("下一张") : t("上一张")}
+      onClick={(event) => {
+        event.stopPropagation();
+        turn(step);
+      }}
+    >
+      <Icon name={step > 0 ? "right" : "left"} />
+    </button>
+  );
+  const url = urls[images[at].id];
+  return (
+    <Cover onClose={props.onClose} onTurn={turn}>
+      {url ? <img src={url} alt={images[at].name} /> : url === "" ? <span class="zoom-no">{t("图片无法显示")}</span> : <i class="spin" />}
+      {at > 0 && arrow(-1)}
+      {at + 1 < images.length && arrow(1)}
+      {images.length > 1 && (
+        <span class="zoom-at">
+          {at + 1} / {images.length}
+        </span>
+      )}
+    </Cover>
   );
 }
