@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use fr_core::git::redact_urls;
 use fr_plugin::program;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
@@ -75,7 +76,7 @@ struct Answer {
 impl Step<'_> {
     fn output(&self, text: &str) {
         if let Some(host) = self.of.host.get() {
-            host.step_output(&self.ask.key, text);
+            host.step_output(&self.ask.key, &redact_urls(text));
         }
     }
 
@@ -131,36 +132,31 @@ impl Step<'_> {
         }
     }
 
-    /// 远程的默认分支：本地没记着的问远程，问不到的看有没有 `main`、`master`；都没有是空的。
-    fn home(&self, remote: &str) -> Reply<String> {
+    /// 可能是远程默认分支的，头一个最像：它现在的、本地记着的（改过名的还是旧的），问不到的再加上本地看得到的
+    /// `main`、`master`。
+    fn homes(&self, remote: &str) -> Reply<Vec<String>> {
         let near = format!("refs/remotes/{remote}/");
-        let head = self.told(&["symbolic-ref", "-q", &format!("{near}HEAD")])?;
-        if let Some(name) = head.strip_prefix(&near) {
-            return Ok(name.to_string());
-        }
-        match self.ask(&["ls-remote", "--symref", remote, "HEAD"]) {
-            Ok(said) => {
-                let mut lines = said.out.lines();
-                let found = lines.find_map(|line| {
-                    let line = line.strip_prefix("ref: refs/heads/")?;
-                    let (name, what) = line.split_once(char::is_whitespace)?;
-                    (what.trim() == "HEAD").then_some(name)
-                });
-                if let Some(name) = found {
-                    return Ok(name.to_string());
-                }
-            }
+        let known = self.told(&["symbolic-ref", "-q", &format!("{near}HEAD")])?;
+        let known = known.strip_prefix(&near).map(str::to_string);
+        let now = match self.ask(&["ls-remote", "--symref", remote, "HEAD"]) {
+            Ok(said) => said.out.lines().find_map(|line| {
+                let line = line.strip_prefix("ref: refs/heads/")?;
+                let (name, what) = line.split_once(char::is_whitespace)?;
+                (what.trim() == "HEAD").then(|| name.to_string())
+            }),
             Err(err) if cancelled() => return Err(err),
-            // 连不上、太慢：照本地有的认
-            Err(_) => {}
-        }
-        for name in ["main", "master"] {
+            // 连不上、太慢
+            Err(_) => None,
+        };
+        let asked = now.is_some();
+        let mut homes: Vec<String> = now.into_iter().chain(known).collect();
+        for name in ["main", "master"].into_iter().filter(|_| !asked) {
             let at = format!("{near}{name}");
             if self.ask(&["show-ref", "--verify", "--quiet", &at])?.ok() {
-                return Ok(name.into());
+                homes.push(name.into());
             }
         }
-        Ok(String::new())
+        Ok(homes)
     }
 
     /// 有没有这次运行带来的提交：比工作树开出来的那个提交多的，没有工作树的比目标分支多的。
@@ -195,7 +191,7 @@ impl Step<'_> {
         Ok(Answer {
             ok: ran.code == 0,
             body: serde_json::from_slice(&ran.stdout).unwrap_or_default(),
-            said: said.strip_prefix("kuai: ").unwrap_or(said).to_string(),
+            said: redact_urls(said.strip_prefix("kuai: ").unwrap_or(said)).into_owned(),
         })
     }
 
@@ -268,9 +264,15 @@ fn done(args: &[&str], said: Said) -> Reply<String> {
     }
     let why = [last(&said.err), last(&said.out)];
     Err(match why.into_iter().find(|why| !why.is_empty()) {
-        Some(why) => RpcError::other(why),
+        Some(why) => RpcError::other(redact_urls(why)),
         None => RpcError::other(format!("git {}：{}", args[0], said.code)),
     })
+}
+
+/// `git status --porcelain` 里有没有还没解决的冲突。
+fn conflicted(status: &str) -> bool {
+    let marks = ["DD ", "AU ", "UD ", "UA ", "DU ", "AA ", "UU "];
+    (status.lines()).any(|line| marks.iter().any(|mark| line.starts_with(mark)))
 }
 
 impl Agent for Publish {
@@ -302,13 +304,15 @@ impl Agent for Publish {
                 .en("No branch is checked out, nothing to push"));
         };
         let remote = step.remote(branch)?;
-        let home = step.home(&remote)?;
+        let homes = step.homes(&remote)?;
         let target = match text(&ask.values, "target") {
-            target if target.is_empty() => home.clone(),
+            target if target.is_empty() => homes.first().cloned().unwrap_or_default(),
             target => target,
         };
         // 不在新建的工作树里，说不准现在是不是就在主分支上：不替用户提交、推送
         if target.is_empty() && run.base.is_empty() {
+            // 可以写成带账号密码的网址
+            let remote = redact_urls(&remote);
             return Err(RpcError::other(format!(
                 "无法确定 {remote} 的默认分支，请填写「目标分支」"
             ))
@@ -317,7 +321,7 @@ impl Agent for Publish {
             )));
         }
         // 直接推到主分支上就没有合并请求了，也不该替用户这么做
-        if [target.as_str(), &home].contains(&branch) {
+        if target == branch || homes.iter().any(|home| home == branch) {
             return Err(RpcError::other(format!(
                 "不能直接提交到 {branch}，请在「运行前」添加「新建工作树」"
             ))
@@ -326,8 +330,19 @@ impl Agent for Publish {
             )));
         }
 
-        let status = ["status", "--porcelain"];
-        if !done(&status, step.ask(&status)?)?.is_empty() {
+        // 子模块里没提交的不是这个仓库的改动；用户设了不列新文件的也要列
+        let status = [
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+            "--ignore-submodules=dirty",
+        ];
+        let changed = done(&status, step.ask(&status)?)?;
+        if conflicted(&changed) {
+            return Err(RpcError::other("有未解决的冲突，未提交")
+                .en("Unresolved conflicts, nothing committed"));
+        }
+        if !changed.is_empty() {
             step.show(&["add", "--all"], None, ASK)?;
             let template = self.template.get().map_or("", String::as_str);
             let message = fill(template, &run.task.name, &run.reply, &today());
@@ -459,20 +474,101 @@ mod tests {
         assert_eq!(git(&["status", "--porcelain", "mine.txt"]), "?? mine.txt");
     }
 
-    #[test]
-    fn 有同名标签的分支_推送到的还是这个分支() {
+    /// 在 `topic` 上、有一处没提交的改动的仓库，远程的默认分支是 `main`。
+    fn on_topic() -> (Work, String) {
         let work = Work::new();
         let git = |args: &[&str]| work.repo.git(args);
         git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "dev"),
+            ("user.email", "dev@example.com"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", ".git/hooks"),
+        ] {
+            git(&["config", key, value]);
+        }
         git(&["commit", "-q", "--allow-empty", "-m", "one"]);
         let far = work.repo.dir.join("far.git");
-        let far = far.to_string_lossy();
+        let far = far.to_string_lossy().into_owned();
         git(&["init", "-q", "--bare", "-b", "main", &far]);
         git(&["remote", "add", "origin", &far]);
         git(&["push", "-q", "origin", "main"]);
+        // 远程在仓库目录里：不算改动
+        std::fs::write(work.repo.dir.join(".git/info/exclude"), "/far.git/\n").unwrap();
         git(&["checkout", "-q", "-b", "topic"]);
-        git(&["tag", "topic", "main"]);
         std::fs::write(work.repo.dir.join("a.txt"), "1").unwrap();
+        (work, far)
+    }
+
+    #[test]
+    fn 默认分支改过名的_新旧两个都不推() {
+        let (work, _) = on_topic();
+        let git = |args: &[&str]| work.repo.git(args);
+        git(&["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        let head = "refs/remotes/origin/HEAD";
+        git(&["symbolic-ref", head, "refs/remotes/origin/master"]);
+        git(&["checkout", "-q", "main"]);
+        assert!(work.fails("").starts_with("不能直接提交到 main"));
+        git(&["checkout", "-q", "-b", "master"]);
+        assert!(work.fails("release").starts_with("不能直接提交到 master"));
+        // 远程连不上：看得到的 `main` 也算
+        git(&["remote", "set-url", "origin", "none.git"]);
+        git(&["checkout", "-q", "main"]);
+        assert!(work.fails("").starts_with("不能直接提交到 main"));
+        assert_eq!(git(&["status", "--porcelain"]), "?? a.txt");
+    }
+
+    #[test]
+    fn 有冲突的不提交_子模块里的不算改动_不列新文件的也认得() {
+        let (work, _) = on_topic();
+        let git = |args: &[&str]| work.repo.git(args);
+        let file = work.repo.dir.join("a.txt");
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "topic"]);
+        git(&["checkout", "-q", "-b", "other", "main"]);
+        std::fs::write(&file, "2").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-q", "-m", "other"]);
+        let merge = ["merge", "topic"];
+        assert!(
+            !git::run(&work.repo.dir, &merge, git::How::default())
+                .unwrap()
+                .ok()
+        );
+        assert_eq!(work.fails(""), "有未解决的冲突，未提交");
+        assert_eq!(git(&["log", "-1", "--format=%s"]), "other");
+        git(&["merge", "--abort"]);
+
+        git(&["checkout", "-q", "-b", "lib", "main"]);
+        let lib = work.repo.dir.join("lib");
+        let inside = lib.to_string_lossy();
+        git(&["init", "-q", &inside]);
+        git(&["-C", &inside, "commit", "-q", "--allow-empty", "-m", "lib"]);
+        git(&["add", "lib"]);
+        git(&["commit", "-q", "-m", "lib"]);
+        std::fs::write(lib.join("build.log"), "1").unwrap();
+        let head = git(&["rev-parse", "HEAD"]);
+        assert!(work.run("", &head).unwrap().skip);
+        git(&["config", "status.showUntrackedFiles", "no"]);
+        std::fs::write(work.repo.dir.join("b.txt"), "1").unwrap();
+        assert_eq!(work.fails(""), "未找到命令 kuai");
+        assert_eq!(git(&["show", "--format=", "--name-only", "HEAD"]), "b.txt");
+    }
+
+    #[test]
+    fn 推送目标是带令牌的网址_报错里不带令牌() {
+        let (work, _) = on_topic();
+        let url = "http://me:s3cret@127.0.0.1:9/a.git";
+        work.repo.git(&["config", "remote.pushDefault", url]);
+        let said = work.fails("");
+        assert!(said.contains("http://***@127.0.0.1:9/a.git"), "{said}");
+    }
+
+    #[test]
+    fn 有同名标签的分支_推送到的还是这个分支() {
+        let (work, far) = on_topic();
+        let git = |args: &[&str]| work.repo.git(args);
+        git(&["tag", "topic", "main"]);
         let hook = work.repo.dir.join(".git/hooks/pre-commit");
         std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
         // 钩子里的通配符照平常的认
@@ -482,14 +578,6 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        for (key, value) in [
-            ("user.name", "dev"),
-            ("user.email", "dev@example.com"),
-            ("commit.gpgsign", "false"),
-            ("core.hooksPath", ".git/hooks"),
-        ] {
-            git(&["config", key, value]);
         }
         assert_eq!(work.fails(""), "未找到命令 kuai");
         let made = git(&["-C", &far, "log", "-1", "--format=%s", "refs/heads/topic"]);
