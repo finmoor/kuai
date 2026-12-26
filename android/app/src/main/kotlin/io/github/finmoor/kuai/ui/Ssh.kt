@@ -2,66 +2,51 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogProperties
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostView
@@ -79,86 +64,32 @@ import kotlinx.coroutines.launch
 /** 首页的几个标签。 */
 enum class HomeTab { SESSIONS, TASKS, REMOTE, PLUGINS }
 
-/** 首页顶上的标签：会话、任务、远程，插件带来了页面的再加「插件」（分段控件，选中的那块有底色）。「任务」上写要处理
- * 的运行有几次。 */
-@Composable
-fun HomeTabs(tab: HomeTab, attention: Int, plugins: Boolean, onPick: (HomeTab) -> Unit) {
-    val p = kuai
-    Row(
-        Modifier
-            .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .background(p.track)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        listOfNotNull(
-            HomeTab.SESSIONS to R.string.tab_sessions,
-            HomeTab.TASKS to R.string.tab_tasks,
-            HomeTab.REMOTE to R.string.tab_remote,
-            (HomeTab.PLUGINS to R.string.plugins).takeIf { plugins },
-        ).forEach { (which, label) ->
-            val on = tab == which
-            val shape = RoundedCornerShape(10.dp)
-            Row(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 36.dp)
-                    .then(if (on) Modifier.shadow(2.dp, shape) else Modifier)
-                    .clip(shape)
-                    .background(if (on) p.raised else Color.Transparent)
-                    .selectable(selected = on, role = Role.Tab) { onPick(which) },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    stringResource(label),
-                    color = if (on) p.fg else p.mute,
-                    fontSize = 14.5.sp,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                )
-                if (which == HomeTab.TASKS && attention > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        attention.toString(),
-                        color = p.waitText,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clip(RoundedCornerShape(9.dp)).background(p.waitBg).padding(horizontal = 6.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
 /** 分组颜色（`#rrggbb`），没设的为空。 */
 private fun groupColor(hex: String): Color? = runCatching {
     if (hex.length == 7 && hex.startsWith("#")) Color(("ff" + hex.substring(1)).toLong(16)) else null
 }.getOrNull()
 
 /** 搜索框里像是要直接连的：`用户@地址`、带点的地址，或者 IPv6。 */
-private fun looksLikeAddress(text: String): Boolean {
+internal fun looksLikeAddress(text: String): Boolean {
     val t = halfWidth(text)
     return t.isNotEmpty() && !t.contains(' ') && (t.contains('@') || t.contains('.') || t.contains(':'))
 }
 
-/** 首页的「远程」一页：搜索、已打开的终端和网页视图、按分组的主机（自动列出的在最后）、「添加主机」。[onEdit] 是编辑
- * 哪一台。 */
+/** 首页的「远程」一页：已打开的终端和网页视图、按分组的主机（自动列出的在最后）。`query` 是底部搜索框里写的；[onEdit] 是
+ * 编辑哪一台。 */
 @Composable
 internal fun SshHome(
     core: Core,
     host: HostView,
     page: SshPage?,
-    modifier: Modifier,
+    query: String,
+    state: LazyListState,
+    pad: PaddingValues,
     onOpen: (String, String) -> Unit,
     onAdd: (String) -> Unit,
     onEdit: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var query by rememberSaveable(host.id) { mutableStateOf("") }
     var opening by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<String?>(null) }
@@ -171,21 +102,12 @@ internal fun SshHome(
             opening = null
         }
     }
-    Box(modifier) {
-        when {
-            page == null -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
-            page.groups.isEmpty() && page.open.isEmpty() -> Empty(
-                icon = R.drawable.ic_server,
-                title = stringResource(R.string.no_hosts),
-                body = stringResource(R.string.remote_saved_on, host.name),
-            )
-            else -> Column(Modifier.fillMaxSize()) {
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.wide()) { SearchField(query, stringResource(R.string.ssh_search_hint)) { query = it } }
-                SshList(core, host.id, page, query.trim(), opening, error, onOpen, ::open, { info = it }) { onAdd(query.trim()) }
-            }
+    when {
+        page == null -> Box(Modifier.fillMaxWidth().padding(pad).padding(top = 64.dp), contentAlignment = Alignment.Center) { Sticks(34.dp) }
+        page.groups.isEmpty() && page.open.isEmpty() && query.isBlank() -> Column(Modifier.padding(pad)) {
+            Empty(R.drawable.ic_server, stringResource(R.string.no_hosts), body = stringResource(R.string.remote_saved_on, host.name))
         }
-        NewButton(Modifier.align(Alignment.BottomEnd), R.string.add_host) { onAdd(if (looksLikeAddress(query)) query.trim() else "") }
+        else -> SshList(core, host.id, page, query.trim(), state, pad, opening, error, onOpen, ::open, { info = it }) { onAdd(query.trim()) }
     }
     val id = info
     if (id != null) {
@@ -214,6 +136,8 @@ private fun SshList(
     host: String,
     page: SshPage,
     query: String,
+    state: LazyListState,
+    pad: PaddingValues,
     opening: String?,
     error: String?,
     onView: (String, String) -> Unit,
@@ -233,216 +157,94 @@ private fun SshList(
     val known = page.groups.any { g -> g.hosts.any { it.address.equals(typed, true) || it.name.equals(query, true) } }
     // 横屏时内容限宽居中，滑动仍是整个宽度
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = sideOf(maxWidth))) {
-            if (!error.isNullOrEmpty()) {
-                item { Text(error, color = p.red, fontSize = 13.5.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
-            }
+        val side = sideOf(maxWidth)
+        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(side, pad.calculateTopPadding(), side, pad.calculateBottomPadding())) {
+            if (!error.isNullOrEmpty()) item { ErrorLine(error) }
             if (looksLikeAddress(query) && !known) {
-                item {
-                    Card {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onQuick).padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Ico(R.drawable.ic_plus, p.accText, size = 20.dp)
-                            Text(
-                                stringResource(R.string.connect_to, typed),
-                                color = p.fg,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
+                item { RowItem(stringResource(R.string.connect_to, typed), icon = R.drawable.ic_plus, onClick = onQuick) }
             }
             if (terms.isNotEmpty()) {
                 item(key = "open") {
-                    Head(stringResource(R.string.open_terms), null)
-                    Card {
-                        terms.forEachIndexed { i, row ->
-                            if (i > 0) Line()
-                            TermLine(row) { onView(row.host, row.id) }
-                        }
+                    Column {
+                        SectionLabel(stringResource(R.string.open_terms), first = true)
+                        terms.forEach { row -> TermLine(row) { onView(row.host, row.id) } }
                     }
                 }
             }
-            items(groups, key = { "g:" + it.id }) { group ->
-                val color = groupColor(group.color)
-                val source = group.source
-                if (source != null) SourceHead(core, host, source) else Head(group.name, color)
-                if (group.hosts.isNotEmpty()) {
-                    Card {
-                        group.hosts.forEachIndexed { i, row ->
-                            if (i > 0) Line()
-                            // 缺插件的、手机上打不开的：点了看为什么
-                            HostLine(row, color, busy = opening == row.id, onInfo = { onInfo(row.id) }) {
-                                if (row.way.views.isEmpty()) onInfo(row.id) else onOpen(row.id)
-                            }
+            itemsIndexed(groups, key = { _, it -> "g:" + it.id }) { i, group ->
+                Column {
+                    val source = group.source
+                    val first = i == 0 && terms.isEmpty()
+                    when {
+                        source != null -> SourceHead(core, host, source, first)
+                        // 只有未分组的主机时没有名称
+                        group.name.isNotEmpty() -> {
+                            val color = groupColor(group.color)
+                            SectionLabel(group.name, first = first, trail = color?.let { { Dot(it, size = 8.dp) } })
+                        }
+                    }
+                    group.hosts.forEach { row ->
+                        // 缺插件的、手机上打不开的：点了看为什么
+                        HostLine(row, busy = opening == row.id, onInfo = { onInfo(row.id) }) {
+                            if (row.way.views.isEmpty()) onInfo(row.id) else onOpen(row.id)
                         }
                     }
                 }
             }
             if (q.isNotEmpty() && terms.isEmpty() && groups.isEmpty() && !looksLikeAddress(query)) {
-                item {
-                    Text(
-                        stringResource(R.string.no_match_hosts),
-                        color = p.mute,
-                        fontSize = 14.5.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
-                    )
-                }
+                item { Blank(R.drawable.ic_search, stringResource(R.string.no_match_hosts)) }
             }
-            item { Spacer(Modifier.height(96.dp).navigationBarsPadding()) }
         }
     }
-}
-
-/** 分组标题：有颜色的前面一个小方块；名字为空（只有未分组的主机）时只留间距。 */
-@Composable
-private fun Head(text: String, color: Color?) {
-    if (text.isEmpty()) {
-        Spacer(Modifier.height(12.dp))
-        return
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (color != null) Box(Modifier.size(8.dp).background(color, RoundedCornerShape(2.dp)))
-        Text(text, color = kuai.mute, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun Card(content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .padding(horizontal = 12.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(kuai.surf),
-    ) { content() }
-}
-
-@Composable
-private fun Line() {
-    Box(Modifier.fillMaxWidth().padding(start = 66.dp).height(1.dp).background(kuai.line))
 }
 
 @Composable
 private fun stateWord(state: TermState): Pair<String, Color> {
     val p = kuai
     return when (state) {
-        TermState.CONNECTED -> stringResource(R.string.host_connected) to p.green
+        TermState.CONNECTED -> stringResource(R.string.host_connected) to p.mute
         TermState.CONNECTING -> stringResource(R.string.host_connecting) to p.mute
-        TermState.FAILED -> stringResource(R.string.connection_failed) to p.red
+        TermState.FAILED -> stringResource(R.string.connection_failed) to p.bad
         TermState.LOST -> stringResource(R.string.connection_lost) to p.mute
         TermState.UNKNOWN -> stringResource(R.string.status_unknown) to p.mute
     }
 }
 
+/** 一个打开着的终端、网页视图：名称和第几个，右边写没连上的状态，下面是屏幕上最后一行。 */
 @Composable
 private fun TermLine(row: SshTermRow, onClick: () -> Unit) {
     val p = kuai
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 66.dp).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(Modifier.size(40.dp).background(p.high, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+    RowItem(
+        row.name,
+        sub = if (row.state == TermState.FAILED && row.reason.isNotEmpty()) row.reason else row.preview,
+        lead = {
             if (row.view == "web") WayIcon(row.way.id, row.way.icon, p.mute, 20.dp) else Ico(R.drawable.ic_terminal, p.mute, size = 20.dp)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                // 名字长了省略，「终端 N」和右边的状态一直看得见
-                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        row.name,
-                        color = p.fg,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(row.label, color = p.mute, fontSize = 13.sp, maxLines = 1)
-                }
-                Spacer(Modifier.width(8.dp))
-                val (word, color) = stateWord(row.state)
-                if (row.state == TermState.CONNECTING) Spinner(13.dp) else Text(word, color = color, fontSize = 12.5.sp, maxLines = 1)
-            }
-            val sub = if (row.state == TermState.FAILED && row.reason.isNotEmpty()) row.reason else row.preview
-            if (sub.isNotEmpty()) {
-                Text(sub, color = p.mute, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+        },
+        beside = { Text(row.label, color = p.dim, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 8.dp)) },
+        onClick = onClick,
+    ) {
+        // 连着的不写
+        val (word, color) = stateWord(row.state)
+        if (row.state == TermState.CONNECTING) Sticks(20.dp) else if (row.state != TermState.CONNECTED) Tail(word, color)
     }
 }
 
+/** 一台主机：名称、经哪台连，下面是地址；右边写已连接。没开着的、手机上打不开的、缺插件的淡一档。按住也是看信息。 */
 @Composable
-private fun HostLine(row: SshHostRow, color: Color?, busy: Boolean, onInfo: () -> Unit, onClick: () -> Unit) {
-    val p = kuai
-    val tint = color ?: p.mute
-    // 没开着的、手机上打不开的、缺插件的
-    val faint = row.off || row.way.views.isEmpty()
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 64.dp).clickable(onClick = onClick).padding(start = 14.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+private fun HostLine(row: SshHostRow, busy: Boolean, onInfo: () -> Unit, onClick: () -> Unit) {
+    // 容器这类的地址就是名字：不写两遍
+    val more = listOfNotNull(row.kind.ifEmpty { null }, if (row.off) stringResource(R.string.offline) else null)
+    val address = row.address.takeIf { it.isNotEmpty() && (it != row.name || more.isEmpty()) }
+    RowItem(
+        row.name,
+        sub = (listOfNotNull(address) + more).joinToString(" · "),
+        off = row.off || row.way.views.isEmpty(),
+        beside = if (row.route.isEmpty()) null else ({ Route(row.route, row.pinned) }),
+        onLong = onInfo,
+        onClick = onClick,
     ) {
-        Box(
-            Modifier
-                .alpha(if (faint) 0.5f else 1f)
-                .size(40.dp)
-                .background(if (color != null) tint.copy(alpha = 0.16f) else p.high, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            WayIcon(row.way.id, row.way.icon, tint, 20.dp)
-        }
-        Column(Modifier.weight(1f).alpha(if (faint) 0.55f else 1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    row.name,
-                    color = p.fg,
-                    fontSize = 15.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (row.route.isNotEmpty()) RouteTag(row.route, row.pinned)
-            }
-            val more = listOfNotNull(row.kind.ifEmpty { null }, if (row.off) stringResource(R.string.offline) else null).joinToString(" · ")
-            // 容器这类的地址就是名字：不写两遍
-            val address = row.address.takeIf { it.isNotEmpty() && (it != row.name || more.isEmpty()) }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (address != null) {
-                    Text(
-                        address,
-                        color = p.mute,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-                if (more.isNotEmpty()) {
-                    Text(if (address == null) more else "· $more", color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        }
-        when {
-            busy -> Spinner(16.dp)
-            row.connected -> Box(Modifier.size(8.dp).background(p.green, CircleShape))
-        }
-        ToolButton(R.drawable.ic_info, stringResource(R.string.host_info), tint = p.mute, onClick = onInfo)
+        if (busy) Sticks(20.dp) else if (row.connected) Tail(stringResource(R.string.host_connected))
+        RoundButton(R.drawable.ic_info, stringResource(R.string.host_info), Modifier.offset(x = 9.dp), Round.BARE, 36.dp, 18.dp, onClick = onInfo)
     }
 }
 
@@ -452,42 +254,18 @@ internal fun WayIcon(way: String, svg: String, tint: Color, size: Dp) {
     if (way.isEmpty()) Ico(R.drawable.ic_server, tint, size) else PluginIcon(svg, "connect", tint, size)
 }
 
-/** 主机行上的路径标记：经哪台连（路径图标），固定的标图钉。 */
+/** 名称后面：经哪台连（路径图标），固定的标图钉。 */
 @Composable
-private fun RouteTag(text: String, pinned: Boolean) {
+private fun Route(text: String, pinned: Boolean) {
     val p = kuai
     Row(
-        Modifier.widthIn(max = 120.dp).background(p.high, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
+        Modifier.padding(start = 9.dp).widthIn(max = 120.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        // 比名字矮，带标记的行和不带的一样高
-        Ico(if (pinned) R.drawable.ic_pin else R.drawable.ic_route, p.mute, size = 12.dp)
-        Text(text, color = p.mute, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Ico(if (pinned) R.drawable.ic_pin else R.drawable.ic_route, p.dim, size = 13.dp)
+        Text(text, color = p.dim, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
-}
-
-@Composable
-private fun ToolButton(icon: Int, label: String, tint: Color = kuai.fg, onClick: () -> Unit) {
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ico(icon, tint, size = 21.dp)
-    }
-}
-
-@Composable
-private fun SheetTitle(text: String) {
-    Text(
-        text,
-        color = kuai.fg,
-        fontSize = 18.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
-    )
 }
 
 /** 表单里的一个输入框：上面是名称，下面可以有说明。 */
@@ -505,13 +283,16 @@ internal fun FormField(
 ) {
     val p = kuai
     Column(modifier.padding(top = 14.dp)) {
-        Text(label, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
+        FieldName(label)
+        val source = remember { MutableInteractionSource() }
+        val focused by source.collectIsFocusedAsState()
         BasicTextField(
             value = value,
             onValueChange = onChange,
             singleLine = true,
-            textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp, fontFamily = if (mono && !secret) FontFamily.Monospace else null),
-            cursorBrush = SolidColor(p.accText),
+            textStyle = TextStyle(color = p.fg, fontSize = 16.sp, fontFamily = if (mono && !secret) FontFamily.Monospace else null),
+            interactionSource = source,
+            cursorBrush = SolidColor(p.fg),
             visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(
                 keyboardType = when {
@@ -524,45 +305,15 @@ internal fun FormField(
             ),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(50.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(p.surf)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
+                Box(Modifier.fillMaxWidth().field(focused).heightIn(min = 50.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
                     if (value.isEmpty() && hint.isNotEmpty()) {
-                        Text(hint, color = p.dim, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(hint, color = p.mute, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     inner()
                 }
             },
         )
-        if (note != null) Text(note, color = p.mute, fontSize = 12.5.sp, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-    }
-}
-
-/** 占满一行的主按钮，忙着时转圈。 */
-@Composable
-internal fun WideButton(text: String, enabled: Boolean, busy: Boolean, onClick: () -> Unit) {
-    val p = kuai
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) Brush.verticalGradient(listOf(p.accHigh, p.accFill)) else SolidColor(p.surf))
-            .clickable(enabled = enabled && !busy, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (busy) {
-            Spinner(18.dp)
-        } else {
-            Text(text, color = if (enabled) p.onAcc else p.dim, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-        }
+        if (note != null) Text(note, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 6.dp))
     }
 }
 
@@ -611,9 +362,9 @@ fun SshTermScreen(
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         // 「经由」后面是这次经过的几台：发起的电脑、经的那台、跳板机
         val via = row?.path?.takeIf { it.isNotEmpty() }?.let { "${host.name} › $it" } ?: host.name
-        TitleBar(name, row?.let { stringResource(R.string.ssh_term_sub, it.label, via) }, onBack) {
-            ToolButton(R.drawable.ic_zap, stringResource(R.string.snippets)) { snippets = true }
-            ToolButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+        TopBar(name, onBack, sub = row?.let { stringResource(R.string.ssh_term_sub, it.label, via) }) {
+            BarButton(R.drawable.ic_zap, stringResource(R.string.snippets)) { snippets = true }
+            BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }
         when {
             reconnecting -> Strip(null, stringResource(R.string.connecting_to, name), spin = true)
@@ -627,43 +378,16 @@ fun SshTermScreen(
         TerminalBody(core, host.id, id, control, files = false, onReconnect = ::reconnect)
     }
     if (snippets) {
-        Sheet({ snippets = false }) {
-            SheetTitle(stringResource(R.string.snippets))
+        Sheet({ snippets = false }, stringResource(R.string.snippets), scroll = true) {
             val list = page?.snippets.orEmpty()
             if (list.isEmpty()) {
-                Text(
-                    stringResource(R.string.no_snippets),
-                    color = p.mute,
-                    fontSize = 14.5.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp),
-                )
+                Lead(stringResource(R.string.no_snippets))
             }
             list.forEach { snippet ->
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 60.dp)
-                        .clickable {
-                            control.sendLine(snippet.command)
-                            snippets = false
-                        }
-                        .padding(horizontal = 18.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Ico(R.drawable.ic_zap, p.mute, size = 22.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(snippet.name, color = p.fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            snippet.command,
-                            color = p.mute,
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
+                RowItem(snippet.name, sub = snippet.command, subLines = 2, onClick = {
+                    control.sendLine(snippet.command)
+                    snippets = false
+                })
             }
         }
     }
@@ -707,39 +431,19 @@ fun SshTermScreen(
 
 /** kuaid 替 ssh 问的话：首次连接核对主机密钥，要密码、口令时输入。`home` 是发起连接的主机。 */
 @Composable
-fun PromptDialog(prompt: PromptView, home: String, onAnswer: (String?) -> Unit) {
+fun PromptSheet(prompt: PromptView, home: String, onAnswer: (String?) -> Unit) {
     val p = kuai
-    val properties = DialogProperties(dismissOnClickOutside = false)
     if (prompt.kind == PromptKind.HOST_KEY) {
-        AlertDialog(
-            onDismissRequest = { onAnswer(null) },
-            properties = properties,
-            containerColor = p.raised,
-            title = { Text(stringResource(R.string.confirm_host_key), color = p.fg, fontSize = 18.sp) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(stringResource(R.string.host_key_first, prompt.host), color = p.fg, fontSize = 15.sp)
-                    Column(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.bg).padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (prompt.keyType.isNotEmpty()) {
-                            Column {
-                                Text(stringResource(R.string.key_type), color = p.mute, fontSize = 12.5.sp)
-                                Text(prompt.keyType, color = p.fg, fontSize = 14.sp)
-                            }
-                        }
-                        Column {
-                            Text(stringResource(R.string.fingerprint), color = p.mute, fontSize = 12.5.sp)
-                            Text(prompt.fingerprint, color = p.fg, fontSize = 13.5.sp, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-                    Text(stringResource(R.string.host_key_note, home), color = p.mute, fontSize = 13.sp)
-                }
-            },
-            confirmButton = { TextButton(onClick = { onAnswer("yes") }) { Text(stringResource(R.string.trust_connect), color = p.accText) } },
-            dismissButton = { TextButton(onClick = { onAnswer(null) }) { Text(stringResource(R.string.cancel), color = p.fg) } },
-        )
+        Sheet({ onAnswer(null) }, stringResource(R.string.confirm_host_key), scroll = true) {
+            SheetText(stringResource(R.string.host_key_first, prompt.host))
+            if (prompt.keyType.isNotEmpty()) Field(stringResource(R.string.key_type), prompt.keyType)
+            Field(stringResource(R.string.fingerprint), prompt.fingerprint, mono = true)
+            Lead(stringResource(R.string.host_key_note, home), Modifier.padding(top = 8.dp))
+            Btns {
+                Btn(stringResource(R.string.cancel), Modifier.weight(1f)) { onAnswer(null) }
+                Btn(stringResource(R.string.trust_connect), Modifier.weight(1f), Kind.MAIN) { onAnswer("yes") }
+            }
+        }
         return
     }
     var text by remember(prompt.id) { mutableStateOf("") }
@@ -749,41 +453,41 @@ fun PromptDialog(prompt: PromptView, home: String, onAnswer: (String?) -> Unit) 
         PromptKind.PASSPHRASE -> R.string.passphrase_needed
         else -> R.string.input_needed
     }
-    AlertDialog(
-        onDismissRequest = { onAnswer(null) },
-        properties = properties,
-        containerColor = p.raised,
-        title = { Text(stringResource(title), color = p.fg, fontSize = 18.sp) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (prompt.of.isNotEmpty()) Text(prompt.of, color = p.fg, fontSize = 15.sp)
-                if (prompt.prompt.isNotEmpty()) {
-                    Text(prompt.prompt, color = p.mute, fontSize = 13.5.sp, fontFamily = FontFamily.Monospace)
-                }
-                if (prompt.retry && secret) {
-                    val again = if (prompt.kind == PromptKind.PASSPHRASE) R.string.wrong_passphrase else R.string.wrong_password
-                    Text(stringResource(again), color = p.red, fontSize = 13.sp)
-                }
-                BasicTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    textStyle = TextStyle(color = p.fg, fontSize = 15.5.sp),
-                    cursorBrush = SolidColor(p.accText),
-                    visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,
-                        autoCorrectEnabled = false,
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, p.line, RoundedCornerShape(12.dp))
-                        .background(p.bg, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 13.dp),
-                )
+    Sheet({ onAnswer(null) }, stringResource(title), scroll = true) {
+        Column(Modifier.padding(horizontal = EDGE)) {
+            if (prompt.of.isNotEmpty()) Text(prompt.of, color = p.mute, fontSize = 15.5.sp, lineHeight = 25.sp)
+            if (prompt.prompt.isNotEmpty()) {
+                Text(prompt.prompt, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 6.dp))
             }
+            // 问的就是上面那句，不另写名称
+            Prompted(text, secret) { text = it }
+        }
+        if (prompt.retry && secret) {
+            ErrorLine(stringResource(if (prompt.kind == PromptKind.PASSPHRASE) R.string.wrong_passphrase else R.string.wrong_password))
+        }
+        Btns {
+            Btn(stringResource(R.string.cancel), Modifier.weight(1f)) { onAnswer(null) }
+            Btn(stringResource(R.string.ok), Modifier.weight(1f), Kind.MAIN) { onAnswer(text) }
+        }
+    }
+}
+
+@Composable
+private fun Prompted(text: String, secret: Boolean, onChange: (String) -> Unit) {
+    val p = kuai
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    BasicTextField(
+        value = text,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
+        cursorBrush = SolidColor(p.fg),
+        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text, autoCorrectEnabled = false),
+        modifier = Modifier.padding(top = 12.dp).fillMaxWidth().focusRequester(focus),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxWidth().field(true).heightIn(min = 50.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) { inner() }
         },
-        confirmButton = { TextButton(onClick = { onAnswer(text) }) { Text(stringResource(R.string.ok), color = p.accText) } },
-        dismissButton = { TextButton(onClick = { onAnswer(null) }) { Text(stringResource(R.string.cancel), color = p.fg) } },
     )
 }

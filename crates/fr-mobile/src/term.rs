@@ -283,7 +283,8 @@ impl Emu {
     }
 }
 
-/// 终端里的颜色：16 个基本色跟着深浅各一套（和电脑版同一份，[`term_colors`]），256 色和真彩色按标准算。
+/// 终端里的颜色：默认的字色、底色和界面的一样（安卓的 `Theme.kt`），16 个基本色跟着深浅各一套（和电脑版同一份，
+/// [`term_colors`]），256 色和真彩色按标准算。
 struct Palette {
     base: &'static [u32; 16],
     fg: u32,
@@ -295,13 +296,13 @@ impl Palette {
         match dark {
             true => Palette {
                 base: &term_colors::DARK,
-                fg: 0xFFD7DAE0,
-                bg: 0xFF121315,
+                fg: 0xFFECEBE7,
+                bg: 0xFF171716,
             },
             false => Palette {
                 base: &term_colors::LIGHT,
-                fg: 0xFF383A42,
-                bg: 0xFFFAFBFC,
+                fg: 0xFF1C1B19,
+                bg: 0xFFFBFAF8,
             },
         }
     }

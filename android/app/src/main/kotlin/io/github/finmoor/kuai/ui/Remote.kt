@@ -7,21 +7,20 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -40,12 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -99,19 +96,6 @@ internal fun MendPlugin(core: Core, host: String, name: String, action: String, 
     FullPage({ done(null) }) { PluginsScreen(core, host, open = name) { done(null) } }
 }
 
-@Composable
-private fun SheetTitle(text: String) {
-    Text(
-        text,
-        color = kuai.fg,
-        fontSize = 18.sp,
-        fontWeight = FontWeight.SemiBold,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 10.dp),
-    )
-}
-
 /** 主机详情：打开、编辑，自动列出的能另存；缺插件的去装、去启用，手机上打不开的写去哪开。连着的 SSH 主机有「负载」，
  * 点了看全部。 */
 @Composable
@@ -150,60 +134,57 @@ internal fun RemoteHostSheet(
     val load = rememberLoad("$host/$id", on = connected && plain, more = whole) { core.watchSsh(host, id, name, whole, it) }
     val none by load.none.collectAsState()
     if (whole) FullPage({ whole = false }) { LoadScreen(stringResource(R.string.load), name, connected, load) { whole = false } }
-    Sheet(onDismiss) {
+    Sheet(onDismiss, detail?.name.orEmpty()) {
         val d = detail
         if (d == null) {
-            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { Spinner(20.dp) }
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { Sticks(34.dp) }
             return@Sheet
         }
         val way = d.way
         val web = way.views.firstOrNull()?.id == "web"
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-            SheetTitle(d.name)
-            Group {
-                if (way.missing.isEmpty() && way.refuse.isEmpty()) {
-                    if (d.live > 0u) {
-                        Field(stringResource(R.string.status), stringResource(R.string.host_connected), color = p.green)
-                    } else {
-                        Field(stringResource(R.string.status), d.state)
-                    }
+            if (way.missing.isEmpty() && way.refuse.isEmpty()) {
+                if (d.live > 0u) {
+                    Field(stringResource(R.string.status), stringResource(R.string.host_connected))
+                } else {
+                    Field(stringResource(R.string.status), d.state)
                 }
-                d.rows.forEach { row ->
-                    val field = row.secret
-                    if (field != null) {
-                        SecretLine(core, host, id, row, field)
-                    } else {
-                        Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) })
-                    }
+            }
+            d.rows.forEach { row ->
+                val field = row.secret
+                if (field != null) {
+                    SecretLine(core, host, id, row, field)
+                } else {
+                    Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) })
                 }
             }
             if (connected && plain && !none) {
                 val info by load.info.collectAsState()
                 SectionLabel(stringResource(R.string.load), info?.brief ?: "")
-                Group { LoadCard(load) { whole = true } }
+                LoadCard(load) { whole = true }
             }
             val why = way.refuse.ifEmpty { lack?.text.orEmpty() }
             if (why.isNotEmpty()) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Ico(R.drawable.ic_info, p.mute, size = 17.dp)
-                    Text(why, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
+                    Ico(R.drawable.ic_info, p.mute, size = 17.dp, modifier = Modifier.padding(top = 3.dp))
+                    Text(why, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp)
                 }
             }
             ErrorLine(error)
         }
-        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Btns {
             if (d.source.isNotEmpty()) {
-                SecondaryButton(stringResource(R.string.keep_host_ellipsis), tall = true, fill = p.high) { keeping = true }
+                Btn(stringResource(R.string.keep_host_ellipsis), Modifier.weight(1f)) { keeping = true }
             } else if (way.missing.isEmpty()) {
-                SecondaryButton(stringResource(R.string.edit_ellipsis), tall = true, fill = p.high, onClick = onEdit)
+                Btn(stringResource(R.string.edit_ellipsis), Modifier.weight(1f), onClick = onEdit)
             }
             val fix = lack
             when {
-                way.views.isNotEmpty() -> WideButton(stringResource(if (web) R.string.open else R.string.open_terminal), enabled = true, busy = false, onClick = onOpen)
-                fix != null && fix.action.isNotEmpty() -> WideButton(fix.button, enabled = true, busy = mending && fix.action == "enable") { mending = true }
+                way.views.isNotEmpty() -> Btn(stringResource(if (web) R.string.open else R.string.open_terminal), Modifier.weight(1f), Kind.MAIN, onClick = onOpen)
+                fix != null && fix.action.isNotEmpty() -> Btn(fix.button, Modifier.weight(1f), Kind.MAIN, busy = mending && fix.action == "enable") { mending = true }
             }
         }
     }
@@ -243,18 +224,17 @@ private fun SecretLine(core: Core, host: String, id: String, row: RemoteRow, fie
             busy = false
         }
     }
-    Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
-            Text(row.name, color = p.mute, fontSize = 13.sp)
-            Spacer(Modifier.height(3.dp))
-            val plain = why == null && text != null
-            Text(
-                why ?: text ?: row.value,
-                color = if (why != null) p.red else p.fg,
-                fontSize = 15.5.sp,
-                fontFamily = if (plain) FontFamily.Monospace else null,
-            )
-        }
+    Row(Modifier.fillMaxWidth().padding(start = EDGE, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(row.name, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, modifier = Modifier.width(84.dp))
+        val plain = why == null && text != null
+        Text(
+            why ?: text ?: row.value,
+            color = if (why != null) p.bad else p.fg,
+            fontSize = 15.5.sp,
+            lineHeight = 23.sp,
+            fontFamily = if (plain) FontFamily.Monospace else null,
+            modifier = Modifier.weight(1f).padding(start = 14.dp),
+        )
         val shown = text != null
         FieldButton(
             if (shown) R.drawable.ic_eye_off else R.drawable.ic_eye,
@@ -272,28 +252,15 @@ private fun KeepSheet(core: Core, host: String, from: SshHostDetail, groups: Lis
     var group by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    Sheet(onDismiss, color = kuai.bg) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Text(
-                stringResource(R.string.keep_host),
-                color = kuai.fg,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 8.dp),
-            )
-            Text(
-                stringResource(R.string.keep_host_body, from.name, from.source),
-                color = kuai.mute,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
+    Sheet(onDismiss, stringResource(R.string.keep_host)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = EDGE)) {
+            Text(stringResource(R.string.keep_host_body, from.name, from.source), color = kuai.mute, fontSize = 15.5.sp, lineHeight = 25.sp)
             FormField(stringResource(R.string.name), name, { name = it }, mono = false)
             GroupPick(groups, group) { group = it }
         }
         ErrorLine(error)
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
-            WideButton(stringResource(R.string.save), enabled = name.isNotBlank(), busy = busy) {
+        Btns {
+            Btn(stringResource(R.string.save), Modifier.weight(1f), Kind.MAIN, enabled = name.isNotBlank(), busy = busy) {
                 busy = true
                 scope.launch {
                     call { core.remoteKeep(host, from.id, name, group) }.fold({ onDone() }) { error = it.reason() }
@@ -308,7 +275,7 @@ private fun KeepSheet(core: Core, host: String, from: SshHostDetail, groups: Lis
 
 /** 自动列出的一段的标题：什么时候更新的、立即更新、来源设置；上次没更新成的下面写原因。 */
 @Composable
-internal fun SourceHead(core: Core, host: String, source: RemoteSource) {
+internal fun SourceHead(core: Core, host: String, source: RemoteSource, first: Boolean) {
     val p = kuai
     val scope = rememberCoroutineScope()
     var view by remember(source.id) { mutableStateOf<SourceView?>(null) }
@@ -332,43 +299,28 @@ internal fun SourceHead(core: Core, host: String, source: RemoteSource) {
         }
     }
     val now = source.pending || busy
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 18.dp, top = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PluginIcon(source.icon, "hosts", p.mute, size = 16.dp)
-            Text(
-                source.name,
-                color = p.mute,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
+    val said = if (now) stringResource(R.string.updating) else view?.`when`.orEmpty()
+    SectionLabel(source.name, said, first = first) {
+        Row(Modifier.offset(x = 9.dp)) {
+            RoundButton(R.drawable.ic_refresh_cw, stringResource(R.string.update_now), kind = Round.BARE, size = 36.dp, iconSize = 17.dp, busy = now, onClick = ::refresh)
+            RoundButton(R.drawable.ic_settings, stringResource(R.string.source_settings), kind = Round.BARE, size = 36.dp, iconSize = 17.dp, enabled = view != null) { setting = true }
         }
-        if (now) Spinner(12.dp)
-        val said = if (now) stringResource(R.string.updating) else view?.`when`.orEmpty()
-        Text(said, color = p.mute, fontSize = 12.5.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp, end = 2.dp))
-        HeadButton(R.drawable.ic_refresh_cw, stringResource(R.string.update_now), on = !now, onClick = ::refresh)
-        HeadButton(R.drawable.ic_settings, stringResource(R.string.source_settings), on = view != null) { setting = true }
     }
     val trouble = error ?: view?.trouble.orEmpty()
     if (trouble.isNotEmpty() && !now) {
         Row(
             Modifier
-                .padding(start = 12.dp, end = 12.dp, bottom = 8.dp)
+                .padding(horizontal = 20.dp, vertical = 6.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(p.surf)
-                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                .clip(RoundedCornerShape(20.dp))
+                .background(well)
+                .padding(start = 18.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Ico(R.drawable.ic_triangle_alert, p.wait, size = 17.dp)
-            Text(trouble, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
-            TextLink(stringResource(R.string.retry), ::refresh)
+            Text(trouble, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+            TextLink(stringResource(R.string.retry), onClick = ::refresh)
         }
     }
     view?.takeIf { setting }?.let { SourceSheet(core, host, source.id, it, onDismiss = { setting = false }) { setting = false } }
@@ -387,14 +339,6 @@ internal fun SourceSettings(core: Core, host: String, source: String, onDone: ()
     error?.let { Sheet(onDone) { ErrorLine(it) } }
 }
 
-@Composable
-internal fun HeadButton(icon: Int, label: String, on: Boolean, size: Dp = 40.dp, onClick: () -> Unit) {
-    Box(
-        Modifier.size(size).clip(CircleShape).clickable(enabled = on, onClick = onClick).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) { Ico(icon, if (on) kuai.mute else kuai.dim, size = 17.dp) }
-}
-
 /** 来源的设置：插件要填的在前，它列的用 SSH 连的再填默认的用户名、密钥。存下以后主机马上再列一次。 */
 @Composable
 private fun SourceSheet(core: Core, host: String, source: String, opened: SourceView, onDismiss: () -> Unit, onSaved: () -> Unit) {
@@ -408,15 +352,8 @@ private fun SourceSheet(core: Core, host: String, source: String, opened: Source
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val side = remember { FormSide(core, host, fieldsOf("hosts", source, source), refs = true) }
-    Sheet(onDismiss, color = kuai.bg) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            Text(
-                form.title,
-                color = kuai.fg,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp),
-            )
+    Sheet(onDismiss, form.title) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = EDGE)) {
             PluginForm(form.cells, typed, side = side) {
                 typed = it
                 error = null
@@ -428,8 +365,8 @@ private fun SourceSheet(core: Core, host: String, source: String, opened: Source
             }
         }
         ErrorLine(error)
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
-            WideButton(stringResource(R.string.save), enabled = true, busy = busy) {
+        Btns {
+            Btn(stringResource(R.string.save), Modifier.weight(1f), Kind.MAIN, busy = busy) {
                 busy = true
                 scope.launch {
                     call { core.remoteSourceSave(host, source, typed, user, key) }.fold({ onSaved() }) { error = it.reason() }
@@ -494,12 +431,12 @@ internal fun RemoteWebScreen(
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
-        TitleBar(name, listOfNotNull(row?.kind, row?.address).filter { it.isNotEmpty() }.joinToString(" · "), onBack) {
+        TopBar(name, onBack, sub = listOfNotNull(row?.kind, row?.address).filter { it.isNotEmpty() }.joinToString(" · ")) {
             if (shown) {
                 BarButton(R.drawable.ic_keyboard, stringResource(R.string.show_keyboard)) { keys.show() }
                 BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.reload)) { turn++ }
             }
-            BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+            BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val again = stringResource(R.string.reconnect) to ::again
@@ -524,10 +461,10 @@ internal fun RemoteWebScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Spinner(24.dp)
-                    Text(stringResource(R.string.connecting_to, row?.address?.ifEmpty { name } ?: name), color = p.fg, fontSize = 15.5.sp)
-                    if (!web?.note.isNullOrEmpty()) Text(web.note, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
-                    TextLink(stringResource(R.string.cancel), ::close)
+                    Sticks(34.dp)
+                    Text(stringResource(R.string.connecting_to, row?.address?.ifEmpty { name } ?: name), color = p.fg, fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                    if (!web?.note.isNullOrEmpty()) Text(web.note, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
+                    TextLink(stringResource(R.string.cancel), onClick = ::close)
                 }
             }
         }
@@ -561,38 +498,34 @@ internal fun PickField(label: String, options: List<Pair<String, String>>, value
     val p = kuai
     var open by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 14.dp)) {
-        Text(label, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, bottom = 6.dp))
+        FieldName(label)
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(p.surf)
+                .field()
                 .clickable { open = true }
                 .heightIn(min = 50.dp)
-                .padding(start = 14.dp, end = 10.dp),
+                .padding(start = 16.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 options.firstOrNull { it.first == value }?.second ?: options.firstOrNull()?.second.orEmpty(),
                 color = p.fg,
-                fontSize = 15.5.sp,
+                fontSize = 16.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Ico(R.drawable.ic_chevron_down, p.mute, size = 18.dp)
+            Ico(R.drawable.ic_chevron_down, p.dim, size = 16.dp)
         }
     }
     if (open) {
         PickSheet(label, onDismiss = { open = false }) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                options.forEach { (id, name) ->
-                    PickLine(name, on = id == value, sub = subs[id].orEmpty()) {
-                        open = false
-                        onPick(id)
-                    }
+            options.forEach { (id, name) ->
+                PickLine(name, on = id == value, sub = subs[id].orEmpty()) {
+                    open = false
+                    onPick(id)
                 }
-                Spacer(Modifier.height(4.dp))
             }
         }
     }

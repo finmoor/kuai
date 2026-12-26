@@ -16,9 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -33,8 +31,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -153,25 +149,12 @@ fun LockScreen(app: Kuai) {
         Text(
             stringResource(R.string.locked_title),
             color = p.fg,
-            fontSize = 18.sp,
+            fontSize = 20.sp,
+            lineHeight = 28.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 14.dp, bottom = 28.dp),
+            modifier = Modifier.padding(top = 18.dp, bottom = 26.dp),
         )
-        val shape = RoundedCornerShape(14.dp)
-        Row(
-            Modifier
-                .height(46.dp)
-                .shadow(6.dp, shape, ambientColor = p.accGlow, spotColor = p.accGlow)
-                .clip(shape)
-                .background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
-                .clickable { verify(title) }
-                .padding(horizontal = 22.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Ico(R.drawable.ic_fingerprint_pattern, p.onAcc, size = 20.dp)
-            Text(stringResource(R.string.unlock), color = p.onAcc, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+        Btn(stringResource(R.string.unlock), kind = Kind.MAIN, icon = R.drawable.ic_fingerprint_pattern) { verify(title) }
     }
 }
 

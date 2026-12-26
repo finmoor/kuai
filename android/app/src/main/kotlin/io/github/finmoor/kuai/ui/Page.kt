@@ -1,0 +1,190 @@
+package io.github.finmoor.kuai.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+// 一页的骨架：顶栏和底部的控件浮在内容上面，内容滑到它们下面时渐隐。首页的顶栏、底部的标签也在这里。
+
+private enum class Part { HEAD, FOOT, BODY }
+
+/** 内容在顶栏下面、底部控件上面再渐隐多长 */
+private val UNDER_HEAD = 26.dp
+private val OVER_FOOT = 30.dp
+
+/** 顶栏里标题下面、底部控件的上沿往里多少起完全看不见 */
+private val HEAD_CLEAR = 12.dp
+private val FOOT_CLEAR = 22.dp
+
+/**
+ * 一页：`head` 是顶栏，`foot` 是底部的控件（让开导航栏、输入法），都浮着；`content` 占满整页，拿到的是给它们让出来的上下
+ * 边距，自己滚动的把它放进内容里。
+ */
+@Composable
+internal fun Page(
+    modifier: Modifier = Modifier,
+    head: @Composable () -> Unit,
+    foot: (@Composable () -> Unit)? = null,
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val color = kuai.bg
+    SubcomposeLayout(modifier.fillMaxSize().background(color)) { constraints ->
+        val free = constraints.copy(minWidth = constraints.maxWidth, minHeight = 0)
+        // 空的 pointerInput：浮着的这两块接住点按，不落到下面看不见的行上
+        val upper = subcompose(Part.HEAD) { Box(Modifier.pointerInput(Unit) {}.statusBarsPadding()) { head() } }.map { it.measure(free) }
+        val top = upper.maxOfOrNull { it.height } ?: 0
+        val lower = subcompose(Part.FOOT) {
+            if (foot != null) {
+                Box(
+                    Modifier
+                        .pointerInput(Unit) {}
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                        .wide()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
+                ) { foot() }
+            } else {
+                Spacer(Modifier.navigationBarsPadding().padding(bottom = 24.dp))
+            }
+        }.map { it.measure(free) }
+        val bottom = lower.maxOfOrNull { it.height } ?: 0
+        val body = subcompose(Part.BODY) {
+            val more = if (foot == null) 0.dp else OVER_FOOT + 4.dp
+            Box(
+                Modifier.fillMaxSize().fade(
+                    color,
+                    top + UNDER_HEAD.toPx(),
+                    if (foot == null) 0f else bottom + OVER_FOOT.toPx(),
+                ),
+            ) { content(PaddingValues(top = top.toDp() + 12.dp, bottom = bottom.toDp() + more)) }
+        }.map { it.measure(constraints) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            body.forEach { it.place(0, 0) }
+            upper.forEach { it.place(0, 0) }
+            lower.forEach { it.place(0, constraints.maxHeight - it.height) }
+        }
+    }
+}
+
+/** 顶上 `top`、底下 `bottom` 这么高的一截：越靠边越淡。只叠渐变，不模糊：差别很小，滑动时却要每帧多画两遍，模拟器的软件渲染
+ * 还会崩。 */
+private fun Modifier.fade(color: Color, top: Float, bottom: Float) = drawWithContent {
+    drawContent()
+    val clear = color.copy(alpha = 0f)
+    if (top > 0f) {
+        val from = (top - (UNDER_HEAD + HEAD_CLEAR).toPx()).coerceAtLeast(0f) / top
+        val stops = arrayOf(0f to color, from to color, from + (1 - from) * 0.45f to color.copy(alpha = 0.78f), 1f to clear)
+        drawRect(Brush.verticalGradient(*stops, endY = top), size = Size(size.width, top))
+    }
+    if (bottom > 0f) {
+        val from = size.height - bottom
+        val stops = arrayOf(0f to clear, OVER_FOOT.toPx() / bottom to color.copy(alpha = 0.72f), ((OVER_FOOT + FOOT_CLEAR).toPx() / bottom).coerceAtMost(1f) to color, 1f to color)
+        drawRect(Brush.verticalGradient(*stops, startY = from, endY = size.height), Offset(0f, from), Size(size.width, bottom))
+    }
+}
+
+/** 首页的顶栏：左边是标题，右边是合成一块的几个 [BarButton]。`middle` 在它们中间。 */
+@Composable
+internal fun HomeBar(title: @Composable RowScope.() -> Unit, middle: @Composable () -> Unit = {}, trail: (@Composable RowScope.() -> Unit)? = null) {
+    Row(
+        Modifier.wide().fillMaxWidth().heightIn(min = 56.dp).padding(start = 24.dp, end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, content = title)
+        middle()
+        if (trail != null) Capsule(trail)
+    }
+}
+
+/** 一个标签的大标题。 */
+@Composable
+internal fun RootTitle(text: String) {
+    Text(
+        text,
+        color = kuai.fg,
+        fontSize = 24.sp,
+        lineHeight = 34.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.semantics { heading() },
+    )
+}
+
+/** 底部标签里的一个：图标、名称，右上角的点（没有的是空的）和它念什么。 */
+internal class DockItem(val icon: Int, val name: String, val dot: Color? = null, val note: String = "")
+
+/** 首页底部：浮着的标签，右边一个圆按钮（`add` 是空的时没有）。 */
+@Composable
+internal fun Dock(items: List<DockItem>, at: Int, onPick: (Int) -> Unit, add: (@Composable () -> Unit)?) {
+    val p = kuai
+    // 窄的手机上收一点，给右边的圆按钮留够地方
+    val cell = ((LocalConfiguration.current.screenWidthDp - 124) / items.size.coerceAtLeast(4)).coerceIn(44, 60).dp
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.glass(CircleShape).padding(5.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            items.forEachIndexed { i, item ->
+                val on = i == at
+                Box(
+                    Modifier
+                        .selectable(on, remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onPick(i) }
+                        .semantics { contentDescription = if (item.note.isEmpty()) item.name else item.name + " · " + item.note }
+                        .size(cell, 46.dp)
+                        .background(if (on) p.fg.copy(alpha = 0.12f) else Color.Transparent, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Ico(item.icon, if (on) p.fg else p.mute, 22.dp)
+                    if (item.dot != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 14.dp).size(8.dp).background(item.dot, CircleShape))
+                }
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        add?.invoke()
+    }
+}
+
+/** 竖着叠放的底部控件。 */
+@Composable
+internal fun FootColumn(content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) { content() }
+}

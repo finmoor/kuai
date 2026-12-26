@@ -2,8 +2,6 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,8 +19,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,17 +32,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -85,21 +75,14 @@ private fun kindIcon(kind: ChangeKind): Int = when (kind) {
 private fun Counts(added: UInt?, removed: UInt?) {
     val p = kuai
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (added != null && added > 0u) Text("+$added", color = p.green, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        if (removed != null && removed > 0u) Text("−$removed", color = p.red, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        if (added != null && added > 0u) Text("+$added", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        if (removed != null && removed > 0u) Text("−$removed", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
     }
 }
 
 @Composable
-internal fun RefreshButton(busy: Boolean = false, onClick: () -> Unit) {
-    val label = stringResource(R.string.refresh)
-    Box(
-        Modifier.size(44.dp).clip(CircleShape).clickable(enabled = !busy, onClick = onClick).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (busy) Spinner(18.dp) else Ico(R.drawable.ic_refresh_cw, kuai.fg, size = 20.dp)
-    }
-}
+internal fun RefreshButton(busy: Boolean = false, onClick: () -> Unit) =
+    BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), busy = busy, onClick = onClick)
 
 /** 查看改动（只读）：会话所在仓库没提交的改动，和 HEAD 比；顶上是当前分支的合并请求。`name` 是仓库的名字。 */
 @Composable
@@ -133,15 +116,15 @@ fun ChangesScreen(core: Core, host: String, dir: String, name: String, onBack: (
         return
     }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(stringResource(R.string.changes), sub, onBack) {
+        TopBar(stringResource(R.string.changes), onBack, sub = sub) {
             RefreshButton {
                 round++
                 feed.forge.refresh()
             }
-            if (view != null && commands.isNotEmpty()) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { more = true }
+            if (view != null && commands.isNotEmpty()) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { more = true }
         }
         when (val now = load) {
-            is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Spinner(22.dp) }
+            is Load.Busy -> Box(Modifier.fillMaxWidth().padding(top = 64.dp), contentAlignment = Alignment.Center) { Sticks(34.dp) }
             is Load.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason)
             is Load.Done -> ChangesList(now.value, onLong = { held = it }, onFile) {
                 if (strip != null) RequestStrip(strip, onOpen = { request = listOf(strip.request, strip.commit) }) { feed.forge.refresh() }
@@ -162,10 +145,10 @@ private fun ChangedSheet(core: Core, host: String, file: ChangedView, onDismiss:
         Text(
             file.path,
             color = kuai.mute,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
+            fontSize = 13.sp,
+            lineHeight = 19.sp,
             fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp),
+            modifier = Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp),
         )
         MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_path)) {
             copyText(clipboard, scope, file.full)
@@ -190,56 +173,25 @@ private fun ChangesList(view: ChangesView, onLong: (ChangedView) -> Unit, onFile
                 }
             }
             if (view.files.isEmpty()) {
-                item {
-                    Text(
-                        stringResource(R.string.no_changes),
-                        color = p.mute,
-                        fontSize = 14.5.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-                    )
-                }
+                item { Blank(R.drawable.ic_file_diff, stringResource(R.string.no_changes)) }
                 return@LazyColumn
             }
             item {
                 val added = view.files.sumOf { it.added ?: 0u }
                 val removed = view.files.sumOf { it.removed ?: 0u }
-                Row(
-                    Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        pluralStringResource(R.plurals.files_count, view.files.size, view.files.size),
-                        color = p.mute,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Counts(added, removed)
-                }
+                SectionLabel(pluralStringResource(R.plurals.files_count, view.files.size, view.files.size), first = true) { Counts(added, removed) }
             }
             items(view.files.size) { i ->
                 val file = view.files[i]
-                val first = i == 0
-                val last = i == view.files.size - 1
-                val shape = RoundedCornerShape(
-                    topStart = if (first) 16.dp else 0.dp,
-                    topEnd = if (first) 16.dp else 0.dp,
-                    bottomStart = if (last) 16.dp else 0.dp,
-                    bottomEnd = if (last) 16.dp else 0.dp,
-                )
-                Column(Modifier.padding(horizontal = 16.dp).fillMaxWidth().clip(shape).background(p.surf)) {
-                    if (!first) Box(Modifier.fillMaxWidth().padding(start = 50.dp).height(1.dp).background(p.line))
-                    FileLine(file, onLong = { onLong(file) }) { onFile(file) }
-                }
+                FileLine(file, onLong = { onLong(file) }) { onFile(file) }
             }
             if (view.truncated) {
                 item {
                     Text(
                         stringResource(R.string.files_truncated),
                         color = p.mute,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        fontSize = 14.sp,
+                        modifier = Modifier.padding(horizontal = EDGE, vertical = 10.dp),
                     )
                 }
             }
@@ -254,33 +206,12 @@ private fun FileLine(file: ChangedView, onLong: () -> Unit, onClick: () -> Unit)
     val slash = file.path.lastIndexOf('/')
     val base = file.path.substring(slash + 1)
     val parent = if (slash > 0) file.path.substring(0, slash) else ""
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .combinedClickable(onLongClick = onLong, onClick = onClick)
-            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        val tint = when (file.kind) {
-            ChangeKind.ADDED, ChangeKind.UNTRACKED -> p.green
-            ChangeKind.DELETED, ChangeKind.CONFLICTED -> p.red
-            else -> p.mute
-        }
-        Ico(kindIcon(file.kind), tint, size = 20.dp)
-        Column(Modifier.weight(1f)) {
-            Text(base, color = p.fg, fontSize = 15.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (parent.isNotEmpty()) {
-                Text(parent, color = p.mute, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.StartEllipsis)
-            }
-        }
+    RowItem(base, sub = parent, icon = kindIcon(file.kind), onLong = onLong, onClick = onClick) {
         when (file.kind) {
-            ChangeKind.UNTRACKED -> Text(stringResource(R.string.untracked), color = p.mute, fontSize = 12.5.sp)
-            ChangeKind.CONFLICTED -> Text(stringResource(R.string.conflicted), color = p.red, fontSize = 12.5.sp)
+            ChangeKind.UNTRACKED -> Tail(stringResource(R.string.untracked))
+            ChangeKind.CONFLICTED -> Tail(stringResource(R.string.conflicted), p.bad)
             else -> Counts(file.added, file.removed)
         }
-        Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
     }
 }
 
@@ -316,9 +247,7 @@ fun DiffScreen(core: Core, host: String, dir: String, file: ChangedView, onBack:
     val compared = pair as? Load.Done
     val slash = file.path.lastIndexOf('/')
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TitleBar(file.path.substring(slash + 1), file.oldPath?.let { "$it → ${file.path}" } ?: file.path, onBack) {
-            Box(Modifier.padding(end = 8.dp)) { Counts(file.added, file.removed) }
-        }
+        TopBar(file.path.substring(slash + 1), onBack, sub = file.oldPath?.let { "$it → ${file.path}" } ?: file.path, mark = { Counts(file.added, file.removed) })
         if (sided) {
             val names = when (compared?.value?.grid ?: face.grid) {
                 true -> listOf(stringResource(R.string.table), stringResource(R.string.as_text))
@@ -347,17 +276,10 @@ fun DiffScreen(core: Core, host: String, dir: String, file: ChangedView, onBack:
 internal fun DiffLines(diff: FileDiff) {
     val p = kuai
     if (diff.binary || diff.lines.isEmpty()) {
-        Text(
-            stringResource(if (diff.binary) R.string.binary_file else R.string.no_diff),
-            color = p.mute,
-            fontSize = 14.5.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 64.dp),
-        )
-        return
+        return Blank(R.drawable.ic_file, stringResource(if (diff.binary) R.string.binary_file else R.string.no_diff))
     }
     val digits = remember(diff) { digitsOf(diff.lines) }
-    LazyColumn(Modifier.fillMaxSize().background(p.surf)) {
+    LazyColumn(Modifier.fillMaxSize()) {
         item { Spacer(Modifier.height(6.dp)) }
         items(diff.lines) { line -> DiffRow(line, digits) }
         if (diff.truncated) {
@@ -365,8 +287,8 @@ internal fun DiffLines(diff: FileDiff) {
                 Text(
                     stringResource(R.string.diff_truncated),
                     color = p.mute,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(horizontal = EDGE, vertical = 12.dp),
                 )
             }
         }
@@ -384,7 +306,7 @@ fun digitsOf(lines: List<DiffLine>): Int = lines.maxOfOrNull { it.no }?.takeIf {
 @Composable
 fun DiffRow(line: DiffLine, digits: Int, size: TextUnit = 12.5.sp) {
     val p = kuai
-    val height = size * 1.55f
+    val height = size * 1.68f
     if (line.kind == DiffKind.HUNK) {
         Text(
             line.text,
@@ -394,15 +316,15 @@ fun DiffRow(line: DiffLine, digits: Int, size: TextUnit = 12.5.sp) {
             fontFamily = FontFamily.Monospace,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().background(p.hunkBg).padding(horizontal = 12.dp, vertical = 2.dp),
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 4.dp),
         )
         return
     }
-    val (mark, bg, fg) = when (line.kind) {
-        DiffKind.ADD -> Triple("+", p.addBg, p.addFg)
-        DiffKind.REMOVE -> Triple("−", p.delBg, p.delFg)
+    val (mark, bg, sign) = when (line.kind) {
+        DiffKind.ADD -> Triple("+", p.add, p.ga)
+        DiffKind.REMOVE -> Triple("−", p.del, p.gd)
         DiffKind.GAP -> Triple("⋯", Color.Transparent, p.mute)
-        else -> Triple(" ", Color.Transparent, p.fg)
+        else -> Triple(" ", Color.Transparent, p.mute)
     }
     Row(Modifier.fillMaxWidth().background(bg).padding(start = 6.dp, end = 10.dp)) {
         if (digits > 0) {
@@ -418,7 +340,7 @@ fun DiffRow(line: DiffLine, digits: Int, size: TextUnit = 12.5.sp) {
         }
         Text(
             mark,
-            color = p.mute,
+            color = sign,
             fontSize = size,
             lineHeight = height,
             fontFamily = FontFamily.Monospace,
@@ -426,7 +348,7 @@ fun DiffRow(line: DiffLine, digits: Int, size: TextUnit = 12.5.sp) {
         )
         Text(
             line.text,
-            color = fg,
+            color = if (line.kind == DiffKind.GAP) p.mute else p.fg,
             fontSize = size,
             lineHeight = height,
             fontFamily = FontFamily.Monospace,

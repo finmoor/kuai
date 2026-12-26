@@ -5,8 +5,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -60,19 +60,19 @@ internal fun TitleMark(title: String, size: TextUnit, runner: RunnerMark?, weigh
 internal fun RunnerLine(core: Core, host: String, runner: RunnerMark) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        MarkIcon(runner.mark, "runner", p.mute, 22.dp)
+        Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) { MarkIcon(runner.mark, "runner", p.mute, 20.dp) }
         Column {
-            Text(runner.name, color = p.fg, fontSize = 16.sp)
+            Text(runner.name, color = p.fg)
             if (runner.label.isNotEmpty() && runner.label != runner.name) {
-                Text(runner.label, color = p.mute, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(runner.label, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
-    LackLines(core, host, listOf(runner.key), Modifier.padding(start = 18.dp, end = 18.dp, bottom = 6.dp)) { listOfNotNull(core.runnerLack(host, runner.key)) }
+    LackLines(core, host, listOf(runner.key), Modifier.padding(start = EDGE, end = EDGE, bottom = 6.dp)) { listOfNotNull(core.runnerLack(host, runner.key)) }
 }
 
 /**
@@ -91,15 +91,14 @@ internal fun RunnerSheet(
     onDismiss: () -> Unit,
 ) {
     val p = kuai
-    // 底下要填的格子是浮起来的一层：弹层照页面的底色
-    PickSheet(stringResource(R.string.runner), onDismiss, color = p.bg) {
-        Column(Modifier.imePadding()) {
+    PickSheet(stringResource(R.string.runner), onDismiss, scroll = false) {
+        Column {
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                 look.choices.forEach { one ->
                     val on = one.key == look.key
                     // 只能在主机上运行的：别的灰着
                     val off = look.blocked.isNotEmpty() && one.key.isNotEmpty() && !on
-                    PickLine(one.name, on = on, icon = { MarkIcon(one.mark, "runner", if (off) p.dim else p.mute, 22.dp) }, enabled = !off) {
+                    PickLine(one.name, on = on, icon = { MarkIcon(one.mark, "runner", if (off) p.dim else p.mute, 20.dp) }, enabled = !off) {
                         // 选回预设的那一种就是照预设
                         if (!on) onChange(if (one.key == look.own) null else RunnerNow(one.key, boxes[one.key]))
                         if (one.key.isEmpty()) onDismiss()
@@ -109,7 +108,7 @@ internal fun RunnerSheet(
                 if (look.key.isEmpty() && look.blocked.isNotEmpty()) Note(look.blocked)
             }
             if (look.key.isNotEmpty()) {
-                Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) { AccentButton(stringResource(R.string.done), onClick = onDismiss) }
+                Btns { Btn(stringResource(R.string.done), Modifier.weight(1f), Kind.MAIN, onClick = onDismiss) }
             }
         }
     }
@@ -118,7 +117,7 @@ internal fun RunnerSheet(
 /** 选中的那一种要填的，和里面看得到主机上的哪些地方；插件停用、卸载了的写原因、去处理。 */
 @Composable
 private fun RunnerFields(core: Core, host: String, look: RunnerLook, now: RunnerNow?, tried: Boolean, onChange: (RunnerNow?) -> Unit) {
-    Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) {
+    Column(Modifier.padding(start = EDGE, end = EDGE, bottom = 6.dp)) {
         if (look.gone) {
             LackLines(core, host, listOf(look.key), Modifier.padding(top = 10.dp)) { listOfNotNull(core.runnerLack(host, look.key)) }
         } else if (look.cells.isNotEmpty()) {
@@ -137,9 +136,9 @@ private fun RunnerFields(core: Core, host: String, look: RunnerLook, now: Runner
 private fun Note(text: String, bad: Boolean = false) {
     Text(
         text,
-        color = if (bad) kuai.red else kuai.mute,
-        fontSize = 13.sp,
-        lineHeight = 19.sp,
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+        color = if (bad) kuai.bad else kuai.mute,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        modifier = Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 4.dp),
     )
 }

@@ -25,8 +25,6 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -43,15 +41,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +78,7 @@ internal fun SheetsView(sheets: List<SheetView>, cut: String) {
         val sheet = sheets.getOrNull(now)
         CutBand(listOf(sheet?.cut.orEmpty(), cut).filter { it.isNotEmpty() }.joinToString(" · "))
         if (sheet == null || (sheet.rows.isEmpty() && sheet.tail.isEmpty())) {
-            Text(stringResource(R.string.sheet_empty), color = kuai.mute, fontSize = 14.5.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp))
+            Blank(R.drawable.ic_file, stringResource(R.string.sheet_empty))
         } else {
             // 换一张从头看起
             key(now) { SheetTable(sheet) }
@@ -95,25 +90,12 @@ internal fun SheetsView(sheets: List<SheetView>, cut: String) {
 @Composable
 internal fun SheetChips(sheets: List<Pair<String, String>>, at: Int, onPick: (Int) -> Unit) {
     val p = kuai
-    val shape = RoundedCornerShape(15.dp)
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         sheets.forEachIndexed { i, (name, mark) ->
-            val on = i == at
-            Row(
-                Modifier
-                    .clip(shape)
-                    .background(if (on) p.sel else Color.Transparent)
-                    .border(1.dp, if (on) p.sel else p.line, shape)
-                    .selectable(selected = on, role = Role.Tab) { onPick(i) }
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(name, color = if (on) p.fg else p.mute, fontSize = 13.5.sp, maxLines = 1)
-                if (mark.isNotEmpty()) Text(mark, color = if (on) p.accText else p.dim, fontSize = 13.5.sp, maxLines = 1)
-            }
+            Tag(name, i == at, trail = if (mark.isEmpty()) null else ({ Text(mark, color = p.mute, fontSize = 13.5.sp, maxLines = 1) })) { onPick(i) }
         }
     }
 }
@@ -190,7 +172,7 @@ internal fun SheetTable(sheet: SheetView) {
                 }
             }
             Column(Modifier.fillMaxSize().scrollable(drag, Orientation.Horizontal)) {
-                Row(Modifier.fillMaxWidth().background(p.surf)) {
+                Row(Modifier.fillMaxWidth().background(well)) {
                     Box(Modifier.width(gutter).height(rowHeight).then(lines))
                     cells { col, size ->
                         Box(size.then(lines), contentAlignment = Alignment.Center) { Text(sheet.columns[col].name, color = p.mute, style = style, maxLines = 1) }
@@ -199,8 +181,8 @@ internal fun SheetTable(sheet: SheetView) {
                 val rowOf: @Composable (Int) -> Unit = { row ->
                     val line = sheet.rows[row]
                     val named = sheet.head && row == 0
-                    Row(Modifier.fillMaxWidth().then(if (named) Modifier.background(p.surf) else Modifier)) {
-                        Box(Modifier.width(gutter).height(rowHeight).background(p.surf).then(lines).padding(horizontal = pad), contentAlignment = Alignment.CenterEnd) {
+                    Row(Modifier.fillMaxWidth().then(if (named) Modifier.background(well) else Modifier)) {
+                        Box(Modifier.width(gutter).height(rowHeight).background(well).then(lines).padding(horizontal = pad), contentAlignment = Alignment.CenterEnd) {
                             Text((row + 1).toString(), color = p.mute, style = mono, maxLines = 1)
                         }
                         cells { col, size ->
@@ -210,7 +192,7 @@ internal fun SheetTable(sheet: SheetView) {
                             Box(
                                 size
                                     .then(lines)
-                                    .then(if (on) Modifier.background(p.sel).border(2.dp, p.acc) else Modifier)
+                                    .then(if (on) Modifier.background(p.f2).border(2.dp, p.fg) else Modifier)
                                     .clickable(remember { MutableInteractionSource() }, indication = null) { picked = if (on) null else row to col }
                                     .padding(horizontal = pad),
                                 contentAlignment = if (number) Alignment.CenterEnd else Alignment.CenterStart,
@@ -254,7 +236,7 @@ private fun CellPanel(place: String, value: String) {
     val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxWidth().background(p.raised)) {
+    Column(Modifier.fillMaxWidth().background(p.f1)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp).navigationBarsPadding(),

@@ -2,8 +2,6 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,9 +20,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -45,14 +41,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -146,9 +137,8 @@ internal fun zoneMinutes(): Int = TimeZone.getDefault().getOffset(System.current
 internal fun toneColor(tone: String): Color {
     val p = kuai
     return when (tone) {
-        "ok" -> p.green
-        "warn" -> p.waitText
-        "bad" -> p.red
+        "warn" -> p.wait
+        "bad" -> p.bad
         else -> p.mute
     }
 }
@@ -215,30 +205,19 @@ internal fun StoreList(
             }
             if (view.empty.isNotEmpty()) {
                 item(key = "empty") {
-                    Text(
-                        view.empty,
-                        color = p.mute,
-                        fontSize = 14.5.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 40.dp),
-                    )
+                    Blank(R.drawable.ic_search, view.empty)
                 }
             }
             // 几个插件源里可能有同名的
-            itemsIndexed(view.rows, key = { _, row -> "row ${row.source} ${row.name}" }) { index, row ->
-                Box(Modifier.padding(horizontal = 16.dp)) {
-                    CardPart(index == 0, index == view.rows.lastIndex, inset = 68.dp) {
-                        StoreLine(row, list?.plugins?.firstOrNull { it.name == row.name }) { onOpen(row) }
-                    }
-                }
+            items(view.rows, key = { row -> "row ${row.source} ${row.name}" }) { row ->
+                StoreLine(row, list?.plugins?.firstOrNull { it.name == row.name }) { onOpen(row) }
             }
             item(key = "end") {
                 Text(
                     view.fetched,
                     color = p.dim,
-                    fontSize = 12.5.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(16.dp).navigationBarsPadding(),
+                    fontSize = 14.sp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 18.dp).navigationBarsPadding(),
                 )
             }
         }
@@ -251,107 +230,52 @@ private fun StoreTags(view: StoreView, now: String, onTag: (String) -> Unit, onS
     val p = kuai
     var picking by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         view.sources.firstOrNull { it.id == view.source }?.let { from ->
-            val on = from.id.isNotEmpty()
-            StoreChip(on, Modifier.clickable(role = Role.DropdownList) { picking = true }) {
-                Text(
-                    from.label,
-                    color = if (on) p.fg else p.mute,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 200.dp),
-                )
-                Ico(R.drawable.ic_chevron_down, p.dim, size = 15.dp)
-            }
+            Tag(from.label, from.id.isNotEmpty(), Modifier.widthIn(max = 220.dp), trail = { Ico(R.drawable.ic_chevron_down, p.dim, size = 15.dp) }) { picking = true }
         }
         view.tags.forEach { tag ->
             val on = tag.id == now
-            StoreChip(on, Modifier.selectable(selected = on, role = Role.Tab) { onTag(tag.id) }) {
-                Text(tag.label, color = if (on) p.fg else p.mute, fontSize = 14.sp, maxLines = 1)
-                Text(tag.count.toString(), color = p.dim, fontSize = 12.5.sp, maxLines = 1)
-            }
+            Tag(tag.label, on, trail = { Text(tag.count.toString(), color = if (on) p.mute else p.dim, fontSize = 13.sp, maxLines = 1) }) { onTag(tag.id) }
         }
     }
     if (picking) {
         PickSheet(stringResource(R.string.plugin_sources), onDismiss = { picking = false }) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                view.sources.forEach { one ->
-                    PickLine(
-                        one.label,
-                        on = one.id == view.source,
-                        lines = 3,
-                        trail = { if (one.id.isNotEmpty()) Text(one.count.toString(), color = p.mute, fontSize = 13.sp) },
-                    ) {
-                        picking = false
-                        onSource(one.id)
-                    }
+            view.sources.forEach { one ->
+                PickLine(one.label, on = one.id == view.source, lines = 3, trail = { if (one.id.isNotEmpty()) Tail(one.count.toString()) }) {
+                    picking = false
+                    onSource(one.id)
                 }
             }
         }
     }
 }
 
-@Composable
-private fun StoreChip(on: Boolean, click: Modifier, content: @Composable RowScope.() -> Unit) {
-    val p = kuai
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        Modifier
-            .heightIn(min = 36.dp)
-            .clip(shape)
-            .background(if (on) p.sel else p.surf)
-            .border(1.5.dp, if (on) p.acc else Color.Transparent, shape)
-            .then(click)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        content = content,
-    )
-}
-
 /** 插件源的名字太长的只留两头：介绍还看得到；全的在介绍页。 */
 private fun shortSource(name: String): String = if (name.length <= 32) name else "${name.take(18)}…${name.takeLast(13)}"
 
-/** 一行：图标牌、名字、介绍（第三方插件源的前面写来源），右边是状态。装、启用、更新都在介绍里。`line`：装着的。 */
+/** 一行：图标、名称、介绍（第三方插件源的前面写来源），右边是状态。装、启用、更新都在介绍里。`line`：装着的。 */
 @Composable
 private fun StoreLine(row: StoreRow, line: PluginLine?, onClick: () -> Unit) {
     val p = kuai
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 64.dp).padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val act = row.act
+    val (text, color) = when (act.act) {
+        "install" -> "" to p.mute
+        "update" -> line?.newer.orEmpty() to p.fg
+        "enable" -> line?.state.orEmpty() to toneColor(line?.tone.orEmpty())
+        else -> act.label to if (act.tone == "bad") p.bad else p.mute
+    }
+    RowItem(
+        row.name,
+        sub = listOf(shortSource(row.from), row.about).filter { it.isNotEmpty() }.joinToString(" · "),
+        subLines = if (row.failed) 3 else 2,
+        icon = PLUGIN_ICONS[row.icon] ?: R.drawable.ic_package,
+        onClick = onClick,
     ) {
-        IconTile { Ico(PLUGIN_ICONS[row.icon] ?: R.drawable.ic_package, it, size = 20.dp) }
-        Column(Modifier.weight(1f)) {
-            Text(row.name, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                buildAnnotatedString {
-                    if (row.from.isNotEmpty()) withStyle(SpanStyle(color = p.mute)) { append("${shortSource(row.from)} · ") }
-                    append(row.about)
-                },
-                color = if (row.failed) p.red else p.mute,
-                fontSize = 13.sp,
-                lineHeight = 18.sp,
-                maxLines = if (row.failed) 3 else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        val act = row.act
-        if (act.tone == "busy") Spinner(14.dp)
-        val (text, color) = when (act.act) {
-            "install" -> "" to p.dim
-            "update" -> line?.newer.orEmpty() to p.accText
-            "enable" -> line?.state.orEmpty() to toneColor(line?.tone.orEmpty())
-            else -> act.label to if (act.tone == "bad") p.red else p.dim
-        }
-        if (text.isNotEmpty()) {
-            Text(text, color = color, fontSize = 12.5.sp, textAlign = TextAlign.End, maxLines = 2, modifier = Modifier.widthIn(max = 110.dp))
-        }
-        Ico(R.drawable.ic_chevron_right, p.dim, size = 18.dp)
+        Tail(text, if (row.failed) p.bad else color)
+        if (act.tone == "busy") Sticks(20.dp)
     }
 }
 
@@ -377,8 +301,8 @@ internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: St
         val line = intro?.line
         // 第三方插件源的名字可能很长，放最后：先截它
         val sub = view?.let { listOf(it.version, it.resident, it.state, it.from).filter { one -> one.isNotEmpty() }.joinToString(" · ") }
-        TitleBar(name, sub, onBack) {
-            if (line != null) BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { onMore(line) }
+        TopBar(name, onBack, sub = sub) {
+            if (line != null) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { onMore(line) }
         }
         if (view == null) {
             val waits = remember(turn) { store.reading() || store.installed() == null }
@@ -398,21 +322,25 @@ internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: St
                 if (view.wrong.isNotEmpty()) TroubleBox(view.wrong, bad = false)
                 CompositionLocalProvider(LocalUriHandler provides links) {
                     if (intro.waiting) {
-                        Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Spinner(16.dp)
-                            Text(stringResource(R.string.reading), color = p.mute, fontSize = 14.sp)
+                        Row(
+                            Modifier.padding(horizontal = EDGE, vertical = 20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Sticks(20.dp)
+                            Text(stringResource(R.string.reading), color = p.mute, fontSize = 15.sp)
                         }
                     } else {
-                        Markdown(view.readme, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                        Markdown(view.readme, modifier = Modifier.padding(horizontal = EDGE, vertical = 8.dp))
                     }
                 }
                 if (intro.error.isNotEmpty()) {
                     Text(
                         stringResource(R.string.intro_failed, intro.error),
                         color = p.mute,
-                        fontSize = 13.sp,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        modifier = Modifier.padding(horizontal = EDGE, vertical = 4.dp),
                     )
                 }
                 IntroMore(view)
@@ -425,20 +353,20 @@ internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: St
 @Composable
 private fun TroubleBox(lines: List<String>, bad: Boolean) {
     val p = kuai
-    val color = if (bad) p.red else p.waitText
+    val color = if (bad) p.bad else p.wait
     Row(
         Modifier
-            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .padding(horizontal = 20.dp, vertical = 6.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (bad) p.red.copy(alpha = 0.12f) else p.waitBg)
-            .padding(horizontal = 14.dp, vertical = 11.dp),
+            .clip(RoundedCornerShape(20.dp))
+            .background(well)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Ico(R.drawable.ic_triangle_alert, color, size = 17.dp)
+        Ico(R.drawable.ic_triangle_alert, color, size = 17.dp, modifier = Modifier.padding(top = 2.dp))
         SelectionContainer(Modifier.weight(1f)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                lines.forEach { Text(it, color = color, fontSize = 13.5.sp, lineHeight = 20.sp) }
+                lines.forEach { Text(it, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp) }
             }
         }
     }
@@ -454,11 +382,8 @@ private fun IntroMore(view: IntroView) {
     }
     if (view.gives.isNotEmpty()) {
         SectionLabel(stringResource(R.string.store_gives))
-        Group {
-            view.gives.forEachIndexed { index, one ->
-                if (index > 0) RowLine()
-                IntroPair(one.kind, one.name, PLUGIN_ICONS[one.icon] ?: R.drawable.ic_package, dim = !one.known)
-            }
+        view.gives.forEachIndexed { index, one ->
+            IntroPair(one.kind, one.name, PLUGIN_ICONS[one.icon] ?: R.drawable.ic_package, dim = !one.known)
         }
     }
     if (view.points.isNotEmpty()) {
@@ -467,11 +392,8 @@ private fun IntroMore(view: IntroView) {
     }
     if (view.facts.isNotEmpty()) {
         SectionLabel(stringResource(R.string.store_facts))
-        Group {
-            view.facts.forEachIndexed { index, fact ->
-                if (index > 0) RowLine()
-                IntroPair(fact.name, fact.value, mono = fact.mono, onClick = fact.url.takeIf { it.isNotEmpty() }?.let { { openUrl(context, it) } })
-            }
+        view.facts.forEachIndexed { index, fact ->
+            IntroPair(fact.name, fact.value, mono = fact.mono, onClick = fact.url.takeIf { it.isNotEmpty() }?.let { { openUrl(context, it) } })
         }
     }
     Spacer(Modifier.height(20.dp))
@@ -480,7 +402,7 @@ private fun IntroMore(view: IntroView) {
 @Composable
 private fun Release(one: IntroRelease) {
     val p = kuai
-    Row(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.padding(start = EDGE, end = EDGE, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(one.version, color = p.fg, fontSize = 14.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.alignByBaseline())
         Text(one.date, color = p.dim, fontSize = 13.sp, modifier = Modifier.alignByBaseline())
     }
@@ -490,7 +412,7 @@ private fun Release(one: IntroRelease) {
 @Composable
 private fun Bullets(items: List<String>) {
     val p = kuai
-    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.padding(start = EDGE, end = EDGE, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         items.forEach { item ->
             Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("•", color = p.dim, fontSize = 14.5.sp, lineHeight = 21.sp)
@@ -507,9 +429,9 @@ private fun IntroPair(name: String, value: String, icon: Int? = null, dim: Boole
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .heightIn(min = 48.dp)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .then(if (onClick != null) Modifier.rowTap(onClick = onClick) else Modifier)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = EDGE, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -517,7 +439,8 @@ private fun IntroPair(name: String, value: String, icon: Int? = null, dim: Boole
         Text(name, color = p.mute, fontSize = 14.5.sp, modifier = Modifier.widthIn(max = 150.dp))
         Text(
             value,
-            color = if (onClick != null) p.accText else if (dim) p.dim else p.fg,
+            color = if (dim) p.dim else p.fg,
+            textDecoration = if (onClick != null) TextDecoration.Underline else null,
             fontSize = if (mono) 13.sp else 14.5.sp,
             lineHeight = 20.sp,
             fontFamily = if (mono) FontFamily.Monospace else null,
@@ -540,19 +463,19 @@ private fun IntroFoot(view: IntroView, line: PluginLine?, live: Boolean, acts: P
         Text(
             act.tip,
             color = kuai.mute,
-            fontSize = 13.sp,
-            lineHeight = 19.sp,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.wide().fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp),
+            modifier = Modifier.wide().fillMaxWidth().padding(start = EDGE, end = EDGE, top = 8.dp),
         )
     }
     Row(
-        Modifier.wide().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+        Modifier.wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (settings) Box(Modifier.weight(1f)) { PlainButton(stringResource(R.string.settings), on) { acts.setting = line } }
+        if (settings) Box(Modifier.weight(1f)) { Btn(stringResource(R.string.settings), wide = true, enabled = on) { acts.setting = line } }
         if (act.label.isNotEmpty()) Box(Modifier.weight(1f)) { ActButton(act, on) { acts.act(view, line) } }
-        if (stops) Box(Modifier.weight(1f)) { PlainButton(stringResource(R.string.disable), on, busy = acts.busy) { acts.disable(view.name) } }
+        if (stops) Box(Modifier.weight(1f)) { Btn(stringResource(R.string.disable), wide = true, enabled = on, busy = acts.busy) { acts.disable(view.name) } }
     }
 }
 
@@ -566,28 +489,8 @@ private fun PluginActs.act(view: IntroView, line: PluginLine?) = when (view.act.
 @Composable
 private fun ActButton(act: StoreAct, on: Boolean, onClick: () -> Unit) {
     if (act.primary && act.act.isNotEmpty()) {
-        WideButton(act.label, enabled = on, busy = false, onClick = onClick)
+        Btn(act.label, kind = Kind.MAIN, wide = true, enabled = on, onClick = onClick)
     } else {
-        PlainButton(act.label, on && act.act.isNotEmpty(), busy = act.tone == "busy", onClick = onClick)
-    }
-}
-
-/** 浅底的底部按钮；`busy` 时字前面转圈。 */
-@Composable
-internal fun PlainButton(text: String, on: Boolean, busy: Boolean = false, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.surf)
-            .clickable(enabled = on, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-    ) {
-        if (busy) Spinner(16.dp)
-        Text(text, color = if (on) p.fg else p.dim, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Btn(act.label, wide = true, enabled = on && act.act.isNotEmpty(), busy = act.tone == "busy", onClick = onClick)
     }
 }

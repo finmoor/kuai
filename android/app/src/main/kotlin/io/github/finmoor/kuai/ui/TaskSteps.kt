@@ -12,13 +12,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -117,16 +117,16 @@ internal fun LackLines(core: Core, host: String, keys: List<String>, modifier: M
         Row(
             modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(p.waitBg)
-                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .clip(RoundedCornerShape(20.dp))
+                .background(well)
+                .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Ico(R.drawable.ic_unplug, p.waitText, size = 17.dp)
-            Text(one.lack.text, color = p.fg, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(vertical = 6.dp))
+            Ico(R.drawable.ic_unplug, p.wait, size = 17.dp)
+            Text(one.lack.text, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.weight(1f).padding(vertical = 6.dp))
             if (one.lack.action.isNotEmpty()) {
-                TextButton(one.lack.button) {
+                RowAction(one.lack.button) {
                     error = null
                     mending = one
                 }
@@ -143,15 +143,10 @@ internal fun LackLines(core: Core, host: String, keys: List<String>, modifier: M
     }
 }
 
-/** 行里的文字按钮。 */
+/** 行里的文字按钮；忙着时换成筷子。 */
 @Composable
-private fun TextButton(text: String, busy: Boolean = false, onClick: () -> Unit) {
-    Box(
-        Modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled = !busy, onClick = onClick).padding(horizontal = 8.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (busy) Spinner(16.dp) else Text(text, color = kuai.accText, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-    }
+private fun RowAction(text: String, busy: Boolean = false, onClick: () -> Unit) {
+    if (busy) Box(Modifier.padding(horizontal = 10.dp)) { Sticks(20.dp) } else TextLink(text, onClick = onClick)
 }
 
 /** 详情里的「运行前」「运行后」：一步一行，命令用等宽字。 */
@@ -159,16 +154,18 @@ private fun TextButton(text: String, busy: Boolean = false, onClick: () -> Unit)
 internal fun StepsField(label: String, steps: List<ChainStep>) {
     if (steps.isEmpty()) return
     val p = kuai
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(label, color = p.mute, fontSize = 13.sp)
-        steps.forEach { one ->
-            Text(
-                if (one.code) one.name else one.tip.ifEmpty { one.name },
-                color = if (one.gone) p.waitText else p.fg,
-                fontSize = if (one.code) 14.sp else 15.5.sp,
-                lineHeight = if (one.code) 20.sp else 22.sp,
-                fontFamily = if (one.code) FontFamily.Monospace else null,
-            )
+    Row(Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(label, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, modifier = Modifier.width(84.dp).alignByBaseline())
+        Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            steps.forEach { one ->
+                Text(
+                    if (one.code) one.name else one.tip.ifEmpty { one.name },
+                    color = if (one.gone) p.wait else p.fg,
+                    fontSize = if (one.code) 14.sp else 15.5.sp,
+                    lineHeight = 23.sp,
+                    fontFamily = if (one.code) FontFamily.Monospace else null,
+                )
+            }
         }
     }
 }
@@ -178,11 +175,11 @@ internal fun StepsField(label: String, steps: List<ChainStep>) {
 private fun StepSign(state: String, size: Dp = 18.dp) {
     val p = kuai
     when (state) {
-        "ok" -> Ico(R.drawable.ic_circle_check, p.green, size)
-        "fail" -> Ico(R.drawable.ic_circle_x, p.red, size)
+        "ok" -> Ico(R.drawable.ic_check, p.mute, size)
+        "fail" -> Ico(R.drawable.ic_circle_x, p.bad, size)
         "skip" -> Ico(R.drawable.ic_circle_minus, p.mute, size)
-        "ask" -> Ico(R.drawable.ic_shield_alert, p.waitText, size)
-        "busy" -> Box(Modifier.size(size), contentAlignment = Alignment.Center) { Spinner(size - 3.dp) }
+        "ask" -> Ico(R.drawable.ic_shield_alert, p.wait, size)
+        "busy" -> Sticks(size)
         else -> Ico(R.drawable.ic_circle, p.dim, size)
     }
 }
@@ -197,13 +194,13 @@ internal fun RunNotice(run: RunView, busy: Boolean, onStop: () -> Unit) {
     if (run.notice.isEmpty()) return
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().background(p.waitBg).padding(start = 16.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
+        Modifier.wide().padding(horizontal = 20.dp, vertical = 6.dp).fillMaxWidth().background(well, RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 8.dp, top = 3.dp, bottom = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Ico(R.drawable.ic_hourglass, p.waitText, size = 16.dp)
-        Text(run.notice, color = p.fg, fontSize = 13.5.sp, modifier = Modifier.weight(1f).padding(vertical = 7.dp))
-        if (run.cancel == "retry") TextButton(stringResource(R.string.cancel_retry), busy, onStop)
+        Ico(R.drawable.ic_hourglass, p.wait, size = 16.dp)
+        Text(run.notice, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.weight(1f).padding(vertical = 9.dp))
+        if (run.cancel == "retry") RowAction(stringResource(R.string.cancel_retry), busy, onStop)
     }
 }
 
@@ -234,9 +231,9 @@ internal fun RunSteps(
     Column(
         Modifier
             .wide()
-            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.surf),
+            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(well),
     ) {
         if (run.steps.isNotEmpty() || stops) {
             Row(
@@ -252,13 +249,14 @@ internal fun RunSteps(
                 Text(
                     run.stepsText.ifEmpty { run.label },
                     color = p.fg,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 15.5.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).padding(vertical = 10.dp),
                 )
-                if (stops) TextButton(stringResource(if (run.cancel == "run") R.string.cancel_run else R.string.stop_steps), busy, onStop)
+                if (stops) RowAction(stringResource(if (run.cancel == "run") R.string.cancel_run else R.string.stop_steps), busy, onStop)
                 val arrow = if (live) R.drawable.ic_chevron_right else if (open) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down
                 if (run.steps.isNotEmpty()) Ico(arrow, p.mute, size = if (live) 16.dp else 18.dp)
             }
@@ -268,13 +266,11 @@ internal fun RunSteps(
             val most = (LocalConfiguration.current.screenHeightDp * 0.42f).dp
             Column(Modifier.heightIn(max = most).verticalScroll(rememberScrollState())) {
                 run.steps.forEach { one ->
-                    Line()
                     StepRow(one) { onStep(one) }
                 }
             }
         }
         if (run.answers.isNotEmpty()) {
-            if (run.steps.isNotEmpty() || stops) Line()
             Row(
                 Modifier.fillMaxWidth().clickable { answers = true }.heightIn(min = 46.dp).padding(start = 16.dp, end = 13.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -282,18 +278,16 @@ internal fun RunSteps(
             ) {
                 Ico(R.drawable.ic_shield_check, p.mute, size = 18.dp)
                 val n = run.answers.size
-                Text(pluralStringResource(R.plurals.auto_answers, n, n), color = p.fg, fontSize = 14.5.sp, modifier = Modifier.weight(1f))
+                Text(pluralStringResource(R.plurals.auto_answers, n, n), color = p.fg, fontSize = 15.sp, modifier = Modifier.weight(1f))
                 Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
             }
         }
     }
     if (answers) AnswersSheet(run.answers) { answers = false }
     if (sheet) {
-        Sheet({ sheet = false }) {
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                SheetTitle(run.stepsText)
-                run.steps.forEachIndexed { i, one ->
-                    if (i > 0) Line()
+        Sheet({ sheet = false }, run.stepsText, scroll = true) {
+            Column(Modifier.padding(horizontal = 8.dp)) {
+                run.steps.forEach { one ->
                     StepRow(one) {
                         sheet = false
                         onStep(one)
@@ -303,20 +297,6 @@ internal fun RunSteps(
         }
     }
 }
-
-@Composable
-private fun SheetTitle(text: String) = Text(
-    text,
-    color = kuai.fg,
-    fontSize = 18.sp,
-    fontWeight = FontWeight.SemiBold,
-    maxLines = 2,
-    overflow = TextOverflow.Ellipsis,
-    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 6.dp),
-)
-
-@Composable
-private fun Line() = Box(Modifier.fillMaxWidth().padding(start = 46.dp).height(1.dp).background(kuai.line))
 
 /** 一步：名字、一句结果和用时，有网页的右边去浏览器。 */
 @Composable
@@ -337,20 +317,20 @@ private fun StepRow(one: RunStep, onClick: () -> Unit) {
             Text(
                 one.name,
                 color = if (one.state == "skip" || one.state == "wait") p.mute else p.fg,
-                fontSize = if (one.code) 13.5.sp else 14.5.sp,
+                fontSize = if (one.code) 14.sp else 15.sp,
                 fontFamily = if (one.code) FontFamily.Monospace else null,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             // 失败的原因写全些，用时另起一行；别的一行写完，用时不截掉
             val bad = one.state == "fail" && one.text.isNotEmpty()
-            if (bad) Text(one.text, color = p.red, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (bad) Text(one.text, color = p.bad, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Row {
                 if (one.text.isNotEmpty() && !bad) {
                     Text(
                         one.text,
                         color = p.mute,
-                        fontSize = 13.sp,
+                        fontSize = 13.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -358,7 +338,7 @@ private fun StepRow(one: RunStep, onClick: () -> Unit) {
                 }
                 if (one.took.isNotEmpty()) {
                     val dot = if (one.text.isEmpty() || bad) "" else " · "
-                    Text(dot + one.took, color = p.mute, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    Text(dot + one.took, color = p.mute, fontSize = 13.5.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -371,19 +351,15 @@ private fun StepRow(one: RunStep, onClick: () -> Unit) {
 @Composable
 private fun AnswersSheet(list: List<AnswerView>, onDismiss: () -> Unit) {
     val p = kuai
-    Sheet(onDismiss) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-            SheetTitle(stringResource(R.string.auto_answer))
-            list.forEachIndexed { i, one ->
-                if (i > 0) Box(Modifier.fillMaxWidth().padding(start = 20.dp).height(1.dp).background(p.line))
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${one.at} · ${one.on}", color = p.mute, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text(one.said, color = if (one.denied) p.red else p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                    Text(one.asked, color = p.fg, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
-                    if (one.rules.isNotEmpty()) Text(one.rules, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace)
+    Sheet(onDismiss, stringResource(R.string.auto_answer), scroll = true) {
+        list.forEach { one ->
+            Column(Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${one.at} · ${one.on}", color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f))
+                    Text(one.said, color = if (one.denied) p.bad else p.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
+                Text(one.asked, color = p.fg, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
+                if (one.rules.isNotEmpty()) Text(one.rules, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp, fontFamily = FontFamily.Monospace)
             }
         }
     }
@@ -400,7 +376,7 @@ internal fun StepScreen(core: Core, host: String, run: RunView, index: UInt, onB
     var got by remember { mutableStateOf<StepText?>(null) }
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
         val sub = listOf(step.label, step.took).filter { it.isNotEmpty() }.joinToString(" · ")
-        TitleBar(step.name, sub, onBack, leading = { Box(Modifier.padding(start = 2.dp)) { StepSign(step.state, 20.dp) } }) {
+        TopBar(step.name, onBack, sub = sub, lead = { Box(Modifier.padding(start = 2.dp)) { StepSign(step.state, 20.dp) } }) {
             if (step.url.isNotEmpty()) BarButton(R.drawable.ic_external_link, stringResource(R.string.open_in_browser)) { openUrl(context, step.url) }
             val text = got?.text.orEmpty()
             if (text.isNotEmpty()) BarButton(R.drawable.ic_copy, stringResource(R.string.copy)) { copyText(clipboard, scope, text) }
@@ -435,10 +411,10 @@ internal fun StepOutput(core: Core, host: String, run: String, step: RunStep, on
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             val said = why ?: if (step.output) null else step.text.ifEmpty { step.label }
             if (said == null) {
-                Spinner(20.dp)
+                Sticks(34.dp)
             } else {
                 val bad = why != null || step.state == "fail"
-                Text(said, color = if (bad) p.red else p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center)
+                Text(said, color = if (bad) p.bad else p.mute, fontSize = 15.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
             }
         }
         return
@@ -452,11 +428,11 @@ internal fun StepOutput(core: Core, host: String, run: String, step: RunStep, on
     }
     LaunchedEffect(now) { if (bottom.value) list.scrollToItem(lines.size + 3) }
     SelectionContainer(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize().background(p.termBg), list, PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
+        LazyColumn(Modifier.fillMaxSize().background(p.bg), list, PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
             if (now.cut.isNotEmpty()) item { Said(now.cut, p.mute) }
             if (now.command.isNotEmpty()) item { Said(now.command, p.mute) }
             items(lines.size) { i -> Said(lines[i], p.fg) }
-            if (now.end.isNotEmpty()) item { Said(now.end, p.red) }
+            if (now.end.isNotEmpty()) item { Said(now.end, p.bad) }
             item { Spacer(Modifier.navigationBarsPadding()) }
         }
     }

@@ -117,7 +117,7 @@ internal fun rememberTyping(
 @Composable
 internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPick: (TokenItem) -> Unit) {
     val p = kuai
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(22.dp)
     val list = rememberLazyListState()
     // 横屏打着字只剩一行高：分组的标题让给候选
     val tight = headerHidden()
@@ -125,7 +125,7 @@ internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPic
     LazyColumn(
         state = list,
         contentPadding = PaddingValues(vertical = if (tight) 0.dp else 6.dp),
-        modifier = modifier.fillMaxWidth().heightIn(max = 280.dp).clip(shape).background(p.raised).border(1.dp, p.line, shape),
+        modifier = modifier.fillMaxWidth().heightIn(max = 280.dp).clip(shape).background(p.pop).border(1.dp, p.line, shape),
     ) {
         if (menu.sections.isEmpty()) {
             if (!tight) item { SectionHead(TokenSection(stringResource(R.string.files_group), "", "", "", emptyList())) }
@@ -133,8 +133,8 @@ internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPic
                 Text(
                     stringResource(if (menu.searching) R.string.finding else R.string.no_match),
                     color = p.mute,
-                    fontSize = 14.sp,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 6.dp, bottom = 12.dp),
                 )
             }
         }
@@ -149,14 +149,14 @@ internal fun TokenMenuView(menu: TokenMenu, modifier: Modifier = Modifier, onPic
 private fun SectionHead(section: TokenSection) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+        Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (section.plugin.isNotEmpty()) PluginIcon(section.icon, "mention", p.mute, 14.dp)
-        Text(section.title, color = p.mute, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        Text(section.title, color = p.mute, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
         if (section.by.isNotEmpty()) {
-            Text(section.by, color = p.dim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(section.by, color = p.dim, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -165,7 +165,7 @@ private fun SectionHead(section: TokenSection) {
 private fun TokenLine(item: TokenItem, kind: TokenKind, onClick: () -> Unit) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -173,16 +173,16 @@ private fun TokenLine(item: TokenItem, kind: TokenKind, onClick: () -> Unit) {
             Text(
                 item.label,
                 color = p.fg,
-                fontSize = 14.5.sp,
+                fontSize = if (item.plain) 16.sp else 14.5.sp,
                 fontFamily = if (item.plain) null else FontFamily.Monospace,
                 maxLines = 1,
                 // 长路径留着文件名
                 overflow = if (kind == TokenKind.FILE && !item.plain) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
             )
             if (item.detail.isNotEmpty()) {
-                Text(item.detail, color = p.mute, fontSize = 12.5.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.detail, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (item.trail.isNotEmpty()) Text(item.trail, color = p.mute, fontSize = 12.5.sp, maxLines = 1)
+        if (item.trail.isNotEmpty()) Text(item.trail, color = p.mute, fontSize = 13.5.sp, maxLines = 1)
     }
 }

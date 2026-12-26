@@ -2,9 +2,7 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -23,10 +20,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,13 +29,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -65,6 +55,8 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
     // 刚往哪个发成了测试通知
     var sent by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<NotifyLine?>(null) }
+    // 点开了哪个渠道的菜单
+    var menu by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<NotifyDraft?>(null) }
     // 让主机做一个改动（回的是改完以后的整份）；出错写原因，再读一遍
     fun run(block: () -> List<NotifyLine>) {
@@ -112,48 +104,54 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
         TopBar(stringResource(R.string.notify), onBack)
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             Column(Modifier.wide()) {
-                Text(
-                    stringResource(R.string.notify_sub),
-                    color = p.mute,
-                    fontSize = 13.5.sp,
-                    lineHeight = 20.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp),
-                )
+                Lead(stringResource(R.string.notify_sub))
                 val note = when {
                     list == null && error == null -> R.string.reading
                     list?.isEmpty() == true -> R.string.notify_none
                     else -> null
                 }
-                note?.let {
-                    Text(stringResource(it), color = p.mute, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-                }
+                note?.let { Lead(stringResource(it)) }
                 ErrorLine(error)
                 list?.forEach { line ->
-                    Spacer(Modifier.height(12.dp))
-                    Group {
-                        NotifyCard(line, busy, sent == line.id) { what ->
-                            when (what) {
-                                "test" -> test(line.id)
-                                "edit" -> edit(line.id)
-                                "toggle" -> run { core.notifyToggle(host, line.id) }
-                                "remove" -> removing = line
-                            }
-                        }
+                    val note = if (sent == line.id) stringResource(R.string.notify_sent) else line.note
+                    RowItem(
+                        line.name,
+                        sub = listOf(line.channel, line.kinds, note).filter { it.isNotEmpty() }.joinToString("\n"),
+                        subLines = 6,
+                        onLong = { menu = line.id },
+                        onClick = { menu = line.id },
+                    ) {
+                        Tail(line.state, when (line.tone) {
+                            "warn" -> p.wait
+                            "bad" -> p.bad
+                            else -> p.mute
+                        })
+                        Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
                     }
                 }
                 if (list != null) {
-                    Spacer(Modifier.height(12.dp))
-                    Group {
-                        Row(
-                            Modifier.fillMaxWidth().heightIn(min = 54.dp).clickable(enabled = !busy) { edit("") }.padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(stringResource(R.string.notify_add), color = p.accText, fontSize = 16.sp)
-                        }
-                    }
+                    Spacer(Modifier.height(18.dp))
+                    RowItem(stringResource(R.string.notify_add), icon = R.drawable.ic_plus, enabled = !busy, onClick = { edit("") }) { if (busy) Sticks(20.dp) }
                 }
                 Spacer(Modifier.navigationBarsPadding().height(24.dp))
             }
+        }
+    }
+    list?.firstOrNull { it.id == menu }?.let { line ->
+        val pick = { go: () -> Unit ->
+            menu = null
+            go()
+        }
+        Sheet({ menu = null }, line.name, scroll = true) {
+            if (line.usable) {
+                MenuRow(R.drawable.ic_bell, stringResource(R.string.notify_test)) { pick { test(line.id) } }
+                MenuRow(R.drawable.ic_pen, stringResource(R.string.notify_edit)) { pick { edit(line.id) } }
+                MenuRow(if (line.enabled) R.drawable.ic_power else R.drawable.ic_play, stringResource(if (line.enabled) R.string.disable else R.string.enable)) {
+                    pick { run { core.notifyToggle(host, line.id) } }
+                }
+                MenuSep()
+            }
+            MenuRow(R.drawable.ic_trash, stringResource(R.string.delete), danger = true) { pick { removing = line } }
         }
     }
     removing?.let { line ->
@@ -166,50 +164,6 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
             removing = null
             run { core.notifyRemove(host, line.id) }
         }
-    }
-}
-
-/** 一个渠道：名称和状态，渠道，要哪几类通知，没发出去的原因；下面一排按钮。 */
-@Composable
-private fun NotifyCard(line: NotifyLine, busy: Boolean, sent: Boolean, onDo: (String) -> Unit) {
-    val p = kuai
-    val tone = when (line.tone) {
-        "ok" -> p.green
-        "warn" -> p.waitText
-        "bad" -> p.red
-        else -> p.mute
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-                line.name,
-                color = p.fg,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(line.state, color = tone, fontSize = 13.sp, textAlign = TextAlign.End)
-        }
-        Text(line.channel, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 3.dp))
-        if (line.kinds.isNotEmpty()) Text(line.kinds, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp)
-        val note = if (sent) stringResource(R.string.notify_sent) else line.note
-        if (note.isNotEmpty()) {
-            val color = if (sent) p.green else if (line.tone == "bad") p.red else p.mute
-            Text(note, color = color, fontSize = 12.5.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 2.dp))
-        }
-    }
-    RowLine()
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), horizontalArrangement = Arrangement.End) {
-        if (line.usable) {
-            TextButton(onClick = { onDo("test") }, enabled = !busy) { Text(stringResource(R.string.notify_test), color = p.fg) }
-            TextButton(onClick = { onDo("edit") }, enabled = !busy) { Text(stringResource(R.string.notify_edit), color = p.fg) }
-            TextButton(onClick = { onDo("toggle") }, enabled = !busy) {
-                Text(stringResource(if (line.enabled) R.string.disable else R.string.enable), color = p.fg)
-            }
-        }
-        TextButton(onClick = { onDo("remove") }, enabled = !busy) { Text(stringResource(R.string.delete), color = p.red) }
     }
 }
 
@@ -264,22 +218,15 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
         TopBar(stringResource(if (draft.id.isEmpty()) R.string.notify_add_title else R.string.notify_edit_title), onBack, close = true)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = 16.dp)) {
-            Text(stringResource(R.string.notify_type), color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = EDGE)) {
+            Spacer(Modifier.height(10.dp))
+            FieldName(stringResource(R.string.notify_type))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 draft.channels.forEach { one ->
-                    val on = one.key == channel
-                    Box(
-                        Modifier
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (on) p.accFill else p.surf)
-                            .clickable {
-                                channel = one.key
-                                touched()
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                    ) { Text(one.name, color = if (on) p.onAcc else p.fg, fontSize = 14.5.sp) }
+                    Tag(one.name, one.key == channel) {
+                        channel = one.key
+                        touched()
+                    }
                 }
             }
             FormField(stringResource(R.string.name), name, {
@@ -295,10 +242,9 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
                     touched()
                 }
             }
-            Text(stringResource(R.string.notify_kinds), color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 6.dp))
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surf)) {
-                draft.kinds.forEachIndexed { i, one ->
-                    if (i > 0) RowLine()
+            Column(Modifier.outdent()) {
+                SectionLabel(stringResource(R.string.notify_kinds))
+                draft.kinds.forEach { one ->
                     SwitchRow(one.name, one.id in kinds, sub = one.plugin.ifEmpty { null }) { on ->
                         kinds = if (on) kinds + one.id else kinds - one.id
                         touched()
@@ -310,11 +256,11 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
         // 结果写在按钮上面：表单比屏幕长，写在里面看不到
         ErrorLine(error)
         if (sent) {
-            Text(stringResource(R.string.notify_sent), color = p.green, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp))
+            Text(stringResource(R.string.notify_sent), color = p.mute, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(horizontal = EDGE, vertical = 6.dp))
         }
-        Column(Modifier.wide().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SecondaryButton(stringResource(R.string.notify_send_test), busy = testing, onClick = ::test)
-            WideButton(stringResource(if (draft.id.isEmpty()) R.string.add else R.string.save), enabled = true, busy = busy && !testing, onClick = ::save)
+        Row(Modifier.wide().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Btn(stringResource(R.string.notify_send_test), Modifier.weight(1f), wide = true, busy = testing, onClick = ::test)
+            Btn(stringResource(if (draft.id.isEmpty()) R.string.add else R.string.save), Modifier.weight(1f), Kind.MAIN, wide = true, busy = busy && !testing, onClick = ::save)
         }
     }
 }

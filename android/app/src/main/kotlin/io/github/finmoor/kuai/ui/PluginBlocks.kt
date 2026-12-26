@@ -20,11 +20,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,8 +37,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -203,12 +199,12 @@ private fun MutableList<Piece>.addBlocks(blocks: List<ViewBlock>, ui: ViewUi, li
                 add(Piece("$key/$index", "text", if (index == 0) 12.dp else 8.dp) { SelectableBlock(md) })
             }
             is ViewShape.Plain -> one("plain") {
-                SelectionContainer { Text(shape.text, color = kuai.mute, fontSize = 14.5.sp, lineHeight = 21.sp) }
+                SelectionContainer { Text(shape.text, color = kuai.mute, fontSize = 14.5.sp, lineHeight = 23.sp) }
             }
             is ViewShape.Code -> one("code") {
                 Box {
                     CodeBox(shape.text)
-                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(kuai.surf, CircleShape)) { CopyButton(shape.text) }
+                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(well, CircleShape)) { CopyButton(shape.text) }
                 }
             }
             is ViewShape.Diff -> shape.files.forEachIndexed { index, file -> addDiff("$key/$index", file) }
@@ -263,13 +259,13 @@ private fun MutableList<Piece>.addDiff(key: String, file: FileView) {
     parts.forEachIndexed { index, lines ->
         add(
             Piece("$key/$index", "diff", if (index == 0) 6.dp else 0.dp) {
-                val round = 10.dp
+                val round = 17.dp
                 val (top, bottom) = (if (index == 0) round else 0.dp) to (if (index == parts.lastIndex) round else 0.dp)
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(top, top, bottom, bottom))
-                        .background(kuai.surf)
+                        .background(well)
                         .padding(top = if (index == 0) 6.dp else 0.dp, bottom = if (index == parts.lastIndex) 6.dp else 0.dp),
                 ) { lines.forEach { DiffRow(it, digits, size = 12.sp) } }
             },
@@ -278,7 +274,7 @@ private fun MutableList<Piece>.addDiff(key: String, file: FileView) {
     if (file.more > 0u) {
         add(
             Piece("$key/more", "more", 4.dp) {
-                Text(stringResource(R.string.more_lines, file.more.toInt()), color = kuai.mute, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp))
+                Text(stringResource(R.string.more_lines, file.more.toInt()), color = kuai.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp))
             },
         )
     }
@@ -306,8 +302,8 @@ internal fun ViewBlocks(
 @Composable
 internal fun CardPart(first: Boolean, last: Boolean, inset: Dp = 16.dp, content: @Composable () -> Unit) {
     val p = kuai
-    val (top, bottom) = (if (first) 16.dp else 0.dp) to (if (last) 16.dp else 0.dp)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(p.surf)) {
+    val (top, bottom) = (if (first) 20.dp else 0.dp) to (if (last) 20.dp else 0.dp)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(well)) {
         if (!first) Box(Modifier.fillMaxWidth().padding(start = inset).height(1.dp).background(p.line))
         content()
     }
@@ -339,10 +335,10 @@ private fun TableRow(columns: List<ViewColumn>, row: ViewRow, onClick: () -> Uni
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(row.cells.firstOrNull().orEmpty(), color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (rest.isNotEmpty()) Text(rest, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(row.cells.firstOrNull().orEmpty(), color = p.fg, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (rest.isNotEmpty()) Text(rest, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (row.buttons.isNotEmpty()) Ico(R.drawable.ic_ellipsis_vertical, p.dim, size = 18.dp)
+        if (row.buttons.isNotEmpty()) Ico(R.drawable.ic_ellipsis, p.dim, size = 18.dp)
     }
 }
 
@@ -352,32 +348,14 @@ private fun RowSheet(open: RowOpen, ui: ViewUi, live: Boolean, onDismiss: () -> 
     val p = kuai
     val cells = open.columns.zip(open.row.cells).drop(1).filter { (_, cell) -> cell.isNotBlank() }
     PickSheet(open.row.cells.firstOrNull().orEmpty(), onDismiss) {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            cells.forEach { (column, cell) -> PairRow(column.name, cell) }
-            if (cells.isNotEmpty() && open.row.buttons.isNotEmpty()) MenuSep()
-            open.row.buttons.forEach { button ->
-                val busy = ui.busy(button.id, open.row.id)
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .alpha(if (live) 1f else 0.5f)
-                        .clickable(enabled = live && !busy) {
-                            onDismiss()
-                            ui.press(button, open.row.id)
-                        }
-                        .heightIn(min = 54.dp)
-                        .padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val color = when (button.style) {
-                        "danger" -> p.red
-                        "primary" -> p.accText
-                        else -> p.fg
-                    }
-                    Text(button.text, color = color, fontSize = 16.sp, modifier = Modifier.weight(1f))
-                    if (busy) Spinner(16.dp)
-                }
-            }
+        Column(Modifier.padding(horizontal = EDGE - 16.dp)) { cells.forEach { (column, cell) -> PairRow(column.name, cell) } }
+        if (cells.isNotEmpty() && open.row.buttons.isNotEmpty()) MenuSep()
+        open.row.buttons.forEach { button ->
+            val busy = ui.busy(button.id, open.row.id)
+            RowItem(button.text, danger = button.style == "danger", enabled = live && !busy, onClick = {
+                onDismiss()
+                ui.press(button, open.row.id)
+            }) { if (busy) Sticks(20.dp) }
         }
     }
 }
@@ -402,10 +380,10 @@ private fun PairRow(name: String, value: String) {
 internal fun StatusDot(status: String, label: String) {
     val p = kuai
     val color = when (status) {
-        "ok" -> p.green
-        "busy" -> p.accText
+        "ok" -> p.fg
+        "busy" -> return Sticks(18.dp, Modifier.semantics { contentDescription = label })
         "warn" -> p.wait
-        "error" -> p.red
+        "error" -> p.bad
         else -> return
     }
     Box(Modifier.size(8.dp).background(color, CircleShape).semantics { contentDescription = label })
@@ -430,8 +408,8 @@ private fun ItemRow(item: ViewItem, lead: Boolean, onClick: (() -> Unit)?) {
             }
         }
         Column(Modifier.weight(1f)) {
-            Text(item.text, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (item.detail.isNotEmpty()) Text(item.detail, color = p.mute, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(item.text, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (item.detail.isNotEmpty()) Text(item.detail, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (item.icon.isNotEmpty()) StatusDot(item.status, item.state)
         item.goes?.let { Ico(if (it is ViewGoes.Url) R.drawable.ic_external_link else R.drawable.ic_chevron_right, p.dim, size = 17.dp) }
@@ -442,7 +420,7 @@ private fun ItemRow(item: ViewItem, lead: Boolean, onClick: (() -> Unit)?) {
 private fun GroupHead(title: String, open: Boolean, onClick: () -> Unit) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).heightIn(min = 40.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().tap(shape = RoundedCornerShape(12.dp), onClick = onClick).heightIn(min = 40.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -466,8 +444,8 @@ private fun DiffHead(file: FileView) {
             overflow = TextOverflow.StartEllipsis,
             modifier = Modifier.weight(1f),
         )
-        if (file.added > 0u) Text("+${file.added}", color = p.green, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
-        if (file.removed > 0u) Text("−${file.removed}", color = p.red, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
+        if (file.added > 0u) Text("+${file.added}", color = p.ga, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
+        if (file.removed > 0u) Text("−${file.removed}", color = p.gd, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
     }
 }
 
@@ -502,12 +480,12 @@ private fun HostImage(ui: ViewUi, path: String, alt: String) {
                     .widthIn(max = with(LocalDensity.current) { shown.width.toDp() })
                     .fillMaxWidth()
                     .aspectRatio(shown.width.toFloat() / shown.height)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(17.dp))
                     .clickable { ui.desk.nav.push(FilePage.View(file)) },
             )
             why != null -> Text(stringResource(R.string.read_failed, why), color = p.mute, fontSize = 13.5.sp)
-            else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)).background(p.surf), contentAlignment = Alignment.Center) {
-                Spinner(18.dp)
+            else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(17.dp)).background(well), contentAlignment = Alignment.Center) {
+                Sticks(20.dp)
             }
         }
         if (alt.isNotEmpty()) Text(alt, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp))
@@ -538,7 +516,7 @@ private fun FormBlock(key: String, form: ViewShape.Form, ui: ViewUi, live: Boole
             ViewPress(button, ui.busy(form.id), live, Modifier.fillMaxWidth(), onClick = send)
         }
         ui.badIn(key, form)?.let {
-            Text(it, color = kuai.red, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+            Text(it, color = kuai.bad, fontSize = 13.5.sp, lineHeight = 19.sp, modifier = Modifier.padding(top = 8.dp))
         }
     }
 }
@@ -558,31 +536,13 @@ internal fun ButtonRows(buttons: List<ViewButton>, ui: ViewUi, live: Boolean, he
     }
 }
 
+/** 插件给的一个按钮：主要的实心，别的描边；忙着时换成筷子。 */
 @Composable
 private fun ViewPress(button: ViewButton, busy: Boolean, live: Boolean, modifier: Modifier, height: Dp = 48.dp, onClick: () -> Unit) {
-    val p = kuai
-    val shape = RoundedCornerShape(14.dp)
-    val main = button.style == "primary"
-    val ink = when {
-        main -> p.onAcc
-        button.style == "danger" -> p.red
-        else -> p.fg
+    val kind = when (button.style) {
+        "primary" -> Kind.MAIN
+        "danger" -> Kind.BAD
+        else -> Kind.PLAIN
     }
-    Row(
-        modifier
-            .heightIn(min = height)
-            .then(if (main && live) Modifier.shadow(6.dp, shape, ambientColor = p.accGlow, spotColor = p.accGlow) else Modifier)
-            .clip(shape)
-            .background(if (main) Brush.verticalGradient(listOf(p.accHigh, p.accFill)) else Brush.verticalGradient(listOf(p.surf, p.surf)))
-            .clickable(enabled = live && !busy, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        if (busy) {
-            Spinner(16.dp)
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(button.text, color = ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    }
+    Btn(button.text, modifier.heightIn(min = height), kind, enabled = live, busy = busy, onClick = onClick)
 }

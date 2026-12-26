@@ -2,10 +2,8 @@ package io.github.finmoor.kuai.ui
 
 import android.view.WindowManager
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
@@ -19,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,19 +48,21 @@ internal fun PluginAskSheet(core: Core, form: FormView) {
     var typed by remember { mutableStateOf(form.typed) }
     var errors by remember { mutableStateOf(form.errors) }
     var bad by remember { mutableStateOf<String?>(null) }
-    val cancel = { runCatching { core.answerForm(form.id, null) } }
-    val send = {
+    fun cancel() {
+        runCatching { core.answerForm(form.id, null) }
+    }
+    fun send() {
         runCatching { core.answerForm(form.id, typed) }.onFailure { bad = it.reason() }
     }
     // 横屏上弹出键盘只剩一百来点高：按钮跟着内容滚，不占地方
     val low = isLandscape()
     val foot = @Composable {
         bad?.let {
-            Text(it, color = p.red, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 12.dp))
+            ErrorLine(it)
         }
-        Row(Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { SecondaryButton(stringResource(R.string.cancel)) { cancel() } }
-            Box(Modifier.weight(1f)) { AccentButton(form.confirm) { send() } }
+        Btns {
+            Btn(stringResource(R.string.cancel), Modifier.weight(1f)) { cancel() }
+            Btn(form.confirm, Modifier.weight(1f), Kind.MAIN) { send() }
         }
     }
     Dialog(
@@ -73,21 +74,22 @@ internal fun PluginAskSheet(core: Core, form: FormView) {
             // 弹出键盘时自己让开，窗口不跟着挪
             (view.parent as? DialogWindowProvider)?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
         }
-        Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.BottomCenter) {
+        CompositionLocalProvider(LocalRaised provides true) { Box(Modifier.fillMaxSize().statusBarsPadding(), contentAlignment = Alignment.BottomCenter) {
             Column(
                 Modifier
                     .wide()
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(p.bg)
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
-                    .padding(top = 20.dp, bottom = 16.dp),
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(p.f1)
+                    .padding(top = 22.dp, bottom = 20.dp),
             ) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    Column(Modifier.padding(horizontal = 18.dp)) {
-                        Text(form.title, color = p.fg, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
-                        if (form.who.isNotEmpty()) Text(form.who, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(top = 3.dp))
+                    Column(Modifier.padding(horizontal = EDGE)) {
+                        Text(form.title, color = p.fg, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+                        if (form.who.isNotEmpty()) Text(form.who, color = p.mute, fontSize = 14.sp, modifier = Modifier.padding(top = 3.dp))
                         if (form.text.isNotEmpty()) {
-                            Text(form.text, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.padding(top = 12.dp))
+                            Text(form.text, color = p.mute, fontSize = 15.5.sp, lineHeight = 25.sp, modifier = Modifier.padding(top = 12.dp))
                         }
                         if (form.cells.isNotEmpty()) {
                             PluginForm(form.cells, typed, errors) { next ->
@@ -102,6 +104,6 @@ internal fun PluginAskSheet(core: Core, form: FormView) {
                 }
                 if (!low) foot()
             }
-        }
+        } }
     }
 }

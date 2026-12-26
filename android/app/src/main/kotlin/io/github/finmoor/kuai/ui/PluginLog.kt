@@ -39,6 +39,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -109,7 +110,7 @@ internal fun PluginLogScreen(core: Core, host: String, name: String, live: Boole
     LaunchedEffect(rows?.lastOrNull()?.seq) { if (follow) rows?.lastIndex?.let { if (it > 0) list.scrollToItem(it) } }
 
     Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding().navigationBarsPadding()) {
-        TitleBar(stringResource(R.string.log), name, onBack) {
+        TopBar(stringResource(R.string.log), onBack, sub = name) {
             val all = rows
             if (!all.isNullOrEmpty()) {
                 BarButton(R.drawable.ic_copy, stringResource(R.string.copy_all)) {
@@ -122,13 +123,7 @@ internal fun PluginLogScreen(core: Core, host: String, name: String, live: Boole
         val now = rows
         when {
             now == null -> if (failed == null && live) Waiting(stringResource(R.string.reading))
-            now.isEmpty() -> Text(
-                stringResource(R.string.log_none),
-                color = p.mute,
-                fontSize = 14.5.sp,
-                lineHeight = 21.sp,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-            )
+            now.isEmpty() -> Blank(R.drawable.ic_file_text, stringResource(R.string.log_none))
             else -> LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(vertical = 8.dp)) {
                 items(now, key = { it.seq.toLong() }) { row ->
                     LogLine(
@@ -156,16 +151,16 @@ private fun LogLine(row: LogRow, whole: String?, onMore: () -> Unit, onCopy: () 
     val p = kuai
     val quiet = row.tone == "kuai"
     val color = when (row.tone) {
-        "sent" -> p.accText
-        "received" -> p.green
-        "stderr" -> p.red
+        "sent" -> p.fg
+        "received" -> p.sb
+        "stderr" -> p.bad
         else -> p.mute
     }
     Row(
         Modifier
             .fillMaxWidth()
             .combinedClickable(onLongClickLabel = stringResource(R.string.copy), onLongClick = onCopy, onClick = {})
-            .padding(horizontal = 14.dp, vertical = 3.dp),
+            .padding(horizontal = 20.dp, vertical = 3.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Text(row.at, color = p.dim, fontSize = 11.5.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace)
@@ -186,7 +181,7 @@ private fun LogLine(row: LogRow, whole: String?, onMore: () -> Unit, onCopy: () 
                         .clip(RoundedCornerShape(6.dp))
                         .then(if (whole == null) Modifier.clickable(onClick = onMore) else Modifier)
                         .padding(vertical = 5.dp),
-                ) { Text(row.more, color = if (whole == null) p.accText else p.dim, fontSize = 12.sp) }
+                ) { Text(row.more, color = if (whole == null) p.fg else p.dim, fontSize = 13.sp, fontWeight = if (whole == null) FontWeight.Medium else null) }
             }
         }
     }

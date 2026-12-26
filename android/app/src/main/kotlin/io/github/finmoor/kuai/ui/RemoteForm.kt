@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBars
@@ -23,8 +22,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -40,11 +37,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -358,11 +353,11 @@ internal fun RemoteFormScreen(
         }
         if (!ready) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                if (error == null) Box(Modifier.padding(top = 64.dp)) { Spinner(22.dp) } else ErrorLine(error)
+                if (error == null) Box(Modifier.padding(top = 64.dp)) { Sticks(34.dp) } else ErrorLine(error)
             }
             return@Column
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = 16.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = EDGE)) {
             if (at.isEmpty() && ways.size > 1) {
                 Ways(ways, way) { next ->
                     quit()
@@ -394,7 +389,7 @@ internal fun RemoteFormScreen(
                     )
                     // 刚好放下占位的那几个字：字号大了、换了语言也不截断
                     val portHint = stringResource(R.string.port_hint)
-                    val portWide = rememberTextMeasurer().measure(portHint, LocalTextStyle.current.copy(fontSize = 15.sp)).size.width
+                    val portWide = rememberTextMeasurer().measure(portHint, LocalTextStyle.current.copy(fontSize = 16.sp)).size.width
                     FormField(
                         stringResource(R.string.port),
                         carry.port,
@@ -402,7 +397,7 @@ internal fun RemoteFormScreen(
                             carry = carry.copy(port = it.filter(Char::isDigit).take(5))
                             touched()
                         },
-                        Modifier.width(with(LocalDensity.current) { portWide.toDp() + 30.dp }.coerceIn(92.dp, 160.dp)),
+                        Modifier.width(with(LocalDensity.current) { portWide.toDp() + 34.dp }.coerceIn(92.dp, 170.dp)),
                         hint = portHint,
                         number = true,
                     )
@@ -411,13 +406,9 @@ internal fun RemoteFormScreen(
                     carry = carry.copy(user = it)
                     touched()
                 }, hint = hints.user)
-                Text(
-                    stringResource(R.string.sign_in_with),
-                    color = p.mute,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp),
-                )
-                Segments(listOf(stringResource(R.string.password), stringResource(R.string.key)), if (byPassword) 0 else 1) {
+                Spacer(Modifier.height(14.dp))
+                FieldName(stringResource(R.string.sign_in_with))
+                Segments(listOf(stringResource(R.string.password), stringResource(R.string.key)), if (byPassword) 0 else 1, Modifier.fillMaxWidth()) {
                     byPassword = it == 0
                     touched()
                 }
@@ -488,9 +479,10 @@ internal fun RemoteFormScreen(
         tested?.let {
             Text(
                 listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · "),
-                color = p.green,
-                fontSize = 13.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                color = p.mute,
+                fontSize = 14.sp,
+                lineHeight = 21.sp,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 6.dp),
             )
         }
         if (tight) return@Column
@@ -499,23 +491,23 @@ internal fun RemoteFormScreen(
         Actions(
             listOfNotNull(
                 if (doing == Doing.ADD) {
-                    { SecondaryButton(stringResource(R.string.cancel), tall = true, onClick = ::quit) }
+                    { Btn(stringResource(R.string.cancel), wide = true, onClick = ::quit) }
                 } else if (way.isNotEmpty()) {
-                    { SecondaryButton(stringResource(R.string.test_connection), busy = doing == Doing.TEST, tall = true, onClick = ::test) }
+                    { Btn(stringResource(R.string.test_connection), wide = true, busy = doing == Doing.TEST, onClick = ::test) }
                 } else {
                     null
                 },
                 if (at.isEmpty() && failed && doing != Doing.ADD) {
-                    { SecondaryButton(stringResource(R.string.save_anyway), busy = doing == Doing.KEEP, tall = true) { save(Doing.KEEP) } }
+                    { Btn(stringResource(R.string.save_anyway), wide = true, busy = doing == Doing.KEEP) { save(Doing.KEEP) } }
                 } else {
                     null
                 },
             ),
         ) {
             if (at.isEmpty()) {
-                WideButton(stringResource(if (failed) R.string.reconnect else R.string.connect), enabled = filled, busy = doing == Doing.ADD, onClick = ::add)
+                Btn(stringResource(if (failed) R.string.reconnect else R.string.connect), kind = Kind.MAIN, wide = true, enabled = filled, busy = doing == Doing.ADD, onClick = ::add)
             } else {
-                WideButton(stringResource(R.string.save), enabled = dirty, busy = doing == Doing.SAVE) { save(Doing.SAVE) }
+                Btn(stringResource(R.string.save), kind = Kind.MAIN, wide = true, enabled = dirty, busy = doing == Doing.SAVE) { save(Doing.SAVE) }
             }
         }
     }
@@ -525,24 +517,12 @@ internal fun RemoteFormScreen(
 @Composable
 private fun Ways(ways: List<RemoteWay>, now: String, onPick: (String) -> Unit) {
     val p = kuai
-    Text(stringResource(R.string.connect_kind), color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp, top = 14.dp, bottom = 6.dp))
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Spacer(Modifier.height(10.dp))
+    FieldName(stringResource(R.string.connect_kind))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ways.forEach { one ->
             val on = one.id == now
-            val tint = if (on) p.onAcc else p.fg
-            Row(
-                Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (on) p.accFill else p.surf)
-                    .selectable(selected = on, role = Role.RadioButton) { if (!on) onPick(one.id) }
-                    .padding(start = 11.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                WayIcon(one.id, one.icon, tint, 17.dp)
-                Text(one.name, color = tint, fontSize = 14.5.sp)
-            }
+            Tag(one.name, on, trail = { WayIcon(one.id, one.icon, if (on) p.fg else p.mute, 16.dp) }) { if (!on) onPick(one.id) }
         }
     }
 }
@@ -554,7 +534,7 @@ private fun Actions(others: List<@Composable () -> Unit>, main: @Composable () -
     val line: @Composable (List<@Composable () -> Unit>) -> Unit = { buttons ->
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { buttons.forEach { Box(Modifier.weight(1f)) { it() } } }
     }
-    Column(Modifier.wide().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.wide().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val fits = others.size < 2 && LocalDensity.current.fontScale <= 1.3f
         if (fits || isLandscape() || WindowInsets.isImeVisible) {
             line(others + main)

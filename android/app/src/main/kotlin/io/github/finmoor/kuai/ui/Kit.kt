@@ -1,0 +1,1029 @@
+package io.github.finmoor.kuai.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.LinearGradientShader
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import io.github.finmoor.kuai.R
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+
+// 各页共用的部件，尺寸照原型的 phone.css。只有一层：不套卡片，不用分隔线分组；看内容的一律是一块圆角的面。每行右边只有
+// 一格。
+
+/** 页面两边留的宽度 */
+val EDGE = 24.dp
+
+/** 在弹层里：底色是 `f1`，按下的行、输入框要高一档 */
+internal val LocalRaised = staticCompositionLocalOf { false }
+
+/** 输入框、按下的行、浅底按钮的底色：页面上是 `f1`，弹层里是 `f2`。 */
+internal val well: Color
+    @Composable get() = if (LocalRaised.current) kuai.f2 else kuai.f1
+
+// ---------------- 按下的样子 ----------------
+
+/** 圆的、长条的按钮：按下缩一点。放在最前面，连底色一起缩。 */
+@Composable
+internal fun Modifier.tap(
+    label: String? = null,
+    enabled: Boolean = true,
+    shape: Shape = CircleShape,
+    role: Role = Role.Button,
+    onLong: (() -> Unit)? = null,
+    onClick: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val size by animateFloatAsState(if (pressed) 0.95f else 1f, tween(180), label = "tap")
+    return graphicsLayer { scaleX = size; scaleY = size }
+        .then(if (focused) Modifier.border(2.dp, kuai.new, shape) else Modifier)
+        .combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)
+        .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
+}
+
+/** 一行按下时，下面垫一块圆角的底，两边比行窄 10。 */
+@Composable
+internal fun Modifier.rowTap(
+    enabled: Boolean = true,
+    role: Role? = null,
+    onLong: (() -> Unit)? = null,
+    onClick: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    return pressed(source).combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)
+}
+
+@Composable
+private fun Modifier.pressed(source: MutableInteractionSource): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val shown by animateFloatAsState(if (pressed || focused) 1f else 0f, tween(150), label = "row")
+    val color = well
+    return drawBehind {
+        if (shown == 0f) return@drawBehind
+        val side = 10.dp.toPx()
+        val top = 1.dp.toPx()
+        drawRoundRect(color, Offset(side, top), Size(size.width - side * 2, size.height - top * 2), CornerRadius(15.dp.toPx()), alpha = shown)
+    }
+}
+
+// ---------------- 浮着的控件 ----------------
+
+/** 浮着的控件的底：半透明的底色，从左上亮到右下的描边，影子。 */
+@Composable
+internal fun Modifier.glass(shape: Shape): Modifier {
+    val p = kuai
+    val edge = remember(p) { edgeOf(p) }
+    return dropShadow(shape, Shadow(radius = 26.dp, color = p.sh, offset = DpOffset(0.dp, 8.dp)))
+        .clip(shape)
+        .background(p.gl.compositeOver(p.bg))
+        .border(1.dp, edge, shape)
+}
+
+/** 描边：158 度的渐变，两头亮、中间暗。 */
+private fun edgeOf(p: Palette) = object : ShaderBrush() {
+    override fun createShader(size: Size): androidx.compose.ui.graphics.Shader {
+        val angle = Math.toRadians(158.0)
+        val x = sin(angle).toFloat()
+        val y = -cos(angle).toFloat()
+        val half = (abs(size.width * x) + abs(size.height * y)) / 2
+        val middle = Offset(size.width / 2, size.height / 2)
+        return LinearGradientShader(
+            middle - Offset(x * half, y * half),
+            middle + Offset(x * half, y * half),
+            listOf(p.e1, p.e2, p.e2, p.e3),
+            listOf(0f, 0.34f, 0.66f, 1f),
+        )
+    }
+}
+
+/** 圆的图标按钮是哪一种：浮着的，一屏只有一个的实心的，行尾没有底色的。 */
+internal enum class Round { GLASS, MAIN, BARE }
+
+@Composable
+internal fun RoundButton(
+    icon: Int,
+    label: String,
+    modifier: Modifier = Modifier,
+    kind: Round = Round.GLASS,
+    size: Dp = 48.dp,
+    iconSize: Dp = 21.dp,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val p = kuai
+    val fill = when (kind) {
+        Round.GLASS -> Modifier.glass(CircleShape)
+        Round.MAIN -> if (enabled) {
+            Modifier.dropShadow(CircleShape, Shadow(radius = 26.dp, color = p.sh, offset = DpOffset(0.dp, 8.dp))).background(p.pri, CircleShape)
+        } else {
+            Modifier.background(p.f2, CircleShape)
+        }
+        Round.BARE -> Modifier
+    }
+    Box(modifier.tap(label, enabled && !busy, onClick = onClick).size(size).then(fill), contentAlignment = Alignment.Center) {
+        val tint = when {
+            !enabled -> p.dim
+            kind == Round.MAIN -> p.on
+            kind == Round.BARE -> p.dim
+            else -> p.fg
+        }
+        if (busy) Sticks(iconSize) else Ico(icon, tint, iconSize)
+    }
+}
+
+/** 几个图标合成一块胶囊，里面放 [BarButton]；一个也没有时不画。 */
+@Composable
+internal fun Capsule(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier
+            .graphicsLayer { alpha = if (size.width < 1f) 0f else 1f }
+            .glass(CircleShape)
+            .layout { inner, constraints ->
+                val side = 4.dp.roundToPx()
+                val got = inner.measure(constraints.offset(horizontal = -side * 2))
+                if (got.width == 0) layout(0, 0) {} else layout(got.width + side * 2, got.height) { got.place(side, 0) }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+/** 顶栏胶囊里的一个图标（`dot`：右上角的小点，表示有新的）。 */
+@Composable
+internal fun BarButton(icon: Int, label: String, dot: Boolean = false, busy: Boolean = false, onClick: () -> Unit) {
+    val p = kuai
+    val height = if (isLandscape()) 42.dp else 48.dp
+    Box(
+        Modifier.tap(label, enabled = !busy, onClick = onClick).size(44.dp, height),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) Sticks(20.dp) else Ico(icon, p.fg, 20.dp)
+        if (dot) Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 9.dp).size(8.dp).background(p.new, CircleShape))
+    }
+}
+
+// ---------------- 顶栏 ----------------
+
+/** 一页的顶栏：返回（`close` 时是关闭）、标题和下面一行小字，右边是合成一块的几个 [BarButton]。`lead` 在标题左边。横屏时
+ * 矮一些、标题和小字排在一行，输入法弹出着时收起。 */
+@Composable
+internal fun TopBar(
+    title: String,
+    onBack: () -> Unit,
+    close: Boolean = false,
+    sub: String? = null,
+    lead: (@Composable () -> Unit)? = null,
+    mark: (@Composable () -> Unit)? = null,
+    trail: (@Composable RowScope.() -> Unit)? = null,
+) {
+    if (headerHidden()) return
+    val land = isLandscape()
+    // 盖在下面的内容上：影子不被切掉
+    Row(
+        Modifier.zIndex(1f).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = if (land) 0.dp else 6.dp).heightIn(min = if (land) 48.dp else 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        RoundButton(
+            if (close) R.drawable.ic_x else R.drawable.ic_arrow_left,
+            stringResource(if (close) R.string.close else R.string.back),
+            size = if (land) 42.dp else 48.dp,
+            onClick = onBack,
+        )
+        lead?.invoke()
+        if (land) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                HeadTitle(title, Modifier.alignByBaseline().weight(1f, fill = false))
+                mark?.let { Box(Modifier.align(Alignment.CenterVertically)) { it() } }
+                if (!sub.isNullOrEmpty()) HeadSub(sub, Modifier.alignByBaseline().weight(1f, fill = false))
+            }
+        } else {
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HeadTitle(title, Modifier.weight(1f, fill = false))
+                    mark?.invoke()
+                }
+                if (!sub.isNullOrEmpty()) HeadSub(sub)
+            }
+        }
+        if (trail != null) Capsule(trail)
+    }
+}
+
+@Composable
+private fun HeadTitle(text: String, modifier: Modifier) {
+    Text(
+        text,
+        color = kuai.fg,
+        fontSize = 17.sp,
+        lineHeight = 23.sp,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier.semantics { heading() },
+    )
+}
+
+@Composable
+private fun HeadSub(text: String, modifier: Modifier = Modifier) {
+    Text(text, color = kuai.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+}
+
+// ---------------- 行 ----------------
+
+/** 往两边让出来 `by`：自己带着边距的行放在带边距的表单里，和框对齐。 */
+internal fun Modifier.outdent(by: Dp = EDGE) = layout { inner, constraints ->
+    val out = by.roundToPx()
+    val got = inner.measure(constraints.offset(horizontal = out * 2))
+    layout(got.width - out * 2, got.height) { got.place(-out, 0) }
+}
+
+/** 占这一行剩下的宽度最多这么多：右边一格长了自己省略，不把标题挤没。 */
+internal fun Modifier.atMost(share: Float) = layout { inner, constraints ->
+    val got = inner.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * share).toInt()))
+    layout(got.width, got.height) { got.place(0, 0) }
+}
+
+/**
+ * 一行：图标（`icon`，或者 `lead` 自己画）、标题、下面一句（`subLines` 行），右边一格。`off`：淡一档；`onLong`：长按；
+ * `beside`：标题后面跟着的小标记。
+ */
+@Composable
+internal fun RowItem(
+    title: String,
+    modifier: Modifier = Modifier,
+    sub: String = "",
+    subLines: Int = 1,
+    lines: Int = 1,
+    icon: Int = 0,
+    lead: (@Composable () -> Unit)? = null,
+    off: Boolean = false,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+    beside: (@Composable RowScope.() -> Unit)? = null,
+    onLong: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    trail: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val p = kuai
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.rowTap(enabled, onLong = onLong, onClick = onClick) else Modifier)
+            .heightIn(min = if (sub.isEmpty()) 48.dp else 62.dp)
+            .padding(horizontal = EDGE, vertical = if (sub.isEmpty()) 4.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        val color = if (danger) p.bad else if (off || !enabled) p.dim else p.fg
+        when {
+            lead != null -> Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) { lead() }
+            icon != 0 -> Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) {
+                Ico(icon, if (danger) p.bad else if (off || !enabled) p.dim else p.mute, 20.dp)
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = color, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                beside?.invoke(this)
+            }
+            if (sub.isNotEmpty()) {
+                Text(
+                    sub,
+                    color = p.mute,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    maxLines = subLines,
+                    overflow = if (subLines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (trail != null) {
+            Row(
+                Modifier.atMost(0.62f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                content = trail,
+            )
+        }
+    }
+}
+
+/** 行尾的字。 */
+@Composable
+internal fun Tail(text: String, color: Color = kuai.mute) {
+    if (text.isNotEmpty()) Text(text, color = color, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** 行尾的图标：标志、休眠，淡色小一号。 */
+@Composable
+internal fun Glyph(icon: Int, tint: Color = kuai.dim) {
+    Box(Modifier.widthIn(min = 20.dp), contentAlignment = Alignment.Center) { Ico(icon, tint, 16.dp) }
+}
+
+/** 小圆点：新回复是蓝的，等待处理是琥珀的。`label` 是读屏念的。 */
+@Composable
+internal fun Dot(color: Color, label: String? = null, size: Dp = 9.dp, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
+            .size(size)
+            .background(color, CircleShape),
+    )
+}
+
+/** 弹层里的一行菜单。`trail`：行尾的小字；`busy`：正在做；`onLong`：长按；`lead`：不画 `icon`，画这个（插件自己的图标）。 */
+@Composable
+internal fun MenuRow(
+    icon: Int,
+    text: String,
+    lead: (@Composable () -> Unit)? = null,
+    danger: Boolean = false,
+    checked: Boolean = false,
+    trail: String = "",
+    busy: Boolean = false,
+    onLong: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    RowItem(text, icon = icon, lead = lead, danger = danger, lines = 2, onLong = onLong, onClick = onClick) {
+        Tail(trail)
+        if (busy) Sticks(20.dp)
+        if (checked) Ico(R.drawable.ic_check, kuai.fg, 20.dp)
+    }
+}
+
+/** 弹层里的一项：图标、名称（`lines` 行）、下面一句（`subLines` 行，多了截断），右边的小图标，选中的打勾。选不了的（`enabled`
+ * 是假的）灰着。 */
+@Composable
+internal fun PickLine(
+    title: String,
+    on: Boolean,
+    lines: Int = 1,
+    sub: String = "",
+    subLines: Int = 1,
+    icon: (@Composable () -> Unit)? = null,
+    trail: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    RowItem(title, sub = sub, subLines = subLines, lines = lines, lead = icon, enabled = enabled, onClick = onClick) {
+        trail?.invoke()
+        if (on) Ico(R.drawable.ic_check, kuai.fg, 20.dp)
+    }
+}
+
+/** 菜单里两组之间的线（同电脑版右键菜单的分组）。 */
+@Composable
+internal fun MenuSep() {
+    Box(Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 8.dp).height(1.dp).background(kuai.line))
+}
+
+/** 一组的名称，后面可有一句小字；`trail` 靠右，`onClick` 点整行。 */
+@Composable
+internal fun SectionLabel(
+    text: String,
+    note: String = "",
+    first: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trail: (@Composable () -> Unit)? = null,
+) {
+    val p = kuai
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClick) else Modifier)
+            .padding(start = EDGE, end = EDGE, top = if (first) 8.dp else 26.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text,
+                color = p.mute,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+            )
+            if (note.isNotEmpty()) Text(note, color = p.dim, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.atMost(0.62f))
+        }
+        if (trail != null) {
+            // 按钮比字高：不撑高这一行
+            Box(
+                Modifier.layout { inner, constraints ->
+                    val got = inner.measure(constraints.copy(minHeight = 0))
+                    val line = 20.sp.roundToPx()
+                    layout(got.width, line) { got.place(0, (line - got.height) / 2) }
+                },
+            ) { trail() }
+        }
+    }
+}
+
+/** 一段说明。 */
+@Composable
+internal fun Lead(text: String, modifier: Modifier = Modifier, color: Color = kuai.mute) {
+    Text(text, color = color, fontSize = 14.5.sp, lineHeight = 23.sp, modifier = modifier.padding(start = EDGE, end = EDGE, top = 2.dp, bottom = 12.dp))
+}
+
+@Composable
+internal fun ErrorLine(text: String?) {
+    if (!text.isNullOrEmpty()) Text(text, color = kuai.bad, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(horizontal = EDGE, vertical = 6.dp))
+}
+
+/** 一行设置：名称（下面可有一句说明）、右边的值；能点的带箭头（[icon] 换成别的图标，如打开网页的）。 */
+@Composable
+internal fun ValueRow(
+    title: String,
+    value: String,
+    sub: String? = null,
+    valueColor: Color? = null,
+    icon: Int? = null,
+    onClick: (() -> Unit)? = null,
+) {
+    RowItem(title, sub = sub.orEmpty(), subLines = 3, lines = 2, onClick = onClick) {
+        Tail(value, valueColor ?: kuai.mute)
+        if (onClick != null) Ico(icon ?: R.drawable.ic_chevron_right, kuai.dim, 16.dp)
+    }
+}
+
+/** 一行开关：名称，下面可有一句说明；点整行切换。 */
+@Composable
+internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    RowItem(
+        title,
+        Modifier.pressed(source).toggleable(on, source, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onChange),
+        sub = sub.orEmpty(),
+        subLines = 4,
+        lines = 2,
+        enabled = enabled,
+    ) { Toggle(on, title, enabled, onChange = null) }
+}
+
+/** 开关。`onChange` 是空的：点整行切换，它只画。 */
+@Composable
+internal fun Toggle(on: Boolean, label: String, enabled: Boolean = true, onChange: ((Boolean) -> Unit)?) {
+    val p = kuai
+    val off = if (LocalRaised.current) p.fg.copy(alpha = 0.16f) else p.f2
+    val track by animateColorAsState(if (on) p.pri else off, tween(200), label = "track")
+    val thumb by animateColorAsState(if (on) p.on else p.mute, tween(200), label = "thumb")
+    val at by animateDpAsState(if (on) 22.dp else 3.dp, tween(220), label = "at")
+    Box(
+        Modifier
+            .then(
+                if (onChange == null) {
+                    Modifier
+                } else {
+                    Modifier
+                        .toggleable(on, remember { MutableInteractionSource() }, indication = null, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+                        .semantics { contentDescription = label }
+                        .padding(vertical = 9.dp)
+                },
+            )
+            .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
+            .size(48.dp, 29.dp)
+            .background(track, CircleShape),
+    ) {
+        Box(Modifier.offset(x = at, y = 3.dp).size(23.dp).background(thumb, CircleShape))
+    }
+}
+
+// ---------------- 按钮、分段、输入框 ----------------
+
+/** 长条按钮是哪一种：描边的，主按钮，危险的，浅底的。 */
+internal enum class Kind { PLAIN, MAIN, BAD, SOFT }
+
+/** 长条按钮。`wide`：独占一行，高一些。 */
+@Composable
+internal fun Btn(
+    text: String,
+    modifier: Modifier = Modifier,
+    kind: Kind = Kind.PLAIN,
+    wide: Boolean = false,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    icon: Int = 0,
+    onClick: () -> Unit,
+) {
+    val p = kuai
+    val fill = when {
+        !enabled -> Modifier.background(p.f2, CircleShape)
+        kind == Kind.MAIN -> Modifier.background(p.pw, CircleShape)
+        kind == Kind.BAD -> Modifier.background(p.bad, CircleShape)
+        kind == Kind.SOFT -> Modifier.background(well, CircleShape)
+        else -> Modifier.border(1.dp, p.fg.copy(alpha = 0.17f), CircleShape)
+    }
+    val color = when {
+        !enabled -> p.dim
+        kind == Kind.MAIN -> p.pwo
+        kind == Kind.BAD -> p.bg
+        else -> p.fg
+    }
+    Row(
+        modifier
+            .then(if (wide) Modifier.fillMaxWidth() else Modifier)
+            .tap(enabled = enabled && !busy, onClick = onClick)
+            .heightIn(min = if (wide) 52.dp else 48.dp)
+            .then(fill)
+            .padding(horizontal = if (wide) 14.dp else 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (busy) {
+            Sticks(20.dp)
+        } else {
+            if (icon != 0) Ico(icon, color, 18.dp)
+            Text(
+                text,
+                color = color,
+                fontSize = 16.sp,
+                fontWeight = if (kind == Kind.MAIN || kind == Kind.BAD) FontWeight.SemiBold else FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/** 一排平分的按钮，里面的 [Btn] 各给 `Modifier.weight(1f)`。 */
+@Composable
+internal fun Btns(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        content = content,
+    )
+}
+
+/** 文字按钮：放在一行字里、行的末尾。 */
+@Composable
+internal fun TextLink(text: String, color: Color = kuai.fg, enabled: Boolean = true, onClick: () -> Unit) {
+    Text(
+        text,
+        color = if (enabled) color else kuai.dim,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        modifier = Modifier
+            .tap(enabled = enabled, shape = RoundedCornerShape(12.dp), onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+    )
+}
+
+/** 几段里选一段，平分一行。`small`：分组标题右边的小号，照字的宽度。 */
+@Composable
+internal fun Segments(labels: List<String>, at: Int, modifier: Modifier = Modifier, small: Boolean = false, enabled: (Int) -> Boolean = { true }, onPick: (Int) -> Unit) {
+    val p = kuai
+    val raised = LocalRaised.current
+    val track = if (raised) p.bg.copy(alpha = 0.55f).compositeOver(p.f1) else p.f1
+    Row(
+        modifier.background(track, CircleShape).padding(if (small) 3.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (small) 0.dp else 4.dp),
+    ) {
+        labels.forEachIndexed { i, label ->
+            val on = i == at
+            val can = enabled(i)
+            Box(
+                Modifier
+                    .then(if (small) Modifier else Modifier.weight(1f))
+                    .heightIn(min = if (small) 30.dp else 40.dp)
+                    .background(if (on) p.f2 else Color.Transparent, CircleShape)
+                    .selectable(on, remember { MutableInteractionSource() }, indication = null, enabled = can, role = Role.Tab) { onPick(i) }
+                    .padding(horizontal = if (small) 14.dp else 6.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    color = if (on) p.fg else if (can) p.mute else p.dim.copy(alpha = 0.5f),
+                    fontSize = if (small) 13.5.sp else 15.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+/** 横着一排里选一个的小牌（工作区、种类、工作表）。 */
+@Composable
+internal fun Tag(text: String, on: Boolean, modifier: Modifier = Modifier, trail: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
+    val p = kuai
+    Row(
+        modifier
+            .selectable(on, remember { MutableInteractionSource() }, indication = null, role = Role.Tab, onClick = onClick)
+            .heightIn(min = 36.dp)
+            .background(if (on) p.f2 else Color.Transparent, CircleShape)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Text(text, color = if (on) p.fg else p.mute, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        trail?.invoke()
+    }
+}
+
+/** 搜索框。`glass`：浮在底部的一条；在弹层、页面里的是一块圆角的底。 */
+@Composable
+internal fun SearchField(
+    value: String,
+    hint: String,
+    icon: Int = R.drawable.ic_search,
+    modifier: Modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 8.dp),
+    glass: Boolean = false,
+    focus: FocusRequester? = null,
+    onDone: (() -> Unit)? = null,
+    onChange: (String) -> Unit,
+) {
+    val p = kuai
+    val fill = if (glass) Modifier.glass(CircleShape) else Modifier.background(well, CircleShape)
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = TextStyle(color = p.fg, fontSize = 17.sp, lineHeight = 24.sp),
+        cursorBrush = SolidColor(p.fg),
+        keyboardOptions = if (onDone == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onDone?.invoke() }),
+        modifier = modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
+        decorationBox = { inner ->
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).then(fill).padding(start = 18.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Ico(icon, p.mute, 19.dp)
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty()) Text(hint, color = p.mute, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    inner()
+                }
+                if (value.isNotEmpty()) RoundButton(R.drawable.ic_x, stringResource(R.string.clear), kind = Round.BARE, size = 36.dp, iconSize = 16.dp) { onChange("") }
+            }
+        },
+    )
+}
+
+/** 表单里输入框、选择框的底：圆角的一块，写着时描边。 */
+@Composable
+internal fun Modifier.field(focused: Boolean = false): Modifier {
+    val shape = RoundedCornerShape(17.dp)
+    return clip(shape)
+        .background(well)
+        .then(if (focused) Modifier.border(1.5.dp, kuai.fg.copy(alpha = 0.34f), shape) else Modifier)
+}
+
+/** 表单里一格的名称。 */
+@Composable
+internal fun FieldName(text: String) {
+    Text(text, color = kuai.mute, fontSize = 14.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 7.dp))
+}
+
+/** 一块圆角的面：看内容的、要人处理的放在里面。 */
+@Composable
+internal fun Face(modifier: Modifier = Modifier, radius: Dp = 20.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(radius)).background(well), content = content)
+}
+
+// ---------------- 弹层 ----------------
+
+/**
+ * 弹层只有这一种：底部面板，四边都圆、不贴边，上面有把手，往下拖或点外面收起。`title` 写在把手下面；`scroll`：内容多了
+ * 整个滚（里面有自己滚的列表、底下固定着按钮的不给）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Sheet(
+    onDismiss: () -> Unit,
+    title: String = "",
+    scroll: Boolean = false,
+    trail: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val p = kuai
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color.Transparent,
+        contentColor = p.fg,
+        scrimColor = VEIL,
+        shape = RectangleShape,
+        dragHandle = null,
+        contentWindowInsets = { WindowInsets(0) },
+    ) {
+        CompositionLocalProvider(LocalRaised provides true) {
+            Column(
+                Modifier
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                    .layout { inner, constraints ->
+                        val got = inner.measure(constraints.copy(maxHeight = (constraints.maxHeight * 0.86f).toInt()))
+                        layout(got.width, got.height) { got.place(0, 0) }
+                    }
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(32.dp))
+                    .background(p.f1),
+            ) {
+                Box(
+                    Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(top = 9.dp, bottom = 10.dp)
+                        .size(38.dp, 4.dp)
+                        .background(p.fg.copy(alpha = 0.22f), CircleShape),
+                )
+                if (title.isNotEmpty() || trail != null) {
+                    Row(Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            title,
+                            fontSize = 20.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).semantics { heading() },
+                        )
+                        trail?.invoke()
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth().then(if (scroll) Modifier.verticalScroll(rememberScrollState()).padding(bottom = 22.dp) else Modifier.padding(bottom = 14.dp)),
+                    content = content,
+                )
+            }
+        }
+    }
+}
+
+/** 选一项的弹层：各行是 [PickLine]。里面有自己滚的列表的给 `scroll = false`。 */
+@Composable
+internal fun PickSheet(title: String, onDismiss: () -> Unit, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) =
+    Sheet(onDismiss, title, scroll, content = content)
+
+/** 确认：标题、正文、取消和动作（[danger] 时是红的）。 */
+@Composable
+internal fun Confirm(title: String, body: String, action: String, danger: Boolean = true, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    Sheet(onDismiss, title, scroll = true) {
+        if (body.isNotEmpty()) SheetText(body)
+        Btns {
+            Btn(stringResource(R.string.cancel), Modifier.weight(1f), onClick = onDismiss)
+            Btn(action, Modifier.weight(1f), if (danger) Kind.BAD else Kind.MAIN, onClick = onConfirm)
+        }
+    }
+}
+
+/** 确认框里的正文。 */
+@Composable
+internal fun SheetText(text: String, color: Color = kuai.mute) {
+    Text(text, color = color, fontSize = 15.5.sp, lineHeight = 25.sp, modifier = Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp))
+}
+
+// ---------------- 空的、连不上的 ----------------
+
+/** 列表空着：图标和一句。 */
+@Composable
+internal fun Blank(icon: Int, text: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(start = 30.dp, end = 30.dp, top = 96.dp, bottom = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (icon != 0) Ico(icon, kuai.dim, 28.dp)
+        Text(text, color = kuai.mute, textAlign = TextAlign.Center)
+    }
+}
+
+/** 这一页打不开：图标（没给的画筷子，表示正在连）、一句、原因、按钮，再下面一个文字按钮。 */
+@Composable
+fun Empty(
+    icon: Int,
+    title: String,
+    body: String? = null,
+    bad: Boolean = false,
+    action: String? = null,
+    onAction: () -> Unit = {},
+    more: String? = null,
+    onMore: () -> Unit = {},
+) {
+    val p = kuai
+    Column(
+        Modifier.fillMaxWidth().padding(start = 30.dp, end = 30.dp, top = 62.dp, bottom = 30.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (icon == 0) Sticks(34.dp) else Ico(icon, if (bad) p.bad else p.mute, 30.dp)
+        Text(
+            title,
+            color = p.fg,
+            fontSize = 19.sp,
+            lineHeight = 28.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 18.dp, bottom = 4.dp),
+        )
+        if (!body.isNullOrEmpty()) Text(body, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
+        if (action != null) Btn(action, Modifier.padding(top = 22.dp), Kind.SOFT, onClick = onAction)
+        if (more != null) Box(Modifier.padding(top = 6.dp)) { TextLink(more, p.mute, onClick = onMore) }
+    }
+}
+
+// ---------------- 筷子 ----------------
+
+private val STICK = CubicBezierEasing(0.45f, 0f, 0.2f, 1f)
+
+/** 正在运行、正在读：标志里的两根筷子一张一合。 */
+@Composable
+internal fun Sticks(size: Dp = 22.dp, modifier: Modifier = Modifier) {
+    val p = kuai
+    // 张开 9 度，合上 -7.6 度，停一会儿再张开
+    val turn by rememberInfiniteTransition(label = "sticks").animateFloat(
+        9f,
+        9f,
+        infiniteRepeatable(
+            keyframes {
+                durationMillis = 1400
+                9f at 0 using STICK
+                -7.6f at 560
+                -7.6f at 812 using STICK
+            },
+        ),
+        label = "turn",
+    )
+    val (upper, lower) = remember { stick(8.6f) to stick(15.4f) }
+    Canvas(modifier.size(size)) {
+        val unit = this.size.minDimension / 24f
+        scale(unit, Offset.Zero) {
+            rotate(turn, Offset(2.6f, 15.4f)) { drawPath(lower, p.sb) }
+            rotate(-turn, Offset(2.6f, 8.6f)) { drawPath(upper, p.sa) }
+        }
+    }
+}
+
+/** 一根筷子：左边粗、右边细，两头是圆的。`y` 是中线，24 格。 */
+private fun stick(y: Float) = Path().apply {
+    moveTo(2.6f, y - 1.7f)
+    lineTo(21.8f, y - 0.9f)
+    arcTo(Rect(Offset(21.8f, y), 0.9f), -90f, 180f, false)
+    lineTo(2.6f, y + 1.7f)
+    arcTo(Rect(Offset(2.6f, y), 1.7f), 90f, 180f, false)
+    close()
+}
+
+// ---------------- 占用（竖条）、额度（圆环） ----------------
+
+/** 一台主机的占用：三根竖条依次是 CPU、内存、磁盘；内存、磁盘快满时变琥珀。 */
+@Composable
+internal fun LoadBars(cpu: Int?, mem: Int?, disk: Int?, hotMem: Boolean, hotDisk: Boolean) {
+    val p = kuai
+    Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
+        listOf(cpu to false, mem to hotMem, disk to hotDisk).forEach { (part, hot) ->
+            Canvas(Modifier.size(5.dp, 19.dp).clip(CircleShape)) {
+                drawRect(p.fg.copy(alpha = 0.17f))
+                val height = size.height * (max(part ?: 0, 8).coerceAtMost(100) / 100f)
+                val round = CornerRadius(size.width / 2)
+                drawRoundRect(if (hot) p.wait else p.fg.copy(alpha = 0.74f), Offset(0f, size.height - height), Size(size.width, height), round)
+            }
+        }
+    }
+}
+
+/** 一条横条：用了百分之几。 */
+@Composable
+internal fun UsedBar(part: Int?, color: Color, modifier: Modifier = Modifier) {
+    val track = kuai.fg.copy(alpha = 0.14f)
+    Canvas(modifier.fillMaxWidth().height(5.dp)) {
+        val round = CornerRadius(size.height / 2)
+        drawRoundRect(track, cornerRadius = round)
+        val share = (part ?: 0).coerceIn(0, 100) / 100f
+        if (share > 0) drawRoundRect(color, size = Size(max(size.width * share, size.height), size.height), cornerRadius = round)
+    }
+}
+
+/** AI 的用量到多少换什么颜色：75 起琥珀，用完红，不到是 `calm`。 */
+@Composable
+internal fun usedColor(used: Int, calm: Color): Color = when {
+    used >= 100 -> kuai.bad
+    used >= 75 -> kuai.wait
+    else -> calm
+}
+
+/** 双圈：外圈 5 小时，内圈本周，没有的那一圈空着；中间放程序的标志。 */
+@Composable
+internal fun Rings(outer: Int?, inner: Int?, size: Dp = 56.dp, middle: @Composable () -> Unit) {
+    val p = kuai
+    val colors = listOf(outer to usedColor(outer ?: 0, p.fg), inner to usedColor(inner ?: 0, p.mute))
+    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.matchParentSize()) {
+            val unit = this.size.minDimension / 48f
+            val width = 3.6f * unit
+            colors.forEachIndexed { i, (used, color) ->
+                if (used == null) return@forEachIndexed
+                val from = width / 2 + i * width * 1.5f
+                val at = Offset(from, from)
+                val box = Size(this.size.width - from * 2, this.size.height - from * 2)
+                drawArc(p.f2, 0f, 360f, false, at, box, style = Stroke(width))
+                val share = if (used > 0) used.coerceIn(3, 100) else 0
+                if (share > 0) drawArc(color, -90f, 3.6f * share, false, at, box, style = Stroke(width, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+            }
+        }
+        middle()
+    }
+}

@@ -2,19 +2,9 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -25,17 +15,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
@@ -117,7 +100,18 @@ fun SessionScreen(
                 desk?.looking = now
                 onDispose { if (desk?.looking === now) desk.looking = null }
             }
-            Header(at, host.name, onBack, if (canFiles) ({ files = true }) else null, if (switches) wants else null, { picked = !wants }) { menu = true }
+            // 列表还没到时只写主机，「⋯」照常能用
+            TopBar(
+                row?.title ?: host.name,
+                onBack,
+                sub = at?.let { it.group.name + " · " + host.name },
+                lead = row?.let { { Ico(toolIcon(it.tool), kuai.mute, 20.dp) } },
+                mark = row?.runner?.let { { RunnerIcon(it, kuai.mute, 16.dp) } },
+            ) {
+                if (switches) TalkSwitch(wants) { picked = !wants }
+                if (canFiles) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links)) { files = true }
+                BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
+            }
             CompositionLocalProvider(LocalChatFind provides find) { when {
                 // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
                 at == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
@@ -160,85 +154,6 @@ fun SessionScreen(
         ) {
             menu = false
             onBack()
-        }
-    }
-}
-
-/** 顶栏。横屏时矮一些、名字和「仓库 · 主机」排在一行，输入法弹出着时收起。 */
-@Composable
-private fun Header(
-    found: Place?,
-    hostName: String,
-    onBack: () -> Unit,
-    onFiles: (() -> Unit)?,
-    // 能在终端、对话之间切换时：现在显示的是不是对话
-    talk: Boolean?,
-    onTalk: () -> Unit,
-    onMenu: () -> Unit,
-) {
-    if (headerHidden()) return
-    val p = kuai
-    val back = stringResource(R.string.back)
-    val land = isLandscape()
-    Row(
-        // 两行字：系统字号调大时跟着变高，不裁掉第二行
-        Modifier.fillMaxWidth().heightIn(min = if (land) 48.dp else 56.dp).padding(start = 4.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(
-            Modifier.size(if (land) 44.dp else 48.dp).clip(CircleShape).clickable(onClick = onBack).semantics { contentDescription = back },
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(R.drawable.ic_arrow_left, p.fg)
-        }
-        if (found != null) {
-            val row = found.row
-            ToolTile(row.tool, row.state, terminal = false, size = if (land) 28.dp else 32.dp, radius = if (land) 9.dp else 10.dp)
-            val place = found.group.name + " · " + hostName
-            if (land) {
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        row.title,
-                        color = p.fg,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.alignByBaseline().weight(1f, fill = false),
-                    )
-                    row.runner?.let { Box(Modifier.align(Alignment.CenterVertically)) { RunnerIcon(it, kuai.mute, 15.dp) } }
-                    Text(
-                        place,
-                        color = p.mute,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.alignByBaseline().weight(1f, fill = false),
-                    )
-                }
-            } else {
-                Column(Modifier.weight(1f)) {
-                    TitleMark(row.title, 16.sp, row.runner)
-                    Text(place, color = p.mute, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        } else {
-            // 列表还没到：先只写主机，「⋯」照常能用
-            Text(hostName, color = p.mute, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        }
-        when (talk) {
-            true -> BarButton(R.drawable.ic_terminal, stringResource(R.string.switch_to_terminal), onClick = onTalk)
-            false -> BarButton(R.drawable.ic_message_square, stringResource(R.string.switch_to_chat), onClick = onTalk)
-            null -> {}
-        }
-        if (onFiles != null) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links), onClick = onFiles)
-        val more = stringResource(R.string.more)
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onMenu).semantics { contentDescription = more },
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(R.drawable.ic_ellipsis_vertical, p.fg, size = 22.dp)
         }
     }
 }

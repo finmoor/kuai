@@ -160,8 +160,6 @@ pub struct QuotaWindow {
 pub struct QuotaBoard {
     /// 一个订阅一行，按预设的先后；没装、没登录的不列
     pub rows: Vec<QuotaRow>,
-    /// 各行里最高的一行写的数（顶栏的环画它）；没有行是 0
-    pub worst: u8,
     /// 多久以前读的（秒）：各行里最久的；刚读的是 0。这次没读到的行不算（它自己写着原因），都没读到时才算
     pub age: u64,
 }
@@ -174,9 +172,9 @@ pub struct QuotaRow {
     pub tool: Tool,
     /// 订阅（Max、Pro）；没报是空的
     pub plan: String,
-    /// 一行写的数是哪一档的（「本周」「5 小时」）、已用百分之多少
-    pub label: String,
-    pub used: u8,
+    /// 双圈：外圈是 5 小时那一档，内圈是本周，各用了百分之多少（[`quota::span_used`]）；没有那一档的空着
+    pub outer: Option<u8>,
+    pub inner: Option<u8>,
     /// 各档
     pub windows: Vec<QuotaSpan>,
     /// 最近一次没读到的原因；上面是之前读到的
@@ -191,6 +189,17 @@ pub struct QuotaSpan {
     pub used: u8,
     /// 什么时候重置（1970 年以来的秒数）；不知道是 0
     pub resets: u64,
+    /// 画成双圈里的哪一圈
+    pub ring: QuotaRing,
+}
+
+/// 一档画在双圈的哪一圈。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum QuotaRing {
+    Outer,
+    Inner,
+    /// 不在圈里：每天、每月的，另有不分模型的一档时只算某个模型的
+    Off,
 }
 
 /// 能接手的一个预设（会话菜单的「转交」）。
@@ -933,13 +942,14 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
             name: account.name.clone(),
             tool: Tool::of(account.program),
             plan: account.plan.clone(),
-            label: quota::headline_label(account),
-            used: quota::headline(account),
+            outer: quota::span_used(account, false),
+            inner: quota::span_used(account, true),
             windows: (account.windows.iter())
                 .map(|window| QuotaSpan {
                     label: quota::window_label(window),
                     used: window.used,
                     resets: window.resets.unwrap_or(0),
+                    ring: quota_ring(account, window),
                 })
                 .collect(),
             error: account.error.clone(),
@@ -952,9 +962,24 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
             .max()
     };
     QuotaBoard {
-        worst: rows.iter().map(|row| row.used).max().unwrap_or(0),
         age: age(true).or_else(|| age(false)).unwrap_or(0),
         rows,
+    }
+}
+
+/// 一档画在哪一圈：和 [`quota::span_used`] 算进去的是同一批。
+fn quota_ring(account: &quota::Account, window: &quota::Window) -> QuotaRing {
+    const WEEK: u32 = 7 * 1440;
+    let ring = |window: &quota::Window| match window.minutes {
+        WEEK => QuotaRing::Inner,
+        minutes if minutes < 1440 => QuotaRing::Outer,
+        _ => QuotaRing::Off,
+    };
+    let own = ring(window);
+    let plain = |other: &quota::Window| other.scope.is_empty() && ring(other) == own;
+    match window.scope.is_empty() || !account.windows.iter().any(plain) {
+        true => own,
+        false => QuotaRing::Off,
     }
 }
 
@@ -1120,7 +1145,7 @@ mod tests {
     }
 
     #[test]
-    fn 额度排成行_一行写本周的_环画最高的一行() {
+    fn 额度排成行_外圈五小时_内圈本周() {
         let window = |span: &str, scope: &str, used: u8, minutes: u32| quota::Window {
             span: span.into(),
             scope: scope.into(),
@@ -1155,18 +1180,25 @@ mod tests {
             ],
         };
         let board = quota_board(&got);
-        // 只算某个模型的那一档不当一行的数，详情里照列
+        // 只算某个模型的那一档不画进圈里，详情里照列
         let claude = &board.rows[0];
-        assert_eq!((claude.label.as_str(), claude.used), ("本周", 78));
-        assert_eq!(claude.windows.len(), 3);
+        assert_eq!((claude.outer, claude.inner), (Some(2), Some(78)));
+        let rings: Vec<QuotaRing> = claude.windows.iter().map(|one| one.ring).collect();
+        assert_eq!(rings, [QuotaRing::Outer, QuotaRing::Inner, QuotaRing::Off]);
         assert_eq!(claude.windows[2].label, "本周（Fable）");
         assert_eq!(claude.windows[0].resets, 1_800_000_000);
         assert_eq!(claude.tool, Tool::of(Program::CLAUDE));
-        // 没有每周一档的写短的那一档
+        // 没有每周一档的内圈空着
         let codex = &board.rows[1];
-        assert_eq!((codex.label.as_str(), codex.used), ("5 小时", 31));
+        assert_eq!((codex.outer, codex.inner), (Some(31), None));
         assert_eq!(codex.error, "登录已过期");
-        assert_eq!((board.worst, board.age), (78, 60));
+        assert_eq!(board.age, 60);
+        // 全是分模型的：都算
+        let mut split = got.clone();
+        split.accounts[0].windows.remove(1);
+        let split = &quota_board(&split).rows[0];
+        assert_eq!(split.windows[1].ring, QuotaRing::Inner);
+        assert_eq!(split.inner, Some(90));
         // 一家一直读不到：标题写的是别家的，不停在它上次读到的时候
         let mut late = got.clone();
         late.accounts[1].read = 100;
@@ -1175,7 +1207,7 @@ mod tests {
         assert_eq!(quota_board(&late).age, 900);
         // 没有订阅
         let none = quota_board(&quota::Quota::default());
-        assert!(none.rows.is_empty() && none.worst == 0 && none.age == 0);
+        assert!(none.rows.is_empty() && none.age == 0);
     }
 
     #[test]

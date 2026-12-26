@@ -55,6 +55,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.core.MdAlign
 import io.github.finmoor.kuai.core.MdBlock
@@ -71,14 +72,14 @@ fun mdBlocks(md: String): List<MdBlock> = synchronized(parsed) { parsed.getOrPut
 
 /** 对话里给的 Markdown 原文（回答、计划、步骤里的说明）。 */
 @Composable
-fun Markdown(md: String, color: Color = kuai.fg, size: TextUnit = 15.sp, modifier: Modifier = Modifier) {
+fun Markdown(md: String, color: Color = kuai.fg, size: TextUnit = 16.5.sp, modifier: Modifier = Modifier) {
     val blocks = remember(md) { mdBlocks(md) }
     Markdown(blocks, color, size, modifier)
 }
 
 /** 核心拆好的 Markdown（fr-mobile 的 md.rs）：段落、标题、列表、引用、代码块、分隔线、表格。整段可选中文字。 */
 @Composable
-fun Markdown(blocks: List<MdBlock>, color: Color = kuai.fg, size: TextUnit = 15.sp, modifier: Modifier = Modifier) {
+fun Markdown(blocks: List<MdBlock>, color: Color = kuai.fg, size: TextUnit = 16.5.sp, modifier: Modifier = Modifier) {
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val mark = LocalFindMark.current
@@ -93,16 +94,16 @@ fun Markdown(blocks: List<MdBlock>, color: Color = kuai.fg, size: TextUnit = 15.
 
 /** 对话列表里回答的一块，单独一项（见 Chat.kt 的 `Entry`）：这一块里可选中文字。 */
 @Composable
-fun SelectableBlock(block: MdBlock, modifier: Modifier = Modifier, size: TextUnit = 15.sp) {
+fun SelectableBlock(block: MdBlock, modifier: Modifier = Modifier, size: TextUnit = 16.5.sp) {
     SelectionContainer(modifier) { MdBlockView(block, size = size) }
 }
 
 /** 一块：段落、标题、列表项、引用、代码块、分隔线、表格、图片。 */
 @Composable
-fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) {
+fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 16.5.sp) {
     val p = kuai
     when (block.kind) {
-        MdKind.PARAGRAPH -> SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.6f)
+        MdKind.PARAGRAPH -> SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.7f)
         MdKind.HEADING -> {
             val scale = when (block.level.toInt()) {
                 1 -> 1.3f
@@ -123,10 +124,10 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) 
                 block.marker,
                 color = p.mute,
                 fontSize = size,
-                lineHeight = size * 1.6f,
+                lineHeight = size * 1.7f,
                 modifier = Modifier.widthIn(min = 18.dp).padding(end = 6.dp),
             )
-            SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.6f)
+            SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.7f)
         }
         // 左边的竖线画在文字底下，不用固有高度量两遍
         MdKind.QUOTE -> {
@@ -135,7 +136,7 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 15.sp) 
                 block.spans,
                 color = p.mute,
                 fontSize = size,
-                lineHeight = size * 1.6f,
+                lineHeight = size * 1.7f,
                 modifier = Modifier
                     .drawBehind {
                         drawRoundRect(line, size = Size(3.dp.toPx(), this.size.height), cornerRadius = CornerRadius(2.dp.toPx()))
@@ -252,17 +253,17 @@ fun CodeBox(code: String, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(p.surf)
+            .clip(RoundedCornerShape(16.dp))
+            .background(p.code)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
         val shown = marked(remember(code) { AnnotatedString(code.trimEnd()) })
         Text(
             shown.text,
             color = p.fg,
             fontSize = 12.5.sp,
-            lineHeight = 19.sp,
+            lineHeight = 20.sp,
             fontFamily = FontFamily.Monospace,
             softWrap = false,
             onTextLayout = shown.onLayout,
@@ -377,11 +378,12 @@ private fun annotated(list: List<MdSpan>, p: Palette): AnnotatedString = buildAn
             fontWeight = if (span.bold) FontWeight.SemiBold else null,
             fontStyle = if (span.italic) FontStyle.Italic else null,
             fontFamily = if (span.code) FontFamily.Monospace else null,
-            background = if (span.code) p.surf else Color.Unspecified,
+            fontSize = if (span.code) 0.88.em else TextUnit.Unspecified,
+            background = if (span.code) p.f1 else Color.Unspecified,
             textDecoration = if (span.strike) TextDecoration.LineThrough else null,
         )
         if (span.link.isNotEmpty()) {
-            withLink(LinkAnnotation.Url(span.link, TextLinkStyles(SpanStyle(color = p.accText)))) {
+            withLink(LinkAnnotation.Url(span.link, TextLinkStyles(SpanStyle(color = p.new, textDecoration = TextDecoration.Underline)))) {
                 withStyle(style) { append(span.text) }
             }
         } else {

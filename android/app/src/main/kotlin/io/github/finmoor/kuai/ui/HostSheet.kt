@@ -1,30 +1,21 @@
 package io.github.finmoor.kuai.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,30 +24,35 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostLoad
 import io.github.finmoor.kuai.core.HostSource
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
+import io.github.finmoor.kuai.core.LoadsListener
+import io.github.finmoor.kuai.front.InfoView
 import io.github.finmoor.kuai.front.RemoteLack
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.MutableStateFlow
 
-/** 切换主机：电脑在前，经它连接的列在下面，插件自动列出的一个来源（[sources]）一段；各台的状态、别的主机上有几个待查看
- * 和新回复。主机在电脑版中添加、移除。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 主机：最上面是当前这台的占用，点开看全部；别的一行一台，点了切换，点右边的占用图标、按住都是看那台。插件自动列出的
+ * 一个来源（[sources]）一段。主机在电脑版中添加、移除。 */
 @Composable
 fun HostSheet(
     core: Core,
@@ -67,115 +63,167 @@ fun HostSheet(
     onInfo: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val p = kuai
     val hub = hosts.firstOrNull { it.hub }
-    val others = hosts.filter { !it.hub && it.way.sourceId.isEmpty() }
+    val me = hosts.firstOrNull { it.id == current }
+    val others = hosts.filter { it != me && it.way.sourceId.isEmpty() }
+    val loads = rememberLoads(core, on = hub?.status is HostStatus.Connected && hosts.size > 1)
     var setting by remember { mutableStateOf<HostSource?>(null) }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = p.raised,
-        scrimColor = p.scrim,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(top = 10.dp, bottom = 2.dp)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .background(p.line, RoundedCornerShape(2.dp)),
-            )
-        },
-    ) {
-        Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp).verticalScroll(rememberScrollState())) {
+    val line = @Composable { host: HostView -> HostLine(host, hub, loads[host.id], onInfo = { onInfo(host.id) }) { onPick(host.id) } }
+    Sheet(onDismiss, stringResource(R.string.hosts), scroll = true) {
+        if (me != null) Current(core, me) { onInfo(me.id) }
+        if (me != null && hosts.size > 1) MenuSep()
+        others.forEach { line(it) }
+        sources.forEach { source ->
+            SourceHead(source, on = hub?.status is HostStatus.Connected) { setting = source }
+            hosts.filter { it != me && it.way.sourceId == source.id }.forEach { line(it) }
+        }
+        if (hub != null) {
             Text(
-                stringResource(R.string.hosts),
-                color = p.fg,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 6.dp),
+                stringResource(R.string.hosts_synced, hub.name),
+                color = kuai.mute,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.padding(start = EDGE, end = EDGE, top = 14.dp),
             )
-            if (hub != null) {
-                HostLine(hub, null, hub.id == current, onInfo = { onInfo(hub.id) }) { onPick(hub.id) }
-                if (others.isNotEmpty()) {
-                    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp)) { HeadText(stringResource(R.string.via_hub, hub.name)) }
-                }
-            }
-            others.forEach { host ->
-                HostLine(host, hub, host.id == current, onInfo = { onInfo(host.id) }) { onPick(host.id) }
-            }
-            sources.forEach { source ->
-                SourceLine(source, on = hub?.status is HostStatus.Connected) { setting = source }
-                hosts.filter { it.way.sourceId == source.id }.forEach { host ->
-                    HostLine(host, hub, host.id == current, onInfo = { onInfo(host.id) }) { onPick(host.id) }
-                }
-            }
-            if (hub != null) {
-                Text(
-                    stringResource(R.string.hosts_synced, hub.name),
-                    color = p.mute,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp),
-                )
-            }
         }
     }
     // 来源、插件都在电脑上
     setting?.let { source -> if (hub != null) SourceSettings(core, hub.id, source.id) { setting = null } }
 }
 
+/** 各台主机的占用：弹层开着、App 在前台时读着。 */
 @Composable
-private fun HeadText(text: String, modifier: Modifier = Modifier) {
-    Text(text, color = kuai.mute, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier)
+private fun rememberLoads(core: Core, on: Boolean): Map<String, InfoView> {
+    val feed = remember { MutableStateFlow<Map<String, InfoView>>(emptyMap()) }
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(core, on) {
+        if (!on) return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val watch = core.watchHosts(object : LoadsListener {
+                override fun changed(loads: List<HostLoad>) {
+                    feed.value = loads.associate { it.id to it.info }
+                }
+            })
+            try {
+                awaitCancellation()
+            } finally {
+                watch.stop()
+            }
+        }
+    }
+    return feed.collectAsState().value
+}
+
+/** 当前这台：名称、系统，各项占用一项一行；点了看全部。没连着的写状态。 */
+@Composable
+private fun Current(core: Core, host: HostView, onClick: () -> Unit) {
+    val p = kuai
+    val connected = host.status is HostStatus.Connected
+    var system by remember(host.id) { mutableStateOf(false) }
+    LaunchedEffect(host.id, connected) { system = connected && "system" in call { core.hostExtras(host.id) }.getOrDefault(emptyList()) }
+    val feed = rememberLoad(host.id, on = system) { core.watchHost(host.id, host.name, it) }
+    val info by feed.info.collectAsState()
+    val (said, bad) = hostState(host)
+    Column(Modifier.fillMaxWidth().rowTap(onClick = onClick).padding(start = EDGE, end = EDGE, top = 6.dp, bottom = 12.dp)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 34.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(host.name, color = p.fg, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(
+                if (connected) info?.brief.orEmpty() else said,
+                color = if (bad) p.bad else p.mute,
+                fontSize = 13.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.atMost(0.62f),
+            )
+            Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
+        }
+        // 还没读到的先占着地方，不然弹层会跳一下
+        if (system) {
+            val names = listOf("CPU", stringResource(R.string.memory), stringResource(R.string.disk)) + if (info?.gpus.isNullOrEmpty()) emptyList() else listOf(stringResource(R.string.gpu))
+            val measurer = rememberTextMeasurer()
+            val style = LocalTextStyle.current.copy(fontSize = 15.sp)
+            // 名称一列按最长的那个：英文、大字号也对得齐
+            val density = LocalDensity.current
+            fun widest(texts: List<String>, style: TextStyle) = with(density) { texts.maxOf { measurer.measure(it, style, maxLines = 1).size.width }.toDp() + 1.dp }
+            val wide = widest(names, style)
+            val sizes = listOf(info?.load?.joinToString(" ").orEmpty(), info?.mem?.pair.orEmpty(), info?.disk?.pair.orEmpty())
+            val last = widest(sizes, style.copy(fontSize = 13.5.sp, fontFeatureSettings = "tnum")).coerceIn(76.dp, 140.dp)
+            LoadLine("CPU", info?.cpu, false, sizes[0], wide, last)
+            LoadLine(stringResource(R.string.memory), info?.mem?.percent, info?.mem?.high == true, sizes[1], wide, last)
+            LoadLine(stringResource(R.string.disk), info?.disk?.percent, info?.disk?.high == true, sizes[2], wide, last)
+            info?.gpus?.firstOrNull()?.let { LoadLine(stringResource(R.string.gpu), it.percent, false, it.temp, wide, last) }
+        }
+    }
+}
+
+/** 一项占用：名称、横条、百分比、用了多少。 */
+@Composable
+private fun LoadLine(name: String, part: UInt?, high: Boolean, size: String, wide: Dp, last: Dp) {
+    val p = kuai
+    val digits = TextStyle(fontFeatureSettings = "tnum")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 32.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(name, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 1, modifier = Modifier.width(wide))
+        UsedBar(part?.toInt(), if (high) p.wait else p.fg.copy(alpha = 0.74f), Modifier.weight(1f))
+        Text(
+            if (part == null) "—" else "$part%",
+            color = if (high) p.wait else p.fg,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            style = digits,
+            modifier = Modifier.widthIn(min = 40.dp),
+        )
+        Text(
+            size,
+            color = p.mute,
+            fontSize = 13.5.sp,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = digits,
+            modifier = Modifier.width(last),
+        )
+    }
 }
 
 /** 自动列出的一段的标题，右边是来源的设置；没列成、一台也没有的下面写一句。 */
 @Composable
-private fun SourceLine(source: HostSource, on: Boolean, onSettings: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HeadText(source.name, Modifier.weight(1f, fill = false))
-            Text(
-                stringResource(R.string.auto_listed),
-                color = p.mute,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                modifier = Modifier.background(p.high, RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 1.dp),
-            )
-        }
-        HeadButton(R.drawable.ic_settings, stringResource(R.string.source_settings), on = on, size = 44.dp, onClick = onSettings)
+private fun SourceHead(source: HostSource, on: Boolean, onSettings: () -> Unit) {
+    SectionLabel(source.name, stringResource(R.string.auto_listed)) {
+        RoundButton(R.drawable.ic_settings, stringResource(R.string.source_settings), Modifier.offset(x = 9.dp), Round.BARE, 36.dp, 18.dp, enabled = on, onClick = onSettings)
     }
-    if (source.note.isNotEmpty()) {
-        Text(source.note, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
-    }
+    if (source.note.isNotEmpty()) Lead(source.note)
 }
 
-/** 状态点的颜色、状态的字、是不是出错了。缺插件的写缺哪个，来源说没开着的写「离线」。 */
+/** 状态的字、是不是出错了。缺插件的写缺哪个，来源说没开着的写「离线」。 */
 @Composable
-fun hostState(host: HostView): Triple<Color, String, Boolean> {
-    val p = kuai
+fun hostState(host: HostView): Pair<String, Boolean> {
     val status = host.status
     val still = status is HostStatus.Idle || status is HostStatus.Failed
     // 缺插件的隔一阵自己再试一次，那一下不闪成「正在连接」
     if ((still || status is HostStatus.Connecting) && host.way.missing.isNotEmpty()) {
-        return Triple(p.red, stringResource(R.string.need_plugin, host.way.missing), true)
+        return stringResource(R.string.need_plugin, host.way.missing) to true
     }
     // 在连的、连上了的照实写：来源的消息可能晚一步
-    if (still && host.off) return Triple(p.dim, stringResource(R.string.offline), false)
+    if (still && host.off) return stringResource(R.string.offline) to false
     return when (status) {
-        is HostStatus.Connected -> Triple(p.green, stringResource(R.string.host_connected), false)
-        is HostStatus.Failed -> Triple(p.red, stringResource(R.string.host_unreachable), true)
-        is HostStatus.KeyChanged -> Triple(p.red, stringResource(R.string.host_key_changed), true)
-        is HostStatus.Revoked -> Triple(p.red, stringResource(R.string.host_revoked), true)
-        is HostStatus.Disabled -> Triple(p.dim, stringResource(R.string.host_disabled), false)
-        is HostStatus.Idle -> Triple(p.dim, stringResource(R.string.not_connected), false)
-        is HostStatus.Unavailable -> Triple(p.dim, stringResource(R.string.host_unavailable), false)
-        is HostStatus.Connecting -> Triple(p.dim, stringResource(R.string.host_connecting), false)
+        is HostStatus.Connected -> stringResource(R.string.host_connected) to false
+        is HostStatus.Failed -> stringResource(R.string.host_unreachable) to true
+        is HostStatus.KeyChanged -> stringResource(R.string.host_key_changed) to true
+        is HostStatus.Revoked -> stringResource(R.string.host_revoked) to true
+        is HostStatus.Disabled -> stringResource(R.string.host_disabled) to false
+        is HostStatus.Idle -> stringResource(R.string.not_connected) to false
+        is HostStatus.Unavailable -> stringResource(R.string.host_unavailable) to false
+        is HostStatus.Connecting -> stringResource(R.string.host_connecting) to false
     }
 }
 
@@ -221,68 +269,38 @@ internal fun HostIcon(host: HostView, tint: Color, size: Dp) {
     }
 }
 
-/** 一行主机。`hub` 是电脑（经它连接的主机才给）：它连不上、这台没开着时淡一些。 */
+/** 一行主机：名称、后面一个点（要处理的琥珀，有新回复的蓝），右边是它的占用；没连着的画为什么。`hub` 是电脑。 */
 @Composable
-private fun HostLine(host: HostView, hub: HostView?, on: Boolean, onInfo: () -> Unit, onClick: () -> Unit) {
+private fun HostLine(host: HostView, hub: HostView?, load: InfoView?, onInfo: () -> Unit, onClick: () -> Unit) {
     val p = kuai
     val status = host.status
-    val (dot, words, bad) = hostState(host)
-    val waiting = stringResource(R.string.waiting_count, host.waiting.toInt())
-    val unread = pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt())
-    // 电脑连着时写线路：直连还是经跳板机
-    val route = (status as? HostStatus.Connected)?.takeIf { host.hub }?.let {
-        stringResource(if (it.jump) R.string.route_via_jump else R.string.route_direct)
-    }
-    val sub = buildAnnotatedString {
-        withStyle(SpanStyle(color = if (bad) p.red else p.mute)) { append(if (route != null) "$words · $route" else words) }
-        if (!on && status is HostStatus.Connected) {
-            // 要处理的、新回复各写几个
-            for ((n, text, color) in listOf(Triple(host.waiting, waiting, p.waitText), Triple(host.unread, unread, p.accText))) {
-                if (n == 0u) continue
-                withStyle(SpanStyle(color = p.mute)) { append(" · ") }
-                withStyle(SpanStyle(color = color)) { append(text) }
-            }
-        }
-    }
+    val (words, bad) = hostState(host)
     val live = status is HostStatus.Connected || status is HostStatus.Connecting
-    val cut = hub != null && (status is HostStatus.Unavailable || (host.off && !live))
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 62.dp)
-            .background(if (on) p.sel else p.raised)
-            .clickable(onClick = onClick)
-            .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    val cut = !host.hub && hub != null && !live
+    RowItem(
+        host.name,
+        off = cut || bad,
+        onLong = onInfo,
+        onClick = onClick,
+        beside = when {
+            host.waiting > 0u -> ({ Dot(p.wait, stringResource(R.string.waiting_count, host.waiting.toInt()), modifier = Modifier.padding(start = 10.dp)) })
+            host.unread > 0u -> ({
+                Dot(p.new, pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt()), modifier = Modifier.padding(start = 10.dp))
+            })
+            else -> null
+        },
     ) {
-        Box(Modifier.size(34.dp).alpha(if (cut) 0.55f else 1f)) {
-            Box(
-                Modifier.size(34.dp).background(p.high, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                HostIcon(host, p.mute, 20.dp)
+        // 连不上、停用的只看图标；要人处理的（缺插件、主机密钥变了）写出来
+        if (bad && (status !is HostStatus.Failed || host.way.missing.isNotEmpty())) Tail(words, p.bad)
+        val label = stringResource(R.string.host_info) + " · " + words
+        Box(Modifier.offset(x = 9.dp).tap(label, onClick = onInfo).size(36.dp, 44.dp), contentAlignment = Alignment.Center) {
+            when {
+                status is HostStatus.Connecting && host.way.missing.isEmpty() -> Sticks(20.dp)
+                load != null && live -> LoadBars(load.cpu?.toInt(), load.mem.percent?.toInt(), load.disk?.percent?.toInt(), load.mem.high, load.disk?.high == true)
+                bad -> Ico(R.drawable.ic_cloud_off, p.bad, 18.dp)
+                !live -> Ico(R.drawable.ic_power, p.dim, 18.dp)
+                else -> Ico(R.drawable.ic_info, p.dim, 18.dp)
             }
-            Box(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(3.dp, 3.dp)
-                    .size(11.dp)
-                    .background(dot, CircleShape)
-                    .border(2.dp, if (on) p.sel else p.raised, CircleShape),
-            )
-        }
-        Column(Modifier.weight(1f).alpha(if (cut) 0.55f else 1f)) {
-            Text(host.name, color = p.fg, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (on) Ico(R.drawable.ic_check, p.accText, size = 20.dp)
-        val info = stringResource(R.string.host_info)
-        Box(
-            Modifier.size(44.dp).clip(CircleShape).clickable(onClick = onInfo).semantics { contentDescription = info },
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(R.drawable.ic_info, p.mute, size = 20.dp)
         }
     }
 }

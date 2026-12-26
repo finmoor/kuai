@@ -4,5 +4,5 @@
     <style name="Theme.Kuai" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window</item>
     </style>
-    <color name="window">#F1F2F5</color>
+    <color name="window">#FBFAF8</color>
 </resources>

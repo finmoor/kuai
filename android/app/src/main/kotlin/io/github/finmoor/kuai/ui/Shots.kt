@@ -106,7 +106,7 @@ internal fun ShotStrip(images: List<ImageRef>, hidden: Int) {
                     .height(HEIGHT)
                     .width(56.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(p.surf)
+                    .background(well)
                     .clickable { nav?.push(FilePage.Shot(shots, images, hidden - 1)) },
                 contentAlignment = Alignment.Center,
             ) { Text("+$hidden", color = p.mute, fontSize = 14.sp) }
@@ -141,7 +141,7 @@ private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: M
         modifier
             .then(size)
             .clip(RoundedCornerShape(12.dp))
-            .background(p.surf)
+            .background(well)
             .border(1.dp, p.line, RoundedCornerShape(12.dp))
             .clickable(enabled = failed || shown != null) {
                 if (shown == null) {
@@ -166,7 +166,7 @@ private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: M
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
-            else -> Spinner(18.dp)
+            else -> Sticks(20.dp)
         }
     }
 }

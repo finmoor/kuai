@@ -7,17 +7,14 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -35,12 +32,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -55,49 +50,25 @@ private fun shown(release: Updater.Release?, phase: Phase, skipped: String?): Up
     else -> release
 }
 
-/**
- * 首页顶栏齿轮左边的小牌（同电脑版标题栏）：新版本、正在下载、下好了（在 WLAN 下自动下的）、更新失败。已是最新、
- * 跳过了这一版时不显示。点击看更新说明。
- */
+/** 首页最上面的一行：有新版本、正在下载、下好了、更新失败；点了看更新说明。 */
 @Composable
-fun UpdatePill(updater: Updater, onClick: () -> Unit) {
+internal fun UpdateLine(updater: Updater, onClick: () -> Unit) {
     val p = kuai
     val release by updater.release.collectAsState()
     val phase by updater.phase.collectAsState()
     val skipped by updater.skipped.collectAsState()
     val r = shown(release, phase, skipped) ?: return
     val now = phase
-    val ready = now == Phase.Ready || now == Phase.Installing
     val failed = now is Phase.Failed
     val (icon, text) = when {
         now is Phase.Downloading -> R.drawable.ic_download to stringResource(R.string.update_downloading, percent(now))
-        ready -> R.drawable.ic_circle_arrow_up to stringResource(R.string.update_install_now)
+        now == Phase.Ready || now == Phase.Installing -> R.drawable.ic_circle_arrow_up to stringResource(R.string.update_downloaded, r.version)
         failed -> R.drawable.ic_triangle_alert to stringResource(R.string.update_failed)
         else -> R.drawable.ic_circle_arrow_up to stringResource(R.string.update_new, r.version)
     }
-    val color = when {
-        ready -> p.onAcc
-        failed -> p.red
-        else -> p.accText
-    }
-    val fill = when {
-        ready -> Brush.verticalGradient(listOf(p.accHigh, p.accFill))
-        failed -> Brush.verticalGradient(listOf(p.red.copy(alpha = 0.14f), p.red.copy(alpha = 0.14f)))
-        else -> Brush.verticalGradient(listOf(p.tonal, p.tonal))
-    }
-    Row(
-        Modifier
-            .padding(end = 2.dp)
-            .height(36.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(fill)
-            .clickable(onClick = onClick)
-            .padding(start = 10.dp, end = 13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Ico(icon, color, size = 17.dp)
-        Text(text, color = color, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    RowItem(text, Modifier.wide(), lead = { Ico(icon, if (failed) p.bad else p.mute, 20.dp) }, onClick = onClick) {
+        if (now == Phase.Ready || now == Phase.Installing) Tail(stringResource(R.string.update_install_now), p.fg)
+        Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
     }
 }
 
@@ -147,38 +118,26 @@ fun UpdateSheet(updater: Updater, onDismiss: () -> Unit) {
         val now = phase
         when {
             asking -> {
-                Text(
-                    stringResource(R.string.update_perm_title),
-                    color = p.fg,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp),
-                )
-                Text(
-                    stringResource(R.string.update_perm_body),
-                    color = p.mute,
-                    fontSize = 14.5.sp,
-                    lineHeight = 23.sp,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
-                )
-                Actions {
-                    SheetButton(stringResource(R.string.cancel), Kind.PLAIN) { asking = false }
-                    SheetButton(stringResource(R.string.update_perm_go), Kind.PRIMARY) {
+                Head(stringResource(R.string.update_perm_title), "")
+                SheetText(stringResource(R.string.update_perm_body))
+                Btns {
+                    Btn(stringResource(R.string.cancel), Modifier.weight(1f)) { asking = false }
+                    Btn(stringResource(R.string.update_perm_go), Modifier.weight(1f), Kind.MAIN) {
                         updater.allowInstalls(context)
                         onDismiss()
                     }
                 }
             }
             now is Phase.Downloading -> {
-                Head(R.drawable.ic_download, null, stringResource(R.string.update_downloading_version, r.version), "github.com")
+                Head(stringResource(R.string.update_downloading_version, r.version), "github.com")
                 Progress(now.done, now.total)
-                Actions { SheetButton(stringResource(R.string.cancel), Kind.PLAIN) { updater.cancel() } }
+                Btns { Btn(stringResource(R.string.cancel), Modifier.weight(1f)) { updater.cancel() } }
             }
             now is Phase.Failed -> {
-                Head(R.drawable.ic_triangle_alert, p.red, stringResource(R.string.update_failed), now.reason)
-                Actions {
-                    if (skip != null) SheetButton(skip.first, Kind.GHOST, onClick = skip.second)
-                    SheetButton(stringResource(R.string.update_retry), Kind.PRIMARY, onClick = go)
+                Head(stringResource(R.string.update_failed), now.reason, bad = true)
+                Btns {
+                    if (skip != null) Btn(skip.first, Modifier.weight(1f), onClick = skip.second)
+                    Btn(stringResource(R.string.update_retry), Modifier.weight(1f), Kind.MAIN, onClick = go)
                 }
             }
             else -> {
@@ -192,20 +151,16 @@ fun UpdateSheet(updater: Updater, onDismiss: () -> Unit) {
                         if (skip == null) stringResource(R.string.update_skipped_mark) else null,
                     ).joinToString(" · ")
                 }
-                Head(
-                    if (ready) R.drawable.ic_shield_check else R.drawable.ic_circle_arrow_up,
-                    if (ready) p.green else null,
-                    "Kuai ${r.version}",
-                    meta,
-                )
+                Head("Kuai ${r.version}", meta)
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
                     Notes(r) { openUrl(context, r.page) }
                 }
-                Actions {
-                    if (skip != null) SheetButton(skip.first, Kind.GHOST, onClick = skip.second)
-                    SheetButton(
+                Btns {
+                    if (skip != null) Btn(skip.first, Modifier.weight(1f), onClick = skip.second)
+                    Btn(
                         stringResource(if (ready) R.string.update_install else R.string.update_now),
-                        Kind.PRIMARY,
+                        Modifier.weight(1f),
+                        Kind.MAIN,
                         busy = now == Phase.Installing,
                         onClick = go,
                     )
@@ -226,28 +181,13 @@ internal fun openUrl(context: Context, url: String) {
     }
 }
 
-/** 弹层顶上：图标（[tint] 是它的颜色，空的用主色）、标题、一行小字。 */
+/** 弹层顶上：标题、一行小字。 */
 @Composable
-private fun Head(icon: Int, tint: Color?, title: String, meta: String) {
+private fun Head(title: String, meta: String, bad: Boolean = false) {
     val p = kuai
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(tint?.copy(alpha = 0.14f) ?: p.tonal),
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(icon, tint ?: p.accText, size = 22.dp)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(title, color = p.fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-            if (meta.isNotEmpty()) Text(meta, color = p.mute, fontSize = 13.5.sp, modifier = Modifier.padding(top = 1.dp))
-        }
+    Column(Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, bottom = 8.dp)) {
+        Text(title, color = p.fg, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
+        if (meta.isNotEmpty()) Text(meta, color = if (bad) p.bad else p.mute, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
@@ -257,114 +197,44 @@ private fun Notes(release: Updater.Release, onPage: () -> Unit) {
     val p = kuai
     var more by remember(release.version) { mutableStateOf(release.phone.isEmpty()) }
     if (release.phone.isNotEmpty()) {
-        Text(
-            stringResource(R.string.update_phone),
-            color = p.mute,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-        )
+        SectionLabel(stringResource(R.string.update_phone), first = true)
         Bullets(release.phone)
     }
     if (release.other.isNotEmpty()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable { more = !more }
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                stringResource(R.string.update_others, release.other.size),
-                color = p.mute,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Ico(if (more) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, p.mute, size = 16.dp)
+        SectionLabel(stringResource(R.string.update_others, release.other.size), first = release.phone.isEmpty(), onClick = { more = !more }) {
+            Ico(if (more) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, p.dim, size = 16.dp)
         }
         if (more) Bullets(release.other)
     }
     Row(
         Modifier
-            .padding(start = 10.dp, top = 4.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onPage)
-            .padding(horizontal = 6.dp, vertical = 8.dp),
+            .padding(start = EDGE - 6.dp, top = 6.dp)
+            .tap(shape = RoundedCornerShape(12.dp), onClick = onPage)
+            .padding(horizontal = 6.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Text(stringResource(R.string.update_full_notes), color = p.accText, fontSize = 14.sp)
-        Ico(R.drawable.ic_external_link, p.accText, size = 15.dp)
+        Text(stringResource(R.string.update_full_notes), color = p.fg, fontSize = 15.sp, textDecoration = TextDecoration.Underline)
+        Ico(R.drawable.ic_external_link, p.mute, size = 16.dp)
     }
 }
 
 @Composable
 private fun Bullets(lines: List<String>) {
     val p = kuai
-    Column(Modifier.padding(start = 20.dp, end = 16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    Column(Modifier.padding(horizontal = EDGE), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         lines.forEach { line ->
             Row {
-                // 对齐第一行文字的中线（行高 23）
+                // 对齐第一行文字的中线（行高 24）
                 Box(
                     Modifier
-                        .padding(top = 9.dp)
+                        .padding(top = 10.dp)
                         .size(5.dp)
-                        .background(p.accText, CircleShape),
+                        .background(p.dim, CircleShape),
                 )
-                Spacer(Modifier.size(9.dp))
-                Text(line, color = p.fg, fontSize = 14.5.sp, lineHeight = 23.sp)
+                Spacer(Modifier.size(11.dp))
+                Text(line, color = p.fg, fontSize = 15.5.sp, lineHeight = 24.sp)
             }
-        }
-    }
-}
-
-private enum class Kind { GHOST, PLAIN, PRIMARY }
-
-/** 弹层底下一排按钮，平分一行。 */
-@Composable
-private fun Actions(content: @Composable RowScope.() -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        content = content,
-    )
-}
-
-@Composable
-private fun RowScope.SheetButton(text: String, kind: Kind, busy: Boolean = false, onClick: () -> Unit) {
-    val p = kuai
-    val shape = RoundedCornerShape(14.dp)
-    Box(
-        Modifier
-            .weight(1f)
-            .height(46.dp)
-            .then(if (kind == Kind.PRIMARY) Modifier.shadow(6.dp, shape, ambientColor = p.accGlow, spotColor = p.accGlow) else Modifier)
-            .clip(shape)
-            .background(
-                when (kind) {
-                    Kind.PRIMARY -> Brush.verticalGradient(listOf(p.accHigh, p.accFill))
-                    Kind.PLAIN -> Brush.verticalGradient(listOf(p.high, p.high))
-                    Kind.GHOST -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
-                },
-            )
-            .clickable(enabled = !busy, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (busy) {
-            Spinner(18.dp)
-        } else {
-            Text(
-                text,
-                color = when (kind) {
-                    Kind.PRIMARY -> p.onAcc
-                    Kind.PLAIN -> p.fg
-                    Kind.GHOST -> p.mute
-                },
-                fontSize = 15.sp,
-                fontWeight = if (kind == Kind.GHOST) FontWeight.Medium else FontWeight.SemiBold,
-                maxLines = 1,
-            )
         }
     }
 }
@@ -377,23 +247,17 @@ private fun Progress(done: Long, total: Long) {
     val shown by animateFloatAsState(fraction, spring(stiffness = Spring.StiffnessMediumLow), label = "progress")
     Box(
         Modifier
-            .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp)
+            .padding(start = EDGE, end = EDGE, top = 10.dp, bottom = 10.dp)
             .fillMaxWidth()
-            .height(6.dp)
+            .height(5.dp)
             .clip(CircleShape)
-            .background(p.high),
+            .background(p.fg.copy(alpha = 0.14f)),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth(shown)
-                .fillMaxHeight()
-                .clip(CircleShape)
-                .background(Brush.horizontalGradient(listOf(p.accFill, p.accHigh))),
-        )
+        Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(p.fg, CircleShape))
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Text("${megabytes(done)} / ${megabytes(total)}", color = p.mute, fontSize = 13.sp, modifier = Modifier.weight(1f))
-        Text("${(fraction * 100).toInt()}%", color = p.mute, fontSize = 13.sp)
+    Row(Modifier.fillMaxWidth().padding(horizontal = EDGE)) {
+        Text("${megabytes(done)} / ${megabytes(total)}", color = p.mute, fontSize = 14.sp, modifier = Modifier.weight(1f))
+        Text("${(fraction * 100).toInt()}%", color = p.mute, fontSize = 14.sp)
     }
 }
 
@@ -410,46 +274,34 @@ fun UpdateCheckRow(updater: Updater, onRelease: () -> Unit) {
     val skipped by updater.skipped.collectAsState()
     val r = release
     val now = phase
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .clickable { if (r != null) onRelease() else updater.check() }
-            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val c = check
+    val failed = (c as? Updater.Check.Failed)?.takeIf { r == null }
+    RowItem(
+        stringResource(R.string.update_check),
+        sub = failed?.reason.orEmpty(),
+        subLines = 3,
+        onClick = { if (r != null) onRelease() else updater.check() },
     ) {
-        val failed = (check as? Updater.Check.Failed)?.takeIf { r == null }
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.update_check), color = p.fg, fontSize = 15.5.sp)
-            if (failed != null) Text(failed.reason, color = p.mute, fontSize = 12.5.sp, modifier = Modifier.padding(top = 2.dp))
-        }
-        val c = check
         when {
             c is Updater.Check.Running && r == null -> {
-                Spinner(14.dp)
-                Text(stringResource(R.string.update_checking), color = p.mute, fontSize = 14.5.sp)
+                Tail(stringResource(R.string.update_checking))
+                Sticks(18.dp)
             }
             r != null -> {
                 val (text, color) = when {
                     now is Phase.Downloading -> stringResource(R.string.update_downloading, percent(now)) to p.mute
-                    now == Phase.Ready || now == Phase.Installing -> stringResource(R.string.update_downloaded, r.version) to p.accText
-                    now is Phase.Failed -> stringResource(R.string.update_failed) to p.red
+                    now == Phase.Ready || now == Phase.Installing -> stringResource(R.string.update_downloaded, r.version) to p.fg
+                    now is Phase.Failed -> stringResource(R.string.update_failed) to p.bad
                     else -> listOfNotNull(
                         stringResource(R.string.update_new, r.version),
                         if (r.version == skipped) stringResource(R.string.update_skipped_mark) else null,
-                    ).joinToString(" · ") to p.accText
+                    ).joinToString(" · ") to p.fg
                 }
-                Text(text, color = color, fontSize = 14.5.sp, maxLines = 1)
-                Ico(R.drawable.ic_chevron_right, p.mute, size = 18.dp)
+                Tail(text, color)
+                Ico(R.drawable.ic_chevron_right, p.dim, size = 16.dp)
             }
-            failed != null -> Text(stringResource(R.string.update_check_failed), color = p.red, fontSize = 14.5.sp)
-            c is Updater.Check.Done -> Text(
-                stringResource(R.string.update_latest_at, whenText((c.at / 1000).toULong())),
-                color = p.mute,
-                fontSize = 14.5.sp,
-                maxLines = 1,
-            )
+            failed != null -> Tail(stringResource(R.string.update_check_failed), p.bad)
+            c is Updater.Check.Done -> Tail(stringResource(R.string.update_latest_at, whenText((c.at / 1000).toULong())))
         }
     }
 }

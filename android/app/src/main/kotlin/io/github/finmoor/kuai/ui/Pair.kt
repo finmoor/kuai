@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,14 +49,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -77,12 +74,12 @@ import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.PairListener
 import io.github.finmoor.kuai.core.PairPlan
 import io.github.finmoor.kuai.core.PairStep
+import java.io.File
+import java.util.concurrent.Executors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.util.concurrent.Executors
 
 /** 添加主机走到哪一屏。 */
 private sealed interface Stage {
@@ -233,7 +230,8 @@ private fun ScanScreen(onClose: () -> Unit, onText: (String) -> Unit) {
     }
     LaunchedEffect(Unit) { if (!granted) ask.launch(Manifest.permission.CAMERA) }
     Column(Modifier.fillMaxSize().background(if (granted) androidx.compose.ui.graphics.Color.Black else p.bg).statusBarsPadding()) {
-        TopBar(stringResource(R.string.scan_title), R.drawable.ic_x, onClose, light = granted)
+        // 相机画面上一律是深色的样子
+        CompositionLocalProvider(LocalPalette provides if (granted) DarkPalette else p) { TopBar(stringResource(R.string.scan_title), onClose, close = true) }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
                 granted -> {
@@ -262,13 +260,14 @@ private fun ScanScreen(onClose: () -> Unit, onText: (String) -> Unit) {
                 stringResource(R.string.scan_hint),
                 color = if (granted) androidx.compose.ui.graphics.Color.White else p.mute,
                 fontSize = 14.5.sp,
+                lineHeight = 23.sp,
                 textAlign = TextAlign.Center,
             )
             // 调试版：模拟器没有能对准屏幕的相机，从 adb 推进外部目录的 pair.png（截图）或 pair.txt 读
             if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
                 Text(
                     "pair.png / pair.txt",
-                    color = p.accText,
+                    color = p.dim,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(top = 14.dp).clickable {
                         readDebug(context)?.let(onText)
@@ -350,124 +349,46 @@ private fun Camera(onText: (String) -> Unit) {
 
 // ---------- 核对、添加、结果 ----------
 
-@Composable
-private fun TopBar(title: String, icon: Int, onClick: () -> Unit, light: Boolean = false) {
-    val p = kuai
-    val fg = if (light) androidx.compose.ui.graphics.Color.White else p.fg
-    val close = stringResource(R.string.close)
-    Row(
-        Modifier.fillMaxWidth().height(56.dp).padding(start = 4.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            Modifier.size(48.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = close },
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(icon, fg)
-        }
-        Text(title, color = fg, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun Section(text: String) {
-    Text(
-        text,
-        color = kuai.mute,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.Medium,
-        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-private fun HostRow(icon: Int, name: String, sub: String, mono: Boolean = false) {
-    val p = kuai
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(Modifier.size(36.dp).background(p.high, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-            Ico(icon, p.mute, size = 20.dp)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(name, color = p.fg, fontSize = 16.sp)
-            Text(sub, color = p.mute, fontSize = 13.sp, fontFamily = if (mono) FontFamily.Monospace else null)
-        }
-    }
-}
-
 /** 电脑一行（账户、线路），经它连接的主机各一行。 */
 @Composable
 private fun HostList(plan: PairPlan, hosts: List<String>) {
     val route = plan.jump?.let { stringResource(R.string.route_or_jump, it.name) } ?: stringResource(R.string.route_direct)
-    HostRow(R.drawable.ic_monitor, plan.hub.name, "${plan.hub.account} · $route", mono = true)
+    RowItem(plan.hub.name, sub = "${plan.hub.account} · $route", icon = R.drawable.ic_monitor)
     val via = stringResource(R.string.route_hub, plan.hub.name)
-    hosts.forEach { HostRow(R.drawable.ic_server, it, via) }
-}
-
-@Composable
-private fun Card(content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .padding(horizontal = 16.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(kuai.surf),
-    ) { content() }
-}
-
-@Composable
-private fun MainButton(text: String, primary: Boolean = true, onClick: () -> Unit) {
-    val p = kuai
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (primary) Brush.verticalGradient(listOf(p.accHigh, p.accFill)) else SolidColor(p.surf))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-    }
+    hosts.forEach { RowItem(it, sub = via, icon = R.drawable.ic_server) }
 }
 
 @Composable
 private fun ConfirmScreen(plan: PairPlan, name: String, onName: (String) -> Unit, onBack: () -> Unit, onGo: () -> Unit) {
     val p = kuai
     Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        TopBar(stringResource(R.string.add_host), R.drawable.ic_arrow_left, onBack)
+        TopBar(stringResource(R.string.add_host), onBack)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Section(stringResource(R.string.hosts_to_access))
-            Card { HostList(plan, plan.hosts) }
-            Section(stringResource(R.string.phone_name))
+            SectionLabel(stringResource(R.string.hosts_to_access), first = true)
+            HostList(plan, plan.hosts)
+            SectionLabel(stringResource(R.string.phone_name))
             BasicTextField(
                 value = name,
                 onValueChange = { onName(it.take(40)) },
                 singleLine = true,
                 textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
-                cursorBrush = SolidColor(p.accText),
+                cursorBrush = SolidColor(p.fg),
                 modifier = Modifier
-                    .padding(horizontal = 16.dp)
+                    .padding(horizontal = EDGE)
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(p.surf)
+                    .field()
                     .padding(horizontal = 16.dp, vertical = 15.dp),
             )
             Row(
-                Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.padding(start = EDGE, end = EDGE, top = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                Ico(R.drawable.ic_shield_alert, p.mute, size = 16.dp)
-                Text(stringResource(R.string.hub_key_checked, plan.hub.name), color = p.mute, fontSize = 13.sp)
+                Ico(R.drawable.ic_shield_check, p.mute, size = 17.dp, modifier = Modifier.padding(top = 2.dp))
+                Text(stringResource(R.string.hub_key_checked, plan.hub.name), color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp)
             }
         }
-        Box(Modifier.navigationBarsPadding().padding(16.dp)) {
-            MainButton(stringResource(R.string.add), onClick = onGo)
+        Box(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
+            Btn(stringResource(R.string.add), kind = Kind.MAIN, wide = true, onClick = onGo)
         }
     }
 }
@@ -486,9 +407,10 @@ private fun RunScreen(plan: PairPlan, progress: Progress, onCancel: () -> Unit) 
         Text(
             stringResource(R.string.pair_running),
             color = p.fg,
-            fontSize = 18.sp,
+            fontSize = 24.sp,
+            lineHeight = 34.sp,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp),
+            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 11.dp, bottom = 11.dp),
         )
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             // 等电脑上允许：显示确认码
@@ -497,12 +419,12 @@ private fun RunScreen(plan: PairPlan, progress: Progress, onCancel: () -> Unit) 
                     Modifier.fillMaxWidth().padding(vertical = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(stringResource(R.string.confirm_code), color = p.mute, fontSize = 14.sp)
+                    Text(stringResource(R.string.confirm_code), color = p.mute, fontSize = 14.5.sp)
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         code.forEach {
                             Box(
-                                Modifier.size(54.dp, 64.dp).background(p.surf, RoundedCornerShape(12.dp)),
+                                Modifier.size(54.dp, 64.dp).background(well, RoundedCornerShape(17.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(it.toString(), color = p.fg, fontSize = 32.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
@@ -510,38 +432,36 @@ private fun RunScreen(plan: PairPlan, progress: Progress, onCancel: () -> Unit) 
                         }
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text(stringResource(R.string.confirm_on_computer), color = p.mute, fontSize = 14.sp)
+                    Text(stringResource(R.string.confirm_on_computer), color = p.mute, fontSize = 14.5.sp)
                 }
             }
-            Card {
-                when (val s = step) {
-                    PairStep.Connecting -> StepLine(Mark.RUN, stringResource(R.string.connecting_to, hub))
-                    PairStep.Waiting -> {
-                        StepLine(Mark.OK, stringResource(R.string.pair_connected_to, hub))
-                        StepLine(Mark.OK, stringResource(R.string.pair_key_matches))
-                        StepLine(Mark.RUN, stringResource(R.string.step_waiting))
-                    }
-                    else -> {
-                        val jump = plan.jump?.name?.takeIf { viaJump }
-                        StepLine(Mark.OK, stringResource(R.string.pair_allowed))
-                        StepLine(
-                            if (s is PairStep.Testing) Mark.RUN else Mark.OK,
-                            jump?.let { stringResource(R.string.pair_testing_via, it, hub) } ?: stringResource(R.string.pair_testing, hub),
-                        )
-                        StepLine(
-                            when (s) {
-                                is PairStep.Testing -> Mark.TODO
-                                PairStep.Listing -> Mark.RUN
-                                else -> Mark.OK
-                            },
-                            stringResource(R.string.pair_listing),
-                        )
-                    }
+            when (val s = step) {
+                PairStep.Connecting -> StepLine(Mark.RUN, stringResource(R.string.connecting_to, hub))
+                PairStep.Waiting -> {
+                    StepLine(Mark.OK, stringResource(R.string.pair_connected_to, hub))
+                    StepLine(Mark.OK, stringResource(R.string.pair_key_matches))
+                    StepLine(Mark.RUN, stringResource(R.string.step_waiting))
+                }
+                else -> {
+                    val jump = plan.jump?.name?.takeIf { viaJump }
+                    StepLine(Mark.OK, stringResource(R.string.pair_allowed))
+                    StepLine(
+                        if (s is PairStep.Testing) Mark.RUN else Mark.OK,
+                        jump?.let { stringResource(R.string.pair_testing_via, it, hub) } ?: stringResource(R.string.pair_testing, hub),
+                    )
+                    StepLine(
+                        when (s) {
+                            is PairStep.Testing -> Mark.TODO
+                            PairStep.Listing -> Mark.RUN
+                            else -> Mark.OK
+                        },
+                        stringResource(R.string.pair_listing),
+                    )
                 }
             }
         }
-        Box(Modifier.navigationBarsPadding().padding(16.dp)) {
-            MainButton(stringResource(R.string.cancel), primary = false, onClick = onCancel)
+        Box(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
+            Btn(stringResource(R.string.cancel), wide = true, onClick = onCancel)
         }
     }
 }
@@ -550,18 +470,18 @@ private fun RunScreen(plan: PairPlan, progress: Progress, onCancel: () -> Unit) 
 private fun StepLine(mark: Mark, text: String) {
     val p = kuai
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = EDGE, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
             when (mark) {
-                Mark.OK -> Ico(R.drawable.ic_check, p.green, size = 20.dp)
-                Mark.RUN -> Spinner(18.dp)
-                Mark.TODO -> Box(Modifier.size(8.dp).background(p.line, CircleShape))
+                Mark.OK -> Ico(R.drawable.ic_check, p.fg, size = 20.dp)
+                Mark.RUN -> Sticks(20.dp)
+                Mark.TODO -> Box(Modifier.size(8.dp).background(p.f2, CircleShape))
             }
         }
-        Text(text, color = if (mark == Mark.TODO) p.mute else p.fg, fontSize = 15.sp)
+        Text(text, color = if (mark == Mark.TODO) p.mute else p.fg)
     }
 }
 
@@ -573,21 +493,20 @@ private fun DoneScreen(plan: PairPlan, hosts: List<String>, onClose: () -> Unit)
             Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 48.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(Modifier.clip(CircleShape).background(p.green.copy(alpha = 0.15f)).padding(16.dp)) {
-                Ico(R.drawable.ic_check, p.green, size = 36.dp)
-            }
-            Spacer(Modifier.height(16.dp))
+            Ico(R.drawable.ic_check, p.fg, size = 30.dp)
+            Spacer(Modifier.height(18.dp))
             Text(
                 stringResource(R.string.pair_added, hosts.size + 1),
                 color = p.fg,
-                fontSize = 18.sp,
+                fontSize = 19.sp,
+                lineHeight = 28.sp,
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(20.dp))
-            Card { HostList(plan, hosts) }
+            HostList(plan, hosts)
         }
-        Box(Modifier.navigationBarsPadding().padding(16.dp)) {
-            MainButton(stringResource(R.string.done), onClick = onClose)
+        Box(Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 16.dp)) {
+            Btn(stringResource(R.string.done), kind = Kind.MAIN, wide = true, onClick = onClose)
         }
     }
 }
@@ -602,16 +521,16 @@ private fun FailScreen(
     onClose: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        TopBar(stringResource(R.string.add_host), R.drawable.ic_x, onClose)
+        TopBar(stringResource(R.string.add_host), onClose, close = true)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Empty(icon = R.drawable.ic_circle_x, title = title, body = body, bad = true)
         }
         Column(
-            Modifier.navigationBarsPadding().padding(16.dp),
+            Modifier.navigationBarsPadding().padding(start = 20.dp, end = 20.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            MainButton(primary, onClick = onPrimary)
-            MainButton(secondary, primary = false, onClick = onClose)
+            Btn(primary, kind = Kind.MAIN, wide = true, onClick = onPrimary)
+            Btn(secondary, wide = true, onClick = onClose)
         }
     }
 }

@@ -33,7 +33,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,7 +45,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -90,6 +88,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -259,14 +258,14 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     val sub = nav.hostName + " · " + parentOf(file.path).ifEmpty { rootLabel(file.root) }
     val refreshable = now !is Content.Missing && now !is Content.Busy && (now !is Content.Other || now.why.isNotEmpty())
     val header: @Composable () -> Unit = {
-        TitleBar(name, sub, { nav.pop() }) {
+        TopBar(name, { nav.pop() }, sub = sub) {
             if (refreshable) {
                 BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), dot = changed) {
                     changed = false
                     round++
                 }
             }
-            BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+            BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }
     }
     if (now is Content.Picture) {
@@ -330,7 +329,7 @@ private fun Content.Picture.note() = "$width × $height · ${sizeText(size)}"
 private fun PictureNote(text: String, modifier: Modifier) {
     Text(
         text,
-        color = Color(0xFFC9CED6),
+        color = kuai.fg,
         fontSize = 13.sp,
         modifier = modifier
             .fillMaxWidth()
@@ -364,7 +363,7 @@ internal fun ShotScreen(nav: FileNav, page: FilePage.Shot) {
             if (bars) {
                 Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) {
                     val name = page.images[at].name.ifEmpty { stringResource(R.string.image) }
-                    TitleBar(name, if (page.images.size > 1) "${at + 1} / ${page.images.size}" else nav.hostName, { nav.pop() }) {}
+                    TopBar(name, { nav.pop() }, sub = if (page.images.size > 1) "${at + 1} / ${page.images.size}" else nav.hostName) {}
                 }
                 PictureNote(sizes[at].orEmpty(), Modifier.align(Alignment.BottomStart))
             }
@@ -394,7 +393,7 @@ private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, on
         is Content.Failed -> Empty(R.drawable.ic_triangle_alert, unshown, now.reason.takeIf { it != unshown }.orEmpty(), action = stringResource(R.string.retry)) { round++ }
         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             shots.kept(image.id)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
-            Spinner(24.dp)
+            Sticks(34.dp)
         }
     }
 }
@@ -402,7 +401,7 @@ private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, on
 /** 两面切换：顶栏下面一条。 */
 @Composable
 internal fun Sides(labels: List<String>, at: Int, onPick: (Int) -> Unit) =
-    Segments(labels, at, Modifier.wide().padding(start = 16.dp, end = 16.dp, bottom = 8.dp), onPick)
+    Segments(labels, at, Modifier.wide().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp), onPick = onPick)
 
 private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean, by: OpenedView): Content {
     val core = nav.core
@@ -502,16 +501,16 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other, onRetry
         Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 64.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(Modifier.clip(CircleShape).background(p.surf).padding(16.dp)) { Ico(R.drawable.ic_file, p.mute, size = 36.dp) }
+        Ico(R.drawable.ic_file, p.mute, size = 30.dp)
         Spacer(Modifier.height(16.dp))
-        Text(other.why.ifEmpty { stringResource(R.string.file_unpreviewable) }, color = p.fg, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        Text(other.why.ifEmpty { stringResource(R.string.file_unpreviewable) }, color = p.fg, fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
         Text(meta, color = p.mute, fontSize = 14.5.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.weight(1f)) {
-                SecondaryButton(stringResource(R.string.share), R.drawable.ic_share_2, busy = sharing) {
-                    if (sharing) return@SecondaryButton
+                Btn(stringResource(R.string.share), kind = Kind.SOFT, wide = true, busy = sharing, icon = R.drawable.ic_share_2) {
+                    if (sharing) return@Btn
                     sharing = true
                     scope.launch {
                         shareFile(context, nav.core, nav.host, file).onFailure { error = it.reason() }
@@ -520,12 +519,12 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other, onRetry
                 }
             }
             Box(Modifier.weight(1f)) {
-                SecondaryButton(stringResource(R.string.copy_path), R.drawable.ic_copy) { copyText(clipboard, scope, file.full) }
+                Btn(stringResource(R.string.copy_path), kind = Kind.SOFT, wide = true, icon = R.drawable.ic_copy) { copyText(clipboard, scope, file.full) }
             }
         }
         if (onRetry != null) {
             Spacer(Modifier.height(10.dp))
-            SecondaryButton(stringResource(R.string.retry), R.drawable.ic_refresh_cw, onClick = onRetry)
+            Btn(stringResource(R.string.retry), kind = Kind.SOFT, wide = true, icon = R.drawable.ic_refresh_cw, onClick = onRetry)
         }
         ErrorLine(error)
     }
@@ -572,22 +571,12 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
             }
         }
         if (content !is Content.Missing) {
-            if (sharing) {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    Box(Modifier.size(22.dp), contentAlignment = Alignment.Center) { Spinner(18.dp) }
-                    Text(stringResource(R.string.sharing), color = kuai.mute, fontSize = 16.sp)
-                }
-            } else {
-                MenuRow(R.drawable.ic_share_2, stringResource(R.string.share)) {
-                    sharing = true
-                    scope.launch {
-                        shareFile(context, nav.core, nav.host, page.file).fold({ onDismiss() }, { error = it.reason() })
-                        sharing = false
-                    }
+            MenuRow(R.drawable.ic_share_2, stringResource(if (sharing) R.string.sharing else R.string.share), busy = sharing) {
+                if (sharing) return@MenuRow
+                sharing = true
+                scope.launch {
+                    shareFile(context, nav.core, nav.host, page.file).fold({ onDismiss() }, { error = it.reason() })
+                    sharing = false
                 }
             }
         }
@@ -604,18 +593,18 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
 @Composable
 private fun WidthRow(width: PageWidth, info: String?, onPick: (PageWidth) -> Unit) {
     val p = kuai
-    Column(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 8.dp, bottom = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Ico(R.drawable.ic_monitor, p.fg, size = 22.dp)
+            Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) { Ico(R.drawable.ic_monitor, p.mute, size = 20.dp) }
             Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.page_width), color = p.fg, fontSize = 16.sp)
-                if (!info.isNullOrEmpty()) Text(info, color = p.dim, fontSize = 12.5.sp)
+                Text(stringResource(R.string.page_width), color = p.fg)
+                if (!info.isNullOrEmpty()) Text(info, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
             }
         }
         Segments(
             listOf(stringResource(R.string.width_auto), stringResource(R.string.width_phone), stringResource(R.string.width_desktop)),
             width.ordinal,
-            Modifier.padding(start = 36.dp, top = 10.dp).fillMaxWidth(),
+            Modifier.padding(top = 10.dp).fillMaxWidth(),
         ) { onPick(PageWidth.entries[it]) }
     }
 }
@@ -627,9 +616,10 @@ internal fun CutBand(text: String) {
     val p = kuai
     Text(
         text,
-        color = p.waitText,
-        fontSize = 12.5.sp,
-        modifier = Modifier.fillMaxWidth().background(p.waitBg).padding(horizontal = 16.dp, vertical = 8.dp),
+        color = p.wait,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 6.dp),
     )
 }
 
@@ -673,7 +663,7 @@ private fun CodeLines(lines: List<String>, wrap: Boolean, band: String?, state: 
     val p = kuai
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 19.sp)
+    val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 21.sp)
     val charW = remember(density) { measurer.measure("0000000000", style).size.width / 10f }
     val digits = lines.size.toString().length
     val gutter = with(density) { (charW * digits).toDp() } + 22.dp
@@ -749,7 +739,7 @@ private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scro
     val image: @Composable (MdBlock) -> Unit = { MdImage(nav, file, dir, it) }
     CompositionLocalProvider(LocalUriHandler provides handler, LocalLinkHold provides null, LocalMdImage provides image) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp + sideOf(maxWidth), vertical = 12.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 22.dp + sideOf(maxWidth), vertical = 12.dp)) {
                 Markdown(blocks)
                 Spacer(Modifier.height(24.dp).navigationBarsPadding())
             }
@@ -789,8 +779,8 @@ private fun MdImage(nav: FileNav, file: FileRef, dir: String, block: MdBlock) {
             )
         }
         failed -> ImageLink(block)
-        else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)).background(p.surf), contentAlignment = Alignment.Center) {
-            Spinner(18.dp)
+        else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)).background(well), contentAlignment = Alignment.Center) {
+            Sticks(20.dp)
         }
     }
 }
@@ -806,8 +796,8 @@ internal fun ImageLink(block: MdBlock) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Ico(R.drawable.ic_image, p.accText, size = 18.dp)
-        Text(alt, color = p.accText, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Ico(R.drawable.ic_image, p.mute, size = 18.dp)
+        Text(alt, color = p.new, fontSize = 16.sp, textDecoration = TextDecoration.Underline, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -1131,13 +1121,13 @@ internal fun WebScreen(nav: FileNav, page: FilePage.Web) {
         else -> ""
     }
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        TitleBar(shown, sub, { nav.pop() }) {
+        TopBar(shown, { nav.pop() }, sub = sub) {
             if (state == "") BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh)) { round++ }
-            BarButton(R.drawable.ic_ellipsis_vertical, stringResource(R.string.more)) { menu = true }
+            BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }
         when (val now = state) {
             null -> Column(Modifier.fillMaxWidth().padding(top = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Spinner(22.dp)
+                Sticks(34.dp)
                 Spacer(Modifier.height(14.dp))
                 Text(stringResource(R.string.forwarding_port, port), color = p.mute, fontSize = 14.5.sp)
             }

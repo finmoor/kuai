@@ -55,7 +55,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -77,12 +76,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -106,10 +102,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChatHandle
@@ -410,24 +409,20 @@ private fun textsOf(rows: List<ChatRow>, item: String): List<String> {
 @Composable
 private fun UnseenBar(onSwap: (() -> Unit)?, onTerminal: (() -> Unit)?) {
     val p = kuai
-    Column(Modifier.fillMaxWidth().background(p.surf).padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Ico(R.drawable.ic_triangle_alert, p.waitText, size = 16.dp)
+    Column(Modifier.wide().padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth().background(well, RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Ico(R.drawable.ic_triangle_alert, p.wait, size = 17.dp)
             Text(
                 stringResource(R.string.screen_unseen),
                 color = p.fg,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
+                fontSize = 14.5.sp,
+                lineHeight = 21.sp,
                 modifier = Modifier.weight(1f).padding(end = 8.dp),
             )
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            if (onSwap != null) {
-                TextButton(onClick = onSwap) { Text(stringResource(R.string.swap_provider), color = p.fg) }
-            }
-            if (onTerminal != null) {
-                TextButton(onClick = onTerminal) { Text(stringResource(R.string.switch_to_terminal), color = p.accText) }
-            }
+            if (onSwap != null) TextLink(stringResource(R.string.swap_provider), onClick = onSwap)
+            if (onTerminal != null) TextLink(stringResource(R.string.switch_to_terminal), onClick = onTerminal)
         }
     }
 }
@@ -636,7 +631,7 @@ fun ChatBody(
             ) { LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp + side, end = 16.dp + side, top = 8.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 22.dp + side, end = 22.dp + side, top = 8.dp, bottom = 16.dp),
             ) {
                 // 打开时只取最近的部分：滑到顶上点了再取一页
                 val older = info
@@ -668,7 +663,6 @@ fun ChatBody(
                 Text(
                     stringResource(R.string.no_messages),
                     color = p.mute,
-                    fontSize = 14.sp,
                     modifier = Modifier.align(Alignment.Center),
                 )
             }
@@ -762,7 +756,7 @@ fun ChatBody(
 private fun SetRow(info: ChatInfo, tool: Tool?, onModel: () -> Unit, onMode: () -> Unit) {
     val effort = if (info.effort.isEmpty()) "" else effortName(info.effort)
     val model = listOf(info.model, effort, info.tier).filter { it.isNotEmpty() }.joinToString(" · ")
-    BoxWithConstraints(Modifier.fillMaxWidth().background(kuai.bg).padding(start = 12.dp, end = 12.dp, top = 6.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().background(kuai.bg).padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
         val wide = maxWidth
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
@@ -777,17 +771,16 @@ private fun SetChip(@DrawableRes icon: Int?, text: String, modifier: Modifier, o
     val p = kuai
     Row(
         modifier
-            .heightIn(min = 32.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.surf)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .tap(onClick = onClick)
+            .heightIn(min = 36.dp)
+            .background(well, CircleShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (icon != null) Ico(icon, p.mute, size = 15.dp)
-        Text(text, color = p.mute, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Ico(R.drawable.ic_chevron_down, p.mute, size = 14.dp)
+        Text(text, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Ico(R.drawable.ic_chevron_down, p.dim, size = 14.dp)
     }
 }
 
@@ -797,55 +790,28 @@ private fun BusyHint(info: ChatInfo?) {
     if (info?.busy != true) return
     Text(
         stringResource(R.string.busy_hint),
-        color = kuai.waitText,
-        fontSize = 13.sp,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
-    )
-}
-
-@Composable
-private fun SubLabel(text: String) {
-    Text(
-        text,
-        color = kuai.mute,
-        fontSize = 13.sp,
-        fontWeight = FontWeight.SemiBold,
-        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 8.dp),
+        color = kuai.wait,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        modifier = Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp),
     )
 }
 
 /** 一排可选的（思考深度、速度）：`items` 是（编号，名字）。 */
 @Composable
 private fun ChoiceChips(items: List<Pair<String, String>>, current: String, onPick: (String) -> Unit) {
-    val p = kuai
     FlowRow(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items.forEach { (id, label) ->
-            val on = id == current
-            Box(
-                Modifier
-                    .heightIn(min = 36.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (on) p.sel else p.raised)
-                    .border(1.dp, if (on) p.sel else p.line, RoundedCornerShape(18.dp))
-                    .clickable { onPick(id) }
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(label, color = if (on) p.fg else p.mute, fontSize = 14.sp)
-            }
-        }
-    }
+        Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) { items.forEach { (id, label) -> Tag(label, id == current) { onPick(id) } } }
 }
 
 /** 模型（点了关上）、思考深度、速度（点了留着，接着选）。 */
 @Composable
 private fun ModelSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> Unit) {
     val settings = remember(info) { handle.settings() }
-    PickSheet(stringResource(R.string.model), onDismiss) {
+    PickSheet(stringResource(R.string.model), onDismiss, scroll = false) {
         BusyHint(info)
         LazyColumn(Modifier.heightIn(max = 320.dp)) {
             items(settings.models, key = { it.id }) { m ->
@@ -856,11 +822,11 @@ private fun ModelSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> 
             }
         }
         if (settings.efforts.isNotEmpty()) {
-            SubLabel(stringResource(R.string.effort))
+            SectionLabel(stringResource(R.string.effort), first = true)
             ChoiceChips(settings.efforts.map { it to effortName(it) }, settings.effort) { handle.set(ChatChange.Effort(it)) }
         }
         if (settings.tiers.isNotEmpty()) {
-            SubLabel(stringResource(R.string.speed))
+            SectionLabel(stringResource(R.string.speed), first = true)
             ChoiceChips(settings.tiers.map { it.id to it.name }, settings.tier) { handle.set(ChatChange.Tier(it)) }
         }
     }
@@ -874,7 +840,7 @@ private fun ModeSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> U
     PickSheet(stringResource(R.string.mode), onDismiss) {
         BusyHint(info)
         settings.modes.forEach { m ->
-            PickLine(m.name, on = m.id == settings.mode, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 22.dp) }) {
+            PickLine(m.name, on = m.id == settings.mode, sub = m.about, subLines = 2, icon = { Ico(modeIcon(m.id), p.mute, size = 20.dp) }) {
                 handle.set(ChatChange.Mode(m.id))
                 onDismiss()
             }
@@ -896,8 +862,8 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (loading) Spinner(14.dp) else Ico(R.drawable.ic_chevron_up, p.mute, size = 16.dp)
-            Text(stringResource(R.string.show_older), color = p.mute, fontSize = 13.5.sp)
+            if (loading) Sticks(18.dp) else Ico(R.drawable.ic_chevron_up, p.mute, size = 16.dp)
+            Text(stringResource(R.string.show_older), color = p.mute, fontSize = 14.5.sp)
         }
     }
 }
@@ -934,7 +900,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(row.label, color = if (row.failed) p.red else p.mute, fontSize = 14.sp)
+                Text(row.label, color = if (row.failed) p.bad else p.mute, fontSize = 14.5.sp, lineHeight = 22.sp)
                 if (row.steps.isNotEmpty()) {
                     Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
                 }
@@ -959,18 +925,18 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
         is ChatRow.Answer -> Markdown(row.md, modifier = Modifier.padding(vertical = 6.dp))
         is ChatRow.Plan -> Card(Modifier.padding(vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Ico(R.drawable.ic_list_todo, p.accText, size = 16.dp)
-                Text(stringResource(R.string.plan), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Ico(R.drawable.ic_list_todo, p.mute, size = 17.dp)
+                Text(stringResource(R.string.plan), color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.height(8.dp))
-            Markdown(row.md, size = 14.sp)
+            Markdown(row.md, size = 15.5.sp)
         }
         is ChatRow.Copy -> Row(verticalAlignment = Alignment.CenterVertically) {
             CopyButton(row.text)
             if (says.commands) SaidButton { says.show(Said(row.item, row.text, copies = false)) }
         }
         is ChatRow.Changes -> ChangesCard(row, open)
-        is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.waitText else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
+        is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.wait else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
         is ChatRow.Error -> ErrorLine(row)
         is ChatRow.Limit -> LimitLine(row)
     }
@@ -982,11 +948,7 @@ private class Says(val commands: Boolean, val show: (Said) -> Unit)
 /** 回复下面、计划卡片头上的「⋯」：[MessageSheet]。 */
 @Composable
 private fun SaidButton(onClick: () -> Unit) {
-    val label = stringResource(R.string.more)
-    Box(
-        Modifier.size(36.dp).clip(CircleShape).clickable(onClick = onClick).semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) { Ico(R.drawable.ic_ellipsis_vertical, kuai.mute, size = 16.dp) }
+    RoundButton(R.drawable.ic_ellipsis, stringResource(R.string.more), kind = Round.BARE, size = 40.dp, iconSize = 17.dp, onClick = onClick)
 }
 
 /** 用户的话：靠右的气泡，长按出菜单，附的图排在上面。排着队的是虚线框。`note`：写在下面的（「排队中」「未送达」），`bad` 用红字。 */
@@ -1004,7 +966,7 @@ private fun Bubble(
     // 最宽占八成四：按比例限宽用测量时的约束算，不用 BoxWithConstraints（每次测量都要另起一次组合）
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(Modifier.maxWidthFraction(0.84f), horizontalAlignment = Alignment.End) {
-            val shape = RoundedCornerShape(18.dp)
+            val shape = RoundedCornerShape(23.dp, 23.dp, 6.dp, 23.dp)
             val line = p.line
             val touch = remember { MutableInteractionSource() }
             if (images.isNotEmpty()) ShotRow(images, Modifier.padding(bottom = if (text.isEmpty()) 0.dp else 6.dp), end = true)
@@ -1015,32 +977,28 @@ private fun Bubble(
                     .then(
                         if (dashed) {
                             Modifier.drawBehind {
-                                drawRoundRect(
-                                    color = line,
-                                    style = Stroke(width = 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))),
-                                    cornerRadius = CornerRadius(18.dp.toPx()),
-                                )
+                                drawRoundRect(line, style = Stroke(width = 2.dp.toPx()), cornerRadius = CornerRadius(23.dp.toPx()))
                             }
                         } else {
-                            Modifier.background(p.raised)
+                            Modifier.background(p.f1)
                         },
                     )
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 17.dp, vertical = 11.dp),
             ) {
                 if (text.isNotEmpty()) {
                     val shown = marked(remember(text) { AnnotatedString(text) })
                     Text(
                         shown.text,
                         color = if (dashed) p.mute else p.fg,
-                        fontSize = 15.sp,
-                        lineHeight = 24.sp,
+                        fontSize = 16.5.sp,
+                        lineHeight = 26.sp,
                         onTextLayout = shown.onLayout,
                         modifier = shown.modifier,
                     )
                 }
             }
             if (note != null) {
-                Text(note, color = if (bad) p.red else p.mute, fontSize = 12.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp, bottom = 4.dp))
+                Text(note, color = if (bad) p.bad else p.mute, fontSize = 13.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp, bottom = 4.dp))
             }
         }
     }
@@ -1054,14 +1012,14 @@ private fun PlanHead(onMore: (() -> Unit)?) {
         Modifier
             .padding(top = 6.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp))
-            .background(p.surf)
-            .padding(start = 14.dp, end = if (onMore == null) 14.dp else 6.dp, top = if (onMore == null) 14.dp else 6.dp, bottom = if (onMore == null) 8.dp else 0.dp),
+            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
+            .background(well)
+            .padding(start = 18.dp, end = if (onMore == null) 18.dp else 8.dp, top = if (onMore == null) 16.dp else 8.dp, bottom = if (onMore == null) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Ico(R.drawable.ic_list_todo, p.accText, size = 16.dp)
-        Text(stringResource(R.string.plan), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Ico(R.drawable.ic_list_todo, p.mute, size = 17.dp)
+        Text(stringResource(R.string.plan), color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (onMore != null) SaidButton(onMore)
     }
 }
@@ -1070,16 +1028,16 @@ private fun PlanHead(onMore: (() -> Unit)?) {
 @Composable
 private fun PlanBlock(entry: BlockEntry) {
     val p = kuai
-    val shape = if (entry.last) RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp) else RectangleShape
+    val shape = if (entry.last) RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp) else RectangleShape
     SelectableBlock(
         entry.block,
         Modifier
             .padding(bottom = if (entry.last) 6.dp else 0.dp)
             .fillMaxWidth()
             .clip(shape)
-            .background(p.surf)
-            .padding(start = 14.dp, end = 14.dp, top = if (entry.first) 0.dp else 8.dp, bottom = if (entry.last) 14.dp else 0.dp),
-        size = 14.sp,
+            .background(well)
+            .padding(start = 18.dp, end = 18.dp, top = if (entry.first) 0.dp else 8.dp, bottom = if (entry.last) 18.dp else 0.dp),
+        size = 15.5.sp,
     )
 }
 
@@ -1101,11 +1059,11 @@ private fun StepItem(step: StepView, open: MutableMap<String, Boolean>) {
             if (expanded && detail != null) Detail(detail, step.key, open)
         }
         is StepView.Say -> CompositionLocalProvider(LocalFindMark provides LocalFinding.current?.mark(step.key)) {
-            Markdown(step.md, size = 14.sp, modifier = Modifier.padding(vertical = 6.dp))
+            Markdown(step.md, size = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
         }
         is StepView.Note -> NoteLine(
             step.text,
-            if (step.error) p.red else if (step.warn) p.waitText else p.mute,
+            if (step.error) p.bad else if (step.warn) p.wait else p.mute,
             if (step.error) R.drawable.ic_circle_x else R.drawable.ic_info,
         )
     }
@@ -1144,7 +1102,7 @@ private fun fileOpener(line: LineView): (() -> Unit)? {
 @Composable
 private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTarget: (() -> Unit)? = null, onClick: () -> Unit) {
     val p = kuai
-    val accent = if (line.waiting) p.waitText else p.mute
+    val accent = if (line.waiting) p.wait else p.mute
     Row(
         Modifier
             .fillMaxWidth()
@@ -1155,16 +1113,17 @@ private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTa
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (line.busy) Spinner(14.dp) else Ico(stepIcon(line.icon), accent, size = 16.dp)
-        if (line.verb.isNotEmpty()) Text(line.verb, color = accent, fontSize = 13.5.sp, maxLines = 1)
+        if (line.busy) Sticks(18.dp) else Ico(stepIcon(line.icon), accent, size = 16.dp)
+        if (line.verb.isNotEmpty()) Text(line.verb, color = accent, fontSize = 14.5.sp, maxLines = 1)
         if (onTarget != null) {
             // 只有文件名那一段能点，右边的空处照常展开
             Box(Modifier.weight(1f)) {
                 Text(
                     line.target,
-                    color = if (line.waiting) p.waitText else p.accText,
-                    fontSize = if (line.mono) 12.5.sp else 13.5.sp,
+                    color = if (line.waiting) p.wait else p.fg,
+                    fontSize = if (line.mono) 13.sp else 14.5.sp,
                     fontFamily = if (line.mono) FontFamily.Monospace else null,
+                    textDecoration = TextDecoration.Underline,
                     maxLines = 1,
                     overflow = TextOverflow.StartEllipsis,
                     modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onTarget),
@@ -1173,17 +1132,17 @@ private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTa
         } else {
             Text(
                 line.target,
-                color = if (line.waiting) p.waitText else p.fg,
-                fontSize = if (line.mono) 12.5.sp else 13.5.sp,
+                color = if (line.waiting) p.wait else p.fg,
+                fontSize = if (line.mono) 13.sp else 14.5.sp,
                 fontFamily = if (line.mono) FontFamily.Monospace else null,
                 maxLines = 1,
                 overflow = if (line.path) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
         }
-        if (line.added > 0u) Text("+${line.added}", color = p.green, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
-        if (line.removed > 0u) Text("−${line.removed}", color = p.red, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
-        if (line.note.isNotEmpty()) Text(line.note, color = p.mute, fontSize = 12.sp, maxLines = 1)
+        if (line.added > 0u) Text("+${line.added}", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        if (line.removed > 0u) Text("−${line.removed}", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+        if (line.note.isNotEmpty()) Text(line.note, color = p.dim, fontSize = 13.sp, maxLines = 1)
         line.chip?.let { Chip(it) }
         if (expandable) Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
     }
@@ -1194,11 +1153,9 @@ private fun Chip(text: String) {
     val p = kuai
     Text(
         text,
-        color = p.red,
-        fontSize = 11.5.sp,
-        fontWeight = FontWeight.Medium,
+        color = p.bad,
+        fontSize = 13.sp,
         maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(p.red.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp),
     )
 }
 
@@ -1211,15 +1168,15 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
             is StepDetail.Output -> {
                 if (detail.command.isNotEmpty()) CodeBox(detail.command)
                 if (detail.output.isNotBlank()) OutputBox(detail.output)
-                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 12.5.sp)
+                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp)
                 if (detail.images.isNotEmpty()) ShotRow(detail.images)
             }
-            is StepDetail.Text -> Text(detail.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 21.sp)
-            is StepDetail.Markdown -> Markdown(detail.md, size = 14.sp)
+            is StepDetail.Text -> Text(detail.text, color = p.mute, fontSize = 14.5.sp, lineHeight = 22.sp)
+            is StepDetail.Markdown -> Markdown(detail.md, size = 15.sp)
             is StepDetail.Agent -> {
-                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 12.5.sp)
+                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp)
                 detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
-                if (detail.md.isNotBlank()) Markdown(detail.md, size = 14.sp)
+                if (detail.md.isNotBlank()) Markdown(detail.md, size = 15.sp)
             }
             is StepDetail.Diff -> detail.files.forEachIndexed { index, file ->
                 FileDiff(file, header = detail.files.size > 1, key = "$key/$index", open = open)
@@ -1228,12 +1185,12 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
             is StepDetail.Todos -> detail.todos.forEach { todo ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val (mark, color) = when (todo.state) {
-                        TodoMark.DONE -> "☑" to p.green
-                        TodoMark.ACTIVE -> "◐" to p.accText
-                        TodoMark.PENDING -> "☐" to p.mute
+                        TodoMark.DONE -> "☑" to p.mute
+                        TodoMark.ACTIVE -> "◐" to p.fg
+                        TodoMark.PENDING -> "☐" to p.dim
                     }
-                    Text(mark, color = color, fontSize = 14.sp)
-                    Text(todo.text, color = if (todo.state == TodoMark.DONE) p.mute else p.fg, fontSize = 13.5.sp)
+                    Text(mark, color = color, fontSize = 15.sp)
+                    Text(todo.text, color = color, fontSize = 15.sp, lineHeight = 23.sp)
                 }
             }
         }
@@ -1247,12 +1204,12 @@ private fun OutputBox(text: String) {
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(p.surf)
+            .clip(RoundedCornerShape(16.dp))
+            .background(p.code)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Text(text, color = p.mute, fontSize = 12.sp, lineHeight = 18.sp, fontFamily = FontFamily.Monospace, softWrap = false)
+        Text(text, color = p.mute, fontSize = 12.5.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace, softWrap = false)
     }
 }
 
@@ -1278,9 +1235,10 @@ private fun FileDiff(file: FileView, header: Boolean, key: String, open: Mutable
                 Box(Modifier.weight(1f)) {
                     Text(
                         file.path,
-                        color = p.accText,
-                        fontSize = 12.5.sp,
+                        color = p.fg,
+                        fontSize = 13.sp,
                         fontFamily = FontFamily.Monospace,
+                        textDecoration = TextDecoration.Underline,
                         maxLines = 1,
                         overflow = TextOverflow.StartEllipsis,
                         modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { nav.openText(file.path) },
@@ -1290,25 +1248,25 @@ private fun FileDiff(file: FileView, header: Boolean, key: String, open: Mutable
                 Text(
                     file.path,
                     color = p.fg,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.StartEllipsis,
                     modifier = Modifier.weight(1f),
                 )
             }
-            if (file.added > 0u) Text("+${file.added}", color = p.green, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
-            if (file.removed > 0u) Text("−${file.removed}", color = p.red, fontSize = 12.5.sp, fontFamily = FontFamily.Monospace)
+            if (file.added > 0u) Text("+${file.added}", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            if (file.removed > 0u) Text("−${file.removed}", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
             if (file.lines.isNotEmpty()) Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
         }
     }
     if (!expanded || file.lines.isEmpty()) return
     val digits = remember(file.lines) { digitsOf(file.lines) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.surf).padding(vertical = 6.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.code).padding(vertical = 8.dp)) {
         for (line in file.lines) DiffRow(line, digits, size = 12.sp)
     }
     if (file.more > 0u) {
-        Text(stringResource(R.string.more_lines, file.more.toInt()), color = p.mute, fontSize = 12.sp, modifier = Modifier.padding(start = 10.dp))
+        Text(stringResource(R.string.more_lines, file.more.toInt()), color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp))
     }
 }
 
@@ -1323,24 +1281,24 @@ private fun ChangesCard(row: ChatRow.Changes, open: MutableMap<String, Boolean>)
         Modifier
             .padding(vertical = 8.dp)
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(p.surf),
+            .clip(RoundedCornerShape(20.dp))
+            .background(well),
     ) {
         Row(
             Modifier.fillMaxWidth().clickable {
                 open[row.key] = !expanded
                 // 只改了一个文件：顺带展开它
                 if (!expanded && row.files.size == 1) open["${row.key}/0"] = true
-            }.padding(horizontal = 14.dp, vertical = 12.dp),
+            }.heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Ico(R.drawable.ic_file_diff, p.mute, size = 16.dp)
-            Text(pluralStringResource(R.plurals.files_count, row.files.size, row.files.size), color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            if (added > 0) Text("+$added", color = p.green, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-            if (removed > 0) Text("−$removed", color = p.red, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            Ico(R.drawable.ic_file_diff, p.mute, size = 17.dp)
+            Text(pluralStringResource(R.plurals.files_count, row.files.size, row.files.size), color = p.fg, fontSize = 15.sp)
+            if (added > 0) Text("+$added", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            if (removed > 0) Text("−$removed", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
             Spacer(Modifier.weight(1f))
-            Text(stringResource(if (expanded) R.string.hide_changes else R.string.view_changes), color = p.accText, fontSize = 13.5.sp)
+            Ico(if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, p.dim, size = 16.dp)
         }
         if (expanded) {
             Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1388,7 +1346,7 @@ private fun NoteLine(text: String, color: Color, @DrawableRes icon: Int) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Ico(icon, color, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
-        Text(text, color = color, fontSize = 13.5.sp, lineHeight = 20.sp)
+        Text(text, color = color, fontSize = 14.5.sp, lineHeight = 22.sp)
     }
 }
 
@@ -1397,7 +1355,7 @@ private fun NoteLine(text: String, color: Color, @DrawableRes icon: Int) {
 private fun ErrorLine(row: ChatRow.Error) {
     val p = kuai
     if (row.title.isEmpty()) {
-        NoteLine(row.text, p.red, R.drawable.ic_circle_x)
+        NoteLine(row.text, p.bad, R.drawable.ic_circle_x)
         return
     }
     Row(
@@ -1405,10 +1363,10 @@ private fun ErrorLine(row: ChatRow.Error) {
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Ico(R.drawable.ic_circle_x, p.red, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
+        Ico(R.drawable.ic_circle_x, p.bad, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(row.title.ifEmpty { row.text }, color = p.red, fontSize = 13.5.sp, lineHeight = 20.sp)
-            if (row.title.isNotEmpty()) Text(row.text, color = p.mute, fontSize = 12.sp, lineHeight = 18.sp)
+            Text(row.title.ifEmpty { row.text }, color = p.bad, fontSize = 15.5.sp, lineHeight = 24.sp)
+            if (row.title.isNotEmpty()) Text(row.text, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp)
         }
     }
 }
@@ -1424,8 +1382,8 @@ private fun LimitLine(row: ChatRow.Limit) {
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Ico(R.drawable.ic_clock, p.waitText, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
-        Text(text, color = p.waitText, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f, fill = false))
+        Ico(R.drawable.ic_clock, p.wait, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
+        Text(text, color = p.wait, fontSize = 14.5.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f, fill = false))
     }
 }
 
@@ -1442,7 +1400,7 @@ private fun clock(at: ULong): String {
 @Composable
 private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val p = kuai
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.surf).padding(14.dp)) { content() }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(well).padding(18.dp)) { content() }
 }
 
 /** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。没起来的、在运行环境
@@ -1459,31 +1417,24 @@ private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (()
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when (activity.kind) {
-            ActivityKind.ALERT -> Ico(R.drawable.ic_triangle_alert, p.waitText, size = 16.dp)
-            ActivityKind.ANSWER -> Ico(R.drawable.ic_message_square, p.waitText, size = 16.dp)
-            ActivityKind.PLAN -> Ico(R.drawable.ic_list_todo, p.waitText, size = 16.dp)
-            ActivityKind.WAITING -> Ico(R.drawable.ic_shield_alert, p.waitText, size = 16.dp)
-            else -> Spinner(14.dp)
+            ActivityKind.ALERT -> Ico(R.drawable.ic_triangle_alert, p.wait, size = 16.dp)
+            ActivityKind.ANSWER -> Ico(R.drawable.ic_message_square, p.wait, size = 16.dp)
+            ActivityKind.PLAN -> Ico(R.drawable.ic_list_todo, p.wait, size = 16.dp)
+            ActivityKind.WAITING -> Ico(R.drawable.ic_shield_alert, p.wait, size = 16.dp)
+            else -> Sticks(18.dp)
         }
         Text(
             activity.text,
-            color = if (waiting) p.waitText else p.mute,
-            fontSize = 13.5.sp,
+            color = if (waiting) p.wait else p.mute,
+            fontSize = 15.sp,
+            lineHeight = 24.sp,
             // 代理的地址不截断：等不到时要看写得对不对
             maxLines = if (proxy) 3 else 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false),
         )
         if (activity.stop || proxy) {
-            Text(
-                stringResource(if (proxy) R.string.cancel else R.string.stop),
-                color = p.fg,
-                fontSize = 13.5.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { if (proxy) handle.cancelLaunch() else handle.stop() }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-            )
+            TextLink(stringResource(if (proxy) R.string.cancel else R.string.stop)) { if (proxy) handle.cancelLaunch() else handle.stop() }
         }
     }
 }
@@ -1496,37 +1447,22 @@ private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() ->
     val failed = activity.kind == ActivityKind.FAIL
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // 对着第一行字
-        Box(Modifier.height(with(LocalDensity.current) { 20.sp.toDp() }), contentAlignment = Alignment.Center) {
-            if (failed) Ico(R.drawable.ic_circle_x, p.red, size = 16.dp) else Spinner(14.dp)
+        Box(Modifier.height(with(LocalDensity.current) { 24.sp.toDp() }), contentAlignment = Alignment.Center) {
+            if (failed) Ico(R.drawable.ic_circle_x, p.bad, size = 16.dp) else Sticks(18.dp)
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(activity.text, color = if (failed) p.red else p.mute, fontSize = 13.5.sp, lineHeight = 20.sp)
-            if (activity.note.isNotEmpty()) Text(activity.note, color = p.mute, fontSize = 12.5.sp, lineHeight = 18.sp)
+            Text(activity.text, color = if (failed) p.bad else p.mute, fontSize = 15.sp, lineHeight = 24.sp)
+            if (activity.note.isNotEmpty()) Text(activity.note, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
             FlowRow(
                 Modifier.padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (activity.again.isNotEmpty()) LineButton(activity.again) { handle.restart() }
-                if (activity.terminal && onTerminal != null) LineButton(stringResource(R.string.switch_to_terminal), onTerminal)
+                if (activity.again.isNotEmpty()) Btn(activity.again) { handle.restart() }
+                if (activity.terminal && onTerminal != null) Btn(stringResource(R.string.switch_to_terminal), onClick = onTerminal)
             }
         }
     }
-}
-
-/** 对话里一行下面的按钮。 */
-@Composable
-private fun LineButton(text: String, onClick: () -> Unit) {
-    val p = kuai
-    Box(
-        Modifier
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.high)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center,
-    ) { Text(text, color = p.fg, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
 }
 
 // ---------- 要回答的 ----------
@@ -1549,44 +1485,38 @@ private fun AskDock(
     val picks = remember(ask.id) { mutableStateMapOf<Int, List<String?>>() }
     val fileOpen = remember(ask.id) { mutableStateMapOf<String, Boolean>() }
     val answer = { choice: ChoiceView -> calm.take { feed.answer(handle, ask.id, choice.id, "") } }
-    // 浮在对话上的一张卡片：等待色的边，外面一圈淡淡的光
-    val card = RoundedCornerShape(22.dp)
     Column(
         Modifier
-            .padding(start = 8.dp, end = 8.dp, top = 4.dp)
+            .zIndex(1f)
+            .padding(start = 14.dp, end = 14.dp, top = 4.dp)
             .fillMaxWidth()
             .heightIn(max = 388.dp)
-            .border(4.dp, if (ask.own) Color.Transparent else p.wait.copy(alpha = 0.08f), RoundedCornerShape(26.dp))
-            .padding(4.dp)
-            .shadow(10.dp, card)
-            .clip(card)
-            .background(p.raised)
-            .border(1.dp, if (ask.own) p.line else p.waitLine, card)
+            .glass(RoundedCornerShape(30.dp))
             .verticalScroll(rememberScrollState())
-            .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 8.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
                 if (ask.own) {
                     // 人自己打开的面板：不是程序在等
-                    AskHead(R.drawable.ic_terminal, p.dim, p.high, kind.title)
+                    AskHead(kind.title, waits = false)
                 } else {
-                    AskHead(R.drawable.ic_shield_alert, p.waitText, p.waitBg, kind.title, stringResource(R.string.agent_waiting, agent))
+                    AskHead(kind.title, stringResource(R.string.agent_waiting, agent))
                 }
                 if (kind.what.isNotEmpty()) if (kind.shell) CommandBox(kind.what) else CodeBox(kind.what)
                 kind.files.forEachIndexed { index, file ->
                     FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
                 }
-                if (kind.detail.isNotEmpty()) Text(kind.detail, color = p.mute, fontSize = 13.sp)
+                if (kind.detail.isNotEmpty()) Text(kind.detail, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
                 if (kind.options.isNotEmpty()) {
                     if (kind.row) LevelRow(kind.options, enabled, answer) else kind.options.forEach { PickRow(it, enabled) { answer(it) } }
                 }
                 if (kind.terminal) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        kind.deny?.let { Button(it.label, primary = false, enabled = enabled, modifier = Modifier.weight(1f)) { answer(it) } }
+                        kind.deny?.let { Btn(it.label, Modifier.weight(1f), enabled = enabled) { answer(it) } }
                         if (onTerminal != null) {
-                            Button(stringResource(R.string.switch_to_terminal), primary = true, enabled = true, modifier = Modifier.weight(1f), onClick = onTerminal)
+                            Btn(stringResource(R.string.switch_to_terminal), Modifier.weight(1f), Kind.MAIN, onClick = onTerminal)
                         }
                     }
                 } else {
@@ -1594,15 +1524,15 @@ private fun AskDock(
                 }
             }
             is AskViewKind.Plan -> {
-                AskHead(R.drawable.ic_list_todo, p.accText, p.tonal, stringResource(R.string.plan_title))
-                Markdown(kind.md, size = 14.sp)
+                AskHead(stringResource(R.string.plan_title))
+                Markdown(kind.md, size = 15.5.sp)
                 Choices(kind.allow, kind.deny, kind.others, enabled, answer)
             }
             is AskViewKind.Question -> {
-                AskHead(R.drawable.ic_message_square, p.accText, p.tonal, kind.title)
+                AskHead(kind.title)
                 kind.questions.forEachIndexed { q, question ->
-                    if (question.header.isNotEmpty()) Text(question.header, color = p.dim, fontSize = 12.sp)
-                    Text(question.text, color = p.fg, fontSize = 14.5.sp, lineHeight = 22.sp)
+                    if (question.header.isNotEmpty()) Text(question.header, color = p.mute, fontSize = 13.5.sp)
+                    Text(question.text, color = p.fg, fontSize = 16.sp, lineHeight = 24.sp)
                     val picked = picks[q].orEmpty()
                     val pick = { label: String? ->
                         picks[q] = when {
@@ -1619,10 +1549,10 @@ private fun AskDock(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(stringResource(R.string.skip), primary = false, enabled = enabled, modifier = Modifier.weight(1f)) {
+                    Btn(stringResource(R.string.skip), Modifier.weight(1f), enabled = enabled) {
                         calm.take { feed.answer(handle, ask.id, kind.questions.map { emptyList() }, "") }
                     }
-                    Button(stringResource(R.string.submit), primary = true, enabled = enabled, modifier = Modifier.weight(1f)) {
+                    Btn(stringResource(R.string.submit), Modifier.weight(1f), Kind.MAIN, enabled = enabled) {
                         calm.take {
                             val said = draft.trim()
                             val answers = kind.questions.indices.map { q ->
@@ -1645,41 +1575,37 @@ private fun AskDock(
     }
 }
 
-/** 确认卡的头：带底色的图标块、标题，右边「X 正在等待」。 */
+/** 确认卡的头：在等人的前面一个琥珀的点，标题，右边「X 正在等待」。 */
 @Composable
-private fun AskHead(icon: Int, tint: Color, tile: Color, title: String, note: String? = null) {
+private fun AskHead(title: String, note: String? = null, waits: Boolean = true) {
     val p = kuai
-    Row(
-        Modifier.padding(bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(tile).padding(6.dp)) { Ico(icon, tint, size = 18.dp) }
-        Text(title, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        if (note != null) Text(note, color = p.mute, fontSize = 12.sp, maxLines = 1)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (waits) Dot(p.wait)
+        Text(title, color = p.fg, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (note != null) Text(note, color = p.mute, fontSize = 13.5.sp, maxLines = 1)
     }
 }
 
-/** 要运行的命令：终端的底色，前面一个暗色的 `$`，长的折行。 */
+/** 要运行的命令：代码的底色，前面一个淡的 `$`，长的折行。 */
 @Composable
 private fun CommandBox(command: String) {
     val p = kuai
     val text = remember(command, p) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = p.termDim)) { append("$ ") }
+            withStyle(SpanStyle(color = p.dim)) { append("$ ") }
             append(command.trimEnd())
         }
     }
     Text(
         text,
-        color = p.termBright,
+        color = p.fg,
         fontSize = 13.5.sp,
         lineHeight = 21.sp,
         fontFamily = FontFamily.Monospace,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(p.termBg)
+            .clip(RoundedCornerShape(16.dp))
+            .background(p.code)
             .padding(horizontal = 14.dp, vertical = 12.dp),
     )
 }
@@ -1691,24 +1617,18 @@ private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceVi
     var asking by remember { mutableStateOf<ChoiceView?>(null) }
     val pick = { choice: ChoiceView -> if (choice.lasting != null) asking = choice else onPick(choice) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        allow?.let { Button(it.label, primary = true, enabled = enabled, modifier = Modifier.weight(1f)) { pick(it) } }
-        deny?.let { Button(it.label, primary = false, enabled = enabled, modifier = Modifier.weight(1f)) { pick(it) } }
+        deny?.let { Btn(it.label, Modifier.weight(1f), enabled = enabled) { pick(it) } }
+        allow?.let { Btn(it.label, Modifier.weight(1f), Kind.MAIN, enabled = enabled) { pick(it) } }
     }
     others.forEach { choice ->
-        Column {
-            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 46.dp)
-                    .clickable(enabled = enabled) { pick(choice) }
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(choice.label, color = p.mute, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                Ico(R.drawable.ic_chevron_right, p.mute.copy(alpha = 0.7f), size = 16.dp)
-            }
-        }
+        Text(
+            choice.label,
+            color = p.mute,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().tap(enabled = enabled, shape = RoundedCornerShape(12.dp)) { pick(choice) }.padding(horizontal = 6.dp, vertical = 9.dp),
+        )
     }
     asking?.let { choice ->
         val lasting = choice.lasting ?: return@let
@@ -1719,49 +1639,24 @@ private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceVi
     }
 }
 
-@Composable
-private fun Button(text: String, primary: Boolean, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val p = kuai
-    Box(
-        modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .then(
-                if (primary) {
-                    Modifier.background(Brush.verticalGradient(listOf(p.accHigh, p.accFill)))
-                } else {
-                    Modifier.background(p.high)
-                },
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.5f),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, color = if (primary) p.onAcc else p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-    }
-}
-
-/** 程序的菜单里的一项：名字、说明，现在用着的写「当前」，点一下就答。 */
+/** 程序的菜单里的一项：名字、说明，现在用着的打勾，点一下就答。 */
 @Composable
 private fun PickRow(choice: ChoiceView, enabled: Boolean, onClick: () -> Unit) {
     val p = kuai
-    val shape = RoundedCornerShape(12.dp)
     Row(
         Modifier
             .fillMaxWidth()
+            .tap(enabled = enabled, shape = RoundedCornerShape(12.dp), onClick = onClick)
             .heightIn(min = 46.dp)
-            .clip(shape)
-            .border(1.dp, p.line, shape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(choice.label, color = p.fg, fontSize = 14.5.sp)
-            if (choice.detail.isNotEmpty()) Text(choice.detail, color = p.mute, fontSize = 12.5.sp)
+            Text(choice.label, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp)
+            if (choice.detail.isNotEmpty()) Text(choice.detail, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
         }
-        if (choice.current) Text(stringResource(R.string.current), color = p.accText, fontSize = 12.5.sp)
+        if (choice.current) Ico(R.drawable.ic_check, p.fg, size = 20.dp)
     }
 }
 
@@ -1771,23 +1666,23 @@ private fun LevelRow(levels: List<ChoiceView>, enabled: Boolean, onPick: (Choice
     val p = kuai
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.high).padding(3.dp),
+            Modifier.fillMaxWidth().background(p.f1, CircleShape).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             levels.forEach { level ->
                 Box(
                     Modifier
                         .weight(1f)
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (level.current) p.accFill else Color.Transparent)
+                        .height(40.dp)
+                        .clip(CircleShape)
+                        .background(if (level.current) p.f2 else Color.Transparent)
                         .clickable(enabled = enabled) { onPick(level) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         level.label,
-                        color = if (level.current) p.onAcc else p.mute,
-                        fontSize = 13.sp,
+                        color = if (level.current) p.fg else p.mute,
+                        fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1795,8 +1690,8 @@ private fun LevelRow(levels: List<ChoiceView>, enabled: Boolean, onPick: (Choice
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(stringResource(R.string.faster), color = p.dim, fontSize = 12.sp)
-            Text(stringResource(R.string.smarter), color = p.dim, fontSize = 12.sp)
+            Text(stringResource(R.string.faster), color = p.mute, fontSize = 13.sp)
+            Text(stringResource(R.string.smarter), color = p.mute, fontSize = 13.sp)
         }
     }
 }
@@ -1807,18 +1702,17 @@ private fun OptionRow(label: String, detail: String, on: Boolean, multi: Boolean
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .border(1.dp, if (on) p.acc else p.line, RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .tap(shape = RoundedCornerShape(12.dp), onClick = onClick)
+            .heightIn(min = 46.dp)
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        val shape = if (multi) RoundedCornerShape(4.dp) else CircleShape
-        Box(Modifier.size(16.dp).clip(shape).border(1.5.dp, if (on) p.acc else p.mute, shape).background(if (on) p.acc else Color.Transparent))
+        val shape = if (multi) RoundedCornerShape(6.dp) else CircleShape
+        Box(Modifier.size(20.dp).border(if (on) 6.dp else 1.6.dp, if (on) p.pri else p.dim, shape))
         Column(Modifier.weight(1f)) {
-            Text(label, color = p.fg, fontSize = 14.5.sp)
-            if (detail.isNotEmpty()) Text(detail, color = p.mute, fontSize = 12.5.sp)
+            Text(label, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp)
+            if (detail.isNotEmpty()) Text(detail, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
         }
     }
 }
@@ -1857,7 +1751,7 @@ private fun Composer(
     }
     val running = info?.busy == true
     val empty = draft.isBlank() && images.isEmpty()
-    Column(Modifier.background(p.bg).padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 10.dp)) {
+    Column(Modifier.background(p.bg).padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp)) {
         if (images.isNotEmpty()) {
             Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 images.forEachIndexed { index, image ->
@@ -1866,7 +1760,7 @@ private fun Composer(
                             image.thumb,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)),
+                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
                         )
                         Box(
                             Modifier
@@ -1874,7 +1768,7 @@ private fun Composer(
                                 .offset(6.dp, (-6).dp)
                                 .size(22.dp)
                                 .clip(CircleShape)
-                                .background(p.raised)
+                                .background(p.f2)
                                 .clickable { images.removeAt(index) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -1887,24 +1781,21 @@ private fun Composer(
         Row(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
-                .background(p.surf)
-                .border(1.dp, p.line, RoundedCornerShape(26.dp))
-                .padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                .glass(RoundedCornerShape(30.dp))
+                .padding(6.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
             val attach = stringResource(R.string.attach_image)
             Box(
                 Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = enabled && approve == null) {
+                    .tap(attach, enabled = enabled && approve == null) {
                         pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
-                    .semantics { contentDescription = attach },
+                    .size(46.dp)
+                    .background(p.fg.copy(alpha = 0.08f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Ico(R.drawable.ic_paperclip, p.mute, size = 20.dp)
+                Ico(R.drawable.ic_plus, if (enabled && approve == null) p.fg else p.dim, size = 20.dp)
             }
             // 整块都是输入框（点留白也能打字），占位的字画在里面
             BasicTextField(
@@ -1912,50 +1803,34 @@ private fun Composer(
                 onValueChange = onField,
                 enabled = enabled,
                 maxLines = 6,
-                textStyle = TextStyle(color = p.fg, fontSize = 15.sp, lineHeight = 22.sp),
-                cursorBrush = SolidColor(p.acc),
-                modifier = Modifier.weight(1f).heightIn(min = 40.dp).padding(start = 4.dp, end = 8.dp),
+                textStyle = TextStyle(color = p.fg, fontSize = 17.sp, lineHeight = 24.sp),
+                cursorBrush = SolidColor(p.fg),
+                modifier = Modifier.weight(1f).heightIn(min = 46.dp).padding(start = 12.dp, end = 8.dp),
                 decorationBox = { field ->
-                    Box(Modifier.heightIn(min = 40.dp).padding(vertical = 9.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) Text(hint, color = p.mute, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Box(Modifier.heightIn(min = 46.dp).padding(vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
+                        if (draft.isEmpty()) Text(hint, color = p.mute, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         field()
                     }
                 },
             )
             when {
-                approve?.deny != null && draft.isNotBlank() -> Box(
-                    Modifier
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(p.accFill)
-                        .clickable(enabled = enabled, onClick = onSend)
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(stringResource(R.string.deny_and_send), color = p.onAcc, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                }
-                busy -> Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) { Spinner(18.dp) }
-                running && empty && approve == null -> RoundButton(R.drawable.ic_square, stringResource(R.string.stop), true, enabled, onStop)
-                else -> RoundButton(R.drawable.ic_arrow_up, stringResource(R.string.send), !empty, enabled && !empty && approve == null, onSend)
+                approve?.deny != null && draft.isNotBlank() -> Btn(stringResource(R.string.deny_and_send), kind = Kind.MAIN, enabled = enabled, onClick = onSend)
+                busy -> Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) { Sticks(22.dp) }
+                running && empty && approve == null -> SendButton(R.drawable.ic_square, stringResource(R.string.stop), enabled, onStop)
+                else -> SendButton(R.drawable.ic_arrow_up, stringResource(R.string.send), enabled && !empty && approve == null, onSend)
             }
         }
     }
 }
 
+/** 输入框里的发送、停止：实心的圆，发不了时是浅底。 */
 @Composable
-private fun RoundButton(@DrawableRes icon: Int, label: String, filled: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun SendButton(@DrawableRes icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
     val p = kuai
     Box(
-        Modifier
-            .size(40.dp)
-            .clip(CircleShape)
-            .background(if (filled && enabled) p.accFill else p.high)
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics { contentDescription = label },
+        Modifier.tap(label, enabled, onClick = onClick).size(46.dp).background(if (enabled) p.pri else p.f2, CircleShape),
         contentAlignment = Alignment.Center,
-    ) {
-        Ico(icon, if (filled && enabled) p.onAcc else p.mute, size = 20.dp)
-    }
+    ) { Ico(icon, if (enabled) p.on else p.dim, size = 20.dp) }
 }
 
 /** 读一张选好的图（太大的、程序不认的格式已转成 JPEG，见 [readImage]），做个预览；读不了的不要。 */
