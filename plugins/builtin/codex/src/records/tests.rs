@@ -424,6 +424,83 @@ fn 真记录_各读一遍() {
 }
 
 #[test]
+fn 出错的一轮_写明原因_不当成做完() {
+    let mut log = Log::new("fault");
+    // 0.179：错写在 task_complete 里
+    log.start("turn-1");
+    log.user("u1", "你好");
+    log.event(
+        "task_complete",
+        json!({"turn_id": "turn-1", "last_agent_message": null, "duration_ms": 34, "error": {
+            "message": "We’re currently experiencing high demand.",
+            "codex_error_info": "internal_server_error"}}),
+    );
+    // 以前：先单写一行 error
+    let used = json!({"message": "You've hit your usage limit.", "codex_error_info": "usage_limit_exceeded"});
+    log.start("turn-2");
+    log.user("u2", "接着");
+    log.event("error", used.clone());
+    log.event(
+        "task_complete",
+        json!({"turn_id": "turn-2", "duration_ms": 5, "error": used}),
+    );
+    // 下一轮好了：不带着上一轮的错
+    log.start("turn-3");
+    log.user("u3", "再来");
+    log.event(
+        "task_complete",
+        json!({"turn_id": "turn-3", "duration_ms": 5}),
+    );
+    let records = log.open();
+    let ends: Vec<_> = (records.items.iter())
+        .filter_map(|rec| match &rec.item.body {
+            Body::Error { fail, .. } => Some((Some(*fail), None)),
+            Body::Turn { .. } => Some((None, rec.stop)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (Some(Fail::Server), None),
+            (None, Some(Stop::Error)),
+            (Some(Fail::Limit), None),
+            (None, Some(Stop::Limit)),
+            (None, Some(Stop::Done)),
+        ]
+    );
+}
+
+#[test]
+fn 出的错照种类和状态码归类() {
+    let of = |info: Value, text: &str| blame(&info, text);
+    let http = |kind: &str, status: Value| json!({ kind: { "http_status_code": status } });
+    assert_eq!(
+        of(json!("context_window_exceeded"), "x"),
+        (Fail::ContextFull, Stop::Error)
+    );
+    assert_eq!(of(json!("unauthorized"), "x"), (Fail::Auth, Stop::Auth));
+    assert_eq!(
+        of(http("response_stream_disconnected", Value::Null), "x"),
+        (Fail::Network, Stop::Error)
+    );
+    assert_eq!(
+        of(http("http_connection_failed", json!(401)), "x"),
+        (Fail::Auth, Stop::Auth)
+    );
+    assert_eq!(
+        of(http("response_too_many_failed_attempts", json!(429)), "x"),
+        (Fail::RateLimited, Stop::Error)
+    );
+    // 没见过的、旧版没写种类的
+    assert_eq!(of(json!("something_new"), "x"), (Fail::Other, Stop::Error));
+    assert_eq!(
+        of(Value::Null, "You've hit your usage limit."),
+        (Fail::Limit, Stop::Limit)
+    );
+}
+
+#[test]
 fn 正文里图片的记号只去掉程序写的() {
     let text = "看 [Image #1] 和 [Image #2]，写着「[Image #1]」的照留";
     let mark = |start: usize| {
