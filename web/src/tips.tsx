@@ -8,12 +8,12 @@ const DELAY = 420;
 
 const tip = signal<{ text: string; box: DOMRect } | null>(null);
 
-/** 暂时收着的 `title`：不收着浏览器会再显示一份 */
+/** 暂时收着的 `title`（原处留空的）：不收着浏览器会再显示一份 */
 let held: { el: Element; text: string } | null = null;
 
 function release(): void {
-  // 期间换了新的 `title` 就用新的
-  if (held && !held.el.hasAttribute("title")) held.el.setAttribute("title", held.text);
+  // 期间换了新的、去掉了的照现在的
+  if (held && held.el.getAttribute("title") === "") held.el.setAttribute("title", held.text);
   held = null;
 }
 
@@ -52,16 +52,17 @@ export function Tips() {
     const over = (event: PointerEvent) => {
       if (event.pointerType !== "mouse" || !(event.target instanceof Element)) return;
       const target = event.target;
-      const el = target.closest("[title]") ?? (held?.el.contains(target) ? held.el : null);
-      const text = el === held?.el ? (el?.getAttribute("title") ?? held?.text ?? "") : (el?.getAttribute("title") ?? clipped(target));
+      const el = target.closest("[title]");
+      const own = el?.getAttribute("title");
+      const text = el && el === held?.el ? own || held.text : (own ?? clipped(target));
       const next = el ?? (text ? target : null);
-      if (next === at && (!el || !el.hasAttribute("title"))) return;
+      if (next === at && !own) return;
       leave();
       if (!next || !text) return;
       at = next;
       if (el) {
         held = { el, text };
-        el.removeAttribute("title");
+        el.setAttribute("title", "");
       }
       timer = window.setTimeout(() => {
         if (next.isConnected && event.buttons === 0) tip.value = { text, box: next.getBoundingClientRect() };

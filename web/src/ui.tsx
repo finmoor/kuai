@@ -867,9 +867,14 @@ export function menuAt(x: number, y: number, items: MenuEntry[]): void {
   if (items.length > 0) context.value = { x, y, items: unmarked(items) };
 }
 
+/** 主要用手指点的。 */
+export function touch(): boolean {
+  return window.matchMedia("(pointer: coarse)").matches;
+}
+
 /** 窄屏、触屏：子菜单不往旁边弹，就地展开成缩进的几行。 */
 export function inlineSubmenus(): boolean {
-  return window.innerWidth < 640 || window.matchMedia("(pointer: coarse)").matches;
+  return window.innerWidth < 640 || touch();
 }
 
 /** 子菜单就地展开：带子菜单的一项变成一行说明，下面跟着缩进的几项。 */

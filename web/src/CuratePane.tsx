@@ -419,8 +419,8 @@ export function CuratePane(props: { repo: string }) {
                 <span class="cu-id">{short(loaded.base)}</span>
               </div>
             </div>
-            {sum}
           </div>
+          {sum}
         </>
       }
       detail={

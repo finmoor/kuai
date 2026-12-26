@@ -1277,11 +1277,15 @@ impl RepoView {
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, window, cx| this.start_curate(window, cx))),
             );
-        // 整理后会怎样
+        // 整理后会怎样：紧跟在各行下面；行多时固定在底下，出错、要强制推送的总看得见
         let sum = v_flex()
-            .mt(px(14.))
-            .mx(px(12.))
-            .mb(px(24.))
+            .id("curate-sum")
+            .flex_none()
+            .max_h(relative(0.45))
+            .overflow_y_scroll()
+            .px(px(20.))
+            .pt(px(14.))
+            .pb(px(24.))
             .gap(px(3.))
             .text_size(ui::text_px(13.))
             .line_height(px(20.))
@@ -1309,14 +1313,15 @@ impl RepoView {
             .child(
                 div()
                     .id("curate-list")
-                    .flex_1()
+                    .flex_shrink(1.)
                     .min_h_0()
                     .overflow_y_scroll()
                     .px(px(8.))
                     .track_focus(&focus)
                     .on_key_down(cx.listener(Self::curate_key))
-                    .child(v_flex().children(rows).child(base_row).child(sum)),
-            );
+                    .child(v_flex().children(rows).child(base_row)),
+            )
+            .child(sum);
         let preview = self.render_curate_preview(cx);
         v_flex()
             .size_full()

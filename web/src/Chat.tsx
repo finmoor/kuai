@@ -708,6 +708,7 @@ function AskCard(props: {
     case "question":
       body = (
         <div class="akqs">
+          {kind.questions.length === 0 && head(kind.title)}
           {kind.questions.map((question, q) => {
             const picked = props.picks[q] ?? [];
             const small = [question.header, question.multi ? t("可多选") : ""].filter(Boolean).join(" · ");

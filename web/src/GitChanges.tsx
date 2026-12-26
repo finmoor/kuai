@@ -57,7 +57,8 @@ import { encodePath } from "./gitHistory";
 import { commandItems } from "./pluginCommands";
 import { FaceBar, PreviewDiff, useFace } from "./PreviewDiff";
 import { applyFromClipboard, copyPatch, dropPatch, exportPatch, patchItems, pickPatchFile, type PatchSource } from "./gitPatch";
-import { confirm, confirmAlt, copyText, fail, form, Item, menu, type MenuEntry, Popup, Sash, say, useSize, useWidth } from "./ui";
+import { MoreButton } from "./lay";
+import { confirm, confirmAlt, copyText, fail, form, Item, menu, type MenuEntry, Popup, Sash, say, touch, useSize, useWidth } from "./ui";
 
 // ---------- 文件列表 ----------
 
@@ -1575,6 +1576,8 @@ function FileDiff(props: {
             {staged ? t("取消暂存文件") : t("暂存文件")}
           </button>
         )}
+        {/* 触屏没有右键（苹果的长按不算）：文件的菜单放在这里 */}
+        {touch() && row && <MoreButton disabled={!idle} items={() => rowMenu(row, pick.area, [pick.path])} />}
       </DiffHead>
       {!viewed && face && <FaceBar face={face} />}
       {!conflicted && !viewed && (

@@ -430,7 +430,7 @@ input.field.mono { font-family: var(--mono); }
 /* 整理提交 */
 .cu-top { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: calc(13px * var(--k)); color: var(--mute); }
 .cu-hint { flex: none; padding: 0 20px 6px; overflow: hidden; text-overflow: ellipsis; font-size: var(--s); color: var(--mute); white-space: nowrap; }
-.cu-rows { flex: 1; min-height: 0; padding: 0 8px; overflow-y: auto; scrollbar-width: none; }
+.cu-rows { flex: 0 1 auto; min-height: 0; padding: 0 8px; overflow-y: auto; scrollbar-width: none; }
 /* 一行：拖到它上面时顶上一条蓝线 */
 .cu-row { padding: 0 12px 0 8px; border-top: 2px solid transparent; border-radius: 10px; }
 .cu-row:hover { background-color: var(--hov); }
@@ -459,7 +459,8 @@ input.field.mono { font-family: var(--mono); }
 .cu-row.base .cu-line { min-height: 36px; }
 .cu-row.base .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* 整理后会怎样 */
-.cu-sum { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; margin: 14px 12px 24px; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); }
+/* 紧跟在各行下面；行多时固定在底下，出错、要强制推送的总看得见 */
+.cu-sum { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 3px; max-height: 45%; margin: 0 8px; padding: 14px 12px 24px; overflow-y: auto; scrollbar-width: none; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); }
 .cu-sum b { font-size: calc(13.5px * var(--k)); font-weight: 600; color: var(--fg); }
 .cu-sum p { margin: 0; overflow-wrap: anywhere; }
 .cu-sum .warn { color: var(--wait); }
