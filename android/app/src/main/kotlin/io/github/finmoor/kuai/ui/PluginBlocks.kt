@@ -45,8 +45,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -182,8 +180,8 @@ internal class ViewUi(private val handle: ViewHandle, val desk: PluginDesk, priv
     }
 }
 
-/** 画出来的一项（列表里滑到了才画）；`top` 是和上一项隔多远。 */
-internal class Piece(val key: String, val kind: String, val top: Dp, val body: @Composable () -> Unit)
+/** 画出来的一项（列表里滑到了才画）；`top` 是和上一项隔多远；`row`：一行行的，自己带边距。 */
+internal class Piece(val key: String, val kind: String, val top: Dp, val row: Boolean = false, val body: @Composable () -> Unit)
 
 /** 一次画这么多行改动：一行一项太碎，整份一项又太长 */
 private const val DIFF_ROWS = 40
@@ -193,7 +191,7 @@ private fun MutableList<Piece>.addBlocks(blocks: List<ViewBlock>, ui: ViewUi, li
     blocks.forEachIndexed { at, block ->
         // 编号可能重：带上第几块
         val key = "$path/$at:${block.key}"
-        fun one(kind: String, top: Dp = 12.dp, body: @Composable () -> Unit) = add(Piece(key, kind, top, body))
+        fun one(kind: String, top: Dp = 12.dp, row: Boolean = false, body: @Composable () -> Unit) = add(Piece(key, kind, top, row, body))
         when (val shape = block.what) {
             is ViewShape.Text -> mdBlocks(shape.text).forEachIndexed { index, md ->
                 add(Piece("$key/$index", "text", if (index == 0) 12.dp else 8.dp) { SelectableBlock(md) })
@@ -211,41 +209,27 @@ private fun MutableList<Piece>.addBlocks(blocks: List<ViewBlock>, ui: ViewUi, li
             is ViewShape.Image -> one("image") { HostImage(ui, shape.path, shape.alt) }
             is ViewShape.Table -> {
                 shape.rows.forEachIndexed { index, row ->
-                    add(
-                        Piece("$key/$index", "row", if (index == 0) 12.dp else 0.dp) {
-                            CardPart(index == 0, index == shape.rows.lastIndex) { TableRow(shape.columns, row) { ui.open(shape.columns, row) } }
-                        },
-                    )
+                    add(Piece("$key/$index", "row", if (index == 0) 6.dp else 0.dp, row = true) { TableRow(shape.columns, row) { ui.open(shape.columns, row) } })
                 }
-                if (shape.none.isNotEmpty()) one("none") { CardPart(first = true, last = true) { NoneLine(shape.none) } }
+                if (shape.none.isNotEmpty()) one("none", row = true) { Lead(shape.none) }
             }
-            is ViewShape.Pairs -> one("pairs") {
-                Column {
-                    shape.pairs.forEachIndexed { index, pair ->
-                        CardPart(index == 0, index == shape.pairs.lastIndex) { PairRow(pair.name, pair.value) }
-                    }
-                }
-            }
+            is ViewShape.Pairs -> one("pairs", row = true) { SelectionContainer { Column { shape.pairs.forEach { Field(it.name, it.value) } } } }
             is ViewShape.Items -> {
                 // 有一项带图标、状态的，都空出那一格：标题对齐
                 val lead = shape.items.any { it.icon.isNotEmpty() || it.status.isNotEmpty() }
                 shape.items.forEachIndexed { index, item ->
-                    add(
-                        Piece("$key/$index", "item", if (index == 0) 12.dp else 0.dp) {
-                            CardPart(index == 0, index == shape.items.lastIndex, if (lead) 48.dp else 16.dp) {
-                                ItemRow(item, lead, onClick = item.goes?.let { goes -> { ui.go(goes) } })
-                            }
-                        },
-                    )
+                    add(Piece("$key/$index", "item", if (index == 0) 6.dp else 0.dp, row = true) { ItemRow(item, lead, onClick = item.goes?.let { goes -> { ui.go(goes) } }) })
                 }
-                if (shape.none.isNotEmpty()) one("none") { CardPart(first = true, last = true) { NoneLine(shape.none) } }
+                if (shape.none.isNotEmpty()) one("none", row = true) { Lead(shape.none) }
             }
             is ViewShape.Form -> one("form", top = 2.dp) { FormBlock(key, shape, ui, live) }
             is ViewShape.Buttons -> one("buttons") { ButtonRows(shape.buttons, ui, live) }
             is ViewShape.Progress -> one("progress") { ProgressLine(shape.progress) }
             is ViewShape.Group -> {
                 val open = ui.shown(key, shape)
-                one("group", top = 14.dp) { GroupHead(shape.title, open) { ui.toggle(key, shape) } }
+                one("group", top = 0.dp, row = true) {
+                    SectionLabel(shape.title, onClick = { ui.toggle(key, shape) }) { Ico(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, kuai.dim, 16.dp) }
+                }
                 if (open) addBlocks(shape.blocks, ui, live, key)
             }
         }
@@ -280,7 +264,7 @@ private fun MutableList<Piece>.addDiff(key: String, file: FileView) {
     }
 }
 
-/** 一份内容：各块从上往下排。`live` 为假时变淡、点不了；`head` 排在最前面。 */
+/** 一份内容：各块从上往下排。`live` 为假时变淡、点不了。 */
 @Composable
 internal fun ViewBlocks(
     ui: ViewUi,
@@ -293,62 +277,24 @@ internal fun ViewBlocks(
     val pieces = buildList { addBlocks(blocks, ui, live, "") }
     LazyColumn(modifier.alpha(if (live) 1f else 0.5f), state = list, contentPadding = padding) {
         items(pieces, key = { it.key }, contentType = { it.kind }) { piece ->
-            Box(Modifier.fillMaxWidth().padding(top = piece.top)) { piece.body() }
+            Box(Modifier.fillMaxWidth().padding(top = piece.top).padding(horizontal = if (piece.row) 0.dp else EDGE)) { piece.body() }
         }
     }
-}
-
-/** 卡片里的一行：几行连成一张，头一行、末一行圆角，中间一条线从 `inset` 开始。 */
-@Composable
-internal fun CardPart(first: Boolean, last: Boolean, inset: Dp = 16.dp, content: @Composable () -> Unit) {
-    val p = kuai
-    val (top, bottom) = (if (first) 20.dp else 0.dp) to (if (last) 20.dp else 0.dp)
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(well)) {
-        if (!first) Box(Modifier.fillMaxWidth().padding(start = inset).height(1.dp).background(p.line))
-        content()
-    }
-}
-
-@Composable
-private fun NoneLine(text: String) {
-    Text(
-        text,
-        color = kuai.mute,
-        fontSize = 14.5.sp,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 18.dp),
-    )
 }
 
 /** 表格的一行：头一格是标题，别的连成小字；点开看全各格，行里的按钮也在里面。 */
 @Composable
 private fun TableRow(columns: List<ViewColumn>, row: ViewRow, onClick: () -> Unit) {
-    val p = kuai
     val rest = row.cells.drop(1).filter { it.isNotBlank() }.joinToString(" · ")
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(enabled = columns.size > 1 || row.buttons.isNotEmpty(), onClick = onClick)
-            .heightIn(min = 54.dp)
-            .padding(start = 16.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(row.cells.firstOrNull().orEmpty(), color = p.fg, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (rest.isNotEmpty()) Text(rest, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        if (row.buttons.isNotEmpty()) Ico(R.drawable.ic_ellipsis, p.dim, size = 18.dp)
-    }
+    RowItem(row.cells.firstOrNull().orEmpty(), sub = rest, onClick = if (columns.size > 1 || row.buttons.isNotEmpty()) onClick else null)
 }
 
 /** 点开的一行：各列的名字和值，下面是这一行的按钮。 */
 @Composable
 private fun RowSheet(open: RowOpen, ui: ViewUi, live: Boolean, onDismiss: () -> Unit) {
-    val p = kuai
     val cells = open.columns.zip(open.row.cells).drop(1).filter { (_, cell) -> cell.isNotBlank() }
     PickSheet(open.row.cells.firstOrNull().orEmpty(), onDismiss) {
-        Column(Modifier.padding(horizontal = EDGE - 16.dp)) { cells.forEach { (column, cell) -> PairRow(column.name, cell) } }
+        SelectionContainer { Column { cells.forEach { (column, cell) -> Field(column.name, cell) } } }
         if (cells.isNotEmpty() && open.row.buttons.isNotEmpty()) MenuSep()
         open.row.buttons.forEach { button ->
             val busy = ui.busy(button.id, open.row.id)
@@ -356,21 +302,6 @@ private fun RowSheet(open: RowOpen, ui: ViewUi, live: Boolean, onDismiss: () -> 
                 onDismiss()
                 ui.press(button, open.row.id)
             }) { if (busy) Sticks(20.dp) }
-        }
-    }
-}
-
-/** 名称和值：值靠右，长的折行，能选中复制。 */
-@Composable
-private fun PairRow(name: String, value: String) {
-    val p = kuai
-    Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(name, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.widthIn(min = 84.dp, max = 140.dp))
-        SelectionContainer(Modifier.weight(1f)) {
-            Text(value, color = p.fg, fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
         }
     }
 }
@@ -389,43 +320,22 @@ internal fun StatusDot(status: String, label: String) {
     Box(Modifier.size(8.dp).background(color, CircleShape).semantics { contentDescription = label })
 }
 
-/** 列表的一项：图标或状态的点、标题、小字，点得了的右边一个箭头。 */
+/** 列表的一项：图标或状态的点、标题、小字；去网页的右边一个图标。 */
 @Composable
 private fun ItemRow(item: ViewItem, lead: Boolean, onClick: (() -> Unit)?) {
     val p = kuai
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(enabled = onClick != null) { onClick?.invoke() }
-            .heightIn(min = 54.dp)
-            .padding(start = 16.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    RowItem(
+        item.text,
+        sub = item.detail,
+        subLines = 2,
+        lines = 2,
+        lead = if (!lead) null else ({
+            if (item.icon.isNotEmpty()) Ico(PLUGIN_ICONS[item.icon] ?: R.drawable.ic_package, p.mute, size = 20.dp) else StatusDot(item.status, item.state)
+        }),
+        onClick = onClick,
     ) {
-        if (lead) {
-            Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
-                if (item.icon.isNotEmpty()) Ico(PLUGIN_ICONS[item.icon] ?: R.drawable.ic_package, p.mute, size = 18.dp) else StatusDot(item.status, item.state)
-            }
-        }
-        Column(Modifier.weight(1f)) {
-            Text(item.text, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (item.detail.isNotEmpty()) Text(item.detail, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
         if (item.icon.isNotEmpty()) StatusDot(item.status, item.state)
-        item.goes?.let { Ico(if (it is ViewGoes.Url) R.drawable.ic_external_link else R.drawable.ic_chevron_right, p.dim, size = 17.dp) }
-    }
-}
-
-@Composable
-private fun GroupHead(title: String, open: Boolean, onClick: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier.fillMaxWidth().tap(shape = RoundedCornerShape(12.dp), onClick = onClick).heightIn(min = 40.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Ico(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 16.dp)
-        Text(title, color = p.fg, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold)
+        if (item.goes is ViewGoes.Url) Ico(R.drawable.ic_external_link, p.dim, size = 16.dp)
     }
 }
 
@@ -508,7 +418,7 @@ private fun FormBlock(key: String, form: ViewShape.Form, ui: ViewUi, live: Boole
         if (beside && ui.errorsIn(key).isEmpty()) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.weight(1f)) { fields() }
-                ViewPress(button, ui.busy(form.id), live, Modifier.widthIn(min = 72.dp), height = 50.dp, onClick = send)
+                ViewPress(button, ui.busy(form.id), live, Modifier.widthIn(min = 72.dp), onClick = send)
             }
         } else {
             fields()
@@ -521,28 +431,28 @@ private fun FormBlock(key: String, form: ViewShape.Form, ui: ViewUi, live: Boole
     }
 }
 
-/** 一排按钮：各占一样宽，两个一排（三个的短字放得下一排）；竖屏上字放得很大时一个一排。 */
+/** 一排按钮：各占一样宽，两个一排（三个的短字放得下一排）；竖屏上字放得很大时一个一排。`foot`：浮在底部的，高一些、带底色。 */
 @Composable
-internal fun ButtonRows(buttons: List<ViewButton>, ui: ViewUi, live: Boolean, height: Dp = 48.dp) {
+internal fun ButtonRows(buttons: List<ViewButton>, ui: ViewUi, live: Boolean, foot: Boolean = false) {
     val large = LocalDensity.current.fontScale > 1.3f && !isLandscape()
     val short = buttons.all { it.text.length <= 6 }
     val count = if (large) 1 else if (buttons.size == 3 && short) 3 else 2
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         buttons.chunked(count).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { button -> ViewPress(button, ui.busy(button.id), live, Modifier.weight(1f), height) { ui.press(button) } }
+                row.forEach { button -> ViewPress(button, ui.busy(button.id), live, Modifier.weight(1f), foot) { ui.press(button) } }
             }
         }
     }
 }
 
-/** 插件给的一个按钮：主要的实心，别的描边；忙着时换成筷子。 */
+/** 插件给的一个按钮：主要的实心，别的描边（浮在底部的是浅底）；忙着时换成筷子。 */
 @Composable
-private fun ViewPress(button: ViewButton, busy: Boolean, live: Boolean, modifier: Modifier, height: Dp = 48.dp, onClick: () -> Unit) {
+private fun ViewPress(button: ViewButton, busy: Boolean, live: Boolean, modifier: Modifier, foot: Boolean = false, onClick: () -> Unit) {
     val kind = when (button.style) {
         "primary" -> Kind.MAIN
         "danger" -> Kind.BAD
-        else -> Kind.PLAIN
+        else -> if (foot) Kind.SOFT else Kind.PLAIN
     }
-    Btn(button.text, modifier.heightIn(min = height), kind, enabled = live, busy = busy, onClick = onClick)
+    Btn(button.text, modifier.heightIn(min = if (foot) 52.dp else 48.dp), kind, enabled = live, busy = busy, onClick = onClick)
 }

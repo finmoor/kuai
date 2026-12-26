@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use fr_core::form;
 use fr_core::i18n::tr;
+use fr_core::offers;
 use fr_core::plugins::{Choice, Configure, Named, Pick, Plugins, View, method};
 use fr_core::programs::{Login, ProgramsAsk};
 use fr_core::protocol::{CAP_PLUGINS, CAP_PROGRAMS, CAP_SYSTEM};
@@ -28,6 +29,8 @@ pub struct PluginList {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct PluginLine {
     pub name: String,
+    /// 图标：照它提供的第一样
+    pub icon: String,
     pub version: String,
     /// 另装的：从哪装的
     pub source: String,
@@ -167,7 +170,20 @@ pub struct GroupLine {
     pub missing: String,
 }
 
-pub(crate) fn plugin_list(view: View) -> PluginList {
+/// 图标的名字：和介绍页、插件库里的同一个（照它提供的第一样）。
+fn icon(plugins: &Plugins, name: &str) -> String {
+    let plugin = plugins.plugins.iter().find(|one| one.name == name);
+    let kind = plugin.map_or("", |plugin| match plugin.program.is_empty() {
+        false => "agent",
+        true => (plugin.offers.iter().map(|one| one.what.kind()))
+            .find(|kind| !kind.is_empty())
+            .unwrap_or_default(),
+    });
+    offers::icon(kind).to_string()
+}
+
+pub(crate) fn plugin_list(plugins: &Plugins) -> PluginList {
+    let view: View = plugins.view();
     PluginList {
         waiting: view.waiting as u32,
         plugins: (view.rows.into_iter())
@@ -193,6 +209,7 @@ pub(crate) fn plugin_list(view: View) -> PluginList {
                         digest: confirm.digest,
                     }
                 }),
+                icon: icon(plugins, &row.name),
                 name: row.name,
                 version: row.version,
                 source: row.source,
@@ -252,7 +269,7 @@ impl Core {
         method: &str,
         params: Value,
     ) -> Result<PluginList, CoreError> {
-        Ok(plugin_list(self.plugin_call(host, method, params)?.view()))
+        Ok(plugin_list(&self.plugin_call(host, method, params)?))
     }
 }
 

@@ -1,15 +1,9 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -81,31 +75,24 @@ internal class SourceActs(val store: PluginStore, private val scope: CoroutineSc
 @Composable
 internal fun SourcesScreen(acts: SourceActs, turn: Int, host: String, live: Boolean, onRead: () -> Unit, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
-    val p = kuai
     val rows = remember(turn) { acts.store.sources(zoneMinutes()) }
     val reading = remember(turn) { acts.store.reading() }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var asking by remember { mutableStateOf<SourceRow?>(null) }
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding().navigationBarsPadding()) {
-        TopBar(stringResource(R.string.plugin_sources), onBack, sub = host)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            Column(Modifier.wide()) {
-                ErrorLine(acts.error)
-                if (rows.isEmpty()) {
-                    Lead(stringResource(if (live) R.string.reading else R.string.host_not_connected))
-                } else {
-                    rows.forEach { row ->
-                        SourceLine(row, live, reading, onRead) { open = row.url }
-                    }
-                }
-                Lead(stringResource(R.string.plugin_sources_note), Modifier.padding(top = 18.dp))
-            }
-        }
-        Box(Modifier.wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
+    Page(
+        head = { TopBar(stringResource(R.string.plugin_sources), onBack, sub = host) },
+        foot = {
             Btn(stringResource(R.string.plugin_source_add), kind = Kind.MAIN, wide = true, enabled = live) {
                 acts.error = null
                 acts.adding = true
             }
+        },
+    ) { pad ->
+        Rolling(pad) {
+            ErrorLine(acts.error)
+            if (rows.isEmpty()) Waiting(stringResource(if (live) R.string.reading else R.string.host_not_connected))
+            rows.forEach { row -> SourceLine(row, live, reading, onRead) { open = row.url } }
+            Lead(stringResource(R.string.plugin_sources_note), Modifier.padding(top = 12.dp))
         }
     }
     rows.firstOrNull { it.url == open }?.let { row ->

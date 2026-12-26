@@ -1,10 +1,8 @@
 package io.github.finmoor.kuai.ui
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -23,7 +20,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -32,7 +28,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.ViewWhat
@@ -65,30 +60,13 @@ internal fun PluginPanelSheet(core: Core, host: String, session: String, tab: Vi
     val most = LocalConfiguration.current.screenHeightDp.dp * 0.72f
     Sheet(onDismiss, drawn?.title?.ifEmpty { null } ?: tab.name, trail = { Tail(tab.by) }) {
         DeskLayer(desk, inside = true)
-        if (drawn != null && state.lost) Strip(null, stringResource(R.string.term_connecting), spin = true)
+        if (drawn != null && state.lost) Notice(0, stringResource(R.string.term_connecting), spin = true)
         CompositionLocalProvider(LocalUriHandler provides links) {
             when {
-                state.error.isNotEmpty() -> Row(
-                    Modifier.fillMaxWidth().padding(start = EDGE, end = 14.dp, top = 6.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        stringResource(R.string.read_failed, state.error),
-                        color = p.mute,
-                        fontSize = 14.5.sp,
-                        lineHeight = 23.sp,
-                        modifier = Modifier.weight(1f),
-                    )
+                state.error.isNotEmpty() -> Notice(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, state.error), p.mute) {
                     TextLink(stringResource(R.string.retry)) { handle.retry() }
                 }
-                drawn == null -> Row(
-                    Modifier.padding(horizontal = EDGE, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Sticks(20.dp)
-                    Text(stringResource(if (state.lost) R.string.term_connecting else R.string.reading), color = p.mute, fontSize = 15.sp)
-                }
+                drawn == null -> Notice(0, stringResource(if (state.lost) R.string.term_connecting else R.string.reading), spin = true)
                 else -> Column(Modifier.imePadding()) {
                     val web = drawn.web
                     val pane = Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp))
@@ -105,13 +83,13 @@ internal fun PluginPanelSheet(core: Core, host: String, session: String, tab: Vi
                             state.ready,
                             Modifier.weight(1f, fill = false).heightIn(max = most),
                             rememberLazyListState(),
-                            PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                            PaddingValues(bottom = 12.dp),
                         )
                         drawn.buttons.isEmpty() -> Lead(stringResource(R.string.no_content), Modifier.padding(top = 10.dp))
                     }
-                    if (drawn.attempt > 0u) Strip(null, stringResource(R.string.plugin_restarting), spin = true, trailing = drawn.trying)
+                    if (drawn.attempt > 0u) Notice(0, stringResource(R.string.plugin_restarting), spin = true) { Tail(drawn.trying) }
                     if (drawn.buttons.isNotEmpty()) {
-                        Box(Modifier.alpha(if (state.ready) 1f else 0.5f).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp)) {
+                        Box(Modifier.alpha(if (state.ready) 1f else 0.5f).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 4.dp)) {
                             ButtonRows(drawn.buttons, ui, state.ready)
                         }
                     }

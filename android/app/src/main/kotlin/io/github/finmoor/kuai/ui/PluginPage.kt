@@ -1,27 +1,23 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -93,12 +89,9 @@ internal class ViewFeed : ViewListener {
 internal fun PluginsTab(pages: List<ViewTab>, state: LazyListState, pad: PaddingValues, onOpen: (String) -> Unit) {
     val p = kuai
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val side = sideOf(maxWidth)
-        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(side, pad.calculateTopPadding(), side, pad.calculateBottomPadding())) {
+        LazyColumn(Modifier.fillMaxSize(), state, pad.wideIn(maxWidth)) {
             items(pages, key = { it.key }) { page ->
-                RowItem(page.name, sub = page.by, lead = { PluginIcon(page.icon, "page", p.mute, 20.dp) }, onClick = { onOpen(page.key) }) {
-                    Ico(R.drawable.ic_chevron_right, p.dim, size = 16.dp)
-                }
+                RowItem(page.name, sub = page.by, lead = { PluginIcon(page.icon, "page", p.mute, 20.dp) }, onClick = { onOpen(page.key) })
             }
         }
     }
@@ -113,22 +106,13 @@ internal fun PluginPageScreen(core: Core, host: HostView, page: String, places: 
     val links = remember(desk) { object : UriHandler { override fun openUri(uri: String) = desk.nav.openLink(uri) } }
     val tab = places?.pages?.firstOrNull { it.key == page }
     CompositionLocalProvider(LocalUriHandler provides links) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(kuai.bg)
-                .statusBarsPadding()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-        ) {
-            when {
-                tab != null -> key(tab.key) { PageOpen(core, host, tab, desk, onManage = { managing = true }, onBack) }
-                places == null || host.status !is HostStatus.Connected -> {
-                    BackHandler(onBack = onBack)
-                    TopBar(host.name, onBack)
-                    Strip(null, stringResource(R.string.term_connecting), spin = true)
-                }
-                else -> PageBlocked(core, host.id, page.substringBefore('/'), places, onManage = { managing = true }, onBack)
+        when {
+            tab != null -> key(tab.key) { PageOpen(core, host, tab, desk, onManage = { managing = true }, onBack) }
+            places == null || host.status !is HostStatus.Connected -> {
+                BackHandler(onBack = onBack)
+                Page(head = { TopBar(host.name, onBack) }) { pad -> Below(pad) { Waiting(stringResource(R.string.term_connecting)) } }
             }
+            else -> PageBlocked(core, host.id, page.substringBefore('/'), places, onManage = { managing = true }, onBack)
         }
     }
 }
@@ -146,12 +130,7 @@ private fun PageBlocked(core: Core, host: String, plugin: String, places: Plugin
         call { core.viewBlocked(host, plugin) }.fold({ why = it }, { error = it.reason() })
         call { core.plugins(host) }.onSuccess { list -> line = list.plugins.firstOrNull { it.name == plugin } }
     }
-    TopBar(plugin, onBack)
     val now = why
-    if (now == null) {
-        error?.let { Empty(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, it)) }
-        return
-    }
     val ask = line?.enable
     fun enable(digest: String) {
         asking = false
@@ -159,20 +138,28 @@ private fun PageBlocked(core: Core, host: String, plugin: String, places: Plugin
         // 启用好了主机会报多了一个页面，这里自己换成那一页
         scope.launch { call { core.pluginEnable(host, plugin, digest) }.onFailure { error = it.reason() } }
     }
-    ViewNotes(
-        when (now.look) {
-            "changed" -> R.drawable.ic_shield_alert
-            "broken" -> R.drawable.ic_triangle_alert
-            else -> R.drawable.ic_unplug
-        },
-        now.title,
-        listOfNotNull(now.text.ifEmpty { null }, error).joinToString("\n"),
-        buildList {
-            // 随 Kuai 提供的不用确认
-            if (now.action.isNotEmpty() && ask != null) add(now.action to { if (ask.asks) asking = true else enable(ask.digest) })
-            add(stringResource(R.string.manage_plugins) to onManage)
-        },
-    )
+    Page(head = { TopBar(plugin, onBack) }) { pad ->
+        Rolling(pad) {
+            if (now == null) {
+                error?.let { Empty(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, it)) }
+                return@Rolling
+            }
+            ViewNotes(
+                when (now.look) {
+                    "changed" -> R.drawable.ic_shield_alert
+                    "broken" -> R.drawable.ic_triangle_alert
+                    else -> R.drawable.ic_unplug
+                },
+                now.title,
+                listOfNotNull(now.text.ifEmpty { null }, error).joinToString("\n"),
+                buildList {
+                    // 随 Kuai 提供的不用确认
+                    if (now.action.isNotEmpty() && ask != null) add(now.action to { if (ask.asks) asking = true else enable(ask.digest) })
+                    add(stringResource(R.string.manage_plugins) to onManage)
+                },
+            )
+        }
+    }
     if (asking && ask != null) {
         Confirm(ask.title, ask.body, stringResource(R.string.enable), danger = false, onDismiss = { asking = false }) { enable(ask.digest) }
     }
@@ -206,7 +193,7 @@ internal fun ViewNotes(icon: Int, title: String, text: String, actions: List<Pai
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk: PluginDesk, onManage: () -> Unit, onBack: () -> Unit) {
+private fun PageOpen(core: Core, host: HostView, tab: ViewTab, desk: PluginDesk, onManage: () -> Unit, onBack: () -> Unit) {
     // 选着左栏的哪一项；有左栏的，看的是左栏还是内容
     var item by rememberSaveable { mutableStateOf("") }
     var inside by rememberSaveable { mutableStateOf(false) }
@@ -236,42 +223,56 @@ private fun ColumnScope.PageOpen(core: Core, host: HostView, tab: ViewTab, desk:
         state.moving -> chosen?.text ?: tab.name
         else -> drawn.title.ifEmpty { chosen?.text ?: tab.name }
     }
-    TopBar(title, back, sub = tab.name.takeIf { it != title }) {
-        if (drawn?.web != null && !listing && state.error.isEmpty()) {
-            BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.reload)) { turn++ }
-            BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
-        }
-    }
-    if (drawn != null && state.lost) Strip(null, stringResource(R.string.term_connecting), spin = true)
-    Box(Modifier.weight(1f).fillMaxWidth()) {
-        when {
-            state.error.isNotEmpty() -> OpenFailed(core, host.id, tab, state.error, live = !state.lost, onManage) { handle.retry() }
-            drawn == null -> Waiting(if (state.lost) stringResource(R.string.term_connecting) else stringResource(R.string.plugin_starting, tab.plugin))
-            listing -> SideList(side, state.ready) {
-                handle.select(it)
-                inside = true
-            }
-            // 换到的那一项还没来：不画上一项的
-            state.moving -> Waiting(stringResource(R.string.reading))
-            drawn.terminal.isNotEmpty() -> key(drawn.terminal) { TerminalBody(core, host.id, drawn.terminal, files = false) }
-            drawn.web != null -> PluginWeb(core, host.id, drawn.view, drawn.web!!, turn, { webUrl = it }) { turn++ }
-            else -> key(drawn.item) {
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val edge = 20.dp + sideOf(maxWidth)
-                    if (drawn.blocks.isEmpty()) {
-                        Text(stringResource(R.string.no_content), color = kuai.mute, modifier = Modifier.align(Alignment.Center))
-                    }
-                    ViewBlocks(ui, drawn.blocks, state.ready, Modifier.fillMaxSize(), rememberLazyListState(), PaddingValues(start = edge, end = edge, bottom = 24.dp))
+    val head = @Composable {
+        Column {
+            TopBar(title, back, sub = tab.name.takeIf { it != title }) {
+                if (drawn?.web != null && !listing && state.error.isEmpty()) {
+                    BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.reload)) { turn++ }
+                    BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
                 }
             }
+            if (drawn != null && state.lost) Notice(0, stringResource(R.string.term_connecting), spin = true)
         }
     }
-    if (drawn != null && !listing && !state.moving && state.error.isEmpty()) {
-        if (drawn.attempt > 0u) Strip(null, stringResource(R.string.plugin_restarting), spin = true, trailing = drawn.trying)
-        // 键盘开着时收起，留给正在填的
-        if (drawn.buttons.isNotEmpty() && !WindowInsets.isImeVisible) {
-            Box(Modifier.wide().alpha(if (state.ready) 1f else 0.5f).padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
-                ButtonRows(drawn.buttons.sortedBy { it.style == "primary" }, ui, state.ready, height = 52.dp)
+    // 正看着的那份内容
+    val now = drawn?.takeIf { !listing && !state.moving && state.error.isEmpty() }
+    val terminal = now?.terminal.orEmpty()
+    val trying = now?.takeIf { it.attempt > 0u }?.trying
+    // 键盘开着时收起，留给正在填的
+    val buttons = if (WindowInsets.isImeVisible) emptyList() else now?.buttons.orEmpty()
+    val foot: (@Composable () -> Unit)? = if (trying == null && buttons.isEmpty()) null else ({
+        FootColumn {
+            if (trying != null) {
+                Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Sticks(20.dp)
+                    Sum(stringResource(R.string.plugin_restarting), modifier = Modifier.weight(1f))
+                    Sum(trying)
+                }
+            }
+            if (buttons.isNotEmpty()) Box(Modifier.alpha(if (state.ready) 1f else 0.5f)) { ButtonRows(buttons.sortedBy { it.style == "primary" }, ui, state.ready, foot = true) }
+        }
+    })
+    if (terminal.isNotEmpty()) {
+        TermPage(head, foot) { key(terminal) { TerminalBody(core, host.id, terminal, files = false) } }
+    } else {
+        Page(head = head, foot = foot) { pad ->
+            val web = drawn?.web
+            when {
+                state.error.isNotEmpty() -> Rolling(pad) { OpenFailed(core, host.id, tab, state.error, live = !state.lost, onManage) { handle.retry() } }
+                drawn == null -> Below(pad) { Waiting(if (state.lost) stringResource(R.string.term_connecting) else stringResource(R.string.plugin_starting, tab.plugin)) }
+                listing -> SideList(side, state.ready, pad) {
+                    handle.select(it)
+                    inside = true
+                }
+                // 换到的那一项还没来：不画上一项的
+                state.moving -> Below(pad) { Waiting(stringResource(R.string.reading)) }
+                web != null -> Below(pad) { Box(Modifier.imePadding()) { PluginWeb(core, host.id, drawn.view, web, turn, { webUrl = it }) { turn++ } } }
+                drawn.blocks.isEmpty() -> Below(pad) { Blank(0, stringResource(R.string.no_content)) }
+                else -> key(drawn.item) {
+                    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+                        ViewBlocks(ui, drawn.blocks, state.ready, Modifier.fillMaxSize(), rememberLazyListState(), pad.wideIn(maxWidth))
+                    }
+                }
             }
         }
     }
@@ -364,12 +365,11 @@ private fun sideLines(items: List<ViewItem>, shut: Set<String>): List<SideLine> 
 
 /** 左栏单独一屏：几段各有标题，下级缩进；带下级的右边能收起。 */
 @Composable
-private fun SideList(side: List<ViewItem>, live: Boolean, onPick: (String) -> Unit) {
+private fun SideList(side: List<ViewItem>, live: Boolean, pad: PaddingValues, onPick: (String) -> Unit) {
     val shut = remember { mutableStateMapOf<String, Boolean>() }
     val lines = sideLines(side, shut.filterValues { it }.keys)
     BoxWithConstraints(Modifier.fillMaxSize().alpha(if (live) 1f else 0.5f)) {
-        val edge = sideOf(maxWidth)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = edge, end = edge, bottom = 24.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = pad.wideIn(maxWidth)) {
             itemsIndexed(lines) { index, line ->
                 Column {
                     if (line.item.head.isNotEmpty()) SectionLabel(line.item.head, first = index == 0)

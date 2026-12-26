@@ -1,19 +1,15 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -109,22 +105,27 @@ internal fun PluginLogScreen(core: Core, host: String, name: String, live: Boole
     LaunchedEffect(list) { snapshotFlow { list.isScrollInProgress }.collect { if (!it) follow = !list.canScrollForward } }
     LaunchedEffect(rows?.lastOrNull()?.seq) { if (follow) rows?.lastIndex?.let { if (it > 0) list.scrollToItem(it) } }
 
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding().navigationBarsPadding()) {
-        TopBar(stringResource(R.string.log), onBack, sub = name) {
-            val all = rows
-            if (!all.isNullOrEmpty()) {
-                BarButton(R.drawable.ic_copy, stringResource(R.string.copy_all)) {
-                    copyText(clipboard, scope, all.joinToString("\n") { "${it.at} ${it.mark} ${it.text}" })
+    Page(
+        head = {
+            Column {
+                TopBar(stringResource(R.string.log), onBack, sub = name) {
+                    val all = rows
+                    if (!all.isNullOrEmpty()) {
+                        BarButton(R.drawable.ic_copy, stringResource(R.string.copy_all)) {
+                            copyText(clipboard, scope, all.joinToString("\n") { "${it.at} ${it.mark} ${it.text}" })
+                        }
+                    }
                 }
+                failed?.let { Notice(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, it)) }
+                if (!live) Notice(R.drawable.ic_cloud_off, stringResource(R.string.host_not_connected), p.mute)
             }
-        }
-        failed?.let { Strip(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, it)) }
-        if (!live) Strip(null, stringResource(R.string.host_not_connected))
+        },
+    ) { pad ->
         val now = rows
         when {
-            now == null -> if (failed == null && live) Waiting(stringResource(R.string.reading))
-            now.isEmpty() -> Blank(R.drawable.ic_file_text, stringResource(R.string.log_none))
-            else -> LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(vertical = 8.dp)) {
+            now == null -> Below(pad) { if (failed == null && live) Waiting(stringResource(R.string.reading)) }
+            now.isEmpty() -> Below(pad) { Blank(R.drawable.ic_file_text, stringResource(R.string.log_none)) }
+            else -> LazyColumn(Modifier.fillMaxSize(), list, contentPadding = pad) {
                 items(now, key = { it.seq.toLong() }) { row ->
                     LogLine(
                         row,
@@ -150,12 +151,8 @@ internal fun PluginLogScreen(core: Core, host: String, name: String, live: Boole
 private fun LogLine(row: LogRow, whole: String?, onMore: () -> Unit, onCopy: () -> Unit) {
     val p = kuai
     val quiet = row.tone == "kuai"
-    val color = when (row.tone) {
-        "sent" -> p.fg
-        "received" -> p.sb
-        "stderr" -> p.bad
-        else -> p.mute
-    }
+    // 收、发靠箭头分
+    val color = if (row.tone == "stderr") p.bad else p.mute
     Row(
         Modifier
             .fillMaxWidth()

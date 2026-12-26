@@ -117,7 +117,7 @@ impl State {
     /// 装着的，加上正在更新的、更新没成的。
     fn installed(&self) -> Option<PluginList> {
         let plugins = self.plugins.as_ref()?;
-        let mut list = plugin_list(plugins.view());
+        let mut list = plugin_list(plugins);
         for line in &mut list.plugins {
             let own = plugins.plugins.iter().find(|one| one.name == line.name);
             let mut works = self.works.iter().filter(|work| work.update);

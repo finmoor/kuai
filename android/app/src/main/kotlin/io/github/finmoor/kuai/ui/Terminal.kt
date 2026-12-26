@@ -515,7 +515,6 @@ internal fun Strip(
     @DrawableRes icon: Int?,
     text: String,
     spin: Boolean = false,
-    trailing: String? = null,
     action: String? = null,
     lines: Int = 2,
     side: Dp = 20.dp,
@@ -534,7 +533,6 @@ internal fun Strip(
     ) {
         if (spin) Sticks(18.dp) else if (icon != null) Ico(icon, p.mute, size = 17.dp)
         Text(text, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
-        if (trailing != null) Text(trailing, color = p.mute, fontSize = 14.sp)
         if (action != null) TextLink(action, onClick = onAction)
     }
 }
