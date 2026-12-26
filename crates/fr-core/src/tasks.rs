@@ -973,6 +973,10 @@ pub struct Clock {
     pub seen: Moment,
     /// 比 UTC 快多少分钟（东八区是 480）
     pub offset: i32,
+    /// 前后一年里各段的 `offset`（有夏令时的会变）：从 1970 年以来的第几秒起是多少，先后排好，头一项管到
+    /// 它以前。没给的（没有夏令时的、旧版）一直是 `offset`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifts: Vec<(i64, i32)>,
     /// 时区的名字（`Asia/Shanghai`、`中国标准时间`）；不知道是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zone: String,
@@ -993,6 +997,7 @@ impl Default for Clock {
             second: 0,
             seen: Moment::now(),
             offset: 0,
+            shifts: Vec::new(),
             zone: String::new(),
         }
     }
@@ -1010,7 +1015,23 @@ impl Clock {
     /// 1970 年以来第 `secs` 秒是主机本地时间的哪一分钟（运行记录的开始时间按主机时区显示）。
     pub fn wall_at(&self, secs: u64) -> Wall {
         let secs = i64::try_from(secs).unwrap_or(i64::MAX);
-        Wall::from_minutes(secs.div_euclid(60) + i64::from(self.offset))
+        Wall::from_minutes(secs.div_euclid(60) + i64::from(self.offset_at(secs)))
+    }
+
+    /// 1970 年以来第 `secs` 秒那一刻比 UTC 快多少分钟。
+    fn offset_at(&self, secs: i64) -> i32 {
+        let next = self.shifts.partition_point(|(from, _)| *from <= secs);
+        let shift = self.shifts.get(next.saturating_sub(1));
+        shift.map_or(self.offset, |(_, offset)| *offset)
+    }
+
+    /// 主机本地时间 `at` 那一刻比 UTC 快多少分钟。拨回去时重复的那一小时算头一遍；拨快时跳过的那一小时
+    /// 照拨快以前的算。
+    pub fn offset_for(&self, at: &Wall) -> i32 {
+        let utc = |offset: i32| (at.minutes() - i64::from(offset)) * 60;
+        let mut offsets = self.shifts.iter().map(|(_, offset)| *offset);
+        (offsets.find(|offset| self.offset_at(utc(*offset)) == *offset))
+            .unwrap_or_else(|| self.offset_at(utc(self.offset) - 3600))
     }
 
     /// `UTC+8`、`UTC-3:30`、`UTC+0`。
@@ -2515,6 +2536,39 @@ mod tests {
         json.as_object_mut().unwrap().remove("second");
         let old: Clock = serde_json::from_value(json).unwrap();
         assert_eq!(old.second, 0);
+    }
+
+    /// 纽约 2026 年：3 月 8 日 2 点拨快，11 月 1 日 2 点拨回。
+    #[test]
+    fn 换夏令时前后的时刻照那时候的时差算() {
+        let (fast, back) = (1_772_953_200, 1_793_512_800);
+        let clock = Clock {
+            offset: -240,
+            shifts: vec![
+                (1_760_000_000, -240),
+                (1_762_063_200, -300),
+                (fast, -240),
+                (back, -300),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            clock.wall_at(back as u64 - 60),
+            Wall::new(2026, 11, 1, 1, 59)
+        );
+        assert_eq!(clock.wall_at(back as u64), Wall::new(2026, 11, 1, 1, 0));
+        let at = |month, day, hour| clock.offset_for(&Wall::new(2026, month, day, hour, 0));
+        assert_eq!((at(3, 7, 9), at(3, 8, 9)), (-300, -240));
+        assert_eq!((at(10, 31, 9), at(11, 1, 9)), (-240, -300));
+        // 拨快跳过的那一小时
+        assert_eq!(at(3, 8, 2), -300);
+        // 没给的一直是现在的
+        let fixed = Clock {
+            offset: 480,
+            ..Default::default()
+        };
+        assert_eq!(fixed.offset_for(&Wall::new(2026, 3, 8, 2, 0)), 480);
+        assert_eq!(fixed.wall_at(0), Wall::new(1970, 1, 1, 8, 0));
     }
 
     #[test]
