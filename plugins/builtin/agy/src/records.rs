@@ -4,8 +4,8 @@
 //!
 //! - `USER_INPUT`：用户的话在 `<USER_REQUEST>` 里，后面跟着时间、换过的设置这些元数据；附的图在 `media`。
 //!   规划模式下程序在话前面加 `/plan `。
-//! - `PLANNER_RESPONSE`：模型这一次说的，说完才写。`thinking`、`content`、`tool_calls`；没有调用的就是这一轮最后
-//!   的回答。`model` 是 `gemini-4-neon-low`（带着思考深度）。
+//! - `PLANNER_RESPONSE`：模型这一次说的，说完才写，`created_at` 却是开始说的时候。`thinking`、`content`、
+//!   `tool_calls`；没有调用的就是这一轮最后的回答。`model` 是 `gemini-4-neon-low`（带着思考深度）。
 //! - `GENERIC`：一次调用的结果，接在那一步后面，几个调用就依次几行。开头两行是起止时间；人拒绝的 `status` 是
 //!   `ERROR`，被打断的是 `CANCELED`，这两样以后没有别的行，这一轮就停下。模型正说着时打断的什么都不写，由画面认
 //!   （见 [`crate::halt`]）；出错的也不写，只是空着一个步号。命令跑过十来秒转到后台，`status` 是 `RUNNING`，内容里有
@@ -45,6 +45,8 @@ const TOLD_MAX: usize = 2000;
 /// 子代理的记录看开头这么多字节，取最后这么多步
 const SUB_PEEK: u64 = 512 * 1024;
 const SUB_STEPS: usize = 20;
+/// 模型说一次最多这么久（毫秒）：文件修改的时刻比它晚得多的，是拷过、动过，不是说完的时候
+const SPEAK_MAX: u64 = 10 * 60 * 1000;
 /// 对话里的一张图最大多少字节
 const IMAGE_MAX: u64 = 32 << 20;
 
@@ -480,6 +482,8 @@ struct Items {
     info: RecInfo,
     /// 最后一轮还没写完
     open: bool,
+    /// 知道哪几步是几时说完的（[`Reader::written`]）
+    spoken: HashMap<i64, u64>,
 }
 
 struct Entry {
@@ -571,6 +575,8 @@ struct Reader {
     /// 在后台跑的命令：任务号 → 是哪一条
     tasks: HashMap<String, String>,
     last: i64,
+    /// 上一轮是说完第几步做完的
+    done: i64,
     /// 这一行和上一行之间空着步号
     skipped: bool,
     turn: u32,
@@ -588,6 +594,7 @@ impl Reader {
             agents: Vec::new(),
             tasks: HashMap::new(),
             last: -1,
+            done: -1,
             skipped: false,
             turn: 0,
             began: 0,
@@ -666,9 +673,24 @@ impl Reader {
                 items.change(&agent.item, halt);
             }
         }
-        // 模型说完是几时没有写（`created_at` 是开始说的时候）：只问答了一句的是 0
         items.put_rec(RecItem::turn(self.turn, end, end - self.began, stop));
         items.open = false;
+    }
+
+    /// 读到了末尾，文件是 `at` 时写的：上一轮最后的回答就是那时说完的，用时照它算。看不到这个时刻的（再往后又写了
+    /// 别的才读）少算这一次说的，只问答了一句的是 0。
+    fn written(&self, items: &mut Items, at: u64) {
+        // 记录里的时刻只到秒
+        let at = at / 1000 * 1000;
+        let spoke = self.done >= 0 && self.done == self.last;
+        let known = items
+            .spoken
+            .get(&self.done)
+            .is_some_and(|end| *end >= self.latest);
+        if spoke && !known && (self.latest..self.latest + SPEAK_MAX).contains(&at) {
+            items.spoken.insert(self.done, at);
+            items.put_rec(RecItem::turn(self.turn, at, at - self.began, Stop::Done));
+        }
     }
 
     /// `USER_INPUT`
@@ -755,7 +777,11 @@ impl Reader {
         match entry["status"].as_str() {
             Some("CANCELED" | "INTERRUPTED") => self.close(items, at, Stop::Interrupted),
             Some("ERROR") => self.failed(items, entry, step, at),
-            _ if made == 0 => self.close(items, at, Stop::Done),
+            _ if made == 0 => {
+                self.done = step;
+                let spoken = items.spoken.get(&step).copied().unwrap_or(0);
+                self.close(items, spoken.max(at), Stop::Done);
+            }
             _ => {}
         }
     }

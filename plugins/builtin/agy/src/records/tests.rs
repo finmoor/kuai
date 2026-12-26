@@ -108,6 +108,45 @@ fn 一轮里的思考_命令_回答_往后追只给变了的() {
 }
 
 #[test]
+fn 一轮的用时算上最后说的那一次() {
+    let answer = |step, at| reply(step, at, json!({ "content": "好" }));
+    let kept = Kept::new("spoken", &[user(0, "一", 1), answer(1, 1)]);
+    // 记录里只写了几时开始说：照文件几时写的算到说完
+    let wrote = |more: u64| {
+        let file = std::fs::File::options().write(true).open(&kept.file);
+        let when = std::time::Duration::from_millis(ms(0) + more);
+        (file.unwrap().set_modified(std::time::UNIX_EPOCH + when)).unwrap();
+    };
+    let took = |answer: &Records| -> Vec<u64> {
+        let turns = json(answer)
+            .into_iter()
+            .filter(|item| item["kind"] == "turn");
+        turns.map(|item| item["ms"].as_u64().unwrap()).collect()
+    };
+    let add = |entries: &[Value]| append(&kept.file, &lines(entries));
+    wrote(8600);
+    let one = kept.open();
+    assert_eq!(took(&one), [7000]);
+    // 说完以后写的第二轮不影响第一轮；两轮一起读到的，前一轮不知道
+    add(&[user(2, "二", 20), answer(3, 21)]);
+    wrote(24_000);
+    let two = kept.tail(&one);
+    assert_eq!(took(&two), [4000]);
+    add(&[
+        user(4, "三", 30),
+        answer(5, 30),
+        user(6, "四", 40),
+        answer(7, 40),
+    ]);
+    // 隔了很久才动过的，不是说完的时候
+    wrote(3_000_000);
+    assert_eq!(took(&kept.tail(&two)), [0, 0]);
+    // 回退过，从头又读了一遍：知道的还在
+    add(&[user(4, "改", 3100)]);
+    assert_eq!(took(&kept.open()), [7000, 4000]);
+}
+
+#[test]
 fn 文件变短了从头读_几兆大的读得完() {
     let mut entries = Vec::new();
     for turn in 0..400 {
