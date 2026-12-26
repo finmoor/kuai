@@ -97,10 +97,9 @@ export function OpenPane(props: { host: string; n: number; view: "files" | "web"
   } else if (state === "unknown") {
     cover = (
       <div class="slost">
-        <i class="sd off" />
         <b>{tf("{host} 未连接", { host: S.origin() })}</b>
         <span class="why" />
-        <button class="btn pri" onClick={() => reconnect()}>
+        <button class="btn sm pri" onClick={() => reconnect()}>
           {t("重新连接")}
         </button>
       </div>
@@ -108,15 +107,14 @@ export function OpenPane(props: { host: string; n: number; view: "files" | "web"
   } else if (state === "lost" && !open?.idle && !alone) {
     cover = (
       <div class="slost">
-        <i class="sd off" />
         <b>{t("连接已断开")}</b>
         <span class="why raw" title={open?.reason}>
           {open?.reason}
         </span>
-        <button class="btn pri" onClick={again}>
+        <button class="btn sm pri" onClick={again}>
           {t("重新连接")}
         </button>
-        <button class="btn" onClick={close}>
+        <button class="btn sm" onClick={close}>
           {t("关闭")}
         </button>
       </div>
@@ -143,7 +141,6 @@ export function OpenPane(props: { host: string; n: number; view: "files" | "web"
         name={head.name}
         label={label}
         address={head.address}
-        color={head.color}
         way={way}
         flip
         tools={tools}

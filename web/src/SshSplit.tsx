@@ -4,7 +4,8 @@ import { useMemo, useRef, useState } from "preact/hooks";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { Chip, DOT } from "./RemoteParts";
+import { Nt } from "./lay";
+import { SidePanel, StateMark } from "./RemoteParts";
 import { Cover } from "./SshPage";
 import * as S from "./sshState";
 import { Queue, useTermDrop } from "./SshFiles";
@@ -50,7 +51,7 @@ export function SplitButton(props: { shown: string }) {
   const splitting = S.splitting(props.shown);
   return (
     <button
-      class={splitting ? "btn on" : "ib"}
+      class={splitting ? "btn ghost on" : "ib"}
       title={splitting ? undefined : t("并排")}
       onClick={(event) => splitMenu(event.currentTarget, props.shown)}
     >
@@ -68,9 +69,6 @@ export function SplitView(props: { shown: string }) {
     const row = S.rowOf(key);
     return row ? [{ key, row }] : [];
   });
-  // 一台主机只并排着一个终端时只写主机名
-  const label = (row: S.TermRow) =>
-    panes.filter((pane) => pane.row.host === row.host).length === 1 ? S.hostName(row.host) : `${S.hostName(row.host)} / ${row.label}`;
   const broadcast = S.broadcast.value;
   // 快捷命令：同时输入时各个都运行，平时只在眼前这个里
   const terms = panes
@@ -81,12 +79,11 @@ export function SplitView(props: { shown: string }) {
     <div class="spane">
       <div class="hd thead">
         {narrow.value && <Back to="/ssh" />}
-        <span class="tt" title={panes.map((pane) => label(pane.row)).join(t("、"))}>
-          {panes.map((pane) => label(pane.row)).join(t("、"))}
+        <span class="tcrumb">
+          <b>{panes.map((pane) => S.hostName(pane.row.host)).join(t("、"))}</b>
         </span>
-        <span class="sp" />
         <SplitButton shown={props.shown} />
-        <button class={`btn ${broadcast ? "on" : ""}`} onClick={() => (S.broadcast.value = !broadcast)}>
+        <button class={`btn ghost ${broadcast ? "on" : ""}`} onClick={() => (S.broadcast.value = !broadcast)}>
           <Icon name="kbd" />
           {t("同时输入")}
         </button>
@@ -97,7 +94,6 @@ export function SplitView(props: { shown: string }) {
           <SplitCell
             key={pane.key}
             pane={pane}
-            label={label(pane.row)}
             shown={props.shown}
             // 同时输入时，敲的字各个都收得到：都亮
             lit={focused === pane.key || (broadcast && focused !== null)}
@@ -115,8 +111,8 @@ export function SplitView(props: { shown: string }) {
 
 function SplitCell(props: {
   pane: { key: string; row: S.TermRow };
-  label: string;
   shown: string;
+  /** 敲的字进这一格 */
   lit: boolean;
   others: string[];
   focus: (on: boolean) => void;
@@ -150,12 +146,10 @@ function SplitCell(props: {
       onFocusOut={() => props.focus(false)}
     >
       <div class="scell-hd">
-        <Chip color={S.headOf(row.host)?.color ?? ""} size={16} way={S.headOf(row.host)?.way} />
-        <span class="tt" title={props.label}>
-          {props.label}
-        </span>
-        <i class={`sd ${DOT[row.state]}`} />
-        <button class="ib sm" title={t("移出并排")} onMouseDown={(event) => event.stopPropagation()} onClick={out}>
+        <b>{S.hostName(row.host)}</b>
+        <span>{row.label}</span>
+        <StateMark state={row.state} />
+        <button class="ib" title={t("移出并排")} onMouseDown={(event) => event.stopPropagation()} onClick={out}>
           <Icon name="x" />
         </button>
       </div>
@@ -195,41 +189,32 @@ export function PicksPanel() {
   const over = able > S.SPLIT_MAX;
   const terms = S.liveTerms(ids);
   return (
-    <div class="sdet">
-      <div class="sdh">
-        <div class="t">
-          <b>{tf("已选 {n} 台", { n: hosts.length })}</b>
-        </div>
-        <button
-          class="ib"
-          title={t("取消选择")}
-          onClick={() => {
-            S.picks.value = [];
-            S.picked.value = null;
-          }}
-        >
-          <Icon name="x" />
-        </button>
-      </div>
-      <div class="dbody">
-        {hosts.map((host) => (
-          <div key={host.id} class="spick">
-            <Chip color={host.color} size={18} way={host.way} />
-            <span title={host.name}>{host.name}</span>
-          </div>
-        ))}
-      </div>
-      <div class="bs col">
+    <SidePanel
+      title={tf("已选 {n} 台", { n: hosts.length })}
+      closing={t("取消选择")}
+      onClose={() => {
+        S.picks.value = [];
+        S.picked.value = null;
+      }}
+    >
+      <div class="ly-acts">
         <button class="btn pri" disabled={over || able < 2} title={able < 2 ? t("至少需要 2 台能打开终端的主机") : undefined} onClick={() => S.openBeside(ids)}>
-          <Icon name="cols" />
           {t("并排打开")}
         </button>
-        {over && <small class="snote">{tf("最多并排 {n} 台。", { n: S.SPLIT_MAX })}</small>}
         <button class="btn" onClick={() => S.connectAll(ids)}>
           {t("全部连接")}
         </button>
         <SnippetMenu terms={terms} label={t("运行快捷命令")} disabled={terms.length === 0} />
       </div>
-    </div>
+      {over && <Nt>{tf("最多并排 {n} 台。", { n: S.SPLIT_MAX })}</Nt>}
+      <div class="spicks">
+        {hosts.map((host) => (
+          <div key={host.id}>
+            <b>{host.name}</b>
+            <span>{host.address}</span>
+          </div>
+        ))}
+      </div>
+    </SidePanel>
   );
 }

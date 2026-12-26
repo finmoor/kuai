@@ -427,7 +427,7 @@ export function HostLoad(props: { host: string }) {
   if (none) return null;
   const info = sample ? (JSON.parse(system_view(sample, "")) as InfoView) : null;
   return (
-    <div class="ldbox hi-ssh" ref={box}>
+    <div class="hi-ssh" ref={box}>
       <h5>
         <span>{t("负载")}</span>
         <small title={info?.brief}>{info?.brief}</small>

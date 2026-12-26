@@ -7,9 +7,10 @@ import { bytes } from "./conn";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
+import { CreateButton } from "./lay";
 import * as S from "./sshState";
 import { call, connection, core, generation, go, narrow, servers, tick } from "./state";
-import { autofocus, confirm, copyText, fail, menu, type MenuEntry, Popup, reason, say, Switch } from "./ui";
+import { autofocus, confirm, copyText, fail, menu, type MenuEntry, Popup, reason, say, Switch, useWidth } from "./ui";
 import { SyncButton } from "./SshSync";
 
 interface Store {
@@ -46,33 +47,29 @@ export const forwardCount = computed(() => {
 
 // ---------- 三页共用（同电脑版 table.rs） ----------
 
-/** 页顶一行：标题、数量、保存在哪台（网页看的总是这台主机上的），按钮接在后面。 */
-function PageHead(props: { title: string; count: string; kept?: boolean; children?: ComponentChildren }) {
+/** 页顶一行：标题，后面一句小字（几条、保存在哪台：网页看的总是这台主机上的），按钮接在后面。 */
+function PageHead(props: { title: string; note?: string; kept?: boolean; children?: ComponentChildren }) {
+  const note = [props.note, props.kept && tf("保存在 {home}", { home: S.origin() })].filter(Boolean).join(" · ");
   return (
     <div class="ssht-head">
       {narrow.value && <Back to="/ssh" />}
       <b>{props.title}</b>
-      <span class="ssht-n">{props.count}</span>
-      {props.kept && (
-        <span class="ssht-kept">
-          <Icon name="server" />
-          {tf("保存在 {home}", { home: S.origin() })}
-        </span>
-      )}
-      <span class="sp" />
+      <span>{note}</span>
       {props.children}
     </div>
   );
 }
 
-/** 几选一（同电脑版 `table::segments`）。 */
+/** 几选一（同电脑版 `ui::segs`）。 */
 function Segments<T extends string>(props: { items: [T, string, boolean?][]; now: T; pick: (value: T) => void; title?: string }) {
   return (
-    <span class="ssht-segs">
+    <span class="seg">
       {props.items.map(([value, label, off]) => (
         <button
           key={value}
+          type="button"
           class={props.now === value ? "on" : ""}
+          aria-pressed={props.now === value}
           disabled={off}
           title={off ? props.title : undefined}
           onClick={() => props.now !== value && props.pick(value)}
@@ -84,26 +81,12 @@ function Segments<T extends string>(props: { items: [T, string, boolean?][]; now
   );
 }
 
-/** 表头（同电脑版 `table::header`）：各列和表格行同宽。 */
-function Header(props: { cols: [string, string][] }) {
-  return (
-    <div class="ssht-th">
-      {props.cols.map(([cls, label], index) => (
-        <span key={index} class={cls}>
-          {label}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** 名称一格：前面一个图标，名字加粗，后面可以跟小标。 */
-function NameCell(props: { icon: string; tone?: string; name: string; children?: ComponentChildren }) {
+/** 名称一格：名称，下面一行小字（没有的不占位置）。 */
+function NameCell(props: { name: string; small?: string }) {
   return (
     <span class="ssht-name">
-      <Icon name={props.icon} class={props.tone} />
-      <b title={props.name}>{props.name}</b>
-      {props.children}
+      <b>{props.name}</b>
+      {props.small && <small>{props.small}</small>}
     </span>
   );
 }
@@ -232,17 +215,15 @@ export function hopsText(hops: [string, string][]): string {
     .join(" → ");
 }
 
-/** 路径：每一台一个小牌，监听的一端标出来（同电脑版 `render_path`）。 */
-export function HopChips(props: { hops: [string, string][] }) {
+/** 路径：从监听的一端写到目标，中间用箭头隔开（同电脑版 `render_path`）。 */
+function HopPath(props: { hops: [string, string][] }) {
   return (
     <span class="sshf-path" title={hopsText(props.hops)}>
       {props.hops.map(([name, value], at) => (
         <Fragment key={at}>
-          {at > 0 && <Icon name="right" class="sshf-arrow" />}
-          <span class={`sshf-hop ${at === 0 ? "listen" : ""}`}>
-            <b>{name}</b>
-            {value && <span>{value}</span>}
-          </span>
+          {at > 0 && <Icon name="arrowR" />}
+          {/* 「dev:15432」连着写，「db 127.0.0.1:5432」隔开 */}
+          <span>{!value || value.startsWith(":") ? `${name}${value}` : `${name} ${value}`}</span>
         </Fragment>
       ))}
     </span>
@@ -362,7 +343,7 @@ function ForwardDraft(props: { draft: Draft; set: (draft: Draft | null) => void 
         )}
       </div>
       <div class="ssht-line">
-        {hops && <HopChips hops={hops} />}
+        {hops && <HopPath hops={hops} />}
         <span class="sp" />
         <button class="btn" onClick={() => set(null)}>
           {t("取消")}
@@ -386,12 +367,7 @@ function ForwardState(props: { row: ForwardRow }) {
           <span class="q">{now.text}</span>
         </>
       )}
-      {now.tone === "ok" && (
-        <>
-          <i class="sshf-dot" />
-          <span class="q">{now.text}</span>
-        </>
-      )}
+      {(now.tone === "ok" || now.tone === "") && <span class="q">{now.text || t("未转发")}</span>}
       {now.tone === "bad" && (
         <>
           <span class="bad" title={now.text}>
@@ -439,55 +415,43 @@ export function ForwardsPage() {
   const enabled = rows.filter((row) => !row.client && forwardWanted(row)).length;
   return (
     <div class="ssht">
-      <PageHead title={t("端口转发")} count={tf("已启用 {n} 条", { n: enabled })} kept>
-        <button class="btn pri" onClick={() => setDraft({ id: "", name: "", host: "", kind: "local", port: "", target: "", client: false })}>
-          <Icon name="plus" />
-          {t("添加…")}
-        </button>
+      <PageHead title={t("端口转发")} note={enabled > 0 ? tf("已启用 {n} 条", { n: enabled }) : ""} kept>
+        <CreateButton text={t("添加…")} onClick={() => setDraft({ id: "", name: "", host: "", kind: "local", port: "", target: "", client: false })} />
       </PageHead>
       {draft && <ForwardDraft key={draft.id || "new"} draft={draft} set={setDraft} />}
       {rows.length === 0 ? (
         <div class="ssht-empty">{t("暂无端口转发")}</div>
       ) : (
-        <>
-          <Header
-            cols={[
-              ["sshf-c1", t("名称")],
-              ["sshf-c2", t("类型")],
-              ["sshf-c3", t("路径")],
-              ["sshf-c4", ""],
-              ["sshf-c5", ""],
-            ]}
-          />
-          <div class="ssht-body">
-            {rows.map((row) => (
-              <div key={row.id} class="ssht-row" onContextMenu={(event) => menu(event, forwardMenu(row))}>
+        <div class="ssht-body">
+          {rows.map((row) => {
+            const off = !row.client && !forwardWanted(row);
+            return (
+              <div key={row.id} class={`ssht-row ${off || row.client ? "off" : ""}`} onContextMenu={(event) => menu(event, forwardMenu(row))}>
                 <span class="sshf-c1">
-                  <NameCell icon="arrowLR" name={row.label} />
+                  <NameCell name={row.label} small={row.kind_name} />
                 </span>
-                <span class="sshf-c2 q">{row.kind_name}</span>
+                <span class="sshf-c2">
+                  <HopPath hops={row.hops} />
+                </span>
                 <span class="sshf-c3">
-                  <HopChips hops={row.hops} />
-                </span>
-                <span class="sshf-c4">
                   <ForwardState row={row} />
                 </span>
-                <span class="sshf-c5">
+                <span class="sshf-c4">
                   {row.client ? (
                     <span title={t("此转发监听在打开它的电脑上，只能在该电脑的 Kuai 中开始")}>
-                      <Switch on={false} label={row.label} disabled onChange={() => undefined} />
+                      <Switch small on={false} label={row.label} disabled onChange={() => undefined} />
                     </span>
                   ) : (
-                    <Switch on={forwardWanted(row)} label={row.label} onChange={(on) => void toggleForward(row, on)} />
+                    <Switch small on={forwardWanted(row)} label={row.label} onChange={(on) => void toggleForward(row, on)} />
                   )}
                   <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, forwardMenu(row))}>
                     <Icon name="more" />
                   </button>
                 </span>
               </div>
-            ))}
-          </div>
-        </>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -572,93 +536,82 @@ export function SnippetsPage() {
   const [draft, setDraft] = useState<SnippetDraft | null>(null);
   return (
     <div class="ssht">
-      <PageHead title={t("快捷命令")} count={String(snippets.length)} kept>
-        <button class="btn pri" onClick={() => setDraft({ id: "", name: "", command: "" })}>
-          <Icon name="plus" />
-          {t("新建…")}
-        </button>
+      <PageHead title={t("快捷命令")} kept>
+        <CreateButton text={t("新建…")} onClick={() => setDraft({ id: "", name: "", command: "" })} />
       </PageHead>
       {draft && <SnippetDraftRow key={draft.id || "new"} draft={draft} set={setDraft} />}
       {snippets.length === 0 ? (
         <div class="ssht-empty">{t("暂无快捷命令")}</div>
       ) : (
-        <>
-          <Header
-            cols={[
-              ["sshs-c1", t("名称")],
-              ["sshs-c2", t("命令")],
-              ["sshs-c3", ""],
-            ]}
-          />
-          <div class="ssht-body">
-            {snippets.map((snippet) => {
-              const items: MenuEntry[] = [
-                { text: t("编辑"), run: () => setDraft({ ...snippet }) },
-                { sep: true },
-                { text: t("删除…"), run: () => void removeSnippet(snippet) },
-              ];
-              return (
-                <div key={snippet.id} class="ssht-row" onContextMenu={(event) => menu(event, items)}>
-                  <span class="sshs-c1">
-                    <NameCell icon="zap" tone="warn" name={snippet.name} />
-                  </span>
-                  <span class="sshs-c2 ssht-mono" title={snippet.command}>
-                    {snippet.command}
-                  </span>
-                  <span class="sshs-c3">
-                    <Popup
-                      class="ssht-menu"
-                      button={(open, toggle) => (
-                        <button class={`btn ${open ? "on" : ""}`} onClick={toggle}>
-                          {t("运行")}
-                          <Icon name="down" class="cv" />
+        <div class="ssht-body">
+          {snippets.map((snippet) => {
+            const items: MenuEntry[] = [
+              { text: t("编辑"), run: () => setDraft({ ...snippet }) },
+              { sep: true },
+              { text: t("删除…"), run: () => void removeSnippet(snippet) },
+            ];
+            return (
+              <div key={snippet.id} class="ssht-row" onContextMenu={(event) => menu(event, items)}>
+                <span class="sshs-c1">
+                  <NameCell name={snippet.name} />
+                </span>
+                <span class="sshs-c2 ssht-mono" title={snippet.command}>
+                  {snippet.command}
+                </span>
+                <span class="sshs-c3">
+                  <Popup
+                    class="ssht-menu"
+                    button={(open, toggle) => (
+                      <button class={`btn ${open ? "on" : ""}`} onClick={toggle}>
+                        <Icon name="play" />
+                        {t("运行")}
+                        <Icon name="down" class="cv" />
+                      </button>
+                    )}
+                  >
+                    {(close) =>
+                      live.length === 0 ? (
+                        <button class="mi" disabled>
+                          <span class="mt">{t("暂无已连接的主机")}</span>
                         </button>
-                      )}
-                    >
-                      {(close) =>
-                        live.length === 0 ? (
-                          <button class="mi" disabled>
-                            <span class="mt">{t("暂无已连接的主机")}</span>
-                          </button>
-                        ) : (
-                          <>
-                            {live.map((target) => (
-                              <button
-                                key={target.term}
-                                class="mi"
-                                onClick={() => {
-                                  close();
-                                  // 送进去，切到那个终端（同电脑版）
-                                  runIn(target.term, snippet.command);
-                                  go(S.termPath(target.host, target.number));
-                                }}
-                              >
-                                <span class="mt">{target.name}</span>
-                              </button>
-                            ))}
-                            <div class="psep" />
+                      ) : (
+                        <>
+                          {live.map((target) => (
                             <button
+                              key={target.term}
                               class="mi"
                               onClick={() => {
                                 close();
-                                for (const target of live) runIn(target.term, snippet.command);
+                                // 送进去，切到那个终端（同电脑版）
+                                runIn(target.term, snippet.command);
+                                go(S.termPath(target.host, target.number));
                               }}
                             >
-                              <span class="mt">{t("全部已连接的主机")}</span>
+                              <span class="mt">{target.name}</span>
                             </button>
-                          </>
-                        )
-                      }
-                    </Popup>
-                    <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, items)}>
-                      <Icon name="more" />
-                    </button>
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </>
+                          ))}
+                          <div class="psep" />
+                          <button
+                            class="mi"
+                            onClick={() => {
+                              close();
+                              for (const target of live) runIn(target.term, snippet.command);
+                            }}
+                          >
+                            <span class="mt">{t("全部已连接的主机")}</span>
+                          </button>
+                        </>
+                      )
+                    }
+                  </Popup>
+                  <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, items)}>
+                    <Icon name="more" />
+                  </button>
+                </span>
+              </div>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -744,6 +697,9 @@ function looseKeys(scan: Scanned[], rows: KeyRow[]): Scanned[] {
     .filter((machine) => machine.keys.length > 0);
 }
 
+/** 右边这一块宽于它，「复制公钥」写字，不然只有图标 */
+const WIDE = 820;
+
 /** 指纹那一格：没有（设了口令、又没有 .pub）写一道杠。 */
 function Print(props: { print: string }) {
   return props.print ? (
@@ -780,6 +736,7 @@ export function KeysPage() {
   const [adopting, setAdopting] = useState<string[]>([]);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const turn = useRef(0);
+  const [room, measure] = useWidth();
   const round = generation.value;
   const rescan = () => {
     const mine = ++turn.current;
@@ -895,17 +852,15 @@ export function KeysPage() {
     tf("{m} 的 ~/.ssh", { m: server ? (servers.value.find((one) => one.id === server)?.name ?? server) : S.origin() });
   const loose = scan ? looseKeys(scan, rows) : null;
   const nothing = loose !== null && loose.length === 0 && !scanError;
+  const wide = room > WIDE;
   return (
-    <div class="ssht">
-      <PageHead title={t("密钥|列表")} count={String(rows.length)}>
+    <div class="ssht" ref={measure}>
+      <PageHead title={t("密钥|列表")}>
         <SyncButton />
-        <button class="btn" disabled={saving} onClick={importKey}>
+        <button class="btn h30" disabled={saving} onClick={importKey}>
           {t("导入…")}
         </button>
-        <button class="btn pri" onClick={() => setMaking({ name: "", rsa: false, passphrase: "" })}>
-          <Icon name="plus" />
-          {t("生成…")}
-        </button>
+        <CreateButton text={t("生成…")} onClick={() => setMaking({ name: "", rsa: false, passphrase: "" })} />
       </PageHead>
       {making && (
         <div class="ssht-add">
@@ -946,145 +901,133 @@ export function KeysPage() {
       {rows.length === 0 && nothing ? (
         <div class="ssht-empty">{t("暂无密钥")}</div>
       ) : (
-        <>
-          <Header
-            cols={[
-              ["sshk-c1", t("名称")],
-              ["sshk-c2", t("类型")],
-              ["sshk-c3", t("指纹")],
-              ["sshk-c4", t("用于")],
-              ["sshk-c5", ""],
-            ]}
-          />
-          <div class="ssht-body">
-            {rows.map((row) => {
-              const busy = installing.includes(row.id);
-              return (
-                <div key={row.id} class="ssht-row" onContextMenu={(event) => menu(event, keyMenu(row))}>
-                  <span class="sshk-c1">
-                    {renaming?.id === row.id ? (
-                      <input
-                        class="field ssht-rename"
-                        ref={(el) => {
-                          if (el && document.activeElement !== el) {
-                            el.focus();
-                            el.select();
-                          }
-                        }}
-                        placeholder={t("名称")}
-                        value={renaming.name}
-                        onInput={(event) => setRenaming({ id: row.id, name: event.currentTarget.value })}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter" && !event.isComposing) finishRename(true);
-                          if (event.key === "Escape") {
-                            event.stopPropagation();
-                            finishRename(false);
-                          }
-                        }}
-                        onBlur={() => finishRename(true)}
-                      />
-                    ) : (
-                      <NameCell icon="keyRound" name={row.name}>
-                        {row.encrypted && (
-                          <span class="sshk-lock" title={t("有口令")}>
-                            <Icon name="lock" />
-                          </span>
-                        )}
-                      </NameCell>
-                    )}
-                  </span>
-                  <span class="sshk-c2 q">{row.kind}</span>
-                  <Print print={row.fingerprint} />
-                  <span class="sshk-c4 q">{tf("{n} 台", { n: row.used })}</span>
-                  <span class="sshk-c5">
+        <div class="ssht-body">
+          {rows.map((row) => {
+            const busy = installing.includes(row.id);
+            return (
+              <div key={row.id} class="ssht-row" onContextMenu={(event) => menu(event, keyMenu(row))}>
+                <span class="sshk-c1">
+                  {renaming?.id === row.id ? (
+                    <input
+                      class="field ssht-rename"
+                      ref={(el) => {
+                        if (el && document.activeElement !== el) {
+                          el.focus();
+                          el.select();
+                        }
+                      }}
+                      placeholder={t("名称")}
+                      value={renaming.name}
+                      onInput={(event) => setRenaming({ id: row.id, name: event.currentTarget.value })}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.isComposing) finishRename(true);
+                        if (event.key === "Escape") {
+                          event.stopPropagation();
+                          finishRename(false);
+                        }
+                      }}
+                      onBlur={() => finishRename(true)}
+                    />
+                  ) : (
+                    <NameCell name={row.name} small={row.encrypted ? `${row.kind} · ${t("有口令")}` : row.kind} />
+                  )}
+                </span>
+                <Print print={row.fingerprint} />
+                <span class="sshk-c4">{row.used > 0 && tf("用于 {n} 台", { n: row.used })}</span>
+                <span class={`sshk-c5 ${wide ? "wide" : ""}`}>
+                  {wide ? (
+                    <button class="btn" onClick={() => void copyText(row.public)}>
+                      <Icon name="copy" />
+                      {t("复制公钥")}
+                    </button>
+                  ) : (
                     <button class="ib" title={t("复制公钥")} onClick={() => void copyText(row.public)}>
                       <Icon name="copy" />
                     </button>
-                    <Popup
-                      class="ssht-menu"
-                      button={(open, toggle) => (
-                        <button class={`btn ${open ? "on" : ""}`} disabled={busy} onClick={toggle}>
-                          {busy && <Busy />}
-                          {t("安装到主机")}
-                          <Icon name="down" class="cv" />
+                  )}
+                  <Popup
+                    class="ssht-menu"
+                    button={(open, toggle) => (
+                      <button class={`btn ${open ? "on" : ""}`} disabled={busy} onClick={toggle}>
+                        {busy && <Busy />}
+                        {t("安装到主机")}
+                        <Icon name="down" class="cv" />
+                      </button>
+                    )}
+                  >
+                    {(close) =>
+                      hosts.length === 0 ? (
+                        <button class="mi" disabled>
+                          <span class="mt">{t("暂无主机")}</span>
                         </button>
-                      )}
-                    >
-                      {(close) =>
-                        hosts.length === 0 ? (
-                          <button class="mi" disabled>
-                            <span class="mt">{t("暂无主机")}</span>
+                      ) : (
+                        hosts.map((one) => (
+                          <button
+                            key={one.id}
+                            class="mi"
+                            onClick={() => {
+                              close();
+                              void install(row, one);
+                            }}
+                          >
+                            <span class="mt">{one.name}</span>
                           </button>
-                        ) : (
-                          hosts.map((one) => (
-                            <button
-                              key={one.id}
-                              class="mi"
-                              onClick={() => {
-                                close();
-                                void install(row, one);
-                              }}
-                            >
-                              <span class="mt">{one.name}</span>
-                            </button>
-                          ))
-                        )
-                      }
-                    </Popup>
-                    <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, keyMenu(row))}>
-                      <Icon name="more" />
-                    </button>
-                  </span>
-                </div>
-              );
-            })}
-            {scanError ? (
-              <>
-                <Section text={t("未导入")} />
-                <div class="sshk-err">
-                  <span title={scanError}>{scanError}</span>
-                  <button class="btn" onClick={rescan}>
-                    {t("重试")}
+                        ))
+                      )
+                    }
+                  </Popup>
+                  <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, keyMenu(row))}>
+                    <Icon name="more" />
                   </button>
-                </div>
-              </>
-            ) : loose === null ? (
-              <div class="sshk-wait">
-                <Busy />
+                </span>
               </div>
-            ) : (
-              loose.length > 0 && (
-                <>
-                  <Section text={t("未导入")} count={loose.reduce((sum, machine) => sum + machine.keys.length, 0)} />
-                  {loose.map((machine) => (
-                    <Fragment key={machine.server}>
-                      <Section text={dirName(machine.server)} />
-                      {machine.keys.map((key) => {
-                        const busy = adopting.includes(`${machine.server}\u0000${key.name}`);
-                        return (
-                          <div key={`${machine.server}:${key.name}`} class="ssht-row loose">
-                            <span class="sshk-c1">
-                              <NameCell icon="keyRound" name={key.name} />
-                            </span>
-                            <span class="sshk-c2">{key.kind}</span>
-                            <Print print={key.fingerprint} />
-                            <span class="sshk-c4" />
-                            <span class="sshk-c5">
-                              <button class="btn" disabled={busy} onClick={() => void adopt(machine.server, key.name)}>
-                                {busy && <Busy />}
-                                {t("导入")}
-                              </button>
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </Fragment>
-                  ))}
-                </>
-              )
-            )}
-          </div>
-        </>
+            );
+          })}
+          {scanError ? (
+            <>
+              <Section text={t("未导入")} />
+              <div class="sshk-err">
+                <span title={scanError}>{scanError}</span>
+                <button class="btn ghost" onClick={rescan}>
+                  {t("重试")}
+                </button>
+              </div>
+            </>
+          ) : loose === null ? (
+            <div class="sshk-wait">
+              <Busy />
+            </div>
+          ) : (
+            loose.length > 0 && (
+              <>
+                <Section text={t("未导入")} count={loose.reduce((sum, machine) => sum + machine.keys.length, 0)} />
+                {loose.map((machine) => (
+                  <Fragment key={machine.server}>
+                    <Section text={dirName(machine.server)} />
+                    {machine.keys.map((key) => {
+                      const busy = adopting.includes(`${machine.server}\u0000${key.name}`);
+                      return (
+                        <div key={`${machine.server}:${key.name}`} class="ssht-row loose">
+                          <span class="sshk-c1">
+                            <NameCell name={key.name} small={key.kind} />
+                          </span>
+                          <Print print={key.fingerprint} />
+                          <span class="sshk-c4" />
+                          <span class="sshk-c5">
+                            <button class="btn" disabled={busy} onClick={() => void adopt(machine.server, key.name)}>
+                              {busy && <Busy />}
+                              {t("导入")}
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </Fragment>
+                ))}
+              </>
+            )
+          )}
+        </div>
       )}
     </div>
   );

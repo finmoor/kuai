@@ -528,7 +528,7 @@ function filledIn(cells: FormCell[], typed: Typed): FormValues {
 
 /**
  * 整张表单。名字默认在框的左边（对话框）；`above` 在上面、框小一号（任务编辑），`stack` 在上面、框照常（途中问人的），
- * `page` 是占一页的（添加主机）：数字格窄、接在前一格右边，短的选项排成一排，开关是勾选。
+ * `page` 是占一页的（添加主机）：名字在左边一列，数字格窄、接在前一格右边，短的选项排成一排，开关是勾选。
  * `errors`：字段的编号 → 哪里不对，写在那一格下面。`source` 是选项由插件现给的格去问谁，`all` 是这张表单全部的格（分开
  * 画的时候，问选项要带上别处填着的），`where` 是插件在哪台主机上。`refs`：密码能写成引用。
  */
@@ -653,7 +653,7 @@ export function PluginForm(props: {
           {t("高级选项")}
         </button>
       )}
-      {spread && (page ? <div class="sadvbox">{rows(more)}</div> : more.map((cell) => row(cell)))}
+      {spread && rows(more)}
     </div>
   );
 }

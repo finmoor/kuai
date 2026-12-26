@@ -19,7 +19,6 @@ interface SourceRow {
   file: boolean;
   folder: boolean;
   badge: string;
-  color: string;
 }
 
 interface ImportKey {
@@ -117,8 +116,8 @@ function Check(props: { on: boolean | null }) {
   );
 }
 
-/** 小标（同电脑版 import.rs 的 `chip`）。 */
-function Chip(props: { text: string; kind?: "line" | "upd" | "new" | "warn" }) {
+/** 小标（同电脑版 import.rs 的 `chip`）：说明、导入后会变的、要留意的。 */
+function Chip(props: { text: string; kind?: "new" | "warn" }) {
   return <em class={`ichip ${props.kind ?? ""}`}>{props.text}</em>;
 }
 
@@ -321,12 +320,9 @@ export function ImportDialog(props: { onClose: () => void }) {
   ];
   const sourceRow = (item: SourceRow) => {
     const missing = !item.file && scanned && counts![item.source] === undefined;
-    const color = missing ? "var(--dim)" : item.color;
     return (
       <button key={item.source} class={`isrc ${source === item.source ? "on" : ""} ${missing ? "miss" : ""}`} onClick={() => pickSource(item.source)}>
-        <i class="ibadge" style={{ color, background: `color-mix(in srgb, ${color} 17%, transparent)` }}>
-          {item.badge}
-        </i>
+        <i class="ibadge">{item.badge}</i>
         <span class="ilabel">{item.file ? `${item.label}…` : item.label}</span>
         {counts?.[item.source] !== undefined && <span class="icnt">{counts[item.source]}</span>}
       </button>
@@ -621,7 +617,7 @@ function Tree(props: {
                       <span class="iauth">{auth && <Chip text={auth} />}</span>
                       <span class="istate">
                         {item.existing ? (
-                          <Chip text={on[at] ? t("将更新") : t("已存在")} kind={on[at] ? "upd" : "line"} />
+                          <Chip text={on[at] ? t("将更新") : t("已存在")} kind={on[at] ? "new" : undefined} />
                         ) : item.jump_lost ? (
                           <Chip text={t("跳板机未导入")} kind="warn" />
                         ) : null}
@@ -706,7 +702,7 @@ export function ExportDialog(props: { group: string; picked: string[]; onClose: 
       <div class="exp">
         <div class="exr">
           <span class="exl">{t("范围")}</span>
-          <span class="ssht-segs">
+          <span class="seg">
             {view.scopes.map((row) => (
               <button key={row.key} class={row.key === current.key ? "on" : ""} onClick={() => setScope(row.key)}>
                 {`${row.label}  ${row.hosts.length}`}
@@ -716,7 +712,7 @@ export function ExportDialog(props: { group: string; picked: string[]; onClose: 
         </div>
         <div class="exr">
           <span class="exl">{t("格式")}</span>
-          <span class="ssht-segs">
+          <span class="seg">
             {formats.map(([key, label]) => (
               <button key={key} class={format === key ? "on" : ""} onClick={() => setFormat(key)}>
                 {label}

@@ -2,11 +2,11 @@
 // fr-app/src/manager.rs 的连接状态卡）。名单在连接它的那台主机上：经由转接看的这台，改的是上一台名单里的
 // 它，另开一条连接（openOn）发给上一台；添加是加进现在看的这台的名单。这里是用 SSH 连的那张表单，用插件接入的在
 // ConnReach.tsx。
-import type { ComponentChildren } from "preact";
+import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Conn } from "./conn";
-import { allOf, copy, DiagnoseDialog, Field, serverOf, type Owner, type Saved, type ServerJson } from "./ConnParts";
-import { Advanced, FormButtons, LackHost, ListedHost, ReachFormView, ReachKinds, reachesOn, type AddDrafts } from "./ConnReach";
+import { allOf, copy, DiagnoseDialog, serverOf, type Owner, type Saved, type ServerJson } from "./ConnParts";
+import { FormButtons, FormFrame, LackHost, ListedHost, ReachFormView, ReachKinds, reachesOn, type AddDrafts } from "./ConnReach";
 import {
   conn_add,
   conn_card,
@@ -23,12 +23,16 @@ import {
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { AdvancedHead, FormLine, FormNote, SwitchLine } from "./lay";
+import { losable } from "./leave";
 import { refOf, SecretRow, type SecretRef } from "./PluginForm";
 import { introUrl } from "./PluginStore";
+import { JumpPick } from "./RemoteParts";
 import { SourceSettings } from "./RemoteSource";
 import type { ServerWay } from "./ServerList";
 import {
   account,
+  closeAdmin,
   connectMs,
   connection,
   core,
@@ -44,7 +48,7 @@ import {
   via,
   viaName,
 } from "./state";
-import { Check, confirm, Dialog, fail, Item, Popup, reason } from "./ui";
+import { autofocus, confirm, fail, reason } from "./ui";
 
 interface ConnForm {
   id: string;
@@ -131,6 +135,7 @@ function ConnFormView(props: {
   /** 存好了：添加时是新的 id */
   onSaved: (saved: Saved, form: ConnForm) => void;
   /** 添加时的「取消」 */
+  onClose?: () => void;
 }) {
   const adding = !props.id;
   const view = JSON.parse(conn_view(JSON.stringify(props.store), props.id)) as ConnView;
@@ -277,8 +282,8 @@ function ConnFormView(props: {
   };
   const owner = props.owner.name;
   const jump = view.jumps.find((choice) => choice.id === form.jump);
-  // 登录的这台（同电脑版的本机）：地址右边一句 VPS 控制台的提示；别的主机上的名单不写
-  const addressAside = owner === null ? <small class="cfaside">{t("VPS 控制台中的公网 IP")}</small> : undefined;
+  // 登录的这台（同电脑版的本机）：地址下面一句 VPS 控制台的提示；别的主机上的名单不写
+  const addressAside = owner === null && <FormNote>{t("VPS 控制台中的公网 IP")}</FormNote>;
   const homeUser = props.owner.hello.home.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
   const userHint =
     owner !== null
@@ -332,149 +337,132 @@ function ConnFormView(props: {
   const stops = jump ? [owner ?? loginName(), ...jump.via, jump.name] : [];
   const target = form.address.trim() || t("目标主机");
   return (
-    <div class="cform">
+    <FormFrame
+      adding={adding}
+      ssh
+      onClose={props.onClose}
+      onEnter={() => (adding || dirty) && void save()}
+      buttons={<FormButtons adding={adding} busy={busy} dirty={dirty} onClose={props.onClose} onSave={() => void save()} onRevert={() => load(props.store)} onTest={test} />}
+    >
       {props.kinds?.(busy)}
-      <div class="cfrow">
-        <Field label={t("主机地址")} aside={addressAside} class="cfgrow">
+      <FormLine label={t("主机地址")} aside={addressAside}>
+        <span class="ly-fmix">
           <input
             class="field"
+            ref={adding ? autofocus : undefined}
+            aria-label={t("主机地址")}
             placeholder={jump ? t("跳板机能访问到的地址，例如内网 IP") : t("主机名、IP 或 ~/.ssh/config 中的别名")}
             value={form.address}
             onInput={(event) => address(event.currentTarget.value)}
           />
-        </Field>
-        <Field label={t("端口")} class="cport">
-          <input class="field" inputMode="numeric" placeholder={t("默认 22")} value={form.port} onInput={(event) => set({ port: event.currentTarget.value })} />
-        </Field>
-      </div>
-      <Field label={t("用户名")}>
-        <input class="field" placeholder={userHint} value={form.user} onInput={(event) => set({ user: event.currentTarget.value })} />
-      </Field>
-      <Field label={t("登录方式")}>
-        <div class="cseg">
-          <button class={form.key ? "" : "on"} onClick={() => set({ key: false })}>
+          {t("端口")}
+          <input
+            class="field n"
+            aria-label={t("端口")}
+            inputMode="numeric"
+            placeholder={t("默认 22")}
+            value={form.port}
+            onInput={(event) => set({ port: event.currentTarget.value })}
+          />
+        </span>
+      </FormLine>
+      <FormLine label={t("名称")}>
+        <input class="field" aria-label={t("名称")} placeholder={t("留空使用主机地址")} value={form.name} onInput={(event) => set({ name: event.currentTarget.value })} />
+      </FormLine>
+      <FormLine label={t("用户名")}>
+        <input class="field" aria-label={t("用户名")} placeholder={userHint} value={form.user} onInput={(event) => set({ user: event.currentTarget.value })} />
+      </FormLine>
+      <FormLine label={t("登录方式")}>
+        <span class="seg" role="group" aria-label={t("登录方式")}>
+          <button type="button" class={form.key ? "" : "on"} aria-pressed={!form.key} onClick={() => set({ key: false })}>
             {t("密码")}
           </button>
-          <button class={form.key ? "on" : ""} onClick={() => set({ key: true })}>
+          <button type="button" class={form.key ? "on" : ""} aria-pressed={form.key} onClick={() => set({ key: true })}>
             {t("密钥")}
           </button>
-        </div>
-      </Field>
+        </span>
+      </FormLine>
       {!form.key && secretField}
       {form.key && !typing && (
-        <p class="ckeyline">
-          {t("使用默认密钥和 ssh-agent。")}
-          <button class="lnk" onClick={() => patch({ keyOpen: true })}>
-            {t("指定私钥文件")}
-          </button>
-        </p>
+        <FormLine>
+          <p class="ly-fnote">
+            {t("使用默认密钥和 ssh-agent。")}{" "}
+            <button type="button" class="lnk" onClick={() => patch({ keyOpen: true })}>
+              {t("指定私钥文件")}
+            </button>
+          </p>
+        </FormLine>
       )}
       {form.key && typing && (
         <>
-          <Field label={t("私钥文件")}>
+          <FormLine label={t("私钥文件")}>
             <input
               class="field"
+              aria-label={t("私钥文件")}
               value={form.key_file}
               placeholder={t("留空则使用默认密钥和 ssh-agent")}
               onInput={(event) => set({ key_file: event.currentTarget.value })}
             />
-          </Field>
+          </FormLine>
           {secretField}
         </>
       )}
-      {typing && !picked && <p class="cstored">{stored}</p>}
-      <Field label={t("名称")}>
-        <input class="field" placeholder={t("留空使用主机地址")} value={form.name} onInput={(event) => set({ name: event.currentTarget.value })} />
-      </Field>
-      <Advanced open={advanced} summary={summary} onToggle={() => patch({ advanced: !advanced })}>
-        <div class="cadv-jump">
-          <Field label={t("跳板机")}>
-            <Popup
-              align="left"
-              class="cjmenu"
-              button={(open, toggle) => (
-                <button class={`cjbtn ${open ? "on" : ""}`} onClick={toggle}>
-                  {jump ? (
-                    <span class="cjnow">
-                      <span class="cjn">{jump.name}</span>
-                      <code>{jump.destination}</code>
-                    </span>
-                  ) : (
-                    <span class="cjnow">{t("直接连接")}</span>
-                  )}
-                  <Icon name="down" />
-                </button>
-              )}
-            >
-              {(close) => (
-                <>
-                  <Item
-                    text={t("直接连接")}
-                    on={!form.jump}
-                    onClick={() => {
-                      close();
-                      set({ jump: "" });
-                    }}
-                  />
-                  <div class="psep" />
-                  <h4>{view.jumps.length > 0 ? t("已配置主机") : t("暂无可选主机")}</h4>
-                  {view.jumps.map((choice) => (
-                    <button
-                      key={choice.id}
-                      class="mi cjmi"
-                      onClick={() => {
-                        close();
-                        set({ jump: choice.id });
-                      }}
-                    >
-                      <span class="mt">
-                        {choice.name}
-                        <code>{choice.destination}</code>
-                      </span>
-                      {form.jump === choice.id && <Icon name="check" class="tick" />}
-                    </button>
-                  ))}
-                </>
-              )}
-            </Popup>
-          </Field>
-          {jump && (
-            <>
-              <div class="croute">
-                <span class="crl">{t("连接路径")}</span>
-                {[...stops, target].map((stop, index, all) => (
-                  <>
-                    {index > 0 && <Icon name="arrowR" />}
-                    <span class={`cpill ${index === all.length - 1 ? "on" : ""}`} title={stop}>
-                      {stop}
-                    </span>
-                  </>
-                ))}
-              </div>
-              <small class="cnote">{t("跳板机上不安装 kuaid。")}</small>
-            </>
-          )}
+      {typing && !picked && (
+        <div class="sstored">
+          <FormLine>
+            <FormNote>{stored}</FormNote>
+          </FormLine>
         </div>
-        <Field label={t("初始目录")}>
-          <input class="field" placeholder={t("留空则为主目录")} value={form.start_dir} onInput={(event) => set({ start_dir: event.currentTarget.value })} />
-        </Field>
-        <Check
-          label={owner !== null ? tf("转发 {home} 的 ssh-agent（仅限受信任的主机）", { home: owner }) : t("转发本机 ssh-agent（仅限受信任的主机）")}
-          on={form.forward_agent}
-          onChange={(on) => set({ forward_agent: on })}
-        />
-        <Check label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
-      </Advanced>
-      {problem && <p class="cproblem">{problem}</p>}
-      {note && <p class="cnote">{note}</p>}
-      <FormButtons
-        adding={adding}
-        busy={busy}
-        dirty={dirty}
-        onSave={() => void save()}
-        onRevert={() => load(props.store)}
-        onTest={test}
-      />
+      )}
+      <AdvancedHead open={advanced} summary={summary} onToggle={() => patch({ advanced: !advanced })} />
+      {advanced && (
+        <>
+          <FormLine
+            label={t("跳板机")}
+            aside={
+              jump && (
+                <>
+                  <span class="croute">
+                    {[...stops, target].map((stop, index) => (
+                      <Fragment key={index}>
+                        {index > 0 && <Icon name="arrowR" />}
+                        <span>{stop}</span>
+                      </Fragment>
+                    ))}
+                  </span>
+                  <FormNote>{t("跳板机上不安装 kuaid。")}</FormNote>
+                </>
+              )
+            }
+          >
+            <JumpPick
+              value={form.jump}
+              none={t("直接连接")}
+              listed={t("已配置主机")}
+              jumps={view.jumps.map((one) => ({ id: one.id, name: one.name, address: one.destination }))}
+              onPick={(to) => set({ jump: to })}
+            />
+          </FormLine>
+          <FormLine label={t("初始目录")}>
+            <input
+              class="field"
+              aria-label={t("初始目录")}
+              placeholder={t("留空则为主目录")}
+              value={form.start_dir}
+              onInput={(event) => set({ start_dir: event.currentTarget.value })}
+            />
+          </FormLine>
+          <SwitchLine
+            label={t("转发 ssh-agent")}
+            note={owner !== null ? tf("使用 {home} 的 ssh-agent，仅限受信任的主机", { home: owner }) : t("仅限受信任的主机")}
+            on={form.forward_agent}
+            onChange={(on) => set({ forward_agent: on })}
+          />
+          <SwitchLine label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
+        </>
+      )}
+      {problem && <p class="ly-fbad">{problem}</p>}
+      {note && <FormNote>{note}</FormNote>}
       {testing && (
         <DiagnoseDialog
           owner={props.owner}
@@ -486,23 +474,27 @@ function ConnFormView(props: {
           onClose={() => setTesting(null)}
         />
       )}
-    </div>
+    </FormFrame>
   );
 }
 
 // ---------- 添加主机（标题栏的主机菜单） ----------
 
-/** 加进现在看的这台的名单，存好了换到新加的那台（连接时要问的照常问）。装着接入方式的插件时，最上面选怎么接入。 */
-export function AddHostDialog(props: { onClose: () => void }) {
+/** 占一页（同电脑版 host_add.rs）：加进现在看的这台的名单，存好了换到新加的那台（连接时要问的照常问）。装着接入方式的
+ * 插件时，最上面选怎么接入。 */
+export function AddHostPage() {
   const live = connection();
   const hello = handshake();
   const [store, setStore] = useState<unknown>(null);
   const [way, setWay] = useState("");
-  const [typed, setTyped] = useState(false);
+  /** 填过字：离开这个网页前问一句 */
+  const typed = useRef(false);
+  useEffect(() => losable("forms", () => (typed.current ? 1 : 0)), []);
   const drafts = useRef<AddDrafts<Draft>>({ plug: {} });
+  // 直接打开这一页时还没连上，连上了再读
   useEffect(() => {
-    void live?.call("state.get", {}).then(setStore, (err) => fail(reason(err)));
-  }, []);
+    if (link.value.phase === "live") void live?.call("state.get", {}).then(setStore, (err) => fail(reason(err)));
+  }, [link.value.phase, live]);
   if (!live || !hello) return null;
   const owner: Owner = { conn: live, hello, name: via ? viaName() : null };
   const ways = reachesOn(owner);
@@ -515,23 +507,20 @@ export function AddHostDialog(props: { onClose: () => void }) {
     drafts,
     kinds: (busy: boolean) => ways.length > 1 && <ReachKinds ways={ways} now={now} busy={busy} onPick={setWay} />,
     onStore: setStore,
+    onClose: closeAdmin,
   };
   const added = (saved: Saved, name: string) => {
-    props.onClose();
+    typed.current = false;
     switchHost(via ? `${via}>${saved.id}` : saved.id, name);
   };
   return (
-    <Dialog title={t("添加主机")} onClose={props.onClose} changed={typed} class="mdlg cadd">
-      <div onInput={() => setTyped(true)}>
-        {store && now ? (
-          <ReachFormView key={now} {...shared} way={now} onSaved={(saved) => added(saved, saved.ops[0]?.server?.name ?? "")} />
-        ) : store ? (
-          <ConnFormView {...shared} onSaved={(saved, form) => added(saved, form.name || form.address)} />
-        ) : (
-          <p class="cmut">{t("正在读取…")}</p>
-        )}
-      </div>
-    </Dialog>
+    <div class="cadd" onInput={() => (typed.current = true)}>
+      {store && now ? (
+        <ReachFormView key={now} {...shared} way={now} onSaved={(saved) => added(saved, saved.ops[0]?.server?.name ?? "")} />
+      ) : store ? (
+        <ConnFormView {...shared} onSaved={(saved, form) => added(saved, form.name || form.address)} />
+      ) : null}
+    </div>
   );
 }
 

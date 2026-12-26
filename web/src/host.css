@@ -71,7 +71,8 @@
 }
 
 /* SSH 主机的「负载」 */
-.ldbox.hi-ssh h5 { display: flex; align-items: baseline; gap: 10px; }
+.hi-ssh { margin-top: 20px; }
+.hi-ssh h5 { display: flex; align-items: baseline; gap: 10px; margin: 0; padding-bottom: 4px; font-size: var(--s); font-weight: 400; color: var(--mute); }
 .hi-ssh h5 small { flex: 1; min-width: 0; text-align: right; font-size: var(--s); color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hi-ssh .ldv { min-width: 100px; white-space: nowrap; }
 .hi-foldr { display: flex; align-items: center; justify-content: space-between; min-height: 28px; }

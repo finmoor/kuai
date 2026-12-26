@@ -91,6 +91,7 @@ export function SyncButton() {
                   <small>{row.sub}</small>
                 </span>
                 <Switch
+                  small
                   on={!row.off}
                   label={row.name}
                   disabled={!row.machine}

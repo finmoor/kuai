@@ -1,4 +1,4 @@
-/* Git、文件各页共用的几样（同电脑版 fr-ui/src/lay.rs、history/view.rs） */
+/* 各页共用的几样（同电脑版 fr-ui/src/lay.rs、history/view.rs） */
 
 /* 看内容的一块圆角的面 */
 .ly-sheet { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: 14px; background: var(--code); overflow: hidden; }
@@ -29,7 +29,7 @@
 /* ---------- 列表加详情 ---------- */
 .ly-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* 用方向键走的几处：选中的那一行看得出，不画焦点框 */
-:is(.ly-rows, .cu-rows, .lg-rows, .cmp-list, .dview, .bl-body):focus-visible { outline: 0; }
+:is(.ly-rows, .cu-rows, .lg-rows, .cmp-list, .dview, .bl-body, .sfl):focus-visible { outline: 0; }
 /* 顶上的一行 */
 .ly-top { flex: none; display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 16px 6px 20px; font-size: var(--t); white-space: nowrap; }
 .ly-top .gfilter { flex: 0 1 200px; min-width: 100px; }
@@ -74,6 +74,57 @@
 .ly-facts .bad { color: var(--bad); }
 .ly-facts .mu { color: var(--mute); }
 .ly-nt { margin: 0; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+/* ---------- 占一页的表单 ---------- */
+.ly-form { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
+.ly-ftop { flex: none; display: flex; align-items: center; gap: 6px; min-height: 48px; padding: 6px 14px 6px 24px; }
+.ly-ftop h2 { flex: 1; min-width: 0; margin: 0 8px 0 0; font-size: calc(15px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-ftop .btn, .ly-ffoot .btn { height: 32px; padding: 0 12px; }
+.ly-fscroll { flex: 1; min-height: 0; overflow-y: auto; }
+.ly-fbody { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 20px 40px; max-width: 988px; margin: 0 auto; padding: 12px 24px 40px; }
+.ly-fields { flex: 1; min-width: 420px; display: flex; flex-direction: column; gap: 14px; }
+.ly-fr { display: flex; align-items: flex-start; gap: 16px; }
+.ly-fl { flex: none; width: 104px; padding-top: 6px; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); }
+.ly-fb { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
+.ly-fb > .field { width: 100%; min-width: 0; }
+.ly-fr .field, .ly-fr .btn { height: 32px; }
+.ly-fb > .seg { margin: 2px 0; }
+/* 一行里几格，中间夹着字（主机地址 … 端口 …） */
+.ly-fmix { width: 100%; display: flex; align-items: center; gap: 10px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.ly-fmix .field { flex: 1; min-width: 0; }
+.ly-fmix .field.n { flex: none; width: 96px; }
+.ly-fsw { min-height: 32px; display: flex; align-items: center; gap: 10px; }
+.ly-fnote { margin: 0; font-size: calc(12.5px * var(--k)); line-height: calc(19px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.ly-fbad { margin: 0; font-size: calc(13px * var(--k)); color: var(--bad); overflow-wrap: anywhere; }
+.ly-adv { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: calc(13px * var(--k)); color: var(--mute); }
+.ly-adv button { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 24px; color: var(--mute); }
+.ly-adv button:hover { color: var(--fg); }
+.ly-adv svg { width: 13px; height: 13px; }
+.ly-adv span { min-width: 0; font-size: calc(12.5px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ly-fcard { flex: none; width: 260px; margin-top: 2px; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 18px; border-radius: 16px; background: var(--hov); font-size: calc(13px * var(--k)); }
+.ly-fcard h5 { margin: 0; font-size: var(--s); font-weight: 400; color: var(--mute); }
+.ly-fcard h5.top { padding-top: 6px; }
+.ly-chead { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--t); font-weight: 600; overflow-wrap: anywhere; }
+.ly-chead > span { min-width: 0; }
+.ly-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ga); }
+.ly-dot.bad { background: var(--bad); }
+.ly-crow { display: flex; gap: 12px; }
+.ly-crow > :first-child { flex: none; width: 56px; color: var(--mute); }
+.ly-crow.tight > :first-child { width: 40px; }
+:lang(en) .ly-crow > :first-child, :lang(en) .ly-crow.tight > :first-child { width: 72px; }
+.ly-crow > :last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .ly-ftop { padding: 6px 12px 6px 6px; gap: 2px; }
+  .ly-fbody { padding: 8px 16px 24px; }
+  .ly-fields { flex-basis: 100%; min-width: 0; }
+  .ly-fr { flex-direction: column; gap: 4px; }
+  .ly-fl { width: auto; padding-top: 0; }
+  .ly-fl:empty { display: none; }
+  .ly-fb { width: 100%; }
+  .ly-fr .field, .ly-fr .btn { height: 38px; }
+  .ly-fcard { width: 100%; }
+  .ly-ffoot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
+  .ly-ffoot .btn { height: 38px; padding: 0 14px; }
+}
 @media (max-width: 760px) {
   .ly-sheet { border-radius: 0; }
   .ly-bar { padding: 6px 8px 6px 14px; }

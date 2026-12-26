@@ -2,7 +2,7 @@
 /* 通知（同电脑版：右下角、312 宽；描边、圆角 10、上下 14 左右 16，图标在左上、字缩进 24；关闭按钮悬停才出） */
 /* 对话框比窗口高时整层滚动（不裁掉对话框里的弹出菜单），放不下时顶部对齐 */
 /* 比窗口高的表单对话框在里面滚（里面的弹出菜单跟着滚，所以只给这几个） */
-.dlg.cadd, .dlg.cdiag { max-height: calc(100vh - 32px); overflow-y: auto; }
+.dlg.cdiag { max-height: calc(100vh - 32px); overflow-y: auto; }
 .dlg.wide { width: 720px; }
 .dbody { margin: 0 0 4px; font-size: var(--t); line-height: 1.6; color: var(--mute); white-space: pre-wrap; overflow-wrap: anywhere; }
 .dfield { display: flex; flex-direction: column; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); }

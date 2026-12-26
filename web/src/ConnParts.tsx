@@ -1,6 +1,5 @@
 // 「管理此主机 → 连接」和「添加主机」里两张表单（SSH 的在 ManageConn.tsx，插件接入方式的在 ConnReach.tsx）共用的：
 // 一格的画法、诊断和测试连接的对话框。
-import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Conn } from "./conn";
 import { conn_checks, conn_report, server_target } from "./core/fr_web";
@@ -35,19 +34,6 @@ export interface Owner {
 }
 
 export const copy = (text: string) => void copyText(text);
-
-/** 一格：上面是名字（右边可以带个小按钮、一句话），下面是填的地方（同电脑版 host_form `field`）。 */
-export function Field(props: { label: string; aside?: ComponentChildren; class?: string; children: ComponentChildren }) {
-  return (
-    <div class={`cfield ${props.class ?? ""}`}>
-      <div class="cflab">
-        <span>{props.label}</span>
-        {props.aside}
-      </div>
-      {props.children}
-    </div>
-  );
-}
 
 // ---------- 诊断、测试连接（同电脑版 fr-ui/src/diagnose.rs） ----------
 

@@ -17,10 +17,10 @@ import { t, tf } from "./i18n";
 import { losable } from "./leave";
 import { STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { SshEdit } from "./SshEdit";
-import { Chip } from "./RemoteParts";
+import { WayMark } from "./RemoteParts";
 import * as S from "./sshState";
 import { ask, closePeers, peerRuns, place, siteName, wire, type Via } from "./sshWire";
-import { core, narrow, otherHosts, tick } from "./state";
+import { core, generation, narrow, otherHosts, tick } from "./state";
 import { autofocus, confirm, confirmAlt, copyText, fail, input, menu, type MenuEntry, Popup, reason } from "./ui";
 
 interface Entry {
@@ -76,7 +76,7 @@ interface Job {
   id: number;
   /** 哪台 SSH 主机的队列（文件页、终端下面按它挑，同电脑版每台主机一份） */
   owner: string;
-  /** 往右栏的主机、从这台电脑往外传：图标是上传 */
+  /** 往右栏的主机、从这台电脑往外传：提示里写上传 */
   up: boolean;
   name: string;
   /** 「本机 → web-01:/srv/www」 */
@@ -362,12 +362,11 @@ export function useTermDrop(host: string, term: string, live: boolean) {
   return { handlers, tip };
 }
 
-/** 一处的图标：网页连着的主机、别的电脑、远程页的主机（分组颜色），同电脑版 `glyph`。 */
+/** 选一处的弹层里的图标：网页连着的主机、别的电脑、远程页的主机，同电脑版 `glyph`。 */
 function Glyph(props: { site: Site }) {
   const { site } = props;
-  const head = site.host ? S.headOf(site.host) : null;
-  if (site.host) return <Chip color={head?.color ?? ""} size={17} way={head?.way} />;
-  return <Icon name={site.via === null ? "monitor" : "server"} class="sfg" />;
+  if (site.host) return <WayMark way={S.headOf(site.host)?.way} />;
+  return <Icon name={site.via === null ? "monitor" : "server"} />;
 }
 
 export function SshFiles(props: { host: string; term: string }) {
@@ -641,18 +640,18 @@ function FilesView(props: { host: string; term: string }) {
     if (!plan) return;
     // 由谁传：两头归同一台 kuaid 的交给它（两头都是 SSH 主机时由它中转）
     let runner: Via | undefined = from.via === to.via ? from.via : undefined;
-    let label = runner !== undefined && from.host && to.host ? relayed(runner) : "";
+    let label = wayNow(from, to) ?? "";
     if (runner === undefined) {
       const [machine, server] = from.host === null ? [from, to] : [to, from];
       if (machine.via !== null && machine.host === null && server.host && server.via === null) {
         const runs = await peerRuns(machine.via, server.host).catch(() => null);
         if (runs !== null) {
           runner = machine.via;
-          label = runs;
+          label = runs || t("直传");
         }
       }
     }
-    if (runner === undefined) label = tf("经 {m}", { m: t("这台电脑") });
+    if (runner === undefined) label = byBrowser();
     for (const item of items.filter((one) => plan.names.includes(one.name))) {
       const head = { owner: host, up: side === "left", route, via: label, name: item.name, size: item.entry.dir ? 0 : item.entry.size };
       const overwrite = plan.overwrite.includes(item.name);
@@ -1140,6 +1139,52 @@ function relayed(via: Via): string {
   return tf("经 {m}", { m: siteName(via, null) });
 }
 
+/** 由网页在中间传。 */
+function byBrowser(): string {
+  return tf("经 {m}", { m: t("这台电脑") });
+}
+
+/** `a`、`b` 两处之间怎么传（同电脑版 `way`）：「直传」「经 X」；要去那台电脑上看它的主机表才知道的是 null。 */
+function wayNow(a: Site, b: Site): string | null {
+  if (a.host && b.host) return relayed(a.via);
+  const id = a.host ?? b.host;
+  if (!id) return a.via === b.via ? t("直传") : byBrowser();
+  if (a.via !== b.via) return null;
+  // 那台电脑连这台主机时经别的电脑的，写经哪台
+  const detail = S.detail(id);
+  return detail?.via ? tf("经 {m}", { m: detail.stops[1] }) : t("直传");
+}
+
+/** 左栏那一处和右栏之间怎么传；还不知道的是空的。 */
+function useWay(from: Site, to: Site): string {
+  const [asked, setAsked] = useState("");
+  const now = wayNow(from, to);
+  const round = generation.value;
+  useEffect(() => {
+    setAsked("");
+    const [machine, server] = from.host === null ? [from, to] : [to, from];
+    if (now !== null || !server.host || machine.via === null) return;
+    let gone = false;
+    void peerRuns(machine.via, server.host).then(
+      (runs) => !gone && setAsked(runs === null ? byBrowser() : runs || t("直传")),
+      () => undefined,
+    );
+    return () => void (gone = true);
+  }, [siteKey(from), siteKey(to), now === null, round]);
+  return now ?? asked;
+}
+
+/** 「直传」「经 X」的小标记。 */
+function WayTag(props: { way: string }) {
+  if (!props.way) return null;
+  return (
+    <span class="sfq-w">
+      <Icon name={props.way === t("直传") ? "zap" : "route"} />
+      {props.way}
+    </span>
+  );
+}
+
 // ---------- 队列（同电脑版 `push_job`、`kick`、`finished`） ----------
 
 function setJob(job: Job, patch: Partial<Job>): void {
@@ -1251,55 +1296,55 @@ function jobStatus(job: Job): string {
   }
 }
 
-/** 一台主机的传输队列：正在传的在最上面，接着是排着的，再是有了结果的。 */
-function JobList(props: { host?: string; strip?: boolean }) {
+/** 一台主机的传输队列（同电脑版 `render_queue`）：正在传的在最上面，接着是排着的，再是有了结果的。 */
+function JobList(props: { host?: string }) {
   const list = jobs.value.filter((job) => props.host === undefined || job.owner === props.host);
   if (list.length === 0) return null;
   const order = (job: Job) => (job.state === "run" ? 0 : job.state === "wait" ? 1 : 2);
   const rows = [...list].sort((a, b) => order(a) - order(b));
+  const busy = list.filter(live).length;
   return (
-    <div class={`sfq ${props.strip ? "strip" : ""}`}>
-      {rows.map((job) => {
-        const status = jobStatus(job);
-        const ratio = job.state === "run" && job.size > 0 ? Math.min(1, Math.max(0.01, job.done / job.size)) : null;
-        return (
-          <div key={job.id}>
-            <div class="sfq-l">
-              <Icon name={job.up ? "upload" : "download"} />
-              <span class="sfq-n" title={job.name}>
-                {job.name}
-              </span>
-              <span class="sfq-r" title={job.route}>
+    <div class="sfq">
+      <div class="sfq-h">
+        <b>{t("传输")}</b>
+        <span>{busy > 0 ? tf("{n} 项正在传输", { n: busy }) : t("全部完成")}</span>
+        {list.length > busy && (
+          <button class="btn sm ghost" onClick={() => list.filter((job) => !live(job)).forEach((job) => closeJob(job.id))}>
+            {t("清除已完成")}
+          </button>
+        )}
+      </div>
+      <div class="sfq-rows">
+        {rows.map((job) => {
+          const status = jobStatus(job);
+          const ratio = job.state === "run" && job.size > 0 ? Math.min(1, Math.max(0.01, job.done / job.size)) : null;
+          return (
+            <div key={job.id} class="sfq-l">
+              <span class="sfq-n">{job.name}</span>
+              <span class="sfq-r" title={`${job.up ? t("上传") : t("下载")} · ${job.route}`}>
                 {job.route}
               </span>
-              {job.via && (
-                <span class="sfq-w">
-                  <Icon name={job.via === t("直传") ? "zap" : "route"} />
-                  {job.via}
+              <WayTag way={job.via} />
+              {ratio !== null && (
+                <span class="sfq-b">
+                  <i style={{ width: `${ratio * 100}%` }} />
                 </span>
               )}
-              <span class={`sfq-s ${job.state === "fail" ? "bad" : ""}`} title={status}>
-                {status}
-              </span>
+              <span class={`sfq-s ${job.state === "fail" ? "bad" : ""}`}>{status}</span>
               <button class="ib sfq-x" title={live(job) ? t("取消") : t("移除")} onClick={() => closeJob(job.id)}>
                 <Icon name="x" />
               </button>
             </div>
-            {ratio !== null && (
-              <div class="sfq-b">
-                <i style={{ width: `${ratio * 100}%` }} />
-              </div>
-            )}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
 
 /** 终端下面的传输队列：这台 SSH 主机的（同电脑版 `render_uploads`）。 */
 export function Queue(props: { host?: string }) {
-  return <JobList host={props.host} strip />;
+  return <JobList host={props.host} />;
 }
 
 // ---------- 一栏 ----------
@@ -1314,7 +1359,7 @@ function sources(owner: string): { site: Site; address: string }[] {
   return list;
 }
 
-/** 左栏换一处的弹层：电脑在上，下面是远程页的主机（多时可搜），同电脑版 `source_list`。 */
+/** 左栏换一处的弹层：电脑在上，下面是远程页的主机（多时可搜），右边写和右栏之间怎么传；同电脑版 `source_list`。 */
 function SourceList(props: { current: Site; owner: string; onPick: (site: Site) => void }) {
   const [query, setQuery] = useState("");
   const listed = sources(props.owner);
@@ -1348,6 +1393,7 @@ function SourceList(props: { current: Site; owner: string; onPick: (site: Site) 
               <button class={`sfso ${on ? "on" : ""}`} onClick={() => props.onPick(site)}>
                 <Glyph site={site} />
                 <span class="sfsn">{nameOf(site)}</span>
+                <span class="sfsw">{wayNow(site, { via: null, host: props.owner })}</span>
                 <span class="sfck">{on && <Icon name="check" />}</span>
               </button>
             </Fragment>
@@ -1388,7 +1434,7 @@ function PaneView(props: {
   const [over, setOver] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const rowsBox = useRef<HTMLDivElement>(null);
-  // 按这一栏的宽度排：窄了先收起修改时间（路径另起一行），再窄收起大小（同电脑版 `fit`）
+  // 按这一栏的宽度排：窄了先收起修改时间，再窄收起大小（同电脑版 `fit`）
   const [width, setWidth] = useState(Infinity);
   useLayoutEffect(() => {
     const el = root.current;
@@ -1462,50 +1508,45 @@ function PaneView(props: {
   };
   const focus = () => rowsBox.current?.focus({ preventScroll: true });
 
-  // 路径：前面一截淡、最后一段加粗；点它填路径前往
+  // 路径：上一级，前面一截淡；点它填路径前往
   const shown = pane.path || pane.asked;
   const [front, last] = splitPath(shown);
   const path = (
-    <button class="sfpath" title={shown} onClick={props.onGo}>
-      <span class="sfpre">
-        <bdi>{front}</bdi>
-      </span>
-      <span class="sfend">{last}</span>
+    <div class="sfpath">
+      <button class="ib" title={t("上一级")} disabled={!pane.parent} onClick={() => pane.parent && props.onOpen(pane.parent)}>
+        <Icon name="up" />
+      </button>
+      <button class="sfgo" title={shown} onClick={props.onGo}>
+        <span class="sfpre">
+          <bdi>{front}</bdi>
+        </span>
+        <span class="sfend">{last}</span>
+      </button>
+    </div>
+  );
+  const n = pane.picked.length;
+  // 选了几项才有：「上传 2 项」；手机宽只有一栏，是存到这台电脑
+  const send = n > 0 && (
+    <button
+      class="btn sm"
+      title={narrow.value ? t("下载到这台电脑…") : undefined}
+      disabled={!narrow.value && !props.otherReady}
+      onClick={() => props.onSend(pane.picked)}
+    >
+      <Icon name={side === "left" ? "upload" : "download"} />
+      {tf(side === "left" ? "上传 {n} 项" : "下载 {n} 项", { n })}
     </button>
   );
-  const sendable = pane.picked.length > 0 && (narrow.value || props.otherReady);
   const tools = (
     <>
       {props.follow !== undefined && (
         <button class={`ib ${props.follow ? "on" : ""}`} title={t("跟随终端目录")} onClick={props.onFollow}>
-          <Icon name="term" />
+          <Icon name="link" />
         </button>
       )}
-      <button class="ib" title={t("上一级")} disabled={!pane.parent} onClick={() => pane.parent && props.onOpen(pane.parent)}>
-        <Icon name="up" />
-      </button>
-      <button class="ib" title={t("刷新")} onClick={props.onRefresh}>
-        <Icon name="rotate" />
-      </button>
-      {narrow.value ? (
-        <>
-          <button class="ib" title={t("下载到这台电脑…")} disabled={!sendable} onClick={() => props.onSend(pane.picked)}>
-            <Icon name="download" />
-          </button>
-          {can(pane, "write") && (
-            <button class="ib" title={t("从这台电脑上传…")} disabled={!ready(pane)} onClick={props.onUpload}>
-              <Icon name="upload" />
-            </button>
-          )}
-        </>
-      ) : (
-        <button
-          class="ib"
-          title={side === "left" ? t("上传") : t("下载")}
-          disabled={!sendable}
-          onClick={() => props.onSend(pane.picked)}
-        >
-          <Icon name={side === "left" ? "upload" : "download"} />
+      {narrow.value && can(pane, "write") && (
+        <button class="ib" title={t("从这台电脑上传…")} disabled={!ready(pane)} onClick={props.onUpload}>
+          <Icon name="upload" />
         </button>
       )}
       {side === "right" && can(pane, "mkdir") && (
@@ -1513,39 +1554,40 @@ function PaneView(props: {
           <Icon name="folderPlus" />
         </button>
       )}
+      <button class="ib" title={t("刷新")} onClick={props.onRefresh}>
+        <Icon name="rotate" />
+      </button>
     </>
   );
+  const way = useWay(pane, { via: null, host: props.owner });
   const who =
     side === "right" ? (
-      <span class="sfwho">
-        <Glyph site={pane} />
-        <span class="sfsn">{nameOf(pane)}</span>
-      </span>
+      <span class="sfwho">{nameOf(pane)}</span>
     ) : (
-      <Popup
-        align="left"
-        class="sfsrcs"
-        button={(open, toggle) => (
-          <button class={`sfsrc ${open ? "on" : ""}`} onClick={toggle}>
-            <span class="sfsrc-in">
-              <Glyph site={pane} />
-              <span class="sfsn">{nameOf(pane)}</span>
-            </span>
-            <Icon name="down" class="cv" />
-          </button>
-        )}
-      >
-        {(close) => (
-          <SourceList
-            current={pane}
-            owner={props.owner}
-            onPick={(site) => {
-              close();
-              props.onSource(site);
-            }}
-          />
-        )}
-      </Popup>
+      <>
+        <Popup
+          align="left"
+          class="sfsrcs"
+          button={(open, toggle) => (
+            <button class={`sfsrc ${open ? "on" : ""}`} onClick={toggle}>
+              <span>{nameOf(pane)}</span>
+              <Icon name="down" />
+            </button>
+          )}
+        >
+          {(close) => (
+            <SourceList
+              current={pane}
+              owner={props.owner}
+              onPick={(site) => {
+                close();
+                props.onSource(site);
+              }}
+            />
+          )}
+        </Popup>
+        <WayTag way={way} />
+      </>
     );
 
   let body;
@@ -1593,7 +1635,6 @@ function PaneView(props: {
       >
         <Icon
           name={entry.dir ? (entry.link ? "folderLink" : "folder") : entry.link ? "fileLink" : "file"}
-          class={entry.dir ? "fo" : ""}
         />
         <span class="sfn" title={entry.name}>
           {entry.name}
@@ -1634,10 +1675,11 @@ function PaneView(props: {
       <div class="sfh">
         <div class="sfbar">
           {who}
-          {fit.time ? path : <span class="sp" />}
+          <span class="sp" />
+          {send}
           {tools}
         </div>
-        {!fit.time && <div class="sfpath2">{path}</div>}
+        {path}
       </div>
       <div
         class={`sfl ${pane.load === "loading" && entries.length > 0 ? "sfl-wait" : ""}`}

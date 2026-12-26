@@ -513,55 +513,25 @@ button.wtag:hover { color: var(--fg); }
 /* 连接 */
 .mi.faint .mt, .mi.faint svg { opacity: .5; } .mi:disabled { opacity: .5; pointer-events: none; }
 .cgrid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
-.cform { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.cform .dfield + .dfield { margin-top: 0; }
-.cform .field { min-width: 0; width: 100%; }
-.cfrow { display: flex; gap: 10px; } .cfrow .cfgrow { flex: 1; min-width: 0; } .cform .cport { width: 100px; }
 .lnk { border: 0; background: none; padding: 0; color: var(--mute); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; cursor: pointer; font: inherit; }
 .lnk:hover { text-decoration: underline; }
-.cform .dbtns.left { justify-content: flex-start; margin-top: 4px; flex-wrap: wrap; }
 .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
 .cdot.ok { background: var(--ga); } .cdot.bad { background: var(--bad); } .cdot.wait { background: var(--wait); } .cdot.off { background: var(--line); }
-/* 表单（同电脑版 host_form.rs）：标题 20 高、次要色，格子之间 14；登录方式是分段；高级选项是描边框 */
-.cform { gap: 14px; }
-.cfield { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
-.cflab { height: 20px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--t); color: var(--mute); }
-.cfaside { font-size: var(--s); color: var(--mute); white-space: nowrap; }
-.cform .cfrow { gap: 12px; } .cform .cport { width: 96px; flex: none; }
-.cform .cseg { display: inline-flex; align-self: flex-start; padding: 2px; border-radius: 7px; background: var(--hov); }
-.cform .cseg button { height: 26px; padding: 0 14px; border-radius: 5px; font-size: var(--t); color: var(--mute); }
-.cform .cseg button.on { background: var(--seg); color: var(--fg); }
-/* 插件的字段、密码格和这张表单的别的格一个样子 */
-.cform .pfm.page .pfm-l { font-size: var(--t); }
-.cform .pfm.page .pfm-s .field { padding-right: 32px; }
+/* 表单（同电脑版 host_form.rs）：一行的样子在 lay.css */
+.cform { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.cadd { flex: 1; min-height: 0; display: flex; }
 /* 自动列出的、缺插件的：只读几行 */
-.cro { display: flex; flex-direction: column; gap: 2px; }
-.cro div { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: var(--t); }
-.cro span { flex: none; width: 96px; color: var(--mute); }
+.cro { display: flex; flex-direction: column; gap: 2px; font-size: calc(13px * var(--k)); }
+.cro div { display: flex; align-items: center; gap: 16px; min-height: 28px; }
+.cro span { flex: none; width: 104px; color: var(--mute); }
 .cro b { min-width: 0; font-weight: 400; overflow-wrap: anywhere; }
-.ckeyline { margin: 0; display: flex; align-items: center; gap: 6px; font-size: var(--s); color: var(--mute); }
-.cstored { margin: -6px 0 0; font-size: var(--s); color: var(--mute); }
-.cadv-h { display: flex; align-items: center; gap: 8px; margin-left: -8px; min-width: 0; }
-.cadv-sum { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
-.cadv { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: 9px; background: var(--hov); }
-.cadv-jump { display: flex; flex-direction: column; gap: 8px; }
-.cadv-jump .popbox { display: block; }
-.cjbtn { width: 100%; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-radius: 6px; font-size: var(--t); background: var(--cur); }
-.cjbtn:hover, .cjbtn.on { background: var(--press); }
-.cjbtn > svg { width: 14px; height: 14px; color: var(--mute); }
-.cjnow { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap; }
-.cjn { flex: none; }
-.cjnow code, .cjmi code { min-width: 0; overflow: hidden; text-overflow: ellipsis; font: var(--s) var(--mono); color: var(--mute); }
-.pop.cjmenu { min-width: 440px; }
-.cjmi .mt { display: flex; align-items: center; gap: 12px; }
-.croute { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.crl { font-size: var(--s); color: var(--mute); }
-.croute > svg { width: 12px; height: 12px; color: var(--mute); }
-.cpill { height: 22px; max-width: 200px; display: inline-flex; align-items: center; padding: 0 8px; border-radius: 11px; background: var(--hov); font-size: var(--s); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cpill.on { background: var(--cur); color: var(--fg); }
+/* 选了跳板机：从名单所在那台到目标要经过的几台 */
+.croute { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.croute > svg { width: 12px; height: 12px; }
+.croute > span { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cform .cnote, .mconn .cnote { display: block; margin: 0; padding: 0; font-size: var(--s); color: var(--mute); }
-.cproblem { margin: 0; font-size: calc(13px * var(--k)); color: var(--bad); }
-.cfbtns { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+.cfbtns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
+.cfbtns .btn { height: 32px; }
 .cspin { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: sp 1s linear infinite; flex: none; }
 .cmut { margin: 0; font-size: calc(13px * var(--k)); color: var(--mute); }
 .cfail { margin: 0; display: flex; align-items: center; gap: 10px; font-size: calc(13px * var(--k)); color: var(--bad); }

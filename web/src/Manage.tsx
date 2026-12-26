@@ -16,7 +16,7 @@ import { board, loadForges } from "./forge";
 import { ForgesSection } from "./ManageForges";
 import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
-import { ConnSection, removeHost } from "./ManageConn";
+import { AddHostPage, ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
 import { groupsHere, listedHost, WayIcon } from "./ServerList";
 import { termMenu } from "./termMenu";
@@ -203,6 +203,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <ForgesSection />;
     case "conn":
       return <ConnSection />;
+    case "add":
+      return <AddHostPage />;
     case "daemon":
       return <DaemonSection />;
     case "web":

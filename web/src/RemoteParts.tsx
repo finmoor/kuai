@@ -1,4 +1,5 @@
-// 远程页各处共用的小件：主机方块、状态点、打开着的顶栏、缺插件时盖着的一块、连接路径、连接图、表单里的下拉。
+// 远程页各处共用的小件：主机的图标、状态、右边的面板、打开着的顶栏、缺插件时盖着的一块、连接路径、连接图、表单里的
+// 下拉。
 import { Fragment, type ComponentChildren } from "preact";
 import { useEffect } from "preact/hooks";
 import { Back } from "./Head";
@@ -10,9 +11,9 @@ import * as S from "./sshState";
 import { generation, go, link, narrow } from "./state";
 import { menu, type MenuEntry } from "./ui";
 
-/** 状态点的样子 */
+/** 打开着的主机的状态点 */
 export const DOT: Record<S.TermState, string> = {
-  connecting: "ing",
+  connecting: "off",
   connected: "",
   failed: "bad",
   lost: "off",
@@ -31,27 +32,36 @@ export const MARK_TIP: Record<S.TermState, string> = {
 /** 左栏一行、打开着的一种视图的图标。 */
 export const VIEW_ICON: Record<S.ViewId, string> = { terminal: "term", files: "files", web: "globe" };
 
-/** 主机方块（同电脑版 `host_chip`）：分组的颜色 16% 的底、同色的图标，没分组的灰色；圆角、图标随大小。插件连的画
- *  连接方式的图标，缺插件的画断开的插头。 */
-export function Chip(props: { color: string; size?: number; way?: S.HostWay }) {
+/** 主机的图标，灰的（同电脑版 `way_mark`）：SSH 是主机图标，插件连的画连接方式的，缺插件的画断开的插头。 */
+export function WayMark(props: { way?: S.HostWay }) {
   const { way } = props;
-  const size = props.size ?? 34;
-  const color = props.color || "var(--dim)";
+  if (way?.missing) return <Icon name="unplug" />;
+  return way?.id ? <PluginMark svg={way.icon} /> : <Icon name="server" />;
+}
+
+/** 主机页右边的面板（同电脑版 `panel`）：一块圆角的面。顶上标题、右边一句状态和关闭，下面整块一起滚。 */
+export function SidePanel(props: { title: string; note?: string; closing?: string; onClose: () => void; children: ComponentChildren }) {
   return (
-    <span
-      class="sq"
-      style={{
-        background: `color-mix(in srgb, ${color} 16%, transparent)`,
-        color,
-        width: `${size}px`,
-        height: `${size}px`,
-        borderRadius: `${size * 0.3}px`,
-        "--sq-icon": `${size * 0.6}px`,
-      }}
-    >
-      {way?.missing ? <Icon name="unplug" /> : way?.id ? <PluginMark svg={way.icon} /> : <Icon name="server" />}
-    </span>
+    <div class="sdet">
+      <div class="sdh">
+        <b>{props.title}</b>
+        {props.note && <span>{props.note}</span>}
+        <button class="ib" title={props.closing ?? t("关闭")} onClick={props.onClose}>
+          <Icon name="x" />
+        </button>
+      </div>
+      <div class="dbody">{props.children}</div>
+    </div>
   );
+}
+
+/** 左栏一行、并排的一格后面的状态（同电脑版 `mark_badge`）：正在连是筷子，连不上是红的，断开写一句；连着的不标。
+ * `brief`：左栏缩着一半，不写字。 */
+export function StateMark(props: { state: S.TermState; brief?: boolean }) {
+  const { state, brief } = props;
+  if (state === "connecting") return <i class="spin sm" />;
+  if (state === "failed") return brief ? <i class="sd bad" /> : <span class="smk bad">{t("连接失败")}</span>;
+  return state === "connected" || brief ? null : <span class="smk">{t("已断开")}</span>;
 }
 
 /** 列着的主机缺这几个插件：读一次插件列表，没装的和停用了的按钮不一样。 */
@@ -94,8 +104,8 @@ export function LackCover(props: { name: string; way: S.HostWay; title?: string 
 }
 
 /**
- * 打开着的顶栏（同电脑版 `render_term_head`）：主机 / 哪一个、地址，能换的视图，按钮，详情，更多。`flip`：给换视图；
- * `via` 接在地址后面，`mark`、`tools`、`own` 依次在换视图的前面、后面和详情的后面。
+ * 打开着的顶栏（同电脑版 `render_term_head`）：主机，后面淡色的哪一个、地址、经由哪台（`via`，`tip` 是从头写全的），
+ * 能换的视图，按钮，详情，更多。`flip`：给换视图；`mark`、`tools`、`own` 依次在换视图的前面、后面和详情的后面。
  */
 export function PaneHead(props: {
   host: string;
@@ -104,10 +114,10 @@ export function PaneHead(props: {
   name: string;
   label: string;
   address: string;
-  color: string;
   way?: S.HostWay;
   flip: boolean;
-  via?: ComponentChildren;
+  via?: string;
+  tip?: string;
   mark?: ComponentChildren;
   tools?: ComponentChildren;
   /** 有没有详情 */
@@ -118,28 +128,17 @@ export function PaneHead(props: {
   const { host, n, view, name, label, address } = props;
   const views = props.way?.views ?? [];
   const open = narrow.value ? S.detailDrawer : S.showDetail;
+  const more = [label, narrow.value ? "" : address, props.via].filter(Boolean).join(" · ");
   return (
     <div class="hd thead">
       {narrow.value && <Back to="/ssh" />}
       <span class="tcrumb">
-        <Chip color={props.color} size={17} way={props.way} />
-        <span class="rp" title={name}>
-          {name}
-        </span>
-        <span class="sl">/</span>
-        <span class="tt" title={label}>
-          {label}
-        </span>
-        {address && !narrow.value && (
-          <span class="sub" title={address}>
-            {address}
-          </span>
-        )}
-        {props.via}
+        <b>{name}</b>
+        <span title={props.tip}>{more}</span>
       </span>
       {props.mark}
       {props.flip && views.length > 1 && (
-        <span class="tseg">
+        <span class="seg">
           {views.map((one) => (
             <button key={one.id} class={one.id === view ? "on" : ""} onClick={() => one.id !== view && S.switchView(host, n, one.id)}>
               {one.name}
@@ -237,7 +236,7 @@ export function RouteChain(props: { stops: string[]; via: boolean }) {
       {props.stops.map((name, at) => (
         <Fragment key={at}>
           {at > 0 && <i class="sep">›</i>}
-          <span class={`nd ${at === 0 ? "from" : ""} ${at === last ? "to" : ""}`} title={name}>
+          <span class={`nd ${at === last ? "to" : ""}`} title={name}>
             {at === 0 ? <Icon name="monitor" /> : at === 1 && props.via ? <Icon name="server" /> : null}
             <span>{name}</span>
           </span>
@@ -250,32 +249,60 @@ export function RouteChain(props: { stops: string[]; via: boolean }) {
 /** 连接路径一站的样子：连上了、正在连、出错、还没到。 */
 export type Mark = "done" | "now" | "bad" | "idle";
 
-/** 连接路径（同电脑版 `chain`）：从发起连接的那台到目标，一台一行，中间一小段竖线；目标是蓝字。`marks` 是连接中、连上后各站的样子。 */
+/** 连接路径（同电脑版 `chain`）：从发起连接的那台到目标，一台一行（名字，下面说明），两台之间一条竖线。`marks` 是连接中、
+ * 连上后各站的样子。 */
 export function Chain(props: { stops: [string, string][]; marks?: Mark[] }) {
-  const last = props.stops.length - 1;
   return (
     <div class="schain">
-      {props.stops.map(([name, role], index) => (
-        <Fragment key={index}>
-          {index > 0 && <i class="wire" />}
-          <span class={`nd ${index === last ? "to" : ""}`} title={name}>
-            {props.marks?.[index] === "now" ? <i class="spin sm" /> : <i class={`mk ${props.marks?.[index] ?? "idle"}`} />}
-            <b>{name}</b>
-            {role && <small>{role}</small>}
-          </span>
-        </Fragment>
-      ))}
+      {props.stops.map(([name, role], index) => {
+        const mark = props.marks?.[index] ?? "idle";
+        return (
+          <div key={index}>
+            <span class={`mk ${mark}`}>
+              {mark === "now" ? <i class="spin" /> : <Icon name={mark === "done" ? "check" : mark === "bad" ? "x" : index === 0 ? "monitor" : "server"} />}
+            </span>
+            <span class="nd">
+              <b>{name}</b>
+              {role && <small>{role}</small>}
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-/** 表单里的下拉（同电脑版 outline 按钮加 dropdown_menu）：按钮写选着的，点了弹菜单。 */
-export function Pick(props: { text: string; items: () => MenuEntry[]; size?: { min?: number; max?: number } }) {
+/** 表单里的下拉（同电脑版带 `dropdown_caret` 的按钮）：按钮写选着的（`sub` 是后面淡色的地址），点了弹菜单。 */
+export function Pick(props: { text: string; sub?: string; items: () => MenuEntry[]; size?: { min?: number; max?: number } }) {
   return (
-    <button type="button" class="field sfpick" onClick={(event) => menu(event.currentTarget, props.items(), props.size)}>
+    <button type="button" class="btn sfpick" onClick={(event) => menu(event.currentTarget, props.items(), props.size)}>
       <span>{props.text}</span>
+      {props.sub && <code>{props.sub}</code>}
       <Icon name="down" />
     </button>
+  );
+}
+
+/** 选跳板机的下拉（同电脑版 `jump_picker`）：`none` 是不选的那一项，`listed` 是能选的那一类叫什么。 */
+export function JumpPick(props: { value: string; none: string; listed: string; jumps: { id: string; name: string; address: string }[]; onPick: (id: string) => void }) {
+  const { value, none, jumps, onPick } = props;
+  const chosen = jumps.find((one) => one.id === value);
+  return (
+    <Pick
+      text={chosen?.name ?? none}
+      sub={chosen?.address}
+      size={{ min: 440 }}
+      items={() => [
+        { text: none, on: !chosen, run: () => onPick("") },
+        { sep: true },
+        ...(jumps.length === 0
+          ? [{ text: t("暂无可选主机"), note: true } as MenuEntry]
+          : [
+              { text: props.listed, head: true } as MenuEntry,
+              ...jumps.map((one): MenuEntry => ({ text: one.name, tail: <span class="mjaddr">{one.address}</span>, on: value === one.id, run: () => onPick(one.id) })),
+            ]),
+      ]}
+    />
   );
 }
 

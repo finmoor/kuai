@@ -31,7 +31,6 @@ import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { Quota } from "./Quota";
-import { AddHostDialog } from "./ManageConn";
 import { SourceSettings } from "./RemoteSource";
 import { groupsHere, groupsHome, loadGroupsHome, type ServerGroup, type ServerItem } from "./ServerList";
 import { SshPage, SshSide, sshLayered } from "./SshPage";
@@ -156,7 +155,7 @@ export function Shell(props: { me: Me }) {
   const sideMin = 200;
   const sideMax = Math.max(sideMin, Math.min(480, viewW - 560));
   const sideShown = Math.max(sideMin, Math.min(sideMax, sideW || (viewW <= 1180 ? 244 : 264)));
-  const bare = gitBare(at) || (at.page === "plugin" && !hasSide(at));
+  const bare = gitBare(at) || (at.page === "plugin" && !hasSide(at)) || (at.page === "manage" && at.section === "add");
   // 标题栏、仓库标签那一行的头一格和左栏对齐：左栏收着时各照各的宽
   const aligned = !narrow.value && !sideHidden.value && !bare;
   useLayoutEffect(() => {
@@ -414,7 +413,6 @@ function TitleBar(props: { me: Me; login: string }) {
   useEffect(() => {
     if (via && live) void loadGroupsHome();
   }, [live]);
-  const [adding, setAdding] = useState(false);
   const [source, setSource] = useState<string | null>(null);
   const at = route.value;
   const far = farHeavy.value;
@@ -471,7 +469,7 @@ function TitleBar(props: { me: Me; login: string }) {
       ],
     };
     const manage: MenuEntry[] = [
-      { text: t("添加主机…"), disabled: !live, run: () => setAdding(true) },
+      { text: t("添加主机…"), disabled: !live, run: () => go("/manage/add") },
       { text: tf("管理 {name}…", { name: props.me.host }), run: () => go("/manage") },
     ];
     // 窄屏上子菜单就地展开，很长：放最后
@@ -507,7 +505,6 @@ function TitleBar(props: { me: Me; login: string }) {
           <Travel />
         </span>
       </span>
-      {adding && <AddHostDialog onClose={() => setAdding(false)} />}
       {source && <HomeSource id={source} onClose={() => setSource(null)} />}
       {/* 会话、Git、文件，远程（它不跟着前三个的仓库、工作区走），插件的页面，开着的设置、管理此主机 */}
       <div class="ptabs">

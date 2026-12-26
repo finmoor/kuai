@@ -42,7 +42,6 @@ export interface HostHead {
   id: string;
   name: string;
   address: string;
-  color: string;
   /** 自己加的（能「编辑…」） */
   own: boolean;
   way: HostWay;
@@ -64,17 +63,25 @@ export interface HostCard {
   id: string;
   name: string;
   address: string;
-  color: string;
   live: number;
   way: HostWay;
   /** 哪个来源列出来的；自己加的是空的 */
   source: string;
   /** 来源说它没开着 */
   off: boolean;
+  /** 固定的那条路径、经的那台电脑；自动直连的是空的 */
   route: string;
-  pinned: boolean;
-  /** 路径标记的提示 */
+  /** 写全的路径 */
   tip: string;
+}
+
+/** 卡片最下面那一行写的（核心的 `hosts::Note`）。 */
+export interface HostNote {
+  /** 经哪台：跳板机、别的电脑 */
+  by: string;
+  tip: string;
+  /** 上次什么时候连的 */
+  ago: string;
 }
 
 export interface Section {
@@ -90,7 +97,6 @@ export interface TreeRow {
   name: string;
   depth: number;
   count: number;
-  color: string;
   parent: boolean;
 }
 
@@ -124,7 +130,6 @@ export interface TermRow {
 export interface TermHost {
   id: string;
   name: string;
-  color: string;
   way: HostWay;
   /** 默认是终端：能再开几个 */
   many: boolean;
@@ -150,7 +155,6 @@ export interface DetailRow {
 export interface Detail {
   id: string;
   name: string;
-  color: string;
   live: number;
   way: HostWay;
   /** 哪个来源列出来的（只读）；自己加的是空的 */
@@ -250,17 +254,13 @@ export interface GroupHints {
   user: string;
   key: string;
   jump: string;
-  /** 上级的颜色；顶层是空的 */
-  color: string;
 }
 
 export interface GroupView {
-  /** `color` 是显示的颜色 */
   form: GroupForm;
-  /** 设了自己的颜色 */
+  /** 存着自己的颜色（界面上不用） */
   own: boolean;
   parents: GroupChoice[];
-  colors: string[];
   count: number;
   keys: Choice[];
   jumps: Choice[];
@@ -393,6 +393,14 @@ export const hostsView = computed<HostsView | null>(() => {
   void lang.value;
   const host = core();
   return host ? (JSON.parse(host.ssh_hosts(scope.value, search.value, origin())) as HostsView) : null;
+});
+
+/** 各台主机经哪台、上次什么时候连的，按 id。 */
+export const hostNotes = computed<Record<string, HostNote>>(() => {
+  void tick.value;
+  void lang.value;
+  const host = core();
+  return host ? (JSON.parse(host.ssh_notes(origin(), Date.now() / 1000)) as Record<string, HostNote>) : {};
 });
 
 export const ended = signal<Ended[]>([]);

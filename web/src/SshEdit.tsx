@@ -184,19 +184,18 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
   return (
     <div class="sedit">
       <div class="pbar">
-        <Icon name="file" />
         <span class="enm" title={`${props.site}:${props.path}`}>
           <b>{name}</b>
           <span>{`${props.site}:${props.path}`}</span>
         </span>
-        {doc.dirty && <span class="ftag un">{t("未保存")}</span>}
+        {doc.dirty && <span class="un">{t("未保存")}</span>}
         <span class="sp" />
         {doc.kind === "text" && doc.state === "ready" && (
-          <button class="btn pri" disabled={!doc.dirty || doc.saving || !!doc.readonly} onClick={() => void doc.write?.(false)}>
+          <button class="btn h30 pri" disabled={!doc.dirty || doc.saving || !!doc.readonly} onClick={() => void doc.write?.(false)}>
             {doc.saving ? t("正在保存…") : t("保存")}
           </button>
         )}
-        <button class="btn" onClick={() => void close()}>
+        <button class="btn h30" onClick={() => void close()}>
           {t("关闭")}
         </button>
       </div>
@@ -204,19 +203,17 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
         <div class="fban">
           <Icon name="warn" />
           <span class="why">{doc.gone ? t("主机上的文件已删除，仍有未保存的修改。") : t("主机上的文件已被修改，与未保存的修改冲突。")}</span>
-          <span class="bs">
-            <button class="btn" disabled={doc.gone} onClick={() => void load()}>
-              {t("使用主机上的版本")}
-            </button>
-            <button class="btn pri" onClick={() => void doc.write?.(true)}>
-              {t("覆盖保存")}
-            </button>
-          </span>
+          <button class="btn sm" disabled={doc.gone} onClick={() => void load()}>
+            {t("使用主机上的版本")}
+          </button>
+          <button class="btn sm pri" onClick={() => void doc.write?.(true)}>
+            {t("覆盖保存")}
+          </button>
         </div>
       )}
       {doc.readonly && doc.state === "ready" && (
         <div class="fban ro">
-          <Icon name="shield" />
+          <Icon name="lock" />
           <span class="why">{doc.readonly}</span>
         </div>
       )}
@@ -232,21 +229,27 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
         ) : (
           <div class="fimg">
             <div class="fcard">
-              <Icon name="file" />
-              <h3>{name}</h3>
-              <p>
-                {doc.label}
-                {doc.stat ? ` · ${sizeText(doc.stat.size)}` : ""}
-              </p>
+              <div class="fch">
+                <span class="fci">
+                  <Icon name="file" />
+                </span>
+                <span class="fcn">
+                  <b>{name}</b>
+                  <small>
+                    {doc.label}
+                    {doc.stat ? ` · ${sizeText(doc.stat.size)}` : ""}
+                  </small>
+                </span>
+              </div>
             </div>
           </div>
         )}
       </div>
       {doc.kind === "text" && doc.state === "ready" && (
         <div class="fstat">
-          <span class="sp" />
           <span>{tf("行 {line}，列 {column}", { line: doc.line, column: doc.col })}</span>
           <button onClick={() => toggleWrap(doc)}>{doc.wrap ? t("自动换行：开") : t("自动换行：关")}</button>
+          <span class="sp" />
           <span>{doc.encodingLabel}</span>
           <span>{doc.crlf ? "CRLF" : "LF"}</span>
           {doc.lang && <span>{doc.lang}</span>}

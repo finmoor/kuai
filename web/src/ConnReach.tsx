@@ -4,14 +4,14 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Conn } from "./conn";
 import { conn_summary, server_collect, server_form, server_keep, plugin_lack, server_reaches, server_rows, server_save } from "./core/fr_web";
-import { DiagnoseDialog, Field, type Owner, type Saved, type ServerJson } from "./ConnParts";
+import { DiagnoseDialog, type Owner, type Saved, type ServerJson } from "./ConnParts";
 import { t, tf } from "./i18n";
-import { Icon } from "./icons";
+import { AdvancedHead, CardRows, FormCard, FormLine, FormNote, FormPage, SwitchLine } from "./lay";
 import { PluginForm, sourceOf, type FormCell, type Typed } from "./PluginForm";
 import { WayIcon, type ReachWay, type ServerWay } from "./ServerList";
 import type { Lack } from "./sshState";
 import { tick } from "./state";
-import { autofocus, Cancel, Check, Dialog, fail, reason } from "./ui";
+import { autofocus, Dialog, fail, reason } from "./ui";
 
 interface ReachForm {
   id: string;
@@ -55,7 +55,7 @@ export function reachesOn(owner: Owner): ReachWay[] {
 export function ReachKinds(props: { ways: ReachWay[]; now: string; busy: boolean; onPick: (id: string) => void }) {
   const { ways, now, busy } = props;
   return (
-    <Field label={t("接入方式|字段")}>
+    <FormLine label={t("接入方式|字段")}>
       <div class="rkinds" role="radiogroup" aria-label={t("接入方式|字段")}>
         {ways.map((one) => (
           <button
@@ -72,27 +72,57 @@ export function ReachKinds(props: { ways: ReachWay[]; now: string; busy: boolean
           </button>
         ))}
       </div>
-    </Field>
+    </FormLine>
   );
 }
 
-/** 收着的「高级选项」：标题、收着时写一句里面改过什么。 */
-export function Advanced(props: { open: boolean; summary: string | null; onToggle: () => void; children: ComponentChildren }) {
-  return (
-    <>
-      <div class="cadv-h">
-        <button class="btn sm ghost" aria-expanded={props.open} onClick={props.onToggle}>
-          <Icon name={props.open ? "down" : "right"} />
-          {t("高级选项")}
-        </button>
-        {props.summary && (
-          <span class="cadv-sum" title={props.summary}>
-            {props.summary}
-          </span>
-        )}
+/**
+ * 表单摆在哪：添加时占一页（按钮在页顶，右边列主机要求），修改时在「连接」页里（按钮在下面）。在格子里按 Enter 是
+ * `onEnter`。`ssh`：用 SSH 连的那一种。
+ */
+export function FormFrame(props: {
+  adding: boolean;
+  ssh?: boolean;
+  onClose?: () => void;
+  onEnter: () => void;
+  buttons: ComponentChildren;
+  children: ComponentChildren;
+}) {
+  const enter = (event: KeyboardEvent) => {
+    const at = event.target;
+    if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
+    if (at instanceof HTMLInputElement && at.type !== "checkbox" && !at.closest(".dim")) props.onEnter();
+  };
+  if (!props.adding) {
+    return (
+      <div class="cform" onKeyDown={enter}>
+        {props.children}
+        <div class="cfbtns">{props.buttons}</div>
       </div>
-      {props.open && <div class="cadv">{props.children}</div>}
-    </>
+    );
+  }
+  const card = (
+    <FormCard>
+      <h5>{t("主机要求")}</h5>
+      <CardRows
+        tight
+        rows={[
+          [t("系统"), t("x86_64 的 Linux 或 Windows")],
+          ["Git", t("2.31 及以上")],
+          ...(props.ssh ? [[t("登录"), t("SSH 密钥或密码")] as [string, string]] : []),
+        ]}
+      />
+      <FormNote>
+        {props.ssh
+          ? t("首次连接时核对主机密钥指纹，并在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。")
+          : t("首次连接时在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。")}
+      </FormNote>
+    </FormCard>
+  );
+  return (
+    <FormPage title={t("添加主机")} buttons={props.buttons} card={card} onBack={props.onClose ?? (() => undefined)} onKeyDown={enter}>
+      {props.children}
+    </FormPage>
   );
 }
 
@@ -112,6 +142,8 @@ export function ReachFormView(props: {
   drafts?: { current: AddDrafts<unknown> };
   onStore: (store: unknown) => void;
   onSaved: (saved: Saved) => void;
+  /** 添加时的「取消」 */
+  onClose?: () => void;
 }) {
   const { owner, way, id } = props;
   const { conn, hello } = owner;
@@ -196,14 +228,13 @@ export function ReachFormView(props: {
       onChange={(typed) => set({ typed })}
     />
   );
-  const enter = (event: KeyboardEvent) => {
-    const at = event.target;
-    if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
-    if (!(at instanceof HTMLInputElement) || at.type === "checkbox" || at.closest(".dim") !== (event.currentTarget as HTMLElement).closest(".dim")) return;
-    if (adding || dirty) void save();
-  };
   return (
-    <div class="cform" onKeyDown={enter}>
+    <FormFrame
+      adding={adding}
+      onClose={props.onClose}
+      onEnter={() => (adding || dirty) && void save()}
+      buttons={<FormButtons adding={adding} busy={busy} dirty={dirty} onClose={props.onClose} onSave={() => void save()} onRevert={() => load(props.store)} onTest={test} />}
+    >
       {props.kinds?.(busy)}
       {!adding && (
         <div class="cro">
@@ -214,64 +245,64 @@ export function ReachFormView(props: {
         </div>
       )}
       {cells(view.cells.filter((cell) => !cell.advanced))}
-      <Field label={t("名称")}>
+      <FormLine label={t("名称")}>
         <input class="field" aria-label={t("名称")} placeholder={view.name_hint} value={form.name} onInput={(event) => set({ name: event.currentTarget.value })} />
-      </Field>
-      <Advanced open={advanced} summary={summary} onToggle={() => setAdvanced(!advanced)}>
-        {more.length > 0 && cells(more.map((cell) => ({ ...cell, advanced: false })))}
-        <Field label={t("初始目录")}>
-          <input
-            class="field"
-            aria-label={t("初始目录")}
-            placeholder={t("留空则为主目录")}
-            value={form.start_dir}
-            onInput={(event) => set({ start_dir: event.currentTarget.value })}
-          />
-        </Field>
-        <Check label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
-      </Advanced>
-      {problem && <p class="cproblem">{problem}</p>}
-      <FormButtons adding={adding} busy={busy} dirty={dirty} onSave={() => void save()} onRevert={() => load(props.store)} onTest={test} />
+      </FormLine>
+      <AdvancedHead open={advanced} summary={summary} onToggle={() => setAdvanced(!advanced)} />
+      {advanced && (
+        <>
+          {more.length > 0 && cells(more.map((cell) => ({ ...cell, advanced: false })))}
+          <FormLine label={t("初始目录")}>
+            <input
+              class="field"
+              aria-label={t("初始目录")}
+              placeholder={t("留空则为主目录")}
+              value={form.start_dir}
+              onInput={(event) => set({ start_dir: event.currentTarget.value })}
+            />
+          </FormLine>
+          <SwitchLine label={t("启动时自动连接")} on={form.auto_connect} onChange={(on) => set({ auto_connect: on })} />
+        </>
+      )}
+      {problem && <p class="ly-fbad">{problem}</p>}
       {testing && <DiagnoseDialog owner={owner} store={props.store} server={testing} saved={false} onClose={() => setTesting(null)} />}
-    </div>
+    </FormFrame>
   );
 }
 
-/** 表单下面的按钮：添加时「连接」「取消」，修改时「保存」「放弃修改」「测试连接」。 */
+/** 表单的按钮：添加时「取消」「连接」（主按钮在最右），修改时「保存」「放弃修改」「测试连接」。 */
 export function FormButtons(props: {
   adding: boolean;
   busy: boolean;
   dirty: boolean;
+  onClose?: () => void;
   onSave: () => void;
   onRevert: () => void;
   onTest: () => void;
 }) {
   const { busy, dirty } = props;
-  return (
-    <div class="cfbtns">
-      {props.adding ? (
-        <>
-          <button class="btn pri" disabled={busy} onClick={props.onSave}>
-            {busy && <span class="cspin" />}
-            {t("连接")}
-          </button>
-          <Cancel />
-        </>
-      ) : (
-        <>
-          <button class="btn pri" disabled={busy || !dirty} onClick={props.onSave}>
-            {t("保存")}
-          </button>
-          <button class="btn" disabled={busy || !dirty} onClick={props.onRevert}>
-            {t("放弃修改")}
-          </button>
-          <span class="sp" />
-          <button class="btn ghost" onClick={props.onTest}>
-            {t("测试连接")}
-          </button>
-        </>
-      )}
-    </div>
+  return props.adding ? (
+    <>
+      <button class="btn" onClick={props.onClose}>
+        {t("取消")}
+      </button>
+      <button class="btn pri" disabled={busy} onClick={props.onSave}>
+        {busy && <i class="spin sm" />}
+        {t("连接")}
+      </button>
+    </>
+  ) : (
+    <>
+      <button class="btn pri" disabled={busy || !dirty} onClick={props.onSave}>
+        {t("保存")}
+      </button>
+      <button class="btn" disabled={busy || !dirty} onClick={props.onRevert}>
+        {t("放弃修改")}
+      </button>
+      <button class="btn ghost" onClick={props.onTest}>
+        {t("测试连接")}
+      </button>
+    </>
   );
 }
 
@@ -306,7 +337,7 @@ export function LackHost(props: { owner: Owner; store: unknown; id: string; way:
   return (
     <div class="cform">
       <Rows owner={owner} store={props.store} id={props.id} />
-      <p class="cproblem">{lack.text || tf("需要插件「{name}」", { name: way.missing })}</p>
+      <p class="ly-fbad">{lack.text || tf("需要插件「{name}」", { name: way.missing })}</p>
       {lack.action && (
         <div class="cfbtns">
           <button class="btn pri" onClick={() => props.onMend(lack.action === "install" ? "store" : "installed", way.missing)}>
@@ -372,10 +403,9 @@ function KeepDialog(props: { conn: Conn; id: string; name: string; source: strin
         }}
       >
         <p class="dbody">{tf("将「{name}」另存一份，可修改名称和接入设置。「{source}」中的变化不再同步到这一份。", { name: props.name, source: props.source })}</p>
-        <label class="dfield">
-          <span>{t("名称")}</span>
-          <input class="field" ref={autofocus} value={name} onInput={(event) => setName(event.currentTarget.value)} />
-        </label>
+        <FormLine label={t("名称")}>
+          <input class="field" ref={autofocus} aria-label={t("名称")} value={name} onInput={(event) => setName(event.currentTarget.value)} />
+        </FormLine>
         <div class="dbtns">
           <button type="button" class="btn" onClick={props.onClose}>
             {t("取消")}

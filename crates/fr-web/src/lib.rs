@@ -24,6 +24,7 @@ pub mod git_diff;
 pub mod git_log;
 pub mod git_ops;
 pub mod hosting;
+pub mod hosts;
 pub use fr_front::links;
 use fr_front::{remote, servers, tokens};
 pub mod manage;
@@ -2164,6 +2165,12 @@ impl Host {
     /// 主机页（[`ssh::HostsView`]）：`scope` 是 `all`、`recent`、`loose` 或分组的 id；`me` 是这台主机的名称。
     pub fn ssh_hosts(&self, scope: &str, search: &str, me: &str) -> String {
         json(&self.board.ssh_hosts(scope, search, self.online, me))
+    }
+
+    /// 各台主机经哪台、上次什么时候连的（[`hosts::Note`]，按 id）；`me`、`now` 同 [`Host::ssh_detail`]。
+    pub fn ssh_notes(&self, me: &str, now: f64) -> String {
+        let (store, machine) = (self.board.store(), self.board.machine());
+        json(&hosts::notes(store, machine, me, now as u64))
     }
 
     /// 移除主机 `id` 以后改为直接连接的主机的名称（JSON 数组）。

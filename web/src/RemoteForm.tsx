@@ -1,15 +1,16 @@
 // 远程页的「添加主机」「编辑」：最上面选连接方式，下面是 SSH 的一张，或者照插件声明的字段画的一张；右边一张卡片写
 // 连接路径、连到哪了。添加时改选连接方式，地址、用户名、名称、分组、备注带过去。
-import { Fragment, type ComponentChildren } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ApiError } from "./conn";
 import { form_cleared } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { AdvancedHead, CardHead, CardRows, FormCard, FormLine, FormNote, FormPage, SwitchLine } from "./lay";
 import { pluginRow } from "./PluginDialogs";
 import { PluginForm, refOf, SecretRow, sourceOf, type FormCell, type Typed } from "./PluginForm";
 import { PluginMark } from "./pluginMark";
-import { Chain, Gone, LackCover, Pick, groupItems, useLacks, type Mark } from "./RemoteParts";
+import { Chain, Gone, groupItems, JumpPick, LackCover, type Mark, Pick, useLacks } from "./RemoteParts";
 import * as S from "./sshState";
 import { call, core, generation, go, link, narrow, tick } from "./state";
 import { autofocus, input, menu, reason, type MenuEntry } from "./ui";
@@ -60,7 +61,7 @@ export function HostFormPage(props: { id?: string; group?: string }) {
   const now = ways.some((one) => one.id === way) ? way : "";
   const kinds = (busy: boolean) =>
     ways.length > 1 && (
-      <Lab label={t("连接方式|字段")}>
+      <FormLine label={t("连接方式|字段")}>
         <div class="rkinds" role="radiogroup" aria-label={t("连接方式|字段")}>
           {ways.map((one) => (
             <button
@@ -77,26 +78,13 @@ export function HostFormPage(props: { id?: string; group?: string }) {
             </button>
           ))}
         </div>
-      </Lab>
+      </FormLine>
     );
   const adding = { kinds, drafts };
   return now ? <PlugForm key={now} way={now} group={props.group} adding={adding} /> : <SshForm key="ssh" group={props.group} adding={adding} />;
 }
 
 // ---------- 两张表单共用的 ----------
-
-/** 一格（同电脑版 `field`）：标题 20 高、右边可以带小按钮或一句话，下面是输入。 */
-function Lab(props: { label: string; aside?: ComponentChildren; width?: number; children: ComponentChildren }) {
-  return (
-    <div class="lab" style={props.width ? { flex: "none", width: `${props.width}px` } : undefined}>
-      <span class="flab">
-        <span>{props.label}</span>
-        {props.aside}
-      </span>
-      {props.children}
-    </div>
-  );
-}
 
 function Text(props: { label: string; value: string; placeholder?: string; onInput: (value: string) => void }) {
   return (
@@ -114,79 +102,34 @@ function GroupField(props: { value: string; groups: S.GroupChoice[]; onPick: (id
     if (made) onPick(made);
   };
   return (
-    <Lab label={t("分组")} width={200}>
+    <FormLine label={t("分组")}>
       <Pick
         text={groups.find((one) => one.id === value)?.path ?? t("未分组")}
         size={{ min: 250, max: 360 }}
         items={() => [...groupItems(groups, value, onPick), { sep: true }, { text: t("新建分组…"), run: () => void make() }]}
       />
-    </Lab>
+    </FormLine>
   );
 }
 
 /** 「跳板机」：`none` 是不选时用的（分组给的，或不经）。 */
 function JumpField(props: { value: string; none: string; jumps: S.JumpChoice[]; onPick: (id: string) => void }) {
-  const { value, none, jumps, onPick } = props;
   return (
-    <Lab label={t("跳板机")}>
-      <Pick
-        text={jumps.find((one) => one.id === value)?.name ?? none}
-        size={{ min: 440 }}
-        items={() => [
-          { text: none, on: value === "", run: () => onPick("") },
-          { sep: true },
-          ...(jumps.length === 0
-            ? [{ text: t("暂无可选主机"), note: true } as MenuEntry]
-            : [
-                { text: t("SSH 主机"), head: true } as MenuEntry,
-                ...jumps.map((one): MenuEntry => ({ text: one.name, tail: <span class="mjaddr">{one.address}</span>, on: value === one.id, run: () => onPick(one.id) })),
-              ]),
-        ]}
-      />
-    </Lab>
+    <FormLine label={t("跳板机")}>
+      <JumpPick {...props} listed={t("SSH 主机")} />
+    </FormLine>
   );
 }
 
 type Step = "form" | "connecting" | "failed" | "ready";
 
-/** 表单页：标题、左边的格子（在格子里按 Enter 是 `onEnter`）、右边的卡片（窄屏上在格子下面）；出了结果的卡片滚到看得见。 */
-function Shell(props: { title: string; step: Step; card: ComponentChildren; onEnter: () => void; children: ComponentChildren }) {
-  const card = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (props.step !== "form") card.current?.scrollIntoView({ block: "nearest" });
-  }, [props.step]);
-  const enter = (event: KeyboardEvent) => {
+/** 在格子里按 Enter 是 `run`；从里面弹出的对话框（从密钥来源选取）有自己的 Enter。 */
+function onEnter(run: () => void) {
+  return (event: KeyboardEvent) => {
     const at = event.target;
     if (event.key !== "Enter" || event.isComposing || event.defaultPrevented) return;
-    // 从里面弹出的对话框（从密钥来源选取）有自己的 Enter
-    if (!(at instanceof HTMLInputElement) || at.type === "checkbox" || at.closest(".dim")) return;
-    props.onEnter();
+    if (at instanceof HTMLInputElement && at.type !== "checkbox" && !at.closest(".dim")) run();
   };
-  const side = (
-    <div class="sinfo" ref={card}>
-      {props.card}
-    </div>
-  );
-  return (
-    <div class="sform">
-      <div class="sfwrap">
-        <h2>
-          {/* 返回主机页（同电脑版标题前的 ←）：添加到一半的不留 */}
-          <button class="ib back2" title={t("返回")} onClick={() => go("/ssh")}>
-            <Icon name="arrowL" />
-          </button>
-          <span title={props.title}>{props.title}</span>
-        </h2>
-        <div class="sfrow">
-          <div class="sfm" onKeyDown={enter}>
-            {props.children}
-            {narrow.value && side}
-          </div>
-          {!narrow.value && side}
-        </div>
-      </div>
-    </div>
-  );
 }
 
 /** 卡片上连到哪了：正在连接、连接失败和原因、连上了。 */
@@ -194,25 +137,12 @@ function Progress(props: { step: Step; name: string; why?: string; done: string;
   const { step, stops, marks } = props;
   return (
     <>
-      <h4 class="sprobe">
-        {step === "connecting" ? <i class="spin" /> : <i class={`sd ${step === "failed" ? "bad" : ""}`} />}
-        {step === "connecting" ? tf("正在连接 {name}…", { name: props.name }) : step === "failed" ? t("连接失败") : props.done}
-      </h4>
-      {step === "failed" && props.why && <p class="why">{props.why}</p>}
+      <CardHead
+        mark={step === "connecting" ? "now" : step === "failed" ? "bad" : "ok"}
+        text={step === "connecting" ? tf("正在连接 {name}…", { name: props.name }) : step === "failed" ? t("连接失败") : props.done}
+      />
+      {step === "failed" && props.why && <p class="swhy">{props.why}</p>}
       <Chain stops={stops} marks={step === "ready" ? stops.map(() => "done") : marks} />
-    </>
-  );
-}
-
-function About(props: { rows: [string, string][] }) {
-  return (
-    <>
-      {props.rows.map(([name, value]) => (
-        <div key={name} class="sikv">
-          <span>{name}</span>
-          <span>{value}</span>
-        </div>
-      ))}
     </>
   );
 }
@@ -428,8 +358,8 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
   const legs = page?.graph[0]?.links ?? [];
   const marks = stops.map((_, at): Mark => (at === 0 || legs[at - 1] === "ok" ? "done" : legs[at - 1] === "run" ? "now" : legs[at - 1] === "bad" ? "bad" : "idle"));
   const openButton = (target: string) => (
-    <div class="bs">
-      <button class="btn pri" disabled={dirty} title={dirty ? t("请先保存修改") : undefined} onClick={() => S.connectHost(target)}>
+    <div class="scgo">
+      <button class="btn" disabled={dirty} title={dirty ? t("请先保存修改") : undefined} onClick={() => S.connectHost(target)}>
         {t("打开终端")}
       </button>
     </div>
@@ -437,24 +367,24 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
   const card =
     step === "form" ? (
       <>
-        <b class="sit">{t("连接路径")}</b>
+        <h5>{t("连接路径")}</h5>
         <Chain stops={stops} />
         {editing ? (
           <>
-            <p class="snote">{detail?.last}</p>
+            <FormNote>{detail?.last}</FormNote>
             {openButton(form.id)}
           </>
         ) : (
           <>
-            <p class="snote">{tf("主机、密钥和密码保存在 {home}。", { home: S.origin() })}</p>
-            <b class="sit top">{t("SSH 主机|类型")}</b>
-            <About
+            <FormNote>{tf("主机、密钥和密码保存在 {home}。", { home: S.origin() })}</FormNote>
+            <h5 class="top">{t("SSH 主机|类型")}</h5>
+            <CardRows
               rows={[
                 [t("用途"), t("终端、文件传输、端口转发")],
                 [t("常驻进程"), t("不安装")],
               ]}
             />
-            <p class="snote">{t("要使用会话、Git、文件，请在主机菜单中添加主机。")}</p>
+            <FormNote>{t("要使用会话、Git、文件，请在主机菜单中添加主机。")}</FormNote>
           </>
         )}
       </>
@@ -464,24 +394,33 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
         {step === "ready" && added && openButton(added)}
       </>
     );
+  const buttons = editing ? (
+    <EditButtons dirty={dirty} busy={busy} onSave={() => void save()} onRevert={revert} onClose={leave} />
+  ) : step === "ready" ? (
+    <button class="btn" onClick={leave}>
+      {t("关闭")}
+    </button>
+  ) : (
+    <AddButtons step={step} busy={busy} onConnect={() => void connect()} onKeep={() => void keep()} onClose={leave} />
+  );
   return (
-    <Shell title={editing ? form.name || form.address : t("添加主机")} step={step} card={card} onEnter={enter}>
+    <FormPage title={editing ? base.name || base.address : t("添加主机")} buttons={buttons} card={<FormCard at={step}>{card}</FormCard>} onBack={leave} onKeyDown={onEnter(enter)}>
       {props.adding?.kinds(step === "ready")}
-      <div class="row">
-        <Lab
-          label={t("主机地址")}
-          aside={
-            // ~/.ssh/config 里没配主机：写一句 VPS 控制台里哪一项填在这里（同电脑版）
-            aliases.length > 0 ? (
-              <button class="lnk fclr" onClick={pickAlias}>
-                <Icon name="down" />
-                {t("选择 ~/.ssh/config 中的主机")}
-              </button>
-            ) : (
-              <span class="fhint">{t("VPS 控制台中的公网 IP")}</span>
-            )
-          }
-        >
+      <FormLine
+        label={t("主机地址")}
+        aside={
+          // ~/.ssh/config 里没配主机：写一句 VPS 控制台里哪一项填在这里（同电脑版）
+          aliases.length > 0 ? (
+            <button type="button" class="btn xs ghost salias" onClick={pickAlias}>
+              {t("选择 ~/.ssh/config 中的主机")}
+              <Icon name="down" />
+            </button>
+          ) : (
+            <FormNote>{t("VPS 控制台中的公网 IP")}</FormNote>
+          )
+        }
+      >
+        <span class="ly-fmix">
           <input
             class="field"
             ref={!form.id ? autofocus : undefined}
@@ -491,32 +430,38 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
             value={form.address}
             onInput={(event) => typeAddress(event.currentTarget.value)}
           />
-        </Lab>
-        <Lab label={t("端口")} width={96}>
-          <Text label={t("端口")} placeholder={t("默认 22")} value={form.port} onInput={(port) => set({ port })} />
-        </Lab>
-      </div>
-      <Lab label={t("用户名")}>
-        <Text label={t("用户名")} placeholder={hints.user} value={form.user} onInput={(user) => set({ user })} />
-      </Lab>
-      <div class="lab" role="group" aria-label={t("登录方式")}>
-        <span class="flab">
-          <span>{t("登录方式")}</span>
+          {t("端口")}
+          <input
+            class="field n"
+            aria-label={t("端口")}
+            inputMode="numeric"
+            placeholder={t("默认 22")}
+            value={form.port}
+            onInput={(event) => set({ port: event.currentTarget.value })}
+          />
         </span>
-        <span class="seg">
-          <button class={form.password_auth ? "on" : ""} onClick={() => set({ password_auth: true })}>
+      </FormLine>
+      <FormLine label={t("名称")}>
+        <Text label={t("名称")} placeholder={t("留空使用主机地址")} value={form.name} onInput={(name) => set({ name })} />
+      </FormLine>
+      <FormLine label={t("用户名")}>
+        <Text label={t("用户名")} placeholder={hints.user} value={form.user} onInput={(user) => set({ user })} />
+      </FormLine>
+      <FormLine label={t("登录方式")}>
+        <span class="seg" role="group" aria-label={t("登录方式")}>
+          <button type="button" class={form.password_auth ? "on" : ""} aria-pressed={form.password_auth} onClick={() => set({ password_auth: true })}>
             {t("密码")}
           </button>
-          <button class={form.password_auth ? "" : "on"} onClick={() => set({ password_auth: false })}>
+          <button type="button" class={form.password_auth ? "" : "on"} aria-pressed={!form.password_auth} onClick={() => set({ password_auth: false })}>
             {t("密钥")}
           </button>
         </span>
-      </div>
+      </FormLine>
       {form.password_auth ? (
         secretField(t("密码"))
       ) : (
         <>
-          <Lab label={t("密钥")}>
+          <FormLine label={t("密钥")}>
             <Pick
               text={view.keys.find((one) => one.id === form.key)?.name ?? hints.key}
               size={{ min: 260 }}
@@ -526,68 +471,40 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
                 ...view.keys.map((one): MenuEntry => ({ text: one.name, on: form.key === one.id, run: () => set({ key: one.id }) })),
               ]}
             />
-          </Lab>
+          </FormLine>
           {locked && secretField(t("私钥口令"))}
         </>
       )}
       {/* 填密码、口令的格子摆着时，下面写一句存在哪里（同电脑版）。从密钥来源取的只存条目名称 */}
-      {(form.password_auth || locked) && !(secret ? refOf(secret) : from) && <p class="sstored">{tf("密码和私钥口令保存在 {home}。", { home: S.origin() })}</p>}
-      <div class="row">
-        <Lab label={t("名称")}>
-          <Text label={t("名称")} placeholder={t("留空使用主机地址")} value={form.name} onInput={(name) => set({ name })} />
-        </Lab>
-        <GroupField value={form.group} groups={view.groups} onPick={(group) => set({ group })} />
-      </div>
-      <div class="sadv">
-        <button class="adv" aria-expanded={more} onClick={() => setMore(!more)}>
-          <Icon name={more ? "down" : "right"} />
-          {t("高级选项")}
-        </button>
-        {!more && summary && (
-          <span class="sasum" title={summary}>
-            {summary}
-          </span>
-        )}
-      </div>
+      {(form.password_auth || locked) && !(secret ? refOf(secret) : from) && (
+        <div class="sstored">
+          <FormLine>
+            <FormNote>{tf("密码和私钥口令保存在 {home}。", { home: S.origin() })}</FormNote>
+          </FormLine>
+        </div>
+      )}
+      <GroupField value={form.group} groups={view.groups} onPick={(group) => set({ group })} />
+      <JumpField value={form.jump} none={hints.jump} jumps={view.jumps} onPick={(jump) => set({ jump })} />
+      <AdvancedHead open={more} summary={summary} onToggle={() => setMore(!more)} />
       {more && (
-        <div class="sadvbox">
-          <div class="sadvj">
-            <div class="row">
-              <Lab label={t("连接路径")}>
-                <Pick
-                  text={routeName}
-                  size={{ min: 240, max: 360 }}
-                  items={() => {
-                    const items: MenuEntry[] = [];
-                    hints.routes.forEach((choice, at) => {
-                      if (at > 0 && choice.value === "direct") items.push({ sep: true });
-                      items.push({ text: choice.name, desc: choice.sub || undefined, on: (choice.value ?? "") === form.route, run: () => set({ route: choice.value ?? "" }) });
-                    });
-                    return items;
-                  }}
-                />
-              </Lab>
-              <JumpField value={form.jump} none={hints.jump} jumps={view.jumps} onPick={(jump) => set({ jump })} />
-            </div>
-            {/* 选了跳板机：从发起连接的这台到目标要经过的几台（同电脑版） */}
-            {jumpChoice && (
-              <div class="sjline">
-                <span>{t("连接路径")}</span>
-                {[S.origin(), ...jumpChoice.via, jumpChoice.name].map((name, at) => (
-                  <Fragment key={at}>
-                    <i class="jc" title={name}>
-                      {name}
-                    </i>
-                    <Icon name="arrowR" />
-                  </Fragment>
-                ))}
-                <i class="jc to">{splitHost(form.address) || t("目标主机")}</i>
-              </div>
-            )}
-          </div>
+        <>
+          <FormLine label={t("连接路径")}>
+            <Pick
+              text={routeName}
+              size={{ min: 240, max: 360 }}
+              items={() => {
+                const items: MenuEntry[] = [];
+                hints.routes.forEach((choice, at) => {
+                  if (at > 0 && choice.value === "direct") items.push({ sep: true });
+                  items.push({ text: choice.name, desc: choice.sub || undefined, on: (choice.value ?? "") === form.route, run: () => set({ route: choice.value ?? "" }) });
+                });
+                return items;
+              }}
+            />
+          </FormLine>
           {/* 连接后运行：一条快捷命令都没有时不摆（同电脑版） */}
           {view.snippets.length > 0 && (
-            <Lab label={t("连接后运行")}>
+            <FormLine label={t("连接后运行")}>
               <Pick
                 text={view.snippets.find((one) => one.id === form.run)?.name ?? t("无")}
                 items={() => [
@@ -596,47 +513,42 @@ function SshForm(props: { id?: string; group?: string; adding?: Adding }) {
                   ...view.snippets.map((one): MenuEntry => ({ text: one.name, on: form.run === one.id, run: () => set({ run: one.id }) })),
                 ]}
               />
-            </Lab>
+            </FormLine>
           )}
-          <div class="row">
-            <Lab label={t("初始目录")}>
-              <Text label={t("初始目录")} placeholder={t("留空则为主目录")} value={form.start_dir} onInput={(start_dir) => set({ start_dir })} />
-            </Lab>
-            <Lab label={t("备注")}>
-              <Text label={t("备注")} value={form.note} onInput={(note) => set({ note })} />
-            </Lab>
-          </div>
-          <label class="chk">
-            <input type="checkbox" checked={form.forward_agent} onChange={(event) => set({ forward_agent: event.currentTarget.checked })} />
-            {tf("转发 {home} 的 ssh-agent（仅限受信任的主机）", { home: S.origin() })}
-          </label>
-        </div>
+          <FormLine label={t("初始目录")}>
+            <Text label={t("初始目录")} placeholder={t("留空则为主目录")} value={form.start_dir} onInput={(start_dir) => set({ start_dir })} />
+          </FormLine>
+          <FormLine label={t("备注")}>
+            <Text label={t("备注")} value={form.note} onInput={(note) => set({ note })} />
+          </FormLine>
+          <SwitchLine
+            label={t("转发 ssh-agent")}
+            note={tf("使用 {home} 的 ssh-agent，仅限受信任的主机", { home: S.origin() })}
+            on={form.forward_agent}
+            onChange={(forward_agent) => set({ forward_agent })}
+          />
+        </>
       )}
-      {error && <div class="sferr">{error}</div>}
-      {editing ? (
-        <EditButtons dirty={dirty} busy={busy} onSave={() => void save()} onRevert={revert} onClose={leave} />
-      ) : (
-        step !== "ready" && <AddButtons step={step} busy={busy} onConnect={() => void connect()} onKeep={() => void keep()} onClose={leave} />
-      )}
-    </Shell>
+      {error && <p class="ly-fbad">{error}</p>}
+    </FormPage>
   );
 }
 
+/** 改已有的：主按钮在最右（同电脑版页顶的一排），`children` 是「测试连接」。 */
 function EditButtons(props: { dirty: boolean; busy: boolean; onSave: () => void; onRevert: () => void; onClose: () => void; children?: ComponentChildren }) {
   return (
-    <div class="bs">
-      <button class="btn pri" disabled={!props.dirty || props.busy} onClick={props.onSave}>
-        {t("保存")}
+    <>
+      <button class="btn" onClick={props.onClose}>
+        {t("关闭")}
       </button>
+      {props.children}
       <button class="btn" disabled={!props.dirty} onClick={props.onRevert}>
         {t("放弃修改")}
       </button>
-      <span class="sp" />
-      {props.children}
-      <button class="btn ghost" onClick={props.onClose}>
-        {t("关闭")}
+      <button class="btn pri" disabled={!props.dirty || props.busy} onClick={props.onSave}>
+        {t("保存")}
       </button>
-    </div>
+    </>
   );
 }
 
@@ -644,28 +556,22 @@ function AddButtons(props: { step: Step; busy: boolean; testing?: boolean; onCon
   const { step, busy, testing } = props;
   const running = busy || step === "connecting";
   return (
-    <div class="bs">
+    <>
+      {props.children}
+      {step === "failed" && (
+        <button class="btn" title={t("保存此主机，稍后连接")} disabled={busy} onClick={props.onKeep}>
+          {t("仍然保存")}
+        </button>
+      )}
+      <button class="btn" onClick={props.onClose}>
+        {t("取消")}
+      </button>
       <button class="btn pri" disabled={running} onClick={props.onConnect}>
         {running && !testing && <i class="spin sm" />}
         {step === "failed" ? t("重新连接") : t("连接")}
       </button>
-      <button class="btn" onClick={props.onClose}>
-        {t("取消")}
-      </button>
-      <span class="sp" />
-      {step === "failed" && (
-        <button class="btn ghost" title={t("保存此主机，稍后连接")} disabled={busy} onClick={props.onKeep}>
-          {t("仍然保存")}
-        </button>
-      )}
-      {props.children}
-    </div>
+    </>
   );
-}
-
-/** 地址格里写的主机名（去掉用户名、端口）。 */
-function splitHost(address: string): string {
-  return S.splitPasted(address)?.host ?? address.trim();
 }
 
 // ---------- 插件的连接方式 ----------
@@ -871,8 +777,8 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
   const row = pluginRow(view.plugin);
   const about = (
     <>
-      <b class="sit top">{view.name}</b>
-      <About
+      <h5 class="top">{view.name}</h5>
+      <CardRows
         rows={[
           [t("用途"), view.views],
           [t("插件"), [row?.name ?? view.plugin, row?.version].filter(Boolean).join(" ")],
@@ -887,36 +793,45 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
   const card =
     step === "form" ? (
       <>
-        <b class="sit">{t("连接路径")}</b>
+        <h5>{t("连接路径")}</h5>
         <Chain stops={stops} />
         {editing ? (
           <>
-            <p class="snote">{S.detail(form.id)?.last}</p>
-            <div class="bs">
+            <FormNote>{S.detail(form.id)?.last}</FormNote>
+            <div class="scgo">
               <button class="btn pri" disabled={dirty} title={dirty ? t("请先保存修改") : undefined} onClick={() => S.connectHost(form.id)}>
                 {S.opensTerm(form.id) ? t("打开终端") : t("打开")}
               </button>
             </div>
           </>
         ) : (
-          <p class="snote">{tf("主机和密码保存在 {home}，由它发起连接。", { home: S.origin() })}</p>
+          <FormNote>{tf("主机和密码保存在 {home}，由它发起连接。", { home: S.origin() })}</FormNote>
         )}
         {about}
       </>
     ) : (
       <>
         <Progress step={step} name={stops[last]?.[0] ?? view.name} why={why} done={test ? t("连接成功") : t("已连接")} stops={stops} marks={marks} />
-        {test?.step === "ready" && test.text && <p class="snote">{test.text}</p>}
+        {test?.step === "ready" && test.text && <FormNote>{test.text}</FormNote>}
       </>
     );
   const tryIt = (
-    <button class="btn ghost" disabled={busy || step === "connecting"} onClick={attempt}>
+    <button class="btn" disabled={busy || step === "connecting"} onClick={attempt}>
       {test?.step === "connecting" && <i class="spin sm" />}
       {t("测试连接")}
     </button>
   );
+  const buttons = editing ? (
+    <EditButtons dirty={dirty} busy={busy} onSave={() => void save()} onRevert={revert} onClose={leave}>
+      {tryIt}
+    </EditButtons>
+  ) : (
+    <AddButtons step={step} busy={busy} testing={test?.step === "connecting"} onConnect={() => void connect()} onKeep={() => void keep()} onClose={leave}>
+      {tryIt}
+    </AddButtons>
+  );
   return (
-    <Shell title={editing ? base.name || view.name : t("添加主机")} step={step} card={card} onEnter={enter}>
+    <FormPage title={editing ? base.name || view.name : t("添加主机")} buttons={buttons} card={<FormCard at={step}>{card}</FormCard>} onBack={leave} onKeyDown={onEnter(enter)}>
       {props.adding?.kinds(false)}
       <div ref={box}>
         <PluginForm
@@ -930,26 +845,15 @@ function PlugForm(props: { way: string; id?: string; group?: string; adding?: Ad
           onSeen={(field, text) => setSeen((now) => ({ ...now, [field]: text }))}
         />
       </div>
-      <div class="row">
-        <Lab label={t("名称")}>
-          <Text label={t("名称")} placeholder={view.name_hint} value={form.name} onInput={(name) => set({ name })} />
-        </Lab>
-        <GroupField value={form.group} groups={choices.groups} onPick={(group) => set({ group })} />
-      </div>
+      <FormLine label={t("名称")}>
+        <Text label={t("名称")} placeholder={view.name_hint} value={form.name} onInput={(name) => set({ name })} />
+      </FormLine>
+      <GroupField value={form.group} groups={choices.groups} onPick={(group) => set({ group })} />
       {view.jump && <JumpField value={form.jump} none={S.hints(form.group, form.id, "").jump} jumps={choices.jumps} onPick={(jump) => set({ jump })} />}
-      <Lab label={t("备注")}>
+      <FormLine label={t("备注")}>
         <Text label={t("备注")} value={form.note} onInput={(note) => set({ note })} />
-      </Lab>
-      {error && <div class="sferr">{error}</div>}
-      {editing ? (
-        <EditButtons dirty={dirty} busy={busy} onSave={() => void save()} onRevert={revert} onClose={leave}>
-          {tryIt}
-        </EditButtons>
-      ) : (
-        <AddButtons step={step} busy={busy} testing={test?.step === "connecting"} onConnect={() => void connect()} onKeep={() => void keep()} onClose={leave}>
-          {tryIt}
-        </AddButtons>
-      )}
-    </Shell>
+      </FormLine>
+      {error && <p class="ly-fbad">{error}</p>}
+    </FormPage>
   );
 }
