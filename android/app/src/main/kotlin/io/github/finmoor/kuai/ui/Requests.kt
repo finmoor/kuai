@@ -1,23 +1,11 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -26,13 +14,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,49 +83,33 @@ private fun troubleIcon(name: String): Int = when (name) {
     else -> PLUGIN_ICONS[name] ?: R.drawable.ic_triangle_alert
 }
 
-/** 「改动」页顶上的一条：当前分支的合并请求，没有的写检查，读不到的写原因。 */
+/** 「改动」页上面的一行：当前分支的合并请求，没有的写检查，读不到的写原因。 */
 @Composable
 internal fun RequestStrip(strip: ForgeStrip, onOpen: () -> Unit, onRetry: () -> Unit) {
-    val p = kuai
     val kind = strip.kind
     val opens = strip.request.isNotEmpty() || strip.commit.isNotEmpty()
-    val click = if (opens) onOpen else onRetry
-    Row(
-        Modifier
-            .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 10.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(well)
-            .then(if (opens || strip.retry) Modifier.clickable(onClick = click) else Modifier)
-            .heightIn(min = 60.dp)
-            .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val icon: @Composable () -> Unit = {
         when {
-            strip.trouble.isNotEmpty() -> Ico(troubleIcon(strip.trouble), p.wait, size = 20.dp)
+            strip.trouble.isNotEmpty() -> Ico(troubleIcon(strip.trouble), kuai.wait, 20.dp)
             kind != null -> RequestIcon(kind, 20.dp)
             else -> CheckIcon(strip.checks, 20.dp)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                strip.title,
-                color = p.fg,
-                fontSize = 15.5.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = if (opens) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (strip.sub.isNotEmpty()) {
-                Text(strip.sub, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = if (opens) 1 else 3, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (kind != null) CheckIcon(strip.checks, 18.dp)
+    }
+    RowItem(
+        strip.title,
+        sub = strip.sub,
+        subLines = if (opens) 1 else 3,
+        lines = if (opens) 1 else 2,
+        size = 16.sp,
+        lead = icon,
+        onClick = if (opens) onOpen else if (strip.retry) onRetry else null,
+    ) {
         when {
-            opens -> Ico(R.drawable.ic_chevron_right, p.mute, size = 16.dp)
+            // 右边只有一格：检查的结果，还没有的是箭头
+            opens && kind != null && strip.checks != CheckKind.NONE -> CheckIcon(strip.checks, 18.dp)
+            opens -> Glyph(R.drawable.ic_chevron_right)
             strip.retry && strip.busy -> Sticks(18.dp)
-            strip.retry -> Text(stringResource(R.string.retry), color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            strip.retry -> TextLink(stringResource(R.string.retry), onClick = onRetry)
         }
     }
 }
@@ -163,63 +133,50 @@ internal fun RequestScreen(feed: ForgeFeed, name: String, request: String, commi
     LaunchedEffect(page == null) { if (page == null) onBack() }
     val line = page?.request
     val url = line?.url.orEmpty()
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        val title = request.ifEmpty { stringResource(R.string.checks) }
-        TopBar(title, onBack, sub = listOf(name, page?.site.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")) {
-            RefreshButton(busy = page?.busy == true) { feed.forge.refresh() }
-        }
-        if (page == null) return@Column
-        page.trouble?.let { TroubleStrip(it) { feed.forge.refresh() } }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
+    Page(
+        head = {
+            val title = request.ifEmpty { stringResource(R.string.checks) }
+            TopBar(title, onBack, sub = listOf(name, page?.site.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · ")) {
+                RefreshButton(busy = page?.busy == true) { feed.forge.refresh() }
+                if (url.isNotEmpty()) BarButton(R.drawable.ic_external_link, stringResource(R.string.open_in_browser)) { openUrl(context, url) }
+            }
+        },
+    ) { pad ->
+        if (page == null) return@Page
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad).wide()) {
+            page.trouble?.let { TroubleLine(it) { feed.forge.refresh() } }
             if (page.loading) Waiting(stringResource(R.string.reading))
             if (line != null) {
-                Text(
-                    line.title,
-                    color = p.fg,
-                    fontSize = 19.sp,
-                    lineHeight = 26.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(start = EDGE, end = EDGE, top = 6.dp),
-                )
-                Row(
-                    Modifier.padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    RequestIcon(line.kind, 17.dp)
-                    Text(page.about, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp)
-                }
-                Field(stringResource(R.string.request_source), line.source)
-                Field(stringResource(R.string.request_target), line.target)
-                if (line.review.isNotEmpty()) {
-                    val tone = when (line.reviewTone) {
-                        "warn" -> p.wait
-                        else -> null
-                    }
-                    Field(stringResource(R.string.request_review), line.review, color = tone)
+                Column(Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 6.dp)) {
+                    Text(line.title, color = p.fg, fontSize = 22.sp, lineHeight = 31.sp, fontWeight = FontWeight.SemiBold)
+                    Text(page.about, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 6.dp))
+                    Text(
+                        "${line.source} → ${line.target}",
+                        color = p.mute,
+                        fontSize = 13.sp,
+                        lineHeight = 20.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
             }
             if (page.hasChecks && !page.loading) {
                 val count = page.checks.count
-                if (line != null || count.isNotEmpty()) {
-                    SectionLabel(if (count.isEmpty()) stringResource(R.string.checks) else stringResource(R.string.checks_count, count))
-                }
-                if (page.checks.items.isNotEmpty()) {
-                    page.checks.items.forEach { one -> CheckRow(one) { openUrl(context, one.url) } }
-                } else {
-                    Lead(page.noChecks)
-                }
+                if (line != null || count.isNotEmpty()) SectionLabel(stringResource(R.string.checks), note = checksNote(count))
+                page.checks.items.forEach { one -> CheckRow(one) { openUrl(context, one.url) } }
+                if (page.checks.items.isEmpty()) Lead(page.noChecks)
             }
-            Spacer(Modifier.height(16.dp))
-            if (url.isEmpty()) Spacer(Modifier.navigationBarsPadding())
-        }
-        if (url.isNotEmpty()) {
-            Box(Modifier.navigationBarsPadding().wide().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 16.dp)) {
-                Btn(stringResource(R.string.open_in_browser), kind = Kind.SOFT, wide = true, icon = R.drawable.ic_external_link) { openUrl(context, url) }
+            if (line != null && line.review.isNotEmpty()) {
+                SectionLabel(stringResource(R.string.request_review))
+                Lead(line.review, color = if (line.reviewTone == "warn") p.wait else p.fg)
             }
         }
     }
 }
+
+/** 「4/5 通过」；没有的是空的。 */
+@Composable
+private fun checksNote(count: String): String = if (count.isEmpty()) "" else stringResource(R.string.checks_count, count)
 
 @Composable
 private fun CheckRow(one: CheckLine, onClick: () -> Unit) {
@@ -228,20 +185,13 @@ private fun CheckRow(one: CheckLine, onClick: () -> Unit) {
 
 /** 读不到新的：原因，能重试的带「重试」，要去别处设置的写去哪里。 */
 @Composable
-private fun TroubleStrip(trouble: ForgeTrouble, onRetry: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier.wide().padding(horizontal = 20.dp, vertical = 6.dp).fillMaxWidth().background(well, RoundedCornerShape(20.dp)).padding(horizontal = 18.dp, vertical = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Ico(troubleIcon(trouble.icon), p.wait, size = 17.dp)
-        Column(Modifier.weight(1f)) {
-            Text(trouble.title, color = p.fg, fontSize = 15.sp, lineHeight = 22.sp)
-            if (trouble.text.isNotEmpty()) Text(trouble.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
-        }
-        if (trouble.retry) {
-            TextLink(stringResource(R.string.retry), onClick = onRetry)
-        }
-    }
+private fun TroubleLine(trouble: ForgeTrouble, onRetry: () -> Unit) {
+    RowItem(
+        trouble.title,
+        sub = trouble.text,
+        subLines = 4,
+        lines = 3,
+        size = 16.sp,
+        lead = { Ico(troubleIcon(trouble.icon), kuai.wait, 20.dp) },
+    ) { if (trouble.retry) TextLink(stringResource(R.string.retry), onClick = onRetry) }
 }

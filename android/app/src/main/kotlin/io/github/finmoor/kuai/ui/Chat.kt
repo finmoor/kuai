@@ -1160,16 +1160,6 @@ private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTa
     }
 }
 
-/** 加了、减了几行；没有的不写。 */
-@Composable
-private fun Counts(added: UInt, removed: UInt) {
-    if (added == 0u && removed == 0u) return
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (added > 0u) Text("+$added", color = kuai.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-        if (removed > 0u) Text("−$removed", color = kuai.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-    }
-}
-
 @Composable
 private fun Chip(text: String) {
     val p = kuai

@@ -31,15 +31,8 @@ internal fun FileSheet(nav: FileNav, file: FileRef, dir: Boolean, pack: Boolean,
     var sharing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     if (opening) return OpenerSheet(nav, by, onDismiss)
-    Sheet(onDismiss) {
-        Text(
-            file.path,
-            color = kuai.mute,
-            fontSize = 12.5.sp,
-            lineHeight = 18.sp,
-            fontFamily = FontFamily.Monospace,
-            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 10.dp),
-        )
+    Sheet(onDismiss, baseName(file.path)) {
+        PathLine(parentOf(file.path))
         MenuRow(if (dir || pack) R.drawable.ic_folder_open else R.drawable.ic_file_text, stringResource(R.string.open), onClick = onOpen)
         if (!dir && by.choices.size > 1) OpenerRow(by) { opening = true }
         if (!dir) {
@@ -59,6 +52,20 @@ internal fun FileSheet(nav: FileNav, file: FileRef, dir: Boolean, pack: Boolean,
         if (!dir) FileCommands(nav, file, onDismiss)
         ErrorLine(error)
     }
+}
+
+/** 弹层标题下面的路径；空的不画。 */
+@Composable
+internal fun PathLine(path: String) {
+    if (path.isEmpty()) return
+    Text(
+        path,
+        color = kuai.mute,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        fontFamily = FontFamily.Monospace,
+        modifier = Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp),
+    )
 }
 
 /** 「打开方式」：右边写现在由哪个。 */

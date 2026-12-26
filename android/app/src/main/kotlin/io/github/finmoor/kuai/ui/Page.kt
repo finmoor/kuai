@@ -5,6 +5,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -107,6 +109,21 @@ internal fun Page(
         }
     }
 }
+
+/** 自己滚动的内容的边距：上下让开浮着的，横屏时两边限宽居中（[sideOf]）；`extra` 是内容自己的边距。 */
+internal fun PaddingValues.wideIn(width: Dp, extra: Dp = 0.dp): PaddingValues {
+    val side = sideOf(width) + extra
+    return PaddingValues(side, calculateTopPadding(), side, calculateBottomPadding())
+}
+
+/** 不跟着滚的内容（正在读、出错、网页、表格）：排在顶栏下面、底部的控件上面。 */
+@Composable
+internal fun Below(pad: PaddingValues, content: @Composable ColumnScope.() -> Unit) =
+    Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding()), content = content)
+
+/** 底部正中浮着的一块（两面切换）。 */
+@Composable
+internal fun FootMiddle(content: @Composable () -> Unit) = Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { content() }
 
 /** 顶上 `top`、底下 `bottom` 这么高的一截：越靠边越淡。只叠渐变，不模糊：差别很小，滑动时却要每帧多画两遍，模拟器的软件渲染
  * 还会崩。 */

@@ -1,18 +1,13 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -53,64 +48,62 @@ import io.github.finmoor.kuai.core.PreviewView
 import io.github.finmoor.kuai.core.RowChange
 import io.github.finmoor.kuai.core.SheetChanges
 
-/** 两版预览的对比：表格逐行列出改动；转成文字的照普通改动画；只有一版能看的照看文件的画。`sided`：上面有两面切换。 */
+/** 两版预览的对比：表格逐行列出改动；转成文字的照普通改动画；只有一版能看的照看文件的画。`sided`：底下有两面切换；
+ * `top` 是最上面的一行。 */
 @Composable
-internal fun ColumnScope.PreviewDiffBody(view: PreviewDiffView, sided: Boolean, onRetry: () -> Unit) {
+internal fun PreviewDiffBody(view: PreviewDiffView, sided: Boolean, pad: PaddingValues, top: @Composable () -> Unit, onRetry: () -> Unit) {
     if (view.said.isNotEmpty() && view.only == null) {
-        Empty(R.drawable.ic_triangle_alert, view.said, bad = true, action = stringResource(R.string.retry), onAction = onRetry)
+        Below(pad) { Empty(R.drawable.ic_triangle_alert, view.said, bad = true, action = stringResource(R.string.retry), onAction = onRetry) }
         return
     }
-    if (view.said.isNotEmpty()) Said(view.said, view.bad, onRetry)
     val lines = view.lines
     val only = view.only
-    when {
-        view.empty.isNotEmpty() -> Blank(R.drawable.ic_file, view.empty)
-        view.sheets.isNotEmpty() -> SheetsDiff(view.sheets, view.note)
-        lines != null -> {
-            val head = listOf(if (sided) "" else stringResource(R.string.converted_text), view.note).filter { it.isNotEmpty() }
-            if (head.isNotEmpty()) Summary(head.joinToString(" · "))
-            DiffLines(lines)
+    val head = @Composable { note: String ->
+        Column {
+            top()
+            if (view.said.isNotEmpty()) Said(view.said, view.bad, onRetry)
+            if (note.isNotEmpty()) SumLine { Sum(note) }
         }
-        only != null -> PreviewOne(only)
+    }
+    when {
+        view.empty.isNotEmpty() -> Below(pad) {
+            head("")
+            Blank(R.drawable.ic_file, view.empty)
+        }
+        view.sheets.isNotEmpty() -> SheetsDiff(view.sheets, view.note, pad) { head("") }
+        lines != null -> DiffLines(lines, pad) {
+            head(listOf(if (sided) "" else stringResource(R.string.converted_text), view.note).filter { it.isNotEmpty() }.joinToString(" · "))
+        }
+        only != null -> PreviewOne(only, pad) { head("") }
     }
 }
 
-/** 顶上一句：是新增的还是删除的；有一版转不了的写原因，能重试。 */
+/** 是新增的还是删除的；有一版转不了的写原因，能重试。 */
 @Composable
-private fun Said(text: String, bad: Boolean, onRetry: () -> Unit) {
-    val p = kuai
-    Row(
-        Modifier.wide().padding(start = EDGE, end = if (bad) 14.dp else EDGE, bottom = if (bad) 0.dp else 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(text, color = if (bad) p.bad else p.mute, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.weight(1f))
-        if (bad) TextLink(stringResource(R.string.retry), onClick = onRetry)
-    }
-}
-
-@Composable
-private fun Summary(text: String) {
-    Text(
-        text,
-        color = kuai.mute,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        modifier = Modifier.wide().padding(horizontal = EDGE, vertical = 6.dp),
-    )
+private fun Said(text: String, bad: Boolean, onRetry: () -> Unit) = SumLine {
+    Sum(text, if (bad) kuai.bad else kuai.mute)
+    if (bad) TextLink(stringResource(R.string.retry), onClick = onRetry)
 }
 
 /** 只有一版能看的：照看文件的画。链接只开网址，指向仓库里的在这里打不开。 */
 @Composable
-private fun PreviewOne(view: PreviewView) {
+private fun PreviewOne(view: PreviewView, pad: PaddingValues, top: @Composable () -> Unit) {
     val context = LocalContext.current
     when (view) {
-        is PreviewView.Sheets -> SheetsView(view.sheets, view.cut)
-        is PreviewView.Text -> {
-            CutBand(view.cut)
-            PlainLines(view.text)
+        is PreviewView.Sheets -> Below(pad) {
+            top()
+            SheetsView(view.sheets, view.cut)
         }
-        is PreviewView.Html -> HtmlView(view.text)
+        is PreviewView.Text -> PlainLines(view.text, pad) {
+            Column {
+                top()
+                CutBand(view.cut)
+            }
+        }
+        is PreviewView.Html -> Below(pad) {
+            top()
+            HtmlView(view.text)
+        }
         is PreviewView.Markdown -> {
             val handler = remember {
                 object : UriHandler {
@@ -119,12 +112,12 @@ private fun PreviewOne(view: PreviewView) {
                     }
                 }
             }
-            CutBand(view.cut)
             CompositionLocalProvider(LocalUriHandler provides handler) {
                 BoxWithConstraints(Modifier.fillMaxSize()) {
-                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp + sideOf(maxWidth), vertical = 12.dp)) {
-                        Markdown(view.blocks)
-                        Spacer(Modifier.height(24.dp).navigationBarsPadding())
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(pad.wideIn(maxWidth))) {
+                        top()
+                        CutBand(view.cut)
+                        Column(Modifier.padding(horizontal = EDGE)) { Markdown(view.blocks) }
                     }
                 }
             }
@@ -135,30 +128,32 @@ private fun PreviewOne(view: PreviewView) {
 
 /** 几张工作表：先看头一张有改动的。 */
 @Composable
-private fun SheetsDiff(sheets: List<SheetChanges>, note: String) {
-    val p = kuai
+private fun SheetsDiff(sheets: List<SheetChanges>, note: String, pad: PaddingValues, top: @Composable () -> Unit) {
     val first = remember(sheets) { sheets.indexOfFirst { it.mark.isNotEmpty() || it.summary.isNotEmpty() }.coerceAtLeast(0) }
     var at by remember(sheets) { mutableIntStateOf(first) }
-    if (sheets.size > 1) SheetChips(sheets.map { it.name to it.mark }, at) { at = it }
     val sheet = sheets[at.coerceIn(sheets.indices)]
     val about = listOf(sheet.summary, sheet.note, note).filter { it.isNotEmpty() }.joinToString(" · ")
-    if (about.isNotEmpty()) Summary(about)
+    val head = @Composable {
+        Column {
+            top()
+            if (sheets.size > 1) SheetChips(sheets.map { it.name to it.mark }, at) { at = it }
+            if (about.isNotEmpty()) SumLine { Sum(about) }
+        }
+    }
     val whole = sheet.whole
     var picked by remember(sheet) { mutableStateOf<CellChange?>(null) }
-    when {
-        whole != null -> key(at) { SheetTable(whole) }
-        sheet.rows.isEmpty() -> Blank(R.drawable.ic_file, stringResource(R.string.no_change_in_sheet))
-        else -> key(at) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                LazyColumn(
-                    Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp + sideOf(maxWidth), vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(sheet.rows) { RowCard(it) { cell -> picked = cell } }
-                    item { Spacer(Modifier.height(8.dp).navigationBarsPadding()) }
-                }
-            }
+    if (whole != null) {
+        Below(pad) {
+            head()
+            key(at) { SheetTable(whole) }
+        }
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = pad.wideIn(maxWidth)) {
+            item { head() }
+            if (sheet.rows.isEmpty()) item { Blank(R.drawable.ic_file, stringResource(R.string.no_change_in_sheet)) }
+            items(sheet.rows) { RowDiff(it) { cell -> picked = cell } }
         }
     }
     picked?.let { CellSheet(it) { picked = null } }
@@ -166,19 +161,20 @@ private fun SheetsDiff(sheets: List<SheetChanges>, note: String) {
 
 /** 改了的一行：头两格认出是哪一行，下面每个改了的格子一行。 */
 @Composable
-private fun RowCard(row: RowChange, onCell: (CellChange) -> Unit) {
+private fun RowDiff(row: RowChange, onCell: (CellChange) -> Unit) {
     val p = kuai
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(well).padding(vertical = 12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 row.title,
                 color = p.fg,
-                fontSize = 15.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+                lineHeight = 23.sp,
+                fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -188,11 +184,9 @@ private fun RowCard(row: RowChange, onCell: (CellChange) -> Unit) {
                 ChangeTone.REMOVED -> p.gd
                 ChangeTone.CHANGED -> p.mute
             }
-            Text(row.mark, color = tone, fontSize = 13.sp)
+            Text(row.mark, color = tone, fontSize = 14.sp)
         }
-        if (row.text.isNotEmpty()) {
-            Text(row.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp))
-        }
+        if (row.text.isNotEmpty()) Text(row.text, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(horizontal = EDGE))
         row.cells.forEach { CellLine(it) { onCell(it) } }
     }
 }
@@ -203,7 +197,7 @@ private fun CellLine(cell: CellChange, onClick: () -> Unit) {
     val p = kuai
     val empty = stringResource(R.string.empty_cell)
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 5.dp),
+        Modifier.fillMaxWidth().rowTap(onClick = onClick).padding(horizontal = EDGE, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
@@ -245,7 +239,7 @@ private fun CellSheet(cell: CellChange, onDismiss: () -> Unit) {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     Sheet(onDismiss, cell.column) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = EDGE)) {
             listOf(cell.old to (p.gd to p.del), cell.new to (p.ga to p.add)).forEach { (text, tint) ->
                 Text(
                     text.ifEmpty { stringResource(R.string.empty_cell) },

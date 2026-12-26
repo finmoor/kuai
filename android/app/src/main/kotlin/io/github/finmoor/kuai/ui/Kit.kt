@@ -99,6 +99,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
@@ -254,7 +255,9 @@ internal fun Capsule(content: @Composable RowScope.() -> Unit) {
             .layout { inner, constraints ->
                 val side = 4.dp.roundToPx()
                 val got = inner.measure(constraints.offset(horizontal = -side * 2))
-                if (got.width == 0) layout(0, 0) {} else layout(got.width + side * 2, got.height) { got.place(side, 0) }
+                // 只有一个图标时是圆的
+                val width = maxOf(if (got.width > got.height + side) got.width + side * 2 else 0, got.height)
+                if (got.width == 0) layout(0, 0) {} else layout(width, got.height) { got.place((width - got.width) / 2, 0) }
             },
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -368,6 +371,7 @@ internal fun RowItem(
     sub: String = "",
     subLines: Int = 1,
     lines: Int = 1,
+    size: TextUnit = TextUnit.Unspecified,
     icon: Int = 0,
     lead: (@Composable () -> Unit)? = null,
     off: Boolean = false,
@@ -397,7 +401,7 @@ internal fun RowItem(
         }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = color, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                Text(title, color = color, fontSize = size, maxLines = lines, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 beside?.invoke(this)
             }
             if (sub.isNotEmpty()) {
@@ -426,6 +430,31 @@ internal fun RowItem(
 @Composable
 internal fun Tail(text: String, color: Color = kuai.mute) {
     if (text.isNotEmpty()) Text(text, color = color, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** 增删的行数，「+12 −3」；都没有的不画。 */
+@Composable
+internal fun Counts(added: UInt?, removed: UInt?) {
+    val (more, less) = (added ?: 0u) to (removed ?: 0u)
+    if (more == 0u && less == 0u) return
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (more > 0u) Text("+$more", color = kuai.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+        if (less > 0u) Text("−$less", color = kuai.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+    }
+}
+
+/** 列表、对比顶上的一行小字：几个文件、增删的行数、状态。 */
+@Composable
+internal fun SumLine(modifier: Modifier = Modifier, content: @Composable () -> Unit) = FlowRow(
+    modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 6.dp, bottom = 12.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp),
+    itemVerticalAlignment = Alignment.CenterVertically,
+) { content() }
+
+/** [SumLine] 里的一段字。 */
+@Composable
+internal fun Sum(text: String, color: Color = kuai.mute, modifier: Modifier = Modifier) {
+    if (text.isNotEmpty()) Text(text, color = color, fontSize = 14.5.sp, lineHeight = 23.sp, modifier = modifier)
 }
 
 /** 行尾的图标：标志、休眠，淡色小一号。 */

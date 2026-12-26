@@ -91,8 +91,8 @@ class MainActivity : ComponentActivity() {
                 Appearance.DARK -> true
                 Appearance.AUTO -> isSystemInDarkTheme()
             }
-            // 状态栏、导航栏的图标跟着外观（设置里选了和系统不同的也对）；系统切深浅时会按系统的重设，再设一遍
-            DisposableEffect(dark, LocalConfiguration.current.uiMode) {
+            // 状态栏、导航栏的图标跟着外观（设置里选了和系统不同的也对）；系统切深浅、改字号时会按系统的重设，再设一遍
+            DisposableEffect(dark, LocalConfiguration.current) {
                 enableEdgeToEdge(
                     statusBarStyle = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
                     navigationBarStyle = if (dark) SystemBarStyle.dark(DARK_SCRIM) else SystemBarStyle.light(LIGHT_SCRIM, DARK_SCRIM),

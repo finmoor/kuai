@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -90,6 +91,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
@@ -294,10 +296,10 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
                 is Content.Lines -> CodeLines(
                     now.lines,
                     wrap = page.wrap ?: (now.cols > LINE_MAX),
-                    band = if (now.cut) now.note.ifEmpty { stringResource(R.string.file_cut, sizeText(now.size)) } else null,
                     state = page.list,
                     cols = now.cols,
-                )
+                    pad = PaddingValues(top = 8.dp, bottom = 24.dp),
+                ) { if (now.cut) CutBand(now.note.ifEmpty { stringResource(R.string.file_cut, sizeText(now.size)) }) }
                 is Content.Picture -> {}
             }
         }
@@ -650,63 +652,71 @@ internal fun HtmlView(text: String) {
 
 // ---------------- 文字 ----------------
 
-/** 一段文字带行号，长行折行。 */
+/** 一段文字带行号，长行折行。`top` 是它上面的几行。 */
 @Composable
-internal fun PlainLines(text: String) {
+internal fun PlainLines(text: String, pad: PaddingValues, top: @Composable () -> Unit) {
     val (lines, cols) = remember(text) { linesOf(text) }
-    CodeLines(lines, wrap = true, band = null, state = rememberLazyListState(), cols = cols)
+    CodeLines(lines, wrap = true, state = rememberLazyListState(), cols = cols, pad = pad, top = top)
 }
 
-/** 等宽的文字带行号。不换行时整块横着滑（宽度照最长的一行，最多 [LINE_MAX] 列）。 */
+/** 等宽的文字带行号。不换行时整块横着滑（宽度照最长的一行，最多 [LINE_MAX] 列），`top` 留在原处；`end` 写在最后。 */
 @Composable
-private fun CodeLines(lines: List<String>, wrap: Boolean, band: String?, state: LazyListState, cols: Int) {
+private fun CodeLines(
+    lines: List<String>,
+    wrap: Boolean,
+    state: LazyListState,
+    cols: Int,
+    pad: PaddingValues,
+    end: String = "",
+    top: @Composable () -> Unit = {},
+) {
     val p = kuai
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
     val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 21.sp)
     val charW = remember(density) { measurer.measure("0000000000", style).size.width / 10f }
     val digits = lines.size.toString().length
-    val gutter = with(density) { (charW * digits).toDp() } + 22.dp
-    Column(Modifier.fillMaxSize()) {
-        CutBand(band.orEmpty())
-        val row: @Composable (Int) -> Unit = { i ->
-            Row(Modifier.fillMaxWidth().padding(end = 12.dp)) {
-                Text(
-                    (i + 1).toString(),
-                    color = p.dim,
-                    style = style,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.alignByBaseline().width(gutter).padding(end = 12.dp),
-                )
-                val line = lines[i]
-                Text(
-                    if (!wrap && line.length > LINE_MAX) line.take(LINE_MAX) + "…" else line,
-                    color = p.fg,
-                    style = style,
-                    softWrap = wrap,
-                    maxLines = if (wrap) Int.MAX_VALUE else 1,
-                    modifier = if (wrap) Modifier.alignByBaseline().weight(1f) else Modifier.alignByBaseline(),
-                )
-            }
+    val gutter = with(density) { (charW * digits).toDp() } + 28.dp
+    val row: @Composable (Int) -> Unit = { i ->
+        Row(Modifier.fillMaxWidth().padding(end = 18.dp)) {
+            Text(
+                (i + 1).toString(),
+                color = p.dim,
+                style = style.copy(fontSize = 12.sp),
+                textAlign = TextAlign.End,
+                modifier = Modifier.alignByBaseline().width(gutter).padding(end = 14.dp),
+            )
+            val line = lines[i]
+            Text(
+                if (!wrap && line.length > LINE_MAX) line.take(LINE_MAX) + "…" else line,
+                color = p.fg,
+                style = style,
+                softWrap = wrap,
+                maxLines = if (wrap) Int.MAX_VALUE else 1,
+                modifier = if (wrap) Modifier.alignByBaseline().weight(1f) else Modifier.alignByBaseline(),
+            )
         }
-        if (wrap) {
-            LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)) {
+    }
+    val said: @Composable () -> Unit = { if (end.isNotEmpty()) SumLine(Modifier.padding(top = 8.dp)) { Sum(end) } }
+    if (wrap) {
+        LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = pad) {
+            item { top() }
+            items(lines.size) { row(it) }
+            item { said() }
+        }
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val room = maxWidth
+        val width = max(with(density) { (charW * cols.coerceAtMost(LINE_MAX + 1)).toDp() } + gutter + 30.dp, room)
+        val across = rememberScrollState()
+        // 横着滑时留在原处
+        val still: @Composable (@Composable () -> Unit) -> Unit = { Box(Modifier.offset { IntOffset(across.value, 0) }.width(room)) { it() } }
+        Box(Modifier.fillMaxSize().horizontalScroll(across)) {
+            LazyColumn(Modifier.width(width).fillMaxHeight(), state = state, contentPadding = pad) {
+                item { still(top) }
                 items(lines.size) { row(it) }
-                item { Spacer(Modifier.navigationBarsPadding()) }
-            }
-        } else {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                val width = max(with(density) { (charW * cols.coerceAtMost(LINE_MAX + 1)).toDp() } + gutter + 24.dp, maxWidth)
-                Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) {
-                    LazyColumn(
-                        Modifier.width(width).fillMaxHeight(),
-                        state = state,
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-                    ) {
-                        items(lines.size) { row(it) }
-                        item { Spacer(Modifier.navigationBarsPadding()) }
-                    }
-                }
+                item { still(said) }
             }
         }
     }
