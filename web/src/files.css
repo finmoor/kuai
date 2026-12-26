@@ -2,16 +2,13 @@
 
 /* ---------- 左栏 ---------- */
 /* 宽度同别的页的左栏（拖分隔条调，同电脑版一个数）。过滤框、各节不动，打开的文件、目录树各自滚 */
-.fside .sbody.fsb { display: flex; flex-direction: column; overflow: hidden; padding: 8px 0 0; }
-.ffil { flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px 2px; }
-.ffil .gfilter { flex: 1; margin: 0; }
-.ffil .gfilter:focus-within { box-shadow: 0 0 0 1px var(--edge); }
-.fgh { flex: none; width: auto; margin: 0 8px; cursor: pointer; }
-.fgh:hover { color: var(--fg); }
-.fgh .n { padding: 0; }
-.fpins { flex: none; padding: 0 8px; }
-.fopen { flex: none; max-height: 30vh; overflow-y: auto; padding: 0 8px; }
-.ftree { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 8px 6px; outline: none; }
+.fside .sbody.fsb { display: flex; flex-direction: column; overflow: hidden; padding: 6px 0 0; scrollbar-gutter: auto; }
+.ffil { flex: none; display: flex; align-items: center; gap: 4px; padding: 0 11px 2px 8px; }
+.ffil .gfilter { flex: 1; min-width: 0; }
+.fgh { flex: none; width: auto; margin: 0 11px 0 8px; cursor: pointer; }
+.fpins { flex: none; padding: 0 11px 0 8px; }
+.fopen { flex: none; max-height: 31%; overflow-y: auto; padding: 0 0 0 8px; scrollbar-gutter: stable; }
+.ftree { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 22px 8px; outline: none; scrollbar-gutter: stable; }
 .ftree.drop { background: color-mix(in srgb, var(--new) 9%, transparent); }
 
 .ftr { gap: 8px; border: 1px solid transparent; }
@@ -50,7 +47,7 @@
 .fnb { margin: 8px 10px 0; height: 26px; padding: 0 10px; font-size: calc(12.5px * var(--k)); }
 
 /* 传输（电脑版 `render_transfers`） */
-.xfers { flex: none; display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding: 8px 12px; }
+.xfers { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 8px 17px 12px 18px; }
 .xfer { display: flex; flex-direction: column; gap: 4px; }
 .xfer .r { display: flex; align-items: center; gap: 6px; }
 .xfer .lb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); }
@@ -62,8 +59,9 @@
 
 /* ---------- 主区 ---------- */
 .fmain { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
-/* 内容框（同电脑版）：左右、底留 12，圆角 12、描边 1 */
-.fframe { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 12px 12px; border-radius: 12px; overflow: hidden; background: var(--code); }
+/* 看内容的面：右、底留 10，圆角 14 */
+.fframe { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 10px 10px 0; border-radius: 14px; overflow: hidden; background: var(--code); }
+html.noside .fframe { margin-left: 10px; }
 @media (max-width: 760px) { .fframe { margin: 0; border: 0; border-radius: 0; } }
 .ftabs { overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; padding-right: 0; }
 .ftabs .etab { cursor: default; white-space: nowrap; flex: none; max-width: 240px; padding: 0 8px 0 14px; }

@@ -92,11 +92,11 @@ function waitLive(): Promise<void> {
   });
 }
 
-/** 勾选框（同电脑版 Checkbox：16 见方、圆角 4，勾上铺主色）。 */
+/** 勾选框。 */
 function CheckBox(props: { on: boolean; label?: string; onChange: (on: boolean) => void }) {
   return (
     <button class="dbr-chk" role="checkbox" aria-checked={props.on} onClick={() => props.onChange(!props.on)}>
-      <i class={`dbr-cb ${props.on ? "on" : ""}`}>{props.on && <Icon name="check" />}</i>
+      <i class={`cx ${props.on ? "on" : ""}`} />
       {props.label && <span>{props.label}</span>}
     </button>
   );
@@ -358,22 +358,25 @@ export function DirBrowser(props: {
   /** 打开仓库时勾选框占一格，别的行留出同样宽，目录名对齐 */
   const slot = (child?: ComponentChildren) => !picking && <span class="dbr-slot">{child}</span>;
   return (
-    <Dialog title={props.title} onClose={props.onClose} width={picking ? 640 : 680} class="mdlg dbr-dlg">
+    <Dialog title={props.title} onClose={props.onClose} width={picking ? 640 : 680} class="mdlg">
       <div class="dbr">
         <div class="dbr-go">
-          <input
-            class="field"
-            placeholder={t("主机路径")}
-            value={typed}
-            onInput={(event) => setTyped(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.isComposing) void go(typed.trim());
-            }}
-          />
+          <label class="field">
+            <Icon name="folder" />
+            <input
+              placeholder={t("主机路径")}
+              value={typed}
+              spellcheck={false}
+              onInput={(event) => setTyped(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.isComposing) void go(typed.trim());
+              }}
+            />
+          </label>
           <button class="btn" onClick={() => void go(typed.trim())}>
             {t("前往")}
           </button>
-          <button class="btn dbr-nf" title={t("新建文件夹")} disabled={busy || !listing} onClick={() => setFolder("")}>
+          <button class="ib" title={t("新建文件夹")} disabled={busy || !listing} onClick={() => setFolder("")}>
             <Icon name="folderPlus" />
           </button>
         </div>
@@ -383,7 +386,6 @@ export function DirBrowser(props: {
               {slot()}
               <Icon name="folderPlus" />
               <input
-                class="field fsm"
                 placeholder={t("文件夹名称")}
                 value={folder}
                 disabled={busy}
@@ -402,15 +404,17 @@ export function DirBrowser(props: {
           {listing?.parent && (
             <button class="dbr-row dbr-up" onClick={() => void go(listing.parent ?? "")}>
               {slot()}
+              <Icon name="corner" />
               {t("..（上一级）")}
             </button>
           )}
           {listing?.items.map((item) => {
             const path = join(listing.path, item.name);
             return (
-              <div key={item.name} class={`dbr-row dbr-item ${item.hidden ? "hid" : ""}`}>
+              <div key={item.name} class={`dbr-row ${item.hidden ? "hid" : ""} ${picked.includes(path) ? "on" : ""}`}>
                 {slot(item.repo && <CheckBox on={picked.includes(path)} onChange={(on) => toggle(path, on)} />)}
                 <button class="dbr-in" title={`${item.name}/`} onClick={() => void go(path)}>
+                  <Icon name={item.repo ? "folderGit" : "folder"} />
                   <span class="nm">{`${item.name}/`}</span>
                   {item.repo && <span class="dbr-repo">{t("仓库")}</span>}
                 </button>
@@ -419,7 +423,10 @@ export function DirBrowser(props: {
           })}
           {listing && listing.items.length === 0 && folder === null && <div class="dbr-none">{t("没有子目录")}</div>}
         </div>
-        <div class={`dbr-hint ${status?.bad ? "bad" : good ? "ok" : ""}`}>{hint}</div>
+        <div class={`dbr-hint ${status?.bad ? "bad" : good ? "ok" : ""}`} role="status">
+          {good && <Icon name="check" />}
+          <span>{hint}</span>
+        </div>
         <div class="dbr-act">
           <CheckBox label={t("显示隐藏目录")} on={hidden} onChange={setShowHidden} />
           {here.length >= 2 && (
@@ -430,11 +437,11 @@ export function DirBrowser(props: {
             />
           )}
           {!picking && picked.length > 0 && (
-            <button class="btn ghost" onClick={() => setPicked([])}>
+            <button class="lnk" onClick={() => setPicked([])}>
               {t("清除选择")}
             </button>
           )}
-          <span class="dbr-sp" />
+          <span class="sp" />
           {canInit && (
             <button class="btn" disabled={busy} onClick={() => setAsking(true)}>
               {t("初始化仓库…")}

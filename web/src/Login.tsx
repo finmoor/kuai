@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { login, type Guest, type LoginResult } from "./api";
 import { t, tf } from "./i18n";
+import { Mark } from "./marks";
 import { enter } from "./state";
 
 /** 地址里的登录码：取出来就从地址栏去掉，不留在历史里。 */
@@ -66,25 +67,24 @@ export function Login(props: { guest: Guest }) {
   return (
     <div class="login">
       <form
-        class="lg"
         onSubmit={(event) => {
           event.preventDefault();
           void submit(secret, byCode);
         }}
       >
-        <i class="logo" />
-        <h2>{tf("登录 {host}", { host: props.guest.host })}</h2>
+        <Mark size={52} />
+        <h1>{tf("登录 {host}", { host: props.guest.host })}</h1>
         {!byCode && (
           <label>
             {t("账号")}
-            <input class="field f2 ro" value={props.guest.user} readOnly tabIndex={-1} autocomplete="username" />
+            <input class="field" value={props.guest.user} readOnly tabIndex={-1} autocomplete="username" />
           </label>
         )}
         <label>
           {byCode ? t("登录码") : t("密码")}
           <input
             ref={input}
-            class={`field f2 ${failed ? "bad" : ""} ${byCode ? "code" : ""}`}
+            class={`field ${failed ? "bad" : ""} ${byCode ? "mono" : ""}`}
             // 两种写法的属性类型不一样，这里只换显示方式
             type={(byCode ? "text" : "password") as "text"}
             value={secret}
@@ -104,17 +104,17 @@ export function Login(props: { guest: Guest }) {
         <button class="btn pri" type="submit" disabled={locked || busy || secret === ""}>
           {busy ? t("正在登录…") : t("登录")}
         </button>
-        <p>
-          <a
-            onClick={() => {
-              setByCode(!byCode);
-              setSecret("");
-              setFailed(null);
-            }}
-          >
-            {byCode ? t("使用密码") : t("使用登录码")}
-          </a>
-        </p>
+        <button
+          type="button"
+          class="lnk"
+          onClick={() => {
+            setByCode(!byCode);
+            setSecret("");
+            setFailed(null);
+          }}
+        >
+          {byCode ? t("使用密码") : t("使用登录码")}
+        </button>
       </form>
     </div>
   );

@@ -7,7 +7,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { AgentIcon, RowBadge } from "./SideList";
+import { AgentIcon, RowCell } from "./SideList";
 import { attempt, copyText, input, menu, type MenuEntry } from "./ui";
 import { call, core, go, groups, hostName, revealGroup, see, tick } from "./state";
 import { openWorkspace } from "./Manage";
@@ -154,7 +154,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
           >
             <AgentIcon look={row.side} />
             <span class={`grow nm ${row.side.tone} ${row.side.bold ? "b" : ""}`}>{row.title}</span>
-            <RowBadge look={row.side} />
+            <RowCell look={row.side} />
           </button>
         ))}
         <button class="cr act rdet-new" onClick={() => go(`/new?dir=${encodeURIComponent(repo)}`)}>

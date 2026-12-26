@@ -97,9 +97,9 @@ export function PluginTabs(props: { at: Route }) {
       for (const one of bar.children) {
         if (one === group || one.classList.contains("sp")) continue;
         const css = getComputedStyle(one);
-        used += one.getBoundingClientRect().width + parseFloat(css.marginLeft) + parseFloat(css.marginRight) + 2;
+        used += one.getBoundingClientRect().width + parseFloat(css.marginLeft) + parseFloat(css.marginRight) + 4;
       }
-      const room = bar.clientWidth - used - 40;
+      const room = bar.clientWidth - used - 44;
       setFits((old) => {
         const next = fitTabs(full, icon, on, room, 34);
         return old.join() === next.join() ? old : next;
@@ -108,8 +108,8 @@ export function PluginTabs(props: { at: Route }) {
     measure();
     const watch = new ResizeObserver(measure);
     watch.observe(bar);
-    // 主机名、「管理」标签变了宽，这一组要跟着让
-    for (const one of bar.children) if (one !== group && !one.classList.contains("sp")) watch.observe(one);
+    // 主机名、占用、「管理」标签变了宽，空白跟着变，这一组要跟着让
+    for (const one of bar.children) if (one !== group) watch.observe(one);
     return () => watch.disconnect();
   }, [names, on, props.at.page === "manage", props.at.page === "settings"]);
   if (tabs.length === 0) return null;

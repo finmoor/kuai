@@ -4,7 +4,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { AgentIcon, RowBadge } from "./SideList";
+import { AgentIcon, RowCell } from "./SideList";
 import { go, groups, rowOf, sessionInfo, tick, type SessionRow } from "./state";
 import { focusTerm, TermView } from "./Term";
 import { menu, say, type MenuEntry } from "./ui";
@@ -255,7 +255,7 @@ function Cell(props: { id: string; focused: boolean; zoomed: boolean; onFocus: (
         <span class="sp-name">{row.title}</span>
         <span class="sp-place">{group?.kind === "scratch" ? "" : group?.name}</span>
         <span class="sp" />
-        <RowBadge look={row.side} />
+        <RowCell look={row.side} />
         <button
           class="sp-tool"
           title={props.zoomed ? t("还原") : t("放大")}

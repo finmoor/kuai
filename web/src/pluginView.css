@@ -5,29 +5,25 @@
 .pop .pmark, .ptab .pmark { width: 15px; height: 15px; }
 
 /* ---------- 标题栏上的标签 ---------- */
-.tb .ptabs.plugs .ptab.bare { padding: 0 8px; }
-.tb .ptabs.plugs .ptab.bare .pl { display: none; }
-.tb .ptabs.plugs .ptab.whole { width: auto; padding: 0 11px 0 9px; }
-.tb .ptabs.plugs .ptab.whole .pl { display: inline; }
-.tb .ptabs.plugs .ptab[hidden] { display: none; }
-/* 手机宽：多了这一组，后退前进让出来（浏览器自己有），右边的设置要留得住 */
-@media (max-width: 400px) { .tb:has(.plugs) .ib.nav + .ib.nav { display: none; } }
-@media (max-width: 370px) { .tb:has(.plugs) .ib.nav { display: none; } }
+/* 写不写名字由放不放得下定，不照窗口的宽 */
+.tb .plugs .ptab.bare { padding: 0 9px; }
+.tb .plugs .ptab.bare .pl { display: none; }
+.tb .plugs .ptab.whole { padding: 0 11px; }
+.tb .plugs .ptab.whole .pl { display: inline; }
+.tb .plugs .ptab[hidden] { display: none; }
 
 /* ---------- 页头、左栏 ---------- */
 .pv-pi { display: inline-flex; color: var(--mute); }
 .pv-pi .pmark, .pv-pi svg { width: 16px; height: 16px; }
-.pv-side { padding: 8px 8px 12px; }
-.pv-side .gh2 { margin-top: 6px; }
+.pv-side .gh2 { margin-top: 10px; }
 .pv-side > .pv-node:first-child > .gh2 { margin-top: 0; }
 .pv-side .tr { gap: 0; padding: 0; }
 .pv-side .tr.on { background: var(--cur); }
-.pv-side .tfold { flex: none; width: 18px; height: 30px; margin-left: -4px; display: grid; place-items: center; }
+.pv-side .tfold { flex: none; width: 22px; height: 32px; display: grid; place-items: center; }
 .pv-side .tfold.none { pointer-events: none; }
 .pv-side .tfold svg { width: 12px; height: 12px; color: var(--dim); }
-.pv-side .pv-it { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; gap: 7px; padding-right: 10px; color: var(--fg); text-align: left; }
+.pv-side .pv-it { flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; gap: 10px; padding-right: 6px; color: var(--fg); text-align: left; }
 .pv-side .pv-it > svg { flex: none; width: 15px; height: 15px; color: var(--mute); }
-.pv-side .pv-it .n { padding-right: 0; }
 .pv-side .sd { margin: 0 1.5px 0 3.5px; }
 .pv-side .sd.ing { margin: 0 0 0 2px; }
 .sd.warn { background: var(--wait); }

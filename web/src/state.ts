@@ -194,6 +194,10 @@ export interface SideLook {
   dot: "run" | "quiet" | "idle" | "unknown";
   badge: "offline" | "exited" | "proxy" | "trouble" | "ask" | "question" | "unread" | "running" | "waking" | "ago";
   text: string;
+  /** 行尾那一格画什么：`word` 写 `text`，`run` 筷子，`new` 蓝点，`moon` 休眠，`logo` 程序图标 */
+  cell: "word" | "run" | "new" | "moon" | "logo";
+  /** 写字时的颜色；空的是次要文字 */
+  tint: "wait" | "bad" | "";
   last: string;
   tip: string;
 }

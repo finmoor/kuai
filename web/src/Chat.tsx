@@ -27,7 +27,7 @@ import { useLinkWeb } from "./links";
 import { commandItems, commandsAt, messageItems, runCommand, slashed } from "./pluginCommands";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
-import { resetLabel } from "./Shell";
+import { resetLabel } from "./Quota";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
 import { call, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";

@@ -1,5 +1,6 @@
 import { render } from "preact";
 import "./styles.css";
+import "./shell.css";
 import "./app.css";
 import "./chat.css";
 import "./git.css";

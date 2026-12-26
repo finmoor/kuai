@@ -12,7 +12,7 @@ import { openDir } from "./openPath";
 import { pluginRow } from "./PluginDialogs";
 import { PluginPanels } from "./PluginPage";
 import { loadPlugins } from "./plugins";
-import { AgentIcon, RowBadge } from "./SideList";
+import { AgentIcon, RowCell } from "./SideList";
 import { sidePrefs } from "./sessionMenu";
 import { connection, go, groupOf, groups, hostName, see, sessionInfo, tick, type SessionRow } from "./state";
 import { Mark } from "./taskParts";
@@ -239,7 +239,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
               >
                 <AgentIcon look={one.side} />
                 <span class={`grow nm ${one.side.tone} ${one.side.bold ? "b" : ""}`}>{one.title}</span>
-                <RowBadge look={one.side} />
+                <RowCell look={one.side} />
               </button>
             );
           })}

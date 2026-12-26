@@ -4,6 +4,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { host_join } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
+import { NextSteps } from "./NextSteps";
 import { OverviewSection } from "./HostInfo";
 import { CloneDialog, NewProjectDialog } from "./RepoAdd";
 import { WorktreePage } from "./ManageWorktrees";
@@ -413,7 +414,7 @@ function ReposSection() {
             <Icon name="plug" />
             <b>{t("主机未连接")}</b>
             <button class="btn sm pri" disabled={connecting} onClick={() => reconnect(true)}>
-              {connecting ? <i class="rspin" /> : <Icon name="plug" />}
+              {connecting ? <i class="spin" /> : <Icon name="plug" />}
               {t("连接")}
             </button>
           </div>
@@ -773,90 +774,3 @@ function loadHome(): void {
 /** 各仓库下的子仓库（工作树不算），按仓库路径；读不到时留着上次的。 */
 const subs = new Map<string, { repos: { rel: string; path: string }[]; truncated: boolean }>();
 
-/** 主目录下找到的仓库（列表还空着时找一次）：找法同子仓库，`.` 开头的和 node_modules 不进去。 */
-const found = new Map<string, { repos: string[] | null; truncated: boolean; failed: boolean }>();
-
-/** 一个仓库都没有时：「下一步」三张卡片（打开仓库是主卡），下面列出主目录中找到的仓库。 */
-function NextSteps(props: { adds: (what: "open" | "clone" | "new") => void; onRepos: (roots: string[]) => void }) {
-  const home = handshake()?.home ?? "";
-  const key = `${hostName()}\n${home}`;
-  const [, redraw] = useState(0);
-  useEffect(() => {
-    if (!home || found.has(key)) return;
-    found.set(key, { repos: null, truncated: false, failed: false });
-    void call<{ repos: string[]; truncated?: boolean }>("repo.subrepos", { repo: home }).then(
-      (got) => {
-        const repos = got.repos.map((rel) => host_join(home, rel, handshake()?.os ?? ""));
-        found.set(key, { repos, truncated: Boolean(got.truncated), failed: false });
-        redraw((n) => n + 1);
-      },
-      () => {
-        found.set(key, { repos: [], truncated: false, failed: true });
-        redraw((n) => n + 1);
-      },
-    );
-  }, [key]);
-  const here = found.get(key);
-  const card = (icon: string, title: string, text: string, run: () => void, main = false) => (
-    <button class={`mcard ${main ? "main" : ""}`} onClick={run}>
-      <span class="mcic">
-        <Icon name={icon} />
-      </span>
-      <b>{title}</b>
-      <span>{text}</span>
-    </button>
-  );
-  const shown = here?.repos?.slice(0, 8) ?? [];
-  const more = (here?.repos?.length ?? 0) - shown.length;
-  return (
-    <div class="mnext">
-      <div class="mnext-c">
-        <h4>{t("下一步")}</h4>
-        <div class="mcards">
-          {card("folderGit", t("打开仓库…"), t("选择主机上的仓库。"), () => props.adds("open"), true)}
-          {card("dl", t("克隆到此主机…"), t("从网址克隆仓库。"), () => props.adds("clone"))}
-          {card("folderPlus", t("新建项目…"), t("新建文件夹并初始化为 Git 仓库。"), () => props.adds("new"))}
-        </div>
-      </div>
-      {here && here.repos === null && (
-        <div class="mfound">
-          <div class="mfh">
-            <Icon name="search" />
-            <b>{t("正在查找主目录下的仓库…")}</b>
-          </div>
-        </div>
-      )}
-      {here?.repos && here.repos.length === 0 && (
-        <p class="mfnone">{here.failed ? t("无法查找主目录中的仓库。请使用「打开仓库…」。") : t("主目录中未找到仓库。")}</p>
-      )}
-      {here?.repos && here.repos.length > 0 && (
-        <div class="mfound">
-          <div class="mfh">
-            <Icon name="search" />
-            <b>
-              {here.truncated
-                ? tf("主目录：{n}+ 个仓库", { n: here.repos.length })
-                : tf("主目录：{n} 个仓库", { n: here.repos.length })}
-            </b>
-            <button class="btn sm" onClick={() => props.onRepos(here.repos ?? [])}>
-              {t("全部打开")}
-            </button>
-          </div>
-          {shown.map((path) => (
-            <div key={path} class="mfr">
-              <Icon name="folderGit" />
-              <span class="tx">
-                <span>{path.replace(/[/\\]+$/, "").split(/[/\\]/).pop()}</span>
-                <small title={path}>{path}</small>
-              </span>
-              <button class="btn sm" onClick={() => props.onRepos([path])}>
-                {t("打开")}
-              </button>
-            </div>
-          ))}
-          {more > 0 && <div class="mfmore">{tf("{n} 个仓库未列出", { n: more })}</div>}
-        </div>
-      )}
-    </div>
-  );
-}

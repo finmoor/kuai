@@ -1,6 +1,7 @@
 // 转交：选一个能开成对话的预设，在同一个目录开新会话接着聊（同电脑版 fr-chat 的 handoff.rs）。
 import { t, tf } from "./i18n";
-import { ProgramIcon, weeklyUsed } from "./Shell";
+import { weeklyUsed } from "./Quota";
+import { ProgramIcon } from "./Shell";
 import { call, can, core, go, keyed, link, type SessionRow } from "./state";
 import { fail, reason, type MenuEntry } from "./ui";
 
