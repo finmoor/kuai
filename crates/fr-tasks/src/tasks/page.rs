@@ -213,6 +213,13 @@ fn state_color(state: RunState, cx: &App) -> Hsla {
     }
 }
 
+/// 主机 `machine` 上几个任务最近一次没成（左栏「定时任务」右边）。
+pub fn failures(app: &AppState, board: &TermBoard, machine: &str) -> usize {
+    app.task_book(machine).map_or(0, |book| {
+        front::failures(&book.file, |run| run_state(run, machine, book.live, board))
+    })
+}
+
 /// 主机 `machine` 上的这次运行现在怎么样（[`fr_core::tasks::run_state`]）。`live`：那台连着。
 pub(crate) fn run_state(run: &Run, machine: &str, live: bool, board: &TermBoard) -> RunState {
     let look = run.term.as_ref().and_then(|term| {

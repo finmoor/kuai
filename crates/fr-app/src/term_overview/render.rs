@@ -62,6 +62,14 @@ impl TermOverview {
             .child(side_row::nav_note(archived.to_string(), muted))
             .on_click(cx.listener(|this, _, window, cx| this.show_archives(None, window, cx)))
         });
+        let failed = {
+            let (app, board) = (self.app.read(cx), self.board.read(cx));
+            fr_tasks::tasks::page::failures(app, board, &self.host)
+        };
+        let failed = (failed > 0).then(|| {
+            let text = tf!("{n} 个失败", n = failed.to_string());
+            side_row::nav_note(text, cx.theme().danger)
+        });
         let mut rows = Rows::default();
         let lit = |slot: &TermSlot| on.as_ref() == Some(&Pick::Term(slot.clone()));
         if !side.waiting.is_empty() {
@@ -128,6 +136,7 @@ impl TermOverview {
                             self.aside.is_some(),
                             cx,
                         )
+                        .children(failed)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Go::Tasks))),
                     )
                     .children(archives_row),

@@ -504,6 +504,18 @@ pub fn tone_of(state: tasks::RunState) -> &'static str {
     }
 }
 
+/// 几个任务最近一次没成、要人处理（左栏「定时任务」右边的「N 个失败」）。`state` 给一次运行现在的状态。
+pub fn failures(file: &TaskFile, state: impl Fn(&Run) -> tasks::RunState) -> usize {
+    let failed = |task: &Task| {
+        let shown = |run: &Run| {
+            let state = state(run);
+            (state.going() || tasks::attention(file, run, state)).then_some(state)
+        };
+        (file.runs_of(&task.id).find_map(shown)).is_some_and(|state| tone_of(state) == "bad")
+    };
+    file.tasks.iter().filter(|task| failed(task)).count()
+}
+
 /// 状态前面是空心点：结束、跳过、转走、超时的。
 pub fn hollow(state: tasks::RunState) -> bool {
     matches!(
@@ -814,6 +826,51 @@ mod tests {
         );
         run.seconds = None;
         assert!(!notice(true, &run, finished, 1100), "还没记用时");
+    }
+
+    #[test]
+    fn 几个任务没成_每个任务只看最近一次_等着确认的不算() {
+        let task = |id: &str, enabled: bool| -> Task {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "prompt": "看看", "repo": "/work/demo", "enabled": enabled,
+                "preset": {"id": "p1", "name": "一号", "command": "ai"},
+                "launch": {"command": "ai", "prompt": "arg"},
+                "schedule": fr_core::schedule::Schedule::Manual,
+            }))
+            .unwrap()
+        };
+        let run = |id: &str, task: &str| Run {
+            id: id.into(),
+            task: task.into(),
+            ..started()
+        };
+        let mut file = TaskFile {
+            tasks: vec![
+                task("成过又没成", true),
+                task("没成过又成了", true),
+                task("等着", true),
+                task("停用的", false),
+                task("没跑过", true),
+            ],
+            // 最近的在最前
+            runs: vec![
+                run("坏1", "成过又没成"),
+                run("好1", "成过又没成"),
+                run("好2", "没成过又成了"),
+                run("坏2", "没成过又成了"),
+                run("问", "等着"),
+                run("坏3", "停用的"),
+            ],
+            ..TaskFile::default()
+        };
+        let state = |run: &Run| match run.id.chars().next() {
+            Some('坏') => tasks::RunState::RunFailed,
+            Some('问') => tasks::RunState::Asking,
+            _ => tasks::RunState::Done,
+        };
+        assert_eq!(failures(&file, state), 1);
+        file.tasks.clear();
+        assert_eq!(failures(&file, state), 0);
     }
 
     #[test]
