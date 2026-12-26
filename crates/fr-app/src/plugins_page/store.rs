@@ -17,7 +17,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -228,8 +227,10 @@ impl PluginsPage {
                 Button::new("store-refresh")
                     .ghost()
                     .small()
-                    .icon(ui::icon(IconName::RotateCw))
-                    .loading(self.reading && self.listing.is_some())
+                    .map(|button| {
+                        let busy = self.reading && self.listing.is_some();
+                        ui::busy(button, IconName::RotateCw, "", busy)
+                    })
                     .disabled(!live || self.reading)
                     .tooltip(match narrow && !when.is_empty() {
                         true => format!("{}\n{when}", tr("刷新")),
@@ -290,7 +291,9 @@ impl PluginsPage {
                 .gap(px(6.))
                 .text_size(ui::text_px(13.))
                 .text_color(if act.tone == "bad" { danger } else { muted })
-                .when(act.tone == "busy", |row| row.child(Spinner::new().small()))
+                .when(act.tone == "busy", |row| {
+                    row.child(fr_ui::marks::sticks(15.))
+                })
                 .when(act.tone == "ok", |row| {
                     row.child(
                         Icon::new(IconName::Check)

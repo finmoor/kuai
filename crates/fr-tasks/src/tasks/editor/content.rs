@@ -73,7 +73,7 @@ impl TaskEditor {
             None => (self.preset.icon.clone(), self.preset.hue),
         };
         (presets::icon(&icon).size(px(size)).flex_none())
-            .text_color(presets::color(&icon, hue, cx))
+            .text_color(presets::color(hue, cx))
             .into_any_element()
     }
 
@@ -441,7 +441,7 @@ impl TaskEditor {
                 let picked = preset_ref(preset);
                 let icon = presets::icon(&preset.icon)
                     .size(px(14.))
-                    .text_color(presets::color(&preset.icon, preset.hue, cx))
+                    .text_color(presets::color(preset.hue, cx))
                     .into_any_element();
                 Self::icon_chip(("task-preset", ix), Some(icon), preset.name.clone(), on, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {

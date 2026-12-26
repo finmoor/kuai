@@ -15,7 +15,6 @@ use futures::channel::oneshot;
 use futures::{FutureExt as _, StreamExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -315,7 +314,7 @@ pub fn progress_bar(
                 .min_h(px(20.))
                 .gap(px(8.))
                 .when(progress.percent.is_none(), |row| {
-                    row.child(Spinner::new().small())
+                    row.child(crate::marks::sticks(15.))
                 })
                 .child(ui::clipped(id, progress.text.clone()).flex_1())
                 .when(!progress.count.is_empty(), |row| {

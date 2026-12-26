@@ -160,8 +160,8 @@ impl TerminalView {
                     (false, true) => tf!("· 就绪后发送：{text}", text = typed),
                     (false, false) => tf!("· 就绪后交给程序：{text}", text = typed),
                 };
-                let spinner = icon(IconName::LoaderCircle);
-                ui::banner("asleep-detail", spinner, tr("正在恢复…"), detail, cx).into_any_element()
+                let sticks = fr_ui::marks::sticks(16.);
+                ui::banner("asleep-detail", sticks, tr("正在恢复…"), detail, cx).into_any_element()
             }
             (false, Some(why)) => {
                 let open = self.asleep_output;

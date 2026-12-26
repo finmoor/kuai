@@ -11,7 +11,6 @@ use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -333,10 +332,7 @@ impl RepoView {
         let dim = ui::tones(cx).dim;
         let cancel = act.running && self.op_progress.is_some();
         let glyph = match act.running {
-            true => Spinner::new()
-                .with_size(px(15.))
-                .color(blue)
-                .into_any_element(),
+            true => fr_ui::marks::sticks(15.).into_any_element(),
             false => div()
                 .relative()
                 .flex_none()
@@ -458,12 +454,7 @@ impl RepoView {
     /// 带取消。
     fn render_op_pill(&self, op: SharedString, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, chip, hover, blue) = (
-            theme.muted_foreground,
-            theme.secondary,
-            theme.list_hover,
-            theme.blue,
-        );
+        let (muted, chip, hover) = (theme.muted_foreground, theme.secondary, theme.list_hover);
         let text: SharedString = tf!("正在{op}…", op = op).into();
         let tip = self.op_said().unwrap_or_else(|| text.clone());
         h_flex()
@@ -483,7 +474,7 @@ impl RepoView {
                 ui::two_line_tip(tip.clone(), tr("查看完整输出").into(), window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_output(cx)))
-            .child(Spinner::new().with_size(px(12.)).color(blue))
+            .child(fr_ui::marks::sticks(13.))
             .child(
                 div()
                     .min_w_0()

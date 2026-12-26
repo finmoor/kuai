@@ -9,7 +9,7 @@ pub(super) fn term_menu(
     view: WeakEntity<TermOverview>,
     slot: TermSlot,
     pinned: bool,
-) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static {
     move |menu, window, cx| {
         let at = |view: &WeakEntity<TermOverview>| (view.clone(), slot.clone());
         let (go, pin, attach, restart, end) =
@@ -285,7 +285,7 @@ pub(super) fn split_item(
 pub(super) fn split_menu(
     view: WeakEntity<TermOverview>,
     base: Option<TermSlot>,
-) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static {
     type Choice = (TermSlot, SharedString, SharedString, Hsla);
     move |mut menu, _, cx| {
         let Some(this) = view.upgrade() else {
@@ -361,7 +361,7 @@ pub(super) fn repo_menu(
     view: WeakEntity<TermOverview>,
     entry: RepoEntry,
     pinned: bool,
-) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + Clone + 'static {
     move |menu, window, cx| {
         let at = |view: &WeakEntity<TermOverview>| (view.clone(), entry.clone());
         let (pin, new, go) = (at(&view), at(&view), at(&view));

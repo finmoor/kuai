@@ -359,6 +359,47 @@ pub fn parse_time_ms(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// 一行写本周的；只算某个模型的（本周（Fable））不算。同类全是分模型的（Antigravity CLI 有几组
+    /// 模型）才算它们；没有长的一档写短的。
+    #[test]
+    fn 一行写本周的_不算分模型的档() {
+        let window = |minutes: u32, scope: &str, used: u8| Window {
+            minutes,
+            scope: scope.into(),
+            used,
+            ..Default::default()
+        };
+        let account = |windows: Vec<Window>| Account {
+            windows,
+            ..Default::default()
+        };
+        let claude = account(vec![
+            window(300, "", 0),
+            window(10_080, "", 67),
+            window(10_080, "Fable", 100),
+        ]);
+        assert_eq!(span_used(&claude, false), Some(0));
+        assert_eq!(span_used(&claude, true), Some(67));
+        assert_eq!(headline(&claude), 67);
+        let agy = account(vec![window(300, "Gemini", 40), window(300, "Claude", 90)]);
+        assert_eq!(span_used(&agy, false), Some(90));
+        assert_eq!(span_used(&agy, true), None);
+        assert_eq!(headline(&agy), 90);
+        assert_eq!(headline(&account(Vec::new())), 0);
+        // 每天一档不算进「本周」，也不顶掉每周一档
+        let daily = account(vec![
+            window(300, "", 10),
+            window(1440, "", 95),
+            window(10_080, "", 40),
+        ]);
+        assert_eq!(span_used(&daily, false), Some(10));
+        assert_eq!(span_used(&daily, true), Some(40));
+        assert_eq!(headline(&daily), 40);
+        let only_daily = account(vec![window(1440, "", 95)]);
+        assert_eq!(span_used(&only_daily, true), None);
+        assert_eq!(headline(&only_daily), 95);
+    }
+
     #[test]
     fn 收起的一行写看着的会话用的订阅_没读到的写它自己() {
         let account = |name: &str, home: &str, error: &str| Account {

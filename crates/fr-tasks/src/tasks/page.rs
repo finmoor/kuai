@@ -45,7 +45,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -2666,11 +2665,7 @@ impl TaskPage {
                             .items_center()
                             .text_color(color)
                             .child(match state {
-                                RunState::Proxy => Spinner::new()
-                                    .icon(Icon::new(IconName::LoaderCircle))
-                                    .color(color)
-                                    .with_size(px(11.))
-                                    .into_any_element(),
+                                RunState::Proxy => fr_ui::marks::sticks(13.).into_any_element(),
                                 _ => run::state_dot(state, color),
                             })
                             .child(state.label()),
@@ -2733,7 +2728,7 @@ fn job_icon(kit: &Kit, task: &TaskDef, size: f32, cx: &App) -> AnyElement {
     }
     let (icon, hue) = (&task.preset.icon, task.preset.hue);
     (fr_ui::presets::icon(icon).size(px(size)).flex_none())
-        .text_color(fr_ui::presets::color(icon, hue, cx))
+        .text_color(fr_ui::presets::color(hue, cx))
         .into_any_element()
 }
 

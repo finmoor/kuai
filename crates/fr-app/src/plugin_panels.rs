@@ -9,8 +9,7 @@ use fr_front::view::ViewTab;
 use fr_ui::app_state::AppState;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -165,7 +164,7 @@ impl PluginPanels {
             if shown.drawn().is_none() {
                 return note()
                     .when(shown.slow(), |row| {
-                        row.child(Spinner::new().small()).child(tr("正在读取…"))
+                        row.child(fr_ui::marks::sticks(15.)).child(tr("正在读取…"))
                     })
                     .into_any_element();
             }

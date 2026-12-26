@@ -12,7 +12,6 @@
 
 use chrono::{Datelike as _, TimeZone as _};
 use fr_core::protocol::Archived;
-use fr_term::term_board::Program;
 
 use super::*;
 
@@ -257,7 +256,7 @@ impl TermOverview {
             .flatten();
         match icon {
             Some(icon) => {
-                let color = presets::color(&icon, None, cx);
+                let color = presets::color(None, cx);
                 slot.child(presets::icon(&icon).size(px(13.)).text_color(color))
             }
             None => slot.child(
@@ -1197,24 +1196,6 @@ impl TermOverview {
     /// 连着主机：能归档。
     pub(super) fn can_archive(&self, row: &Row, cx: &App) -> bool {
         self.board.read(cx).conn(&row.id.machine).is_some()
-    }
-
-    /// 点行上的 × 是归档：在跑 AI 程序的会话（主机的 kuaid 能归档的话）。别的是结束。
-    pub(super) fn closes_by_archive(&self, row: &Row, cx: &App) -> bool {
-        row.alive && row.program() == Program::Agent && self.can_archive(row, cx)
-    }
-
-    /// 左栏行上的 ×。
-    pub(super) fn close_tab(
-        &mut self,
-        slot: &TermSlot,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match self.find(slot, cx) {
-            Some(row) if self.closes_by_archive(&row, cx) => self.archive_term(slot, window, cx),
-            _ => self.end(slot, window, cx),
-        }
     }
 
     /// 右键「归档」：请 kuaid 存下再结束。

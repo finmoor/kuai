@@ -8,9 +8,9 @@ use std::time::SystemTime;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::text::human_size;
-use fr_ui::ui;
+use fr_ui::{marks, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -18,48 +18,82 @@ use gpui_kit::*;
 
 use crate::update::{self, Problem, Release, Stage, Updater};
 
+/// 窗口窄于这么多时小牌只留图标
+const PILL_BARE_BELOW: f32 = 1040.;
+
 /// 标题栏上的小牌：有新版本（没跳过）、正在下、下好了、出了错时才有。
-pub fn title_pill(updater: &Entity<Updater>, cx: &App) -> Option<AnyElement> {
+pub fn title_pill(updater: &Entity<Updater>, window: &Window, cx: &App) -> Option<AnyElement> {
     let this = updater.read(cx);
     if !this.needs_attention(cx) {
         return None;
     }
     let theme = cx.theme();
-    let tint = |color: Hsla, fg: Hsla| {
-        ButtonCustomVariant::new(cx)
-            .color(color.opacity(0.14))
-            .foreground(fg)
-            .hover(color.opacity(0.22))
-            .active(color.opacity(0.3))
-    };
-    let accent = tint(theme.primary, accent_text(cx));
-    let button = Button::new("update-pill").small();
-    let button = match &this.stage {
-        Stage::Available(release) => button
-            .custom(accent)
-            .icon(ui::icon(IconName::CircleArrowUp))
-            .label(tf!("新版本 {version}", version = release.version)),
-        Stage::Downloading { release, got, .. } => button.custom(accent).label(tf!(
-            "正在下载 {percent}%",
-            percent = percent(got.load(Ordering::Relaxed), release.asset.size)
-        )),
+    let (fg, plain, danger) = (theme.foreground, ui::tones(cx).card, theme.danger);
+    let (ready, ready_fg) = (theme.button_primary, theme.button_primary_foreground);
+    let icon = |name: IconName| ui::icon(name).into_any_element();
+    let (mark, text, bg, color) = match &this.stage {
+        Stage::Available(release) => (
+            icon(IconName::CircleArrowUp),
+            tf!("新版本 {version}", version = release.version),
+            plain,
+            fg,
+        ),
+        Stage::Downloading { release, got, .. } => (
+            icon(IconName::Download),
+            tf!(
+                "正在下载 {percent}%",
+                percent = percent(got.load(Ordering::Relaxed), release.asset.size)
+            ),
+            plain,
+            fg,
+        ),
         // .deb 的正在等管理员认证、apt 装
-        Stage::Ready(_) if this.installing => button.primary().loading(true).label(tr("正在安装…")),
-        Stage::Ready(_) => button
-            .primary()
-            .icon(ui::icon(IconName::RotateCw))
-            .label(tr("重启以完成更新")),
-        Stage::Failed { .. } => button
-            .custom(tint(theme.danger, theme.danger))
-            .icon(ui::icon(IconName::TriangleAlert))
-            .label(tr("更新失败")),
+        Stage::Ready(_) if this.installing => (
+            marks::sticks(15.).into_any_element(),
+            tr("正在安装…").to_string(),
+            plain,
+            fg,
+        ),
+        Stage::Ready(_) => (
+            icon(IconName::RotateCw),
+            tr("重启以完成更新").to_string(),
+            ready,
+            ready_fg,
+        ),
+        Stage::Failed { .. } => (
+            icon(IconName::TriangleAlert),
+            tr("更新失败").to_string(),
+            plain,
+            danger,
+        ),
         Stage::Idle => return None,
     };
+    let bare = window.viewport_size().width < px(PILL_BARE_BELOW);
+    let button = Button::new("update-pill")
+        .ghost()
+        .small()
+        .h(px(26.))
+        .rounded(px(8.))
+        .bg(bg)
+        .accessibility_label(text.clone())
+        .map(|button| match bare {
+            true => button.w(px(28.)).px(px(0.)).tooltip(text.clone()),
+            false => button.pl(px(8.)).pr(px(10.)),
+        })
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .text_size(ui::text_px(12.5))
+                .text_color(color)
+                .child(mark)
+                .when(!bare, |pill| pill.child(text)),
+        );
     let updater = updater.clone();
     Some(
         Popover::new("update-popover")
             .anchor(Anchor::TopRight)
             .trigger(button)
+            .rounded(px(13.))
             .content(move |_, window, cx| {
                 let popover = cx.entity();
                 popover_body(&updater, &popover, window, cx)
@@ -410,16 +444,12 @@ fn restart_button(
     installing: bool,
 ) -> Button {
     let restart = act(updater, |u, cx| u.restart(cx));
-    let button = Button::new("update-restart")
-        .primary()
-        .small()
-        .icon(ui::icon(IconName::RotateCw))
-        .label(match installing {
-            true => tr("正在安装…"),
-            false => tr("重启以完成更新"),
-        })
-        .loading(installing)
-        .disabled(installing);
+    let label = match installing {
+        true => tr("正在安装…"),
+        false => tr("重启以完成更新"),
+    };
+    let button = Button::new("update-restart").primary().small();
+    let button = ui::busy(button, IconName::RotateCw, label, installing).disabled(installing);
     match popover {
         Some(popover) => button.on_click(closing(popover, restart)),
         None => button.on_click(restart),

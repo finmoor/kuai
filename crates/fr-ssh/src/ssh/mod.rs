@@ -35,7 +35,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1334,7 +1333,7 @@ impl SshPage {
         let dim = ui::tones(cx).dim;
         let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
         match mark {
-            Mark::Connecting => Spinner::new().xsmall().into_any_element(),
+            Mark::Connecting => fr_ui::marks::sticks(13.).into_any_element(),
             Mark::On => dot(theme.success).into_any_element(),
             Mark::Failed => dot(theme.danger).into_any_element(),
             Mark::Lost | Mark::Offline => dot(dim).into_any_element(),
@@ -2005,7 +2004,7 @@ impl SshPage {
                 let cancel = slot.clone();
                 let graph = graph(false, cx);
                 let inner = v_flex()
-                    .child(busy_title(tf!("正在连接 {name}…", name = address), cx))
+                    .child(busy_title(tf!("正在连接 {name}…", name = address)))
                     .children(graph)
                     .child(
                         Button::new("ssh-cancel")

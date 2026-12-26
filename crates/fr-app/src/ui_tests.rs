@@ -170,21 +170,11 @@ fn seed_archive(ui: &Ui, dir: &Path, number: u32, ended: u64) {
     std::fs::write(root.join(format!("{}.bin", info.id)), b"seed\r\n").unwrap();
 }
 
-/// 鼠标移到左栏第一个会话行上，点它的 ×（结束）；问「还在运行」时确认。
+/// 左栏第一个会话：右键「结束并删除」；问「还在运行」时确认。
 async fn end_first_term(handle: AnyWindowHandle, cx: &mut TestAppContext) {
     let rows = in_window(cx, handle, |window, _| term_rows(window));
     let (index, before) = (*rows.first().expect("左栏里没有会话"), rows.len());
-    in_window(cx, handle, |window, cx| {
-        let at = window.find(("hub-term", index)).bounds().center();
-        window.pointer_move(at, None, cx);
-    });
-    cx.wait_for(handle, WAIT, move |window, _| {
-        shown(window, ("hub-end-term", index))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        window.click(("hub-end-term", index), cx)
-    });
+    end_from_menu(handle, index, cx).await;
     // shell 刚画完提示符时还算「运行中」，结束前先问一句
     cx.wait_for(handle, WAIT, move |window, _| {
         shown(window, "ok") || term_rows(window).len() < before
@@ -193,6 +183,18 @@ async fn end_first_term(handle: AnyWindowHandle, cx: &mut TestAppContext) {
     if in_window(cx, handle, |window, _| shown(window, "ok")) {
         in_window(cx, handle, |window, cx| window.click("ok", cx));
     }
+}
+
+/// 左栏第 `row` 行的会话：右键菜单里点「结束并删除」。
+async fn end_from_menu(handle: AnyWindowHandle, row: usize, cx: &mut TestAppContext) {
+    in_window(cx, handle, |window, cx| {
+        window.right_click(("hub-term", row), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "menu-rename"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        click_label(window, "结束并删除", cx)
+    });
 }
 
 /// 在显示着的仓库里新建一个终端会话（新建页上次选的是只开终端），等它出现在 kuaid 里、左栏里，返回
@@ -668,26 +670,15 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     })
     .await;
 
-    // 点行上的 × 结束：问删不删，删除。行的序号按左栏的行数（仓库那一行也算）
+    // 结束：问删不删，删除。行的序号按左栏的行数（仓库那一行也算）
     let index = std::rc::Rc::new(std::cell::Cell::new(None));
     let found = index.clone();
     cx.wait_for(handle, WAIT, move |window, _| {
-        found.set((0..20usize).find(|at| window.try_find(("hub-term", *at)).is_some()));
+        found.set(term_rows(window).first().copied());
         found.get().is_some()
     })
     .await;
-    let index = index.get().unwrap_or_default();
-    in_window(cx, handle, |window, cx| {
-        let at = window.find(("hub-term", index)).bounds().center();
-        window.pointer_move(at, None, cx);
-    });
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("hub-end-term", index))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        window.click(("hub-end-term", index), cx)
-    });
+    end_from_menu(handle, index.get().unwrap_or_default(), cx).await;
     // shell 刚画完提示符时还算「运行中」，结束前先问一句
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, "wt-remove") || shown(window, "ok")
@@ -1510,7 +1501,7 @@ async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束
     })
     .await;
 
-    // 点仓库里那个会话行上的 ×：仓库里没有别的会话，右边换到不绑仓库的那个，仓库不在左栏了
+    // 结束仓库里那个会话：仓库里没有别的会话，右边换到不绑仓库的那个，仓库不在左栏了
     end_first_term(handle, cx).await;
     cx.wait_for(handle, WAIT, |window, cx| {
         ws.read(cx).shown_term_id(cx).as_deref() == Some(other.as_str())

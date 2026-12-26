@@ -612,7 +612,7 @@ impl PlugForm {
                 list
             }
             Some(Trial::Running) => {
-                let spin = Spinner::new().small().into_any_element();
+                let spin = fr_ui::marks::sticks(15.).into_any_element();
                 let text = tf!("正在连接 {name}…", name = target.as_ref());
                 vec![head(spin, text).into_any_element(), path]
             }

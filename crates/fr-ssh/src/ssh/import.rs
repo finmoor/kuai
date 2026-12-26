@@ -813,7 +813,7 @@ impl ImportDialog {
                 .child(
                     h_flex()
                         .gap(px(8.))
-                        .child(Spinner::new().small())
+                        .child(fr_ui::marks::sticks(15.))
                         .child(tr("正在读取…")),
                 )
                 .into_any_element();

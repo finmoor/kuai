@@ -54,12 +54,7 @@ impl TermOverview {
         }
         cx.stop_propagation();
         let side = self.side(&self.hub(cx), cx);
-        // 收起的那一层只列着正在看的那条（`listed`），别的跳过
-        let order: Vec<TermSlot> = side
-            .repos()
-            .flat_map(|repo| &repo.listed)
-            .map(Row::slot)
-            .collect();
+        let order: Vec<TermSlot> = side.rows().map(Row::slot).collect();
         let at = self
             .shown
             .as_ref()
@@ -147,7 +142,7 @@ impl TermOverview {
             "enter" if mods.control => self.go(cx),
             "enter" => self.type_in(window, cx),
             "space" => match on {
-                Some(Pick::Term(slot) | Pick::Pinned(slot)) => self.toggle_pick(&slot, window, cx),
+                Some(Pick::Term(slot)) => self.toggle_pick(&slot, window, cx),
                 _ => return,
             },
             _ => return,

@@ -20,7 +20,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -523,7 +522,7 @@ impl PluginsPage {
                     .gap(px(6.))
                     .text_size(ui::text_px(13.))
                     .text_color(muted)
-                    .child(Spinner::new().small())
+                    .child(fr_ui::marks::sticks(15.))
                     .child(tr("正在更新…")),
             );
         } else {

@@ -15,7 +15,6 @@ use fr_core::tf;
 use fr_front::servers;
 use fr_ui::app_state::AppState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -214,11 +213,14 @@ impl HostAdd {
             }
             Step::Connecting(text) => card
                 .child(
-                    h_flex().gap(px(10.)).child(Spinner::new().small()).child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tf!("正在连接 {name}…", name = name.as_ref())),
-                    ),
+                    h_flex()
+                        .gap(px(10.))
+                        .child(fr_ui::marks::sticks(15.))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tf!("正在连接 {name}…", name = name.as_ref())),
+                        ),
                 )
                 .child(div().text_sm().text_color(muted).child(text)),
             Step::Failed(err, retrying) => {

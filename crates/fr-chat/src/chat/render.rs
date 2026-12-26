@@ -13,7 +13,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner as Busy;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -187,9 +186,9 @@ impl ChatView {
                 Button::new("chat-older")
                     .ghost()
                     .small()
-                    .loading(loading)
-                    .icon(ui::icon_small(IconName::ChevronUp))
-                    .label(tr("显示更早的对话"))
+                    .map(|button| {
+                        ui::busy(button, IconName::ChevronUp, tr("显示更早的对话"), loading)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.load_older(HISTORY_PAGE, cx))),
             )
             .into_any_element()
@@ -362,7 +361,7 @@ impl ChatView {
                     .text_color(muted)
                     .child(match failed {
                         true => div().child(tr("图片无法显示")).into_any_element(),
-                        false => Busy::new().xsmall().color(muted).into_any_element(),
+                        false => fr_ui::marks::sticks(13.).into_any_element(),
                     })
                     .into_any_element()
             }
@@ -1029,7 +1028,7 @@ impl ChatView {
             theme.danger,
         );
         let lead = match line.busy {
-            true => Busy::new().xsmall().color(muted).into_any_element(),
+            true => fr_ui::marks::sticks(13.).into_any_element(),
             false => ui::icon(glyph(line.icon))
                 .text_color(if line.waiting { warning } else { muted })
                 .into_any_element(),
@@ -1433,7 +1432,7 @@ impl ChatView {
         };
         let mark = match glyph {
             Some(name) => (Icon::new(name).size(px(15.)).flex_none()).into_any_element(),
-            None => Busy::new().xsmall().color(muted).into_any_element(),
+            None => fr_ui::marks::sticks(13.).into_any_element(),
         };
         if !now.again.is_empty() || now.terminal {
             let button = |id: &'static str, label: SharedString| {
@@ -1573,7 +1572,7 @@ impl ChatView {
             .text_color(muted)
             .child(match icon {
                 Some(icon) => ui::icon(icon).into_any_element(),
-                None => Busy::new().xsmall().color(muted).into_any_element(),
+                None => fr_ui::marks::sticks(13.).into_any_element(),
             })
             .child(div().flex_1().min_w_0().child(text))
             .into_any_element()
@@ -1675,7 +1674,7 @@ impl ChatView {
                 .text_color(white())
                 .child(tr("图片无法显示"))
                 .into_any_element(),
-            None => Busy::new().color(white()).into_any_element(),
+            None => fr_ui::marks::sticks(28.).into_any_element(),
         };
         let turn = move |forward: bool, _: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| this.turn_zoom(forward, cx)).ok();

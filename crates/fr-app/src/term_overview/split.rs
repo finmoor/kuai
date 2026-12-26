@@ -481,7 +481,8 @@ impl TermOverview {
             .map(|row| fr_term::term_look::term_name(row, cx));
         // 最小的那格大概多大：右边的宽高按格数分（放大着的是整块）
         let viewport = window.viewport_size();
-        let side = self.side_width(f32::from(viewport.width), cx);
+        let layout = &self.app.read(cx).settings.layout;
+        let side = fr_ui::side_split::sidebar_open(layout, f32::from(viewport.width));
         let (w, h) = (
             f32::from(viewport.width) - side - 12.,
             f32::from(viewport.height) - HEAD_HEIGHT - 26. - 12. - 40.,

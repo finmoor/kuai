@@ -297,19 +297,11 @@ pub fn icon(name: &str) -> Icon {
     }
 }
 
-/// 菜单、设置里预设图标的颜色：挑了颜色用挑的，没挑的各家用自己的颜色，线条图标用次要文字的灰。
-pub fn color(icon: &str, hue: Option<usize>, cx: &App) -> Hsla {
-    if let Some(hue) = hue {
-        return ui::hue(hue, cx);
-    }
-    if logo(icon).is_none() {
-        return cx.theme().muted_foreground;
-    }
-    // 程序表的 `hue`；没有的标志是黑白的，用文字的颜色
-    let hue = Program::all().find(|program| program.logo == Some(icon));
-    match hue.and_then(|program| program.hue) {
-        Some(hex) => rgb(hex).into(),
-        None => cx.theme().foreground,
+/// 预设图标的颜色：挑了颜色用挑的，没挑的都是次要文字的灰。
+pub fn color(hue: Option<usize>, cx: &App) -> Hsla {
+    match hue {
+        Some(hue) => ui::hue(hue, cx),
+        None => cx.theme().muted_foreground,
     }
 }
 
@@ -460,7 +452,7 @@ fn menu_row(
     let (name, icon): (SharedString, Icon) = match &start {
         Some(start) => (
             start.name.clone().into(),
-            icon(&start.icon).text_color(color(&start.icon, start.hue, cx)),
+            icon(&start.icon).text_color(color(start.hue, cx)),
         ),
         None => (
             tr("终端").into(),
@@ -553,7 +545,7 @@ pub fn first_buttons(
             Some(Start::of(preset)),
             icon(&preset.icon)
                 .size_3p5()
-                .text_color(color(&preset.icon, preset.hue, cx)),
+                .text_color(color(preset.hue, cx)),
             preset.name.clone().into(),
             None,
         ));
@@ -1012,11 +1004,12 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                         .w(px(170.))
                         .flex_none()
                         .gap_2()
-                        .child(icon(&preset.icon).flex_none().size_4().text_color(color(
-                            &preset.icon,
-                            preset.hue,
-                            cx,
-                        )))
+                        .child(
+                            icon(&preset.icon)
+                                .flex_none()
+                                .size_4()
+                                .text_color(color(preset.hue, cx)),
+                        )
                         .child(ui::clipped(("copy-name", ix), preset.name.clone()).text_sm()),
                 )
                 .child(
@@ -1290,11 +1283,12 @@ fn table(
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(icon(&preset.icon).flex_none().size_4().text_color(color(
-                                &preset.icon,
-                                preset.hue,
-                                cx,
-                            )))
+                            .child(
+                                icon(&preset.icon)
+                                    .flex_none()
+                                    .size_4()
+                                    .text_color(color(preset.hue, cx)),
+                            )
                             .child(
                                 ui::clipped(("preset-name", index), preset.name.clone()).text_sm(),
                             )

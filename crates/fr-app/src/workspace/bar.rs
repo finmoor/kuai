@@ -1,16 +1,17 @@
-//! 标题栏（设计见 `docs/design/multi-window/`，第四版）。
-//!
-//! 标题栏从左到右：左边一栏的总开关、主机按钮（这个窗口看的是哪台主机，点开换主机、管理主机）、
-//! 后退前进、「会话、Git、文件」三个并排；设置、管理主机、管理工作区开着时后面多一个能关的标签。
-//! 样子照第五版（`docs/design/chat-view/`，照 T3 Code）：不加分隔线，选中的页垫一层浅底。
-//! Git 和文件共用当前仓库；仓库在标题栏下面那一行标签里选（`repo_tabs.rs`）。
+//! 标题栏，分两行（原型 `docs/design/visual-refresh/`）：第一行是窗口的，从左到右是左栏的开关、主机按钮（这个
+//! 窗口看的是哪台主机，点开换主机、管理主机）、后退前进、「会话、Git、文件、远程」和插件的页面，右边是主机
+//! 占用（`host_load.rs`）、更新小牌、搜索、设置；设置、管理主机开着时页面后面多一个能关的标签。第二行是仓库的
+//! （`repo_tabs.rs`），只在 Git、文件页有。两行左边那一段都和左栏一样宽，换页时不移位。
 
 use fr_front::servers::{self, ServerItem, ServerWay};
+use fr_ui::marks;
 use fr_ui::settings::WsPick;
+use gpui_kit::base::ObservedElement;
 use gpui_kit::component::menu::PopupMenu;
 
 use super::plugin_tabs::gauge;
 use super::*;
+use crate::host_load::{HostLoad, said};
 
 /// 标题栏上三个并排的页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,19 +49,6 @@ impl Workspace {
     }
 
     // ---- 换主机 ----
-
-    /// 会话页左栏底部的弹窗里点了一台：窗口所在的看它的「概览」，别的同主机菜单。
-    pub(super) fn glance_host(
-        &mut self,
-        host: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match host == self.host {
-            true => self.open_host_section(crate::manager::Section::Overview, window, cx),
-            false => self.pick_host(host, window, cx),
-        }
-    }
 
     /// 主机按钮的菜单里点了一台：已经有它的窗口就切到那个窗口，没有就把这个窗口换成它；已停用的到它的
     /// 「连接」。
@@ -194,6 +182,8 @@ impl Workspace {
         });
         self.tasks_page
             .update(cx, |page, cx| page.set_host(host.clone(), cx));
+        self.load
+            .update(cx, |load, cx| load.set_host(host.clone(), cx));
         self.ssh_page.update(cx, |page, cx| page.set_host(host, cx));
         self.sync_title(window, cx);
         cx.notify();
@@ -480,33 +470,37 @@ impl Workspace {
         let welcome = self.welcome(cx);
         let narrow = window.viewport_size().width.as_f32() < NARROW_WIDTH;
         let side = self.side(cx);
-        let (muted, track) = (cx.theme().muted_foreground, cx.theme().muted);
-        let host = self.render_host_button(narrow, cx);
-        // 仓库页窄的时候会自己藏起侧栏：照它现在藏没藏着
-        let collapsed = match self.active_repo() {
-            Some(tab) => tab.shown(cx).read(cx).sidebar_hidden(cx),
-            None => self.app.read(cx).settings.layout.sidebar_collapsed,
+        let toggle = {
+            let shut = self.side_shut(cx);
+            let (icon, tip) = match shut {
+                true => (IconName::PanelLeftOpen, tr("展开侧栏（Ctrl+Shift+B）")),
+                false => (IconName::PanelLeftClose, tr("收起侧栏（Ctrl+Shift+B）")),
+            };
+            tool("side-toggle", icon, false, cx)
+                .tooltip(move |window, cx| {
+                    ui::tip(fr_ui::keymap::with_key(tip, "sidebar", cx), window, cx)
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_side_panel(window, cx)))
         };
-        let toggle = div().occlude().flex_none().ml(px(8.)).child(
-            Button::new("side-toggle")
-                .ghost()
-                .small()
-                .icon(ui::icon(match collapsed {
-                    true => IconName::PanelLeftOpen,
-                    false => IconName::PanelLeftClose,
-                }))
-                .tooltip(fr_ui::keymap::with_key(
-                    match collapsed {
-                        true => tr("展开侧栏（Ctrl+Shift+B）"),
-                        false => tr("收起侧栏（Ctrl+Shift+B）"),
-                    },
-                    "sidebar",
-                    cx,
-                ))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_side_panel(window, cx))),
-        );
-        let back = self.render_travel(true, cx);
-        let forward = self.render_travel(false, cx);
+        let host = self.render_host_button(cx);
+        let travel = h_flex()
+            .flex_none()
+            .child(self.render_travel(true, cx))
+            .child(self.render_travel(false, cx));
+        // 左边这一段和左栏一样宽：页面从左栏右边 12 的地方开始，和下面的标题对齐
+        let left = h_flex()
+            .occlude()
+            .flex_none()
+            .gap(px(4.))
+            .child(toggle)
+            .child(host)
+            .map(|left| match self.side_edge(window, cx) {
+                Some(edge) => left
+                    .w(px(edge - BAR_LEFT + 8.))
+                    .pr(px(8.))
+                    .child(travel.ml_auto()),
+                None => left.child(travel),
+            });
         let sessions = self.render_sessions_entry(side == Some(Side::Sessions), narrow, cx);
         let git = self.render_side_entry(false, side == Some(Side::Git), narrow, cx);
         let files = self.render_side_entry(true, side == Some(Side::Files), narrow, cx);
@@ -524,7 +518,7 @@ impl Workspace {
             let text = fr_ui::keymap::with_key(tr("远程（Ctrl+Shift+H）"), "page.ssh", cx);
             ui::tip(text, window, cx)
         });
-        let plugins = self.render_plugin_tabs(window, cx);
+        let plugins = self.render_plugin_tabs(narrow, window, cx);
         let (bar_gauge, tail_gauge, admin_gauge) = {
             let this = cx.entity().downgrade();
             let fit = &self.bar_fit;
@@ -535,6 +529,23 @@ impl Workspace {
             )
         };
         let admin = (self.render_admin_tab(cx)).map(|tab| tab.relative().child(admin_gauge));
+        let find = tool("open-quick", IconName::Search, false, cx)
+            .tooltip(|window, cx| {
+                let text = fr_ui::keymap::with_key(tr("快速打开（Ctrl+P）"), "quick", cx);
+                ui::tip(text, window, cx)
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.quick_open(window, cx)));
+        let settings = tool(
+            "open-settings",
+            IconName::Settings,
+            self.showing_settings,
+            cx,
+        )
+        .tooltip(|window, cx| {
+            let text = fr_ui::keymap::with_key(tr("设置（Ctrl+,）"), "settings", cx);
+            ui::tip(text, window, cx)
+        })
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_settings(window, cx)));
         // Linux 上标题栏是自己画的，关闭按钮默认直接关窗口，不经 `on_window_should_close`：
         // 退出前问一下要走一遍
         let this = cx.entity().downgrade();
@@ -548,6 +559,7 @@ impl Workspace {
         };
         TitleBar::new()
             .h(px(TITLE_HEIGHT))
+            .pl(px(BAR_LEFT))
             .on_close_window(close)
             .child(
                 h_flex()
@@ -555,153 +567,143 @@ impl Workspace {
                     .h_full()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .child(bar_gauge)
                     // 欢迎页：只有「开始使用」
                     .when(welcome, |bar| {
-                        bar.child(
-                            tab_shell("page-welcome", true, cx)
-                                .flex_none()
-                                .ml(px(8.))
-                                .child(ui::icon(IconName::Sparkles).flex_none())
-                                .child(tr("开始使用")),
-                        )
+                        bar.child(page_segment(
+                            "page-welcome",
+                            IconName::Sparkles,
+                            tr("开始使用"),
+                            true,
+                            false,
+                            cx,
+                        ))
                     })
-                    // 第五版（照 T3 Code）：侧栏开关、主机、后退前进，三个合进一个底槽（分段），不加分隔线
                     .when(!welcome, |bar| {
-                        bar.child(toggle)
-                            .child(host)
-                            .child(h_flex().flex_none().mx(px(4.)).child(back).child(forward))
-                            .child(
-                                h_flex()
-                                    // 底槽的空隙也接住鼠标，不当拖窗口的地方（见 `tab_shell`）
-                                    .occlude()
-                                    .flex_none()
-                                    .ml(px(6.))
-                                    .p(px(2.))
-                                    .gap(px(2.))
-                                    .rounded(px(9.))
-                                    .bg(track)
-                                    .child(sessions)
-                                    .child(git)
-                                    .child(files),
-                            )
-                            // SSH 单独一个底槽：它不跟着前三个的仓库、工作区走
-                            .child(
-                                h_flex()
-                                    .occlude()
-                                    .flex_none()
-                                    .ml(px(6.))
-                                    .p(px(2.))
-                                    .rounded(px(9.))
-                                    .bg(track)
-                                    .child(ssh),
-                            )
-                            .children(plugins)
-                            .children(admin)
+                        bar.child(left).child(
+                            h_flex()
+                                // 空隙也接住鼠标，不当拖窗口的地方。不能用「挡鼠标但放过滚轮」的那种：系统问
+                                // 这一点是不是标题栏时，gpui 把被它挡住的拖动区也算上，真实鼠标点了就成了拖窗口
+                                .occlude()
+                                .flex_none()
+                                .gap(px(2.))
+                                .child(sessions)
+                                .child(git)
+                                .child(files)
+                                .child(ssh)
+                                .children(plugins)
+                                .children(admin),
+                        )
                     })
                     // 这一段是空的：按住可以拖窗口
                     .child(div().flex_1().min_w(px(24.)).h_full())
                     .child(
                         h_flex()
                             .relative()
+                            .occlude()
                             .flex_none()
-                            .gap(px(2.))
+                            .gap(px(4.))
                             .child(tail_gauge)
-                            // 有新版本、正在下、下好了：齿轮左边一个小牌，点开看说明、升级
-                            .children(
-                                crate::update_view::title_pill(&self.updater, cx)
-                                    .map(|pill| div().occlude().flex_none().child(pill)),
-                            )
-                            .child(
-                                div().occlude().mr(px(4.)).text_color(muted).child(
-                                    Button::new("open-settings")
-                                        .ghost()
-                                        .small()
-                                        .icon(ui::icon(IconName::Settings))
-                                        .tooltip(fr_ui::keymap::with_key(
-                                            tr("设置（Ctrl+,）"),
-                                            "settings",
-                                            cx,
-                                        ))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.toggle_settings(window, cx)
-                                        })),
-                                ),
-                            ),
+                            .when(!welcome, |tail| tail.child(self.load.clone()))
+                            // 有新版本、正在下、下好了：点开看说明、升级
+                            .children(crate::update_view::title_pill(&self.updater, window, cx))
+                            .when(!welcome, |tail| tail.child(find))
+                            .child(settings.mr(px(4.))),
                     ),
             )
     }
 
-    /// 最左边的主机按钮：这个窗口看的是哪台主机。点开列出各台主机（换过去）、「添加主机…」和
-    /// 「管理 <这台>…」。
-    /// 待查看的不在这里标，看会话列表。
-    fn render_host_button(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// 左栏收着没有。仓库页窄的时候会自己藏起侧栏：照它现在藏没藏着。
+    fn side_shut(&self, cx: &App) -> bool {
+        match self.active_repo() {
+            Some(tab) => tab.shown(cx).read(cx).sidebar_hidden(cx),
+            None => self.app.read(cx).settings.layout.sidebar_collapsed,
+        }
+    }
+
+    /// 左栏的右边在哪；收着、没有左栏的是 None。
+    pub(super) fn side_edge(&self, window: &Window, cx: &App) -> Option<f32> {
+        let none = self.showing_settings || self.page == Page::Empty;
+        (!none && !self.side_shut(cx)).then(|| {
+            let layout = &self.app.read(cx).settings.layout;
+            fr_ui::side_split::sidebar_open(layout, f32::from(window.viewport_size().width))
+        })
+    }
+
+    /// 主机按钮：这个窗口看的是哪台主机，其他主机上有等着处理的名字旁带一个点。点开列出各台主机（换过去）、
+    /// 「添加主机…」和「管理 <这台>…」。
+    fn render_host_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let groups = host_groups(app, cx);
+        let groups = host_groups(app, self.board.read(cx), cx);
         let name = app.machine_name(&self.host);
-        let local = self.host == LOCAL;
-        let live = local || app.machine(&self.host).is_some_and(|loaded| loaded.live);
-        let (status, status_color) = match local {
-            true => (SharedString::default(), cx.theme().success),
-            false => machine_status(app, &self.host, cx),
-        };
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.theme();
+        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let elsewhere = (groups.iter().flat_map(|group| &group.rows))
+            .any(|row| row.host != self.host && row.waiting > 0);
         let current = self.host.clone();
-        let app = self.app.clone();
+        let (app, load) = (self.app.clone(), self.load.clone());
         let menu_name = name.clone();
         let this = cx.entity().downgrade();
-        // 提示：哪台主机；没连着的写状态
-        let tip: SharedString = {
-            let title = tf!("主机：{name}", name = name.clone());
-            match status.is_empty() {
-                true => title,
-                false => format!("{title}（{status}）"),
-            }
-            .into()
-        };
-        // 第五版（照 T3 Code）：状态点、名字、⌄。点是连接的状态：连着是绿的
-        let dot = match live {
-            true => cx.theme().success,
-            false => status_color,
+        let tip: SharedString = match elsewhere {
+            true => tr("其他主机有待查看的会话").into(),
+            false => tf!("主机：{name}", name = name.clone()).into(),
         };
         div()
-            .occlude()
-            .flex_none()
-            .ml(px(2.))
+            .min_w_0()
             .child(
                 Button::new("host")
                     .ghost()
                     .small()
-                    .h(px(28.))
+                    .w_full()
+                    .max_w(px(220.))
+                    .h(px(30.))
                     .px(px(8.))
+                    .rounded(px(8.))
                     .child(
                         h_flex()
-                            .gap(px(7.))
-                            .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-                            .when(!narrow, |row| {
-                                row.child(
-                                    div()
-                                        .text_size(fr_ui::ui::text_px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(name),
-                                )
-                            })
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui::text_px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            )
+                            .children(elsewhere.then(|| {
+                                div()
+                                    .flex_none()
+                                    .mt(px(-8.))
+                                    .ml(px(-3.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(warning)
+                            }))
                             .child(
                                 Icon::new(IconName::ChevronDown)
                                     .size(px(13.))
+                                    .flex_none()
                                     .text_color(muted),
                             ),
                     )
                     .tooltip(tip)
                     .dropdown_menu(move |menu, window, cx| {
-                        // 放得下时不滚：滚动的菜单打开时会把勾着的那台顶到最上面
+                        load.update(cx, |load, cx| load.ask_all(true, cx));
+                        let shut = load.downgrade();
+                        cx.on_release(move |_, cx| {
+                            shut.update(cx, |load, cx| load.ask_all(false, cx)).ok();
+                        })
+                        .detach();
+                        // 放得下时不滚：滚动的菜单打开时会从头排一遍
                         let room = window.viewport_size().height - px(90.);
                         let long = menu_height(&groups) > room;
-                        let mut menu = menu.min_w(px(260.));
+                        let mut menu = menu.min_w(px(264.)).max_w(px(360.));
                         if long {
                             menu = menu.max_h(room).scrollable(true);
                         }
+                        let mut at = 0;
                         for group in groups.iter() {
                             if !group.id.is_empty() {
                                 menu = menu.separator().item(source_head(group, &app, cx));
@@ -712,7 +714,7 @@ impl Workspace {
                             for row in group.rows.iter() {
                                 let (this, host) = (this.clone(), row.host.clone());
                                 let on = host == current;
-                                menu = menu.item(host_item(row, true).checked(on).on_click(
+                                menu = menu.item(host_item(at, row, on, &load).on_click(
                                     move |_, window, cx| {
                                         let host = host.clone();
                                         this.update(cx, |this, cx| {
@@ -721,6 +723,7 @@ impl Workspace {
                                         .ok();
                                     },
                                 ));
+                                at += 1;
                             }
                         }
                         let manage = this.clone();
@@ -741,16 +744,15 @@ impl Workspace {
                                     }
                                     for row in group.rows.iter() {
                                         let (fresh, host) = (fresh.clone(), row.host.clone());
-                                        sub = sub.item(host_item(row, false).on_click(
-                                            move |_, _, cx| {
-                                                let host = host.clone();
-                                                fresh
-                                                    .update(cx, |this, cx| {
-                                                        this.open_window(host, None, cx)
-                                                    })
-                                                    .ok();
-                                            },
-                                        ));
+                                        let item = PopupMenuItem::new(row.name.clone());
+                                        sub = sub.item(item.on_click(move |_, _, cx| {
+                                            let host = host.clone();
+                                            fresh
+                                                .update(cx, |this, cx| {
+                                                    this.open_window(host, None, cx)
+                                                })
+                                                .ok();
+                                        }));
                                     }
                                 }
                                 sub
@@ -758,33 +760,29 @@ impl Workspace {
                         );
                         // 加一台，和管当前这台，是两件事
                         let add = manage.clone();
-                        menu.separator()
-                            .item(
-                                PopupMenuItem::new(tr("添加主机…"))
-                                    .icon(ui::icon(IconName::Plus))
-                                    .on_click(move |_, window, cx| {
-                                        add.update(cx, |this, cx| this.add_host(window, cx)).ok();
-                                    }),
-                            )
-                            .item(
-                                PopupMenuItem::new(match current == LOCAL {
-                                    true => tr("管理本机…").to_string(),
-                                    false => tf!("管理 {name}…", name = menu_name.as_ref()),
-                                })
-                                .icon(ui::icon(IconName::Settings))
-                                .on_click(move |_, window, cx| {
-                                    manage
-                                        .update(cx, |this, cx| this.manage_hosts(window, cx))
-                                        .ok();
-                                }),
-                            )
+                        menu.item(PopupMenuItem::new(tr("添加主机…")).on_click(
+                            move |_, window, cx| {
+                                add.update(cx, |this, cx| this.add_host(window, cx)).ok();
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(match current == LOCAL {
+                                true => tr("管理本机…").to_string(),
+                                false => tf!("管理 {name}…", name = menu_name.as_ref()),
+                            })
+                            .on_click(move |_, window, cx| {
+                                manage
+                                    .update(cx, |this, cx| this.manage_hosts(window, cx))
+                                    .ok();
+                            }),
+                        )
                     }),
             )
             .into_any_element()
     }
 
     /// 后退、前进：提示里写会回到哪。
-    fn render_travel(&self, back: bool, cx: &mut Context<Self>) -> Div {
+    fn render_travel(&self, back: bool, cx: &mut Context<Self>) -> ObservedElement<Stateful<Div>> {
         let target = self.travel_target(back, cx);
         let tip: SharedString = match (&target, back) {
             (Some(to), true) => {
@@ -802,21 +800,18 @@ impl Workspace {
             true => ("nav-back", IconName::ArrowLeft),
             false => ("nav-forward", IconName::ArrowRight),
         };
-        div().occlude().flex_none().child(
-            Button::new(id)
-                .ghost()
-                .small()
-                .icon(ui::icon(icon))
-                .disabled(target.is_none())
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _, window, cx| match back {
-                    true => this.go_back(window, cx),
-                    false => this.go_forward(window, cx),
-                })),
-        )
+        let off = target.is_none();
+        tool(id, icon, false, cx)
+            .w(px(26.))
+            .when(off, |el| el.opacity(0.35))
+            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| match back {
+                true => this.go_back(window, cx),
+                false => this.go_forward(window, cx),
+            }))
     }
 
-    /// 「会话」。待查看的不在这里标个数，看列表。
+    /// 「会话」。看着别的页面时，这台主机上有等着处理的带一个点。
     fn render_sessions_entry(
         &self,
         selected: bool,
@@ -824,6 +819,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let label = trc("页面", "会话");
+        let waiting = !selected && self.board.read(cx).attention(&self.host).0 > 0;
+        let warning = cx.theme().warning;
         page_segment(
             "page-terms",
             IconName::SquareTerminal,
@@ -832,6 +829,17 @@ impl Workspace {
             narrow,
             cx,
         )
+        .when(waiting, |seg| {
+            seg.relative().child(
+                div()
+                    .absolute()
+                    .top(px(5.))
+                    .right(px(3.))
+                    .size(px(6.))
+                    .rounded_full()
+                    .bg(warning),
+            )
+        })
         .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
         .tooltip(move |window, cx| {
             let text = tr("会话（Ctrl+Shift+A）");
@@ -867,7 +875,7 @@ impl Workspace {
             })
     }
 
-    /// 设置、管理主机、管理工作区开着时，三个并排后面多一个能关的标签。
+    /// 设置、管理主机开着时，几页后面多一个能关的标签。
     fn render_admin_tab(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (icon, label) = match (self.showing_settings, self.page) {
             (true, _) => (IconName::Settings, SharedString::from(tr("设置"))),
@@ -884,26 +892,39 @@ impl Workspace {
             }
             _ => return None,
         };
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let close = div()
+            .id("close-admin")
+            .test_support()
+            .flex_none()
+            .size(px(22.))
+            .mr(px(-6.))
+            .rounded(px(6.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(muted)
+            .hover(|s| s.bg(hover))
+            .child(Icon::new(IconName::X).size(px(13.)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                match this.showing_settings {
+                    true => this.toggle_settings(window, cx),
+                    false => this.close_admin(window, cx),
+                }
+            }));
         Some(
-            tab_shell("tab-admin", true, cx)
-                .flex_none()
-                .ml(px(4.))
-                .child(ui::icon(icon).flex_none())
-                .child(label)
-                .child(tab_close("close-admin", true, cx).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        cx.stop_propagation();
-                        match this.showing_settings {
-                            true => this.toggle_settings(window, cx),
-                            false => this.close_admin(window, cx),
-                        }
-                    },
-                ))),
+            segment("tab-admin", true, cx)
+                .px(px(11.))
+                .child(Icon::new(icon).size(px(16.)).flex_none())
+                .child(div().max_w(px(180.)).truncate().child(label))
+                .child(close),
         )
     }
 
-    /// Git、文件没有仓库可看时：说明，和去加仓库的地方。主机没连上时仓库清单读不到，说没连上、给
-    /// 「连接」（同会话页、主机页），不说「暂无仓库」让人去加。
+    /// Git、文件没有仓库可看时：这个工作区里没有的给「添加仓库…」「管理仓库…」，整台主机都没有的给出加仓库的
+    /// 三种办法。主机没连上时仓库清单读不到，说没连上，不说「暂无仓库」让人去加。
     pub(super) fn render_no_repo(&self, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
         if !matches!(
@@ -912,103 +933,171 @@ impl Workspace {
         ) {
             return self.render_offline(cx);
         }
-        let any = !scope::candidates(app, &self.host).is_empty();
+        if scope::candidates(app, &self.host).is_empty() {
+            return self.render_first_repo(cx);
+        }
         let muted = cx.theme().muted_foreground;
-        let text = match any {
-            true => tr("此工作区暂无仓库"),
-            false => tr("此主机暂无仓库"),
+        let home = match scope::resolve(app, &self.host, &self.group) {
+            WsPick::Workspace(id) => Some(WorkspaceKey::new(&self.host, &id)),
+            _ => None,
         };
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(14.))
-            .child(
-                ui::icon(IconName::FolderGit2)
-                    .size(px(34.))
-                    .text_color(muted),
-            )
+            .gap(px(12.))
+            .text_color(muted)
+            .child(Icon::new(IconName::FolderGit2).size(px(26.)))
             .child(
                 div()
-                    .text_size(fr_ui::ui::text_px(13.5))
-                    .text_color(muted)
-                    .child(text),
+                    .text_size(ui::text_px(13.5))
+                    .child(tr("此工作区暂无仓库")),
             )
             .child(
                 h_flex()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("no-repo-hosts")
+                    .gap(px(6.))
+                    .children(home.map(|key| {
+                        Button::new("no-repo-add")
                             .primary()
                             .small()
                             .label(tr("添加仓库…"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.manage_hosts(window, cx)),
-                            ),
-                    )
-                    .when(any, |row| {
-                        row.child(
-                            Button::new("no-repo-workspaces")
-                                .small()
-                                .label(tr("管理仓库…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.manage_workspaces(window, cx)
-                                })),
-                        )
-                    }),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_into(key.clone(), window, cx)
+                            }))
+                    }))
+                    .child(
+                        Button::new("no-repo-workspaces")
+                            .small()
+                            .label(tr("管理仓库…"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.manage_workspaces(window, cx)
+                            })),
+                    ),
             )
             .into_any_element()
     }
 
-    /// 窗口的主机没连上（Git、文件没有仓库可看时）：说一声，给「连接」，连过没连上的写出原因
-    /// （同会话页）。
+    /// 这台主机上还没有仓库：打开、克隆、新建和主目录下找到的（和管理主机的「仓库」是同一份）。
+    fn render_first_repo(&self, cx: &mut Context<Self>) -> AnyElement {
+        let host = self.host.clone();
+        let name = self.app.read(cx).machine_name(&host);
+        let steps = self
+            .manager
+            .update(cx, |manager, cx| manager.render_first_steps(&host, cx));
+        div()
+            .id("first-repo")
+            .size_full()
+            .overflow_y_scroll()
+            .child(
+                v_flex().items_center().child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(768.))
+                        .px(px(24.))
+                        .pt(px(72.))
+                        .pb(px(40.))
+                        .child(
+                            div()
+                                .mb(px(18.))
+                                .text_size(ui::text_px(20.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(tf!("{name} 暂无仓库", name)),
+                        )
+                        .child(steps),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// 窗口的主机没连上、又没有别的可看时：说一声，连接在上面那一条里（[`Self::render_conn`]）。
     pub(super) fn render_offline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
-        let app = self.app.read(cx);
-        let id = self.host.clone();
-        let status = app.status(&id);
-        let connecting = matches!(status, fr_ui::app_state::ConnStatus::Connecting);
-        let failed = match status {
-            fr_ui::app_state::ConnStatus::Failed(err) => Some(err),
-            _ => None,
-        };
-        let label = tf!("连接 {name}", name = app.machine_name(&id));
-        let app = self.app.clone();
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(14.))
-            .child(ui::icon(IconName::Plug).size(px(34.)).text_color(muted))
-            .child(
-                div()
-                    .text_size(fr_ui::ui::text_px(13.5))
-                    .text_color(muted)
-                    .child(tr("主机未连接")),
-            )
-            .children(failed.map(|err| {
-                v_flex()
-                    .max_w(px(420.))
-                    .items_center()
-                    .gap(px(2.))
-                    .text_size(fr_ui::ui::text_px(12.))
-                    .text_color(danger)
-                    .child(tr("连接失败"))
-                    .child(div().text_size(fr_ui::ui::text_px(11.)).child(err))
-            }))
-            .child(
-                Button::new("no-repo-connect")
-                    .primary()
-                    .small()
-                    .icon(ui::icon(IconName::Plug))
-                    .label(label)
-                    .loading(connecting)
-                    .disabled(connecting)
-                    .on_click(move |_, _, cx| {
-                        app.update(cx, |app, cx| drop(app.connect(&id, cx)));
-                    }),
-            )
+            .gap(px(12.))
+            .text_color(muted)
+            .child(Icon::new(IconName::CloudOff).size(px(26.)))
+            .child(div().text_size(ui::text_px(13.5)).child(tr("主机未连接")))
             .into_any_element()
+    }
+
+    /// 窗口的主机正在连、没连上：标题栏下面一条，每一页都有。管理主机、设置里不画，那里自己写着。
+    pub(super) fn render_conn(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use fr_ui::app_state::ConnStatus;
+        let app = self.app.read(cx);
+        let id = self.host.clone();
+        let live = app.machine(&id).is_some_and(|loaded| loaded.live);
+        if id == LOCAL || live || self.showing_settings || self.page == Page::Servers {
+            return None;
+        }
+        let name = app.machine_name(&id);
+        let (text, connecting) = match app.status(&id) {
+            ConnStatus::Ready(_) => return None,
+            _ if app.server_disabled(&id) => (tf!("{name} 已停用", name), false),
+            ConnStatus::Connecting => (tf!("正在连接 {name}…", name), true),
+            ConnStatus::Failed(why) => (tf!("无法连接 {name}：{why}", name, why), false),
+            ConnStatus::Idle => (tf!("未连接 {name}", name), false),
+        };
+        let failed = matches!(app.status(&id), ConnStatus::Failed(_));
+        let theme = cx.theme();
+        let (hover, danger, muted) = (theme.list_hover, theme.danger, theme.muted_foreground);
+        let mark = match connecting {
+            true => marks::sticks(17.).into_any_element(),
+            false => Icon::new(IconName::CloudOff)
+                .size(px(16.))
+                .flex_none()
+                .text_color(if failed { danger } else { muted })
+                .into_any_element(),
+        };
+        let (app, again) = (self.app.clone(), id.clone());
+        let look = self.app.clone();
+        Some(
+            h_flex()
+                .id("conn")
+                .test_support()
+                .flex_none()
+                .min_h(px(38.))
+                .ml(px(8.))
+                .mr(px(14.))
+                .mb(px(8.))
+                .pl(px(12.))
+                .pr(px(6.))
+                .py(px(4.))
+                .gap(px(9.))
+                .rounded(px(12.))
+                .bg(hover)
+                .text_size(ui::text_px(13.))
+                .child(mark)
+                .child(ui::clipped("conn-text", text).flex_1())
+                .when(failed, |bar| {
+                    bar.child(
+                        Button::new("conn-diagnose")
+                            .ghost()
+                            .small()
+                            .label(tr("诊断…"))
+                            .on_click(move |_, window, cx| {
+                                let app = look.clone();
+                                fr_ui::diagnose::Diagnose::open(app, &id, None, window, cx)
+                            }),
+                    )
+                })
+                .when(!connecting, |bar| {
+                    bar.child(
+                        Button::new("conn-retry")
+                            .small()
+                            .label(match failed {
+                                true => tr("重试"),
+                                false => tr("连接"),
+                            })
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |app, cx| drop(app.connect(&again, cx)));
+                            }),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 }
 
@@ -1020,7 +1109,7 @@ fn menu_height(groups: &[HostGroup]) -> Pixels {
             false => group.rows.len() + 2,
         })
         .sum();
-    px(28. * lines as f32 + 120.)
+    px(42. * lines as f32 + 120.)
 }
 
 /// 主机菜单里的一台。
@@ -1028,11 +1117,16 @@ fn menu_height(groups: &[HostGroup]) -> Pixels {
 struct HostRow {
     host: String,
     name: SharedString,
+    /// 没连着的写连接状态
     status: SharedString,
-    color: Hsla,
+    connecting: bool,
+    failed: bool,
     way: ServerWay,
-    /// 停用的、来源说没开着的：图标和名字淡一点
+    /// 停用的、来源说没开着的：名字淡一点
     faint: bool,
+    /// 这台上等着处理的、有新回复的会话各有几个
+    waiting: usize,
+    fresh: usize,
 }
 
 /// 主机菜单里的一段：本机和自己加的（`id` 是空的），插件自动列出的一个来源一段。
@@ -1045,24 +1139,32 @@ struct HostGroup {
 }
 
 /// 名单在本机上的各台，本机在最前。
-fn host_groups(app: &AppState, cx: &App) -> Vec<HostGroup> {
-    let theme = cx.theme();
+fn host_groups(app: &AppState, board: &TermBoard, cx: &App) -> Vec<HostGroup> {
+    use fr_ui::app_state::ConnStatus;
     let machine = app.ssh_machine(LOCAL).unwrap_or_default();
     let store = app.machine(LOCAL).map(|loaded| &loaded.store);
     let listed = store.map(|store| servers::menu(store, &machine));
     let row = |one: ServerItem| {
         let live = app.machine(&one.id).is_some_and(|loaded| loaded.live);
-        let (status, color) = match one.off && !one.disabled && !live {
-            true => (tr("离线").into(), theme.muted_foreground),
-            false => machine_status(app, &one.id, cx),
+        let status = match one.off && !one.disabled && !live {
+            true => tr("离线").into(),
+            false => machine_status(app, &one.id, cx).0,
         };
+        let (waiting, fresh) = board.attention(&one.id);
         HostRow {
             name: one.name.into(),
-            status,
-            color,
+            status: if live {
+                SharedString::default()
+            } else {
+                status
+            },
+            connecting: !live && matches!(app.status(&one.id), ConnStatus::Connecting),
+            failed: !live && matches!(app.status(&one.id), ConnStatus::Failed(_)),
             way: one.way,
             faint: one.disabled || one.off,
             host: one.id,
+            waiting,
+            fresh,
         }
     };
     let mut groups: Vec<HostGroup> = (listed.unwrap_or_default().into_iter())
@@ -1073,13 +1175,17 @@ fn host_groups(app: &AppState, cx: &App) -> Vec<HostGroup> {
             rows: group.servers.into_iter().map(row).collect(),
         })
         .collect();
+    let (waiting, fresh) = board.attention(LOCAL);
     let local = HostRow {
         host: LOCAL.to_string(),
         name: app.machine_name(LOCAL),
         status: SharedString::default(),
-        color: theme.success,
+        connecting: false,
+        failed: false,
         way: ServerWay::default(),
         faint: false,
+        waiting,
+        fresh,
     };
     match groups.first_mut() {
         Some(own) => own.rows.insert(0, local),
@@ -1093,47 +1199,103 @@ fn host_groups(app: &AppState, cx: &App) -> Vec<HostGroup> {
     groups
 }
 
-/// 主机菜单里的一台；`status`：右边写连接状态。
-fn host_item(row: &HostRow, status: bool) -> PopupMenuItem {
-    let row = row.clone();
+/// 主机菜单里的一台：名字，下面小字写系统、怎么连、没连上的原因；右边是占用，正在连的是筷子，没连着的是
+/// 断开的云。有等着处理的、有新回复的会话时名字旁带一个点，个数在提示里。
+fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> PopupMenuItem {
+    let (row, load) = (row.clone(), load.downgrade());
     PopupMenuItem::element(move |_, cx| {
-        let muted = cx.theme().muted_foreground;
-        let mark = match row.host == LOCAL {
-            true => ui::icon(IconName::Monitor)
-                .flex_none()
-                .text_color(muted)
-                .into_any_element(),
-            false => ui::reach_mark(
-                (&row.way.id, &row.way.icon, !row.way.missing.is_empty()),
-                14.,
-                muted,
-            ),
+        use fr_core::system::HostState;
+        let theme = cx.theme();
+        let (muted, warning, danger) = (theme.muted_foreground, theme.warning, theme.danger);
+        let known = load.upgrade();
+        let known = known.as_ref().and_then(|load| load.read(cx).at(&row.host));
+        let info = known.and_then(|one| one.info.as_ref());
+        let info = info.map(|info| fr_front::system::view(info, &row.name));
+        let connecting =
+            row.connecting || known.is_some_and(|one| one.state == HostState::Connecting);
+        let up = row.status.is_empty() || info.is_some();
+        // 小字：连着的写系统，没连着的写状态和原因
+        let why = known
+            .map(|one| one.why.as_str())
+            .filter(|why| !why.is_empty());
+        let state = match (up, connecting) {
+            (true, _) => (info.as_ref())
+                .and_then(|info| info.system.first().cloned())
+                .unwrap_or_default(),
+            (false, true) => tr("正在连接…").to_string(),
+            (false, false) => why.map_or_else(|| row.status.to_string(), str::to_string),
         };
+        let way = match (row.way.missing.is_empty(), row.way.name.is_empty()) {
+            (false, _) => tf!("缺少插件「{name}」", name = &row.way.missing),
+            (true, false) => tf!("经由 {way}", way = &row.way.name),
+            (true, true) => String::new(),
+        };
+        let small = [state, way].into_iter().filter(|part| !part.is_empty());
+        let small = small.collect::<Vec<_>>().join(" · ");
+        let mark = match (up, connecting) {
+            (true, _) => marks::gauge(info.as_ref(), 16., cx).into_any_element(),
+            (false, true) => marks::sticks(17.).into_any_element(),
+            (false, false) => Icon::new(IconName::CloudOff)
+                .size(px(16.))
+                .text_color(if row.failed { danger } else { muted })
+                .into_any_element(),
+        };
+        let dot = match (row.waiting, row.fresh) {
+            (1.., _) => Some(warning),
+            (0, 1..) => Some(ui::tones(cx).fresh),
+            _ => None,
+        };
+        let tip = [
+            (row.waiting > 0).then(|| tf!("{n} 个待查看", n = row.waiting)),
+            (row.fresh > 0).then(|| tf!("{n} 条新回复", n = row.fresh)),
+            info.as_ref().map(|info| said(Some(info))),
+        ];
+        let tip = tip.into_iter().flatten().collect::<Vec<_>>().join("\n");
         h_flex()
-            .id("host-row")
+            .id(("host-row", at))
             .test_support()
-            .aria_label(row.name.clone())
+            .aria_label(
+                [row.name.as_ref(), &small, &tip.replace('\n', "　")]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("　"),
+            )
             .w_full()
-            .gap(px(8.))
+            .gap(px(10.))
+            .py(px(5.))
             .child(
-                h_flex()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(8.))
+                    .line_height(px(18.))
                     .when(row.faint, |line| line.opacity(0.5))
-                    .child(mark)
-                    .child(div().flex_1().min_w_0().truncate().child(row.name.clone())),
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .text_size(ui::text_px(13.))
+                            .child(div().min_w_0().truncate().child(row.name.clone()))
+                            .children(on.then(|| {
+                                Icon::new(IconName::Check)
+                                    .size(px(14.))
+                                    .flex_none()
+                                    .text_color(muted)
+                            }))
+                            .children(dot.map(|color| {
+                                div().flex_none().size(px(7.)).rounded_full().bg(color)
+                            })),
+                    )
+                    .children((!small.is_empty()).then(|| {
+                        div()
+                            .truncate()
+                            .text_size(ui::text_px(12.))
+                            .text_color(muted)
+                            .child(small)
+                    })),
             )
-            .when(status && !row.status.is_empty(), |line| {
-                line.child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(5.))
-                        .text_xs()
-                        .text_color(muted)
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(row.color))
-                        .child(row.status.clone()),
-                )
+            .child(h_flex().flex_none().w(px(26.)).justify_center().child(mark))
+            .when(!tip.is_empty(), |line| {
+                line.tooltip(move |window, cx| ui::menu_tip(tip.clone(), window, cx))
             })
     })
 }
@@ -1185,8 +1347,12 @@ fn source_note(text: SharedString) -> PopupMenuItem {
     .disabled(true)
 }
 
-/// 标题栏「会话、Git、文件」的一格（`docs/design/git-files/` 第 3 题 C）：图标加字，选中的那格
-/// 浮起来；窄窗口只画图标。
+/// 标题栏上的图标按钮（28 见方）；`on` 是它管的东西开着。
+fn tool(id: &'static str, icon: IconName, on: bool, cx: &App) -> ObservedElement<Stateful<Div>> {
+    ui::head_button(id, icon, on, cx).test_support()
+}
+
+/// 标题栏上的一页：图标加字；窄窗口只画图标。
 fn page_segment(
     id: &'static str,
     icon: IconName,
@@ -1196,37 +1362,29 @@ fn page_segment(
     cx: &App,
 ) -> Stateful<Div> {
     segment(id, selected, cx)
-        .map(|seg| match narrow {
-            true => seg.w(px(32.)).justify_center(),
-            false => seg.pl(px(9.)).pr(px(11.)),
-        })
-        .child(ui::icon(icon).size(px(15.)).flex_none())
+        .px(px(if narrow { 9. } else { 11. }))
+        .child(Icon::new(icon).size(px(16.)).flex_none())
         .when(!narrow, |seg| seg.child(label))
 }
 
-/// 底槽里的一格，里面放什么、两边留多少由用它的定。
+/// 标题栏上一页的外形，里面放什么、两边留多少由用它的定。选中的垫一层浅底。
 pub(super) fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, ring) = (theme.foreground, theme.muted_foreground, theme.border);
-    let lift = ui::tones(cx).lift;
+    let (fg, muted, current) = (
+        theme.foreground,
+        theme.muted_foreground,
+        theme.sidebar_accent,
+    );
     h_flex()
         .id(id)
         .flex_none()
-        .h(px(26.))
+        .h(px(30.))
         .gap(px(7.))
-        .rounded(px(7.))
-        .text_size(ui::text_px(13.))
+        .rounded(px(8.))
+        .text_size(ui::text_px(13.5))
         .cursor_pointer()
         .map(|seg| match selected {
-            true => seg.bg(lift).text_color(fg).shadow(lifted(ring)),
+            true => (seg.bg(current).text_color(fg)).font_weight(FontWeight::MEDIUM),
             false => seg.text_color(muted).hover(|s| s.text_color(fg)),
         })
-}
-
-/// 选中的那一格浮起来的影子。
-pub(super) fn lifted(ring: Hsla) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.28)).blur_radius(px(2.)),
-        BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
-    ]
 }

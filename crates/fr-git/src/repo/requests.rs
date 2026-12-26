@@ -20,7 +20,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -892,7 +891,7 @@ impl RepoView {
             .text_color(muted);
         match paging {
             true => row
-                .child(Spinner::new().with_size(px(12.)))
+                .child(fr_ui::marks::sticks(13.))
                 .child(tr("正在读取…"))
                 .into_any_element(),
             false => row

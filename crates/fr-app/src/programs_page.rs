@@ -264,7 +264,7 @@ impl ProgramsPage {
         let hover = theme.list_hover;
         let label = state.program.spec().name;
         let icon = state.program.spec().logo.unwrap_or_default();
-        let color = presets::color(icon, None, cx);
+        let color = presets::color(None, cx);
         let version: AnyElement = match (state.version.is_empty(), state.outdated()) {
             (true, _) => div()
                 .text_color(muted)

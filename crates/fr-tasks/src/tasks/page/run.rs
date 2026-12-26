@@ -20,7 +20,6 @@ use gpui_kit::base::{ObservedElement, SelectableText, TextSelectionHandle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -934,16 +933,11 @@ fn sign(id: impl Into<ElementId>, step: &RunStep, cx: &App) -> AnyElement {
         "ok" => IconName::CircleCheck,
         "fail" => IconName::CircleX,
         "skip" => IconName::CircleMinus,
-        "busy" => IconName::LoaderCircle,
         "ask" => IconName::ShieldAlert,
         _ => IconName::Circle,
     };
     let glyph = match step.state.as_str() {
-        "busy" => Spinner::new()
-            .icon(Icon::new(icon))
-            .color(color)
-            .with_size(px(15.))
-            .into_any_element(),
+        "busy" => fr_ui::marks::sticks(15.).into_any_element(),
         _ => (Icon::new(icon).size(px(15.)).text_color(color)).into_any_element(),
     };
     let label = SharedString::from(step.label.clone());

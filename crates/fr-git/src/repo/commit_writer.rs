@@ -22,10 +22,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, InputState};
 use gpui_kit::component::popover::{Popover, PopoverState};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -325,10 +323,7 @@ impl RepoView {
             .disabled(!look.usable)
             .tooltip(look.tip.clone())
             .child(match look.busy {
-                true => Spinner::new()
-                    .with_size(px(14.))
-                    .color(muted)
-                    .into_any_element(),
+                true => fr_ui::marks::sticks(14.).into_any_element(),
                 false => Icon::new(IconName::Sparkles)
                     .size(px(14.))
                     .text_color(muted)
@@ -462,7 +457,7 @@ fn writer_pick(
     let (all, used) = (writer.programs(), writer.used());
     let (border, link) = (cx.theme().border, cx.theme().link);
     let programs = all.into_iter().enumerate().map(|(ix, one)| {
-        let color = presets::color(&one.logo, None, cx);
+        let color = presets::color(None, cx);
         let (view, id) = (view.clone(), one.id.clone());
         pick::row(("commit-writer-program", ix), one.installed, one.on, cx)
             .aria_label(one.name.clone())

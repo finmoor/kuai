@@ -10,7 +10,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -247,11 +246,7 @@ impl TaskEditor {
                     .gap(px(5.))
                     .text_xs()
                     .text_color(muted)
-                    .child(
-                        Spinner::new()
-                            .icon(Icon::new(IconName::LoaderCircle))
-                            .with_size(px(12.)),
-                    )
+                    .child(fr_ui::marks::sticks(13.))
                     .child(text::fit_host(
                         tf!("正在读取 {host} 上的模型…", host = host.as_str()),
                         &host,
@@ -620,11 +615,7 @@ impl TaskEditor {
                                 h_flex()
                                     .flex_none()
                                     .gap(px(5.))
-                                    .child(
-                                        Spinner::new()
-                                            .icon(Icon::new(IconName::LoaderCircle))
-                                            .with_size(px(12.)),
-                                    )
+                                    .child(fr_ui::marks::sticks(13.))
                                     .child(tr("正在读取…")),
                             )
                         })

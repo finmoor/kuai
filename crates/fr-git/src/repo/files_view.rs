@@ -15,7 +15,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1149,7 +1148,7 @@ impl RepoView {
             .rounded(px(8.))
             .text_size(ui::text_px(13.5))
             .child(match saving {
-                true => Spinner::new().small().into_any_element(),
+                true => fr_ui::marks::sticks(15.).into_any_element(),
                 false => Icon::new(IconName::Save)
                     .size(px(15.))
                     .text_color(muted)
@@ -1726,7 +1725,7 @@ impl RepoView {
                         .gap(px(8.))
                         .text_xs()
                         .text_color(muted)
-                        .child(Spinner::new().with_size(px(12.)))
+                        .child(fr_ui::marks::sticks(13.))
                         .child(div().flex_1().child(match total {
                             0 => label.to_string(),
                             total => format!(

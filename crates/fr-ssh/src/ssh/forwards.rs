@@ -880,7 +880,7 @@ impl SshPage {
         let state = match self.forward_light(forward) {
             Light::Off => state,
             Light::Connecting => state
-                .child(Spinner::new().xsmall())
+                .child(fr_ui::marks::sticks(13.))
                 .child(quiet(tr("正在连接"))),
             Light::On => state
                 .child(div().flex_none().size(px(7.)).rounded_full().bg(success))
@@ -994,7 +994,7 @@ impl SshPage {
             let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
             let light: Option<AnyElement> = match self.forward_light(forward) {
                 Light::Off => None,
-                Light::Connecting => Some(Spinner::new().xsmall().into_any_element()),
+                Light::Connecting => Some(fr_ui::marks::sticks(13.).into_any_element()),
                 Light::On => Some(
                     div()
                         .id(("host-forward-light", index))

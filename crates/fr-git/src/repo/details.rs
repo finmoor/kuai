@@ -269,7 +269,6 @@ impl RepoView {
             .map(|(at, row)| {
                 let id = row.id.clone();
                 card_row(("repo-details-session", at), None, cx)
-                    .child(fr_term::term_look::agent_icon(row, cx))
                     .child(
                         div()
                             .flex_1()
@@ -277,7 +276,7 @@ impl RepoView {
                             .truncate()
                             .child(fr_term::term_look::term_name(row, cx)),
                     )
-                    .child(fr_term::term_look::row_status(row, false, cx))
+                    .child(fr_term::term_look::row_cell(row, cx))
                     .on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(RepoEvent::Terminal(id.clone()))),
                     )

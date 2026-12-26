@@ -13,7 +13,6 @@ use fr_front::resume;
 use fr_front::talks::{
     Outside, PAGE, SHOWN, TalkCard, TalkFinder, TalkHit, TalkOpen, TalkPage, TalkProgram, opened,
 };
-use gpui_kit::component::spinner::Spinner;
 
 use super::archive::full_when;
 use super::*;
@@ -476,7 +475,7 @@ impl TermOverview {
                 self.talk_show.insert(term.clone(), true);
                 self.leave_split(cx);
                 self.unfold(&row.entry, cx);
-                self.click_term(row.slot(), false, window, cx);
+                self.click_term(row.slot(), window, cx);
             }
             TalkOpen::Run { task, id } => {
                 self.outside = None;
@@ -804,9 +803,7 @@ impl TermOverview {
                 true => row.py(px(48.)).text_size(ui::text_px(13.)),
                 false => row.pt(px(10.)).pb(px(4.)).text_size(ui::text_px(12.5)),
             }
-            .when(page.busy, |row| {
-                row.child(Spinner::new().xsmall().color(muted))
-            })
+            .when(page.busy, |row| row.child(fr_ui::marks::sticks(13.)))
             .child(page.end.clone())
         });
         // 画到列表末尾时看离视野底下多远：近了再要一些
@@ -900,7 +897,7 @@ impl TermOverview {
 
     /// 程序的图标。
     fn program_mark(icon: &str, size: f32, cx: &App) -> Icon {
-        let color = presets::color(icon, None, cx);
+        let color = presets::color(None, cx);
         presets::icon(icon)
             .size(px(size))
             .flex_none()

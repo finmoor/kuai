@@ -38,7 +38,6 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::{Popover, PopoverState};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Selectable, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -2412,7 +2411,7 @@ impl FilesView {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(Spinner::new().small())
+                .child(fr_ui::marks::sticks(15.))
                 .into_any_element(),
             Load::Ready if count == 0 => note(tr("此目录为空").into()).into_any_element(),
             _ => uniform_list(

@@ -8,13 +8,19 @@ use gpui_kit::*;
 use crate::ui;
 
 /// 一行的高度
-pub const ROW_HEIGHT: f32 = 34.;
+pub const ROW_HEIGHT: f32 = 32.;
 /// 分组那一行（仓库、主机）的高度
-pub const FOLDER_HEIGHT: f32 = 32.;
+pub const FOLDER_HEIGHT: f32 = 30.;
 /// 分组下面的行的缩进：图标和分组名对齐（左边 10、色块 16、间隔 10）
 pub const INDENT: f32 = 36.;
 /// 行的圆角
-pub const ROW_RADIUS: f32 = 9.;
+pub const ROW_RADIUS: f32 = 8.;
+/// 左栏里放行的一块两边留多少：右边多的是滚动条的位置
+pub const PAD_LEFT: f32 = 8.;
+pub const PAD_RIGHT: f32 = 11.;
+/// 一行里两边留多少
+pub const ROW_LEFT: f32 = 10.;
+pub const ROW_RIGHT: f32 = 6.;
 
 /// 一行的外壳：圆角，选中（`on`）、悬停的底色，`group` 给行尾悬停才出现的按钮用。高度是
 /// [`ROW_HEIGHT`]，左右留白、间隔由各行定。
@@ -35,12 +41,12 @@ pub fn row_shell(
         .h(px(ROW_HEIGHT))
         .rounded(px(ROW_RADIUS))
         .cursor_pointer()
-        .text_size(ui::text_px(14.))
+        .text_size(ui::text_px(13.5))
         .when(on, |el| el.bg(selected))
         .when(!on, |el| el.hover(|s| s.bg(hover)))
 }
 
-/// 左栏顶上的一行（「新建会话」「定时任务」）；`on` 是右边正显示着它。
+/// 左栏顶上的一行（「定时任务」「已归档」）；`on` 是右边正显示着它。
 pub fn nav_row(
     id: &'static str,
     icon: IconName,
@@ -59,16 +65,41 @@ pub fn nav_row(
         .id(id)
         .flex_none()
         .h(px(ROW_HEIGHT))
-        .px(px(10.))
+        .pl(px(ROW_LEFT))
+        .pr(px(ROW_RIGHT))
         .gap(px(10.))
         .rounded(px(ROW_RADIUS))
         .cursor_pointer()
-        .text_size(ui::text_px(14.))
+        .text_size(ui::text_px(13.5))
         .text_color(fg)
         .when(on, |row| row.bg(selected))
         .when(!on, |row| row.hover(|s| s.bg(hover)))
         .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
         .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
+/// 顶上一行右边的字（几条、几个失败）。
+pub fn nav_note(text: impl Into<SharedString>, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .text_size(ui::text_px(12.))
+        .text_color(color)
+        .child(text.into())
+}
+
+/// 列表的底边：最后几行渐渐隐去。放在列表外面那一层（要是 `relative` 的），`panel` 是左栏的底色。
+pub fn fade(panel: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(26.))
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(panel.opacity(0.), 0.),
+            linear_color_stop(panel, 1.),
+        ))
 }
 
 /// 行尾鼠标移上去才出现的小按钮。
@@ -89,5 +120,5 @@ pub fn row_button(id: impl Into<ElementId>, icon: IconName, cx: &App) -> Statefu
         .justify_center()
         .text_color(muted)
         .hover(|s| s.bg(hover).text_color(fg))
-        .child(Icon::new(icon).size(px(14.)))
+        .child(Icon::new(icon).size(px(15.)))
 }

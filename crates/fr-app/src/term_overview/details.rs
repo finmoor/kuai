@@ -562,7 +562,6 @@ impl TermOverview {
                 let (slot, on) = (row.slot(), looking(row));
                 list = list.child(
                     Self::session_row(("details-session", at), on, cx)
-                        .child(fr_term::term_look::agent_icon(row, cx))
                         .child(
                             div()
                                 .flex_1()
@@ -570,7 +569,7 @@ impl TermOverview {
                                 .truncate()
                                 .child(fr_term::term_look::term_name(row, cx)),
                         )
-                        .child(self.status_badge(row, cx).ml_auto())
+                        .child(fr_term::term_look::row_cell(row, cx))
                         .when(!on, |el| {
                             el.on_click(cx.listener(move |this, _, window, cx| {
                                 this.select_term(slot.clone(), window, cx);

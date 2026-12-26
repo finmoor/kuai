@@ -368,6 +368,12 @@ pub fn tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> 
     tracked(tip, cx)
 }
 
+/// 菜单里一行的提示：菜单开着时也弹。
+pub fn menu_tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
+    let tip = Tooltip::new(text.into()).build(window, cx);
+    tracked(tip, cx)
+}
+
 /// 带一个按钮的通知。文字和按钮一行放得下时并排；放不下时按钮换到下一行、靠右，文字占满整行。
 /// 组件自带的 `Notification::action` 总把按钮放在文字右边，文字那一栏只剩一百来宽，稍长的句子
 /// 会折成四五行。和 `action` 一样默认不自动消失，要自动消失的在后面接 `.autohide(true)`。
@@ -459,6 +465,18 @@ fn sized_button(button: Button, label: SharedString, height: f32, pad: f32, text
         .px(px(pad))
         .accessibility_label(label.clone())
         .child(div().text_size(text_px(text)).child(label))
+}
+
+/// 按钮的图标和字；忙着时图标换成筷子，点不动。`label` 空着是只有图标的。
+pub fn busy(button: Button, icon: IconName, label: &'static str, busy: bool) -> Button {
+    match (busy, label.is_empty()) {
+        (false, true) => button.icon(self::icon(icon)),
+        (false, false) => button.icon(self::icon(icon)).label(label),
+        (true, true) => (button.loading(true)).child(crate::marks::sticks(15.)),
+        (true, false) => (button.loading(true).accessibility_label(label))
+            .child(crate::marks::sticks(15.))
+            .child(label),
+    }
 }
 
 /// 顶栏上的图标按钮（第五版 `.ib`，28 见方）；`on` 是它管的东西开着。会话页、Git、文件三页的顶栏

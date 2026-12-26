@@ -857,6 +857,13 @@ impl RepoView {
         }
     }
 
+    /// 有没解决的冲突。
+    pub fn conflicted(&self) -> bool {
+        self.error.is_none()
+            && (self.status.iter().flat_map(|status| &status.entries))
+                .any(|entry| entry.unstaged == Some(fr_core::status::Kind::Conflicted))
+    }
+
     /// Ctrl+F：在正看着的东西里找，不为了找东西换到别的页面、别的视图。
     ///
     /// - 文件页：在打开着的文件里查找（编辑器自带的查找条）；没有打开文本文件时把焦点放到

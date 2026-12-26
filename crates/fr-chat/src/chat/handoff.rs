@@ -47,10 +47,7 @@ pub fn menu(menu: PopupMenu, choices: &[Choice], pick: Pick, cx: &App) -> PopupM
     let muted = cx.theme().muted_foreground;
     let mut menu = menu.min_w(px(280.)).label(tr("在新会话中继续"));
     for choice in choices {
-        let (icon, color) = (
-            choice.icon.clone(),
-            presets::color(&choice.icon, choice.hue, cx),
-        );
+        let (icon, color) = (choice.icon.clone(), presets::color(choice.hue, cx));
         let (name, used) = (choice.name.clone(), choice.used.clone());
         let (pick, id) = (pick.clone(), choice.id.clone());
         menu = menu.item(

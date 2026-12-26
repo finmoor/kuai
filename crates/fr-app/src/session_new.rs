@@ -1078,7 +1078,7 @@ impl NewSession {
                     .children(picker::tier_mark(&tier, cx))
             }
             (Some(preset), false) => {
-                let color = presets::color(&preset.icon, preset.hue, cx);
+                let color = presets::color(preset.hue, cx);
                 h_flex()
                     .min_w_0()
                     .gap(px(7.))
@@ -1570,7 +1570,7 @@ fn pick3(
         .max_h(px(360.))
         .overflow_y_scroll();
     for (index, preset) in list.iter().enumerate() {
-        let color = presets::color(&preset.icon, preset.hue, cx);
+        let color = presets::color(preset.hue, cx);
         let chats = preset.chat_program(&host).is_some();
         let on = now.as_ref() == Some(&preset.id);
         // 选着运行环境：命令放不进去的不能选
