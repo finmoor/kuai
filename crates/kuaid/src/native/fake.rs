@@ -967,7 +967,8 @@ impl Fake {
                     None => {}
                 },
                 ('\r', _) => {
-                    let said = self.draft.join("\n");
+                    // 真的也去掉末尾的空白
+                    let said = self.draft.join("\n").trim_end().to_string();
                     self.draft.clear();
                     self.blurred = said.trim() == "/blur";
                     if self.blurred {

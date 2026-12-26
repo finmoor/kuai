@@ -888,7 +888,8 @@ mod tests {
         let bin = Bin::new(
             "gh",
             "@echo off\r\necho x>>\"%~dp0count\"\r\necho gho_%~4\r\n",
-            "echo x >> \"$(dirname \"$0\")/count\"; echo \"gho_$4\"",
+            // `PATH` 里只有这个目录：不用别的命令
+            "echo x >> \"${0%/*}/count\"; echo \"gho_$4\"",
         );
         let server =
             Server::new(|_| say(200, json!({ "data": { "viewer": { "login": "dev-a" } } })));

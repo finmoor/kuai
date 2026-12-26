@@ -325,7 +325,7 @@ mod tests {
         let dir = stand_in(
             "slow",
             "@echo off\r\n%SystemRoot%\\System32\\ping.exe -n 30 127.0.0.1 >nul\r\n",
-            "sleep 30",
+            "/bin/sleep 30",
         );
         let path = at(&dir);
         let env = [("PATH", path.as_str())];
