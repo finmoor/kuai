@@ -13,11 +13,11 @@
 ### 插件
 
 - 新增插件库：在「管理此主机 › 插件」中按种类、名称查找插件，查看介绍和更新记录，直接安装、更新
-- 官方插件源已内置，含 Docker、GitHub、GitLab、KeePassXC、1Password、Tailscale、VNC 等 35 个插件；任何 git 仓库都可添加为插件源
+- 官方插件源已内置，含 Docker、KeePassXC、1Password、Tailscale、VNC、FTP、SQLite 等插件；任何 git 仓库都可添加为插件源
 - 插件可提供标题栏的页面、会话详情的面板、各处菜单和「/」中的命令、可单击的链接、「@」候选、文件预览、通知渠道等；开发文档见 `plugins/README.md`，开发包采用 MIT 许可
 - 启用插件前写明它会连接、运行、读写什么；运行中可询问、显示进度、取消；每个插件可查看日志
-- 插件 `antigravity-agent`、`codebuddy-agent`、`pi-agent`：在对话中使用 Antigravity CLI、CodeBuddy Code、pi
-- 常用的插件改为内置，不需要安装、不需要 Node.js，可停用：GitHub、GitLab、复制网页链接、识别工单号和提交号、`@` 引用提交和分支、提交并创建合并请求、提示词、压缩包、Jupyter 笔记本、Antigravity 对话、WSL 主机
+- 对话中可使用 Antigravity CLI，以及 CodeBuddy Code、pi（插件 `codebuddy-agent`、`pi-agent`）
+- 常用的功能以内置插件提供，不需要安装，可停用：GitHub、GitLab、复制网页链接、识别工单号和提交号、`@` 引用提交和分支、提交并创建合并请求、提示词、压缩包、Jupyter 笔记本、Antigravity 对话、WSL 主机
 - 插件 `http-api`：以本机 HTTP 接口提供各会话的状态，供灯、按键、脚本对接
 - 插件开发：读取画面时可带行首颜色，可写几个打断用的键；读取对话记录时可报告排队的消息、给出英文提示
 
@@ -50,7 +50,7 @@
 
 - 「管理此主机」新增「概览」：系统、CPU、内存、磁盘、网络、显卡、进程；左栏底部常驻占用，单击查看各台主机
 - 「SSH」页改名「远程」：安装插件后可连接 Telnet、FTP、VNC、Docker 容器，自动列出 Tailscale 中的主机
-- 主机可以是 Docker 容器、WSL 发行版（插件 `docker-reach`、`wsl-reach`），不需要 SSH 服务
+- 主机可以是 WSL 发行版、Docker 容器（插件 `docker-reach`），不需要 SSH 服务
 - 密码、私钥口令可取自 KeePassXC、1Password（插件 `keepassxc`、`onepassword`），不保存在 Kuai 中
 - 保存的密码、私钥口令可在界面中显示、复制：「远程」页的详情和编辑、「管理此主机 › 连接」
 - 「管理此主机」新增「通知」：经 Webhook（Slack、飞书、企业微信、钉钉）、Telegram 发送，Kuai 未打开时也发送
@@ -65,17 +65,17 @@
 
 ### Git 和文件
 
-- Git 页显示分支、提交的合并请求和检查，可创建合并请求（插件 `github`、`gitlab`）；「设置」中的托管平台移至「管理此主机」
+- Git 页显示分支、提交的合并请求和检查，可创建合并请求（GitHub、GitLab）；「设置」中的托管平台移至「管理此主机」
 - 提交框可自动写提交说明，使用 Claude Code、Codex 或 OpenCode
 - 「复制网页链接」按「管理此主机 › 托管平台」中指定的平台生成
 - 从未创建分支的提交上切走、强制删除分支前，列出会丢失的提交
-- 文件页：压缩包可作为文件夹展开；可预览网页文件、Word、Excel、PowerPoint，以及 CSV、Jupyter 笔记本、SQLite（插件）；无法预览时注明原因
+- 文件页：压缩包可作为文件夹展开；可预览网页文件、Word、Excel、PowerPoint、CSV、Jupyter 笔记本，以及 SQLite（插件 `sqlite`）；无法预览时注明原因
 - 查看改动时，表格逐格对比，Word、笔记本对比转换后的文字
 - 会话中单击仓库外的文件、目录，在文件页打开
 
 ### 定时任务
 
-- 可运行命令、检查网址；运行前后可添加步骤，如新建工作树、提交并创建合并请求（插件 `git-publish`）
+- 可运行命令、检查网址；运行前后可添加步骤，如新建工作树、提交并创建合并请求
 - 可设置自动回答、等待回答的时限、额度用完时的处理、失败后重试
 - 可添加触发器，如文件改动、收到 HTTP 请求（插件 `http-trigger`）时运行
 - 一次运行列出各步的结果和输出，可取消；结束后可查看、查找、导出整段对话
