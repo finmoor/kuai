@@ -31,6 +31,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -217,12 +218,14 @@ private fun FieldBox(
     content: @Composable () -> Unit,
 ) {
     val p = kuai
+    var writing by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 14.dp)) {
         FieldName(if (cell.required) cell.label + " *" else cell.label)
         Box(
             Modifier
                 .fillMaxWidth()
-                .field()
+                .onFocusChanged { writing = it.hasFocus }
+                .field(writing && error == null)
                 .then(if (error != null) Modifier.border(1.5.dp, p.bad, RoundedCornerShape(17.dp)) else Modifier),
         ) { content() }
         if (error != null) FieldError(error)

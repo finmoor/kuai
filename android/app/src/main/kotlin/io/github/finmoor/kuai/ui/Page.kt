@@ -1,6 +1,9 @@
 package io.github.finmoor.kuai.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,10 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -46,6 +53,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 
 // 一页的骨架：顶栏和底部的控件浮在内容上面，内容滑到它们下面时渐隐。首页的顶栏、底部的标签也在这里。
 
@@ -120,6 +128,44 @@ internal fun PaddingValues.wideIn(width: Dp, extra: Dp = 0.dp): PaddingValues {
 @Composable
 internal fun Below(pad: PaddingValues, content: @Composable ColumnScope.() -> Unit) =
     Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding()), content = content)
+
+/** 一页表单：内容从顶栏下面滚过；正填的那一格滚到看得见的地方，输入法弹出来也跟着。底下到浮着的按钮为止，不从它们后面过：
+ * 滚动区跟着输入法变矮，才知道要滚。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun FormBody(pad: PaddingValues, content: @Composable ColumnScope.() -> Unit) {
+    val top = pad.calculateTopPadding()
+    val under = OVER_FOOT + 4.dp
+    val spec = with(LocalDensity.current) { InView(top.toPx(), under.toPx()) }
+    CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(bottom = (pad.calculateBottomPadding() - under).coerceAtLeast(0.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(top = top, bottom = under)
+                .wide()
+                .padding(horizontal = EDGE),
+            content = content,
+        )
+    }
+}
+
+/** 滚到看得见的地方：上面 `top`、下面 `bottom` 这么高的算看不见。 */
+@OptIn(ExperimentalFoundationApi::class)
+private data class InView(val top: Float, val bottom: Float) : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        val above = offset - top
+        val below = offset + size - (containerSize - bottom)
+        return when {
+            above >= 0 && below <= 0 -> 0f
+            // 比看得见的还高：不动
+            above < 0 && below > 0 -> 0f
+            abs(above) < abs(below) -> above
+            else -> below
+        }
+    }
+}
 
 /** 底部正中浮着的一块（两面切换）。 */
 @Composable

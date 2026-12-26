@@ -31,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -63,11 +64,6 @@ import kotlinx.coroutines.launch
 
 /** 首页的几个标签。 */
 enum class HomeTab { SESSIONS, TASKS, REMOTE, PLUGINS }
-
-/** 分组颜色（`#rrggbb`），没设的为空。 */
-private fun groupColor(hex: String): Color? = runCatching {
-    if (hex.length == 7 && hex.startsWith("#")) Color(("ff" + hex.substring(1)).toLong(16)) else null
-}.getOrNull()
 
 /** 搜索框里像是要直接连的：`用户@地址`、带点的地址，或者 IPv6。 */
 internal fun looksLikeAddress(text: String): Boolean {
@@ -103,8 +99,8 @@ internal fun SshHome(
         }
     }
     when {
-        page == null -> Box(Modifier.fillMaxWidth().padding(pad).padding(top = 64.dp), contentAlignment = Alignment.Center) { Sticks(34.dp) }
-        page.groups.isEmpty() && page.open.isEmpty() && query.isBlank() -> Column(Modifier.padding(pad)) {
+        page == null -> Below(pad) { Waiting(stringResource(R.string.reading)) }
+        page.groups.isEmpty() && page.open.isEmpty() && query.isBlank() -> Below(pad) {
             Empty(R.drawable.ic_server, stringResource(R.string.no_hosts), body = stringResource(R.string.remote_saved_on, host.name))
         }
         else -> SshList(core, host.id, page, query.trim(), state, pad, opening, error, onOpen, ::open, { info = it }) { onAdd(query.trim()) }
@@ -155,10 +151,15 @@ private fun SshList(
     val groups = page.groups.map { g -> g.copy(hosts = g.hosts.filter { it.hit() }) }.filter { it.hosts.isNotEmpty() || (q.isEmpty() && it.source != null) }
     // 输入的就是某台主机的地址：不再提示「连接 …」
     val known = page.groups.any { g -> g.hosts.any { it.address.equals(typed, true) || it.name.equals(query, true) } }
+    // 原来停在最上面的，多出「已打开」时仍在最上面
+    LaunchedEffect(terms.isEmpty()) {
+        if (terms.isEmpty()) return@LaunchedEffect
+        withFrameNanos {}
+        if (state.firstVisibleItemIndex == 1 && state.firstVisibleItemScrollOffset == 0) state.scrollToItem(0)
+    }
     // 横屏时内容限宽居中，滑动仍是整个宽度
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val side = sideOf(maxWidth)
-        LazyColumn(Modifier.fillMaxSize(), state, PaddingValues(side, pad.calculateTopPadding(), side, pad.calculateBottomPadding())) {
+        LazyColumn(Modifier.fillMaxSize(), state, pad.wideIn(maxWidth)) {
             if (!error.isNullOrEmpty()) item { ErrorLine(error) }
             if (looksLikeAddress(query) && !known) {
                 item { RowItem(stringResource(R.string.connect_to, typed), icon = R.drawable.ic_plus, onClick = onQuick) }
@@ -166,7 +167,7 @@ private fun SshList(
             if (terms.isNotEmpty()) {
                 item(key = "open") {
                     Column {
-                        SectionLabel(stringResource(R.string.open_terms), first = true)
+                        SectionLabel(stringResource(R.string.open_terms), terms.size.toString(), first = true)
                         terms.forEach { row -> TermLine(row) { onView(row.host, row.id) } }
                     }
                 }
@@ -178,10 +179,7 @@ private fun SshList(
                     when {
                         source != null -> SourceHead(core, host, source, first)
                         // 只有未分组的主机时没有名称
-                        group.name.isNotEmpty() -> {
-                            val color = groupColor(group.color)
-                            SectionLabel(group.name, first = first, trail = color?.let { { Dot(it, size = 8.dp) } })
-                        }
+                        group.name.isNotEmpty() -> SectionLabel(group.name, group.hosts.size.toString(), first = first)
                     }
                     group.hosts.forEach { row ->
                         // 缺插件的、手机上打不开的：点了看为什么

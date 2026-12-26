@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,7 +34,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -109,7 +107,6 @@ internal fun RemoteHostSheet(
     onEdit: () -> Unit,
     onOpen: () -> Unit,
 ) {
-    val p = kuai
     var detail by remember { mutableStateOf<SshHostDetail?>(null) }
     var lack by remember { mutableStateOf<RemoteLack?>(null) }
     var whole by remember { mutableStateOf(false) }
@@ -143,12 +140,17 @@ internal fun RemoteHostSheet(
         val way = d.way
         val web = way.views.firstOrNull()?.id == "web"
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            val fix = lack
+            val open = Modifier.padding(start = EDGE, end = EDGE, bottom = 12.dp)
+            when {
+                way.views.isNotEmpty() -> Btn(stringResource(if (web) R.string.open else R.string.open_terminal), open, Kind.MAIN, wide = true, onClick = onOpen)
+                fix != null && fix.action.isNotEmpty() -> Btn(fix.button, open, Kind.MAIN, wide = true, busy = mending && fix.action == "enable") { mending = true }
+            }
+            val why = way.refuse.ifEmpty { lack?.text.orEmpty() }
+            if (why.isNotEmpty()) Lead(why)
+            ErrorLine(error)
             if (way.missing.isEmpty() && way.refuse.isEmpty()) {
-                if (d.live > 0u) {
-                    Field(stringResource(R.string.status), stringResource(R.string.host_connected))
-                } else {
-                    Field(stringResource(R.string.status), d.state)
-                }
+                Field(stringResource(R.string.status), if (d.live > 0u) stringResource(R.string.host_connected) else d.state)
             }
             d.rows.forEach { row ->
                 val field = row.secret
@@ -163,28 +165,12 @@ internal fun RemoteHostSheet(
                 SectionLabel(stringResource(R.string.load), info?.brief ?: "")
                 LoadCard(load) { whole = true }
             }
-            val why = way.refuse.ifEmpty { lack?.text.orEmpty() }
-            if (why.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Ico(R.drawable.ic_info, p.mute, size = 17.dp, modifier = Modifier.padding(top = 3.dp))
-                    Text(why, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp)
-                }
-            }
-            ErrorLine(error)
-        }
-        Btns {
             if (d.source.isNotEmpty()) {
-                Btn(stringResource(R.string.keep_host_ellipsis), Modifier.weight(1f)) { keeping = true }
+                MenuSep()
+                MenuRow(R.drawable.ic_plus, stringResource(R.string.keep_host_ellipsis)) { keeping = true }
             } else if (way.missing.isEmpty()) {
-                Btn(stringResource(R.string.edit_ellipsis), Modifier.weight(1f), onClick = onEdit)
-            }
-            val fix = lack
-            when {
-                way.views.isNotEmpty() -> Btn(stringResource(if (web) R.string.open else R.string.open_terminal), Modifier.weight(1f), Kind.MAIN, onClick = onOpen)
-                fix != null && fix.action.isNotEmpty() -> Btn(fix.button, Modifier.weight(1f), Kind.MAIN, busy = mending && fix.action == "enable") { mending = true }
+                MenuSep()
+                MenuRow(R.drawable.ic_pen, stringResource(R.string.edit_ellipsis), onClick = onEdit)
             }
         }
     }
@@ -276,7 +262,6 @@ private fun KeepSheet(core: Core, host: String, from: SshHostDetail, groups: Lis
 /** 自动列出的一段的标题：什么时候更新的、立即更新、来源设置；上次没更新成的下面写原因。 */
 @Composable
 internal fun SourceHead(core: Core, host: String, source: RemoteSource, first: Boolean) {
-    val p = kuai
     val scope = rememberCoroutineScope()
     var view by remember(source.id) { mutableStateOf<SourceView?>(null) }
     var busy by remember(source.id) { mutableStateOf(false) }
@@ -308,18 +293,7 @@ internal fun SourceHead(core: Core, host: String, source: RemoteSource, first: B
     }
     val trouble = error ?: view?.trouble.orEmpty()
     if (trouble.isNotEmpty() && !now) {
-        Row(
-            Modifier
-                .padding(horizontal = 20.dp, vertical = 6.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(well)
-                .padding(start = 18.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Ico(R.drawable.ic_triangle_alert, p.wait, size = 17.dp)
-            Text(trouble, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+        RowItem(trouble, lines = 4, size = 15.sp, lead = { Ico(R.drawable.ic_triangle_alert, kuai.wait, 18.dp) }) {
             TextLink(stringResource(R.string.retry), onClick = ::refresh)
         }
     }

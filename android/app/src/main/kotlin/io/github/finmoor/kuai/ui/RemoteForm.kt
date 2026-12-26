@@ -1,7 +1,6 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,19 +9,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,7 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -338,26 +328,51 @@ internal fun RemoteFormScreen(
         }
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(p.bg)
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-    ) {
-        // 横屏打着字：只留正填的那一格
-        val tight = headerHidden()
-        if (!tight) {
-            TopBar(stringResource(if (at.isEmpty()) R.string.add_host else R.string.edit_host), onClose, close = true)
-            Strip(R.drawable.ic_server, stringResource(R.string.remote_saved_on, host.name))
-        }
-        if (!ready) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                if (error == null) Box(Modifier.padding(top = 64.dp)) { Sticks(34.dp) } else ErrorLine(error)
+    Page(
+        head = { TopBar(stringResource(if (at.isEmpty()) R.string.add_host else R.string.edit_host), onClose, close = true) },
+        foot = if (!ready) null else ({
+            FootColumn {
+                // 结果写在按钮上面：表单比屏幕长，写在里面看不到
+                val said = error ?: tested?.let { listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · ") }
+                if (!said.isNullOrEmpty()) {
+                    val color = if (error != null) kuai.bad else kuai.mute
+                    Text(said, color = color, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
+                }
+                // 横屏打着字：只留正填的那一格
+                if (headerHidden()) return@FootColumn
+                val filled = way.isNotEmpty() || carry.address.isNotBlank()
+                val dirty = at.isNotEmpty() && changed()
+                Actions(
+                    listOfNotNull(
+                        if (doing == Doing.ADD) {
+                            { Btn(stringResource(R.string.cancel), wide = true, onClick = ::quit) }
+                        } else if (way.isNotEmpty()) {
+                            { Btn(stringResource(R.string.test_connection), wide = true, busy = doing == Doing.TEST, onClick = ::test) }
+                        } else {
+                            null
+                        },
+                        if (at.isEmpty() && failed && doing != Doing.ADD) {
+                            { Btn(stringResource(R.string.save_anyway), wide = true, busy = doing == Doing.KEEP) { save(Doing.KEEP) } }
+                        } else {
+                            null
+                        },
+                    ),
+                ) {
+                    if (at.isEmpty()) {
+                        Btn(stringResource(if (failed) R.string.reconnect else R.string.connect), kind = Kind.MAIN, wide = true, enabled = filled, busy = doing == Doing.ADD, onClick = ::add)
+                    } else {
+                        Btn(stringResource(R.string.save), kind = Kind.MAIN, wide = true, enabled = dirty, busy = doing == Doing.SAVE) { save(Doing.SAVE) }
+                    }
+                }
             }
-            return@Column
+        }),
+    ) { pad ->
+        if (!ready) {
+            Below(pad) { if (error == null) Waiting(stringResource(R.string.reading)) else ErrorLine(error) }
+            return@Page
         }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = EDGE)) {
+        FormBody(pad) {
+            Text(stringResource(R.string.remote_saved_on, host.name), color = kuai.mute, fontSize = 14.5.sp, lineHeight = 23.sp)
             if (at.isEmpty() && ways.size > 1) {
                 Ways(ways, way) { next ->
                     quit()
@@ -472,43 +487,6 @@ internal fun RemoteFormScreen(
                 }
             }
             FormField(stringResource(R.string.note), carry.note, { carry = carry.copy(note = it) }, mono = false)
-            Spacer(Modifier.height(16.dp))
-        }
-        // 结果写在按钮上面：表单比屏幕长，写在里面看不到
-        ErrorLine(error)
-        tested?.let {
-            Text(
-                listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · "),
-                color = p.mute,
-                fontSize = 14.sp,
-                lineHeight = 21.sp,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 6.dp),
-            )
-        }
-        if (tight) return@Column
-        val filled = way.isNotEmpty() || carry.address.isNotBlank()
-        val dirty = at.isNotEmpty() && changed()
-        Actions(
-            listOfNotNull(
-                if (doing == Doing.ADD) {
-                    { Btn(stringResource(R.string.cancel), wide = true, onClick = ::quit) }
-                } else if (way.isNotEmpty()) {
-                    { Btn(stringResource(R.string.test_connection), wide = true, busy = doing == Doing.TEST, onClick = ::test) }
-                } else {
-                    null
-                },
-                if (at.isEmpty() && failed && doing != Doing.ADD) {
-                    { Btn(stringResource(R.string.save_anyway), wide = true, busy = doing == Doing.KEEP) { save(Doing.KEEP) } }
-                } else {
-                    null
-                },
-            ),
-        ) {
-            if (at.isEmpty()) {
-                Btn(stringResource(if (failed) R.string.reconnect else R.string.connect), kind = Kind.MAIN, wide = true, enabled = filled, busy = doing == Doing.ADD, onClick = ::add)
-            } else {
-                Btn(stringResource(R.string.save), kind = Kind.MAIN, wide = true, enabled = dirty, busy = doing == Doing.SAVE) { save(Doing.SAVE) }
-            }
         }
     }
 }
@@ -534,7 +512,7 @@ private fun Actions(others: List<@Composable () -> Unit>, main: @Composable () -
     val line: @Composable (List<@Composable () -> Unit>) -> Unit = { buttons ->
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { buttons.forEach { Box(Modifier.weight(1f)) { it() } } }
     }
-    Column(Modifier.wide().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val fits = others.size < 2 && LocalDensity.current.fontScale <= 1.3f
         if (fits || isLandscape() || WindowInsets.isImeVisible) {
             line(others + main)
