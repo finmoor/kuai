@@ -1,5 +1,8 @@
 //! 会话从休眠恢复：连上对话之前接着显示原来那份对话，不先露出终端、空白的页面。
 
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+
 use super::*;
 use crate::testkit::{dump, settled, until};
 
@@ -48,7 +51,18 @@ async fn 休眠的会话点继续_到连上对话为止一直看得到对话(
         said(window) && ws.read(cx).shown_covers(cx) == [true]
     })
     .await;
+    // 右下角的提示让到横幅上面，不盖住「继续」
+    in_window(cx, handle, |window, cx| {
+        let note = Notification::info("kuai-woken-note").autohide(false);
+        window.push_notification(note, cx);
+    });
+    until(cx, handle, "提示画好了", settled("notification")).await;
     until(cx, handle, "「继续」", settled("asleep-continue")).await;
+    in_window(cx, handle, |window, _| {
+        let (note, button) = (window.find("notification"), window.find("asleep-continue"));
+        let (note, button) = (note.bounds(), button.bounds());
+        assert!(!note.intersects(&button), "{note:?} 盖住 {button:?}");
+    });
     in_window(cx, handle, |window, cx| window.click("asleep-continue", cx));
     let mut frames = 0;
     loop {

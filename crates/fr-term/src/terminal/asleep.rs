@@ -132,7 +132,7 @@ impl TerminalView {
         if self.banner_outside {
             return None;
         }
-        Some(self.sleep_banner(&slept, cx))
+        Some(floored(self.sleep_banner(&slept, cx)))
     }
 
     /// 它的运行环境不在了（插件停用、没装）：接不回去，写缺什么、怎么办。
@@ -289,9 +289,16 @@ pub fn waking_banner(cx: &App) -> AnyElement {
 
 /// 横幅排在画面下面，和对话页的输入框一样宽。
 fn below(banner: impl IntoElement) -> AnyElement {
-    let column = div().w_full().max_w(px(760.)).child(banner);
+    let column = div().w_full().max_w(px(760.)).child(floored(banner));
     let row = h_flex().flex_none().justify_center().px(px(12.)).pt(px(4.));
     row.child(column).into_any_element()
+}
+
+/// 右下角的提示让到横幅上面，不盖住「继续」「重试」。
+fn floored(banner: impl IntoElement) -> AnyElement {
+    let floor = fr_ui::plugin_work::floor();
+    let cell = div().relative().flex_none().child(floor).child(banner);
+    cell.into_any_element()
 }
 
 /// 休眠的时刻写成「12-10 15:23」（和归档的横幅一样）。

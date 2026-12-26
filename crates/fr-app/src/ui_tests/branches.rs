@@ -33,21 +33,32 @@ async fn open(
     (handle, ws)
 }
 
-/// 在左栏里的分支 `branch` 的右键菜单里点 `what`。
+/// 在左栏里的分支 `branch` 的右键菜单里点 `what`。菜单照打开那时列：刚在外面切换、提交的界面还没看到，没有
+/// 这一条，关掉再打开。
 async fn on_branch(cx: &mut TestAppContext, handle: AnyWindowHandle, branch: &str, what: &str) {
-    until(cx, handle, "左栏里的分支", |window, _| {
-        find_label(window, branch).is_some()
-    })
-    .await;
-    in_window(cx, handle, |window, cx| {
-        let at = find_label(window, branch).unwrap();
-        press(window, at, MouseButton::Right, cx);
-    });
-    until(cx, handle, "分支的菜单", |window, _| {
-        find_label(window, what).is_some()
-    })
-    .await;
-    in_window(cx, handle, |window, cx| click_label(window, what, cx));
+    let since = std::time::Instant::now();
+    loop {
+        until(cx, handle, "左栏里的分支", |window, _| {
+            find_label(window, branch).is_some()
+        })
+        .await;
+        in_window(cx, handle, |window, cx| {
+            let at = find_label(window, branch).unwrap();
+            press(window, at, MouseButton::Right, cx);
+        });
+        for _ in 0..20 {
+            let found = in_window(cx, handle, |window, cx| {
+                window.render_frame(cx);
+                find_label(window, what).is_some()
+            });
+            if found {
+                return in_window(cx, handle, |window, cx| click_label(window, what, cx));
+            }
+            cx.executor().timer(Duration::from_millis(50)).await;
+        }
+        assert!(since.elapsed() < WAIT, "{branch} 的菜单里没有「{what}」");
+        in_window(cx, handle, |window, cx| window.press("escape", cx));
+    }
 }
 
 /// 等确认框列出 `line`，点里面的按钮 `button`，等它收起。
