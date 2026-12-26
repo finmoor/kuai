@@ -488,7 +488,11 @@ impl AppState {
                     this.learn_machine(LOCAL, &conn.hello.machine, cx);
                     this.machine_connected(LOCAL, conn, cx)
                 }
-                Err(_) => this.local_unavailable(cx),
+                Err(_) => {
+                    this.local_unavailable(cx);
+                    // 多半是常驻进程正在换新版：不等人点「重试」，过一会儿自己再连
+                    this.schedule_reconnect(LOCAL, cx);
+                }
             })
             .ok();
         })
