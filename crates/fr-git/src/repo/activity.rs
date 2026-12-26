@@ -288,15 +288,7 @@ impl Render for ActivityPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_height = (window.viewport_size().height - px(260.)).clamp(px(160.), px(520.));
         let theme = cx.theme();
-        let (muted, hover, border, success, danger, warning, panel) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.border,
-            theme.success,
-            theme.danger,
-            theme.warning,
-            theme.muted,
-        );
+        let (muted, hover, danger) = (theme.muted_foreground, theme.list_hover, theme.danger);
         let entries: Vec<Entry> = self
             .repo
             .upgrade()
@@ -319,13 +311,13 @@ impl Render for ActivityPanel {
                 let glyph = match entry.outcome {
                     Outcome::Running => fr_ui::marks::sticks(14.).into_any_element(),
                     Outcome::Done => ui::icon(IconName::CircleCheck)
-                        .text_color(success)
+                        .text_color(muted)
                         .into_any_element(),
                     Outcome::Failed => ui::icon(IconName::CircleX)
                         .text_color(danger)
                         .into_any_element(),
                     Outcome::Cancelled => ui::icon(IconName::CircleSlash)
-                        .text_color(warning)
+                        .text_color(muted)
                         .into_any_element(),
                 };
                 let state: SharedString = match (entry.outcome, entry.elapsed) {
@@ -402,8 +394,8 @@ impl Render for ActivityPanel {
                         .mb_1()
                         .p_2()
                         .gap_2()
-                        .rounded(px(ui::RADIUS))
-                        .bg(panel)
+                        .rounded(px(10.))
+                        .bg(hover)
                         .font_family(fr_ui::fonts::mono())
                         .text_xs()
                         .child(div().whitespace_normal().child(entry.command.clone()))
@@ -422,6 +414,7 @@ impl Render for ActivityPanel {
                         .child(
                             h_flex().child(
                                 Button::new(("activity-copy", id as usize))
+                                    .secondary()
                                     .xsmall()
                                     .label(tr("复制命令和输出"))
                                     .on_click(move |_, _, cx| {
@@ -448,8 +441,6 @@ impl Render for ActivityPanel {
                 h_flex()
                     .pt_2()
                     .gap_2()
-                    .border_t_1()
-                    .border_color(border)
                     .child(
                         div()
                             .flex_1()

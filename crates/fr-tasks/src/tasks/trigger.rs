@@ -9,7 +9,7 @@ use fr_core::protocol::CAP_NOTIFY;
 use fr_core::tasks::{On, Triggers};
 use fr_ui::app_state::AppState;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm, Source};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, v_flex};
 use gpui_kit::prelude::*;
@@ -179,6 +179,7 @@ impl Render for TriggerField {
         let this = cx.entity().downgrade();
         let now = self.key.clone();
         let button = Button::new("task-trigger")
+            .secondary()
             .small()
             .flex_shrink(1.)
             .min_w_0()

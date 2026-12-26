@@ -164,7 +164,7 @@ impl ProgramsPage {
             .child(
                 Button::new(id)
                     .small()
-                    .outline()
+                    .secondary()
                     .label(choice.label().to_string())
                     .dropdown_caret(true)
                     .disabled(busy)
@@ -307,7 +307,7 @@ impl ProgramsPage {
                 actions = actions.child(
                     Button::new(("program-install", index))
                         .small()
-                        .outline()
+                        .secondary()
                         .icon(ui::icon(IconName::Download))
                         .label(tr("安装"))
                         .tooltip(command.clone())
@@ -342,7 +342,7 @@ impl ProgramsPage {
                 actions = actions.child(
                     Button::new(("program-login", index))
                         .small()
-                        .outline()
+                        .secondary()
                         .label(tr("登录…"))
                         .tooltip(command.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -456,7 +456,7 @@ impl ProgramsPage {
             actions = actions.child(
                 Button::new(("home-login", id))
                     .small()
-                    .outline()
+                    .secondary()
                     .label(tr("登录…"))
                     .tooltip(command.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {

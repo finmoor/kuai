@@ -1187,6 +1187,7 @@ impl SshPage {
             let parent = id.clone();
             row = row.child(
                 Button::new("ssh-list-sub")
+                    .secondary()
                     .small()
                     .icon(ui::icon(IconName::FolderPlus))
                     .label(tr("新建子分组"))
@@ -1197,6 +1198,7 @@ impl SshPage {
             let edit = id.clone();
             row = row.child(
                 Button::new("ssh-list-edit")
+                    .secondary()
                     .small()
                     .icon(ui::icon(IconName::Pencil))
                     .label(tr("编辑分组"))
@@ -1289,6 +1291,7 @@ impl SshPage {
         };
         let go = go_text.map(|text| {
             Button::new(("ssh-card-go", index))
+                .secondary()
                 .small()
                 .label(text)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1998,7 +2001,7 @@ impl SshPage {
         let foot = v_flex()
             .children(go_text.map(|text| {
                 let id = id.clone();
-                wide(Button::new("ssh-detail-go"))
+                wide(Button::new("ssh-detail-go").secondary())
                     .primary()
                     .label(text)
                     .on_click(
@@ -2008,7 +2011,7 @@ impl SshPage {
             .when(lack.is_none() && source.is_none(), |foot| {
                 let id = id.clone();
                 foot.child(
-                    wide(Button::new("ssh-detail-edit"))
+                    wide(Button::new("ssh-detail-edit").secondary())
                         .label(tr("编辑…"))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.edit_host(&id, window, cx)),
@@ -2018,7 +2021,7 @@ impl SshPage {
             .when(source.is_some(), |foot| {
                 let id = id.clone();
                 foot.child(
-                    wide(Button::new("ssh-detail-keep"))
+                    wide(Button::new("ssh-detail-keep").secondary())
                         .label(tr("另存为我的主机…"))
                         .on_click(
                             cx.listener(move |this, _, window, cx| this.keep_as(&id, window, cx)),
@@ -2171,7 +2174,7 @@ impl SshPage {
                 .collect();
             let (this, now) = (cx.entity().downgrade(), form.parent.clone());
             let button = Button::new("ssh-group-parent")
-                .outline()
+                .secondary()
                 .w_full()
                 .child(h_flex().min_w_0().child(div().truncate().child(shown)))
                 .dropdown_caret(true)
@@ -2237,7 +2240,7 @@ impl SshPage {
         };
         let (this, jump_now) = (cx.entity().downgrade(), form.jump.clone());
         let jump = Button::new("ssh-group-jump")
-            .outline()
+            .secondary()
             .w_full()
             .child(h_flex().min_w_0().child(div().truncate().child(chosen)))
             .dropdown_caret(true)
@@ -2406,6 +2409,7 @@ impl SshPage {
                     .gap(px(8.))
                     .child(
                         Button::new("ssh-group-cancel")
+                            .secondary()
                             .flex_1()
                             .label(tr("取消"))
                             .on_click(cx.listener(|this, _, _, cx| {

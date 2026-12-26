@@ -2008,6 +2008,7 @@ impl SshPage {
                     .children(graph)
                     .child(
                         Button::new("ssh-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.cancel_term(&cancel, window, cx)
@@ -2046,11 +2047,14 @@ impl SshPage {
                                     })),
                             )
                             .when(editable, |row| {
-                                row.child(Button::new("ssh-edit").label(tr("编辑…")).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.edit_host(&edit, window, cx)
-                                    }),
-                                ))
+                                row.child(
+                                    Button::new("ssh-edit")
+                                        .secondary()
+                                        .label(tr("编辑…"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_host(&edit, window, cx)
+                                        })),
+                                )
                             }),
                     );
                 Some(cover(inner, cx))
@@ -2078,25 +2082,35 @@ impl SshPage {
                 };
                 let (again, end, home) = (slot.clone(), slot.clone(), self.home.clone());
                 let first = match lack {
-                    None => Some(Button::new("ssh-reconnect").label(tr("重新连接")).on_click(
-                        cx.listener(move |this, _, window, cx| match offline {
-                            true => {
-                                (this.app).update(cx, |app, cx| drop(app.ssh_connect(&home, cx)))
-                            }
-                            false => this.reconnect(&again, window, cx),
-                        }),
-                    )),
+                    None => Some(
+                        Button::new("ssh-reconnect")
+                            .secondary()
+                            .label(tr("重新连接"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                match offline {
+                                    true => (this.app)
+                                        .update(cx, |app, cx| drop(app.ssh_connect(&home, cx))),
+                                    false => this.reconnect(&again, window, cx),
+                                }
+                            })),
+                    ),
                     Some(lack) if lack.action.is_empty() => None,
                     Some(lack) => {
                         let way = host.way.clone();
-                        Some(Button::new("ssh-lack-mend").label(lack.button).on_click(
-                            cx.listener(move |this, _, window, cx| this.mend(&way, window, cx)),
-                        ))
+                        Some(
+                            Button::new("ssh-lack-mend")
+                                .secondary()
+                                .label(lack.button)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.mend(&way, window, cx)
+                                })),
+                        )
                     }
                 };
                 let last = (!offline).then(|| {
                     let many = host.many;
                     Button::new("ssh-end-lost")
+                        .secondary()
                         .label(if many {
                             tr("结束终端")
                         } else {

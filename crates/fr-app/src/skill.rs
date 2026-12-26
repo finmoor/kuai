@@ -253,6 +253,7 @@ impl SkillCard {
                                 .child(div().flex_1().min_w_0().child(Input::new(&input)))
                                 .child(
                                     Button::new("skill-browse")
+                                        .secondary()
                                         .label(tr("浏览…"))
                                         .on_click(on_browse),
                                 ),
@@ -268,6 +269,7 @@ impl SkillCard {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -377,6 +379,7 @@ impl Render for SkillCard {
             )
             .child(
                 Button::new("skill-add")
+                    .secondary()
                     .small()
                     .icon(IconName::Plus)
                     .label(tr("添加目录…"))
@@ -413,6 +416,7 @@ impl Render for SkillCard {
                     )
                     .child(
                         Button::new("skill-retry")
+                            .secondary()
                             .small()
                             .label(tr("重试"))
                             .disabled(!live || self.asking)
@@ -501,6 +505,7 @@ fn state_cell(
     let install = |label: &'static str, cx: &mut Context<SkillCard>| {
         let dir = dir.clone();
         Button::new(("skill-install", index))
+            .secondary()
             .small()
             .label(label)
             .disabled(!enabled)

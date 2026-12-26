@@ -6219,5 +6219,9 @@
   "父提交：{subject}": "Parent: {subject}",
   "补丁过大，{n} 个文件未显示": "Patch too large; {n} files not shown",
   "返回全部文件": "Back to all files",
-  "领先 {ahead} · 落后 {behind}": "{ahead} ahead · {behind} behind"
+  "领先 {ahead} · 落后 {behind}": "{ahead} ahead · {behind} behind",
+  "由 {old} 重命名": "Renamed from {old}",
+  "已重命名，内容没有变化": "Renamed, no content changes",
+  "{n} 个工作树的目录已不存在": "{n} {n|worktree has|worktrees have} a missing directory",
+  "更改起点…": "Change start…"
 }

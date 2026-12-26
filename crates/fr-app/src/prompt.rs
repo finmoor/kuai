@@ -168,12 +168,15 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
             )
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("cancel").label(tr("取消")).on_click(
-                        move |_, window, cx| {
-                            let _ = reply.send(None);
-                            window.close_dialog(cx);
-                        },
-                    ))
+                    .child(
+                        Button::new("cancel")
+                            .secondary()
+                            .label(tr("取消"))
+                            .on_click(move |_, window, cx| {
+                                let _ = reply.send(None);
+                                window.close_dialog(cx);
+                            }),
+                    )
                     .child(
                         Button::new("ok")
                             .primary()
@@ -366,7 +369,7 @@ fn open_host_key(
             )
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("cancel").label(tr("取消")).on_click(
+                    .child(Button::new("cancel").secondary().label(tr("取消")).on_click(
                         move |_, window, cx| {
                             let _ = cancel.send(None);
                             window.close_dialog(cx);

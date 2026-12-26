@@ -696,6 +696,7 @@ impl KeysPage {
             .child(div().flex_1().min_w(px(200.)).child(search))
             .child(
                 Button::new("keys-by-key")
+                    .secondary()
                     .small()
                     .icon(ui::icon_small(IconName::Keyboard))
                     .label(tr("按键搜索"))
@@ -714,6 +715,7 @@ impl KeysPage {
             )
             .child(
                 Button::new("keys-changed")
+                    .secondary()
                     .small()
                     .label(tr("仅显示已修改"))
                     .selected(self.only_changed)
@@ -724,6 +726,7 @@ impl KeysPage {
             )
             .child(
                 Button::new("keys-reset-all")
+                    .secondary()
                     .small()
                     .label(tr("全部恢复默认"))
                     .disabled(!any_changed)
@@ -1059,6 +1062,7 @@ impl KeysPage {
                     false => full.clone(),
                 };
                 Button::new(("keys-assign", ix))
+                    .secondary()
                     .xsmall()
                     .when_some(icon, |button, icon| button.icon(icon))
                     .when(short != full, |button| button.tooltip(full.clone()))
@@ -1426,6 +1430,7 @@ impl KeysPage {
             )
             .child(
                 Button::new("keys-rec-clear")
+                    .secondary()
                     .xsmall()
                     .label(tr("清除"))
                     .on_click(cx.listener({
@@ -1437,6 +1442,7 @@ impl KeysPage {
                 let id = id.clone();
                 row.child(
                     Button::new("keys-rec-reset")
+                        .secondary()
                         .xsmall()
                         .label(tr("恢复默认"))
                         .on_click(
@@ -1446,6 +1452,7 @@ impl KeysPage {
             })
             .child(
                 Button::new("keys-rec-cancel")
+                    .secondary()
                     .xsmall()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, window, cx| this.stop_recording(window, cx))),

@@ -12,7 +12,7 @@ use fr_ui::app_state::AppState;
 use fr_ui::ssh_state::RouteNow;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -569,7 +569,7 @@ pub(crate) fn picker(
         .unwrap_or_else(|| tr("自动").into());
     let pick = Rc::new(pick);
     let button = Button::new(id)
-        .outline()
+        .secondary()
         .child(h_flex().min_w_0().child(div().truncate().child(shown)))
         .dropdown_caret(true);
     let button = match compact {

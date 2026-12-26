@@ -206,15 +206,14 @@ fn render(impact: &Impact, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 「会怎样」那几行，带一圈边框（交互式变基的对话框里也用）。
+/// 「会怎样」那几行，垫一层淡底（交互式变基的对话框里也用）。
 pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, border, fg) = (theme.muted_foreground, theme.border, theme.foreground);
+    let (muted, fg) = (theme.muted_foreground, theme.foreground);
     let color = |tone: Tone| match tone {
-        Tone::Plain => theme.muted_foreground,
+        Tone::Plain | Tone::Good => theme.muted_foreground,
         Tone::Warn => theme.warning,
         Tone::Bad => theme.danger,
-        Tone::Good => theme.success,
     };
     let warning = theme.warning;
     let rows = rows.iter().map(|row| {
@@ -243,16 +242,7 @@ pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
                         .child(commit.subject.clone()),
                 )
                 .when(commit.pushed, |line| {
-                    line.child(
-                        div()
-                            .flex_none()
-                            .px(px(5.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(warning.opacity(0.5))
-                            .text_color(warning)
-                            .child(tr("已推送")),
-                    )
+                    line.child(div().flex_none().text_color(warning).child(tr("已推送")))
                 })
                 .when_some(commit.note.clone(), |line, note| {
                     line.child(
@@ -308,24 +298,23 @@ pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
     });
     v_flex()
         .gap(px(8.))
-        .p(px(10.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(12.))
+        .bg(theme.list_hover)
         .children(rows)
 }
 
-/// 提交框里的一条提醒（黄色）：一句话，后面可以跟一个按钮。
+/// 提交框里的一条提醒：一句话，后面可以跟一个按钮。
 pub(super) fn note(text: SharedString, action: Option<AnyElement>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     h_flex()
         .items_start()
         .gap(px(6.))
-        .p(px(8.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.warning.opacity(0.45))
-        .bg(theme.warning.opacity(0.08))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(10.))
+        .bg(theme.list_hover)
         .child(
             div()
                 .flex_none()
@@ -423,6 +412,7 @@ impl RepoView {
             let on_enter = click(last);
             let mut footer = DialogFooter::new().child(
                 Button::new("cancel")
+                    .secondary()
                     .label(tr("取消"))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             );

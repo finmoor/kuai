@@ -641,6 +641,7 @@ impl RepoView {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

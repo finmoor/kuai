@@ -10,15 +10,12 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::RepoView;
 use super::activity::{Entry, Outcome};
+use super::{RepoView, SHEET_GAP, sheet};
 
 /// 做完的操作留几个可以再打开
 const RECENT: usize = 20;
@@ -149,16 +146,7 @@ impl RepoView {
         }
         let height = self.output_height();
         let theme = cx.theme();
-        let (border, muted, bg, panel, success, danger, warning, info) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.background,
-            theme.muted,
-            theme.success,
-            theme.danger,
-            theme.warning,
-            theme.info,
-        );
+        let (muted, fg, danger) = (theme.muted_foreground, theme.foreground, theme.danger);
         let op = self.output.shown().cloned();
         let entries: Vec<Entry> = op
             .iter()
@@ -199,12 +187,12 @@ impl RepoView {
                 copy.push_str(line);
                 copy.push('\n');
             }
-            // 远程说的话换个颜色，一眼能从 git 自己的进度里认出来
+            // 远程说的话颜色深，一眼能从 git 自己的进度里认出来
             let rows = lines.iter().map(|line| {
                 let remote = line.trim_start().starts_with("remote:");
                 div()
                     .whitespace_normal()
-                    .when(remote, |row| row.text_color(info))
+                    .when(remote, |row| row.text_color(fg))
                     .child(line.to_string())
             });
             blocks.push(
@@ -212,7 +200,6 @@ impl RepoView {
                     .child(
                         div()
                             .mb(px(2.))
-                            .text_color(muted)
                             .whitespace_normal()
                             .child(format!("$ {}", entry.command)),
                     )
@@ -226,139 +213,98 @@ impl RepoView {
             (Some(_), true) => Some(tr("（无输出）").into()),
             _ => None,
         };
-        let state: Option<(AnyElement, SharedString)> = op.as_ref().map(|_| match outcome {
-            Outcome::Running => (
-                fr_ui::marks::sticks(13.).into_any_element(),
-                tr("正在执行…").into(),
-            ),
-            Outcome::Done => (
-                ui::icon_small(IconName::CircleCheck)
-                    .text_color(success)
-                    .into_any_element(),
-                tr("完成").into(),
-            ),
-            Outcome::Failed => (
-                ui::icon_small(IconName::CircleX)
-                    .text_color(danger)
-                    .into_any_element(),
-                tr("失败").into(),
-            ),
-            Outcome::Cancelled => (
-                ui::icon_small(IconName::CircleSlash)
-                    .text_color(warning)
-                    .into_any_element(),
-                tr("已取消").into(),
-            ),
+        // 只有没成的上色
+        let state = op.as_ref().map(|_| {
+            let row = h_flex()
+                .flex_none()
+                .gap(px(6.))
+                .text_size(ui::text_px(12.5))
+                .text_color(muted);
+            match outcome {
+                Outcome::Running => row.child(fr_ui::marks::sticks(15.)).child(tr("正在执行…")),
+                Outcome::Done => row.child(tr("完成")),
+                Outcome::Failed => row.text_color(danger).child(tr("失败")),
+                Outcome::Cancelled => row.child(tr("已取消")),
+            }
         });
         let title: SharedString = match &op {
             Some(op) => tf!("输出 · {label}", label = op.label.as_ref()).into(),
             None => tr("输出").into(),
         };
+        let tab = |id: &'static str, label: &'static str, remote: bool| {
+            ui::seg(id, label, remote_only == remote, cx).when(remote_only != remote, |seg| {
+                seg.on_click(cx.listener(move |this, _, _, cx| {
+                    this.output.remote_only = remote;
+                    cx.notify();
+                }))
+            })
+        };
+        let nothing = copy.is_empty();
+        let head = h_flex()
+            .flex_none()
+            .h(px(44.))
+            .pl(px(20.))
+            .pr(px(10.))
+            .gap(px(10.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(ui::text_px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(state)
+            .child(div().flex_1().min_w(px(8.)))
+            .child(
+                ui::segs(cx)
+                    .child(tab("output-all", tr("全部"), false))
+                    .child(tab("output-remote", tr("仅远程输出"), true)),
+            )
+            .child(
+                ui::head_button("output-copy", IconName::Copy, false, cx)
+                    .tooltip(|window, cx| ui::tip(tr("复制输出"), window, cx))
+                    .map(|button| match nothing {
+                        true => button.opacity(0.5),
+                        false => button.on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                        }),
+                    }),
+            )
+            .child(
+                ui::head_button("output-close", IconName::X, false, cx)
+                    .tooltip(|window, cx| ui::tip(tr("关闭"), window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.output.open = false;
+                        cx.notify();
+                    })),
+            );
         Some(
-            v_flex()
+            div()
                 .id("output-drawer")
                 .flex_none()
                 .h(px(height))
-                .bg(bg)
-                .border_t_1()
-                .border_color(border)
+                .px(px(SHEET_GAP))
+                .pb(px(SHEET_GAP))
                 .child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(32.))
-                        .pl(px(12.))
-                        .pr(px(6.))
-                        .gap(px(8.))
-                        .border_b_1()
-                        .border_color(border)
-                        .child(
-                            ui::icon_small(IconName::SquareTerminal)
-                                .flex_none()
-                                .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(fr_ui::ui::text_px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .when_some(state, |row, (glyph, text)| {
-                            row.child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap(px(4.))
-                                    .text_size(fr_ui::ui::text_px(12.))
-                                    .text_color(muted)
-                                    .child(glyph)
-                                    .child(text),
-                            )
-                        })
-                        .child(div().flex_none().w(px(8.)))
-                        .child(
-                            ButtonGroup::new("output-filter")
-                                .outline()
-                                .xsmall()
-                                .child(
-                                    Button::new("output-all")
-                                        .label(tr("全部"))
-                                        .selected(!remote_only)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.output.remote_only = false;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("output-remote")
-                                        .label(tr("仅远程输出"))
-                                        .selected(remote_only)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.output.remote_only = true;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                        .child(
-                            Button::new("output-copy")
-                                .xsmall()
-                                .ghost()
-                                .icon(ui::icon_small(IconName::Copy))
-                                .tooltip(tr("复制输出"))
-                                .disabled(copy.is_empty())
-                                .on_click(move |_, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
-                                }),
-                        )
-                        .child(div().flex_1().min_w(px(8.)))
-                        .child(
-                            Button::new("output-close")
-                                .xsmall()
-                                .ghost()
-                                .icon(ui::icon_small(IconName::X))
-                                .tooltip(tr("关闭"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.output.open = false;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("output-text")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.output.scroll)
-                        .px(px(12.))
-                        .py(px(8.))
-                        .bg(panel.opacity(0.35))
-                        .font_family(fr_ui::fonts::mono())
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .child(match empty {
-                            Some(text) => div().text_color(muted).child(text).into_any_element(),
-                            None => v_flex().gap(px(10.)).children(blocks).into_any_element(),
-                        }),
+                    sheet(cx).child(head).child(
+                        div()
+                            .id("output-text")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.output.scroll)
+                            .px(px(20.))
+                            .pb(px(12.))
+                            .font_family(fr_ui::fonts::mono())
+                            .text_size(ui::text_px(12.5))
+                            .line_height(px(20.))
+                            .text_color(muted)
+                            .child(match empty {
+                                Some(text) => div().child(text).into_any_element(),
+                                None => v_flex().gap(px(10.)).children(blocks).into_any_element(),
+                            }),
+                    ),
                 )
                 .into_any_element(),
         )

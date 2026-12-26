@@ -557,7 +557,7 @@ pub fn first_buttons(
             let on = on_start.clone();
             // 带边框：原来是没有底色、没有边框的按钮，和旁边的字连在一起，看不出能点
             Button::new(("first-run", ix))
-                .outline()
+                .secondary()
                 .xsmall()
                 .icon(glyph)
                 .label(name)
@@ -689,6 +689,7 @@ pub(crate) fn run_dialog(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -726,6 +727,7 @@ pub fn settings_group() -> SettingGroup {
             )
             .child(
                 Button::new("preset-manage")
+                    .secondary()
                     .small()
                     .label(tr("管理此主机的预设…"))
                     .on_click(|_, _, cx| open_manage(cx)),
@@ -788,6 +790,7 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
             .child(div().text_sm().text_color(muted).child(tr("主机未连接")))
             .child(
                 Button::new("preset-connect")
+                    .secondary()
                     .small()
                     .label(tr("连接"))
                     .on_click(connect),
@@ -815,6 +818,7 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
             .child(div().flex_1().min_w_0().child(text))
             .child(
                 Button::new("preset-reconnect")
+                    .secondary()
                     .small()
                     .label(tr("重新连接"))
                     .on_click(connect.clone()),
@@ -859,6 +863,7 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
         )
         .child(
             Button::new("preset-default")
+                .secondary()
                 .small()
                 .label(chosen_name)
                 .dropdown_caret(true)
@@ -1064,6 +1069,7 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                             .child(div().text_sm().text_color(muted).child(tr("来源")))
                             .child(
                                 Button::new("copy-source")
+                                    .secondary()
                                     .small()
                                     .label(from_name)
                                     .dropdown_caret(true)
@@ -1106,6 +1112,7 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -1393,6 +1400,7 @@ fn table(
         .on_drop(move |drag: &DragPreset, _, cx| move_preset(&end_on, drag.index, count, cx))
         .child(
             Button::new("preset-add")
+                .secondary()
                 .small()
                 .icon(IconName::Plus)
                 .label(tr("添加预设…"))
@@ -1402,6 +1410,7 @@ fn table(
         // 不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
         .child(
             Button::new("preset-example")
+                .secondary()
                 .small()
                 .label(tr("添加示例"))
                 .dropdown_caret(true)
@@ -1421,6 +1430,7 @@ fn table(
         )
         .child(
             Button::new("preset-copy")
+                .secondary()
                 .small()
                 .icon(IconName::Copy)
                 .label(tr("从其他主机复制…"))

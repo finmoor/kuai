@@ -215,6 +215,7 @@ impl PluginsPage {
         let when = self.drawn(cx).map(|view| view.fetched).unwrap_or_default();
         let narrow = window.viewport_size().width.as_f32() <= NARROW;
         let sources = Button::new("store-sources")
+            .secondary()
             .small()
             .disabled(!live)
             .on_click(cx.listener(|this, _, window, cx| this.sources_dialog(window, cx)));
@@ -242,7 +243,7 @@ impl PluginsPage {
                 true => (sources.ghost())
                     .icon(ui::icon(IconName::FolderGit2))
                     .tooltip(tr("插件源…")),
-                false => sources.outline().label(tr("插件源…")),
+                false => sources.secondary().label(tr("插件源…")),
             })
     }
 
@@ -265,10 +266,11 @@ impl PluginsPage {
             let (name, source) = (name.to_string(), source.to_string());
             let what = act.act.clone();
             let button = Button::new(("store-act", at))
+                .secondary()
                 .label(act.label.clone())
                 .map(|button| match act.primary {
                     true => button.primary(),
-                    false => button.outline(),
+                    false => button.secondary(),
                 })
                 .when(!big, |button| button.small())
                 .disabled(!live || self.busy(cx))
@@ -345,6 +347,7 @@ impl PluginsPage {
         };
         let retry = |cx: &mut Context<Self>| {
             Button::new("store-retry")
+                .secondary()
                 .small()
                 .label(match self.reading {
                     true => tr("正在读取…"),
@@ -383,7 +386,7 @@ impl PluginsPage {
                     h_flex().gap(px(8.)).child(retry(cx).primary()).child(
                         Button::new("store-add")
                             .small()
-                            .outline()
+                            .secondary()
                             .label(tr("从目录或 git 地址安装…"))
                             .disabled(!live)
                             .on_click(
@@ -398,6 +401,7 @@ impl PluginsPage {
             // 几个源里有没读到的，去看是哪几个、为什么
             let button = match view.stale_act.act == "sources" {
                 true => Button::new("store-look")
+                    .secondary()
                     .small()
                     .label(view.stale_act.label.clone())
                     .disabled(!live)
@@ -408,7 +412,9 @@ impl PluginsPage {
                 .id("store-stale")
                 .test_support()
                 .aria_label(view.stale.clone())
-                .child(warn(vec![view.stale.clone()], warning, 0.35, 0.08).child(button.outline()))
+                .child(
+                    warn(vec![view.stale.clone()], warning, 0.35, 0.08).child(button.secondary()),
+                )
         });
         let clear = find.clone();
         let width = window.viewport_size().width.as_f32();
@@ -466,7 +472,7 @@ impl PluginsPage {
         let (all, source) = (view.sources.clone(), view.source.clone());
         let pick = Button::new("store-source")
             .small()
-            .outline()
+            .secondary()
             .child(ui::clipped("store-source-name", picked.label.clone()).max_w(px(210.)))
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -780,7 +786,7 @@ impl PluginsPage {
                     .when(settings, |tools| {
                         tools.child(
                             Button::new("intro-settings")
-                                .outline()
+                                .secondary()
                                 .label(tr("设置"))
                                 .disabled(!live || self.busy(cx))
                                 .on_click(cx.listener(move |this, _, window, cx| {

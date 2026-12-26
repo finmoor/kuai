@@ -43,9 +43,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{DiffFile, DiffFileStatus, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -1711,9 +1709,17 @@ impl RepoView {
                                     parsed.size as f64 / 1024.,
                                     parsed.took.as_millis()
                                 );
-                                this.history
-                                    .diff
-                                    .update(cx, |state, cx| state.set_files(files, cx));
+                                // 只改了名的没有内容可看：只留标题那一行
+                                let bare: Vec<SharedString> = (files.iter())
+                                    .filter(|file| diff_tools::only_renamed(file))
+                                    .map(|file| file.path().clone())
+                                    .collect();
+                                this.history.diff.update(cx, |state, cx| {
+                                    state.set_files(files, cx);
+                                    for path in &bare {
+                                        state.set_file_collapsed(path, true, cx);
+                                    }
+                                });
                                 this.history.diff_text = parsed.text.into();
                                 this.history.plain = parsed.plain;
                                 this.fill_single(cx);
@@ -2005,27 +2011,20 @@ impl RepoView {
     /// （[`Self::show_object`] 读的），这里只是换一种排法：这一栏窄，文件排成一行行小块，点一下
     /// 滚到它的改动；改动一律上下排。
     pub(super) fn render_curate_preview(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, hover, chip) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.secondary,
-        );
-        let (added, removed, changed) = (theme.green, theme.red, theme.yellow);
+        let look = Look::of(cx);
         if self.history.diff.read(cx).mode() != DiffMode::Unified {
             self.history
                 .diff
                 .update(cx, |state, cx| state.set_mode(DiffMode::Unified, cx));
         }
+        let small = |id: &'static str, text: String| {
+            ui::clipped(id, text)
+                .text_size(ui::text_px(12.5))
+                .text_color(look.muted)
+        };
         let head = match &self.history.details {
             Some(details) => {
-                let subject = details
-                    .message
-                    .lines()
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
+                let subject = details.message.lines().next().unwrap_or_default();
                 let short: String = details.id.chars().take(8).collect();
                 let meta = format!(
                     "{short} · {} · {} · {}",
@@ -2034,63 +2033,36 @@ impl RepoView {
                     self.history.diff_info
                 );
                 v_flex()
-                    .gap(px(2.))
+                    .gap(px(4.))
                     .child(
-                        ui::clipped("curate-preview-subject", subject)
-                            .text_sm()
+                        ui::clipped("curate-preview-subject", subject.to_string())
+                            .text_size(ui::text_px(15.))
                             .font_weight(FontWeight::SEMIBOLD),
                     )
-                    .child(
-                        ui::clipped("curate-preview-meta", meta)
-                            .text_xs()
-                            .text_color(muted),
-                    )
+                    .child(small("curate-preview-meta", meta))
             }
-            None => v_flex().child(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(self.history.diff_info.clone()),
-            ),
+            None => v_flex().child(small(
+                "curate-preview-meta",
+                self.history.diff_info.to_string(),
+            )),
         };
-        let chips: Vec<AnyElement> = self
-            .history
-            .files
-            .iter()
-            .enumerate()
+        let chips: Vec<AnyElement> = (self.history.files.iter().enumerate())
             .map(|(ix, file)| {
-                let color = match file.letter {
-                    "A" => added,
-                    "D" => removed,
-                    _ => changed,
-                };
                 let name = file_tree::split_name(&file.path).1.to_string();
                 let path = file.path.clone();
                 h_flex()
                     .id(("curate-file", ix))
                     .flex_none()
-                    .h(px(22.))
-                    .px(px(7.))
-                    .gap(px(5.))
-                    .rounded(px(5.))
-                    .bg(chip)
-                    .text_xs()
+                    .h(px(26.))
+                    .px(px(9.))
+                    .gap(px(7.))
+                    .rounded(px(8.))
+                    .bg(look.hover)
+                    .text_size(ui::text_px(12.5))
                     .cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(color)
-                            .child(file.letter),
-                    )
+                    .hover(|s| s.bg(look.selected))
                     .child(div().max_w(px(180.)).truncate().child(name))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(muted)
-                            .child(format!("+{} −{}", file.additions, file.deletions)),
-                    )
+                    .child(ui::plus_minus(file.additions, file.deletions, cx))
                     .tooltip(move |window, cx| ui::tip(path.clone(), window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.open_changed_file(ix, cx)))
                     .into_any_element()
@@ -2108,10 +2080,9 @@ impl RepoView {
             .child(
                 div()
                     .flex_none()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(border)
+                    .px(px(22.))
+                    .pt(px(14.))
+                    .pb(px(8.))
                     .child(head),
             )
             .when(has_files, |view| {
@@ -2119,12 +2090,10 @@ impl RepoView {
                     div()
                         .id("curate-files")
                         .flex_none()
-                        .max_h(px(82.))
+                        .max_h(px(92.))
                         .overflow_y_scroll()
-                        .px_3()
-                        .py(px(6.))
-                        .border_b_1()
-                        .border_color(border)
+                        .px(px(20.))
+                        .pb(px(8.))
                         .child(h_flex().flex_wrap().gap(px(5.)).children(chips)),
                 )
             })

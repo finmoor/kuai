@@ -246,6 +246,7 @@ impl WorktreePage {
         };
         let after = segmented(stored.after, cx);
         let save = Button::new("wt-save")
+            .secondary()
             .small()
             .label(tr("保存"))
             .disabled(!changed)
@@ -308,6 +309,7 @@ impl WorktreePage {
                     .child(err.clone())
                     .child(
                         Button::new("wt-reload")
+                            .secondary()
                             .small()
                             .label(tr("重新读取"))
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
@@ -399,7 +401,7 @@ impl WorktreePage {
                 };
                 Button::new(("wt-open", index))
                     .xsmall()
-                    .outline()
+                    .secondary()
                     .label(tr("打开"))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(WorktreePageEvent::Open(entry.clone()))

@@ -9,6 +9,7 @@ use fr_front::task_edit::{KindChoice, Kit};
 use fr_ui::machines::LOCAL;
 use fr_ui::{fonts, kinds, presets, ui};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -179,6 +180,7 @@ impl TaskEditor {
         };
         let now = self.repo.clone();
         let button = Button::new("task-repo")
+            .secondary()
             .small()
             .min_w(px(96.))
             .label(label)
@@ -326,7 +328,7 @@ impl TaskEditor {
         let danger = cx.theme().danger;
         let (drop, lack) = self.runner.update(cx, |field, cx| {
             let lack = look.gone.then(|| field.render_lack(13., cx));
-            let button = Button::new("task-runner").small().w_full();
+            let button = Button::new("task-runner").secondary().small().w_full();
             (field.render_drop(button, cx), lack)
         });
         let left = v_flex()

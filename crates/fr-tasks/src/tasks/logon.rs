@@ -47,6 +47,7 @@ pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, 
             _ => tr("更改…"),
         };
         Button::new("logon-edit")
+            .secondary()
             .small()
             .label(label)
             .disabled(busy)
@@ -57,6 +58,7 @@ pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, 
     let clear = (logon.state != LogonState::None).then(|| {
         let (app, key) = (app.clone(), key.to_string());
         Button::new("logon-clear")
+            .secondary()
             .small()
             .label(tr("清除"))
             .disabled(busy)
@@ -244,6 +246,7 @@ impl Render for LogonDialog {
                     .justify_end()
                     .child(
                         Button::new("logon-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

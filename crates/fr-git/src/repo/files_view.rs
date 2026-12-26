@@ -24,13 +24,11 @@ use super::files_ops::{file_commands, inside_menu, open_items, tree_menu, view_i
 use super::{HEAD_HEIGHT, Page, RepoView, file_tree};
 
 /// 左栏一行的高度（第五版 `.tr`，同 Git 页左栏的分组）
-const ROW_HEIGHT: f32 = 30.;
+const ROW_HEIGHT: f32 = 29.;
 /// 每深一层往右缩这么多
-const INDENT: f32 = 16.;
+const INDENT: f32 = 14.;
 /// 状态条的高度
 const STATUS_HEIGHT: f32 = 28.;
-/// 右边装着打开的文件的框，圆角
-const FRAME_RADIUS: f32 = 12.;
 /// 打开的文件多了：那一节最多占窗口这么高，再多的在里面滚
 const OPEN_MAX_SHARE: f32 = 0.3;
 /// 没打开文件时列出改动的文件，最多这么多个
@@ -76,17 +74,9 @@ fn icon_button(id: &'static str, icon: IconName, enabled: bool, cx: &App) -> Sta
         .when(!enabled, |button| button.opacity(0.35))
 }
 
-/// 改动的种类在树里、打开的文件里怎么标：字母和颜色。
-fn mark_of(kind: Kind, cx: &App) -> (&'static str, Hsla) {
-    let theme = cx.theme();
-    match kind {
-        Kind::Untracked => ("U", theme.success),
-        Kind::Added => ("A", theme.success),
-        Kind::Deleted => ("D", theme.danger),
-        Kind::Conflicted => ("!", theme.danger),
-        Kind::Renamed => ("R", theme.info),
-        _ => ("M", theme.warning),
-    }
+/// 改动的种类在树里、打开的文件里标成什么：灰的字母，有冲突的写「冲突」（见 [`file_tree::kind_mark`]）。
+fn mark_cell(kind: Kind, cx: &App) -> Div {
+    file_tree::kind_mark(kind.letter(), kind == Kind::Conflicted, cx)
 }
 
 impl RepoView {
@@ -115,6 +105,7 @@ impl RepoView {
                 .child(
                     div().px(px(18.)).child(
                         Button::new("files-retry")
+                            .secondary()
                             .xsmall()
                             .label(tr("重试"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -139,6 +130,7 @@ impl RepoView {
                 .child(
                     div().px(px(18.)).pt(px(8.)).child(
                         Button::new("files-empty-new")
+                            .secondary()
                             .small()
                             .icon(ui::icon(IconName::FilePlus))
                             .label(tr("新建文件…"))
@@ -239,7 +231,7 @@ impl RepoView {
             .children(self.render_transfers(cx))
     }
 
-    /// 左栏的分组标题（第五版 `.gh`）：箭头、名字、个数，点了收起、展开。
+    /// 左栏的分节标题：名字，点了收起、展开；收着时后面写个数。
     fn files_group(
         &self,
         id: &'static str,
@@ -254,27 +246,30 @@ impl RepoView {
         h_flex()
             .id(id)
             .flex_none()
-            .h(px(ROW_HEIGHT))
-            .mx(px(8.))
-            .px(px(10.))
-            .pb(px(5.))
-            .items_end()
-            .gap(px(6.))
+            .group(id)
+            .h(px(30.))
+            .mt(px(6.))
+            .px(px(18.))
+            .gap(px(4.))
             .text_size(ui::text_px(12.))
             .text_color(muted)
             .cursor_pointer()
             .hover(|s| s.text_color(fg))
+            .child(title)
+            .children((count.filter(|_| !open)).map(|n| div().ml(px(2.)).child(n.to_string())))
+            // 箭头：收着时一直在，展开着的悬停才出来
             .child(
-                Icon::new(match open {
-                    true => IconName::ChevronDown,
-                    false => IconName::ChevronRight,
-                })
-                .size(px(11.))
-                .flex_none()
-                .mb(px(2.)),
+                div()
+                    .when(open, |el| el.invisible().group_hover(id, |s| s.visible()))
+                    .child(
+                        Icon::new(match open {
+                            true => IconName::ChevronDown,
+                            false => IconName::ChevronRight,
+                        })
+                        .size(px(12.))
+                        .flex_none(),
+                    ),
             )
-            .child(div().flex_1().child(title))
-            .children(count.map(|n| div().flex_none().child(n.to_string())))
             .on_click(cx.listener(move |this, _, _, cx| {
                 toggle(&mut this.files);
                 cx.notify();
@@ -410,10 +405,9 @@ impl RepoView {
                 let on = ix == self.files.active;
                 let id = tab.id;
                 let dirty = tab.dirty();
-                let color = match self.files.mark(&tab.path) {
-                    Some(kind) if !tab.deleted => mark_of(kind, cx).1,
-                    _ => fg,
-                };
+                let mark = (self.files.mark(&tab.path))
+                    .filter(|_| !tab.deleted)
+                    .map(|kind| mark_cell(kind, cx).group_hover("open-file", |s| s.invisible()));
                 // 预览的（斜体）：单击别的文件会被换掉，提示里说清楚怎么留下
                 let tip: SharedString = match tab.preview {
                     true => format!(
@@ -491,7 +485,6 @@ impl RepoView {
                             .flex_shrink(1.)
                             .min_w_0()
                             .truncate()
-                            .text_color(color)
                             .when(tab.preview, |d| d.italic())
                             .when(tab.deleted, |d| d.line_through())
                             .child(ui::one_line(tab.name().to_string())),
@@ -505,7 +498,24 @@ impl RepoView {
                             .text_color(dim)
                             .child(ui::one_line(dir)),
                     )
-                    .child(close)
+                    // 改动的字母，鼠标停在这一行上换成 ×
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .min_w(px(20.))
+                            .flex()
+                            .justify_center()
+                            .children(mark.filter(|_| !dirty))
+                            .child(match dirty {
+                                true => close.into_any_element(),
+                                false => {
+                                    let over = div().absolute().top_0().right_0().bottom_0();
+                                    let over = over.flex().items_center().child(close);
+                                    over.into_any_element()
+                                }
+                            }),
+                    )
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                     .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         // 双击预览的：留下
@@ -647,13 +657,9 @@ impl RepoView {
                 let mark = (!row.dir)
                     .then(|| self.files.mark(&row.path))
                     .flatten()
-                    .map(|kind| mark_of(kind, cx));
+                    .map(|kind| mark_cell(kind, cx));
                 let dirty_dir = row.dir && self.files.dir_dirty(&row.path);
                 let dropping = row.dir && self.files.drop_target.as_deref() == Some(&row.path);
-                let name_color = match mark {
-                    Some((_, color)) => color,
-                    None => fg,
-                };
                 // 目录：箭头和名字（原型 `.tr`），链接、子仓库多一个图标；文件：图标和名字
                 let folder = row.dir || (row.zip && row.parent.is_none());
                 let chevron = match (folder, row.open) {
@@ -685,7 +691,7 @@ impl RepoView {
                         .border_1()
                         .border_color(gpui_kit::transparent_black())
                         .text_size(fr_ui::ui::text_px(13.5))
-                        .text_color(name_color)
+                        .text_color(fg)
                         .when(selected, |d| d.bg(active))
                         .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
                         .when(!selected, |d| d.hover(|s| s.bg(hover)))
@@ -714,26 +720,15 @@ impl RepoView {
                                     .text_color(muted),
                             )
                         })
-                        .when_some(mark, |d, (letter, color)| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .w(px(12.))
-                                    .text_center()
-                                    .text_size(fr_ui::ui::text_px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(color)
-                                    .child(letter),
-                            )
-                        })
+                        .children(mark)
                         .when(dirty_dir, |d| {
                             d.child(
                                 div()
                                     .flex_none()
                                     .mx(px(3.))
-                                    .size(px(6.))
+                                    .size(px(5.))
                                     .rounded_full()
-                                    .bg(cx.theme().warning.opacity(0.9)),
+                                    .bg(muted),
                             )
                         });
                 let (click, target) = (row.clone(), row.clone());
@@ -795,12 +790,7 @@ impl RepoView {
             return None;
         }
         let theme = cx.theme();
-        let (muted, border, accent, track) = (
-            theme.muted_foreground,
-            theme.sidebar_border,
-            theme.primary,
-            theme.secondary,
-        );
+        let (muted, accent, track) = (theme.muted_foreground, theme.primary, theme.secondary);
         let rows = self.files.transfers.iter().map(|transfer| {
             let id = transfer.id;
             let ratio = match transfer.total {
@@ -857,11 +847,9 @@ impl RepoView {
         Some(
             v_flex()
                 .flex_none()
-                .px(px(12.))
-                .py(px(8.))
+                .px(px(18.))
+                .py(px(10.))
                 .gap(px(8.))
-                .border_t_1()
-                .border_color(border)
                 .children(rows)
                 .into_any_element(),
         )
@@ -869,14 +857,12 @@ impl RepoView {
 
     // ---------- 右边 ----------
 
-    /// 文件页的右边：顶栏，下面打开的文件放在圆角框里（同 Git 页的改动）；没打开文件时列出改动的文件。
+    /// 文件页的右边：顶栏，下面是打开的文件；没打开文件时列出改动的文件。
     pub(super) fn render_files_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, frame_bg) = (theme.border, theme.background);
         let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
         let rendered = (self.files.tabs.get(active)).filter(|tab| tab.previewing());
@@ -890,18 +876,6 @@ impl RepoView {
                 // 预览时不要状态条：行列、编码说的是源文件；插件转的写几行、几页
                 let status = (!tab.previewing() || tab.via_plugin())
                     .then(|| self.render_file_status(tab, cx));
-                // 网页自己有底色，贴着框的角要跟着圆
-                let round = |edge: bool| if edge { px(FRAME_RADIUS - 1.) } else { px(0.) };
-                let (top, bottom) = (round(banner.is_none()), round(status.is_none()));
-                let corners = Corners {
-                    top_left: top,
-                    top_right: top,
-                    bottom_right: bottom,
-                    bottom_left: bottom,
-                };
-                if let Some(shown) = tab.shown() {
-                    shown.update(cx, |shown, _| shown.set_corners(corners));
-                }
                 let body = match &tab.body {
                     Body::Loading => self.render_file_note(tr("正在读取文件…").into(), false, cx),
                     Body::Failed(error) => self.render_file_note(error.clone(), true, cx),
@@ -913,10 +887,7 @@ impl RepoView {
                         }
                     },
                     Body::Text(doc) if tab.previewing() => match web {
-                        Some(web) => {
-                            web.update(cx, |web, _| web.set_corners(corners));
-                            web.into_any_element()
-                        }
+                        Some(web) => web.into_any_element(),
                         None => self.render_markdown(tab, doc, cx),
                     },
                     Body::Text(doc) => self.render_editor(doc),
@@ -926,22 +897,12 @@ impl RepoView {
                         None => self.render_opaque(tab, doc, cx),
                     },
                 };
-                div()
+                v_flex()
                     .size_full()
-                    .px(px(12.))
-                    .pb(px(12.))
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .rounded(px(FRAME_RADIUS))
-                            .border_1()
-                            .border_color(border)
-                            .bg(frame_bg)
-                            .overflow_hidden()
-                            .children(banner)
-                            .child(div().flex_1().min_h_0().child(body))
-                            .children(status),
-                    )
+                    .overflow_hidden()
+                    .children(banner)
+                    .child(div().flex_1().min_h_0().child(body))
+                    .children(status)
                     .into_any_element()
             }
         };
@@ -965,13 +926,11 @@ impl RepoView {
     /// （Markdown、网页前面多「源文件｜预览」，网页还多「在浏览器中打开」），最右详情面板和「⋯」。
     fn render_files_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, fg, hover, track, picked, danger) = (
+        let (muted, fg, hover, warning) = (
             theme.muted_foreground,
             theme.foreground,
             theme.list_hover,
-            theme.muted,
-            theme.list_active,
-            theme.danger,
+            theme.warning,
         );
         let tones = ui::tones(cx);
         let tab = self.files.active_tab();
@@ -1022,7 +981,7 @@ impl RepoView {
                             .cursor_pointer()
                             .when(last, |d| {
                                 d.text_color(fg)
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .flex_shrink(1.)
                                     .min_w(px(40.))
                             })
@@ -1041,45 +1000,40 @@ impl RepoView {
                 }
             }
         }
-        // 状态（原型 `.pillst`）：浅底上一个点和字
-        let pill = |text: &'static str, dot: Hsla| {
-            h_flex()
+        // 状态：几个字
+        let state = |text: &'static str, color: Hsla| {
+            div()
                 .flex_none()
-                .h(px(22.))
-                .px(px(8.))
-                .gap(px(6.))
-                .rounded(px(11.))
-                .bg(track)
-                .text_size(ui::text_px(12.))
-                .text_color(muted)
-                .child(div().flex_none().size(px(6.)).rounded_full().bg(dot))
+                .whitespace_nowrap()
+                .text_size(ui::text_px(12.5))
+                .text_color(color)
                 .child(text)
         };
-        let pills = h_flex()
+        let states = h_flex()
             .flex_none()
-            .ml(px(2.))
-            .gap(px(6.))
+            .ml(px(8.))
+            .gap(px(10.))
             .when(shown.is_some(), |d| {
                 let by = by.clone();
                 d.child(
-                    pill(tr("预览"), muted)
+                    state(tr("预览"), muted)
                         .id("file-preview-by")
-                        .when_some(by, |pill, by| {
-                            pill.tooltip(move |window, cx| ui::tip(by.clone(), window, cx))
+                        .when_some(by, |state, by| {
+                            state.tooltip(move |window, cx| ui::tip(by.clone(), window, cx))
                         }),
                 )
             })
-            .when(dirty, |d| d.child(pill(tr("未保存"), fg)))
-            .when(deleted, |d| d.child(pill(tr("已删除"), danger)))
-            .when(readonly, |d| d.child(pill(tr("只读"), muted)))
+            .when(dirty, |d| d.child(state(tr("未保存"), fg)))
+            .when(deleted, |d| d.child(state(tr("已删除"), muted)))
+            .when(readonly, |d| d.child(state(tr("只读"), muted)))
             .when_some(mark.filter(|_| !deleted), |d, kind| {
-                let text = match kind {
-                    Kind::Untracked => tr("未跟踪"),
-                    Kind::Added => tr("新增"),
-                    Kind::Conflicted => tr("有冲突"),
-                    _ => tr("已修改"),
+                let (text, color) = match kind {
+                    Kind::Untracked => (tr("未跟踪"), muted),
+                    Kind::Added => (tr("新增"), muted),
+                    Kind::Conflicted => (tr("有冲突"), warning),
+                    _ => (tr("已修改"), muted),
                 };
-                d.child(pill(text, mark_of(kind, cx).1))
+                d.child(state(text, color))
             });
         let on_file = path.is_some();
         // 不是仓库的目录没有历史
@@ -1089,82 +1043,58 @@ impl RepoView {
         // 有两面的：「源文件｜预览」（原型 `.segs`）；插件预览的停上去写是哪个插件
         let segments = tab.is_some_and(OpenFile::has_preview).then(|| {
             let key = fr_ui::keymap::label("file.preview", cx);
-            h_flex()
-                .flex_none()
-                .mr(px(6.))
-                .p(px(2.))
-                .gap(px(2.))
-                .rounded(px(9.))
-                .bg(track)
-                .children([(false, tr("源文件")), (true, tr("预览"))].into_iter().map(
-                    |(preview, label)| {
-                        let on = preview == rendered;
-                        let tip = match (preview, on) {
-                            (true, true) => by.clone(),
-                            (true, false) => key.clone().map(Into::into).or_else(|| by.clone()),
-                            (false, true) => None,
-                            (false, false) => key.clone().map(SharedString::from),
-                        };
-                        div()
-                            .id(match preview {
-                                true => "file-view-preview",
-                                false => "file-view-source",
-                            })
-                            .test_support()
-                            .h(px(26.))
-                            .px(px(10.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(7.))
-                            .text_size(ui::text_px(13.))
-                            .text_color(if on { fg } else { muted })
-                            .when(on, |seg| seg.bg(picked))
-                            .when(!on, |seg| {
-                                seg.cursor_pointer().hover(|s| s.text_color(fg)).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.toggle_preview(window, cx)
-                                    }),
-                                )
-                            })
-                            .when_some(tip, |seg, tip| {
-                                seg.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                            })
-                            .child(label)
-                    },
-                ))
+            let side = |preview: bool, label: &'static str| {
+                let on = preview == rendered;
+                let tip = match (preview, on) {
+                    (true, true) => by.clone(),
+                    (true, false) => key.clone().map(Into::into).or_else(|| by.clone()),
+                    (false, true) => None,
+                    (false, false) => key.clone().map(SharedString::from),
+                };
+                let id = match preview {
+                    true => "file-view-preview",
+                    false => "file-view-source",
+                };
+                (ui::seg(id, label, on, cx).test_support())
+                    .when(!on, |seg| {
+                        seg.on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_preview(window, cx)),
+                        )
+                    })
+                    .when_some(tip, |seg, tip| {
+                        seg.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                    })
+            };
+            ui::segs(cx)
+                .mr(px(4.))
+                .child(side(false, tr("源文件")))
+                .child(side(true, tr("预览")))
         });
-        // 保存：带字（原型 `.act`），没得存时变淡
+        // 保存：有得存时是主按钮，没得存时变淡
         let save_tip: Option<SharedString> = match can_save {
             true => fr_ui::keymap::label("file.save", cx).map(Into::into),
             false if text.is_some() && !readonly && !saving => Some(tr("无未保存的修改").into()),
             false => None,
         };
-        let save = h_flex()
-            .id("file-save")
+        let save = Button::new("file-save")
             .flex_none()
-            .h(px(30.))
-            .px(px(10.))
-            .gap(px(7.))
-            .rounded(px(8.))
-            .text_size(ui::text_px(13.5))
-            .child(match saving {
-                true => fr_ui::marks::sticks(15.).into_any_element(),
-                false => Icon::new(IconName::Save)
-                    .size(px(15.))
-                    .text_color(muted)
-                    .into_any_element(),
+            .map(|button| match can_save || saving {
+                true => button.primary(),
+                false => button.secondary(),
             })
-            .child(tr("保存"))
-            .when(can_save, |save| {
-                save.cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .on_click(cx.listener(|this, _, window, cx| this.save_active_file(window, cx)))
-            })
-            .when(!can_save, |save| save.opacity(0.45))
+            .disabled(!can_save)
+            .on_click(cx.listener(|this, _, window, cx| this.save_active_file(window, cx)));
+        let save = ui::page_button(save, tr("保存"));
+        let save = div()
+            .id("file-save-tip")
+            .flex_none()
+            .ml(px(4.))
+            .child(save)
             .when_some(save_tip, |save, tip| {
                 save.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
             });
         // 预览着的改不了：保存的位置换成下载（主机上的）和用默认程序打开
+        let converted = shown.is_some();
         let outside = shown.map(|id| {
             let act = |id: &'static str, icon: IconName, label: &'static str| {
                 h_flex()
@@ -1172,13 +1102,14 @@ impl RepoView {
                     .test_support()
                     .flex_none()
                     .h(px(30.))
-                    .px(px(10.))
+                    .px(px(8.))
                     .gap(px(7.))
                     .rounded(px(8.))
-                    .text_size(ui::text_px(13.5))
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
                     .cursor_pointer()
-                    .hover(|s| s.bg(hover))
-                    .child(Icon::new(icon).size(px(15.)).text_color(muted))
+                    .hover(|s| s.bg(hover).text_color(fg))
+                    .child(Icon::new(icon).size(px(15.)))
                     .child(label)
             };
             let far = self.entry.server.is_some() || inside;
@@ -1238,7 +1169,7 @@ impl RepoView {
                 Button::new("file-session")
                     .ghost()
                     .small()
-                    .icon(ui::icon(IconName::SquareTerminal))
+                    .icon(ui::icon(IconName::SquarePen))
                     .dropdown_menu_with_anchor(Anchor::TopRight, self.presets_menu_in(dir, cx)),
             );
         // 网页、SVG 多一个「在浏览器中打开」
@@ -1259,39 +1190,28 @@ impl RepoView {
             }
             None => icon_button("file-more", IconName::Ellipsis, false, cx).into_any_element(),
         };
-        let vsep = || {
-            div()
-                .flex_none()
-                .w(px(1.))
-                .h(px(18.))
-                .mx(px(6.))
-                .bg(tones.line_strong)
-        };
         h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
             .pl(px(20.))
-            .pr(px(12.))
+            .pr(px(14.))
             .gap(px(4.))
             .child(crumb)
-            .child(pills)
+            .child(states)
             .child(div().flex_1().min_w(px(12.)))
             .children(segments)
-            .map(|head| match outside {
-                Some(outside) => head.child(outside),
-                None => head.child(save),
-            })
+            .children(outside)
             .child(changes)
             .child(history)
             .child(session)
             .children(browser)
-            .child(vsep())
             .child(
                 ui::head_button("repo-details", IconName::PanelRight, self.details_open, cx)
                     .tooltip(|window, cx| ui::tip(tr("详情面板"), window, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
             )
             .child(more)
+            .children((!converted && on_file).then_some(save))
             .into_any_element()
     }
 
@@ -1432,20 +1352,22 @@ impl RepoView {
     /// 编辑区上面的提示条：冲突、文件被删、只读的原因。
     fn render_file_banner(&self, tab: &OpenFile, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (warning, border, muted) = (theme.warning, theme.border, theme.muted_foreground);
+        let (warning, bg, muted) = (theme.warning, theme.list_hover, theme.muted_foreground);
         let id = tab.id;
         let doc = tab.text();
         let bar = |color: Hsla, icon: IconName, text: SharedString| {
             h_flex()
                 .flex_none()
-                .min_h(px(36.))
-                .px(px(12.))
+                .min_h(px(40.))
+                .mx(px(12.))
+                .mb(px(8.))
+                .pl(px(14.))
+                .pr(px(8.))
                 .py(px(6.))
-                .gap(px(10.))
-                .border_b_1()
-                .border_color(border)
-                .bg(color.opacity(0.12))
-                .text_sm()
+                .gap(px(8.))
+                .rounded(px(12.))
+                .bg(bg)
+                .text_size(ui::text_px(13.))
                 .child(ui::icon(icon).flex_none().text_color(color))
                 .child(div().flex_1().min_w_0().whitespace_normal().child(text))
         };
@@ -1458,6 +1380,7 @@ impl RepoView {
                 bar(warning, IconName::TriangleAlert, text.into())
                     .child(
                         Button::new("conflict-reload")
+                            .secondary()
                             .small()
                             .label(tr("使用磁盘版本"))
                             .disabled(tab.deleted)
@@ -1467,6 +1390,7 @@ impl RepoView {
                     )
                     .child(
                         Button::new("conflict-keep")
+                            .secondary()
                             .small()
                             .label(tr("保留我的修改"))
                             .tooltip(tr("保存时将覆盖磁盘文件"))
@@ -1493,6 +1417,7 @@ impl RepoView {
                 bar(warning, IconName::TriangleAlert, text.into())
                     .child(
                         Button::new("deleted-close")
+                            .secondary()
                             .small()
                             .label(tr("关闭"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1517,6 +1442,7 @@ impl RepoView {
                     bar(muted, IconName::HardDriveDownload, text)
                         .child(
                             Button::new("preview-cancel")
+                                .secondary()
                                 .small()
                                 .label(tr("取消"))
                                 .on_click(
@@ -1551,6 +1477,7 @@ impl RepoView {
                     .test_support()
                     .child(
                         Button::new("file-preview-save")
+                            .secondary()
                             .small()
                             .label(tr("保存"))
                             .disabled(doc.is_some_and(|doc| doc.saving))
@@ -1581,7 +1508,7 @@ impl RepoView {
     /// 图片：居中显示，垫一层棋盘格（透明的地方看得出来），下面写尺寸和大小。
     fn render_image(&self, tab: &OpenFile, doc: &ImageDoc, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, fg) = (theme.muted_foreground, theme.border, theme.foreground);
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let info = match doc.size {
             Some((width, height)) => {
                 format!("{width} × {height} · {}", human_size(tab.stat.size))
@@ -1601,9 +1528,7 @@ impl RepoView {
                     .min_h_0()
                     .max_w_full()
                     .p(px(16.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
+                    .rounded(px(12.))
                     .bg(checker)
                     .overflow_hidden()
                     .child(
@@ -1620,11 +1545,10 @@ impl RepoView {
     /// 不在这里显示的文件：一张卡片，说清楚是什么、多大，给出能做的事。
     fn render_opaque(&self, tab: &OpenFile, doc: &OpaqueDoc, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, accent, card, warning, track) = (
+        let (muted, accent, rest, warning, track) = (
             theme.muted_foreground,
-            theme.border,
             theme.primary,
-            theme.sidebar,
+            theme.list_hover,
             theme.warning,
             theme.secondary,
         );
@@ -1683,6 +1607,7 @@ impl RepoView {
                 .children(expand)
                 .child(
                     Button::new("opaque-open")
+                        .secondary()
                         .when(!zip, |button| button.primary())
                         .small()
                         .label(tr("用默认程序打开"))
@@ -1694,6 +1619,7 @@ impl RepoView {
                 .map(|row| match remote {
                     true => row.child(
                         Button::new("opaque-download")
+                            .secondary()
                             .small()
                             .label(tr("下载…"))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1702,6 +1628,7 @@ impl RepoView {
                     ),
                     false => row.child(
                         Button::new("opaque-reveal")
+                            .secondary()
                             .small()
                             .label(fr_ui::shell::reveal_label())
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -1737,6 +1664,7 @@ impl RepoView {
                         }))
                         .child(
                             Button::new("opaque-cancel")
+                                .secondary()
                                 .xsmall()
                                 .label(tr("取消"))
                                 .on_click(
@@ -1761,8 +1689,8 @@ impl RepoView {
                     .px(px(10.))
                     .py(px(8.))
                     .gap(px(8.))
-                    .rounded(px(ui::RADIUS))
-                    .bg(warning.opacity(0.12))
+                    .rounded(px(10.))
+                    .bg(rest)
                     .text_xs()
                     .child(
                         ui::icon(IconName::TriangleAlert)
@@ -1807,12 +1735,7 @@ impl RepoView {
                 v_flex()
                     .w(px(420.))
                     .max_w_full()
-                    .p(px(20.))
                     .gap(px(14.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(card)
                     .child(
                         h_flex()
                             .gap(px(12.))
@@ -1820,13 +1743,13 @@ impl RepoView {
                                 div()
                                     .flex_none()
                                     .size(px(40.))
-                                    .rounded(px(8.))
-                                    .bg(accent.opacity(0.14))
+                                    .rounded(px(10.))
+                                    .bg(rest)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        Icon::new(file_icon(&tab.path)).size_5().text_color(accent),
+                                        Icon::new(file_icon(&tab.path)).size_5().text_color(muted),
                                     ),
                             )
                             .child(
@@ -1916,7 +1839,6 @@ impl RepoView {
         let hover = cx.theme().list_hover;
         let rows: Vec<AnyElement> = (changed.iter().take(EMPTY_MAX).enumerate())
             .map(|(ix, (path, kind))| {
-                let (letter, _) = mark_of(*kind, cx);
                 let open = path.clone();
                 h_flex()
                     .id(("files-empty-changed", ix))
@@ -1934,37 +1856,43 @@ impl RepoView {
                         false,
                         cx,
                     ))
-                    .child(file_tree::kind_mark(letter, *kind == Kind::Conflicted, cx))
+                    .child(mark_cell(*kind, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_file(open.clone(), true, window, cx)
                     }))
                     .into_any_element()
             })
             .collect();
+        let new = ui::page_button(Button::new("files-new").secondary(), tr("新建文件…"));
         v_flex()
+            .id("files-empty")
             .size_full()
+            .overflow_y_scroll()
             .items_center()
-            .justify_center()
+            .px(px(24.))
+            .pt(relative(0.08))
+            .pb(px(40.))
             .child(
                 v_flex()
-                    .w(px(420.))
+                    .w(px(560.))
                     .max_w_full()
                     .child(
                         div()
-                            .mb(px(12.))
-                            .text_center()
-                            .text_size(ui::text_px(15.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(muted)
+                            .px(px(10.))
+                            .text_size(ui::text_px(20.))
+                            .line_height(px(30.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fg)
                             .child(tr("暂无打开的文件")),
                     )
                     .when(!changed.is_empty(), |list| {
                         list.child(
                             div()
                                 .px(px(10.))
-                                .pb(px(6.))
-                                .text_size(ui::text_px(12.5))
-                                .text_color(dim)
+                                .pt(px(14.))
+                                .pb(px(4.))
+                                .text_size(ui::text_px(12.))
+                                .text_color(muted)
                                 .child(tf!("改动的文件 · {n}", n = changed.len())),
                         )
                         .children(rows)
@@ -1978,7 +1906,16 @@ impl RepoView {
                                     .child(tf!("另有 {n} 个", n = rest)),
                             )
                         })
-                    }),
+                    })
+                    .child(
+                        h_flex()
+                            .px(px(10.))
+                            .pt(px(18.))
+                            .child(new.on_click(cx.listener(|this, _, window, cx| {
+                                let dir = this.target_dir();
+                                this.new_file_dialog(dir, window, cx);
+                            }))),
+                    ),
             )
             .into_any_element()
     }
@@ -2012,6 +1949,7 @@ impl RepoView {
             .when(error, |d| {
                 d.child(
                     Button::new("file-retry")
+                        .secondary()
                         .small()
                         .label(tr("重试"))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2029,12 +1967,11 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 状态条（原型 `.stb`，在圆角框最下面）：服务器上的文件先是本机路径或映射的入口，右边是行列、
-    /// 自动换行、编码、换行符、语言（文字文件），或者大小。路径在顶栏的面包屑里。
+    /// 状态条：左边是行列、自动换行，服务器上的文件接着是本机路径或映射的入口；右边是编码、换行符、
+    /// 语言（文字文件）和大小。路径在顶栏的面包屑里。
     fn render_file_status(&self, tab: &OpenFile, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, hover, fg) = (theme.border, theme.list_hover, theme.foreground);
-        let tones = ui::tones(cx);
+        let fg = theme.foreground;
         let mono = theme.mono_font_family.clone();
         let id = tab.id;
         let full = self.full_path(&tab.path);
@@ -2042,13 +1979,41 @@ impl RepoView {
         let mut bar = h_flex()
             .flex_none()
             .h(px(STATUS_HEIGHT))
-            .px(px(14.))
+            .pl(px(20.))
+            .pr(px(16.))
             .gap(px(16.))
-            .border_t_1()
-            .border_color(border)
-            .bg(tones.card)
             .text_size(fr_ui::ui::text_px(12.))
-            .text_color(tones.dim);
+            .text_color(theme.muted_foreground);
+        // 左边：光标在哪、自动换行
+        if let Body::Text(doc) = &tab.body
+            && !tab.via_plugin()
+        {
+            let position = doc.editor.read(cx).cursor_position();
+            let wrap = match doc.wrap {
+                true => tr("自动换行：开"),
+                false => tr("自动换行：关"),
+            };
+            bar = bar
+                .child(cell(tf!(
+                    "行 {line}，列 {column}",
+                    line = position.line + 1,
+                    column = position.character + 1
+                )))
+                .child(
+                    div()
+                        .id("file-wrap")
+                        .test_support()
+                        .flex_none()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(fg))
+                        .child(wrap)
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.toggle_wrap(id, window, cx)
+                            }),
+                        ),
+                );
+        }
         // 服务器上的文件：映射到本机了就写出本机路径（点一下复制），没有就给一个去映射的入口
         if let Some(server) = self.entry.server.clone() {
             let app = self.app.clone();
@@ -2059,11 +2024,8 @@ impl RepoView {
                     .flex_none()
                     .max_w(px(360.))
                     .gap(px(4.))
-                    .px(px(6.))
-                    .mx(px(-6.))
-                    .rounded(px(4.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(hover).text_color(fg))
+                    .hover(|s| s.text_color(fg))
             };
             // 三种都带盘的图标、都有提示：点了会做什么，一看就知道
             let drive = || Icon::new(IconName::HardDrive).size_3().flex_none();
@@ -2123,33 +2085,7 @@ impl RepoView {
                 bar = bar.child(cell(human_size(tab.stat.size)));
             }
             Body::Text(doc) => {
-                let position = doc.editor.read(cx).cursor_position();
-                let wrap = doc.wrap;
                 bar = bar
-                    .child(cell(tf!(
-                        "行 {line}，列 {column}",
-                        line = position.line + 1,
-                        column = position.character + 1
-                    )))
-                    .child(
-                        div()
-                            .id("file-wrap")
-                            .test_support()
-                            .flex_none()
-                            .px(px(6.))
-                            .mx(px(-6.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(hover).text_color(fg))
-                            .child(if wrap {
-                                tr("自动换行：开")
-                            } else {
-                                tr("自动换行：关")
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.toggle_wrap(id, window, cx)
-                            })),
-                    )
                     .child(cell(match doc.bom {
                         true => format!("{} BOM", doc.encoding.label()),
                         false => doc.encoding.label().to_string(),

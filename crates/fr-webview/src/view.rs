@@ -796,6 +796,7 @@ impl WebView {
     fn outside_button(&self, primary: bool) -> Option<Button> {
         let open = self.open_outside.clone()?;
         let button = Button::new("web-outside")
+            .secondary()
             .label(tr("在浏览器中打开"))
             .on_click(move |_, window, cx| open(window, cx));
         Some(match primary {
@@ -811,6 +812,7 @@ impl WebView {
             return self.render_notice(title, None, outside.into_iter().collect(), cx);
         }
         let download = Button::new("web-runtime")
+            .secondary()
             .label(tr("下载 WebView2"))
             .on_click(|_, window, cx| shell::report(shell::open_url(RUNTIME_PAGE), window, cx));
         self.render_notice(

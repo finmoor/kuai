@@ -8,6 +8,7 @@
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -168,6 +169,7 @@ impl RepoView {
                             move |_, _, cx| {
                                 let (open, me) = (open.clone(), cx.entity().downgrade());
                                 gpui_kit::component::button::Button::new("custom-output")
+                                    .secondary()
                                     .label(tr("查看输出"))
                                     .on_click(move |_, window, cx| {
                                         open(window, cx);

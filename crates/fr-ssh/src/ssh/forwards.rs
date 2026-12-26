@@ -746,6 +746,7 @@ impl SshPage {
         let current = draft.host.clone();
         let choices = choices.to_vec();
         let host = Button::new("forward-host")
+            .secondary()
             .label(picked.unwrap_or_else(|| tr("选择主机").into()))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
@@ -839,21 +840,25 @@ impl SshPage {
             Some(_) => tr("保存"),
             None => tr("添加"),
         };
-        let second =
-            h_flex()
-                .gap(px(8.))
-                .children(preview)
-                .child(div().flex_1())
-                .child(Button::new("forward-cancel").label(tr("取消")).on_click(
-                    cx.listener(|this, _, window, cx| this.close_forward_draft(window, cx)),
-                ))
-                .child(
-                    Button::new("forward-save")
-                        .primary()
-                        .label(save)
-                        .disabled(typed.is_none())
-                        .on_click(cx.listener(|this, _, window, cx| this.save_forward(window, cx))),
-                );
+        let second = h_flex()
+            .gap(px(8.))
+            .children(preview)
+            .child(div().flex_1())
+            .child(
+                Button::new("forward-cancel")
+                    .secondary()
+                    .label(tr("取消"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_forward_draft(window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("forward-save")
+                    .primary()
+                    .label(save)
+                    .disabled(typed.is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.save_forward(window, cx))),
+            );
         table::add_rows(cx).gap(px(10.)).child(first).child(second)
     }
 

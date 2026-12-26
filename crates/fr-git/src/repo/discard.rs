@@ -85,6 +85,7 @@ impl RepoView {
                         )
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -169,6 +170,7 @@ impl RepoView {
         let note = fr_ui::ui::actions_note(kind, None, text, move |_, _, cx| {
             let (undo_view, me) = (view.clone(), cx.entity().downgrade());
             let undo = Button::new("undo-discard")
+                .secondary()
                 .small()
                 .label(tr("撤销"))
                 .tooltip(tf!("撤销「{label}」（Ctrl+Z）", label))
@@ -184,6 +186,7 @@ impl RepoView {
             // 看完还可以回来撤销：这条通知不收
             let look_view = view.clone();
             let look = Button::new("look-change")
+                .secondary()
                 .small()
                 .label(tr("查看改动"))
                 .on_click(move |_, _, cx| {

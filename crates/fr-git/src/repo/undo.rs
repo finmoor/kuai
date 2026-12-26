@@ -11,7 +11,7 @@ use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
 use fr_ui::ui;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::*;
 
@@ -116,6 +116,7 @@ impl RepoView {
             let (view, me) = (view.clone(), cx.entity().downgrade());
             let (point, after, moved) = (point.clone(), after.clone(), moved.clone());
             Button::new("undo-op")
+                .secondary()
                 .label(tr("撤销"))
                 .tooltip(match point.soft {
                     true => tf!(

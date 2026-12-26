@@ -556,7 +556,7 @@ pub(crate) fn jump_picker(
     };
     let pick = std::rc::Rc::new(pick);
     Button::new("jump")
-        .outline()
+        .secondary()
         .w_full()
         .child(shown)
         .dropdown_caret(true)
@@ -2116,7 +2116,7 @@ impl HostForm {
         };
         let this = cx.entity().downgrade();
         let button = Button::new(id)
-            .outline()
+            .secondary()
             .w_full()
             .child(h_flex().min_w_0().child(div().truncate().child(shown)))
             .dropdown_caret(true)
@@ -2339,6 +2339,7 @@ impl HostForm {
                 )
                 .child(
                     Button::new("host-revert")
+                        .secondary()
                         .label(tr("放弃修改"))
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
@@ -2369,6 +2370,7 @@ impl HostForm {
             )
             .child(
                 Button::new("add-cancel")
+                    .secondary()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
@@ -2489,9 +2491,14 @@ impl Render for HostForm {
                     h_flex()
                         .gap_2()
                         .child(div().flex_1().min_w_0().child(Input::new(&self.key_file)))
-                        .child(Button::new("browse").label(tr("浏览…")).on_click(
-                            cx.listener(|this, _, window, cx| this.pick_key_file(window, cx)),
-                        )),
+                        .child(
+                            Button::new("browse")
+                                .secondary()
+                                .label(tr("浏览…"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pick_key_file(window, cx)
+                                })),
+                        ),
                     cx,
                 ))
                 .child(self.passphrase.clone())

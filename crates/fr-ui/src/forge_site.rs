@@ -575,7 +575,7 @@ impl Render for SiteForm {
             let picked = forge.clone();
             let name = (kind.as_ref()).map_or(String::new(), |kind| kind.name.clone());
             let picker = Button::new("forge-kind-pick")
-                .outline()
+                .secondary()
                 .w_full()
                 .child(
                     h_flex()

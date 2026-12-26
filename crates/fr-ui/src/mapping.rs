@@ -1196,7 +1196,10 @@ pub fn map_dialog(
                                         div().flex_1().min_w_0().child(Input::new(&remote_input)),
                                     )
                                     .child(
-                                        Button::new("browse").label(tr("浏览…")).on_click(browse),
+                                        Button::new("browse")
+                                            .secondary()
+                                            .label(tr("浏览…"))
+                                            .on_click(browse),
                                     ),
                             ),
                     )
@@ -1217,7 +1220,7 @@ pub fn map_dialog(
                                         )
                                         .child(
                                             Button::new("letter")
-                                                .outline()
+                                                .secondary()
                                                 .w(px(76.))
                                                 .flex_none()
                                                 .disabled(!as_drive)
@@ -1284,6 +1287,7 @@ pub fn map_dialog(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -1330,6 +1334,7 @@ pub(crate) fn remove_mapping(app: &Entity<AppState>, id: &str, window: &mut Wind
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("保留映射"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -1624,6 +1629,7 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
                 )
                 .child(
                     Button::new("add-mapping")
+                        .secondary()
                         .small()
                         .icon(ui::icon(IconName::Plus))
                         .label(tr("添加映射…"))

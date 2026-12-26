@@ -1507,6 +1507,7 @@ impl RepoView {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -2660,6 +2661,7 @@ impl RepoView {
                         };
                         bar.child(
                             Button::new(SharedString::from(format!("{id}-picked")))
+                                .secondary()
                                 .xsmall()
                                 .label(label)
                                 .disabled(busy)
@@ -2887,6 +2889,7 @@ impl RepoView {
                 head = &head[..head.len().min(8)]
             );
             let button = Button::new("detached-new-branch")
+                .secondary()
                 .xsmall()
                 .label(tr("新建分支…"))
                 .on_click(cx.listener(|this, _, window, cx| this.new_branch_dialog(window, cx)));
@@ -3095,7 +3098,7 @@ impl RepoView {
         // 左半边是「提交」，右半边的小箭头里是别的提交方式
         let commit_button = ui::split_primary(
             "commit-more",
-            ui::page_button(Button::new("commit"), label)
+            ui::page_button(Button::new("commit").secondary(), label)
                 .tooltip("Ctrl+Enter")
                 .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx)))
                 // 点不动时写着原因；Ctrl+Enter 也会提示
@@ -3623,6 +3626,7 @@ impl RepoView {
                         let actions = editable.then(|| {
                             let button = |id: &'static str, label: &'static str| {
                                 Button::new((id, h))
+                                    .secondary()
                                     .h(px(20.))
                                     .px(px(8.))
                                     .rounded(px(6.))

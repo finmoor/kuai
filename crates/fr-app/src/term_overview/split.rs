@@ -501,6 +501,7 @@ impl TermOverview {
             )
             .child(
                 Button::new("hub-split-exit")
+                    .secondary()
                     .small()
                     .flex_none()
                     .icon(ui::icon(IconName::Minimize2))

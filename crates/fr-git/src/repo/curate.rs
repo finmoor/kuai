@@ -26,11 +26,13 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::history::Look;
+use super::lay;
 use super::{Mode, RepoView};
 
 /// 一次最多整理这么多个提交：再多清单里也看不过来
@@ -154,14 +156,13 @@ impl Render for DragRow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
-            .px_2()
-            .py_1()
+            .px(px(12.))
+            .py(px(6.))
             .max_w(px(360.))
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(theme.border)
+            .rounded(px(10.))
             .bg(theme.popover)
-            .text_sm()
+            .shadow_md()
+            .text_size(ui::text_px(13.5))
             .truncate()
             .child(self.subject.clone())
     }
@@ -919,7 +920,7 @@ impl RepoView {
 
     // ---------- 画 ----------
 
-    /// 整理视图：上面一条（范围、取消、开始），中间左边清单、右边选中提交的改动，下面是会怎样。
+    /// 整理视图：上面一条（范围、取消、开始），左边清单和整理后会怎样，右边选中提交的改动。
     pub(super) fn render_curate(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(curate) = &self.curate else {
             return div().into_any_element();
@@ -933,20 +934,15 @@ impl RepoView {
             .is_some_and(|version| version >= UPDATE_REFS_GIT);
         let upstream = self.status.as_ref().and_then(|s| s.upstream.clone());
         let theme = cx.theme();
-        let (muted, border, danger, warning, success, panel, active, hover, accent) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.danger,
-            theme.warning,
-            theme.success,
-            theme.muted,
-            theme.list_active,
-            theme.list_hover,
-            theme.primary,
-        );
+        let look = Look::of(cx);
+        let (muted, danger, warning, accent) =
+            (look.muted, look.danger, theme.warning, ui::tones(cx).fresh);
         let count = curate.rows.len();
         let content_width = f32::from(self.content_viewport().width);
-        let list_width = (content_width * 0.46).clamp(LIST_MIN, LIST_MAX);
+        let stacked = lay::stacked(content_width);
+        let list_width = (content_width * 0.5).clamp(LIST_MIN, LIST_MAX);
+        // 够宽才写改了几个文件
+        let wide = stacked || list_width >= 460.;
         let idle = self.op.is_none();
 
         let rows: Vec<AnyElement> = curate
@@ -964,78 +960,45 @@ impl RepoView {
                     subject: row.commit.subject().to_string().into(),
                 };
                 let files = curate.counts.get(&id).copied();
-                let head = h_flex()
-                    .h(px(30.))
-                    .gap_2()
+                // 选怎么处理。不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
+                let pick = Button::new(("curate-kind", ix))
+                    .secondary()
+                    .small()
+                    .flex_none()
+                    .w(px(124.))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .accessibility_label(kind.label())
                     .child(
-                        ui::icon_small(IconName::GripVertical)
-                            .flex_none()
-                            .text_color(muted.opacity(0.6)),
+                        h_flex()
+                            .w_full()
+                            .text_size(ui::text_px(12.5))
+                            .child(div().flex_1().min_w_0().truncate().child(kind.label()))
+                            .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none()),
                     )
-                    // 不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
-                    .child(
-                        div().w(px(148.)).flex_none().child(
-                            Button::new(("curate-kind", ix))
-                                .xsmall()
-                                .outline()
-                                .w_full()
-                                .label(kind.label())
-                                .dropdown_caret(true)
-                                .dropdown_menu(move |mut menu, _, _| {
-                                    for choice in Kind::ALL {
-                                        let view = view.clone();
-                                        menu = menu.item(
-                                            PopupMenuItem::new(choice.detail())
-                                                .checked(choice == kind)
-                                                .on_click(move |_, window, cx| {
-                                                    view.update(cx, |this, cx| {
-                                                        this.curate_set_kind(ix, choice, window, cx)
-                                                    })
-                                                    .ok();
-                                                }),
-                                        );
-                                    }
-                                    menu
-                                }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .w(px(62.))
-                            .flex_none()
-                            .font_family(fr_ui::fonts::mono())
-                            .text_xs()
-                            .text_color(muted)
-                            .child(short(&id)),
-                    )
-                    .when(curate.pushed.contains(&id), |line| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(warning.opacity(0.5))
-                                .text_xs()
-                                .text_color(warning)
-                                .child(tr("已推送")),
-                        )
-                    })
-                    .child(
-                        ui::clipped(("curate-subject", ix), row.commit.subject().to_string())
-                            .flex_1()
-                            .text_sm()
-                            .when(dropped, |d| d.line_through().text_color(muted)),
-                    )
-                    .when_some(files, |line, files| {
-                        line.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(tf!("{files} 个文件", files)),
-                        )
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for choice in Kind::ALL {
+                            let view = view.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(choice.detail())
+                                    .checked(choice == kind)
+                                    .on_click(move |_, window, cx| {
+                                        view.update(cx, |this, cx| {
+                                            this.curate_set_kind(ix, choice, window, cx)
+                                        })
+                                        .ok();
+                                    }),
+                            );
+                        }
+                        menu
                     });
+                let small = |text: SharedString| {
+                    div()
+                        .flex_none()
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted)
+                        .child(text)
+                };
                 // 下面一小行：这样处理会怎样
                 let note: Option<(SharedString, Hsla)> = match kind {
                     Kind::Squash | Kind::Fixup => Some(match curate.meld_target(ix) {
@@ -1059,25 +1022,53 @@ impl RepoView {
                     }
                     _ => None,
                 };
-                let note = note.map(|(text, color)| {
-                    h_flex()
-                        .pl(px(178.))
-                        .pb(px(5.))
-                        .gap(px(5.))
-                        .text_xs()
-                        .text_color(color)
-                        .child(ui::icon_small(IconName::CornerDownRight).flex_none())
-                        .child(ui::clipped(("curate-note", ix), text).flex_1())
-                });
+                let head = h_flex()
+                    .min_h(px(42.))
+                    .gap(px(10.))
+                    .child(
+                        ui::icon_small(IconName::GripVertical)
+                            .flex_none()
+                            .text_color(look.dim),
+                    )
+                    .child(pick)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                ui::clipped(
+                                    ("curate-subject", ix),
+                                    row.commit.subject().to_string(),
+                                )
+                                .text_size(ui::text_px(13.5))
+                                .when(dropped, |d| d.line_through().text_color(look.dim))
+                                .when(kind.melds(), |d| d.text_color(muted)),
+                            )
+                            .children(note.map(|(text, color)| {
+                                ui::clipped(("curate-note", ix), text)
+                                    .text_size(ui::text_px(12.))
+                                    .text_color(color)
+                            })),
+                    )
+                    .when(curate.pushed.contains(&id), |line| {
+                        line.child(small(tr("已推送").into()))
+                    })
+                    .when_some(files.filter(|_| wide), |line, files| {
+                        line.child(small(tf!("{files} 个文件", files).into()))
+                    })
+                    .child(
+                        small(short(&id).to_string().into())
+                            .font_family(fr_ui::fonts::mono())
+                            .text_color(look.dim),
+                    );
                 let editor = row
                     .message
                     .as_ref()
                     .filter(|_| kind == Kind::Reword)
                     .map(|state| {
                         div()
-                            .pl(px(178.))
-                            .pr_1()
-                            .pb_2()
+                            .pl(px(34.))
+                            .pb(px(10.))
                             // 在输入框里按下鼠标是要打字、选字：别让外面这一行当成点了这一行（会把
                             // 焦点抢回清单）或者拖起整行
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1086,12 +1077,13 @@ impl RepoView {
                 let select = id.clone();
                 v_flex()
                     .id(("curate-row", ix))
-                    .px_2()
-                    .rounded(px(ui::RADIUS))
+                    .pl(px(8.))
+                    .pr(px(12.))
+                    .rounded(px(10.))
                     .border_t_2()
                     .border_color(gpui::transparent_black())
-                    .when(selected, |d| d.bg(active))
-                    .when(!selected, |d| d.hover(|s| s.bg(hover)))
+                    .when(selected, |d| d.bg(look.selected))
+                    .when(!selected, |d| d.hover(|s| s.bg(look.hover)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(curate) = &this.curate {
                             curate.focus.focus(window, cx);
@@ -1104,7 +1096,6 @@ impl RepoView {
                         this.curate_move(drag.index, ix, cx)
                     }))
                     .child(head)
-                    .children(note)
                     .children(editor)
                     .into_any_element()
             })
@@ -1113,26 +1104,29 @@ impl RepoView {
         // 起点那一行：不动，拖到它上面就是挪到最下面
         let base_row = h_flex()
             .id("curate-base")
-            .h(px(30.))
-            .px_2()
-            .gap_2()
+            .h(px(38.))
+            .pl(px(8.))
+            .pr(px(12.))
+            .gap(px(10.))
             .border_t_2()
             .border_color(gpui::transparent_black())
-            .text_xs()
+            .text_size(ui::text_px(12.5))
             .text_color(muted)
             .drag_over::<DragRow>(move |style, _, _, _| style.border_color(accent))
             .on_drop(cx.listener(move |this, drag: &DragRow, _, cx| {
                 this.curate_move(drag.index, count, cx)
             }))
-            .child(div().w(px(170.)).flex_none().child(tr("起点，不改动")))
+            .child(ui::icon_small(IconName::GitCommitHorizontal).flex_none())
+            .child(ui::clipped("curate-base-subject", curate.base_subject.clone()).flex_1())
+            .child(div().flex_none().child(tr("起点，不改动")))
             .child(
                 div()
-                    .w(px(62.))
                     .flex_none()
                     .font_family(fr_ui::fonts::mono())
-                    .child(short(&curate.base)),
-            )
-            .child(ui::clipped("curate-base-subject", curate.base_subject.clone()).flex_1());
+                    .text_size(ui::text_px(12.))
+                    .text_color(look.dim)
+                    .child(short(&curate.base).to_string()),
+            );
 
         let dropped = curate.rows.iter().filter(|r| r.kind == Kind::Drop).count();
         let melded = curate.rows.iter().filter(|r| r.kind.melds()).count();
@@ -1154,102 +1148,59 @@ impl RepoView {
             dropped
         );
         let pushed = curate.pushed.len();
-        let line = |icon: IconName, color: Hsla, text: SharedString| {
-            h_flex()
-                .gap(px(6.))
-                .items_start()
-                .child(
-                    ui::icon_small(icon)
-                        .flex_none()
-                        .mt(px(2.))
-                        .text_color(color),
-                )
-                .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+        let line = |color: Hsla, text: String| {
+            div()
+                .whitespace_normal()
+                .text_color(color)
+                .child(text)
+                .into_any_element()
         };
         let mut notes: Vec<AnyElement> = Vec::new();
         notes.push(match pushed {
-            0 => line(
-                IconName::CircleCheck,
-                success,
-                tf!("{count} 个提交均未推送。", count).into(),
-            )
-            .into_any_element(),
+            0 => line(muted, tf!("{count} 个提交均未推送。", count)),
             _ => line(
-                IconName::TriangleAlert,
                 warning,
-                tf!("已推送 {pushed} 个提交 · 整理后须强制推送", pushed).into(),
-            )
-            .into_any_element(),
+                tf!("已推送 {pushed} 个提交 · 整理后须强制推送", pushed),
+            ),
         });
         if pauses > 0 {
-            notes.push(
-                line(
-                    IconName::CirclePause,
-                    muted,
-                    tf!("将暂停 {pauses} 次。", pauses).into(),
-                )
-                .into_any_element(),
-            );
+            notes.push(line(muted, tf!("将暂停 {pauses} 次。", pauses)));
         }
         if !curate.others.is_empty() {
-            let names: Vec<&str> = curate
-                .others
-                .iter()
+            let names: Vec<&str> = (curate.others.iter())
                 .map(|(_, name)| name.as_str())
                 .collect();
             let names = names.join(tr("、"));
             notes.push(match can_move {
-                true => h_flex()
-                    .gap(px(6.))
-                    .child(
-                        Checkbox::new("curate-move-others")
-                            .checked(curate.move_others)
-                            .label(tf!("同步更新分支指向：{names}（--update-refs）", names))
-                            .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                if let Some(curate) = &mut this.curate {
-                                    curate.move_others = *on;
-                                    cx.notify();
-                                }
-                            })),
-                    )
+                true => Checkbox::new("curate-move-others")
+                    .checked(curate.move_others)
+                    .label(tf!("同步更新分支指向：{names}（--update-refs）", names))
+                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                        if let Some(curate) = &mut this.curate {
+                            curate.move_others = *on;
+                            cx.notify();
+                        }
+                    }))
                     .into_any_element(),
                 false => line(
-                    IconName::TriangleAlert,
                     warning,
-                    tf!("{names} 将留在旧提交上（主机 Git 低于 2.38）。", names).into(),
-                )
-                .into_any_element(),
+                    tf!("{names} 将留在旧提交上（主机 Git 低于 2.38）。", names),
+                ),
             });
         }
         if !curate.elsewhere.is_empty() {
             let names = curate.elsewhere.join(tr("、"));
-            notes.push(
-                line(
-                    IconName::TriangleAlert,
-                    warning,
-                    tf!("{names} 在其他工作树中检出，不会随之移动。", names).into(),
-                )
-                .into_any_element(),
-            );
+            notes.push(line(
+                warning,
+                tf!("{names} 在其他工作树中检出，不会随之移动。", names),
+            ));
         }
         if dirty {
-            notes.push(
-                line(
-                    IconName::Archive,
-                    muted,
-                    tr("整理前贮藏未提交改动，完成后自动恢复（--autostash）。").into(),
-                )
-                .into_any_element(),
-            );
+            let said = tr("整理前贮藏未提交改动，完成后自动恢复（--autostash）。");
+            notes.push(line(muted, said.into()));
         }
-        notes.push(
-            line(
-                IconName::ArchiveRestore,
-                muted,
-                tr("整理前的位置见侧栏「找回提交」；可在通知中撤销。").into(),
-            )
-            .into_any_element(),
-        );
+        let said = tr("整理前的位置见侧栏「找回提交」；可在通知中撤销。");
+        notes.push(line(muted, said.into()));
 
         // 更改起点：上游之后的、最近几个
         let base_menu = {
@@ -1299,78 +1250,61 @@ impl RepoView {
         let untouched = curate.untouched();
         let problem = curate.problem.clone();
         let focus = curate.focus.clone();
-        let header = h_flex()
-            .h(px(44.))
-            .flex_none()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("整理提交")),
-            )
+        let quiet = |id: &'static str, label: &'static str| {
+            ui::note_button(Button::new(id).ghost(), label).flex_none()
+        };
+        let header = lay::top()
             .child(
                 ui::clipped("curate-range", range)
                     .flex_1()
-                    .text_xs()
+                    .text_size(ui::text_px(13.))
                     .text_color(muted),
             )
+            .child(quiet("curate-base-menu", tr("更改起点…")).dropdown_menu(base_menu))
             .child(
-                Button::new("curate-base-menu")
-                    .small()
-                    .ghost()
-                    .label(tr("更改起点"))
-                    .dropdown_caret(true)
-                    .dropdown_menu(base_menu),
-            )
-            .child(
-                Button::new("curate-reset")
-                    .small()
-                    .ghost()
-                    .label(tr("全部恢复为保留"))
+                quiet("curate-reset", tr("全部恢复为保留"))
                     .disabled(untouched)
                     .on_click(cx.listener(|this, _, _, cx| this.curate_reset(cx))),
             )
             .child(
-                Button::new("curate-cancel")
-                    .small()
-                    .label(tr("取消"))
+                ui::note_button(Button::new("curate-cancel").secondary(), tr("取消"))
+                    .flex_none()
                     .on_click(cx.listener(|this, _, window, cx| this.close_curate(window, cx))),
             )
             .child(
-                Button::new("curate-start")
-                    .small()
-                    .primary()
-                    .label(tr("开始整理"))
+                ui::note_button(Button::new("curate-start").primary(), tr("开始整理"))
+                    .flex_none()
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, window, cx| this.start_curate(window, cx))),
             );
-
-        let list = v_flex()
-            .w(px(list_width))
-            .flex_none()
-            .h_full()
-            .border_r_1()
-            .border_color(border)
+        // 整理后会怎样
+        let sum = v_flex()
+            .mt(px(14.))
+            .mx(px(12.))
+            .mb(px(24.))
+            .gap(px(3.))
+            .text_size(ui::text_px(13.))
+            .line_height(px(20.))
+            .text_color(muted)
             .child(
                 div()
-                    .h(px(26.))
+                    .text_size(ui::text_px(13.5))
+                    .text_color(look.fg)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(summary),
+            )
+            .child(div().child(summary_detail))
+            .children(notes)
+            .children(problem.map(|problem| line(danger, problem.to_string())));
+        let list = v_flex()
+            .size_full()
+            .child(
+                ui::clipped("curate-hint", tr("较新提交在上 · 拖动或 Alt+↑↓ 排序"))
                     .flex_none()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .border_b_1()
-                    .border_color(border)
-                    .text_xs()
-                    .text_color(muted)
-                    .child(ui::clipped(
-                        "curate-hint",
-                        tr("较新提交在上 · 拖动或 Alt+↑↓ 排序"),
-                    )),
+                    .px(px(20.))
+                    .pb(px(6.))
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted),
             )
             .child(
                 div()
@@ -1378,64 +1312,16 @@ impl RepoView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_1()
-                    .py_1()
-                    .bg(panel.opacity(0.25))
+                    .px(px(8.))
                     .track_focus(&focus)
                     .on_key_down(cx.listener(Self::curate_key))
-                    .child(v_flex().children(rows).child(base_row)),
+                    .child(v_flex().children(rows).child(base_row).child(sum)),
             );
-
-        let footer = h_flex()
-            .flex_none()
-            .items_start()
-            .px_3()
-            .py_2()
-            .gap_4()
-            .border_t_1()
-            .border_color(border)
-            .text_xs()
-            .child(
-                v_flex()
-                    .w(px((list_width - 28.).max(200.)))
-                    .flex_none()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(summary),
-                    )
-                    .child(div().text_color(muted).child(summary_detail))
-                    .children(problem.map(|problem| {
-                        div()
-                            .mt_1()
-                            .text_color(danger)
-                            .whitespace_normal()
-                            .child(problem)
-                    })),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(3.))
-                    .text_color(muted)
-                    .children(notes),
-            );
-
         let preview = self.render_curate_preview(cx);
         v_flex()
             .size_full()
             .child(header)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(list)
-                    .child(div().flex_1().min_w_0().h_full().child(preview)),
-            )
-            .child(footer)
+            .child(lay::split(list, preview, list_width, stacked, cx))
             .into_any_element()
     }
 }

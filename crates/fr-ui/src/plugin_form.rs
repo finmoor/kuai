@@ -864,6 +864,7 @@ impl PluginForm {
                     )
                     .child(
                         Button::new("plugin-options-again")
+                            .secondary()
                             .xsmall()
                             .label(tr("重试"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1190,16 +1191,20 @@ impl PluginForm {
                     true => (IconName::EyeOff, trc("按钮", "隐藏")),
                     false => (IconName::Eye, tr("显示")),
                 };
-                let eye =
-                    crate::ui::busy(Button::new(("plugin-secret-eye", index)), icon, "", reading)
-                        .accessibility_label(tip)
-                        .xsmall()
-                        .text()
-                        .tab_stop(false)
-                        .tooltip(tip)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.toggle_bare(index, window, cx);
-                        }));
+                let eye = crate::ui::busy(
+                    Button::new(("plugin-secret-eye", index)).secondary(),
+                    icon,
+                    "",
+                    reading,
+                )
+                .accessibility_label(tip)
+                .xsmall()
+                .text()
+                .tab_stop(false)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_bare(index, window, cx);
+                }));
                 div()
                     .id(("plugin-field", index))
                     .test_support()
@@ -1213,7 +1218,7 @@ impl PluginForm {
             Some(one) => {
                 let source = source_name(&machine, &one.from);
                 let row = Button::new(("plugin-secret-ref", index))
-                    .outline()
+                    .secondary()
                     .w_full()
                     .justify_start()
                     .when(small, |button| button.small())
@@ -1354,7 +1359,7 @@ impl PluginForm {
                 h_flex()
                     .child(
                         Button::new(("plugin-field", index))
-                            .outline()
+                            .secondary()
                             .when(small, |button| button.small())
                             .map(|button| match page {
                                 true => (button.w_full()).child(

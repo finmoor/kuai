@@ -215,6 +215,7 @@ impl SshPage {
                 .child(div().flex_1().min_w_0().whitespace_normal().child(text))
                 .child(
                     Button::new("ssh-source-retry")
+                        .secondary()
                         .small()
                         .label(tr("重试"))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -313,6 +314,7 @@ impl SshPage {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

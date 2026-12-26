@@ -1307,6 +1307,7 @@ impl Render for Diagnose {
                     .gap_2()
                     .child(
                         Button::new("diagnose-again")
+                            .secondary()
                             .small()
                             .icon(ui::icon(IconName::RefreshCw))
                             .label(tr("重新诊断"))
@@ -1316,6 +1317,7 @@ impl Render for Diagnose {
                     .child(div().flex_1())
                     .child(
                         Button::new("diagnose-close")
+                            .secondary()
                             .small()
                             .label(tr("关闭"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
@@ -1548,6 +1550,7 @@ impl Render for Summary {
                     .child(div().flex_1())
                     .child(
                         Button::new("summary-close")
+                            .secondary()
                             .small()
                             .label(tr("关闭"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),

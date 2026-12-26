@@ -481,6 +481,44 @@ pub fn note_button(button: Button, label: impl Into<SharedString>) -> Button {
     sized_button(button, label.into(), 26., 10., 12.5).rounded(px(8.))
 }
 
+/// 选范围、选条件的按钮（原型 `.chip`）：两头圆的，字淡；`on` 是正筛着，颜色深一档。`label` 空着是只有图标的。
+pub fn chip_button(
+    button: Button,
+    icon: Option<IconName>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Button {
+    let theme = cx.theme();
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let bg = if on {
+        theme.list_active
+    } else {
+        theme.list_hover
+    };
+    let label: SharedString = label.into();
+    let bare = label.is_empty();
+    button
+        .ghost()
+        .small()
+        .h(px(26.))
+        .px(px(9.))
+        .rounded(px(13.))
+        .bg(bg)
+        .child(
+            h_flex()
+                .min_w_0()
+                .gap(px(6.))
+                .text_size(text_px(12.5))
+                .text_color(if on { fg } else { muted })
+                .children(icon.map(|icon| Icon::new(icon).size(px(14.)).flex_none()))
+                .when(!bare, |chip| {
+                    chip.child(div().min_w_0().truncate().child(label))
+                        .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none())
+                }),
+        )
+}
+
 /// 组件库的按钮只有几档大小，字号也改不了：字自己放进去。
 fn sized_button(button: Button, label: SharedString, height: f32, pad: f32, text: f32) -> Button {
     button
@@ -527,7 +565,7 @@ pub fn split_primary(
                 .disabled(off),
         )
         .child(
-            look(Button::new(id))
+            look(Button::new(id).secondary())
                 .h(px(30.))
                 .w(px(26.))
                 .p_0()
@@ -899,6 +937,7 @@ pub fn confirm_in(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -947,6 +986,7 @@ pub fn confirm_clash(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -1021,6 +1061,7 @@ pub fn ask_name(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -1117,6 +1158,7 @@ pub fn new_workspace_dialog(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

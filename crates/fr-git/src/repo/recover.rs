@@ -716,7 +716,7 @@ impl RepoView {
                         .child(step.explain(&when(step.at, now))),
                 )
                 .when(!step.gone, |banner| {
-                    let branch = Button::new("recover-branch");
+                    let branch = Button::new("recover-branch").secondary();
                     let branch = if off {
                         branch.primary()
                     } else {

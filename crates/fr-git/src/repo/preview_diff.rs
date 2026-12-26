@@ -1034,7 +1034,7 @@ impl PreviewDiff {
     }
 
     fn retry_button(&self, cx: &mut Context<Self>) -> Button {
-        ui::note_button(Button::new("preview-diff-retry"), tr("重试"))
+        ui::note_button(Button::new("preview-diff-retry").secondary(), tr("重试"))
             .flex_none()
             .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
     }

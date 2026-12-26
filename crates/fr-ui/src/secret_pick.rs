@@ -94,6 +94,7 @@ pub fn open(
                 DialogFooter::new()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -263,6 +264,7 @@ impl Render for SecretPick {
             )
             .child(
                 Button::new("secret-again")
+                    .secondary()
                     .small()
                     .label(tr("重试"))
                     .on_click(cx.listener(|this, _, _, cx| this.load(false, cx))),

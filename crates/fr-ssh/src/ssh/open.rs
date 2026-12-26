@@ -595,13 +595,17 @@ impl SshPage {
                 let note = (view.map(|view| view.note.clone()))
                     .filter(|note| !note.is_empty())
                     .unwrap_or_else(|| tr("正在连接…").into());
-                let inner =
-                    v_flex()
-                        .child(busy_title(tf!("正在连接 {name}…", name = address)))
-                        .child(graph(note, false, cx))
-                        .child(Button::new("ssh-view-cancel").label(tr("取消")).on_click(
-                            cx.listener(move |this, _, window, cx| close(this, window, cx)),
-                        ));
+                let inner = v_flex()
+                    .child(busy_title(tf!("正在连接 {name}…", name = address)))
+                    .child(graph(note, false, cx))
+                    .child(
+                        Button::new("ssh-view-cancel")
+                            .secondary()
+                            .label(tr("取消"))
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| close(this, window, cx)),
+                            ),
+                    );
                 Some(cover(inner, cx))
             }
             Mark::Failed => {
@@ -625,11 +629,14 @@ impl SshPage {
                                     })),
                             )
                             .when(own, |row| {
-                                row.child(Button::new("ssh-view-edit").label(tr("编辑…")).on_click(
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.edit_host(&edit, window, cx)
-                                    }),
-                                ))
+                                row.child(
+                                    Button::new("ssh-view-edit")
+                                        .secondary()
+                                        .label(tr("编辑…"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_host(&edit, window, cx)
+                                        })),
+                                )
                             }),
                     );
                 Some(cover(inner, cx))
@@ -661,6 +668,7 @@ impl SshPage {
                         .label(tr("重新连接"))
                         .on_click(cx.listener(move |this, _, window, cx| again(this, window, cx))),
                     Button::new("ssh-view-close")
+                        .secondary()
                         .small()
                         .label(tr("关闭"))
                         .on_click(cx.listener(move |this, _, window, cx| close(this, window, cx))),

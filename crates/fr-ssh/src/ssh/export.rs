@@ -366,6 +366,7 @@ impl Render for ExportDialog {
                     .gap(px(8.))
                     .child(
                         Button::new("ssh-export-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

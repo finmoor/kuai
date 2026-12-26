@@ -22,25 +22,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
+use fr_ui::side_split::quiet_line;
 pub(crate) use fr_ui::side_split::sidebar_open;
-
-/// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
-fn quiet_line() -> base::ResizeHandleRenderer {
-    std::rc::Rc::new(
-        |handle: &base::ResizeHandleContext, _: &mut Window, cx: &mut App| {
-            let shown = !matches!(handle.state(), base::ResizeHandleState::Idle);
-            let border = gpui_kit::component::ActiveTheme::theme(cx).border;
-            Some(
-                div()
-                    .flex_none()
-                    .w(px(1.))
-                    .h_full()
-                    .when(shown, |line| line.bg(border))
-                    .into_any_element(),
-            )
-        },
-    )
-}
 
 /// 哪一条分隔条。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -230,10 +213,8 @@ impl RepoView {
         };
         let view = cx.entity().downgrade();
         let sidebar = self.app.read(cx).settings.layout.sidebar;
-        // 哪一条平时都不画线
-        let quiet = true;
         resize_handle::<DragSplit, DragSplit>(("split", split as usize), axis)
-            .when(quiet, |handle| handle.with_appearance(quiet_line()))
+            .with_appearance(quiet_line())
             .inside(edge)
             .on_drag(DragSplit(split, sidebar), |drag, _, _, cx| {
                 cx.new(|_| *drag)
@@ -421,9 +402,9 @@ mod tests {
             ..Layout::default()
         };
         assert_eq!(split_at(open, 1180.).0.sidebar, 242.);
-        // 790 宽：侧栏本来就藏着，改动区 490，不足并排的下限（暂以上下排显示）
+        // 790 宽：侧栏本来就藏着，改动区 550，不足并排的下限（暂以上下排显示）
         let (s, diff) = split_at(Layout::default(), 790.);
-        assert_eq!((s.sidebar, diff), (0., 490.));
+        assert_eq!((s.sidebar, diff), (0., 550.));
         assert!(diff < SPLIT_MIN);
         // 窄到上下排：改动区占满右边，又够并排了
         let (_, diff) = split_at(Layout::default(), 750.);

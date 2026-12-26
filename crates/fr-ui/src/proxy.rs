@@ -249,6 +249,7 @@ impl Render for ProxyField {
             _ => None,
         };
         let save = Button::new("proxy-save")
+            .secondary()
             .small()
             .label(tr("保存"))
             .disabled(!changed)

@@ -309,6 +309,7 @@ impl PluginsPage {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -511,7 +512,11 @@ impl PluginsPage {
                 )
             });
         let button = |id: &'static str, text: SharedString| {
-            Button::new((id, index)).small().label(text).disabled(busy)
+            Button::new((id, index))
+                .secondary()
+                .small()
+                .label(text)
+                .disabled(busy)
         };
         let mut actions = h_flex().gap(px(6.)).justify_end();
         if working {
@@ -532,7 +537,7 @@ impl PluginsPage {
                 actions = actions.child(
                     match enable.primary {
                         true => button.primary(),
-                        false => button.outline(),
+                        false => button.secondary(),
                     }
                     .on_click(cx.listener(move |this, _, window, cx| {
                         (this.host).update(cx, |host, cx| host.enable_dialog(&name, window, cx))
@@ -555,7 +560,7 @@ impl PluginsPage {
                 actions =
                     actions.child(
                         button("plugin-settings", tr("设置").into())
-                            .outline()
+                            .secondary()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.settings(&name, window, cx)
                             })),
@@ -565,7 +570,7 @@ impl PluginsPage {
                 let name = row.name.clone();
                 actions = actions.child(
                     button("plugin-disable", tr("停用").into())
-                        .outline()
+                        .secondary()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             (this.host)
                                 .update(cx, |host, cx| host.disable(name.clone(), window, cx))
@@ -806,7 +811,7 @@ impl Render for PluginsPage {
             .child(
                 Button::new("plugins-add")
                     .small()
-                    .outline()
+                    .secondary()
                     .icon(ui::icon(IconName::Plus))
                     .label(tr("安装插件…"))
                     .disabled(!live || busy)

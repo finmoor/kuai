@@ -319,6 +319,7 @@ fn show(editor: Entity<TaskEditor>, window: &mut Window, cx: &mut App) {
                     .child(leave.button("task-cancel", cx))
                     .child(
                         Button::new("task-save-run")
+                            .secondary()
                             .icon(ui::icon(IconName::Play))
                             .label(tr("保存并试运行"))
                             .disabled(saving)
@@ -1459,7 +1460,7 @@ impl TaskEditor {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, T) + 'static,
     ) -> AnyElement {
-        let button = Button::new(id).min_w_0().disabled(off);
+        let button = Button::new(id).secondary().min_w_0().disabled(off);
         Self::drop_in(button, items, current, cx, move |this, value, _, _| {
             pick(this, value)
         })

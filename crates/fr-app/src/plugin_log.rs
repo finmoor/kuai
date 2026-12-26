@@ -14,7 +14,7 @@ use fr_ui::text::human_size;
 use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
@@ -329,7 +329,7 @@ impl Render for PluginLog {
                     )
                     .child(
                         Button::new("plugin-log-copy")
-                            .outline()
+                            .secondary()
                             .icon(ui::icon(IconName::Copy))
                             .label(tr("复制全部"))
                             .disabled(empty)
@@ -337,7 +337,7 @@ impl Render for PluginLog {
                     )
                     .child(
                         Button::new("plugin-log-close")
-                            .outline()
+                            .secondary()
                             .label(tr("关闭"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     ),

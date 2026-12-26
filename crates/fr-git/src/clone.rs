@@ -435,6 +435,7 @@ impl Render for CloneView {
                 )
                 .child(
                     Button::new("keep")
+                        .secondary()
                         .label(tr("继续克隆"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_abort = false;
@@ -453,6 +454,7 @@ impl Render for CloneView {
                 .gap_2()
                 .child(if busy {
                     Button::new("cancel")
+                        .secondary()
                         .label(tr("中止…"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_abort = true;
@@ -460,6 +462,7 @@ impl Render for CloneView {
                         }))
                 } else {
                     Button::new("cancel")
+                        .secondary()
                         .label(tr("取消"))
                         .on_click(|_, window, cx| window.close_dialog(cx))
                 })
@@ -496,6 +499,7 @@ impl Render for CloneView {
                         )
                         .child(
                             Button::new("browse")
+                                .secondary()
                                 .label(tr("浏览…"))
                                 .disabled(busy)
                                 .on_click(

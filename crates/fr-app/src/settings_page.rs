@@ -14,7 +14,7 @@ use fr_ui::settings::{
     AUTO_FETCH_CHOICES, RightClick, TerminalCursor, TerminalSettings, ThemeChoice, UpdateChannel,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::group_box::GroupBoxVariant;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::setting::{
@@ -571,11 +571,12 @@ impl SettingsPage {
                 SettingField::render(move |options, _, cx| {
                     let current = read.read(cx).settings.terminal.cursor;
                     ButtonGroup::new("terminal-cursor")
-                        .outline()
+                        .secondary()
                         .with_size(options.size())
                         .children(TerminalCursor::ALL.into_iter().map(|choice| {
                             let write = write.clone();
                             Button::new(choice.label())
+                                .secondary()
                                 .label(choice.label())
                                 .selected(choice == current)
                                 .on_click(move |_, _, cx| {
@@ -1065,6 +1066,7 @@ impl SettingsPage {
             tr("源代码"),
             SettingField::render(|_, _, _| {
                 Button::new("open-repo")
+                    .secondary()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
@@ -1084,6 +1086,7 @@ impl SettingsPage {
             tr("更新记录"),
             SettingField::render(|_, _, _| {
                 Button::new("open-changelog")
+                    .secondary()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
@@ -1099,6 +1102,7 @@ impl SettingsPage {
             tr("报告问题"),
             SettingField::render(|_, _, _| {
                 Button::new("open-issues")
+                    .secondary()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
@@ -1118,6 +1122,7 @@ impl SettingsPage {
             tr("许可证"),
             SettingField::render(|_, _, _| {
                 Button::new("open-license")
+                    .secondary()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
@@ -1137,6 +1142,7 @@ impl SettingsPage {
             tr("目录映射"),
             SettingField::render(|_, _, _| {
                 Button::new("open-winfsp")
+                    .secondary()
                     .small()
                     .icon(Icon::new(IconName::ExternalLink))
                     .label(tr("打开"))
@@ -1159,6 +1165,7 @@ impl SettingsPage {
                 SettingField::render(move |_, _, _| {
                     let app = app.clone();
                     Button::new("copy-diagnose")
+                        .secondary()
                         .small()
                         .label(tr("复制诊断信息…"))
                         .on_click(move |_, window, cx| {
@@ -1209,6 +1216,7 @@ impl SettingsPage {
                             .child(
                                 h_flex().child(
                                     Button::new("open-settings-folder")
+                                        .secondary()
                                         .small()
                                         .label(tr("打开文件夹"))
                                         .on_click(move |_, window, cx| {
@@ -1449,7 +1457,7 @@ fn font_dropdown(
     Button::new(id)
         .child(in_own_face(label, family))
         .dropdown_caret(true)
-        .outline()
+        .secondary()
         .with_size(size)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let menu = fonts.iter().fold(menu, |menu, font| {

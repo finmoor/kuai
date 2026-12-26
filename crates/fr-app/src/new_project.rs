@@ -320,6 +320,7 @@ impl Render for NewProjectView {
                         )
                         .child(
                             Button::new("browse")
+                                .secondary()
                                 .label(tr("浏览…"))
                                 .disabled(self.busy)
                                 .on_click(
@@ -347,6 +348,7 @@ impl Render for NewProjectView {
                     .gap_2()
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

@@ -363,6 +363,7 @@ impl TaskPage {
             .when(can_detach, |head| {
                 head.child(
                     Button::new("task-run-detach")
+                        .secondary()
                         .small()
                         .icon(ui::icon(IconName::SquareArrowOutUpRight))
                         .label(tr("转为普通会话"))
@@ -374,6 +375,7 @@ impl TaskPage {
             .when(matches!(cancel, "run" | "after"), |head| {
                 head.child(
                     Button::new("task-run-stop")
+                        .secondary()
                         .small()
                         .icon(ui::icon(IconName::Close))
                         .label(match cancel {
@@ -387,6 +389,7 @@ impl TaskPage {
             .when(open, |head| {
                 head.child(
                     Button::new("task-run-end")
+                        .secondary()
                         .small()
                         .icon(ui::icon(IconName::Square))
                         .label(tr("结束"))
@@ -626,6 +629,7 @@ impl TaskPage {
             .map(|(ix, step)| {
                 let (url, said) = (step.url.clone(), link_said(step));
                 Button::new(("task-step-link", ix))
+                    .secondary()
                     .small()
                     .flex_shrink(1.)
                     .min_w_0()

@@ -84,7 +84,7 @@ pub(crate) fn group_picker(
     let pick: PickGroup = Rc::new(pick);
     use gpui_kit::component::menu::DropdownMenu as _;
     Button::new(id)
-        .outline()
+        .secondary()
         .w_full()
         .child(h_flex().min_w_0().child(div().truncate().child(shown)))
         .dropdown_caret(true)

@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
@@ -63,6 +63,7 @@ impl Leave {
     pub fn button(&self, id: impl Into<ElementId>, cx: &App) -> Button {
         let leave = self.clone();
         Button::new(id)
+            .secondary()
             .label(tr("取消"))
             .disabled((self.now)(cx).saving)
             .on_click(move |_, window, cx| {

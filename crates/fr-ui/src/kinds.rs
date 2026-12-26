@@ -7,7 +7,7 @@ use fr_core::{offers, tf};
 use fr_front::remote::{RemoteLack, lacking};
 use fr_front::task_edit::KindMark;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -166,7 +166,7 @@ pub fn mend_button(
     Some(
         Button::new(SharedString::from(format!("mend {name}")))
             .small()
-            .outline()
+            .secondary()
             .flex_none()
             .label(lack.button.clone())
             .on_click(move |_, window, cx| match enable {

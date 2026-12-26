@@ -47,6 +47,7 @@ fn open_failed(err: String) -> Notification {
     crate::ui::action_note(NotificationType::Error, err, |_, _, cx| {
         let note = cx.entity().downgrade();
         Button::new("git-download")
+            .secondary()
             .small()
             .label(tr("打开下载页面"))
             .on_click(move |_, window, cx| {
@@ -232,7 +233,12 @@ pub(crate) fn ask_init<T: 'static>(
             })
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("ok").label(tr("初始化仓库")).on_click(start))
+                    .child(
+                        Button::new("ok")
+                            .secondary()
+                            .label(tr("初始化仓库"))
+                            .on_click(start),
+                    )
                     .child(
                         Button::new("cancel")
                             .label(tr("取消"))

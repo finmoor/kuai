@@ -3,9 +3,9 @@
 //! `~/.codex/worktrees/` 下）。
 //!
 //! - 清单跟着每次刷新读（[`fr_core::worktree`]）。侧栏「所有提交」下面有一项「工作树」，点它右边
-//!   是总览表：每个工作树在哪、在哪个分支、有几个改动、和上游差几个提交、最近一次提交；上面可以
-//!   新建、清理目录已经不在的。
-//! - 点表里的一行进到那个工作树：和进子仓库是同一套（见 [`super::subs`]），整页换成它的，Git、
+//!   是总览：左边列着每个工作树在哪个分支、有几个改动、和上游差几个提交，点一个在旁边看它的详情；
+//!   上面可以新建、清理目录已经不在的。
+//! - 双击一行、点详情里的「进入此工作树」进到那个工作树：和进子仓库是同一套（见 [`super::subs`]），整页换成它的，Git、
 //!   终端、文件三页都是它自己的，Alt+← 回到总览表。工作树的页面里不再列工作树，都从这张表进。
 //! - 分支已经在别的工作树里检出时，侧栏的分支后面有标记，检出它时改成问要不要进那个工作树。
 
@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use fr_core::i18n::{tr, trc};
+use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_core::worktree::{self, Worktree};
 use fr_core::write::{self, Write, WriteAsk};
@@ -29,14 +29,16 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::dialogs::ref_name_error;
+use super::history::Look;
+use super::lay;
 use super::sidebar::SideItem;
-use super::subs::{Child, PARALLEL, ROW_HEIGHT, Summary, Then, child_launch, summarize};
+use super::subs::{Child, PARALLEL, Summary, Then, child_launch, summarize};
 use super::{Mode, RepoEvent, RepoView};
 
 /// 对话框里的一个动作（确定、跟着分支名改位置），按钮、回车、输入框的变化共用。
@@ -49,25 +51,8 @@ pub(super) struct Worktrees {
     /// 各个工作树的情况，按清单里的路径记
     summaries: HashMap<String, Summary>,
     summary_task: Option<Task<()>>,
-}
-
-/// 名字后面的小标签（「当前」「Claude Code」「已锁定」）。
-fn tag(text: impl Into<SharedString>, strong: bool, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (bg, fg) = match strong {
-        true => (theme.primary, theme.primary_foreground),
-        false => (theme.secondary, theme.muted_foreground),
-    };
-    div()
-        .flex_none()
-        .px(px(5.))
-        .h(px(16.))
-        .rounded(px(4.))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(10.5))
-        .line_height(px(16.))
-        .child(text.into())
+    /// 总览里选着的（清单里的路径）；空的看这个页面自己的
+    picked: String,
 }
 
 impl RepoView {
@@ -209,40 +194,27 @@ impl RepoView {
         self.enter_child(Child::Worktree(path.to_string()), entry, then, window, cx);
     }
 
-    /// 工作树总览：上面一条（有几个、清理、新建），下面是表。
+    /// 工作树总览：上面一条（清理、新建），下面是清单和选着的那个的详情。
     pub(super) fn render_worktrees(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, bg) = (theme.border, theme.muted_foreground, theme.background);
+        let look = Look::of(cx);
+        let main = f32::from(self.viewport.width) - self.sizes(cx).sidebar;
         let stale = self.stale_worktrees().len();
         let idle = self.op.is_none();
-        let bar = h_flex()
-            .flex_none()
-            .h(px(44.))
-            .px(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(border)
+        let what = match stale {
+            0 => tr("为同一仓库同时检出多个分支。").to_string(),
+            n => tf!("{n} 个工作树的目录已不存在", n),
+        };
+        let bar = lay::top()
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("工作树")),
-            )
-            .child(ui::count_pill(self.live_worktrees(), false, cx))
-            .child(
-                ui::clipped("worktrees-what", tr("为同一仓库同时检出多个分支。"))
-                    .flex_1()
-                    .min_w_0()
-                    .text_xs()
-                    .text_color(muted),
+                ui::clipped("worktrees-what", what)
+                    .flex_shrink(1.)
+                    .text_size(ui::text_px(13.))
+                    .text_color(look.muted),
             )
             .when(stale > 0, |bar| {
                 bar.child(
-                    Button::new("worktrees-prune")
-                        .small()
+                    ui::note_button(Button::new("worktrees-prune").secondary(), tr("清理…"))
                         .flex_none()
-                        .icon(ui::icon(IconName::BrushCleaning))
-                        .label(tr("清理…"))
                         .tooltip(tr("移除目录缺失的工作树记录（git worktree prune）"))
                         .disabled(!idle)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -250,282 +222,182 @@ impl RepoView {
                         })),
                 )
             })
+            .child(div().flex_1())
             .child(
-                Button::new("worktrees-new")
-                    .small()
-                    .primary()
-                    .flex_none()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(tr("新建工作树…"))
+                lay::create("worktrees-new", tr("新建工作树…"))
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.new_worktree_dialog(None, None, window, cx)
                     })),
             );
-        let head = |label: &'static str| {
-            div()
-                .text_size(fr_ui::ui::text_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(label)
-        };
-        let header = h_flex()
-            .flex_none()
-            .h(px(28.))
-            .px(px(12.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border)
-            // 列名是单数（Worktree），页面标题是复数（Worktrees）
-            .child(head(trc("列", "工作树")).flex_1().min_w(px(160.)))
-            .child(head(tr("分支")).w(px(170.)).flex_none())
-            .child(head(tr("改动")).w(px(48.)).flex_none())
-            .child(head(tr("同步")).w(px(88.)).flex_none())
-            .child(head(tr("最近提交")).flex_1().min_w(px(120.)))
-            .child(div().w(px(56.)).flex_none());
         let trees = self.worktrees.list.clone();
-        let rows: Vec<AnyElement> = trees
-            .iter()
-            .enumerate()
-            .map(|(ix, tree)| self.render_worktree_row(ix, tree, cx))
+        let picked = (trees.iter())
+            .find(|tree| tree.path == self.worktrees.picked)
+            .or_else(|| trees.iter().find(|tree| self.is_own_tree(tree)))
+            .or(trees.first());
+        let rows: Vec<AnyElement> = (trees.iter().enumerate())
+            .map(|(ix, tree)| {
+                let on = picked.is_some_and(|picked| picked.path == tree.path);
+                self.render_worktree_row(ix, tree, on, look, cx)
+            })
             .collect();
+        let list = v_flex()
+            .id("worktree-rows")
+            .size_full()
+            .overflow_y_scroll()
+            .pb(px(16.))
+            .children(rows);
+        let detail = picked.map(|tree| self.render_worktree_detail(tree, look, cx));
+        let detail = detail.unwrap_or_else(|| div().into_any_element());
         v_flex()
             .size_full()
-            .bg(bg)
             .child(bar)
-            .child(header)
-            .child(
-                v_flex()
-                    .id("worktree-rows")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .child(lay::panes(list, detail, main, cx))
             .into_any_element()
+    }
+
+    fn tree_name(tree: &Worktree) -> String {
+        match tree.main {
+            true => tr("主工作树").to_string(),
+            false => tree.name().to_string(),
+        }
+    }
+
+    /// 在哪个分支。分支用清单里的：读各个工作树的情况要一会儿，分支先显示出来。
+    fn tree_branch(tree: &Worktree) -> String {
+        lay::branch_of(tree.branch.as_deref(), tree.head.as_deref())
     }
 
     fn render_worktree_row(
         &self,
         ix: usize,
         tree: &Worktree,
+        on: bool,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, hover, accent, warning, danger) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.primary,
-            theme.warning,
-            theme.danger,
-        );
         let gone = tree.prunable.is_some();
-        let own = self.is_own_tree(tree);
-        let name = match tree.main {
-            true => tr("主工作树").to_string(),
-            false => tree.name().to_string(),
+        let locked = tree.locked.as_ref().map(|_| {
+            ui::icon_small(IconName::Lock)
+                .flex_none()
+                .text_color(look.muted)
+        });
+        let cells = match gone {
+            true => vec![
+                lay::cell(look)
+                    .text_color(cx.theme().warning)
+                    .child(tr("目录已不存在")),
+            ],
+            false => lay::state_cells(self.worktrees.summaries.get(&tree.path), look),
         };
-        // 路径按这边的写法（本机的 Windows 路径用反斜杠），git 给的是正斜杠
-        let place = self.tree_dir(&worktree::short_path(&tree.path, &self.entry.path));
-        let full = self.tree_dir(&tree.path);
-        let name_cell = v_flex()
-            .flex_1()
-            .min_w(px(160.))
+        let path = tree.path.clone();
+        let row = lay::row(("worktree-row", ix), on, look)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.worktrees.picked = path.clone();
+                if event.click_count() > 1 {
+                    this.enter_worktree(&path, Then::Stay, window, cx);
+                }
+                cx.notify();
+            }))
             .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(
-                        ui::icon(IconName::FolderGit2)
-                            .flex_none()
-                            .text_color(if gone { muted } else { accent }),
-                    )
-                    .child(
-                        ui::clipped_with_tip(("tree-name", ix), name, full.clone())
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(gone, |name| name.text_color(muted).line_through()),
-                    )
-                    .children(worktree::made_by(&tree.path).map(|by| tag(by, false, cx)))
-                    .when(own, |row| row.child(tag(tr("当前"), true, cx)))
-                    .when_some(tree.locked.clone(), |row, reason| {
-                        let tip: SharedString = match reason.is_empty() {
-                            true => tr("已锁定：清理时保留").into(),
-                            false => tf!("已锁定：{reason}", reason).into(),
-                        };
-                        row.child(
-                            div()
-                                .id(("tree-locked", ix))
-                                .flex_none()
-                                .child(ui::icon_small(IconName::Lock).text_color(muted))
-                                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
-                        )
-                    }),
+                Icon::new(IconName::FolderGit2)
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(look.muted),
             )
-            // 省略前面：结尾才认得出是哪个目录。和名字对齐（图标 14、空 6）；缩进放在外面一层：
-            // `clipped` 拿自己的宽度和文字比
             .child(
-                div().pl(px(20.)).min_w_0().child(
-                    ui::clipped_with_tip(("tree-dir", ix), place, full)
-                        .text_ellipsis_start()
-                        .text_size(fr_ui::ui::text_px(11.))
-                        .text_color(muted),
-                ),
-            );
-        let dash = || div().text_color(muted).child("—");
-        let summary = self.worktrees.summaries.get(&tree.path);
-        // 分支用清单里的：读各个工作树的情况要一会儿，分支先显示出来
-        let branch_text = match (&tree.branch, &tree.head) {
-            _ if gone => tr("目录已不存在").to_string(),
-            (Some(branch), _) => branch.clone(),
-            (None, Some(head)) => tf!("分离的 HEAD（{head}）", head = &head[..head.len().min(8)]),
-            (None, None) => tr("暂无提交").to_string(),
-        };
-        let on_branch = tree.branch.is_some();
-        let branch = h_flex()
-            .gap(px(5.))
-            .min_w_0()
-            .when(!gone, |row| {
-                row.child(
-                    ui::icon_small(IconName::GitBranch)
-                        .flex_none()
-                        .text_color(if on_branch { muted } else { warning }),
+                lay::words(
+                    ("tree-name", ix),
+                    Self::tree_name(tree),
+                    Self::tree_branch(tree),
+                    look,
                 )
-            })
-            .child(
-                ui::clipped(("tree-branch", ix), branch_text)
-                    .text_xs()
-                    .when(gone, |text| text.text_color(muted)),
+                .when(gone, |words| words.text_color(look.dim)),
             )
-            .into_any_element();
-        let (changes, sync, last): (AnyElement, AnyElement, AnyElement) = match summary {
-            _ if gone => (
-                dash().text_xs().into_any_element(),
-                dash().text_xs().into_any_element(),
-                dash().text_xs().into_any_element(),
-            ),
-            None => (
-                div().into_any_element(),
-                div().into_any_element(),
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("正在读取…"))
-                    .into_any_element(),
-            ),
-            Some(Summary {
-                error: Some(error), ..
-            }) => (
-                div().into_any_element(),
-                div().into_any_element(),
-                ui::clipped(("tree-error", ix), error.clone())
-                    .text_xs()
-                    .text_color(danger)
-                    .into_any_element(),
-            ),
-            Some(s) => {
-                let changes = match s.changes {
-                    0 => dash().text_xs().into_any_element(),
-                    // 包一层：直接放进定宽的格子里会被拉成和格子一样宽
-                    n => h_flex()
-                        .child(ui::count_pill(n, true, cx))
-                        .into_any_element(),
-                };
-                let mut sync = String::new();
-                if s.ahead > 0 {
-                    sync.push_str(&format!("↑{}", s.ahead));
-                }
-                if s.behind > 0 {
-                    if !sync.is_empty() {
-                        sync.push(' ');
-                    }
-                    sync.push_str(&format!("↓{}", s.behind));
-                }
-                let sync = match (sync.is_empty(), s.upstream) {
-                    (false, _) => div().text_xs().child(sync).into_any_element(),
-                    (true, true) => dash().text_xs().into_any_element(),
-                    (true, false) => div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(tr("无上游"))
-                        .into_any_element(),
-                };
-                let last = match s.time {
-                    0 => dash().text_xs().into_any_element(),
-                    time => v_flex()
-                        .min_w_0()
-                        .child(ui::clipped(("tree-subject", ix), s.subject.clone()).text_xs())
-                        .child(
-                            div()
-                                .text_size(fr_ui::ui::text_px(11.))
-                                .text_color(muted)
-                                .child(super::history::format_time(time)),
-                        )
-                        .into_any_element(),
-                };
-                (changes, sync, last)
-            }
-        };
-        let (a, b, c) = (tree.path.clone(), tree.path.clone(), tree.path.clone());
+            .children(locked)
+            .children(cells);
+        lay::slot(row.context_menu(self.worktree_menu(tree, cx)))
+    }
+
+    fn render_worktree_detail(
+        &self,
+        tree: &Worktree,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (gone, own) = (tree.prunable.is_some(), self.is_own_tree(tree));
+        // 路径按这边的写法（本机的 Windows 路径用反斜杠），git 给的是正斜杠
+        let place = self.tree_dir(&tree.path);
+        let said: Vec<String> = [
+            own.then(|| tr("当前").to_string()),
+            worktree::made_by(&tree.path).map(String::from),
+            (tree.locked.as_ref()).map(|reason| match reason.is_empty() {
+                true => tr("已锁定：清理时保留").to_string(),
+                false => tf!("已锁定：{reason}", reason),
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let (enter, start) = (tree.path.clone(), tree.path.clone());
         let launch = child_launch(
             cx.entity().downgrade(),
             tree.name().to_string().into(),
-            move |this, then, window, cx| this.enter_worktree(&a, then, window, cx),
+            move |this, then, window, cx| this.enter_worktree(&start, then, window, cx),
         );
-        let actions = h_flex()
-            .w(px(56.))
-            .flex_none()
-            .gap(px(2.))
-            .when(!gone, |actions| {
-                actions
-                    .child(
-                        // 只有图标：点了弹新建终端的菜单
-                        Button::new(("tree-terminal", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(ui::icon(IconName::SquareTerminal).text_color(muted))
-                            .tooltip(tr("在此新建终端"))
-                            // 不当作点了这一行（点行是进到工作树里）
-                            .on_click(|_, _, cx| cx.stop_propagation())
-                            .dropdown_menu(launch),
-                    )
-                    .child(
-                        Button::new(("tree-files", ix))
-                            .ghost()
-                            .xsmall()
-                            .icon(ui::icon(IconName::Files).text_color(muted))
-                            .tooltip(tr("在文件页中打开"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.enter_worktree(&b, Then::Files, window, cx);
-                            })),
-                    )
-            });
-        h_flex()
-            .id(("tree-row", ix))
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .px(px(12.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border.opacity(0.5))
-            .cursor_pointer()
-            .when(own, |row| row.bg(accent.opacity(0.07)))
-            .hover(|s| s.bg(hover))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.enter_worktree(&c, Then::Stay, window, cx)
-            }))
-            .child(name_cell)
-            .child(div().w(px(170.)).flex_none().min_w_0().child(branch))
-            .child(div().w(px(48.)).flex_none().child(changes))
-            .child(div().w(px(88.)).flex_none().child(sync))
-            .child(div().flex_1().min_w(px(120.)).child(last))
-            .child(actions)
-            .context_menu(self.worktree_menu(tree, cx))
+        let acts = lay::acts()
+            .when(!own && !gone, |acts| {
+                acts.child(
+                    ui::note_button(Button::new("tree-enter").primary(), tr("进入此工作树"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.enter_worktree(&enter, Then::Stay, window, cx)
+                        })),
+                )
+            })
+            .when(!gone, |acts| {
+                let button = Button::new("tree-terminal").secondary();
+                acts.child(ui::note_button(button, tr("在此新建终端")).dropdown_menu(launch))
+            })
+            .when(gone, |acts| {
+                let button = Button::new("tree-forget").secondary();
+                acts.child(
+                    ui::note_button(button, tr("移除记录…"))
+                        .disabled(self.op.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.prune_worktrees_dialog(window, cx)
+                        })),
+                )
+            })
+            .child(lay::more("tree-more").dropdown_menu(self.worktree_menu(tree, cx)));
+        let mono = |text: String| {
+            div()
+                .font_family(fr_ui::fonts::mono())
+                .text_size(ui::text_px(12.5))
+                .child(text)
+                .into_any_element()
+        };
+        let mut facts = vec![
+            (tr("分支"), Self::tree_branch(tree).into_any_element()),
+            (tr("目录"), mono(place)),
+        ];
+        match gone {
+            true => facts.push((tr("状态"), tr("目录已不存在").into_any_element())),
+            false => {
+                let summary = self.worktrees.summaries.get(&tree.path);
+                facts.extend(lay::state_facts(summary, look));
+            }
+        }
+        lay::info("worktree-detail")
+            .child(lay::title("worktree-name", Self::tree_name(tree)))
+            .when(!said.is_empty(), |info| {
+                info.child(lay::meta(look).children(said))
+            })
+            .child(acts)
+            .child(lay::facts(facts, look))
             .into_any_element()
     }
 
-    /// 总览表里一行的右键菜单。
+    /// 一个工作树的菜单：右键、详情里的「⋯」。
     fn worktree_menu(&self, tree: &Worktree, cx: &mut Context<Self>) -> super::menus::MenuFn {
         let view = cx.entity().downgrade();
         let entry = self.tree_entry(&tree.path);
@@ -775,6 +647,7 @@ impl RepoView {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -1007,7 +880,7 @@ impl RepoView {
                     let (existing, sync_place) = (existing.clone(), sync_place.clone());
                     let now = chosen.clone();
                     Button::new("tree-branch-pick")
-                        .outline()
+                        .secondary()
                         .w_full()
                         .disabled(!use_existing)
                         .child(
@@ -1105,6 +978,7 @@ impl RepoView {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

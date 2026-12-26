@@ -679,6 +679,7 @@ impl PlugForm {
                 )
                 .child(
                     Button::new("host-revert")
+                        .secondary()
                         .label(tr("放弃修改"))
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
@@ -706,6 +707,7 @@ impl PlugForm {
         )
         .child(
             Button::new("add-cancel")
+                .secondary()
                 .label(tr("取消"))
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
         )

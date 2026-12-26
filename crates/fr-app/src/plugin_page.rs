@@ -348,7 +348,7 @@ impl PluginPage {
     }
 
     fn manage_button(&self, cx: &mut Context<Self>) -> Button {
-        ui::note_button(Button::new("plugin-manage"), tr("管理插件…"))
+        ui::note_button(Button::new("plugin-manage").secondary(), tr("管理插件…"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(PageEvent::Manage)))
     }
 
@@ -358,7 +358,7 @@ impl PluginPage {
         let plugins = self.plugins.read(cx);
         let settings = (plugins.row(&tab.plugin)).is_some_and(|row| row.settings.is_some());
         let (name, logged) = (tab.plugin.clone(), tab.plugin.clone());
-        let retry = ui::note_button(Button::new("plugin-retry"), tr("重试"))
+        let retry = ui::note_button(Button::new("plugin-retry").secondary(), tr("重试"))
             .primary()
             .on_click(cx.listener(|this, _, window, cx| this.retry(window, cx)));
         parts::notes(IconName::TriangleAlert, title, "", why, cx)
@@ -368,18 +368,20 @@ impl PluginPage {
                     .child(retry)
                     .when(settings, |row| {
                         row.child(
-                            ui::note_button(Button::new("plugin-page-settings"), tr("插件设置…"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.settings(&name, window, cx)
-                                })),
+                            ui::note_button(
+                                Button::new("plugin-page-settings").secondary(),
+                                tr("插件设置…"),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.settings(&name, window, cx),
+                            )),
                         )
                     })
                     .child(
-                        ui::note_button(Button::new("plugin-page-log"), tr("查看日志")).on_click(
-                            cx.listener(move |this, _, window, cx| {
+                        ui::note_button(Button::new("plugin-page-log").secondary(), tr("查看日志"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 crate::plugin_log::open(&this.app, &this.host, &logged, window, cx)
-                            }),
-                        ),
+                            })),
                     )
                     .child(self.manage_button(cx)),
             )
@@ -422,7 +424,7 @@ impl PluginPage {
                     .gap(px(8.))
                     .when(can && !action.is_empty(), |row| {
                         row.child(
-                            ui::note_button(Button::new("plugin-page-enable"), action)
+                            ui::note_button(Button::new("plugin-page-enable").secondary(), action)
                                 .primary()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     (this.plugins).update(cx, |plugins, cx| {

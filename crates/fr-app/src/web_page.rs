@@ -427,6 +427,7 @@ fn code_dialog(code: Code, share: bool, window: &mut Window, cx: &mut App) {
             .footer(
                 DialogFooter::new().child(
                     Button::new("web-code-close")
+                        .secondary()
                         .label(tr("关闭"))
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 ),
@@ -508,7 +509,7 @@ impl Render for WebPage {
             .child(
                 Button::new("web-open")
                     .small()
-                    .outline()
+                    .secondary()
                     .icon(ui::icon(IconName::ExternalLink))
                     .label(tr("在浏览器中打开"))
                     .disabled(!running)
@@ -622,7 +623,7 @@ impl Render for WebPage {
             .child(
                 Button::new("web-code")
                     .small()
-                    .outline()
+                    .secondary()
                     .icon(ui::icon(IconName::KeyRound))
                     .label(tr("生成登录码…"))
                     .disabled(!status.enabled)

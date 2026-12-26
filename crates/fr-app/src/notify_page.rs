@@ -214,6 +214,7 @@ impl NotifyPage {
                         .child(div().flex_1())
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -426,7 +427,7 @@ impl Render for NotifyPage {
             .child(
                 Button::new("notify-add")
                     .small()
-                    .outline()
+                    .secondary()
                     .icon(ui::icon(IconName::Plus))
                     .label(tr("添加通知渠道…"))
                     .disabled(!live || self.busy || self.board().is_none())

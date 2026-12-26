@@ -791,6 +791,7 @@ impl TermOverview {
                 .when(at == 0, |row| {
                     row.child(
                         Button::new("search-again")
+                            .secondary()
                             .small()
                             .label(tr("重试"))
                             .on_click(cx.listener(|this, _, _, cx| this.search_again(cx))),

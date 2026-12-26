@@ -213,7 +213,7 @@ async fn 小牌_卡片_合并请求页_看改动_获取别处来的(cx: &mut Tes
     let yard = yard(&ui);
     let (handle, _) = open_repo(&ui, &yard.repo, cx).await;
     until(cx, handle, "提交列表", |window, _| {
-        listed(window, "topic.txt")
+        listed(window, "登录改用手机号")
     })
     .await;
     // 没指定是哪种平台：左栏有这一项，没有小牌。在主机上指定了，窗口开着就出来
@@ -275,7 +275,6 @@ async fn 小牌_卡片_合并请求页_看改动_获取别处来的(cx: &mut Tes
     in_window(cx, handle, |window, cx| {
         let at = find_label(window, "!4").unwrap();
         press(window, at, MouseButton::Left, cx);
-        window.click("request-files", cx);
     });
     until(cx, handle, "获取", |window, _| {
         ready(window, "request-fetch")
@@ -471,7 +470,6 @@ async fn 过滤着时看详情清掉过滤_看改动时去了别的页不拉回�
     })
     .await;
     in_window(cx, handle, |window, cx| {
-        window.click("request-files", cx);
         ws.update(cx, |ws, cx| ws.find_commit(window, cx));
     });
     in_window(cx, handle, |window, cx| {

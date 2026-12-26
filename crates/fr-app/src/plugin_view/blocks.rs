@@ -47,10 +47,11 @@ impl PluginView {
         let busy = self.is_busy(&one.id, item);
         let (button, row) = (one.clone(), item.to_string());
         Button::new(SharedString::from(format!("pv-{at}-{}-{item}", one.id)))
+            .secondary()
             .map(|button| match one.style.as_str() {
                 "primary" => button.primary(),
                 "danger" => button.danger(),
-                _ => button.outline(),
+                _ => button.secondary(),
             })
             .loading(busy)
             .disabled(busy || !self.ready)
@@ -427,11 +428,14 @@ impl PluginView {
         let danger = cx.theme().danger;
         let busy = self.is_busy(&ui_.id, "");
         let (at, on_enter, on_confirm) = (key.to_string(), key.to_string(), key.to_string());
-        let button = ui::page_button(Button::new(id("pv-submit", key)), submit.to_string())
-            .primary()
-            .loading(busy)
-            .disabled(busy || !self.ready)
-            .on_click(cx.listener(move |this, _, window, cx| this.submit(&at, window, cx)));
+        let button = ui::page_button(
+            Button::new(id("pv-submit", key)).secondary(),
+            submit.to_string(),
+        )
+        .primary()
+        .loading(busy)
+        .disabled(busy || !self.ready)
+        .on_click(cx.listener(move |this, _, window, cx| this.submit(&at, window, cx)));
         let send = h_flex()
             .gap(px(12.))
             .child(button)

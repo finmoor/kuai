@@ -39,8 +39,8 @@ impl Kind {
             Kind::Renamed => "R",
             Kind::Copied => "C",
             Kind::TypeChanged => "T",
-            Kind::Untracked => "?",
-            Kind::Conflicted => "U",
+            Kind::Untracked => "U",
+            Kind::Conflicted => "!",
         }
     }
 

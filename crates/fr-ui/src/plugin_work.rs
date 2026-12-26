@@ -443,6 +443,7 @@ pub fn cards(window: &mut Window, cx: &mut App) -> AnyElement {
                         )
                         .child(
                             Button::new(("plugin-work-stop", id))
+                                .secondary()
                                 .small()
                                 .label(tr("取消"))
                                 .on_click(move |_, window, cx| {

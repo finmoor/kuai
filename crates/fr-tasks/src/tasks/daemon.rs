@@ -10,7 +10,7 @@
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -117,6 +117,7 @@ pub fn render(
     let restart = {
         let (app, key, host) = (app.clone(), key.to_string(), host.clone());
         Button::new("daemon-restart")
+            .secondary()
             .small()
             .icon(ui::icon(IconName::RotateCw))
             .label(tr("重启…"))
@@ -347,7 +348,7 @@ pub fn render(
             let (app, key) = (app.clone(), key.to_string());
             Button::new("daemon-sleep-after")
                 .small()
-                .outline()
+                .secondary()
                 .label(after_text(minutes))
                 .dropdown_caret(true)
                 .disabled(!on || restarting)

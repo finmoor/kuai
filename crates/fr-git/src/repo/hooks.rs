@@ -93,11 +93,9 @@ impl Render for FixupPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_height = (window.viewport_size().height - px(380.)).clamp(px(120.), px(300.));
         let theme = cx.theme();
-        let (muted, border, warning, panel, active, hover) = (
+        let (muted, warning, active, hover) = (
             theme.muted_foreground,
-            theme.border,
             theme.warning,
-            theme.muted,
             theme.list_active,
             theme.list_hover,
         );
@@ -113,7 +111,7 @@ impl Render for FixupPicker {
                     .h(px(30.))
                     .px_2()
                     .gap_2()
-                    .when(ix > 0, |d| d.border_t_1().border_color(border))
+                    .rounded(px(8.))
                     .when(selected == Some(ix), |d| d.bg(active))
                     .when(selected != Some(ix) && blocked.is_none(), |d| {
                         d.hover(|s| s.bg(hover)).cursor_pointer()
@@ -142,10 +140,6 @@ impl Render for FixupPicker {
                         line.child(
                             div()
                                 .flex_none()
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(warning.opacity(0.5))
                                 .text_xs()
                                 .text_color(warning)
                                 .child(tr("已推送")),
@@ -214,10 +208,7 @@ impl Render for FixupPicker {
                     .id("fixup-list")
                     .max_h(list_height)
                     .overflow_y_scroll()
-                    .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(border)
-                    .bg(panel.opacity(0.35))
+                    .mx(px(-8.))
                     .child(v_flex().children(rows)),
             )
             .when(!impact.is_empty(), |d| d.child(rows_box(&impact, cx)))
@@ -234,6 +225,7 @@ impl Render for FixupPicker {
                     )
                     .child(
                         Button::new("fixup-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -319,6 +311,7 @@ impl RepoView {
                         if let Some(open) = open.clone() {
                             buttons.push(
                                 Button::new("hook-output")
+                                    .secondary()
                                     .label(tr("查看输出"))
                                     .on_click(move |_, window, cx| open(window, cx)),
                             );
@@ -327,6 +320,7 @@ impl RepoView {
                         let (expect, branch) = (expect.clone(), branch.clone());
                         buttons.push(
                             Button::new("hook-skip-push")
+                                .secondary()
                                 .label(tr("跳过钩子并推送…"))
                                 .on_click(move |_, window, cx| {
                                     me.update(cx, |note, cx| note.dismiss(window, cx)).ok();
@@ -407,6 +401,7 @@ impl RepoView {
             if let Some(open) = open.clone() {
                 buttons.push(
                     Button::new("hook-output")
+                        .secondary()
                         .label(tr("查看输出"))
                         .on_click(move |_, window, cx| open(window, cx)),
                 );
@@ -414,6 +409,7 @@ impl RepoView {
             let (view, names, commit) = (view.clone(), names.clone(), commit.clone());
             buttons.push(
                 Button::new("hook-skip")
+                    .secondary()
                     .label(tr("跳过钩子并提交…"))
                     .on_click(move |_, window, cx| {
                         me.update(cx, |note, cx| note.dismiss(window, cx)).ok();

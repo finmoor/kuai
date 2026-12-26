@@ -823,7 +823,7 @@ impl Workspace {
         let warning = cx.theme().warning;
         page_segment(
             "page-terms",
-            IconName::SquareTerminal,
+            IconName::MessageCircle,
             label,
             selected,
             narrow,
@@ -967,6 +967,7 @@ impl Workspace {
                     }))
                     .child(
                         Button::new("no-repo-workspaces")
+                            .secondary()
                             .small()
                             .label(tr("管理仓库…"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1086,6 +1087,7 @@ impl Workspace {
                 .when(!connecting, |bar| {
                     bar.child(
                         Button::new("conn-retry")
+                            .secondary()
                             .small()
                             .label(match failed {
                                 true => tr("重试"),

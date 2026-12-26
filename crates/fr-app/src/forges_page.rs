@@ -169,7 +169,7 @@ impl ForgesPage {
         let button = |label: String| {
             Button::new(("forge-fix", ix))
                 .small()
-                .outline()
+                .secondary()
                 .label(label)
                 .disabled(off)
         };
@@ -284,7 +284,7 @@ impl Render for ForgesPage {
             )
             .child(
                 ui::busy(
-                    Button::new("forges-refresh"),
+                    Button::new("forges-refresh").secondary(),
                     IconName::RefreshCw,
                     "",
                     self.checking,
@@ -298,7 +298,7 @@ impl Render for ForgesPage {
             .child(
                 Button::new("forges-add")
                     .small()
-                    .outline()
+                    .secondary()
                     .icon(ui::icon(IconName::Plus))
                     .label(tr("添加…"))
                     .disabled(off || self.board.is_none())

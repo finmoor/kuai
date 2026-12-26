@@ -559,7 +559,7 @@ impl ChatView {
                         .when(compact, |el| {
                             el.child(
                                 Button::new("chat-compact")
-                                    .outline()
+                                    .secondary()
                                     .small()
                                     .label(tr("压缩对话"))
                                     .on_click(move |_, window, cx| {
@@ -730,13 +730,11 @@ impl ChatView {
                             .then(|| sheet(cx).child(diff_view(&hunks, cx)).into_any_element())
                     }
                     Some(body) if let Some((text, _)) = model::wanted_text(body) => {
-                        let code = self.linked_code(&key("command"), text, cx);
-                        Some(command_box(code, cx))
+                        Some(self.linked_code(&key("command"), text, cx))
                     }
                     // 从屏幕上读到的全文
                     _ if *code && !detail.is_empty() => {
-                        let code = self.linked_code(&key("body"), &detail, cx);
-                        Some(command_box(code, cx))
+                        Some(self.linked_code(&key("body"), &detail, cx))
                     }
                     _ => None,
                 };
@@ -919,6 +917,7 @@ impl ChatView {
         match &ask.kind {
             AskKind::Question { .. } => vec![
                 Button::new("chat-q-skip")
+                    .secondary()
                     .small()
                     .label(tr("跳过"))
                     .disabled(answering)
@@ -1035,6 +1034,7 @@ impl ChatView {
             };
             right.push(
                 Button::new("chat-ask-deny")
+                    .secondary()
                     .small()
                     .label(label)
                     .disabled(answering)
@@ -1176,6 +1176,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Button {
         Button::new(id)
+            .secondary()
             .small()
             .label(pick_label(choice, terminal))
             .on_click(Self::pick(ask_id, choice, cx))
@@ -1292,11 +1293,6 @@ pub fn reset_label(at: u64) -> String {
             time
         ),
     }
-}
-
-/// 等确认的命令（`code` 是 [`ChatView::linked_code`] 排好的）外面的框。
-fn command_box(code: AnyElement, cx: &App) -> AnyElement {
-    sheet(cx).child(code).into_any_element()
 }
 
 /// 模型和思考深度的弹层：模型（多时上面有搜索框），下面是思考深度（档位随模型）和速度。模式在旁边

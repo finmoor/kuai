@@ -86,7 +86,7 @@ pub(crate) fn key_picker(
         std::rc::Rc::new(pick),
     );
     Button::new(id)
-        .outline()
+        .secondary()
         .w_full()
         .child(h_flex().min_w_0().child(div().truncate().child(chosen)))
         .dropdown_caret(true)
@@ -573,6 +573,7 @@ impl SshPage {
             )
             .child(
                 Button::new("key-cancel")
+                    .secondary()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_key_draft(window, cx))),
             )
@@ -645,6 +646,7 @@ impl SshPage {
                 cx.write_to_clipboard(ClipboardItem::new_string(public.clone()));
             });
         let install = Button::new(("key-install", index))
+            .secondary()
             .small()
             .label(tr("安装到主机"))
             .dropdown_caret(true)
@@ -699,6 +701,7 @@ impl SshPage {
             (self.keys.adopting.iter()).any(|(at, name)| at == server && *name == key.name);
         let (at, name) = (server.to_string(), key.name.clone());
         let adopt = Button::new(("key-adopt", index))
+            .secondary()
             .small()
             .label(tr("导入"))
             .loading(adopting)
@@ -764,6 +767,7 @@ impl SshPage {
             .children(self.render_sync(cx))
             .child(
                 Button::new("key-import")
+                    .secondary()
                     .label(tr("导入…"))
                     .disabled(state.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.import_key(window, cx))),

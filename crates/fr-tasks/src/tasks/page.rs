@@ -1765,6 +1765,7 @@ impl TaskPage {
                 )))
                 .child(
                     Button::new("task-trust-now")
+                        .secondary()
                         .small()
                         .flex_none()
                         .label(tr("信任此目录"))
@@ -1982,6 +1983,7 @@ impl TaskPage {
                     )
                     .child(
                         Button::new("task-run")
+                            .secondary()
                             .small()
                             .icon(ui::icon(IconName::Play))
                             .label(tr("立即运行"))
@@ -1993,6 +1995,7 @@ impl TaskPage {
                     )
                     .child(
                         Button::new("task-edit")
+                            .secondary()
                             .small()
                             .icon(ui::icon(IconName::Pencil))
                             .label(tr("编辑"))
@@ -2341,6 +2344,7 @@ impl TaskPage {
                     .when(!lack.action.is_empty(), |bar| {
                         bar.child(
                             Button::new(SharedString::from(format!("task-mend {plugin}")))
+                                .secondary()
                                 .small()
                                 .flex_none()
                                 .label(lack.button)

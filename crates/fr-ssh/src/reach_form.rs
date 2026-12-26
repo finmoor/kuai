@@ -406,6 +406,7 @@ impl ReachForm {
                 )
                 .child(
                     Button::new("host-revert")
+                        .secondary()
                         .label(tr("放弃修改"))
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
@@ -439,6 +440,7 @@ impl ReachForm {
             )
             .child(
                 Button::new("add-cancel")
+                    .secondary()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.discard(cx);

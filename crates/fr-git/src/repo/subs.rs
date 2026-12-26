@@ -2,9 +2,9 @@
 //! 这样）时，在同一个标签页里看它们，不用每个开一个标签页。
 //!
 //! - 连上以后找一遍（[`fr_core::files::find_repos`]，服务器上的由 kuaid 找）。找到了，侧栏「所有提交」
-//!   下面多一项「子仓库」，点它右边是总览表：每个子仓库在哪个分支、有几个改动、和上游差几个提交、
-//!   最近一次提交，上面可以过滤、只看有改动的、全部获取、全部拉取。
-//! - 点表里的一行进到那个子仓库：它是一个完整的仓库页（[`RepoView`]，`sub_of` 指回根仓库），Git、
+//!   下面多一项「子仓库」，点它右边是总览：左边列着每个子仓库在哪个分支、有几个改动、和上游差几个
+//!   提交，点一个在旁边看它的详情，上面可以过滤、只看有改动的、全部获取、全部拉取。
+//! - 双击一行、点详情里的「进入此仓库」进到那个子仓库：它是一个完整的仓库页（[`RepoView`]，`sub_of` 指回根仓库），Git、
 //!   终端、文件三页都是它自己的，终端开在它的目录里。根仓库的页面这时整个换成它；侧栏顶上是
 //!   「返回 <根仓库>」（Alt+←），回到总览表。进过的子仓库的页面留着，再进去还是原来的样子，
 //!   里面的终端也接着跑。
@@ -26,23 +26,22 @@ use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::history::{Look, note};
+use super::lay;
 use super::sidebar::SideItem;
 use super::{Mode, Page, RepoEvent, RepoView};
 
 /// 同时对几个子仓库执行 git（读状态、获取、拉取）。服务器上每条命令是一个 git 进程。
 pub const PARALLEL: usize = 6;
-/// 总览表一行的高度
-pub(super) const ROW_HEIGHT: f32 = 44.;
 
 /// 这个仓库页是哪个根仓库的子仓库。
 pub(super) struct SubOf {
@@ -155,6 +154,8 @@ pub(super) struct Subs {
     pub(super) tab_visible: bool,
     filter: Entity<InputState>,
     only_changed: bool,
+    /// 总览里选着的；空的看第一个
+    picked: String,
     bulk: Option<Bulk>,
     bulk_task: Option<Task<()>>,
 }
@@ -180,6 +181,7 @@ impl Subs {
             tab_visible: false,
             filter,
             only_changed: false,
+            picked: String::new(),
             bulk: None,
             bulk_task: None,
         };
@@ -656,7 +658,7 @@ impl RepoView {
     /// 子仓库页侧栏顶上的「返回 <根仓库>」：整行的按钮，一眼看得到。根仓库自己的页面没有。
     pub(super) fn render_back(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let of = self.sub_of.as_ref()?;
-        let accent = cx.theme().primary;
+        let (bg, hover) = (cx.theme().list_hover, cx.theme().list_active);
         let (name, tip, worktree) = (of.name.clone(), of.name.clone(), of.worktree);
         Some(
             div()
@@ -669,15 +671,11 @@ impl RepoView {
                         .h(px(30.))
                         .px(px(10.))
                         .gap(px(6.))
-                        .rounded(px(ui::RADIUS))
-                        .border_1()
-                        .border_color(accent.opacity(0.45))
-                        .bg(accent.opacity(0.12))
-                        .text_color(accent)
-                        .text_size(fr_ui::ui::text_px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .rounded(px(10.))
+                        .bg(bg)
+                        .text_size(fr_ui::ui::text_px(13.5))
                         .cursor_pointer()
-                        .hover(|s| s.bg(accent.opacity(0.22)))
+                        .hover(move |s| s.bg(hover))
                         .child(ui::icon(IconName::ArrowLeft).flex_none())
                         .child(
                             div()
@@ -911,28 +909,20 @@ impl RepoView {
             .collect()
     }
 
-    /// 子仓库总览：上面一条工具，下面是表。
+    /// 子仓库总览：上面一条工具，下面是清单和选着的那个的详情。
     pub(super) fn render_subs(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, bg) = (theme.border, theme.muted_foreground, theme.background);
+        let look = Look::of(cx);
+        let main = f32::from(self.viewport.width) - self.sizes(cx).sidebar;
         let total = self.subs.paths.len();
-        let changed = self
-            .subs
-            .paths
-            .iter()
+        let changed = (self.subs.paths.iter())
             .filter(|path| {
-                self.subs
-                    .summaries
-                    .get(*path)
-                    .is_some_and(|s| s.changes > 0)
+                let summary = self.subs.summaries.get(*path);
+                summary.is_some_and(|s| s.changes > 0)
             })
             .count();
         let shown = self.shown_subs(cx);
         let busy = self.subs.bulk.is_some();
-        let progress = self
-            .subs
-            .bulk
-            .as_ref()
+        let progress = (self.subs.bulk.as_ref())
             .map(|bulk| {
                 tf!(
                     "{label}：{done}/{total}",
@@ -942,75 +932,54 @@ impl RepoView {
                 )
             })
             .or_else(|| {
-                self.subs
-                    .scanning
-                    .then(|| tr("正在查找子仓库…").to_string())
+                let scanning = self.subs.scanning;
+                scanning.then(|| tr("正在查找子仓库…").to_string())
             });
-        let bar = h_flex()
-            .flex_none()
-            .h(px(44.))
-            .px(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(border)
+        let only = self.subs.only_changed;
+        let tab = |id: &'static str, label: String, value: bool, cx: &mut Context<Self>| {
+            ui::seg(id, label, only == value, cx).when(only != value, |seg| {
+                seg.on_click(cx.listener(move |this, _, _, cx| {
+                    this.subs.only_changed = value;
+                    cx.notify();
+                }))
+            })
+        };
+        let all = tab("subs-all", tf!("全部 {n}", n = total), false, cx);
+        let some = tab("subs-changed", tf!("有改动 {n}", n = changed), true, cx);
+        let bar = lay::top()
+            .child(ui::segs(cx).child(all).child(some))
             .child(
-                div().w(px(220.)).flex_shrink(1.).min_w(px(100.)).child(
-                    Input::new(&self.subs.filter)
-                        .small()
-                        .cleanable(true)
-                        .prefix(ui::icon(IconName::Search).text_color(muted)),
-                ),
+                ui::search_field(&self.subs.filter, cx)
+                    .w(px(200.))
+                    .flex_shrink(1.)
+                    .min_w(px(100.)),
             )
             .child(
                 h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .child(
-                        Button::new("subs-all")
-                            .ghost()
-                            .small()
-                            .label(tf!("全部 {n}", n = total))
-                            .selected(!self.subs.only_changed)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.subs.only_changed = false;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("subs-changed")
-                            .ghost()
-                            .small()
-                            .label(tf!("有改动 {n}", n = changed))
-                            .selected(self.subs.only_changed)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.subs.only_changed = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .flex_1()
+                    .min_w(px(4.))
+                    .justify_end()
+                    .gap(px(6.))
+                    .text_size(ui::text_px(12.5))
+                    .text_color(look.muted)
+                    .children(progress.map(|text| {
+                        h_flex()
+                            .min_w_0()
+                            .gap(px(6.))
+                            .child(fr_ui::marks::sticks(15.))
+                            .child(ui::clipped("subs-progress", text))
+                    })),
             )
-            .child(div().flex_1().min_w(px(4.)))
-            .children(progress.map(|text| {
-                ui::clipped("subs-progress", text)
-                    .flex_shrink(1.)
-                    .text_xs()
-                    .text_color(muted)
-            }))
             .child(
-                Button::new("subs-fetch")
-                    .small()
+                ui::note_button(Button::new("subs-fetch").secondary(), tr("全部获取"))
                     .flex_none()
-                    .icon(ui::icon(IconName::ArrowDownToDot))
-                    .label(tr("全部获取"))
                     .tooltip(tr("各子仓库：git fetch --all"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.bulk_subs(false, window, cx))),
             )
             .child(
-                Button::new("subs-pull")
-                    .small()
+                ui::note_button(Button::new("subs-pull").secondary(), tr("全部拉取"))
                     .flex_none()
-                    .icon(ui::icon(IconName::ArrowDownToLine))
-                    .label(tr("全部拉取"))
                     .tooltip(tr("仅快进（git pull --ff-only）"))
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.bulk_subs(true, window, cx))),
@@ -1025,259 +994,123 @@ impl RepoView {
                     .disabled(self.subs.scanning)
                     .on_click(cx.listener(|this, _, _, cx| this.scan_subs(cx))),
             );
-        let head = |label: &'static str| {
-            div()
-                .text_size(fr_ui::ui::text_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .child(label)
-        };
-        let header = h_flex()
-            .flex_none()
-            .h(px(28.))
-            .px(px(12.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border)
-            .child(head(tr("仓库")).flex_1().min_w(px(160.)))
-            .child(head(tr("分支")).w(px(170.)).flex_none())
-            .child(head(tr("改动")).w(px(48.)).flex_none())
-            .child(head(tr("同步")).w(px(88.)).flex_none())
-            .child(head(tr("最近提交")).flex_1().min_w(px(120.)))
-            .child(div().w(px(56.)).flex_none());
-        let body: AnyElement = if shown.is_empty() {
+        let page = v_flex().size_full().child(bar);
+        if shown.is_empty() {
             let text = match (total, self.subs.scanning) {
                 (0, true) => tr("正在查找子仓库…"),
                 (0, false) => tr("未找到子仓库"),
                 _ => tr("没有匹配的子仓库"),
             };
-            div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(muted)
-                .child(text)
-                .into_any_element()
-        } else {
-            let rows: Vec<AnyElement> = shown
-                .iter()
-                .enumerate()
-                .map(|(ix, path)| self.render_sub_row(ix, path, cx))
-                .collect();
-            v_flex()
-                .id("subs-rows")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .children(rows)
-                .when(self.subs.truncated, |list| {
-                    list.child(
-                        div()
-                            .px(px(12.))
-                            .py(px(8.))
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("目录过多，子仓库未全部列出。")),
-                    )
-                })
-                .into_any_element()
-        };
-        v_flex()
+            return page
+                .child(div().flex_1().min_h_0().child(note(text, look.muted)))
+                .into_any_element();
+        }
+        let picked = (shown.iter().find(|path| **path == self.subs.picked))
+            .unwrap_or(&shown[0])
+            .clone();
+        let rows: Vec<AnyElement> = (shown.iter().enumerate())
+            .map(|(ix, path)| self.render_sub_row(ix, path, *path == picked, look, cx))
+            .collect();
+        let list = v_flex()
+            .id("subs-rows")
             .size_full()
-            .bg(bg)
-            .child(bar)
-            .child(header)
-            .child(body)
+            .overflow_y_scroll()
+            .pb(px(16.))
+            .children(rows)
+            .when(self.subs.truncated, |list| {
+                let said = lay::nt(tr("目录过多，子仓库未全部列出。"), look);
+                list.child(said.px(px(20.)).py(px(8.)))
+            });
+        let detail = self.render_sub_detail(&picked, look, cx);
+        page.child(lay::panes(list, detail, main, cx))
             .into_any_element()
     }
 
-    fn render_sub_row(&self, ix: usize, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, hover, accent, warning, danger) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.primary,
-            theme.warning,
-            theme.danger,
-        );
+    /// 在哪个分支；还没读到的是空的。
+    fn sub_branch(&self, path: &str) -> String {
         let summary = self.subs.summaries.get(path);
-        let dir = folder(path).to_string();
-        let name_cell = v_flex()
-            .flex_1()
-            .min_w(px(160.))
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(
-                        ui::icon(IconName::FolderGit2)
-                            .flex_none()
-                            .text_color(accent),
-                    )
-                    .child(
-                        ui::clipped_with_tip(
-                            ("sub-name", ix),
-                            leaf(path).to_string(),
-                            path.to_string(),
-                        )
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM),
-                    ),
-            )
-            // 和名字对齐（图标 14、空 6）。缩进放在外面一层：`clipped` 拿自己的宽度和文字比
-            .when(!dir.is_empty(), |cell| {
-                cell.child(
-                    div().pl(px(20.)).min_w_0().child(
-                        ui::clipped(("sub-dir", ix), dir)
-                            .text_size(fr_ui::ui::text_px(11.))
-                            .text_color(muted),
-                    ),
-                )
-            });
-        let dash = || div().text_color(muted).child("—");
-        let (branch, changes, sync, last): (AnyElement, AnyElement, AnyElement, AnyElement) =
-            match summary {
-                None => (
-                    dash().into_any_element(),
-                    div().into_any_element(),
-                    div().into_any_element(),
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(tr("正在读取…"))
-                        .into_any_element(),
-                ),
-                Some(Summary {
-                    error: Some(error), ..
-                }) => (
-                    dash().into_any_element(),
-                    div().into_any_element(),
-                    div().into_any_element(),
-                    ui::clipped(("sub-error", ix), error.clone())
-                        .text_xs()
-                        .text_color(danger)
-                        .into_any_element(),
-                ),
-                Some(s) => {
-                    let branch = match (&s.branch, &s.head) {
-                        (Some(branch), _) => branch.clone(),
-                        (None, Some(head)) => {
-                            tf!("分离的 HEAD（{head}）", head = &head[..head.len().min(8)])
-                        }
-                        (None, None) => tr("暂无提交").to_string(),
-                    };
-                    let on_branch = s.branch.is_some();
-                    let branch = h_flex()
-                        .gap(px(5.))
-                        .min_w_0()
-                        .child(
-                            ui::icon_small(IconName::GitBranch)
-                                .flex_none()
-                                .text_color(if on_branch { muted } else { warning }),
-                        )
-                        .child(ui::clipped(("sub-branch", ix), branch).text_xs())
-                        .into_any_element();
-                    let changes = match s.changes {
-                        0 => dash().text_xs().into_any_element(),
-                        // 包一层：直接放进定宽的格子里会被拉成和格子一样宽
-                        n => h_flex()
-                            .child(ui::count_pill(n, true, cx))
-                            .into_any_element(),
-                    };
-                    let mut sync = String::new();
-                    if s.ahead > 0 {
-                        sync.push_str(&format!("↑{}", s.ahead));
-                    }
-                    if s.behind > 0 {
-                        if !sync.is_empty() {
-                            sync.push(' ');
-                        }
-                        sync.push_str(&format!("↓{}", s.behind));
-                    }
-                    let sync = match (sync.is_empty(), s.upstream) {
-                        (false, _) => div().text_xs().child(sync).into_any_element(),
-                        (true, true) => dash().text_xs().into_any_element(),
-                        (true, false) => div()
-                            .id(("sub-no-upstream", ix))
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("无上游"))
-                            .into_any_element(),
-                    };
-                    let last = match s.time {
-                        0 => dash().text_xs().into_any_element(),
-                        time => v_flex()
-                            .min_w_0()
-                            .child(ui::clipped(("sub-subject", ix), s.subject.clone()).text_xs())
-                            .child(
-                                div()
-                                    .text_size(fr_ui::ui::text_px(11.))
-                                    .text_color(muted)
-                                    .child(super::history::format_time(time)),
-                            )
-                            .into_any_element(),
-                    };
-                    (branch, changes, sync, last)
+        (summary.filter(|s| s.error.is_none())).map_or(String::new(), |s| {
+            lay::branch_of(s.branch.as_deref(), s.head.as_deref())
+        })
+    }
+
+    fn render_sub_row(
+        &self,
+        ix: usize,
+        path: &str,
+        on: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let branch = self.sub_branch(path);
+        let small: Vec<&str> = [branch.as_str(), folder(path)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        let pick = path.to_string();
+        let row = lay::row(("sub-row", ix), on, look)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.subs.picked = pick.clone();
+                if event.click_count() > 1 {
+                    this.enter_sub(&pick, Then::Stay, window, cx);
                 }
-            };
-        let (a, b, c) = (path.to_string(), path.to_string(), path.to_string());
+                cx.notify();
+            }))
+            .child(
+                Icon::new(IconName::Layers)
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(look.muted),
+            )
+            .child(lay::words(
+                ("sub-name", ix),
+                leaf(path).to_string(),
+                small.join(" · "),
+                look,
+            ))
+            .children(lay::state_cells(self.subs.summaries.get(path), look));
+        lay::slot(row.context_menu(self.sub_menu(path, cx)))
+    }
+
+    fn render_sub_detail(&self, path: &str, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let (enter, start) = (path.to_string(), path.to_string());
         let launch = child_launch(
             cx.entity().downgrade(),
             path.to_string().into(),
-            move |this, then, window, cx| this.enter_sub(&a, then, window, cx),
+            move |this, then, window, cx| this.enter_sub(&start, then, window, cx),
         );
-        let actions = h_flex()
-            .w(px(56.))
-            .flex_none()
-            .gap(px(2.))
+        let acts = lay::acts()
             .child(
-                // 只有图标：点了弹新建终端的菜单
-                Button::new(("sub-terminal", ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(ui::icon(IconName::SquareTerminal).text_color(muted))
-                    .tooltip(tr("在此新建终端"))
-                    // 不当作点了这一行（点行是进到子仓库里）
-                    .on_click(|_, _, cx| cx.stop_propagation())
+                ui::note_button(Button::new("sub-enter").primary(), tr("进入此仓库")).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.enter_sub(&enter, Then::Stay, window, cx)
+                    }),
+                ),
+            )
+            .child(
+                ui::note_button(Button::new("sub-terminal").secondary(), tr("在此新建终端"))
                     .dropdown_menu(launch),
             )
-            .child(
-                Button::new(("sub-files", ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(ui::icon(IconName::Files).text_color(muted))
-                    .tooltip(tr("在文件页中打开"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.enter_sub(&b, Then::Files, window, cx);
-                    })),
-            );
-        h_flex()
-            .id(("sub-row", ix))
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .px(px(12.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border.opacity(0.5))
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .on_click(
-                cx.listener(move |this, _, window, cx| this.enter_sub(&c, Then::Stay, window, cx)),
-            )
-            .child(name_cell)
-            .child(div().w(px(170.)).flex_none().min_w_0().child(branch))
-            .child(div().w(px(48.)).flex_none().child(changes))
-            .child(div().w(px(88.)).flex_none().child(sync))
-            .child(div().flex_1().min_w(px(120.)).child(last))
-            .child(actions)
-            .context_menu(self.sub_menu(path, cx))
+            .child(lay::more("sub-more").dropdown_menu(self.sub_menu(path, cx)));
+        let branch = self.sub_branch(path);
+        let place = div()
+            .font_family(fr_ui::fonts::mono())
+            .text_size(ui::text_px(12.5))
+            .child(path.to_string());
+        let mut facts = Vec::new();
+        if !branch.is_empty() {
+            facts.push((tr("分支"), branch.into_any_element()));
+        }
+        facts.push((tr("目录"), place.into_any_element()));
+        facts.extend(lay::state_facts(self.subs.summaries.get(path), look));
+        lay::info("sub-detail")
+            .child(lay::title("sub-name", leaf(path).to_string()))
+            .child(acts)
+            .child(lay::facts(facts, look))
             .into_any_element()
     }
 
-    /// 总览表里一行的右键菜单。
+    /// 一个子仓库的菜单：右键、详情里的「⋯」。
     fn sub_menu(&self, path: &str, cx: &mut Context<Self>) -> super::menus::MenuFn {
         let view = cx.entity().downgrade();
         let entry = self.sub_entry(path);

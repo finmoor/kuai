@@ -425,30 +425,26 @@ impl RepoView {
         let view = cx.entity().downgrade();
         let current = self.history.search_by;
         // 不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
-        Button::new("search-by")
-            .small()
-            .ghost()
-            .rounded(px(8.))
-            .map(|button| match bare {
-                true => (button.icon(ui::icon(IconName::ListFilter)))
-                    .accessibility_label(current.label()),
-                false => button.label(current.label()),
-            })
-            .dropdown_caret(!bare)
-            .dropdown_menu(move |mut menu, _, _| {
-                for by in SearchBy::ALL {
-                    let view = view.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(by.label())
-                            .checked(by == current)
-                            .on_click(move |_, window, cx| {
-                                view.update(cx, |this, cx| this.set_search_by(by, window, cx))
-                                    .ok();
-                            }),
-                    );
-                }
-                menu
-            })
+        let button = Button::new("search-by").accessibility_label(current.label());
+        let on = current != SearchBy::ALL[0];
+        let button = match bare {
+            true => ui::chip_button(button, Some(IconName::ListFilter), "", on, cx),
+            false => ui::chip_button(button, None, current.label(), on, cx),
+        };
+        button.flex_none().dropdown_menu(move |mut menu, _, _| {
+            for by in SearchBy::ALL {
+                let view = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(by.label())
+                        .checked(by == current)
+                        .on_click(move |_, window, cx| {
+                            view.update(cx, |this, cx| this.set_search_by(by, window, cx))
+                                .ok();
+                        }),
+                );
+            }
+            menu
+        })
     }
 
     /// 看哪些提交：哪些分支的、只走主线、画不画贮藏。
@@ -469,15 +465,9 @@ impl RepoView {
         };
         let filtered = scope != Scope::All || !hidden.is_empty() || first_parent;
         // 不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
-        Button::new("history-scope")
-            .small()
-            .ghost()
-            .rounded(px(8.))
-            .selected(filtered)
+        let button = Button::new("history-scope").accessibility_label(label.clone());
+        ui::chip_button(button, Some(IconName::GitBranch), label, filtered, cx)
             .max_w(px(240.))
-            .icon(ui::icon(IconName::GitBranch))
-            .label(label)
-            .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
                 let pick = |label: SharedString, to: Scope, on: bool| {
                     let view = view.clone();
@@ -890,7 +880,12 @@ impl RepoView {
             ..LinkAt::default()
         };
         (self.history.title).update(cx, |said, cx| said.set(&d.id, &title, at.clone(), cx));
-        (self.history.said).update(cx, |said, cx| said.set(&d.id, &body, at, cx));
+        // 地方小时只露两行：空行不占
+        let (key, body) = match compact {
+            true => (format!("{}-tight", d.id), tight(&body)),
+            false => (d.id.clone(), body),
+        };
+        (self.history.said).update(cx, |said, cx| said.set(&key, &body, at, cx));
         let actions = match self.mode == Mode::Recover {
             // 找回提交：能做的写在上面那一段底下
             true => (Vec::new(), None),
@@ -1494,7 +1489,8 @@ impl RepoView {
                     .child(
                         div()
                             .flex_none()
-                            .px(px(14.))
+                            .pl(px(20.))
+                            .pr(px(14.))
                             .pb(px(6.))
                             .child(ui::filter_field(&self.history.file_filter, cx)),
                     )
@@ -1772,6 +1768,14 @@ fn badges_that_fit(widths: &[f32], budget: f32) -> usize {
     count
 }
 
+/// 去掉空行。
+fn tight(text: &str) -> String {
+    let lines: Vec<&str> = (text.lines())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    lines.join("\n")
+}
+
 fn ref_badges(
     refs: &str,
     is_remote: &dyn Fn(&str) -> bool,
@@ -1848,6 +1852,10 @@ pub(in crate::repo) fn diff_file_header(file: &DiffFile, width: Pixels, cx: &App
         DiffFileStatus::Copied => tr("已复制"),
         DiffFileStatus::Conflicted => tr("有冲突"),
         _ => "",
+    };
+    let status: SharedString = match (file.status(), file.original_path()) {
+        (DiffFileStatus::Renamed, Some(old)) => tf!("由 {old} 重命名", old).into(),
+        _ => status.into(),
     };
     let muted = cx.theme().muted_foreground;
     let id = ElementId::Name(format!("diff-file:{tip}").into());

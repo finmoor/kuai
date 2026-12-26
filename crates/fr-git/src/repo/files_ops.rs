@@ -11,7 +11,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::text::human_size;
 use futures::StreamExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -1070,6 +1070,7 @@ impl RepoView {
                             move |_, _, _| {
                                 let shown = shown.clone();
                                 Button::new("download-reveal")
+                                    .secondary()
                                     .small()
                                     .label(fr_ui::shell::reveal_label())
                                     .on_click(move |_, window, cx| {

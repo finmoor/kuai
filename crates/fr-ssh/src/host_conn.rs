@@ -128,21 +128,25 @@ impl HostConn {
                     .pt(px(4.))
                     .child(
                         Button::new("reach-keep")
+                            .secondary()
                             .label(tr("另存为我的主机…"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.keep_dialog(&source, window, cx)
                             })),
                     )
-                    .child(Button::new("reach-source").label(tr("来源设置")).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            // 存好以后名单由本机的 kuaid 推来
-                            let saved = |_, _: &mut Window, _: &mut App| {};
-                            let app = &this.app;
-                            crate::source_form::open_by_id(
-                                app, LOCAL, &source_id, saved, window, cx,
-                            );
-                        }),
-                    )),
+                    .child(
+                        Button::new("reach-source")
+                            .secondary()
+                            .label(tr("来源设置"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                // 存好以后名单由本机的 kuaid 推来
+                                let saved = |_, _: &mut Window, _: &mut App| {};
+                                let app = &this.app;
+                                crate::source_form::open_by_id(
+                                    app, LOCAL, &source_id, saved, window, cx,
+                                );
+                            })),
+                    ),
             )
     }
 
@@ -203,6 +207,7 @@ impl HostConn {
                     DialogFooter::new()
                         .child(
                             Button::new("keep-cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

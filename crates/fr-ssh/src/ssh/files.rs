@@ -2399,6 +2399,7 @@ impl FilesView {
             Load::Failed(err) => note(err.clone())
                 .child(
                     Button::new(("files-retry", side.ix()))
+                        .secondary()
                         .small()
                         .label(tr("重试"))
                         .on_click(

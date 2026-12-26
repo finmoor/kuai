@@ -259,6 +259,7 @@ impl TermOverview {
                 )
                 .child(
                     Button::new("hub-split-cancel")
+                        .secondary()
                         .small()
                         .label(tr("取消"))
                         .on_click(cx.listener(|this, _, _, cx| {

@@ -18,7 +18,7 @@ use fr_core::status::{Entry, Kind as StatusKind};
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
 use fr_ui::ext_tools::{self, Files, Kind};
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::prelude::*;
@@ -497,6 +497,7 @@ impl RepoView {
                                 let (view, file, me) =
                                     (view.clone(), file.clone(), cx.entity().downgrade());
                                 Button::new("ext-merge-resolved")
+                                    .secondary()
                                     .small()
                                     .label(tr("标记为已解决"))
                                     .on_click(move |_, window, cx| {
@@ -533,6 +534,7 @@ impl RepoView {
         let note = fr_ui::ui::action_note(NotificationType::Info, text, |_, _, cx| {
             let me = cx.entity().downgrade();
             Button::new("ext-open-settings")
+                .secondary()
                 .small()
                 .label(tr("打开设置"))
                 .on_click(move |_, window, cx| {

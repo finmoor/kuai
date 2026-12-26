@@ -333,12 +333,15 @@ fn open(app: Entity<AppState>, ask: FormAsk, window: &mut Window, cx: &mut App) 
             .child(view.clone())
             .footer(
                 DialogFooter::new()
-                    .child(Button::new("cancel").label(tr("取消")).on_click(
-                        move |_, window, cx| {
-                            cancel.update(cx, |view, cx| view.answer(None, cx));
-                            window.close_dialog(cx);
-                        },
-                    ))
+                    .child(
+                        Button::new("cancel")
+                            .secondary()
+                            .label(tr("取消"))
+                            .on_click(move |_, window, cx| {
+                                cancel.update(cx, |view, cx| view.answer(None, cx));
+                                window.close_dialog(cx);
+                            }),
+                    )
                     .child(
                         Button::new("ok")
                             .primary()

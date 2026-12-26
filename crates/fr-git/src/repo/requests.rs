@@ -1,5 +1,5 @@
-//! 「合并请求」页（同网页 `GitRequests.tsx` 的 `RequestsPane`）：打开、已合并、已关闭三栏，点一个在下面看它的
-//! 检查和改动。读到的在 [`super::forges`]。
+//! 「合并请求」页（同网页 `GitRequests.tsx` 的 `RequestsPane`）：打开、已合并、已关闭三栏，点一个在旁边看它的
+//! 检查、评审和改动。读到的在 [`super::forges`]。
 
 use std::ops::Range;
 use std::rc::Rc;
@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use fr_core::diff::Status;
 use fr_core::forge::State;
-use fr_core::i18n::{Lang, lang, tr};
+use fr_core::i18n::tr;
 use fr_core::repo::{ChangedFile, DiffAsk, End as RepoEnd};
 use fr_core::tf;
 use fr_front::forge::{
@@ -24,30 +24,20 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::forges::{
-    check_icon, commit_code, is_open, missing, no_checks, nothing, open_url, request_icon, review,
-    state_of, tag, turning,
-};
-use super::history::format_time;
+use super::file_tree;
+use super::forges::{is_open, missing, no_checks, open_url, review, state_of, turning};
+use super::history::{Look, format_time, small_row};
+use super::lay;
 use super::menus::MenuFn;
 use super::sidebar::SideItem;
 use super::{Mode, RepoView};
 
-/// 一行多高：标题一行，「编号 · 来源 → 目标」一行。
-const ROW: f32 = 46.;
-/// 下面的详情多高。
-const DETAIL: f32 = 292.;
-/// 窗口窄过它：不画作者一列和远程的名字（同网页）。
-const NARROW_BELOW: f32 = 1000.;
+/// 右边窄过它：不画远程的名字。
+const NARROW_BELOW: f32 = 760.;
+/// 详情里最多列这么多个文件，再多的去「比较」里看。
+const FILES_MAX: usize = 200;
 /// 用键盘一路往下翻时不逐个去读改动。
 const SETTLE: Duration = Duration::from_millis(120);
-
-/// 详情右边看的是什么。
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Part {
-    Checks,
-    Files,
-}
 
 /// 一个合并请求改了哪些文件。
 #[derive(Default)]
@@ -75,12 +65,10 @@ pub(super) struct Requests {
     landing: bool,
     /// 哪一栏里看着哪一个
     shown: (State, String),
-    part: Part,
     files: Files,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
-    file_scroll: UniformListScrollHandle,
-    check_scroll: ScrollHandle,
+    detail_scroll: ScrollHandle,
 }
 
 impl Requests {
@@ -100,12 +88,10 @@ impl Requests {
             picked: String::new(),
             landing: false,
             shown: Default::default(),
-            part: Part::Checks,
             files: Files::default(),
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
-            file_scroll: UniformListScrollHandle::new(),
-            check_scroll: ScrollHandle::new(),
+            detail_scroll: ScrollHandle::new(),
         };
         (requests, subscription)
     }
@@ -121,36 +107,6 @@ fn switchable(line: &RequestLine) -> bool {
     is_open(line) && !line.fork && !line.current
 }
 
-/// 分段按钮外面那一圈。
-fn segments(cx: &App) -> Div {
-    h_flex()
-        .flex_none()
-        .p(px(2.))
-        .rounded(px(8.))
-        .bg(cx.theme().list_hover)
-}
-
-/// 其中一格。
-fn segment(id: impl Into<ElementId>, label: String, on: bool, cx: &App) -> Stateful<Div> {
-    let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
-    let (lift, border) = (ui::tones(cx).lift, cx.theme().border);
-    div()
-        .id(id)
-        .h(px(24.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .border_1()
-        .whitespace_nowrap()
-        .text_size(ui::text_px(13.))
-        .text_color(if on { fg } else { muted })
-        .border_color(if on { border } else { transparent_black() })
-        .when(on, |seg| seg.bg(lift))
-        .when(!on, |seg| seg.cursor_pointer().hover(|s| s.text_color(fg)))
-        .child(label)
-}
-
 /// 页面当中的一个大图标、一句话，下面是说明和按钮。
 fn hero(icon: Icon, title: String, text: String, buttons: Vec<Button>, cx: &App) -> Div {
     let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
@@ -162,7 +118,7 @@ fn hero(icon: Icon, title: String, text: String, buttons: Vec<Button>, cx: &App)
         .gap(px(12.))
         .p(px(20.))
         .text_color(muted)
-        .child(icon.size(px(34.)).text_color(muted))
+        .child(icon.size(px(28.)).text_color(muted))
         .child(
             div()
                 .text_center()
@@ -191,22 +147,6 @@ fn notice_icon(name: &str) -> Icon {
         "hourglass" => IconName::Hourglass,
         _ => IconName::TriangleAlert,
     })
-}
-
-/// 详情左边的一行：名称、值。
-fn fact(name: &'static str, value: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .min_h(px(24.))
-        .gap(px(8.))
-        .text_size(ui::text_px(12.5))
-        .child(
-            div()
-                .flex_none()
-                .w(px(48.))
-                .text_color(cx.theme().muted_foreground)
-                .child(name),
-        )
-        .child(value)
 }
 
 impl RepoView {
@@ -273,7 +213,7 @@ impl RepoView {
         }
     }
 
-    /// 下面的详情看着哪一个（没有的是离开了这一页）：先问它的检查，读它改了哪些文件。
+    /// 详情看着哪一个（没有的是离开了这一页）：先问它的检查，读它改了哪些文件。
     fn look_at_request(&mut self, line: Option<&RequestLine>, cx: &mut Context<Self>) {
         let head = line.map_or(String::new(), |line| line.head.clone());
         if self.forges.detail != head {
@@ -288,9 +228,7 @@ impl RepoView {
         let ticks = if files.missing { self.forges.ticks } else { 0 };
         let round = (self.forge_conn(cx).is_some(), ticks);
         if files.key != key {
-            let top = ScrollStrategy::Top;
-            self.requests.file_scroll.scroll_to_item(0, top);
-            self.requests.check_scroll.set_offset(Point::default());
+            self.requests.detail_scroll.set_offset(Point::default());
             self.requests.files = Files {
                 key,
                 ..Files::default()
@@ -524,11 +462,14 @@ impl RepoView {
                 current.or(list.rows.first()).cloned()
             });
         self.requests.shown = (tab, line.as_ref().map_or_default(|line| line.id.clone()));
-        let narrow = window.viewport_size().width.as_f32() <= NARROW_BELOW;
-        let page = v_flex()
-            .size_full()
-            .bg(cx.theme().background)
-            .child(self.requests_bar(&spot, tab, list.busy, narrow, cx));
+        let main = f32::from(self.viewport.width) - self.sizes(cx).sidebar;
+        let page = v_flex().size_full().child(self.requests_bar(
+            &spot,
+            tab,
+            list.busy,
+            main < NARROW_BELOW,
+            cx,
+        ));
         let blank = list.notice.as_ref().is_some_and(|notice| !notice.banner);
         let none = tab == State::Open
             && !filtered
@@ -548,8 +489,7 @@ impl RepoView {
         if none {
             let label = tf!("创建{request}…", request = spot.request.as_str());
             let create = Button::new("requests-create-first")
-                .outline()
-                .icon(ui::icon(IconName::Plus))
+                .secondary()
                 .label(label)
                 .on_click(cx.listener(|this, _, window, cx| this.create_request("", window, cx)));
             let icon = Icon::new(IconName::GitPullRequest);
@@ -557,7 +497,7 @@ impl RepoView {
                 .child(hero(icon, list.empty, String::new(), vec![create], cx))
                 .into_any_element();
         }
-        let table = self.requests_table(&spot, line.as_ref(), list, narrow, cx);
+        let table = self.request_list(line.as_ref(), list, cx);
         let detail = line.map(|line| {
             let view = cx.entity().downgrade();
             let seen = line.clone();
@@ -575,7 +515,13 @@ impl RepoView {
         if detail.is_none() {
             self.forget_request(window, cx);
         }
-        page.child(table).children(detail).into_any_element()
+        page.child(lay::panes(
+            table,
+            detail.unwrap_or_else(|| div().into_any_element()),
+            main,
+            cx,
+        ))
+        .into_any_element()
     }
 
     /// 正看着的刚合并、关闭，这一栏（`rows`）里没有它了：详情留着，选了别的才换。
@@ -610,15 +556,18 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Div {
         let theme = cx.theme();
-        let (border, muted, fg) = (theme.border, theme.muted_foreground, theme.foreground);
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
         let count = self.forges.book.count();
         let tabs = State::ALL.map(|one| {
             let label = match one {
                 State::Open => format!("{} {count}", tab_name(one)),
                 _ => tab_name(one).to_string(),
             };
-            segment(one.id(), label.trim_end().to_string(), one == tab, cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.show_request_tab(one, cx)))
+            let on = one == tab;
+            ui::seg(one.id(), label.trim_end().to_string(), on, cx)
+                .when(!on, |seg| {
+                    seg.on_click(cx.listener(move |this, _, _, cx| this.show_request_tab(one, cx)))
+                })
                 .test_support()
         });
         let others: Vec<(String, String)> = (self.forges.book.spots().iter())
@@ -628,6 +577,7 @@ impl RepoView {
         let place = match others.len() > 1 {
             false => ui::clipped("requests-remote", shown)
                 .flex_1()
+                .px(px(6.))
                 .text_size(ui::text_px(12.))
                 .text_color(muted)
                 .into_any_element(),
@@ -674,47 +624,26 @@ impl RepoView {
             }
         };
         let off = busy || self.forge_conn(cx).is_none();
-        let filter = ui::filter_field(&self.requests.filter, cx).h(px(28.));
-        h_flex()
-            .flex_none()
-            .h(px(44.))
-            .pl(px(18.))
-            .pr(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(border)
-            .child(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_size(ui::text_px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(spot.heading.clone()),
-            )
-            .child(segments(cx).children(tabs))
-            .when(!narrow, |bar| bar.child(place))
+        let filter = ui::search_field(&self.requests.filter, cx);
+        lay::top()
+            .child(ui::segs(cx).children(tabs))
             .child(match narrow {
                 true => filter.flex_1().min_w(px(100.)),
                 false => filter.w(px(220.)).flex_none(),
             })
+            .when(!narrow, |bar| bar.child(place))
             .child(turning(
                 "requests-refresh",
                 busy,
                 off,
-                (28., 14.),
+                (28., 15.),
                 cx,
                 cx.listener(|this, _, _, cx| this.refresh_requests(cx)),
             ))
             .child(
-                Button::new("requests-create")
-                    .ghost()
-                    .small()
-                    .flex_none()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(tr("创建…"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.create_request("", window, cx)),
-                    ),
+                lay::create("requests-create", tr("创建…")).on_click(
+                    cx.listener(|this, _, window, cx| this.create_request("", window, cx)),
+                ),
             )
     }
 
@@ -731,14 +660,13 @@ impl RepoView {
             notice.text.clone(),
             cx,
         )
-        .mt(px(8.))
-        .mb(px(4.))
+        .mb(px(8.))
         .ml(px(18.))
         .mr(px(12.))
         .when(!notice.button.is_empty(), |banner| {
             banner.child(
                 Button::new("requests-fix")
-                    .outline()
+                    .secondary()
                     .flex_none()
                     .h(px(28.))
                     .label(notice.button.clone())
@@ -769,7 +697,7 @@ impl RepoView {
         }
         if fix != ForgeFix::Pick {
             let open = Button::new("requests-web")
-                .outline()
+                .secondary()
                 .label(tr("在浏览器中打开"))
                 .on_click(move |_, window, cx| open_url(&web, window, cx));
             buttons.push(open);
@@ -778,51 +706,14 @@ impl RepoView {
         hero(icon, notice.title.clone(), notice.text.clone(), buttons, cx)
     }
 
-    fn requests_table(
+    fn request_list(
         &self,
-        spot: &ForgeSpot,
         line: Option<&RequestLine>,
         list: fr_front::forge::ForgeList,
-        narrow: bool,
         cx: &mut Context<Self>,
     ) -> Div {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
-        let head = |label: SharedString| {
-            div()
-                .text_size(ui::text_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(muted)
-                .whitespace_nowrap()
-                .child(label)
-        };
-        let cols = Cols {
-            author: !narrow,
-            checks: spot.checks,
-            english: lang() == Lang::En,
-        };
-        let header = h_flex()
-            .flex_none()
-            .h(px(28.))
-            .pl(px(18.))
-            .pr(px(14.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border)
-            .child(head(spot.heading.clone().into()).flex_1().min_w_0())
-            .when(cols.author, |row| {
-                row.child(cols.author().child(head(tr("作者").into())))
-            })
-            .when(cols.checks, |row| {
-                row.child(cols.checks().child(head(tr("检查").into())))
-            })
-            .child(cols.review().child(head(tr("评审").into())))
-            .child(cols.updated().child(head(tr("更新时间").into())));
-        let table = v_flex()
-            .flex_1()
-            .min_h_0()
-            .child(header)
-            .track_focus(&self.requests.focus);
+        let muted = cx.theme().muted_foreground;
+        let table = v_flex().size_full().track_focus(&self.requests.focus);
         let more = list.more;
         if list.loading || list.rows.is_empty() {
             let text = match list.loading {
@@ -835,7 +726,7 @@ impl RepoView {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .text_size(ui::text_px(14.))
+                    .text_size(ui::text_px(13.))
                     .text_color(muted)
                     .child(text)
                     .children(next),
@@ -868,7 +759,7 @@ impl RepoView {
                     cx.processor(move |this, range: Range<usize>, _, cx| {
                         range
                             .map(|ix| match rows.get(ix) {
-                                Some(one) => this.request_row(ix, one, one.id == picked, cols, cx),
+                                Some(one) => this.request_row(ix, one, one.id == picked, cx),
                                 None => this.more_row(paging, cx),
                             })
                             .collect()
@@ -883,7 +774,7 @@ impl RepoView {
     fn more_row(&self, paging: bool, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let row = h_flex()
-            .h(px(ROW))
+            .h(px(lay::ROW))
             .w_full()
             .justify_center()
             .gap(px(8.))
@@ -897,7 +788,7 @@ impl RepoView {
             false => row
                 .child(
                     Button::new("requests-more")
-                        .outline()
+                        .secondary()
                         .small()
                         .label(tr("加载更多"))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -914,72 +805,28 @@ impl RepoView {
         ix: usize,
         one: &RequestLine,
         on: bool,
-        cols: Cols,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, hover, active) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-        );
-        let way = format!("{} · {} → {}", one.id, one.source, one.target);
-        let name = v_flex()
-            .flex_1()
-            .min_w_0()
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .child(request_icon(one.kind, 15., cx))
-                    .child(
-                        ui::clipped(("request-title", ix), one.title.clone())
-                            .flex_shrink(1.)
-                            .font_weight(FontWeight::MEDIUM),
-                    )
-                    .when(one.kind == RequestKind::Draft, |row| {
-                        row.child(tag(&one.state, 16., 10.5, active, muted))
-                    })
-                    .when(one.current, |row| {
-                        row.child(tag(tr("当前分支"), 16., 10.5, active, muted))
-                    }),
-            )
-            .child(
-                ui::clipped(("request-way", ix), way)
-                    .pl(px(21.))
-                    .mt(px(1.))
-                    .font_family(fr_ui::fonts::mono())
-                    .text_size(ui::text_px(12.))
-                    .text_color(muted),
-            );
-        let small = |cell: Div| {
-            cell.min_w_0()
-                .gap(px(6.))
-                .whitespace_nowrap()
-                .text_size(ui::text_px(12.5))
-        };
-        let checks = match one.checks {
-            CheckKind::None => small(cols.checks()).text_color(muted).child("—"),
-            kind => small(cols.checks())
-                .children(check_icon(kind, 14., cx))
-                .child(div().min_w_0().truncate().child(one.checked.clone())),
+        let look = Look::of(cx);
+        let draft = one.kind == RequestKind::Draft;
+        let small: Vec<&str> = [if draft { one.state.as_str() } else { "" }]
+            .into_iter()
+            .chain([one.id.as_str(), &one.author, &one.source])
+            .filter(|part| !part.is_empty())
+            .collect();
+        // 右边一格：打开着的写检查，别的写状态
+        let cell = lay::cell(look);
+        let cell = match (is_open(one), one.checks) {
+            (false, _) => cell.child(one.state.clone()),
+            (true, CheckKind::None) => cell,
+            (true, CheckKind::Running) => cell.child(fr_ui::marks::sticks(15.)),
+            (true, CheckKind::Fail) => cell.text_color(look.danger).child(one.checked.clone()),
+            (true, _) => cell.child(one.checked.clone()),
         };
         let (id, pick) = (one.id.clone(), one.id.clone());
-        let row = h_flex()
-            .id(("request", ix))
+        let row = lay::row(("request", ix), on, look)
             .aria_label(one.id.clone())
             .test_support()
-            .w_full()
-            .h(px(ROW))
-            .pl(px(18.))
-            .pr(px(14.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border.opacity(0.5))
-            .cursor_pointer()
-            .text_size(ui::text_px(14.))
-            .when(on, |row| row.bg(active))
-            .when(!on, |row| row.hover(|s| s.bg(hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.requests.focus.focus(window, cx);
                 this.pick_request(&id, cx);
@@ -988,25 +835,14 @@ impl RepoView {
                 MouseButton::Right,
                 cx.listener(move |this, _, _, cx| this.pick_request(&pick, cx)),
             )
-            .child(name)
-            .when(cols.author, |row| {
-                row.child(
-                    small(cols.author())
-                        .child(ui::avatar(&one.author, 18., cx))
-                        .child(
-                            ui::clipped(("request-author", ix), one.author.clone()).flex_shrink(1.),
-                        ),
-                )
-            })
-            .when(cols.checks, |row| row.child(checks))
-            .child(small(cols.review()).child(review(&one.review, &one.review_tone, cx)))
-            .child(
-                small(cols.updated())
-                    .text_color(muted)
-                    .child(format_time(one.updated as i64 / 1000)),
-            );
-        row.context_menu(self.request_menu(one, cx))
-            .into_any_element()
+            .child(lay::words(
+                ("request-title", ix),
+                one.title.clone(),
+                small.join(" · "),
+                look,
+            ))
+            .child(cell);
+        lay::slot(row.context_menu(self.request_menu(one, cx)))
     }
 
     // ---- 详情 ----
@@ -1017,126 +853,73 @@ impl RepoView {
         line: &RequestLine,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
-        let value = |id: &'static str, text: &str| {
-            ui::clipped(id, text.to_string())
-                .flex_1()
-                .font_family(fr_ui::fonts::mono())
-        };
-        let state = h_flex()
-            .gap(px(6.))
-            .child(request_icon(line.kind, 14., cx))
-            .child(line.state.clone());
-        let (to, url) = (line.clone(), line.url.clone());
-        let buttons = h_flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .mt(px(10.))
-            .when(switchable(line), |row| {
-                row.child(
-                    Button::new("request-switch")
-                        .outline()
-                        .small()
-                        .label(tr("切换到此分支"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_to_request(&to, window, cx)
-                        })),
-                )
+        let look = Look::of(cx);
+        let way = format!("{} → {}", line.source, line.target);
+        let meta = lay::meta(look)
+            .child(line.state.clone())
+            .child(line.id.clone())
+            .when(!line.author.is_empty(), |meta| {
+                meta.child(line.author.clone())
             })
-            .when(!url.is_empty(), |row| {
-                row.child(
-                    Button::new("request-web")
-                        .outline()
-                        .small()
-                        .icon(ui::icon_small(IconName::ExternalLink))
-                        .label(tr("在网页上查看"))
-                        .on_click(move |_, window, cx| open_url(&url, window, cx)),
-                )
-            });
-        let facts = v_flex()
-            .mt(px(8.))
-            .child(fact(tr("编号"), value("request-id", &line.id), cx))
-            .child(fact(tr("状态"), state, cx))
-            .child(fact(tr("来源"), value("request-source", &line.source), cx))
-            .child(fact(tr("目标"), value("request-target", &line.target), cx))
-            .when(!line.review.is_empty(), |facts| {
-                let said = review(&line.review, &line.review_tone, cx);
-                facts.child(fact(tr("评审"), said, cx))
-            });
-        let info = v_flex()
-            .id("request-info")
-            .flex_none()
-            .w(px(290.))
-            .h_full()
-            .px(px(12.))
-            .py(px(6.))
-            .overflow_y_scroll()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(10.))
-                    .child(ui::avatar(&line.author, 30., cx))
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(
-                                ui::clipped("request-by", line.author.clone())
-                                    .text_size(ui::text_px(14.))
-                                    .font_weight(FontWeight::MEDIUM),
-                            )
-                            .child(
-                                div()
-                                    .text_size(ui::text_px(12.))
-                                    .text_color(muted)
-                                    .child(format_time(line.updated as i64 / 1000)),
-                            ),
-                    ),
-            )
+            .child(format_time(line.updated as i64 / 1000))
             .child(
                 div()
-                    .flex_none()
-                    .my(px(10.))
-                    .text_size(ui::text_px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_normal()
-                    .child(line.title.clone()),
+                    .min_w_0()
+                    .font_family(fr_ui::fonts::mono())
+                    .text_size(ui::text_px(12.))
+                    .child(way),
+            );
+        let (to, diff) = (line.clone(), line.clone());
+        let soft = |id: &'static str, label: &'static str| {
+            ui::note_button(Button::new(id).secondary(), label)
+        };
+        let acts = lay::acts()
+            .when(switchable(line), |row| {
+                row.child(soft("request-switch", tr("切换到此分支")).on_click(
+                    cx.listener(move |this, _, window, cx| this.switch_to_request(&to, window, cx)),
+                ))
+            })
+            .child(
+                soft("request-compare", tr("查看改动")).on_click(cx.listener(
+                    move |this, _, window, cx| this.compare_request(diff.clone(), None, window, cx),
+                )),
             )
-            .child(div().flex_none().h(px(1.)).bg(border))
-            .child(facts)
-            .child(buttons);
-        h_flex()
-            .id("request-detail")
+            .child(lay::more("request-more").dropdown_menu(self.request_menu(line, cx)));
+        let got = self.forges.book.card(&line.head, &line.id);
+        let checks = spot.checks.then(|| {
+            let head = lay::head(tr("检查"), Some(got.checks.count.clone()), look)
+                .child(div().flex_1())
+                .child(self.checks_refresh(&got, (24., 13.), cx));
+            let rows = match got.checks.items.is_empty() {
+                true => lay::nt(no_checks(&got), look).into_any_element(),
+                // 每行里面留了 8，字和标题对齐
+                false => (self.check_rows(&got.checks.items, cx))
+                    .mx(px(-8.))
+                    .w_auto()
+                    .into_any_element(),
+            };
+            v_flex().flex_none().child(head).child(rows)
+        });
+        let said = (!line.review.is_empty()).then(|| {
+            v_flex()
+                .flex_none()
+                .child(lay::head(tr("评审"), None, look))
+                .child(h_flex().child(review(&line.review, &line.review_tone, cx)))
+        });
+        lay::info("request-detail")
             .test_support()
-            .flex_none()
-            .h(px(DETAIL))
-            .items_stretch()
-            .gap(px(8.))
-            .pt(px(8.))
-            .pr(px(12.))
-            .pb(px(12.))
-            .pl(px(6.))
-            .border_t_1()
-            .border_color(border)
-            .child(info)
-            .child(self.request_parts(spot, line, cx))
+            .track_scroll(&self.requests.detail_scroll)
+            .child(lay::title("request-name", line.title.clone()))
+            .child(meta)
+            .child(acts)
+            .children(checks)
+            .children(said)
+            .child(self.request_changes(line, look, cx))
             .into_any_element()
     }
 
-    /// 详情右边：检查、改动。
-    fn request_parts(&self, spot: &ForgeSpot, line: &RequestLine, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (border, muted, green, red) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.success,
-            theme.danger,
-        );
-        let part = match spot.checks {
-            true => self.requests.part,
-            false => Part::Files,
-        };
-        let got = self.forges.book.card(&line.head, &line.id);
+    /// 详情里的「改动」：改了哪些文件，点一个去比较。
+    fn request_changes(&self, line: &RequestLine, look: Look, cx: &mut Context<Self>) -> Div {
         let key = format!("{}:{}:{}:{:?}", line.id, line.head, line.target, line.kind);
         // 换了一个、还没去读：不拿上一个的来画
         let blank = Files::default();
@@ -1144,169 +927,59 @@ impl RepoView {
             true => &self.requests.files,
             false => &blank,
         };
-        let count = files.items.as_ref().map(|items| items.len().to_string());
-        let tab = |id: &'static str, label: &str, count: &str, one: Part| {
-            segment(
-                id,
-                format!("{label} {count}").trim_end().into(),
-                part == one,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.requests.part = one;
-                cx.notify();
+        let part = v_flex().flex_none();
+        if let Some(items) = &files.items {
+            let sum = |of: fn(&ChangedFile) -> Option<u32>| -> usize {
+                items.iter().filter_map(of).map(|n| n as usize).sum()
+            };
+            let head = lay::head(tr("改动"), Some(items.len().to_string()), look)
+                .child(ui::plus_minus(sum(|one| one.added), sum(|one| one.removed), cx).ml(px(6.)));
+            let rows: Vec<AnyElement> = (items.iter().take(FILES_MAX).enumerate())
+                .map(|(ix, one)| self.request_file(ix, one, line, look, cx))
+                .collect();
+            let rest = items.len().saturating_sub(FILES_MAX);
+            return part
+                .child(head)
+                .child(v_flex().mx(px(-12.)).children(rows))
+                .when(rest > 0, |part| {
+                    part.child(lay::nt(tf!("另有 {n} 个", n = rest), look).mt(px(6.)))
+                });
+        }
+        let to = line.clone();
+        let text = match files.error.is_empty() {
+            true => tr("正在读取…").to_string(),
+            false => files.error.clone(),
+        };
+        let fetching = self.op.as_ref().is_some_and(|op| op.as_ref() == tr("获取"));
+        let button = match (files.missing, files.error.is_empty()) {
+            (true, _) => Some(
+                Button::new("request-fetch")
+                    .label(tr("获取"))
+                    .loading(fetching)
+                    .disabled(self.op.is_some())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let again = to.clone();
+                        this.fetch_request(&to, window, cx, move |this, _, cx| {
+                            this.read_request_files(&again, cx)
+                        })
+                    })),
+            ),
+            (false, false) => Some(Button::new("request-again").label(tr("重试")).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.requests.files.error.clear();
+                    this.read_request_files(&to, cx);
+                    cx.notify();
+                }),
+            )),
+            (false, true) => None,
+        };
+        part.child(lay::head(tr("改动"), None, look))
+            .child(lay::nt(text, look))
+            .children(button.map(|button| {
+                h_flex()
+                    .mt(px(8.))
+                    .child(button.secondary().small().h(px(26.)))
             }))
-        };
-        let tabs = segments(cx)
-            .when(spot.checks, |tabs| {
-                let tab = tab(
-                    "request-checks",
-                    tr("检查"),
-                    &got.checks.count,
-                    Part::Checks,
-                );
-                tabs.child(tab.test_support())
-            })
-            .child(
-                tab(
-                    "request-files",
-                    tr("改动"),
-                    count.as_deref().unwrap_or_default(),
-                    Part::Files,
-                )
-                .test_support(),
-            );
-        let bar = h_flex()
-            .flex_none()
-            .h(px(42.))
-            .gap(px(8.))
-            .pl(px(10.))
-            .pr(px(6.))
-            .border_b_1()
-            .border_color(border)
-            .child(tabs)
-            .child(div().flex_1());
-        let bar = match (part, &files.items) {
-            (Part::Checks, _) => bar
-                .child(commit_code(&line.head, muted))
-                .child(self.checks_refresh(&got, (28., 14.), cx)),
-            (Part::Files, Some(items)) => {
-                let sum = |of: fn(&ChangedFile) -> Option<u32>| -> u64 {
-                    items.iter().filter_map(of).map(u64::from).sum()
-                };
-                let (added, removed) = (sum(|one| one.added), sum(|one| one.removed));
-                let to = line.clone();
-                let count = |text: String, color: Hsla| {
-                    div()
-                        .flex_none()
-                        .font_family(fr_ui::fonts::mono())
-                        .text_size(ui::text_px(12.))
-                        .text_color(color)
-                        .child(text)
-                };
-                bar.child(count(format!("+{added}"), green))
-                    .child(count(format!("−{removed}"), red))
-                    .child(
-                        ui::icon_button(
-                            "request-compare",
-                            IconName::GitCompare,
-                            false,
-                            (28., 14.),
-                            cx,
-                        )
-                        .tooltip(|window, cx| ui::tip(tr("在「比较」中打开"), window, cx))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.compare_request(to.clone(), None, window, cx)
-                        }))
-                        .test_support(),
-                    )
-            }
-            _ => bar,
-        };
-        let body = match (part, &files.items) {
-            (Part::Checks, _) => {
-                let rows = match got.checks.items.is_empty() {
-                    true => nothing(no_checks(&got), muted),
-                    false => self.check_rows(&got.checks.items, cx),
-                };
-                div()
-                    .id("request-check-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.requests.check_scroll)
-                    .p(px(6.))
-                    .child(rows)
-                    .into_any_element()
-            }
-            (Part::Files, Some(items)) => {
-                let (items, line) = (items.clone(), line.clone());
-                uniform_list(
-                    "request-file-list",
-                    items.len(),
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        range
-                            .filter_map(|ix| Some(this.request_file(ix, items.get(ix)?, &line, cx)))
-                            .collect()
-                    }),
-                )
-                .track_scroll(&self.requests.file_scroll)
-                .flex_1()
-                .min_h_0()
-                .p(px(6.))
-                .into_any_element()
-            }
-            (Part::Files, None) => {
-                let to = line.clone();
-                let text = match files.error.is_empty() {
-                    true => tr("正在读取…").to_string(),
-                    false => files.error.clone(),
-                };
-                let fetching = self.op.as_ref().is_some_and(|op| op.as_ref() == tr("获取"));
-                let button = match (files.missing, files.error.is_empty()) {
-                    (true, _) => Some(
-                        Button::new("request-fetch")
-                            .label(tr("获取"))
-                            .loading(fetching)
-                            .disabled(self.op.is_some())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let again = to.clone();
-                                this.fetch_request(&to, window, cx, move |this, _, cx| {
-                                    this.read_request_files(&again, cx)
-                                })
-                            })),
-                    ),
-                    (false, false) => Some(
-                        Button::new("request-again")
-                            .label(tr("重试"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.requests.files.error.clear();
-                                this.read_request_files(&to, cx);
-                                cx.notify();
-                            })),
-                    ),
-                    (false, true) => None,
-                };
-                div()
-                    .flex_1()
-                    .p(px(6.))
-                    .child(
-                        nothing(text, muted)
-                            .children(button.map(|button| button.outline().small())),
-                    )
-                    .into_any_element()
-            }
-        };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(border)
-            .bg(ui::tones(cx).card)
-            .child(bar)
-            .child(body)
     }
 
     fn request_file(
@@ -1314,94 +987,31 @@ impl RepoView {
         ix: usize,
         file: &ChangedFile,
         line: &RequestLine,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
-        let (letter, color) = match file.status {
-            Status::Added => ("A", theme.success),
-            Status::Deleted => ("D", theme.danger),
-            Status::Renamed => ("R", theme.warning),
-            Status::Copied => ("C", theme.warning),
-            Status::TypeChanged => ("T", theme.warning),
-            Status::Unmerged => ("U", theme.warning),
-            Status::Modified => ("M", theme.warning),
+        let full = match &file.old_path {
+            Some(old) => format!("{old} → {}", file.path),
+            None => file.path.clone(),
         };
-        let full: SharedString = match &file.old_path {
-            Some(old) => format!("{old} → {}", file.path).into(),
-            None => file.path.clone().into(),
-        };
+        let count = |n: Option<u32>| n.unwrap_or_default() as usize;
         let (path, line) = (file.path.clone(), line.clone());
-        h_flex()
-            .id(("request-file", ix))
+        small_row(("request-file", ix), 0, false, look)
             .aria_label(file.path.clone())
             .test_support()
-            .w_full()
-            .h(px(22.))
-            .px(px(4.))
-            .gap(px(8.))
-            .rounded(px(4.))
-            .cursor_pointer()
-            .text_size(ui::text_px(12.))
-            .hover(|s| s.bg(hover))
             .child(
-                div()
-                    .flex_none()
-                    .w(px(10.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(color)
-                    .child(letter),
+                file_tree::file_name(("request-file-name", ix), &file.path, full, false, cx)
+                    .flex_1(),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis_start()
-                    .child(ui::one_line(file.path.clone())),
-            )
-            .children(file.added.map(|added| {
-                let removed = file.removed.unwrap_or_default();
-                div()
-                    .flex_none()
-                    .text_color(muted)
-                    .child(format!("+{added} −{removed}"))
-            }))
-            .tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
+            .child(ui::plus_minus(count(file.added), count(file.removed), cx))
+            .child(file_tree::kind_mark(
+                file.status.letter().to_string(),
+                file.status == Status::Unmerged,
+                cx,
+            ))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.compare_request(line.clone(), Some(path.clone()), window, cx)
             }))
             .into_any_element()
-    }
-}
-
-/// 表格画哪几列、各多宽。
-#[derive(Clone, Copy)]
-struct Cols {
-    author: bool,
-    checks: bool,
-    english: bool,
-}
-
-impl Cols {
-    fn cell(width: f32) -> Div {
-        h_flex().flex_none().w(px(width))
-    }
-
-    fn author(self) -> Div {
-        Self::cell(84.)
-    }
-
-    fn checks(self) -> Div {
-        Self::cell(if self.english { 88. } else { 74. })
-    }
-
-    fn review(self) -> Div {
-        Self::cell(if self.english { 116. } else { 68. })
-    }
-
-    fn updated(self) -> Div {
-        Self::cell(124.)
     }
 }

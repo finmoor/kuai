@@ -257,9 +257,12 @@ impl SshPage {
             .child(div().flex_none().w(px(200.)).child(Input::new(&draft.name)))
             .child(div().flex_1().min_w_0().child(Input::new(&draft.command)))
             .child(
-                Button::new("snippet-cancel").label(tr("取消")).on_click(
-                    cx.listener(|this, _, window, cx| this.close_snippet_draft(window, cx)),
-                ),
+                Button::new("snippet-cancel")
+                    .secondary()
+                    .label(tr("取消"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_snippet_draft(window, cx)),
+                    ),
             )
             .child(
                 Button::new("snippet-save")
@@ -301,6 +304,7 @@ impl SshPage {
             )
         };
         let run = Button::new(("snippet-run", index))
+            .secondary()
             .small()
             .label(tr("运行"))
             .dropdown_caret(true)

@@ -240,6 +240,7 @@ impl HostAdd {
                 .child(
                     h_flex().child(
                         Button::new("add-diagnose")
+                            .secondary()
                             .small()
                             .label(tr("诊断…"))
                             .on_click(move |_, window, cx| {
@@ -278,6 +279,7 @@ impl HostAdd {
                         )
                         .child(
                             Button::new("add-open-fresh")
+                                .secondary()
                                 .label(tr("在新窗口打开"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(HostAddEvent::Open {

@@ -14,8 +14,8 @@ use fr_core::repo::DiffAsk;
 use fr_core::{patch, tf};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffFileStatus, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -29,6 +29,16 @@ pub(super) fn parse_patch(bytes: &[u8]) -> (String, Result<Vec<DiffFile>, Shared
     let files = DiffFile::parse(&text)
         .map_err(|err| tf!("diff 解析失败：{message}", message = err.message()).into());
     (text, files)
+}
+
+/// 只改了名（或复制了一份），内容没动。
+pub(super) fn only_renamed(file: &DiffFile) -> bool {
+    matches!(
+        file.status(),
+        DiffFileStatus::Renamed | DiffFileStatus::Copied
+    ) && file.additions() == 0
+        && file.deletions() == 0
+        && !file.is_binary()
 }
 
 /// 看改动时补丁最多取这么大（kuaid 默认只给 16 MiB），再往后的文件不给。
@@ -170,6 +180,7 @@ pub(super) fn narrow_strip(
         .child(ui::clipped(id, text).flex_1())
         .child(
             Button::new((id, 1usize))
+                .secondary()
                 .xsmall()
                 .label(tr("仍然并排"))
                 .on_click(force),

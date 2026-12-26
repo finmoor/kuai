@@ -413,8 +413,6 @@ impl ChatView {
         let muted = cx.theme().muted_foreground;
         div()
             .w_full()
-            .px(px(12.))
-            .py(px(8.))
             .child(body)
             .when(cut > 0, |el| {
                 el.child(
@@ -1362,7 +1360,7 @@ impl ChatView {
         };
         if !now.again.is_empty() || now.terminal {
             let button = |id: &'static str, label: SharedString| {
-                Button::new(id).outline().small().label(label)
+                Button::new(id).secondary().small().label(label)
             };
             let buttons = h_flex()
                 .gap(px(6.))
@@ -1501,7 +1499,7 @@ impl ChatView {
         let swap = (self.state.info.swap).then(|| self.swap_button("chat-unseen-swap", cx));
         let warning = cx.theme().warning;
         let terminal = Button::new("chat-unseen-terminal")
-            .outline()
+            .secondary()
             .xsmall()
             .label(tr("切换到终端"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(super::ChatEvent::ShowTerminal)));

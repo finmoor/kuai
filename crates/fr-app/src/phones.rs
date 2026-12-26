@@ -571,6 +571,7 @@ impl PhonesPage {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -677,7 +678,7 @@ impl PhonesPage {
             .child(
                 Button::new("phone-address")
                     .small()
-                    .outline()
+                    .secondary()
                     .label(tr("更改…"))
                     .on_click(cx.listener(|this, _, window, cx| this.change_address(window, cx))),
             )
@@ -709,7 +710,7 @@ impl PhonesPage {
             .child(
                 Button::new("phone-jump")
                     .small()
-                    .outline()
+                    .secondary()
                     .label(button)
                     .on_click(cx.listener(|this, _, window, cx| this.pick_jump(window, cx))),
             )
@@ -793,7 +794,7 @@ impl Render for PhonesPage {
                         .child(
                             Button::new(("phone-remove", ix))
                                 .small()
-                                .outline()
+                                .secondary()
                                 .label(tr("移除…"))
                                 .loading(busy)
                                 .disabled(busy)
@@ -1248,6 +1249,7 @@ impl Render for JumpPicker {
                     .child(div().flex_1())
                     .child(
                         Button::new("jump-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -1630,6 +1632,7 @@ impl Render for AddressPicker {
                     .child(div().flex_1())
                     .child(
                         Button::new("address-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
@@ -2279,14 +2282,14 @@ impl AddPhone {
             (true, Check::Bad(_)) if local.address_trouble => Some(
                 Button::new("add-address")
                     .small()
-                    .outline()
+                    .secondary()
                     .label(tr("更改地址…"))
                     .on_click(cx.listener(|this, _, window, cx| this.change_address(window, cx))),
             ),
             (true, Check::Bad(_)) => Some(
                 Button::new("add-recheck")
                     .small()
-                    .outline()
+                    .secondary()
                     .label(tr("重新检查"))
                     .on_click(cx.listener(|this, _, _, cx| this.check_all(cx))),
             ),
@@ -2459,7 +2462,7 @@ impl AddPhone {
             .child(
                 Button::new("add-jump")
                     .small()
-                    .outline()
+                    .secondary()
                     .label(button)
                     .on_click(cx.listener(|this, _, window, cx| this.change_jump(window, cx))),
             )
@@ -2699,6 +2702,7 @@ impl Render for AddPhone {
         // 自己的按钮关对话框不触发 `on_close`：先收尾（作废临时密钥）
         let close = |label: SharedString, cx: &mut Context<Self>| {
             Button::new("add-close")
+                .secondary()
                 .label(label)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.closing(cx);
@@ -2726,9 +2730,12 @@ impl Render for AddPhone {
             Stage::Confirm { .. } => h_flex()
                 .gap_2()
                 .child(
-                    Button::new("add-deny").label(tr("拒绝")).on_click(
-                        cx.listener(|this, _, window, cx| this.answer(false, window, cx)),
-                    ),
+                    Button::new("add-deny")
+                        .secondary()
+                        .label(tr("拒绝"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.answer(false, window, cx)),
+                        ),
                 )
                 .child(
                     Button::new("add-allow")

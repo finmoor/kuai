@@ -59,14 +59,17 @@ impl PluginsPage {
                 })
                 .on_close(move |_, _, cx| closing.update(cx, |this, _| this.open = false))
                 .child(sources.clone())
-                .footer(DialogFooter::new().child(
-                    Button::new("sources-close").label(tr("关闭")).on_click(
-                        move |_, window, cx| {
-                            shut.update(cx, |this, _| this.open = false);
-                            window.close_dialog(cx);
-                        },
+                .footer(
+                    DialogFooter::new().child(
+                        Button::new("sources-close")
+                            .secondary()
+                            .label(tr("关闭"))
+                            .on_click(move |_, window, cx| {
+                                shut.update(cx, |this, _| this.open = false);
+                                window.close_dialog(cx);
+                            }),
                     ),
-                ))
+                )
         });
     }
 }
@@ -249,7 +252,7 @@ impl Sources {
                         tools.child(
                             Button::new(("source-retry", at))
                                 .small()
-                                .outline()
+                                .secondary()
                                 .label(tr("重试"))
                                 .disabled(!live || reading)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -263,7 +266,7 @@ impl Sources {
                         tools.child(
                             Button::new(("source-remove", at))
                                 .small()
-                                .outline()
+                                .secondary()
                                 .label(tr("移除"))
                                 .disabled(!live || self.removing)
                                 .on_click(cx.listener(move |this, _, window, cx| {

@@ -764,6 +764,7 @@ impl Workspace {
                             ui::action_note(NotificationType::Error, text, move |_, _, cx| {
                                 let note = cx.entity().downgrade();
                                 Button::new("winfsp-download")
+                                    .secondary()
                                     .small()
                                     .label(tr("打开下载页面"))
                                     .on_click(move |_, window, cx| {
@@ -1043,6 +1044,7 @@ impl Workspace {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -1270,6 +1272,7 @@ impl Workspace {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -1538,6 +1541,7 @@ impl Workspace {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

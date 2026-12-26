@@ -1287,14 +1287,16 @@ impl TermOverview {
                 true => tr("切换到终端"),
                 false => tr("切换到对话"),
             };
-            ui::page_button(Button::new("archive-talk"), text)
+            ui::page_button(Button::new("archive-talk").secondary(), text)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_archive_talk(window, cx)))
         });
         let export = info.talk().map(|_| {
             let (machine, info) = (peek.machine.clone(), info.clone());
-            ui::page_button(Button::new("archive-export"), tr("导出…")).on_click(cx.listener(
-                move |this, _, window, cx| this.export_archive(&machine, &info, window, cx),
-            ))
+            ui::page_button(Button::new("archive-export").secondary(), tr("导出…")).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    this.export_archive(&machine, &info, window, cx)
+                }),
+            )
         });
         let (machine, archive_id) = (peek.machine.clone(), peek.id.clone());
         let acts = h_flex()

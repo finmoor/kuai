@@ -6,7 +6,7 @@ use fr_core::tf;
 use fr_front::task_edit::{AskChoice, RulesDraft, Unit, asks};
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -287,7 +287,7 @@ impl TaskEditor {
             .collect();
         let add = Button::new("task-add-answer")
             .small()
-            .outline()
+            .secondary()
             .icon(ui::icon(IconName::Plus))
             .label(tr("添加规则"))
             .on_click(cx.listener(|this, _, window, cx| this.add_answer(window, cx)));
@@ -340,7 +340,9 @@ impl TaskEditor {
             .map(|ask| (ask.id, ask.answers[0].id))
             .collect();
         let on = Self::drop_in(
-            Button::new(("task-answer-on", at)).min_w(px(96.)),
+            Button::new(("task-answer-on", at))
+                .secondary()
+                .min_w(px(96.)),
             items,
             one.rule.on,
             cx,
@@ -361,7 +363,9 @@ impl TaskEditor {
             .map(|say| (say.id, say.name.to_string(), true))
             .collect();
         let say = Self::drop_in(
-            Button::new(("task-answer-do", at)).min_w(px(96.)),
+            Button::new(("task-answer-do", at))
+                .secondary()
+                .min_w(px(96.)),
             items,
             one.rule.r#do,
             cx,

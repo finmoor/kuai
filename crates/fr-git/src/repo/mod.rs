@@ -47,6 +47,7 @@ mod html;
 mod image_diff;
 mod impact;
 mod inline_diff;
+mod lay;
 mod layout;
 mod markdown;
 mod menus;
@@ -1266,16 +1267,21 @@ impl RepoView {
                 d.child(
                     h_flex()
                         .gap_2()
-                        .child(Button::new("retry").small().label(tr("重试")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.error = None;
-                                this.history_key = None;
-                                this.refresh(cx);
-                            }),
-                        ))
+                        .child(
+                            Button::new("retry")
+                                .secondary()
+                                .small()
+                                .label(tr("重试"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.error = None;
+                                    this.history_key = None;
+                                    this.refresh(cx);
+                                })),
+                        )
                         .when_some(server, |row, server| {
                             row.child(
                                 Button::new("diagnose")
+                                    .secondary()
                                     .small()
                                     .icon(ui::icon(IconName::Stethoscope))
                                     .label(tr("诊断…"))

@@ -141,16 +141,12 @@ impl RepoView {
         let view = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let theme = cx.theme();
-            let (muted, warning, border) = (theme.muted_foreground, theme.warning, theme.border);
+            let (muted, warning) = (theme.muted_foreground, theme.warning);
             let mut rows = v_flex()
                 .id("sweep-list")
                 .max_h(px(320.))
                 .overflow_y_scroll()
-                .border_1()
-                .border_color(border)
-                .rounded(px(fr_ui::ui::RADIUS))
-                .p_2()
-                .gap_2();
+                .gap(px(10.));
             for (ix, gone) in list.iter().enumerate() {
                 let states = states.clone();
                 rows = rows.child(
@@ -194,6 +190,7 @@ impl RepoView {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )

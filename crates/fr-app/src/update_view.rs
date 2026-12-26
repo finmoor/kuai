@@ -266,6 +266,7 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
     let status = |text: SharedString| div().text_sm().text_color(muted).child(text);
     let check_button = || {
         Button::new("update-check")
+            .secondary()
             .small()
             .label(tr("检查更新"))
             .on_click(act(updater, |u, cx| u.check(true, cx)))
@@ -338,6 +339,7 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
                 }
                 _ => right.child(text).child(
                     Button::new("update-retry")
+                        .secondary()
                         .small()
                         .label(tr("重试"))
                         .on_click(act(updater, |u, cx| u.retry(cx))),
@@ -431,6 +433,7 @@ fn download_button(updater: &Entity<Updater>) -> Button {
 
 fn cancel_button(updater: &Entity<Updater>) -> Button {
     Button::new("update-cancel")
+        .secondary()
         .small()
         .label(tr("取消"))
         .on_click(act(updater, |u, cx| u.cancel(cx)))

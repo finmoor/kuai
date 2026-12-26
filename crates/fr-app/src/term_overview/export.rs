@@ -54,6 +54,7 @@ impl TermOverview {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -232,6 +233,7 @@ impl Render for ExportChat {
             .child(row(
                 tr("格式"),
                 Button::new("export-chat-format")
+                    .secondary()
                     .label(current)
                     .dropdown_caret(true)
                     .dropdown_menu(menu)

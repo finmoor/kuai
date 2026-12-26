@@ -512,7 +512,7 @@ impl CreateForm {
         let view = cx.entity().downgrade();
         let off = self.busy() || all.is_empty();
         let button = Button::new(id)
-            .outline()
+            .secondary()
             .w_full()
             .h(px(34.))
             .disabled(off)
@@ -561,7 +561,7 @@ impl CreateForm {
 
     /// 两个分支差多少那一行。
     fn summary(&self, cx: &App) -> Div {
-        let theme = cx.theme();
+        let (theme, tones) = (cx.theme(), ui::tones(cx));
         let row = h_flex()
             .flex_wrap()
             .min_h(px(18.))
@@ -579,10 +579,10 @@ impl CreateForm {
         let part = |text: String, color: Hsla| div().ml(px(4.)).text_color(color).child(text);
         row.child(div().whitespace_normal().child(look.text.clone()))
             .when(!look.added.is_empty(), |row| {
-                row.child(part(look.added.clone(), theme.success))
+                row.child(part(look.added.clone(), tones.add_fg))
             })
             .when(!look.removed.is_empty(), |row| {
-                row.child(part(look.removed.clone(), theme.danger))
+                row.child(part(look.removed.clone(), tones.del_fg))
             })
             .when(!look.unpushed.is_empty(), |row| {
                 row.child(div().ml(px(4.)).child("·"))
@@ -636,6 +636,7 @@ impl CreateForm {
             .child(div().flex_1())
             .child(
                 Button::new("cancel")
+                    .secondary()
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, window, cx| this.cancel(window, cx))),
             )
@@ -645,7 +646,7 @@ impl CreateForm {
     /// 已经有打开着的：写出是哪一个，点了去看。
     fn existing(&self, line: RequestLine, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
+        let (muted, rest, hover) = (theme.muted_foreground, theme.list_hover, theme.list_active);
         let way = format!("{} · {} → {}", line.id, line.source, line.target);
         let said = tf!(
             "{branch} 已有打开的{request}。",
@@ -663,9 +664,8 @@ impl CreateForm {
                     .gap(px(10.))
                     .px(px(12.))
                     .py(px(9.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(border)
+                    .rounded(px(12.))
+                    .bg(rest)
                     .cursor_pointer()
                     .hover(|s| s.bg(hover))
                     .child(request_icon(line.kind, 14., cx).mt(px(3.)))
@@ -758,7 +758,7 @@ impl Render for CreateForm {
         let retry = self.unread().then(|| {
             Button::new("request-retry")
                 .small()
-                .outline()
+                .secondary()
                 .flex_none()
                 .label(tr("重试"))
                 .on_click(cx.listener(|this, _, window, cx| this.read_draft(window, cx)))

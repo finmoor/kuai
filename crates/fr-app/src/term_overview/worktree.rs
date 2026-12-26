@@ -171,6 +171,7 @@ fn ask_remove(
                 DialogFooter::new()
                     .child(
                         Button::new("wt-keep")
+                            .secondary()
                             .label(trc("工作树", "保留"))
                             .on_click(keep),
                     )

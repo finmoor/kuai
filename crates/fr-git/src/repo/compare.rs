@@ -926,6 +926,10 @@ impl RepoView {
                                 };
                                 this.clear_compare_diff(Some(note.into()), cx);
                             }
+                            Ok(files) if files.iter().all(diff_tools::only_renamed) => {
+                                let note = tr("已重命名，内容没有变化");
+                                this.clear_compare_diff(Some(note.into()), cx);
+                            }
                             Ok(files) => {
                                 this.compare.diff_note = None;
                                 this.compare.ws_note = ws_note;

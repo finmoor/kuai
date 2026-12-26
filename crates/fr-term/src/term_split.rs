@@ -13,7 +13,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -60,6 +60,7 @@ pub fn choice(name: SharedString, state: SharedString, color: Hsla) -> PopupMenu
 /// 别的终端（`more` 为假）时点不了，悬停说为什么。
 pub fn add_button(id: &'static str, full: bool, more: bool) -> Button {
     let button = Button::new(id)
+        .secondary()
         .small()
         .flex_none()
         .icon(ui::icon(IconName::Plus))

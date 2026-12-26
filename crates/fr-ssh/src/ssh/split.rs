@@ -491,6 +491,7 @@ impl SshPage {
             })
             .child(
                 Button::new("ssh-picks-connect")
+                    .secondary()
                     .w_full()
                     .label(tr("全部连接"))
                     .on_click(
@@ -499,6 +500,7 @@ impl SshPage {
             )
             .child(
                 Button::new("ssh-picks-run")
+                    .secondary()
                     .w_full()
                     .icon(ui::icon(IconName::Zap))
                     .label(tr("运行快捷命令"))

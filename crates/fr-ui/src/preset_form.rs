@@ -497,6 +497,7 @@ impl PresetForm {
             .child(div().text_sm().child(tr("程序")))
             .child(
                 Button::new("preset-program")
+                    .secondary()
                     .accessibility_label(name.clone())
                     .child(
                         h_flex()
@@ -662,7 +663,7 @@ impl PresetForm {
         let lead = (form.as_ref()).and_then(|form| form.update(cx, |form, cx| form.lead(cx)));
         let rest = form.filter(|form| form.read(cx).has_rest());
         let (drop, lack) = self.runner.update(cx, |runner, cx| {
-            let button = Button::new("preset-runner").w_full();
+            let button = Button::new("preset-runner").secondary().w_full();
             let lack = look.gone.then(|| runner.render_lack(13., cx));
             (runner.render_drop(button, cx), lack)
         });
@@ -793,6 +794,7 @@ impl Render for PresetForm {
                     .child(div().flex_1().min_w_0().whitespace_normal().child(text))
                     .child(
                         Button::new("preset-adopt")
+                            .secondary()
                             .small()
                             .label(tr("采用"))
                             .on_click(cx.listener(|this, _, window, cx| this.adopt(window, cx))),

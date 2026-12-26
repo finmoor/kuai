@@ -1175,8 +1175,8 @@ mod tests {
         assert_eq!(names(&view.staged), ["Home.tsx", "new.css"]);
         assert_eq!(view.unstaged[0].dir, "src/pages");
         assert!(view.unstaged[0].partial && view.staged[0].partial);
-        assert_eq!(view.unstaged[1].letter, "?");
-        assert_eq!(view.unstaged[2].letter, "U");
+        assert_eq!(view.unstaged[1].letter, "U");
+        assert_eq!(view.unstaged[2].letter, "!");
         assert_eq!(view.staged[1].old_path.as_deref(), Some("src/old.css"));
         assert_eq!(view.conflicted, 1);
         // 过滤不分大小写，总数还是过滤前的

@@ -206,14 +206,7 @@ impl Render for PatchDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_height = (window.viewport_size().height - px(470.)).clamp(px(96.), px(260.));
         let theme = cx.theme();
-        let (muted, border, danger, warning, panel) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.danger,
-            theme.warning,
-            theme.muted,
-        );
-        let (added, removed) = (theme.green, theme.red);
+        let (muted, danger, warning) = (theme.muted_foreground, theme.danger, theme.warning);
         let size = self.patch.bytes.len();
         let size_text = match size {
             0..1024 => format!("{size} B"),
@@ -248,6 +241,7 @@ impl Render for PatchDialog {
             )
             .child(
                 Button::new("patch-change")
+                    .secondary()
                     .small()
                     .label(tr("更换…"))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -315,40 +309,31 @@ impl Render for PatchDialog {
                 let fit = self.fit(file);
                 let (label, tone) = patchfile::fit_label(file, fit);
                 let color = match tone {
-                    Tone::Ok => cx.theme().success,
+                    Tone::Ok => muted,
                     Tone::Warn => cx.theme().warning,
                     Tone::Bad => cx.theme().danger,
                 };
-                let (letter, letter_color) = match (file.created, file.deleted, &file.orig) {
-                    (true, _, _) => ("A", added),
-                    (_, true, _) => ("D", removed),
-                    (_, _, Some(_)) => ("R", warning),
-                    _ => ("M", warning),
+                let letter = match (file.created, file.deleted, &file.orig) {
+                    (true, _, _) => "A",
+                    (_, true, _) => "D",
+                    (_, _, Some(_)) => "R",
+                    _ => "M",
                 };
                 let counts = match file.lines {
-                    Some((a, d)) => format!("+{a} −{d}"),
-                    None => tr("二进制").to_string(),
+                    Some((a, d)) => ui::plus_minus(a as usize, d as usize, cx),
+                    None => div().text_color(muted).child(tr("二进制")),
                 };
                 h_flex()
-                    .h(px(24.))
-                    .px_2()
-                    .gap_2()
-                    .text_xs()
-                    .when(ix > 0, |d| d.border_t_1().border_color(border.opacity(0.5)))
-                    .child(
-                        div()
-                            .w(px(10.))
-                            .flex_none()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(letter_color)
-                            .child(letter),
-                    )
+                    .h(px(26.))
+                    .gap(px(10.))
+                    .text_size(ui::text_px(12.5))
                     .child(
                         ui::clipped(("patch-file", ix), file.path.clone())
                             .flex_1()
                             .text_ellipsis_start(),
                     )
-                    .child(div().flex_none().text_color(muted).child(counts))
+                    .child(counts)
+                    .child(super::file_tree::kind_mark(letter, false, cx))
                     .child(
                         div()
                             .w(px(128.))
@@ -459,10 +444,6 @@ impl Render for PatchDialog {
                         .id("patch-files")
                         .max_h(list_height)
                         .overflow_y_scroll()
-                        .rounded(px(ui::RADIUS))
-                        .border_1()
-                        .border_color(border)
-                        .bg(panel.opacity(0.35))
                         .child(v_flex().children(rows)),
                 )
             })
@@ -489,6 +470,7 @@ impl Render for PatchDialog {
                     )
                     .child(
                         Button::new("patch-cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

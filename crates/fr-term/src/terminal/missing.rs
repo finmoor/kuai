@@ -1,6 +1,7 @@
 //! 等代理、预设的程序找不到时终端上面的提示条。
 
 use fr_core::program::Program;
+use gpui_kit::component::button::ButtonVariants as _;
 
 use super::*;
 
@@ -143,12 +144,14 @@ impl TerminalView {
                     )
                     .child(
                         gpui_kit::component::button::Button::new("proxy-settings")
+                            .secondary()
                             .xsmall()
                             .label(tr("代理设置…"))
                             .on_click(|_, _, cx| fr_ui::proxy::open_settings(cx)),
                     )
                     .child(
                         gpui_kit::component::button::Button::new("proxy-cancel")
+                            .secondary()
                             .xsmall()
                             .label(tr("取消"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_wait(cx))),
@@ -208,6 +211,7 @@ impl TerminalView {
                                     // 点击即在此终端中运行，提示条随之收起
                                     .child(
                                         gpui_kit::component::button::Button::new("run-install")
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("运行"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -220,6 +224,7 @@ impl TerminalView {
                                     )
                                     .child(
                                         gpui_kit::component::button::Button::new("copy-install")
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("复制"))
                                             .on_click(move |_, _, cx| {
@@ -232,6 +237,7 @@ impl TerminalView {
                     )
                     .child(
                         gpui_kit::component::button::Button::new("close-missing")
+                            .secondary()
                             .xsmall()
                             .label(tr("关闭"))
                             .on_click(cx.listener(|this, _, _, cx| {

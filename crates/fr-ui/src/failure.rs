@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::tf;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -105,6 +105,7 @@ pub fn with_detail_and(
                     .gap_2()
                     .child(
                         Button::new("copy-error")
+                            .secondary()
                             .xsmall()
                             .label(tr("复制全部"))
                             .on_click(move |_, _, cx| {
@@ -114,6 +115,7 @@ pub fn with_detail_and(
                     .when_some(open, |row, open| {
                         row.child(
                             Button::new("view-output")
+                                .secondary()
                                 .xsmall()
                                 .label(tr("查看输出"))
                                 .on_click(move |_, window, cx| {

@@ -84,12 +84,14 @@ impl SshPage {
             .gap(px(8.))
             .child(
                 Button::new("ssh-import")
+                    .secondary()
                     .label(tr("导入…"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))),
             )
             .when(!self.app.read(cx).ssh_hosts(&self.home).is_empty(), |el| {
                 el.child(
                     Button::new("ssh-export")
+                        .secondary()
                         .label(tr("导出…"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
                 )
@@ -666,7 +668,7 @@ impl ImportDialog {
             false => IconName::Server,
         };
         let picker = Button::new("ssh-import-machine")
-            .outline()
+            .secondary()
             .w_full()
             .child(
                 h_flex()
@@ -806,6 +808,7 @@ impl ImportDialog {
                 .text_color(muted)
         };
         let choose = Button::new("ssh-import-file")
+            .secondary()
             .label(tr("选择文件…"))
             .on_click(cx.listener(|this, _, window, cx| this.pick_file(window, cx)));
         if self.reading || (self.counts.is_none() && !self.source.is_file()) {
@@ -1131,7 +1134,7 @@ impl ImportDialog {
         let this = cx.entity().downgrade();
         let (current, source) = (self.grouping, self.source);
         let grouping = Button::new("ssh-import-grouping")
-            .outline()
+            .secondary()
             .small()
             .label(label(current, source))
             .dropdown_caret(true)
@@ -1201,6 +1204,7 @@ impl ImportDialog {
             .child(div().flex_1())
             .child(
                 Button::new("ssh-import-cancel")
+                    .secondary()
                     .label(tr("取消"))
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             )

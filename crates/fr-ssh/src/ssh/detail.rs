@@ -266,12 +266,14 @@ impl SshPage {
                         // 本机的文件能直接在文件管理器里指出来；别的主机上的给路径
                         match local {
                             true => Button::new("ssh-record-reveal")
+                                .secondary()
                                 .label(fr_ui::shell::reveal_label())
                                 .on_click(move |_, window, cx| {
                                     let shown = fr_ui::shell::reveal_in_explorer(&path);
                                     fr_ui::shell::report(shown, window, cx);
                                 }),
                             false => Button::new("ssh-record-copy")
+                                .secondary()
                                 .label(tr("复制路径"))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));

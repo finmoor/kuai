@@ -395,7 +395,7 @@ impl RepoView {
             .h(px(30.))
             .px(px(0.))
             .rounded(px(8.))
-            .icon(
+            .child(
                 Icon::new(IconName::ChevronDown)
                     .size(px(11.))
                     .text_color(dim),

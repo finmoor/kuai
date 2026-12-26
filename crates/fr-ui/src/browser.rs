@@ -777,14 +777,18 @@ impl Render for RemoteBrowser {
                 h_flex()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.input)))
-                    .child(Button::new("go").label(tr("前往")).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            let path = this.input.read(cx).value().to_string();
-                            this.navigate(path, window, cx);
-                        },
-                    )))
+                    .child(
+                        Button::new("go")
+                            .secondary()
+                            .label(tr("前往"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let path = this.input.read(cx).value().to_string();
+                                this.navigate(path, window, cx);
+                            })),
+                    )
                     .child(
                         Button::new("new-folder")
+                            .secondary()
                             .icon(ui::icon(IconName::FolderPlus))
                             .tooltip(tr("新建文件夹"))
                             .disabled(self.listing.is_none() || self.busy)
@@ -856,7 +860,7 @@ impl Render for RemoteBrowser {
                     .when(can_init, |bar| {
                         bar.child(
                             Button::new("init")
-                                .outline()
+                                .secondary()
                                 .label(tr("初始化仓库…"))
                                 .disabled(self.busy)
                                 .on_click(
@@ -866,6 +870,7 @@ impl Render for RemoteBrowser {
                     })
                     .child(
                         Button::new("cancel")
+                            .secondary()
                             .label(tr("取消"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )

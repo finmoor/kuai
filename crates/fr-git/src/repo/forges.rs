@@ -360,16 +360,14 @@ impl RepoView {
         let branch = (self.status.as_ref()).and_then(|s| s.branch.clone());
         let (chip, on) = self.mark_at("forge-head", mark, &branch.unwrap_or_default(), cx);
         let theme = cx.theme();
-        let (hover, accent, line) = (theme.list_hover, theme.primary, ui::tones(cx).line_strong);
+        let (rest, hover) = (theme.list_hover, theme.list_active);
         let chip = chip
             .h(px(26.))
             .ml(px(4.))
             .px(px(9.))
             .gap(px(6.))
             .rounded(px(13.))
-            .border_1()
-            .border_color(if on { accent } else { line })
-            .bg(if on { hover } else { ui::tones(cx).card })
+            .bg(if on { hover } else { rest })
             .hover(|s| s.bg(hover))
             .whitespace_nowrap()
             .text_size(ui::text_px(12.5));
@@ -509,13 +507,7 @@ impl RepoView {
         let home = self.forge_spot().cloned();
         let called = home.as_ref().map_or("", |home| home.request.as_str());
         let theme = cx.theme();
-        let (border, muted, fg, green, sel) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.green,
-            theme.list_active,
-        );
+        let (muted, fg, sel) = (theme.muted_foreground, theme.foreground, theme.list_active);
         let mono = fr_ui::fonts::mono();
         let title = match (&request, &here) {
             (Some(request), _) => request.title.clone(),
@@ -532,7 +524,7 @@ impl RepoView {
                 None => Icon::new(IconName::GitBranch)
                     .size(px(15.))
                     .flex_none()
-                    .text_color(green),
+                    .text_color(muted),
             })
             .child(
                 ui::clipped("forge-card-title", title)
@@ -581,8 +573,6 @@ impl RepoView {
                         .gap(px(8.))
                         .pl(px(14.))
                         .pr(px(6.))
-                        .border_t_1()
-                        .border_color(border)
                         .text_size(ui::text_px(12.5))
                         .text_color(muted)
                         .child(tr("检查"))
@@ -619,16 +609,15 @@ impl RepoView {
             Button::new(id)
                 .h(px(28.))
                 .px(px(10.))
-                .outline()
+                .secondary()
                 .label(label)
         };
         let foot = h_flex()
             .gap(px(8.))
             .pl(px(14.))
             .pr(px(8.))
-            .py(px(9.))
-            .border_t_1()
-            .border_color(border)
+            .pb(px(10.))
+            .pt(px(4.))
             .when(request.is_none() && checks.is_none(), |foot| {
                 foot.mt(px(8.))
             });
@@ -715,9 +704,9 @@ impl RepoView {
             .w(px(372.))
             .occlude()
             .overflow_hidden()
-            .rounded(px(10.))
+            .rounded(px(14.))
             .border_1()
-            .border_color(ui::tones(cx).line_strong)
+            .border_color(theme.border)
             .bg(theme.popover)
             .text_color(fg)
             .text_size(ui::text_px(14.))

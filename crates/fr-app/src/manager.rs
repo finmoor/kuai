@@ -1216,6 +1216,7 @@ impl ManagerView {
                     DialogFooter::new()
                         .child(
                             Button::new("cancel")
+                                .secondary()
                                 .label(tr("取消"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
@@ -1432,6 +1433,7 @@ impl ManagerView {
                 )
                 .child(
                     Button::new("notice-copy")
+                        .secondary()
                         .xsmall()
                         .icon(ui::icon(IconName::Copy))
                         .label(tr("复制命令"))
@@ -1458,6 +1460,7 @@ impl ManagerView {
                 notice.child(
                     h_flex().child(
                         Button::new("notice-diagnose")
+                            .secondary()
                             .xsmall()
                             .icon(ui::icon(IconName::Stethoscope))
                             .label(tr("诊断…"))
@@ -2050,6 +2053,7 @@ impl ManagerView {
                 let (app, id) = (self.app.clone(), key.to_string());
                 buttons.push(
                     Button::new("server-reconnect")
+                        .secondary()
                         .small()
                         .label(tr("重新连接"))
                         .on_click(move |_, _, cx| {
@@ -2063,6 +2067,7 @@ impl ManagerView {
                 let id = key.to_string();
                 buttons.push(
                     Button::new("server-diagnose")
+                        .secondary()
                         .small()
                         .label(tr("诊断…"))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -2418,6 +2423,7 @@ impl ManagerView {
                         )
                         .child(
                             Button::new(("discovered-open", ix))
+                                .secondary()
                                 .small()
                                 .label(tr("打开"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2439,6 +2445,7 @@ impl ManagerView {
                             )
                             .child(
                                 Button::new("discovered-all")
+                                    .secondary()
                                     .small()
                                     .label(tr("全部打开"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2473,6 +2480,7 @@ impl ManagerView {
         let add =
             match local {
                 true => Button::new("server-add-local")
+                    .secondary()
                     .small()
                     .icon(ui::icon(IconName::FolderPlus))
                     .label(tr("添加本机仓库…"))
@@ -2504,6 +2512,7 @@ impl ManagerView {
             .when(buttons, |bar| {
                 bar.child(
                     Button::new("server-new-project")
+                        .secondary()
                         .small()
                         .disabled(!live)
                         .icon(ui::icon(IconName::FolderPlus))
@@ -2516,6 +2525,7 @@ impl ManagerView {
                 )
                 .child(
                     Button::new("server-clone")
+                        .secondary()
                         .small()
                         .disabled(!live)
                         .icon(ui::icon(IconName::Download))
@@ -2555,7 +2565,7 @@ impl ManagerView {
             )
             .child(
                 ui::busy(
-                    Button::new("server-connect-blank"),
+                    Button::new("server-connect-blank").secondary(),
                     IconName::Plug,
                     tr("连接"),
                     connecting,

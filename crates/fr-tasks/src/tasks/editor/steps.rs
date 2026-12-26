@@ -8,7 +8,7 @@ use fr_front::task_edit::{Filling, KindChoice, Kit, StepRow, steps_text};
 use fr_ui::plugin_form::{Changed, Fit, Layout, PluginForm, Source};
 use fr_ui::{fonts, kinds, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -316,7 +316,7 @@ impl TaskEditor {
         };
         let add = Button::new(add)
             .small()
-            .outline()
+            .secondary()
             .icon(ui::icon(IconName::Plus))
             .label(tr("添加步骤"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, _| {

@@ -27,13 +27,13 @@ use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffFile;
 use gpui_kit::component::input::{
     Editor, EditorState, InputEditsEvent, RangeDecoration, RangeDecorationCollection,
     RangeDecorationStyle,
 };
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
@@ -42,7 +42,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{Mode, RepoView};
+use super::history::{Look, note};
+use super::{Mode, RepoView, SHEET_GAP, diff_tools, file_tree, lay, sheet};
 
 /// 冲突前后各留几行没冲突的
 const CONTEXT: usize = 3;
@@ -838,15 +839,8 @@ impl RepoView {
     }
 
     pub(super) fn render_merge(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, danger, accent, warning, success) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.danger,
-            theme.primary,
-            theme.warning,
-            theme.success,
-        );
+        let look = Look::of(cx);
+        let warning = cx.theme().warning;
         let (ours_long, theirs_long) = self.side_labels();
         let busy = self.op.is_some();
         let ext_tip = self.ext_label(fr_ui::ext_tools::Kind::Merge, cx);
@@ -883,13 +877,7 @@ impl RepoView {
             false => tr("冲突后文件有改动或合并选项不兼容，无法对照共同祖先").into(),
         };
         let compare = if let Some(error) = view.error.clone() {
-            div()
-                .p_4()
-                .text_sm()
-                .text_color(danger)
-                .whitespace_normal()
-                .child(error)
-                .into_any_element()
+            note(error, look.danger)
         } else if view.loading || total == 0 {
             div().into_any_element()
         } else {
@@ -918,200 +906,158 @@ impl RepoView {
             (_, 0) => tr("结果 · 全部已解决").into(),
             (_, left) => tf!("结果 · {left} 处未解决", left).into(),
         };
-        let tip = path.clone();
         let side = view.side;
         let show_base = view.show_base;
         let has_base = view.has_base;
         let has_blocks = ready && total > 0;
+        let waits = left > 0 && total > 0;
+        // 不常用的收进「⋯」
+        let more = {
+            let view = cx.entity().downgrade();
+            lay::more("merge-more").dropdown_menu(move |menu, _, _| {
+                let view = view.clone();
+                menu.item(PopupMenuItem::new(ext_tip.clone()).disabled(busy).on_click(
+                    move |_, window, cx| {
+                        view.update(cx, |this, cx| {
+                            let Some(path) = this.merge.as_ref().map(|view| view.path.clone())
+                            else {
+                                return;
+                            };
+                            // 交给外部工具：这里没保存的选择留着（关掉合并编辑器时照样保留）
+                            this.close_merge_editor(cx);
+                            this.external_merge(path, window, cx);
+                        })
+                        .ok();
+                    },
+                ))
+            })
+        };
+        let step = |id: &'static str, icon: IconName, tip: &'static str, down: bool| {
+            diff_tools::tool(
+                id,
+                icon,
+                false,
+                tip,
+                cx,
+                cx.listener(move |this, _, _, cx| this.merge_step(down, cx)),
+            )
+        };
+        let steps = has_blocks.then(|| {
+            [
+                step("merge-prev", IconName::ChevronUp, tr("上一处冲突"), false),
+                step("merge-next", IconName::ChevronDown, tr("下一处冲突"), true),
+            ]
+        });
+        let take = |id: &'static str, label: &'static str, tip: SharedString, choice: Choice| {
+            ui::note_button(Button::new(id).secondary(), label)
+                .flex_none()
+                .tooltip(tip)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.merge_pick_all(choice, window, cx)),
+                )
+        };
+        let takes = has_blocks.then(|| {
+            [
+                take(
+                    "merge-all-ours",
+                    tr("全部采纳当前"),
+                    ours_long.into(),
+                    Choice::Current,
+                ),
+                take(
+                    "merge-all-theirs",
+                    tr("全部采纳传入"),
+                    theirs_long.into(),
+                    Choice::Incoming,
+                ),
+            ]
+        });
+        let base = (has_blocks && !one_side).then(|| {
+            let on = show_base && has_base;
+            h_flex()
+                .id("merge-base")
+                .flex_none()
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(13.))
+                .text_size(ui::text_px(12.5))
+                .text_color(if on { look.fg } else { look.muted })
+                .bg(if on { look.selected } else { look.hover })
+                .child(tr("共同祖先"))
+                .tooltip(move |window, cx| ui::tip(base_tip.clone(), window, cx))
+                .map(|chip| match has_base {
+                    false => chip.opacity(0.5),
+                    true => chip
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(view) = &mut this.merge {
+                                view.show_base = !view.show_base;
+                                if !view.show_base && view.side == Side::Base {
+                                    view.side = Side::Current;
+                                }
+                            }
+                            cx.notify();
+                        })),
+                })
+        });
+        let bar = lay::top()
+            .flex_wrap()
+            .gap_y(px(4.))
+            .child(
+                file_tree::file_name("merge-path", &path, path.to_string(), false, cx)
+                    .flex_shrink(1.)
+                    .text_size(ui::text_px(13.5)),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .ml(px(8.))
+                    .text_size(ui::text_px(12.5))
+                    .text_color(if waits { warning } else { look.muted })
+                    .whitespace_normal()
+                    .child(status),
+            )
+            .children(steps.into_iter().flatten())
+            .child(div().flex_1().min_w(px(4.)))
+            .children(base)
+            .children(takes.into_iter().flatten())
+            .child(
+                ui::note_button(
+                    Button::new("merge-save").primary(),
+                    tr("保存并标记为已解决"),
+                )
+                .flex_none()
+                .disabled(!ready || busy)
+                .on_click(cx.listener(|this, _, window, cx| this.merge_save(window, cx))),
+            )
+            .child(more)
+            .child(diff_tools::tool(
+                "merge-close",
+                IconName::X,
+                false,
+                tr("返回「本地修改」，保留未保存的选择和编辑。"),
+                cx,
+                cx.listener(|this, _, _, cx| this.close_merge_editor(cx)),
+            ));
+        let one = |id: &'static str, label: &'static str, to: Side| {
+            ui::seg(id, label, side == to, cx).when(side != to, |seg| {
+                seg.on_click(cx.listener(move |this, _, _, cx| this.merge_side(to, cx)))
+            })
+        };
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .h(px(38.))
-                    .flex_none()
-                    .px_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(ui::icon(IconName::GitMerge).flex_none().text_color(accent))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("解决冲突")),
-                    )
-                    .child(
-                        div()
-                            .id("merge-path")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis_start()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(ui::one_line(path))
-                            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
-                    )
-                    .child(
-                        Button::new("merge-external")
-                            .small()
-                            .ghost()
-                            .label(tr("外部工具…"))
-                            .tooltip(ext_tip)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let Some(path) = this.merge.as_ref().map(|view| view.path.clone())
-                                else {
-                                    return;
-                                };
-                                // 交给外部工具：这里没保存的选择留着（关掉合并编辑器时照样保留）
-                                this.close_merge_editor(cx);
-                                this.external_merge(path, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("merge-save")
-                            .small()
-                            .primary()
-                            .label(tr("保存并标记为已解决"))
-                            .disabled(!ready || busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.merge_save(window, cx)),
-                            ),
-                    )
-                    .child(
-                        Button::new("merge-close")
-                            .small()
-                            .ghost()
-                            .label(tr("关闭"))
-                            .tooltip(tr("返回「本地修改」，保留未保存的选择和编辑。"))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_merge_editor(cx))),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .min_h(px(32.))
-                    .flex_none()
-                    .px_3()
-                    .py_1()
-                    .gap_2()
-                    .flex_wrap()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.))
-                            .text_xs()
-                            .text_color(if left > 0 && total > 0 {
-                                warning
-                            } else {
-                                muted
-                            })
-                            .whitespace_normal()
-                            .child(status),
-                    )
-                    .when(has_blocks, |bar| {
-                        bar.child(
-                            Button::new("merge-prev")
-                                .xsmall()
-                                .ghost()
-                                .icon(ui::icon(IconName::ChevronUp))
-                                .tooltip(tr("上一处冲突"))
-                                .on_click(cx.listener(|this, _, _, cx| this.merge_step(false, cx))),
-                        )
-                        .child(
-                            Button::new("merge-next")
-                                .xsmall()
-                                .ghost()
-                                .icon(ui::icon(IconName::ChevronDown))
-                                .tooltip(tr("下一处冲突"))
-                                .on_click(cx.listener(|this, _, _, cx| this.merge_step(true, cx))),
-                        )
-                        .child(
-                            Button::new("merge-all-ours")
-                                .xsmall()
-                                .label(tr("全部采纳当前"))
-                                .tooltip(ours_long)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.merge_pick_all(Choice::Current, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("merge-all-theirs")
-                                .xsmall()
-                                .label(tr("全部采纳传入"))
-                                .tooltip(theirs_long)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.merge_pick_all(Choice::Incoming, window, cx)
-                                })),
-                        )
-                        .child(
-                            div().id("merge-base-wrap").child(
-                                Checkbox::new("merge-base")
-                                    .label(tr("显示共同祖先"))
-                                    .checked(show_base && has_base)
-                                    .tooltip(base_tip)
-                                    .disabled(!has_base)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        if let Some(view) = &mut this.merge {
-                                            view.show_base = *checked;
-                                            if !*checked && view.side == Side::Base {
-                                                view.side = Side::Current;
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                        )
-                    }),
-            )
+            .child(bar)
             // 窄的时候对照一次只看一边
             .when(has_blocks && one_side, |page| {
                 page.child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(32.))
-                        .px_3()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(border)
-                        .text_xs()
-                        .text_color(muted)
-                        .child(tr("对照："))
-                        .child(
-                            ButtonGroup::new("merge-side")
-                                .outline()
-                                .xsmall()
-                                .child(
-                                    Button::new("merge-side-ours")
-                                        .label(tr("当前"))
-                                        .selected(side == Side::Current)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.merge_side(Side::Current, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new("merge-side-theirs")
-                                        .label(tr("传入"))
-                                        .selected(side == Side::Incoming)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.merge_side(Side::Incoming, cx)
-                                        })),
-                                )
-                                .when(has_base, |group| {
-                                    group.child(
-                                        Button::new("merge-side-base")
-                                            .label(tr("共同祖先"))
-                                            .selected(side == Side::Base)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.merge_side(Side::Base, cx)
-                                            })),
-                                    )
-                                }),
-                        ),
+                    h_flex().flex_none().px(px(20.)).pb(px(6.)).child(
+                        ui::segs(cx)
+                            .child(one("merge-side-ours", tr("当前"), Side::Current))
+                            .child(one("merge-side-theirs", tr("传入"), Side::Incoming))
+                            .when(has_base, |group| {
+                                group.child(one("merge-side-base", tr("共同祖先"), Side::Base))
+                            }),
+                    ),
                 )
             })
             .when(has_blocks || view.error.is_some(), |page| {
@@ -1120,38 +1066,36 @@ impl RepoView {
                         .flex_none()
                         .h(relative(if view.error.is_some() { 1. } else { 0.52 }))
                         .min_h(px(120.))
-                        .border_b_1()
-                        .border_color(border)
                         .child(compare),
                 )
             })
             .when(ready, |page| {
                 page.child(
-                    h_flex()
-                        .flex_none()
-                        .h(px(28.))
-                        .px_3()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(border)
-                        .text_xs()
-                        .child(
-                            div()
-                                .size(px(7.))
-                                .rounded_full()
-                                .bg(if left > 0 && total > 0 {
-                                    warning
-                                } else {
-                                    success
-                                }),
-                        )
-                        .child(div().text_color(muted).child(result_head)),
-                )
-                .child(
                     div()
                         .flex_1()
                         .min_h_0()
-                        .child(Editor::new(&view.editor).h_full()),
+                        .px(px(SHEET_GAP))
+                        .pt(px(8.))
+                        .pb(px(SHEET_GAP))
+                        .child(
+                            sheet(cx)
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(20.))
+                                        .pt(px(10.))
+                                        .pb(px(4.))
+                                        .text_size(ui::text_px(12.))
+                                        .text_color(if waits { warning } else { look.muted })
+                                        .child(result_head),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .child(Editor::new(&view.editor).h_full()),
+                                ),
+                        ),
                 )
             })
             .into_any_element()
@@ -1176,20 +1120,15 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (border, muted, fg, primary, warning, success, hover, panel) = (
-            theme.border,
+        let (muted, fg, warning, hover, active) = (
             theme.muted_foreground,
             theme.foreground,
-            theme.primary,
             theme.warning,
-            theme.success,
             theme.list_hover,
-            theme.muted,
+            theme.list_active,
         );
-        // 当前是绿，传入是蓝，共同祖先是灰
-        let tones = ui::tones(cx);
-        let (ours_bg, theirs_bg) = (tones.add, tones.fresh.opacity(0.12));
-        let base_bg = panel.opacity(0.6);
+        // 两边都是淡底，采纳了的那边变绿
+        let (plain, taken) = (hover, ui::tones(cx).add);
         let Some(view) = &self.merge else {
             return Vec::new();
         };
@@ -1206,14 +1145,8 @@ impl RepoView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .px(px(8.))
-                .border_l_2()
-                .border_color(if chosen {
-                    primary
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .when_some(bg, |d, bg| d.bg(bg))
+                .px(px(12.))
+                .when_some(bg, |d, bg| d.bg(if chosen { taken } else { bg }))
                 .when(faded, |d| d.opacity(0.5))
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -1244,9 +1177,8 @@ impl RepoView {
                         .id(("merge-fold", from))
                         .h(px(row_h))
                         .w_full()
-                        .px_3()
+                        .px(px(12.))
                         .gap_2()
-                        .bg(panel.opacity(0.35))
                         .text_xs()
                         .text_color(muted)
                         .cursor_pointer()
@@ -1270,10 +1202,10 @@ impl RepoView {
                                 (tr("已手动修改，仍有冲突标记").into(), warning)
                             }
                             (true, _) => (tr("未解决").into(), warning),
-                            (false, Some(Choice::Current)) => (tr("已采纳当前").into(), success),
-                            (false, Some(Choice::Incoming)) => (tr("已采纳传入").into(), success),
-                            (false, Some(Choice::Both)) => (tr("已采纳两者").into(), success),
-                            (false, _) => (tr("已手动修改").into(), success),
+                            (false, Some(Choice::Current)) => (tr("已采纳当前").into(), muted),
+                            (false, Some(Choice::Incoming)) => (tr("已采纳传入").into(), muted),
+                            (false, Some(Choice::Both)) => (tr("已采纳两者").into(), muted),
+                            (false, _) => (tr("已手动修改").into(), muted),
                         };
                         let resettable = choice.is_some();
                         let head_cell = |side: Side| -> AnyElement {
@@ -1285,7 +1217,7 @@ impl RepoView {
                                             .flex_none()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .when(focused, |d| d.text_color(primary))
+                                            .when(!focused, |d| d.text_color(muted))
                                             .child(tf!("第 {n} 处", n = block + 1)),
                                     )
                                     .child(
@@ -1307,6 +1239,7 @@ impl RepoView {
                                     .child(div().flex_1())
                                     .child(
                                         Button::new(("merge-take-ours", block))
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("采纳当前"))
                                             .selected(
@@ -1339,6 +1272,7 @@ impl RepoView {
                                     .child(div().flex_1())
                                     .child(
                                         Button::new(("merge-take-theirs", block))
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("采纳传入"))
                                             .selected(
@@ -1356,6 +1290,7 @@ impl RepoView {
                                     )
                                     .child(
                                         Button::new(("merge-take-both", block))
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("采纳两者"))
                                             .tooltip(tr("先当前、后传入"))
@@ -1402,7 +1337,7 @@ impl RepoView {
                                             .flex_none()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .when(focused, |d| d.text_color(primary))
+                                            .when(!focused, |d| d.text_color(muted))
                                             .child(tf!("第 {n} 处", n = block + 1)),
                                     )
                                     .child(
@@ -1416,6 +1351,7 @@ impl RepoView {
                                     )
                                     .child(
                                         Button::new(("merge-take-ours", block))
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("当前"))
                                             .tooltip(tr("采纳当前"))
@@ -1434,6 +1370,7 @@ impl RepoView {
                                     )
                                     .child(
                                         Button::new(("merge-take-theirs", block))
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("传入"))
                                             .tooltip(tr("采纳传入"))
@@ -1452,6 +1389,7 @@ impl RepoView {
                                     )
                                     .child(
                                         Button::new(("merge-take-both", block))
+                                            .secondary()
                                             .xsmall()
                                             .label(tr("两者"))
                                             .tooltip(tr("采纳两者：先当前、后传入"))
@@ -1489,14 +1427,8 @@ impl RepoView {
                             .id(("merge-head", block))
                             .h(px(row_h))
                             .w_full()
-                            // 当前这一处要一眼看得出：顶边和底色都用主题色
-                            .border_t_1()
-                            .border_color(if focused { primary } else { border })
-                            .bg(if focused {
-                                primary.opacity(0.2)
-                            } else {
-                                panel.opacity(0.5)
-                            })
+                            // 当前这一处底色深一档
+                            .bg(if focused { active } else { hover })
                             .text_color(fg)
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.merge_focus(block, cx)),
@@ -1517,7 +1449,7 @@ impl RepoView {
                                     && matches!(choice, Some(Choice::Current) | Some(Choice::Both));
                                 let text = line(&b.ours);
                                 let faded = resolved && !chosen && choice != Some(Choice::Manual);
-                                cell(text.clone(), text.map(|_| ours_bg), chosen, faded)
+                                cell(text.clone(), text.map(|_| plain), chosen, faded)
                             }
                             Side::Incoming => {
                                 let chosen = resolved
@@ -1527,11 +1459,11 @@ impl RepoView {
                                     );
                                 let text = line(&b.theirs);
                                 let faded = resolved && !chosen && choice != Some(Choice::Manual);
-                                cell(text.clone(), text.map(|_| theirs_bg), chosen, faded)
+                                cell(text.clone(), text.map(|_| plain), chosen, faded)
                             }
                             Side::Base => {
                                 let text = b.base.as_ref().and_then(line);
-                                cell(text.clone(), text.map(|_| base_bg), false, resolved)
+                                cell(text.clone(), text.map(|_| plain), false, resolved)
                             }
                         });
                         h_flex()

@@ -37,6 +37,24 @@ pub fn ssh_handle(id: impl Into<ElementId>, app: &Entity<AppState>) -> impl Into
     handle_with(id, app, |layout| layout.ssh_sidebar = None)
 }
 
+/// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
+pub fn quiet_line() -> base::ResizeHandleRenderer {
+    std::rc::Rc::new(
+        |handle: &base::ResizeHandleContext, _: &mut Window, cx: &mut App| {
+            let shown = !matches!(handle.state(), base::ResizeHandleState::Idle);
+            let border = gpui_kit::component::ActiveTheme::theme(cx).border;
+            Some(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h_full()
+                    .when(shown, |line| line.bg(border))
+                    .into_any_element(),
+            )
+        },
+    )
+}
+
 /// 分隔条，双击时 `reset` 改设置里记的宽度。
 fn handle_with(
     id: impl Into<ElementId>,
@@ -45,6 +63,7 @@ fn handle_with(
 ) -> impl IntoElement {
     let app = app.downgrade();
     resize_handle::<DragSide, DragSide>(id, Axis::Horizontal)
+        .with_appearance(quiet_line())
         .inside(HandleEdge::Trailing)
         .on_drag(DragSide, |drag, _, _, cx| cx.new(|_| *drag))
         .on_double_click(move |_, _, cx| {

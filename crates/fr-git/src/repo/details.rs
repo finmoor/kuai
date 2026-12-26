@@ -176,12 +176,7 @@ impl RepoView {
             .occlude()
             .text_size(ui::text_px(13.5))
             .child(section().child(host_row).child(code_row).children(home_row))
-            .child(
-                section()
-                    .border_t_1()
-                    .border_color(border)
-                    .child(self.render_session_rows(cx)),
-            )
+            .child(section().pt_0().child(self.render_session_rows(cx)))
             .child(floating::mark(px(CARD_RADIUS)).inset(px(-1.)))
             .into_any_element()
     }
@@ -197,7 +192,6 @@ impl RepoView {
         let end = match homes.first() {
             Some(key) => h_flex()
                 .gap(px(6.))
-                .child(ui::hue_mark(ui::hue(app.workspace_hue(key), cx), 7.))
                 .child(
                     div()
                         .max_w(px(120.))
