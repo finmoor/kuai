@@ -195,7 +195,8 @@ impl Paste {
         if up == deliver::Up::Gone {
             return Some(NOT_DELIVERED);
         }
-        if mode.is_some_and(|mode| native.too_loose(session, eye.as_mut(), mode)) {
+        let want = || mode.map(str::to_string);
+        if mode.is_some() && native.too_loose(session, eye.as_mut(), want) {
             return Some(TOO_LOOSE);
         }
         let known = program.and_then(Program::by_bin);

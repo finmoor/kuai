@@ -2175,7 +2175,17 @@ fn 选的权限模式_生效了_人换过的_不再看() {
     // 人按了别的键不算，按了轮换的键就是自己换的
     stage.session.fingers(b"\x1b[A");
     assert!(stage.session.unproven().is_some());
-    stage.session.fingers(b"\x1b[Z");
+    // 等对话连上的这一会儿按的也算
+    let native = Native::default();
+    let mut eye = native.eye(Program::CLAUDE).unwrap();
+    let mut loose = |keys: &[u8]| {
+        native.too_loose(&stage.session, Some(&mut eye), || {
+            stage.session.fingers(keys);
+            stage.session.unproven()
+        })
+    };
+    assert!(loose(b""));
+    assert!(!loose(b"\x1b[Z"));
     assert_eq!(stage.session.unproven(), None);
 }
 

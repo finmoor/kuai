@@ -84,7 +84,7 @@ const SCAN: Duration = Duration::from_secs(1);
 const UPDATES_FIRST: Duration = Duration::from_secs(120);
 const UPDATES_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// 程序刚能收字，最多等这么久连上它的对话
-const LINK_WAIT: Duration = Duration::from_secs(5);
+const LINK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 5_000 });
 /// 「新建对话」刚开的，发话时最多等程序起来这么久
 const START_WAIT: Duration = match cfg!(test) {
     true => Duration::from_secs(3),
@@ -1066,13 +1066,23 @@ impl Native {
         self.0.talk(term)?.mode()
     }
 
-    /// 替人往终端里交话以前：权限比 `want` 宽松、也换不过去的是真（见 [`talk::Talk::astray`]）。
-    pub fn too_loose(&self, session: &Session, eye: Option<&mut talk::Eye>, want: &str) -> bool {
+    /// 替人往终端里交话以前：权限比 `want` 宽松、也换不过去的是真（见 [`talk::Talk::astray`]）。`want` 等对话连上了
+    /// 再问：等的这一会儿人自己换过的是 None，不用看。
+    pub fn too_loose(
+        &self,
+        session: &Session,
+        eye: Option<&mut talk::Eye>,
+        want: impl FnOnce() -> Option<String>,
+    ) -> bool {
+        let talk = self.linked(session);
+        let Some(want) = want() else {
+            return false;
+        };
         // 以「完全访问」启动的 Antigravity 不写在状态行上：连着的对话才知道
-        match self.linked(session).and_then(|talk| talk.astray(want)) {
+        match talk.and_then(|talk| talk.astray(&want)) {
             Ok(why) => why.is_some(),
             Err(_) => (eye.and_then(|eye| eye.mode(session)))
-                .is_some_and(|now| fr_core::agent::looser(&now, want)),
+                .is_some_and(|now| fr_core::agent::looser(&now, &want)),
         }
     }
 

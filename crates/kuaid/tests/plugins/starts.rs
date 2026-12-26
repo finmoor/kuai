@@ -722,22 +722,39 @@ fn 脚本里写着跳过确认_头一次发话核对_恢复后换回休眠前的
     starts.heard(&term, "第二句");
     Events::new(home, &term).info("mode", "edits");
 
-    // 恢复后自己在终端里换过的，照换过的发
+    // 刚恢复好、还没核对就自己在终端里换过的，照换过的发，不替人换回去
     home.kuai(&["session", "sleep", &term]);
     home.kuai(&["session", "wake", &term]);
+    let shown = || home.json(&["session", "show", &term]);
+    home.wait("恢复好", || shown()["slept"].is_null().then_some(()));
+    let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    let turn = || {
+        let was = screen();
+        home.kuai(&["session", "keys", &term, "Shift+Tab"]);
+        // 它也正在换的话，可能转了一圈回到原样
+        let until = Instant::now() + Duration::from_secs(2);
+        while screen() == was && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let auto = || screen().contains("auto mode on");
+    turn();
+    // 正好碰上它在换的，换到停得住为止
+    while !auto() || (std::thread::sleep(Duration::from_secs(1)), !auto()).1 {
+        turn();
+    }
     home.talking(&term, "idle");
-    home.kuai(&["session", "keys", &term, "Shift+Tab", "Shift+Tab"]);
-    Events::new(home, &term).info("mode", "full");
+    std::thread::sleep(Duration::from_secs(2));
     home.kuai(&["session", "send", &term, "照旧"]);
     starts.heard(&term, "照旧");
-    Events::new(home, &term).info("mode", "full");
+    Events::new(home, &term).info("mode", "auto");
+    assert!(auto(), "{}", screen());
 
     home.talking(&term, "idle");
     home.api("chat.set", json!({ "id": term, "mode": "plan" }));
     Events::new(home, &term).info("mode", "plan");
     home.kuai(&["session", "sleep", &term]);
     say("第三句");
-    let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
     home.wait_or(
         "字放进了输入框",
         || screen().contains("❯ 第三句").then_some(()),
