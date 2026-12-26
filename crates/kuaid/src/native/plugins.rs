@@ -296,6 +296,11 @@ impl Known {
         self.builtin() && self.shelf
     }
 
+    /// 这种系统上有东西可提供：`wsl-reach` 只在 Windows 上有，别处不列出来。
+    fn has_any(&self) -> bool {
+        self.manifest.agent.is_some() || !self.offers.is_empty()
+    }
+
     /// 随 Kuai 提供的现在是什么样。
     fn state(&self) -> api::State {
         match self.usable {
@@ -401,7 +406,7 @@ impl Default for Plugins {
 impl Plugins {
     fn with<'a>(builtin: impl Iterator<Item = &'a Builtin>) -> Plugins {
         let builtin: Vec<Arc<Known>> = (builtin.filter_map(built_in))
-            .filter(|one| !(one.shelf && left_out(&one.manifest.name)))
+            .filter(|one| one.has_any() && !(one.shelf && left_out(&one.manifest.name)))
             .collect();
         Plugins {
             known: RwLock::new(builtin.clone()),
@@ -1811,6 +1816,22 @@ url = "https://example.com/{1}"
         agent: || agent_claude::Claude::new(),
         shelf: true,
     };
+
+    /// 只在别的系统上有用的不列出来。
+    #[test]
+    fn 这种系统上什么都不提供的_不登记() {
+        let listed = |os: &str| {
+            let own = format!("name = \"议题\"\nos = [\"{os}\"]");
+            let text = SHARED.manifest.replace("name = \"议题\"", &own);
+            let one = Builtin {
+                manifest: text.leak(),
+                ..SHARED
+            };
+            !Plugins::with([one].iter()).builtin.is_empty()
+        };
+        assert_eq!(listed("windows"), cfg!(windows));
+        assert_eq!(listed("linux"), cfg!(target_os = "linux"));
+    }
 
     /// 编进来的和官方插件源里同名的那个：功能点、设置、图标都一样，版本更新。装过那一份的换过来，存着的都接得上。
     #[test]
