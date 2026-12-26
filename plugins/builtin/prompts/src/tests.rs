@@ -170,6 +170,18 @@ fn 页面里加_输入框里打名称插入_要填的先问() {
     let choice = one.fill(json!({ "id": "gone" }));
     assert_eq!(choice["text"], "没有名称含「没有的」的提示词。");
     assert_eq!(one.answer(id)["error"]["message"], "此提示词已被删除");
+
+    // 次数存不下的照样插入
+    let file = one.dir.0.join("prompts.json");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let id = typed(&mut one, "审查");
+    one.fill(json!({ "v0": "web" }));
+    assert_eq!(
+        one.answer(id)["result"],
+        json!({ "insert": { "text": "审查改动\n只看 web" } })
+    );
+    assert!(one.next(|said| said["method"] == "host.log")["params"]["text"].is_string());
 }
 
 #[test]
