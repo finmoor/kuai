@@ -606,7 +606,10 @@ impl Run<'_> {
     /// 停在一半的操作（合并、变基、挑拣、还原）。
     fn in_progress(&self) -> Option<InProgress> {
         let (code, out, _) = self.raw(&state::args(), Some(state::stdin()));
-        (code == Some(0)).then(|| state::parse(&out)).flatten()
+        let rebasing = || rebase::under_way(&self.root, &self.raw(&rebase::paths_args(), None).1);
+        (code == Some(0))
+            .then(|| state::parse(&out, rebasing))
+            .flatten()
     }
 
     /// 贮藏列表（[`fr_core::refs::stash_args`] 的输出）。

@@ -58,13 +58,15 @@ pub fn stdin() -> Vec<u8> {
         .collect()
 }
 
-/// 解析输出：每个伪引用一行，存在时是「哈希 类型 大小」，不存在时是「名字 missing」。
-pub fn parse(out: &[u8]) -> Option<InProgress> {
+/// 解析输出：每个伪引用一行，存在时是「哈希 类型 大小」，不存在时是「名字 missing」。解决过冲突的变基做完
+/// 以后 git 不删 `REBASE_HEAD`：有它时再问 `rebasing`（[`crate::rebase::under_way`]）。
+pub fn parse(out: &[u8], rebasing: impl Fn() -> bool) -> Option<InProgress> {
     let text = String::from_utf8_lossy(out);
     text.lines()
         .zip(MARKERS)
-        .find(|(line, _)| !line.trim_end().ends_with("missing") && !line.trim().is_empty())
+        .filter(|(line, _)| !line.trim_end().ends_with("missing") && !line.trim().is_empty())
         .map(|(_, (_, state))| state)
+        .find(|state| *state != InProgress::Rebase || rebasing())
 }
 
 #[cfg(test)]
@@ -74,13 +76,15 @@ mod tests {
     #[test]
     fn 按伪引用判断进行中的操作() {
         let none = b"REBASE_HEAD missing\nMERGE_HEAD missing\nCHERRY_PICK_HEAD missing\nREVERT_HEAD missing\n";
-        assert_eq!(parse(none), None);
+        assert_eq!(parse(none, || true), None);
         let merge = b"REBASE_HEAD missing\n0123456789abcdef0123456789abcdef01234567 commit 250\nCHERRY_PICK_HEAD missing\nREVERT_HEAD missing\n";
-        assert_eq!(parse(merge), Some(InProgress::Merge));
+        assert_eq!(parse(merge, || true), Some(InProgress::Merge));
         // 变基中途 CHERRY_PICK_HEAD 也在：算变基
         let rebase = b"0123456789abcdef0123456789abcdef01234567 commit 250\nMERGE_HEAD missing\n0123456789abcdef0123456789abcdef01234567 commit 250\nREVERT_HEAD missing\n";
-        assert_eq!(parse(rebase), Some(InProgress::Rebase));
-        assert_eq!(parse(b""), None);
+        assert_eq!(parse(rebase, || true), Some(InProgress::Rebase));
+        // 上次变基留下的 REBASE_HEAD：不算，看后面的
+        assert_eq!(parse(rebase, || false), Some(InProgress::CherryPick));
+        assert_eq!(parse(b"", || true), None);
     }
 
     #[test]
@@ -92,7 +96,7 @@ mod tests {
         let (running, _) = crate::exec::spawn(&dir, &args(), Some(stdin())).unwrap();
         let (out, finished) = running.collect().unwrap();
         assert_eq!(finished.code, Some(0));
-        assert_eq!(parse(&out), None);
+        assert_eq!(parse(&out, || true), None);
         assert_eq!(String::from_utf8_lossy(&out).lines().count(), 4);
         let _ = std::fs::remove_dir_all(&dir);
     }

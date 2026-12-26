@@ -598,13 +598,19 @@ fn runnable(path: &Path) -> bool {
 
 /// `repo.op.message`：git 给停在一半的操作准备的提交说明。
 pub fn op_message(root: &Path) -> Result<r::OpMessage> {
+    let message = (prepared(root)?)
+        .map(|text| r::strip_conflicts(&text))
+        .filter(|message| !message.is_empty());
+    Ok(r::OpMessage { message })
+}
+
+/// git 停在一半时准备的提交说明，原样的（`MERGE_MSG`）；没有的是 None。
+pub fn prepared(root: &Path) -> Result<Option<String>> {
     let args = ["rev-parse", "--git-path", "MERGE_MSG"].map(String::from);
     let out = git(root, args.to_vec(), None)?;
     let path = root.join(String::from_utf8_lossy(&out).trim());
-    let message = (std::fs::read(path).ok())
-        .map(|bytes| r::strip_comments(&String::from_utf8_lossy(&bytes)))
-        .filter(|message| !message.is_empty());
-    Ok(r::OpMessage { message })
+    let bytes = std::fs::read(path).ok();
+    Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// `repo.branch.contains`：含有这个提交的分支。

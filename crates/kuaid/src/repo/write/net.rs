@@ -82,7 +82,11 @@ pub fn pull(run: &Run, ask: w::Pull) -> Done {
         };
         return Err(Fail::Other(text.into()));
     }
-    run.must(Step::args(pull::finish_args(finish, ask.autostash)))?;
+    let mut args = pull::finish_args(finish, ask.autostash);
+    if let pull::Finish::Rebase { .. } = finish {
+        args.splice(0..0, fr_core::rebase::KEEP_LINES.map(String::from));
+    }
+    run.must(Step::args(args))?;
     Ok(None)
 }
 

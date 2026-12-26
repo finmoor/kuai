@@ -1,5 +1,6 @@
 //! 写仓库时不能悄悄弄丢东西：贮藏、没跟踪的文件、目录联接指向的目录、别处找不到的提交。
 
+use super::tests::Client;
 use super::write_tests::{
     commit_on, data, git, head, outcome, read, setup, stash_list, subject, write, write_with,
 };
@@ -405,4 +406,129 @@ fn 写_硬重置跨过目录换成文件的提交() {
     assert_eq!(outcome(&op), "failed", "{op:?}");
     assert!(message(&op).contains("lib"), "{op:?}");
     assert_eq!(read(&repo, "lib/sub/new.txt"), "new\n");
+}
+
+/// 停下解决冲突后继续，提交说明一行不少：`#` 开头的（小标题、工单号）不是注释，git 自己加的「Conflicts」
+/// 那段才是。
+#[test]
+fn 写_解决冲突后继续_说明一行不少() {
+    let dir = TempDir::new();
+    let (repo, path, _shared, mut client) = setup(&dir, &[("a.txt", "0\n")]);
+    let said = "#34 改\n\n## 小节\n- 一\n#12 顺带修了";
+    let last = |repo: &Path, at: &str| {
+        let text = git(repo, &["log", "-1", "--format=%an%n%B", at]);
+        text.trim_end().to_string()
+    };
+    let commit = |file: &str, text: &str, message: &str| {
+        std::fs::write(repo.join(file), text).unwrap();
+        git(&repo, &["add", "-A"]);
+        let author = "--author=别人 <other@example.com>";
+        let args = [
+            "commit",
+            "-q",
+            "--cleanup=whitespace",
+            author,
+            "-m",
+            message,
+        ];
+        git(&repo, &args);
+        head(&repo)
+    };
+    let settle = |client: &mut Client, op: &str| {
+        std::fs::write(repo.join("a.txt"), format!("{op} {}\n", head(&repo))).unwrap();
+        git(&repo, &["add", "-A"]);
+        let (_, op) = write(
+            client,
+            "repo.op.continue",
+            json!({ "repo": path, "op": op }),
+        );
+        assert_eq!(outcome(&op), "done", "{op:?}");
+    };
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    let first = commit("a.txt", "topic\n", said);
+    let only = commit("b.txt", "b\n", "# 只有一行");
+    commit_on(&repo, "main", "a.txt", "main\n", "main");
+
+    // 挑拣两个，头一个有冲突：作者照原来的，后一个接着做
+    let ask = json!({ "repo": path, "ids": [first, only] });
+    let (_, op) = write(&mut client, "repo.cherry_pick", ask);
+    assert_eq!(outcome(&op), "failed", "{op:?}");
+    settle(&mut client, "cherry_pick");
+    assert_eq!(last(&repo, "HEAD~1"), format!("别人\n{said}"));
+    assert_eq!(last(&repo, "HEAD"), "别人\n# 只有一行");
+    assert!(!repo.join(".git/sequencer").exists() && !repo.join(".git/CHERRY_PICK_HEAD").exists());
+
+    // 只挑一个，说明只有 `#` 开头的一行
+    git(&repo, &["reset", "-q", "--hard", "HEAD~2"]);
+    git(&repo, &["checkout", "-q", "-b", "one", "topic~2"]);
+    let one = commit("a.txt", "one\n", "#7 一行");
+    git(&repo, &["checkout", "-q", "main"]);
+    let (_, op) = write(
+        &mut client,
+        "repo.cherry_pick",
+        json!({ "repo": path, "ids": [one] }),
+    );
+    assert_eq!(outcome(&op), "failed", "{op:?}");
+    settle(&mut client, "cherry_pick");
+    assert_eq!(last(&repo, "HEAD"), "别人\n#7 一行");
+
+    // 变基
+    git(&repo, &["checkout", "-q", "topic"]);
+    let onto = json!({ "repo": path, "onto": "refs/heads/main" });
+    let (_, op) = write(&mut client, "repo.rebase", onto);
+    assert_eq!(outcome(&op), "failed", "{op:?}");
+    settle(&mut client, "rebase");
+    assert_eq!(last(&repo, "HEAD~1"), format!("别人\n{said}"));
+    assert_eq!(last(&repo, "HEAD"), "别人\n# 只有一行");
+    // git 做完变基不删 REBASE_HEAD：不当是还停着
+    let status = client.call("repo.status", json!({ "repos": [path] }));
+    assert!(status["items"][0]["head"].is_object(), "{status}");
+    assert!(status["items"][0]["head"].get("op").is_none(), "{status}");
+
+    // 终端里起的变基：至少不把「Conflicts」那段留在说明里
+    git(&repo, &["checkout", "-q", "-B", "term", "main~1"]);
+    commit("a.txt", "term\n", "标题\n\n正文");
+    assert!(fr_core::git::run(&repo, &["rebase", "main"]).is_err());
+    settle(&mut client, "rebase");
+    assert_eq!(last(&repo, "HEAD"), "别人\n标题\n\n正文");
+
+    // 合并，不另给说明
+    git(&repo, &["checkout", "-q", "-B", "side", "main~1"]);
+    commit("a.txt", "side\n", "side");
+    let (_, op) = write(
+        &mut client,
+        "repo.merge",
+        json!({ "repo": path, "rev": "main" }),
+    );
+    assert_eq!(outcome(&op), "failed", "{op:?}");
+    let ready = client.call("repo.op.message", json!({ "repo": path }));
+    assert_eq!(ready, json!({ "message": "Merge branch 'main' into side" }));
+    settle(&mut client, "merge");
+    assert_eq!(last(&repo, "HEAD"), "t\nMerge branch 'main' into side");
+}
+
+/// 「整理提交」里并入：两边的说明都留着。
+#[test]
+fn 写_整理提交_并入的说明一行不少() {
+    let dir = TempDir::new();
+    let (repo, path, _shared, mut client) = setup(&dir, &[("a.txt", "0\n")]);
+    let base = head(&repo);
+    let commit = |file: &str, message: &str| {
+        std::fs::write(repo.join(file), "1\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(
+            &repo,
+            &["commit", "-q", "--cleanup=whitespace", "-m", message],
+        );
+        head(&repo)
+    };
+    let one = commit("b.txt", "一\n\n## 小节");
+    let two = commit("c.txt", "#12 二");
+    let items = json!([{ "id": one, "action": "pick" }, { "id": two, "action": "squash" }]);
+    let ask = json!({ "repo": path, "base": base, "items": items, "original": [two, one] });
+    let (_, op) = write(&mut client, "repo.rebase.curate", ask);
+    assert_eq!(outcome(&op), "done", "{op:?}");
+    let text = git(&repo, &["log", "-1", "--format=%B"]);
+    assert_eq!(text.trim_end(), "一\n\n## 小节\n\n#12 二");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD~1"]).trim(), base);
 }
