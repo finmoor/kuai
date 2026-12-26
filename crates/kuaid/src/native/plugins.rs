@@ -450,14 +450,12 @@ impl Plugins {
     fn take_over(&self) {
         for one in self.builtin.iter().filter(|one| one.shelf) {
             let name = &one.manifest.name;
-            let found = self.store.one(name);
-            let Some(found) =
-                found.filter(|found| found.store && self.library.official(&found.source))
-            else {
+            let found = self.store.shelved(name);
+            let Some((_, owner)) = found.filter(|(source, _)| self.library.official(source)) else {
                 continue;
             };
             // 官方插件源的地址换过的，密码记在原来的地址下
-            let shared = self.safe.share(&found.owner, &one.owner);
+            let shared = self.safe.share(&owner, &one.owner);
             let done = (shared.map_err(|err| format!("{err:#}")))
                 .and_then(|()| self.store.hand_over(name));
             crate::daemon::log(&match done {

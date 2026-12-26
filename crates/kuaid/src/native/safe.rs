@@ -225,9 +225,10 @@ impl Safe {
         Ok(())
     }
 
-    /// `from` 存着的也记到 `to` 名下；`to` 已经有的不动。
+    /// `from` 存着的也记到 `to` 名下；`to` 已经有的不动。有读不了的报错。
     pub fn share(&self, from: &Owner, to: &Owner) -> Result<()> {
-        let all = self.all().all;
+        let Chest { all, whole } = self.all();
+        anyhow::ensure!(whole, tr("无法访问 Windows 凭据管理器"));
         let start = from.key("");
         let own = |(name, _): &(&String, &Secret)| name.starts_with(&start);
         for (name, secret) in all.range(start.clone()..).take_while(own) {
