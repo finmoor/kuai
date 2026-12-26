@@ -147,11 +147,44 @@ pub struct DirId {
     ino: u64,
     /// 创建时间：inode 号删掉以后可能马上给新建的目录重用（拿不到时是空的）
     #[cfg(unix)]
-    born: Option<std::time::SystemTime>,
+    born: Option<Born>,
     #[cfg(windows)]
     volume: u64,
     #[cfg(windows)]
     index: u64,
+}
+
+/// 一个目录什么时候建的。Linux 上是秒和纳秒，见 [`born`]。
+#[cfg(target_os = "linux")]
+type Born = (i64, u32);
+#[cfg(all(unix, not(target_os = "linux")))]
+type Born = std::time::SystemTime;
+
+/// 直接问内核：发布的 Linux 版是 musl 的，标准库在那里拿不到创建时间。
+#[cfg(target_os = "linux")]
+fn born(path: &Path, _: &std::fs::Metadata) -> Option<Born> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: 路径以 0 结尾；`found` 就是内核要写的那个结构，全是数，清零的也有效
+    let (asked, found) = unsafe {
+        let mut found: libc::statx = std::mem::zeroed();
+        let asked = libc::syscall(
+            libc::SYS_statx,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            0,
+            libc::STATX_BTIME,
+            &raw mut found,
+        );
+        (asked, found)
+    };
+    let known = asked == 0 && found.stx_mask & libc::STATX_BTIME != 0;
+    known.then_some((found.stx_btime.tv_sec, found.stx_btime.tv_nsec))
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn born(_: &Path, meta: &std::fs::Metadata) -> Option<Born> {
+    meta.created().ok()
 }
 
 impl DirId {
@@ -164,7 +197,7 @@ impl DirId {
             Some(Self {
                 dev: meta.dev(),
                 ino: meta.ino(),
-                born: meta.created().ok(),
+                born: born(path, &meta),
             })
         }
         #[cfg(windows)]
@@ -619,6 +652,22 @@ mod tests {
         assert!(!git_relevant(Path::new("worktrees/feat-login/index")));
         assert!(!git_relevant(Path::new("worktrees/feat-login/HEAD.lock")));
         assert!(!git_relevant(Path::new("worktrees/feat-login/logs/HEAD")));
+    }
+
+    #[test]
+    fn 删了马上又建的目录_认得出不是原来那个() {
+        let dir = std::env::temp_dir().join(format!("fr-watch-again-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for _ in 0..5 {
+            let before = DirId::of(&dir);
+            assert!(before.is_some() && before == DirId::of(&dir));
+            // 创建时间的一格有几毫秒
+            std::thread::sleep(Duration::from_millis(20));
+            std::fs::remove_dir(&dir).unwrap();
+            std::fs::create_dir(&dir).unwrap();
+            assert!(before != DirId::of(&dir));
+        }
+        std::fs::remove_dir(&dir).unwrap();
     }
 
     fn git(dir: &Path, args: &[&str]) {
