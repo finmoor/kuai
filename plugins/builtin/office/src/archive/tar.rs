@@ -17,6 +17,18 @@ const BLOCK: usize = 512;
 const NOTE_MAX: u64 = 1 << 20;
 /// 稀疏文件最多这么多段。
 const SPANS_MAX: usize = 1 << 20;
+/// 附加的几样里用得上的。
+const NOTED: [&str; 9] = [
+    "path",
+    "linkpath",
+    "size",
+    "mtime",
+    "GNU.sparse.map",
+    "GNU.sparse.name",
+    "GNU.sparse.size",
+    "GNU.sparse.realsize",
+    "GNU.sparse.major",
+];
 /// 跳过去时每解这么多字节说一声。
 const STEP: u64 = 32 << 20;
 
@@ -35,6 +47,13 @@ struct Sparse {
     kept: u64,
     /// 有哪几段写在内容开头，取的时候再读
     inside: bool,
+}
+
+impl Place {
+    /// 另占多少内存：一行里能写出很多段。
+    pub fn heavy(&self) -> usize {
+        (self.sparse.as_ref()).map_or(0, |sparse| size_of_val(&sparse.spans[..]))
+    }
 }
 
 fn broken() -> RpcError {
@@ -251,7 +270,10 @@ fn read_notes(mut bytes: &[u8], notes: &mut Notes) -> Reply<()> {
         if matches!(name, b"GNU.sparse.offset" | b"GNU.sparse.numbytes") {
             pairs.push(value);
         }
-        notes.insert(String::from_utf8_lossy(name).into_owned(), value.to_vec());
+        // 别的没用上，不留：一本里能写很多个
+        if let Some(name) = NOTED.into_iter().find(|noted| noted.as_bytes() == name) {
+            notes.insert(name.to_string(), value.to_vec());
+        }
         bytes = bytes.get(length..).unwrap_or_default();
     }
     if !pairs.is_empty() {
@@ -391,7 +413,7 @@ pub fn index(source: &Path) -> Reply<Tree> {
             _ => None,
         };
         if let Some(node) = node {
-            tree.put(&path, millis(mtime), mode, node);
+            tree.put(&path, millis(mtime), mode, node)?;
         }
         // 链接、目录的长度有的写着，后面没有内容
         let bare = matches!(kind, b'1' | b'2' | b'5' | b'6') && known("size").is_none();

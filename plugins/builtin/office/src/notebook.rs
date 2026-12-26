@@ -9,7 +9,7 @@ use std::path::Path;
 use fr_core::preview::{Format, Preview};
 use fr_plugin::proto::PreviewAsk;
 use fr_plugin::rpc::{self, RpcError};
-use fr_plugin::serve::{Agent, Reply};
+use fr_plugin::serve::{Agent, Reply, cancelled};
 use serde_json::Value;
 
 /// 比这大的不读：里面多半全是图。
@@ -59,7 +59,7 @@ fn convert(path: &Path, limit: usize, english: bool) -> Reply<Preview> {
         &info["kernelspec"]["language"],
     ];
     let lang = lang.into_iter().find_map(Value::as_str).unwrap_or("");
-    let mut blocks = page.blocks(cells, lang);
+    let mut blocks = page.blocks(cells, lang)?;
     let cut = fit(&mut blocks, limit);
     Ok(Preview {
         format: Format::Markdown,
@@ -335,7 +335,12 @@ impl Page {
         let picture = self.picture();
         let mut out = String::with_capacity(text.len());
         let mut rest = text;
+        // 再往后没有右括号的，写多少个 `![` 都不是图
+        let last = text.rfind(')').unwrap_or(0);
         while let Some(at) = rest.find("![") {
+            if text.len() - rest.len() + at >= last {
+                break;
+            }
             let after = &rest[at + 2..];
             match image(after) {
                 Some(length) => {
@@ -390,7 +395,7 @@ impl Page {
         let data = &one["data"];
         let written = joined(&data["text/markdown"]);
         if !written.is_empty() {
-            return self.written(&written);
+            return closed(self.written(&written));
         }
         let kinds: Vec<&String> = data
             .as_object()
@@ -424,12 +429,15 @@ impl Page {
     }
 
     /// 笔记本 → 一段段 Markdown。
-    fn blocks(&mut self, cells: &[Value], lang: &str) -> Vec<String> {
+    fn blocks(&mut self, cells: &[Value], lang: &str) -> Reply<Vec<String>> {
         let mut found = Vec::new();
         for cell in cells {
+            if cancelled() {
+                return Err(RpcError::cancelled());
+            }
             let source = joined(&cell["source"]);
             match cell["cell_type"].as_str() {
-                Some("markdown") => found.push(self.written(&source)),
+                Some("markdown") => found.push(closed(self.written(&source))),
                 Some("code") => {
                     if !source.trim().is_empty() {
                         let count = match &cell["execution_count"] {
@@ -445,7 +453,7 @@ impl Page {
             }
         }
         found.retain(|block| !block.trim().is_empty());
-        found
+        Ok(found)
     }
 }
 
@@ -467,25 +475,35 @@ fn clip(block: &mut String, limit: usize) {
         return;
     }
     block.truncate(block.floor_char_boundary(limit));
-    let mut open = "";
+    *block = closed(std::mem::take(block));
+}
+
+/// 代码块没收尾的补上围栏，不连累后面几段。缩进照开头那行：写在列表里的，顶格的围栏收不了它。
+fn closed(mut block: String) -> String {
+    let mut open = None;
     for line in block.split(['\n', '\r', '\u{2028}', '\u{2029}']) {
         let lead = line.trim_start_matches(' ');
         let mark = lead.chars().next().filter(|ch| matches!(ch, '`' | '~'));
         let run = mark.map_or(0, |mark| lead.len() - lead.trim_start_matches(mark).len());
-        if run < 3 || line.len() - lead.len() > 3 {
+        let indent = line.len() - lead.len();
+        if run < 3 || indent > 3 {
             continue;
         }
-        let run = &lead[..run];
-        if open.is_empty() {
-            open = run;
-        } else if run.starts_with(open) {
-            open = "";
+        let (run, rest) = lead.split_at(run);
+        match open {
+            // 反引号的，后面不能再有反引号
+            None if mark == Some('`') && rest.contains('`') => {}
+            None => open = Some((run, indent)),
+            // 收尾的那行只有围栏，不比开头的短
+            Some((start, _)) if run.starts_with(start) && rest.trim().is_empty() => open = None,
+            Some(_) => {}
         }
     }
-    if !open.is_empty() {
-        let end = format!("\n{open}");
+    if let Some((start, indent)) = open {
+        let end = format!("\n{}{start}", " ".repeat(indent));
         block.push_str(&end);
     }
+    block
 }
 
 /// 一段最多给多少字节才都放得下：短的给全，剩下的长的平分。

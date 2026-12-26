@@ -16,6 +16,7 @@ use std::io::{ErrorKind, Read, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
+use flate2::Crc;
 use fr_plugin::proto::{
     FileEntry, FilesAt, FilesClose, FilesGet, FilesListed, FilesOpen, FilesOpened, HostProgress,
     Initialize, Initialized,
@@ -28,6 +29,16 @@ use tree::{Id, Kind, Tree};
 enum Body {
     Zip(zip::Packed),
     Tar(tar::Place),
+}
+
+impl Body {
+    /// 另占多少内存。
+    fn heavy(&self) -> usize {
+        match self {
+            Body::Zip(_) => 0,
+            Body::Tar(place) => place.heavy(),
+        }
+    }
 }
 
 /// 解过去多少字节了、一共要解多少。
@@ -191,6 +202,7 @@ impl Agent for Archive {
         let mut input = read(&opened.source, (*size, body), &passed)?.take(get.limit);
         let mut buffer = vec![0; 64 << 10];
         let mut written = 0;
+        let mut sum = Crc::new();
         loop {
             if cancelled() {
                 return Err(RpcError::cancelled());
@@ -200,12 +212,19 @@ impl Agent for Archive {
                 break;
             }
             out.write_all(&buffer[..read]).map_err(said)?;
+            sum.update(&buffer[..read]);
             written += read as u64;
         }
         if written < get.limit && written < *size {
             return Err(RpcError::new(RpcError::BROKEN, "内容不全").en("The content is incomplete"));
         }
-        Ok(())
+        // 只取了开头的对不了；tar 里没有校验
+        match body {
+            Body::Zip(packed) if written == *size && sum.sum() != packed.crc => {
+                Err(RpcError::new(RpcError::BROKEN, "校验不对").en("Checksum mismatch"))
+            }
+            _ => Ok(()),
+        }
     }
 
     fn files_close(&self, close: FilesClose) {

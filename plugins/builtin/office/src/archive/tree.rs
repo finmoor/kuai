@@ -2,8 +2,21 @@
 
 use std::collections::BTreeMap;
 
+use fr_plugin::rpc::RpcError;
+use fr_plugin::serve::Reply;
+
 use super::Body;
 
+/// 整棵树最多占这么多内存，一百来万项：压得很小的包里能写出多得多的来。
+const ROOM: usize = match cfg!(test) {
+    true => 32 << 20,
+    false => 256 << 20,
+};
+/// 每一项除了名字还占的。
+const EACH: usize = size_of::<Node>() + 64;
+/// 名字比这长、比这深的不列：真的文件不会这样。
+const PATH_MAX: usize = 4096;
+const STEPS_MAX: usize = 256;
 /// 找一次最多跟这么多个链接：指来指去的不会转不出来，套着套着变多的也停得下。
 const LINKS: usize = 1000;
 /// 链接里再有链接，最多这么多层。
@@ -37,69 +50,95 @@ pub enum Kind {
     },
 }
 
-pub struct Tree(Vec<Node>);
+impl Kind {
+    /// 名字以外另占多少内存。
+    fn heavy(&self) -> usize {
+        match self {
+            Kind::Dir(_) => 0,
+            Kind::File { body, .. } => body.heavy(),
+            Kind::Link { to, .. } => to.len(),
+        }
+    }
+}
+
+pub struct Tree {
+    nodes: Vec<Node>,
+    /// 还能占多少（[`ROOM`]）
+    room: usize,
+}
 
 impl Tree {
     pub fn new() -> Tree {
-        Tree(vec![Node {
-            name: String::new(),
-            mtime: 0,
-            mode: 0,
-            kind: Kind::Dir(BTreeMap::new()),
-            parent: ROOT,
-        }])
+        Tree {
+            nodes: vec![Node {
+                name: String::new(),
+                mtime: 0,
+                mode: 0,
+                kind: Kind::Dir(BTreeMap::new()),
+                parent: ROOT,
+            }],
+            room: ROOM,
+        }
     }
 
     pub fn node(&self, id: Id) -> &Node {
-        &self.0[id]
+        &self.nodes[id]
     }
 
     /// 放进一项。同一个名字有两份的，后面的算数，和解压出来一样；`kind` 是目录的，已经在里面的留着。
-    pub fn put(&mut self, path: &str, mtime: u64, mode: u32, kind: Kind) {
+    pub fn put(&mut self, path: &str, mtime: u64, mode: u32, kind: Kind) -> Reply<()> {
         let names = parts(path).unwrap_or_default();
         let Some((name, dirs)) = names.split_last() else {
-            return;
+            return Ok(());
         };
         let mut at = ROOT;
         for step in dirs {
             at = match self.dir(at, step) {
                 Some(next) => next,
                 // 没单独写着的目录
-                None => self.add(at, step, (mtime, 0), Kind::Dir(BTreeMap::new())),
+                None => self.add(at, step, (mtime, 0), Kind::Dir(BTreeMap::new()))?,
             };
         }
         match self.dir(at, name) {
             Some(old) if matches!(kind, Kind::Dir(_)) => {
-                (self.0[old].mtime, self.0[old].mode) = (mtime, mode);
+                let old = &mut self.nodes[old];
+                (old.mtime, old.mode) = (mtime, mode);
             }
-            _ => drop(self.add(at, name, (mtime, mode), kind)),
+            _ => _ = self.add(at, name, (mtime, mode), kind)?,
         }
+        Ok(())
     }
 
-    fn add(&mut self, parent: Id, name: &str, (mtime, mode): (u64, u32), kind: Kind) -> Id {
-        let id = self.0.len();
-        self.0.push(Node {
+    fn add(&mut self, parent: Id, name: &str, (mtime, mode): (u64, u32), kind: Kind) -> Reply<Id> {
+        // 名字存两份
+        let new = EACH + 2 * name.len() + kind.heavy();
+        self.room = (self.room.checked_sub(new)).ok_or_else(|| {
+            RpcError::new(RpcError::TOO_BIG, "压缩包里的文件太多")
+                .en("The archive contains too many files")
+        })?;
+        let id = self.nodes.len();
+        self.nodes.push(Node {
             name: name.to_string(),
             mtime,
             mode,
             kind,
             parent,
         });
-        if let Kind::Dir(children) = &mut self.0[parent].kind {
+        if let Kind::Dir(children) = &mut self.nodes[parent].kind {
             children.insert(name.to_string(), id);
         }
-        id
+        Ok(id)
     }
 
     fn child(&self, at: Id, name: &str) -> Option<Id> {
-        match &self.0[at].kind {
+        match &self.nodes[at].kind {
             Kind::Dir(children) => children.get(name).copied(),
             _ => None,
         }
     }
 
     fn dir(&self, at: Id, name: &str) -> Option<Id> {
-        (self.child(at, name)).filter(|id| matches!(self.0[*id].kind, Kind::Dir(_)))
+        (self.child(at, name)).filter(|id| matches!(self.nodes[*id].kind, Kind::Dir(_)))
     }
 
     /// 走到 `path`。`last`：最后一段是链接时跟过去。
@@ -114,7 +153,7 @@ impl Tree {
 
     /// `links`：这一次还能跟几个链接。
     fn follow(&self, id: Id, deep: usize, links: &mut usize) -> Option<Id> {
-        let node = &self.0[id];
+        let node = &self.nodes[id];
         let Kind::Link { to, hard } = &node.kind else {
             return Some(id);
         };
@@ -133,7 +172,7 @@ impl Tree {
         while let Some(name) = names.next() {
             at = match name {
                 ".." if at == ROOT => return None,
-                ".." => self.0[at].parent,
+                ".." => self.nodes[at].parent,
                 name => self.child(at, name)?,
             };
             if last || names.peek().is_some() {
@@ -149,12 +188,15 @@ fn steps(path: &str) -> impl Iterator<Item = &str> {
     path.split('/').filter(|name| !matches!(*name, "" | "."))
 }
 
-/// 要放进来的路径 → 一段段名字。带 `..`、控制字符的不要。
+/// 要放进来的路径 → 一段段名字。带 `..`、控制字符的，太长、太深的不要。
 fn parts(path: &str) -> Option<Vec<&str>> {
     let bad = |name: &str| name == ".." || name.bytes().any(|byte| byte.is_ascii_control());
-    steps(path)
-        .map(|name| (!bad(name)).then_some(name))
-        .collect()
+    let names: Option<Vec<&str>> = (path.len() <= PATH_MAX).then_some(path).and_then(|path| {
+        (steps(path).take(STEPS_MAX + 1))
+            .map(|name| (!bad(name)).then_some(name))
+            .collect()
+    });
+    names.filter(|names| names.len() <= STEPS_MAX)
 }
 
 /// 名字里的字：UTF-8；不是的照国标认（Windows 上旧的压缩软件写的中文）。
