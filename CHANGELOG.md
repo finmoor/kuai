@@ -170,6 +170,7 @@
 - 修复 git 设置（如 `diff.submodule`、`GIT_SEQUENCE_EDITOR`）导致子模块的改动不显示、导出的补丁不完整、整理提交未生效
 - 修复应用提交补丁后，标题开头的方括号丢失
 - 修复 `kuai repo pull`、`kuai repo fetch` 失败时，原因显示不完整
+- 修复其他主机正在同步或桌面端正在修改时，`kuai preset`、`kuai host set` 提示「数据已被修改」
 - 修复容器与主机共用主目录（distrobox、toolbox 等）时，连接容器实际连到主机
 - 修复按下 Ctrl 后终端中的链接不立即变为可单击
 - 修复 Git 差异、文件预览中按 Shift+Enter 未查找上一处
