@@ -1878,7 +1878,6 @@ mod tests {
             let params = FsWrite {
                 repo: root.into(),
                 path: long.clone(),
-                force: true,
                 ..Default::default()
             };
             super::write(&params, b"new").unwrap();
