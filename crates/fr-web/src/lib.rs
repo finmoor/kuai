@@ -37,7 +37,6 @@ pub mod session;
 pub mod ssh;
 pub mod ssh_port;
 pub mod start;
-pub mod sync;
 pub mod tab_row;
 pub mod talks;
 pub mod task_form;
@@ -2300,8 +2299,8 @@ impl Host {
         )))
     }
 
-    /// `class` 这一类的「已同步」和弹层（[`sync::SyncView`]）；`status` 是 `sync.status` 的结果，`now` 是现在
-    /// （Unix 毫秒），`offset` 是浏览器所在时区比 UTC 快几分钟。没有别的主机参与时是 null。
+    /// `class` 这一类的「已同步」和弹层（[`fr_front::sync::SyncClass`]，`label` 空着的不显示）；`status` 是
+    /// `sync.status` 的结果，`now` 是现在（Unix 毫秒），`offset` 是浏览器所在时区比 UTC 快几分钟。
     pub fn synced(
         &self,
         class: &str,
@@ -2311,8 +2310,27 @@ impl Host {
     ) -> Result<String, JsError> {
         let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
         let class = fr_core::ledger::Class::find(class).ok_or_else(|| bad(class))?;
+        let now = now as u64;
+        let clock = fr_front::sync::Clock { now, offset };
         let store = self.board.store();
-        Ok(json(&sync::view(store, &status, class, now as u64, offset)))
+        Ok(json(&fr_front::sync::class(store, &status, class, clock)))
+    }
+
+    /// 「同步」页（[`fr_front::sync::SyncBoard`]）；参数同 [`Self::synced`]。
+    pub fn sync_board(&self, status: &str, now: f64, offset: i32) -> Result<String, JsError> {
+        let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
+        let now = now as u64;
+        let clock = fr_front::sync::Clock { now, offset };
+        let board = fr_front::sync::board(self.board.store(), &status, clock);
+        Ok(json(&board))
+    }
+
+    /// 在这台上删掉（插件是卸载）`key`（`plg:名字`、`pre:编号`、`not:编号`、`frg:主机名`），别处跟着删时写进
+    /// 确认框的一句；只动这台的是空的。
+    pub fn sync_also_gone(&self, status: &str, key: &str) -> Result<String, JsError> {
+        let status: fr_core::sync::Status = serde_json::from_str(status).map_err(bad)?;
+        let store = self.board.store();
+        Ok(fr_core::sync_view::also_gone(store, &status, key))
     }
 
     /// 同步的情况变过几次：变了就再问一次 `sync.status`。

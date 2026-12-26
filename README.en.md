@@ -131,7 +131,7 @@ The Git page is a full graphical Git client, modelled on [Fork](https://fork.dev
 - **Files → Terminal**: open a new terminal in the file's directory
 - <kbd>Ctrl</kbd>+<kbd>&#96;</kbd> switches between the current repository's sessions and the page you were on, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> goes to the Files page, and <kbd>Ctrl</kbd>+<kbd>P</kbd> finds repositories, commands, branches and files
 
-The Remote page is for machines without `kuaid`: sign in to any host's terminal over SSH, browse and transfer files, set up port forwards and quick commands. Plugins add Telnet, FTP and VNC connections and list the hosts in your Tailscale network. Hosts, passwords and keys sync across your hosts, and a host that can't be reached directly is reached through another one.
+The Remote page is for machines without `kuaid`: sign in to any host's terminal over SSH, browse and transfer files, set up port forwards and quick commands. Plugins add Telnet, FTP and VNC connections and list the hosts in your Tailscale network. Hosts, passwords and keys sync across your hosts, and a host that can't be reached directly is reached through another one. Plugins, presets, notification channels, appearance and shortcuts sync the same way, and you can turn off any category or host.
 
 Also: Chinese and English UI, 13 color themes, start at sign-in, several windows for the same host, customizable shortcuts, and one-click updates verified by SHA-256.
 

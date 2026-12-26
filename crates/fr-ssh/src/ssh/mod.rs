@@ -55,7 +55,6 @@ mod route;
 mod snippets;
 mod source;
 mod split;
-mod sync;
 mod table;
 mod transfer;
 mod upload;
@@ -185,14 +184,14 @@ impl HostLines {
             let text = tf!("{n} 个终端", n = self.lines.len().to_string());
             let on = self.lines.iter().any(|line| line.mark == Mark::On);
             let color = match (on, mark) {
-                (true, _) => ui::tones(cx).add_fg,
+                (true, _) => theme.foreground,
                 (false, Mark::Failed) => theme.danger,
                 _ => ui::tones(cx).dim,
             };
             return (color, text.into());
         }
         let color = match mark {
-            Mark::On => ui::tones(cx).add_fg,
+            Mark::On => theme.foreground,
             Mark::Failed => theme.danger,
             _ => ui::tones(cx).dim,
         };
@@ -227,7 +226,6 @@ pub struct SshPage {
     armed: Option<String>,
     group_form: Option<hosts::GroupForm>,
     /// 顶上「已同步」的情况（见 [`sync`]）
-    sync: sync::Sync,
     form: Option<Entity<FormPage>>,
     /// 快捷命令页里新建、编辑的那一行
     snippet_draft: Option<snippets::Draft>,
@@ -367,7 +365,6 @@ impl SshPage {
             picks: Vec::new(),
             armed: None,
             group_form: None,
-            sync: Default::default(),
             form: None,
             snippet_draft: None,
             keys: keys::Keys::default(),
@@ -2147,9 +2144,15 @@ impl SshPage {
     }
 }
 
+impl SshPage {
+    /// 顶上的「已同步」；没有别的主机参与时不显示。
+    fn render_sync(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        fr_ui::sync::pill(&self.app, &self.home, fr_core::ledger::Class::Ssh, cx)
+    }
+}
+
 impl Render for SshPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_refresh(false, cx);
         crate::load::on_screen(window, cx, |this| &mut this.screen, Self::screen_changed);
         let viewport = f32::from(window.viewport_size().width);
         let collapsed = self.app.read(cx).settings.layout.sidebar_collapsed;

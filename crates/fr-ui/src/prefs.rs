@@ -22,6 +22,7 @@ use crate::ui;
 type Read<T> = Rc<dyn Fn(&App) -> T>;
 type Write<T> = Rc<dyn Fn(T, &mut App)>;
 type Draw = Rc<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
+type Aside = Rc<dyn Fn(&mut App) -> Option<AnyElement>>;
 
 /// 选项一共这么宽（汉字算 2）以内、不超过三个的并排成分段控件，不用下拉。
 const SEGS: usize = 18;
@@ -329,6 +330,8 @@ pub struct SettingPage {
     pub icon: IconName,
     /// 页头标题后面的一句
     pub note: SharedString,
+    /// 页头右边、「恢复默认」前面
+    aside: Option<Aside>,
     /// 内容宽一档（键盘图）
     pub wide: bool,
     /// 内容占满剩下的高度、自己滚（快捷键：键盘图不动，列表滚）
@@ -342,6 +345,7 @@ impl SettingPage {
             title: title.into(),
             icon,
             note: SharedString::default(),
+            aside: None,
             wide: false,
             fill: false,
             groups: Vec::new(),
@@ -350,6 +354,11 @@ impl SettingPage {
 
     pub fn description(mut self, note: impl Into<SharedString>) -> Self {
         self.note = note.into();
+        self
+    }
+
+    pub fn aside(mut self, draw: impl Fn(&mut App) -> Option<AnyElement> + 'static) -> Self {
+        self.aside = Some(Rc::new(draw));
         self
     }
 
@@ -401,7 +410,12 @@ impl SettingPage {
                 }
             })
         });
-        let buttons = h_flex().flex_none().children(reset);
+        let aside = self.aside.and_then(|draw| draw(cx));
+        let buttons = h_flex()
+            .flex_none()
+            .gap(px(6.))
+            .children(aside)
+            .children(reset);
         let head = crate::lay::page_head(self.title.clone(), self.note, buttons, cx);
         let wide = if self.wide { WIDE } else { NARROW };
         if self.fill {

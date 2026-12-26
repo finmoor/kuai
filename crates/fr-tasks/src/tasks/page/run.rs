@@ -909,11 +909,11 @@ fn step_name(id: impl Into<ElementId>, step: &RunStep, size: f32, code: f32) -> 
 
 /// 一步怎么样的图标；悬停写是什么。
 fn sign(id: impl Into<ElementId>, step: &RunStep, cx: &App) -> AnyElement {
-    let (tint, tones) = (Tint::of(cx), ui::tones(cx));
+    let tint = Tint::of(cx);
     let stroke = |icon, color| (Icon::new(icon).size(px(15.)).text_color(color)).into_any_element();
     let glyph = match step.state.as_str() {
         "busy" => fr_ui::marks::sticks(15.).into_any_element(),
-        "ok" => stroke(IconName::Check, tones.add_fg),
+        "ok" => stroke(IconName::Check, cx.theme().foreground),
         "fail" => stroke(IconName::X, tint.danger),
         "skip" => stroke(IconName::Minus, tint.dim),
         "ask" => div()

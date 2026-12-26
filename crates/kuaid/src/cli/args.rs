@@ -128,6 +128,7 @@ pub enum ClassArg {
     Presets,
     Notify,
     Forges,
+    Look,
 }
 
 impl From<ClassArg> for fr_core::ledger::Class {
@@ -138,6 +139,7 @@ impl From<ClassArg> for fr_core::ledger::Class {
             ClassArg::Presets => Self::Presets,
             ClassArg::Notify => Self::Notify,
             ClassArg::Forges => Self::Forges,
+            ClassArg::Look => Self::Look,
         }
     }
 }
@@ -191,14 +193,14 @@ pub enum SyncCmd {
         #[arg(required = true, value_name = trc("参数名", "编号"), help = tr("- 表示从标准输入读取"))]
         items: Vec<String>,
     },
-    #[command(about = tr("直接采用某台主机的更改，不再逐项确认"))]
+    #[command(about = tr("直接采用某台主机的更改。未直接连接过的须核对设备码"))]
     Trust {
         #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
         host: String,
         #[arg(long, value_name = trc("参数名", "设备码"), help = tr("此主机未直接连接过的主机须填写，在那台主机上运行 kuai sync status 查看"))]
         code: Option<String>,
     },
-    #[command(about = tr("不直接采用某台主机的更改，能登录此主机的也需逐项确认"))]
+    #[command(about = tr("不直接采用某台主机的更改，需逐项确认"))]
     Untrust {
         #[arg(value_name = trc("参数名", "主机"), help = tr("名称或机器标识"))]
         host: String,

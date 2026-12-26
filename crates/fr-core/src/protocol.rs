@@ -491,8 +491,8 @@ pub mod method {
 
     pub const SSH_OPEN: &str = "ssh.open";
     pub const SSH_LOAD: &str = "ssh.load";
-    /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）
-    pub const SYNC_EXCHANGE: &str = "sync.exchange";
+    /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）。同步的种类、字段变了就换末尾的号
+    pub const SYNC_EXCHANGE: &str = "sync.exchange.2";
     /// 这台和各台同步得怎么样（[`crate::sync::Status`]）；`now` 为真时马上同步一次
     pub const SYNC_STATUS: &str = "sync.status";
     /// 采用别处改的（[`crate::sync::Pick`]）

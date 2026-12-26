@@ -1331,6 +1331,7 @@ impl AppState {
         }
         if key == LOCAL {
             self.refresh_servers(true, cx);
+            self.sync_look(cx);
         }
         if self.settings.current.machine == key {
             self.resolve_current(cx);

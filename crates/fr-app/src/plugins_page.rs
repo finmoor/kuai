@@ -10,10 +10,13 @@ use std::sync::{Arc, Weak};
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
+use fr_core::ledger::{self, Class};
 use fr_core::library::Listing;
 use fr_core::plugins::{Pick, PluginRow, Source, View, method};
+use fr_core::sync_view::{Act, Odd};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
+use fr_ui::sync::HostSync;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -344,7 +347,9 @@ impl PluginsPage {
     ) -> AnyElement {
         // 只有这一台主机时没有别处可复制
         let elsewhere = !self.key.is_empty() || !self.app.read(cx).settings.servers().is_empty();
-        let copy = row.copy && elsewhere;
+        // 同步着的那边自己会装
+        let sent = row.travels && fr_ui::sync::shared(&self.app, &self.key, Class::Plugins, cx);
+        let copy = row.copy && elsewhere && !sent;
         let live = self.live(cx).is_some();
         let (this, row) = (cx.entity().downgrade(), row.clone());
         Button::new(("plugin-more", at))
@@ -436,12 +441,25 @@ impl PluginsPage {
     }
 
     /// 装着的一个：名称、版本，下面一句说它做什么；右边是不寻常的状态、更新、设置、开关、「⋯」。
-    fn render_row(&self, index: usize, row: &PluginRow, cx: &mut Context<Self>) -> AnyElement {
+    ///
+    /// `odd`：别的主机上换了，这台正照着换，或者没换成。
+    fn render_row(
+        &self,
+        index: usize,
+        row: &PluginRow,
+        odd: Option<&Odd>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let look = lay::Look::of(cx);
         let live = self.live(cx).is_some();
-        let working = (self.host.read(cx).works().iter())
+        let own = (self.host.read(cx).works().iter())
             .any(|one| one.name == row.name && one.error.is_empty());
-        let busy = self.busy(cx) || working || !live;
+        let working = match odd {
+            Some(odd) if odd.act == Act::Wait => Some(odd.text.clone()),
+            _ => own.then(|| tr("正在更新…").to_string()),
+        };
+        let failed = odd.filter(|odd| odd.act == Act::Retry);
+        let busy = self.busy(cx) || working.is_some() || !live;
         let aside = |text: String| {
             div()
                 .flex_none()
@@ -495,17 +513,22 @@ impl PluginsPage {
             .collect();
         let whole = whole.join("\n");
         // 平常启用着的不写状态
-        let odd = row.enable.is_some() || matches!(row.tone, "warn" | "bad");
-        let said: Vec<&str> = [if odd { row.state.as_str() } else { "" }, row.note.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect();
+        let rare = row.enable.is_some() || matches!(row.tone, "warn" | "bad");
+        let state = if rare { row.state.as_str() } else { "" };
+        let said: Vec<&str> = match failed {
+            Some(odd) => vec![odd.text.as_str()],
+            None => [state, row.note.as_str()]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect(),
+        };
         let said = (!said.is_empty()).then(|| {
             ui::clipped(("plugin-note", index), said.join(" · "))
                 .flex_shrink(1.)
                 .max_w(px(260.))
                 .text_size(ui::text_px(12.5))
                 .text_color(match (row.tone, row.note.is_empty()) {
+                    _ if failed.is_some() => look.danger,
                     ("bad", _) => look.danger,
                     ("warn", _) | (_, false) => look.warning,
                     _ => look.muted,
@@ -515,18 +538,12 @@ impl PluginsPage {
             .flex_none()
             .gap(px(8.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if working {
-            tools = tools.child(
-                h_flex()
-                    .id(("plugin-updating", index))
-                    .test_support()
-                    .gap(px(6.))
-                    .text_size(ui::text_px(12.5))
-                    .text_color(look.muted)
-                    .child(fr_ui::marks::sticks(15.))
-                    .child(tr("正在更新…")),
-            );
+        if let Some(doing) = working {
+            tools = tools.child(doing_now(index, doing, look));
         } else {
+            if let Some(odd) = failed {
+                tools = tools.child(self.retry_button(index, odd, busy, cx));
+            }
             // 来源里有新版本的给按钮；没有的在菜单里
             if row.update && !row.newer.is_empty() {
                 let name = row.name.clone();
@@ -610,14 +627,62 @@ impl PluginsPage {
             .into_any_element()
     }
 
+    /// 照别的主机没换成的：再试一次。
+    fn retry_button(&self, index: usize, odd: &Odd, off: bool, cx: &mut Context<Self>) -> Button {
+        let key = odd.key.clone();
+        prefs::button(("plugin-retry", index), tr("重试"))
+            .disabled(off)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let sync = HostSync::of(&this.app, &this.key, cx);
+                sync.update(cx, |sync, cx| sync.retry(&key, window, cx));
+            }))
+    }
+
+    /// 别的主机上装了、这台还没装上的一个。
+    fn render_coming(&self, index: usize, odd: &Odd, cx: &mut Context<Self>) -> AnyElement {
+        let look = lay::Look::of(cx);
+        let line = prefs::list_row(("plugin-coming", index), cx).child(
+            ui::clipped(("plugin-coming-name", index), odd.name.clone())
+                .flex_1()
+                .text_size(ui::text_px(13.5)),
+        );
+        match odd.act {
+            Act::Retry => line
+                .child(
+                    ui::clipped(("plugin-coming-note", index), odd.text.clone())
+                        .flex_shrink(1.)
+                        .max_w(px(320.))
+                        .text_size(ui::text_px(12.5))
+                        .text_color(look.danger),
+                )
+                .child(self.retry_button(index, odd, self.live(cx).is_none(), cx)),
+            _ => line.child(doing_now(index, odd.text.clone(), look)),
+        }
+        .into_any_element()
+    }
+
     fn render_installed(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let sync = HostSync::of(&self.app, &self.key, cx);
+        let odds = sync.read(cx).odds(Class::Plugins, cx);
+        let of = |name: &str| {
+            let key = ledger::key(ledger::PLUGIN, name);
+            odds.iter().find(|odd| odd.key == key)
+        };
         let host = self.host.read(cx);
         let rows: Vec<AnyElement> = match (host.view(), host.error()) {
             (Some(view), _) => {
                 let rows = view.rows.clone();
-                (rows.iter().enumerate())
-                    .map(|(index, row)| self.render_row(index, row, cx))
-                    .collect()
+                let mut all: Vec<AnyElement> = (rows.iter().enumerate())
+                    .map(|(index, row)| self.render_row(index, row, of(&row.name), cx))
+                    .collect();
+                let coming = odds.iter().filter(|odd| {
+                    let id = ledger::id_of(&odd.key);
+                    let plugin = odd.key == ledger::key(ledger::PLUGIN, id);
+                    plugin && odd.act != Act::Join && !rows.iter().any(|row| row.name == id)
+                });
+                let coming = coming.enumerate();
+                all.extend(coming.map(|(ix, odd)| self.render_coming(rows.len() + ix, odd, cx)));
+                all
             }
             (None, Some(err)) => vec![prefs::nothing(err.to_string(), cx)],
             (None, None) => vec![prefs::nothing(tr("正在读取…"), cx)],
@@ -671,6 +736,20 @@ impl PluginsPage {
     }
 }
 
+/// 正在做的：两根筷子，写在做什么。
+fn doing_now(index: usize, doing: String, look: lay::Look) -> AnyElement {
+    h_flex()
+        .id(("plugin-updating", index))
+        .test_support()
+        .flex_none()
+        .gap(px(6.))
+        .text_size(ui::text_px(12.5))
+        .text_color(look.muted)
+        .child(fr_ui::marks::sticks(15.))
+        .child(doing)
+        .into_any_element()
+}
+
 /// 一块小牌：状态、「常驻」、来自哪个插件源。`tone` 是 `ok`、`warn`、`bad`；空的不上色。
 fn chip(text: impl Into<SharedString>, tone: &str, cx: &App) -> Div {
     let look = lay::Look::of(cx);
@@ -710,9 +789,11 @@ impl Render for PluginsPage {
         let find = store.then(|| self.query(window, cx));
         let live = self.live(cx).is_some();
         let busy = self.busy(cx);
+        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Plugins, cx);
         let buttons = h_flex()
             .flex_none()
             .gap(px(6.))
+            .children(sync)
             .when(store, |head| head.child(self.store_tools(window, cx)))
             .when(!store, |head| {
                 head.child(

@@ -1475,11 +1475,7 @@ impl PluginForm {
                 continue;
             }
             let side = list[at + 1];
-            let (cell, side_cell) = (&self.cells[index].0, &self.cells[side].0);
-            let (label, side_label) = (
-                name(&cell.label, cell.required, cx),
-                name(&side_cell.label, side_cell.required, cx),
-            );
+            let (label, side_label) = (self.cell_name(index, cx), self.cell_name(side, cx));
             let body = v_flex()
                 .gap(px(6.))
                 .child(
@@ -1535,6 +1531,23 @@ impl PluginForm {
         (control, right)
     }
 
+    /// 一格的名字；各台分别填写的，开着同步时后面写「仅此主机」。
+    fn cell_name(&self, index: usize, cx: &mut App) -> Div {
+        let cell = &self.cells[index].0;
+        let own = cell.local
+            && (self.host.as_ref()).is_some_and(|(app, key)| {
+                crate::sync::shared(app, key, fr_core::ledger::Class::Plugins, cx)
+            });
+        name(&cell.label, cell.required, cx).when(own, |name| {
+            name.flex_wrap().child(
+                div()
+                    .flex_none()
+                    .text_size(ui::text_px(11.5))
+                    .child(tr("仅此主机")),
+            )
+        })
+    }
+
     /// `says`：下面的话也写。
     fn render_cell(&self, index: usize, says: bool, cx: &mut Context<Self>) -> Div {
         let (control, right) = self.render_parts(index, says, cx);
@@ -1543,9 +1556,9 @@ impl PluginForm {
         if self.layout == Layout::Page && cell.kind == "bool" {
             return crate::lay::form_row(Empty, control.pt(px(6.)), cx);
         }
-        let label = name(&cell.label, cell.required, cx);
+        let label = self.cell_name(index, cx);
         match self.layout {
-            Layout::Beside => row_in(self.fit.label, &cell.label, cell.required, control, cx),
+            Layout::Beside => row_in(self.fit.label, label, control),
             Layout::Above => v_flex()
                 .gap(px(4.))
                 .child(titled(label.text_xs(), right))
@@ -1608,21 +1621,16 @@ pub fn stacked(label: &str, control: impl IntoElement, cx: &App) -> Div {
 
 /// 对话框里的一行：左边名字，右边是框。「名称」这类不是插件声明的项也用它，和表单对齐。
 pub fn row(label: &str, required: bool, control: impl IntoElement, cx: &App) -> Div {
-    row_in(LABEL, label, required, control, cx)
+    row_in(LABEL, name(label, required, cx), control)
 }
 
 /// 同 [`row`]，名字那一列宽 `width`。
-fn row_in(width: f32, label: &str, required: bool, control: impl IntoElement, cx: &App) -> Div {
+fn row_in(width: f32, name: Div, control: impl IntoElement) -> Div {
     h_flex()
         .items_start()
         .gap(px(12.))
         .text_sm()
-        .child(
-            name(label, required, cx)
-                .w(px(width))
-                .flex_none()
-                .min_h(px(32.)),
-        )
+        .child(name.w(px(width)).flex_none().min_h(px(32.)))
         .child(
             v_flex()
                 .flex_1()

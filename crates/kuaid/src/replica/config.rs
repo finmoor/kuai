@@ -66,11 +66,11 @@ impl Config {
 #[serde(default)]
 struct File {
     ledger: Ledger,
-    /// 登录这台来同步过的，它们改的直接用
+    /// 登录这台来同步过的，它们改的直接用。这台登录过去的（[`Self::direct`]）也是
     logins: BTreeMap<String, Login>,
-    /// 用户说了直接采用的：机器标识 → 公钥
+    /// 核对过设备码的：机器标识 → 公钥
     trusted: BTreeMap<String, String>,
-    /// 用户说了不直接采用的，登录这台来的也一样；改回来的时候照这里记的
+    /// 用户说了不直接采用的，直接连过的也一样；改回来的时候照这里记的
     refused: BTreeMap<String, Login>,
     /// 名单里各台（编号）连上时说自己是哪台
     direct: BTreeMap<String, Direct>,
@@ -80,6 +80,7 @@ struct File {
     /// （[`Kept::save`]），这次运行里以 [`Kept::halfway`] 为准
     doing: BTreeSet<String>,
     presets: Mark,
+    look: Mark,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -134,14 +135,21 @@ impl File {
             ledger,
             logins,
             trusted,
+            refused,
+            direct,
             ..
         } = self;
         let public = own.key.public();
         let trusts = |claim: &Claim| {
             let login = logins.get(claim.by).filter(|login| login.is_kept());
+            let dialed = (!refused.contains_key(claim.by)).then(|| own_word(direct, claim.by));
             let keys = match claim.by == own.me {
-                true => [Some(&public), None],
-                false => [trusted.get(claim.by), login.map(|login| &login.key)],
+                true => [Some(&public), None, None],
+                false => [
+                    trusted.get(claim.by),
+                    login.map(|login| &login.key),
+                    dialed.flatten(),
+                ],
             };
             (keys.into_iter().flatten()).any(|key| keys::verify(key, claim.text, claim.sig))
         };
@@ -162,17 +170,12 @@ impl File {
         (keys.into_iter()).any(|key| keys::verify(key, claim.text, claim.sig))
     }
 
-    /// 这台登录过去时 `machine` 自己报的公钥。名单里有几台说自己是它、报的却不一样：有一台是冒充的，不知道是哪台。
     fn direct_key(&self, machine: &str) -> Option<&String> {
-        let mut keys = self.direct_keys(machine);
-        let key = keys.next()?;
-        keys.all(|other| other == key).then_some(key)
+        own_word(&self.direct, machine)
     }
 
     fn direct_keys(&self, machine: &str) -> impl Iterator<Item = &String> {
-        (self.direct.values())
-            .filter(move |one| one.machine == machine)
-            .map(|one| &one.key)
+        words(&self.direct, machine)
     }
 
     /// 记下是谁给的。回它给的是不是直接用：登录这台来的，用户没说不行的。
@@ -225,11 +228,29 @@ impl File {
             spare,
             doing: _,
             presets,
+            look,
         } = self;
         (*ledger == other.ledger)
             && (logins, trusted, refused) == (&other.logins, &other.trusted, &other.refused)
-            && (direct, spare, presets) == (&other.direct, &other.spare, &other.presets)
+            && (direct, spare) == (&other.direct, &other.spare)
+            && (presets, look) == (&other.presets, &other.look)
     }
+}
+
+/// 这台登录过去时 `machine` 自己报的公钥。名单里有几台说自己是它、报的却不一样：有一台是冒充的，不知道是哪台。
+fn own_word<'a>(direct: &'a BTreeMap<String, Direct>, machine: &str) -> Option<&'a String> {
+    let mut keys = words(direct, machine);
+    let key = keys.next()?;
+    keys.all(|other| other == key).then_some(key)
+}
+
+fn words<'a>(
+    direct: &'a BTreeMap<String, Direct>,
+    machine: &str,
+) -> impl Iterator<Item = &'a String> {
+    (direct.values())
+        .filter(move |one| one.machine == machine)
+        .map(|one| &one.key)
 }
 
 #[derive(Default)]
@@ -331,12 +352,19 @@ impl Kept {
             file.ledger.aside(class, home.aside);
             match home.mark {
                 Some(mark) => {
-                    if file.presets.is_after(&mark) {
-                        crate::daemon::log("同步：状态文件换回了以前的一份，预设照账上的补");
+                    let kept = match class {
+                        Class::Look => &mut file.look,
+                        _ => &mut file.presets,
+                    };
+                    if kept.is_after(&mark) {
+                        crate::daemon::log(&format!(
+                            "同步：状态文件换回了以前的一份，{} 照账上的补",
+                            class.id()
+                        ));
                         file.ledger.recover(class, &home.items, true);
-                        file.presets = mark;
-                    } else if file.presets.digest != mark.digest {
-                        file.presets = mark;
+                        *kept = mark;
+                    } else if kept.digest != mark.digest {
+                        *kept = mark;
                     }
                 }
                 None if first => file.ledger.recover(class, &home.items, false),
@@ -792,9 +820,15 @@ impl Kept {
                 status.changes.insert(class.id().to_string(), changes);
             }
         }
+        let dialed = (file.direct.values())
+            .map(|one| &one.machine)
+            .filter(|machine| !file.refused.contains_key(*machine))
+            .filter(|machine| file.direct_key(machine).is_some());
         status.logins = (file.logins.iter())
             .filter(|(_, login)| login.is_kept())
-            .map(|(machine, _)| machine.clone())
+            .map(|(machine, _)| machine)
+            .chain(dialed)
+            .cloned()
             .collect();
         // 它换了密钥的，之后改的对不上了，要重新点
         status.trusted = (file.trusted.iter())

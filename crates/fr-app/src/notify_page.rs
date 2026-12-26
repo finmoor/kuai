@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 
 use fr_core::i18n::tr;
+use fr_core::ledger::{self, Class};
 use fr_core::notice::{Board, Draft, Filled, Row, method};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
@@ -236,12 +237,15 @@ impl NotifyPage {
     fn remove(&mut self, row: &Row, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let id = row.id.clone();
+        let body = tf!(
+            "将删除「{name}」及其设置，此操作无法撤销。",
+            name = row.name.as_str()
+        );
+        let key = ledger::key(ledger::CHANNEL, &id);
+        let body = fr_ui::sync::with_also(&self.app, &self.key, &key, body, cx);
         ui::confirm_in(
             tr("删除通知渠道？").to_string(),
-            tf!(
-                "将删除「{name}」及其设置，此操作无法撤销。",
-                name = row.name.as_str()
-            ),
+            body,
             tr("删除"),
             true,
             window,
@@ -369,10 +373,11 @@ impl Render for NotifyPage {
         let add = lay::create("notify-add", tr("添加通知渠道…"))
             .disabled(!live || self.busy || self.board().is_none())
             .on_click(cx.listener(|this, _, window, cx| this.edit("", window, cx)));
+        let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Notify, cx);
         let head = lay::page_head(
             tr("通知"),
             tr("此主机将通知发送到以下渠道，Kuai 未打开时也发送。"),
-            add,
+            h_flex().flex_none().gap(px(6.)).children(sync).child(add),
             cx,
         );
         let rows: Vec<AnyElement> = match &self.board {

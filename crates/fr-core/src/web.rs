@@ -449,7 +449,7 @@ mod tests {
             "daemon.upgrade",
             "daemon.shutdown",
             "ssh.key.read",
-            "sync.exchange",
+            crate::protocol::method::SYNC_EXCHANGE,
             "sync.vouch",
             "ssh.route",
             "pair.wait",

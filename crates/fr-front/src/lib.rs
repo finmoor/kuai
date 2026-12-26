@@ -13,6 +13,7 @@ pub mod runner;
 pub mod servers;
 pub mod ssh;
 pub mod store;
+pub mod sync;
 pub mod system;
 pub mod talks;
 pub mod task_edit;

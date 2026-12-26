@@ -1029,6 +1029,7 @@ impl AppState {
         // 终端的设置：开着的终端马上跟着变；对话的「自动继续」
         crate::hooks::settings_changed(&self.settings, cx);
         crate::keymap::sync(&self.settings, cx);
+        self.sync_look(cx);
         self.save();
         cx.notify();
     }

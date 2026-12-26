@@ -26,6 +26,7 @@ pub mod lay;
 pub mod leave;
 pub mod link_open;
 pub mod linked_text;
+mod look_sync;
 pub mod machines;
 pub mod mapping;
 pub mod marks;
@@ -59,6 +60,7 @@ pub mod side_split;
 #[cfg(target_os = "linux")]
 pub mod signals;
 pub mod ssh_state;
+pub mod sync;
 pub mod task_state;
 pub mod term_memory;
 pub mod text;

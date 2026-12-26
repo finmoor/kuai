@@ -10,7 +10,7 @@ use fr_core::plugins::{Plugin, State as Now};
 use fr_core::sync::State;
 use serde_json::{Value, json};
 
-use super::config_tests::{settled, waiting};
+use super::config_tests::{settled, waiting, wary};
 use super::*;
 
 /// 放插件的 git 仓库。
@@ -196,6 +196,7 @@ fn 电脑上装的_服务器自己取来直接能用() {
     let hub = Hub::new(&dir, "official");
     let first = hub.shelve("todo", "1.0.0");
     let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    wary(&pc, &server);
     install(&pc, "todo");
     sync(&pc, &server);
     // 正在取，没有原因可写
@@ -274,7 +275,31 @@ fn 电脑上装的_服务器自己取来直接能用() {
 }
 
 #[test]
-fn 服务器上装的_电脑上取来等人启用() {
+fn 服务器上装的_电脑上取来直接能用() {
+    let dir = TempDir::new();
+    let hub = Hub::new(&dir, "official");
+    hub.shelve("todo", "1.0.0");
+    let (pc, server) = (with_hub(&dir, "pc", &hub), with_hub(&dir, "server", &hub));
+    install(&server, "todo");
+    configure(&server, "todo", json!({ "list": "工作", "token": "t1" }));
+    sync(&pc, &server);
+    fetched(&pc);
+    assert_eq!(seen(&pc, "todo"), on("1.0.0"));
+    follow(&pc, &server);
+    assert_eq!(
+        settings(&pc, "todo"),
+        json!({ "list": "工作", "token": "t1" })
+    );
+    settled(&pc);
+    // 卸了也跟着
+    server.native.plugins().remove("todo", false).unwrap();
+    server.replica.changed();
+    sync(&pc, &server);
+    assert!(found(&pc, "todo").is_none());
+}
+
+#[test]
+fn 不直接采用的服务器上装的_电脑上取来等人启用() {
     let dir = TempDir::new();
     let hub = Hub::new(&dir, "official");
     hub.shelve("todo", "1.0.0");
@@ -284,6 +309,7 @@ fn 服务器上装的_电脑上取来等人启用() {
     follow(&server, &pc);
     // 服务器登录不了电脑：这里反过来，电脑登录服务器
     let laptop = with_hub(&dir, "laptop", &hub);
+    wary(&laptop, &server);
     sync(&laptop, &server);
     assert!(found(&laptop, "todo").is_none());
     assert!(!homes::work(&laptop));
@@ -546,11 +572,10 @@ fn 头一次同步_两台装的版本不一样_用后装的() {
     // 别处的提交：内容没变，不用重新装
     hub.shelve("other", "1.0.0");
     install(&server, "todo");
+    // 后装的是服务器上的
     sync(&pc, &server);
-    // 能登录服务器的说了算：后装的是服务器上的，等人启用
-    let one = waiting(&pc, &key("todo"));
-    adopt(&pc, &one).unwrap();
-    enable(&pc, "todo");
+    follow(&pc, &server);
+    fetched(&pc);
     sync(&pc, &server);
     for shared in [&pc, &server] {
         assert_eq!(seen(shared, "todo"), on("1.1.0"));

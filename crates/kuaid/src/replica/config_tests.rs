@@ -2,8 +2,10 @@
 
 use fr_core::i18n::tr;
 use fr_core::ledger::{self, PRESET};
+use fr_core::look::Part;
 use fr_core::preset::{self, Preset};
 use fr_core::sync::{Pick, State};
+use serde_json::json;
 
 use super::*;
 
@@ -89,10 +91,36 @@ fn 电脑上加的预设_服务器上直接能用() {
     settled(&server);
 }
 
+/// 直接连过的，谁连谁都一样：那边改的这边直接用上。
 #[test]
-fn 服务器上自己改的_电脑上等人采用() {
+fn 服务器上自己改的_电脑上直接用上() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    edit(&pc, |list| {
+        list.push(preset("custom-1", "审查", "claude --a"))
+    });
+    sync(&pc, &server);
+    command(&server, "custom-1", "claude --b");
+    edit(&server, |list| list.push(preset("custom-2", "部署", "run")));
+    sync(&pc, &server);
+    assert_eq!(presets(&pc)["审查"], "claude --b");
+    assert_eq!(presets(&pc)["部署"], "run");
+    assert!(trusts(&pc, &server));
+    settled(&pc);
+    settled(&server);
+    edit(&server, |list| {
+        list.retain(|preset| preset.id != "custom-2")
+    });
+    sync(&pc, &server);
+    assert_eq!(presets(&pc).len(), 1);
+    settled(&pc);
+}
+
+#[test]
+fn 说了不直接采用的服务器_改的等人采用() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     edit(&pc, |list| {
         list.push(preset("custom-1", "审查", "claude --a"))
     });
@@ -146,6 +174,7 @@ fn 服务器上自己改的_电脑上等人采用() {
 fn 不采用新来的_各台都删() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     edit(&server, |list| {
         list.push(preset("custom-2", "部署", "evil"))
     });
@@ -159,9 +188,10 @@ fn 不采用新来的_各台都删() {
 }
 
 #[test]
-fn 说了直接采用的那台_改了就用上() {
+fn 改回直接采用的那台_改了就用上() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     edit(&server, |list| list.push(preset("custom-2", "部署", "run")));
     sync(&pc, &server);
     let ask = Trust {
@@ -186,6 +216,7 @@ fn 说了直接采用的那台_改了就用上() {
 fn 在服务器的窗口里亲手改的_电脑上直接用上() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     edit(&pc, |list| {
         list.push(preset("custom-1", "审查", "claude --a"))
     });
@@ -234,6 +265,7 @@ fn 经服务器转来的_认得出是哪台改的() {
     trust(&pc, &ask).unwrap();
     assert_eq!(presets(&pc)["审查"], "claude --a");
     // 服务器冒充笔记本改的不认
+    wary(&pc, &server);
     command(&server, "custom-1", "evil");
     sync(&pc, &server);
     assert_eq!(presets(&pc)["审查"], "claude --a");
@@ -259,6 +291,11 @@ fn trusting(of: &Shared, on: bool, code: &str) -> Trust {
         on,
         code: code.to_string(),
     }
+}
+
+/// `shared` 不直接采用 `of` 的更改。
+pub fn wary(shared: &Shared, of: &Shared) {
+    trust(shared, &trusting(of, false, "")).unwrap();
 }
 
 fn trusts(shared: &Shared, of: &Shared) -> bool {
@@ -298,7 +335,7 @@ fn 冒充别的主机的_设备码对不上() {
     let code = laptop.replica.status(&laptop).code;
     let why = trust(&pc, &trusting(&laptop, true, &code)).unwrap_err();
     assert_eq!(why.to_string(), tr("设备码不一致"));
-    assert!(!trusts(&pc, &laptop));
+    assert!(!sure(&pc, "custom-1") && presets(&pc).is_empty());
 
     // 笔记本自己也连上了：两台都说自己是它，不写设备码就不知道信哪个
     let twin = Server {
@@ -318,14 +355,14 @@ fn 冒充别的主机的_设备码对不上() {
     assert_eq!(kept["trusted"][id], public(&laptop));
 }
 
-/// 直接连过的不用核对设备码；它换了密钥，就不再直接采用，要重新点。
+/// 直接连过的不用核对设备码，换了密钥也认：连的还是那台。
 #[test]
-fn 直接连过的_不用设备码_换了密钥要重新点() {
+fn 直接连过的_不用设备码_换了密钥也认() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
     edit(&server, |list| list.push(preset("custom-2", "部署", "run")));
     sync(&pc, &server);
-    assert!(sure(&pc, "custom-2"));
+    assert!(trusts(&pc, &server));
     assert!(trust(&pc, &trusting(&server, true, "0000")).is_err());
     trust(&pc, &trusting(&server, true, "")).unwrap();
     assert!(trusts(&pc, &server));
@@ -335,10 +372,7 @@ fn 直接连过的_不用设备码_换了密钥要重新点() {
     let server = machine(&dir, "server");
     command(&server, "custom-2", "run 2");
     sync(&pc, &server);
-    assert!(!trusts(&pc, &server));
-    assert_eq!(presets(&pc)["部署"], "run");
-    waiting(&pc, &key("custom-2"));
-    trust(&pc, &trusting(&server, true, "")).unwrap();
+    assert!(trusts(&pc, &server));
     assert_eq!(presets(&pc)["部署"], "run 2");
     // 没连过、名单里也没有的
     let ask = Trust {
@@ -425,6 +459,7 @@ fn 从同步里去掉的主机_不再信它() {
 fn 换不上的一直在_不反复写盘() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     let default = |shared: &Shared, id: &str| {
         let op = Op::SetPresets {
             presets: shared.workspaces.get().presets,
@@ -485,9 +520,9 @@ fn 头一次开_一样的合成一条_不一样的各留各的() {
     assert_eq!(presets(&server)["部署"], "pc");
     let kept = server.workspaces.get().preset_default;
     assert!(ids(&server).contains(&kept), "{kept}");
-    // 服务器原来就有的，电脑上等人采用
-    assert!(!presets(&pc).contains_key("测试"));
-    waiting(&pc, &key("custom-8"));
+    // 服务器原来就有的，电脑上也有了
+    assert_eq!(presets(&pc)["测试"], "server");
+    assert_eq!(ids(&pc), ids(&server));
 }
 
 #[test]
@@ -619,4 +654,72 @@ fn 删了预设_用着它的任务留住运行环境() {
     let tasks = server.tasks.get().tasks;
     assert_eq!(tasks[0].runner, Some(runner));
     assert_eq!(tasks[1].runner, None);
+}
+
+fn set_look(shared: &Shared, part: Part, fields: serde_json::Value) {
+    let fields = serde_json::from_value(fields).unwrap();
+    let op = Op::SetLook { part, fields };
+    shared.workspaces.apply(&[op]).unwrap();
+}
+
+fn look(shared: &Shared, part: Part) -> serde_json::Value {
+    let store = shared.workspaces.get();
+    serde_json::to_value(store.look.get(part.id())).unwrap()
+}
+
+/// 界面设置一项一项地跟着；改回默认的（不写了）也跟着。头一次两台写得不一样的各用各的。
+#[test]
+fn 界面设置_一项一项地跟着() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    let laptop = machine(&dir, "laptop");
+    set_look(
+        &pc,
+        Part::Theme,
+        json!({ "theme": "dark", "ui_font_size": 15 }),
+    );
+    set_look(&pc, Part::Keys, json!({ "find": ["ctrl-f"] }));
+    sync(&pc, &server);
+    // 服务器上没有电脑版，只替着转达
+    assert_eq!(look(&server, Part::Theme), look(&pc, Part::Theme));
+    set_look(&laptop, Part::Theme, json!({ "tab_width": 8 }));
+    set_look(&laptop, Part::Keys, json!({ "find": ["f3"], "close": [] }));
+    sync(&laptop, &server);
+    sync(&pc, &server);
+    let both = json!({ "theme": "dark", "ui_font_size": 15, "tab_width": 8 });
+    for shared in [&pc, &server, &laptop] {
+        assert_eq!(look(shared, Part::Theme), both);
+    }
+    assert_eq!(look(&pc, Part::Keys), json!({ "find": ["ctrl-f"] }));
+    assert_eq!(look(&laptop, Part::Keys)["find"], json!(["f3"]));
+
+    // 两台各改一项，都留着；改回默认的也过去
+    set_look(
+        &pc,
+        Part::Theme,
+        json!({ "ui_font_size": 15, "tab_width": 8 }),
+    );
+    set_look(
+        &laptop,
+        Part::Theme,
+        json!({ "theme": "dark", "ui_font_size": 15, "tab_width": 2 }),
+    );
+    for _ in 0..2 {
+        sync(&pc, &server);
+        sync(&laptop, &server);
+    }
+    let both = json!({ "ui_font_size": 15, "tab_width": 2 });
+    for shared in [&pc, &server, &laptop] {
+        assert_eq!(look(shared, Part::Theme), both);
+    }
+
+    // 不参与的那台改用各台的
+    let keys = ledger::key(ledger::LOOK, Part::Keys.id());
+    let pick = Pick {
+        key: keys.clone(),
+        ..Default::default()
+    };
+    join(&laptop, &pick).unwrap();
+    assert_eq!(look(&laptop, Part::Keys), look(&pc, Part::Keys));
+    settled(&laptop);
 }

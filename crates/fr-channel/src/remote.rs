@@ -1657,6 +1657,16 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 同步的一条、一台主机怎么办（`sync.retry`、`sync.join`、`sync.trust`、`sync.forget`）。
+    pub fn sync_act(
+        &self,
+        method: &'static str,
+        params: serde_json::Value,
+    ) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(method, params, Vec::new());
+        async move { call.await.map(drop) }.boxed()
+    }
+
     /// 导入：这台上存着会话的程序，各有几台。
     pub fn ssh_import_scan(&self) -> BoxFuture<'static, Result<fr_core::protocol::ImportScan>> {
         let call = self.call(m::SSH_IMPORT_SCAN, json!({}), Vec::new());

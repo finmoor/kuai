@@ -8,6 +8,7 @@ use fr_channel::Connection;
 use fr_core::forge::{Board, Kind, SetAsk};
 use fr_core::hosting;
 use fr_core::i18n::tr;
+use fr_core::ledger;
 use fr_core::library::{ListAsk, Listed, Listing};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
@@ -384,12 +385,15 @@ impl SiteForm {
 
     fn ask_remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (this, host) = (cx.entity().downgrade(), self.host.clone());
+        let body = tf!(
+            "将删除 {host} 的设置和令牌，此操作无法撤销。",
+            host = host.as_str()
+        );
+        let key = ledger::key(ledger::FORGE, &host);
+        let body = crate::sync::with_also(&self.app, &self.key, &key, body, cx);
         ui::confirm_in(
             tr("删除托管平台？").to_string(),
-            tf!(
-                "将删除 {host} 的设置和令牌，此操作无法撤销。",
-                host = host.as_str()
-            ),
+            body,
             tr("删除"),
             true,
             window,

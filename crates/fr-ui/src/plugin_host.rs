@@ -9,6 +9,7 @@ use std::rc::Rc;
 use crate::app_state::AppState;
 use crate::{leave, ui};
 use fr_core::i18n::{tr, tr_key};
+use fr_core::ledger;
 use fr_core::plugins::{
     Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Using, View, method,
 };
@@ -489,7 +490,11 @@ impl HostPlugins {
         let Some(confirm) = self.row(name).and_then(|row| row.remove.clone()) else {
             return;
         };
-        let (name, confirm): (String, Remove) = (name.to_string(), confirm);
+        let (name, mut confirm): (String, Remove) = (name.to_string(), confirm);
+        if self.row(&name).is_some_and(|row| row.travels) {
+            let key = ledger::key(ledger::PLUGIN, &name);
+            confirm.body = crate::sync::with_also(&self.app, &self.key, &key, confirm.body, cx);
+        }
         let page = cx.entity().downgrade();
         let data = Rc::new(std::cell::Cell::new(false));
         // 断开哪些：问到了写在前面

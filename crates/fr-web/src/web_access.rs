@@ -40,7 +40,7 @@ pub struct WebView {
 /// Unix 秒按 `offset`（分钟，东为正）写成那里的年月日。
 fn date_text(secs: u64, offset: i32) -> String {
     let days = (secs as i64 + i64::from(offset) * 60).div_euclid(86_400);
-    let (year, month, day) = crate::sync::civil(days);
+    let (year, month, day) = fr_front::sync::civil(days);
     format!("{year:04}-{month:02}-{day:02}")
 }
 

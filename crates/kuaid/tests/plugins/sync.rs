@@ -55,7 +55,7 @@ impl Home {
 }
 
 #[test]
-fn 插件_预设_通知跟着过去_服务器上改的要采用() {
+fn 插件_预设_通知跟着过去_服务器上改的也用上() {
     let (Some(mut pc), Some(mut server), Some(mut laptop)) =
         (Home::new(), Home::new(), Home::new())
     else {
@@ -96,27 +96,32 @@ fn 插件_预设_通知跟着过去_服务器上改的要采用() {
         Some(())
     });
 
-    // 服务器上自己装的、改的：电脑上等人采用
+    // 服务器上自己装的、改的：电脑上直接用上
     server.kuai(&["plugin", "add", "ntfy", "-q"]);
     server.kuai(&["plugin", "enable", "ntfy", "--yes"]);
+    server.kuai(&["preset", "set", "审查", "--command", "echo 0"]);
+    pc.sees("服务器上装的", || {
+        (plugin(&pc, "ntfy")?.1 == "enabled").then_some(())
+    });
+    pc.sees("服务器上改的", || {
+        (preset(&pc, "审查").as_deref() == Some("echo 0")).then_some(())
+    });
+
+    // 说了不直接采用的：等人采用
+    pc.kuai(&["sync", "untrust", "server"]);
     server.kuai(&["preset", "set", "审查", "--command", "echo 2"]);
-    pc.sees("等着采用的插件", || pending(&pc, "plg:ntfy"));
-    let listed = pc.kuai(&["sync", "pending"]);
     let edited = pc.sees("等着采用的预设", || {
         let listed = pc.json(&["sync", "pending"]);
         let mut all = listed["items"].as_array().unwrap().iter();
         let one = all.find(|one| one["name"] == "审查")?;
         Some(one["key"].as_str().unwrap().to_string())
     });
-    assert!(listed.contains("ntfy"), "{listed}");
-    assert_eq!(plugin(&pc, "ntfy"), None);
-    assert_eq!(preset(&pc, "审查").as_deref(), Some("echo 1"));
+    assert_eq!(preset(&pc, "审查").as_deref(), Some("echo 0"));
     // 不带 --yes 的写明会怎样，不动
     let err = pc.fails(&["sync", "adopt", &edited]);
     assert!(err.contains("echo 2"), "{err}");
-    pc.kuai(&["sync", "adopt", &edited, "plg:ntfy", "--yes"]);
+    pc.kuai(&["sync", "adopt", &edited, "--yes"]);
     assert_eq!(preset(&pc, "审查").as_deref(), Some("echo 2"));
-    assert_eq!(plugin(&pc, "ntfy").unwrap().1, "enabled");
     pc.sees("都处理完", || {
         let listed = pc.json(&["sync", "pending"]);
         listed["items"].as_array().unwrap().is_empty().then_some(())

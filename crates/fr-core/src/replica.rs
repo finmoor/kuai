@@ -228,13 +228,12 @@ pub struct Teller<'a> {
 fn merge_switches(
     mine: &mut BTreeMap<String, Switch>,
     theirs: &BTreeMap<String, Switch>,
-    starts: impl Fn(&str) -> bool,
     (login, limit): (bool, u64),
 ) {
     for (class, switch) in theirs {
         let kept = mine.get(class);
         let newer = kept.is_none_or(|kept| switch.at > kept.at);
-        let on = kept.map_or_else(|| starts(class), |kept| !kept.off);
+        let on = kept.is_none_or(|kept| !kept.off);
         if newer && switch.at.at <= limit && (login || switch.off || on) {
             mine.insert(class.clone(), switch.clone());
         }
@@ -288,7 +287,7 @@ impl Replica {
 
     /// `class` 类的总开关。
     pub fn class_on(&self, class: Class) -> bool {
-        (self.classes.get(class.id())).map_or(class.starts_on(), |switch| !switch.off)
+        (self.classes.get(class.id())).is_none_or(|switch| !switch.off)
     }
 
     /// `class` 类在 `machine` 上开着：总开关开着，单独这台的没关。
@@ -364,12 +363,7 @@ impl Replica {
             if (member.gone.as_ref()).is_some_and(|gone| gone.at <= limit) {
                 mine.gone = member.gone.clone().max(mine.gone.take());
             }
-            merge_switches(
-                &mut mine.switches,
-                &member.switches,
-                |_| true,
-                (from.login, limit),
-            );
+            merge_switches(&mut mine.switches, &member.switches, (from.login, limit));
         }
         // 去掉了的又来了：还在用
         if let Some(mine) = self.members.get_mut(from.machine)
@@ -377,13 +371,7 @@ impl Replica {
         {
             mine.at = mine.at.max(gone.at + 1);
         }
-        let starts = |class: &str| Class::find(class).is_some_and(Class::starts_on);
-        merge_switches(
-            &mut self.classes,
-            &theirs.classes,
-            starts,
-            (from.login, limit),
-        );
+        merge_switches(&mut self.classes, &theirs.classes, (from.login, limit));
         let members = theirs.members.values();
         let switches = (members.clone().map(|member| &member.switches)).chain([&theirs.classes]);
         let seen = (switches.flat_map(|switches| switches.values()))

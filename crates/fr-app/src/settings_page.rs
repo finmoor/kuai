@@ -8,6 +8,7 @@
 //! 开机自启不存在设置文件里，直接读写注册表（见 `autostart.rs`）。
 
 use fr_core::i18n::{Language, tr};
+use fr_core::ledger::Class;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::palette::PALETTES;
@@ -94,9 +95,16 @@ impl SettingsPage {
         cx.notify();
     }
 
+    /// 页头的「已同步」：外观、终端、快捷键各台电脑一致，存在本机。
+    fn synced(&self) -> impl Fn(&mut App) -> Option<AnyElement> + 'static {
+        let app = self.app.clone();
+        move |cx| fr_ui::sync::pill(&app, fr_ui::machines::LOCAL, Class::Look, cx)
+    }
+
     /// 快捷键：上面键盘图、下面分组列出，整页由 [`crate::keys_page::KeysPage`] 画。
     fn shortcuts(&self, keys: Entity<crate::keys_page::KeysPage>) -> SettingPage {
         SettingPage::new(tr("快捷键"), IconName::Keyboard)
+            .aside(self.synced())
             .wide()
             .fill()
             .description(tr(
@@ -731,6 +739,7 @@ impl SettingsPage {
             .description(tr("仅对新终端生效。远程主机上的仓库使用其登录 shell。"))
         };
         SettingPage::new(tr("终端"), IconName::SquareTerminal)
+            .aside(self.synced())
             .description(tr("改动立即作用于所有已打开的终端。"))
             .group(
                 SettingGroup::new()
@@ -1011,6 +1020,7 @@ impl SettingsPage {
             )
         };
         SettingPage::new(tr("外观"), IconName::Palette)
+            .aside(self.synced())
             .group(
                 SettingGroup::new()
                     .title(tr("主题"))

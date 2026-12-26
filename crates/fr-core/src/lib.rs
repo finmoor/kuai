@@ -38,6 +38,7 @@ pub mod ledger;
 pub mod library;
 pub mod link_rule;
 pub mod log;
+pub mod look;
 pub mod md_link;
 pub mod mentions;
 pub mod moment;

@@ -67,10 +67,10 @@ pub struct Status {
     /// 各类最近的更改，键是 [`Class::id`]；「远程」页的从名单里看
     #[serde(default)]
     pub changes: BTreeMap<String, Vec<Change>>,
-    /// 它们改的直接用：能登录这台的
+    /// 它们改的直接用：和这台直接连过的
     #[serde(default)]
     pub logins: BTreeSet<String>,
-    /// 用户说了直接采用的
+    /// 核对过设备码的
     #[serde(default)]
     pub trusted: BTreeSet<String>,
 }
@@ -128,7 +128,7 @@ pub struct Item {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// 别处改的，等人采用
+    /// 别处改的，还没核对过那台的设备码
     #[default]
     Pending,
     /// 要换上，还没换好（插件在下载、下载不成）

@@ -42,6 +42,7 @@ mod secrets;
 mod seen;
 mod shots;
 mod starts;
+mod sync;
 mod tasks;
 mod unwritable;
 mod writer;

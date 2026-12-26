@@ -22,6 +22,7 @@ mod prompt;
 mod session_new;
 mod settings_page;
 mod skill;
+mod sync_page;
 mod term_overview;
 #[cfg(test)]
 mod testkit;
@@ -241,6 +242,7 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
                 hooks::HostPage::Programs => {
                     ws.open_host_section(manager::Section::Programs, window, cx)
                 }
+                hooks::HostPage::Sync => ws.open_host_section(manager::Section::Sync, window, cx),
             })
         },
         go_to_workspace: workspace::go_to_workspace,

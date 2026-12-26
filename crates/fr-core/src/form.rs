@@ -178,6 +178,8 @@ pub struct Cell {
     pub source: bool,
     /// 能写几行
     pub multiline: bool,
+    /// 各台分别填写的（[`Field::local`]）：开着同步的，名字后面写「仅此主机」
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -242,6 +244,7 @@ pub fn cells(fields: &[Field], values: &Values, set: &[String]) -> Vec<Cell> {
                 advanced: field.advanced,
                 source: field.source,
                 multiline: field.multiline,
+                local: field.local,
             }
         })
         .collect()

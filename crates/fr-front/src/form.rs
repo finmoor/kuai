@@ -43,6 +43,8 @@ pub struct FormCell {
     pub source: bool,
     /// 能写几行
     pub multiline: bool,
+    /// 各台分别填写的：开着同步的，名字后面写「仅此主机」
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
@@ -91,6 +93,7 @@ impl From<Cell> for FormCell {
             advanced: cell.advanced,
             source: cell.source,
             multiline: cell.multiline,
+            local: cell.local,
         }
     }
 }

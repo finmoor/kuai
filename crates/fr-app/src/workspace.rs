@@ -451,6 +451,7 @@ impl Workspace {
                 }
                 ManagerEvent::HostKept(id) => this.set_host(id.clone(), window, cx),
                 ManagerEvent::AddClosed => this.close_admin(window, cx),
+                ManagerEvent::AddHost => this.add_host(window, cx),
                 ManagerEvent::Terminals(entry) => this.show_terminals_of(entry, window, cx),
                 ManagerEvent::RunInTerminal(entry, start) => {
                     this.new_terminal_for(entry.clone(), start.clone(), window, cx)

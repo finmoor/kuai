@@ -8,6 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fr_core::i18n::{tr, trc};
+use fr_core::ledger::Class;
 use fr_core::protocol::CAP_WORKTREE;
 use fr_core::tf;
 use fr_front::servers::{self, ServerGroup};
@@ -46,6 +47,8 @@ pub enum ManagerEvent {
     HostKept(String),
     /// 添加主机页关了（不加了，或者加好了在别的窗口看）：回到来的那一页
     AddClosed,
+    /// 打开添加主机页
+    AddHost,
     /// 到会话页看这个仓库的终端（点了仓库那一行的终端个数）
     Terminals(RepoEntry),
     /// 在这个仓库里新开一个终端，运行选的这个（None 是只开 shell），到会话页显示
@@ -97,6 +100,8 @@ pub struct ManagerView {
     notify: Option<Entity<crate::notify_page::NotifyPage>>,
     /// 「托管平台」那一页（哪台主机的）
     forges: Option<Entity<crate::forges_page::ForgesPage>>,
+    /// 「同步」那一页（哪台主机的）
+    sync: Option<(Entity<crate::sync_page::SyncPage>, Subscription)>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
@@ -128,6 +133,8 @@ pub enum Section {
     Notify,
     /// 各主机名是哪种托管平台（见 `forges_page.rs`）
     Forges,
+    /// 和别的主机同步哪几类（见 `sync_page.rs`）
+    Sync,
     /// 常驻进程内置的网页访问（见 `web_page.rs`）
     Web,
     Conn,
@@ -232,6 +239,7 @@ impl ManagerView {
             scroll: ScrollHandle::new(),
             notify: None,
             forges: None,
+            sync: None,
             web: None,
             _subscriptions: subscriptions,
         }
@@ -802,6 +810,26 @@ impl ManagerView {
         cx.observe(&page, |_, _, cx| cx.notify()).detach();
         self.forges = Some(page.clone());
         Some(page)
+    }
+
+    /// 「同步」那一页：换了主机重新建。
+    fn sync_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::sync_page::SyncPage> {
+        use crate::sync_page::{AddHost, SyncPage};
+        let kept = self.sync.as_ref().map(|(page, _)| page);
+        if let Some(page) = kept.filter(|page| page.read(cx).key() == key) {
+            return page.clone();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| SyncPage::new(app, key, cx));
+        let added = cx.subscribe(&page, |_, _, _: &AddHost, cx| {
+            cx.emit(ManagerEvent::AddHost)
+        });
+        self.sync = Some((page.clone(), added));
+        page
     }
 
     /// 「通知」那一页：换了主机重新建。
@@ -1492,6 +1520,8 @@ impl ManagerView {
         let web = (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_WEB));
         let notify =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
+        let syncs =
+            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_SYNC));
         let forges = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_FORGES))
             .then(|| {
@@ -1568,6 +1598,11 @@ impl ManagerView {
                     count.filter(|n| *n > 0),
                 )
                 .into_any_element(),
+            );
+        }
+        if syncs {
+            rows.push(
+                item(Section::Sync, IconName::RefreshCw, tr("同步"), None).into_any_element(),
             );
         }
         if !local {
@@ -2637,6 +2672,7 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("托管平台"), cx),
             },
+            Section::Sync => self.sync_page(host, cx).into_any_element(),
             Section::Conn => {
                 // 表单在左（和添加主机页是同一张），状态在右；窄了状态排到下面
                 let form = self.conn_form(host, cx);
@@ -2671,7 +2707,9 @@ impl ManagerView {
             }
             Section::Presets => {
                 let note = fr_ui::presets::host_note(&self.app, host, cx);
-                let head = lay::page_head(tr("预设"), note, none(), cx);
+                let sync = fr_ui::sync::pill(&self.app, host, Class::Presets, cx);
+                let buttons = h_flex().flex_none().children(sync);
+                let head = lay::page_head(tr("预设"), note, buttons, cx);
                 let presets = fr_ui::presets::host_section(&self.app, host, cx);
                 let loaded = self.app.read(cx).machine(host).is_some();
                 let skill = loaded.then(|| self.skill_card(host, cx)).flatten();

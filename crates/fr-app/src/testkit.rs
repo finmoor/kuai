@@ -36,8 +36,35 @@ pub struct Ui {
     kuaid: PathBuf,
     /// [`Self::isolate_shell`] 改掉的 `HOME` 原来的值，丢弃时放回
     restore: Vec<(&'static str, Option<OsString>)>,
-    /// [`Self::inside`] 里面那台的主目录
-    inside: Option<PathBuf>,
+    /// 别的主机（[`Self::inside`]、[`Self::server`]）的主目录：测完让那里的常驻进程退出
+    others: Vec<PathBuf>,
+}
+
+/// 另一台主机，见 [`Ui::server`]。
+pub struct Server {
+    dir: PathBuf,
+    kuaid: PathBuf,
+}
+
+impl Server {
+    /// 在它上面跑一条 `kuai` 命令，返回标准输出；失败 panic。
+    pub fn kuai(&self, args: &[&str]) -> String {
+        run_kuai(&self.kuaid, &self.dir, args)
+    }
+}
+
+fn run_kuai(kuaid: &Path, home: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new(kuaid)
+        .args(args)
+        .env("FR_KUAID_HOME", home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "kuai {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 /// 现在的 `PATH`，AI 程序找到的是 `dir` 里什么也不做的：连上主机就要问额度、模型，不能每条测试都起一遍
@@ -110,7 +137,7 @@ impl Ui {
             dir,
             kuaid,
             restore: Vec::new(),
-            inside: None,
+            others: Vec::new(),
         }
     }
 
@@ -185,8 +212,13 @@ impl Ui {
             // SAFETY: 同 `Ui::new`
             unsafe { std::env::set_var(key, path) };
         }
-        self.inside = Some(home);
-        let exe = (self.dir.join("docker")).with_extension(std::env::consts::EXE_EXTENSION);
+        self.others.push(home);
+        self.stand_in("docker")
+    }
+
+    /// 叫 `name` 的替身程序，回它的路径。
+    fn stand_in(&self, name: &str) -> PathBuf {
+        let exe = (self.dir.join(name)).with_extension(std::env::consts::EXE_EXTENSION);
         if std::fs::hard_link(&self.kuaid, &exe).is_err() {
             std::fs::copy(&self.kuaid, &exe).unwrap();
         }
@@ -195,19 +227,32 @@ impl Ui {
         exe
     }
 
+    /// 另一台主机，登录写 `ops@server`：另一个主目录的常驻进程，经替身的 `ssh` 接过去（见 kuaid 的
+    /// `native::fake`）。在 [`Self::workspace`] 之前调（常驻进程带着环境变量启动）。
+    pub fn server(&mut self) -> Server {
+        let dir = self.dir.join("server");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ssh = self.stand_in("ssh");
+        let line = format!("ops@server={}", dir.display());
+        std::fs::write(ssh.with_extension("daemons"), line).unwrap();
+        for (key, path) in [("FR_TEST_SSH", &ssh), ("FR_TEST_KUAID", &self.kuaid)] {
+            self.restore.push((key, std::env::var_os(key)));
+            // SAFETY: 同 `Ui::new`
+            unsafe { std::env::set_var(key, path) };
+        }
+        self.others.push(dir.clone());
+        let server = Server {
+            dir,
+            kuaid: self.kuaid.clone(),
+        };
+        // 常驻进程起来
+        server.kuai(&["host", "list"]);
+        server
+    }
+
     /// 用测试的 kuaid 跑一条 `kuai` 命令（连的是测试的常驻进程），返回标准输出；失败 panic。
     pub fn kuai(&self, args: &[&str]) -> String {
-        let out = std::process::Command::new(&self.kuaid)
-            .args(args)
-            .env("FR_KUAID_HOME", self.dir.join("kuaid-home"))
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "kuai {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).into_owned()
+        run_kuai(&self.kuaid, &self.dir.join("kuaid-home"), args)
     }
 
     /// 测试用的设置：中文界面（按文案找元素时不随系统变），不检查更新、不自动获取。
@@ -363,8 +408,7 @@ impl Drop for Ui {
                 }
             }
         }
-        for home in [Some(self.dir.join("kuaid-home")), self.inside.take()] {
-            let Some(home) = home else { continue };
+        for home in std::iter::once(self.dir.join("kuaid-home")).chain(self.others.drain(..)) {
             let _ = std::process::Command::new(&self.kuaid)
                 .arg("--stop")
                 .env("FR_KUAID_HOME", &home)

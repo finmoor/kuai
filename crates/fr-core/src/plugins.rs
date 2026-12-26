@@ -850,6 +850,14 @@ impl Plugin {
         }
     }
 
+    /// 和别的主机一起装、一起卸：确认过的，从插件源、git 地址装的。目录里的、别处复制来的各管各的。
+    pub fn travels(&self) -> bool {
+        let git = ["http://", "https://", "ssh://", "git://", "git@"];
+        let known = self.store || self.official || git.iter().any(|at| self.source.starts_with(at));
+        let own = self.builtin || self.dev || !self.from.is_empty();
+        known && !own && self.state != State::Unconfirmed
+    }
+
     /// 给人看的两栏：做哪家程序、提供什么。不做哪家程序的，前一栏写它带来的那一种（几种都有写「扩展」），
     /// 后一栏是各个名字。
     pub fn shown(&self) -> (String, String) {
@@ -1254,6 +1262,8 @@ pub struct PluginRow {
     pub newer: String,
     /// 能装到其他主机（另装的、读得了的）
     pub copy: bool,
+    /// 开着同步的，别的主机跟着装、跟着卸（[`Plugin::travels`]）
+    pub travels: bool,
     /// 启用后一直跑着的：名称后面的小牌「常驻」；不是的是空的
     pub resident: String,
     /// 「设置」对话框；没有设置的没有这个按钮
@@ -1577,6 +1587,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
             None => String::new(),
         },
         copy: !plugin.builtin && plugin.state != State::Broken,
+        travels: plugin.travels(),
         resident: match plugin.resident {
             true => tr("常驻").to_string(),
             false => String::new(),

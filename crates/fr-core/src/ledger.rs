@@ -1,4 +1,4 @@
-//! 几台主机之间保持一致的配置：插件、预设、通知、托管平台。它们各存在自己的地方，这里是共用的一本账。
+//! 几台主机之间保持一致的配置：插件、预设、通知、托管平台、界面。它们各存在自己的地方，这里是共用的一本账。
 //! 设计见私有文档库 `design/sync/`。SSH 的数据直接在名单里合并（[`crate::replica`]），不进这里。
 //!
 //! 账上（[`Ledger::rows`]）是各台商量好的样子，这台在用的平时和它一样。
@@ -43,15 +43,18 @@ pub enum Class {
     Presets,
     Notify,
     Forges,
+    /// 电脑版的外观、终端、快捷键
+    Look,
 }
 
 impl Class {
-    pub const ALL: [Class; 5] = [
+    pub const ALL: [Class; 6] = [
         Class::Ssh,
         Class::Plugins,
         Class::Presets,
         Class::Notify,
         Class::Forges,
+        Class::Look,
     ];
 
     /// 命令行、接口里的写法。
@@ -62,12 +65,8 @@ impl Class {
             Class::Presets => "presets",
             Class::Notify => "notify",
             Class::Forges => "forges",
+            Class::Look => "look",
         }
-    }
-
-    /// 没拨过总开关时开不开。SSH 以外的几类还没有界面（「同步」页），发布版里先关着，`kuai sync on` 能打开。
-    pub fn starts_on(self) -> bool {
-        self == Class::Ssh || cfg!(debug_assertions)
     }
 
     pub fn find(id: &str) -> Option<Class> {
@@ -87,6 +86,8 @@ pub const DEFAULT: &str = "def";
 pub const CHANNEL: &str = "not";
 /// 托管平台，编号是主机名。
 pub const FORGE: &str = "frg";
+/// 界面设置，编号是 [`crate::look::Part::id`]。
+pub const LOOK: &str = "ui";
 
 /// 插件的那组字段：从哪来、哪一次提交。
 pub const CODE: &str = "code";
@@ -106,7 +107,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 7] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -150,6 +151,11 @@ const KINDS: [Kind; 6] = [
         class: Class::Forges,
         groups: &[("to", &["forge", "set.*", "hid.*"])],
     },
+    Kind {
+        id: LOOK,
+        class: Class::Look,
+        groups: &[],
+    },
 ];
 
 impl Kind {
@@ -158,6 +164,7 @@ impl Kind {
         let (id, rest) = key.split_once(':')?;
         let known = match id {
             DEFAULT => rest == "default",
+            LOOK => crate::look::Part::find(rest).is_some(),
             _ => !rest.is_empty(),
         };
         KINDS.iter().find(|kind| known && kind.id == id)
@@ -523,6 +530,9 @@ fn merge_row(kind: &Kind, mine: &mut Row, theirs: &Row) {
 
 /// 原来就有的同一条，两台是不是各写了各的（取后改的会盖掉一台的）。一台没填的、同一个插件的两个版本不算。
 fn clash(kind: &Kind, a: &Fields, b: &Fields) -> bool {
+    if kind.id == LOOK {
+        return (a.iter()).any(|(name, value)| b.get(name).is_some_and(|other| other != value));
+    }
     if kind.groups.is_empty() {
         return a != b;
     }
@@ -573,7 +583,7 @@ pub fn newest(mut all: Vec<Change>) -> Vec<Change> {
 /// 界面上叫什么：`name` 是账上记的（[`name_of`]）。默认预设没有名字，插件源是它的地址。
 pub fn called(key: &str, name: &str) -> String {
     match key.split_once(':') {
-        Some((PLUGIN | FORGE, id)) => id.to_string(),
+        Some((PLUGIN | FORGE | LOOK, id)) => id.to_string(),
         Some((DEFAULT, _)) => String::new(),
         Some((_, id)) if name.is_empty() => id.to_string(),
         _ => name.to_string(),
@@ -648,6 +658,18 @@ impl Ledger {
             },
             seals: BTreeMap::new(),
         };
+        // 界面设置各台本来就都有，没写的是还没改过，不是删了：别处写了的留着别处的
+        if kind.id == LOOK {
+            let stamps = row.fields.keys().map(|name| (name.clone(), at.clone()));
+            row.meta = Meta {
+                fields: stamps.collect(),
+                born: Some(at.clone()),
+                base: Stamp {
+                    at: 0,
+                    by: at.by.clone(),
+                },
+            };
+        }
         for group in kind.names() {
             // 没填的不算改动：别处填了的留着别处的
             if !kind.part(group, &row.fields).is_empty() {

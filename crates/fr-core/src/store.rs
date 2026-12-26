@@ -110,6 +110,9 @@ pub struct Store {
     /// AI 会话闲置多少分钟后休眠；0 是默认的 [`SLEEP_AFTER`]（见 [`Store::sleep_minutes`]）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sleep_after: u32,
+    /// 这台电脑上 Kuai 的界面设置，按 [`crate::look::Part::id`]：电脑版改了就写过来，在各台之间同步
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub look: BTreeMap<String, crate::ledger::Fields>,
     /// 各仓库的工作树设置，按仓库路径；没设的用默认（见 [`Store::worktree_of`]）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub worktrees: BTreeMap<String, WorktreeSetup>,
@@ -762,6 +765,12 @@ pub enum Op {
         #[serde(default)]
         default: String,
     },
+    /// 换掉 [`Store::look`] 的一部分；`fields` 只写和默认不一样的
+    SetLook {
+        part: crate::look::Part,
+        #[serde(default)]
+        fields: crate::ledger::Fields,
+    },
     /// 加一台远程页的主机，或者按 id 换掉它的设置
     PutHost {
         host: Host,
@@ -1137,6 +1146,9 @@ impl Store {
                 self.presets = crate::preset::stored("", &list, before);
                 self.preset_default = default.clone();
             }
+            Op::SetLook { part, fields } => {
+                self.look.insert(part.id().to_string(), fields.clone());
+            }
             Op::PutHost { host } => {
                 if host.id.trim().is_empty() {
                     bail!(tr("主机 ID 为空"));
@@ -1237,17 +1249,17 @@ impl Store {
             }
             Op::SetSync { class, machine, on } => {
                 let replica = &mut self.replica;
-                let (switches, start) = match machine.trim() {
-                    "" => (&mut replica.classes, class.starts_on()),
+                let switches = match machine.trim() {
+                    "" => &mut replica.classes,
                     machine => {
                         let member = replica.members.entry(machine.into()).or_default();
-                        (&mut member.switches, true)
+                        &mut member.switches
                     }
                 };
                 match switches.get_mut(class.id()) {
                     Some(switch) => switch.off = !*on,
                     // 本来就是这样
-                    None if *on == start => {}
+                    None if *on => {}
                     None => {
                         let switch = crate::replica::Switch {
                             off: !*on,

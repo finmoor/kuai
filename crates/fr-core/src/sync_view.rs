@@ -4,7 +4,8 @@
 use serde::Serialize;
 
 use crate::i18n::tr;
-use crate::ledger::{self, CHANNEL, Class, DEFAULT, FORGE, Fields, PLUGIN, PRESET, SOURCE};
+use crate::ledger::{self, CHANNEL, Class, DEFAULT, FORGE, Fields, LOOK, PLUGIN, PRESET, SOURCE};
+use crate::look::Part;
 use crate::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET};
 use crate::store::Store;
 use crate::sync::{Change as Raw, Did, Item, State, Status};
@@ -18,6 +19,7 @@ pub fn title(class: Class) -> &'static str {
         Class::Presets => tr("预设"),
         Class::Notify => tr("通知"),
         Class::Forges => tr("托管平台"),
+        Class::Look => tr("界面"),
     }
 }
 
@@ -37,13 +39,26 @@ pub struct SyncRow {
     pub off: bool,
     /// 它的 Kuai 版本不一样，同步不了
     pub old: bool,
+    /// 上次没同步成的原因
+    pub why: String,
+    /// 这一类里它改的有几项还没用上：要先核对它的设备码（没直接连过）
+    pub check: usize,
 }
 
 /// 参与同步的各台：连着的那台在前，别的按名称。名单里有、还没同步过的也列上。
 pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
     let replica = &store.replica;
-    let old = |machine: &str| {
-        (status.peers.iter()).any(|peer| peer.old && peer.machine == machine && !machine.is_empty())
+    let peer = |machine: &str| {
+        let mut peers = status.peers.iter().filter(|_| !machine.is_empty());
+        peers.find(|peer| peer.machine == machine)
+    };
+    let old = |machine: &str| peer(machine).is_some_and(|peer| peer.old);
+    let why = |machine: &str| peer(machine).and_then(|peer| peer.error.clone());
+    let check = |machine: &str| {
+        let theirs = |item: &&Item| item.state == State::Pending && item.at.by == machine;
+        let mine = status.items.iter().filter(theirs);
+        mine.filter(|item| class_of(&item.key) == Some(class))
+            .count()
     };
     let here = status.digests.get(class.id());
     let mut rows: Vec<SyncRow> = (replica.members.iter())
@@ -56,6 +71,8 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
             at: member.at,
             off: !replica.on(class, machine),
             old: old(machine),
+            why: why(machine).unwrap_or_default(),
+            check: check(machine),
         })
         .collect();
     for peer in &status.peers {
@@ -73,6 +90,8 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
             at: 0,
             off: !replica.class_on(class),
             old: peer.old,
+            why: peer.error.clone().unwrap_or_default(),
+            check: 0,
         });
     }
     if !rows.iter().any(|row| row.me) {
@@ -84,10 +103,16 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
             at: 0,
             off: !replica.class_on(class),
             old: false,
+            why: String::new(),
+            check: 0,
         });
     }
     rows.sort_by_key(|row| (!row.me, row.name.to_lowercase()));
     rows
+}
+
+fn class_of(key: &str) -> Option<Class> {
+    ledger::Kind::of(key).map(|kind| kind.class)
 }
 
 /// 顶上按钮的字：这台关着的是「未开启同步」；「已同步」（有一台开着的和这台一样，或者没有别的开着的）或
@@ -138,6 +163,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
         }
         Class::Notify => vec![Some(tf!("{n} 个通知渠道", n = count(CHANNEL))), tokens],
         Class::Forges => vec![Some(tf!("{n} 个网址", n = count(FORGE))), tokens],
+        Class::Look => vec![Some(tr("外观、终端、快捷键").to_string())],
     };
     all.into_iter().flatten().collect()
 }
@@ -149,6 +175,7 @@ pub fn sub(row: &SyncRow, when: impl Fn(u64) -> String) -> String {
         (true, ..) => tr("本机").to_string(),
         (_, true, ..) => tr("已关闭").to_string(),
         _ if row.old => tr("需要更新 Kuai").to_string(),
+        _ if row.check > 0 => tf!("{n} 项更改待核对设备码", n = row.check),
         (_, _, true, at) => tf!("已同步 · {time}", time = when(at)),
         (_, _, false, 0) => tr("未连接").to_string(),
         (_, _, false, at) => tf!("未连接 · 上次同步 {time}", time = when(at)),
@@ -176,6 +203,110 @@ pub fn host_name(store: &Store, status: &Status, machine: &str) -> String {
     }
 }
 
+/// 能对一条不一样的做什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    /// 正在做，等着
+    Wait,
+    /// 没换上：重试
+    Retry,
+    /// 这台用着自己的：换成各台的，或者各台换成这台的
+    Join,
+}
+
+/// `class` 类里和各台不一样的一条，写在「同步」页、各页的列表里。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Odd {
+    pub key: String,
+    pub name: String,
+    pub text: String,
+    pub act: Act,
+}
+
+/// 和各台不一样的几条。等着核对设备码的写在那台主机上（[`SyncRow::check`]），不在这里。
+pub fn odds(
+    store: &Store,
+    status: &Status,
+    class: Class,
+    when: impl Fn(u64) -> String,
+) -> Vec<Odd> {
+    (status.items.iter())
+        .filter(|item| class_of(&item.key) == Some(class))
+        .filter_map(|item| {
+            let act = match item.state {
+                State::Pending => return None,
+                State::Working if item.error.is_empty() => Act::Wait,
+                State::Working => Act::Retry,
+                State::Alone => Act::Join,
+            };
+            Some(Odd {
+                key: item.key.clone(),
+                name: called(status, item),
+                text: told(store, status, item, &when),
+                act,
+            })
+        })
+        .collect()
+}
+
+/// 和这台一起同步 `class` 类的别的主机叫什么；这台关着的一台也没有。
+pub fn partners(store: &Store, status: &Status, class: Class) -> Vec<String> {
+    let rows = rows(store, status, class);
+    if rows.iter().any(|row| row.me && row.off) {
+        return Vec::new();
+    }
+    (rows.into_iter())
+        .filter(|row| !row.me && !row.off && !row.old)
+        .map(|row| row.name)
+        .collect()
+}
+
+/// 在这台上删掉（插件是卸载）`key`，别处跟着删的写一句，放在确认框里；只动这台的是空的。
+pub fn also_gone(store: &Store, status: &Status, key: &str) -> String {
+    let Some(class) = class_of(key) else {
+        return String::new();
+    };
+    let own = |item: &Item| item.key == key && item.state == State::Alone;
+    let hosts = partners(store, status, class);
+    if hosts.is_empty() || status.items.iter().any(own) {
+        return String::new();
+    }
+    let hosts = match hosts.len() {
+        1..=3 => hosts.join(tr("、")),
+        n => tf!("其他 {n} 台主机", n),
+    };
+    match key.starts_with(PLUGIN) {
+        true => tf!("{hosts} 上的也将卸载，已保存的数据保留。", hosts),
+        false => tf!("{hosts} 上的也将删除。", hosts),
+    }
+}
+
+/// 开着的几类最近的更改放在一起，新的在前，最多 `most` 条。
+pub fn recent(store: &Store, status: &Status, most: usize) -> Vec<(Class, Change)> {
+    let on = |class: &Class| store.replica.class_on(*class);
+    let mut all: Vec<(Class, Change)> = (Class::ALL.into_iter().filter(on))
+        .flat_map(|class| {
+            let changes = changes(store, status, class, most);
+            changes.into_iter().map(move |change| (class, change))
+        })
+        .collect();
+    all.sort_by_key(|(_, change)| std::cmp::Reverse(change.at));
+    all.truncate(most);
+    all
+}
+
+/// 不在名单里的主机 `machine` 可以从同步里去掉（`sync.forget`）：不再用了的。
+pub fn forgettable(store: &Store, status: &Status, machine: &str) -> bool {
+    let listed = (store.servers.iter()).any(|one| one.machine.as_deref() == Some(machine));
+    !machine.is_empty() && machine != status.me && !listed
+}
+
+/// 不同步的有哪些。
+pub fn apart() -> &'static str {
+    tr("仓库、工作区、定时任务、代理、休眠、开机启动、网页访问不同步。")
+}
+
 /// 和各台不一样的一条叫什么。
 pub fn called(status: &Status, item: &Item) -> String {
     named(&status.me, &item.key, &item.name)
@@ -185,6 +316,7 @@ pub fn called(status: &Status, item: &Item) -> String {
 fn named(me: &str, key: &str, name: &str) -> String {
     let known = match key.split_once(':') {
         Some((DEFAULT, _)) => Some(tr("默认预设").to_string()),
+        Some((LOOK, id)) => Part::find(id).map(|part| part.title().to_string()),
         Some((SOURCE, _)) => Some(crate::library::label(name, false)),
         // 没起名字的
         Some((CHANNEL, _)) => crate::offers::name_of(me, "notify", name),
@@ -345,6 +477,8 @@ fn text(me: &str, change: &Raw, n: usize) -> String {
             _ => tf!("修改插件源 {name}", name),
         },
         (_, 1) if kind == DEFAULT => tr("修改默认预设").to_string(),
+        (_, 1) if kind == LOOK => tf!("修改 {name}", name),
+        (_, n) if kind == LOOK => tf!("修改 {n} 项", n),
         (Did::Add, 1) => tf!("添加 {name}", name),
         (Did::Edit, 1) => tf!("修改 {name}", name),
         (Did::Remove, 1) => tf!("删除 {name}", name),

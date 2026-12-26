@@ -8,7 +8,7 @@ use fr_core::sync::Pick;
 use fr_core::tf;
 use serde_json::json;
 
-use super::config_tests::{pair, settled, waiting};
+use super::config_tests::{pair, settled, waiting, wary};
 use super::*;
 
 /// 配着的通知渠道：名称 → 启用没启用、填的值（密码也在）。
@@ -73,6 +73,7 @@ fn remove(shared: &Shared, name: &str) {
 fn 通知渠道和它的密码一起过去_启用没启用各管各的() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     put(&pc, webhook("群", "http://a", "Bearer 1"));
     sync(&pc, &server);
     let on = |auth: &str| {
@@ -448,6 +449,7 @@ fn 插件装回来才读得出的旧令牌_不盖掉别处的() {
 fn 托管平台和令牌一起过去_没装插件的等装上() {
     let dir = TempDir::new();
     let (pc, server) = pair(&dir);
+    wary(&pc, &server);
     install(&dir, &pc, "pc");
     let host = HOST;
     let set = |token: &str| set_forge(&pc, token);

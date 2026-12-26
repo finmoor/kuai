@@ -34,6 +34,7 @@ pub mod sshpage;
 pub mod start;
 pub mod store;
 pub mod svg;
+pub mod sync;
 pub mod system;
 pub mod talks;
 pub mod tasks;

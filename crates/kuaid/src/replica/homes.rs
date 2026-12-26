@@ -12,6 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::ledger::{
     self, Aside, Class, Fields, HIDDEN, Item, Kind, Ledger, Secret, Step, VALUE,
 };
+use fr_core::look::Part;
 use fr_core::preset::{self, Preset};
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::store::{self, Op, Store};
@@ -21,7 +22,13 @@ use serde_json::Value;
 use crate::conn::Shared;
 
 /// 归这里的几类。
-pub const CLASSES: [Class; 4] = [Class::Plugins, Class::Presets, Class::Notify, Class::Forges];
+pub const CLASSES: [Class; 5] = [
+    Class::Plugins,
+    Class::Presets,
+    Class::Notify,
+    Class::Forges,
+    Class::Look,
+];
 
 /// 一类现在在用的。
 #[derive(Default)]
@@ -150,6 +157,7 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
     let others = || shared.workspaces.get().replica.others(machine);
     match class {
         Class::Presets => presets(shared),
+        Class::Look => look(shared),
         Class::Notify => (native.notices()).read(native.plugins(), machine, ledger, others()),
         Class::Forges => native.plugins().read_forges(ledger, others()),
         Class::Plugins => native.plugins().read_plugins(ledger),
@@ -173,6 +181,7 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
         Some(ledger::DEFAULT) => put_default(shared, swap),
         Some(ledger::CHANNEL) => (shared.native.notices()).put(shared.native.plugins(), swap),
         Some(ledger::FORGE) => shared.native.plugins().put_forge(swap),
+        Some(ledger::LOOK) => put_look(shared, swap),
         _ => Err(Held::Failed(String::new())),
     }
 }
@@ -254,16 +263,53 @@ fn presets(shared: &Shared) -> Result<Home, String> {
         .collect();
     let default = default_of(&store);
     items.extend(default.map(|fields| item(ledger::key(ledger::DEFAULT, "default"), fields)));
+    Ok(marked(items, &store))
+}
+
+/// 存在状态文件里的一类。
+fn marked(items: Vec<Item>, store: &Store) -> Home {
     let whole: Vec<_> = items.iter().map(|item| (&item.key, &item.fields)).collect();
     let whole = serde_json::to_vec(&whole).unwrap_or_default();
     let digest = fr_core::repo::digest([whole.as_slice()]);
-    Ok(Home {
+    Home {
         items,
         mark: Some(Mark {
             version: store.version,
             digest,
         }),
         ..Home::default()
+    }
+}
+
+/// 界面设置。都是默认的那部分不记：没在这台上用过电脑版的主机只转达。
+fn look(shared: &Shared) -> Result<Home, String> {
+    let store = store::load_strict(shared.workspaces.path()).map_err(|err| format!("{err:#}"))?;
+    let items = (store.look.iter())
+        .filter(|(part, _)| Part::find(part).is_some())
+        .map(|(part, fields)| Item {
+            key: ledger::key(ledger::LOOK, part),
+            fields: fields.clone(),
+            since: None,
+        })
+        .collect();
+    Ok(marked(items, &store))
+}
+
+fn put_look(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
+    let step = swap.step;
+    let part = ledger::id_of(&step.key);
+    change_store(shared, None, |store| {
+        if store.look.get(part) != step.from.as_ref() {
+            return Err(Held::Moved);
+        }
+        match (&step.to, Part::find(part)) {
+            (Some(to), Some(part)) => {
+                let fields = to.clone();
+                store.apply(&[Op::SetLook { part, fields }], HERE_WINDOWS)?;
+            }
+            _ => drop(store.look.remove(part)),
+        }
+        Ok(store.look.get(part).cloned())
     })
 }
 

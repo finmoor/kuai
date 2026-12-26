@@ -1097,6 +1097,8 @@ fn table(
     let look = crate::lay::Look::of(cx);
     let (muted, mono) = (look.muted, cx.theme().mono_font_family.clone());
     let runners = crate::runner::on_host(app.read(cx), &machine).runners;
+    // 同步着的不用一台台复制
+    let shared = crate::sync::shared(app, &machine, fr_core::ledger::Class::Presets, cx);
     let rows = presets.iter().enumerate().map(|(index, preset)| {
         let builtin = preset.builtin();
         let drag = DragPreset {
@@ -1105,6 +1107,7 @@ fn table(
         };
         let (shown_id, edit_one, delete_id) =
             (preset.id.clone(), preset.clone(), preset.id.clone());
+        let delete_name = preset.name.clone();
         let (drop_on, shown_on, edit_on, delete_on) = (
             machine.clone(),
             machine.clone(),
@@ -1202,9 +1205,8 @@ fn table(
                         .icon(ui::icon(IconName::Trash).text_color(muted))
                         .tooltip(tr("删除"))
                         .disabled(!writable)
-                        .on_click(move |_, _, cx| {
-                            let id = delete_id.clone();
-                            edit(&delete_on, cx, move |list, _| list.retain(|p| p.id != id));
+                        .on_click(move |_, window, cx| {
+                            delete(&delete_on, &delete_id, &delete_name, window, cx)
                         }),
                 ),
         };
@@ -1310,17 +1312,19 @@ fn table(
                     ))
                 }),
         )
-        .child(
-            Button::new("preset-copy")
-                .secondary()
-                .small()
-                .icon(IconName::Copy)
-                .label(tr("从其他主机复制…"))
-                .disabled(!writable || !has_sources)
-                .on_click(move |_, window, cx| {
-                    copy_dialog(copy_app.clone(), copy_on.clone(), window, cx)
-                }),
-        );
+        .when(!shared, |footer| {
+            footer.child(
+                Button::new("preset-copy")
+                    .secondary()
+                    .small()
+                    .icon(IconName::Copy)
+                    .label(tr("从其他主机复制…"))
+                    .disabled(!writable || !has_sources)
+                    .on_click(move |_, window, cx| {
+                        copy_dialog(copy_app.clone(), copy_on.clone(), window, cx)
+                    }),
+            )
+        });
     let rows: Vec<AnyElement> = rows.collect();
     v_flex()
         .w_full()
@@ -1334,6 +1338,31 @@ fn table(
                 .mb_0(),
         )
         .into_any_element()
+}
+
+/// 删除主机 `machine` 的预设 `id`。别的主机上的也跟着删时先确认。
+fn delete(machine: &SharedString, id: &str, name: &str, window: &mut Window, cx: &mut App) {
+    let (host, gone) = (machine.clone(), id.to_string());
+    let go = move |cx: &mut App| {
+        let gone = gone.clone();
+        edit(&host, cx, move |list, _| {
+            list.retain(|preset| preset.id != gone)
+        });
+    };
+    let key = fr_core::ledger::key(fr_core::ledger::PRESET, id);
+    let also = app(cx).map(|app| crate::sync::with_also(&app, machine, &key, String::new(), cx));
+    match also.filter(|also| !also.is_empty()) {
+        None => go(cx),
+        Some(also) => ui::confirm_in(
+            tf!("删除预设「{name}」？", name),
+            also,
+            tr("删除"),
+            true,
+            window,
+            cx,
+            move |_, cx| go(cx),
+        ),
+    }
 }
 
 /// 添加、编辑主机 `machine` 的预设的对话框（表单见 [`crate::preset_form`]）。`existing` 没有 id 的是照它

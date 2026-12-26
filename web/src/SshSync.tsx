@@ -18,7 +18,7 @@ interface SyncRow {
 interface SyncView {
   label: string;
   counts: string;
-  rows: SyncRow[];
+  lines: SyncRow[];
   changes: { when: string; text: string; by: string }[];
 }
 
@@ -56,8 +56,8 @@ export function SyncButton() {
   const board = core();
   if (!live || !board || !status.value) return null;
   const offset = -new Date().getTimezoneOffset();
-  const view = JSON.parse(board.synced("ssh", status.value, Date.now(), offset)) as SyncView | null;
-  if (!view) return null;
+  const view = JSON.parse(board.synced("ssh", status.value, Date.now(), offset)) as SyncView;
+  if (!view.label) return null;
   return (
     <Popup
       class="sypop"
@@ -70,7 +70,7 @@ export function SyncButton() {
             toggle();
           }}
         >
-          {view.rows
+          {view.lines
             .filter((row) => !row.off)
             .map((row) => (
               <Dot key={row.machine || row.name} full={row.full} />
@@ -83,7 +83,7 @@ export function SyncButton() {
         <>
           <div class="syct">{view.counts}</div>
           <div class="syrows">
-            {view.rows.map((row) => (
+            {view.lines.map((row) => (
               <div key={row.machine || row.name} class="syr">
                 <Dot full={row.full} off={row.off} />
                 <span class="syn">

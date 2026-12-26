@@ -591,6 +591,9 @@ pub struct Settings {
     /// 不存，用默认的
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keymap: std::collections::BTreeMap<String, Vec<String>>,
+    /// 上面几项里各台电脑一致的（外观、终端、快捷键），上次和本机 kuaid 对过时是什么样（见 `look_sync.rs`）
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) look_seen: std::collections::BTreeMap<String, fr_core::ledger::Fields>,
     #[serde(default)]
     pub layout: Layout,
     // 1.16 以前仓库页「全部仓库」里卡片的收起、展开记在 collapsed_cards、expanded_cards 里；
@@ -1190,6 +1193,7 @@ impl Default for Settings {
             terminal_shell: String::new(),
             terminal: TerminalSettings::default(),
             keymap: std::collections::BTreeMap::new(),
+            look_seen: Default::default(),
             layout: Layout::default(),
             folded_subs: Vec::new(),
             unfolded_subs: Vec::new(),
