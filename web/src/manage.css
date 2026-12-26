@@ -163,7 +163,7 @@ button.wtag:hover { color: var(--fg); }
 
 /* 主机上还没有仓库：三种添加的办法，下面是主目录里找到的 */
 .first { flex: 1; min-height: 0; overflow-y: auto; }
-.first > div { width: min(100% - 48px, 720px); margin: 0 auto; padding: 11vh 0 40px; }
+.first > div { width: min(100% - 48px, 720px); margin: 0 auto; padding: 72px 0 40px; }
 .first h2 { margin: 0 0 18px; font-size: calc(20px * var(--k)); line-height: 30px; font-weight: 600; }
 .cards3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
 .cards3 button { padding: 16px 16px 15px; border-radius: 14px; background: var(--hov); font-size: var(--t); line-height: 20px; }

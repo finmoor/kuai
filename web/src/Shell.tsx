@@ -43,11 +43,12 @@ import {
   core,
   counts,
   failure,
+  generation,
   go,
   groupOf,
   groups,
   handshake,
-  held,
+  hostName,
   link,
   narrow,
   openOn,
@@ -124,7 +125,7 @@ export function Shell(props: { me: Me }) {
       const now = route.value;
       if (now.page !== "session") return;
       if (splitKey(event)) return;
-      const inTerm = !!document.activeElement?.closest(".termwrap, .chat textarea");
+      const inTerm = !!document.activeElement?.closest(".termwrap, .cdock textarea");
       if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown") && inTerm) {
         const ids = sideOrder();
         const at = ids.indexOf(now.id);
@@ -199,7 +200,7 @@ export function Shell(props: { me: Me }) {
           />
         )}
         <div class="col2">
-          <Banner />
+          <Banner at={at} />
           <Main at={at} me={props.me} />
         </div>
       </div>
@@ -266,7 +267,7 @@ function useShellKeys(): void {
     const at = route.value;
     if (at.page !== "session") return false;
     if (document.activeElement?.closest(".side")) {
-      if (!focusTerm(at.id)) document.querySelector<HTMLElement>(".chat textarea")?.focus();
+      if (!focusTerm(at.id)) document.querySelector<HTMLElement>(".cdock textarea")?.focus();
     } else document.querySelector<HTMLElement>(".side .sr.on")?.focus();
   };
   useKey("hub.focus", focusSwap);
@@ -545,7 +546,7 @@ function TitleBar(props: { me: Me; login: string }) {
       <span class="sp" />
       <HostLoadButton />
       <UpdatePill />
-      <button class="ib" title={withKey(t("搜索"), "quick")} onClick={() => (paletteOpen.value = true)}>
+      <button class="ib" title={withKey(t("快速打开"), "quick")} onClick={() => (paletteOpen.value = true)}>
         <Icon name="search" />
       </button>
       <button class={`ib ${inPage("settings")}`} title={t("设置（Ctrl+,）")} onClick={() => (at.page === "settings" ? closeAdmin() : go("/settings"))}>
@@ -579,30 +580,30 @@ function routeLabel(at: Route): string {
   return pageName(at) || t("会话");
 }
 
-/** 正在连别的主机、断开时主区顶上的一条。 */
-function Banner() {
+/** 这个窗口的主机正在连、没连上：标题栏下面一条（同电脑版 `render_conn`），每一页都有；管理主机、设置里不画。
+ *  断了自己在重连的按「正在连接」写，多一个「重试」：两次之间最多等 15 秒。 */
+function Banner(props: { at: Route }) {
   const state = link.value;
-  const retry = (
-    <button class="btn" onClick={() => reconnect()}>
-      {t("立即重试")}
-    </button>
-  );
-  if (via && state.phase === "connecting") {
-    return (
-      <div class="conn" role="status">
-        <i class="spin" />
-        <span>{tf("正在连接 {name}…", { name: viaName() })}</span>
-      </div>
-    );
-  }
-  if (state.phase !== "lost") return null;
-  // 另一台主机连不上：写原因
+  const page = props.at.page;
+  if (state.phase === "live" || page === "settings" || page === "manage") return null;
+  // 刚打开登录的这台：还没画出什么，不说
+  if (state.phase === "connecting" && !via && generation.value === 0) return null;
   const why = failure.value;
+  const name = hostName();
   return (
-    <div class={`conn ${why && held.value ? "bad" : ""}`} role="status">
-      {why && held.value ? <Icon name="cloudOff" /> : <i class="spin" />}
-      <span title={why || undefined}>{why || tf("连接已断开 · 正在重新连接… 第 {n} 次", { n: state.attempt })}</span>
-      {retry}
+    <div class={`conn ${why ? "bad" : ""}`} role="status">
+      {why ? <Icon name="cloudOff" /> : <i class="spin" />}
+      <span>{why ? tf("无法连接 {name}：{why}", { name, why }) : tf("正在连接 {name}…", { name })}</span>
+      {why && (
+        <button class="btn sm ghost" onClick={() => go("/manage/conn")}>
+          {t("诊断…")}
+        </button>
+      )}
+      {state.phase === "lost" && (
+        <button class="btn sm" onClick={() => reconnect()}>
+          {t("重试")}
+        </button>
+      )}
     </div>
   );
 }
@@ -799,9 +800,10 @@ function Home(props: { repo?: string }) {
     <div class="empty home">
       {live && (
         <div class="hnew">
-          <Icon name="chat" />
+          <Icon name="term" />
           {repo && <span class="hnote">{t("此仓库暂无会话")}</span>}
           <button class="btn pri" onClick={() => go(repo ? `/new?${new URLSearchParams({ dir: repo })}` : "/new")}>
+            <Icon name="plus" />
             {t("新建会话")}
           </button>
         </div>

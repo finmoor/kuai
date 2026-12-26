@@ -12,7 +12,7 @@ import { dropDocs, filesUrl, unsavedIn } from "./filesState";
 import { entered, findSubrepos, subPath, subrepos } from "./gitTrees";
 import { addRepos, AddRepoDialogs, askAdd } from "./RepoAdd";
 import { NextSteps } from "./NextSteps";
-import { account, call, core, failure, generation, go, hostName, keyed, link, reconnect, revealGroup, route, tick, via, viaName, type Route } from "./state";
+import { call, core, generation, go, hostName, keyed, link, revealGroup, route, tick, type Route } from "./state";
 import { openWorkspace } from "./Manage";
 import { useKey } from "./keys";
 import { commandItems } from "./pluginCommands";
@@ -643,8 +643,8 @@ function DragGhost(props: { tab?: Tab; at: { x: number; y: number }; pin: boolea
 }
 
 /**
- * Git、文件页没有仓库可看（同电脑版 `render_no_repo`）：主机没连上的说没连上、给「连接」；连着的分清是这个
- * 工作区没有仓库（给「添加仓库…」「管理仓库…」）还是整台主机都没有（给三种添加的办法）；指着的仓库不在了
+ * Git、文件页没有仓库可看（同电脑版 `render_no_repo`）：主机没连上的说没连上，连接在上面那一条里；连着的分清是
+ * 这个工作区没有仓库（给「添加仓库…」「管理仓库…」）还是整台主机都没有（给三种添加的办法）；指着的仓库不在了
  * 写出路径。
  */
 export function NoRepo(props: { asked?: string }) {
@@ -652,23 +652,11 @@ export function NoRepo(props: { asked?: string }) {
   // 刚打开页面正在连：先空着，免得一闪「未连接」
   if (state.phase === "connecting") return <div class="empty" />;
   if (state.phase !== "live") {
-    const me = account.value;
-    const name = via ? viaName() : me.phase === "in" ? me.me.host : "";
     return (
       <div class="empty">
         <div class="norepo">
-          <Icon name="plug" />
+          <Icon name="cloudOff" />
           <span>{t("主机未连接")}</span>
-          {failure.value && (
-            <div class="nr-bad">
-              {t("连接失败")}
-              <small>{failure.value}</small>
-            </div>
-          )}
-          <button class="btn pri" onClick={() => reconnect()}>
-            <Icon name="plug" />
-            {tf("连接 {name}", { name })}
-          </button>
         </div>
       </div>
     );
@@ -678,22 +666,26 @@ export function NoRepo(props: { asked?: string }) {
     return (
       <div class="first">
         <div>
-          <h2>{t("此主机暂无仓库")}</h2>
+          <h2>{tf("{name} 暂无仓库", { name: hostName() })}</h2>
           <NextSteps adds={(what) => askAdd(what, "")} onRepos={(roots) => void addRepos(roots, "")} />
         </div>
       </div>
     );
   }
+  // 「未加入工作区」没有工作区可加
+  const { pick } = rowOf(null);
   return (
     <div class="empty">
       <div class="norepo">
         <Icon name="folderGit" />
         <span>{t("此工作区暂无仓库")}</span>
         <div class="nr-acts">
-          <button class="btn pri" onClick={() => askAdd("open", "")}>
-            {t("添加仓库…")}
-          </button>
-          <button class="btn" onClick={() => go("/manage/repos")}>
+          {pick !== "*" && pick !== "-" && (
+            <button class="btn sm pri" onClick={() => askAdd("open", pick)}>
+              {t("添加仓库…")}
+            </button>
+          )}
+          <button class="btn sm" onClick={() => go("/manage/repos")}>
             {t("管理仓库…")}
           </button>
         </div>

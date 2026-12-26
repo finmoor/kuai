@@ -43,7 +43,7 @@ export function NextSteps(props: { adds: (what: "open" | "clone" | "new") => voi
     <div class="firstr">
       <div class="cards3">
         {card("folderSearch", t("打开仓库…"), t("选择主机上的仓库。"), () => props.adds("open"), true)}
-        {card("download", t("克隆到此主机…"), t("从网址克隆仓库。"), () => props.adds("clone"))}
+        {card("download", t("克隆…"), t("从网址克隆仓库。"), () => props.adds("clone"))}
         {card("folderPlus", t("新建项目…"), t("新建文件夹并初始化为 Git 仓库。"), () => props.adds("new"))}
       </div>
       {here && here.repos === null && (
