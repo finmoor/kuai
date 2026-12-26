@@ -845,12 +845,20 @@ function unmarked(items: MenuEntry[]): MenuEntry[] {
   return items.map((item) => ("sep" in item ? item : { ...item, icon: marks ? item.icon : undefined, children: item.children && unmarked(item.children) }));
 }
 
+/** 几处拼起来的菜单：头尾的、挨着的分隔线不要。 */
+function spaced(items: MenuEntry[]): MenuEntry[] {
+  const line = (item?: MenuEntry) => !item || "sep" in item;
+  const kept = items.filter((item, at) => !line(item) || !line(items[at - 1]));
+  if (line(kept.at(-1))) kept.pop();
+  return kept.map((item) => ("sep" in item || !item.children ? item : { ...item, children: spaced(item.children) }));
+}
+
 /** 在鼠标的位置（右键菜单），或一个按钮下面弹出菜单。 */
 export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[], size?: MenuSize): void {
   if (items.length === 0) return;
   if (at instanceof HTMLElement) {
     const box = at.getBoundingClientRect();
-    context.value = { x: size?.end ? box.right : box.left, y: box.bottom + 4, items, size };
+    context.value = { x: size?.end ? box.right : box.left, y: box.bottom + 4, items: spaced(items), size };
     return;
   }
   at.preventDefault();
@@ -864,7 +872,7 @@ export function closeMenu(): void {
 
 /** 在页面的这一点弹出右键菜单。 */
 export function menuAt(x: number, y: number, items: MenuEntry[]): void {
-  if (items.length > 0) context.value = { x, y, items: unmarked(items) };
+  if (items.length > 0) context.value = { x, y, items: spaced(unmarked(items)) };
 }
 
 /** 主要用手指点的。 */
