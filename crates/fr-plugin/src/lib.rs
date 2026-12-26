@@ -18,6 +18,7 @@ pub mod curl;
 pub mod manifest;
 pub mod program;
 pub mod proto;
+pub mod recent;
 pub mod rpc;
 pub mod run;
 pub mod search;

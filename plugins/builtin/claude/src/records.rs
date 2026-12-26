@@ -20,13 +20,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 
 use fr_core::agent::{Body, Fail, Item, ItemStatus, ToolClass, same_words};
 use fr_core::i18n::tr;
 use fr_plugin::proto::{
     ContextUse, ReadMode, RecInfo, RecItem, RecQueued, Records, RecordsAsk, RecordsState, Stop,
 };
+use fr_plugin::recent::Recent;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -43,45 +43,25 @@ const TYPED: &str = "bash-input";
 const HEAD: usize = 256;
 
 /// 各个记录文件读到哪了。
-pub struct Books {
-    /// 这个进程起来的时刻：代次里带着它，插件重启以后旧的游标对不上
-    boot: String,
-    books: Mutex<HashMap<PathBuf, Arc<Mutex<Book>>>>,
-}
-
-impl Default for Books {
-    fn default() -> Books {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis());
-        Books {
-            boot: format!("{now:x}"),
-            books: Mutex::new(HashMap::new()),
-        }
-    }
-}
+#[derive(Default)]
+pub struct Books(Recent<Book>);
 
 impl Books {
     /// `records.read`。`path` 是 None：认出了会话、记录还没建（刚开、还没说话）。
     pub fn read(&self, path: Option<&Path>, ask: &RecordsAsk) -> Records {
         let Some(path) = path else {
             return Records {
-                r#gen: format!("{}-none", self.boot),
+                r#gen: format!("{}-none", self.0.boot()),
                 tail: "0:0".into(),
                 head: "0".into(),
                 info: Some(RecInfo::default()),
                 ..Records::default()
             };
         };
-        let book = {
-            let mut books = self.books.lock().unwrap_or_else(|e| e.into_inner());
-            (books.entry(path.to_path_buf()))
-                .or_insert_with(|| Arc::new(Mutex::new(Book::new(path))))
-                .clone()
-        };
+        let (mark, book) = self.0.get(path, || Book::new(path));
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         book.refresh();
-        book.answer(&self.boot, ask)
+        book.answer(&mark, ask)
     }
 }
 
@@ -513,8 +493,8 @@ impl Book {
         self.reader = reader;
     }
 
-    fn answer(&self, boot: &str, ask: &RecordsAsk) -> Records {
-        let generation = format!("{boot}-{}", self.generation);
+    fn answer(&self, mark: &str, ask: &RecordsAsk) -> Records {
+        let generation = format!("{mark}-{}", self.generation);
         let mut out = Records {
             r#gen: generation.clone(),
             open_turn: self.reader.open,

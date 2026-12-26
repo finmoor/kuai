@@ -375,7 +375,7 @@ fn 真记录_各读一遍() {
     };
     let files = crate::locate::rollouts(Path::new(&home), None);
     let books = Books::default();
-    let mut kinds: HashMap<&'static str, usize> = HashMap::new();
+    let mut kinds: std::collections::HashMap<&'static str, usize> = Default::default();
     let (mut open, mut untitled) = (0, 0);
     for path in files.iter().rev().take(200) {
         let records = books.read(
