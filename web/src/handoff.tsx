@@ -1,8 +1,9 @@
 // 转交：选一个能开成对话的预设，在同一个目录开新会话接着聊（同电脑版 fr-chat 的 handoff.rs）。
+import { programs_view } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { weeklyUsed } from "./Quota";
 import { ProgramIcon } from "./Shell";
-import { call, can, core, go, keyed, link, type SessionRow } from "./state";
+import { call, can, core, go, keyed, link, machine, type SessionRow } from "./state";
 import { fail, reason, type MenuEntry } from "./ui";
 
 interface HandoffChoice {
@@ -10,6 +11,13 @@ interface HandoffChoice {
   name: string;
   icon: { name: string; logo: boolean; color: string };
   preset: string;
+}
+
+/** AI 程序叫什么（程序表里的名字），认不出是空的。 */
+export function programName(id: string | undefined): string {
+  if (!id) return "";
+  const [row] = (JSON.parse(programs_view(JSON.stringify({ items: [{ program: id }] }), machine(), false)) as { rows: { id: string; name: string }[] }).rows;
+  return row && row.id !== "other" ? row.name : "";
 }
 
 /** 能不能转交：主机认得转交、连着；`row` 是哪个会话，要连着对话（和显示成终端还是对话无关）。 */

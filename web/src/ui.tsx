@@ -286,6 +286,21 @@ export function MidName(props: { text: string; class?: string }) {
   );
 }
 
+/** 主区（左栏右边）至少 `min` 宽：详情面板排在会话旁边、归档分两栏。 */
+export function useWide(min: number): boolean {
+  const main = () => document.querySelector(".col2")?.clientWidth || window.innerWidth;
+  const [wide, setWide] = useState(() => main() >= min);
+  useEffect(() => {
+    const check = () => setWide(main() >= min);
+    const watch = new ResizeObserver(check);
+    const el = document.querySelector(".col2");
+    if (el) watch.observe(el);
+    check();
+    return () => watch.disconnect();
+  }, [min]);
+  return wide;
+}
+
 /** 量一个元素多宽：返回的 ref 挂到元素上，还没量到是 0。 */
 export function useWidth(): [number, (el: HTMLElement | null) => void] {
   const [width, setWidth] = useState(0);

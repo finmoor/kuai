@@ -3,6 +3,7 @@ import "./styles.css";
 import "./shell.css";
 import "./app.css";
 import "./chat.css";
+import "./talk.css";
 import "./git.css";
 import "./files.css";
 import "./ssh.css";

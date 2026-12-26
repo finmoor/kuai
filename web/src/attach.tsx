@@ -130,25 +130,20 @@ export function AttachStrip(props: { drafts: Draft[]; onRemove: (index: number) 
   if (props.drafts.length === 0) return null;
   return (
     <div class="atstrip">
-      {props.drafts.map((draft, index) => (
-        <div key={index} class="at-one">
-          {draft.url ? (
-            <button class="at-thumb" title={draft.name} onClick={() => props.onOpen(draft.url!)}>
-              <img src={draft.url} alt={draft.name} />
+      {props.drafts.map((draft, index) => {
+        const { url } = draft;
+        return (
+          <span key={index} class={`at-one ${url ? "pic" : ""}`}>
+            <button class="at-n" title={draft.name} disabled={!url} onClick={() => url && props.onOpen(url)}>
+              {url ? <img src={url} alt="" /> : <Icon name="fileText" />}
+              <span>{draft.name}</span>
             </button>
-          ) : (
-            <span class="at-file">
-              <Icon name="fileText" />
-              <span class="at-n" title={draft.name}>
-                {draft.name}
-              </span>
-            </span>
-          )}
-          <button class="at-x" title={t("移除")} onClick={() => props.onRemove(index)}>
-            <Icon name="x" />
-          </button>
-        </div>
-      ))}
+            <button class="at-x" title={t("移除")} onClick={() => props.onRemove(index)}>
+              <Icon name="x" />
+            </button>
+          </span>
+        );
+      })}
     </div>
   );
 }

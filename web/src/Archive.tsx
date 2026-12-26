@@ -1,9 +1,10 @@
-// 已归档（同电脑版 term_overview/archive.rs）：按仓库分组的卡片，可搜索、折叠、方向键选；点开看存下的
-// 对话或终端画面，能继续的在原目录接着开。
+// 已归档（同电脑版 term_overview/archive.rs）：按仓库分组的列表，可搜索、折叠、方向键选；够宽时左边列表、右边是
+// 选着的那条，窄了先列表、点开整页看。看的是存下的对话或终端画面，能继续的在原目录接着开。
 import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatPane, type Found } from "./Chat";
-import { Back, GroupIcon, groupName } from "./Head";
+import { programName } from "./handoff";
+import { Back, groupName } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { pluginDialog } from "./PluginDialogs";
@@ -21,6 +22,7 @@ import {
   go,
   listed,
   listedKeys,
+  narrow,
   open,
   see,
   termSize,
@@ -30,7 +32,11 @@ import {
 } from "./state";
 import { StillTerm } from "./Term";
 import { showsTalk, toggleTalk } from "./termPrefs";
-import { autofocus, confirm, fail, menu, reason } from "./ui";
+import { autofocus, confirm, fail, menu, reason, useWide } from "./ui";
+import "./archive.css";
+
+/** 右边至少这么宽，归档页才分两栏 */
+const WIDE_MIN = 740;
 
 // 归档页的浏览状态：看完一条回来还是原样（同电脑版 `Browse`）
 const query = signal("");
@@ -99,8 +105,8 @@ export async function resumeBy(make: (keys: string, cols: number, rows: number) 
   }
 }
 
-/** 删除一条归档（先问一句）；`shown` 是正看着它：确定了就回到归档页。 */
-async function remove(row: ArchivedRow, shown: boolean): Promise<void> {
+/** 删除一条归档（先问一句）；`next`：正看着它时，删了去哪。 */
+async function remove(row: ArchivedRow, next?: string): Promise<void> {
   const ok = await confirm({
     title: tf("删除归档「{name}」？", { name: row.title }),
     body: t("删除后无法恢复。"),
@@ -108,7 +114,7 @@ async function remove(row: ArchivedRow, shown: boolean): Promise<void> {
     danger: true,
   });
   if (!ok) return;
-  if (shown) go("/archive", true);
+  if (next) go(next, true);
   try {
     await call("archive.delete", { id: row.id });
   } catch (err) {
@@ -121,13 +127,11 @@ const exports = (row: ArchivedRow) => row.talk_saved || row.transcript;
 
 const exportArchive = (row: ArchivedRow) => exportChat(`archive:${row.id}`, row.title);
 
+const archiveUrl = (id: string) => `/archive/${encodeURIComponent(id)}`;
+
 /** `found`：从「搜索对话」来的，在这条归档的对话里接着搜什么。 */
 export function ArchivePage(props: { id?: string; found?: Found }) {
-  if (props.id) return <ArchiveView id={props.id} found={props.found} />;
-  return <ArchiveList />;
-}
-
-function ArchiveList() {
+  const wide = useWide(WIDE_MIN);
   const list = useRef<HTMLDivElement>(null);
   const words = query.value.trim();
   const searching = words !== "";
@@ -138,22 +142,36 @@ function ArchiveList() {
     .filter((group) => group.rows.length > 0);
   // 能用方向键选的：收起的组里的不算，搜索时都展开
   const picks = groups.flatMap((group) => (searching || !shut.value.has(groupKey(group)) ? group.rows : []));
+  // 分两栏时右边不空着：没选的显示选到过的那条，不然是第一条
+  const id = props.id ?? (wide ? (picks.find((row) => row.id === cursor.value) ?? picks[0])?.id : undefined);
+  const row = id ? archiveOf(id) : undefined;
+  // 删了、超出条数被删了：回到列表（同电脑版 `sync_archive`）。列表还没推来时先等着
+  const gone = !!props.id && !row && !!connection() && total > 0;
+  useEffect(() => {
+    if (gone) go("/archive", true);
+  }, [gone]);
+  useEffect(() => {
+    if (props.id) cursor.value = props.id;
+  }, [props.id]);
+  const whole = !!props.id && !wide;
   useEffect(() => {
     const el = list.current;
     if (el) el.scrollTop = scrolled;
     return () => {
       scrolled = el?.scrollTop ?? 0;
     };
-  }, []);
+  }, [whole]);
   // 选着的那条滚进视野
   useEffect(() => {
     if (cursor.value) list.current?.querySelector(`[data-arc="${CSS.escape(cursor.value)}"]`)?.scrollIntoView({ block: "nearest" });
   }, [cursor.value]);
-  const openRow = (row: ArchivedRow) => go(`/archive/${encodeURIComponent(row.id)}`);
+  // 分两栏时换一条不算翻页
+  const openRow = (row: ArchivedRow) => go(archiveUrl(row.id), wide);
   const step = (down: boolean) => {
-    const at = picks.findIndex((row) => row.id === cursor.value);
-    const next = at < 0 ? 0 : down ? Math.min(at + 1, picks.length - 1) : Math.max(at - 1, 0);
-    cursor.value = picks[next]?.id ?? null;
+    const at = picks.findIndex((one) => one.id === (wide ? id : cursor.value));
+    const next = picks[at < 0 ? 0 : down ? Math.min(at + 1, picks.length - 1) : Math.max(at - 1, 0)];
+    cursor.value = next?.id ?? null;
+    if (wide && next) openRow(next);
   };
   const key = (event: KeyboardEvent) => {
     if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
@@ -174,23 +192,34 @@ function ArchiveList() {
     shut.value = next;
     cursor.value = null;
   };
+  /** 删了正看着的那条去哪：分两栏时是它下面的（没有就上面的），整页看时回到列表 */
+  const after = (row: ArchivedRow) => {
+    if (row.id !== id) return undefined;
+    const at = picks.findIndex((one) => one.id === row.id);
+    const next = wide ? (picks[at + 1] ?? picks[at - 1]) : undefined;
+    return next ? archiveUrl(next.id) : "/archive";
+  };
   const actions = (row: ArchivedRow) => [
     ...(row.resume ? [{ text: t("继续对话"), run: () => void resume(row) }] : []),
     ...(exports(row) ? [{ text: t("导出对话…"), run: () => exportArchive(row) }] : []),
-    { text: t("删除"), run: () => void remove(row, false) },
+    { text: t("删除"), run: () => void remove(row, after(row)) },
   ];
+  const detail = row && <Detail key={row.id} row={row} whole={whole} found={props.found} onRemove={() => void remove(row, after(row))} />;
+  if (whole) {
+    return <div class="arcp">{detail}</div>;
+  }
   return (
-    <div class="arcp" onKeyDown={key}>
-      <div class="arcp-head">
+    <div class={`arcp ${wide ? "wide" : ""}`}>
+      <div class="hd phd" onKeyDown={key}>
         <Back to="/" />
-        <div class="arcp-tt">
-          <b>{t("已归档")}</b>
-          <span>{tf("{n} 个会话", { n: total })}</span>
+        <div class="htx">
+          <span class="tt">{t("已归档")}</span>
+          <span class="hsub one">{tf("{n} 个会话", { n: total })}</span>
         </div>
-        <label class="arcp-srch">
+        <label class="st-search">
           <Icon name="search" />
           <input
-            ref={autofocus}
+            ref={wide || !narrow.value ? autofocus : undefined}
             value={query.value}
             placeholder={t("搜索归档")}
             spellcheck={false}
@@ -200,82 +229,47 @@ function ArchiveList() {
             }}
           />
           {query.value && (
-            <button class="arcp-clr" title={t("清除")} onClick={() => (query.value = "")}>
+            <button class="sclr" title={t("清除")} onClick={() => (query.value = "")}>
               <Icon name="x" />
             </button>
           )}
         </label>
       </div>
-      <div class="arcp-list" ref={list}>
-        {groups.map((group) => {
-          const shown = searching || !shut.value.has(groupKey(group));
-          return (
-            <div key={groupKey(group)} class="arc-card">
-              <div class={`arc-gh ${shown ? "" : "shut"}`} onClick={() => toggle(group)}>
-                <GroupIcon kind={group.kind} />
-                <span class="arc-gn" title={group.kind === "scratch" ? groupName(group) : group.key}>
-                  {groupName(group)}
-                </span>
-                <span class="arc-gc">{group.rows.length}</span>
-                <Icon name={shown ? "down" : "right"} />
-              </div>
-              {shown &&
-                group.rows.map((row) => (
-                  <div
-                    key={row.id}
-                    data-arc={row.id}
-                    class={`arc-row ${cursor.value === row.id ? "on" : ""}`}
-                    onClick={() => openRow(row)}
-                    onContextMenu={(event) => menu(event, actions(row))}
-                  >
-                    <span class="arc-ic">
+      <div class="arcp-body">
+        <div class="arcp-list" ref={list} tabIndex={-1} onKeyDown={key}>
+          {groups.map((group) => {
+            const shown = searching || !shut.value.has(groupKey(group));
+            return (
+              <div key={groupKey(group)} class="arc-g">
+                <button class="arc-gh" title={group.kind === "scratch" ? undefined : group.key} aria-expanded={shown} onClick={() => toggle(group)}>
+                  <span>{groupName(group)}</span>
+                  <i>{group.rows.length}</i>
+                  {!shown && <Icon name="right" />}
+                </button>
+                {shown &&
+                  group.rows.map((row) => (
+                    <div
+                      key={row.id}
+                      data-arc={row.id}
+                      class={`arc-row ${row.id === (wide ? id : cursor.value) ? "on" : ""}`}
+                      onClick={() => openRow(row)}
+                      onContextMenu={(event) => menu(event, actions(row))}
+                    >
                       <ProgramIcon icon={row.icon} color={row.icon_color} />
-                    </span>
-                    <span class="arc-mid">
                       <span class="arc-name" title={row.title}>
                         {row.title}
-                      </span>
-                      <span class="arc-last" title={row.last}>
-                        {row.last}
-                      </span>
-                    </span>
-                    <span class="arc-tail">
-                      <span class="arc-why" title={row.reason}>
-                        {row.reason}
                       </span>
                       <span class="arc-when" title={tf("{when} 结束", { when: fullWhen(row.ended) })}>
                         {shortWhen(row.ended)}
                       </span>
-                    </span>
-                    <span class="arc-acts">
-                      {row.resume && (
-                        <button
-                          class="btn sm pri"
-                          disabled={resuming.value}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            void resume(row);
-                          }}
-                        >
-                          {t("继续对话")}
-                        </button>
-                      )}
-                      <button
-                        class="btn sm"
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          void remove(row, false);
-                        }}
-                      >
-                        {t("删除")}
-                      </button>
-                    </span>
-                  </div>
-                ))}
-            </div>
-          );
-        })}
-        {groups.length === 0 && <div class="arcp-none">{total === 0 ? t("暂无归档") : t("没有匹配的归档")}</div>}
+                    </div>
+                  ))}
+              </div>
+            );
+          })}
+          {groups.length === 0 && <div class="arc-none">{total === 0 ? t("暂无归档") : t("没有匹配的归档")}</div>}
+        </div>
+        {detail}
       </div>
     </div>
   );
@@ -316,90 +310,75 @@ function useScreen(method: string, params: object, deps: unknown[]): { bytes: Ui
   return { bytes, why };
 }
 
-/** 一条归档：顶栏「已归档 / 仓库 / 名字」，下面一条横幅（什么时候、为什么归档，「删除」「继续对话」）。 */
-function ArchiveView(props: { id: string; found?: Found }) {
-  const row = archiveOf(props.id);
-  // 删了、超出条数被删了：回到归档页（同电脑版 `sync_archive`）。列表还没推来时先等着
-  const gone = !row && !!connection() && archives.value.length > 0;
-  useEffect(() => {
-    if (gone) go("/archive", true);
-  }, [gone]);
-  if (!row) return <div class="empty" />;
+/** 选着的那条归档：名称（`whole` 整页看时在顶栏里，前面能返回），哪个程序、哪个仓库、为什么归档，几个操作，下面是
+ *  存下的画面或对话。 */
+function Detail(props: { row: ArchivedRow; whole: boolean; found?: Found; onRemove: () => void }) {
+  const { row } = props;
+  const lack = useLack("runner", row.runner);
   const group = archives.value.find((one) => one.rows.some((item) => item.id === row.id));
-  const place = group ? groupName(group) : "";
-  const root = group?.kind === "repo" ? group.key : row.cwd;
+  const text = [
+    row.tool.kind === "program" ? programName(row.tool.id) : "",
+    group ? groupName(group) : "",
+    row.reason,
+    tf("{when} 结束", { when: fullWhen(row.ended) }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const name = row.runner?.plugin ?? "";
+  const chat = showsTalk(picks(row));
   return (
-    <>
-      <div class="hd arcv-hd">
-        <Back to="/archive" />
-        <button class="arcv-back" onClick={() => go("/archive")}>
-          {t("已归档")}
-        </button>
-        <span class="arcv-sl">/</span>
-        {group && <GroupIcon kind={group.kind} />}
-        <span class="arcv-place" title={group?.kind === "scratch" ? place : group?.key}>
-          {place}
-        </span>
-        <span class="arcv-sl">/</span>
-        <span class="arcv-tt" title={row.title}>
+    <div class="arcd">
+      <div class={props.whole ? "hd phd" : "arcd-hd"}>
+        {props.whole && <Back to="/archive" always />}
+        <span class="tt" title={row.title}>
           {row.title}
         </span>
         {row.runner && <RunnerTag runner={row.runner} />}
-        {row.talk_saved && (
-          <>
-            <span class="sp" />
-            <button class="ib" title={showsTalk(picks(row)) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(picks(row))}>
-              <Icon name={showsTalk(picks(row)) ? "term" : "chat"} />
-            </button>
-          </>
-        )}
       </div>
-      <Banner row={row} />
-      <ArchiveScreen key={row.id} row={row} root={root} found={props.found} />
-    </>
-  );
-}
-
-function Banner(props: { row: ArchivedRow }) {
-  const { row } = props;
-  const lack = useLack("runner", row.runner);
-  const when = row.reason
-    ? tf("· {when} 结束 · {reason}", { when: fullWhen(row.ended), reason: row.reason })
-    : tf("· {when} 结束", { when: fullWhen(row.ended) });
-  // 开着它的插件不在了：继续不了，先写这个
-  const detail = lack && row.resume ? `· ${lack.text} ${when}` : when;
-  const name = row.runner?.plugin ?? "";
-  return (
-    <div class="arcb">
-      <Icon name="archive" />
-      <span class="arcb-t">{t("已归档")}</span>
-      <span class="arcb-d" title={detail}>
-        {detail}
-      </span>
-      {exports(row) && (
-        <button class="btn sm ghost" onClick={() => exportArchive(row)}>
-          {t("导出…")}
-        </button>
-      )}
-      <button class="btn sm ghost" onClick={() => void remove(row, true)}>
-        {t("删除")}
-      </button>
-      {row.resume && lack?.action && (
-        <button class="btn sm" onClick={() => (lack.action === "install" ? go(introUrl("store", name)) : pluginDialog("enable", name))}>
-          {lack.button}
-        </button>
-      )}
-      {row.resume && (
-        <button
-          class="btn sm pri"
-          disabled={Boolean(lack) || resuming.value}
-          title={lack?.text || (row.runner ? tf("在「{place}」中新建会话并继续对话", { place: row.runner.tip }) : t("在原目录新建会话并继续对话"))}
-          onClick={() => void resume(row)}
-        >
-          {resuming.value && <i class="spin sm" />}
-          {t("继续对话")}
-        </button>
-      )}
+      <div class="arcd-info">
+        <div class="arcd-tx" title={text}>
+          {text}
+        </div>
+        {lack && row.resume && (
+          // 开着它的插件不在了：继续不了，写明
+          <div class="arcd-lack">
+            <Icon name="alert" />
+            <span title={lack.text}>{lack.text}</span>
+          </div>
+        )}
+        <div class="arcd-acts">
+          {row.resume && (
+            <button
+              class="btn pri"
+              disabled={Boolean(lack) || resuming.value}
+              title={lack?.text || (row.runner ? tf("在「{place}」中新建会话并继续对话", { place: row.runner.tip }) : t("在原目录新建会话并继续对话"))}
+              onClick={() => void resume(row)}
+            >
+              {resuming.value && <i class="spin sm" />}
+              {t("继续对话")}
+            </button>
+          )}
+          {row.resume && lack?.action && (
+            <button class="btn" onClick={() => (lack.action === "install" ? go(introUrl("store", name)) : pluginDialog("enable", name))}>
+              {lack.button}
+            </button>
+          )}
+          {row.talk_saved && (
+            <button class="btn" onClick={() => toggleTalk(picks(row))}>
+              {chat ? t("切换到终端") : t("切换到对话")}
+            </button>
+          )}
+          {exports(row) && (
+            <button class="btn" onClick={() => exportArchive(row)}>
+              {t("导出…")}
+            </button>
+          )}
+          <button class="btn dg" onClick={props.onRemove}>
+            {t("删除…")}
+          </button>
+        </div>
+      </div>
+      <ArchiveScreen row={row} root={group?.kind === "repo" ? group.key : row.cwd} found={props.found} />
     </div>
   );
 }
@@ -424,7 +403,7 @@ function ArchiveScreen(props: { row: ArchivedRow; root: string; found?: Found })
           <ChatPane
             source={{ kind: "transcript", id: term, agent, cwd: row.cwd, root: props.root }}
             found={props.found}
-            onFound={() => go(`/archive/${encodeURIComponent(row.id)}`, true)}
+            onFound={() => go(archiveUrl(row.id), true)}
           />
         </div>
       )}

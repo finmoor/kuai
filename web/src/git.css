@@ -48,7 +48,6 @@
 .brb svg.cv { width: 12px; height: 12px; color: var(--dim); }
 .brb .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pop.branches { width: 320px; }
-.pop.branches .mlist { max-height: 300px; overflow-y: auto; }
 /* 顶栏的分体按钮（同电脑版 render_act）：整块 30 高、圆角 8、悬停一起变底；左边左右 10、字 13.5，右边 20 宽的箭头；
    数字 12.5 号蓝色 */
 .tb2 { display: inline-flex; align-items: center; height: 30px; border-radius: 8px; font-size: var(--t); flex: none; }
@@ -129,9 +128,6 @@
 .cgcv { width: 16px; height: 28px; display: grid; place-items: center; border-radius: 0 7px 7px 0; color: var(--mute); }
 .cgcv:not(:disabled):hover, .cgcv.on { color: var(--fg); } .cgcv:disabled { opacity: .45; }
 .ccard .row .cgcv svg { width: 11px; height: 11px; }
-.pop.mpick.cgpick { width: 452px; } .pop.mpick.cgpick:lang(en) { width: 480px; } .cgp .psub { flex: none; }
-.cgpick .cgp { flex: none; width: 172px; } .cgpick .cgp:lang(en) { width: 200px; } .cgpick .pcol + .pcol { border-left: 1px solid var(--line); }
-.cgpick .cgm { max-height: 330px; } .cgpick .pempty .lk { margin-left: 6px; }
 .chint .cgl { flex: 0 1 auto; } .chint .cgl.bad { color: var(--bad); } .chint .lk { flex: none; } .chint i { flex: 1; }
 .pop.recent { width: 320px; }
 .who { width: 18px; height: 18px; border-radius: 50%; background: var(--cur); color: var(--mute); font: 600 calc(9px * var(--k)) var(--ui); display: inline-grid; place-items: center; flex: none; }

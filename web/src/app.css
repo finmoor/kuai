@@ -7,8 +7,8 @@ input.field::placeholder { color: var(--dim); }
 .empty { flex: 1; display: grid; place-items: center; color: var(--dim); font-size: var(--t); }
 .hd .tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 同电脑版 render.rs、terminal/paint.rs：框外留 12、圆角 12、框内 4；终端左 16、上 4、右 8；底色同界面；输入时边框主色 50% */
-.termwrap { flex: 1; min-height: 0; margin: 0 12px 12px; padding: 4px; position: relative; display: flex; background: var(--bg); border-radius: 12px; overflow: hidden; }
+/* 同电脑版 render.rs、terminal/paint.rs：画面外左 20、右 8、下 8；里面左 16（消息刻度）、上 4、右 8；底色同界面 */
+.termwrap { flex: 1; min-height: 0; padding: 0 8px 8px 20px; position: relative; display: flex; background: var(--bg); overflow: hidden; }
 .termwrap .term { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; padding: 4px 8px 0 16px; white-space: normal; background: transparent; }
 .termwrap:fullscreen { margin: 0; border: 0; border-radius: 0; }
 .termwrap .term.over { overflow: auto; scrollbar-width: none; }
@@ -45,39 +45,27 @@ input.field::placeholder { color: var(--dim); }
 .termrow { position: relative; flex: 1; min-height: 0; display: flex; }
 .termrow > .termwrap { min-width: 0; }
 .chatcol, .termcol { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-/* 终端框上方的休眠横幅（同电脑版 ui::banner：外距 12、下 8，高 40，左 14 右 6，圆角 12，13 号字） */
-.sbn { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0 12px 8px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--code); font-size: calc(13px * var(--k)); color: var(--mute); }
+/* 横幅（同电脑版 ui::banner）：图标、状态、说明、按钮。休眠的在画面下面，输入框的位置 */
+.slb { flex: none; align-self: center; width: 100%; max-width: 784px; padding: 4px 12px 0; }
+.sbn { flex: none; display: flex; align-items: center; gap: 8px; height: 40px; margin: 0 12px 8px; padding: 0 6px 0 14px; border-radius: 12px; background: var(--f1); font-size: calc(13px * var(--k)); color: var(--mute); }
+.sbn > .spin { width: 16px; height: 16px; }
 .sbn > svg { width: 14px; height: 14px; flex: none; }
 .sbn > svg.warn { color: var(--wait); }
 .sbn .sbt { flex: none; color: var(--fg); }
 .sbn .sbd { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sbn .btn { flex: none; }
-.sbw { flex: none; margin: 0 12px 8px; padding: 8px 14px; max-height: 160px; overflow-y: auto; border-radius: 12px; font: calc(12.5px * var(--k)) var(--mono); color: var(--fg); white-space: pre-wrap; background: var(--hov); }
-/* 会话页的并排查看（同电脑版 term_split.rs）：上面一条同会话顶栏 48 高，格间距 6、格头 26，焦点格主色框粗一档；
-   底下一条 26 高写怎么操作 */
+.sbw { flex: none; margin: 0 12px 8px; padding: 8px 14px; max-height: 160px; overflow-y: auto; border-radius: 12px; font: calc(12.5px * var(--k)) var(--mono); color: var(--fg); white-space: pre-wrap; background: var(--code); }
+/* 会话页的并排查看（同电脑版 term_split.rs）：格间距 6、格头 40，焦点格的框亮一些 */
 .sp-page { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
-.sp-bar { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; }
-.sp-bar > svg { width: 16px; height: 16px; color: var(--mute); flex: none; }
-.sp-title { flex: none; font-size: var(--t); font-weight: 500; }
-.sp-count { flex: none; height: 18px; padding: 0 7px; border-radius: 9px; background: var(--hov); font-size: calc(11px * var(--k)); line-height: 18px; color: var(--mute); }
-.sp-hint { flex: 0 100 auto; min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
-.sp-hint.on { color: var(--fg); }
-.sp-bar .btn { flex: none; }
-.sp-body { flex: 1; min-height: 0; padding: 6px; display: flex; }
+.sp-body { flex: 1; min-height: 0; padding: 0 10px 10px; display: flex; }
 .sp-row, .sp-col { flex: 1; min-width: 0; min-height: 0; display: flex; gap: 6px; }
 .sp-col { flex-direction: column; }
-.sp-cell { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--bg); }
-.sp-cell.on { border-color: var(--box); }
-.sp-head { height: 26px; flex: none; display: flex; align-items: center; gap: 7px; padding: 0 8px; background: var(--hov); border-bottom: 1px solid var(--line); font-size: var(--s); cursor: pointer; }
-.sp-head .agi { width: 14px; height: 14px; }
+.sp-cell { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--bg); }
+.sp-cell.on { border-color: color-mix(in srgb, var(--fg) 34%, transparent); }
+.sp-head { height: 40px; flex: none; display: flex; align-items: center; gap: 9px; padding: 0 6px 0 14px; font-size: calc(13.5px * var(--k)); cursor: pointer; }
 .sp-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--fg); }
-.sp-place { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--k)); color: var(--mute); }
-.sp-head .rbd { font-size: calc(11px * var(--k)); }
-.sp-tool { flex: none; width: 20px; height: 20px; border-radius: 4px; display: grid; place-items: center; color: var(--mute); }
-.sp-tool:hover { background: var(--hov); color: var(--fg); }
-.sp-tool svg { width: 14px; height: 14px; }
+.sp-place { flex: 0 10 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
+.sp-why { flex: none; font-size: var(--s); } .sp-why.wait { color: var(--wait); } .sp-why.bad { color: var(--bad); }
+.sp-head .ib { width: 26px; height: 26px; } .sp-head .ib svg { width: 15px; height: 15px; }
 .sp-cell .termrow { flex: 1; min-height: 0; }
-.sp-cell .termwrap { margin: 0; border: 0; border-radius: 0; }
-.sp-foot { height: 26px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--line); overflow: hidden; font-size: calc(11px * var(--k)); color: var(--mute); white-space: nowrap; }
-.sp-foot b { margin-right: 4px; font-weight: 500; color: var(--fg); }
-.sp-target { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 500; color: var(--fg); }
+.sp-cell .termwrap { padding: 0 0 0 10px; border-radius: 0; }

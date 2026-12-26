@@ -604,6 +604,8 @@ export interface Picked {
 }
 
 export const selected = signal<Picked | null>(null);
+/** 打开本地修改后选中这个文件（会话页的详情面板点的）：列表到了就选它，先找未暂存的 */
+export const wantedChange = signal<{ repo: string; path: string } | null>(null);
 
 export interface DiffState {
   area: Area;

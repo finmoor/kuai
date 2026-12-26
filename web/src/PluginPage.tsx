@@ -553,9 +553,9 @@ function Panel(props: { tab: ViewTab; session: string }) {
     localStorage.setItem(PANELS_SHUT, JSON.stringify(shutPanels.value));
   };
   return (
-    <div class="sec pv-panel">
-      <button class="cr head" aria-expanded={open} onClick={toggle}>
-        <span class="grow">{tab.name}</span>
+    <section class="pv-panel">
+      <button class="ph" aria-expanded={open} onClick={toggle}>
+        <span title={tab.name}>{tab.name}</span>
         <Icon name={open ? "down" : "right"} class="cv" />
       </button>
       {!open ? null : view.error ? (
@@ -595,6 +595,6 @@ function Panel(props: { tab: ViewTab; session: string }) {
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 }

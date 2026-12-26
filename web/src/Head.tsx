@@ -1,12 +1,14 @@
-// 主区顶上的一条：在哪个仓库 / 会话叫什么，右边是这一页的按钮和「更多」。
+// 会话的顶栏：会话叫什么、在哪个仓库，右边是它的按钮和「更多」。
 import type { ComponentChildren } from "preact";
 import { Icon } from "./icons";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { t } from "./i18n";
 import { RunnerTag } from "./Runner";
+import { gitUrl } from "./gitState";
+import { withKey } from "./keys";
 import { go, groupOf, type SessionGroup, type SessionRow } from "./state";
-import { SessionDetailsButton } from "./SessionDetails";
-import { rowMenu } from "./sessionMenu";
+import { SessionDetailsButton, useWork } from "./SessionDetails";
+import { chatFinds, renaming, rowMenu } from "./sessionMenu";
 import { showsTalk, toggleTalk } from "./termPrefs";
 import { menu } from "./ui";
 
@@ -19,44 +21,12 @@ export function groupName(group: Pick<SessionGroup, "kind" | "name">): string {
   return group.kind === "scratch" ? t("临时会话") : group.name;
 }
 
-/** 手机宽度上的「返回」：回到列表。 */
-export function Back(props: { to: string }) {
+/** 顶栏最前面的「返回」：手机宽度上回到列表；`always`：宽的时候也有（整页看着一条归档、一个外部对话）。 */
+export function Back(props: { to: string; always?: boolean }) {
   return (
-    <button class="ib back" title={t("返回")} onClick={() => go(props.to)}>
+    <button class={`ib ${props.always ? "" : "back"}`} title={t("返回")} onClick={() => go(props.to)}>
       <Icon name="left" />
     </button>
-  );
-}
-
-/** 主区顶栏（同电脑版 `render_head`）：左边仓库 / 名称（间距 8，仓库名最宽 240、悬停看目录），右边这一页的按钮（间距 6）。 */
-export function Head(props: {
-  back?: string;
-  group?: Pick<SessionGroup, "kind" | "name" | "key"> | null;
-  title: string;
-  sub?: string;
-  children?: ComponentChildren;
-}) {
-  const { group } = props;
-  return (
-    <div class="hd">
-      <div class="crumb">
-        <Back to={props.back ?? "/"} />
-        {group && (
-          <>
-            <GroupIcon kind={group.kind} />
-            <span class="rp" title={group.kind === "scratch" ? undefined : group.key}>
-              {groupName(group)}
-            </span>
-            <span class="sl">/</span>
-          </>
-        )}
-        <span class="tt" title={props.title}>
-          {props.title}
-        </span>
-        {props.sub && <span class="sub2">{props.sub}</span>}
-      </div>
-      {props.children && <div class="tools">{props.children}</div>}
-    </div>
   );
 }
 
@@ -68,28 +38,68 @@ function HandoffButton(props: { row: SessionRow }) {
     <button class="btn ghost hof" onClick={(event) => menu(event.currentTarget, handoffItems(row.id), HANDOFF_SIZE)}>
       <Icon name="arrowLR" />
       {t("转交")}
-      <Icon name="down" class="hcar" />
     </button>
   );
 }
 
-/** 一个会话的顶栏：`children` 是这种会话自己的按钮（终端的发送按键、全屏）。「⋯」和左栏右键同一个菜单。 */
+/** 「对话 / 终端」分段（同电脑版 `talk_button`）：连着对话的会话才有。 */
+function TalkSwitch(props: { row: SessionRow }) {
+  const { row } = props;
+  if (!row.talk && !row.talk_saved) return null;
+  const chat = showsTalk(row);
+  const one = (talk: boolean, label: string) => (
+    <button class={chat === talk ? "on" : ""} aria-pressed={chat === talk} onClick={() => chat !== talk && toggleTalk(row)}>
+      {label}
+    </button>
+  );
+  return (
+    <div class="seg">
+      {one(true, t("对话"))}
+      {one(false, t("终端"))}
+    </div>
+  );
+}
+
+/** 一个会话的顶栏（同电脑版 `render_head`）：名字（双击改名），后面小字是仓库和分支；右边是运行环境、转交、
+ *  「对话 / 终端」、`children`（终端的发送按键、全屏）、搜索、详情、更多。「⋯」和左栏右键同一个菜单。 */
 export function SessionHead(props: { row: SessionRow; children?: ComponentChildren }) {
   const { row } = props;
+  const group = groupOf(row.id);
+  const { dir, git, branch } = useWork(row.id);
+  const find = chatFinds.value[row.id];
   return (
-    <Head group={groupOf(row.id)} title={row.title}>
+    <div class="hd phd">
+      <Back to="/" />
+      <div class="htx">
+        <span class="tt" title={row.title} onDblClick={() => (renaming.value = row.id)}>
+          {row.title}
+        </span>
+        {group && (
+          <span class="hsub">
+            <span class="rp" title={group.kind === "scratch" ? undefined : group.key}>
+              {groupName(group)}
+            </span>
+            {git && branch && (
+              <button class="lnk hbr" title={t("在 Git 页查看")} onClick={() => go(gitUrl(dir))}>
+                {branch}
+              </button>
+            )}
+          </span>
+        )}
+      </div>
       {row.runner && <RunnerTag runner={row.runner} />}
       <HandoffButton row={row} />
+      <TalkSwitch row={row} />
       {props.children}
-      {(row.talk || row.talk_saved) && (
-        <button class="ib" title={showsTalk(row) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(row)}>
-          <Icon name={showsTalk(row) ? "term" : "chat"} />
+      {find && (
+        <button class="ib" title={withKey(t("在此对话中搜索"), "git.find")} onClick={find}>
+          <Icon name="search" />
         </button>
       )}
       <SessionDetailsButton />
       <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, rowMenu(row))}>
         <Icon name="more" />
       </button>
-    </Head>
+    </div>
   );
 }

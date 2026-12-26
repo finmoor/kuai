@@ -75,9 +75,8 @@ html:not(.noside) .hist { margin-left: auto; }
 .body { flex: 1; display: flex; min-height: 0; position: relative; }
 .col2 { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 /* 正在连、断开时主区顶上的一条 */
-.conn { flex: none; min-height: 38px; margin: 0 14px 8px 8px; padding: 4px 6px 4px 14px; display: flex; align-items: center; gap: 9px; border-radius: 12px; background: var(--hov); font-size: calc(13px * var(--k)); }
+.conn { flex: none; min-height: 38px; margin: 0 14px 8px 8px; padding: 4px 6px 4px 12px; display: flex; align-items: center; gap: 9px; border-radius: 12px; background: var(--hov); font-size: calc(13px * var(--k)); }
 .conn > svg { color: var(--mute); }
-.conn.wait > svg { color: var(--wait); }
 .conn.bad > svg { color: var(--bad); }
 .conn > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -96,6 +95,7 @@ html:not(.noside) .hist { margin-left: auto; }
 .sr .tx { flex: 1; min-width: 0; }
 .sr .nm { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sr .nm.half, .sr .nm.mute { color: var(--dim); }
+.sr.on .nm.half, .sr.on .nm.mute { color: var(--mute); }
 .sr .nm.b { font-weight: 500; }
 /* 名字下面一行：最后一行输出 */
 .sr.tall { height: 48px; }

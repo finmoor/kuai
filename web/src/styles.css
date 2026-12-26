@@ -59,7 +59,6 @@
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--ui); -webkit-text-size-adjust: 100%; }
 /* 换了 --k 的地方，两个字号重算一次 */
 .dview, .bl-tx, .mg-compare, .term { --k: 1; --t: 13.5px; --s: 12px; }
-.chat { --k: var(--ck); --t: calc(14px * var(--k)); --s: calc(12px * var(--k)); --ui: var(--chat-ui); font-family: var(--ui); }
 svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
 button:disabled { cursor: default; }
@@ -229,20 +228,6 @@ body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }
 .hd .rp { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; color: var(--mute); } .hd .sl { color: var(--dim); }
 .hd .tt { font-weight: 500; }
 .hd .sub { color: var(--mute); font: calc(12.5px * var(--k)) var(--mono); margin-left: 6px; }
-/* 对话顶栏的「转交」 */
-.hd .hof .hcar { width: 12px; height: 12px; color: var(--mute); }
-
-/* 对话 */
-.chat { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 0 0; }
-.cw { width: 736px; margin: 0 auto; }
-.fold { display: flex; align-items: center; gap: 8px; color: var(--mute); font-size: calc(13px * var(--k)); margin: 0 0 12px; }
-.fold svg { width: 13px; height: 13px; }
-.a { line-height: 1.7; margin: 0 0 12px; }
-.a code { font: calc(13px * var(--k)) var(--mono); background: var(--cur); padding: 1px 5px; border-radius: 5px; }
-.comp { flex: none; width: 736px; margin: 0 auto 18px; border-radius: 18px; background: var(--f1); box-shadow: 0 0 0 1px var(--line); padding: 14px 14px 10px 18px; }
-.comp .row { display: flex; align-items: center; gap: 12px; color: var(--mute); font-size: calc(13px * var(--k)); }
-.comp .send { width: 30px; height: 30px; border-radius: 50%; background: var(--cur); display: grid; place-items: center; color: var(--fg); }
-.ring { width: 13px; height: 13px; border-radius: 50%; border: 2px solid var(--f2); border-top-color: var(--mute); }
 
 /* 终端 */
 .term { flex: 1; min-height: 0; margin: 0 12px 12px; border-radius: 14px; background: var(--bg); color: var(--fg); font: 13.5px/1.6 var(--mono); padding: 14px 18px; white-space: pre; overflow: hidden; position: relative; }

@@ -1,27 +1,14 @@
-/* 运行环境（Runner.tsx）：新建会话页的小块和弹层，会话行尾的小图标，标题栏的小牌 */
-.ns-env { flex: 0 1 auto; }
-.ns-env > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ns-env .pmark { width: 13px; height: 13px; }
-.ns-env.bad, .ns-env.bad:hover { color: var(--bad); }
-/* 选项的列表要伸出弹层；格子多、窗口矮时在里面滚 */
-.pop.ns-place.ns-envp { overflow: visible; }
-.ns-envp .plist { max-height: var(--room, none); }
-.ns-envp .prow > svg, .ns-envp .prow > .pmark { flex: none; width: 13px; height: 13px; }
-.ns-envp .prow > svg:first-child, .ns-envp .prow > .pmark { color: var(--mute); }
-.ns-envf { gap: 8px; }
-.ns-envf .ns-pnote { margin-top: 0; }
-.ns-envf .ns-pnote.bad { color: var(--bad); }
-.ns-pnote.ns-envw { margin: 4px 10px 8px 31px; }
-.ns-envf .pfm .field, .ns-envf .pfm .btn.pickb { height: 28px; }
+/* 运行环境（Runner.tsx）：新建会话页的一节，会话行尾的小图标，标题栏的小牌 */
+.ns-env { margin-top: 8px; padding: 0 10px; display: flex; flex-direction: column; gap: 8px; }
+.ns-env .ns-pnote { margin: 0; padding: 0; }
+.ns-env .ns-pnote.bad { color: var(--bad); }
 .ns-lack { display: flex; align-items: center; gap: 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .ns-lack .ted-w { flex: 1; min-width: 0; white-space: normal; }
 /* 会话、预设名字后面的小图标 */
 .rnr-i { flex: none; display: inline-grid; place-items: center; font-style: normal; color: var(--mute); }
 .rnr-i svg, .rnr-i .pmark { width: 13px; height: 13px; }
-.ns-p3 .prow .rnr-i { margin-left: auto; }
-.ns-p3 .prow .rnr-i + .ns-tag, .ns-p3 .prow .rnr-i + .pck { margin-left: 2px; }
 /* 标题栏的小牌：窄的时候只留图标 */
-.rnr-t { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 200px; padding: 0 8px; border-radius: 6px; font-size: var(--s); color: var(--mute); background: var(--hov); }
+.rnr-t { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 22px; max-width: 200px; padding: 0 8px; border-radius: 6px; font-size: var(--s); color: var(--mute); box-shadow: inset 0 0 0 1px var(--edge); }
 .rnr-t svg, .rnr-t .pmark { flex: none; width: 13px; height: 13px; }
 .rnr-t > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 1000px) { .rnr-t { padding: 0 5px; } .rnr-t > span { display: none; } }

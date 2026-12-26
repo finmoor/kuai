@@ -813,7 +813,6 @@ export function TermView(props: {
       {props.head(null)}
       <div class="termrow">
         <div class="termcol">
-          {props.asleep && <SleepBanner id={id} />}
           <div
             class={`termwrap ${props.bare ? "bare" : ""}`}
             ref={wrap}
@@ -853,6 +852,11 @@ export function TermView(props: {
             {notice && <div class="ended">{notice}</div>}
             {props.children}
           </div>
+          {props.asleep && (
+            <div class="slb">
+              <SleepBanner id={id} />
+            </div>
+          )}
         </div>
         {props.side}
       </div>
@@ -1137,7 +1141,7 @@ function whenText(at: number): string {
   return `${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}`;
 }
 
-/** 终端框上方的横幅（同电脑版 `sleep_banner`）：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。 */
+/** 画面下面的横幅，在对话输入框的位置（同电脑版 `sleep_banner`）：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。 */
 function SleepBanner(props: { id: string }) {
   void generation.value;
   void tick.value;
@@ -1150,7 +1154,7 @@ function SleepBanner(props: { id: string }) {
     const detail = !typed ? "" : slept.enter ? tf("· 就绪后发送：{text}", { text: typed }) : tf("· 就绪后交给程序：{text}", { text: typed });
     return (
       <div class="sbn">
-        <Icon name="loaderCircle" />
+        <i class="spin" />
         <span class="sbt">{t("正在恢复…")}</span>
         <span class="sbd">{detail}</span>
       </div>

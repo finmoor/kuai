@@ -109,7 +109,7 @@ function sideKey(event: KeyboardEvent, id: string): void {
     requestAnimationFrame(() => document.querySelector<HTMLElement>(`.side .sr[data-id="${CSS.escape(next)}"]`)?.focus());
   } else if (event.key === "Enter" || event.key === "ArrowRight") {
     event.preventDefault();
-    if (!focusTerm(id)) document.querySelector<HTMLElement>(".chat textarea")?.focus();
+    if (!focusTerm(id)) document.querySelector<HTMLElement>(".cdock textarea")?.focus();
   }
 }
 
