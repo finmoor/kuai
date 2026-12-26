@@ -45,6 +45,7 @@ class Board : Listener {
     private val _prompts = MutableStateFlow<List<PromptView>>(emptyList())
     private val _waiting = MutableStateFlow<List<WaitingRow>>(emptyList())
     private val _places = MutableStateFlow<Map<String, PluginPlaces>>(emptyMap())
+    private val _sync = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val _jobs = MutableStateFlow<List<JobView>>(emptyList())
     private val _form = MutableStateFlow<FormView?>(null)
     val hosts: StateFlow<List<HostView>?> = _hosts
@@ -66,6 +67,9 @@ class Board : Listener {
 
     /** 各主机上的插件带来的页面、面板 */
     val places: StateFlow<Map<String, PluginPlaces>> = _places
+
+    /** 各主机和别的主机同步的情况变过几次：开着的「同步」页照它重读 */
+    val sync: StateFlow<Map<String, Int>> = _sync
 
     /** 插件正在做的（做得久的才有） */
     val jobs: StateFlow<List<JobView>> = _jobs
@@ -112,6 +116,10 @@ class Board : Listener {
 
     override fun placesChanged(host: String, places: PluginPlaces) {
         _places.update { it + (host to places) }
+    }
+
+    override fun syncChanged(host: String) {
+        _sync.update { it + (host to (it[host] ?: 0) + 1) }
     }
 
     override fun jobsChanged(jobs: List<JobView>) {

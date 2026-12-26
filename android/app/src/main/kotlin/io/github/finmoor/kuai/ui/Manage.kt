@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,6 +60,7 @@ import io.github.finmoor.kuai.front.RunnerMark
 import io.github.finmoor.kuai.front.ViewTab
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -202,8 +204,11 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
     }
 }
 
+/** 「重新连接」最多转多久（毫秒） */
+private const val REDIAL = 15_000L
+
 /** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「插件」「通知」
- * （各进一页，见 Plugins.kt、Notify.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
+ * 「同步」（各进一页，见 Plugins.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
  * 电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，在电脑版中管理。
  * `hub` 是电脑，`others` 是经它连接的主机有几台。 */
 @Composable
@@ -239,11 +244,21 @@ fun HostScreen(
     val load = rememberLoad(host.id, on = connected && "system" in extras && (sub == null || sub == "overview")) {
         core.watchHost(host.id, host.name, it)
     }
+    // 从下面几页回来还在原处
+    val scroll = rememberScrollState()
     when (sub) {
         "overview" -> return LoadScreen(stringResource(R.string.overview), host.name, connected, load) { sub = null }
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
+        "sync" -> return SyncScreen(core, host.id, host.name) { sub = null }
+    }
+    val sync = rememberSync(core, host.id, connected)
+    // 点了「重新连接」：换上新的连接以前转着，等太久不再转
+    var redial by remember { mutableStateOf<ULong?>(null) }
+    LaunchedEffect(redial) {
+        if (redial != null) delay(REDIAL)
+        redial = null
     }
     val status = host.status
     val (said) = hostState(host)
@@ -260,10 +275,17 @@ fun HostScreen(
     val info by load.info.collectAsState()
     val d = detail
     Page(
-        head = { TopBar(host.name, onBack, sub = if (connected) info?.brief else null) },
+        head = {
+            TopBar(host.name, onBack, sub = if (connected) info?.brief else null, trail = if (!connected) null else ({
+                BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.reconnect), busy = redial == host.connectedAt) {
+                    redial = host.connectedAt
+                    core.reconnect(host.id)
+                }
+            }))
+        },
         foot = next?.let { (text, go) -> { Btn(text, kind = Kind.MAIN, wide = true, onClick = go) } },
     ) { pad ->
-        Rolling(pad) {
+        Rolling(pad, scroll) {
             if (!connected) {
                 val why = when (status) {
                     is HostStatus.Failed -> if (fix != null) fix.error else listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
@@ -310,7 +332,7 @@ fun HostScreen(
             Field(stringResource(R.string.route), route)
             if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
             val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
-            if (programs || plugins || notify) {
+            if (programs || plugins || notify || connected) {
                 SectionLabel(stringResource(R.string.this_host))
                 if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
                 if (plugins) {
@@ -318,6 +340,10 @@ fun HostScreen(
                     ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.wait) { sub = "plugins" }
                 }
                 if (notify) ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
+                if (connected) {
+                    val (state, color) = syncState(sync.board)
+                    ValueRow(stringResource(R.string.sync), state, valueColor = color) { sub = "sync" }
+                }
             }
             Spacer(Modifier.height(18.dp))
             if (d.hub) {

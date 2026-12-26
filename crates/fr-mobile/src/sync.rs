@@ -1,6 +1,8 @@
 //! 「此主机 › 同步」：这台主机和别的主机同步得怎么样、开关、没换上的重试、核对设备码
 //! （写给人看的都在 [`fr_front::sync`]）。
 
+use std::time::{Duration, Instant};
+
 use fr_core::i18n::tr;
 use fr_core::ledger::Class;
 use fr_core::protocol::{CAP_SYNC, method};
@@ -13,19 +15,35 @@ use crate::app::{Core, CoreError};
 use crate::manage::failed;
 use crate::ssh::runtime;
 
+/// 「立即同步」最多等这么久，等不到也不再转
+const PATIENCE: Duration = Duration::from_secs(8);
+
 #[uniffi::export]
 impl Core {
-    /// 「同步」页。`now`：请主机马上同步一次；`offset` 是手机所在时区比 UTC 快几分钟。主机的 Kuai 太旧、
-    /// 没连着是错误。
-    pub fn sync_board(&self, host: String, now: bool, offset: i32) -> Result<SyncBoard, CoreError> {
-        let status = self.sync_status(&host, now)?;
+    /// 「同步」页；`offset` 是手机所在时区比 UTC 快几分钟。主机的 Kuai 太旧、没连着是错误。
+    pub fn sync_board(&self, host: String, offset: i32) -> Result<SyncBoard, CoreError> {
+        let status = self.sync_status(&host, false)?;
         let clock = Clock {
             now: now_ms(),
             offset,
         };
         let board =
             (self.inner).read_board(&host, |board| sync::board(board.store(), &status, clock));
-        board.ok_or_else(|| failed(tr("主机未连接")))
+        let mut board = board.ok_or_else(|| failed(tr("主机未连接")))?;
+        name_this(&mut board, &status.me);
+        Ok(board)
+    }
+
+    /// 「立即同步」：请主机马上和各台同步一次，都试过了（或者等够了 [`PATIENCE`]）才回来。
+    pub fn sync_now(&self, host: String) -> Result<(), CoreError> {
+        let before = self.sync_status(&host, false)?;
+        let mut status = self.sync_status(&host, true)?;
+        let end = Instant::now() + PATIENCE;
+        while waits(&before, &status) && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(300));
+            status = self.sync_status(&host, false)?;
+        }
+        Ok(())
     }
 
     /// 开、关一台主机（`machine` 空着是整类）上 `class` 这一类的同步。
@@ -83,6 +101,28 @@ impl Core {
     }
 }
 
+/// 连着的那台（机器标识 `me`）写「此主机」：手机上的「本机」是手机。
+fn name_this(board: &mut SyncBoard, me: &str) {
+    let lines = (board.classes.iter_mut()).flat_map(|class| class.lines.iter_mut());
+    for line in lines.filter(|line| line.machine == me) {
+        line.sub = match line.off {
+            true => format!("{} · {}", tr("此主机"), tr("已关闭")),
+            false => tr("此主机").to_string(),
+        };
+    }
+}
+
+/// 还有主机没轮到：没出错，上次同步成的时刻也还是 `before` 里的。
+fn waits(before: &Status, now: &Status) -> bool {
+    let at = |server: &str| {
+        let mut peers = before.peers.iter();
+        peers
+            .find(|peer| peer.server == server)
+            .and_then(|peer| peer.ok_at)
+    };
+    (now.peers.iter()).any(|peer| peer.error.is_none() && peer.ok_at == at(&peer.server))
+}
+
 fn pick(key: String, seen: &str, mine: bool) -> Pick {
     Pick {
         key,
@@ -108,5 +148,62 @@ impl Core {
     ) -> Result<(), CoreError> {
         let params = serde_json::to_value(params).unwrap_or_default();
         Ok(runtime().block_on(self.live(host)?.sync_act(method, params))?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::sync::Peer;
+
+    #[test]
+    fn 连着的那台写此主机() {
+        let status = Status {
+            me: "a".into(),
+            peers: vec![Peer {
+                machine: "b".into(),
+                ..Peer::default()
+            }],
+            ..Status::default()
+        };
+        let clock = Clock { now: 0, offset: 0 };
+        let mut board = sync::board(&Default::default(), &status, clock);
+        name_this(&mut board, "a");
+        for class in &board.classes {
+            let of = |machine: &str| class.lines.iter().find(|line| line.machine == machine);
+            assert_eq!(of("a").unwrap().sub, tr("此主机"));
+            assert_eq!(of("b").unwrap().sub, tr("未连接"));
+        }
+    }
+
+    #[test]
+    fn 立即同步等到各台都试过() {
+        let of = |peers: &[(&str, Option<u64>, bool)]| Status {
+            peers: (peers.iter())
+                .map(|(server, ok_at, bad)| Peer {
+                    server: server.to_string(),
+                    ok_at: *ok_at,
+                    error: bad.then(|| "x".to_string()),
+                    ..Peer::default()
+                })
+                .collect(),
+            ..Status::default()
+        };
+        let before = of(&[("a", Some(5), false), ("b", None, false)]);
+        assert!(waits(&before, &before));
+        assert!(waits(
+            &before,
+            &of(&[("a", Some(9), false), ("b", None, false)])
+        ));
+        assert!(!waits(
+            &before,
+            &of(&[("a", Some(9), false), ("b", Some(9), false)])
+        ));
+        // 连不上的不等
+        assert!(!waits(
+            &before,
+            &of(&[("a", Some(9), false), ("b", None, true)])
+        ));
+        assert!(!waits(&of(&[]), &of(&[])));
     }
 }

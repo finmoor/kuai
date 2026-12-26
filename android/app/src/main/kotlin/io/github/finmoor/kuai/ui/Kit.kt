@@ -370,6 +370,7 @@ internal fun RowItem(
     modifier: Modifier = Modifier,
     sub: String = "",
     subLines: Int = 1,
+    subColor: Color? = null,
     lines: Int = 1,
     size: TextUnit = TextUnit.Unspecified,
     icon: Int = 0,
@@ -407,7 +408,7 @@ internal fun RowItem(
             if (sub.isNotEmpty()) {
                 Text(
                     sub,
-                    color = p.mute,
+                    color = subColor ?: p.mute,
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp,
                     maxLines = subLines,
@@ -604,7 +605,15 @@ internal fun ValueRow(
 
 /** 一行开关：名称，下面可有一句说明；点整行切换。 */
 @Composable
-internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, icon: Int = 0, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+internal fun SwitchRow(
+    title: String,
+    on: Boolean,
+    sub: String? = null,
+    icon: Int = 0,
+    enabled: Boolean = true,
+    beside: (@Composable RowScope.() -> Unit)? = null,
+    onChange: (Boolean) -> Unit,
+) {
     val source = remember { MutableInteractionSource() }
     RowItem(
         title,
@@ -614,6 +623,7 @@ internal fun SwitchRow(title: String, on: Boolean, sub: String? = null, icon: In
         lines = 2,
         icon = icon,
         enabled = enabled,
+        beside = beside,
     ) { Toggle(on, title, enabled, onChange = null) }
 }
 
@@ -948,10 +958,13 @@ internal fun Modifier.field(focused: Boolean = false): Modifier {
         .then(if (focused) Modifier.border(1.5.dp, kuai.fg.copy(alpha = 0.34f), shape) else Modifier)
 }
 
-/** 表单里一格的名称。 */
+/** 表单里一格的名称，后面可有一句小字。 */
 @Composable
-internal fun FieldName(text: String) {
-    Text(text, color = kuai.mute, fontSize = 14.5.sp, lineHeight = 20.sp, modifier = Modifier.padding(bottom = 7.dp))
+internal fun FieldName(text: String, note: String = "") {
+    Row(Modifier.padding(bottom = 7.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text, color = kuai.mute, fontSize = 14.5.sp, lineHeight = 20.sp, modifier = Modifier.weight(1f, fill = false).alignByBaseline())
+        if (note.isNotEmpty()) Text(note, color = kuai.dim, fontSize = 13.sp, lineHeight = 20.sp, maxLines = 1, modifier = Modifier.alignByBaseline())
+    }
 }
 
 /** 一块圆角的面：看内容的、要人处理的放在里面。 */

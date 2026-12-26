@@ -123,6 +123,8 @@ pub trait Listener: Send + Sync {
     fn waiting_changed(&self, rows: Vec<WaitingRow>);
     /// 一台主机上插件给的页面、面板变了
     fn places_changed(&self, host: String, places: PluginPlaces);
+    /// 一台主机和别的主机同步的情况可能变了：开着的「同步」页重新问（[`Core::sync_board`]）
+    fn sync_changed(&self, host: String);
     /// 插件正在做的、做得久的几件变了（[`crate::work`]）
     fn jobs_changed(&self, jobs: Vec<JobView>);
     /// 插件要人填的（[`crate::asks`]）：弹这一张，换了的、空的是上一张不用填了。答了调 [`Core::answer_form`]
@@ -194,6 +196,8 @@ struct HostRun {
     shown_ssh: Option<SshPage>,
     /// 上次交给界面的插件的页面、面板
     shown_places: PluginPlaces,
+    /// 上次告诉界面的是第几次改动：状态文件的、同步的情况的
+    shown_sync: (u64, u64),
     /// 插件带来的全部，和变过几次
     offers: (Vec<Offer>, BTreeMap<String, String>),
     offers_turn: u32,
@@ -232,6 +236,7 @@ impl HostRun {
             shown_tasks: None,
             shown_ssh: None,
             shown_places: PluginPlaces::default(),
+            shown_sync: (0, 0),
             offers: Default::default(),
             offers_turn: 0,
             wake: 0,
@@ -1237,7 +1242,7 @@ impl Inner {
     pub(crate) fn publish(&self, id: &str) {
         let me = self.name_of(id);
         let out = self.out.lock().unwrap();
-        let (groups, archives, tasks, ssh, places, followers) = {
+        let (groups, archives, tasks, ssh, places, synced, followers) = {
             let mut state = self.state.lock().unwrap();
             let Some(run) = state.runs.get_mut(id) else {
                 return;
@@ -1266,6 +1271,9 @@ impl Inner {
             if let Some(places) = &places {
                 run.shown_places = places.clone();
             }
+            let store = run.board.store();
+            let turns = (store.version, store.sync);
+            let synced = std::mem::replace(&mut run.shown_sync, turns) != turns;
             if let Some(groups) = &groups {
                 run.shown = Some(groups.clone());
             }
@@ -1278,7 +1286,7 @@ impl Inner {
             if let Some(ssh) = &ssh {
                 run.shown_ssh = Some(ssh.clone());
             }
-            (groups, archives, tasks, ssh, places, followers)
+            (groups, archives, tasks, ssh, places, synced, followers)
         };
         let plugins = id == HUB && followers.is_some();
         if let Some((chats, terms)) = followers {
@@ -1287,6 +1295,9 @@ impl Inner {
         }
         if let Some(places) = places {
             self.listener.places_changed(id.to_string(), places);
+        }
+        if synced {
+            self.listener.sync_changed(id.to_string());
         }
         if let Some(archives) = archives {
             self.listener.archives_changed(id.to_string(), archives);
@@ -1843,6 +1854,7 @@ pub(crate) mod tests {
         fn prompt_closed(&self, _: u64) {}
         fn waiting_changed(&self, _: Vec<WaitingRow>) {}
         fn places_changed(&self, _: String, _: PluginPlaces) {}
+        fn sync_changed(&self, _: String) {}
         fn jobs_changed(&self, _: Vec<JobView>) {}
         fn form_asked(&self, form: Option<FormView>) {
             if let Some(asked) = self.1 {
