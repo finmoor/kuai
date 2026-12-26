@@ -2347,7 +2347,7 @@ impl Registry {
                 .cloned();
             if let Some(session) = existing {
                 drop(opening);
-                session.attach(caller, out, size, false, false);
+                session.attach(caller, out, size, false, params.watch);
                 self.follow(&session, caller);
                 return Ok(None);
             }
@@ -2371,7 +2371,7 @@ impl Registry {
             ..New::base(key, params.cwd.clone(), size)
         })?;
         // 先接上再开始读输出：第一个字也不会漏
-        session.attach(caller, out, size, true, false);
+        session.attach(caller, out, size, true, params.watch);
         session.backend.start(session.clone());
         Ok(Some(session))
     }
@@ -2380,13 +2380,13 @@ impl Registry {
     /// 不是 shell。`plan` 只在要新开时才调用（它要登记密码的标记、定日志文件）。
     pub fn open_ssh(
         &self,
-        key: &str,
+        open: &fr_core::protocol::SshOpen,
         size: Size,
         caller: Caller,
         out: &Outbox,
         plan: impl FnOnce() -> Result<crate::sshx::Plan>,
     ) -> Result<Option<Arc<Session>>> {
-        let key = session_key(key);
+        let key = session_key(&open.key);
         let mut opening = self.0.opening.locked();
         let _opening = loop {
             if opening.held {
@@ -2401,7 +2401,7 @@ impl Registry {
                 .cloned();
             if let Some(session) = existing {
                 drop(opening);
-                session.attach(caller, out, size, false, false);
+                session.attach(caller, out, size, false, open.watch);
                 self.follow(&session, caller);
                 return Ok(None);
             }
@@ -2433,7 +2433,7 @@ impl Registry {
         };
         // 画面留着等人看是怎么断的，不进归档
         session.discard();
-        session.attach(caller, out, size, true, false);
+        session.attach(caller, out, size, true, open.watch);
         session.backend.start(session.clone());
         Ok(Some(session))
     }
@@ -3975,6 +3975,30 @@ pub(crate) mod tests {
         assert_eq!(first_line(&late.next().1), "hello!");
         assert!(!late.next().0.chunk);
         assert_eq!(registry.count(), 1);
+    }
+
+    /// 命令行、网页、手机开完就放下流：控制台一起来问的那句没人答的话，程序头一次问的会被它吞掉。
+    #[test]
+    fn 开了就走的不等它回答() {
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        for (n, watch) in [(0, false), (1, true)] {
+            let params = TermOpen {
+                key: format!("/repo{n}"),
+                cols: 20,
+                rows: 4,
+                watch,
+                ..TermOpen::default()
+            };
+            let (caller, env) = (caller(1, n), Vec::new());
+            registry.open(&params, env, caller, &out).unwrap();
+            assert!(inbox.opened().created);
+            let fake = fakes.locked()[n as usize].clone();
+            let session = fake.session.locked().clone().unwrap();
+            session.output(b"\x1b[c");
+            assert_eq!(!fake.written.locked().is_empty(), watch);
+            inbox.next();
+        }
     }
 
     #[test]

@@ -602,7 +602,7 @@ export function startSsh(host: string, n: number, dir?: string, name?: string, s
   let dropped = false;
   let term = "";
   let last: Brief | null = null;
-  const stream = live.stream("ssh.open", { host, key, cols, rows, ...(dir ? { dir } : {}) }, (head) => {
+  const stream = live.stream("ssh.open", { host, key, cols, rows, watch: true, ...(dir ? { dir } : {}) }, (head) => {
     const got = head.result as { term?: string; ssh?: Brief } | undefined;
     if (got?.term && !term && name) void call("session.set", { id: got.term, name }).catch(() => undefined);
     if (got?.term) term = got.term;

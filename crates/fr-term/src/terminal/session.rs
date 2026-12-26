@@ -173,14 +173,15 @@ impl Session {
         let (cols, rows) = (grid.cols as u16, grid.rows as u16);
         let stream = match (id, ssh) {
             (Some(id), _) => conn.term_attach(id, cols, rows),
-            (None, Some(ssh)) => conn.ssh_open(
-                &ssh.host,
-                &open.key,
-                ssh.secrets,
-                ssh.dir.as_deref(),
+            (None, Some(ssh)) => conn.ssh_open(&fr_core::protocol::SshOpen {
+                host: ssh.host,
+                key: open.key,
                 cols,
                 rows,
-            ),
+                secrets: ssh.secrets,
+                dir: ssh.dir,
+                watch: false,
+            }),
             (None, None) => {
                 (open.cols, open.rows) = (cols, rows);
                 conn.term_open(&open)

@@ -2,7 +2,6 @@
 //! （电脑上开的也在）、手机开着的网页视图。怎么排、怎么写由 [`fr_front::ssh`]、[`fr_front::remote`] 算，和网页版、
 //! 电脑版同一套；表单、来源见 [`crate::remote`]。
 
-use std::collections::BTreeMap;
 use std::time::Duration;
 
 use fr_channel::{Connection, TermItem};
@@ -380,7 +379,14 @@ pub(crate) async fn start_ssh(
     key: &str,
 ) -> anyhow::Result<(String, fr_channel::TermStream)> {
     let (cols, rows) = crate::term::last_view();
-    let mut stream = conn.ssh_open(id, key, BTreeMap::new(), None, cols, rows);
+    let mut stream = conn.ssh_open(&fr_core::protocol::SshOpen {
+        host: id.into(),
+        key: key.into(),
+        cols,
+        rows,
+        watch: true,
+        ..Default::default()
+    });
     let term = loop {
         match tokio::time::timeout(OPEN_WAIT, stream.next()).await {
             Ok(Some(Ok(TermItem::Opened { term, .. }))) => break term,

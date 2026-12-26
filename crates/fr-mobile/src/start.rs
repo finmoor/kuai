@@ -370,7 +370,11 @@ pub(crate) async fn open_term(
     conn: &fr_channel::Connection,
     open: &TermOpen,
 ) -> anyhow::Result<String> {
-    let mut stream = conn.term_open(open);
+    let open = TermOpen {
+        watch: true,
+        ..open.clone()
+    };
+    let mut stream = conn.term_open(&open);
     while let Some(item) = stream.next().await {
         if let TermItem::Opened { term, .. } = item? {
             return Ok(term);

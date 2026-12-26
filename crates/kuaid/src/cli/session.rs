@@ -1037,7 +1037,7 @@ fn term_new(ctx: &Ctx, args: SessionNew) -> Result<()> {
     let mut params = json!({
         "cwd": cwd, "cols": cols, "rows": rows, "launch": launch, "start": start,
         "name": args.name.unwrap_or_default(), "worktree": worktree, "argv": argv,
-        "shell": shell_words(&mut client, args.shell.as_deref())?,
+        "shell": shell_words(&mut client, args.shell.as_deref())?, "watch": true,
     });
     // 同一个名字的会话已经有了，kuaid 接上它、回 created 为假（别的 kuai 同时在这个目录新建，
     // 挑中了同一个名字）：那不是这次新建的，换一个名字再开
@@ -1195,12 +1195,13 @@ pub fn ssh_connect(
         .map(|info| info.key)
         .collect();
     let (cols, rows) = super::tty::size().unwrap_or((120, 30));
-    let params = json!({
+    let mut params = json!({
         "host": host_id, "key": ssh_key(host_id, &keys), "cols": cols, "rows": rows,
     });
     if attach_after {
         return attach(client, m::SSH_OPEN, params, false, &detach_keys("Ctrl+]")?);
     }
+    params["watch"] = json!(true);
     let mut term = String::new();
     let mut failed = None;
     client.stream(m::SSH_OPEN, params, |chunk| {

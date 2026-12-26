@@ -335,8 +335,15 @@ pub(crate) async fn try_term(
     secrets: BTreeMap<String, String>,
     mut heard: impl FnMut(Probe) -> bool,
 ) {
-    let key = format!("{SSH_KEY}{id}");
-    let mut stream = conn.ssh_open(id, &key, secrets, None, 80, 24);
+    let mut stream = conn.ssh_open(&fr_core::protocol::SshOpen {
+        host: id.into(),
+        key: format!("{SSH_KEY}{id}"),
+        cols: 80,
+        rows: 24,
+        secrets,
+        watch: true,
+        ..Default::default()
+    });
     while let Some(item) = stream.next().await {
         let probe = match item {
             Ok(TermItem::Ssh(brief)) if brief.connected => Probe::Ready,
