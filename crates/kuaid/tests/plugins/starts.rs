@@ -722,6 +722,16 @@ fn 脚本里写着跳过确认_头一次发话核对_恢复后换回休眠前的
     starts.heard(&term, "第二句");
     Events::new(home, &term).info("mode", "edits");
 
+    // 恢复后自己在终端里换过的，照换过的发
+    home.kuai(&["session", "sleep", &term]);
+    home.kuai(&["session", "wake", &term]);
+    home.talking(&term, "idle");
+    home.kuai(&["session", "keys", &term, "Shift+Tab", "Shift+Tab"]);
+    Events::new(home, &term).info("mode", "full");
+    home.kuai(&["session", "send", &term, "照旧"]);
+    starts.heard(&term, "照旧");
+    Events::new(home, &term).info("mode", "full");
+
     home.talking(&term, "idle");
     home.api("chat.set", json!({ "id": term, "mode": "plan" }));
     Events::new(home, &term).info("mode", "plan");

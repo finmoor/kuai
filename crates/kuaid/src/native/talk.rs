@@ -594,6 +594,8 @@ struct Core {
     view_rev: u64,
     /// 这个判断是什么时候问来的
     view_at: Option<Instant>,
+    /// 状态行上最近一次写着的权限模式；还没看到过是空的
+    mode: String,
     /// 问画面连着几次没问出来（插件慢、报错），和到什么时候再问（[`Core::missed`]）
     misses: u32,
     ask_again: Option<Instant>,
@@ -945,6 +947,7 @@ impl Talk {
                 view: None,
                 view_rev: 0,
                 view_at: None,
+                mode: String::new(),
                 misses: 0,
                 ask_again: None,
                 #[cfg(test)]
@@ -1044,7 +1047,7 @@ impl Talk {
     }
 
     /// 这次运行所在的会话；结束、归档、休眠了的没有。
-    fn session(&self) -> Option<Arc<Session>> {
+    pub(super) fn session(&self) -> Option<Arc<Session>> {
         (self.session.upgrade()).filter(|session| !session.discarded())
     }
 
@@ -1113,6 +1116,7 @@ impl Talk {
             // 换了插件、插件没了的，手上的判断也没了
             session.poses(core.posing());
         }
+        self.vouch(session);
         self.sync();
     }
 
@@ -1716,6 +1720,11 @@ impl Talk {
             core.busy_at = Some(Instant::now());
         }
         self.asking(&mut core, &view, hands);
+        if let Some(mode) = &view.status.mode
+            && view.screen == ScreenKind::Input
+        {
+            core.mode.clone_from(mode);
+        }
         core.view = Some(view);
         core.view_at = Some(Instant::now());
         core.view_rev = ask.screen.rev;
@@ -2422,11 +2431,10 @@ impl Talk {
         core.shown().then_some(core.stage)
     }
 
-    /// 状态行上写着的权限模式；认不出、不停在输入框上的是 None。
+    /// 状态行上写着的权限模式；被提问、菜单盖着看不到的，照上一次看到的。都没看到过是 None。
     pub fn mode(&self) -> Option<String> {
-        let core = self.core();
-        let view = (core.view.as_ref()).filter(|view| view.screen == ScreenKind::Input)?;
-        view.status.mode.clone()
+        let mode = self.core().mode.clone();
+        (!mode.is_empty()).then_some(mode)
     }
 
     /// 程序起来了：停在输入框上、在干活。启动时问的（信任目录、登录）答完才算。

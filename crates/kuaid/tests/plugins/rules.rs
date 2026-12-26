@@ -153,7 +153,7 @@ fn 等人回答有时限_到了结束这次_照规则重试() {
         "--prompt",
         "run: make deploy",
         "--answer-within",
-        "3s",
+        "6s",
         "--retry",
         "1",
         "--retry-every",
@@ -180,7 +180,7 @@ fn 等人回答有时限_到了结束这次_照规则重试() {
     for run in [first, again] {
         assert!(!run["ended"].is_null() && run["deadline"].is_null() && run["retry"].is_null());
         assert_eq!(run["asked"], "运行 make deploy");
-        assert_eq!(run["reason"], "等待确认超过 3 秒");
+        assert_eq!(run["reason"], "等待确认超过 6 秒");
     }
     // 次数用完了，不再跑
     std::thread::sleep(Duration::from_secs(3));

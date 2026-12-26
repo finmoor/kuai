@@ -369,7 +369,11 @@ pub(super) fn term_request(shared: &Shared, request: Request) -> Result<Value> {
         }
         _ => {
             let ask: TermKeys = serde_json::from_value(request.params).map_err(bad)?;
-            session(&ask.term)?.keys(&ask.keys)?;
+            let session = session(&ask.term)?;
+            session.keys(&ask.keys)?;
+            for name in &ask.keys {
+                session.turned(&fr_core::keys::bytes(name, false).unwrap_or_default());
+            }
             Ok(json!({}))
         }
     }
