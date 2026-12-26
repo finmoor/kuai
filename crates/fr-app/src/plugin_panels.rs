@@ -100,20 +100,20 @@ impl PluginPanels {
 
     fn render_panel(&self, index: usize, panel: &Panel, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let key = panel.tab.key.clone();
         let head = h_flex()
             .id(("plugin-panel", index))
             .test_support()
             .aria_label(panel.tab.name.clone())
-            .w_full()
-            .h(px(30.))
-            .px(px(10.))
-            .gap(px(10.))
-            .rounded(px(9.))
+            .h(px(24.))
+            .mx(px(-8.))
+            .px(px(8.))
+            .gap(px(8.))
+            .rounded(px(7.))
             .cursor_pointer()
             .hover(|s| s.bg(hover))
-            .text_size(ui::text_px(12.5))
+            .text_size(ui::text_px(12.))
             .text_color(muted)
             .child(ui::clipped(("plugin-panel-name", index), panel.tab.name.clone()).flex_1())
             .child(
@@ -127,9 +127,7 @@ impl PluginPanels {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)));
         let note = || {
             h_flex()
-                .min_h(px(32.))
-                .px(px(10.))
-                .pb(px(4.))
+                .min_h(px(30.))
                 .gap(px(8.))
                 .text_size(ui::text_px(13.))
                 .text_color(muted)
@@ -172,9 +170,7 @@ impl PluginPanels {
         });
         v_flex()
             .w_full()
-            .p(px(6.))
-            .border_t_1()
-            .border_color(border)
+            .mt(px(14.))
             .child(head)
             .children(body)
             .into_any_element()

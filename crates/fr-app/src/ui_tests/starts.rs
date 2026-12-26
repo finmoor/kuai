@@ -5,12 +5,12 @@ use std::net::TcpListener;
 
 use fr_term::term_board::{BoardHandle, Row, TermId};
 use fr_term::term_look::state_text;
-use gpui_kit::{px, size};
+use gpui_kit::{ElementId, px, size};
 
 use super::*;
 use crate::testkit::until;
 
-fn label(window: &gpui_kit::Window, id: &'static str) -> String {
+fn label(window: &gpui_kit::Window, id: impl Into<ElementId>) -> String {
     (window.try_find(id))
         .and_then(|one| one.label().map(|label| label.to_string()))
         .unwrap_or_default()
@@ -269,18 +269,23 @@ async fn 预设命令里的权限模式对不上时写按预设_点开能换(
     })
     .await;
 
-    // 窗口最窄、程序的名字长：名字省略，发送按钮还在卡片里
+    // 窗口最窄、预设的名字长：名字省略，发送按钮还在卡片里
     in_window(cx, handle, |window, cx| window.click("new-mode-term", cx));
     cx.simulate_window_resize(handle, size(px(720.), px(700.)));
     until(cx, handle, "发送按钮还在卡片里", |window, _| {
-        let (Some(pick), Some(send)) = (
+        let own = (0..20usize).find(|at| label(window, ("new-preset", *at)) == NAME);
+        let (Some(own), Some(pick), Some(send)) = (
+            own.and_then(|at| window.try_find(("new-preset", at))),
             window.try_find("new-pick-button"),
             window.try_find("new-begin"),
         ) else {
             return false;
         };
-        let (pick, send) = (pick.bounds(), send.bounds());
-        pick.right() < send.left() && send.right() < px(690.) && pick.size.width > px(100.)
+        let (own, pick, send) = (own.bounds(), pick.bounds(), send.bounds());
+        own.right() <= send.right() + px(9.)
+            && own.size.width > px(200.)
+            && pick.right() < send.left()
+            && send.right() < px(690.)
     })
     .await;
     ui.finish(cx);

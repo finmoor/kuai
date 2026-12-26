@@ -121,6 +121,19 @@ pub fn row_cell(row: &Row, cx: &App) -> Div {
     }
 }
 
+/// 同上，程序图标另画在前面的地方用：没有状态可写的是 None。
+pub fn status_cell(row: &Row, cx: &App) -> Option<Div> {
+    let idle = row.online
+        && row.alive
+        && row.wait.is_none()
+        && row.failed().is_none()
+        && !row.needs()
+        && !row.unread()
+        && row.state != TermState::Running
+        && row.slept.is_none();
+    (row.online && !idle).then(|| row_cell(row, cx))
+}
+
 /// 有新回复的点。
 pub fn fresh_dot(cx: &App) -> Stateful<Div> {
     div()

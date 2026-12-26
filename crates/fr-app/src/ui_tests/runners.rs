@@ -122,8 +122,12 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         window.click("overview-new-repo", cx)
     });
 
-    // 选「盒子」：小块写着它；没填镜像就开始，弹开、写在那一格下面、光标在里面
-    until(cx, handle, "选运行环境的小块", settled("new-runner-chip")).await;
+    // 选「盒子」；没填镜像就开始：写在那一格下面、光标在里面
+    const BOX: (&str, usize) = ("new-runner-choice", 1);
+    until(cx, handle, "列着盒子", |window, _| {
+        ready(window, BOX) && label(window, BOX) == "盒子"
+    })
+    .await;
     // 窗口不在前台时光标不会自己进输入框
     in_window(cx, handle, |window, cx| {
         let all = window.elements();
@@ -138,20 +142,9 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         said.read(cx).typed(cx) == "kuai-box-test"
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("new-runner-chip", cx));
-    let choice = ("new-runner-choice", 1usize);
-    until(cx, handle, "列着盒子", move |window, _| {
-        label(window, choice) == "盒子"
-    })
-    .await;
-    in_window(cx, handle, |window, cx| window.click(choice, cx));
+    in_window(cx, handle, |window, cx| window.click(BOX, cx));
     until(cx, handle, "盒子要填的", |window, _| {
         shown(window, ("plugin-field", 0usize)) && !shown(window, ("plugin-field-error", 0usize))
-    })
-    .await;
-    in_window(cx, handle, |window, cx| window.press("escape", cx));
-    until(cx, handle, "弹层收起了", |window, _| {
-        !shown(window, ("plugin-field", 0usize)) && label(window, "new-runner-chip") == "盒子"
     })
     .await;
     in_window(cx, handle, |window, cx| window.click("new-begin", cx));
@@ -162,8 +155,7 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
     assert!(ui.kuai(&["session", "list", "-q"]).trim().is_empty());
     in_window(cx, handle, |window, cx| window.input("one", cx));
     until(cx, handle, "填上以后不再写", |window, _| {
-        !shown(window, ("plugin-field-error", 0usize))
-            && label(window, "new-runner-chip") == "盒子 · one"
+        !shown(window, ("plugin-field-error", 0usize)) && label(window, BOX) == "盒子 · one"
     })
     .await;
     in_window(cx, handle, |window, cx| window.press("enter", cx));
@@ -239,7 +231,7 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
     until(cx, handle, "归档继续不了", |window, _| {
         shown(window, mend)
             && !ready(window, "archive-continue")
-            && label(window, "archive-detail").contains("插件「box」已停用")
+            && label(window, "archive-lost").contains("插件「box」已停用")
     })
     .await;
     switch(&ui, "enable");

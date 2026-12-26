@@ -385,24 +385,13 @@ impl TermOverview {
         }
     }
 
-    /// 并排时的右边：上面一条（并排查看、几个、怎么输入、退出并排），中间是格子，底下一条提示。
-    pub(super) fn render_split(
-        &self,
-        hub: &[RepoGroup],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// 并排时的右边：上面一条（并排查看、几个、添加、退出并排），下面是格子。
+    pub(super) fn render_split(&self, hub: &[RepoGroup], cx: &mut Context<Self>) -> AnyElement {
         let Some(split) = &self.split else {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let (bg, muted, chip_bg, primary) = (
-            theme.background,
-            theme.muted_foreground,
-            theme.secondary,
-            theme.primary,
-        );
-        let typing = self.typing(window, cx);
+        let (bg, muted) = (theme.background, theme.muted_foreground);
         let (full, more) = (
             split.cells.len() >= term_split::MAX_CELLS,
             self.has_split_choice(hub),
@@ -431,18 +420,24 @@ impl TermOverview {
                     Some(row) => term_split::Head {
                         name: fr_term::term_look::term_name(row, cx),
                         place: Self::cell_place(app, row),
-                        state: fr_term::term_look::state_text(row),
+                        mark: match row.online && row.state == TermState::Running {
+                            true => fr_ui::marks::sticks(17.).into_any_element(),
+                            false => fr_term::term_look::agent_icon(row, cx).into_any_element(),
+                        },
+                        state: match row.needs() || row.failed().is_some() {
+                            true => fr_term::term_look::state_text(row),
+                            false => SharedString::default(),
+                        },
                         state_color: fr_term::term_look::state_color(row, cx),
-                        dot: Self::dot_color(row, cx),
                         focused: at == split.focus,
                         zoomed: split.zoom == Some(at),
                     },
                     None => term_split::Head {
                         name: tr("终端").into(),
                         place: SharedString::default(),
+                        mark: ui::icon(IconName::Terminal).into_any_element(),
                         state: SharedString::default(),
                         state_color: muted,
-                        dot: muted,
                         focused: at == split.focus,
                         zoomed: split.zoom == Some(at),
                     },
@@ -474,63 +469,31 @@ impl TermOverview {
                 .into_any_element()
             })
             .collect();
-        let target = split
-            .cells
-            .get(split.focus)
-            .and_then(|cell| row_in(hub, &cell.slot))
-            .map(|row| fr_term::term_look::term_name(row, cx));
-        // 最小的那格大概多大：右边的宽高按格数分（放大着的是整块）
-        let viewport = window.viewport_size();
-        let layout = &self.app.read(cx).settings.layout;
-        let side = fr_ui::side_split::sidebar_open(layout, f32::from(viewport.width));
-        let (w, h) = (
-            f32::from(viewport.width) - side - 12.,
-            f32::from(viewport.height) - HEAD_HEIGHT - 26. - 12. - 40.,
-        );
-        let size = match (indices.len(), split.cells.len()) {
-            (1, _) | (_, 0..=1) => (w, h),
-            (_, 2) => (w / 2., h),
-            _ => (w / 2., h / 2.),
-        };
-        let focus_key = fr_ui::keymap::label("hub.focus", cx).unwrap_or_else(|| "F6".into());
-        let hint: SharedString = match typing {
-            true => tf!("输入中 · {key} 回到侧栏", key = focus_key).into(),
-            false => tf!("按 {key} 或点击格子输入", key = focus_key).into(),
-        };
-        // 和会话的顶栏一样（第五版 `.mh`）：不画底下的线
         let bar = h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
-            .pl(px(20.))
-            .pr(px(12.))
-            .gap(px(8.))
-            .child(ui::icon(IconName::Columns2).text_color(muted))
+            .pl(px(24.))
+            .pr(px(14.))
+            .gap(px(6.))
             .child(
-                div()
-                    .flex_none()
-                    .text_size(ui::text_px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(tr("并排查看")),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(18.))
-                    .px(px(7.))
-                    .rounded_full()
-                    .bg(chip_bg)
-                    .text_size(px(11.))
-                    .line_height(px(18.))
-                    .text_color(muted)
-                    .child(tf!("{n} 个", n = split.cells.len().to_string())),
-            )
-            .child(div().flex_1().min_w(px(4.)))
-            .child(
-                ui::clipped("hub-split-hint", hint)
-                    .flex_shrink(100.)
-                    .mr(px(6.))
-                    .text_xs()
-                    .text_color(if typing { primary } else { muted }),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(tr("并排查看")),
+                    )
+                    .child(
+                        div()
+                            .text_size(ui::text_px(12.5))
+                            .text_color(muted)
+                            .child(tf!("{n} 个", n = split.cells.len().to_string())),
+                    ),
             )
             .child(
                 term_split::add_button("hub-split-add", full, more)
@@ -540,7 +503,7 @@ impl TermOverview {
                 Button::new("hub-split-exit")
                     .small()
                     .flex_none()
-                    .icon(ui::icon(IconName::Square))
+                    .icon(ui::icon(IconName::Minimize2))
                     .label(tr("退出并排"))
                     .tooltip(tr("仅显示焦点终端"))
                     .on_click(cx.listener(|this, _, window, cx| this.exit_split(window, cx))),
@@ -555,11 +518,11 @@ impl TermOverview {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .p(px(6.))
+                    .px(px(10.))
+                    .pb(px(10.))
                     .flex()
                     .child(term_split::grid(cells).size_full()),
             )
-            .child(term_split::foot(target, Some(size), cx))
             .into_any_element()
     }
 

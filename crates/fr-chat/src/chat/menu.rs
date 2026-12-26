@@ -14,7 +14,9 @@ use fr_core::plugins::MentionAsk;
 use fr_core::protocol::CAP_SHELLS;
 use fr_front::tokens::{self, MENTIONS_EACH, MOST, Token, TokenItem, TokenKind, TokenSection};
 use fr_ui::{fonts, ui};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, TextareaState};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -110,6 +112,70 @@ pub trait MenuHost: Sized + 'static {
         false
     }
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>);
+}
+
+/// 输入框左下角的「+」：图片或文件（`pick` 去选），打 `@`、`$` 列出仓库里的文件、技能。只能附文件时
+/// 直接去选。
+pub fn add_button<T: MenuHost>(
+    id: &'static str,
+    this: &T,
+    pick: fn(&mut T, &mut Context<T>),
+    cx: &mut Context<T>,
+) -> AnyElement {
+    let on = this.menu_enabled(cx);
+    let files = on && this.menu_files(cx).is_some();
+    let skills = on && (this.menu_commands(cx).iter()).any(|command| command.skill);
+    if !files && !skills {
+        return ui::head_button(id, IconName::Plus, false, cx)
+            .test_support()
+            .tooltip(|window, cx| ui::tip(tr("添加图片或文件"), window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| pick(this, cx)))
+            .into_any_element();
+    }
+    let view = cx.entity().downgrade();
+    ui::tool_menu(
+        id,
+        IconName::Plus,
+        tr("添加"),
+        Anchor::BottomLeft,
+        move |menu, _, _| {
+            let put = |mark: &'static str| {
+                let view = view.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| type_mark(this, mark, window, cx))
+                        .ok();
+                }
+            };
+            let item = |text: &'static str, icon: IconName| PopupMenuItem::new(text).icon(icon);
+            let view = view.clone();
+            menu.min_w(px(200.))
+                .item(
+                    item(tr("图片或文件…"), IconName::Image).on_click(move |_, _, cx| {
+                        view.update(cx, |this, cx| pick(this, cx)).ok();
+                    }),
+                )
+                .when(files, |menu| {
+                    menu.item(item(tr("仓库中的文件"), IconName::Files).on_click(put("@")))
+                })
+                .when(skills, |menu| {
+                    menu.item(item(tr("技能"), IconName::Sparkles).on_click(put("$")))
+                })
+        },
+    )
+    .into_any_element()
+}
+
+/// 在输入框的光标处打上 `@`、`$`，列表自己打开。
+fn type_mark<T: MenuHost>(this: &mut T, mark: &str, window: &mut Window, cx: &mut Context<T>) {
+    this.menu_input().clone().update(cx, |input, cx| {
+        let before = input.value()[..input.cursor()].chars().next_back();
+        let text = match before.is_some_and(|c| !c.is_whitespace()) {
+            true => format!(" {mark}"),
+            false => mark.to_string(),
+        };
+        input.insert(text, window, cx);
+    });
+    this.menu_focus(window, cx);
 }
 
 /// 输入框里的字变了：光标前面那个词是 `/`、`$`、`@` 开头的就弹菜单，不是就收起。
@@ -456,15 +522,15 @@ pub fn render<T: MenuHost>(this: &mut T, side: Side, cx: &mut Context<T>) -> Opt
             v_flex()
                 .id("chat-menu")
                 .absolute()
-                .left(px(0.))
-                .right(px(0.))
+                .left(px(8.))
+                .right(px(8.))
                 .map(|el| match side {
                     Side::Above => el.bottom(relative(1.)).mb(px(6.)).max_h(px(320.)),
                     Side::Below => el.top(relative(1.)).mt(px(6.)).max_h(px(260.)),
                 })
                 .overflow_y_scroll()
-                .p(px(6.))
-                .rounded(px(12.))
+                .p(px(5.))
+                .rounded(px(14.))
                 .border_1()
                 .border_color(tones.line_strong)
                 .bg(popover)
@@ -508,9 +574,9 @@ fn row<T: MenuHost>(
         .id(("chat-menu", at))
         .test_support()
         .w_full()
-        .min_h(px(32.))
+        .min_h(px(30.))
         .px(px(10.))
-        .gap(px(10.))
+        .gap(px(12.))
         .rounded(px(8.))
         .cursor_pointer()
         .when(on, |el| el.bg(hover))

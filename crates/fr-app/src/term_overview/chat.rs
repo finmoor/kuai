@@ -97,27 +97,26 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 顶栏上切换终端和对话的按钮：图标是换过去的那一种。连着对话的终端才有；休眠着、存下的画面和
-    /// 对话能切换着看的也有。
+    /// 顶栏上「对话、终端」两格，点没选中的那格换过去。连着对话的终端才有；休眠着、存下的画面和对话能
+    /// 切换着看的也有。
     pub(super) fn talk_button(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !has_talk(row) {
             return None;
         }
         let chat = self.wants_talk(&row.id, row.chat_first, cx);
-        let (icon, tip) = match chat {
-            true => (IconName::SquareTerminal, tr("切换到终端")),
-            false => (IconName::MessageSquare, tr("切换到对话")),
-        };
-        let row = row.clone();
-        Some(
-            ui::head_button("hub-talk", icon, false, cx)
-                .test_support()
-                .tooltip(move |window, cx| ui::tip(tip, window, cx))
-                .on_click(
+        let one = |talk: bool, label: &'static str, cx: &mut Context<Self>| {
+            let (on, row) = (chat == talk, row.clone());
+            let id = if on { "hub-talk-on" } else { "hub-talk" };
+            (ui::seg(id, label, on, cx).test_support().aria_label(label)).when(!on, |seg| {
+                seg.on_click(
                     cx.listener(move |this, _, window, cx| this.toggle_talk(&row, window, cx)),
                 )
-                .into_any_element(),
-        )
+            })
+        };
+        let segs = ui::segs(cx)
+            .child(one(true, trc("会话", "对话"), cx))
+            .child(one(false, tr("终端"), cx));
+        Some(segs.into_any_element())
     }
 
     /// 建对话页（`focus`：建好以后光标进它的输入框）。点了回复里仓库中的文件：到文件页打开。
@@ -282,10 +281,11 @@ impl TermOverview {
             Button::new("hub-handoff")
                 .ghost()
                 .small()
+                .h(px(28.))
+                .rounded(px(8.))
                 .icon(ui::icon(IconName::ArrowLeftRight))
                 .label(tr("转交"))
-                .dropdown_caret(true)
-                .dropdown_menu(Self::handoff_menu(view, row, cx))
+                .dropdown_menu_with_anchor(Anchor::TopRight, Self::handoff_menu(view, row, cx))
                 .into_any_element(),
         )
     }

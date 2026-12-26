@@ -455,33 +455,16 @@ pub fn by_seg(
     cx: &App,
     pick: impl Fn(By, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
-    let theme = cx.theme();
-    let (fg, muted, track) = (theme.foreground, theme.muted_foreground, theme.list_hover);
     let one = |by: By, id: &'static str, label: &'static str| {
         let (on, pick) = (now == by, pick.clone());
-        div()
-            .id(id)
+        ui::seg(id, label, on, cx)
             .test_support()
-            .flex()
-            .items_center()
             .h(px(height))
-            .px(px(10.))
-            .rounded(px(6.))
-            .text_size(ui::text_px(12.5))
-            .cursor_pointer()
-            .map(|seg| match on {
-                true => seg.bg(fg.opacity(0.13)).text_color(fg),
-                false => seg.text_color(muted).hover(|s| s.text_color(fg)),
+            .when(!on, |seg| {
+                seg.on_click(move |_, window, cx| pick(by, window, cx))
             })
-            .on_click(move |_, window, cx| pick(by, window, cx))
-            .child(label)
     };
-    h_flex()
-        .flex_none()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(8.))
-        .bg(track)
+    ui::segs(cx)
         .child(one(By::Cpu, "load-by-cpu", "CPU"))
         .child(one(By::Mem, "load-by-mem", tr("内存")))
 }

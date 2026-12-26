@@ -198,76 +198,76 @@ pub fn strip(
         return None;
     }
     let theme = cx.theme();
-    let (border, fg, bg, muted, primary) = (
-        theme.border,
+    let (fg, muted, hover, active) = (
         theme.foreground,
-        theme.background,
         theme.muted_foreground,
-        theme.primary,
+        theme.list_hover,
+        theme.list_active,
     );
     let items = drafts.iter().enumerate().map(|(at, draft)| {
-        let remove = remove.clone();
-        let open = open.clone();
+        let (remove, open) = (remove.clone(), open.clone());
         let close = div()
             .id((id, at))
             .test_support()
-            .absolute()
-            .top(px(-6.))
-            .right(px(-6.))
-            .size(px(18.))
-            .rounded_full()
-            .bg(fg)
-            .text_color(bg)
+            .flex_none()
+            .size(px(16.))
+            .rounded(px(4.))
             .flex()
             .items_center()
             .justify_center()
+            .text_color(muted)
             .cursor_pointer()
-            .child(Icon::new(IconName::X).size(px(10.)))
+            .hover(|s| s.text_color(fg))
+            .child(Icon::new(IconName::X).size(px(12.)))
             .tooltip(|window, cx| ui::tip(tr("移除"), window, cx))
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 remove(at, window, cx)
             });
-        let body = match &draft.preview {
+        let name = ui::clipped(
+            (SharedString::from(format!("{id}-name")), at),
+            draft.name.clone(),
+        );
+        let chip = h_flex()
+            .id((SharedString::from(format!("{id}-thumb")), at))
+            .flex_none()
+            .h(px(28.))
+            .max_w(px(240.))
+            .pl(px(9.))
+            .pr(px(6.))
+            .gap(px(6.))
+            .rounded(px(8.))
+            .bg(hover)
+            .text_size(fonts::chat_px(12.5));
+        match &draft.preview {
+            // 图片：小图，点了看大图
             Some(source) => {
                 let shown = source.clone();
-                div()
-                    .id((SharedString::from(format!("{id}-thumb")), at))
-                    .size(px(56.))
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(border)
+                chip.pl(px(4.))
                     .cursor_pointer()
-                    .hover(|s| s.border_color(primary))
-                    .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover))
+                    .hover(|s| s.bg(active))
                     .on_click(move |_, window, cx| open(shown.clone(), window, cx))
-                    .into_any_element()
-            }
-            None => h_flex()
-                .h(px(56.))
-                .max_w(px(220.))
-                .px(px(10.))
-                .gap(px(6.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(border)
-                .text_size(fonts::chat_px(12.))
-                .child(ui::icon(IconName::FileText).text_color(muted))
-                .child(
-                    ui::clipped(
-                        (SharedString::from(format!("{id}-name")), at),
-                        draft.name.clone(),
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(20.))
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover)),
                     )
-                    .flex_1(),
-                )
-                .into_any_element(),
-        };
-        div().relative().flex_none().child(body).child(close)
+            }
+            None => chip.child(
+                ui::icon_small(IconName::FileText)
+                    .flex_none()
+                    .text_color(muted),
+            ),
+        }
+        .child(name.flex_shrink(1.))
+        .child(close)
     });
     Some(
         h_flex()
-            .gap(px(8.))
+            .gap(px(6.))
             .flex_wrap()
             .pb(px(10.))
             .children(items)

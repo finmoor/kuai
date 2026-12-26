@@ -15,6 +15,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
@@ -184,6 +185,29 @@ pub fn clipped_with_tip(
                 no_tip(cx)
             }
         })
+}
+
+/// 一条路径：目录淡、放不下时省略，文件名一直看得全；悬停看整条。
+pub fn path_text(id: impl Into<ElementId>, path: &str, cx: &App) -> Stateful<Div> {
+    let path = one_line(path.to_string());
+    let cut = path.rfind(['/', '\\']).map_or(0, |at| at + 1);
+    let (dir, name) = (path[..cut].to_string(), path[cut..].to_string());
+    h_flex()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .whitespace_nowrap()
+        .when(!dir.is_empty(), |line| {
+            line.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(dir),
+            )
+        })
+        .child(div().flex_none().max_w_full().truncate().child(name))
+        .tooltip(move |window, cx| full_text_tip(path.clone(), window, cx))
 }
 
 /// 最多画 `lines` 行的说明，多的省略；放不下时悬停才显示全文。
@@ -479,6 +503,41 @@ pub fn busy(button: Button, icon: IconName, label: &'static str, busy: bool) -> 
     }
 }
 
+/// 分段控件的底：里面放几个 [`seg`]。
+pub fn segs(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(px(8.))
+        .bg(cx.theme().list_hover)
+}
+
+/// 分段控件里的一格；选中的（`on`）不用接点击。
+pub fn seg(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, lift) = (theme.foreground, theme.muted_foreground, tones(cx).lift);
+    h_flex()
+        .id(id)
+        .flex_none()
+        .h(px(24.))
+        .px(px(10.))
+        .gap(px(5.))
+        .rounded(px(6.))
+        .whitespace_nowrap()
+        .text_size(text_px(12.5))
+        .map(|el| match on {
+            true => el.bg(lift).text_color(fg),
+            false => (el.text_color(muted).cursor_pointer()).hover(|s| s.text_color(fg)),
+        })
+        .child(label.into())
+}
+
 /// 顶栏上的图标按钮（第五版 `.ib`，28 见方）；`on` 是它管的东西开着。会话页、Git、文件三页的顶栏
 /// 共用。
 pub fn head_button(id: impl Into<ElementId>, icon: IconName, on: bool, cx: &App) -> Stateful<Div> {
@@ -661,7 +720,7 @@ pub fn banner(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let (border, muted, fg) = (theme.border, theme.muted_foreground, theme.foreground);
+    let (muted, fg) = (theme.muted_foreground, theme.foreground);
     let detail: SharedString = detail.into();
     h_flex()
         .flex_none()
@@ -672,8 +731,6 @@ pub fn banner(
         .pr(px(6.))
         .gap(px(8.))
         .rounded(px(12.))
-        .border_1()
-        .border_color(border)
         .bg(tones(cx).card)
         .text_size(text_px(13.))
         .text_color(muted)
@@ -975,28 +1032,36 @@ pub fn new_workspace_dialog(
     });
 }
 
-/// 「⋯」：收起来的工具（会话页、仓库终端页的并排查看、发送文件、重启，设计见
-/// `docs/design/session-tabs/` 方案 B）。只有图标，菜单往左下展开。悬停提示用 [`tip`]：
-/// 菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
+/// 「⋯」：收起来的工具。菜单往左下展开。
 pub fn more_tools(
     id: &'static str,
-    menu: impl Fn(
-        gpui_kit::component::menu::PopupMenu,
-        &mut Window,
-        &mut Context<gpui_kit::component::menu::PopupMenu>,
-    ) -> gpui_kit::component::menu::PopupMenu
-    + 'static,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+) -> impl IntoElement {
+    tool_menu(id, IconName::Ellipsis, tr("更多"), Anchor::TopRight, menu)
+}
+
+/// 只有图标、点开是菜单的按钮。悬停提示用 [`tip`]：菜单开着时不弹，组件自带的提示会盖住菜单的第一项。
+pub fn tool_menu(
+    id: &'static str,
+    glyph: IconName,
+    name: &'static str,
+    anchor: Anchor,
+    menu: impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
 ) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("{id}-tip")))
         .flex_none()
-        .tooltip(|window, cx| tip(tr("更多"), window, cx))
+        .tooltip(move |window, cx| tip(name, window, cx))
         .child(
             Button::new(id)
                 .ghost()
                 .small()
-                .icon(icon(IconName::Ellipsis))
-                .dropdown_menu_with_anchor(Anchor::TopRight, menu),
+                .size(px(28.))
+                .p_0()
+                .rounded(px(7.))
+                .accessibility_label(name)
+                .icon(icon(glyph))
+                .dropdown_menu_with_anchor(anchor, menu),
         )
 }
 

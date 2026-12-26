@@ -74,6 +74,8 @@ pub(super) struct Changes {
     selected_ix: usize,
     /// 多选时选中的全部文件（都在 `selected` 那一栏，也包括它）；只选了一个时是空的
     multi: BTreeSet<String>,
+    /// 别的页指名要看的文件，状态还没读回来：读到了就选它
+    wanted: Option<String>,
     /// Shift 连选的起点
     anchor: usize,
     /// 文件列表的键盘焦点
@@ -231,6 +233,7 @@ impl Changes {
             selected: None,
             selected_ix: 0,
             multi: BTreeSet::new(),
+            wanted: None,
             anchor: 0,
             focus: cx.focus_handle(),
             diff_focus: cx.focus_handle(),
@@ -526,6 +529,9 @@ impl RepoView {
         self.status = Some(status);
         self.sync_single(cx);
         self.sync_file_selection(cx);
+        if let Some(path) = self.changes.wanted.take() {
+            self.select_change(&path, cx);
+        }
     }
 
     /// 状态变了以后：选中的文件还在就重读它的改动；不在了就选同一位置的下一个文件。
@@ -637,7 +643,16 @@ impl RepoView {
         }
     }
 
-    /// 选中本地修改里的这个文件（从文件页的「改动」过来）：先找未暂存的，再找已暂存的。
+    /// 从别的页过来看这个文件的改动：显示「本地修改」，选中它。
+    pub fn show_change_of(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_changes_view(window, cx);
+        match self.status.is_some() {
+            true => self.select_change(path, cx),
+            false => self.changes.wanted = Some(path.to_string()),
+        }
+    }
+
+    /// 选中本地修改里的这个文件：先找未暂存的，再找已暂存的。
     pub(super) fn select_change(&mut self, path: &str, cx: &mut Context<Self>) {
         let at = |area: Area| {
             let list = self.changes.list(area);

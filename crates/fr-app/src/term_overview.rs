@@ -113,6 +113,8 @@ const UNPIN_AFTER: Duration = Duration::from_secs(3);
 pub enum Go {
     /// 打开这个仓库的标签页，显示 Git 页
     Repo(RepoEntry),
+    /// 同上，停在本地修改里的这个文件
+    Change(RepoEntry, String),
     /// 在文件页打开文件、目录（终端里按住 Ctrl 单击的、对话里点的，见 [`TerminalEvent::OpenFile`]）：
     /// `entry` 是会话所在的仓库、目录，`path` 相对它；在它外面的是绝对路径
     File {

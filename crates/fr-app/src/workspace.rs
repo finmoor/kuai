@@ -565,6 +565,12 @@ impl Workspace {
                 window,
                 |this, _, event: &Go, window, cx| match event {
                     Go::Repo(entry) => this.open_repo_git(entry, window, cx),
+                    Go::Change(entry, path) => {
+                        this.open_repo_git(entry, window, cx);
+                        if let Some(view) = this.active_repo().map(|tab| tab.view.clone()) {
+                            view.update(cx, |view, cx| view.show_change_of(path, window, cx));
+                        }
+                    }
                     Go::File {
                         entry,
                         path,

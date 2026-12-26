@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use fr_channel::Connection;
 use fr_core::agent::{Caps, CapsAsk};
-use fr_core::i18n::{Lang, lang, tr};
+use fr_core::i18n::tr;
 use fr_core::oneshot::{Choice, MessageAsk, Setting};
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
@@ -442,7 +442,7 @@ impl RenderOnce for Caret {
     }
 }
 
-/// 左边程序、右边它的模型。点程序就换成它，点了模型关上。
+/// 上面一排程序，下面是它的模型。点程序就换成它，点了模型关上。
 fn writer_pick(
     view: &WeakEntity<RepoView>,
     popover: &WeakEntity<PopoverState>,
@@ -451,43 +451,36 @@ fn writer_pick(
     let Some(entity) = view.upgrade() else {
         return div().into_any_element();
     };
-    let english = lang() == Lang::En;
-    let (width, left) = if english { (480., 200.) } else { (452., 172.) };
     let writer = &entity.read(cx).writer;
     let (all, used) = (writer.programs(), writer.used());
-    let (border, link) = (cx.theme().border, cx.theme().link);
+    let link = cx.theme().link;
     let programs = all.into_iter().enumerate().map(|(ix, one)| {
         let color = presets::color(None, cx);
         let (view, id) = (view.clone(), one.id.clone());
-        pick::row(("commit-writer-program", ix), one.installed, one.on, cx)
-            .aria_label(one.name.clone())
-            .test_support()
-            .child(
-                presets::icon(&one.logo)
-                    .size(px(13.))
-                    .flex_none()
-                    .text_color(color),
-            )
-            .child(div().min_w_0().truncate().child(one.name))
-            .when(!one.installed, |row| {
-                row.child(pick::sub(tr("未安装"), cx).flex_none())
-            })
-            .when(one.on, |row| row.child(pick::check(cx)))
-            .when(one.installed && !one.on, |row| {
-                row.on_click(move |_, window, cx| {
-                    let id = id.clone();
-                    view.update(cx, |this, cx| {
-                        let model = this.writer.picked.get(&id).cloned();
-                        this.set_writer(id, model.unwrap_or_default(), window, cx)
-                    })
-                    .ok();
+        let tip = (!one.installed).then(|| tr("未安装"));
+        pick::program(
+            ("commit-writer-program", ix),
+            presets::icon(&one.logo).text_color(color),
+            one.name.clone(),
+            (one.on, one.installed),
+            cx,
+        )
+        .test_support()
+        .when_some(tip, |row, tip| {
+            row.tooltip(move |window, cx| ui::tip(tip, window, cx))
+        })
+        .when(one.installed && !one.on, |row| {
+            row.on_click(move |_, window, cx| {
+                let id = id.clone();
+                view.update(cx, |this, cx| {
+                    let model = this.writer.picked.get(&id).cloned();
+                    this.set_writer(id, model.unwrap_or_default(), window, cx)
                 })
+                .ok();
             })
+        })
     });
-    let programs = v_flex()
-        .id("commit-writer-programs")
-        .p(px(6.))
-        .children(programs.collect::<Vec<_>>());
+    let programs = pick::programs(programs.map(|one| one.into_any_element()).collect());
     // 选了模型：存到主机上，关上弹层
     let choose = {
         let (view, popover) = (view.clone(), popover.clone());
@@ -514,8 +507,7 @@ fn writer_pick(
         .collect();
     let list = v_flex()
         .id("commit-writer-models")
-        .p(px(6.))
-        .max_h(px(330.))
+        .max_h(pick::list_high(search))
         .overflow_y_scroll();
     let list = match (&used, &writer.models) {
         (None, _) => list.child(pick::empty(tr("没有可用的程序"), cx)),
@@ -544,10 +536,9 @@ fn writer_pick(
             pick::row(("commit-writer-model", *ix), true, on, cx)
                 .aria_label(one.name.clone())
                 .test_support()
-                .child(div().flex_none().child(one.name.clone()))
+                .child(pick::model_line(one.name.clone(), &detail, search, cx))
                 .when(!detail.is_empty(), |row| {
-                    row.child(pick::sub(detail.clone(), cx))
-                        .tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
+                    row.tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
                 })
                 .when(on, |row| row.child(pick::check(cx)))
                 .on_click(move |_, window, cx| choose(id.clone(), window, cx))
@@ -556,31 +547,18 @@ fn writer_pick(
     // 搜索框里按 Enter：选第一个（输入框先处理按键动作，在捕获阶段截下）
     let first = shown.first().map(|(_, one)| one.id.clone());
     let box_ = search.then(|| pick::search_box(&writer.query, cx));
-    h_flex()
-        .w(px(width))
-        .items_stretch()
+    v_flex()
+        .w(px(300.))
+        .p(px(5.))
         .capture_action(move |_: &Enter, window, cx| {
             if let Some(id) = &first {
                 cx.stop_propagation();
                 choose(id.clone(), window, cx);
             }
         })
-        .child(
-            v_flex()
-                .flex_none()
-                .w(px(left))
-                .child(pick::column_head(tr("程序"), None, cx))
-                .child(programs),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .border_l_1()
-                .border_color(border)
-                .child(pick::column_head(tr("模型"), None, cx))
-                .children(box_)
-                .child(list),
-        )
+        .child(programs)
+        .child(pick::section_head(tr("模型"), cx))
+        .children(box_)
+        .child(list)
         .into_any_element()
 }

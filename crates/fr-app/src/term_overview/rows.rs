@@ -13,11 +13,6 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 格头前面圆点的颜色：要人处理的警示色（出错的红色），有新回复、运行中主色。
-    pub(super) fn dot_color(row: &Row, cx: &App) -> Hsla {
-        fr_term::term_look::state_color(row, cx)
-    }
-
     /// 鼠标停在一个终端上时的提示：叫什么、哪个仓库的、状态，里面除了 shell 还在跑的程序（图标只分得
     /// 出是哪一类），再说一句这个状态是怎么回事。
     pub(super) fn term_tip(&self, row: &Row, cx: &App) -> String {

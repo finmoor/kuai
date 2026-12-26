@@ -1,10 +1,10 @@
-//! 对话页的输入框（第六版 `.dock`）：一张圆角卡片，底下回形针，右边上下文、模式（不是默认时才有）、
-//! 模型和思考深度的按钮、圆形的发送键（干活时换成停止）。
+//! 对话页的输入框：一张圆角卡片，底下左边是「+」、模型、模式、上下文，右边是圆形的发送键（干活时换成
+//! 停止）。
 //!
-//! - 程序要确认时，要做的事放在卡片最上面，右下角「批准」「拒绝」「⋯」，写上原因再发送就是拒绝。
-//!   让人选一样的（登录、打开链接、程序的菜单）按钮写选项自己的说法，输入框照常发消息；选项多的、带
-//!   说明的在卡片里一行一项，思考深度几档排成一行，点一下就答。只能在终端里操作的给「切换到终端」。
-//! - 程序提问时，问题和选项放在卡片最上面，右下角「跳过」「提交」，选「其他」用输入框里的字。
+//! - 程序要确认、提问时，上面多一张卡片，按钮在卡片里：「允许」「拒绝」，「此会话中不再询问」这样的靠左；
+//!   输入框里写上原因再发送就是拒绝。让人选一样的（登录、打开链接、程序的菜单）按钮写选项自己的说法，
+//!   输入框照常发消息；选项多的、带说明的一行一项，思考深度几档排成一行，点一下就答。只能在终端里操作
+//!   的给「切换到终端」。提问的选「其他」用输入框里的字。
 //! - `/` 命令、`$` 技能、`@` 文件：打字时在卡片上方弹出，上下键选、回车或 Tab 换进去。
 //! - 额度用了 75% 以上时卡片上方一条提示；用完了（100%）带「转交」（[`super::handoff`]）。
 
@@ -20,7 +20,6 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter as InputEnter, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::{Popover, PopoverState};
-use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -28,7 +27,7 @@ use gpui_kit::*;
 use super::model;
 use super::model::choice_label;
 use super::picker::{self, Trigger};
-use super::render::{COLUMN, diff_view};
+use super::render::{COLUMN, diff_view, sheet};
 use super::{ChatView, attach};
 
 /// 确认框里要做的事（命令、对比）最高这么高，再多在框里滚
@@ -138,13 +137,12 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, bg, muted, fg, warning, hover) = (
+        let (border, muted, warning, primary, on_primary) = (
             theme.border,
-            theme.background,
             theme.muted_foreground,
-            theme.foreground,
             theme.warning,
-            theme.list_hover,
+            theme.primary,
+            theme.primary_foreground,
         );
         let tones = ui::tones(cx);
         let ended = self.ended.is_some();
@@ -176,7 +174,7 @@ impl ChatView {
             .bordered(false)
             .w_full()
             .p_0()
-            .text_size(fonts::chat_px(15.))
+            .text_size(fonts::chat_px(14.5))
             .on_paste({
                 let view = view.clone();
                 move |item, _, cx| {
@@ -184,7 +182,36 @@ impl ChatView {
                         .unwrap_or(false)
                 }
             });
-        let ask_panel = ask.as_ref().map(|ask| self.render_ask(ask, cx));
+        let card = ask.as_ref().map(|ask| {
+            let body = self.render_ask(ask, cx);
+            let (left, right) = self.ask_buttons(ask, cx);
+            // 能滚的那一块缩小，按钮留在卡片里
+            v_flex()
+                .id("chat-ask")
+                .test_support()
+                .w_full()
+                .min_h_0()
+                .mb(px(8.))
+                .px(px(16.))
+                .pt(px(15.))
+                .pb(px(13.))
+                .rounded(px(16.))
+                .bg(tones.card)
+                .child(body)
+                .when(!left.is_empty() || !right.is_empty(), |card| {
+                    card.child(
+                        h_flex()
+                            .flex_none()
+                            .flex_wrap()
+                            .justify_end()
+                            .gap(px(7.))
+                            .mt(px(12.))
+                            .children(left)
+                            .child(div().flex_1())
+                            .children(right),
+                    )
+                })
+        });
         // 填进来的批注（`notes.rs`）：发出去以后删掉
         let noted = self.noted(cx).map(|n| {
             h_flex()
@@ -198,81 +225,53 @@ impl ChatView {
                 .child(tf!("来自 {n} 条批注", n))
                 .tooltip(|window, cx| ui::tip(tr("发送后删除这些批注"), window, cx))
         });
-        let attach_button = div()
-            .id("chat-attach")
-            .flex_none()
-            .size(px(28.))
-            .rounded(px(7.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(muted)
-            .cursor_pointer()
-            .hover(|s| s.bg(hover).text_color(fg))
-            .child(Icon::new(IconName::Paperclip).size(px(16.)))
-            .tooltip(|window, cx| ui::tip(tr("添加图片或文件"), window, cx))
-            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
-        let right: Vec<AnyElement> = match &ask {
-            Some(ask) => self.ask_buttons(ask, cx),
-            None => {
-                let mut right = Vec::new();
-                right.extend(self.context_chip(cx));
-                right.extend(self.mode_chip(cx));
-                right.push(self.model_trigger(cx));
-                let stop = busy && !has;
-                let can_send = has && !self.sending(cx) && !ended;
-                let send = match stop {
-                    true => div()
-                        .id("chat-stop")
-                        .size(px(32.))
-                        .flex_none()
-                        .ml(px(4.))
-                        .rounded_full()
-                        .bg(fg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .child(div().size(px(10.)).rounded(px(2.)).bg(bg))
-                        .tooltip(|window, cx| ui::tip(tr("停止"), window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
-                    false => div()
-                        .id("chat-send")
-                        .size(px(32.))
-                        .flex_none()
-                        .ml(px(4.))
-                        .rounded_full()
-                        .bg(tones.send)
-                        .text_color(fg)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(!can_send, |el| el.opacity(0.45))
-                        .when(can_send, |el| el.cursor_pointer())
-                        .child(Icon::new(IconName::ArrowUp).size(px(16.)))
-                        .tooltip(move |window, cx| {
-                            ui::tip(
-                                match busy {
-                                    true => tr("发送（Enter），加入这一轮"),
-                                    false => tr("发送（Enter）"),
-                                },
-                                window,
-                                cx,
-                            )
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                };
-                right.push(send.into_any_element());
-                right
-            }
+        let stop = busy && !has;
+        let can_send = has && !self.sending(cx) && !ended;
+        let round = |id: &'static str, on: bool| {
+            div()
+                .id(id)
+                .test_support()
+                .size(px(30.))
+                .flex_none()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(if on { primary } else { tones.send })
+                .text_color(if on { on_primary } else { tones.dim })
+                .when(on, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(primary.opacity(0.88)))
+                })
         };
+        let send = match stop {
+            true => round("chat-stop", true)
+                .child(div().size(px(10.)).rounded(px(2.)).bg(on_primary))
+                .tooltip(|window, cx| ui::tip(tr("停止"), window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+            false => round("chat-send", can_send)
+                .child(Icon::new(IconName::ArrowUp).size(px(17.)))
+                .tooltip(move |window, cx| {
+                    ui::tip(
+                        match busy {
+                            true => tr("发送（Enter），加入这一轮"),
+                            false => tr("发送（Enter）"),
+                        },
+                        window,
+                        cx,
+                    )
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+        };
+        // 有确认、提问开着时程序换不了模型和模式：只写着
+        let off = ask.is_some();
         let swap = (self.notice.is_some() && self.notice_swap)
             .then(|| self.swap_button("chat-notice-swap", cx));
         let notice = self.notice.clone().map(|text| {
             h_flex()
+                .flex_none()
                 .gap(px(6.))
                 .pb(px(6.))
-                .text_size(fonts::chat_px(12.))
+                .text_size(fonts::chat_px(12.5))
                 .text_color(warning)
                 .child(ui::icon_small(IconName::CircleAlert))
                 .child(div().flex_1().min_w_0().child(text))
@@ -290,14 +289,31 @@ impl ChatView {
         });
         let usage = self.usage_banner(cx);
         let menu = super::menu::render(self, super::menu::Side::Above, cx);
-        let asking = ask_panel.is_some();
+        let foot = h_flex()
+            .flex_none()
+            .gap(px(1.))
+            .px(px(8.))
+            .pt(px(2.))
+            .pb(px(8.))
+            .child(super::menu::add_button(
+                "chat-attach",
+                self,
+                Self::pick_files,
+                cx,
+            ))
+            .child(self.model_trigger(off, cx))
+            .children(self.mode_chip(off, cx))
+            .children(self.context_chip(cx))
+            .children(noted)
+            .child(div().flex_1())
+            .child(send);
         // 地方矮的时候（小窗口、并排的一格）卡片里能滚的那一块缩小，输入框和按钮留在里面：从这里到那一块，
         // 一层层都允许比内容矮
         v_flex()
             .w_full()
             .items_center()
-            .when(!asking, |el| el.flex_none())
-            .when(asking, |el| el.min_h_0())
+            .when(!off, |el| el.flex_none())
+            .when(off, |el| el.min_h_0())
             .px(px(24.))
             .pt(px(4.))
             .pb(px(14.))
@@ -310,32 +326,27 @@ impl ChatView {
                     .child(fr_ui::plugin_work::floor())
                     .children(usage)
                     .children(notice)
+                    .children(card)
                     .child(
                         v_flex()
                             .relative()
+                            .flex_none()
                             .w_full()
-                            .min_h_0()
-                            .pt(px(14.))
-                            .px(px(16.))
-                            .pb(px(10.))
                             .rounded(px(18.))
                             .border_1()
                             .border_color(if focused { tones.line_strong } else { border })
                             .bg(tones.card)
                             .children(menu)
-                            .children(ask_panel)
-                            .children(drafts)
-                            .child(div().w_full().flex_none().child(field))
                             .child(
-                                h_flex()
-                                    .flex_none()
-                                    .gap(px(4.))
-                                    .mt(px(4.))
-                                    .child(attach_button)
-                                    .children(noted)
-                                    .child(div().flex_1())
-                                    .children(right),
-                            ),
+                                v_flex()
+                                    .w_full()
+                                    .px(px(16.))
+                                    .pt(px(12.))
+                                    .pb(px(6.))
+                                    .children(drafts)
+                                    .child(field),
+                            )
+                            .child(foot),
                     ),
             )
             .into_any_element()
@@ -364,7 +375,8 @@ impl ChatView {
             .max_by_key(|limit| limit.used)?
             .clone();
         let theme = cx.theme();
-        let (muted, warning, fg) = (theme.muted_foreground, theme.warning, theme.foreground);
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let hue = fr_ui::marks::used_color(hot.used, muted, cx);
         let mut text = tf!(
             "{window}额度已用 {n}%",
             window = limit_label(&hot.name),
@@ -466,12 +478,13 @@ impl ChatView {
                 });
         Some(
             h_flex()
+                .flex_none()
                 .gap(px(10.))
                 .px(px(14.))
                 .pb(px(8.))
                 .text_size(fonts::chat_px(12.5))
                 .text_color(muted)
-                .child(bar(hot.used, warning, track))
+                .child(bar(hot.used, hue, track))
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .children(handoff)
                 .child(details)
@@ -479,7 +492,7 @@ impl ChatView {
         )
     }
 
-    /// 上下文用了多少（第六版 `.ctx`）：一个小圆环和百分比，点开看 token 数、压缩对话。
+    /// 上下文用了多少：一个小圆环，点开看 token 数、压缩对话。
     fn context_chip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let context = self.state.info.context.filter(|context| context.max > 0)?;
         let percent = (context.used as f64 * 100. / context.max as f64)
@@ -497,32 +510,46 @@ impl ChatView {
             .iter()
             .any(|command| command.name == "compact" && !command.skill);
         let view = cx.entity().downgrade();
-        let content = h_flex()
-            .gap(px(6.))
-            .text_size(fonts::chat_px(13.))
-            .child(
-                ProgressCircle::new("chat-ctx-ring")
-                    .value(f32::from(percent))
-                    .color(color),
-            )
-            .child(format!("{percent}%"));
+        let ring = fr_ui::marks::rings(16., 7., &[Some((percent, color))], cx);
+        let said: SharedString = tf!("上下文 {n}%", n = percent).into();
         Some(
             Popover::new("chat-ctx")
-                .anchor(Anchor::BottomRight)
-                .trigger(Trigger::new("chat-ctx-chip", content.into_any_element()).muted())
+                .anchor(Anchor::BottomLeft)
+                .trigger(
+                    Trigger::new("chat-ctx-chip", ring.into_any_element())
+                        .muted()
+                        .square()
+                        .named(said),
+                )
                 .content(move |state, _, cx| {
                     let muted = cx.theme().muted_foreground;
                     let popover = cx.entity().downgrade();
                     let view = view.clone();
                     let _ = state;
+                    let track = ui::tones(cx).send;
                     v_flex()
-                        .w(px(240.))
-                        .gap(px(10.))
+                        .w(px(220.))
+                        .gap(px(8.))
                         .p(px(4.))
+                        .text_size(fonts::chat_px(13.))
                         .child(
                             h_flex()
-                                .text_size(fonts::chat_px(13.))
-                                .child(div().flex_1().text_color(muted).child(tr("上下文")))
+                                .child(div().flex_1().child(tr("上下文")))
+                                .child(format!("{percent}%")),
+                        )
+                        .child(
+                            div().h(px(4.)).rounded_full().bg(track).child(
+                                div()
+                                    .h_full()
+                                    .rounded_full()
+                                    .bg(color)
+                                    .w(relative(f32::from(percent) / 100.)),
+                            ),
+                        )
+                        .child(
+                            div()
+                                .text_size(fonts::chat_px(12.5))
+                                .text_color(muted)
                                 .child(format!(
                                     "{} / {}",
                                     model::tokens_label(context.used),
@@ -557,11 +584,15 @@ impl ChatView {
         )
     }
 
-    /// 模型按钮左边的模式按钮（第六版 `.ctlb.mode`），点开换模式。
-    fn mode_chip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 模型按钮旁边的模式按钮，点开换模式。`off`：现在换不了，只写着。
+    fn mode_chip(&mut self, off: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.current_mode();
         if self.modes().len() < 2 {
             return None;
+        }
+        if off {
+            let shown = picker::mode_trigger("chat-mode", &mode, tr("权限模式"));
+            return Some(shown.off().into_any_element());
         }
         let view = cx.entity().downgrade();
         Some(
@@ -590,9 +621,7 @@ impl ChatView {
                     });
                     div()
                         .w(px(300.))
-                        .px(px(12.))
-                        .pt(px(10.))
-                        .pb(px(12.))
+                        .p(px(5.))
                         .child(picker::modes_section(
                             "chat", agent, &mode, &modes, on_pick, cx,
                         ))
@@ -602,41 +631,34 @@ impl ChatView {
         )
     }
 
-    /// 模型和思考深度的按钮（第六版 `.ctlb`）：「Opus 5.5 高」，不是标准速度时后面一个闪电。点开是
-    /// [`model_picker`]。
-    fn model_trigger(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+    /// 模型和思考深度的按钮：「Opus 5.5 · 高」，不是标准速度时后面一个闪电。点开是 [`model_picker`]。
+    /// `off`：现在换不了，只写着。
+    fn model_trigger(&mut self, off: bool, cx: &mut Context<Self>) -> AnyElement {
         let effort = self.current_effort();
         let efforts = self
             .current_model()
             .is_some_and(|model| !model.efforts.is_empty());
         let tier = self.current_tier().unwrap_or_default();
+        let name = match efforts && !effort.is_empty() {
+            true => format!("{} · {}", self.model_name(), picker::effort_label(&effort)),
+            false => self.model_name(),
+        };
         let content = h_flex()
             .min_w_0()
-            .gap(px(7.))
-            .child(picker::agent_icon(self.state.info.agent, 13., cx))
-            .child(div().min_w_0().truncate().child(self.model_name()))
-            .when(efforts && !effort.is_empty(), |el| {
-                let effort = picker::effort_label(&effort);
-                el.child(div().flex_none().text_color(muted).child(effort))
-            })
+            .gap(px(6.))
+            .child(picker::agent_icon(self.state.info.agent, 14., cx))
+            .child(div().min_w_0().truncate().child(name))
             .children(picker::tier_mark(&tier, cx));
-        if self.state.caps.models.is_empty() && self.state.caps.modes.is_empty() {
-            return h_flex()
-                .id("chat-model-off")
-                .min_w_0()
-                .h(px(32.))
-                .px(px(10.))
-                .text_size(fonts::chat_px(14.))
-                .child(content)
-                .into_any_element();
+        let trigger = Trigger::new("chat-model", content.into_any_element()).muted();
+        if off || (self.state.caps.models.is_empty() && self.state.caps.modes.is_empty()) {
+            return trigger.off().into_any_element();
         }
         let view = cx.entity().downgrade();
         // 模型多时有搜索框：打开就能打字，关上时清空
         let search = self.state.caps.models.len() > picker::SEARCH_FROM;
         let query = self.model_query.clone();
         Popover::new("chat-model-pick")
-            .anchor(Anchor::BottomRight)
+            .anchor(Anchor::BottomLeft)
             .p_0()
             .when(search, |popover| {
                 popover.track_focus(&self.model_query.focus_handle(cx))
@@ -646,9 +668,9 @@ impl ChatView {
                     query.update(cx, |state, cx| state.set_value("", window, cx));
                 }
             })
-            // 名字太长时省略，发送按钮不被挤出去
+            // 名字太长时省略，不挤后面的
             .trigger_style(StyleRefinement::default().min_w_0())
-            .trigger(Trigger::new("chat-model", content.into_any_element()))
+            .trigger(trigger)
             .content(move |_, window, cx| {
                 let popover = cx.entity();
                 model_picker(&view, &popover, window, cx)
@@ -658,37 +680,35 @@ impl ChatView {
 
     // ---------- 确认、提问 ----------
 
-    /// 卡片最上面的确认、计划、提问。
+    /// 确认、计划、提问的卡片里按钮上面的部分。
     fn render_ask(&mut self, ask: &fr_core::agent::Ask, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (warning, muted, border, primary, fg, background, list_hover) = (
-            theme.warning,
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.foreground,
-            theme.background,
-            theme.list_hover,
-        );
+        let (warning, muted, list_hover) =
+            (theme.warning, theme.muted_foreground, theme.list_hover);
         // 卡片里的字（标题、说明、计划、题目）里的路径也能点，同回复
         let key = |part: &str| format!("ask-{}-{part}", ask.id);
-        let head = |icon: IconName, text: String, color: Hsla| {
+        // 标题；程序在等的前面一个琥珀色的点
+        let head = |waits: bool, text: AnyElement| {
             h_flex()
-                .gap(px(6.))
-                .text_size(fonts::chat_px(12.5))
+                .flex_none()
+                .items_start()
+                .gap(px(9.))
+                .text_size(fonts::chat_px(14.))
+                .line_height(relative(1.57))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(color)
-                .child(Icon::new(icon).size(px(14.)))
-                .child(text)
+                .when(waits, |head| {
+                    head.child(
+                        div()
+                            .flex_none()
+                            .mt(px(7.))
+                            .size(px(8.))
+                            .rounded_full()
+                            .bg(warning),
+                    )
+                })
+                .child(div().flex_1().min_w_0().child(text))
         };
-        let shell = v_flex()
-            .w_full()
-            .min_h_0()
-            .gap(px(6.))
-            .pb(px(12.))
-            .mb(px(10.))
-            .border_b_1()
-            .border_color(border);
+        let shell = v_flex().w_full().min_h_0().gap(px(8.));
         match &ask.kind {
             AskKind::Approve {
                 detail,
@@ -706,16 +726,8 @@ impl ChatView {
                     Some(Body::Edit { files, .. }) => {
                         let hunks: Vec<fr_core::agent::Hunk> =
                             files.iter().flat_map(|file| file.hunks.clone()).collect();
-                        (!hunks.is_empty()).then(|| {
-                            div()
-                                .rounded(px(6.))
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(border)
-                                .bg(background)
-                                .child(diff_view(&hunks, cx))
-                                .into_any_element()
-                        })
+                        (!hunks.is_empty())
+                            .then(|| sheet(cx).child(diff_view(&hunks, cx)).into_any_element())
                     }
                     Some(body) if let Some((text, _)) = model::wanted_text(body) => {
                         let code = self.linked_code(&key("command"), text, cx);
@@ -739,21 +751,10 @@ impl ChatView {
                         .overflow_y_scroll()
                         .child(what)
                 });
-                // 让人选一样的：标题就是程序写的那一句
-                let head = match (*custom, *terminal) {
-                    (true, true) => {
-                        // 人自己打开的面板不是程序在等
-                        let waits = fr_front::chat::waited(&self.state).is_some();
-                        let color = if waits { warning } else { muted };
-                        head(IconName::SquareTerminal, title.clone(), color)
-                    }
-                    (true, false) => head(IconName::ListTodo, title.clone(), primary),
-                    _ => head(IconName::ShieldAlert, tr("需要确认").into(), warning),
-                };
-                let title = (!custom).then(|| {
-                    self.plain_text(&key("title"), &title, cx)
-                        .text_size(fonts::chat_px(14.))
-                });
+                // 人自己打开的面板不是程序在等
+                let waits = !custom || fr_front::chat::waited(&self.state).is_some();
+                let title = self.plain_text(&key("title"), &title, cx);
+                let head = head(waits, title.into_any_element());
                 let detail = (!detail.is_empty()).then(|| {
                     self.plain_text(&key("detail"), &detail, cx)
                         .text_size(fonts::chat_px(12.5))
@@ -765,7 +766,6 @@ impl ChatView {
                 };
                 shell
                     .child(head)
-                    .children(title)
                     .children(what)
                     .children(detail)
                     .children(options)
@@ -777,7 +777,7 @@ impl ChatView {
                     .text_size(fonts::chat_px(14.))
                     .line_height(relative(1.6));
                 shell
-                    .child(head(IconName::ListTodo, tr("执行此计划？").into(), primary))
+                    .child(head(true, tr("执行此计划？").into_any_element()))
                     .child(
                         div()
                             .id("chat-ask-plan")
@@ -789,12 +789,7 @@ impl ChatView {
             }
             AskKind::Question { questions } => {
                 let picks = self.picks.get(&ask.id).cloned().unwrap_or_default();
-                let title = head(
-                    IconName::MessageSquare,
-                    tf!("{name} 的提问", name = self.agent_name()),
-                    primary,
-                );
-                let mut body = v_flex().gap(px(6.));
+                let mut body = v_flex().gap(px(2.));
                 for (q, question) in questions.iter().enumerate() {
                     let picked = picks.get(q).cloned().unwrap_or_default();
                     let multi = question.multi;
@@ -803,45 +798,31 @@ impl ChatView {
                             .id(id)
                             .w_full()
                             .min_h(px(32.))
-                            .px(px(10.))
-                            .py(px(6.))
+                            .px(px(8.))
+                            .py(px(5.))
                             .gap(px(10.))
                             .rounded(px(8.))
-                            .border_1()
-                            .border_color(if on { primary } else { border })
                             .cursor_pointer()
                             .hover(|s| s.bg(list_hover))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(14.))
-                                    .when(!multi, |el| el.rounded_full())
-                                    .when(multi, |el| el.rounded(px(3.)))
-                                    .border_1()
-                                    .border_color(if on { primary } else { muted })
-                                    .when(on, |el| el.bg(primary)),
-                            )
+                            .child(picker::mark(on, multi, cx))
                             .child(
                                 v_flex()
                                     .flex_1()
                                     .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(fonts::chat_px(14.))
-                                            .text_color(fg)
-                                            .child(label),
-                                    )
+                                    .text_size(fonts::chat_px(13.5))
+                                    .child(div().whitespace_normal().child(label))
                                     .when(!detail.is_empty(), |el| {
                                         el.child(
                                             div()
-                                                .text_size(fonts::chat_px(12.))
+                                                .whitespace_normal()
+                                                .text_size(fonts::chat_px(12.5))
                                                 .text_color(muted)
                                                 .child(detail),
                                         )
                                     }),
                             )
                     };
-                    let mut options = v_flex().gap(px(6.));
+                    let mut options = v_flex();
                     for (o, option) in question.options.iter().enumerate() {
                         let label = option.label.clone();
                         let on = picked.contains(&Some(label.clone()));
@@ -871,25 +852,33 @@ impl ChatView {
                             )),
                         );
                     }
-                    let text = self
-                        .plain_text(&key(&format!("q{q}")), &question.text, cx)
-                        .text_size(fonts::chat_px(14.));
+                    let text = self.plain_text(&key(&format!("q{q}")), &question.text, cx);
+                    // 几题的每题上面空开；能选几个的写明
+                    let small = match (question.multi, question.header.is_empty()) {
+                        (false, true) => String::new(),
+                        (false, false) => question.header.clone(),
+                        (true, true) => tr("可多选").to_string(),
+                        (true, false) => format!("{} · {}", question.header, tr("可多选")),
+                    };
                     body = body
-                        .when(!question.header.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .pt(px(if q == 0 { 0. } else { 6. }))
-                                    .text_size(fonts::chat_px(12.))
-                                    .text_color(ui::tones(cx).dim)
-                                    .child(question.header.clone()),
-                            )
-                        })
-                        .child(text)
+                        .child(
+                            head(q == 0, text.into_any_element())
+                                .when(q > 0, |head| head.mt(px(14.)))
+                                .when(!small.is_empty(), |head| {
+                                    head.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(fonts::chat_px(12.5))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(muted)
+                                            .child(small),
+                                    )
+                                }),
+                        )
                         .when(!question.options.is_empty(), |el| el.child(options));
                 }
                 // 题多的在框里滚：输入框和按钮留在窗口里
                 shell
-                    .child(title)
                     .child(
                         div()
                             .id("chat-ask-questions")
@@ -903,8 +892,25 @@ impl ChatView {
         }
     }
 
-    /// 确认、提问时输入框右下角的按钮。
+    /// 确认、提问的卡片底下的按钮：靠左的、靠右的（主按钮在最右）。
     fn ask_buttons(
+        &mut self,
+        ask: &fr_core::agent::Ask,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let right = match &ask.kind {
+            AskKind::Approve {
+                custom: false,
+                choices,
+                ..
+            }
+            | AskKind::Plan { choices, .. } => return self.approve_buttons(ask, choices, cx),
+            _ => self.other_buttons(ask, cx),
+        };
+        (Vec::new(), right)
+    }
+
+    fn other_buttons(
         &mut self,
         ask: &fr_core::agent::Ask,
         cx: &mut Context<Self>,
@@ -913,13 +919,14 @@ impl ChatView {
         match &ask.kind {
             AskKind::Question { .. } => vec![
                 Button::new("chat-q-skip")
-                    .outline()
+                    .small()
                     .label(tr("跳过"))
                     .disabled(answering)
                     .on_click(cx.listener(|this, _, window, cx| this.skip_question(window, cx)))
                     .into_any_element(),
                 Button::new("chat-q-submit")
                     .primary()
+                    .small()
                     .label(trc("回答", "提交"))
                     .loading(answering)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
@@ -935,11 +942,12 @@ impl ChatView {
                 if let Some(close) = choices.iter().find(|choice| dismisses(choice)) {
                     let button =
                         self.pick_button("chat-ask-close".into(), &ask.id, close, true, cx);
-                    buttons.push(button.outline().disabled(answering).into_any_element());
+                    buttons.push(button.disabled(answering).into_any_element());
                 }
                 buttons.push(
                     Button::new("chat-ask-terminal")
                         .primary()
+                        .small()
                         .label(tr("切换到终端"))
                         .on_click(
                             cx.listener(|_, _, _, cx| cx.emit(super::ChatEvent::ShowTerminal)),
@@ -960,83 +968,99 @@ impl ChatView {
                 };
                 let button =
                     self.pick_button("chat-ask-cancel".into(), &ask.id, &cancel, false, cx);
-                vec![button.outline().loading(answering).into_any_element()]
+                vec![button.loading(answering).into_any_element()]
             }
             AskKind::Approve {
                 choices,
                 custom: true,
                 ..
             } => self.custom_buttons(&ask.id, choices, answering, cx),
-            AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. } => {
-                let plan = matches!(ask.kind, AskKind::Plan { .. });
-                let approve = choices
-                    .iter()
-                    .find(|choice| choice.kind == ChoiceKind::Allow)
-                    .or_else(|| choices.first())
-                    .cloned();
-                let deny = choices
-                    .iter()
-                    .find(|choice| choice.kind == ChoiceKind::Deny)
-                    .cloned();
-                let others: Vec<(String, String)> = choices
-                    .iter()
-                    .filter(|choice| {
-                        Some(&choice.id) != approve.as_ref().map(|c| &c.id)
-                            && Some(&choice.id) != deny.as_ref().map(|c| &c.id)
-                    })
-                    .map(|choice| {
-                        (
-                            choice.id.clone(),
-                            choice_label(choice.kind, &choice.label, plan),
-                        )
-                    })
-                    .collect();
-                let mut buttons = Vec::new();
-                if !others.is_empty() {
-                    buttons.push(self.more_button(&ask.id, others, answering, cx));
-                }
-                if let Some(deny) = deny {
-                    let ask_id = ask.id.clone();
-                    let label = match plan {
-                        true => tr("继续规划"),
-                        false => tr("拒绝"),
-                    };
-                    buttons.push(
-                        Button::new("chat-ask-deny")
-                            .outline()
-                            .label(label)
-                            .disabled(answering)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let message = this.input.read(cx).value().trim().to_string();
-                                this.answer(&ask_id, &deny.id, message, Vec::new(), window, cx)
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                if let Some(approve) = approve {
-                    let ask_id = ask.id.clone();
-                    buttons.push(
-                        Button::new("chat-ask-approve")
-                            .primary()
-                            .label(model::main_label(&approve))
-                            .loading(answering)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.answer(
-                                    &ask_id,
-                                    &approve.id,
-                                    String::new(),
-                                    Vec::new(),
-                                    window,
-                                    cx,
-                                )
-                            }))
-                            .into_any_element(),
-                    );
-                }
-                buttons
-            }
-            AskKind::Unknown => Vec::new(),
+            AskKind::Approve { .. } | AskKind::Plan { .. } | AskKind::Unknown => Vec::new(),
         }
+    }
+
+    /// 批准、计划：「允许」「拒绝」靠右；「此会话中不再询问」这样的靠左，不止一个时其余的收进「⋯」。
+    fn approve_buttons(
+        &mut self,
+        ask: &fr_core::agent::Ask,
+        choices: &[Choice],
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let answering = self.answering.as_deref() == Some(ask.id.as_str());
+        let plan = matches!(ask.kind, AskKind::Plan { .. });
+        let approve = (choices.iter())
+            .find(|choice| choice.kind == ChoiceKind::Allow)
+            .or_else(|| choices.first());
+        let deny = choices
+            .iter()
+            .find(|choice| choice.kind == ChoiceKind::Deny);
+        let mut others: Vec<(String, String)> = (choices.iter())
+            .filter(|choice| {
+                Some(&choice.id) != approve.map(|c| &c.id)
+                    && Some(&choice.id) != deny.map(|c| &c.id)
+            })
+            .map(|choice| {
+                let label = choice_label(choice.kind, &choice.label, plan);
+                (choice.id.clone(), label)
+            })
+            .collect();
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        if !others.is_empty() {
+            let (id, label) = others.remove(0);
+            let ask_id = ask.id.clone();
+            left.push(
+                Button::new("chat-ask-also")
+                    .ghost()
+                    .small()
+                    .min_w_0()
+                    .max_w(px(420.))
+                    .ml(px(-8.))
+                    .tooltip(label.clone())
+                    .label(label)
+                    .disabled(answering)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.answer(&ask_id, &id, String::new(), Vec::new(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if !others.is_empty() {
+            left.push(self.more_button(&ask.id, others, answering, cx));
+        }
+        if let Some(deny) = deny.cloned() {
+            let ask_id = ask.id.clone();
+            let label = match plan {
+                true => tr("继续规划"),
+                false => tr("拒绝"),
+            };
+            right.push(
+                Button::new("chat-ask-deny")
+                    .small()
+                    .label(label)
+                    .disabled(answering)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let message = this.input.read(cx).value().trim().to_string();
+                        this.answer(&ask_id, &deny.id, message, Vec::new(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if let Some(approve) = approve.cloned() {
+            let ask_id = ask.id.clone();
+            right.push(
+                Button::new("chat-ask-approve")
+                    .primary()
+                    .small()
+                    .label(model::main_label(&approve))
+                    .loading(answering)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let none = String::new();
+                        this.answer(&ask_id, &approve.id, none, Vec::new(), window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        (left, right)
     }
 
     /// 卡片里的选项：一行一项（名字、说明，现在用着的写「当前」），或者几档排成一行。点一下就答。
@@ -1048,25 +1072,18 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, primary, on_primary, fg, track, hover) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.primary_foreground,
-            theme.foreground,
-            theme.muted,
-            theme.list_hover,
-        );
+        let (muted, fg, hover) = (theme.muted_foreground, theme.foreground, theme.list_hover);
+        let lift = ui::tones(cx).lift;
         let answering = self.answering.as_deref() == Some(ask_id);
         let options: Vec<Choice> =
             (choices.iter().filter(|one| !dismisses(one)).cloned()).collect();
         if shape == PickShape::Row {
             let mut row = h_flex()
                 .w_full()
-                .p(px(3.))
+                .p(px(2.))
                 .gap(px(2.))
-                .rounded(px(9.))
-                .bg(track);
+                .rounded(px(8.))
+                .bg(hover);
             for (n, choice) in options.iter().enumerate() {
                 let on = choice.current;
                 row = row.child(
@@ -1075,14 +1092,14 @@ impl ChatView {
                         .test_support()
                         .flex_1()
                         .min_w_0()
-                        .h(px(32.))
+                        .h(px(28.))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(px(7.))
-                        .text_size(fonts::chat_px(13.))
-                        .text_color(if on { on_primary } else { muted })
-                        .when(on, |el| el.bg(primary))
+                        .rounded(px(6.))
+                        .text_size(fonts::chat_px(12.5))
+                        .text_color(if on { fg } else { muted })
+                        .when(on, |el| el.bg(lift))
                         .when(!answering, |el| {
                             el.cursor_pointer()
                                 .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))
@@ -1104,53 +1121,40 @@ impl ChatView {
                 )
                 .into_any_element();
         }
-        let mut list = v_flex().gap(px(6.));
+        let mut list = v_flex();
         for (n, choice) in options.iter().enumerate() {
             list = list.child(
                 h_flex()
                     .id(("chat-ask-option", n))
                     .test_support()
                     .w_full()
-                    .min_h(px(36.))
-                    .px(px(12.))
-                    .py(px(6.))
+                    .min_h(px(32.))
+                    .px(px(8.))
+                    .py(px(5.))
                     .gap(px(10.))
                     .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
                     .when(!answering, |el| {
                         el.cursor_pointer()
-                            .hover(|s| s.bg(hover).border_color(primary))
+                            .hover(|s| s.bg(hover))
                             .on_click(Self::pick(ask_id, choice, cx))
                     })
+                    .child(picker::mark(choice.current, false, cx))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(fonts::chat_px(14.))
-                                    .text_color(fg)
-                                    .child(pick_label(choice, false)),
-                            )
+                            .text_size(fonts::chat_px(13.5))
+                            .child(div().whitespace_normal().child(pick_label(choice, false)))
                             .when(!choice.detail.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .text_size(fonts::chat_px(12.))
+                                        .whitespace_normal()
+                                        .text_size(fonts::chat_px(12.5))
                                         .text_color(muted)
                                         .child(choice.detail.clone()),
                                 )
                             }),
-                    )
-                    .when(choice.current, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_size(fonts::chat_px(12.))
-                                .text_color(primary)
-                                .child(tr("当前")),
-                        )
-                    }),
+                    ),
             );
         }
         // 多的在框里滚：输入框和按钮留在窗口里
@@ -1172,6 +1176,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Button {
         Button::new(id)
+            .small()
             .label(pick_label(choice, terminal))
             .on_click(Self::pick(ask_id, choice, cx))
     }
@@ -1209,7 +1214,6 @@ impl ChatView {
             let id = ElementId::from(("chat-ask-choice", n));
             buttons.push(
                 self.pick_button(id, ask_id, choice, false, cx)
-                    .outline()
                     .disabled(answering)
                     .into_any_element(),
             );
@@ -1234,7 +1238,8 @@ impl ChatView {
         let view = cx.entity().downgrade();
         let ask_id = ask_id.to_string();
         Button::new("chat-ask-more")
-            .outline()
+            .ghost()
+            .small()
             .icon(ui::icon(IconName::Ellipsis))
             .tooltip(tr("更多"))
             .disabled(answering)
@@ -1291,18 +1296,11 @@ pub fn reset_label(at: u64) -> String {
 
 /// 等确认的命令（`code` 是 [`ChatView::linked_code`] 排好的）外面的框。
 fn command_box(code: AnyElement, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    div()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.background)
-        .child(code)
-        .into_any_element()
+    sheet(cx).child(code).into_any_element()
 }
 
-/// 模型和思考深度的弹层（第六版 `.pick`）：左边模型（多时上面有搜索框），右边思考深度（档位随模型）
-/// 和速度。模式在旁边自己的按钮里。
+/// 模型和思考深度的弹层：模型（多时上面有搜索框），下面是思考深度（档位随模型）和速度。模式在旁边
+/// 自己的按钮里。
 fn model_picker(
     view: &WeakEntity<ChatView>,
     popover: &Entity<PopoverState>,
@@ -1322,16 +1320,13 @@ fn model_picker(
     let effort = this.current_effort();
     let tier = this.current_tier().unwrap_or_default();
     let busy = this.running();
-    let agent = this.state.info.agent;
     let query_state = this.model_query.clone();
     let search = models.len() > picker::SEARCH_FROM;
     let query = match search {
         true => query_state.read(cx).value().trim().to_string(),
         false => String::new(),
     };
-    let theme = cx.theme();
-    let (border, hover) = (theme.border, theme.list_hover);
-    let tones = ui::tones(cx);
+    let muted = cx.theme().muted_foreground;
     // 点了以后照做、关掉弹层
     let act = {
         let (view, popover) = (view.clone(), popover.downgrade());
@@ -1357,7 +1352,6 @@ fn model_picker(
     };
     let mut model_list = v_flex()
         .id("chat-pick-models")
-        .p(px(6.))
         .max_h(picker::list_high(search))
         .overflow_y_scroll();
     let shown: Vec<(usize, &Model)> = models
@@ -1374,11 +1368,12 @@ fn model_picker(
         let on = model.id == current_id;
         model_list = model_list.child(
             picker::row(("chat-pick-model", index), true, on, cx)
-                .child(picker::agent_icon(agent, 13., cx))
-                .child(div().flex_none().child(model.label().to_string()))
-                .when(!model.detail.is_empty(), |el| {
-                    el.child(picker::sub(model.detail.clone(), cx))
-                })
+                .child(picker::model_line(
+                    model.label().to_string(),
+                    &model.detail,
+                    search,
+                    cx,
+                ))
                 .when(on, |el| el.child(picker::check(cx)))
                 .on_click(pick(pick_model(model.id.clone()))),
         );
@@ -1394,37 +1389,29 @@ fn model_picker(
             }
         }
     };
-    let mut effort_list = v_flex().p(px(6.));
     let levels = current
         .as_ref()
         .map(fr_ui::presets::effort_levels)
         .unwrap_or_default();
-    if levels.is_empty() {
-        effort_list = effort_list.child(picker::empty(tr("该模型无思考深度"), cx));
-    }
-    for level in levels {
-        let on = level == effort;
-        let value = level.clone();
-        effort_list = effort_list.child(
-            picker::row(
-                SharedString::from(format!("chat-effort-{level}")),
-                true,
-                on,
+    let efforts = (!levels.is_empty()).then(|| {
+        let act = act.clone();
+        let on_pick: picker::PickEffort = Rc::new(move |value, window, cx| {
+            act(
+                Rc::new(move |this: &mut ChatView, _, cx| {
+                    let set = Set {
+                        effort: Some(value.clone()),
+                        ..Default::default()
+                    };
+                    this.set(set, cx)
+                }),
+                window,
                 cx,
             )
-            .child(picker::effort_label(&level))
-            .when(on, |el| el.child(picker::check(cx)))
-            .on_click(pick(Rc::new(move |this, _, cx| {
-                let set = Set {
-                    effort: Some(value.clone()),
-                    ..Default::default()
-                };
-                this.set(set, cx)
-            }))),
-        );
-    }
+        });
+        picker::effort_section("chat", &levels, &effort, on_pick, cx)
+    });
     let tiers = picker::tier_rows(&models, current.as_ref());
-    if !tiers.is_empty() {
+    let speeds = (!tiers.is_empty()).then(|| {
         let act = act.clone();
         let on_pick = Rc::new(move |id: String, window: &mut Window, cx: &mut App| {
             act(
@@ -1441,52 +1428,27 @@ fn model_picker(
                 cx,
             )
         });
-        effort_list = effort_list.child(picker::tier_section("chat", &tiers, &tier, on_pick, cx));
-    }
+        picker::tier_section("chat", &tiers, &tier, on_pick, cx)
+    });
     // 在干活时：底下一行说换了从下一次请求起生效
     let foot = busy.then(|| {
-        h_flex()
-            .pl(px(12.))
-            .pr(px(8.))
-            .py(px(6.))
-            .border_t_1()
-            .border_color(border)
-            .bg(hover)
-            .child(
-                div()
-                    .text_size(fonts::chat_px(12.))
-                    .text_color(tones.dim)
-                    .child(tr("下一次请求起生效")),
-            )
+        div()
+            .px(px(10.))
+            .pt(px(4.))
+            .pb(px(6.))
+            .text_size(fonts::chat_px(12.))
+            .text_color(muted)
+            .child(tr("下一次请求起生效"))
     });
-    let model_label = current
-        .as_ref()
-        .map(|model| SharedString::from(model.label().to_string()));
     v_flex()
-        .w(px(500.))
+        .w(px(300.))
+        .p(px(5.))
         .when(search, |el| el.capture_action(enter))
-        .child(
-            h_flex()
-                // 两栏一样高：分隔线画到底
-                .items_stretch()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(picker::column_head(tr("模型"), None, cx))
-                        .when(search, |el| el.child(picker::search_box(&query_state, cx)))
-                        .child(model_list),
-                )
-                .child(
-                    v_flex()
-                        .w(px(190.))
-                        .flex_none()
-                        .border_l_1()
-                        .border_color(border)
-                        .child(picker::column_head(tr("思考深度"), model_label, cx))
-                        .child(effort_list),
-                ),
-        )
+        .child(picker::section_head(tr("模型"), cx))
+        .when(search, |el| el.child(picker::search_box(&query_state, cx)))
+        .child(model_list)
+        .children(efforts)
+        .children(speeds)
         .children(foot)
         .into_any_element()
 }

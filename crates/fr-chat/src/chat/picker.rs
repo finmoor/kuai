@@ -12,7 +12,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub use fr_ui::pick::{check, column_head, empty, list_high, row, search_box, sub};
+pub use fr_ui::pick::{
+    check, empty, list_high, mark, model_line, row, search_box, section_head, sub,
+};
 pub use fr_ui::ui::{SEARCH_FROM, model_hit};
 
 /// 速度档写成字（和手机版共用）。
@@ -61,8 +63,8 @@ pub use fr_core::agent_view::tier_in;
 /// 选了一档速度（给的是编号）。
 pub(crate) type PickTier = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
-/// 思考深度一栏下面的「速度」（行见 [`tier_rows`]）：一行一档，悬停看说明；这个模型没有的灰着、
-/// 点不了。`current` 空着（模型没有速度档）算标准。
+/// 「速度」（行见 [`tier_rows`]）：右边一排分段，悬停看说明；这个模型没有的灰着、点不了。`current`
+/// 空着（模型没有速度档）算标准。
 pub fn tier_section(
     prefix: &'static str,
     choices: &[(Tier, bool)],
@@ -75,44 +77,57 @@ pub fn tier_section(
         current => current,
     };
     let theme = cx.theme();
-    let mut section = v_flex()
-        .mt(px(6.))
-        .pt(px(6.))
-        .border_t_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .px(px(10.))
-                .py(px(4.))
-                .text_size(fonts::chat_px(12.))
-                .text_color(ui::tones(cx).dim)
-                .child(tr("速度")),
-        );
-    for (tier, usable) in choices {
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let segs = choices.iter().map(|(tier, usable)| {
         let (id, pick) = (tier.id.clone(), on_pick.clone());
         let detail = match usable {
             true => tier_detail(tier),
             false => tr("当前模型不支持此速度。").to_string(),
         };
         let on = tier.id == current;
-        section = section.child(
-            row(
-                SharedString::from(format!("{prefix}-tier-{id}")),
-                *usable,
-                on,
-                cx,
-            )
-            .child(tier_label(&tier.id, &tier.name))
-            .when(on, |el| el.child(check(cx)))
+        let label = tier_label(&tier.id, &tier.name);
+        h_flex()
+            .id(SharedString::from(format!("{prefix}-tier-{id}")))
+            .test_support()
+            .aria_label(label.clone())
+            .h(px(24.))
+            .px(px(10.))
+            .rounded(px(6.))
+            .text_size(fonts::chat_px(12.5))
+            .text_color(if on { fg } else { muted })
+            .when(on, |el| el.bg(ui::tones(cx).lift))
+            .when(!usable, |el| el.opacity(0.42))
+            .child(label)
             .when(!detail.is_empty(), |el| {
                 el.tooltip(move |window, cx| ui::tip(detail.clone(), window, cx))
             })
-            .when(*usable, |el| {
-                el.on_click(move |_, window, cx| pick(id.clone(), window, cx))
-            }),
-        );
-    }
-    section
+            .when(*usable && !on, |el| {
+                el.cursor_pointer()
+                    .hover(|s| s.text_color(fg))
+                    .on_click(move |_, window, cx| pick(id.clone(), window, cx))
+            })
+    });
+    h_flex()
+        .pl(px(10.))
+        .pr(px(6.))
+        .py(px(6.))
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .text_size(fonts::chat_px(12.))
+                .text_color(muted)
+                .child(tr("速度")),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(8.))
+                .bg(theme.list_hover)
+                .children(segs),
+        )
 }
 
 /// 按钮上模型名后面的闪电：不是标准速度时有。
@@ -134,6 +149,7 @@ pub struct Trigger {
     muted: bool,
     /// 只写着、点了没有可选的
     off: bool,
+    square: bool,
     /// 上面的字（读屏、界面测试按它找）
     name: SharedString,
 }
@@ -146,11 +162,12 @@ impl Trigger {
             open: false,
             muted: false,
             off: false,
+            square: false,
             name: SharedString::default(),
         }
     }
 
-    fn named(mut self, name: SharedString) -> Self {
+    pub fn named(mut self, name: SharedString) -> Self {
         self.name = name;
         self
     }
@@ -162,6 +179,12 @@ impl Trigger {
 
     pub fn off(mut self) -> Self {
         self.off = true;
+        self
+    }
+
+    /// 里面只有一个图标、圆环：方的
+    pub fn square(mut self) -> Self {
+        self.square = true;
         self
     }
 }
@@ -184,14 +207,22 @@ impl RenderOnce for Trigger {
         h_flex()
             .id(self.id)
             .test_support()
-            .when(!self.name.is_empty(), |el| el.aria_label(self.name))
+            .when(!self.name.is_empty(), |el| {
+                let name = self.name.clone();
+                el.aria_label(self.name).when(self.square, |el| {
+                    el.tooltip(move |window, cx| ui::tip(name.clone(), window, cx))
+                })
+            })
             .min_w_0()
-            .h(px(32.))
-            .px(px(10.))
-            .gap(px(7.))
-            .rounded(px(9.))
+            .h(px(26.))
+            .map(|el| match self.square {
+                true => el.w(px(26.)).justify_center(),
+                false => el.px(px(9.)),
+            })
+            .gap(px(6.))
+            .rounded(px(13.))
             .whitespace_nowrap()
-            .text_size(fonts::chat_px(14.))
+            .text_size(fonts::chat_px(12.5))
             .text_color(if self.muted && !self.open { muted } else { fg })
             .when(self.open, |el| el.bg(hover))
             .when(!self.off, |el| {
@@ -272,9 +303,8 @@ pub fn mode_trigger(id: impl Into<ElementId>, mode: &str, unset: &'static str) -
         (None, false) => mode.to_string().into(),
     };
     let content = h_flex()
-        .gap(px(7.))
-        .text_size(fonts::chat_px(13.5))
-        .child(Icon::new(info.map_or(IconName::Shield, |info| info.icon)).size(px(16.)))
+        .gap(px(6.))
+        .child(Icon::new(info.map_or(IconName::Shield, |info| info.icon)).size(px(14.)))
         .child(name.clone());
     Trigger::new(id, content.into_any_element())
         .muted()
@@ -284,8 +314,8 @@ pub fn mode_trigger(id: impl Into<ElementId>, mode: &str, unset: &'static str) -
 /// 点了一种模式（编号）。
 pub type OnMode = Rc<dyn Fn(&'static str, &mut App)>;
 
-/// 模式那一块（第六版 `.modes`）：一排图标（悬停看名字），下面现在的模式和说明。点了一种交给
-/// `on_pick`。`key` 让各处的元素编号不重。
+/// 几种模式各占一行：名字，下面是说明，现在的那种带勾。点了一种交给 `on_pick`。`key` 让各处的元素
+/// 编号不重。
 pub fn modes_section(
     key: &str,
     agent: Program,
@@ -294,62 +324,125 @@ pub fn modes_section(
     on_pick: OnMode,
     cx: &App,
 ) -> Div {
-    let theme = cx.theme();
-    let (fg, muted) = (theme.foreground, theme.muted_foreground);
-    // 叠在弹层底色上的深浅：弹层和侧栏底色不一样，不用实色
-    let (track, on) = (fg.opacity(0.06), fg.opacity(0.1));
-    let own = (modes.iter().find(|info| info.id == current)).and_then(|info| info.about);
-    let about = tr(own.unwrap_or_else(|| mode_about(agent, current))).to_string();
-    let name = match mode_info(current) {
-        Some(info) => tr(info.name).to_string(),
-        None => current.to_string(),
-    };
-    let segs = h_flex()
-        .p(px(2.))
-        .rounded(px(9.))
-        .bg(track)
-        .children(modes.iter().map(|info| {
-            let picked = info.id == current;
-            let (on_pick, id, name) = (on_pick.clone(), info.id, tr(info.name));
-            h_flex()
-                .id(SharedString::from(format!("{key}-mode-{id}")))
-                .test_support()
-                .flex_1()
-                .h(px(28.))
-                .justify_center()
-                .rounded(px(7.))
-                .text_color(if picked { fg } else { muted })
-                .when(picked, |el| el.bg(on))
-                .when(!picked, |el| {
-                    el.cursor_pointer()
-                        .hover(|s| s.text_color(fg))
-                        .on_click(move |_, _, cx| on_pick(id, cx))
-                })
-                .child(Icon::new(info.icon).size(px(16.)))
-                .tooltip(move |window, cx| ui::tip(name, window, cx))
-        }));
-    v_flex()
-        .w_full()
-        .child(
-            div()
-                .mb(px(7.))
-                .text_size(fonts::chat_px(12.5))
-                .text_color(muted)
-                .child(tr("模式")),
+    let muted = cx.theme().muted_foreground;
+    v_flex().w_full().children(modes.iter().map(|info| {
+        let picked = info.id == current;
+        let (on_pick, id) = (on_pick.clone(), info.id);
+        let about = tr(info.about.unwrap_or_else(|| mode_about(agent, info.id)));
+        row(
+            SharedString::from(format!("{key}-mode-{id}")),
+            true,
+            picked,
+            cx,
         )
-        .child(segs)
-        // 不知道是哪种的（按预设的、还没读到）没有可写的
-        .when(!current.is_empty(), |el| {
-            el.child(div().mt(px(9.)).text_size(fonts::chat_px(14.)).child(name))
-                .child(
-                    div()
-                        .min_h(px(38.))
-                        .text_size(fonts::chat_px(12.5))
-                        .line_height(relative(1.5))
-                        .text_color(muted)
-                        .child(about),
-                )
-        })
+        .test_support()
+        .aria_label(tr(info.name))
+        .child(
+            v_flex().flex_1().min_w_0().child(tr(info.name)).child(
+                div()
+                    .text_size(fonts::chat_px(12.))
+                    .line_height(relative(1.42))
+                    .whitespace_normal()
+                    .text_color(muted)
+                    .child(about),
+            ),
+        )
+        .when(picked, |el| el.child(check(cx)))
+        .when(!picked, |el| el.on_click(move |_, _, cx| on_pick(id, cx)))
+    }))
+}
+
+/// 选了一档思考深度（给的是编号）。
+pub type PickEffort = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// 思考深度：标题右边写现在的一档，下面一条能点的刻度，左边快、右边深。按程序设置的（`levels` 里空的那
+/// 档）写「默认」，刻度上没有圆点；选过别的时右边能点回「默认」。`key` 让各处的元素编号不重。
+pub fn effort_section(
+    key: &str,
+    levels: &[String],
+    current: &str,
+    on_pick: PickEffort,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (fg, muted, primary) = (theme.foreground, theme.muted_foreground, theme.primary);
+    let track = fg.opacity(0.14);
+    let back = levels.iter().any(String::is_empty) && !current.is_empty();
+    let levels: Vec<&String> = levels.iter().filter(|level| !level.is_empty()).collect();
+    let at = levels.iter().position(|level| *level == current);
+    let last = levels.len().saturating_sub(1);
+    let stops = levels.iter().enumerate().map(|(n, level)| {
+        let half = |shown: bool, used: bool| {
+            div()
+                .flex_1()
+                .h(px(4.))
+                .when(shown, |el| el.bg(if used { primary } else { track }))
+        };
+        let (id, pick) = (level.to_string(), on_pick.clone());
+        let name = effort_label(level);
+        let tip = SharedString::from(name.clone());
+        div()
+            .id(SharedString::from(format!("{key}-effort-{level}")))
+            .test_support()
+            .aria_label(name)
+            .relative()
+            .flex_1()
+            .h(px(26.))
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .child(half(n > 0, at.is_some_and(|at| n <= at)))
+            .child(half(n < last, at.is_some_and(|at| n < at)))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(match at == Some(n) {
+                        true => div().size(px(16.)).rounded_full().bg(primary),
+                        false => div().size(px(7.)).rounded_full().bg(match at {
+                            Some(at) if n < at => primary,
+                            _ => theme.muted_foreground.opacity(0.55),
+                        }),
+                    }),
+            )
+            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            .on_click(move |_, window, cx| pick(id.clone(), window, cx))
+    });
+    let small = |text: &'static str| {
+        div()
+            .text_size(fonts::chat_px(12.))
+            .text_color(muted)
+            .child(text)
+    };
+    v_flex()
+        .child(
+            section_head(tr("思考深度"), cx)
+                .when(back, |head| {
+                    let pick = on_pick.clone();
+                    head.child(
+                        ui::link_text(
+                            SharedString::from(format!("{key}-effort-")),
+                            effort_label(""),
+                            cx,
+                        )
+                        .test_support()
+                        .on_click(move |_, window, cx| pick(String::new(), window, cx)),
+                    )
+                })
+                .child(div().text_color(fg).child(effort_label(current))),
+        )
+        .child(h_flex().px(px(4.)).children(stops))
+        .child(
+            h_flex()
+                .justify_between()
+                .px(px(10.))
+                .pb(px(6.))
+                .child(small(tr("更快")))
+                .child(small(tr("更聪明"))),
+        )
 }
 
 /// 各家的图标（程序表的 `logo`，和预设里的一样）；没有的画机器人。

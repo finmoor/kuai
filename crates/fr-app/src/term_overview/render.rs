@@ -269,7 +269,7 @@ impl TermOverview {
         )
     }
 
-    /// 右边的顶栏（第五版 `.mh`）：「仓库 / 会话名」，右边对话和终端切换、详情面板、「⋯」。没有
+    /// 右边的顶栏：会话的名字，后面小字是仓库和分支；右边对话和终端切换、搜索、详情面板、「⋯」。没有
     /// 显示着的会话、也没选中仓库时不画。
     pub(super) fn render_head(
         &self,
@@ -286,9 +286,7 @@ impl TermOverview {
             .as_ref()
             .map(|row| row.entry.clone())
             .or_else(|| self.repo.clone())?;
-        let theme = cx.theme();
-        let (fg, muted) = (theme.foreground, theme.muted_foreground);
-        let dim = ui::tones(cx).dim;
+        let muted = cx.theme().muted_foreground;
         let temp = fr_core::protocol::is_session_dir(&entry.path);
         let (repo, place): (SharedString, String) = {
             let app = self.app.read(cx);
@@ -305,42 +303,87 @@ impl TermOverview {
                 false => (app.repo_name(&entry), place),
             }
         };
-        let chip = match temp {
-            true => ui::temp_chip(17., cx),
-            false => ui::repo_chip(&repo, 17., cx),
+        let git = self.is_git_repo(&entry, cx);
+        // 会话实际在改的工作树的分支；没读过的不写
+        let work = self.details_work(hub).unwrap_or_else(|| entry.clone());
+        let branch = (self.branch_name(&work)).filter(|_| git).map(|branch| {
+            let entry = work.clone();
+            ui::link_text("hub-head-branch", branch, cx)
+                .flex_shrink(1.)
+                .min_w_0()
+                .max_w(px(220.))
+                .truncate()
+                .tooltip(|window, cx| ui::tip(tr("在 Git 页查看"), window, cx))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Go::Repo(entry.clone()))))
+        });
+        let named = |id: &'static str, text: SharedString, tip: String| {
+            ui::clipped_with_tip(id, text, tip)
+                .text_size(ui::text_px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
         };
-        let title = shown
-            .as_ref()
-            .map(|row| fr_term::term_look::term_name(row, cx));
-        let crumb = h_flex()
-            .flex_1()
-            .min_w_0()
-            .gap(px(8.))
-            .text_size(ui::text_px(14.))
-            .child(chip)
-            .child(
-                ui::clipped_with_tip("hub-head-repo", repo, place)
-                    .flex_none()
-                    .max_w(px(240.))
-                    .text_color(muted),
-            )
-            .children(title.map(|title| {
+        let title = match &shown {
+            Some(row) => {
+                let name = fr_term::term_look::term_name(row, cx);
+                let slot = row.slot();
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(8.))
-                    .child(div().flex_none().text_color(dim).child("/"))
+                    .items_baseline()
+                    .gap(px(10.))
                     .child(
-                        ui::clipped_with_tip("hub-head-title", title.clone(), title)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(fg),
+                        named("hub-head-title", name.clone(), name.to_string())
+                            .flex_shrink(1.)
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                if event.click_count() == 2 {
+                                    this.start_rename(&slot, window, cx);
+                                }
+                            })),
                     )
-            }));
+                    .child(
+                        h_flex()
+                            .flex_shrink(4.)
+                            .min_w_0()
+                            .gap(px(8.))
+                            .text_size(ui::text_px(12.5))
+                            .text_color(muted)
+                            .child(
+                                ui::clipped_with_tip("hub-head-repo", repo, place)
+                                    .flex_shrink(1.)
+                                    .max_w(px(240.)),
+                            )
+                            .children(branch),
+                    )
+            }
+            None => h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_baseline()
+                .gap(px(10.))
+                .child(named("hub-head-repo", repo, place).flex_shrink(1.))
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .text_size(ui::text_px(12.5))
+                        .children(branch),
+                ),
+        };
         let place = (shown.as_ref())
             .and_then(|row| self.runner_mark(row, cx))
             .map(|mark| runner::tag("hub-in", &mark, window, cx));
         let handoff = shown.as_ref().and_then(|row| self.handoff_button(row, cx));
         let talk = shown.as_ref().and_then(|row| self.talk_button(row, cx));
+        let find = shown
+            .as_ref()
+            .is_some_and(|row| self.findable(&row.id, cx))
+            .then(|| {
+                ui::head_button("hub-find", IconName::Search, false, cx)
+                    .test_support()
+                    .tooltip(|window, cx| {
+                        let text = tr("在此对话中搜索（Ctrl+F）");
+                        ui::tip(fr_ui::keymap::with_key(text, "git.find", cx), window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.find_in_talk(window, cx)))
+            });
         let details = ui::head_button(
             "hub-details",
             IconName::PanelRight,
@@ -366,13 +409,14 @@ impl TermOverview {
             h_flex()
                 .h(px(HEAD_HEIGHT))
                 .flex_none()
-                .pl(px(20.))
-                .pr(px(12.))
+                .pl(px(24.))
+                .pr(px(14.))
                 .gap(px(6.))
-                .child(crumb)
+                .child(title)
                 .children(place)
                 .children(handoff)
                 .children(talk)
+                .children(find)
                 .child(details)
                 .child(more)
                 .into_any_element(),
@@ -388,16 +432,10 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if self.split.is_some() {
-            return self.render_split(hub, window, cx);
+            return self.render_split(hub, cx);
         }
         let theme = cx.theme();
-        let (bg, border, muted, primary) = (
-            theme.background,
-            theme.border,
-            theme.muted_foreground,
-            theme.primary,
-        );
-        let typing = self.typing(window, cx);
+        let (bg, muted) = (theme.background, theme.muted_foreground);
         let centered = || {
             v_flex()
                 .flex_1()
@@ -421,31 +459,26 @@ impl TermOverview {
                 .h_full()
                 .children(chat)
                 .into_any_element(),
-            // 终端的画面放在一个圆角框里（第五版 `.tview`）。正往里输入时框是主色的：F6 回到左栏。
-            // 休眠的上面一条横幅，和归档的在同一个位置；读得出对话的把对话盖在画面上（`sync_covers`）
+            // 休眠的下面一条横幅，在输入框的位置；读得出对话的把对话盖在画面上（`sync_covers`）
             (Some(peek), _, _) => v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .children(fr_term::terminal::sleep_banner(&peek.view, cx))
                 .child(
                     div()
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .mx(px(12.))
-                        .mb(px(12.))
-                        .p(px(4.))
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(if typing { primary.opacity(0.5) } else { border })
-                        .bg(bg)
+                        .pl(px(20.))
+                        .pr(px(8.))
+                        .pb(px(8.))
                         .overflow_hidden()
-                        // 点进终端里焦点就换了（终端自己接的）：这一页和主窗口跟着重画，框的颜色、
-                        // 「看没看过」才跟得上
+                        // 点进终端里焦点就换了（终端自己接的）：这一页和主窗口跟着重画，「看没看过」
+                        // 才跟得上
                         .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
                         .child(peek.view.clone()),
                 )
+                .children(fr_term::terminal::sleep_banner(&peek.view, cx))
                 .into_any_element(),
             // 主机断开了：终端还在那台上跑，这边接不上
             (None, Some(slot), _) if row_in(hub, slot).is_some_and(|row| !row.online) => {
@@ -549,16 +582,15 @@ impl TermOverview {
                             true => v_flex()
                                 .absolute()
                                 .top(px(2.))
-                                .right(px(12.))
-                                .bottom(px(12.))
+                                .right(px(10.))
+                                .bottom(px(10.))
                                 .child(card)
                                 .into_any_element(),
                             false => v_flex()
                                 .flex_none()
                                 .h_full()
-                                .pt(px(2.))
-                                .pb(px(12.))
-                                .pr(px(12.))
+                                .pb(px(10.))
+                                .pr(px(10.))
                                 .child(card)
                                 .into_any_element(),
                         }
@@ -629,12 +661,12 @@ impl Render for TermOverview {
             let entry = self.details_work(&hub).unwrap_or(entry);
             self.want_details(&entry, cx);
         }
-        // 新建会话页下面写所选仓库的分支：一样读
-        if let Some(entry) = (self.composer.as_ref())
-            .and_then(|composer| composer.read(cx).repo().cloned())
-            .filter(|entry| self.is_git_repo(entry, cx))
-        {
-            self.want_details(&entry, cx);
+        // 新建会话页摆着的仓库写分支、改动：一样读
+        let cards = (self.composer.as_ref()).map(|composer| composer.read(cx).repos(cx));
+        for entry in cards.into_iter().flatten() {
+            if self.is_git_repo(&entry, cx) {
+                self.want_details(&entry, cx);
+            }
         }
         // 拖动排序结束了（放下了，或者放在了别处）：不再画淡、不再画位置线
         if !cx.has_active_drag() && (self.dragging.is_some() || self.aim.is_some()) {
@@ -694,7 +726,7 @@ impl Render for TermOverview {
                 (None, None) => match self
                     .render_search(window, cx)
                     .or_else(|| self.render_archive(window, cx))
-                    .or_else(|| self.render_archive_page(cx))
+                    .or_else(|| self.render_archive_page(window, cx))
                 {
                     Some(archived) => archived,
                     None => self.render_main(&hub, window, cx),
