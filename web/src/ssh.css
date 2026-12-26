@@ -22,8 +22,8 @@
 .sl2:hover { background: var(--hov); }
 .sl2 > svg { width: 15px; height: 15px; color: var(--mute); flex: none; }
 .sl2 .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-/* 状态：连着的绿点，连不上的红点，别的灰点；左栏、并排的一格写成字 */
-.sd { flex: none; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ga); }
+/* 状态：连着的点用正文色，连不上的红，别的灰；左栏、并排的一格写成字 */
+.sd { flex: none; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--fg); }
 .sd.off { background: var(--dim); } .sd.bad { background: var(--bad); }
 .smk { flex: none; font-size: var(--s); font-weight: 400; color: var(--mute); white-space: nowrap; }
 .smk.bad { color: var(--bad); }

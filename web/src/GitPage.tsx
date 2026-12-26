@@ -557,6 +557,9 @@ function PinnedBranches(props: {
   );
 }
 
+/** 左栏的目录树每深一层往右缩进多少：和上一层的名字对齐（箭头 13 加间距 10） */
+const STEP = 23;
+
 function Tree(props: {
   nodes: Node[];
   depth: number;
@@ -587,7 +590,7 @@ function Tree(props: {
               <button
                 class="tr"
                 {...sideAttrs(`f:${key}`, chosen, { fold: closed })}
-                style={{ paddingLeft: `${10 + depth * 16}px` }}
+                style={{ paddingLeft: `${10 + depth * STEP}px` }}
                 onClick={() => {
                   selectSide(props.repo, `f:${key}`);
                   toggle(fold);
@@ -616,7 +619,7 @@ function Tree(props: {
             onDragStart={(event) => startDrag(event, branch.name, full)}
             onDragEnd={endDrag}
             {...(branch.current ? dropTarget : {})}
-            style={{ paddingLeft: `${10 + depth * 16}px` }}
+            style={{ paddingLeft: `${10 + depth * STEP}px` }}
             title={branch.upstream ? `${branch.name} → ${branch.upstream}` : branch.name}
             onClick={(event) => {
               if (!remote && pickSide(event, "branch", branch.name, visibleBranches)) return;
@@ -738,7 +741,7 @@ function TagTree(props: { nodes: Node[]; depth: number; repo: string; shut: (key
               <button
                 class="tr"
                 {...sideAttrs(`f:${key}`, chosen, { fold: closed })}
-                style={{ paddingLeft: `${10 + depth * 16}px` }}
+                style={{ paddingLeft: `${10 + depth * STEP}px` }}
                 onClick={() => {
                   selectSide(repo, `f:${key}`);
                   toggle(key);
@@ -759,7 +762,7 @@ function TagTree(props: { nodes: Node[]; depth: number; repo: string; shut: (key
             class={`tr ${sideMulti.value?.kind === "tag" && sideMulti.value.names.includes(tag.name) ? "multi" : ""} ${look.hidden ? "hid" : ""}`}
             title={tag.name}
             {...sideAttrs(`t:${tag.name}`, chosen)}
-            style={{ paddingLeft: `${10 + depth * 16}px` }}
+            style={{ paddingLeft: `${10 + depth * STEP}px` }}
             onClick={(event) => {
               if (pickSide(event, "tag", tag.name, props.order)) return;
               selectSide(repo, `t:${tag.name}`);
@@ -1211,7 +1214,7 @@ function BranchPicker(props: { onAll: () => void; onNew: () => void }) {
       items.push({ text: branch.name, on: branch.current, run: () => void checkoutBranch(branch.name) });
     }
     if (list.length > BRANCH_MENU_MAX) items.push({ text: tf("全部 {n} 个分支…", { n: list.length }), run: props.onAll });
-    items.push({ sep: true }, { text: t("新建分支…"), icon: "branchPlus", run: props.onNew });
+    items.push({ sep: true }, { text: t("新建分支…"), run: props.onNew });
     menu(event.currentTarget as HTMLElement, items, { min: 260, max: 480 });
   };
   return (
@@ -1375,6 +1378,7 @@ function GitHead(props: { path: string; back: string; changes: boolean }) {
         ? [
             {
               text: t("重命名…"),
+              icon: "pencilLine",
               run: () => {
                 // 没起过名字（名字就是目录名）的输入框留空
                 const name = listed.name ?? "";

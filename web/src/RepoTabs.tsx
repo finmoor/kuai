@@ -27,7 +27,6 @@ interface Choice {
 interface Tab {
   path: string;
   name: string;
-  color: number;
   pinned: boolean;
   root?: string;
 }

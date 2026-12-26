@@ -345,7 +345,7 @@ input.field.mono { font-family: var(--mono); }
 .fpk-blame:hover { background: var(--hov); }
 .fpk-note { margin: 8px 0 0; padding: 0 8px; color: var(--mute); font-size: var(--s); } .fpk-note.bad { color: var(--bad); }
 
-/* 合并编辑器：上半对照，下半是结果的一块面 */
+/* 合并编辑器：上半对照、下半结果，各一块面 */
 .mg { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .mg > .ly-top { flex-wrap: wrap; row-gap: 4px; }
 .mg > .ly-top .fname { flex: 0 1 auto; font-size: calc(13.5px * var(--k)); }
@@ -354,21 +354,23 @@ input.field.mono { font-family: var(--mono); }
 .mg-base.on { background: var(--cur); color: var(--fg); }
 .mg-base[aria-disabled="true"] { opacity: .5; cursor: default; }
 .mg-one { flex: none; padding: 0 20px 6px; }
-/* 对照：各栏一样宽，一行 22 高 */
-.mg-compare { flex: 0 0 52%; min-height: 120px; overflow-y: auto; overflow-x: hidden; font: calc(12.5px * var(--k))/calc(22px * var(--k)) var(--mono); }
+/* 对照：一块面，各栏一样宽，一行 22 高 */
+.mg-top { flex: 0 0 52%; min-height: 120px; display: flex; padding: 0 10px; }
+.mg-top > .ly-sheet { padding: 8px 0; }
+.mg-compare { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; font: calc(12.5px * var(--k))/calc(22px * var(--k)) var(--mono); }
 .mg-row { display: flex; height: calc(22px * var(--k)); }
-.mg-c { flex: 1 1 0; min-width: 0; padding: 0 12px; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.mg-c { flex: 1 1 0; min-width: 0; padding: 0 20px; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .mg-c.part { background: var(--hov); }
 .mg-c.taken { background: var(--add); }
 .mg-c.faded { opacity: .5; }
 .mg-row.same { color: var(--mute); }
-.mg-fold { display: flex; align-items: center; gap: 8px; width: 100%; height: calc(22px * var(--k)); padding: 0 12px; font-size: var(--s); color: var(--mute); }
+.mg-fold { display: flex; align-items: center; gap: 8px; width: 100%; height: calc(22px * var(--k)); padding: 0 20px; font-size: var(--s); color: var(--mute); }
 .mg-fold:hover { background: var(--hov); }
 .mg-fold svg { width: 12px; height: 12px; }
 /* 一处冲突的头：当前这一处深一档 */
 .mg-row.head { background: var(--hov); font-size: var(--s); white-space: nowrap; }
 .mg-row.head.on { background: var(--cur); }
-.mg-hc { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 6px; }
+.mg-hc { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px 0 20px; }
 .mg-hc b { flex: none; font-weight: 600; color: var(--mute); }
 .mg-row.head.on b { color: var(--fg); }
 .mg-hc .lb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--mute); }
@@ -393,6 +395,7 @@ input.field.mono { font-family: var(--mono); }
   .mg-row.head { position: sticky; left: 0; min-width: 0; width: 100vw; height: 40px; }
   .mg-hc .btn.xs, .mg-hc .ib { height: 30px; }
   .mg-hc .ib { width: 30px; }
+  .mg-top { padding: 0; }
   .mg-out { padding: 8px 0 0; }
 }
 

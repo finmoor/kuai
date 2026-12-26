@@ -13,6 +13,8 @@
 .ftree.drop { background: color-mix(in srgb, var(--pri) 8%, transparent); }
 
 .ftr { gap: 8px; height: 29px; padding-right: 10px; border: 1px solid transparent; font-size: calc(13.5px * var(--k)); }
+/* 箭头和文件的图标占一样宽：同一层的名字对齐 */
+.ftr > svg.cv { margin: 0 1.5px; }
 .ftr.on, .ftr.on:hover { background: var(--cur); }
 .ftr.half { background: color-mix(in srgb, var(--cur) 50%, transparent); }
 .ftr.ign, .ftr.gone { opacity: .5; }

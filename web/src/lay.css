@@ -105,7 +105,7 @@
 .ly-fcard h5.top { padding-top: 6px; }
 .ly-chead { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--t); font-weight: 600; overflow-wrap: anywhere; }
 .ly-chead > span { min-width: 0; }
-.ly-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ga); }
+.ly-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--fg); }
 .ly-dot.bad { background: var(--bad); }
 .ly-crow { display: flex; gap: 12px; }
 .ly-crow > :first-child { flex: none; width: 56px; color: var(--mute); }

@@ -473,40 +473,44 @@ export function MergePane(props: { repo: string; path: string }) {
       )}
       {error && <Note text={error} bad />}
       {total > 0 && (
-        <div class="mg-compare" ref={compare}>
-          {rows.map((row) => {
-            if (row.kind === "same") {
-              return (
-                <div class="mg-row same" key={`s${row.line}`}>
-                  {columns.map((at) => (
-                    <span class="mg-c" key={at}>
-                      {lineAt(row.line)}
-                    </span>
-                  ))}
-                </div>
-              );
-            }
-            if (row.kind === "fold") {
-              return (
-                <button class="mg-fold" key={`f${row.key}`} onClick={() => setUnfolded(new Set([...unfolded, row.key]))}>
-                  <Icon name="chevs" />
-                  {tf("展开 {n} 行相同内容", { n: row.to - row.from })}
-                </button>
-              );
-            }
-            if (row.kind === "head") {
-              return (
-                <div class={`mg-row head ${row.block === focus ? "on" : ""}`} key={`h${row.block}`} data-block={row.block} onClick={() => goTo(row.block)}>
-                  {headOf(row.block)}
-                </div>
-              );
-            }
-            return (
-              <div class="mg-row" key={`p${row.block}:${row.k}`}>
-                {columns.map((at) => cell(at, row.block, row.k))}
-              </div>
-            );
-          })}
+        <div class="mg-top">
+          <div class="ly-sheet">
+            <div class="mg-compare" ref={compare}>
+              {rows.map((row) => {
+                if (row.kind === "same") {
+                  return (
+                    <div class="mg-row same" key={`s${row.line}`}>
+                      {columns.map((at) => (
+                        <span class="mg-c" key={at}>
+                          {lineAt(row.line)}
+                        </span>
+                      ))}
+                    </div>
+                  );
+                }
+                if (row.kind === "fold") {
+                  return (
+                    <button class="mg-fold" key={`f${row.key}`} onClick={() => setUnfolded(new Set([...unfolded, row.key]))}>
+                      <Icon name="chevs" />
+                      {tf("展开 {n} 行相同内容", { n: row.to - row.from })}
+                    </button>
+                  );
+                }
+                if (row.kind === "head") {
+                  return (
+                    <div class={`mg-row head ${row.block === focus ? "on" : ""}`} key={`h${row.block}`} data-block={row.block} onClick={() => goTo(row.block)}>
+                      {headOf(row.block)}
+                    </div>
+                  );
+                }
+                return (
+                  <div class="mg-row" key={`p${row.block}:${row.k}`}>
+                    {columns.map((at) => cell(at, row.block, row.k))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
       {draft && (

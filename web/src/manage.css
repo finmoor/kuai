@@ -1,6 +1,4 @@
 /* 管理此主机 */
-/* 配色照电脑版默认主题（palette.rs）：边框、列表悬停（深色是正文色 0f 透明）、列表选中（两成不透明的 select）、等宽字 Consolas；
-   工作区的六种颜色（ui::hue：蓝、紫、青、绿，红混黄、红混紫各一半） */
 /* 主区（同电脑版 manager.rs render）：整块滚动，内容最宽 960 居中，左右 28、上下 24；页标题 14 号半粗 */
 .pg.mpg { padding: 24px max(28px, calc((100% - 904px) / 2)); }
 .pg.mpg > h2 { margin: 0 0 8px; min-height: 24px; font-size: var(--t); font-weight: 600; gap: 8px; }
@@ -516,7 +514,7 @@ button.wtag:hover { color: var(--fg); }
 .lnk { border: 0; background: none; padding: 0; color: var(--mute); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; cursor: pointer; font: inherit; }
 .lnk:hover { text-decoration: underline; }
 .cdot { width: 8px; height: 8px; border-radius: 50%; background: var(--mute); flex: none; }
-.cdot.ok { background: var(--ga); } .cdot.bad { background: var(--bad); } .cdot.wait { background: var(--wait); } .cdot.off { background: var(--line); }
+.cdot.ok { background: var(--fg); } .cdot.bad { background: var(--bad); } .cdot.wait { background: var(--wait); } .cdot.off { background: var(--line); }
 /* 表单（同电脑版 host_form.rs）：一行的样子在 lay.css */
 .cform { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .cadd { flex: 1; min-height: 0; display: flex; }
