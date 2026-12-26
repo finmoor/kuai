@@ -10,6 +10,7 @@ import { FilterField } from "./lay";
 import { t, tf } from "./i18n";
 import { pluginDialog } from "./PluginDialogs";
 import { introUrl } from "./PluginStore";
+import { raiseFrom } from "./raise";
 import { RunnerTag, useLack } from "./Runner";
 import { exportChat } from "./sessionExport";
 import { ProgramIcon } from "./Shell";
@@ -80,23 +81,26 @@ function matches(words: string, texts: string[]): boolean {
     .every((word) => lower.some((text) => text.includes(word.toLowerCase())));
 }
 
-const resume = (row: ArchivedRow) => resumeBy((keys, cols, rows) => core()!.continue_archive(row.id, keys, cols, rows));
+const resume = (row: ArchivedRow) =>
+  resumeBy((keys, cols, rows) => core()!.continue_archive(row.id, keys, cols, rows), `archive:${row.id}`);
 
 /** 正在开会话接着一份对话：按钮转圈，不能再点 */
 export const resuming = signal(false);
 
-/** 「继续对话」：开一个会话接着原来的，过去看它。`make` 由核心拼出怎么开（`keys` 是已有会话的名字）。 */
-export async function resumeBy(make: (keys: string, cols: number, rows: number) => string): Promise<void> {
+/** 「继续对话」：开一个会话接着原来的，过去看它。`make` 由核心拼出怎么开（`keys` 是已有会话的名字）；`from` 是
+ *  正看着的归档，连上之前接着画它的对话。 */
+export async function resumeBy(make: (keys: string, cols: number, rows: number) => string, from?: string): Promise<void> {
   if (!core() || resuming.value) return;
   resuming.value = true;
-  const from = location.pathname;
+  const at = location.pathname;
   try {
     const { cols, rows } = termSize();
     const what = JSON.parse(make(await listedKeys(), cols, rows)) as Call;
     const id = await open(what);
     await listed(id);
     // 等的时候去了别的页：不拉过来，会话在左栏里
-    if (location.pathname !== from) return;
+    if (location.pathname !== at) return;
+    if (from) raiseFrom(from, id);
     see(id);
     go(`/s/${encodeURIComponent(id)}`);
   } catch (err) {

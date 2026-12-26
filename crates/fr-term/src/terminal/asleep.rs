@@ -56,6 +56,17 @@ impl TerminalView {
         Some((id, agent, slept.at))
     }
 
+    /// 主机报着这个终端、没休眠：刚休眠着的就是恢复了。没连着的不知道，是 false。
+    pub fn awake(&self, cx: &App) -> bool {
+        let Some((id, board)) = self
+            .board_id()
+            .zip(cx.try_global::<crate::term_board::BoardHandle>())
+        else {
+            return false;
+        };
+        self.conn().is_some() && board.0.read(cx).awake(&id)
+    }
+
     /// 休眠着、归档的画面上盖的东西：会话页读到了对话就把对话页交进来。终端照旧画在底下（焦点、大小都
     /// 不动，恢复时直接露出来），底栏的提示（敲了字提示点「继续」）露在它上面。画面四周外面那一层留了
     /// 边的，往外多盖出那些边：对话和恢复以后的对话页在同一个位置。

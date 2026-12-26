@@ -31,6 +31,7 @@ import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { resetLabel } from "./Quota";
 import { swapProvider } from "./plugins";
+import { dropTalk, keepTalk, keptTalk } from "./raise";
 import { showTerminal } from "./termPrefs";
 import { call, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
@@ -66,7 +67,8 @@ const keyOf = (source: ChatSource): string =>
   `${source.kind}:${source.kind === "outside" ? source.talk : source.id}`;
 
 /** 核心里的一个对话，加上「变了」的通知。 */
-function useChat(source: ChatSource) {
+/** `raising`：会话还没连上对话，先不取。 */
+function useChat(source: ChatSource, raising: boolean) {
   const key = keyOf(source);
   const frame = useRef(0);
   const chat = useMemo(() => {
@@ -108,7 +110,7 @@ function useChat(source: ChatSource) {
   const round = generation.value;
   useEffect(() => {
     const conn = connection();
-    if (!conn) return;
+    if (!conn || raising) return;
     setLost(null);
     if (source.kind !== "live") {
       const { method, of } = pages(source);
@@ -146,7 +148,7 @@ function useChat(source: ChatSource) {
       gone = true;
       stream.cancel();
     };
-  }, [chat, round]);
+  }, [chat, round, raising]);
   return { chat, version, bump, loaded, lost, alive: () => !freed.current };
 }
 
@@ -170,15 +172,23 @@ export function SleptTalk(props: { id: string; chat: boolean; found?: Found; onF
   );
 }
 
-/** 一个对话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了。 */
-export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: () => void }) {
-  const { source } = props;
-  const { chat, version, bump, loaded, lost, alive } = useChat(source);
+/** 一个对话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
+export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: () => void; raising?: boolean }) {
+  const { source, raising = false } = props;
+  const { chat, version, bump, loaded, lost, alive } = useChat(source, raising);
   const live = source.kind === "live";
   const id = source.kind === "live" || source.kind === "transcript" ? source.id : null;
   const paged = pages(source);
-  const rows = useMemo(() => JSON.parse(chat.rows()) as ChatRow[], [chat, version]);
   const info = useMemo(() => JSON.parse(chat.info()) as ChatInfo, [chat, version]);
+  const read = useMemo(() => chat.rows(), [chat, version]);
+  // 刚恢复的，头一份到之前、程序还在启动时先画休眠（归档）时那份
+  const held = live && (!loaded || (read === "[]" && info.status === "starting")) ? keptTalk(id) : null;
+  const drawn = held?.rows ?? read;
+  const rows = useMemo(() => JSON.parse(drawn) as ChatRow[], [drawn]);
+  useEffect(() => {
+    if (source.kind === "transcript" && loaded) keepTalk({ id: source.id, rows: read, of: paged.of });
+    if (live && loaded && !held) dropTalk(source.id);
+  }, [read, loaded, !held]);
   // 回复里没问过的路径：问主机在不在，在的变成链接
   const round = generation.value;
   useEffect(() => {
@@ -296,14 +306,14 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   };
 
   const actions: RowActions = {
-    of: paged.of,
+    of: held?.of ?? paged.of,
     open,
     toggle: (key) => {
       const next = new Set(open);
       if (!next.delete(key)) next.add(key);
       setOpen(next);
     },
-    zoom: (images, at) => setGallery({ of: paged.of, images, at }),
+    zoom: (images, at) => setGallery({ of: held?.of ?? paged.of, images, at }),
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 
@@ -374,15 +384,23 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
               {t("显示更早的对话")}
             </button>
           )}
-          {rows.map((row) => line(row.key, row.kind, row.kind === "step" && row.step.kind !== "line", <Row row={row} actions={actions} />))}
+          {rows.map((row) => line(held ? `~${row.key}` : row.key, row.kind, row.kind === "step" && row.step.kind !== "line", <Row row={row} actions={actions} />))}
           {live && loaded && info.activity && line("~working", "working", false, <ActivityLine session={id!} activity={info.activity} />)}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
-          {!loaded && !lost && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
+          {!loaded && !lost && !held && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
           {empty && line("~banner", "banner", false, <Banner icon="messageSquare" text={t("暂无消息")} />)}
           {lost && line("~banner", "banner", false, <Banner icon="alert" text={lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost} />)}
         </div>
       </div>
-      {live && (
+      {raising && (
+        <div class="slb">
+          <div class="sbn">
+            <i class="spin" />
+            <span class="sbt">{t("正在恢复…")}</span>
+          </div>
+        </div>
+      )}
+      {live && !raising && (
         <Composer
           key={id!}
           session={id!}

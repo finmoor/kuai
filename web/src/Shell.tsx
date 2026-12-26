@@ -14,6 +14,7 @@ import { t, tf } from "./i18n";
 import { leaving } from "./leave";
 import { NewPage } from "./New";
 import { announce, badge, type WaitingRow } from "./notify";
+import { useRaising } from "./raise";
 import { RepoTabs } from "./RepoTabs";
 import { dirOf, openDir } from "./openPath";
 import { firstOf, goneTo, openRepo, pickSession, rememberSession, renaming } from "./sessionMenu";
@@ -704,8 +705,10 @@ function Gone(props: { id: string; live: boolean }) {
 /** 会话页的右边：终端里的 AI 程序连着对话、选的是看对话的，对话页接着这个终端。 */
 function SessionPane(props: { row: SessionRow; found?: { word: string; item: string }; onFound: () => void }) {
   const { row, found, onFound } = props;
-  const asleep = !!sessionInfo(row.id)?.slept;
-  const chat = row.talk && showsTalk(row);
+  const info = sessionInfo(row.id);
+  const asleep = !!info?.slept;
+  const raising = useRaising(row.id, info && asleep);
+  const chat = (row.talk || raising) && showsTalk(row);
   useShown(row.id, chat, asleep);
   if (chat) {
     return (
@@ -715,7 +718,8 @@ function SessionPane(props: { row: SessionRow; found?: { word: string; item: str
           <div class="chatcol">
             <ChatPane
               key={row.id}
-              source={{ kind: "live", id: row.id, cwd: sessionInfo(row.id)?.cwd ?? "", root: core()?.session_root(row.id), inside: row.runner?.name }}
+              source={{ kind: "live", id: row.id, cwd: info?.cwd ?? "", root: core()?.session_root(row.id), inside: row.runner?.name }}
+              raising={!row.talk}
               found={found}
               onFound={onFound}
             />

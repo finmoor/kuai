@@ -68,6 +68,11 @@ impl Cover {
         self.key == *key && self.over(owner)
     }
 
+    /// 哪个终端的对话。
+    pub fn id(&self) -> &TermId {
+        &self.key.0
+    }
+
     /// 往外多盖出的边。
     pub fn bleed(&self) -> Edges<Pixels> {
         self.bleed

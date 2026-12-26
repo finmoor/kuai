@@ -46,6 +46,7 @@ mod starts;
 mod sync;
 mod tasks;
 mod unwritable;
+mod woken;
 mod writer;
 
 /// 本地修改列表里的第一个文件

@@ -1427,6 +1427,12 @@ impl TermBoard {
     }
 
     /// 终端 `id` 休眠了：kuaid 随列表报的（[`fr_core::protocol::TermInfo::slept`]）。
+    /// 列着这个终端，没休眠。
+    pub(crate) fn awake(&self, id: &TermId) -> bool {
+        (self.lists.get(&id.machine).into_iter().flatten())
+            .any(|listed| listed.info.term == id.term && listed.info.slept.is_none())
+    }
+
     pub(crate) fn slept_of(&self, id: &TermId) -> Option<&fr_core::protocol::TermSlept> {
         self.lists
             .get(&id.machine)?

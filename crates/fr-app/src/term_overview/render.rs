@@ -466,7 +466,7 @@ impl TermOverview {
             .as_ref()
             .filter(|chat| self.shown.as_ref() == Some(&chat.slot))
             .map(|chat| chat.view.clone());
-        // 「继续对话」新开的会话还没连上、还没读到内容：盖着归档里的那份，不露出刚开的 shell、空白的对话
+        // 从归档继续、从休眠恢复的会话还没连上、还没读到内容：盖着原来那份，不露出刚开的 shell、空白的对话
         let raising = (self.raising())
             .filter(|_| (chat.as_ref()).is_none_or(|chat| chat.read(cx).raising()))
             .map(|raising| raising.view.clone());

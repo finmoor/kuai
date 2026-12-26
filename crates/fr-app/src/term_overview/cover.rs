@@ -31,6 +31,21 @@ impl TermOverview {
         Cover::new(conn, key, agent, entry, owner, bleed, heard, window, cx)
     }
 
+    /// 右边盖着 `cover` 的会话恢复了、选的是看对话：连上之前接着显示它（[`Raising`]）。
+    fn raise_woken(&mut self, cover: &Cover, cx: &mut Context<Self>) {
+        let Some(peek) = (self.peek.as_ref()).filter(|peek| cover.over(&peek.view)) else {
+            return;
+        };
+        let first = self.board.read(cx).chat_first_of(cover.id());
+        if cover.view().read(cx).transcript_ready()
+            && peek.view.read(cx).awake(cx)
+            && self.wants_talk(cover.id(), first, cx)
+        {
+            let slot = peek.slot.clone();
+            self.raise(Some(slot), cover.view().clone(), cx);
+        }
+    }
+
     /// 列表里的终端都勾上、并排查看（界面测试用）。
     #[cfg(test)]
     pub(crate) fn split_listed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -113,6 +128,7 @@ impl TermOverview {
             .into_iter()
             .partition(|cover| wanted(cover));
         for cover in gone {
+            self.raise_woken(&cover, cx);
             cover.lift(cx);
         }
         self.covers = keep;

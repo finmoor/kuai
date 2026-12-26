@@ -148,11 +148,11 @@ pub(super) fn full_when(secs: u64) -> String {
     at.format(form).to_string()
 }
 
-/// 点了「继续对话」、新开的会话还没连上对话（见 [`TermOverview::raising`]）。
+/// 从归档新开的、从休眠恢复的会话还没连上对话（见 [`TermOverview::raising`]）。
 pub(super) struct Raising {
-    /// 新开的会话；还没开出来的是 None
+    /// 哪个会话；还没开出来的是 None
     pub(super) slot: Option<TermSlot>,
-    /// 归档里的那份对话
+    /// 归档、休眠时的那份对话
     pub(super) view: Entity<fr_chat::chat::ChatView>,
     at: std::time::Instant,
 }
@@ -1072,18 +1072,10 @@ impl TermOverview {
         };
         log::info!("会话页：继续归档 {}（{}）", peek.id, info.program);
         let term = archive_term(&machine, &info.id);
+        self.raising = None;
         let talk = (peek.cover.as_ref()).filter(|_| self.wants_talk(&term, info.chat_first(), cx));
-        self.raising = talk.map(|cover| Raising {
-            slot: None,
-            view: cover.view().clone(),
-            at: std::time::Instant::now(),
-        });
-        if self.raising.is_some() {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(RAISE).await;
-                this.update(cx, |_, cx| cx.notify()).ok();
-            })
-            .detach();
+        if let Some(cover) = talk {
+            self.raise(None, cover.view().clone(), cx);
         }
         let conn = self.board.read(cx).archive_conn(&peek.machine);
         // 主机认得的：程序接上了 kuaid 再删归档（会话号接不上时归档还在）；旧版的照原来马上删
@@ -1109,7 +1101,26 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 右边接着显示的归档里的那份对话：新开的会话连上了、等过头了、换到了别的会话的没有。
+    /// 会话 `slot`（正在开的是 None）连上对话之前，右边接着显示 `view`。
+    pub(super) fn raise(
+        &mut self,
+        slot: Option<TermSlot>,
+        view: Entity<fr_chat::chat::ChatView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.raising = Some(Raising {
+            slot,
+            view,
+            at: std::time::Instant::now(),
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(RAISE).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+
+    /// 右边接着显示的原来那份对话：等过头了、换到了别的会话的没有。
     pub(super) fn raising(&self) -> Option<&Raising> {
         let raising = (self.raising.as_ref()).filter(|raising| raising.at.elapsed() < RAISE)?;
         let here = |slot: &TermSlot| self.shown.as_ref() == Some(slot);
