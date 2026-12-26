@@ -88,8 +88,8 @@ export function termMenu(dir: string, place: string): MenuEntry[] {
   }
   items.push(
     { sep: true },
-    { text: t("运行命令…"), icon: "play", run: () => void runCommand(dir, place) },
-    { text: t("管理预设…"), icon: "gear", run: () => go("/manage/presets") },
+    { text: t("运行命令…"), run: () => void runCommand(dir, place) },
+    { text: t("管理预设…"), run: () => go("/manage/presets") },
   );
   return items;
 }

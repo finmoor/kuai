@@ -1,7 +1,7 @@
 /* 搜索对话（同电脑版 search.rs）：内容一栏最宽 720 */
 .tks-col { flex: none; width: 100%; max-width: 768px; margin: 0 auto; padding: 0 24px; }
 .tks-bar { display: flex; flex-direction: column; gap: 10px; padding-top: 6px; padding-bottom: 12px; }
-.tks-bar .st-search { height: 38px; padding: 0 12px; border-radius: 10px; }
+.tks-bar .gfilter { height: 38px; padding: 0 12px; border-radius: 10px; font-size: var(--t); }
 .tks-chips { display: flex; flex-wrap: wrap; gap: 4px; }
 .tks-chips button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .tks-chips button:not(:disabled):hover { background: var(--hov); color: var(--fg); }

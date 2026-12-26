@@ -1,33 +1,34 @@
-/* 命令面板（同电脑版 command_palette.rs）：宽 680，间隔 8；先是范围（24 高、描边、选中主色边），再是输入框（32 高），
-   按组的列表（组头 22 高 11 号字，行至少 30 高、圆角 6，最高按窗口高减 300 收在 140～420），底下一行提示 */
-.cpal { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.cpal-in { background: var(--hov); box-shadow: inset 0 0 0 1px var(--line); display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 6px; color: var(--mute); }
-.cpal-in:focus-within { background: var(--cur); box-shadow: inset 0 0 0 1px var(--edge); }
-.cpal-in svg { width: 16px; height: 16px; flex: none; }
-.cpal-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font-size: var(--t); }
-.cpal-scopes { display: flex; flex-wrap: wrap; gap: 4px; }
-.cpal-scopes button { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border-radius: 6px; font-size: var(--s); color: var(--fg); background: var(--hov); }
-.cpal-scopes button:hover:not(:disabled) { background: var(--hov); }
-.cpal-scopes button.on { background: var(--cur); }
+/* 命令面板（同电脑版 command_palette.rs）：宽 640、圆角 18、不画标题。输入框 52 高、16 号字；一排范围 26 高；
+   按组的列表（组头 28 高，行至少 34 高、圆角 9），最高按窗口高减 300 收在 140～420；底下 34 高的一行提示。
+   贴着上边放，结果变多变少时输入框不动。 */
+.dim:has(> .cpal-dlg) { align-items: start; padding-top: 10vh; }
+.dlg.cpal-dlg { padding: 0; }
+.cpal { display: flex; flex-direction: column; min-height: 0; }
+.cpal-in { flex: none; display: flex; align-items: center; gap: 12px; height: 52px; padding: 0 19px; color: var(--mute); }
+.cpal-in svg { width: 18px; height: 18px; flex: none; }
+.cpal-in input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--fg); font-size: calc(16px * var(--k)); }
+.cpal-scopes { flex: none; display: flex; flex-wrap: wrap; gap: 3px; padding: 0 12px 8px; }
+.cpal-scopes button { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.cpal-scopes button:hover:not(:disabled) { color: var(--fg); }
+.cpal-scopes button.on { background: var(--cur); color: var(--fg); }
 .cpal-scopes button:disabled { opacity: .45; }
-.cpal-scopes em { font-style: normal; font-family: var(--mono); color: var(--mute); }
-.cpal-list { max-height: clamp(140px, calc(100vh - 300px), 420px); overflow-y: auto; }
-.cpal-gh { display: flex; align-items: center; gap: 8px; height: 22px; margin-top: 2px; padding: 0 8px; font-size: calc(11px * var(--k)); font-weight: 600; color: var(--mute); }
-.cpal-gh .n { font-weight: 400; }
-.cpal-gh .lnk { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--mute); }
-.cpal-gh .lnk svg { width: 14px; height: 14px; }
-.cpal-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 3px 8px; border-radius: 6px; text-align: left; font-size: var(--t); color: var(--fg); min-width: 0; }
+.cpal-scopes em { font: normal calc(11px * var(--k)) var(--mono); color: var(--mute); }
+.cpal-list { max-height: clamp(140px, calc(100vh - 300px), 420px); overflow-y: auto; padding: 0 8px 8px; }
+.cpal-gh { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; font-size: var(--s); color: var(--mute); }
+.cpal-gh .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpal-gh button { flex: none; color: var(--mute); }
+.cpal-gh button:hover { color: var(--fg); }
+.cpal-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 34px; padding: 0 11px; border-radius: 9px; text-align: left; font-size: var(--t); color: var(--fg); }
 .cpal-row:hover { background: var(--hov); }
 .cpal-row.on { background: var(--cur); }
-.cpal-row > svg, .cpal-row > .ico { width: 16px; height: 16px; flex: none; color: var(--mute); }
-.cpal-row .nm { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cpal-row .cpal-note { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); direction: rtl; text-align: left; }
-.cpal-row .sp { flex: 1; }
-.cpal-row .cpal-trail { flex: none; font-size: var(--s); color: var(--mute); }
-.cpal-row.off .nm { color: var(--mute); }
+.cpal-row > svg { width: 16px; height: 16px; flex: none; color: var(--mute); }
+.cpal-row > svg.cpal-now { color: var(--fg); }
+.cpal-row .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpal-note { flex: 1 6 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.cpal-trail { flex: none; font-size: var(--s); color: var(--mute); }
+.cpal-row.off { opacity: .55; }
 .cpal-row.bad .nm { color: var(--bad); }
-.cpal-more { display: flex; align-items: center; width: 100%; min-height: 30px; padding: 3px 8px 3px 32px; border-radius: 6px; text-align: left; font-size: var(--s); color: var(--mute); }
-.cpal-more:hover, .cpal-more.on { background: var(--hov); }
-.cpal-empty { padding: 8px; font-size: var(--t); color: var(--mute); }
-.cpal-hint { padding: 0 8px; font-size: var(--s); color: var(--wait); }
-.cpal-foot { padding: 0 8px; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cpal-row.more { padding-left: 39px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.cpal-empty { padding: 24px 11px; text-align: center; font-size: calc(13px * var(--k)); color: var(--mute); }
+.cpal-hint { padding: 0 19px 8px; font-size: calc(12.5px * var(--k)); color: var(--wait); }
+.cpal-foot { flex: none; height: 34px; padding: 0 19px; border-top: 1px solid var(--line); font-size: var(--s); line-height: 33px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

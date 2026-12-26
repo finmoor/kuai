@@ -1,8 +1,7 @@
-// 管理此主机 → 手机（同电脑版「设置 → 手机」，fr-app/src/phones.rs）：已添加的手机、手机连接此主机的地址、
+// 设置 → 手机（同电脑版 fr-app/src/phones.rs）：已添加的手机、手机连接此主机的地址、
 // 跳板机、「添加手机…」。逻辑在 phones.ts。
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pair_qr, pair_temp_key } from "./core/fr_web";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import {
@@ -34,8 +33,9 @@ import {
   type Phone,
   type Spot,
 } from "./phones";
+import { Acts, Btn, Card, Lead, Line, Nothing, PrefPage, Section, Words } from "./prefs";
 import { closePeers, wire } from "./sshWire";
-import { allServers, call, generation, go, handshake, hostName, link, narrow, tick } from "./state";
+import { allServers, call, generation, go, handshake, hostName, link, tick } from "./state";
 import { confirm, Dialog, fail, reason } from "./ui";
 
 /** 一部手机：登记在哪几台（这台、跳板机）。 */
@@ -131,76 +131,65 @@ export function PhonesSection() {
     setRound((n) => n + 1);
   };
   return (
-    <div class="pg mpg mphones">
-      <h2>
-        {narrow.value && <Back to="/settings" />}
-        {t("手机")}
-      </h2>
-      <div class="ph-head">
-        <p>{t("手机经此主机访问全部主机；此主机关机或睡眠时无法访问。")}</p>
-        <button class="btn pri" disabled={!live} onClick={() => setDialog("add")}>
-          <Icon name="plus" />
+    <PrefPage title={t("手机")} back="/settings" class="mphones">
+      <Lead>{t("手机经此主机访问全部主机；此主机关机或睡眠时无法访问。")}</Lead>
+      <Section>
+        <Card>
+          {phones === null || phones.length === 0 ? (
+            <Nothing>{phones === null ? t("正在读取…") : t("暂无手机")}</Nothing>
+          ) : (
+            phones.map((row) => (
+              <div key={row.key} class="pf-line ph-one">
+                <Icon name="phone" />
+                <Words title={row.name} small={row.hosts.map((host) => host.name).join(t("、"))} />
+                <Btn busy={removing.includes(row.key)} disabled={removing.includes(row.key)} onClick={() => void remove(row)}>
+                  {t("移除…")}
+                </Btn>
+              </div>
+            ))
+          )}
+        </Card>
+      </Section>
+      <Acts>
+        <Btn icon="plus" tone="pri" disabled={!live} onClick={() => setDialog("add")}>
           {t("添加手机…")}
-        </button>
-      </div>
-      <h4 class="ph-sec">{t("已添加的手机")}</h4>
-      <div class="ph-card">
-        {phones === null || phones.length === 0 ? (
-          <div class="ph-row mut">{phones === null ? t("正在读取…") : t("暂无手机")}</div>
-        ) : (
-          phones.map((row) => (
-            <div key={row.key} class="ph-row">
-              <Icon name="phone" />
-              <span class="ph-main">
-                <b>{row.name}</b>
-                <small>{row.hosts.map((host) => host.name).join(t("、"))}</small>
-              </span>
-              <button class="btn" disabled={removing.includes(row.key)} onClick={() => void remove(row)}>
-                {t("移除…")}
-              </button>
-            </div>
-          ))
-        )}
-      </div>
-      <h4 class="ph-sec">{t("手机连接此主机的地址")}</h4>
-      <div class="ph-card">
-        <div class="ph-row">
-          <Icon name="monitor" />
-          <span class="ph-main">
-            <b title={title}>{title}</b>
-            {home.state === "running" ? (
-              <small>
-                <i class="spin" />
-                {t("正在检查…")}
-              </small>
-            ) : home.state === "bad" ? (
-              <small class="bad">{home.why}</small>
-            ) : (
-              <small>{configured ? passed : `${t("自动选择")} · ${passed}`}</small>
-            )}
-          </span>
-          <button class="btn" disabled={!live} onClick={() => setDialog("address")}>
-            {t("更改…")}
-          </button>
-        </div>
-      </div>
-      <h4 class="ph-sec">{t("跳板机")}</h4>
-      <div class="ph-card">
-        <div class="ph-row">
-          <Icon name="server" />
-          <span class="ph-main">
-            <b>{jumper ? jumper.name : t("未设置")}</b>
-            <small>{jumpHint}</small>
-          </span>
-          <button class="btn" disabled={!live} onClick={() => setDialog("jump")}>
-            {jumper ? t("更改…") : t("设置…")}
-          </button>
-        </div>
-      </div>
+        </Btn>
+      </Acts>
+      <Section title={t("手机连接此主机的地址")}>
+        <Card>
+          <Line
+            title={title}
+            tone={home.state === "bad" ? "bad" : undefined}
+            note={
+              home.state === "running" ? (
+                <span class="ph-now">
+                  <i class="spin" />
+                  {t("正在检查…")}
+                </span>
+              ) : home.state === "bad" ? (
+                home.why
+              ) : configured ? (
+                passed
+              ) : (
+                `${t("自动选择")} · ${passed}`
+              )
+            }
+          >
+            <Btn disabled={!live} onClick={() => setDialog("address")}>
+              {t("更改…")}
+            </Btn>
+          </Line>
+          <Line title={jumper ? `${t("跳板机")} · ${jumper.name}` : t("跳板机")} note={jumpHint}>
+            <Btn disabled={!live} onClick={() => setDialog("jump")}>
+              {jumper ? t("更改…") : t("设置…")}
+            </Btn>
+          </Line>
+        </Card>
+      </Section>
       {dialog === "add" && <AddPhone onClose={closed} />}
       {dialog === "address" && <AddressDialog onClose={closed} />}
       {dialog === "jump" && <JumpDialog onClose={closed} />}
-    </div>
+    </PrefPage>
   );
 }
 

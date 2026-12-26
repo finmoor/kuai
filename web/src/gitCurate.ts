@@ -221,7 +221,7 @@ export function notifyWritten(text: string, point: UndoPoint | null, end: OpEnd)
     const at = now.find(([refname]) => refname === name)?.[1];
     return at && at !== before ? [[name, before, at] as [string, string, string]] : [];
   });
-  undoNote = { text, info: true, action: { label: t("撤销"), run: () => void undoTo(point, after, moved) } };
+  undoNote = { text, done: true, action: { label: t("撤销"), run: () => void undoTo(point, after, moved) } };
   say(undoNote);
 }
 

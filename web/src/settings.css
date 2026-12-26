@@ -1,0 +1,25 @@
+/* 设置（同电脑版 settings_page.rs）：各页的样子在 prefs.css */
+.st-head { flex: none; padding: 8px 11px 8px 8px; }
+.st-none { flex: 1; display: grid; place-items: center; padding: 24px; }
+/* 对话视图的预览 */
+.st-chat { display: flex; flex-direction: column; gap: 10px; font-family: var(--chat-ui); font-size: calc(14px * var(--ck)); line-height: 1.65; }
+.st-chat p { margin: 0; overflow-wrap: anywhere; }
+.st-chat .mine { align-self: flex-end; padding: 7px 14px; border-radius: 17px; background: var(--cur); }
+/* 终端的预览 */
+.st-term { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-family: Consolas, "DejaVu Sans Mono", "Microsoft YaHei UI", monospace; overflow: hidden; }
+.st-term i { display: inline-block; width: 2ch; font-style: normal; text-align: center; }
+.st-term u { display: inline-block; width: 1ch; height: 1em; vertical-align: text-bottom; background: var(--fg); text-decoration: none; }
+.st-term u.bar { width: 2px; }
+.st-term u.underline { height: 2px; vertical-align: baseline; }
+.st-term u.blink { animation: st-blink 1.2s steps(1) infinite; }
+@keyframes st-blink { 50% { opacity: 0; } }
+.pf-ctl .field.st-name { width: 220px; }
+/* 关于：标志、名字、版本 */
+.st-ver { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; padding-top: 6px; }
+.st-ver > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.st-ver b { font-size: calc(20px * var(--k)); line-height: calc(28px * var(--k)); font-weight: 600; }
+.st-ver span { font-size: calc(13px * var(--k)); color: var(--mute); }
+.st-ver small { font-size: calc(13px * var(--k)); color: var(--mute); }
+@media (max-width: 760px) {
+  .pf-ctl .field.st-name { width: 160px; }
+}

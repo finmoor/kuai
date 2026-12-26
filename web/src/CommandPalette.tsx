@@ -105,6 +105,29 @@ const SCOPES: [Group | "", () => string, string][] = [
   ["files", () => t("文件"), "/"],
 ];
 
+/** Kuai 自己的命令用哪个图标：照编号分类（同电脑版 command_icon）。 */
+function commandIcon(id: string): string {
+  const has = (part: string) => id.includes(part);
+  switch (id.split(".")[0]) {
+    case "git":
+      if (has("fetch")) return "refresh";
+      if (has("pull")) return "arrowDownToLine";
+      if (has("push")) return "arrowUpFromLine";
+      if (has("stash")) return "archive";
+      if (has("tag")) return "tag";
+      if (has("compare")) return "compare";
+      if (has("request")) return "pr";
+      if (has("web")) return "ext";
+      return "gitBranch";
+    case "settings":
+      return "gear";
+    case "app":
+      return has("hosts") ? "server" : "folderGit";
+    default:
+      return id === "page.new" ? "squarePen" : "right";
+  }
+}
+
 /** 现在在哪个仓库页（Git、文件两页）；不在是空的。 */
 function repoHere(): string {
   const at = route.value;
@@ -142,6 +165,8 @@ function commands(): Cmd[] {
     { id: "settings.general", name: t("常规"), group: settings, keys: hint("settings"), run: () => go("/settings/general") },
     { id: "settings.appearance", name: t("外观"), group: settings, run: () => go("/settings/appearance") },
     { id: "settings.terminal", name: t("终端"), group: settings, run: () => go("/settings/terminal") },
+    { id: "settings.alerts", name: t("提醒"), group: settings, run: () => go("/settings/alerts") },
+    { id: "settings.sessions", name: t("AI 会话"), group: settings, run: () => go("/settings/sessions") },
     { id: "settings.keys", name: t("快捷键"), group: settings, run: () => go("/settings/keys") },
     ...(can("pair") ? [{ id: "settings.phones", name: t("手机"), group: settings, run: () => go("/settings/phones") }] : []),
     { id: "settings.browser", name: t("此浏览器"), group: settings, run: () => go("/settings/browser") },
@@ -285,10 +310,10 @@ function refActions(row: RefRow, repo: string): MenuEntry[] {
 /** 对一个文件能做的事：第一项是回车做的（看历史）。 */
 function fileActions(path: string, repo: string): MenuEntry[] {
   return [
-    { text: t("文件历史"), icon: "clock", run: () => go(fileHistoryUrl(repo, path)) },
+    { text: t("文件历史"), run: () => go(fileHistoryUrl(repo, path)) },
     { text: t("逐行追溯"), run: () => go(blameUrl(repo, path)) },
-    { text: t("在文件页中打开"), icon: "files", run: () => openInFiles(repo, path) },
-    { text: t("复制路径"), icon: "copy", run: () => void copyText(path) },
+    { text: t("在文件页中打开"), run: () => openInFiles(repo, path) },
+    { text: t("复制路径"), run: () => void copyText(path) },
   ];
 }
 
@@ -464,8 +489,25 @@ function CommandPalette(props: { onClose: () => void }) {
   })();
   let index = -1;
   return (
-    <Dialog title={t("快速打开")} onClose={close} width={680}>
+    <Dialog title={t("快速打开")} onClose={close} width={640} class="cpal-dlg" bare>
       <div class="cpal" onKeyDown={onKey}>
+        <label class="cpal-in">
+          <Icon name="search" />
+          <input
+            ref={input}
+            value={raw}
+            spellcheck={false}
+            placeholder={t("搜索仓库、命令、分支、文件")}
+            onInput={(event) => {
+              setRaw(event.currentTarget.value);
+              setSelected(0);
+              setSub(null);
+              setHint(null);
+              // 换了搜的字：展开过的组收回去（同电脑版）
+              setExpanded([]);
+            }}
+          />
+        </label>
         <div class="cpal-scopes">
           {SCOPES.map(([group, title, mark]) => (
             <button
@@ -487,34 +529,15 @@ function CommandPalette(props: { onClose: () => void }) {
             </button>
           ))}
         </div>
-        <label class="cpal-in">
-          <Icon name="search" />
-          <input
-            ref={input}
-            value={raw}
-            spellcheck={false}
-            placeholder={t("搜索仓库、命令、分支、文件")}
-            onInput={(event) => {
-              setRaw(event.currentTarget.value);
-              setSelected(0);
-              setSub(null);
-              setHint(null);
-              // 换了搜的字：展开过的组收回去（同电脑版）
-              setExpanded([]);
-            }}
-          />
-        </label>
         <div class="cpal-list" ref={list}>
           {!sub && empty && <div class="cpal-empty">{empty}</div>}
           {sub ? (
             <>
               <div class="cpal-gh">
-                <button class="lnk" onClick={() => setSub(null)}>
-                  <Icon name="arrowL" />
-                </button>
-                {sub.title}
-                <span class="sp" />
-                {t("Esc 返回")}
+                <span class="nm" title={sub.title}>
+                  {sub.title}
+                </span>
+                <button onClick={() => setSub(null)}>{t("Esc 返回")}</button>
               </div>
               {sub.items.map((one, ix) => (
                 <button
@@ -526,7 +549,6 @@ function CommandPalette(props: { onClose: () => void }) {
                     one.run?.();
                   }}
                 >
-                  {one.icon ? <Icon name={one.icon} /> : <span class="ico" />}
                   <span class="nm">{one.text}</span>
                 </button>
               ))}
@@ -549,7 +571,7 @@ function CommandPalette(props: { onClose: () => void }) {
                 return (
                   <div key={`h-${line.group}`} class="cpal-gh">
                     {GROUP_TITLES[line.group]()}
-                    <span class="n">{line.total}</span>
+                    <span>{line.total}</span>
                   </div>
                 );
               }
@@ -557,7 +579,7 @@ function CommandPalette(props: { onClose: () => void }) {
               if (line.line === "more") {
                 const mine = index;
                 return (
-                  <button key={`m-${line.group}`} class={`cpal-more ${mine === at ? "on" : ""}`} onMouseMove={() => mine !== at && setSelected(mine)} onClick={() => pick(line)}>
+                  <button key={`m-${line.group}`} class={`cpal-row more ${mine === at ? "on" : ""}`} onMouseMove={() => mine !== at && setSelected(mine)} onClick={() => pick(line)}>
                     {tf("另有 {more} 项…", { more: line.more })}
                   </button>
                 );
@@ -582,7 +604,7 @@ function CommandPalette(props: { onClose: () => void }) {
           )}
         </div>
         {hint && <div class="cpal-hint">{hint}</div>}
-        <div class="cpal-foot">{t("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件")}</div>
+        <div class="cpal-foot">{t("↑↓ 选择 · Enter 确认 · Tab 更多操作")}</div>
       </div>
     </Dialog>
   );
@@ -606,6 +628,7 @@ function ItemRow(props: {
   let note = "";
   let trail = "";
   let off = false;
+  let current = false;
   switch (line.group) {
     case "repos": {
       const one = props.repos[line.item];
@@ -617,7 +640,7 @@ function ItemRow(props: {
     }
     case "commands": {
       const cmd = props.cmds[line.item];
-      icon = "bolt";
+      icon = commandIcon(cmd.id);
       mark = cmd.mark;
       name = cmd.name;
       note = cmd.group;
@@ -628,12 +651,13 @@ function ItemRow(props: {
     case "refs": {
       const row = props.rows[line.item];
       const kinds: Record<RefKind, [string, string]> = {
-        branch: [row.current ? "check" : "branch", row.current ? t("当前分支") : t("本地分支")],
+        branch: ["gitBranch", row.current ? t("当前分支") : t("本地分支")],
         remote: ["cloud", t("远程分支")],
         tag: ["tag", t("标签")],
       };
-      [icon, trail] = kinds[row.kind];
+      [icon, note] = kinds[row.kind];
       name = row.name;
+      current = row.current;
       break;
     }
     case "files": {
@@ -649,9 +673,9 @@ function ItemRow(props: {
     <button class={`cpal-row ${props.on ? "on" : ""} ${off ? "off" : ""}`} onMouseMove={props.hover} onClick={props.pick}>
       {mark === undefined ? <Icon name={icon} /> : <PluginMark svg={mark} />}
       <span class="nm">{name}</span>
-      {note && <span class="cpal-note">{note}</span>}
-      <span class="sp" />
+      <span class="cpal-note">{note}</span>
       {trail && <span class="cpal-trail">{trail}</span>}
+      {current && <Icon name="check" class="cpal-now" />}
     </button>
   );
 }

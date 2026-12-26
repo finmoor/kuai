@@ -90,7 +90,7 @@ function Apply(props: { patch: Loaded }) {
     if (!what) return;
     const end = await write(t("应用补丁"), what, { payload: patch.bytes });
     const done = tf("补丁已应用 · {count} 个文件", { count: files.length });
-    if (end.ok && !end.data?.overwritten) say({ text: done, info: true });
+    if (end.ok && !end.data?.overwritten) say({ text: done, done: true });
     else undoable(done, end);
   };
   // 三方合并要经过暂存区，改动都会进暂存区

@@ -799,7 +799,7 @@ export function KeysPage() {
       // 主机自己没选密钥的，kuaid 让它此后用这把
       const { used } = await call<{ used?: boolean }>("ssh.key.install", { key: key.id, host: target.id });
       const names = { key: key.name, host: target.name };
-      say({ text: used ? tf("公钥 {key} 已安装到 {host}，此后用它登录", names) : tf("公钥 {key} 已安装到 {host}", names), info: true });
+      say({ text: used ? tf("公钥 {key} 已安装到 {host}，此后用它登录", names) : tf("公钥 {key} 已安装到 {host}", names), done: true });
     } catch (err) {
       complain(tf("无法将公钥安装到 {host}：{err}", { host: target.name, err: reason(err) }));
     } finally {

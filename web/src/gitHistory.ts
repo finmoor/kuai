@@ -104,7 +104,7 @@ export async function restoreFile(repo: string, path: string, commit: string, be
   const done = before
     ? tf("已将 {name} 恢复为 {id} 之前的版本", { name, id: short(commit) })
     : tf("已将 {name} 恢复为 {id} 中的版本", { name, id: short(commit) });
-  if (end.ok && !end.data?.overwritten) say({ text: done, info: true });
+  if (end.ok && !end.data?.overwritten) say({ text: done, done: true });
   else undoable(done, end);
 }
 

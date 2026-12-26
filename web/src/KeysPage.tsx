@@ -3,11 +3,12 @@
 // 就地分给一个还没有快捷键的操作；录新的键时键盘图跟着亮出按下的键。改过的存在这个浏览器里。
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import { Back } from "./Head";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { browserTakes, changed, check, comboOf, display, ENTRIES, GROUPS, keymap, keysOf, ownerOf, recording, resetAll, setKeys, split, terminalUse, type KeyEntry } from "./keys";
-import { narrow } from "./state";
+import { FilterField, PageHead } from "./lay";
+import { PCheck } from "./ManagePresets";
+import { go, narrow } from "./state";
 import "./keys.css";
 
 /** 键盘图的一层：按着哪几个修饰键 */
@@ -139,10 +140,10 @@ function holds(layer: Layer, cap: string): boolean {
   return false;
 }
 
-/** 键帽：Ctrl、Shift、B 一个一块；`big` 是录键时的大号。 */
-function Caps(props: { keys: string; big?: boolean }) {
+/** 键帽：Ctrl、Shift、B 一个一块；`fixed` 是改不了的，只描边。 */
+function Caps(props: { keys: string; fixed?: boolean }) {
   return (
-    <span class={`kcaps ${props.big ? "big" : ""}`}>
+    <span class={`kcaps ${props.fixed ? "fixed" : ""}`}>
       {display(props.keys)
         .split("+")
         .map((part, at) => (
@@ -153,14 +154,14 @@ function Caps(props: { keys: string; big?: boolean }) {
 }
 
 /** 一项现在的键：几个之间写「或」，没有写「未设置」。 */
-function KeysView(props: { keys: string[] }) {
+function KeysView(props: { keys: string[]; fixed?: boolean }) {
   if (props.keys.length === 0) return <span class="kunset">{t("未设置")}</span>;
   return (
     <span class="kview">
       {props.keys.map((keys, at) => (
         <>
-          {at > 0 && <span class="kor">{t("或")}</span>}
-          <Caps keys={keys} />
+          {at > 0 && <small>{t("或")}</small>}
+          <Caps keys={keys} fixed={props.fixed} />
         </>
       ))}
     </span>
@@ -187,7 +188,7 @@ export function KeysPage() {
   const [keyQuery, setKeyQuery] = useState<string | null>(null);
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [layer, setLayer] = useState<Layer>("ctrl-");
-  const [folded, setFolded] = useState(false);
+  const [folded, setFolded] = useState(narrow.value);
   const [hover, setHover] = useState<string | null>(null);
   const [free, setFree] = useState<string | null>(null);
   const [rec, setRec] = useState<{ id: string; keys: string | null } | null>(null);
@@ -273,19 +274,20 @@ export function KeysPage() {
   });
   const anyChanged = ENTRIES.some((entry) => changed(entry));
 
+  const foldTip = folded ? t("展开键盘图") : t("收起键盘图");
   const keyboard = (
     <div class="kbd-panel">
       <div class="kbd-top">
-        <button class="kbd-fold" onClick={() => (setFolded(!folded), setFree(null))}>
-          <Icon name={folded ? "right" : "down"} />
-          {t("键盘图")}
-          {folded && <span class="kbd-foldn">{t("查看未使用的键")}</span>}
-        </button>
-        {!folded && (
+        {folded ? (
+          <span class="kbd-fold">
+            {t("键盘图")}
+            <small>{t("查看未使用的键")}</small>
+          </span>
+        ) : (
           <>
-            <span class="kbd-tabs">
+            <span class="seg">
               {LAYERS.map(([one, label]) => (
-                <button key={one} class={one === shown ? "on" : ""} onClick={() => (setLayer(one), setFree(null))}>
+                <button key={one} class={one === shown ? "on" : ""} aria-pressed={one === shown} onClick={() => (setLayer(one), setFree(null))}>
                   {one === "" ? t(label) : label}
                 </button>
               ))}
@@ -306,6 +308,9 @@ export function KeysPage() {
             </span>
           </>
         )}
+        <button class="ib" title={foldTip} onClick={() => (setFolded(!folded), setFree(null))}>
+          <Icon name={folded ? "right" : "down"} />
+        </button>
       </div>
       {!folded && (
         <>
@@ -331,9 +336,7 @@ export function KeysPage() {
                     <button
                       key={at}
                       class={`kk ${owner ? "used" : pass ? "tu" : ""} ${lit ? "lit" : ""} ${recHere ? `rec ${recTone}` : ""}`}
-                      style={{
-                        ...width,
-                      }}
+                      style={width}
                       title={keyTip(keys)}
                       onClick={() => {
                         if (owner) {
@@ -346,130 +349,125 @@ export function KeysPage() {
                         }
                       }}
                     >
-                      <b>{cap}</b>
-                      {owner && rowAt > 0 && <small>{t(owner.name)}</small>}
+                      {cap}
                     </button>
                   );
                 })}
               </div>
             ))}
           </div>
-          <Status free={free} hover={hover} onAssign={commit} onCancel={() => setFree(null)} />
+          <Status free={free} rec={rec} hover={hover} onAssign={commit} onCancel={() => setFree(null)} />
         </>
       )}
     </div>
   );
 
   return (
-    <div class="setpg">
-      <div class="setpage kp">
-        <h2>
-          {narrow.value && <Back to="/settings" />}
-          {t("快捷键")}
-        </h2>
-        <div class="kp-body">
-          <p class="kp-note">{t("终端有焦点时，Kuai 只处理终端快捷键，其余按键交给终端程序。")}</p>
-          <div class="kp-bar">
-            {byKey ? (
-              <span class="kp-bykey">
-                <Icon name="keyboard" />
-                {keyQuery ? (
-                  <>
-                    <Caps keys={keyQuery} />
-                    {t("Esc 退出按键搜索")}
-                  </>
-                ) : (
-                  t("按组合键查询…")
-                )}
-              </span>
-            ) : (
-              <label class="kp-search">
-                <Icon name="search" />
-                <input type="text" value={query} spellcheck={false} onInput={(event) => setQuery(event.currentTarget.value)} />
-                {query && (
-                  <button class="ib" onClick={() => setQuery("")}>
-                    <Icon name="x" />
-                  </button>
-                )}
-              </label>
-            )}
-            <button class={`btn sm ${byKey ? "on" : ""}`} title={t("按组合键查询用途")} onClick={() => (setByKey(!byKey), setKeyQuery(null), setRec(null))}>
+    <div class="pf-page">
+      <PageHead title={t("快捷键")} note={t("终端有焦点时，Kuai 只处理终端快捷键，其余按键交给终端程序。")} onBack={narrow.value ? () => go("/settings") : undefined} />
+      <div class="pf-col wide kp">
+        {keyboard}
+        <div class="kp-bar">
+          {byKey ? (
+            <span class="kp-bykey">
               <Icon name="keyboard" />
-              {t("按键搜索")}
-            </button>
-            <button class={`btn sm ${onlyChanged ? "on" : ""}`} onClick={() => setOnlyChanged(!onlyChanged)}>
-              {t("仅显示已修改")}
-            </button>
-            <button class="btn sm" disabled={!anyChanged} onClick={() => resetAll()}>
-              {t("全部恢复默认")}
-            </button>
-          </div>
-          {keyboard}
-          <div class="kp-scroll">
-            {GROUPS.map((group) => {
-              const rows = visible.filter((entry) => entry.group === group.key);
-              if (rows.length === 0) return null;
-              const allKeep = ENTRIES.filter((entry) => entry.group === group.key).every((entry) => entry.scope === "keep");
-              return (
-                <div key={group.key} class="kp-grp">
-                  <h5>
-                    {t(group.title)}
-                    {group.note && <span>{t(group.note)}</span>}
-                  </h5>
-                  <div class="kp-list">
-                    {rows.map((entry) => (
-                      <Row
-                        key={entry.id}
-                        entry={entry}
-                        allKeep={allKeep}
-                        rec={rec?.id === entry.id ? rec : null}
-                        lit={hover === entry.id}
-                        flash={flash === entry.id}
-                        onHover={(on) => !rec && !free && setHover(on ? entry.id : hover === entry.id ? null : hover)}
-                        onRecord={() => (setByKey(false), setFree(null), setRec({ id: entry.id, keys: null }))}
-                        onCommit={commit}
-                        onCancel={() => setRec(null)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-            {visible.length === 0 && <div class="kp-none">{t("没有匹配的快捷键")}</div>}
-          </div>
+              {keyQuery ? (
+                <>
+                  <Caps keys={keyQuery} />
+                  {t("Esc 退出按键搜索")}
+                </>
+              ) : (
+                t("按组合键查询…")
+              )}
+            </span>
+          ) : (
+            <FilterField search placeholder={t("搜索操作或按键")} value={query} onInput={setQuery} />
+          )}
+          <button class={`btn h24 ${byKey ? "" : "ghost"}`} title={t("按组合键查询用途")} aria-pressed={byKey} onClick={() => (setByKey(!byKey), setKeyQuery(null), setRec(null))}>
+            <Icon name="keyboard" />
+            {t("按键搜索")}
+          </button>
+          <span class="sp" />
+          <PCheck label={t("仅显示已修改")} on={onlyChanged} onChange={setOnlyChanged} />
+          <button class="btn h24 ghost" disabled={!anyChanged} onClick={() => resetAll()}>
+            {t("全部恢复默认")}
+          </button>
+        </div>
+        <div class="kp-list">
+          {GROUPS.map((group) => {
+            const rows = visible.filter((entry) => entry.group === group.key);
+            if (rows.length === 0) return null;
+            const allKeep = ENTRIES.filter((entry) => entry.group === group.key).every((entry) => entry.scope === "keep");
+            const lead = [group.note ? t(group.note) : "", allKeep ? t("终端中也可用") : ""].filter(Boolean).join(" · ");
+            return (
+              <div key={group.key} class="kp-grp">
+                <h5>
+                  {t(group.title)}
+                  {lead && <span>{lead}</span>}
+                </h5>
+                {rows.map((entry) => (
+                  <Row
+                    key={entry.id}
+                    entry={entry}
+                    allKeep={allKeep}
+                    rec={rec?.id === entry.id ? rec : null}
+                    lit={hover === entry.id}
+                    flash={flash === entry.id}
+                    onHover={(on) => !rec && !free && setHover(on ? entry.id : hover === entry.id ? null : hover)}
+                    onRecord={() => (setByKey(false), setFree(null), setRec({ id: entry.id, keys: null }))}
+                    onCommit={commit}
+                    onCancel={() => setRec(null)}
+                  />
+                ))}
+              </div>
+            );
+          })}
+          {visible.length === 0 && <div class="kp-none">{t("无匹配的快捷键")}</div>}
         </div>
       </div>
     </div>
   );
 }
 
-/** 键盘图下面那一行：鼠标停在一项上时写它的键；点了空键时列能分给谁。 */
-function Status(props: { free: string | null; hover: string | null; onAssign: (id: string, keys: string) => void; onCancel: () => void }) {
-  const { free, hover } = props;
+/** 录到的键怎么样：不能用的红，能替换的、终端程序也用的琥珀（和录键那一行一致）。 */
+function recorded(id: string, keys: string): [text: string, tone: "" | "warn" | "bad"] {
+  const verdict = check(id, keys);
+  const shown = display(keys);
+  if (verdict.ok) return verdict.terminal ? [tf("{keys}：终端程序常用（{what}）", { keys: shown, what: t(verdict.terminal) }), "warn"] : [tf("{keys} · 未使用", { keys: shown }), ""];
+  if ("taken" in verdict) return [tf("{keys} · 已用于「{name}」", { keys: shown, name: t(verdict.taken.name) }), "warn"];
+  if ("fixed" in verdict) return [tf("{keys} · 已用于「{name}」", { keys: shown, name: t(verdict.fixed.name) }), "bad"];
+  return [`${shown} · ${t(verdict.why)}`, "bad"];
+}
+
+/** 键盘图下面那一行：录键时写按下的键怎么样，鼠标停在一项上时写它的键，点了空键时列能分给谁。 */
+function Status(props: { free: string | null; rec: { id: string; keys: string | null } | null; hover: string | null; onAssign: (id: string, keys: string) => void; onCancel: () => void }) {
+  const { free, rec, hover } = props;
   if (free) {
     const candidates = ENTRIES.filter((entry) => entry.scope !== "fixed" && keysOf(entry).length === 0);
     const use = terminalUse(free);
     return (
-      <div class="kbd-status free">
-        <Caps keys={free} />
-        <b>{t("未使用")}</b>
-        <span class={use ? "warn" : ""}>
-          {use
-            ? tf("终端常用此键（{what}）。分配后也会在终端中触发此操作。", {
-                what: t(use),
-              })
-            : t("分配给尚无快捷键的操作：")}
-        </span>
-        {candidates.map((entry) => (
-          <button key={entry.id} class="btn sm" onClick={() => props.onAssign(entry.id, free)}>
-            {t(entry.name)}
+      <div class="kbd-free">
+        <div>
+          <Caps keys={free} />
+          <b>{t("未使用")}</b>
+          <span class={use ? "warn" : ""}>{use ? tf("终端常用此键（{what}）。分配后也会在终端中触发此操作。", { what: t(use) }) : t("分配给尚无快捷键的操作：")}</span>
+        </div>
+        <div>
+          {candidates.map((entry) => (
+            <button key={entry.id} class="btn xs" onClick={() => props.onAssign(entry.id, free)}>
+              {t(entry.name)}
+            </button>
+          ))}
+          <button class="btn xs ghost" onClick={props.onCancel}>
+            {t("取消")}
           </button>
-        ))}
-        <button class="btn sm" onClick={props.onCancel}>
-          {t("取消")}
-        </button>
+        </div>
       </div>
     );
+  }
+  if (rec?.keys) {
+    const [text, tone] = recorded(rec.id, rec.keys);
+    return <div class={`kbd-status ${tone}`}>{text}</div>;
   }
   const entry = hover ? ENTRIES.find((one) => one.id === hover) : undefined;
   const keys = entry ? keysOf(entry)[0] : undefined;
@@ -477,12 +475,7 @@ function Status(props: { free: string | null; hover: string | null; onAssign: (i
     const offMap = layerOf(keys) === null || !ROWS.some((row) => row.some(([name]) => name && split(keys)[1] === name));
     return (
       <div class="kbd-status">
-        {offMap
-          ? tf("{keys} · {name}（键盘图未列出）", {
-              keys: display(keys),
-              name: t(entry.name),
-            })
-          : `${display(keys)} · ${t(entry.name)}`}
+        {offMap ? tf("{keys} · {name}（键盘图未列出）", { keys: display(keys), name: t(entry.name) }) : `${display(keys)} · ${t(entry.name)}`}
       </div>
     );
   }
@@ -509,17 +502,12 @@ function Row(props: {
   let chip: ComponentChildren;
   if (entry.scope === "fixed") {
     chip = (
-      <span class="kchip fixed" title={t("由终端或输入框处理，不可修改")}>
-        <KeysView keys={keys} />
+      <span class="kchip" title={t("由终端或输入框处理，不可修改")}>
+        <KeysView keys={keys} fixed />
       </span>
     );
   } else if (rec) {
-    chip = (
-      <span class="kchip rec">
-        <i />
-        {rec.keys ? <Caps keys={rec.keys} /> : <span class="kwait">{t("按下组合键…")}</span>}
-      </span>
-    );
+    chip = <span class="kchip rec">{rec.keys ? <Caps keys={rec.keys} /> : t("按下组合键…")}</span>;
   } else {
     chip = (
       <button class="kchip" title={t("点击修改")} onClick={props.onRecord}>
@@ -529,7 +517,7 @@ function Row(props: {
   }
   const reset = edited && !rec && (
     <button
-      class="ib"
+      class="btn xs ghost kp-undo"
       title={tf("恢复默认（{keys}）", {
         keys: entry.defaults[0] ? display(entry.defaults[0]) : t("未设置"),
       })}
@@ -546,7 +534,7 @@ function Row(props: {
             {t(entry.name)}
             {edited && <i class="kp-dot" />}
           </span>
-          {desc && <span class="kp-desc">{desc}</span>}
+          {desc && <small>{desc}</small>}
         </div>
         <span class="kp-keys">
           {reset}
@@ -563,24 +551,23 @@ function Recorder(props: { entry: KeyEntry; rec: { id: string; keys: string | nu
   const { entry, rec } = props;
   let text: string;
   let tone = "";
-  let primary: [string, boolean] | null = null;
+  let primary = "";
   if (!rec.keys) text = t("Enter 确定 · Esc 取消 · Backspace 清除");
   else {
     const verdict = check(entry.id, rec.keys);
     if (verdict.ok && verdict.terminal) {
       text = tf("{keys} 为终端常用键（{what}）。改用后也会在终端中触发此操作。", { keys: display(rec.keys), what: t(verdict.terminal) });
       tone = "warn";
-      primary = [t("确定"), false];
+      primary = t("确定");
     } else if (verdict.ok) {
       text = t("Enter 确定 · Esc 取消");
-      tone = "ok";
-      primary = [t("确定"), false];
+      primary = t("确定");
     } else if ("taken" in verdict) {
       text = tf("替换后，「{name}」将失去此快捷键。", {
         name: t(verdict.taken.name),
       });
       tone = "warn";
-      primary = [t("替换"), true];
+      primary = t("替换");
     } else if ("fixed" in verdict) {
       text = tf("「{name}」已占用此键，无法替换。", {
         name: t(verdict.fixed.name),
@@ -594,22 +581,22 @@ function Recorder(props: { entry: KeyEntry; rec: { id: string; keys: string | nu
   return (
     <div class="kp-rec">
       <span class={`kp-rect ${tone}`}>{text}</span>
-      {primary && rec.keys && (
-        <button class={`btn sm ${primary[1] ? "warn" : "pri"}`} onClick={() => props.onCommit(entry.id, rec.keys!)}>
-          {primary[0]}
-        </button>
-      )}
-      <button class="btn sm" onClick={() => (setKeys(entry, []), props.onCancel())}>
+      <button class="btn xs ghost" onClick={() => (setKeys(entry, []), props.onCancel())}>
         {t("清除")}
       </button>
       {changed(entry) && (
-        <button class="btn sm" onClick={() => (setKeys(entry, entry.defaults), props.onCancel())}>
+        <button class="btn xs ghost" onClick={() => (setKeys(entry, entry.defaults), props.onCancel())}>
           {t("恢复默认")}
         </button>
       )}
-      <button class="btn sm" onClick={props.onCancel}>
+      <button class="btn xs" onClick={props.onCancel}>
         {t("取消")}
       </button>
+      {primary && rec.keys && (
+        <button class="btn xs pri" onClick={() => props.onCommit(entry.id, rec.keys!)}>
+          {primary}
+        </button>
+      )}
     </div>
   );
 }

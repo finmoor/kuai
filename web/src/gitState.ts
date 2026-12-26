@@ -868,7 +868,7 @@ export function undoable(done: string, end: OpEnd): void {
     if (what) void write(t("撤销"), what);
   };
   lastUndo = run;
-  say({ text: done, info: true, action: { label: t("撤销"), run } });
+  say({ text: done, done: true, action: { label: t("撤销"), run } });
 }
 
 /** Ctrl+Z：撤销最近一次丢弃（提示还开着就收掉）。没有可撤销的返回 false。 */

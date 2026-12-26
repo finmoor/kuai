@@ -3,7 +3,6 @@
 import type { CommandView } from "./chat-types";
 import { plugin_commands, plugin_slashed } from "./core/fr_web";
 import { t } from "./i18n";
-import { PluginMark } from "./pluginMark";
 import { failedWork, pluginWork, settle, type Outcome } from "./pluginWork";
 import { machine } from "./state";
 import type { MenuEntry } from "./ui";
@@ -43,7 +42,6 @@ export function commandItems(target: Target): MenuEntry[] {
     { sep: true },
     ...commands.map((one) => ({
       text: one.name,
-      lead: one.icon ? <PluginMark svg={one.icon} /> : undefined,
       trail: one.by,
       run: () => void runCommand(one, target),
     })),

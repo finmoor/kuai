@@ -22,7 +22,7 @@ export interface KeyEntry {
 export const GROUPS: { key: KeyGroup; title: string; note?: string }[] = [
   { key: "window", title: tk("窗口") },
   { key: "page", title: tk("页面") },
-  { key: "new", title: tk("新建终端") },
+  { key: "new", title: tk("新建终端"), note: tk("在当前仓库中运行对应程序") },
   { key: "hub", title: tk("会话页") },
   { key: "git", title: "Git" },
   { key: "file", title: tk("文件") },

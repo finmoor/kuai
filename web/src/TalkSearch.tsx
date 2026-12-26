@@ -264,7 +264,7 @@ export function SearchPage(props: { q: string; p: string }) {
         </div>
       </div>
       <div class="tks-col tks-bar">
-        <label class="st-search">
+        <label class="gfilter">
           <Icon name="search" />
           <input
             ref={input}
@@ -280,7 +280,7 @@ export function SearchPage(props: { q: string; p: string }) {
           />
           {text && (
             <button
-              class="sclr"
+              class="gclear"
               title={t("清除")}
               onClick={() => {
                 type("", 0);

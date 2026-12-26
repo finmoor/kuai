@@ -186,7 +186,7 @@ export function Shell(props: { me: Me }) {
         )}
         {/* 侧栏和主区之间的分隔条：拖着调宽，双击恢复默认；Git、文件页往左拖到头收起，别的页停在最窄（同电脑版） */}
         {/* 远程页叠着分组栏时不拖（同电脑版） */}
-        {!narrow.value && !sideHidden.value && !bare && at.page !== "settings" && !(at.page === "ssh" && sshLayered(at)) && (
+        {!narrow.value && !sideHidden.value && !bare && !(at.page === "ssh" && sshLayered(at)) && (
           <Sash
             axis="x"
             value={sideShown}

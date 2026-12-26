@@ -152,6 +152,9 @@ input[type="checkbox"] { appearance: none; flex: none; position: relative; width
 input[type="checkbox"]:checked { background: var(--pri); box-shadow: none; }
 input[type="checkbox"]:checked::after { content: ""; position: absolute; left: 5px; top: 2px; width: 5px; height: 9px; border: solid var(--on); border-width: 0 1.8px 1.8px 0; transform: rotate(42deg); }
 input[type="checkbox"]:disabled { opacity: .5; }
+input[type="radio"] { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--box); }
+input[type="radio"]:checked { box-shadow: inset 0 0 0 5px var(--pri); }
+input[type="radio"]:disabled { opacity: .5; }
 label.chk { display: flex; align-items: center; gap: 9px; }
 .cx { position: relative; display: inline-block; flex: none; width: 16px; height: 16px; border-radius: 5px; box-shadow: inset 0 0 0 1.5px var(--box); }
 .cx.on { background: var(--pri); box-shadow: none; }
@@ -169,7 +172,7 @@ label.chk { display: flex; align-items: center; gap: 9px; }
 .pop h4.tool .ib { width: 24px; height: 24px; }
 .pop h4.tool .ib svg { width: 14px; height: 14px; }
 .mi { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 30px; padding: 5px 9px 5px 10px; border-radius: 8px; font-size: calc(13px * var(--k)); line-height: 18px; text-align: left; white-space: nowrap; outline: none; cursor: pointer; }
-.mi:hover, .mi:focus-visible, .rmenu .mi:focus, .mi.hv, .mi.open { background: var(--cur); outline: 0; }
+.mi:hover, .mi:focus-visible, .rmenu .mi:focus, .mi.open { background: var(--cur); outline: 0; }
 .mi > svg { color: var(--mute); width: 15px; height: 15px; flex: none; }
 .mi .r { margin-left: auto; color: var(--mute); font-size: var(--s); padding-left: 14px; }
 .mi .trail { flex: none; margin-left: 14px; display: inline-flex; align-items: center; gap: 5px; font-size: var(--s); color: var(--mute); }
@@ -199,6 +202,7 @@ label.chk { display: flex; align-items: center; gap: 9px; }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 10px); } }
 .toast > svg { color: var(--bad); }
 .toast.info > svg { color: var(--mute); }
+.toast.done > svg { color: var(--fg); }
 .toast .tx { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; padding: 5px 0; }
 .toast .tx b { font-weight: 500; }
 .toast .tx span { white-space: pre-wrap; overflow-wrap: anywhere; }

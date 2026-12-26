@@ -22,6 +22,8 @@ export interface Note {
   actions?: { label: string; run: () => void }[];
   /** 不是出错：不用警告的颜色 */
   info?: boolean;
+  /** 办成了：图标是正文色的勾 */
+  done?: boolean;
   /** 不自己消失 */
   sticky?: boolean;
 }
@@ -105,8 +107,8 @@ export function Notice() {
   const buttons = [...(note.action ? [note.action] : []), ...(note.actions ?? [])];
   const plain = !note.detail && buttons.length === 0;
   return (
-    <div class={`toast ${note.info ? "info" : ""} ${plain ? "" : "rich"}`} role="alert" onClick={plain ? close : undefined}>
-      <Icon name={note.info ? "info" : "warn"} />
+    <div class={`toast ${note.done ? "done" : note.info ? "info" : ""} ${plain ? "" : "rich"}`} role="alert" onClick={plain ? close : undefined}>
+      <Icon name={note.done ? "circleCheck" : note.info ? "info" : "warn"} />
       <div class="tx">
         {note.title && <b>{note.title}</b>}
         {note.text && <span>{note.text}</span>}
@@ -449,6 +451,8 @@ export function Dialog(props: {
   width?: number;
   /** false：不显示右上角的关闭、Esc 和点外面都不关（进行中的克隆这类） */
   closable?: boolean;
+  /** 不画标题和关闭按钮（命令面板） */
+  bare?: boolean;
   /** 填过东西（[`useChanged`]）：点外面不关，Esc、×、「取消」先问要不要放弃（同电脑版 leave.rs） */
   changed?: boolean;
   class?: string;
@@ -492,14 +496,16 @@ export function Dialog(props: {
         aria-modal="true"
         aria-label={props.title}
       >
-        <h3>
-          {props.title}
-          {closable && (
-            <button class="ib" title={t("关闭")} onClick={quit}>
-              <Icon name="x" />
-            </button>
-          )}
-        </h3>
+        {!props.bare && (
+          <h3>
+            {props.title}
+            {closable && (
+              <button class="ib" title={t("关闭")} onClick={quit}>
+                <Icon name="x" />
+              </button>
+            )}
+          </h3>
+        )}
         <Quit.Provider value={quit}>{props.children}</Quit.Provider>
       </div>
     </div>
@@ -833,7 +839,13 @@ export interface MenuSize {
 
 const context = signal<{ x: number; y: number; items: MenuEntry[]; size?: MenuSize } | null>(null);
 
-/** 在鼠标的位置（或一个按钮下面）弹出菜单。 */
+/** 右键菜单里的线条图标不画；带程序、预设标志的那一组（新建终端、转交）照旧，字才对得齐。 */
+function unmarked(items: MenuEntry[]): MenuEntry[] {
+  const marks = items.some((item) => !("sep" in item) && item.lead);
+  return items.map((item) => ("sep" in item ? item : { ...item, icon: marks ? item.icon : undefined, children: item.children && unmarked(item.children) }));
+}
+
+/** 在鼠标的位置（右键菜单），或一个按钮下面弹出菜单。 */
 export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[], size?: MenuSize): void {
   if (items.length === 0) return;
   if (at instanceof HTMLElement) {
@@ -850,9 +862,9 @@ export function closeMenu(): void {
   context.value = null;
 }
 
-/** 在页面的这一点弹出菜单。 */
+/** 在页面的这一点弹出右键菜单。 */
 export function menuAt(x: number, y: number, items: MenuEntry[]): void {
-  if (items.length > 0) context.value = { x, y, items };
+  if (items.length > 0) context.value = { x, y, items: unmarked(items) };
 }
 
 /** 窄屏、触屏：子菜单不往旁边弹，就地展开成缩进的几行。 */

@@ -367,19 +367,17 @@
 .cdg-hide small { font-size: var(--s); color: var(--mute); }
 .cdg-btns { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 
-/* 手机（同电脑版「设置 → 手机」） */
-.mphones { max-width: 760px; }
-.ph-head { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }
-.ph-head p { flex: 1; margin: 0; font-size: calc(13px * var(--k)); color: var(--mute); line-height: 1.6; }
-.ph-head .btn { flex: none; }
+/* 手机（同电脑版 phones.rs） */
+.ph-one { gap: 12px; }
+.ph-one > svg { flex: none; width: 16px; height: 16px; color: var(--mute); }
+.ph-now { display: flex; align-items: center; gap: 8px; }
+/* 对话框里的几样 */
 .ph-sec { margin: 22px 0 8px; font-size: calc(12.5px * var(--k)); font-weight: 500; color: var(--mute); }
 .ph-secrow { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; } .ph-secrow .ph-sec { white-space: nowrap; } .ph-secrow small { color: var(--mute); font-size: var(--s); }
 .ph-add .ph-sec:first-child, .ph-add .ph-secrow:first-child .ph-sec { margin-top: 2px; }
-.ph-card { border-radius: 10px; background: var(--code); }
-.ph-row { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--line); min-width: 0; }
-.ph-row:first-child { border-top: 0; }
+.ph-card { border-radius: 10px; background: var(--hov); }
+.ph-row { display: flex; align-items: center; gap: 12px; padding: 9px 12px; min-width: 0; }
 .ph-row > svg { width: 16px; height: 16px; color: var(--mute); flex: none; }
-.ph-row.mut { color: var(--mute); font-size: calc(13px * var(--k)); }
 .ph-row.sub { padding-left: 40px; }
 .ph-row .btn { flex: none; }
 .ph-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
@@ -389,9 +387,9 @@
 .ph-line { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
 .ph-line b { flex: none; }
 .ph-acct { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); }
-.ph-tag { flex: none; padding: 1px 7px; border-radius: 5px; font-size: calc(11.5px * var(--k)); color: var(--mute); background: var(--hov); white-space: nowrap; }
+.ph-tag { flex: none; font-size: var(--s); color: var(--mute); white-space: nowrap; }
 .mphones .bad { color: var(--bad); }
-.mphones small.ok { color: var(--mute); }
+.mphones small.ok { color: var(--fg); }
 .mphones .dlg .mut { color: var(--mute); }
 .ph-add { display: flex; flex-direction: column; gap: 0; }
 .ph-add > p.bad { margin: 10px 0 0; font-size: calc(12.5px * var(--k)); }
@@ -406,13 +404,14 @@
 .ph-info small.bad { color: var(--bad); }
 .ph-confirm { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: 16px; color: var(--mute); font-size: calc(12.5px * var(--k)); }
 .ph-digits { display: flex; gap: 8px; }
-.ph-digits span { width: 44px; height: 54px; display: grid; place-items: center; border-radius: 8px; font: 600 calc(26px * var(--k)) var(--mono); color: var(--fg); background: var(--code); }
+.ph-digits span { width: 44px; height: 54px; display: grid; place-items: center; border-radius: 8px; font: 600 calc(26px * var(--k)) var(--mono); color: var(--fg); background: var(--hov); }
 .ph-steps { display: flex; flex-direction: column; gap: 10px; }
 .ph-step { display: grid; grid-template-columns: 18px 1fr; align-items: center; column-gap: 8px; font-size: calc(13px * var(--k)); }
-.ph-step svg { width: 15px; height: 15px; } .ph-step svg.ok { color: var(--mute); } .ph-step svg.bad { color: var(--bad); }
+.ph-step svg { width: 15px; height: 15px; } .ph-step svg.ok { color: var(--fg); } .ph-step svg.bad { color: var(--bad); }
 .ph-step small { grid-column: 2; font-size: var(--s); }
 .ph-note { margin: 0 0 12px; font-size: calc(13px * var(--k)); color: var(--mute); }
 .ph-opts, .ph-jumps { display: flex; flex-direction: column; gap: 4px; }
+.ph-opts { margin-top: 10px; }
 .ph-jumps { max-height: 260px; overflow-y: auto; border-radius: 10px; padding: 4px; background: var(--hov); }
 .ph-opt { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; font-size: calc(13px * var(--k)); cursor: pointer; min-width: 0; }
 .ph-opt:hover { background: var(--hov); } .ph-opt.on { background: var(--cur); }
@@ -426,7 +425,6 @@
 .ph-lab + .field { width: 100%; min-width: 0; }
 .mphones .dbtns .btn.lft:first-child { margin-right: auto; }
 @media (max-width: 760px) {
-  .ph-head { flex-direction: column; align-items: stretch; }
   .ph-qr { flex-direction: column; align-items: center; }
   .ph-row.sub { padding-left: 28px; }
 }

@@ -6,6 +6,7 @@ import { ChatPane, type Found } from "./Chat";
 import { programName } from "./handoff";
 import { Back, groupName } from "./Head";
 import { Icon } from "./icons";
+import { FilterField } from "./lay";
 import { t, tf } from "./i18n";
 import { pluginDialog } from "./PluginDialogs";
 import { introUrl } from "./PluginStore";
@@ -216,24 +217,16 @@ export function ArchivePage(props: { id?: string; found?: Found }) {
           <span class="tt">{t("已归档")}</span>
           <span class="hsub one">{tf("{n} 个会话", { n: total })}</span>
         </div>
-        <label class="st-search">
-          <Icon name="search" />
-          <input
-            ref={wide || !narrow.value ? autofocus : undefined}
-            value={query.value}
-            placeholder={t("搜索归档")}
-            spellcheck={false}
-            onInput={(event) => {
-              query.value = event.currentTarget.value;
-              cursor.value = null;
-            }}
-          />
-          {query.value && (
-            <button class="sclr" title={t("清除")} onClick={() => (query.value = "")}>
-              <Icon name="x" />
-            </button>
-          )}
-        </label>
+        <FilterField
+          search
+          box={wide || !narrow.value ? autofocus : undefined}
+          placeholder={t("搜索归档")}
+          value={query.value}
+          onInput={(text) => {
+            query.value = text;
+            cursor.value = null;
+          }}
+        />
       </div>
       <div class="arcp-body">
         <div class="arcp-list" ref={list} tabIndex={-1} onKeyDown={key}>
