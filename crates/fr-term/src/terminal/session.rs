@@ -180,7 +180,7 @@ impl Session {
                 rows,
                 secrets: ssh.secrets,
                 dir: ssh.dir,
-                watch: false,
+                quiet: false,
             }),
             (None, None) => {
                 (open.cols, open.rows) = (cols, rows);

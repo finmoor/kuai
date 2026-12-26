@@ -341,7 +341,7 @@ pub(crate) async fn try_term(
         cols: 80,
         rows: 24,
         secrets,
-        watch: true,
+        quiet: true,
         ..Default::default()
     });
     while let Some(item) = stream.next().await {

@@ -307,14 +307,29 @@ pub struct Caller {
     pub request: u64,
 }
 
+/// 客户端接着会话做什么。用户在哪一头敲的字都照样经 `term.input` 写进来。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stay {
+    /// 正经接着：会话照它的大小，程序问终端的话由它回答
+    Whole,
+    /// 开了会话、等它起来就走（[`TermOpen::quiet`]）：不改大小、不回答，会话结束了它看得到
+    Brief,
+    /// 只看（`term.attach` 带 `watch`）：不改大小、不回答，不算「有人接着」，它看到了结束也不算
+    Watch,
+}
+
+impl Stay {
+    fn opening(quiet: bool) -> Stay {
+        if quiet { Stay::Brief } else { Stay::Whole }
+    }
+}
+
 /// 接着某个会话的一个客户端：会话的输出发到 `out`，挂在它的 `request` 号上。
 struct Client {
     conn: u64,
     request: u64,
     out: Outbox,
-    /// 只看的（`term.attach` 带 `watch`）：不改大小、不回答程序的话，不算「有人接着」。用户在那一头
-    /// 敲的字照样经 `term.input` 写进来
-    watch: bool,
+    stay: Stay,
     /// 收得太慢，队列里积满了，程序的输出停发给它了（不能让程序等它）。积着的发得差不多了，先把它的
     /// 终端重置、发一份现在的屏幕，再接着发（见 [`catch_up`]）
     lagging: bool,
@@ -640,9 +655,15 @@ impl State {
         }
     }
 
-    /// 有没有能回答程序、能看到结束的客户端接着（只看的不算）。
+    /// 有没有能回答程序的客户端接着。
     fn attended(&self) -> bool {
-        self.clients.iter().any(|client| !client.watch)
+        (self.clients.iter()).any(|client| client.stay == Stay::Whole)
+    }
+
+    /// 接着几个客户端（只看的不算）。
+    fn attached(&self) -> usize {
+        let clients = self.clients.iter();
+        clients.filter(|client| client.stay != Stay::Watch).count()
     }
 }
 
@@ -762,7 +783,7 @@ impl Session {
             state.exit = Some(code);
             state.ended = Some(Moment::now());
             // 只看的客户端看到了不算：正经接上来的人还没见过最后的画面和退出码
-            state.attended()
+            state.attached() > 0
         };
         // 先归档，再告诉客户端：AI 程序跟着没了、改成休眠的（见 `crate::doze`），接着的客户端搬到休眠的
         // 会话上，不收退出码。归档了的不用再留着等人看（画面在归档里）
@@ -859,16 +880,17 @@ impl Session {
     /// 接上一个客户端：先告诉它会话的编号，再把现在的屏幕还原给它（新开的会话是空的，不用），
     /// 之后的输出都发给它。程序已经结束的话，它收到最后的画面和退出码，这个会话就此忘掉。
     ///
-    /// `watch` 是只看：不改会话的大小（`size` 不用），程序已经结束时也不忘掉这个会话。
-    fn attach(&self, caller: Caller, out: &Outbox, size: Size, created: bool, watch: bool) {
+    /// 不是正经接着的不改会话的大小（`size` 不用）；只看的，程序已经结束时也不忘掉这个会话。
+    fn attach(&self, caller: Caller, out: &Outbox, size: Size, created: bool, stay: Stay) {
         let Caller { conn, request, .. } = caller;
         let mut state = self.state.locked();
         // 先改大小再拍屏幕：还原的是改过大小的样子。正经接上来的按它的大小，看着时改的不再改回
         self.lower(&mut state);
-        if !watch {
+        let whole = stay == Stay::Whole;
+        if whole {
             state.held = None;
         }
-        if !watch && state.exit.is_none() && state.screen.size() != size {
+        if whole && state.exit.is_none() && state.screen.size() != size {
             let now = Moment::now();
             state.touched = Some(now);
             // 程序还没照新的大小画：裁剩下的那一屏不拿去认提问
@@ -909,7 +931,7 @@ impl Session {
                 let reason = self.ssh.as_ref().and_then(|link| link.brief().reason);
                 out.push(&exit_message(request, code, reason), &[]);
                 drop(state);
-                if !watch {
+                if stay != Stay::Watch {
                     self.forget();
                 }
             }
@@ -922,7 +944,7 @@ impl Session {
                     conn,
                     request,
                     out: out.clone(),
-                    watch,
+                    stay,
                     lagging: false,
                 });
                 state.viewed = Some(Moment::now());
@@ -1424,7 +1446,7 @@ impl Session {
             cols: size.cols,
             rows: size.rows,
             alive: state.exit.is_none(),
-            attached: state.clients.iter().filter(|c| !c.watch).count(),
+            attached: state.attached(),
             age: now_secs().saturating_sub(self.created),
             idle_ms: state.activity.last_change.map(ago),
             work_ms: work.map(ago),
@@ -2347,7 +2369,7 @@ impl Registry {
                 .cloned();
             if let Some(session) = existing {
                 drop(opening);
-                session.attach(caller, out, size, false, params.watch);
+                session.attach(caller, out, size, false, Stay::opening(params.quiet));
                 self.follow(&session, caller);
                 return Ok(None);
             }
@@ -2371,7 +2393,7 @@ impl Registry {
             ..New::base(key, params.cwd.clone(), size)
         })?;
         // 先接上再开始读输出：第一个字也不会漏
-        session.attach(caller, out, size, true, params.watch);
+        session.attach(caller, out, size, true, Stay::opening(params.quiet));
         session.backend.start(session.clone());
         Ok(Some(session))
     }
@@ -2401,7 +2423,7 @@ impl Registry {
                 .cloned();
             if let Some(session) = existing {
                 drop(opening);
-                session.attach(caller, out, size, false, open.watch);
+                session.attach(caller, out, size, false, Stay::opening(open.quiet));
                 self.follow(&session, caller);
                 return Ok(None);
             }
@@ -2433,7 +2455,7 @@ impl Registry {
         };
         // 画面留着等人看是怎么断的，不进归档
         session.discard();
-        session.attach(caller, out, size, true, open.watch);
+        session.attach(caller, out, size, true, Stay::opening(open.quiet));
         session.backend.start(session.clone());
         Ok(Some(session))
     }
@@ -2674,7 +2696,8 @@ impl Registry {
         let session = self
             .find(term)
             .ok_or_else(|| ApiError::not_found(tr("未找到终端会话（可能已结束）")))?;
-        session.attach(caller, out, size, false, watch);
+        let stay = if watch { Stay::Watch } else { Stay::Whole };
+        session.attach(caller, out, size, false, stay);
         self.follow(&session, caller);
         Ok(())
     }
@@ -3982,22 +4005,31 @@ pub(crate) mod tests {
     fn 开了就走的不等它回答() {
         let (registry, fakes) = fake_registry();
         let (out, mut inbox) = mailbox();
-        for (n, watch) in [(0, false), (1, true)] {
+        for (n, quiet) in [(0, false), (1, true)] {
             let params = TermOpen {
                 key: format!("/repo{n}"),
                 cols: 20,
                 rows: 4,
-                watch,
+                quiet,
                 ..TermOpen::default()
             };
             let (caller, env) = (caller(1, n), Vec::new());
             registry.open(&params, env, caller, &out).unwrap();
             assert!(inbox.opened().created);
-            let fake = fakes.locked()[n as usize].clone();
+            let fake = fakes.locked().last().unwrap().clone();
             let session = fake.session.locked().clone().unwrap();
             session.output(b"\x1b[c");
-            assert_eq!(!fake.written.locked().is_empty(), watch);
+            assert_eq!(!fake.written.locked().is_empty(), quiet);
             inbox.next();
+            // 还等着的时候程序结束了，它看得到：不留着，同名的再开是新的
+            session.finish(Some(1));
+            assert!(registry.list().is_empty(), "{quiet}");
+            registry
+                .open(&params, Vec::new(), self::caller(1, 9), &out)
+                .unwrap();
+            inbox.next();
+            assert!(inbox.opened().created, "{quiet}");
+            assert!(registry.close(&registry.list()[0].term));
         }
     }
 
