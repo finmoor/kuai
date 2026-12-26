@@ -234,6 +234,8 @@ struct Reader {
     last: u64,
     /// 这一轮开着（还没读到它结束）
     open: bool,
+    /// 这一轮出过错：结束时照它写怎么停的
+    stop: Option<Stop>,
     count: u64,
     epoch: u64,
     info: RecInfo,
@@ -246,6 +248,42 @@ struct Reader {
     views: VecDeque<usize>,
     /// 用户最近发的图：原文写在他那句话前面
     sent: Vec<Image>,
+}
+
+/// 出的错归类：先照 `codex_error_info`（一个名字，或者 `{名字: {http_status_code}}`），没有的（旧版）照
+/// 原话认。
+fn blame(info: &Value, text: &str) -> (Fail, Stop) {
+    let (kind, status) = match info.as_object().and_then(|one| one.iter().next()) {
+        Some((kind, more)) => (Some(kind.as_str()), more["http_status_code"].as_u64()),
+        None => (info.as_str(), None),
+    };
+    let fail = match kind {
+        Some("usage_limit_exceeded") => return (Fail::Limit, Stop::Limit),
+        Some("unauthorized") => return (Fail::Auth, Stop::Auth),
+        Some("context_window_exceeded") => Fail::ContextFull,
+        Some("rate_limit_exceeded" | "flex_unavailable") => Fail::RateLimited,
+        Some("server_overloaded" | "policy_capacity_unavailable") => Fail::Overloaded,
+        Some("internal_server_error") => Fail::Server,
+        Some(
+            "cyber_policy"
+            | "bio_policy"
+            | "misalignment_policy_violation"
+            | "invalid_prompt"
+            | "inference_hook_denied",
+        ) => Fail::Refused,
+        Some(
+            "http_connection_failed"
+            | "response_stream_connection_failed"
+            | "response_stream_disconnected"
+            | "response_too_many_failed_attempts",
+        ) => status.map_or(Fail::Network, Fail::of_status),
+        None if limited(text) => return (Fail::Limit, Stop::Limit),
+        _ => Fail::Other,
+    };
+    match fail {
+        Fail::Auth => (fail, Stop::Auth),
+        _ => (fail, Stop::Error),
+    }
 }
 
 /// 它说到了用量上限。
@@ -392,7 +430,10 @@ impl Reader {
                 self.window = (payload["model_context_window"].as_u64()).unwrap_or(self.window);
             }
             Some("task_complete") => {
-                self.close_turn(Stop::Done, payload["duration_ms"].as_u64(), at);
+                // 0.179 起出的错写在这里，不再单写一行 `error`
+                self.fault(&payload["error"], at);
+                let stop = self.stop.take().unwrap_or(Stop::Done);
+                self.close_turn(stop, payload["duration_ms"].as_u64(), at);
             }
             Some("turn_aborted") => {
                 let stop = match payload["reason"].as_str() {
@@ -422,19 +463,27 @@ impl Reader {
                     }
                 }
             }
-            Some("error") => {
-                let text = payload["message"].as_str().unwrap_or_default().to_string();
-                if text.trim().is_empty() {
-                    return;
-                }
-                let fail = match limited(&text) {
-                    true => Fail::Limit,
-                    false => Fail::Other,
-                };
-                self.push(None, at, at, ItemStatus::Done, Body::failure(text, fail));
-            }
+            Some("error") => self.fault(payload, at),
             _ => {}
         }
+    }
+
+    /// 出的错（`{message, codex_error_info}`）：写一条，记下这一轮是怎么停的。没有出错的不动。
+    fn fault(&mut self, error: &Value, at: u64) {
+        let text = error["message"].as_str().unwrap_or_default().trim();
+        if text.is_empty() {
+            return;
+        }
+        let (fail, stop) = blame(&error["codex_error_info"], text);
+        // 中途的一行 `error` 说过的，轮末不再说一遍
+        let told = (self.items.iter().rev())
+            .take_while(|entry| entry.rec.item.turn == self.turn)
+            .any(|entry| matches!(&entry.rec.item.body, Body::Error { text: said, .. } if said == text));
+        if !told {
+            let body = Body::failure(text, fail);
+            self.push(None, at, at, ItemStatus::Done, body);
+        }
+        self.stop = Some(stop);
     }
 
     fn item(&mut self, payload: &Value, at: u64) {
@@ -540,6 +589,7 @@ impl Reader {
             self.close_turn(Stop::Interrupted, None, last);
         }
         self.turn += 1;
+        self.stop = None;
         self.views.clear();
         self.started = at;
         self.open = true;
