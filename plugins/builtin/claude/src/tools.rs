@@ -233,9 +233,17 @@ pub fn apply_result(body: &mut Body, text: &str, detail: &Value, error: bool) {
             let Some(file) = files.first_mut() else {
                 return;
             };
-            if let Some(patch) = detail["structuredPatch"].as_array()
-                && !patch.is_empty()
-            {
+            // 新建的、改完没变样的没有对比：照写进去的算。调用那时照磁盘上的文件对比出来的不算数——文件多半已经
+            // 写好了，后来还可能又改过
+            let patch = (detail["structuredPatch"].as_array()).filter(|patch| !patch.is_empty());
+            if let (None, Some(content)) = (patch, detail["content"].as_str()) {
+                let hunks = match (detail["type"].as_str(), detail["originalFile"].as_str()) {
+                    (Some("update"), Some(old)) => vec![fr_core::agent::replace_hunk(old, content)],
+                    _ => fr_core::agent::whole_file(content),
+                };
+                *file = FileEdit::new(file.path.clone(), file.op, hunks);
+            }
+            if let Some(patch) = patch {
                 let hunks: Vec<Hunk> = patch
                     .iter()
                     .map(|hunk| Hunk {

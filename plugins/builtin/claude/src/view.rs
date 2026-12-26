@@ -152,7 +152,9 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
 
     // 提问、确认计划：也是编号的选项加「esc to cancel」，先于一般的确认框认
     let cols = usize::from(cols);
-    if let Some((top, ask)) = question(&rows, end, cols).or_else(|| plan(&rows, end, cols)) {
+    let quoted = quoted(&rows);
+    let asked = || question(&rows, end, cols).or_else(|| plan(&rows, end, cols));
+    if let Some((top, ask)) = (!quoted).then(asked).flatten() {
         view.screen = ScreenKind::Ask;
         view.busy = Tri::No;
         above(&mut view, top);
@@ -175,7 +177,8 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
     }
     // 样子没见过的提问（带预览的）不当成批准工具调用，照对话框请人到终端
     let prompt = term_text::claude_prompt(&rows).filter(|prompt| {
-        !(prompt.head.first()).is_some_and(|head| head.starts_with("Ask ") && head.len() > 4)
+        !quoted
+            && !(prompt.head.first()).is_some_and(|head| head.starts_with("Ask ") && head.len() > 4)
     });
     if let Some(prompt) = prompt {
         view.screen = ScreenKind::Ask;
@@ -340,6 +343,12 @@ fn transcript(rows: &[Row], end: usize) -> Option<View> {
 
 /// 不是输入框、又不能在对话里操作时的说明
 const OPEN: &str = "终端里开着菜单或对话框";
+
+/// 屏幕上的框是对话里引用的（聊的就是命令行程序的画面）：真的框开着时没有输入框，它的「Esc to cancel」下面却还有。
+fn quoted(rows: &[Row]) -> bool {
+    let foot = (rows.iter()).rposition(|row| row.text.to_lowercase().contains("esc to cancel"));
+    foot.is_some_and(|foot| term_text::claude_input_typed(&rows[foot + 1..]).is_some())
+}
 
 /// 全屏模式的框：顶上一条 `▔`，占着屏幕底下那一截，没有输入框。返回顶上的线在第几行。
 fn framed(rows: &[Row], end: usize) -> Option<usize> {
@@ -1586,6 +1595,44 @@ mod tests {
             Some("~/.claude/plans/plan-create-hello-txt-containing-polished-bear.md")
         );
         assert_eq!(found(&[" esc to cancel"], 40), None);
+    }
+
+    /// 聊的就是命令行程序的画面：回答里有一段确认框，下面是空着的、打着字的输入框。
+    #[test]
+    fn 回答里引用的确认框不算() {
+        let quote = |ruled: bool, typed: &str| {
+            let rule = if ruled { RULE } else { "" };
+            let lines = [
+                "● 屏幕上是这样：",
+                rule,
+                "   Bash command",
+                "",
+                "     rm -rf build",
+                "",
+                "   Do you want to proceed?",
+                "   ❯ 1. Yes",
+                "     2. No",
+                "",
+                "   Esc to cancel · Tab to amend",
+                "",
+                "  选 1 就行。",
+                "",
+                RULE,
+                typed,
+                RULE,
+                "  ? for shortcuts",
+            ];
+            view(&screen(&lines))
+        };
+        for ruled in [true, false] {
+            for (typed, draft) in [("❯ ", ""), ("❯ 那就选 1", "那就选 1")] {
+                let seen = quote(ruled, typed);
+                assert_eq!(seen.screen, ScreenKind::Input, "{ruled} {typed}");
+                assert!(seen.can_send);
+                assert_eq!(seen.ask.state, Presence::None);
+                assert_eq!(seen.draft.text, draft);
+            }
+        }
     }
 
     #[test]

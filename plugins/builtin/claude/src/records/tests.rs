@@ -1,5 +1,5 @@
 use super::*;
-use fr_core::agent::TurnEnd;
+use fr_core::agent::{EditOp, TurnEnd};
 use serde_json::json;
 
 /// 一个临时的记录文件，一行行往里加。
@@ -228,6 +228,90 @@ fn 同时发出的几个调用_结果不在这一支上也对得回去() {
             "say:看完了",
             "turn:900:Done"
         ]
+    );
+}
+
+/// 子任务、MCP 工具的结果是一组文字块：先回来一个，别的还在跑。
+#[test]
+fn 几个子任务先回来一个_别的还在对话里() {
+    let mut log = Log::new("agents");
+    log.user("u1", None, "一起查");
+    let mut parent = "u1".to_string();
+    for n in 1..=3 {
+        let uuid = format!("a{n}");
+        let call = json!({"type": "tool_use", "id": format!("c{n}"), "name": "Agent",
+            "input": {"description": format!("任务 {n}"), "subagent_type": "general", "prompt": "…"}});
+        log.add(
+            json!({"type": "assistant", "uuid": uuid, "parentUuid": parent,
+            "message": {"role": "assistant", "content": [call]}}),
+        );
+        parent = uuid;
+    }
+    let first = log.open();
+    let agents = |records: &Records| {
+        (records.items.iter())
+            .filter(|rec| {
+                matches!(
+                    rec.item.body,
+                    Body::Tool {
+                        class: ToolClass::Agent,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    assert_eq!(agents(&first), 3);
+    // 照它写的原样，键的先后也是
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&log.path)
+        .unwrap();
+    let raw = r#"{"parentUuid":"a1","type":"user","message":{"role":"user","content":[{"tool_use_id":"c1","type":"tool_result","content":[{"type":"text","text":"查到了"}]}]},"uuid":"r1","timestamp":"2026-12-19T10:01:00.000Z","toolUseResult":{"status":"completed","content":[{"type":"text","text":"查到了"}]}}"#;
+    std::io::Write::write_all(&mut file, format!("{raw}\n").as_bytes()).unwrap();
+    let next = log.tail(&first);
+    assert_eq!((next.state, &next.r#gen), (RecordsState::Ok, &first.r#gen));
+    assert_eq!(agents(&log.open()), 3);
+    // 结果外面另有人说的话：照普通的行接
+    assert!(speaks(br#"{"message":{"content":[{"type":"tool_result","tool_use_id":"c"},{"type":"text","text":"x"}]}}"#));
+    assert!(!speaks(raw.as_bytes()));
+}
+
+/// 读到时文件已经写好、后来又改过：照写进去的算，不照现在磁盘上的。
+#[test]
+fn 新建的文件_行数照写进去的算() {
+    let dir = std::env::temp_dir().join(format!("agent-claude-write-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("a.txt").to_string_lossy().into_owned();
+    let content = (1..=40).map(|n| format!("第 {n} 行\n")).collect::<String>();
+    for now in [content.clone(), format!("{content}后来加的\n")] {
+        std::fs::write(&path, now).unwrap();
+        let mut log = Log::new("write");
+        log.user("u1", None, "写");
+        log.add(json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"role": "assistant",
+            "content": [{"type": "tool_use", "id": "c1", "name": "Write", "input": {"file_path": path, "content": content}}]}}));
+        log.add(json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+            "toolUseResult": {"type": "create", "filePath": path, "content": content, "structuredPatch": [], "originalFile": null},
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "created"}]}}));
+        let read = log.open();
+        let file = read.items.iter().find_map(|rec| match &rec.item.body {
+            Body::Edit { files, .. } => files.first(),
+            _ => None,
+        });
+        let file = file.unwrap();
+        assert_eq!((file.op, file.added, file.removed), (EditOp::Add, 40, 0));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    // 整份重写、没变样的：没有增减
+    let mut body = tools::tool_body("Write", &json!({"file_path": path, "content": "一\n二\n"}));
+    let same = json!({"type": "update", "content": "一\n二\n", "originalFile": "一\n二\n", "structuredPatch": []});
+    tools::apply_result(&mut body, "", &same, false);
+    let Body::Edit { files, .. } = body else {
+        panic!()
+    };
+    assert_eq!(
+        (files[0].op, files[0].added, files[0].removed),
+        (EditOp::Update, 0, 0)
     );
 }
 
