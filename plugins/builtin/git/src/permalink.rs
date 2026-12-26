@@ -1,6 +1,7 @@
 //! 命令 `permalink`：文件、仓库、分支的菜单里「复制网页链接」（提交的菜单里 Kuai 自己有「复制提交链接」）。文件的
 //! 链接带着当前提交：以后文件改了、删了，打开的还是现在这一版。
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -10,20 +11,50 @@ use fr_plugin::program;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Host, Reply, cancelled};
+use serde_json::Value;
 
 use crate::git::{self, How};
-use crate::pages::{Flavor, aliased, branch_page, flavor, line_mark, page, web};
+use crate::pages::{Flavor, aliased, branch_page, flavor, forge, known, line_mark, page, web};
 use crate::text;
 
-#[derive(Default)]
 pub struct Permalink {
+    /// `kuai` 命令在哪
+    kuai: OsString,
     /// 设置里选的托管平台
     chosen: OnceLock<String>,
 }
 
 impl Permalink {
     pub fn new() -> Arc<Permalink> {
-        Arc::default()
+        Arc::new(Permalink::with(crate::kuai()))
+    }
+
+    fn with(kuai: OsString) -> Permalink {
+        Permalink {
+            kuai,
+            chosen: OnceLock::new(),
+        }
+    }
+
+    /// 「管理此主机 › 托管平台」里给 `host` 指定的是哪种。没指定、问不到的是 None。
+    fn listed(&self, host: &str) -> Reply<Option<Flavor>> {
+        let how = program::How {
+            limit: Duration::from_secs(10),
+            ..program::How::default()
+        };
+        let kuai = self.kuai.to_string_lossy();
+        let args = ["api", fr_core::forge::method::LIST, "{}"];
+        let ran = match program::run(&kuai, &args, how) {
+            Ok(ran) if ran.code == 0 => ran,
+            _ if cancelled() => return Err(RpcError::cancelled()),
+            _ => return Ok(None),
+        };
+        let all: Value = serde_json::from_slice(&ran.stdout).unwrap_or_default();
+        let mut sites = all["sites"].as_array().into_iter().flatten();
+        let own = sites.find(|site| {
+            (site["host"].as_str()).is_some_and(|name| name.eq_ignore_ascii_case(host))
+        });
+        Ok(own.and_then(|site| forge(site["forge"].as_str()?)))
     }
 
     /// 远程 `remote` 的网页和平台。没有的、认不出平台的报错。
@@ -43,10 +74,15 @@ impl Permalink {
         })?;
         let host = &site.host;
         let chosen = self.chosen.get().map_or("", String::as_str);
-        let flavor = flavor(host, chosen).ok_or_else(|| {
-            RpcError::other(format!("无法识别 {host} 的托管平台，请在插件的设置中选择")).en(
-                format!("Cannot tell which platform {host} runs. Choose it in the plugin settings"),
-            )
+        let own = match known(host) {
+            Some(flavor) => Some(flavor),
+            None => self.listed(host)?.or_else(|| flavor(host, chosen)),
+        };
+        let flavor = own.ok_or_else(|| {
+            let zh = format!("无法识别 {host} 的托管平台，请在「管理此主机 › 托管平台」中指定");
+            RpcError::other(zh).en(format!(
+                "Cannot tell which platform {host} runs. Choose it in Manage host › Hosting platforms"
+            ))
         })?;
         Ok((site.base, flavor))
     }
@@ -218,7 +254,55 @@ impl Agent for Permalink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stand::Repo;
+    use crate::stand::{Bin, Repo};
+
+    /// 自己搭的平台：先看「托管平台」里指定的，再看插件设置里选的。
+    #[test]
+    fn 自己搭的照托管平台里指定的() {
+        let repo = Repo::new();
+        repo.git(&["init", "-q", "-b", "main"]);
+        repo.git(&["commit", "-q", "--allow-empty", "-m", "x"]);
+        repo.git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://git.example.com/acme/app",
+        ]);
+        let head = repo.git(&["rev-parse", "HEAD"]);
+        let copy = |sites: &str, chosen: &str| {
+            let said = format!(r#"{{"kinds":[],"sites":[{sites}]}}"#);
+            let bin = Bin::new("kuai", &format!("@echo {said}"), &format!("echo '{said}'"));
+            let name = if cfg!(windows) { "kuai.cmd" } else { "kuai" };
+            let plugin = Permalink::with(bin.0.join(name).into());
+            plugin.chosen.set(chosen.into()).unwrap();
+            let ask = CommandRun {
+                target: Target {
+                    kind: "repo".into(),
+                    path: repo.dir.to_string_lossy().into(),
+                    ..Target::default()
+                },
+                ..CommandRun::default()
+            };
+            plugin.command_run(ask).map(|done| done.copy)
+        };
+        let site = |forge: &str| {
+            format!(
+                r#"{{"host":"other.example.com","forge":"github/github"}},{{"host":"Git.example.com","forge":"{forge}"}}"#
+            )
+        };
+        let base = "https://git.example.com/acme/app";
+        let gitlab = format!("{base}/-/tree/{head}");
+        assert_eq!(copy(&site("gitlab/gitlab"), "auto").unwrap(), gitlab);
+        // 两边都写了的，照「托管平台」
+        assert_eq!(copy(&site("gitlab/gitlab"), "gitea").unwrap(), gitlab);
+        // 那边没指定、不认识的，照插件设置
+        for forge in ["", "acme/own"] {
+            let gitea = format!("{base}/src/commit/{head}");
+            assert_eq!(copy(&site(forge), "gitea").unwrap(), gitea);
+            let err = copy(&site(forge), "auto").unwrap_err();
+            assert!(err.message.contains("「管理此主机 › 托管平台」"), "{err:?}");
+        }
+    }
 
     #[test]
     fn 文件_仓库_分支的链接_没推送的说一句() {
@@ -230,7 +314,7 @@ mod tests {
                 target,
                 ..CommandRun::default()
             };
-            Permalink::new().command_run(ask)
+            Permalink::with(repo.dir.join("没有这个程序").into()).command_run(ask)
         };
         let whole = Target {
             kind: "repo".into(),

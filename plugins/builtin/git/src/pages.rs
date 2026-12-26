@@ -41,7 +41,7 @@ pub struct Site {
     pub base: String,
 }
 
-fn known(host: &str) -> Option<Flavor> {
+pub fn known(host: &str) -> Option<Flavor> {
     let one = KNOWN.iter().find(|(name, _)| *name == host);
     one.map(|(_, flavor)| *flavor)
 }
@@ -69,6 +69,18 @@ pub fn web(url: &str, real: Option<&str>) -> Option<Site> {
     Some(Site { host, base })
 }
 
+/// 托管平台的编号 `插件/平台`（内置的只有后半截）说的是哪个。不认识的是 None。
+pub fn forge(key: &str) -> Option<Flavor> {
+    match key.rsplit('/').next().unwrap_or(key) {
+        "github" => Some(Github),
+        "gitlab" => Some(Gitlab),
+        "gitea" => Some(Gitea),
+        "gitee" => Some(Gitee),
+        "bitbucket" => Some(Bitbucket),
+        _ => None,
+    }
+}
+
 /// 是哪个平台：公开的站点直接认，再照设置里选的 `chosen`（为自己搭的选的，不套到公开的站点上），最后看
 /// 主机名。看不出是 None。
 pub fn flavor(host: &str, chosen: &str) -> Option<Flavor> {
@@ -76,12 +88,7 @@ pub fn flavor(host: &str, chosen: &str) -> Option<Flavor> {
         Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
         _ => host,
     };
-    known(name).or(match chosen {
-        "github" => Some(Github),
-        "gitlab" => Some(Gitlab),
-        "gitea" => Some(Gitea),
-        "gitee" => Some(Gitee),
-        "bitbucket" => Some(Bitbucket),
+    known(name).or_else(|| forge(chosen)).or(match name {
         _ if name.contains("github") => Some(Github),
         _ if name.contains("gitlab") => Some(Gitlab),
         _ if name.contains("gitea") || name.contains("forgejo") => Some(Gitea),
