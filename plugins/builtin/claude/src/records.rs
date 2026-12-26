@@ -361,7 +361,7 @@ impl Book {
                 self.results.insert(id, index);
             }
             // 既有结果又有人说的话的一行（少见）当普通的行
-            result = result && !has_text_block(line);
+            result = result && !speaks(line);
         }
         self.by_uuid.insert(uuid, index);
         self.nodes.push(Node {
@@ -623,9 +623,17 @@ fn tool_result_ids(line: &[u8]) -> Vec<String> {
     ids
 }
 
-/// 这一行的内容里有没有文字块（`{"type":"text"`）。
-fn has_text_block(line: &[u8]) -> bool {
-    find(line, b"{\"type\":\"text\"").is_some()
+/// 带着结果的一行里另有人说的话、附的图。结果自己的内容也是一组文字块、图（子任务、MCP 工具的）：只看最外层。
+fn speaks(line: &[u8]) -> bool {
+    let kinds = ["text", "image"];
+    let has = |kind: &&str| find(line, format!("\"{kind}\"").as_bytes()).is_some();
+    if !kinds.iter().any(has) {
+        return false;
+    }
+    let value: Value = serde_json::from_slice(line).unwrap_or_default();
+    let blocks = value["message"]["content"].as_array();
+    (blocks.into_iter().flatten())
+        .any(|block| (block["type"].as_str()).is_some_and(|kind| kinds.contains(&kind)))
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
