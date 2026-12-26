@@ -379,7 +379,6 @@ private fun annotated(list: List<MdSpan>, p: Palette): AnnotatedString = buildAn
             fontStyle = if (span.italic) FontStyle.Italic else null,
             fontFamily = if (span.code) FontFamily.Monospace else null,
             fontSize = if (span.code) 0.88.em else TextUnit.Unspecified,
-            background = if (span.code) p.f1 else Color.Unspecified,
             textDecoration = if (span.strike) TextDecoration.LineThrough else null,
         )
         if (span.link.isNotEmpty()) {

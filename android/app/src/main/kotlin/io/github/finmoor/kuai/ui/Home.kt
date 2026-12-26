@@ -398,6 +398,7 @@ fun App(app: Kuai) {
                             diffFile = null
                         },
                         onOpen = { openId = it },
+                        onHost = { hostPage = host.id },
                     ) {
                         openId = null
                         found = null
@@ -685,7 +686,7 @@ fun App(app: Kuai) {
                 onQuota = {
                     quotaOpen = true
                     // 点开时再读一次（主机上存着刚读到的就直接给）
-                    if (core != null) scope.launch { quota.load(core, host.id, refresh = false) }
+                    if (core != null) scope.launch { quota.load(refresh = false) }
                 },
             )
         }
@@ -724,7 +725,7 @@ fun App(app: Kuai) {
         if (quotaOpen && core != null && host != null) {
             QuotaSheet(
                 quota,
-                onRefresh = { scope.launch { quota.load(core, host.id, refresh = true) } },
+                onRefresh = { scope.launch { quota.load(refresh = true) } },
                 onDismiss = { quotaOpen = false },
             )
         }

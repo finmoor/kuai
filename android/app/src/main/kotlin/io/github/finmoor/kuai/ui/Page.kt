@@ -59,7 +59,7 @@ private val FOOT_CLEAR = 22.dp
 
 /**
  * 一页：`head` 是顶栏，`foot` 是底部的控件（让开导航栏、输入法），都浮着；`content` 占满整页，拿到的是给它们让出来的上下
- * 边距，自己滚动的把它放进内容里。
+ * 边距，自己滚动的把它放进内容里。底部的最高到顶栏下面：里面能滚的给 `weight`。
  */
 @Composable
 internal fun Page(
@@ -74,6 +74,7 @@ internal fun Page(
         // 空的 pointerInput：浮着的这两块接住点按，不落到下面看不见的行上
         val upper = subcompose(Part.HEAD) { Box(Modifier.pointerInput(Unit) {}.statusBarsPadding()) { head() } }.map { it.measure(free) }
         val top = upper.maxOfOrNull { it.height } ?: 0
+        val room = free.copy(maxHeight = (constraints.maxHeight - top).coerceAtLeast(0))
         val lower = subcompose(Part.FOOT) {
             if (foot != null) {
                 Box(
@@ -86,14 +87,15 @@ internal fun Page(
             } else {
                 Spacer(Modifier.navigationBarsPadding().padding(bottom = 24.dp))
             }
-        }.map { it.measure(free) }
+        }.map { it.measure(room) }
         val bottom = lower.maxOfOrNull { it.height } ?: 0
         val body = subcompose(Part.BODY) {
             val more = if (foot == null) 0.dp else OVER_FOOT + 4.dp
             Box(
                 Modifier.fillMaxSize().fade(
                     color,
-                    top + UNDER_HEAD.toPx(),
+                    // 顶栏归外面那一页的：紧挨着它的一小截也渐隐
+                    if (top == 0) 18.dp.toPx() else top + UNDER_HEAD.toPx(),
                     if (foot == null) 0f else bottom + OVER_FOOT.toPx(),
                 ),
             ) { content(PaddingValues(top = top.toDp() + 12.dp, bottom = bottom.toDp() + more)) }

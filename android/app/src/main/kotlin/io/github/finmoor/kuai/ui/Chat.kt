@@ -24,35 +24,34 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -75,14 +74,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.RectangleShape
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -103,12 +98,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.ChatHandle
@@ -140,6 +133,8 @@ import io.github.finmoor.kuai.front.TodoMark
 import io.github.finmoor.kuai.front.Tool
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -296,9 +291,11 @@ private sealed interface Entry {
     val key: String
     /** 同类的项复用组合（[LazyColumn] 的 contentType） */
     val type: Int
+    /** 上面空多少（dp） */
+    val top: Int
 }
 
-private class RowEntry(val row: ChatRow) : Entry {
+private class RowEntry(val row: ChatRow, override val top: Int) : Entry {
     override val key: String get() = row.key
     override val type: Int
         get() = when (row) {
@@ -320,14 +317,13 @@ private class RowEntry(val row: ChatRow) : Entry {
 }
 
 /**
- * 回答（或计划卡片）的一块；`first`、`last`：头一块、末一块（上下多留一点）。`card`：计划卡片里的，
- * 接着卡片头画同一块底色，末一块收圆角。`item`：是哪一条回答的（计划卡片不能搜，是空的），这一块是它的第
- * `skip` 段字起的 `pieces` 段（[piecesOf]）。
+ * 回答（或计划）的一块；`last`：末一块。`card`：计划里的，接着头画同一块底色，末一块收圆角。`item`：是哪一条回答的
+ * （计划不能搜，是空的），这一块是它的第 `skip` 段字起的 `pieces` 段（[piecesOf]）。
  */
 private class BlockEntry(
     override val key: String,
+    override val top: Int,
     val block: MdBlock,
-    val first: Boolean,
     val last: Boolean,
     val card: Boolean,
     val item: String?,
@@ -337,31 +333,62 @@ private class BlockEntry(
     override val type: Int get() = (if (card) 40 else 20) + block.kind.ordinal
 }
 
-/** 计划卡片的头：图标和「计划」，下面各块是 [BlockEntry]。`item`：是哪一条。 */
-private class PlanHeadEntry(override val key: String, val item: String) : Entry {
+/** 计划的头：「计划」，下面各块是 [BlockEntry]。`item`：是哪一条。 */
+private class PlanHeadEntry(override val key: String, override val top: Int, val item: String) : Entry {
     override val type: Int get() = 30
+}
+
+/** 一行上面空多少（dp）：一轮和一轮之间宽，一轮里面的过程紧。 */
+private fun space(row: ChatRow, before: ChatRow?): Int {
+    val said = before is ChatRow.Answer || (before as? ChatRow.Step)?.step is StepView.Say
+    val own = when (row) {
+        is ChatRow.User, is ChatRow.Pending -> 26
+        is ChatRow.Queued -> if (before is ChatRow.Queued) 10 else 26
+        is ChatRow.Fold -> 18
+        is ChatRow.Step -> when (row.step) {
+            is StepView.Say -> 12
+            is StepView.Note -> 10
+            is StepView.Line -> if (said) 8 else 0
+        }
+        is ChatRow.Run -> if (said) 8 else 0
+        is ChatRow.Answer -> 12
+        is ChatRow.Copy -> 2
+        is ChatRow.Shots -> 10
+        is ChatRow.Changes -> 14
+        is ChatRow.Notice -> 16
+        is ChatRow.Plan, is ChatRow.Error, is ChatRow.Limit -> 18
+    }
+    return when (before) {
+        null -> 8
+        is ChatRow.User -> maxOf(own, 18)
+        is ChatRow.Shots -> maxOf(own, 14)
+        else -> own
+    }
 }
 
 private fun entries(rows: List<ChatRow>): List<Entry> {
     val out = ArrayList<Entry>(rows.size * 2)
-    fun blocks(key: String, md: String, card: Boolean) {
+    fun blocks(key: String, top: Int, md: String, card: Boolean) {
         val blocks = mdBlocks(md)
         val last = blocks.lastIndex
         var skip = 0
         blocks.forEachIndexed { index, block ->
             val pieces = pieceCount(block)
-            out += BlockEntry("$key#$index", block, index == 0, index == last, card, key.takeIf { !card }, skip, pieces)
+            out += BlockEntry("$key#$index", if (index == 0) top else if (card) 0 else 10, block, index == last, card, key.takeIf { !card }, skip, pieces)
             skip += pieces
         }
     }
+    var before: ChatRow? = null
     for (row in rows) {
+        val top = space(row, before)
+        before = row
         when {
-            row is ChatRow.Answer && row.md.isNotEmpty() -> blocks(row.key, row.md, card = false)
+            row is ChatRow.Answer && row.md.isNotEmpty() -> blocks(row.key, top, row.md, card = false)
             row is ChatRow.Plan && row.md.isNotEmpty() -> {
-                out += PlanHeadEntry("${row.key}#h", row.key)
-                blocks(row.key, row.md, card = true)
+                out += PlanHeadEntry("${row.key}#h", top, row.key)
+                blocks(row.key, 0, row.md, card = true)
             }
-            else -> out += RowEntry(row)
+            else -> out += RowEntry(row, top)
         }
     }
     return out
@@ -409,7 +436,7 @@ private fun textsOf(rows: List<ChatRow>, item: String): List<String> {
 @Composable
 private fun UnseenBar(onSwap: (() -> Unit)?, onTerminal: (() -> Unit)?) {
     val p = kuai
-    Column(Modifier.wide().padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth().background(well, RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 2.dp)) {
+    Column(Modifier.wide().padding(horizontal = 20.dp, vertical = 4.dp).fillMaxWidth().background(kuai.f1, RoundedCornerShape(20.dp)).padding(start = 18.dp, end = 8.dp, top = 12.dp, bottom = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Ico(R.drawable.ic_triangle_alert, p.wait, size = 17.dp)
             Text(
@@ -430,13 +457,14 @@ private fun UnseenBar(onSwap: (() -> Unit)?, onTerminal: (() -> Unit)?) {
 /** 选好的一张图：发出去的字节、预览。 */
 private class Picked(val input: ImageInput, val thumb: ImageBitmap)
 
-/** 输入框上方选择器点开的弹层。 */
-private enum class ChatSheet { MODEL, MODE }
+/** 输入框里那一排点开的弹层。 */
+private enum class ChatSheet { MODEL, MODE, CONTEXT }
 
 /** 一个对话：对话、要回答的事、输入框。离开时算看过。`tool`：程序的图标（列表还没到时不知道）。
  * `run`：`id` 是定时任务的一次运行（`run:` 加编号），看的是它的对话，读不到的写原因；`asleep`：`id` 是休眠的、归档的终端，看的是里面
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）；`outside`：外部对话
- * （[io.github.finmoor.kuai.core.OutsideTalk.talk]），读不到的写原因。这三种只看，没有输入框。`onTerminal`：换成看终端（会话页里才有）。 */
+ * （[io.github.finmoor.kuai.core.OutsideTalk.talk]），读不到的写原因。这三种只看，没有输入框。`onTerminal`：换成看终端（会话页里才有）。
+ * `head`：这一页的顶栏，浮在对话上面；没给的是放在别的页里，顶栏归那一页。 */
 @Composable
 fun ChatBody(
     core: Core,
@@ -447,6 +475,7 @@ fun ChatBody(
     asleep: Boolean = false,
     outside: String? = null,
     onTerminal: (() -> Unit)? = null,
+    head: (@Composable () -> Unit)? = null,
 ) {
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
@@ -507,7 +536,7 @@ fun ChatBody(
     }
     val activity = info?.activity
     val entries = remember(rows) { entries(rows) }
-    LaunchedEffect(entries, activity) { toBottom() }
+    LaunchedEffect(entries, activity, shots.came) { toBottom() }
     // 读到更早的一页：停在原来最上面那一句（新读到的在它上面），不跳到新一页的开头
     var anchor by remember(host, id) { mutableStateOf<Pair<String, Int>?>(null) }
     LaunchedEffect(entries) {
@@ -525,9 +554,9 @@ fun ChatBody(
         }
         handle.loadOlder()
     }
-    // 键盘弹出、收起：原来在最下面的仍停在最下面
+    // 键盘弹出、收起，输入框上面多了确认：原来在最下面的仍停在最下面
     LaunchedEffect(list) {
-        snapshotFlow { list.layoutInfo.viewportSize.height }.collect { toBottom() }
+        snapshotFlow { list.layoutInfo.run { viewportSize.height - beforeContentPadding - afterContentPadding } }.collect { toBottom() }
     }
     LaunchedEffect(error) {
         error?.let {
@@ -584,46 +613,123 @@ fun ChatBody(
         }
         jump.ready = look.turn.toInt()
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .then(if (asleep) Modifier.background(p.bg) else Modifier)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-    ) {
-        if (find?.open == true) {
-            key(handle, find.turn == 0) {
-                FindBar(
-                    find,
-                    handle,
-                    look,
-                    from = {
-                        val top = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > 0 }?.key
-                        val at = entries.indexOfFirst { it.key == top }.coerceAtLeast(0)
-                        entries.drop(at).firstNotNullOfOrNull { it.item(open) } ?: ""
+    // 光标在查找栏里、输入法弹着：输入框收起，留给对话
+    val dock = !still && !(find?.typing == true && WindowInsets.isImeVisible)
+    val send = { calm.take(send@{
+        val said = draft.trim()
+        // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
+        val typed = if (ask == null && desk != null && said.startsWith("/")) {
+            core.typedCommand(host, said, info?.commands.orEmpty())
+        } else {
+            null
+        }
+        if (typed != null && desk != null) {
+            working = true
+            val clear = { if (draft.trim() == said) draft = "" }
+            desk.run(typed.command.name, before = clear) {
+                core.runCommand(host, typed.command, CommandOn.Input(id, typed.text))
+            }.invokeOnCompletion { working = false }
+            return@send
+        }
+        // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
+        val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
+        if (ask != null && deny != null && draft.isNotBlank()) {
+            feed.answer(handle, ask.id, deny.id, draft.trim())
+        } else {
+            feed.send(handle, draft.trim(), images.toList())
+            images.clear()
+        }
+        draft = ""
+        stick = true
+        scope.launch {
+            if (list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
+        }
+    }) }
+    Page(
+        head = {
+            Column {
+                if (find?.open == true) {
+                    key(handle, find.turn == 0) {
+                        FindBar(
+                            find,
+                            handle,
+                            look,
+                            from = {
+                                val top = list.layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > 0 }?.key
+                                val at = entries.indexOfFirst { it.key == top }.coerceAtLeast(0)
+                                entries.drop(at).firstNotNullOfOrNull { it.item(open) } ?: ""
+                            },
+                            onEnd = { feed.finds.value = null },
+                        )
+                    }
+                } else {
+                    head?.invoke()
+                }
+                when (val now = phase) {
+                    is TermPhase.Connecting -> if (!asleep) Strip(null, stringResource(R.string.term_connecting), spin = true)
+                    is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
+                    // 读不出这次运行的、外部的对话：写原因
+                    is TermPhase.Lost -> Strip(
+                        R.drawable.ic_cloud_off,
+                        now.reason.takeIf { (run || outside != null) && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
+                    )
+                    is TermPhase.Live -> {}
+                }
+                if (live && !still && info?.unseen == true) {
+                    UnseenBar(onSwap = if (info?.swap == true) ({ swapping = true }) else null, onTerminal = onTerminal)
+                }
+            }
+        },
+        foot = if (!dock) null else ({
+            Column(Modifier.fillMaxWidth().then(calm.watch)) {
+                error?.let {
+                    Strip(
+                        R.drawable.ic_triangle_alert,
+                        it.text,
+                        action = if (it.swap) stringResource(R.string.swap_provider) else null,
+                        side = 0.dp,
+                        onAction = { swapping = true },
+                    )
+                }
+                val now = info
+                if (ask != null && now != null) {
+                    // 换了一件：确认框、点开的都不留给它
+                    key(ask.id) { AskDock(ask, live, draft, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false)) { draft = "" } }
+                }
+                val menu = typing?.menu?.collectAsState()?.value
+                if (menu != null && live) {
+                    BackHandler { typing.dismiss() }
+                    TokenMenuView(menu, Modifier.weight(1f, fill = false).padding(bottom = 8.dp)) { item ->
+                        typing.take(menu, item, draft)?.let { draft = it }
+                    }
+                }
+                Composer(
+                    info = info,
+                    ask = ask,
+                    enabled = live,
+                    field = typing?.value(draft) ?: TextFieldValue(draft),
+                    onField = {
+                        typing?.set(it)
+                        draft = it.text
                     },
-                    onEnd = { feed.finds.value = null },
+                    images = images,
+                    busy = working,
+                    // 等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝：有候选的先让给候选
+                    set = if (live && ask == null && now != null && !(menu != null && headerHidden())) ({ SetRow(now, tool) { sheet = it } }) else null,
+                    onSend = send,
+                    onStop = { calm.take { handle.stop() } },
                 )
             }
-        }
-        when (phase) {
-            is TermPhase.Connecting -> if (!asleep) Strip(null, stringResource(R.string.term_connecting), spin = true)
-            is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
-            // 读不出这次运行的、外部的对话：写原因
-            is TermPhase.Lost -> Strip(
-                R.drawable.ic_cloud_off,
-                (phase as TermPhase.Lost).reason.takeIf { (run || outside != null) && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
-            )
-            is TermPhase.Live -> {}
-        }
-        if (live && !still && info?.unseen == true) {
-            UnseenBar(onSwap = if (info?.swap == true) ({ swapping = true }) else null, onTerminal = onTerminal)
-        }
+        }),
+    ) { pad ->
         // 横屏时内容限宽居中，滑动仍是整个宽度
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-            val side = sideOf(maxWidth)
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val side = sideOf(maxWidth) + 22.dp
             val density = LocalDensity.current
             val spec = LocalBringIntoViewSpec.current
-            val center = remember(density) { FindCenter(with(density) { 48.dp.toPx() }) }
+            val (above, below) = pad.calculateTopPadding() to pad.calculateBottomPadding()
+            val center = remember(density, above, below) { with(density) { FindCenter(48.dp.toPx(), above.toPx(), below.toPx()) } }
+            val across = remember(density) { with(density) { FindCenter(48.dp.toPx()) } }
             CompositionLocalProvider(
                 LocalFinding provides finding,
                 LocalBringIntoViewSpec provides if (finding == null) spec else center,
@@ -631,7 +737,7 @@ fun ChatBody(
             ) { LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 22.dp + side, end = 22.dp + side, top = 8.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = side, end = side, top = above, bottom = below),
             ) {
                 // 打开时只取最近的部分：滑到顶上点了再取一页
                 val older = info
@@ -640,17 +746,12 @@ fun ChatBody(
                 }
                 items(entries, key = { it.key }, contentType = { it.type }) { entry ->
                     val mark = LocalFinding.current?.mark(entry.item(emptyMap()), (entry as? BlockEntry)?.skip ?: 0)
-                    CompositionLocalProvider(LocalFindMark provides mark) {
-                        when (entry) {
-                            is RowEntry -> ChatRowView(entry.row, open, says)
-                            is PlanHeadEntry -> PlanHead(if (says.commands) ({ said = Said(entry.item, handle.said(entry.item)) }) else null)
-                            is BlockEntry -> if (entry.card) {
-                                PlanBlock(entry)
-                            } else {
-                                SelectableBlock(
-                                    entry.block,
-                                    Modifier.padding(top = if (entry.first) 6.dp else 8.dp, bottom = if (entry.last) 6.dp else 0.dp),
-                                )
+                    CompositionLocalProvider(LocalFindMark provides mark, LocalBringIntoViewSpec provides if (finding == null) spec else across) {
+                        Column(Modifier.padding(top = entry.top.dp)) {
+                            when (entry) {
+                                is RowEntry -> ChatRowView(entry.row, open, says)
+                                is PlanHeadEntry -> PlanHead(if (says.commands) ({ said = Said(entry.item, handle.said(entry.item)) }) else null)
+                                is BlockEntry -> if (entry.card) PlanBlock(entry) else SelectableBlock(entry.block)
                             }
                         }
                     }
@@ -667,83 +768,11 @@ fun ChatBody(
                 )
             }
         }
-        error?.let {
-            Strip(
-                R.drawable.ic_triangle_alert,
-                it.text,
-                action = if (it.swap) stringResource(R.string.swap_provider) else null,
-                onAction = { swapping = true },
-            )
-        }
-        // 光标在查找栏里、输入法弹着：输入框收起，留给对话
-        if (still || find?.typing == true && WindowInsets.isImeVisible) return@Column
-        // 横屏时和对话一样限宽居中
-        Column(Modifier.wide().then(calm.watch)) {
-            if (ask != null && info != null) {
-                // 换了一件：确认框、点开的都不留给它
-                key(ask.id) { AskDock(ask, info!!.agent, live, draft, feed, handle, calm, onTerminal) { draft = "" } }
-            }
-            // 等确认时收起：输入框这时用来写拒绝的说明
-            val now = info
-            val menu = typing?.menu?.collectAsState()?.value
-            // 横屏打字时只剩一条缝：有候选的先让给候选
-            if (live && ask == null && now != null && !(menu != null && headerHidden())) {
-                SetRow(now, tool, onModel = { sheet = ChatSheet.MODEL }, onMode = { sheet = ChatSheet.MODE })
-            }
-            if (menu != null && live) {
-                BackHandler { typing.dismiss() }
-                TokenMenuView(menu, Modifier.weight(1f, fill = false).padding(start = 12.dp, end = 12.dp, top = 4.dp)) { item ->
-                    typing.take(menu, item, draft)?.let { draft = it }
-                }
-            }
-            Composer(
-                info = info,
-                ask = ask,
-                enabled = live,
-                field = typing?.value(draft) ?: TextFieldValue(draft),
-                onField = {
-                    typing?.set(it)
-                    draft = it.text
-                },
-                images = images,
-                busy = working,
-                onSend = { calm.take(send@{
-                    val said = draft.trim()
-                    // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
-                    val typed = if (ask == null && desk != null && said.startsWith("/")) {
-                        core.typedCommand(host, said, info?.commands.orEmpty())
-                    } else {
-                        null
-                    }
-                    if (typed != null && desk != null) {
-                        working = true
-                        val clear = { if (draft.trim() == said) draft = "" }
-                        desk.run(typed.command.name, before = clear) {
-                            core.runCommand(host, typed.command, CommandOn.Input(id, typed.text))
-                        }.invokeOnCompletion { working = false }
-                        return@send
-                    }
-                    // 让人选一样的卡片（登录、打开链接）：输入框照常发消息，不当拒绝的原因
-                    val deny = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }?.deny
-                    if (ask != null && deny != null && draft.isNotBlank()) {
-                        feed.answer(handle, ask.id, deny.id, draft.trim())
-                    } else {
-                        feed.send(handle, draft.trim(), images.toList())
-                        images.clear()
-                    }
-                    draft = ""
-                    stick = true
-                    scope.launch {
-                        if (list.layoutInfo.totalItemsCount > 0) list.scrollToItem(list.layoutInfo.totalItemsCount - 1)
-                    }
-                }) },
-                onStop = { calm.take { handle.stop() } },
-            )
-        }
     }
     when (sheet) {
         ChatSheet.MODEL -> ModelSettings(handle, info) { sheet = null }
         ChatSheet.MODE -> ModeSettings(handle, info) { sheet = null }
+        ChatSheet.CONTEXT -> ContextSheet(info, onCompact = { feed.send(handle, "/compact", emptyList()) }) { sheet = null }
         null -> {}
     }
     said?.let { MessageSheet(core, host, session, it) { said = null } }
@@ -751,17 +780,25 @@ fun ChatBody(
 
 // ---------- 模型、思考深度、速度、模式（同电脑版对话输入框旁的） ----------
 
-/** 输入框上方：左边模型和思考深度，右边模式（程序能切两种以上时）。点了换。 */
+/** 输入框里、打字的那一行上面：模型和思考深度，模式（程序能切两种以上时），最右边是上下文用了多少。点了换、点开看。 */
 @Composable
-private fun SetRow(info: ChatInfo, tool: Tool?, onModel: () -> Unit, onMode: () -> Unit) {
+private fun SetRow(info: ChatInfo, tool: Tool?, onOpen: (ChatSheet) -> Unit) {
     val effort = if (info.effort.isEmpty()) "" else effortName(info.effort)
     val model = listOf(info.model, effort, info.tier).filter { it.isNotEmpty() }.joinToString(" · ")
-    BoxWithConstraints(Modifier.fillMaxWidth().background(kuai.bg).padding(start = 20.dp, end = 20.dp, top = 6.dp)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 4.dp, end = 5.dp, bottom = 4.dp)) {
         val wide = maxWidth
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
-            SetChip(tool?.let { toolIcon(it) }, model, Modifier.weight(1f, fill = false).padding(end = 8.dp), onModel)
-            info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, Modifier.widthIn(max = wide * 0.5f), onMode) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
+                SetChip(tool?.let { toolIcon(it) }, model, Modifier.weight(1f, fill = false)) { onOpen(ChatSheet.MODEL) }
+                info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, Modifier.widthIn(max = wide * 0.45f)) { onOpen(ChatSheet.MODE) } }
+            }
+            contextUsed(info)?.let { used ->
+                Box(
+                    Modifier.tap(stringResource(R.string.context_used, used)) { onOpen(ChatSheet.CONTEXT) }.size(36.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Ring(used) }
+            }
         }
     }
 }
@@ -770,18 +807,56 @@ private fun SetRow(info: ChatInfo, tool: Tool?, onModel: () -> Unit, onMode: () 
 private fun SetChip(@DrawableRes icon: Int?, text: String, modifier: Modifier, onClick: () -> Unit) {
     val p = kuai
     Row(
-        modifier
-            .tap(onClick = onClick)
-            .heightIn(min = 36.dp)
-            .background(well, CircleShape)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+        modifier.tap(onClick = onClick).heightIn(min = 36.dp).padding(horizontal = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (icon != null) Ico(icon, p.mute, size = 15.dp)
+        if (icon != null) Ico(icon, p.mute, size = 14.dp)
         Text(text, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Ico(R.drawable.ic_chevron_down, p.dim, size = 14.dp)
     }
+}
+
+/** 上下文用了百分之几；程序没报的是空的。 */
+private fun contextUsed(info: ChatInfo): Int? =
+    if (info.contextMax == 0uL) null else (info.contextUsed.toDouble() * 100 / info.contextMax.toDouble()).roundToInt().coerceIn(0, 100)
+
+/** 上下文用了多少，压缩对话（程序有这个命令时）。 */
+@Composable
+private fun ContextSheet(info: ChatInfo?, onCompact: () -> Unit, onDismiss: () -> Unit) {
+    val p = kuai
+    val used = info?.let(::contextUsed) ?: return
+    Sheet(onDismiss, stringResource(R.string.context)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            UsedBar(used, usedColor(used, p.fg.copy(alpha = 0.74f)), Modifier.weight(1f))
+            Text("$used%", color = usedColor(used, p.fg), fontSize = 15.sp, lineHeight = 22.sp)
+        }
+        Text(
+            tokens(info.contextUsed) + " / " + tokens(info.contextMax),
+            color = p.mute,
+            fontSize = 14.5.sp,
+            lineHeight = 22.sp,
+            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 6.dp, bottom = 4.dp),
+        )
+        if (info.commands.any { it.name == "compact" && !it.skill }) {
+            Btns {
+                Btn(stringResource(R.string.compact), Modifier.weight(1f), enabled = !info.busy) {
+                    onDismiss()
+                    onCompact()
+                }
+            }
+        }
+    }
+}
+
+/** 多少 token（同电脑版 `tokens_label`）。 */
+private fun tokens(n: ULong): String = when {
+    n < 1000uL -> n.toString()
+    n < 1_000_000uL -> "${(n + 500uL) / 1000uL}k"
+    else -> String.format(Locale.ROOT, "%.1fM", n.toDouble() / 1_000_000)
 }
 
 /** 正在干活时换：写明下一次请求起生效。 */
@@ -790,21 +865,11 @@ private fun BusyHint(info: ChatInfo?) {
     if (info?.busy != true) return
     Text(
         stringResource(R.string.busy_hint),
-        color = kuai.wait,
+        color = kuai.mute,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         modifier = Modifier.padding(start = EDGE, end = EDGE, bottom = 8.dp),
     )
-}
-
-/** 一排可选的（思考深度、速度）：`items` 是（编号，名字）。 */
-@Composable
-private fun ChoiceChips(items: List<Pair<String, String>>, current: String, onPick: (String) -> Unit) {
-    FlowRow(
-        Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) { items.forEach { (id, label) -> Tag(label, id == current) { onPick(id) } } }
 }
 
 /** 模型（点了关上）、思考深度、速度（点了留着，接着选）。 */
@@ -823,11 +888,11 @@ private fun ModelSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> 
         }
         if (settings.efforts.isNotEmpty()) {
             SectionLabel(stringResource(R.string.effort), first = true)
-            ChoiceChips(settings.efforts.map { it to effortName(it) }, settings.effort) { handle.set(ChatChange.Effort(it)) }
+            Levels(settings.efforts.map { it to effortName(it) }, settings.effort) { handle.set(ChatChange.Effort(it)) }
         }
         if (settings.tiers.isNotEmpty()) {
             SectionLabel(stringResource(R.string.speed), first = true)
-            ChoiceChips(settings.tiers.map { it.id to it.name }, settings.tier) { handle.set(ChatChange.Tier(it)) }
+            Levels(settings.tiers.map { it.id to it.name }, settings.tier) { handle.set(ChatChange.Tier(it)) }
         }
     }
 }
@@ -852,7 +917,7 @@ private fun ModeSettings(handle: ChatHandle, info: ChatInfo?, onDismiss: () -> U
 @Composable
 private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
     val p = kuai
-    Box(Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
         Row(
             Modifier
                 .heightIn(min = 36.dp)
@@ -874,71 +939,72 @@ private fun OlderButton(loading: Boolean, onClick: () -> Unit) {
 private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: Says) {
     val p = kuai
     when (row) {
-        is ChatRow.User -> Bubble(
-            row.text,
-            row.images,
-            Modifier.padding(top = 18.dp, bottom = 10.dp),
-            note = if (row.undelivered) stringResource(R.string.not_delivered) else null,
-            bad = true,
-        ) { says.show(Said(row.key, row.text)) }
-        is ChatRow.Pending -> Bubble(row.text, emptyList(), Modifier.padding(top = 18.dp, bottom = 10.dp).alpha(0.55f))
+        is ChatRow.User -> Bubble(row.text, row.images, undelivered = row.undelivered) { says.show(Said(row.key, row.text)) }
+        is ChatRow.Pending -> Bubble(row.text, emptyList(), Modifier.alpha(0.55f))
         // 新建对话的第一句：照发出去的画，最下面一行写着在启动、没起来
-        is ChatRow.Queued -> if (row.first) {
-            Bubble(row.text, emptyList(), Modifier.padding(top = 18.dp, bottom = 10.dp))
-        } else {
-            Bubble(row.text, emptyList(), Modifier.padding(top = 10.dp), dashed = true, note = stringResource(R.string.queued))
-        }
+        is ChatRow.Queued -> Bubble(row.text, emptyList(), waits = !row.first)
         is ChatRow.Fold -> {
             val expanded = open[row.key] == true
+            val steps = row.steps.size
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 34.dp)
+                    .heightIn(min = 32.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(enabled = row.steps.isNotEmpty()) { open[row.key] = !expanded }
-                    .padding(vertical = 6.dp),
+                    .clickable(enabled = steps > 0) { open[row.key] = !expanded },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(row.label, color = if (row.failed) p.bad else p.mute, fontSize = 14.5.sp, lineHeight = 22.sp)
-                if (row.steps.isNotEmpty()) {
+                Text(row.label, color = if (row.failed) p.bad else p.mute, fontSize = 14.5.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f, fill = false))
+                if (steps > 0) {
+                    Text(pluralStringResource(R.plurals.steps_count, steps, steps), color = p.dim, fontSize = 14.5.sp, lineHeight = 22.sp, maxLines = 1)
                     Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
                 }
             }
-            if (expanded) {
-                Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    row.steps.forEach { StepItem(it, open) }
-                }
-            }
+            if (expanded) Steps(row.steps, open)
         }
         is ChatRow.Step -> StepItem(row.step, open)
         is ChatRow.Run -> {
             val expanded = open[row.key] == true
             LineRow(row.line, expandable = true, expanded = expanded) { open[row.key] = !expanded }
-            if (expanded) {
-                Column(Modifier.padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    row.steps.forEach { StepItem(it, open) }
-                }
-            }
+            if (expanded) Steps(row.steps, open)
         }
         is ChatRow.Shots -> ShotStrip(row.images)
-        is ChatRow.Answer -> Markdown(row.md, modifier = Modifier.padding(vertical = 6.dp))
-        is ChatRow.Plan -> Card(Modifier.padding(vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Ico(R.drawable.ic_list_todo, p.mute, size = 17.dp)
-                Text(stringResource(R.string.plan), color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Spacer(Modifier.height(8.dp))
-            Markdown(row.md, size = 15.5.sp)
+        is ChatRow.Answer -> Markdown(row.md)
+        is ChatRow.Plan -> Face(radius = 26.dp) {
+            Text(
+                stringResource(R.string.plan),
+                color = p.fg,
+                fontSize = 16.5.sp,
+                lineHeight = 25.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 8.dp),
+            )
+            Markdown(row.md, size = 15.5.sp, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 18.dp))
         }
-        is ChatRow.Copy -> Row(verticalAlignment = Alignment.CenterVertically) {
+        // 图标对齐上面的字
+        is ChatRow.Copy -> Row(Modifier.offset(x = (-10).dp), verticalAlignment = Alignment.CenterVertically) {
             CopyButton(row.text)
             if (says.commands) SaidButton { says.show(Said(row.item, row.text, copies = false)) }
         }
-        is ChatRow.Changes -> ChangesCard(row, open)
-        is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.wait else p.mute, if (row.warn) R.drawable.ic_triangle_alert else R.drawable.ic_info)
+        is ChatRow.Changes -> ChangesList(row, open)
+        is ChatRow.Notice -> NoteLine(row.text, if (row.warn) p.wait else p.mute, warn = row.warn)
         is ChatRow.Error -> ErrorLine(row)
-        is ChatRow.Limit -> LimitLine(row)
+        is ChatRow.Limit -> {
+            val resets = row.resets
+            NoteLine(if (resets != null) stringResource(R.string.limit_resets, row.head, clock(resets)) else row.head, p.bad, warn = true)
+        }
+    }
+}
+
+/** 点开的过程：和外面的行一样靠左，中间说的话上面空开。 */
+@Composable
+private fun Steps(steps: List<StepView>, open: MutableMap<String, Boolean>) {
+    Column(Modifier.fillMaxWidth()) {
+        steps.forEachIndexed { at, step ->
+            val after = at > 0 && steps[at - 1] is StepView.Say
+            Column(Modifier.padding(top = if (step is StepView.Line && !after) 0.dp else 8.dp)) { StepItem(step, open) }
+        }
     }
 }
 
@@ -951,15 +1017,14 @@ private fun SaidButton(onClick: () -> Unit) {
     RoundButton(R.drawable.ic_ellipsis, stringResource(R.string.more), kind = Round.BARE, size = 40.dp, iconSize = 17.dp, onClick = onClick)
 }
 
-/** 用户的话：靠右的气泡，长按出菜单，附的图排在上面。排着队的是虚线框。`note`：写在下面的（「排队中」「未送达」），`bad` 用红字。 */
+/** 用户的话：靠右的气泡，长按出菜单，附的图排在上面。`waits`：排着队的，只描边、下面写着「排队中」。 */
 @Composable
 private fun Bubble(
     text: String,
     images: List<ImageRef>,
-    modifier: Modifier,
-    dashed: Boolean = false,
-    note: String? = null,
-    bad: Boolean = false,
+    modifier: Modifier = Modifier,
+    waits: Boolean = false,
+    undelivered: Boolean = false,
     onLong: (() -> Unit)? = null,
 ) {
     val p = kuai
@@ -967,76 +1032,63 @@ private fun Bubble(
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
         Column(Modifier.maxWidthFraction(0.84f), horizontalAlignment = Alignment.End) {
             val shape = RoundedCornerShape(23.dp, 23.dp, 6.dp, 23.dp)
-            val line = p.line
             val touch = remember { MutableInteractionSource() }
             if (images.isNotEmpty()) ShotRow(images, Modifier.padding(bottom = if (text.isEmpty()) 0.dp else 6.dp), end = true)
             if (text.isNotEmpty() || images.isEmpty()) Column(
                 Modifier
                     .clip(shape)
                     .then(if (onLong == null) Modifier else Modifier.combinedClickable(touch, indication = null, onLongClick = onLong) {})
-                    .then(
-                        if (dashed) {
-                            Modifier.drawBehind {
-                                drawRoundRect(line, style = Stroke(width = 2.dp.toPx()), cornerRadius = CornerRadius(23.dp.toPx()))
-                            }
-                        } else {
-                            Modifier.background(p.f1)
-                        },
-                    )
+                    .then(if (waits) Modifier.border(1.dp, p.fg.copy(alpha = 0.17f), shape) else Modifier.background(p.f1))
                     .padding(horizontal = 17.dp, vertical = 11.dp),
             ) {
                 if (text.isNotEmpty()) {
                     val shown = marked(remember(text) { AnnotatedString(text) })
                     Text(
                         shown.text,
-                        color = if (dashed) p.mute else p.fg,
+                        color = if (waits) p.mute else p.fg,
                         fontSize = 16.5.sp,
                         lineHeight = 26.sp,
                         onTextLayout = shown.onLayout,
                         modifier = shown.modifier,
                     )
                 }
+                if (waits) Text(stringResource(R.string.queued), color = p.dim, fontSize = 13.sp, lineHeight = 18.sp)
             }
-            if (note != null) {
-                Text(note, color = if (bad) p.bad else p.mute, fontSize = 13.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp, bottom = 4.dp))
+            if (undelivered) {
+                Text(stringResource(R.string.not_delivered), color = p.bad, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(end = 2.dp, top = 4.dp))
             }
         }
     }
 }
 
-/** 计划卡片的头：同 [Card] 的上半截（底色、上圆角），下面接 [PlanBlock]。 */
+/** 计划的头，下面接 [PlanBlock]：合起来是一块圆角的面。 */
 @Composable
 private fun PlanHead(onMore: (() -> Unit)?) {
     val p = kuai
     Row(
         Modifier
-            .padding(top = 6.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
             .background(well)
             .padding(start = 18.dp, end = if (onMore == null) 18.dp else 8.dp, top = if (onMore == null) 16.dp else 8.dp, bottom = if (onMore == null) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Ico(R.drawable.ic_list_todo, p.mute, size = 17.dp)
         Text(stringResource(R.string.plan), color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (onMore != null) SaidButton(onMore)
     }
 }
 
-/** 计划卡片里的一块：接着卡片头的底色，末一块收下圆角。 */
+/** 计划里的一块：接着头的底色，末一块收下圆角。 */
 @Composable
 private fun PlanBlock(entry: BlockEntry) {
-    val p = kuai
     val shape = if (entry.last) RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp) else RectangleShape
     SelectableBlock(
         entry.block,
         Modifier
-            .padding(bottom = if (entry.last) 6.dp else 0.dp)
             .fillMaxWidth()
             .clip(shape)
             .background(well)
-            .padding(start = 18.dp, end = 18.dp, top = if (entry.first) 0.dp else 8.dp, bottom = if (entry.last) 18.dp else 0.dp),
+            .padding(start = 18.dp, end = 18.dp, bottom = if (entry.last) 18.dp else 8.dp),
         size = 15.5.sp,
     )
 }
@@ -1058,35 +1110,9 @@ private fun StepItem(step: StepView, open: MutableMap<String, Boolean>) {
             LineRow(step.line, expandable = detail != null, expanded = expanded, onTarget = fileOpener(step.line)) { open[step.key] = !expanded }
             if (expanded && detail != null) Detail(detail, step.key, open, quiet = step.line.icon == StepIcon.BRAIN)
         }
-        is StepView.Say -> CompositionLocalProvider(LocalFindMark provides LocalFinding.current?.mark(step.key)) {
-            Markdown(step.md, size = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
-        }
-        is StepView.Note -> NoteLine(
-            step.text,
-            if (step.error) p.bad else if (step.warn) p.wait else p.mute,
-            if (step.error) R.drawable.ic_circle_x else R.drawable.ic_info,
-        )
+        is StepView.Say -> CompositionLocalProvider(LocalFindMark provides LocalFinding.current?.mark(step.key)) { Markdown(step.md) }
+        is StepView.Note -> NoteLine(step.text, if (step.error) p.bad else if (step.warn) p.wait else p.mute, warn = step.error || step.warn)
     }
-}
-
-@DrawableRes
-private fun stepIcon(icon: StepIcon): Int = when (icon) {
-    StepIcon.FILE_TEXT -> R.drawable.ic_file_text
-    StepIcon.SEARCH -> R.drawable.ic_search
-    StepIcon.FOLDER_SEARCH -> R.drawable.ic_folder_search
-    StepIcon.GLOBE -> R.drawable.ic_globe
-    StepIcon.WRENCH -> R.drawable.ic_wrench
-    StepIcon.FILE_PLUS -> R.drawable.ic_file_plus
-    StepIcon.FILE_MINUS -> R.drawable.ic_file_minus
-    StepIcon.ARROW_RIGHT_LEFT -> R.drawable.ic_arrow_right_left
-    StepIcon.PENCIL -> R.drawable.ic_pencil
-    StepIcon.TERMINAL -> R.drawable.ic_terminal
-    StepIcon.LIST_TODO -> R.drawable.ic_list_todo
-    StepIcon.BRAIN -> R.drawable.ic_brain
-    StepIcon.BOT -> R.drawable.ic_bot
-    StepIcon.PLUG -> R.drawable.ic_plug
-    StepIcon.SHIELD_ALERT -> R.drawable.ic_shield_alert
-    StepIcon.CIRCLE -> R.drawable.ic_circle
 }
 
 /** 步骤对着的是路径、在会话页中（能打开文件）时：点文件名打开它。 */
@@ -1097,54 +1123,50 @@ private fun fileOpener(line: LineView): (() -> Unit)? {
     return { nav.openText(line.target) }
 }
 
-/** 过程里一步的一行：图标、做的事、对着什么，右边加减的行数、小字、牌子；能点开的带箭头。`onTarget` 不为空时
- * 对着的路径能点（打开文件），点别处照常展开。 */
+/** 过程里一步的一行：做的事、对着什么，右边加减的行数、小字、牌子；能点开的带箭头。`onTarget` 不为空时对着的路径能点
+ * （打开文件），点别处照常展开。 */
 @Composable
 private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTarget: (() -> Unit)? = null, onClick: () -> Unit) {
     val p = kuai
-    val accent = if (line.waiting) p.wait else p.mute
+    val target = if (line.waiting) p.wait else p.fg
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 32.dp)
+            .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(8.dp))
             .clickable(enabled = expandable, onClick = onClick)
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (line.busy) Sticks(18.dp) else Ico(stepIcon(line.icon), accent, size = 16.dp)
-        if (line.verb.isNotEmpty()) Text(line.verb, color = accent, fontSize = 14.5.sp, maxLines = 1)
-        if (onTarget != null) {
-            // 只有文件名那一段能点，右边的空处照常展开
-            Box(Modifier.weight(1f)) {
-                Text(
-                    line.target,
-                    color = if (line.waiting) p.wait else p.fg,
-                    fontSize = if (line.mono) 13.sp else 14.5.sp,
-                    fontFamily = if (line.mono) FontFamily.Monospace else null,
-                    textDecoration = TextDecoration.Underline,
-                    maxLines = 1,
-                    overflow = TextOverflow.StartEllipsis,
-                    modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onTarget),
-                )
-            }
-        } else {
+        if (line.verb.isNotEmpty()) Text(line.verb, color = if (line.waiting) p.wait else p.mute, fontSize = 14.5.sp, lineHeight = 22.sp, maxLines = 1)
+        Box(Modifier.weight(1f)) {
             Text(
                 line.target,
-                color = if (line.waiting) p.wait else p.fg,
+                color = target,
                 fontSize = if (line.mono) 13.sp else 14.5.sp,
+                lineHeight = 22.sp,
                 fontFamily = if (line.mono) FontFamily.Monospace else null,
                 maxLines = 1,
                 overflow = if (line.path) TextOverflow.StartEllipsis else TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                // 只有文件名那一段能点，右边的空处照常展开
+                modifier = if (onTarget != null) Modifier.clip(RoundedCornerShape(4.dp)).clickable(onClick = onTarget).underlined() else Modifier,
             )
         }
-        if (line.added > 0u) Text("+${line.added}", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        if (line.removed > 0u) Text("−${line.removed}", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-        if (line.note.isNotEmpty()) Text(line.note, color = p.dim, fontSize = 13.sp, maxLines = 1)
+        Counts(line.added, line.removed)
+        if (line.note.isNotEmpty()) Text(line.note, color = p.mute, fontSize = 13.sp, maxLines = 1)
         line.chip?.let { Chip(it) }
         if (expandable) Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
+    }
+}
+
+/** 加了、减了几行；没有的不写。 */
+@Composable
+private fun Counts(added: UInt, removed: UInt) {
+    if (added == 0u && removed == 0u) return
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (added > 0u) Text("+$added", color = kuai.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
+        if (removed > 0u) Text("−$removed", color = kuai.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
     }
 }
 
@@ -1163,147 +1185,144 @@ private fun Chip(text: String) {
 @Composable
 private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boolean>, quiet: Boolean) {
     val p = kuai
-    Column(Modifier.fillMaxWidth().padding(start = 24.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        when (detail) {
-            is StepDetail.Output -> {
-                if (detail.command.isNotEmpty()) CodeBox(detail.command)
-                if (detail.output.isNotBlank()) OutputBox(detail.output)
-                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp)
-                if (detail.images.isNotEmpty()) ShotRow(detail.images)
-            }
-            is StepDetail.Markdown -> Markdown(detail.md, color = if (quiet) p.mute else p.fg, size = 15.sp)
-            is StepDetail.Agent -> {
-                if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp)
-                detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
-                if (detail.md.isNotBlank()) Markdown(detail.md, size = 15.sp)
-            }
-            is StepDetail.Diff -> detail.files.forEachIndexed { index, file ->
+    val inner = Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 8.dp)
+    when (detail) {
+        is StepDetail.Output -> Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutputBox(detail.command, detail.output)
+            if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 13.5.sp, lineHeight = 20.sp)
+            if (detail.images.isNotEmpty()) ShotRow(detail.images)
+        }
+        is StepDetail.Markdown -> Markdown(detail.md, color = if (quiet) p.mute else p.fg, size = 15.sp, modifier = inner)
+        is StepDetail.Agent -> Column(inner) {
+            if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
+            detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
+            if (detail.md.isNotBlank()) Markdown(detail.md, size = 15.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        is StepDetail.Diff -> Column(Modifier.padding(start = if (detail.files.size > 1) 14.dp else 0.dp, bottom = 10.dp)) {
+            detail.files.forEachIndexed { index, file ->
                 FileDiff(file, header = detail.files.size > 1, key = "$key/$index", open = open)
             }
-            is StepDetail.Lines -> detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
-            is StepDetail.Todos -> detail.todos.forEach { todo ->
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val (mark, color) = when (todo.state) {
-                        TodoMark.DONE -> "☑" to p.mute
-                        TodoMark.ACTIVE -> "◐" to p.fg
-                        TodoMark.PENDING -> "☐" to p.dim
+        }
+        is StepDetail.Lines -> Column(inner) { detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} } }
+        is StepDetail.Todos -> Column(Modifier.padding(top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            detail.todos.forEach { todo ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(18.dp, with(LocalDensity.current) { 24.sp.toDp() }), contentAlignment = Alignment.Center) {
+                        when (todo.state) {
+                            TodoMark.DONE -> Ico(R.drawable.ic_check, p.mute, size = 18.dp)
+                            TodoMark.ACTIVE -> Sticks(18.dp)
+                            TodoMark.PENDING -> Dot(p.dim, size = 6.dp)
+                        }
                     }
-                    Text(mark, color = color, fontSize = 15.sp)
-                    Text(todo.text, color = color, fontSize = 15.sp, lineHeight = 23.sp)
+                    val color = when (todo.state) {
+                        TodoMark.DONE -> p.mute
+                        TodoMark.ACTIVE -> p.fg
+                        TodoMark.PENDING -> p.dim
+                    }
+                    Text(todo.text, color = color, fontSize = 15.5.sp, lineHeight = 24.sp)
                 }
             }
         }
     }
 }
 
-/** 命令、工具的输出：等宽、淡一点，长行横着滑。 */
+/** 命令和它的输出（工具的输出）合成一块面：命令折行，输出淡一点，长行横着滑。 */
 @Composable
-private fun OutputBox(text: String) {
+private fun OutputBox(command: String, output: String) {
     val p = kuai
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.code)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+    val style = TextStyle(fontSize = 12.5.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
+    if (command.isBlank() && output.isBlank()) return
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.code).padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(text, color = p.mute, fontSize = 12.5.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace, softWrap = false)
+        if (command.isNotBlank()) SelectionContainer { Text(command.trimEnd(), color = p.fg, style = style, modifier = Modifier.padding(horizontal = 14.dp)) }
+        if (output.isNotBlank()) {
+            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp)) {
+                SelectionContainer { Text(output, color = p.mute, style = style, softWrap = false) }
+            }
+        }
     }
 }
 
-/** 一个文件的对比。`header`：上面写文件名、加减了几行，点了才展开。 */
+/** 一个文件的对比。`header`：上面一行是文件名、目录、加减了几行，点了才展开；新建、删除、移动的写在后面。 */
 @Composable
 private fun FileDiff(file: FileView, header: Boolean, key: String, open: MutableMap<String, Boolean>) {
     val p = kuai
     val expanded = !header || open[key] == true
     if (header) {
+        val at = maxOf(file.path.lastIndexOf('/'), file.path.lastIndexOf('\\'))
+        val (dir, name) = file.path.take(at.coerceAtLeast(0)) to file.path.drop(at + 1)
+        val nav = LocalFileNav.current
+        // 删掉的文件没得看；能看的文件名点了打开，别处照常展开对比
+        val opens = nav != null && file.icon != StepIcon.FILE_MINUS
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 32.dp)
+                .heightIn(min = 40.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(enabled = file.lines.isNotEmpty()) { open[key] = !expanded },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Ico(stepIcon(file.icon), p.mute, size = 16.dp)
-            val nav = LocalFileNav.current
-            // 删掉的文件没得看；能看的文件名点了打开，别处照常展开对比
-            if (nav != null && file.icon != StepIcon.FILE_MINUS) {
-                Box(Modifier.weight(1f)) {
-                    Text(
-                        file.path,
-                        color = p.fg,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
-                        textDecoration = TextDecoration.Underline,
-                        maxLines = 1,
-                        overflow = TextOverflow.StartEllipsis,
-                        modifier = Modifier.clip(RoundedCornerShape(4.dp)).clickable { nav.openText(file.path) },
-                    )
-                }
-            } else {
+            // 目录放不下时让给文件名
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    file.path,
+                    name,
                     color = p.fg,
-                    fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontSize = 15.sp,
+                    lineHeight = 22.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.StartEllipsis,
-                    modifier = Modifier.weight(1f),
+                    overflow = TextOverflow.MiddleEllipsis,
+                    modifier = if (opens) Modifier.clip(RoundedCornerShape(4.dp)).clickable { nav.openText(file.path) }.underlined() else Modifier,
                 )
+                Text(dir, color = p.mute, fontSize = 13.sp, lineHeight = 22.sp, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.weight(1f))
             }
-            if (file.added > 0u) Text("+${file.added}", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-            if (file.removed > 0u) Text("−${file.removed}", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+            fileVerb(file.icon)?.let { Text(stringResource(it), color = p.mute, fontSize = 13.sp, maxLines = 1) }
+            Counts(file.added, file.removed)
             if (file.lines.isNotEmpty()) Ico(if (expanded) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right, p.mute, size = 15.dp)
         }
     }
     if (!expanded || file.lines.isEmpty()) return
     val digits = remember(file.lines) { digitsOf(file.lines) }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.code).padding(vertical = 8.dp)) {
-        for (line in file.lines) DiffRow(line, digits, size = 12.sp)
-    }
-    if (file.more > 0u) {
-        Text(stringResource(R.string.more_lines, file.more.toInt()), color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(start = 10.dp))
+    Column(Modifier.padding(bottom = if (header) 8.dp else 0.dp)) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.code).padding(vertical = 8.dp)) {
+            for (line in file.lines) DiffRow(line, digits, size = 12.sp)
+        }
+        if (file.more > 0u) {
+            Text(stringResource(R.string.more_lines, file.more.toInt()), color = p.mute, fontSize = 13.sp, lineHeight = 20.sp, modifier = Modifier.padding(start = 14.dp, top = 4.dp))
+        }
     }
 }
 
-/** 这一轮改了的文件：一张卡片，点开列出各个文件和对比。 */
+/** 不是修改的写出来：新建、删除、移动。 */
+private fun fileVerb(icon: StepIcon): Int? = when (icon) {
+    StepIcon.FILE_PLUS -> R.string.file_added
+    StepIcon.FILE_MINUS -> R.string.file_deleted
+    StepIcon.ARROW_RIGHT_LEFT -> R.string.file_moved
+    else -> null
+}
+
+/** 一轮改了很多文件时先列几个 */
+private const val CHANGES_FIRST = 8
+
+/** 这一轮改了的文件：一共几个、加减几行，下面一个文件一行，点开看对比。 */
 @Composable
-private fun ChangesCard(row: ChatRow.Changes, open: MutableMap<String, Boolean>) {
+private fun ChangesList(row: ChatRow.Changes, open: MutableMap<String, Boolean>) {
     val p = kuai
-    val expanded = open[row.key] == true
-    val added = row.files.sumOf { it.added.toInt() }
-    val removed = row.files.sumOf { it.removed.toInt() }
-    Column(
-        Modifier
-            .padding(vertical = 8.dp)
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(well),
-    ) {
-        Row(
-            Modifier.fillMaxWidth().clickable {
-                open[row.key] = !expanded
-                // 只改了一个文件：顺带展开它
-                if (!expanded && row.files.size == 1) open["${row.key}/0"] = true
-            }.heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+    val files = row.files
+    val shown = if (files.size <= CHANGES_FIRST + 1 || open[row.key] == true) files else files.take(CHANGES_FIRST)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Ico(R.drawable.ic_file_diff, p.mute, size = 17.dp)
-            Text(pluralStringResource(R.plurals.files_count, row.files.size, row.files.size), color = p.fg, fontSize = 15.sp)
-            if (added > 0) Text("+$added", color = p.ga, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-            if (removed > 0) Text("−$removed", color = p.gd, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
-            Spacer(Modifier.weight(1f))
-            Ico(if (expanded) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down, p.dim, size = 16.dp)
+            Text(pluralStringResource(R.plurals.files_count, files.size, files.size), color = p.fg, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Counts(files.sumOf { it.added }, files.sumOf { it.removed })
         }
-        if (expanded) {
-            Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                row.files.forEachIndexed { index, file ->
-                    FileDiff(file, header = true, key = "${row.key}/$index", open = open)
-                }
+        shown.forEachIndexed { index, file -> FileDiff(file, header = true, key = "${row.key}/$index", open = open) }
+        if (shown.size < files.size) {
+            val rest = files.size - shown.size
+            Box(Modifier.offset(x = (-10).dp)) {
+                TextLink(pluralStringResource(R.plurals.files_rest, rest, rest), p.mute) { open[row.key] = true }
             }
         }
     }
@@ -1337,52 +1356,32 @@ internal fun CopyButton(text: String) {
     }
 }
 
+/** 一句提示；`warn`：要人看的、出错的，前面一个三角。 */
 @Composable
-private fun NoteLine(text: String, color: Color, @DrawableRes icon: Int) {
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Ico(icon, color, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
+private fun NoteLine(text: String, color: Color, warn: Boolean) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        if (warn) LeadIcon(R.drawable.ic_triangle_alert, color)
         Text(text, color = color, fontSize = 14.5.sp, lineHeight = 22.sp)
     }
+}
+
+/** 对着第一行字的图标。 */
+@Composable
+private fun LeadIcon(@DrawableRes icon: Int, color: Color) {
+    Box(Modifier.height(with(LocalDensity.current) { 22.sp.toDp() }), contentAlignment = Alignment.Center) { Ico(icon, color, size = 16.dp) }
 }
 
 /** 出错：先写原因，原话在下面一行。没归类的照原话。 */
 @Composable
 private fun ErrorLine(row: ChatRow.Error) {
     val p = kuai
-    if (row.title.isEmpty()) {
-        NoteLine(row.text, p.bad, R.drawable.ic_circle_x)
-        return
-    }
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Ico(R.drawable.ic_circle_x, p.bad, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(row.title.ifEmpty { row.text }, color = p.bad, fontSize = 15.5.sp, lineHeight = 24.sp)
-            if (row.title.isNotEmpty()) Text(row.text, color = p.mute, fontSize = 14.5.sp, lineHeight = 21.sp)
+    if (row.title.isEmpty()) return NoteLine(row.text, p.bad, warn = true)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        LeadIcon(R.drawable.ic_triangle_alert, p.bad)
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(row.title, color = p.bad, fontSize = 15.sp, lineHeight = 22.sp)
+            Text(row.text, color = p.mute, fontSize = 14.sp, lineHeight = 21.sp)
         }
-    }
-}
-
-/** 用量到上限：哪一项，什么时候重置。 */
-@Composable
-private fun LimitLine(row: ChatRow.Limit) {
-    val p = kuai
-    val resets = row.resets
-    val text = if (resets != null) stringResource(R.string.limit_resets, row.head, clock(resets)) else row.head
-    Row(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Ico(R.drawable.ic_clock, p.wait, size = 15.dp, modifier = Modifier.offset(y = 2.dp))
-        Text(text, color = p.wait, fontSize = 14.5.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f, fill = false))
     }
 }
 
@@ -1396,12 +1395,6 @@ private fun clock(at: ULong): String {
     }
 }
 
-@Composable
-private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val p = kuai
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).background(well).padding(18.dp)) { content() }
-}
-
 /** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。没起来的、在运行环境
  * 里启动的另有按钮（[StartLine]）。 */
 @Composable
@@ -1411,7 +1404,7 @@ private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (()
     val proxy = activity.kind == ActivityKind.PROXY
     val waiting = activity.kind in setOf(ActivityKind.WAITING, ActivityKind.ANSWER, ActivityKind.PLAN, ActivityKind.ALERT)
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 34.dp).padding(top = 6.dp),
+        Modifier.fillMaxWidth().padding(top = 16.dp).heightIn(min = 34.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1444,10 +1437,10 @@ private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (()
 private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() -> Unit)?) {
     val p = kuai
     val failed = activity.kind == ActivityKind.FAIL
-    Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // 对着第一行字
         Box(Modifier.height(with(LocalDensity.current) { 24.sp.toDp() }), contentAlignment = Alignment.Center) {
-            if (failed) Ico(R.drawable.ic_circle_x, p.bad, size = 16.dp) else Sticks(18.dp)
+            if (failed) Ico(R.drawable.ic_triangle_alert, p.bad, size = 16.dp) else Sticks(18.dp)
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(activity.text, color = if (failed) p.bad else p.mute, fontSize = 15.sp, lineHeight = 24.sp)
@@ -1466,17 +1459,17 @@ private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() ->
 
 // ---------- 要回答的 ----------
 
-/** 输入框上方的确认卡：批准一次工具调用、批准计划、回答提问。 */
+/** 输入框上面单独的一张卡片：批准一次工具调用、批准计划、回答提问。高了里面滚。 */
 @Composable
 private fun AskDock(
     ask: AskView,
-    agent: String,
     enabled: Boolean,
     draft: String,
     feed: ChatFeed,
     handle: ChatHandle,
     calm: Calm,
     onTerminal: (() -> Unit)?,
+    modifier: Modifier,
     onAnswered: () -> Unit,
 ) {
     val p = kuai
@@ -1485,34 +1478,37 @@ private fun AskDock(
     val fileOpen = remember(ask.id) { mutableStateMapOf<String, Boolean>() }
     val answer = { choice: ChoiceView -> calm.take { feed.answer(handle, ask.id, choice.id, "") } }
     Column(
-        Modifier
-            .zIndex(1f)
-            .padding(start = 14.dp, end = 14.dp, top = 4.dp)
+        modifier
+            .padding(bottom = 10.dp)
             .fillMaxWidth()
-            .heightIn(max = 388.dp)
+            .heightIn(max = 460.dp)
             .glass(RoundedCornerShape(30.dp))
-            .verticalScroll(rememberScrollState())
-            .padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(top = 18.dp, bottom = 14.dp),
     ) {
+        // 内容高了自己滚，按钮一直看得见
+        val body: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { content ->
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = content,
+            )
+        }
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
-                if (ask.own) {
+                body {
                     // 人自己打开的面板：不是程序在等
-                    AskHead(kind.title, waits = false)
-                } else {
-                    AskHead(kind.title, stringResource(R.string.agent_waiting, agent))
-                }
-                if (kind.what.isNotEmpty()) if (kind.shell) CommandBox(kind.what) else CodeBox(kind.what)
-                kind.files.forEachIndexed { index, file ->
-                    FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
-                }
-                if (kind.detail.isNotEmpty()) Text(kind.detail, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
-                if (kind.options.isNotEmpty()) {
-                    if (kind.row) LevelRow(kind.options, enabled, answer) else kind.options.forEach { PickRow(it, enabled) { answer(it) } }
+                    AskHead(kind.title, waits = !ask.own)
+                    if (kind.what.isNotEmpty()) if (kind.shell) Command(kind.what) else CodeBox(kind.what)
+                    kind.files.forEachIndexed { index, file ->
+                        FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
+                    }
+                    if (kind.detail.isNotEmpty()) Text(kind.detail, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
+                    if (kind.options.isNotEmpty()) {
+                        if (kind.row) LevelRow(kind.options, enabled, answer) else Column { kind.options.forEach { PickRow(it, enabled) { answer(it) } } }
+                    }
                 }
                 if (kind.terminal) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AskButtons {
                         kind.deny?.let { Btn(it.label, Modifier.weight(1f), enabled = enabled) { answer(it) } }
                         if (onTerminal != null) {
                             Btn(stringResource(R.string.switch_to_terminal), Modifier.weight(1f), Kind.MAIN, onClick = onTerminal)
@@ -1523,31 +1519,37 @@ private fun AskDock(
                 }
             }
             is AskViewKind.Plan -> {
-                AskHead(stringResource(R.string.plan_title))
-                Markdown(kind.md, size = 15.5.sp)
+                body {
+                    AskHead(stringResource(R.string.plan_title))
+                    Markdown(kind.md, size = 15.5.sp)
+                }
                 Choices(kind.allow, kind.deny, kind.others, enabled, answer)
             }
             is AskViewKind.Question -> {
-                AskHead(kind.title)
-                kind.questions.forEachIndexed { q, question ->
-                    if (question.header.isNotEmpty()) Text(question.header, color = p.mute, fontSize = 13.5.sp)
-                    Text(question.text, color = p.fg, fontSize = 16.sp, lineHeight = 24.sp)
-                    val picked = picks[q].orEmpty()
-                    val pick = { label: String? ->
-                        picks[q] = when {
-                            !question.multi -> listOf(label)
-                            label in picked -> picked - label
-                            else -> picked + label
+                body {
+                    kind.questions.forEachIndexed { q, question ->
+                        val multi = if (question.multi) stringResource(R.string.many) else ""
+                        val picked = picks[q].orEmpty()
+                        val pick = { label: String? ->
+                            picks[q] = when {
+                                !question.multi -> listOf(label)
+                                label in picked -> picked - label
+                                else -> picked + label
+                            }
+                        }
+                        Column(Modifier.padding(top = if (q == 0) 0.dp else 10.dp)) {
+                            AskHead(question.text, listOf(question.header, multi).filter { it.isNotEmpty() }.joinToString(" · "), waits = q == 0)
+                            Spacer(Modifier.height(4.dp))
+                            question.options.forEach { option ->
+                                OptionRow(option.label, option.detail, option.label in picked, question.multi) { pick(option.label) }
+                            }
+                            if (question.other && question.options.isNotEmpty()) {
+                                OptionRow(stringResource(R.string.other_answer), stringResource(R.string.other_hint), null in picked, question.multi) { pick(null) }
+                            }
                         }
                     }
-                    question.options.forEach { option ->
-                        OptionRow(option.label, option.detail, option.label in picked, question.multi) { pick(option.label) }
-                    }
-                    if (question.other && question.options.isNotEmpty()) {
-                        OptionRow(stringResource(R.string.other_answer), stringResource(R.string.other_hint), null in picked, question.multi) { pick(null) }
-                    }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AskButtons {
                     Btn(stringResource(R.string.skip), Modifier.weight(1f), enabled = enabled) {
                         calm.take { feed.answer(handle, ask.id, kind.questions.map { emptyList() }, "") }
                     }
@@ -1574,39 +1576,39 @@ private fun AskDock(
     }
 }
 
-/** 确认卡的头：在等人的前面一个琥珀的点，标题，右边「X 正在等待」。 */
+/** 卡片底下的一排按钮。 */
 @Composable
-private fun AskHead(title: String, note: String? = null, waits: Boolean = true) {
+private fun AskButtons(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), content = content)
+}
+
+/** 卡片的头：程序在等的前面一个琥珀的点，标题，后面跟着淡的 `note`。 */
+@Composable
+private fun AskHead(title: String, note: String = "", waits: Boolean = true) {
     val p = kuai
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (waits) Dot(p.wait)
-        Text(title, color = p.fg, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        if (note != null) Text(note, color = p.mute, fontSize = 13.5.sp, maxLines = 1)
+    val text = remember(title, note, p) {
+        buildAnnotatedString {
+            append(title)
+            if (note.isNotEmpty()) withStyle(SpanStyle(color = p.mute, fontSize = 13.5.sp, fontWeight = FontWeight.Normal)) { append("\u2003$note") }
+        }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (waits) Box(Modifier.height(with(LocalDensity.current) { 25.sp.toDp() }), contentAlignment = Alignment.Center) { Dot(p.wait) }
+        Text(text, color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
     }
 }
 
-/** 要运行的命令：代码的底色，前面一个淡的 `$`，长的折行。 */
+/** 要运行的命令：前面一个淡的 `$`，长的折行。 */
 @Composable
-private fun CommandBox(command: String) {
+private fun Command(command: String) {
     val p = kuai
     val text = remember(command, p) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = p.dim)) { append("$ ") }
+            withStyle(SpanStyle(color = p.sb)) { append("$ ") }
             append(command.trimEnd())
         }
     }
-    Text(
-        text,
-        color = p.fg,
-        fontSize = 13.5.sp,
-        lineHeight = 21.sp,
-        fontFamily = FontFamily.Monospace,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.code)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    )
+    SelectionContainer { Text(text, color = p.fg, fontSize = 14.sp, lineHeight = 22.sp, fontFamily = FontFamily.Monospace) }
 }
 
 @Composable
@@ -1615,7 +1617,7 @@ private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceVi
     // 选了以后不再询问的：先确认一次（手机上容易点错）
     var asking by remember { mutableStateOf<ChoiceView?>(null) }
     val pick = { choice: ChoiceView -> if (choice.lasting != null) asking = choice else onPick(choice) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (deny != null || allow != null) AskButtons {
         deny?.let { Btn(it.label, Modifier.weight(1f), enabled = enabled) { pick(it) } }
         allow?.let { Btn(it.label, Modifier.weight(1f), Kind.MAIN, enabled = enabled) { pick(it) } }
     }
@@ -1626,7 +1628,7 @@ private fun Choices(allow: ChoiceView?, deny: ChoiceView?, others: List<ChoiceVi
             fontSize = 15.sp,
             lineHeight = 22.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth().tap(enabled = enabled, shape = RoundedCornerShape(12.dp)) { pick(choice) }.padding(horizontal = 6.dp, vertical = 9.dp),
+            modifier = Modifier.fillMaxWidth().tap(enabled = enabled, shape = RoundedCornerShape(12.dp)) { pick(choice) }.padding(horizontal = 24.dp, vertical = 11.dp),
         )
     }
     asking?.let { choice ->
@@ -1665,7 +1667,7 @@ private fun LevelRow(levels: List<ChoiceView>, enabled: Boolean, onPick: (Choice
     val p = kuai
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.fillMaxWidth().background(p.f1, CircleShape).padding(4.dp),
+            Modifier.fillMaxWidth().background(p.bg.copy(alpha = 0.55f), CircleShape).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             levels.forEach { level ->
@@ -1726,8 +1728,10 @@ private fun Composer(
     field: TextFieldValue,
     onField: (TextFieldValue) -> Unit,
     images: MutableList<Picked>,
-    // 插件的命令正在做：发送那儿转圈
+    // 插件的命令正在做：发送那儿画筷子
     busy: Boolean,
+    // 打字的那一行上面的一排（模型、模式、上下文）：写着字、光标在里面时才有
+    set: (@Composable () -> Unit)?,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -1744,92 +1748,72 @@ private fun Composer(
         }
     }
     val approve = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }
-    val hint = when {
-        approve?.deny != null -> stringResource(R.string.chat_hint_deny)
-        else -> stringResource(R.string.chat_hint)
-    }
     val running = info?.busy == true
+    val hint = stringResource(
+        when {
+            approve?.deny != null -> R.string.chat_hint_deny
+            ask?.kind is AskViewKind.Question -> R.string.chat_hint_answer
+            running -> if (info.steer) R.string.chat_hint_steer else R.string.chat_hint_queue
+            else -> R.string.chat_hint
+        },
+    )
     val empty = draft.isBlank() && images.isEmpty()
-    Column(Modifier.background(p.bg).padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp)) {
-        if (images.isNotEmpty()) {
-            Row(Modifier.padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                images.forEachIndexed { index, image ->
-                    Box {
-                        Image(
-                            image.thumb,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
-                        )
-                        Box(
-                            Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(6.dp, (-6).dp)
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(p.f2)
-                                .clickable { images.removeAt(index) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Ico(R.drawable.ic_x, p.fg, size = 13.dp)
-                        }
-                    }
-                }
+    val touch = remember { MutableInteractionSource() }
+    val focused by touch.collectIsFocusedAsState()
+    WriteBox(
+        field,
+        onField,
+        hint,
+        enabled = enabled,
+        touch = touch,
+        above = {
+            if (images.isNotEmpty()) Attached(images)
+            if (focused || !empty) set?.invoke()
+        },
+        lead = {
+            PlusButton(stringResource(R.string.attach_image), enabled && approve == null) {
+                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .glass(RoundedCornerShape(30.dp))
-                .padding(6.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            val attach = stringResource(R.string.attach_image)
-            Box(
-                Modifier
-                    .tap(attach, enabled = enabled && approve == null) {
-                        pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    }
-                    .size(46.dp)
-                    .background(p.fg.copy(alpha = 0.08f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Ico(R.drawable.ic_plus, if (enabled && approve == null) p.fg else p.dim, size = 20.dp)
-            }
-            // 整块都是输入框（点留白也能打字），占位的字画在里面
-            BasicTextField(
-                value = field,
-                onValueChange = onField,
-                enabled = enabled,
-                maxLines = 6,
-                textStyle = TextStyle(color = p.fg, fontSize = 17.sp, lineHeight = 24.sp),
-                cursorBrush = SolidColor(p.fg),
-                modifier = Modifier.weight(1f).heightIn(min = 46.dp).padding(start = 12.dp, end = 8.dp),
-                decorationBox = { field ->
-                    Box(Modifier.heightIn(min = 46.dp).padding(vertical = 11.dp), contentAlignment = Alignment.CenterStart) {
-                        if (draft.isEmpty()) Text(hint, color = p.mute, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        field()
-                    }
-                },
-            )
-            when {
-                approve?.deny != null && draft.isNotBlank() -> Btn(stringResource(R.string.deny_and_send), kind = Kind.MAIN, enabled = enabled, onClick = onSend)
-                busy -> Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) { Sticks(22.dp) }
-                running && empty && approve == null -> SendButton(R.drawable.ic_square, stringResource(R.string.stop), enabled, onStop)
-                else -> SendButton(R.drawable.ic_arrow_up, stringResource(R.string.send), enabled && !empty && approve == null, onSend)
-            }
+        },
+    ) {
+        when {
+            approve?.deny != null && draft.isNotBlank() -> Btn(stringResource(R.string.deny_and_send), kind = Kind.MAIN, enabled = enabled, onClick = onSend)
+            running && empty && approve == null && !busy -> SendButton(stringResource(R.string.stop), enabled, stop = true, onClick = onStop)
+            else -> SendButton(stringResource(R.string.send), enabled && !empty && approve == null, busy, onClick = onSend)
         }
     }
 }
 
-/** 输入框里的发送、停止：实心的圆，发不了时是浅底。 */
+/** 选好、还没发的图：小图排一行，右上角去掉。 */
 @Composable
-private fun SendButton(@DrawableRes icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
+private fun Attached(images: MutableList<Picked>) {
     val p = kuai
-    Box(
-        Modifier.tap(label, enabled, onClick = onClick).size(46.dp).background(if (enabled) p.pri else p.f2, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) { Ico(icon, if (enabled) p.on else p.dim, size = 20.dp) }
+    Row(
+        Modifier.horizontalScroll(rememberScrollState()).padding(start = 8.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        images.forEachIndexed { index, image ->
+            Box {
+                Image(
+                    image.thumb,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(6.dp, (-6).dp)
+                        .tap(stringResource(R.string.remove)) { images.removeAt(index) }
+                        .size(22.dp)
+                        .background(p.f2, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Ico(R.drawable.ic_x, p.fg, size = 13.dp)
+                }
+            }
+        }
+    }
 }
 
 /** 读一张选好的图（太大的、程序不认的格式已转成 JPEG，见 [readImage]），做个预览；读不了的不要。 */

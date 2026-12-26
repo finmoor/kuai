@@ -635,6 +635,36 @@ impl Core {
         Ok(quota_board(&runtime().block_on(conn.agent_quota(&ask))?))
     }
 
+    /// 会话用的那个订阅的额度，只有这一行（同电脑版收起时的那一行）；没读到的写它自己的原因，不拿别的顶。不是 AI
+    /// 程序的、查不了它的额度的没有行。
+    pub fn session_quota(
+        &self,
+        host: String,
+        session: String,
+        refresh: bool,
+    ) -> Result<QuotaBoard, CoreError> {
+        let (conn, _) = self.target(&host, "")?;
+        let machine = &conn.hello.machine;
+        let read = self.inner.read_board(&host, |board| {
+            let using = board
+                .info(&session)
+                .map(|info| quota::Using::of_info(machine, info));
+            (using.flatten(), board.presets())
+        });
+        let Some((Some(using), presets)) = read else {
+            return Ok(quota_board(&quota::Quota::default()));
+        };
+        let sources = quota::sources(machine, &presets);
+        let got = match sources.is_empty() {
+            true => quota::Quota::default(),
+            false => {
+                let ask = quota::QuotaAsk { sources, refresh };
+                runtime().block_on(conn.agent_quota(&ask))?
+            }
+        };
+        Ok(quota_board(&own_quota(got, &using)))
+    }
+
     /// 开始：开好会话、等它出现在列表里，返回它的编号。记住这次选的。
     pub fn start_session(
         &self,
@@ -935,6 +965,19 @@ fn failed(reason: &str) -> CoreError {
     }
 }
 
+/// 只留 `using` 这个会话用的那个订阅（[`quota::line`]）。
+fn own_quota(got: quota::Quota, using: &quota::Using) -> quota::Quota {
+    let account = match quota::line(&got.accounts, &got.missed, Some(using)) {
+        quota::Line::Read(at) => got.accounts[at].clone(),
+        quota::Line::Missed(account) => account,
+    };
+    quota::Quota {
+        accounts: vec![account],
+        missed: Vec::new(),
+        ..got
+    }
+}
+
 /// `quota.get` 问到的排成行。
 fn quota_board(got: &quota::Quota) -> QuotaBoard {
     let rows: Vec<QuotaRow> = (got.accounts.iter())
@@ -1208,6 +1251,38 @@ mod tests {
         // 没有订阅
         let none = quota_board(&quota::Quota::default());
         assert!(none.rows.is_empty() && none.age == 0);
+    }
+
+    #[test]
+    fn 会话的额度只有它用的那个账号_没读到的写原因() {
+        let account = |name: &str, home: &str, error: &str| quota::Account {
+            program: Program::CLAUDE,
+            name: name.into(),
+            homes: vec![home.into()],
+            error: error.into(),
+            ..Default::default()
+        };
+        let got = quota::Quota {
+            now: 0,
+            accounts: vec![
+                account("Claude Code", "", ""),
+                account("小号", "~/.claude-b", ""),
+            ],
+            missed: vec![account("旧号", "~/.claude-c", "登录已过期")],
+        };
+        let own = |home: &str| {
+            let using = quota::Using {
+                program: Program::CLAUDE,
+                home: Some(home.into()),
+                preset: String::new(),
+            };
+            let board = quota_board(&own_quota(got.clone(), &using));
+            assert_eq!(board.rows.len(), 1);
+            (board.rows[0].name.clone(), board.rows[0].error.clone())
+        };
+        assert_eq!(own("~/.claude-b"), ("小号".into(), String::new()));
+        assert_eq!(own(""), ("Claude Code".into(), String::new()));
+        assert_eq!(own("~/.claude-c"), ("旧号".into(), "登录已过期".into()));
     }
 
     #[test]

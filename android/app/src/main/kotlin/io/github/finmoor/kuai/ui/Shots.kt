@@ -62,13 +62,17 @@ internal class Shots(private val handle: ChatHandle) {
     /** 连上主机的次数：没取到的跟着再取 */
     var turn by mutableIntStateOf(0)
 
+    /** 取回来的张数：高度跟着变，停在最下面的列表要再滚到底 */
+    var came by mutableIntStateOf(0)
+        private set
+
     fun kept(id: String): ImageBitmap? = thumbs.get(id)
 
     suspend fun read(id: String): Result<ByteArray> = call { handle.image(id) }
 
     /** 没取到、认不出的是空。 */
     suspend fun thumb(id: String, side: Int): ImageBitmap? = kept(id)
-        ?: call { decodeImage(handle.image(id), side)?.first?.asImageBitmap() }.getOrNull()?.also { thumbs.put(id, it) }
+        ?: call { decodeImage(handle.image(id), side)?.first?.asImageBitmap() }.getOrNull()?.also { thumbs.put(id, it); came++ }
 }
 
 internal val LocalShots = staticCompositionLocalOf<Shots?> { null }

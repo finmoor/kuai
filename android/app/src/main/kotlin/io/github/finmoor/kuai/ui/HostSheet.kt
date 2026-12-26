@@ -114,13 +114,32 @@ private fun rememberLoads(core: Core, on: Boolean): Map<String, InfoView> {
     return feed.collectAsState().value
 }
 
+/** 会话菜单里的「主机」：名称、占用图标，点了进主机页。 */
+@Composable
+internal fun HostLine(core: Core, host: HostView, onClick: () -> Unit) {
+    val feed = rememberLoad(host.id, on = hasLoad(core, host)) { core.watchHost(host.id, host.name, it) }
+    val load = feed.info.collectAsState().value
+    RowItem(stringResource(R.string.host), icon = R.drawable.ic_monitor, onClick = onClick) {
+        Tail(host.name)
+        if (load != null) LoadBars(load.cpu?.toInt(), load.mem.percent?.toInt(), load.disk?.percent?.toInt(), load.mem.high, load.disk?.high == true)
+    }
+}
+
+/** 连着、主机上的 kuaid 读得出占用。 */
+@Composable
+private fun hasLoad(core: Core, host: HostView): Boolean {
+    val connected = host.status is HostStatus.Connected
+    var can by remember(host.id) { mutableStateOf(false) }
+    LaunchedEffect(host.id, connected) { can = connected && "system" in call { core.hostExtras(host.id) }.getOrDefault(emptyList()) }
+    return can
+}
+
 /** 当前这台：名称、系统，各项占用一项一行；点了看全部。没连着的写状态。 */
 @Composable
 private fun Current(core: Core, host: HostView, onClick: () -> Unit) {
     val p = kuai
     val connected = host.status is HostStatus.Connected
-    var system by remember(host.id) { mutableStateOf(false) }
-    LaunchedEffect(host.id, connected) { system = connected && "system" in call { core.hostExtras(host.id) }.getOrDefault(emptyList()) }
+    val system = hasLoad(core, host)
     val feed = rememberLoad(host.id, on = system) { core.watchHost(host.id, host.name, it) }
     val info by feed.info.collectAsState()
     val (said, bad) = hostState(host)

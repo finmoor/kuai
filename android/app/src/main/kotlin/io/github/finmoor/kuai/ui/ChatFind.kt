@@ -194,11 +194,14 @@ internal fun marked(text: AnnotatedString, piece: Int = 0): Marked {
     return Marked(shown, Modifier.bringIntoViewRequester(bring)) { layout.value = it }
 }
 
-/** 停着的那一处滚到中间；已经在视野里、离边不太近的不动。横着滑的代码、表格同样。 */
-internal class FindCenter(private val edge: Float) : BringIntoViewSpec {
+/** 停着的那一处滚到中间；已经在视野里、离边不太近的不动。横着滑的代码、表格同样。`before`、`after`：两头被浮着的顶栏、
+ * 输入框盖住这么多。 */
+internal class FindCenter(private val edge: Float, private val before: Float = 0f, private val after: Float = 0f) : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
-        val edge = edge.coerceAtMost((containerSize - size) / 2).coerceAtLeast(0f)
-        return if (offset >= edge && offset + size <= containerSize - edge) 0f else offset - (containerSize - size) / 2
+        val room = containerSize - before - after
+        val at = offset - before
+        val edge = edge.coerceAtMost((room - size) / 2).coerceAtLeast(0f)
+        return if (at >= edge && at + size <= room - edge) 0f else at - (room - size) / 2
     }
 }
 
@@ -230,10 +233,10 @@ internal fun FindBar(find: ChatFind, handle: ChatHandle, look: FindLook?, from: 
         Row(
             Modifier
                 .wide()
-                .padding(start = 18.dp, end = 18.dp, top = 4.dp, bottom = 8.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 6.dp)
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .background(well, CircleShape)
+                .glass(CircleShape)
                 .padding(start = 18.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),

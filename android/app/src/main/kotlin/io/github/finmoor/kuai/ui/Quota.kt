@@ -1,6 +1,7 @@
 package io.github.finmoor.kuai.ui
 
 import android.os.SystemClock
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -46,6 +48,7 @@ import io.github.finmoor.kuai.core.QuotaBoard
 import io.github.finmoor.kuai.core.QuotaRing
 import io.github.finmoor.kuai.core.QuotaRow
 import io.github.finmoor.kuai.core.QuotaSpan
+import io.github.finmoor.kuai.front.Tool
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -60,9 +63,9 @@ import kotlinx.coroutines.withContext
 /** 多久重读一次（App 在前台时）。主机上存着几分钟内读到的，重读不一定真去问程序。 */
 private const val EVERY_MS = 5 * 60_000L
 
-/** 一台主机上各个订阅的额度。 */
+/** 额度：一台主机上各个订阅的，或者一个会话用的那个的（`read` 是怎么读）。 */
 @Stable
-class QuotaHolder {
+class QuotaHolder(private val read: (refresh: Boolean) -> QuotaBoard) {
     var board by mutableStateOf<QuotaBoard?>(null)
         private set
 
@@ -81,11 +84,11 @@ class QuotaHolder {
     /** 一次读一份，后来的等前一份回来 */
     private val turn = Mutex()
 
-    suspend fun load(core: Core, host: String, refresh: Boolean) = turn.withLock {
+    suspend fun load(refresh: Boolean) = turn.withLock {
         loading = true
         // 切到后台、断线时协程取消，主机却还在读：照样等它回来、记下来，不然一直停在「正在读」，以后都不读了
         withContext(NonCancellable) {
-            call { core.quotas(host, refresh) }
+            call { read(refresh) }
                 .onSuccess {
                     board = it
                     readAt = SystemClock.elapsedRealtime() - it.age.toLong() * 1000
@@ -97,16 +100,25 @@ class QuotaHolder {
     }
 }
 
-/** 主机 [host] 的额度：连着、App 在前台时读，隔 [EVERY_MS] 重读；换主机、断开时清掉。 */
+/** 主机 [host] 上全部账号的额度，给了 [session] 的是那个会话的账号：连着、App 在前台时读，隔 [EVERY_MS] 重读；换主机、断开时
+ * 清掉。 */
 @Composable
-fun rememberQuota(core: Core?, host: String?, connected: Boolean): QuotaHolder {
-    val holder = remember(host) { QuotaHolder() }
+fun rememberQuota(core: Core?, host: String?, connected: Boolean, session: String = ""): QuotaHolder {
+    val holder = remember(core, host, session) {
+        QuotaHolder { refresh ->
+            when {
+                core == null || host == null -> QuotaBoard(emptyList(), 0uL)
+                session.isEmpty() -> core.quotas(host, refresh)
+                else -> core.sessionQuota(host, session, refresh)
+            }
+        }
+    }
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(core, host, connected) {
+    LaunchedEffect(holder, connected) {
         if (core == null || host == null || !connected) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                holder.load(core, host, refresh = false)
+                holder.load(refresh = false)
                 delay(EVERY_MS)
             }
         }
@@ -136,6 +148,40 @@ fun QuotaSheet(holder: QuotaHolder, onRefresh: () -> Unit, onDismiss: () -> Unit
             RoundButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), Modifier.offset(x = 9.dp), Round.BARE, 36.dp, 18.dp, busy = holder.loading, onClick = onRefresh)
         }
     }
+}
+
+/** 会话顶栏的程序图标，外面两圈是它的额度（外圈 5 小时，内圈本周），点开只看这个账号；没有额度的只有图标。更新失败右下角带
+ * 感叹号。 */
+@Composable
+internal fun ToolQuota(tool: Tool, holder: QuotaHolder, onOpen: () -> Unit) {
+    val p = kuai
+    val row = holder.board?.rows?.firstOrNull()
+    if (row == null) {
+        // AI 程序的先留出双圈的位置，读到时标题不移动
+        val wide = tool is Tool.Program || tool is Tool.Agent
+        Box(if (wide) Modifier.close().size(40.dp) else Modifier, contentAlignment = Alignment.Center) { Ico(toolIcon(tool), p.mute, 20.dp) }
+        return
+    }
+    val said = listOf(stringResource(R.string.quota)) + row.windows.map { "${it.label} ${it.used}%" }
+    Box(Modifier.close().tap(said.joinToString(" "), onClick = onOpen).size(40.dp), contentAlignment = Alignment.Center) {
+        if (row.outer == null && row.inner == null) {
+            Ico(toolIcon(tool), p.mute, 20.dp)
+        } else {
+            Rings(row.outer?.toInt(), row.inner?.toInt(), 38.dp) { Ico(toolIcon(tool), p.mute, 15.dp) }
+        }
+        if (row.error.isNotEmpty()) {
+            Box(Modifier.align(Alignment.BottomEnd).size(17.dp).background(p.bg, CircleShape), contentAlignment = Alignment.Center) {
+                Ico(R.drawable.ic_triangle_alert, p.wait, 14.dp)
+            }
+        }
+    }
+}
+
+/** 圆圈自己带着留白：往两边的返回按钮、标题靠近一点。 */
+private fun Modifier.close() = layout { inner, constraints ->
+    val got = inner.measure(constraints)
+    val (left, right) = 6.dp.roundToPx() to 3.dp.roundToPx()
+    layout(got.width - left - right, got.height) { got.place(-left, 0) }
 }
 
 /** 「刚刚更新」「5 分钟前更新」；还没读到是「正在更新…」。弹层开着时不跟着走（重读、重开时更新）。 */

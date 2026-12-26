@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,9 +34,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
@@ -60,10 +57,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -73,10 +68,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
@@ -335,7 +332,7 @@ private fun TermView(
         val shown = screen
         // 盖着对话时画面看不见，宽度的提示不用出
         val covered = transcript != null &&
-            (readOnly || slept != null && !slept.waking && (slept.transcript || chat && slept.talkSaved))
+            (readOnly || slept != null && (slept.transcript && !slept.waking || chat && slept.talkSaved))
         // 只看的画面不会因此改行数：提示占一行，不盖住第一行
         if (readOnly && !covered && shown != null && fit > 0 && shown.cols.toInt() > fit) {
             Strip(R.drawable.ic_monitor, stringResource(R.string.term_wide_still, shown.cols.toInt()))
@@ -442,7 +439,8 @@ private fun TermView(
             else -> Strip(
                 R.drawable.ic_moon,
                 if (slept.freed > 0uL) stringResource(R.string.term_slept_freed, megabytes(slept.freed)) else stringResource(R.string.term_slept),
-                trailing = stringResource(R.string.term_slept_hint),
+                action = stringResource(R.string.continue_label),
+                onAction = { handle.wake() },
             )
         }
         if (readOnly) return@Column
@@ -451,18 +449,20 @@ private fun TermView(
             draft = ""
         }
         val attachable = live && sending == null
+        // 休眠着：写了发出去也恢复，字在恢复以后交给程序
+        val hint = stringResource(if (slept != null) R.string.term_slept_hint else R.string.term_input_hint)
         if (land) {
             // 横屏：按键和输入框并成一行
-            Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
             Row(
-                Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 7.dp),
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                KeyBar(enabled = live, compact = true) { handle.sendKey(it) }
+                if (!covered) KeyBar(enabled = live, compact = true) { handle.sendKey(it) }
                 InputBar(
                     draft,
                     { draft = it },
+                    hint,
                     enabled = live,
                     focus = focus,
                     compact = true,
@@ -473,8 +473,19 @@ private fun TermView(
                 )
             }
         } else {
-            KeyBar(enabled = live) { handle.sendKey(it) }
-            InputBar(draft, { draft = it }, enabled = live, focus = focus, onAttach = attach, attachable = attachable, onSend = send)
+            // 盖着对话的按键没处去，恢复用「继续」
+            if (!covered) KeyBar(enabled = live) { handle.sendKey(it) }
+            InputBar(
+                draft,
+                { draft = it },
+                hint,
+                enabled = live,
+                focus = focus,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 16.dp),
+                onAttach = attach,
+                attachable = attachable,
+                onSend = send,
+            )
         }
     }
     if (choosing) {
@@ -498,7 +509,7 @@ private fun megabytes(bytes: ULong): String = "${(bytes.toLong() + (1 shl 19)) s
 /** 传了百分之几（还不知道一共多少时是 0）。 */
 private fun percent(sent: Long, total: Long): Int = if (total <= 0) 0 else (sent * 100 / total).toInt().coerceIn(0, 100)
 
-/** 画面上方、下方的一条说明（终端、对话共用）。 */
+/** 画面上方、下方的一条说明（终端、对话共用）。`side`：两边留多宽。 */
 @Composable
 internal fun Strip(
     @DrawableRes icon: Int?,
@@ -507,12 +518,13 @@ internal fun Strip(
     trailing: String? = null,
     action: String? = null,
     lines: Int = 2,
+    side: Dp = 20.dp,
     onAction: () -> Unit = {},
 ) {
     val p = kuai
     Row(
         Modifier
-            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .padding(horizontal = side, vertical = 4.dp)
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .background(well, RoundedCornerShape(16.dp))
@@ -698,7 +710,7 @@ private fun termColors(p: Palette) = remember(p) {
 private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) -> Unit) {
     val p = kuai
     Row(
-        if (compact) Modifier else Modifier.fillMaxWidth().background(p.bg).padding(start = 10.dp, end = 10.dp, top = 8.dp),
+        if (compact) Modifier else Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 4.dp),
     ) {
         KEYS.forEach { k ->
             Box(
@@ -729,12 +741,12 @@ private fun KeyBar(enabled: Boolean, compact: Boolean = false, onKey: (TermKey) 
     }
 }
 
-/** 输入框：竖屏时自带四周的留白；[compact]（横屏，和按键并排）时矮一些、不留白。[onAttach] 不为空时
- * 左边有回形针（发图片、文件），[attachable] 为假时点不动。 */
+/** 输入框；[compact]（横屏，和按键并排）时矮一些。[onAttach] 不为空时左边有「+」（发图片、文件），[attachable] 为假时点不动。 */
 @Composable
 private fun InputBar(
     value: String,
     onChange: (String) -> Unit,
+    hint: String,
     enabled: Boolean,
     focus: FocusRequester,
     compact: Boolean = false,
@@ -743,61 +755,24 @@ private fun InputBar(
     attachable: Boolean = false,
     onSend: () -> Unit,
 ) {
-    val p = kuai
-    val send = stringResource(R.string.send)
-    val start = when {
-        onAttach != null -> if (compact) 4.dp else 6.dp
-        compact -> 16.dp
-        else -> 18.dp
-    }
-    Row(
-        modifier
-            .then(if (compact) Modifier else Modifier.background(p.bg).padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp))
-            .fillMaxWidth()
-            .glass(RoundedCornerShape(30.dp))
-            .padding(start = start, end = if (compact) 4.dp else 6.dp, top = if (compact) 4.dp else 6.dp, bottom = if (compact) 4.dp else 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (onAttach != null) {
-            val attach = stringResource(R.string.term_attach)
-            Box(
-                Modifier
-                    .tap(attach, attachable, onClick = onAttach)
-                    .size(if (compact) 34.dp else 46.dp)
-                    .background(p.fg.copy(alpha = 0.08f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Ico(R.drawable.ic_plus, if (attachable) p.fg else p.dim, size = if (compact) 18.dp else 20.dp)
-            }
-            Spacer(Modifier.width(12.dp))
-        }
-        val hint = stringResource(R.string.term_input_hint)
-        BasicTextField(
-            value = value,
-            onValueChange = onChange,
-            enabled = enabled,
-            singleLine = true,
-            textStyle = TextStyle(color = p.fg, fontSize = if (compact) 14.sp else 16.sp, fontFamily = FontFamily.Monospace),
-            cursorBrush = SolidColor(p.fg),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
-            keyboardActions = KeyboardActions(onSend = { onSend() }),
-            modifier = Modifier.weight(1f).focusRequester(focus),
-            decorationBox = { field ->
-                Box(Modifier.heightIn(min = if (compact) 34.dp else 46.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty()) Text(hint, color = p.mute, fontSize = if (compact) 14.sp else 16.sp, fontFamily = FontFamily.Monospace, maxLines = 1)
-                    field()
-                }
-            },
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
-            Modifier
-                .tap(send, enabled, onClick = onSend)
-                .size(if (compact) 34.dp else 46.dp)
-                .background(if (enabled) p.pri else p.f2, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Ico(R.drawable.ic_arrow_up, if (enabled) p.on else p.dim, size = if (compact) 17.dp else 20.dp)
-        }
-    }
+    // 外面只记着字，光标在哪这里记
+    var field by remember { mutableStateOf(TextFieldValue(value)) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+    WriteBox(
+        field,
+        {
+            field = it
+            if (it.text != value) onChange(it.text)
+        },
+        hint,
+        modifier,
+        enabled = enabled,
+        lines = 1,
+        small = compact,
+        mono = value.isNotEmpty(),
+        focus = focus,
+        keyboard = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
+        actions = KeyboardActions(onSend = { onSend() }),
+        lead = onAttach?.let { { PlusButton(stringResource(R.string.term_attach), attachable, compact, it) } },
+    ) { SendButton(stringResource(R.string.send), enabled, small = compact, onClick = onSend) }
 }

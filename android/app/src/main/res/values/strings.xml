@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name" translatable="false">Kuai</string>
     <string name="hosts">Hosts</string>
+    <string name="host">Host</string>
     <string name="host_connected">Connected</string>
     <string name="host_unreachable">Unreachable</string>
     <string name="host_key_changed">Host key changed</string>
@@ -89,14 +90,23 @@
     <string name="stop">Stop</string>
     <string name="cancel">Cancel</string>
     <string name="limit_resets">%1$s · resets at %2$s</string>
-    <string name="agent_waiting">%1$s is waiting</string>
     <string name="plan_title">Run this plan?</string>
     <string name="other_answer">Other</string>
     <string name="other_hint">Answer with the text in the input box</string>
+    <string name="many">Select any</string>
     <string name="skip">Skip</string>
     <string name="submit">Submit</string>
     <string name="chat_hint">Message</string>
-    <string name="chat_hint_deny">Add a note; sending denies</string>
+    <string name="chat_hint_deny">Type a reason and send to reject</string>
+    <string name="chat_hint_answer">Add a note or type an answer</string>
+    <string name="chat_hint_steer">Message to join this turn</string>
+    <string name="chat_hint_queue">Message to queue</string>
+    <string name="context">Context</string>
+    <string name="context_used">Context %1$d%%</string>
+    <string name="compact">Compact conversation</string>
+    <string name="file_added">New</string>
+    <string name="file_deleted">Deleted</string>
+    <string name="file_moved">Moved</string>
     <string name="attach_image">Attach images</string>
     <string name="deny_and_send">Deny and send</string>
     <string name="close">Close</string>
@@ -108,6 +118,7 @@
     <string name="shell_only">Shell only</string>
     <string name="model">Model</string>
     <string name="effort">Reasoning effort</string>
+    <string name="default_model">Default model</string>
     <string name="by_default">Default</string>
     <string name="repo_or_dir">Repository or folder</string>
     <string name="no_repo">No repository</string>
@@ -252,6 +263,8 @@
     <string name="changes">Changes</string>
     <plurals name="unpushed"><item quantity="one">%d commit not pushed</item><item quantity="other">%d commits not pushed</item></plurals>
     <plurals name="files_count"><item quantity="one">%d file</item><item quantity="other">%d files</item></plurals>
+    <plurals name="files_rest"><item quantity="one">%d more file</item><item quantity="other">%d more files</item></plurals>
+    <plurals name="steps_count"><item quantity="one">%d step</item><item quantity="other">%d steps</item></plurals>
     <string name="no_changes">No changes in the working tree</string>
     <string name="request_source">Source</string>
     <string name="request_target">Target</string>

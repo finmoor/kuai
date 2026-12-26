@@ -2,6 +2,7 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,11 +24,13 @@ import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.core.Core
+import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
 import io.github.finmoor.kuai.front.ViewTab
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 当终端看着这么久的，连上对话也不自己换过去（毫秒）。 */
 private const val STAY = 3000L
@@ -49,6 +52,7 @@ fun SessionScreen(
     found: Found?,
     onChanges: (dir: String, name: String) -> Unit,
     onOpen: (String) -> Unit,
+    onHost: () -> Unit,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
@@ -57,6 +61,9 @@ fun SessionScreen(
     val at = last.found
     var menu by remember { mutableStateOf(false) }
     var files by remember { mutableStateOf(false) }
+    // 顶栏的双圈：这个会话的账号
+    var usage by remember { mutableStateOf(false) }
+    val quota = rememberQuota(core, host.id, host.status is HostStatus.Connected && at != null, id)
     // 打开着的插件面板
     var panel by remember(host.id, id) { mutableStateOf<ViewTab?>(null) }
     val scope = rememberCoroutineScope()
@@ -76,7 +83,7 @@ fun SessionScreen(
     // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
     val canFiles = remember(groups) { core.canViewFiles(host.id) }
     LinkHost(nav) {
-        Column(Modifier.fillMaxSize().background(kuai.bg).statusBarsPadding()) {
+        Box(Modifier.fillMaxSize().background(kuai.bg)) {
             // 终端中的 AI 程序关联了对话：终端、对话能切换；没切过的，从「新建对话」开的是对话，别的照设置。
             // 休眠不改变展示：存下的画面和程序存的对话照样能切换
             val row = at?.row
@@ -101,26 +108,39 @@ fun SessionScreen(
                 onDispose { if (desk?.looking === now) desk.looking = null }
             }
             // 列表还没到时只写主机，「⋯」照常能用
-            TopBar(
-                row?.title ?: host.name,
-                onBack,
-                sub = at?.let { it.group.name + " · " + host.name },
-                lead = row?.let { { Ico(toolIcon(it.tool), kuai.mute, 20.dp) } },
-                mark = row?.runner?.let { { RunnerIcon(it, kuai.mute, 16.dp) } },
-            ) {
-                if (switches) TalkSwitch(wants) { picked = !wants }
-                if (canFiles) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links)) { files = true }
-                BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
+            val bar: @Composable () -> Unit = {
+                TopBar(
+                    row?.title ?: host.name,
+                    onBack,
+                    sub = at?.let { it.group.name + " · " + host.name },
+                    lead = row?.let { { ToolQuota(it.tool, quota) { usage = true } } },
+                    mark = row?.runner?.let { { RunnerIcon(it, kuai.mute, 16.dp) } },
+                ) {
+                    if (switches) TalkSwitch(wants) { picked = !wants }
+                    if (canFiles) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links)) { files = true }
+                    BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
+                }
             }
-            CompositionLocalProvider(LocalChatFind provides find) { when {
-                // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
-                at == null && !host.listed -> Strip(null, stringResource(R.string.term_connecting), spin = true)
-                talk && wants -> ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false })
-                else -> TerminalBody(core, host.id, id, chat = wants)
-            } }
+            CompositionLocalProvider(LocalChatFind provides find) {
+                // 对话从顶栏下面滚过去；终端一行都不能盖住，排在顶栏下面
+                if (at != null && talk && wants) {
+                    ChatBody(core, host.id, id, row?.tool, onTerminal = { picked = false }, head = bar)
+                } else {
+                    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+                        bar()
+                        // 列表还没到（刚打开、点了通知进来）：不知道该显示对话还是终端。先当终端接上去的话，电脑上的终端会被改成手机的大小
+                        if (at == null && !host.listed) {
+                            Strip(null, stringResource(R.string.term_connecting), spin = true)
+                        } else {
+                            TerminalBody(core, host.id, id, chat = wants)
+                        }
+                    }
+                }
+            }
         }
     }
     if (files) FilesSheet(nav, id) { files = false }
+    if (usage) QuotaSheet(quota, onRefresh = { scope.launch { quota.load(refresh = true) } }) { usage = false }
     // 停用了那个插件的收起来
     panel?.takeIf { open -> panels.any { it.key == open.key } }?.let { open ->
         if (desk != null) PluginPanelSheet(core, host.id, id, open, desk) { panel = null }
@@ -146,6 +166,12 @@ fun SessionScreen(
             onBrowse = {
                 menu = false
                 nav.browse()
+            },
+            hostRow = {
+                HostLine(core, host) {
+                    menu = false
+                    onHost()
+                }
             },
             onOpen = {
                 menu = false

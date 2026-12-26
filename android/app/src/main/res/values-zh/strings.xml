@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="hosts">主机</string>
+    <string name="host">主机</string>
     <string name="host_connected">已连接</string>
     <string name="host_unreachable">无法连接</string>
     <string name="host_key_changed">主机密钥已变化</string>
@@ -88,14 +89,23 @@
     <string name="stop">停止</string>
     <string name="cancel">取消</string>
     <string name="limit_resets">%1$s · %2$s 重置</string>
-    <string name="agent_waiting">%1$s 正在等待</string>
     <string name="plan_title">执行此计划？</string>
     <string name="other_answer">其他</string>
-    <string name="other_hint">用输入框里的字回答</string>
+    <string name="other_hint">用输入框中的文字回答</string>
+    <string name="many">可多选</string>
     <string name="skip">跳过</string>
     <string name="submit">提交</string>
     <string name="chat_hint">输入消息</string>
-    <string name="chat_hint_deny">输入说明，发送即拒绝</string>
+    <string name="chat_hint_deny">输入原因并发送，即拒绝</string>
+    <string name="chat_hint_answer">补充说明或输入答案</string>
+    <string name="chat_hint_steer">输入消息，加入这一轮</string>
+    <string name="chat_hint_queue">输入消息，排队发送</string>
+    <string name="context">上下文</string>
+    <string name="context_used">上下文 %1$d%%</string>
+    <string name="compact">压缩对话</string>
+    <string name="file_added">新建</string>
+    <string name="file_deleted">删除</string>
+    <string name="file_moved">移动</string>
     <string name="attach_image">添加图片</string>
     <string name="deny_and_send">拒绝并发送</string>
     <string name="close">关闭</string>
@@ -107,6 +117,7 @@
     <string name="shell_only">仅启动 shell</string>
     <string name="model">模型</string>
     <string name="effort">思考深度</string>
+    <string name="default_model">默认模型</string>
     <string name="by_default">默认</string>
     <string name="repo_or_dir">仓库或目录</string>
     <string name="no_repo">不选仓库</string>
@@ -251,6 +262,8 @@
     <string name="changes">改动</string>
     <plurals name="unpushed"><item quantity="other">%d 个提交未推送</item></plurals>
     <plurals name="files_count"><item quantity="other">%d 个文件</item></plurals>
+    <plurals name="files_rest"><item quantity="other">其余 %d 个文件</item></plurals>
+    <plurals name="steps_count"><item quantity="other">%d 步</item></plurals>
     <string name="no_changes">工作区无改动</string>
     <string name="request_source">来源</string>
     <string name="request_target">目标</string>
