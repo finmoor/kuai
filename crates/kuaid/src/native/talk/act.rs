@@ -538,8 +538,14 @@ impl Talk {
         self.core().spoke = None;
     }
 
-    /// 停在输入框上才能操作（[`on_input`]）；盖着只给人看的一屏（[`View::leave`]）的先关掉。
-    fn at_input(&self, session: &Session, plugin: &Arc<Running>, mut view: View) -> Result<View> {
+    /// 停在输入框上才能操作（[`on_input`]）；盖着只给人看的一屏（[`View::leave`]）、人自己开着面板
+    /// （`/usage`、`/model`）的先关掉。
+    fn at_input(
+        &self,
+        session: &Arc<Session>,
+        plugin: &Arc<Running>,
+        mut view: View,
+    ) -> Result<View> {
         // 可能有几层（翻看对话时又在找字），一层按一次
         for _ in 0..LAYERS {
             if view.leave.is_empty() {
@@ -555,8 +561,26 @@ impl Talk {
             })?)
             .ok_or_else(|| unsure(tr("终端中有菜单或对话框，请切换到终端操作")))?;
         }
+        for _ in 0..LAYERS {
+            let Some(close) = self.own_panel(&view) else {
+                break;
+            };
+            self.choose(session, plugin, &view, &close)?;
+            view = self.now(session, plugin).ok_or_else(not_seen)?;
+        }
         on_input(&view)?;
         Ok(view)
+    }
+
+    /// `view` 上开着的菜单、对话框是人自己打开的（见 [`super::Own`]）：关掉它选哪一项。
+    fn own_panel(&self, view: &View) -> Option<String> {
+        let core = self.core();
+        let own = core.own.as_ref().is_some_and(|own| own.ask == core.ask_id);
+        if !own || view.ask.state != Presence::Present || view.ask.mark != core.ask_mark {
+            return None;
+        }
+        let close = (view.ask.choices.iter()).find(|one| one.kind == "cancel")?;
+        Some(close.id.clone())
     }
 
     /// 重新看屏幕，等到有成立的、满足 `want` 的判断（最多等 `wait`）。

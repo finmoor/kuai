@@ -3193,6 +3193,40 @@ fn 人自己打开的菜单_对话里能选_列表里不当成等人() {
 }
 
 #[test]
+fn 自己打开的面板开着时发话_先替人关掉_程序弹的不关() {
+    // 配置、换模型的面板：都是在对话里发命令打开的
+    for kind in ["config", "model"] {
+        let stage = Stage::new(&format!("own-{kind}"));
+        let mut program = Mock::default();
+        stage.register(FIRST);
+        stage.show(&mut program);
+        stage.step();
+        stage.talk.spoken();
+        program.overlay = Some((kind, 0));
+        stage.show(&mut program);
+        assert_eq!(stage.step().asks.len(), 1, "{kind}");
+        let sent = stage.act(&mut program, |talk| talk.send("接着做"));
+        sent.unwrap_or_else(|err| panic!("{kind}：{err:#}"));
+        assert_eq!((program.sent.len(), program.overlay), (1, None), "{kind}");
+    }
+
+    let stage = Stage::new("own-not");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    stage.show(&mut program);
+    stage.step();
+    program.overlay = Some(("export", 0));
+    stage.show(&mut program);
+    assert_eq!(stage.step().asks.len(), 1);
+    let refused = stage.act(&mut program, |talk| talk.send("接着做"));
+    assert!(refused.is_err());
+    assert_eq!(
+        (program.sent.len(), program.overlay),
+        (0, Some(("export", 0)))
+    );
+}
+
+#[test]
 fn 终端里开着完整的对话记录_发话打断前先关掉() {
     let stage = Stage::new("record");
     let mut program = Mock {
