@@ -868,6 +868,27 @@ fn watched(rows: &[&str], foot: &Option<Foot>) -> Option<View> {
     })
 }
 
+/// 满意度调查（`How's the CLI experience so far? …`、`[1] Good  [2] Fine  [3] Bad  [0] Skip`）：换掉了输入框，
+/// 不替人评分，要用输入框时按 0 跳过。
+fn surveyed(rows: &[&str], foot: &Option<Foot>) -> Option<View> {
+    let (options, said) = rows.split_last()?;
+    if !re!(r"^\s*\[1\] .*\[0\] Skip$").is_match(options) {
+        return None;
+    }
+    Some(View {
+        noise: above(said.len()),
+        screen: ScreenKind::Terminal,
+        ask: AskView {
+            state: Presence::None,
+            ..AskView::default()
+        },
+        leave: "0".into(),
+        status: status_of(foot),
+        hint: options.trim().into(),
+        ..View::default()
+    })
+}
+
 /// `Question 1/2: 题` → 题、第几题。题的下面空一行才是选项。
 fn posed(rows: &[&str]) -> (String, String) {
     let text = rows.join("\n");
@@ -1192,6 +1213,9 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
         let rows = &rows[..=last];
         return (managed(rows, cols, &foot).or_else(|| watched(rows, &foot)))
             .unwrap_or_else(|| dialog(None, rows, &foot, names));
+    }
+    if let Some(found) = surveyed(&rows[..=last], &foot) {
+        return found;
     }
     // 开头那几行在、输入框还没画出来
     match rows

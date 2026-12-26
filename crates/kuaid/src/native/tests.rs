@@ -1153,7 +1153,12 @@ struct Mock {
     /// 弹出的确认框过这么久由人答掉
     closes: Option<Duration>,
     asked: Option<Instant>,
+    /// 答完确认框，画面换成插件认不出的一屏（[`STRANGE`]）
+    lost: bool,
 }
+
+/// 插件没见过的一屏。
+const STRANGE: [&str; 2] = ["How is it going so far?", "[1] Good  [2] Fine  [0] Skip"];
 
 /// 假程序的提问：一题一页，几题的最后一页问交不交。
 #[derive(Default)]
@@ -1519,6 +1524,9 @@ impl Mock {
         {
             (self.asking, self.asked) = (false, None);
         }
+        if self.lost && !self.asking {
+            return STRANGE.map(String::from).to_vec();
+        }
         let mut lines = vec!["● 好".to_string(), String::new()];
         if self.record {
             let hint = "ctrl+o to toggle · ↑/↓ to scroll · ? for shortcuts";
@@ -1770,6 +1778,12 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     assert_eq!(program.sent[2], "对话框里的这一句");
     program.busy = false;
 
+    // 末尾是 0～3 的补一个空格：不会被满意度调查收去当评分
+    stage.act(&mut program, |talk| talk.send("选 2")).unwrap();
+    assert_eq!(program.sent.pop().unwrap(), "选 2 ");
+    program.busy = false;
+    stage.show(&mut program);
+
     // 程序没收下回车：字留在框里，报「未能确认已发送」，不再按
     program.deaf = true;
     let unsure = stage.act(&mut program, |talk| talk.send("没收下的"));
@@ -1856,6 +1870,41 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
         (&['2'][..], false)
     );
     assert!(stage.step().asks.is_empty());
+}
+
+#[test]
+fn 答完以后画面认不出_不留着卡片_其实还在的再给一张() {
+    let stage = Stage::new("lost");
+    let mut program = Mock {
+        asking: true,
+        lost: true,
+        ..Mock::default()
+    };
+    stage.register(FIRST);
+    stage.show(&mut program);
+    let ask = stage.step().asks[0].id.clone();
+    // 没答、画面变得认不出：说不准还在不在，留着
+    stage.draw(&STRANGE);
+    assert_eq!(stage.step().asks[0].id, ask);
+    stage.show(&mut program);
+    assert_eq!(stage.step().asks[0].id, ask);
+
+    let asked = ask.clone();
+    stage
+        .act(&mut program, move |talk| {
+            talk.answer(&asked, "deny", "", &[])
+        })
+        .unwrap();
+    assert_eq!(program.answered, ['2']);
+    let state = stage.step();
+    assert!(state.asks.is_empty(), "{:?}", state.asks);
+    assert_eq!(state.info.status, Status::Idle);
+
+    program.asking = true;
+    stage.show(&mut program);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Waiting);
+    assert_ne!(state.asks[0].id, ask);
 }
 
 #[test]

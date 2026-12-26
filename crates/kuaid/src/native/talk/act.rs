@@ -67,6 +67,8 @@ const WALK: usize = 64;
 const LAYERS: usize = 6;
 /// 比这矮的屏幕上，选项的面板画不全
 const CRAMPED: u16 = 24;
+/// 程序的满意度调查收的几个数字，全角的也算。
+const RATES: [char; 8] = ['0', '1', '2', '3', '０', '１', '２', '３'];
 /// 「完全访问」的编号
 const FULL: &str = "full";
 /// 只做计划，不改文件
@@ -888,7 +890,10 @@ impl Talk {
         let said = fr_core::keys::said(text, self.program);
         let written = session.guarded(&said);
         if images.is_empty() {
-            put(&written, &[&want])?;
+            // 满意度调查弹着时，框里末尾的 0～3 过一会儿就被 Claude Code 收去当评分（`1: Bad …  0: Dismiss`）
+            let rates = !text.starts_with('/') && text.ends_with(RATES);
+            let space = if rates { " " } else { "" };
+            put(&format!("{written}{space}"), &[&want])?;
         } else if worded {
             put(&format!("{} ", written.trim_end()), &[&want])?;
         }
@@ -1073,7 +1078,7 @@ impl Talk {
                     .map(|_| true),
                 false => (self.reply(&session, &plugin, &view, answers)).map(|()| false),
             };
-            self.shown(&session, &plugin);
+            self.shown(&session, &plugin, done.is_ok().then_some(ask));
             self.nudge();
             return done;
         }
@@ -1098,7 +1103,7 @@ impl Talk {
         };
         let done = (self.choose(&session, &plugin, &view, choice))
             .and_then(|after| self.settle(&session, &plugin, mine, declined, &after));
-        let asked = self.shown(&session, &plugin);
+        let asked = self.shown(&session, &plugin, done.is_ok().then_some(ask));
         done?;
         if let Some((id, value)) = option {
             // 程序再问一句的，答了才知道换没换成
@@ -1333,8 +1338,8 @@ impl Talk {
         Ok(())
     }
 
-    /// kuaid 自己写完了：屏幕上现在的样子给人看。返回程序是不是在问。
-    fn shown(&self, session: &Session, plugin: &Arc<Running>) -> bool {
+    /// kuaid 自己写完了（答成的是 `done` 这一问）：屏幕上现在的样子给人看。返回程序是不是在问。
+    fn shown(&self, session: &Session, plugin: &Arc<Running>, done: Option<&str>) -> bool {
         let settled = {
             let mut core = self.core();
             core.driving = false;
@@ -1350,7 +1355,13 @@ impl Talk {
         if !settled {
             self.now(session, plugin);
         }
-        !self.core().ask_id.is_empty()
+        let mut core = self.core();
+        // 答成了、画面换成了认不出的一屏：不再留着（其实还在的，认出来时会再给一张）
+        let unread = (core.view.as_ref()).is_some_and(|view| view.ask.state == Presence::Unknown);
+        if unread && done.is_some_and(|ask| ask == core.ask_id) {
+            core.dismiss();
+        }
+        !core.ask_id.is_empty()
     }
 
     /// 把提问里指着的那一项挪到 `choice`：按一下看一眼，挪到了才回来，给那一屏。
@@ -1436,7 +1447,7 @@ impl Talk {
         let mut tall = None;
         let done = self.drive(&session, &plugin, &feature, (id, value), &mut tall);
         // 换完程序再问一句的（换模型要重读对话）：这时才给人看，答了才知道换没换成
-        let asked = self.shown(&session, &plugin);
+        let asked = self.shown(&session, &plugin, None);
         drop(tall);
         if done.is_ok() {
             match asked {

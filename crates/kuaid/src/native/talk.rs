@@ -777,6 +777,17 @@ impl Core {
         }
     }
 
+    /// 手上的提问没了。
+    fn dismiss(&mut self) {
+        self.pending = None;
+        if self.ask_id.is_empty() {
+            return;
+        }
+        let id = std::mem::take(&mut self.ask_id);
+        self.ask_mark.clear();
+        self.emit(vec![Event::Answered { id }]);
+    }
+
     /// 屏幕上还是那个提问：原来说不准要批准的是什么，记录里有了、插件找到原文了，就换掉它。
     fn reask(&mut self, view: &View) {
         if self.ask_id.is_empty() || self.ask_mark != view.ask.mark {
@@ -1915,14 +1926,7 @@ impl Talk {
             }
             // 看不清：留着
             Presence::Unknown | Presence::Present => {}
-            Presence::None | Presence::Unsupported => {
-                core.pending = None;
-                if !core.ask_id.is_empty() {
-                    let id = std::mem::take(&mut core.ask_id);
-                    core.ask_mark.clear();
-                    core.emit(vec![Event::Answered { id }]);
-                }
-            }
+            Presence::None | Presence::Unsupported => core.dismiss(),
         }
     }
 
