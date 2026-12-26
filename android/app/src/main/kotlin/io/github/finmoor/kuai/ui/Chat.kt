@@ -921,7 +921,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
                 }
             }
         }
-        is ChatRow.Shots -> ShotStrip(row.images, row.hidden.toInt())
+        is ChatRow.Shots -> ShotStrip(row.images)
         is ChatRow.Answer -> Markdown(row.md, modifier = Modifier.padding(vertical = 6.dp))
         is ChatRow.Plan -> Card(Modifier.padding(vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1056,7 +1056,7 @@ private fun StepItem(step: StepView, open: MutableMap<String, Boolean>) {
             val detail = step.detail
             val expanded = detail != null && open[step.key] == true
             LineRow(step.line, expandable = detail != null, expanded = expanded, onTarget = fileOpener(step.line)) { open[step.key] = !expanded }
-            if (expanded && detail != null) Detail(detail, step.key, open)
+            if (expanded && detail != null) Detail(detail, step.key, open, quiet = step.line.icon == StepIcon.BRAIN)
         }
         is StepView.Say -> CompositionLocalProvider(LocalFindMark provides LocalFinding.current?.mark(step.key)) {
             Markdown(step.md, size = 15.sp, modifier = Modifier.padding(vertical = 6.dp))
@@ -1159,9 +1159,9 @@ private fun Chip(text: String) {
     )
 }
 
-/** 一步点开看的：命令和输出、思考、计划、对比、每次读取、待办。 */
+/** 一步点开看的：命令和输出、思考、计划、对比、每次读取、待办。[quiet]：思考的字淡一点。 */
 @Composable
-private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boolean>) {
+private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boolean>, quiet: Boolean) {
     val p = kuai
     Column(Modifier.fillMaxWidth().padding(start = 24.dp, top = 2.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         when (detail) {
@@ -1171,8 +1171,7 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
                 if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp)
                 if (detail.images.isNotEmpty()) ShotRow(detail.images)
             }
-            is StepDetail.Text -> Text(detail.text, color = p.mute, fontSize = 14.5.sp, lineHeight = 22.sp)
-            is StepDetail.Markdown -> Markdown(detail.md, size = 15.sp)
+            is StepDetail.Markdown -> Markdown(detail.md, color = if (quiet) p.mute else p.fg, size = 15.sp)
             is StepDetail.Agent -> {
                 if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp)
                 detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
