@@ -62,31 +62,38 @@ impl Drop for Watcher {
     }
 }
 
-/// 开始监听仓库，有变化时在后台线程里调用 `on_change`。仓库目录（或者 git 目录）被删掉、移走、
-/// 换成另一个，或者仓库目录根本装不上监听时结束：调用 `on_end` 说明原因，之后不再调用
+/// 开始监听仓库，有变化时在后台线程里调用 `on_change`。仓库目录不存在，仓库目录（或者 git 目录）被
+/// 删掉、移走、换成另一个，或者仓库目录根本装不上监听时结束：调用 `on_end` 说明原因，之后不再调用
 /// `on_change`。丢弃返回的 [`Watcher`] 叫停的不调用 `on_end`。
+///
+/// 不在调用方的线程里读盘：仓库在断开的网络盘上时，读一次要等二十来秒。
 pub fn watch(
     repo: &Path,
     on_change: impl FnMut() + Send + 'static,
     on_end: impl FnOnce(String) + Send + 'static,
 ) -> Result<Watcher> {
-    if !repo.is_dir() {
-        anyhow::bail!("{}", tf!("目录不存在：{repo}", repo = repo.display()));
-    }
     let (tx, rx) = mpsc::channel();
     let events = tx.clone();
     let watcher = notify::recommended_watcher(move |event| {
         let _ = events.send(Msg::Event(event));
     })
     .context(tr("无法监听文件变化"))?;
-    let mut state = State::new(repo.to_path_buf(), watcher);
+    let repo = repo.to_path_buf();
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     std::thread::Builder::new()
         .name("fr-watch".into())
         .spawn(move || {
-            state.start();
-            let ended = run(rx, state, on_change);
+            let ended = if repo.is_dir() {
+                let mut state = State::new(repo, watcher);
+                state.start();
+                run(rx, state, on_change)
+            } else {
+                // 等的时候叫停了的不说
+                let stopped = matches!(rx.try_recv(), Ok(Msg::Stop));
+                let reason = tf!("目录不存在：{repo}", repo = repo.display());
+                Some(reason).filter(|_| !stopped)
+            };
             flag.store(false, Ordering::Release);
             if let Some(reason) = ended {
                 on_end(reason);

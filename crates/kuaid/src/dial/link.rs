@@ -747,6 +747,11 @@ impl Link {
         }
     }
 
+    /// 虚拟连接的前端又收下了 `bytes` 字节的负载。
+    pub fn ack(&self, scope: Scope, bytes: usize) {
+        let _ = self.notify(m::SCOPE_ACK, json!({ "scope": scope, "bytes": bytes }), &[]);
+    }
+
     /// 关掉一条虚拟连接（前端断开了，或者它不收了）。已经关了的不管。
     pub fn close_scope(&self, scope: Scope) {
         {

@@ -29,6 +29,7 @@ pub(super) fn handle(
                 watchers.remove(&target);
                 shared.events.leave(conn.id, Some(target));
                 shared.repos.tidy();
+                conn.opening.locked().remove(&target);
                 shared.terms.detach(conn.id, Some(target));
                 shared.native.unwatch(conn.id, Some(target));
                 conn.relays.kill(target);
@@ -1051,50 +1052,22 @@ pub(super) fn handle(
             let params = serde_json::from_value::<TermOpen>(request.params)
                 .map_err(bad)
                 .and_then(|params| argv_launch(params, || shared.presets()));
-            // 新开、建回工作树（先获取远程的更久）、请插件包命令要一会儿：放到自己的线程里
-            if let Ok(params) = &params
-                && (params.worktree.is_some()
-                    || params.made.is_some()
-                    || start::continued(shared, params).is_some()
-                    || term_runner(shared, params).is_some())
-            {
-                let (conn, shared, params) = (conn.clone(), shared.clone(), params.clone());
-                spawn(move || {
-                    if let Err(err) = term_open_slow(&shared, &conn, id, params) {
-                        conn.reply(id, Err(err));
-                    }
-                });
-                return;
-            }
-            let opened = params.and_then(|mut params| {
-                name_back(shared, &mut params);
-                repo_vars_launch(&mut params, &shared.workspaces.get())?;
-                let mut env = term_env(shared, conn);
-                if let Some(first) = &params.launch {
-                    let command = &first.launch.command;
-                    env.extend(fr_core::task::prompt_env(command, &first.prompt));
+            let params = match params {
+                Ok(params) => params,
+                Err(err) => return conn.reply(id, Err(err)),
+            };
+            // 起伪终端、建工作树、请插件包命令都要一会儿，目录在断开的网络盘上的更久：放到自己的线程里
+            conn.opening.locked().insert(id);
+            let (conn, shared) = (conn.clone(), shared.clone());
+            spawn(move || {
+                let opened = term_open(&shared, &conn, id, params);
+                if !conn.opening.locked().remove(&id) {
+                    shared.terms.detach(conn.id, Some(id));
                 }
-                let created = shared
-                    .terms
-                    .open(&params, env, conn.caller(id), &conn.out)?;
-                // 归档的「继续」：接上了再删归档
-                if let (Some(session), Some(archive)) = (&created, &params.archive) {
-                    shared.archive.continue_from(session, archive);
+                if let Err(err) = opened {
+                    conn.reply(id, Err(err));
                 }
-                // 新开的、带着要输入的命令（新建会话页）：等提示符出来替用户输入
-                if let (Some(session), Some(first)) = (created, params.launch) {
-                    let name = params
-                        .start
-                        .as_ref()
-                        .map_or("", |start| start.name.as_str());
-                    let (native, shell) = (&shared.native, &params.shell);
-                    crate::tasks::type_first(native, session, first, name, shell);
-                }
-                Ok(())
             });
-            if let Err(err) = opened {
-                conn.reply(id, Err(err));
-            }
         }
         "term.attach" => {
             let attached = term_params(&request).and_then(|params| {
@@ -1299,6 +1272,11 @@ pub(super) fn handle(
             spawn(move || net_open(&shared, &conn, id, request.params));
         }
         legacy::INFO => legacy::info(shared, conn, id),
+        // 目录可能在断开的网络盘上
+        m::DIR_LIST => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            spawn(move || conn.reply(id, simple(&shared, &request)));
+        }
         // 带着代理的状态：要连一下代理（连不上的等到超时），不卡住这条连接
         m::DAEMON_STATUS | m::AUTOSTART_SET => {
             let (shared, conn) = (shared.clone(), conn.clone());

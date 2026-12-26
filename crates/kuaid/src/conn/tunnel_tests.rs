@@ -954,6 +954,58 @@ fn 一个前端不收_积多了只断开它() {
     assert_eq!(world.host.runs().len(), 1);
 }
 
+/// 经这台电脑看主机上刷屏的终端，前端收得慢：主机知道它收下多少，停发、之后补一屏，旧输出不积在中间。
+#[test]
+fn 前端收得慢_主机上的终端停发_不积在中间() {
+    let world = world(false);
+    world.host.install();
+    let (mut slow, hung) = world.front();
+    joined(&mut slow, world.hello(json!({})));
+    let open = json!({ "key": "k", "cwd": "/", "cols": 80, "rows": 24 });
+    let stream = slow.send("term.open", open, &[]);
+    let opened = slow.next().0;
+    assert_eq!((opened.id, opened.error), (stream, None));
+    let session = world.host.remote.terms.all().remove(0);
+
+    // 不收的时候程序刷了 20 MB
+    let flood = "x".repeat(79) + "\r\n";
+    let flood = flood.repeat((16 << 10) / flood.len());
+    for _ in 0..(20 << 20) / flood.len() {
+        session.output(flood.as_bytes());
+    }
+    session.output(b"END\r\n");
+    // 真的终端由读输出的线程隔一会儿看一次
+    let (ticked, done) = (session.clone(), Arc::new(AtomicBool::new(false)));
+    let stop = done.clone();
+    let ticker = std::thread::spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            ticked.tick();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    // 开始收：很快就到最后那一行，一路收到的比刷出来的少得多
+    let mut got = 0;
+    loop {
+        let (response, payload) = slow.next();
+        assert_eq!(response.id, stream);
+        got += payload.len();
+        if payload.windows(3).any(|part| part == b"END") {
+            break;
+        }
+    }
+    assert!(got < 4 << 20, "收到了 {got} 字节");
+    assert!(!hung.load(Ordering::Acquire));
+    // 之后的照常一行行到
+    session.output(b"after\r\n");
+    let mut seen = Vec::new();
+    while !seen.windows(5).any(|part| part == b"after") {
+        seen.extend(slow.next().1);
+    }
+    assert_eq!(build_of(&mut slow), "9.9.9-remote");
+    done.store(true, Ordering::Release);
+    ticker.join().unwrap();
+}
+
 #[test]
 fn 登录要密码_问发起的前端_答过的这次运行里不再问() {
     let world = world(true);

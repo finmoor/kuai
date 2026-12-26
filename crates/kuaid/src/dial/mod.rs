@@ -36,7 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::Duration;
 
@@ -310,12 +310,24 @@ pub struct Tunnel {
     scope: Scope,
     /// 主机的握手结果
     pub hello: Value,
+    /// 主机要知道前端收下了多少；还没报的有多少
+    acks: Option<AtomicUsize>,
 }
 
 impl Tunnel {
     /// 前端发来的一条消息，原样转给主机。写不进去：链路断了。
     pub fn send(&self, line: &str, payload: &[u8]) -> std::io::Result<()> {
         self.link.write(self.scope, line, payload)
+    }
+
+    /// 前端又收下了 `size` 字节的负载：攒够了告诉主机。
+    pub fn acked(&self, size: usize) {
+        let Some(waiting) = &self.acks else {
+            return;
+        };
+        if waiting.fetch_add(size, Ordering::AcqRel) + size >= crate::out::ACK_EVERY {
+            self.link.ack(self.scope, waiting.swap(0, Ordering::AcqRel));
+        }
     }
 
     /// 前端断开了。
@@ -603,12 +615,21 @@ impl Hosts {
             api: ask.api,
             client: ask.client.clone(),
             lang: ask.lang.clone(),
+            ack: true,
         };
         let mut retried = false;
         loop {
             let (link, dialed) = self.link((key, &way), front, local)?;
             match link.open_scope(&ask, sink.clone()) {
-                Ok((scope, hello)) => return Ok(Tunnel { link, scope, hello }),
+                Ok((scope, mut hello)) => {
+                    let acks = (hello.as_object_mut()).and_then(|hello| hello.remove("ack"));
+                    return Ok(Tunnel {
+                        link,
+                        scope,
+                        hello,
+                        acks: acks.map(|_| AtomicUsize::new(0)),
+                    });
+                }
                 // 拿到的是一条刚断、正在收的旧链路：重新拨一次
                 Err(_) if link.is_down() && !dialed && !retried => {
                     retried = true;

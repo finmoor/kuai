@@ -90,9 +90,13 @@ impl Home {
 
     /// 像客户端那样连上来：启动转接程序。
     fn connect(&self, exe: &Path) -> Client {
+        self.connect_by(exe, "--connect")
+    }
+
+    fn connect_by(&self, exe: &Path, how: &str) -> Client {
         let mut child = self
             .command(exe)
-            .arg("--connect")
+            .arg(how)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -4122,4 +4126,287 @@ fn 另装的插件_确认后由它做_文件变了不再运行() {
     run(&["plugin", "remove", "claude-alt", "--yes"]);
     assert_eq!(state(&listed()), "");
     assert!(!installed.exists());
+}
+
+/// 不停地输出，每行一个编号。
+const TICKS: &str = r#"$n=0; while($true){ $n++; echo "tick-$n."; Start-Sleep -Milliseconds 40 }"#;
+
+/// 编号从头到尾一个不缺：`seen` 里最后那一段（屏幕从上往下还原，之后的输出接在后面）。
+fn no_gap(seen: &str) {
+    let ticks: Vec<u32> = seen
+        .split("tick-")
+        .skip(1)
+        .filter_map(|rest| rest.split('.').next()?.parse().ok())
+        .collect();
+    let last = *ticks.iter().max().expect("一个编号都没有");
+    for n in last.saturating_sub(24).max(1)..=last {
+        assert!(ticks.contains(&n), "少了 tick-{n}：{ticks:?}");
+    }
+}
+
+/// 只结束这一个进程（常驻进程崩了、被任务管理器结束的样子）：它起的托管进程不受影响。
+fn kill(pid: u32) {
+    let out = Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}
+
+fn cards(home: &Home) -> usize {
+    std::fs::read_dir(home.run_dir().join("pty")).map_or(0, |entries| entries.count())
+}
+
+#[test]
+fn 新程序起不来_不换_终端留着() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    // 起来就退出的程序：装坏了、被安全软件拦下的样子
+    let bad = home.dir.join(".kuai").join("1.0.1-bad");
+    std::fs::create_dir_all(&bad).unwrap();
+    let bad = bad.join("kuaid.exe");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+    std::fs::copy(system.join("whoami.exe"), &bad).unwrap();
+
+    let mut client = home.connect(&exe);
+    let pid = client.info().pid;
+    let (stream, opened) = client.open("repo", &home.dir);
+    let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
+    client.line(&opened.term, TICKS);
+    client.output_until(stream, "tick-3.");
+    for _ in 0..2 {
+        let id = client.send("daemon.upgrade", json!({ "exe": bad }), &[]);
+        let (response, _) = client.reply(id, "没换成的回答");
+        let error = response.error.expect("应当报没换成");
+        assert!(error.message.contains("启动后退出"), "{error:?}");
+    }
+    // 还是原来那个，连接、终端都在，这中间的输出一行不少
+    assert_eq!(client.info().pid, pid);
+    assert!(!home.run_dir().join("handoff").exists());
+    client.send("term.input", json!({ "term": opened.term }), b"\x03");
+    let mut seen = client.output_until(stream, ">");
+    client.line(&opened.term, r#"echo "end-$(1+1)""#);
+    seen.push_str(&client.output_until(stream, "end-2"));
+    no_gap(&seen);
+    assert_eq!(pid_of_shell(&mut client, stream, &opened.term), shell_pid);
+    // 之后换得成好的
+    let new = home.install("1.0.2-bbbbbbbbbbbb");
+    let mut second = home.connect(&new);
+    assert_eq!(second.hello().build, "1.0.2-bbbbbbbbbbbb");
+    let (stream, again) = second.open("repo", &home.dir);
+    assert_eq!(again.term, opened.term);
+    second.restored(stream, &again);
+    assert_eq!(pid_of_shell(&mut second, stream, &again.term), shell_pid);
+}
+
+#[test]
+fn 常驻进程意外退出_终端接回来_画面一行不少() {
+    let mut home = Home::new();
+    home.env = vec![("FR_KUAID_ARCHIVE_TICK".into(), "200".into())];
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut client = home.connect(&exe);
+    let (stream, opened) = client.open("repo", &home.dir);
+    let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
+    client.line(&opened.term, "$MARK='kept'");
+    let (_, idle) = client.open("idle", &home.dir);
+    client.line(&opened.term, TICKS);
+    client.output_until(stream, "tick-3.");
+    // 存过画面以后：接着那一份补发
+    let saved = home
+        .dir
+        .join(r".kuai\archive\live")
+        .join(format!("{}.bin", opened.term));
+    let text = || String::from_utf8_lossy(&std::fs::read(&saved).unwrap_or_default()).into_owned();
+    wait_until("存下带编号的画面", || text().contains("tick-"));
+    assert_eq!(cards(&home), 2);
+
+    // 接连两次：接回来的再丢一次也接得回
+    for round in 0..2 {
+        let pid = client.info().pid;
+        kill(pid);
+        client = home.connect(&exe);
+        assert_ne!(client.info().pid, pid);
+        let terms = client.terms();
+        assert_eq!(terms.len(), 2, "第 {round} 次：{terms:?}");
+        assert!(terms.iter().all(|t| t.alive), "{terms:?}");
+        assert!(client.archives().is_empty(), "接回来的不当成意外结束的");
+        let (stream, again) = client.open("repo", &home.dir);
+        assert_eq!(
+            (again.term.as_str(), again.created),
+            (opened.term.as_str(), false)
+        );
+        let mut seen = client.restored(stream, &again);
+        assert!(!seen.contains("更早的画面没能保留"), "{seen}");
+        // 接上以后还在来的也接得上
+        let next = seen.rsplit("tick-").next().unwrap();
+        let next: u32 = next.split('.').next().unwrap().parse().unwrap();
+        seen.push_str(&client.output_until(stream, &format!("tick-{}.", next + 5)));
+        no_gap(&seen);
+        client.send("cancel", json!({ "id": stream }), &[]);
+        assert!(home.log().contains("画面完整"));
+    }
+    let (stream, again) = client.open("repo", &home.dir);
+    client.restored(stream, &again);
+    client.send("term.input", json!({ "term": again.term }), b"\x03");
+    client.output_until(stream, ">");
+    client.line(&again.term, r#"echo "mark=$MARK=""#);
+    client.output_until(stream, "mark=kept=");
+    assert_eq!(pid_of_shell(&mut client, stream, &again.term), shell_pid);
+
+    // 新开的编号不重；结束的不留说明，也不再接
+    let (_, fresh) = client.open("fresh", &home.dir);
+    assert!(![&opened.term, &idle.term].contains(&&fresh.term));
+    client.line(&again.term, "exit 7");
+    assert_eq!(client.exit_of(stream), Some(7), "退出码照样报得来");
+    client.call("session.close", json!({ "id": idle.term }));
+    wait_until("说明删掉", || cards(&home) == 1);
+    let (ok, text) = home.run(&exe, &["--stop"]);
+    assert!(ok, "{text}");
+    wait_until("叫停的不留说明", || cards(&home) == 0);
+}
+
+/// 存下画面以后输出的比托管进程留着的多：从能补的那里画起，写明前面的没了。
+#[test]
+fn 常驻进程意外退出_输出太多补不全的说一声() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut client = home.connect(&exe);
+    let (stream, opened) = client.open("repo", &home.dir);
+    let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
+    client.line(
+        &opened.term,
+        // 一直在第 5 行重画：行数没超过保留的，字节超过了
+        r#"$x="$([char]27)[5;1H"+'x'*400; 1..6000 | %{ [Console]::Write($x+$_) }; echo "flood-$(1+1)"; Set-Content done.txt 1"#,
+    );
+    wait_until("刷完", || home.dir.join("done.txt").is_file());
+    std::thread::sleep(Duration::from_millis(500));
+    kill(client.info().pid);
+    let mut client = home.connect(&exe);
+    let (stream, again) = client.open("repo", &home.dir);
+    assert_eq!(again.term, opened.term);
+    let seen = client.restored(stream, &again);
+    assert!(seen.contains("更早的画面没能保留"), "{seen:?}");
+    // 接上时可能还没补完，剩下的随后就到
+    if !seen.contains("flood-2") {
+        client.output_until(stream, "flood-2");
+    }
+    assert_eq!(pid_of_shell(&mut client, stream, &again.term), shell_pid);
+}
+
+#[test]
+fn 常驻进程意外退出_运行着的定时任务接着算() {
+    let mut home = Home::new();
+    home.env = vec![("FR_KUAID_TASK_TICK".into(), "300".into())];
+    let exe = home.install("1.0.0-tasks");
+    let repo = home.dir.join("code").join("app");
+    make_repo(&repo);
+    let mut client = home.connect(&exe);
+    // 跑大约十秒
+    let command = "ping -n 11 127.0.0.1; Write-Output";
+    let preset = json!({ "name": "wait", "command": command });
+    let launch = json!({ "command": command, "prompt": "arg", "exits": true });
+    let task = json!({ "preset": preset, "launch": launch, "schedule": { "kind": "manual" } });
+    client.call("task.apply", echo_task(&repo, task));
+    client.call("task.run", json!({ "id": "t1" }));
+    let run = |client: &mut Client| client.call("task.get", json!({}))["runs"][0].clone();
+    wait_until("任务开出终端", || {
+        run(&mut client)["term"].is_string()
+    });
+    let term = run(&mut client)["term"].as_str().unwrap().to_string();
+    wait_until("命令在跑", || {
+        (client.terms().iter()).any(|t| {
+            t.term == term
+                && t.programs
+                    .iter()
+                    .any(|p| p.iter().any(|name| name == "ping"))
+        })
+    });
+    kill(client.info().pid);
+    let mut client = home.connect(&exe);
+    std::thread::sleep(Duration::from_secs(1));
+    let still = run(&mut client);
+    assert_eq!(
+        (still["term"].as_str(), &still["ended"]),
+        (Some(term.as_str()), &Value::Null)
+    );
+    wait_until("命令跑完，记下最后一行", || {
+        run(&mut client)["last"] == "kuai-task-hello"
+    });
+    assert_eq!(
+        client.call("task.get", json!({}))["runs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// 手机看着终端（改成了手机的宽度）时更新：手机走了照样改回电脑的宽度。
+#[test]
+fn 升级时手机正看着_走了以后宽度改回来() {
+    let home = Home::new();
+    let old = home.install("1.0.0-aaaaaaaaaaaa");
+    let new = home.install("1.0.1-bbbbbbbbbbbb");
+    let mut first = home.connect(&old);
+    let (_, opened) = first.open("repo", &home.dir);
+    let size = |client: &mut Client| {
+        let terms = client.terms();
+        let term = terms.iter().find(|t| t.term == opened.term).unwrap();
+        (term.cols, term.rows)
+    };
+    let phone = json!({ "term": opened.term, "cols": 60, "rows": 40, "hold": true });
+    first.send("term.resize", phone, &[]);
+    wait_until("改成手机的宽度", || size(&mut first) == (60, 40));
+    let mut second = home.connect(&new);
+    assert_eq!(second.hello().build, "1.0.1-bbbbbbbbbbbb");
+    wait_until("改回电脑的宽度", || size(&mut second) == (220, 30));
+}
+
+/// 只接到在跑的常驻进程上的（手机、别的主机经它连）：半天不说话也不断。
+#[test]
+fn 只接上去的连接_安静一阵不断() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut first = home.connect(&exe);
+    first.hello();
+    let mut second = home.connect_by(&exe, "--attach");
+    second.hello();
+    std::thread::sleep(Duration::from_secs(12));
+    assert_eq!(second.info().pid, first.info().pid);
+}
+
+/// 断开的网络盘要等二十几秒才报不在：在那里开终端、列目录、监听仓库时，别的终端照常用。
+#[test]
+fn 连着断开的网络盘_别的终端不跟着卡住() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut client = home.connect(&exe);
+    let (stream, opened) = client.open("repo", &home.dir);
+    client.line(&opened.term, r#"echo "ready-$(1+1)""#);
+    client.output_until(stream, "ready-2");
+    // 留给文档用的地址，没有主机
+    let gone = r"\\192.0.2.1\share\app";
+    let open = json!({ "key": "gone", "cwd": gone, "cols": 80, "rows": 24, "shell": shell() });
+    let asked = [
+        client.send("term.open", open, &[]),
+        client.send("dir.list", json!({ "path": gone }), &[]),
+        client.send(
+            "events.subscribe",
+            json!({ "topics": ["repo"], "repo": gone }),
+            &[],
+        ),
+    ];
+    let started = std::time::Instant::now();
+    client.line(&opened.term, r#"echo "still-$(1+1)""#);
+    client.output_until(stream, "still-2");
+    assert!(client.terms().iter().any(|t| t.term == opened.term));
+    let waited = started.elapsed();
+    assert!(waited < Duration::from_secs(5), "等了 {waited:?}");
+    for id in asked {
+        client.send("cancel", json!({ "id": id }), &[]);
+    }
 }

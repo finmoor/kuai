@@ -2,7 +2,8 @@
 //!
 //! 每个会话一个线程读托管进程发来的帧（程序的输出、退出码）。常驻进程升级时先让托管进程停下
 //! （[`Backend::pause`]），等它回「停好了」：这之前的输出都进了屏幕，这之后的留在托管进程手里，
-//! 新的常驻进程连上去接着收，一个字节也不丢。
+//! 新的常驻进程连上去接着收，一个字节也不丢。常驻进程意外退出了，新起来的照说明（[`super::card`]）连
+//! 回去，要托管进程从画面存下的那一刻起补发（[`Hosted::recover`]）。
 
 use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 
+use super::card::{self, Card};
 use super::host::{Launch, Launched, answer_path, wire};
 use super::{Backend, Session, Size, Spawn};
 
@@ -25,6 +27,8 @@ const TICK: Duration = Duration::from_millis(500);
 const PAUSE_WAIT: Duration = Duration::from_secs(3);
 /// 托管进程起来、开好终端，最多等这么久
 const LAUNCH_WAIT: Duration = Duration::from_secs(15);
+/// 重新接上时等托管进程回话，最多等这么久
+const REWIND_WAIT: Duration = Duration::from_secs(5);
 
 pub struct Hosted {
     /// 托管进程听的端口、shell 的进程号：升级时带给新的常驻进程
@@ -56,12 +60,23 @@ impl Hosted {
             rows: spawn.size.rows,
             env: shell_env(&spawn.env, &spawn.term),
             lang: fr_core::i18n::lang().code().to_string(),
+            cards: String::new(),
         };
         // 启动参数放在运行目录的一个文件里（托管进程不继承我们的句柄，见 `crate::win`），它读完就删
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let run = crate::dirs::kuai_root().join("run");
         std::fs::create_dir_all(&run)
             .with_context(|| tf!("无法创建 {path}", path = run.display()))?;
+        // 常驻进程意外退出也不丢这个会话。SSH 会话不留说明（重连就行）
+        let cards = card::dir();
+        let kept = spawn.program.is_empty() && !spawn.term.is_empty();
+        let launch = Launch {
+            cards: match kept {
+                true => cards.to_string_lossy().into_owned(),
+                false => String::new(),
+            },
+            ..launch
+        };
         let launch_path = run.join(format!(
             "host-{}-{}.json",
             std::process::id(),
@@ -98,21 +113,58 @@ impl Hosted {
         if let Some(err) = launched.error {
             bail!("{err}");
         }
-        Hosted::connect(launched.port, launched.pid, token)
+        if kept {
+            let card = Card {
+                id: spawn.term.clone(),
+                key: spawn.key.clone(),
+                cwd: spawn.cwd.clone(),
+                created: spawn.created,
+                pid: launched.pid,
+                started: 0,
+                port: launched.port,
+                token: token.to_string(),
+                rewind: launched.rewind,
+            };
+            if let Err(err) = card::write(&cards, card) {
+                crate::daemon::log(&format!("终端 {} 没有留下说明：{err:#}", spawn.term));
+            }
+        }
+        Hosted::connect(launched.port, launched.pid, &wire::greeting(token))
     }
 
     /// 升级换程序后：接着管上一版留下的托管进程。
     pub fn adopt(port: i32, pid: i32, token: &str) -> Result<Hosted> {
         let port = u16::try_from(port).context("托管进程的端口无效")?;
-        Hosted::connect(port, pid as u32, token)
+        Hosted::connect(port, pid as u32, &wire::greeting(token))
     }
 
-    fn connect(port: u16, pid: u32, token: &str) -> Result<Hosted> {
+    /// 上一个常驻进程意外退出后：照说明重新连上托管进程，要它从第 `from` 个字节起补发输出。另外返回
+    /// 实际补哪一段；旧版本留下来的托管进程补不了，是 None。
+    pub fn recover(card: &Card, from: u64) -> Result<(Hosted, Option<wire::Rewound>)> {
+        if !card.rewind {
+            let hosted = Hosted::connect(card.port, card.pid, &wire::greeting(&card.token))?;
+            return Ok((hosted, None));
+        }
+        let hosted = Hosted::connect(card.port, card.pid, &wire::rewind(&card.token, from))?;
+        let rewound = {
+            let mut reader = hosted.reader.locked();
+            let reader = reader.as_mut().context(tr("连接不可用"))?;
+            reader.set_read_timeout(Some(REWIND_WAIT))?;
+            match wire::read_frame(reader)? {
+                Some((wire::REWOUND, payload)) => wire::Rewound::parse(&payload),
+                _ => None,
+            }
+        };
+        let rewound = rewound.context(tr("无法连接终端托管进程"))?;
+        Ok((hosted, Some(rewound)))
+    }
+
+    fn connect(port: u16, pid: u32, greeting: &str) -> Result<Hosted> {
         let mut stream =
             TcpStream::connect(("127.0.0.1", port)).context(tr("无法连接终端托管进程"))?;
         let _ = stream.set_nodelay(true);
         stream
-            .write_all(wire::greeting(token).as_bytes())
+            .write_all(greeting.as_bytes())
             .context(tr("无法连接终端托管进程"))?;
         let reader = stream.try_clone().context(tr("连接不可用"))?;
         let (paused_tx, paused_rx) = mpsc::channel();
@@ -138,10 +190,12 @@ impl Backend for Hosted {
         };
         let paused = self.paused_tx.clone();
         let finisher = session.clone();
+        let pid = self.pid;
         let spawned = std::thread::Builder::new()
             .name("kuaid-pty-out".into())
             .spawn(move || {
                 let code = read_loop(reader, &session, &paused);
+                card::forget(&card::dir(), pid);
                 session.finish(code);
             });
         if spawned.is_err() {
@@ -166,6 +220,7 @@ impl Backend for Hosted {
     }
 
     fn kill(&self) {
+        card::forget(&card::dir(), self.pid);
         self.send(wire::KILL, &[]);
     }
 

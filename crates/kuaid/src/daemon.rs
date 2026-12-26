@@ -200,6 +200,9 @@ struct HandoffSession {
     /// 还没看过生效了没有的权限模式（见 `term::Frozen`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     mode: String,
+    /// 手机看着时改之前的列数、行数（见 `term::Frozen`）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    held: Option<(u16, u16)>,
 }
 
 fn minus_one() -> i32 {
@@ -539,6 +542,7 @@ fn write_handoff(
                 start: f.start.clone(),
                 ssh: f.ssh.clone(),
                 mode: f.mode.clone(),
+                held: f.held.map(|size| (size.cols, size.rows)),
             })
             .collect(),
     };
@@ -635,6 +639,9 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                 start: session.start,
                 ssh: session.ssh,
                 mode: session.mode,
+                held: session.held.map(|(cols, rows)| Size::new(cols, rows)),
+                fed: 0,
+                again: 0,
             },
             backend,
         );
@@ -694,6 +701,9 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
                 start: None,
                 ssh: None,
                 mode: String::new(),
+                held: None,
+                fed: 0,
+                again: 0,
             },
             Box::new(backend),
         );
@@ -755,6 +765,9 @@ mod tests {
                 }),
                 ssh: None,
                 mode: "plan".into(),
+                held: Some(Size::new(150, 40)),
+                fed: 0,
+                again: 0,
             },
             Frozen {
                 id: "t4".into(),
@@ -774,6 +787,9 @@ mod tests {
                 start: None,
                 ssh: None,
                 mode: String::new(),
+                held: None,
+                fed: 0,
+                again: 0,
             },
         ];
         write_handoff(&path, 5, 6, 7, Vec::new(), &frozen).unwrap();
@@ -796,6 +812,7 @@ mod tests {
         );
         assert_eq!(live.told, frozen[0].told, "程序往终端报的带过去");
         assert_eq!(live.mode, "plan");
+        assert_eq!(live.held, Some((150, 40)), "手机看之前的大小带过去");
         assert_eq!((ended.fd, ended.exited, ended.exit), (-1, true, Some(2)));
         assert_eq!(
             (ended.changed_at, ended.work_at, ended.viewed_at),

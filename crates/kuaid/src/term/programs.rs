@@ -634,6 +634,20 @@ pub fn process_image(pid: u32) -> Option<String> {
     win::image(pid)
 }
 
+/// 有没有一个在跑的 `exe` 是 `since` 以后启动的。
+#[cfg(windows)]
+pub fn started_after(exe: &std::path::Path, since: std::time::SystemTime) -> bool {
+    // 路径的写法可能不一样（短文件名、大小写）
+    let full = |path: &std::path::Path| std::fs::canonicalize(path).ok();
+    let since = (since.duration_since(std::time::UNIX_EPOCH)).map_or(0, |at| at.as_millis() as u64);
+    let (want, name) = (full(exe), exe.file_name().unwrap_or_default());
+    win::snapshot().iter().any(|proc| {
+        name.eq_ignore_ascii_case(&proc.name)
+            && process_started(proc.pid).is_some_and(|started| started >= since)
+            && win::image(proc.pid).is_some_and(|image| full(image.as_ref()) == want)
+    })
+}
+
 /// 进程当前的工作目录。只有 Linux 读得到（`/proc/<pid>/cwd`），别的系统是 None。
 pub fn process_cwd(pid: u32) -> Option<std::path::PathBuf> {
     #[cfg(target_os = "linux")]
