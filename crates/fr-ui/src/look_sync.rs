@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use fr_core::ledger::{self, Fields};
 use fr_core::look::Part;
-use fr_core::protocol::method;
+use fr_core::protocol::{CAP_LOOK, method};
 use fr_core::store::Op;
 use fr_core::sync::Pick;
 use fr_core::tf;
@@ -174,12 +174,13 @@ struct Sending {
 }
 
 impl AppState {
-    /// 和本机 kuaid 存的对一遍：设置改了、那边变了都来。没连着的等连上。
+    /// 和本机 kuaid 存的对一遍：设置改了、那边变了都来。没连着的、旧版的（正要换掉）等再连上。
     pub(crate) fn sync_look(&mut self, cx: &mut Context<Self>) {
         let Some(local) = self.machines.get(LOCAL).filter(|one| one.live && one.heard) else {
             return;
         };
-        if self.look.wait {
+        let known = (self.live_conn(LOCAL)).is_some_and(|conn| conn.can(CAP_LOOK));
+        if self.look.wait || !known {
             return;
         }
         let store = local.store.look.clone();

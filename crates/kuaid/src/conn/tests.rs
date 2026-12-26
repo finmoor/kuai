@@ -302,6 +302,7 @@ fn 握手和未知方法() {
         protocol::CAP_RUNNERS,
         protocol::CAP_FORGES,
         protocol::CAP_SEARCH,
+        protocol::CAP_LOOK,
     ]);
     assert_eq!(hello.capabilities, capabilities);
     assert_eq!(hello.build, "1.0.0-abc");

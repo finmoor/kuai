@@ -66,6 +66,7 @@ pub const API: u32 = 1;
 /// - `runners`：运行环境（`runner.kinds`，预设、`term.open`、`chat.open`、任务的 `runner`，见 [`crate::runners`]）
 /// - `forges`：托管平台、合并请求和检查（`plugin.forge.*`，见 [`crate::forge`]）
 /// - `search`：搜对话（`session.search`、`chat.find`、`chat.read`，见 [`crate::talk_search`]）
+/// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -101,6 +102,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_RUNNERS,
     CAP_FORGES,
     CAP_SEARCH,
+    CAP_LOOK,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -201,6 +203,9 @@ pub const CAP_GLANCE: &str = "glance";
 /// 各台主机的配置自动同步（`sync.*`，见 [`crate::sync`]）。两边不一样的不互相同步：改了
 /// [`crate::ledger`] 里记什么、怎么分组，换一个名字。
 pub const CAP_SYNC: &str = "sync";
+
+/// 见 [`CAPABILITIES`]。更新以后头一次打开，先连上的是还没换掉的旧常驻进程，它不认得。
+pub const CAP_LOOK: &str = "look";
 
 /// 网页访问：内置的网关（`web.*`，见 [`crate::web`]）。
 pub const CAP_WEB: &str = "web";
@@ -1317,6 +1322,13 @@ pub struct Awake {
     /// 挡不了的原因（比如没有 systemd-inhibit）；挡得了时为空
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+}
+
+impl Awake {
+    /// 挡不了的原因，用现在的语言（常驻进程写下它时用的是自己的）。
+    pub fn why(&self) -> String {
+        crate::i18n::restate(&self.error).unwrap_or_else(|| self.error.clone())
+    }
 }
 
 /// `daemon.paths` 里的一项：kuaid 用的一个文件或目录。
