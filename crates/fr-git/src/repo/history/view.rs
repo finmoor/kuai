@@ -146,8 +146,24 @@ impl RepoView {
         };
         let pane = (!self.history.collapsed).then(|| self.render_commit_pane(stacked, cx));
         let list = div().size_full().overflow_hidden().child(list);
+        // 找回提交收起了详情：选中的那条说明和按钮放在列表下面
+        let banner = (recover && self.history.collapsed)
+            .then(|| self.render_recover_banner(cx))
+            .flatten();
+        let banner = banner.map(|banner| {
+            div()
+                .flex_none()
+                .px(px(SHEET_GAP))
+                .pb(px(SHEET_GAP))
+                .child(sheet(cx).h_auto().pb(px(16.)).child(banner))
+        });
         let body = match (pane, stacked) {
-            (None, _) => div().flex_1().min_h_0().child(list).into_any_element(),
+            (None, _) => v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(div().flex_1().min_h_0().child(list))
+                .children(banner)
+                .into_any_element(),
             (Some(pane), false) => h_flex()
                 .flex_1()
                 .min_h_0()

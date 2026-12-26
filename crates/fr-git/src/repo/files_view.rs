@@ -1087,6 +1087,7 @@ impl RepoView {
                 true => button.primary(),
                 false => button.secondary(),
             })
+            .loading(saving)
             .disabled(!can_save)
             .on_click(cx.listener(|this, _, window, cx| this.save_active_file(window, cx)));
         let save = ui::page_button(save, tr("保存"));

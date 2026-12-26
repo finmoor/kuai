@@ -1030,7 +1030,10 @@ impl Workspace {
         let app = self.app.read(cx);
         let id = self.host.clone();
         let live = app.machine(&id).is_some_and(|loaded| loaded.live);
-        if id == LOCAL || live || self.showing_settings || self.page == Page::Servers {
+        let failed = matches!(app.status(&id), ConnStatus::Failed(_));
+        // 本机的常驻进程一会儿就起来，没起来才写
+        let quiet = id == LOCAL && !failed;
+        if quiet || live || self.showing_settings || self.page == Page::Servers {
             return None;
         }
         let name = app.machine_name(&id);
@@ -1041,7 +1044,6 @@ impl Workspace {
             ConnStatus::Failed(why) => (tf!("无法连接 {name}：{why}", name, why), false),
             ConnStatus::Idle => (tf!("未连接 {name}", name), false),
         };
-        let failed = matches!(app.status(&id), ConnStatus::Failed(_));
         let theme = cx.theme();
         let (hover, danger, muted) = (theme.list_hover, theme.danger, theme.muted_foreground);
         let mark = match connecting {

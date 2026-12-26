@@ -2600,6 +2600,13 @@ impl ManagerView {
         prefs::page(id, head, width, Some(&self.scroll), body).into_any_element()
     }
 
+    /// 开着主机 `host` 上某个仓库的工作树设置：盖住仓库列表。
+    fn worktrees_on(&self, host: &str, cx: &App) -> Option<AnyElement> {
+        let (page, _) = self.worktrees.as_ref()?;
+        let on = fr_ui::machines::machine_of(page.read(cx).entry()) == host;
+        on.then(|| page.clone().into_any_element())
+    }
+
     /// 经这台连的别的主机：一页看完（连接情况、常驻进程、仓库）。
     fn render_relay(
         &mut self,
@@ -2608,6 +2615,9 @@ impl ManagerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(page) = self.worktrees_on(key, cx) {
+            return page;
+        }
         let (head, failure) = self.render_head(key, cx);
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(notice) = failure {
@@ -2693,12 +2703,8 @@ impl ManagerView {
                 }
             }
             Section::Repos => {
-                // 开着某个仓库的工作树设置（还是这台主机的）：盖住仓库列表
-                let worktrees = (self.worktrees.as_ref())
-                    .map(|(page, _)| page.clone())
-                    .filter(|page| fr_ui::machines::machine_of(page.read(cx).entry()) == host);
-                if let Some(page) = worktrees {
-                    return page.into_any_element();
+                if let Some(page) = self.worktrees_on(host, cx) {
+                    return page;
                 }
                 let (note, buttons, body) = self.render_repos(host, compact, true, cx);
                 let buttons = h_flex().flex_none().children(buttons);

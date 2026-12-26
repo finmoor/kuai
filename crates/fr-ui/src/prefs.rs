@@ -254,7 +254,7 @@ impl SettingItem {
         has(&self.title) || self.note.as_ref().is_some_and(has)
     }
 
-    fn draw(self, at: (usize, usize), window: &mut Window, cx: &mut App) -> AnyElement {
+    fn draw(self, group: usize, window: &mut Window, cx: &mut App) -> AnyElement {
         if self.title.is_empty() {
             return match self.field.control {
                 Control::Own(draw) => draw(&RenderOptions, window, cx),
@@ -263,7 +263,7 @@ impl SettingItem {
         }
         let off = self.off.is_some_and(|off| off(cx));
         let wide = matches!(self.field.control, Control::Text(..));
-        let control = self.field.draw(&self.title, at, off, window, cx);
+        let control = self.field.draw(&self.title, group, off, window, cx);
         let row = match wide {
             true => below(self.title, self.note, control, cx),
             false => line(self.title, self.note, control, cx),
@@ -309,11 +309,11 @@ impl SettingGroup {
     }
 
     fn draw(self, ix: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-        let rows: Vec<AnyElement> = (self.items.into_iter().enumerate())
-            .filter(|(_, item)| item.shown.as_ref().is_none_or(|shown| shown(cx)))
+        let rows: Vec<AnyElement> = (self.items.into_iter())
+            .filter(|item| item.shown.as_ref().is_none_or(|shown| shown(cx)))
             .collect::<Vec<_>>()
             .into_iter()
-            .map(|(at, item)| item.draw((ix, at), window, cx))
+            .map(|item| item.draw(ix, window, cx))
             .collect();
         let body = match self.plain {
             true => v_flex().children(rows),
@@ -420,9 +420,7 @@ impl SettingPage {
         let wide = if self.wide { WIDE } else { NARROW };
         if self.fill {
             let items = self.groups.into_iter().flat_map(|group| group.items);
-            let body: Vec<AnyElement> = (items.enumerate())
-                .map(|(at, item)| item.draw((0, at), window, cx))
-                .collect();
+            let body: Vec<AnyElement> = items.map(|item| item.draw(0, window, cx)).collect();
             return v_flex()
                 .size_full()
                 .child(head)
@@ -688,12 +686,13 @@ impl SettingField {
     fn draw(
         self,
         title: &SharedString,
-        (group, item): (usize, usize),
+        group: usize,
         off: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let id = SharedString::from(format!("setting-{group}-{item}"));
+        // 按名称分：搜索时排在第几项会变，文本框记着的是哪一项不能跟着换
+        let id = SharedString::from(format!("setting-{group}-{title}"));
         match self.control {
             Control::Own(draw) => draw(&RenderOptions, window, cx),
             Control::Switch(read, write) => Switch::new(id)

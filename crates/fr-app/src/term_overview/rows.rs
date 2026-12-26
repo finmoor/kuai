@@ -125,18 +125,15 @@ impl TermOverview {
             .tooltip(|window, cx| ui::tip(tr("更多"), window, cx))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 cx.stop_propagation();
-                let menu = menu.clone();
-                let menu =
-                    PopupMenu::build(window, cx, move |popup, window, cx| menu(popup, window, cx));
                 this.menu_of = Some(pick.clone());
-                MenuAt::show(
-                    this,
-                    |this| &mut this.menu,
-                    event.position(),
-                    menu,
-                    window,
-                    cx,
-                );
+                // 建菜单时要读这一页：等这次点击处理完再建
+                let (view, menu, at) = (cx.entity(), menu.clone(), event.position());
+                window.defer(cx, move |window, cx| {
+                    let menu = PopupMenu::build(window, cx, menu);
+                    view.update(cx, |this, cx| {
+                        MenuAt::show(this, |this| &mut this.menu, at, menu, window, cx)
+                    });
+                });
             }))
             .into_any_element()
     }

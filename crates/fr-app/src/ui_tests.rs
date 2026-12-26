@@ -35,6 +35,7 @@ mod providers;
 mod reach;
 mod remote;
 mod requests;
+mod row_menu;
 mod run_talk;
 mod runners;
 mod search;
