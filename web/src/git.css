@@ -135,7 +135,7 @@
 .chint .cgl { flex: 0 1 auto; } .chint .cgl.bad { color: var(--bad); } .chint .lk { flex: none; } .chint i { flex: 1; }
 .pop.recent { width: 320px; }
 .who { width: 18px; height: 18px; border-radius: 50%; background: var(--cur); color: var(--mute); font: 600 calc(9px * var(--k)) var(--ui); display: inline-grid; place-items: center; flex: none; }
-.who.unset { background: var(--cur); color: var(--wait); }
+.who.unset { background: var(--hov); color: var(--wait); }
 .who.big { width: 30px; height: 30px; font-size: calc(15px * var(--k)); }
 .cbtn { display: inline-flex; margin-left: 6px; border-radius: 9px; background: var(--pw); color: var(--pwo); font-size: calc(13px * var(--k)); flex: none; }
 .cbtn > button, .cbtn .popbox > button { height: 30px; padding: 0 14px; white-space: nowrap; border-radius: 8px; }
@@ -306,7 +306,7 @@ input.field.mono { font-family: var(--mono); }
   .ghd { gap: 0; padding: 0 4px 0 14px; }
   .ghd .lb, .ghd .tb2 > .cv, .ghd .vsep, .opill { display: none; }
   .ghd .tb2 > .tbm { padding: 0 9px; }
-  .brb { max-width: 46vw; padding: 0 4px; }
+  .brb { max-width: 46vw; margin-left: 0; padding: 0 4px; }
   .busy .bt { display: none; }
   .gmain { padding: 0; }
   .gcol { width: 100%; padding: 0 8px 8px; }

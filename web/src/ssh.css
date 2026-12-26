@@ -34,6 +34,7 @@
 .sgrp { width: 210px; flex: none; padding: 8px 6px 14px; overflow-y: auto; }
 .sgrp .tr { position: relative; height: 31px; padding: 0 6px 0 4px; gap: 7px; border-radius: 8px; border: 1px solid transparent; font-size: var(--t); cursor: pointer; }
 .sgrp .tr.on { background: var(--cur); }
+.sgrp .tr.on .n { color: var(--fg); }
 .sgrp .tr.dropon { background: color-mix(in srgb, var(--new) 22%, transparent); border-color: var(--new); }
 .sgrp .tr .tfold { width: 16px; height: 16px; display: inline-grid; place-items: center; flex: none; color: var(--dim); }
 .sgrp .tr .tfold svg { width: 12px; height: 12px; }

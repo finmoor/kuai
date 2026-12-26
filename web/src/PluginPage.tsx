@@ -106,7 +106,8 @@ export function PluginTabs(props: { at: Route }) {
       });
     };
     measure();
-    const watch = new ResizeObserver(measure);
+    // 下一帧再量：量完这一组变宽变窄，空白跟着变，当场量会没完
+    const watch = new ResizeObserver(() => requestAnimationFrame(measure));
     watch.observe(bar);
     // 主机名、占用、「管理」标签变了宽，空白跟着变，这一组要跟着让
     for (const one of bar.children) if (one !== group) watch.observe(one);

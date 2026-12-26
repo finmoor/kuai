@@ -17,12 +17,19 @@ function release(): void {
   held = null;
 }
 
+/** 只差不到一像素也会截断，`scrollWidth` 是取整的，看不出来。 */
+function spill(el: HTMLElement): boolean {
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  return range.getBoundingClientRect().width > el.getBoundingClientRect().width + 0.05;
+}
+
 /** 这个元素自己写着字、放不下被截断了。 */
 function clipped(target: Element): string {
   let el: Element | null = target;
   for (let up = 0; el && up < 3; up++, el = el.parentElement) {
     if (!(el instanceof HTMLElement) || el.matches("input, textarea, .term *, .cm-editor *")) return "";
-    if (el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).textOverflow === "ellipsis") return el.innerText.trim();
+    if (getComputedStyle(el).textOverflow === "ellipsis" && (el.scrollWidth > el.clientWidth || spill(el))) return el.innerText.trim();
   }
   return "";
 }
