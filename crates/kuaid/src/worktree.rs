@@ -476,8 +476,10 @@ pub fn submodules_clean(dir: &Path) -> Result<bool> {
         return Ok(false);
     }
     let dirty = |at: &Path| -> Result<bool> {
-        let args = ["status", "--porcelain", "--ignore-submodules=none"];
-        Ok(!fr_core::git::run(at, &args)?.is_empty())
+        Ok(
+            !fr_core::git::run(at, &[&STATUS[..], &["--ignore-submodules=none"]].concat())?
+                .is_empty(),
+        )
     };
     for sub in &subs {
         let path = sub.strip_prefix(dir).unwrap_or(sub).to_string_lossy();
@@ -501,18 +503,67 @@ pub fn submodules_clean(dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// `git worktree remove`：里面有没提交的改动、没跟踪的文件时不删。取过子模块的另外核对
-/// （[`submodules_clean`]）。
+/// 看有没有没提交的改动、没跟踪的文件。用户设了 `status.showUntrackedFiles=no` 也照样列没跟踪的：
+/// 有没有东西会丢不能照它看。
+const STATUS: [&str; 3] = ["status", "--porcelain", "--untracked-files=normal"];
+
+/// `HEAD` 上有几个提交哪个分支、标签上都没有（分离了 `HEAD` 以后提交的，变基停在一半的）：删了工作树
+/// 就找不到了。
+fn loose_commits(dir: &Path) -> Result<u32> {
+    // 还没有提交
+    if fr_core::git::run(dir, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Ok(0);
+    }
+    let args = [
+        "rev-list",
+        "--count",
+        "HEAD",
+        "--not",
+        "--branches",
+        "--remotes",
+        "--tags",
+    ];
+    let out = fr_core::git::run(dir, &args)?;
+    text(out).parse::<u32>().context(tr("无法读取提交数"))
+}
+
+/// 删了工作树 `dir` 不会丢东西：没有没提交的改动、没跟踪的文件，`HEAD` 上没有别处找不到的提交。
+/// 会丢的、看不了的是 Err（原因）。
+pub fn nothing_to_lose(dir: &Path) -> Result<()> {
+    if !fr_core::git::run(dir, &STATUS)?.is_empty() {
+        bail!("{}", tr("工作树有未提交的改动"));
+    }
+    match loose_commits(dir)? {
+        0 => Ok(()),
+        n => bail!(
+            "{}",
+            tf!("工作树中有 {n} 个提交不在任何分支上，请先为它们新建分支", n)
+        ),
+    }
+}
+
+/// `git worktree remove`：会丢东西的不删（[`nothing_to_lose`]，取过子模块的另外核对
+/// [`submodules_clean`]）。里面的目录联接先挪开，免得 git 把它们指向的目录清空。
 fn remove_tree(repo: &Path, path: &str) -> Result<()> {
-    let refused = match fr_core::git::run(repo, &["worktree", "remove", path]) {
-        Ok(_) => return Ok(()),
-        Err(err) => err,
+    let dir = Path::new(path);
+    let remove = |force: &[&str]| {
+        let args = [&["worktree", "remove"], force, &[path]].concat();
+        fr_core::git::run(repo, &args).map(|_| ())
     };
     // 核对不了的（目录删到一半）照 git 说的报
-    if !Path::new(path).join(".git").exists() || !submodules_clean(Path::new(path))? {
-        return Err(refused);
+    if !dir.join(".git").exists() {
+        return remove(&[]);
     }
-    fr_core::git::run(repo, &["worktree", "remove", "--force", path]).map(|_| ())
+    // 先核对子模块：说得出是哪一个
+    let force: &[&str] = match submodules_clean(dir)? {
+        true => &["--force"],
+        false => &[],
+    };
+    nothing_to_lose(dir)?;
+    let aside = crate::junction::Aside::take(dir)?;
+    let removed = remove(force);
+    aside.settle(removed.is_ok());
+    removed
 }
 
 /// 删工作树之前记下的目录（[`guard`]）：Git 删到一半剩下的目录，得还是这个目录、里面也没有之后才写的
@@ -680,7 +731,7 @@ pub fn status(made: &Made) -> Result<fr_core::worktree::Status> {
     if !dir.is_dir() {
         return Ok(fr_core::worktree::Status::default());
     }
-    let porcelain = fr_core::git::run(dir, &["status", "--porcelain"])?;
+    let porcelain = fr_core::git::run(dir, &STATUS)?;
     let changed = (String::from_utf8_lossy(&porcelain).lines())
         .filter(|line| !line.trim().is_empty())
         .count() as u32;
@@ -699,11 +750,12 @@ pub fn status(made: &Made) -> Result<fr_core::worktree::Status> {
         changed,
         commits,
         pushed,
+        loose: loose_commits(dir)?,
     })
 }
 
-/// 删掉为会话新建的工作树，分支留着。不加 `--force`：有未提交的改动、没跟踪的文件 git 自己拒绝，
-/// 照它的话报错。删完把空着的 `仓库.worktrees` 也删了。
+/// 删掉为会话新建的工作树，分支留着。会丢东西的不删（见 [`remove_tree`]）。删完把空着的
+/// `仓库.worktrees` 也删了。
 pub fn remove_keep_branch(repo: &str, path: &str) -> Result<()> {
     let (root, dir) = (Path::new(repo), Path::new(path));
     if dir.exists() {
@@ -718,7 +770,7 @@ pub fn remove_keep_branch(repo: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
-/// 会话结束以后，为它新建的工作树按仓库的设置处理：「无改动时删除」的，没有未提交的改动就删掉工作树
+/// 会话结束以后，为它新建的工作树按仓库的设置处理：「无改动时删除」的，不会丢东西就删掉工作树
 /// （分支留着）；别的留着（要问的由界面问）。`busy`：还有别的会话开在里面，这时也留着。
 pub fn after_end(store: &fr_core::store::Store, made: &Made, busy: bool) {
     let setup = store.worktree_of(&made.repo, cfg!(windows));
@@ -738,7 +790,7 @@ pub fn list(repo: &str) -> Result<Vec<fr_core::worktree::Row>> {
         .map(|tree| {
             let changed = match tree.prunable.is_some() {
                 true => 0,
-                false => fr_core::git::run(Path::new(&tree.path), &["status", "--porcelain"])
+                false => fr_core::git::run(Path::new(&tree.path), &STATUS)
                     .map(|out| {
                         (String::from_utf8_lossy(&out).lines())
                             .filter(|line| !line.trim().is_empty())
@@ -993,9 +1045,34 @@ mod tests {
         std::fs::write(wt.join("b.txt"), "x").unwrap();
         after_end(&store, &made, false);
         assert!(wt.join("b.txt").is_file());
+        // 用户设了不列没跟踪的文件，也不能当没有改动
+        git(&root, &["config", "status.showUntrackedFiles", "no"]);
+        assert_eq!(status(&made).unwrap().changed, 1);
+        assert_eq!(list(&repo).unwrap()[1].changed, 1);
+        after_end(&store, &made, false);
+        assert!(wt.join("b.txt").is_file());
         std::fs::remove_file(wt.join("b.txt")).unwrap();
+        // 分离了 HEAD 以后提交的，哪个分支上都没有：留着
+        git(&wt, &["checkout", "-q", "--detach"]);
+        git(&wt, &["commit", "-q", "--allow-empty", "-m", "loose"]);
+        assert_eq!(status(&made).unwrap().loose, 1);
+        after_end(&store, &made, false);
+        assert!(wt.is_dir());
+        let said = remove_keep_branch(&made.repo, &made.path).unwrap_err();
+        assert!(format!("{said:#}").contains("1 个提交"), "{said:#}");
+        git(&wt, &["branch", "kept"]);
+        assert_eq!(status(&made).unwrap().loose, 0);
+        // 里面有指向别处的目录联接：只删联接，别处的文件都在
+        let out = root.with_extension("out");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("keep.txt"), "x").unwrap();
+        std::fs::create_dir_all(wt.join("target")).unwrap();
+        #[cfg(windows)]
+        crate::junction::tests::link(&wt.join("target").join("shared"), &out);
         after_end(&store, &made, false);
         assert!(!wt.exists());
+        assert_eq!(std::fs::read_to_string(out.join("keep.txt")).unwrap(), "x");
+        std::fs::remove_dir_all(&out).unwrap();
         assert!(branch_exists(&root, "kuai/end"));
         clean(&root);
     }

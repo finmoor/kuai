@@ -79,7 +79,16 @@ pub fn discard(run: &Run, ask: w::Discard) -> Done {
         false => clean_steps(&["-f", "-d", "-q"], &ask.untracked)?,
     };
     let mut files = ask.tracked.clone();
-    files.extend(expand(run, &ask.untracked));
+    let untracked = expand(run, &ask.untracked);
+    // 里面是另一个仓库的，git clean 跳过不删，也不说
+    if let Some(inner) = untracked.iter().find(|path| path.ends_with('/')) {
+        let path = inner.trim_end_matches('/');
+        return Err(Fail::Other(fr_core::tf!(
+            "{path} 是另一个 Git 仓库，请自行删除。",
+            path
+        )));
+    }
+    files.extend(untracked);
     overwrite(run, files, false, false, |run| {
         if let Some(step) = checkout {
             run.must(step)?;
@@ -97,7 +106,8 @@ pub fn apply(run: &Run, ask: w::Apply) -> Done {
     let diff = DiffAsk {
         from: ask.from.clone(),
         paths: ask.paths.clone(),
-        context: ask.context,
+        // 没有上下文的补丁对不准位置
+        context: ask.context.map(|lines| lines.max(1)),
         max_bytes: Some(fr_core::repo::PATCH_VIEW_MAX),
         ..DiffAsk::new(String::new(), ask.to.clone())
     };

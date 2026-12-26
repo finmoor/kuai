@@ -191,6 +191,7 @@ pub fn diff(root: &Path, ask: &DiffAsk) -> Result<(DiffResult, Vec<u8>)> {
         "--no-color",
         "--src-prefix=a/",
         "--dst-prefix=b/",
+        "--submodule=short",
         "-M",
         context.as_str(),
     ];
@@ -726,8 +727,9 @@ pub fn blob(root: &Path, ask: &BlobAsk, stop: &AtomicBool) -> Result<(BlobResult
     Ok((BlobResult { size, truncated }, content))
 }
 
-/// 导出的补丁不受用户的配置影响（`diff.noprefix`、textconv、外部 diff），`git apply -p1` 才应用得上。
-const EXPORT: [&str; 8] = [
+/// 导出的补丁不受用户的配置影响（`diff.noprefix`、`diff.submodule`、`diff.context`、textconv、外部
+/// diff），`git apply -p1` 才应用得上。
+const EXPORT: [&str; 10] = [
     "diff",
     "--binary",
     "--full-index",
@@ -736,6 +738,8 @@ const EXPORT: [&str; 8] = [
     "--no-color",
     "--src-prefix=a/",
     "--dst-prefix=b/",
+    "--submodule=short",
+    "-U3",
 ];
 
 /// `repo.patch.export`：一段或几段 git 的输出接起来。

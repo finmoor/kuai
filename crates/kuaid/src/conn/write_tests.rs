@@ -12,7 +12,7 @@ use crate::files::tests::TempDir;
 use crate::term::tests::fake_registry;
 use crate::workspaces::Workspaces;
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(super) fn git(dir: &Path, args: &[&str]) -> String {
     let out = fr_core::git::run(dir, args).unwrap();
     String::from_utf8_lossy(&out).into_owned()
 }
@@ -24,12 +24,12 @@ fn staged(dir: &Path) -> Vec<String> {
 }
 
 /// 发一个写请求，读流到做完：（中间来过几块，最后的样子）。
-fn write(client: &mut Client, method: &str, params: Value) -> (usize, Operation) {
+pub(super) fn write(client: &mut Client, method: &str, params: Value) -> (usize, Operation) {
     write_with(client, method, params, &[])
 }
 
 /// 同 [`write`]，带载荷。
-fn write_with(
+pub(super) fn write_with(
     client: &mut Client,
     method: &str,
     params: Value,
@@ -50,7 +50,7 @@ fn write_with(
     }
 }
 
-fn outcome(op: &Operation) -> &str {
+pub(super) fn outcome(op: &Operation) -> &str {
     op.items[0].outcome.as_deref().unwrap_or_default()
 }
 
@@ -197,7 +197,7 @@ fn indexed(dir: &Path, file: &str) -> String {
     git(dir, &["show", &format!(":{file}")])
 }
 
-fn read(dir: &Path, file: &str) -> String {
+pub(super) fn read(dir: &Path, file: &str) -> String {
     std::fs::read_to_string(dir.join(file)).unwrap_or_default()
 }
 
@@ -418,12 +418,12 @@ fn 写_丢弃能撤销_按行暂存和丢弃_提交() {
 }
 
 /// 贮藏列表的说明（新的在前）。
-fn stash_list(dir: &Path) -> Vec<String> {
+pub(super) fn stash_list(dir: &Path) -> Vec<String> {
     let text = git(dir, &["stash", "list", "--format=%gs"]);
     text.lines().map(str::to_string).collect()
 }
 
-fn data(op: &Operation) -> Value {
+pub(super) fn data(op: &Operation) -> Value {
     op.items[0].data.clone().unwrap_or_default()
 }
 
@@ -836,7 +836,10 @@ fn 写_工作树_远程_作者_忽略() {
 }
 
 /// 新建一个仓库（作者、换行设好），第一个提交里放 `files`；连上一个 kuaid：（仓库，路径，常驻的，连接）。
-fn setup(dir: &TempDir, files: &[(&str, &str)]) -> (PathBuf, String, Arc<Shared>, Client) {
+pub(super) fn setup(
+    dir: &TempDir,
+    files: &[(&str, &str)],
+) -> (PathBuf, String, Arc<Shared>, Client) {
     let repo = dir.0.join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
@@ -862,7 +865,13 @@ fn setup(dir: &TempDir, files: &[(&str, &str)]) -> (PathBuf, String, Arc<Shared>
 }
 
 /// 在 `branch` 上提交：写好文件再提交，回新提交。
-fn commit_on(repo: &Path, branch: &str, file: &str, text: &str, subject: &str) -> String {
+pub(super) fn commit_on(
+    repo: &Path,
+    branch: &str,
+    file: &str,
+    text: &str,
+    subject: &str,
+) -> String {
     git(repo, &["checkout", "-q", branch]);
     std::fs::write(repo.join(file), text).unwrap();
     git(repo, &["add", "-A"]);
@@ -870,11 +879,11 @@ fn commit_on(repo: &Path, branch: &str, file: &str, text: &str, subject: &str) -
     head(repo)
 }
 
-fn head(repo: &Path) -> String {
+pub(super) fn head(repo: &Path) -> String {
     git(repo, &["rev-parse", "HEAD"]).trim().to_string()
 }
 
-fn subject(repo: &Path, rev: &str) -> String {
+pub(super) fn subject(repo: &Path, rev: &str) -> String {
     git(repo, &["log", "-1", "--format=%s", rev])
         .trim()
         .to_string()

@@ -54,7 +54,8 @@ impl TermOverview {
                     return;
                 }
             };
-            if !status.exists || status.changed > 0 {
+            // 有没提交的、删了就找不到的提交：留着，不问
+            if !status.exists || status.changed > 0 || status.loose > 0 {
                 return;
             }
             this.update_in(cx, |this, window, cx| {

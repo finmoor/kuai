@@ -242,6 +242,9 @@ pub struct Status {
     /// 这些提交都推送了
     #[serde(default)]
     pub pushed: bool,
+    /// 不在任何分支、标签上的提交（分离了 `HEAD` 以后提交的）：删了工作树就找不到了
+    #[serde(default)]
+    pub loose: u32,
 }
 
 /// 仓库的一个工作树（`worktree.list`）。

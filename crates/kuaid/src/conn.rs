@@ -1024,4 +1024,6 @@ mod tests;
 mod tunnel_tests;
 
 #[cfg(test)]
+mod write_loss_tests;
+#[cfg(test)]
 mod write_tests;

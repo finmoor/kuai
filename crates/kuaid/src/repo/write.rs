@@ -443,6 +443,22 @@ impl Run<'_> {
         }
     }
 
+    /// 同 [`Self::read`]，用另一个暂存区文件。
+    fn read_with_index(&self, index: &Path, args: &[&str]) -> Result<Vec<u8>, Fail> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let index = (
+            "GIT_INDEX_FILE".into(),
+            index.to_string_lossy().into_owned(),
+        );
+        let env = [self.env, &[index]].concat();
+        let started = exec::spawn_env(&self.root, &args, None, None, &env);
+        match started.and_then(|(running, _killer)| running.collect()) {
+            Ok((out, finished)) if finished.code == Some(0) => Ok(out),
+            Ok((_, finished)) => Err(Fail::Other(finished.stderr)),
+            Err(err) => Err(Fail::Other(format!("{err:#}"))),
+        }
+    }
+
     /// 同 [`Self::read`]，带标准输入。
     pub fn read_input(&self, args: &[&str], stdin: Vec<u8>) -> Result<Vec<u8>, Fail> {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();

@@ -34,6 +34,7 @@ pub const LOG_ARGS: &[&str] = &[
     "--tags",
     "HEAD",
     "--date-order",
+    "--decorate=short",
     "-z",
     FORMAT,
     "--",
@@ -63,7 +64,7 @@ pub fn scoped_log_args(scope: &Scope, hidden: &[String]) -> Vec<String> {
     }
     let mut args: Vec<String> = vec!["log".into()];
     args.extend(scope_refs(scope, hidden));
-    args.extend(["--date-order", "-z", FORMAT].map(String::from));
+    args.extend(["--date-order", "--decorate=short", "-z", FORMAT].map(String::from));
     // 引用名和后面可能出现的路径分开：分支叫 `docs`、仓库里又有 `docs` 目录时不会有歧义
     args.push("--".into());
     args
@@ -127,7 +128,7 @@ pub fn find_log_args(scope: &Scope, hidden: &[String], find: Find, needle: &str)
     }
     args.push("log".into());
     args.extend(scope_refs(scope, hidden));
-    args.extend(["--date-order", "-z", FORMAT].map(String::from));
+    args.extend(["--date-order", "--decorate=short", "-z", FORMAT].map(String::from));
     match find {
         Find::Path => {
             // 不带 glob 的通配里 `*` 也匹配 `/`，所以前后各一个 `*` 就是「路径里有这几个字」；

@@ -532,9 +532,12 @@ pub fn apply_args(index: bool, three_way: bool) -> Vec<String> {
     args
 }
 
-/// 把提交补丁原样变回提交（保留作者、时间、说明）。失败时停在一半，用 [`am_abort_args`] 退回去。
+/// 把提交补丁原样变回提交（保留作者、时间、说明；标题开头的方括号只去掉 `[PATCH …]`）。失败时停在一半，
+/// 用 [`am_abort_args`] 退回去。
 pub fn am_args(three_way: bool) -> Vec<String> {
-    let mut args = vec!["am".to_string(), "--keep-cr".into()];
+    let mut args = ["am", "--keep-cr", "--keep-non-patch"]
+        .map(String::from)
+        .to_vec();
     if three_way {
         args.push("--3way".into());
     }
@@ -850,7 +853,10 @@ Subject: [PATCH 2/2] plain subject that is long enough to be folded\n\
         assert_eq!(apply_args(false, false), ["apply", "-"]);
         assert_eq!(apply_args(true, false), ["apply", "--index", "-"]);
         assert_eq!(apply_args(true, true), ["apply", "--3way", "-"]);
-        assert_eq!(am_args(true), ["am", "--keep-cr", "--3way", "-"]);
+        assert_eq!(
+            am_args(true),
+            ["am", "--keep-cr", "--keep-non-patch", "--3way", "-"]
+        );
         assert_eq!(check_args(true, false)[3], "--3way");
         assert_eq!(check_args(false, true)[3..], ["--index", "-"]);
     }

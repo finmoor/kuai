@@ -9,7 +9,7 @@ use std::sync::{OnceLock, RwLock};
 
 use anyhow::{Result, bail};
 
-/// 每次调用 git 都带的配置：路径里的中文不转义、日志按 UTF-8 输出、不显示签名、不带颜色。
+/// 每次调用 git 都带的配置：路径里的中文不转义、日志按 UTF-8 输出、不显示签名、不带颜色、列表一行一个。
 const CONFIG: &[&str] = &[
     "-c",
     "core.quotepath=false",
@@ -19,6 +19,8 @@ const CONFIG: &[&str] = &[
     "log.showSignature=false",
     "-c",
     "color.ui=false",
+    "-c",
+    "column.ui=never",
 ];
 
 /// 每个 git 进程额外带的环境变量：让 git 要密码时来问我们，见 [`crate::askpass`]。
@@ -259,7 +261,9 @@ pub fn command<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Command {
         .env("GIT_LITERAL_PATHSPECS", "1")
         // 没有终端可以开编辑器：要编辑说明的地方（合并、继续变基、挑拣）直接用现成的说明。
         // git 经 sh 启动编辑器，Git for Windows 自带的 sh 里也有 true
-        .env("GIT_EDITOR", "true");
+        .env("GIT_EDITOR", "true")
+        // 它先于 `-c sequence.editor`：带着它，整理提交的清单就不是我们写的那份
+        .env_remove("GIT_SEQUENCE_EDITOR");
     if let Some(extra) = EXTRA_ENV.get() {
         cmd.envs(extra.iter().map(|(k, v)| (k, v)));
     }
@@ -287,7 +291,10 @@ pub fn reason(stderr: &str) -> &str {
         .find(|line| {
             let head = line.split(':').next().unwrap_or_default();
             let head = head.to_lowercase();
-            !head.starts_with("cloning into") && !["warning", "hint"].contains(&head.as_str())
+            let step = ["cloning into", "from "]
+                .iter()
+                .any(|start| head.starts_with(start));
+            !step && !["warning", "hint"].contains(&head.as_str())
         })
         .unwrap_or(first)
 }
@@ -435,6 +442,7 @@ mod env_tests {
     fn 不带父进程的仓库位置() {
         let cmd = command(Path::new("."), &["status"]);
         let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.contains(&("GIT_SEQUENCE_EDITOR".as_ref(), None)));
         for key in INHERITED_REPO_ENV {
             assert!(
                 envs.iter().any(|(k, v)| *k == key && v.is_none()),
