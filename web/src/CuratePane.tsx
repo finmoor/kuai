@@ -306,6 +306,7 @@ export function CuratePane(props: { repo: string }) {
   // 整理后会怎样
   const sum = (
     <div class="cu-sum">
+      {problem && <p class="bad">{problem}</p>}
       <b>{splits > 0 ? tf("整理后至少 {left} 个提交", { left }) : tf("整理后 {left} 个提交", { left })}</b>
       <p>{tf("原 {count} 个 · 并入 {melded} 个 · 丢弃 {dropped} 个", { count, melded, dropped })}</p>
       {pushedCount === 0 ? (
@@ -326,7 +327,6 @@ export function CuratePane(props: { repo: string }) {
       {loaded.elsewhere.length > 0 && <p class="warn">{tf("{names} 在其他工作树中检出，不会随之移动。", { names: loaded.elsewhere.join(t("、")) })}</p>}
       {dirty && <p>{t("整理前贮藏未提交改动，完成后自动恢复（--autostash）。")}</p>}
       <p>{t("整理前的位置见侧栏「找回提交」；可在通知中撤销。")}</p>
-      {problem && <p class="bad">{problem}</p>}
     </div>
   );
   /** 说明下面一小行：这样处理会怎样。 */

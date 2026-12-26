@@ -1290,6 +1290,7 @@ impl RepoView {
             .text_size(ui::text_px(13.))
             .line_height(px(20.))
             .text_color(muted)
+            .children(problem.map(|problem| line(danger, problem.to_string())))
             .child(
                 div()
                     .text_size(ui::text_px(13.5))
@@ -1298,8 +1299,7 @@ impl RepoView {
                     .child(summary),
             )
             .child(div().child(summary_detail))
-            .children(notes)
-            .children(problem.map(|problem| line(danger, problem.to_string())));
+            .children(notes);
         let list = v_flex()
             .size_full()
             .child(
