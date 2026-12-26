@@ -90,7 +90,10 @@ fn failed(op: &Op, item: usize, stderr: String) {
             None,
         ),
         false => {
-            let message = last_line(&stderr).unwrap_or_else(|| tr("失败").to_string());
+            let message = match stderr.trim().is_empty() {
+                true => tr("失败").to_string(),
+                false => fr_core::git::explain(&stderr),
+            };
             op.finish(item, ItemState::Failed, "failed", message, Some(stderr));
         }
     }

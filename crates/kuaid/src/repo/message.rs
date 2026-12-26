@@ -103,6 +103,7 @@ fn patch(root: &Path, ask: &DiffAsk) -> Result<(String, bool)> {
         "--no-color",
         "--src-prefix=a/",
         "--dst-prefix=b/",
+        "--submodule=short",
         "-M",
     ];
     let (args, _) = diff_args(root, ask, &head)?;

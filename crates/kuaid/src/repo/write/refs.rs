@@ -5,6 +5,7 @@ use fr_core::write as w;
 use fr_core::{refs, stash, worktree};
 use serde_json::{Map, Value, json};
 
+use super::snap::{Way, blocked_text, occupied, replaced};
 use super::{Done, Fail, Run, Step, invalid, plain};
 
 /// `stash@{n}` 这样的写法。
@@ -65,7 +66,8 @@ fn stashed(run: &Run, label: &str, step: Step) -> Done {
         .map_or(0, |d| d.as_millis());
     let marker = format!("kuai-{millis}");
     let message = fr_core::tf!("{label}前自动贮藏（{marker}）", label, marker = &marker);
-    run.must(Step::args(stash::push_args(Some(&message), true)))?;
+    let save = Step::args(stash::push_args(Some(&message), true));
+    push_stash(run, save, replaced(run)?, true)?;
     let out = run.step(step);
     let Some(commit) = (stashes(run).into_iter())
         .find(|s| s.message.contains(&marker))
@@ -120,6 +122,82 @@ fn stashed(run: &Run, label: &str, step: Step) -> Done {
         data.insert("kept".into(), json!(true));
     }
     Ok(Some(Value::Object(data)))
+}
+
+/// 贮藏的头：最新那一条的提交。
+fn top_stash(run: &Run) -> Option<String> {
+    run.probe(&["rev-parse", "-q", "--verify", "refs/stash"])
+}
+
+/// 贮藏（`git stash push`）。git 先存好、再清工作区：清到一半停下的（Windows 上有文件正被别的程序占着），
+/// 存下的那份还在列表里，工作区里的没跟踪的文件却少了一部分。这时放回原样再报错（见 [`unstash`]）。
+///
+/// `blocked`：要清的文件里位置被占着的（[`occupied`]）。`untracked`（没跟踪的一起存）时占着的目录、文件也
+/// 存下了，只有目录联接还不行：git 会走进去清空它指向的目录。
+fn push_stash(run: &Run, step: Step, mut blocked: Vec<Way>, untracked: bool) -> Result<(), Fail> {
+    blocked.retain(|way| !untracked || matches!(way, Way::Junction(_)));
+    if !blocked.is_empty() {
+        return Err(Fail::Other(blocked_text(&blocked)));
+    }
+    let before = top_stash(run);
+    let out = run.step(step);
+    if out.ok() {
+        return Ok(());
+    }
+    let Some(saved) = top_stash(run).filter(|top| before.as_ref() != Some(top)) else {
+        return Err(Fail::Step);
+    };
+    let text = out.text();
+    Err(Fail::Other(
+        match unstash(run, &saved) && !drop_commit(run, &saved) {
+            true => fr_core::tf!("{text}\n\n改动已恢复到工作区。", text),
+            false => fr_core::tf!("{text}\n\n改动保留在侧栏「贮藏」中。", text),
+        },
+    ))
+}
+
+/// 清工作区清到一半停下的：把存下的那份 `saved` 里、工作区已经没了的没跟踪的文件放回来（还在的不动）。
+/// 工作区、暂存区和贮藏之前一样了是 true。
+fn unstash(run: &Run, saved: &str) -> bool {
+    let untracked = format!("{saved}^3");
+    if run
+        .probe(&["rev-parse", "-q", "--verify", &untracked])
+        .is_some()
+    {
+        let Some(index) = run.probe(&["rev-parse", "--git-path", "kuai-untracked"]) else {
+            return false;
+        };
+        let index = run.root.join(index);
+        let with = |args: &[&str]| run.read_with_index(&index, args);
+        // 已经有的 checkout-index 不盖，也因此以 1 退出：成没成看下面
+        let read = with(&["read-tree", &untracked]).is_ok();
+        let _ = with(&["checkout-index", "-a", "-q"]);
+        let _ = std::fs::remove_file(&index);
+        let names = run.read(&[
+            "ls-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--full-tree",
+            &untracked,
+        ]);
+        let back = names.is_ok_and(|names| {
+            (names.split(|b| *b == 0))
+                .filter(|name| !name.is_empty())
+                .all(|name| {
+                    super::history::native(&run.root, name)
+                        .symlink_metadata()
+                        .is_ok()
+                })
+        });
+        if !read || !back {
+            return false;
+        }
+    }
+    run.read(&["diff", "--quiet", saved]).is_ok()
+        && run
+            .read(&["diff", "--cached", "--quiet", &format!("{saved}^2")])
+            .is_ok()
 }
 
 /// 切换到 `target`（见 [`w::Checkout`]），不带贮藏。
@@ -240,13 +318,15 @@ pub fn stash_push(run: &Run, ask: w::StashPush) -> Done {
         (None, None) => stash::push_args(message, ask.include_untracked),
     };
     // 没有改动时 git 也成功退出，只在输出里说（跟着系统语言）：看贮藏的头变没变
-    let top = || {
-        run.read(&["rev-parse", "-q", "--verify", "refs/stash"])
-            .ok()
+    let before = top_stash(run);
+    let blocked = match (&ask.paths, ask.mode) {
+        (Some(paths), _) => occupied(run, paths),
+        // 只动暂存了的
+        (None, Some(stash::Mode::Staged)) => Vec::new(),
+        (None, _) => replaced(run)?,
     };
-    let before = top();
-    run.must(Step::args(args))?;
-    Ok(Some(json!({ "saved": top() != before })))
+    push_stash(run, Step::args(args), blocked, ask.include_untracked)?;
+    Ok(Some(json!({ "saved": top_stash(run) != before })))
 }
 
 /// `repo.stash.apply`、`repo.stash.pop`、`repo.stash.drop`
@@ -256,18 +336,40 @@ pub fn stash_one(run: &Run, verb: &str, ask: w::StashTarget) -> Done {
     Ok(None)
 }
 
-/// `repo.stash.rename`：先存新的、再删旧的，中途失败最多多出一份，不会让贮藏从列表里消失。新的压在
-/// 最前面，旧的往后挪一位。
+/// `repo.stash.rename`：换成新说明的一份，放在最前面。先存新的、再删旧的，中途失败最多多出一份，不会让
+/// 贮藏从列表里消失。只有最前面那条反过来：git 发现头没变就不存，得先删掉，存不进去的照原来的说明放回。
 pub fn stash_rename(run: &Run, ask: w::StashRename) -> Done {
     selector(&ask.stash)?;
-    let n: usize =
-        (ask.stash["stash@{".len()..ask.stash.len() - 1].parse()).map_err(|_| invalid("stash"))?;
     // 没有这一条了：当作确认期间变了
-    let target =
-        (run.probe(&["rev-parse", "-q", "--verify", &ask.stash])).ok_or(Fail::Changed(None))?;
-    run.must(Step::new(&["stash", "store", "-m", &ask.message, &target]))?;
-    let old = format!("stash@{{{}}}", n + 1);
-    run.must(Step::new(&["stash", "drop", "-q", &old]))?;
+    let old = (stashes(run).into_iter())
+        .find(|stash| stash.selector == ask.stash)
+        .ok_or(Fail::Changed(None))?;
+    let target = old.target.as_str();
+    let store = |message: &str| run.step(Step::new(&["stash", "store", "-m", message, target]));
+    if top_stash(run).as_deref() == Some(target) {
+        // 列表里有两份一样的时，另一份会顶到最前面，也删掉：反正存回去的是同一个
+        while top_stash(run).as_deref() == Some(target) {
+            if drop_commit(run, target) {
+                return Err(Fail::Changed(None));
+            }
+        }
+        if !store(&ask.message).ok() {
+            let _ = store(&old.message);
+            return Err(Fail::Step);
+        }
+        return Ok(None);
+    }
+    if !store(&ask.message).ok() {
+        return Err(Fail::Step);
+    }
+    // 旧的往后挪了一位；别处同时动过贮藏的不碰，免得删错
+    let same: Vec<_> = (stashes(run).into_iter())
+        .filter(|stash| stash.target == target)
+        .collect();
+    let [_, .., last] = same.as_slice() else {
+        return Ok(None);
+    };
+    run.must(Step::new(&["stash", "drop", "-q", &last.selector]))?;
     Ok(None)
 }
 
@@ -310,14 +412,27 @@ pub fn worktree_create(run: &Run, ask: w::WorktreeCreate) -> Done {
 
 /// `repo.worktree.delete`
 pub fn worktree_delete(run: &Run, ask: w::WorktreeDelete) -> Done {
-    // 取过子模块的，不加 --force git 一律不删：核对过没有会丢的才加
-    let force = ask.force
-        || match crate::worktree::submodules_clean(&run.root.join(&ask.path)) {
-            Ok(clean) => clean,
-            Err(err) => return Err(Fail::Other(format!("{err:#}"))),
-        };
-    run.must(Step::args(worktree::remove_args(&ask.path, force)))?;
-    Ok(None)
+    let dir = run.root.join(&ask.path);
+    let failed = |err: anyhow::Error| Fail::Other(format!("{err:#}"));
+    let mut force = ask.force;
+    // 目录删了一半、不是工作树的，核对不了：照 git 说的报
+    let there = dir.join(".git").exists();
+    if there && !force {
+        // 取过子模块的，不加 --force git 一律不删：核对过没有会丢的才加
+        force = crate::worktree::submodules_clean(&dir).map_err(failed)?;
+        crate::worktree::nothing_to_lose(&dir).map_err(failed)?;
+    }
+    let remove = Step::args(worktree::remove_args(&ask.path, force));
+    if !there {
+        return run.must(remove).map(|_| None);
+    }
+    let aside = crate::junction::Aside::take(&dir).map_err(failed)?;
+    let out = run.step(remove);
+    aside.settle(out.ok());
+    match out.ok() {
+        true => Ok(None),
+        false => Err(Fail::Step),
+    }
 }
 
 /// `repo.worktree.prune`

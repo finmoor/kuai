@@ -6166,5 +6166,9 @@
   "固定的路径经过的主机「{name}」已停用": "The host on the pinned path, “{name}”, is disabled",
   "固定的路径经过的主机「{name}」未连接": "The host on the pinned path, “{name}”, is not connected",
   "任务「{name}」的计划时间已过": "The scheduled time for “{name}” has passed",
-  "正在删除此次运行的工作树，请稍后重试": "The worktree for this run is being deleted. Try again shortly."
+  "正在删除此次运行的工作树，请稍后重试": "The worktree for this run is being deleted. Try again shortly.",
+  "无法移开目录联接 {path}": "Cannot move directory junction {path}",
+  "工作树中有 {n} 个提交不在任何分支上，请先为它们新建分支": "The worktree has {n} {n|commit|commits} not on any branch. Create a branch for them first",
+  "{text}\n\n改动保留在侧栏「贮藏」中。": "{text}\n\nChanges remain under “Stash” in the sidebar.",
+  "{path} 是另一个 Git 仓库，请自行删除。": "{path} is another Git repository. Delete it manually."
 }

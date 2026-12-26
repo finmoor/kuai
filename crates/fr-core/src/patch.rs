@@ -34,6 +34,7 @@ fn diff_args(extra: &[&str], paths: &[&str]) -> Vec<String> {
         "--no-color",
         "--src-prefix=a/",
         "--dst-prefix=b/",
+        "--submodule=short",
         "-U3",
     ]
     .map(String::from)

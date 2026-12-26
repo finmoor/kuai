@@ -10,6 +10,7 @@ pub fn args(rev: &str) -> Vec<String> {
         FORMAT,
         "--patch",
         "--no-ext-diff",
+        "--submodule=short",
         "--diff-merges=first-parent",
         "-M",
         "-U3",

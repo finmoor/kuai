@@ -6,6 +6,7 @@ use fr_core::state::InProgress;
 use fr_core::write as w;
 use serde_json::{Value, json};
 
+use super::snap::{Way, blocked_text, replaced};
 use super::{Done, Fail, Run, Step, invalid, plain};
 
 /// 这几个引用现在指向哪：`[[引用名, 提交]]`，不存在的不列。
@@ -168,7 +169,8 @@ pub fn reset(run: &Run, ask: w::Reset) -> Done {
     }
     // --hard 会直接盖掉挡在目标里的未跟踪文件，撤销也找不回：确认框承诺保留未跟踪文件，有就不做
     if ask.mode == w::ResetMode::Hard {
-        let blocked = untracked_in_way(run, &ask.target)?;
+        let mut blocked = replaced(run)?;
+        blocked.extend((untracked_in_way(run, &ask.target)?.into_iter()).map(Way::File));
         if !blocked.is_empty() {
             return Err(Fail::Other(blocked_text(&blocked)));
         }
@@ -178,20 +180,6 @@ pub fn reset(run: &Run, ask: w::Reset) -> Done {
         run.must(Step::new(&["update-ref", name, to, from]))?;
     }
     Ok(None)
-}
-
-/// 「这几个未跟踪的文件会被盖掉」：列前 5 个。
-fn blocked_text(paths: &[String]) -> String {
-    let n = paths.len();
-    let mut shown = paths.iter().take(5).cloned().collect::<Vec<_>>().join("、");
-    if n > 5 {
-        shown = fr_core::tf!("{shown} 等", shown);
-    }
-    fr_core::tf!(
-        "{n} 个未跟踪文件将被覆盖，操作未执行：{shown}。请先移走这些文件。",
-        n,
-        shown
-    )
 }
 
 /// `reset --hard` 会盖掉的未跟踪（含忽略的）文件：目标提交里有、暂存区里没有、工作区里却已经有
@@ -242,7 +230,7 @@ fn untracked_in_way(run: &Run, target: &str) -> Result<Vec<String>, Fail> {
 }
 
 /// git 给的路径（`/` 分隔、原样的字节）在这台主机上的位置。
-fn native(root: &std::path::Path, path: &[u8]) -> std::path::PathBuf {
+pub fn native(root: &std::path::Path, path: &[u8]) -> std::path::PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt as _;

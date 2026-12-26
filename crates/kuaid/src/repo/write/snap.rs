@@ -34,6 +34,92 @@ pub fn inside(root: &Path, path: &str) -> bool {
     true
 }
 
+/// 占着一个已跟踪的文件的位置、写回那个文件时会没了的东西（路径相对仓库根，`/` 分隔）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Way {
+    /// 没跟踪的文件，或者有东西的目录（以 `/` 结尾）
+    File(String),
+    /// 目录联接：git 会走进去，把它指向的目录清空
+    Junction(String),
+}
+
+/// 已跟踪的 `files` 里，位置被别的东西占着的：换成了目录、目录联接，或者上级目录换成了文件。git 写回这些
+/// 文件时直接删掉占着的，状态里也不列目录里没跟踪的文件，看不出会丢。占着的就是 `files` 里另一个的不算
+/// （内容会存下）；子模块本来就是目录，也不算。
+pub fn occupied(run: &Run, files: &[String]) -> Vec<Way> {
+    let mut found = Vec::new();
+    for file in files {
+        // 没跟踪的目录：不是占着谁的位置
+        if file.ends_with('/') {
+            continue;
+        }
+        let mut end = 0;
+        while let Some(slash) = file[end..].find('/').map(|at| end + at) {
+            let dir = &file[..slash];
+            end = slash + 1;
+            match run.root.join(dir).symlink_metadata() {
+                Ok(meta) if meta.is_file() && !files.iter().any(|file| file == dir) => {
+                    found.push(Way::File(dir.to_string()));
+                    break;
+                }
+                Ok(meta) if meta.is_dir() || meta.file_type().is_symlink() => {}
+                _ => break,
+            }
+        }
+        let path = run.root.join(file);
+        if crate::junction::is_junction(&path) {
+            found.push(Way::Junction(file.clone()));
+        } else if path.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && std::fs::read_dir(&path).is_ok_and(|mut items| items.next().is_some())
+            && !is_submodule(run, file)
+        {
+            found.push(Way::File(format!("{file}/")));
+        }
+    }
+    found.dedup();
+    found
+}
+
+/// 暂存区里它是子模块。
+fn is_submodule(run: &Run, file: &str) -> bool {
+    let args = ["--literal-pathspecs", "ls-files", "-s", "-z", "--", file];
+    run.read(&args).is_ok_and(|out| out.starts_with(b"160000 "))
+}
+
+/// 整个工作区里 [`occupied`] 的。
+pub fn replaced(run: &Run) -> Result<Vec<Way>, Fail> {
+    let args = [
+        "diff",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=DT",
+        "-z",
+    ];
+    let out = run.read(&args)?;
+    let files: Vec<String> = (out.split(|b| *b == 0))
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    Ok(occupied(run, &files))
+}
+
+/// 「这几个未跟踪的文件会被盖掉」：列前 5 个。
+pub fn blocked_text(ways: &[Way]) -> String {
+    let n = ways.len();
+    let paths = (ways.iter().take(5)).map(|way| match way {
+        Way::File(path) | Way::Junction(path) => path.as_str(),
+    });
+    let mut shown = paths.collect::<Vec<_>>().join("、");
+    if n > 5 {
+        shown = fr_core::tf!("{shown} 等", shown);
+    }
+    fr_core::tf!(
+        "{n} 个未跟踪文件将被覆盖，操作未执行：{shown}。请先移走这些文件。",
+        n,
+        shown
+    )
+}
+
 /// 几个文件现在的样子；`write` 为真时内容存进对象库。
 pub fn snap(run: &Run, files: &[String], write: bool) -> Result<Vec<Shot>, Fail> {
     let mut shots = vec![Shot::Unknown; files.len()];
@@ -162,7 +248,8 @@ fn index_digest(run: &Run, files: &[String]) -> Option<String> {
     Some(fr_core::repo::digest([out.as_slice()]))
 }
 
-/// 存一份再做 `work`：结果的 `data` 是 `{overwritten}`（撤销用）。存不了就不做。`staged` 是连暂存区
+/// 存一份再做 `work`：结果的 `data` 是 `{overwritten}`（撤销用）。存不了的、会弄丢占着位置的东西的
+/// （[`occupied`]）不做。`staged` 是连暂存区
 /// 一起改（撤销时暂存区也放回去）；`conflicts_ok` 是最后一步说失败、文件却变了也算做上了（带着冲突
 /// 应用的补丁）。
 pub fn overwrite(
@@ -172,6 +259,10 @@ pub fn overwrite(
     conflicts_ok: bool,
     work: impl FnOnce(&Run) -> Result<(), Fail>,
 ) -> Done {
+    let blocked = occupied(run, &files);
+    if !blocked.is_empty() {
+        return Err(Fail::Other(blocked_text(&blocked)));
+    }
     let before = snap(run, &files, true).map_err(|fail| match fail {
         Fail::Other(err) => Fail::Other(fr_core::tf!("保存文件内容失败，未执行：{err}", err)),
         fail => fail,
