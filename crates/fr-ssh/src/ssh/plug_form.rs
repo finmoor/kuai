@@ -18,7 +18,7 @@ use gpui_kit::component::button::Button;
 use super::form::{Stop, about, chain, dot, head, hint, last_text, title};
 use super::*;
 use crate::host_form::{
-    Carry, FORM_WIDTH, Mode, Probe, field, jump_picker, no_jump, ssh_jump_choices, try_term,
+    Carry, Mode, Probe, field, jump_picker, no_jump, ssh_jump_choices, try_term,
 };
 
 pub(super) enum PlugEvent {
@@ -584,7 +584,7 @@ impl PlugForm {
         let path = chain(line, cx).into_any_element();
         match now {
             None => {
-                let mut list = vec![title(tr("连接路径")).into_any_element(), path];
+                let mut list = vec![title(tr("连接路径"), cx).into_any_element(), path];
                 match &self.mode {
                     Mode::Edit(id) => {
                         let last = last_text(self.app.read(cx), &self.home, id);
@@ -605,7 +605,7 @@ impl PlugForm {
                     Some(row) => format!("{} {}", row.name, row.version).trim().to_string(),
                     None => self.view.plugin.clone(),
                 };
-                let name = title(self.view.name.clone()).pt(px(6.));
+                let name = title(self.view.name.clone(), cx).pt(px(6.));
                 list.push(name.into_any_element());
                 list.push(about(tr("用途"), self.view.views.clone(), cx).into_any_element());
                 list.push(about(tr("插件"), plugin, cx).into_any_element());
@@ -657,16 +657,17 @@ impl PlugForm {
         )
     }
 
-    fn render_buttons(&self, cx: &mut Context<Self>) -> Div {
+    /// 一排按钮，主按钮在头一个，画在页顶上时从右往左排。
+    pub(super) fn render_buttons(&self, cx: &mut Context<Self>) -> Div {
         let running = matches!(self.trial, Some(Trial::Running));
         let testing = matches!(self.test, Some(Trial::Running));
         let test = Button::new("host-test")
-            .ghost()
+            .secondary()
             .label(tr("测试连接"))
             .loading(testing)
             .disabled(self.busy || running || testing)
             .on_click(cx.listener(|this, _, _, cx| this.attempt(cx)));
-        let row = h_flex().gap(px(8.)).pt(px(4.));
+        let row = crate::host_form::button_row(true);
         if matches!(self.mode, Mode::Edit(_)) {
             let dirty = self.dirty(cx);
             return row
@@ -684,14 +685,7 @@ impl PlugForm {
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
                 )
-                .child(div().flex_1())
-                .child(test)
-                .child(
-                    Button::new("host-close")
-                        .ghost()
-                        .label(tr("关闭"))
-                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
-                );
+                .child(test);
         }
         let failed = matches!(self.now(), Some(Trial::Failed(_)));
         row.child(
@@ -711,11 +705,10 @@ impl PlugForm {
                 .label(tr("取消"))
                 .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
         )
-        .child(div().flex_1())
         .when(failed, |row| {
             row.child(
                 Button::new("add-keep")
-                    .ghost()
+                    .secondary()
                     .label(tr("仍然保存"))
                     .tooltip(tr("保存此主机，稍后连接"))
                     .disabled(self.busy)
@@ -783,17 +776,11 @@ impl Render for PlugForm {
         );
         let group = field(tr("分组"), None, group, cx);
         v_flex()
-            .w(px(FORM_WIDTH))
-            .flex_none()
+            .w_full()
             .gap(px(14.))
             .child(self.cells.clone())
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(name))
-                    .child(div().w(px(200.)).flex_none().child(group)),
-            )
+            .child(name)
+            .child(group)
             .children(jump)
             .child(field(tr("备注"), None, Input::new(&self.note), cx))
             .children(self.problem.clone().map(|problem| {
@@ -806,6 +793,5 @@ impl Render for PlugForm {
                     .whitespace_normal()
                     .child(problem)
             }))
-            .child(self.render_buttons(cx))
     }
 }

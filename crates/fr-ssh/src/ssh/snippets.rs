@@ -12,9 +12,9 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use super::table::{self, Col};
 use super::*;
 
-const NAME: Col = Col::Share(0.7, 130.);
-const COMMAND: Col = Col::Share(2., 160.);
-const ACTIONS: Col = Col::Fixed(118.);
+const NAME: Col = Col::Share(1., 130.);
+const COMMAND: Col = Col::Share(1.6, 160.);
+const ACTIONS: Col = Col::Fixed(124.);
 
 /// 新建、编辑的那一行。
 pub(super) struct Draft {
@@ -280,7 +280,6 @@ impl SshPage {
         targets: &[Target],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let warning = cx.theme().warning;
         let this = cx.entity().downgrade();
         let (for_edit, for_remove) = (snippet.clone(), snippet.clone());
         let more = move |menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
@@ -306,6 +305,7 @@ impl SshPage {
         let run = Button::new(("snippet-run", index))
             .secondary()
             .small()
+            .icon(ui::icon_small(IconName::Play))
             .label(tr("运行"))
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(
@@ -322,9 +322,9 @@ impl SshPage {
         table::row(("snippet-row", index), cx)
             .child(NAME.cell().child(table::name_cell(
                 ("snippet-name", index),
-                IconName::Zap,
-                warning,
                 snippet.name.clone(),
+                "",
+                cx,
             )))
             .child(COMMAND.cell().child(table::mono(
                 ("snippet-command", index),
@@ -344,20 +344,11 @@ impl SshPage {
         let bg = cx.theme().background;
         let snippets = self.app.read(cx).ssh_snippets(&self.home);
         let targets = Self::snippet_targets(lines);
-        let head = table::head(
-            tr("快捷命令"),
-            snippets.len().to_string().into(),
-            self.kept_note(cx),
-            cx,
-        )
-        .child(
-            Button::new("snippet-new")
-                .primary()
-                .icon(ui::icon(IconName::Plus))
-                .label(tr("新建…"))
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.open_snippet_draft(None, window, cx)),
-                ),
+        let note = self.kept_note(cx).into_iter().collect();
+        let head = table::head(tr("快捷命令"), note, cx).child(
+            fr_ui::lay::create("snippet-new", tr("新建…")).on_click(
+                cx.listener(|this, _, window, cx| this.open_snippet_draft(None, window, cx)),
+            ),
         );
         let draft = (self.snippet_draft.as_ref()).map(|draft| self.render_snippet_draft(draft, cx));
         let page = v_flex()
@@ -375,11 +366,7 @@ impl SshPage {
         let rows = (snippets.iter().enumerate())
             .map(|(index, snippet)| self.render_snippet_row(index, snippet, &targets, cx))
             .collect();
-        page.child(table::header(
-            &[(NAME, tr("名称")), (COMMAND, tr("命令")), (ACTIONS, "")],
-            cx,
-        ))
-        .child(table::body("snippet-rows", rows))
-        .into_any_element()
+        page.child(table::body("snippet-rows", rows))
+            .into_any_element()
     }
 }

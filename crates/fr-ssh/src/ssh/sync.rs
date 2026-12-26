@@ -56,15 +56,9 @@ impl SshPage {
         let store = self.app.read(cx).machine(&self.home)?.store.clone();
         let rows = sync_view::rows(&store, &status, Class::Ssh);
         let theme = cx.theme();
-        let (fg, muted, hover, ok) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.success,
-        );
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         let label = sync_view::label(&rows)?;
-        let dots =
-            (rows.iter().filter(|row| !row.off)).map(|row| dot(row.me || row.synced, ok, muted));
+        let dots = (rows.iter().filter(|row| !row.off)).map(|row| dot(row.me || row.synced, muted));
         let pill = Pill {
             content: h_flex()
                 .gap(px(4.))
@@ -93,10 +87,10 @@ impl SshPage {
 }
 
 /// 同步按钮上的一个点：实心是已同步，空心是没有。
-fn dot(full: bool, ok: Hsla, muted: Hsla) -> Div {
-    let dot = div().size(px(7.)).rounded_full();
+fn dot(full: bool, muted: Hsla) -> Div {
+    let dot = div().size(px(6.)).rounded_full();
     match full {
-        true => dot.bg(ok),
+        true => dot.bg(muted),
         false => dot.border_1().border_color(muted),
     }
 }
@@ -136,7 +130,7 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
         return div().into_any_element();
     };
     let theme = cx.theme();
-    let (muted, ok, border) = (theme.muted_foreground, theme.success, theme.border);
+    let muted = theme.muted_foreground;
     let rows = sync_view::rows(&store, &status, Class::Ssh);
     let counts = sync_view::counts(&store, &status, Class::Ssh);
     let name_of = |machine: &str| {
@@ -165,7 +159,7 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
                 .gap(px(10.))
                 .px(px(8.))
                 .py(px(6.))
-                .child(dot(row.me || row.synced, ok, muted).when(row.off, |dot| dot.opacity(0.4)))
+                .child(dot(row.me || row.synced, muted).when(row.off, |dot| dot.opacity(0.4)))
                 .child(
                     v_flex()
                         .flex_1()
@@ -190,11 +184,9 @@ fn sync_popover(view: &WeakEntity<SshPage>, cx: &mut App) -> AnyElement {
     let log = (!changes.is_empty()).then(|| {
         let mut log = v_flex()
             .px(px(14.))
-            .pt(px(8.))
+            .pt(px(10.))
             .pb(px(12.))
             .gap(px(6.))
-            .border_t_1()
-            .border_color(border)
             .child(
                 div()
                     .text_size(ui::text_px(12.))
@@ -260,7 +252,7 @@ impl RenderOnce for Pill {
         h_flex()
             .id("ssh-sync-pill")
             .flex_none()
-            .h(px(32.))
+            .h(px(30.))
             .px(px(10.))
             .rounded(px(8.))
             .cursor_pointer()

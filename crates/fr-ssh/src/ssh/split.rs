@@ -9,11 +9,10 @@ use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{Disableable as _, Selectable as _};
 
 use super::*;
+use fr_ui::lay;
 
 /// 最多并排几个
 const MAX: usize = 4;
-/// 并排着的终端之间的空
-const GAP: f32 = 10.;
 
 impl SshPage {
     /// 右边现在是不是并排着：显示着的终端在并排的那几个里。
@@ -168,11 +167,11 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (bg, fg, border, primary) = (
+        let (bg, fg, muted, line) = (
             theme.background,
             theme.foreground,
+            theme.muted_foreground,
             theme.border,
-            theme.primary,
         );
         let panes: Vec<(&HostLines, &Line, &Tab)> = (self.split.iter())
             .filter_map(|slot| {
@@ -182,21 +181,10 @@ impl SshPage {
                 Some((host, line, self.tab(slot)?))
             })
             .collect();
-        // 一台主机只并排着一个终端时只写主机名
-        let label = |host: &HostLines, line: &Line| -> SharedString {
-            match panes
-                .iter()
-                .filter(|(other, ..)| other.id == host.id)
-                .count()
-            {
-                1 => host.name.clone(),
-                _ => format!("{} / {}", host.name, line.name).into(),
-            }
-        };
         let typing =
             (panes.iter()).any(|(.., tab)| tab.view.focus_handle(cx).contains_focused(window, cx));
         let title: Vec<String> = (panes.iter())
-            .map(|(host, line, _)| label(host, line).to_string())
+            .map(|(host, ..)| host.name.to_string())
             .collect();
         // 快捷命令：同时输入时各个都运行，平时只在眼前这个里
         let terms: Vec<TermId> = (panes.iter())
@@ -214,9 +202,8 @@ impl SshPage {
             .child(
                 ui::clipped("ssh-split-title", title.join(tr("、")))
                     .flex_1()
-                    .text_size(ui::text_px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg),
+                    .text_size(ui::text_px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD),
             )
             .child(self.render_split_button(lines, cx))
             .child(
@@ -234,6 +221,7 @@ impl SshPage {
             )
             .child(self.render_snippet_button(terms, cx));
         let mut cells: Vec<AnyElement> = Vec::new();
+        let edge = line;
         for (index, (host, line, tab)) in panes.iter().enumerate() {
             let state = tab.view.read(cx).ssh_state();
             let focused = tab.view.focus_handle(cx).contains_focused(window, cx);
@@ -252,27 +240,41 @@ impl SshPage {
                     cx.stop_propagation();
                     this.toggle_split(&out_slot, window, cx);
                 }));
+            // 敲的字进哪个，哪个的主机名深一档
             let top = h_flex()
                 .flex_none()
-                .h(px(30.))
-                .pl(px(10.))
-                .pr(px(4.))
-                .gap(px(8.))
-                .border_b_1()
-                .border_color(border)
+                .h(px(36.))
+                .pl(px(16.))
+                .pr(px(8.))
+                .gap(px(9.))
                 .text_size(ui::text_px(13.))
-                .child(host_chip(host.color, 16., &host.way))
-                .child(div().flex_1().min_w_0().truncate().child(label(host, line)))
-                .child(Self::mark_badge(line.mark, cx))
+                .child(
+                    ui::clipped(("ssh-pane-host", index), host.name.clone())
+                        .min_w_0()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if lit { fg } else { muted }),
+                )
+                .child(
+                    ui::clipped(("ssh-pane-name", index), line.name.clone())
+                        .flex_1()
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted),
+                )
+                .children(Self::mark_badge(line.mark, false, cx))
                 .child(out);
+            // 格子之间一条细线
+            let (left, above) = match panes.len() {
+                4 => (index % 2 == 1, index >= 2),
+                _ => (index > 0, false),
+            };
             let cell = v_flex()
                 .id(("ssh-pane", index))
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .rounded(px(12.))
-                .border_1()
-                .border_color(if lit { primary.opacity(0.5) } else { border })
+                .border_color(edge)
+                .when(left, |cell| cell.border_l_1())
+                .when(above, |cell| cell.border_t_1())
                 .bg(bg)
                 .overflow_hidden()
                 .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
@@ -286,7 +288,9 @@ impl SshPage {
                         .relative()
                         .flex_1()
                         .min_h_0()
-                        .p(px(4.))
+                        .pl(px(12.))
+                        .pr(px(4.))
+                        .pb(px(6.))
                         .on_drag_move(Self::drag_watch(line.slot.clone(), cx))
                         .child(
                             div()
@@ -300,13 +304,8 @@ impl SshPage {
             cells.push(cell.into_any_element());
         }
         // 四个是两行，别的排成一行
-        let row = |cells: Vec<AnyElement>| h_flex().flex_1().min_h_0().gap(px(GAP)).children(cells);
-        let body = v_flex()
-            .flex_1()
-            .min_h_0()
-            .mx(px(12.))
-            .mb(px(12.))
-            .gap(px(GAP));
+        let row = |cells: Vec<AnyElement>| h_flex().flex_1().min_h_0().children(cells);
+        let body = v_flex().flex_1().min_h_0().border_t_1().border_color(edge);
         let body = match cells.len() {
             4 => {
                 let bottom = cells.split_off(2);
@@ -422,7 +421,7 @@ impl SshPage {
         lines: &[HostLines],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let look = lay::Look::of(cx);
         let picked: Vec<&Host> = (self.picks.iter())
             .filter_map(|id| hosts.iter().find(|host| host.id == *id))
             .collect();
@@ -432,46 +431,44 @@ impl SshPage {
             .filter(|host| ids.contains(&host.id))
             .filter_map(|host| host.live_term()?.id.clone())
             .collect();
-        let head = h_flex()
-            .child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tf!("已选 {n} 台", n = picked.len().to_string())),
-            )
-            .child(
-                ui::head_button("ssh-picks-clear", IconName::X, false, cx)
-                    .tooltip(|window, cx| ui::tip(tr("取消选择"), window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.picks.clear();
-                        this.picked = None;
-                        cx.notify();
-                    })),
-            );
-        let body = v_flex().children(picked.iter().map(|host| {
+        let close = ui::head_button("ssh-picks-clear", IconName::X, false, cx)
+            .tooltip(|window, cx| ui::tip(tr("取消选择"), window, cx))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.picks.clear();
+                this.picked = None;
+                cx.notify();
+            }));
+        let rows = picked.iter().enumerate().map(|(index, host)| {
             h_flex()
                 .h(px(28.))
                 .gap(px(10.))
-                .text_size(ui::text_px(13.5))
-                .child(host_chip(
-                    self.host_color(Some(host), cx),
-                    18.,
-                    &self.way(host, cx),
-                ))
-                .child(div().flex_1().min_w_0().truncate().child(host.name.clone()))
-        }));
+                .text_size(ui::text_px(13.))
+                .child(
+                    ui::clipped(("ssh-pick-name", index), host.name.clone())
+                        .flex_none()
+                        .max_w(px(130.)),
+                )
+                .child(
+                    ui::clipped(("ssh-pick-address", index), self.address(host, cx))
+                        .flex_1()
+                        .text_right()
+                        .text_size(ui::text_px(12.))
+                        .text_color(look.muted),
+                )
+        });
+        let rows = v_flex().flex_none().mt(px(14.)).children(rows);
         // 只有打开就是终端的能并排
         let beside: Vec<String> = (picked.iter())
             .filter(|host| open::opens_term(&self.way(host, cx)))
             .map(|host| host.id.clone())
             .collect();
         let (over, few, all) = (beside.len() > MAX, beside.len() < 2, ids);
-        let foot = v_flex()
+        let acts = lay::acts()
             .child(
                 Button::new("ssh-picks-split")
                     .primary()
-                    .w_full()
-                    .icon(ui::icon(IconName::Columns2))
+                    .small()
+                    .h(px(28.))
                     .label(tr("并排打开"))
                     .disabled(over || few)
                     .when(few, |button| {
@@ -481,18 +478,11 @@ impl SshPage {
                         this.open_beside(&beside, window, cx)
                     })),
             )
-            .when(over, |foot| {
-                foot.child(
-                    div()
-                        .text_size(ui::text_px(12.))
-                        .text_color(muted)
-                        .child(tf!("最多并排 {n} 台。", n = MAX.to_string())),
-                )
-            })
             .child(
                 Button::new("ssh-picks-connect")
                     .secondary()
-                    .w_full()
+                    .small()
+                    .h(px(28.))
                     .label(tr("全部连接"))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.connect_all(&all, window, cx)),
@@ -501,11 +491,16 @@ impl SshPage {
             .child(
                 Button::new("ssh-picks-run")
                     .secondary()
-                    .w_full()
-                    .icon(ui::icon(IconName::Zap))
+                    .small()
+                    .h(px(28.))
                     .label(tr("运行快捷命令"))
+                    .dropdown_caret(true)
                     .dropdown_menu(self.snippet_menu(terms, cx)),
             );
-        Self::panel(head, body, foot, cx)
+        let limit =
+            over.then(|| lay::nt(tf!("最多并排 {n} 台。", n = MAX.to_string()), look).mt(px(10.)));
+        let body = v_flex().child(acts).children(limit).child(rows);
+        let title = tf!("已选 {n} 台", n = picked.len().to_string());
+        Self::panel(title, None, close, body, cx)
     }
 }

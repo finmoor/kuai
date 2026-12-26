@@ -11,9 +11,10 @@ use gpui_kit::component::notification::NotificationType;
 
 use super::*;
 use crate::load::{self, Bar, Past};
+use fr_ui::lay;
 
 /// 详情面板的宽度
-const WIDTH: f32 = 280.;
+const WIDTH: f32 = 292.;
 
 /// 正盯着的那台主机的负载。
 #[derive(Default)]
@@ -141,7 +142,7 @@ impl SshPage {
         }
         let head = h_flex()
             .items_baseline()
-            .pb(px(2.))
+            .pb(px(4.))
             .gap(px(10.))
             .text_size(ui::text_px(12.))
             .child(div().flex_none().text_color(muted).child(tr("负载")))
@@ -162,7 +163,7 @@ impl SshPage {
             .mt(px(2.))
             .mb(px(6.))
             .border_b_1()
-            .border_color(line)
+            .border_color(line.opacity(0.6))
             .child(load.past.draw(cx))
             .tooltip(|window, cx| ui::tip(tr("最近 5 分钟"), window, cx));
         let net = h_flex()
@@ -338,122 +339,92 @@ impl SshPage {
         lost: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, bar, hover, danger) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.sidebar,
-            theme.list_hover,
-            theme.danger,
-        );
+        let look = lay::Look::of(cx);
         let address = match server {
             Some(host) => self.address(host, cx),
             None => host.name.to_string(),
         };
-        let section = || v_flex().px(px(12.)).py(px(8.));
-        let info = |icon: IconName, label: SharedString, value: Option<SharedString>| {
-            h_flex()
-                .h(px(30.))
-                .gap(px(8.))
-                .text_size(ui::text_px(13.))
-                .child(Icon::new(icon).size(px(14.)).flex_none().text_color(muted))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-                .children(value.map(|value| {
-                    div()
-                        .flex_none()
-                        .max_w(px(150.))
-                        .truncate()
-                        .text_color(muted)
-                        .child(value)
-                }))
-        };
         let copied = address.clone();
         let copy = fr_ui::side_row::row_button("ssh-detail-copy", IconName::Copy, cx)
             .cursor_pointer()
+            .my(px(-2.))
             .tooltip(|window, cx| ui::tip(tr("复制"), window, cx))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
             });
-        let route = self.app.read(cx).ssh_jumps(&self.home, &host.id);
-        let route = (!route.is_empty()).then(|| {
-            let names: Vec<&str> = route.iter().map(|name| name.as_ref()).collect();
-            SharedString::from(names.join(tr("、")))
-        });
-        let lasted = since.map(|since| {
-            SharedString::from(fr_core::task_text::uptime(now_secs().saturating_sub(since)))
-        });
-        let facts = section()
+        let address = h_flex()
+            .items_start()
             .child(
-                info(IconName::Server, address.into(), None)
+                div()
+                    .flex_1()
+                    .min_w_0()
                     .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.5))
-                    .child(copy),
+                    .child(address),
             )
-            .when(!self.is_local(), |facts| {
-                let home = Some(self.home_name(cx));
-                facts.child(info(IconName::Monitor, tr("发起连接").into(), home))
-            })
-            .children(
-                route
-                    .map(|route| info(IconName::CornerDownRight, tr("跳板机").into(), Some(route))),
-            )
-            .children(lasted.map(|lasted| info(IconName::Clock, tr("已连接").into(), Some(lasted))))
-            .children(lost.clone().map(|text| {
-                let text = Some(text).filter(|text| !text.is_empty());
-                info(IconName::Unplug, tr("连接已断开").into(), text)
-            }));
-        let action = |id: &'static str, icon: IconName, label: &'static str, color: Hsla| {
-            h_flex()
-                .id(id)
-                .h(px(32.))
-                .px(px(8.))
-                .mx(px(-8.))
-                .gap(px(8.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .text_size(ui::text_px(13.))
-                .text_color(color)
-                .hover(|s| s.bg(hover))
-                .child(Icon::new(icon).size(px(14.)).flex_none())
-                .child(label)
-        };
-        let (end, look) = (line.slot.clone(), self.look);
+            .child(copy);
+        let mut facts = vec![(tr("主机地址"), address.into_any_element())];
+        if !self.is_local() {
+            facts.push((tr("发起连接"), self.home_name(cx).into_any_element()));
+        }
+        let route = self.app.read(cx).ssh_jumps(&self.home, &host.id);
+        if !route.is_empty() {
+            let names: Vec<&str> = route.iter().map(|name| name.as_ref()).collect();
+            facts.push((tr("跳板机"), names.join(tr("、")).into_any_element()));
+        }
+        if let Some(since) = since {
+            let lasted = fr_core::task_text::uptime(now_secs().saturating_sub(since));
+            facts.push((tr("已连接"), lasted.into_any_element()));
+        }
+        let (end, shown) = (line.slot.clone(), self.look);
         let text = match lost {
             Some(_) => tr("关闭连接"),
             None => tr("断开连接"),
         };
-        let actions = section().child(
-            action("ssh-detail-end", IconName::X, text, danger).on_click(cx.listener(
-                move |this, _, window, cx| match look {
+        let down = lost.map(|why| {
+            let text = match why.is_empty() {
+                true => tr("连接已断开").to_string(),
+                false => format!("{} · {why}", tr("连接已断开")),
+            };
+            lay::nt(text, look).mt(px(4.))
+        });
+        let actions = lay::acts().child(
+            Button::new("ssh-detail-end")
+                .secondary()
+                .small()
+                .h(px(28.))
+                .label(text)
+                .on_click(cx.listener(move |this, _, window, cx| match shown {
                     Look::Term => this.end(&end, window, cx),
                     _ => this.close_view(&end, window, cx),
-                },
-            )),
+                })),
         );
         // 负载只有 SSH 的读得到；转发存在自己的主机上
         let ssh = host.way.id.is_empty();
         let own = self.app.read(cx).ssh_found(&self.home, &host.id).is_none();
         let load = ssh.then(|| self.render_load(&host.id, cx)).flatten();
-        let split = || div().flex_none().h(px(1.)).bg(border);
-        let forwards = (ssh && own).then(|| {
-            let forwards = self.render_host_forwards(&host.id, cx);
-            v_flex().child(split()).child(section().child(forwards))
-        });
-        v_flex()
-            .id("ssh-term-detail")
+        let forwards = (ssh && own).then(|| self.render_host_forwards(&host.id, cx));
+        let panel = lay::sheet(cx).w(px(WIDTH)).child(
+            v_flex()
+                .id("ssh-term-detail")
+                .size_full()
+                .px(px(20.))
+                .pt(px(14.))
+                .pb(px(20.))
+                .overflow_y_scroll()
+                .child(lay::title("ssh-detail-name", host.name.clone()))
+                .children(down)
+                .child(actions)
+                .child(lay::facts(facts, look))
+                .children(load.map(|load| load.flex_none().mt(px(20.))))
+                .children(forwards),
+        );
+        div()
             .flex_none()
-            .w(px(WIDTH))
             .h_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(border)
-            .bg(bar)
-            .overflow_y_scroll()
-            .child(facts)
-            .children(load.map(|load| v_flex().child(split()).child(section().child(load))))
-            .children(forwards)
-            .child(split())
-            .child(actions)
+            .pr(px(lay::SHEET_GAP))
+            .pb(px(lay::SHEET_GAP))
+            .child(panel)
             .into_any_element()
     }
 }

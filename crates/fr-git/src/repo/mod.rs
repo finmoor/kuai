@@ -88,6 +88,7 @@ use fr_core::state::InProgress;
 use fr_core::status::{self, Status};
 use fr_core::tf;
 use fr_ui::app_state::{AppState, HostConnected};
+use fr_ui::lay::{SHEET_GAP, sheet};
 use fr_ui::settings::RepoEntry;
 use fr_ui::ui;
 use futures::StreamExt as _;
@@ -1426,19 +1427,6 @@ impl RepoView {
             .into_any_element()
     }
 }
-
-/// 右边看内容的那一块圆角的面（改动、提交详情……）：比底色高一点，里面竖着排。外面右边、下面让开
-/// [`SHEET_GAP`]。
-pub(super) fn sheet(cx: &App) -> Div {
-    v_flex()
-        .size_full()
-        .rounded(px(14.))
-        .bg(ui::tones(cx).sheet)
-        .overflow_hidden()
-}
-
-/// 见 [`sheet`]
-pub(super) const SHEET_GAP: f32 = 10.;
 
 /// 快捷键直接做的几个 Git 操作（见 [`RepoView::git_shortcut`]）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

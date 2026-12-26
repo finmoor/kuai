@@ -38,11 +38,6 @@ pub struct RouteNow {
 /// SSH 终端在 kuaid 里的会话名字的开头（后面是主机 id），也是它在终端列表里那个「仓库」的路径。
 pub const KEY: &str = fr_core::protocol::SSH_KEY;
 
-/// 分组可选的颜色
-pub const GROUP_COLORS: [&str; 6] = [
-    "#fb7185", "#fbbf24", "#34d399", "#8aaaff", "#c4a7ff", "#94a3b8",
-];
-
 /// 表单里填的一台主机（设置里的写法）写成远程页主机表里的样子（不含密码）。分组、备注、连接后
 /// 运行不在那种写法里，另填。密钥写作 `key:<id>`（见 [`loose`]）。
 pub fn kept(server: &Server) -> Host {
@@ -427,8 +422,7 @@ impl AppState {
         self.apply(home, vec![Op::PutGroup { group }], cx)
     }
 
-    /// 只填名称新建一个分组（主机表单的「新建分组…」），在 `parent` 下面：顶层的按已有分组的个数
-    /// 轮着给颜色，子分组沿用上级的。返回它的 id。
+    /// 只填名称新建一个分组（主机表单的「新建分组…」），在 `parent` 下面。返回它的 id。
     pub fn add_group(
         &mut self,
         home: &str,
@@ -437,11 +431,9 @@ impl AppState {
         cx: &mut Context<Self>,
     ) -> Option<String> {
         let id = self.ssh_new_id(home, 'g');
-        let taken = self.ssh_groups(home).len();
         let group = Group {
             id: id.clone(),
             name,
-            color: (parent.is_none()).then(|| GROUP_COLORS[taken % GROUP_COLORS.len()].to_string()),
             parent,
             ..Group::default()
         };

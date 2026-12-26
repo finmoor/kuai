@@ -55,7 +55,8 @@ pub enum Layout {
     Above,
     /// 框的上面，框照常大小（插件途中问人的、会话详情里的面板）
     Stack,
-    /// 占一页的（添加主机）：名字在框的上面；数字格窄、接在前一格右边，短的选项排成一排，开关是勾选
+    /// 占一页的（添加主机）：名字在左边（[`crate::lay::form_row`]）；数字格窄、接在前一格右边，短的选项排成一排，
+    /// 开关是勾选
     Page,
 }
 
@@ -1437,38 +1438,25 @@ impl PluginForm {
         value: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (track, on_bg, muted) = (theme.secondary, theme.background, theme.muted_foreground);
         let options = cell.options.iter().enumerate().map(|(at, one)| {
             let (on, picked) = (one.value == value, one.value.clone());
-            div()
-                .id(("plugin-segment", index * 100 + at))
-                .test_support()
-                .aria_label(one.label.clone())
-                .px(px(14.))
-                .h(px(26.))
-                .flex()
-                .items_center()
-                .rounded(px(5.))
-                .text_sm()
-                .cursor_pointer()
-                .when(on, |seg| seg.bg(on_bg).shadow_sm())
-                .when(!on, |seg| seg.text_color(muted))
-                .child(one.label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| this.pick(index, picked.clone(), cx)))
+            ui::seg(
+                ("plugin-segment", index * 100 + at),
+                one.label.clone(),
+                on,
+                cx,
+            )
+            .test_support()
+            .aria_label(one.label.clone())
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(index, picked.clone(), cx)))
         });
         h_flex()
-            .child(
-                h_flex()
-                    .p(px(2.))
-                    .rounded(px(7.))
-                    .bg(track)
-                    .children(options),
-            )
+            .min_h(px(32.))
+            .child(ui::segs(cx).children(options))
             .into_any_element()
     }
 
-    /// 占一页的：数字的那格窄，接在前一格右边，它的话写在两格下面。
+    /// 占一页的：数字的那格窄，接在前一格右边，前面写它的名字，它的话写在两格下面。
     fn render_page(&self, list: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let kind = |at: usize| list.get(at).map(|index| self.cells[*index].0.kind.as_str());
         let wide = |at: usize| kind(at).is_some_and(|kind| kind != "number" && kind != "bool");
@@ -1486,25 +1474,39 @@ impl PluginForm {
                 continue;
             }
             let side = list[at + 1];
-            rows.push(
-                v_flex()
-                    .gap(px(5.))
-                    .child(
-                        h_flex()
-                            .items_start()
-                            .gap(px(12.))
-                            .child(self.render_cell(index, true, cx).flex_1().min_w_0())
-                            .child(self.render_cell(side, false, cx).flex_none().w(narrow)),
-                    )
-                    .children(self.render_says(side, true, cx))
-                    .into_any_element(),
+            let (cell, side_cell) = (&self.cells[index].0, &self.cells[side].0);
+            let (label, side_label) = (
+                name(&cell.label, cell.required, cx),
+                name(&side_cell.label, side_cell.required, cx),
             );
+            let body = v_flex()
+                .gap(px(6.))
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap(px(10.))
+                        .child(self.render_field(index, true, cx).flex_1().min_w_0())
+                        .child(
+                            side_label
+                                .flex_none()
+                                .h(px(32.))
+                                .text_size(ui::text_px(13.)),
+                        )
+                        .child(self.render_field(side, false, cx).flex_none().w(narrow)),
+                )
+                .children(self.render_says(side, true, cx));
+            rows.push(crate::lay::form_row(label, body, cx).into_any_element());
         }
         rows
     }
 
-    /// `says`：下面的话也写。
-    fn render_cell(&self, index: usize, says: bool, cx: &mut Context<Self>) -> Div {
+    /// 一格填的地方，没有名字；`says`：下面的话也写。
+    fn render_field(&self, index: usize, says: bool, cx: &mut Context<Self>) -> Div {
+        self.render_parts(index, says, cx).0
+    }
+
+    /// 一格填的地方，和名字在上面时排在名字右边的小按钮。
+    fn render_parts(&self, index: usize, says: bool, cx: &mut Context<Self>) -> (Div, Option<Div>) {
         let (control, links) = self.render_control(index, cx);
         let cell = &self.cells[index].0;
         let says = match says {
@@ -1512,7 +1514,7 @@ impl PluginForm {
             false => Vec::new(),
         };
         let links = (!links.is_empty()).then(|| h_flex().flex_wrap().gap(px(14.)).children(links));
-        let beside = self.layout == Layout::Beside;
+        let beside = matches!(self.layout, Layout::Beside | Layout::Page);
         let (under, right) = match beside {
             true => (links, None),
             false => (None, links),
@@ -1529,9 +1531,16 @@ impl PluginForm {
             .child(field)
             .children(under)
             .children(says);
+        (control, right)
+    }
+
+    /// `says`：下面的话也写。
+    fn render_cell(&self, index: usize, says: bool, cx: &mut Context<Self>) -> Div {
+        let (control, right) = self.render_parts(index, says, cx);
+        let cell = &self.cells[index].0;
         // 勾选的，名字就在它右边
         if self.layout == Layout::Page && cell.kind == "bool" {
-            return control;
+            return crate::lay::form_row(Empty, control.pt(px(6.)), cx);
         }
         let label = name(&cell.label, cell.required, cx);
         match self.layout {
@@ -1552,10 +1561,7 @@ impl PluginForm {
                 .gap(px(6.))
                 .child(titled(label.text_size(ui::text_px(13.)), right))
                 .child(control),
-            Layout::Page => v_flex()
-                .gap(px(5.))
-                .child(titled(label.text_sm(), right).h(px(20.)))
-                .child(control),
+            Layout::Page => crate::lay::form_row(label, control, cx),
         }
     }
 }
@@ -1693,20 +1699,7 @@ impl Render for PluginForm {
             );
         }
         if spread && !more.is_empty() {
-            let more = some(more, cx);
-            match page {
-                false => rows.extend(more),
-                true => rows.push(
-                    v_flex()
-                        .gap(px(12.))
-                        .p(px(14.))
-                        .rounded(px(9.))
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .children(more)
-                        .into_any_element(),
-                ),
-            }
+            rows.extend(some(more, cx));
         }
         let gap = match self.layout {
             Layout::Beside => px(10.),

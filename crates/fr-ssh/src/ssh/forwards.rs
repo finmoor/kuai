@@ -22,10 +22,9 @@ use gpui_kit::component::switch::Switch;
 use super::table::{self, Col};
 use super::*;
 
-const NAME: Col = Col::Share(0.6, 120.);
-const KIND: Col = Col::Fixed(44.);
-const PATH: Col = Col::Share(2., 200.);
-const STATE: Col = Col::Share(1.2, 150.);
+const NAME: Col = Col::Share(1., 120.);
+const PATH: Col = Col::Share(2.2, 180.);
+const STATE: Col = Col::Share(0.7, 84.);
 const ACTIONS: Col = Col::Fixed(72.);
 /// 隔多久问一遍各条连上没有
 const POLL: Duration = Duration::from_millis(1500);
@@ -678,52 +677,29 @@ impl SshPage {
         );
     }
 
-    /// 路径：每一台一个小牌，监听的一端标出来。
+    /// 路径：从监听的一端写到目标，中间用箭头隔开。
     fn render_path(hops: Vec<(String, String)>, cx: &App) -> Div {
-        let theme = cx.theme();
-        // 底色不用悬停的那个：鼠标移到行上时小牌还看得出来
-        let (fg, muted, primary, hover) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.primary,
-            theme.secondary,
-        );
+        let muted = cx.theme().muted_foreground;
         let dim = ui::tones(cx).dim;
-        let mut path = h_flex().min_w_0().gap(px(6.)).overflow_hidden();
+        let mut path = h_flex()
+            .min_w_0()
+            .gap(px(8.))
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .font_family(fr_ui::fonts::mono())
+            .text_size(ui::text_px(12.5))
+            .text_color(muted);
         for (at, (name, value)) in hops.into_iter().enumerate() {
-            let listening = at == 0;
-            if !listening {
-                let arrow = Icon::new(IconName::ChevronRight).size(px(12.));
+            if at > 0 {
+                let arrow = Icon::new(IconName::ArrowRight).size(px(12.));
                 path = path.child(arrow.flex_none().text_color(dim));
             }
-            let (bg, color) = match listening {
-                true => (primary.opacity(0.16), primary),
-                false => (hover, fg),
+            // 「dev:15432」连着写，「db 127.0.0.1:5432」隔开
+            let text = match value.is_empty() || value.starts_with(':') {
+                true => format!("{name}{value}"),
+                false => format!("{name} {value}"),
             };
-            let value = (!value.is_empty()).then(|| {
-                div()
-                    .font_family(fr_ui::fonts::mono())
-                    .text_size(ui::text_px(12.5))
-                    .text_color(muted)
-                    .child(value)
-            });
-            path = path.child(
-                h_flex()
-                    .flex_none()
-                    .h(px(24.))
-                    .px(px(9.))
-                    .gap(px(7.))
-                    .rounded(px(7.))
-                    .bg(bg)
-                    .text_size(ui::text_px(13.))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(color)
-                            .child(name),
-                    )
-                    .children(value),
-            );
+            path = path.child(div().flex_none().child(text));
         }
         path
     }
@@ -771,7 +747,7 @@ impl SshPage {
                 menu
             });
         let kind = |id: &'static str, kind: ForwardKind| {
-            table::segment(id, kind_name(kind), draft.kind == kind, cx).on_click(cx.listener(
+            ui::seg(id, kind_name(kind), draft.kind == kind, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if let Some(draft) = &mut this.forwards.draft {
                         draft.kind = kind;
@@ -780,13 +756,13 @@ impl SshPage {
                 },
             ))
         };
-        let kinds = table::segments(cx)
+        let kinds = ui::segs(cx)
             .child(kind("forward-kind-local", ForwardKind::Local))
             .child(kind("forward-kind-remote", ForwardKind::Remote))
             .child(kind("forward-kind-dynamic", ForwardKind::Dynamic));
         // 监听在哪：别的主机的窗口里，本地、动态转发才有得选
         let listen = |id: &'static str, label: SharedString, client: bool| {
-            table::segment(id, label, draft.client == client, cx).on_click(cx.listener(
+            ui::seg(id, label, draft.client == client, cx).on_click(cx.listener(
                 move |this, _, _, cx| {
                     if let Some(draft) = &mut this.forwards.draft {
                         draft.client = client;
@@ -809,7 +785,7 @@ impl SshPage {
                         .child(tr("监听")),
                 )
                 .child(
-                    table::segments(cx)
+                    ui::segs(cx)
                         .child(listen("forward-listen-here", tr("本机").into(), true))
                         .child(listen("forward-listen-home", self.home_name(cx), false)),
                 )
@@ -870,26 +846,28 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let dim = ui::tones(cx).dim;
         let name = match forward.name.is_empty() {
             true => rule(forward),
             false => forward.name.clone(),
         };
         let quiet = |text: &'static str| {
             div()
+                .flex_none()
                 .text_size(ui::text_px(12.5))
                 .text_color(muted)
                 .child(text)
         };
         let state = h_flex().justify_end().gap(px(6.));
-        let state = match self.forward_light(forward) {
-            Light::Off => state,
+        let light = self.forward_light(forward);
+        let off = light == Light::Off;
+        let state = match light {
+            Light::Off => state.child(quiet(tr("未转发"))),
             Light::Connecting => state
                 .child(fr_ui::marks::sticks(13.))
                 .child(quiet(tr("正在连接"))),
-            Light::On => state
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(success))
-                .child(quiet(tr("转发中"))),
+            Light::On => state.child(quiet(tr("转发中"))),
             Light::Failed(why) => {
                 let again = forward.clone();
                 let retry = Button::new(("forward-retry", index))
@@ -959,13 +937,13 @@ impl SshPage {
         );
         let (home, here) = (self.home_name(cx), tr("本机"));
         table::row(("forward-row", index), cx)
+            .when(off, |row| row.text_color(dim))
             .child(NAME.cell().child(table::name_cell(
                 ("forward-name", index),
-                IconName::ArrowLeftRight,
-                muted,
                 name,
+                kind_name(forward.kind),
+                cx,
             )))
-            .child(KIND.cell().child(quiet(kind_name(forward.kind))))
             .child(
                 PATH.cell()
                     .child(Self::render_path(hops(forward, &host, &home, here), cx)),
@@ -978,16 +956,18 @@ impl SshPage {
 
     /// 主机详情里的「端口转发」：经这台主机的各条和开关，最后是添加。
     pub(super) fn render_host_forwards(&self, host: &str, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let muted = cx.theme().muted_foreground;
         let forwards = self.app.read(cx).ssh_forwards(&self.home);
-        let mut list = v_flex().pt(px(6.)).gap(px(2.)).child(
-            div()
-                .pb(px(4.))
-                .text_size(ui::text_px(12.))
-                .text_color(muted)
-                .child(tr("端口转发")),
-        );
+        let count = forwards
+            .iter()
+            .filter(|forward| forward.host == host)
+            .count();
+        let count = (count > 0).then(|| count.to_string());
+        let mut list = v_flex().flex_none().child(fr_ui::lay::head(
+            tr("端口转发"),
+            count,
+            fr_ui::lay::Look::of(cx),
+        ));
         let own = forwards.iter().filter(|forward| forward.host == host);
         for (index, forward) in own.enumerate() {
             let tip = match forward.name.is_empty() {
@@ -996,17 +976,10 @@ impl SshPage {
             };
             let blocked = forward.client && self.near_route(cx).is_none();
             // 实际连上没有（和端口转发页一样）：失败的悬停看原因，拨一下开关重试
-            let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
+            let dot = |color: Hsla| div().flex_none().size(px(6.)).rounded_full().bg(color);
             let light: Option<AnyElement> = match self.forward_light(forward) {
-                Light::Off => None,
+                Light::Off | Light::On => None,
                 Light::Connecting => Some(fr_ui::marks::sticks(13.).into_any_element()),
-                Light::On => Some(
-                    div()
-                        .id(("host-forward-light", index))
-                        .child(dot(cx.theme().success))
-                        .tooltip(|window, cx| ui::tip(tr("转发中"), window, cx))
-                        .into_any_element(),
-                ),
                 Light::Failed(why) => Some(
                     div()
                         .id(("host-forward-light", index))
@@ -1023,46 +996,38 @@ impl SshPage {
                 .on_click(cx.listener(move |this, on: &bool, window, cx| {
                     this.set_forward(&toggled, *on, window, cx)
                 }));
-            let kind = div()
-                .flex_none()
-                .text_size(ui::text_px(12.5))
-                .text_color(muted)
-                .child(kind_name(forward.kind));
+            // 起了名的写名称，后面淡色的写怎么转
+            let named = (!forward.name.is_empty()).then(|| {
+                ui::clipped(("host-forward-name", index), forward.name.clone())
+                    .flex_none()
+                    .max_w(px(110.))
+            });
             let text = ui::clipped_with_tip(("host-forward", index), rule(forward), tip)
                 .flex_1()
                 .min_w_0()
                 .font_family(fr_ui::fonts::mono())
-                .text_size(ui::text_px(12.5));
+                .text_size(ui::text_px(12.))
+                .text_color(muted);
             list = list.child(
                 h_flex()
-                    .h(px(28.))
+                    .h(px(30.))
                     .gap(px(8.))
-                    .child(kind)
+                    .text_size(ui::text_px(13.))
+                    .children(named)
                     .child(text)
                     .children(light)
                     .child(switch),
             );
         }
         let host = host.to_string();
-        list.child(
-            h_flex()
-                .id("host-forward-add")
-                .h(px(28.))
-                .mx(px(-6.))
-                .px(px(6.))
-                .gap(px(8.))
-                .rounded(px(7.))
-                .cursor_pointer()
-                .text_size(ui::text_px(13.))
-                .text_color(muted)
-                .hover(move |s| s.bg(hover))
-                .child(Icon::new(IconName::Plus).size(px(14.)))
-                .child(tr("添加端口转发"))
-                .on_click(cx.listener(move |this, _, window, cx| {
+        list.child(h_flex().h(px(30.)).text_size(ui::text_px(13.)).child(
+            ui::link_text("host-forward-add", tr("添加端口转发…"), cx).on_click(cx.listener(
+                move |this, _, window, cx| {
                     this.show_forwards(window, cx);
                     this.open_forward_draft(None, Some(host.clone()), window, cx);
-                })),
-        )
+                },
+            )),
+        ))
     }
 
     pub(super) fn render_forwards(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1080,20 +1045,12 @@ impl SshPage {
         let on = (forwards.iter())
             .filter(|forward| self.forward_wanted(forward))
             .count();
-        let head = table::head(
-            tr("端口转发"),
-            tf!("已启用 {n} 条", n = on).into(),
-            self.kept_note(cx),
-            cx,
-        )
-        .child(
-            Button::new("forward-new")
-                .primary()
-                .icon(ui::icon(IconName::Plus))
-                .label(tr("添加…"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.open_forward_draft(None, None, window, cx)
-                })),
+        let count = (on > 0).then(|| SharedString::from(tf!("已启用 {n} 条", n = on)));
+        let note = count.into_iter().chain(self.kept_note(cx)).collect();
+        let head = table::head(tr("端口转发"), note, cx).child(
+            fr_ui::lay::create("forward-new", tr("添加…")).on_click(
+                cx.listener(|this, _, window, cx| this.open_forward_draft(None, None, window, cx)),
+            ),
         );
         let draft = (self.forwards.draft.as_ref())
             .map(|draft| self.render_forward_draft(draft, &hosts, &choices, cx));
@@ -1118,18 +1075,8 @@ impl SshPage {
                 self.render_forward_row(index, forward, host_name(&forward.host), cx)
             })
             .collect();
-        page.child(table::header(
-            &[
-                (NAME, tr("名称")),
-                (KIND, tr("类型")),
-                (PATH, tr("路径")),
-                (STATE, ""),
-                (ACTIONS, ""),
-            ],
-            cx,
-        ))
-        .child(table::body("forward-rows", rows))
-        .into_any_element()
+        page.child(table::body("forward-rows", rows))
+            .into_any_element()
     }
 }
 

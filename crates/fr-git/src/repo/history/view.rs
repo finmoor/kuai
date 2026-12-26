@@ -66,39 +66,6 @@ impl Columns {
     }
 }
 
-/// 画提交用的颜色，每帧取一次。
-#[derive(Clone, Copy)]
-pub(in crate::repo) struct Look {
-    pub(in crate::repo) fg: Hsla,
-    pub(in crate::repo) muted: Hsla,
-    pub(in crate::repo) dim: Hsla,
-    pub(in crate::repo) selected: Hsla,
-    pub(in crate::repo) hover: Hsla,
-    pub(in crate::repo) danger: Hsla,
-    warning: Hsla,
-    /// 引用小牌的底；当前分支的
-    chip: Hsla,
-    trunk: Hsla,
-}
-
-impl Look {
-    pub(in crate::repo) fn of(cx: &App) -> Look {
-        let (theme, tones) = (cx.theme(), ui::tones(cx));
-        Look {
-            fg: theme.foreground,
-            muted: theme.muted_foreground,
-            dim: tones.dim,
-            selected: theme.list_active,
-            hover: theme.list_hover,
-            danger: theme.danger,
-            warning: theme.warning,
-            // 选中的行上也看得出：不用选中的那个底色
-            chip: theme.foreground.opacity(0.09),
-            trunk: tones.stick_dark.opacity(0.24),
-        }
-    }
-}
-
 /// 一行：两边让开 8，里面圆角。`id` 之后的都加在里面那块上。
 pub(in crate::repo) fn line(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
     h_flex()

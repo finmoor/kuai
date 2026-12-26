@@ -13,10 +13,8 @@ use gpui_kit::component::button::Button;
 
 use super::plug_form::{PlugEvent, PlugForm, Trial};
 use super::*;
-use crate::host_form::{
-    Carry, FORM_WIDTH, HostForm, HostFormEvent, Mode, Outline, Step, beside, columns, field,
-    way_chips,
-};
+use crate::host_form::{Carry, HostForm, HostFormEvent, Mode, Outline, Step, field, way_chips};
+use fr_ui::lay;
 
 pub(super) enum FormEvent {
     /// 不加了、改完了：回主机页
@@ -57,52 +55,61 @@ pub(super) struct FormPage {
 
 impl EventEmitter<FormEvent> for FormPage {}
 
-/// 连接路径：从发起连接的电脑到目标，一台一行（名字、说明、走到哪了）。
+/// 连接路径：从发起连接的电脑到目标，一台一行（名字，下面说明），两台之间一条竖线；图标写走到哪了。
 pub(super) fn chain(stops: Vec<(SharedString, SharedString, Stop)>, cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
+    let (fg, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
+    let dim = ui::tones(cx).dim;
     let last = stops.len() - 1;
-    let mut column = v_flex();
+    let mut column = v_flex().flex_none();
     for (at, (name, note, stop)) in stops.into_iter().enumerate() {
-        let mark = match stop {
-            Stop::Now => fr_ui::marks::sticks(13.).into_any_element(),
-            Stop::Done => dot(theme.success),
-            Stop::Bad => dot(theme.danger),
-            Stop::Idle => div()
-                .size(px(8.))
-                .rounded_full()
-                .border_1()
-                .border_color(muted)
-                .into_any_element(),
+        let glyph = |icon: IconName, color: Hsla| {
+            let icon = Icon::new(icon).size(px(16.)).flex_none();
+            icon.text_color(color).into_any_element()
         };
+        let mark = match stop {
+            Stop::Now => fr_ui::marks::sticks(16.).into_any_element(),
+            Stop::Done => glyph(IconName::Check, fg),
+            Stop::Bad => glyph(IconName::X, danger),
+            Stop::Idle if at == 0 => glyph(IconName::Monitor, muted),
+            Stop::Idle => glyph(IconName::Server, muted),
+        };
+        let line = div().flex_1().w(px(1.)).min_h(px(6.)).my(px(2.)).bg(dim);
         column = column.child(
             h_flex()
-                .h(px(26.))
-                .gap(px(10.))
-                .text_sm()
-                .child(h_flex().w(px(14.)).flex_none().justify_center().child(mark))
+                .items_stretch()
+                .gap(px(12.))
                 .child(
-                    div()
+                    v_flex()
                         .flex_none()
-                        .max_w(px(180.))
-                        .truncate()
-                        .when(at == last, |name| name.text_color(primary))
-                        .child(name),
+                        .w(px(16.))
+                        .items_center()
+                        .child(h_flex().h(px(20.)).child(mark))
+                        .when(at != last, |column| column.child(line)),
                 )
                 .child(
-                    div()
+                    v_flex()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(note),
+                        .pb(px(if at == last { 0. } else { 10. }))
+                        .child(
+                            ui::clipped(("form-stop", at), name)
+                                .text_size(ui::text_px(13.5))
+                                .line_height(px(20.))
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .when(!note.is_empty(), |words| {
+                            words.child(
+                                div()
+                                    .text_size(ui::text_px(12.))
+                                    .line_height(px(17.))
+                                    .text_color(muted)
+                                    .whitespace_normal()
+                                    .child(note),
+                            )
+                        }),
                 ),
         );
-        // 两台之间一小段竖线
-        if at != last {
-            column = column.child(div().ml(px(6.5)).w(px(1.)).h(px(8.)).bg(border));
-        }
     }
     column
 }
@@ -129,16 +136,15 @@ pub(super) fn dot(color: Hsla) -> AnyElement {
 }
 
 /// 卡片里一段的名字。
-pub(super) fn title(text: impl Into<SharedString>) -> Div {
-    div().font_weight(FontWeight::SEMIBOLD).child(text.into())
+pub(super) fn title(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(ui::text_px(12.))
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
 }
 
 pub(super) fn hint(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .whitespace_normal()
-        .child(text.into())
+    lay::form_note(text, cx)
 }
 
 /// 「用途」这样的一行。
@@ -147,8 +153,8 @@ pub(super) fn about(label: &'static str, value: impl Into<SharedString>, cx: &Ap
     h_flex()
         .items_start()
         .gap(px(12.))
-        .text_sm()
-        .child(div().w(px(64.)).flex_none().text_color(muted).child(label))
+        .text_size(ui::text_px(13.))
+        .child(div().w(px(56.)).flex_none().text_color(muted).child(label))
         .child(div().flex_1().min_w_0().child(value.into()))
 }
 
@@ -204,7 +210,11 @@ impl FormPage {
             if self.ssh.is_some() {
                 return;
             }
-            let form = cx.new(|cx| HostForm::for_ssh(app, home, mode, window, cx));
+            let form = cx.new(|cx| {
+                let mut form = HostForm::for_ssh(app, home, mode, window, cx);
+                form.apart = true;
+                form
+            });
             self._subscriptions.extend([
                 cx.observe(&form, |_, _, cx| cx.notify()),
                 cx.subscribe(&form, |_, _, event: &HostFormEvent, cx| {
@@ -421,7 +431,8 @@ impl FormPage {
         // 终端按存着的设置连：表单改了没存时打开的不是表单里的，先存
         let dirty = form.read(cx).dirty(cx);
         let terminal = Button::new("form-terminal")
-            .primary()
+            .secondary()
+            .small()
             .label(tr("打开终端"))
             .disabled(dirty)
             .when(dirty, |button| button.tooltip(tr("请先保存修改")))
@@ -437,7 +448,7 @@ impl FormPage {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        let (success, danger) = (theme.success, theme.danger);
         let (outline, id) = {
             let form = form.read(cx);
             let id = match &self.mode {
@@ -453,7 +464,7 @@ impl FormPage {
             Step::Form if self.mode != Mode::Add => {
                 let last = last_text(app, &self.home, &id);
                 vec![
-                    title(tr("连接路径")).into_any_element(),
+                    title(tr("连接路径"), cx).into_any_element(),
                     self.ssh_chain(&outline, None, false, cx).into_any_element(),
                     hint(last, cx).into_any_element(),
                     self.open_buttons(form, &id, cx).into_any_element(),
@@ -463,9 +474,9 @@ impl FormPage {
             Step::Form => {
                 let saved = tf!("主机、密钥和密码保存在 {home}。", home = home.as_ref());
                 let more = tr("要使用会话、Git、文件，请在主机菜单中添加主机。");
-                let kind = title(trc("类型", "SSH 主机")).pt(px(6.));
+                let kind = title(trc("类型", "SSH 主机"), cx).pt(px(6.));
                 vec![
-                    title(tr("连接路径")).into_any_element(),
+                    title(tr("连接路径"), cx).into_any_element(),
                     self.ssh_chain(&outline, None, false, cx).into_any_element(),
                     hint(saved, cx).into_any_element(),
                     kind.into_any_element(),
@@ -479,7 +490,7 @@ impl FormPage {
                 let stage = Some(outline.stage.unwrap_or(0));
                 vec![
                     head(fr_ui::marks::sticks(15.).into_any_element(), name).into_any_element(),
-                    (div().text_sm().text_color(muted).child(text)).into_any_element(),
+                    hint(text, cx).into_any_element(),
                     self.ssh_chain(&outline, stage, false, cx)
                         .into_any_element(),
                 ]
@@ -501,7 +512,7 @@ impl FormPage {
 impl Render for FormPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (mut heading, mut card, mut left) = (SharedString::default(), Vec::new(), None);
-        let mut fixed = false;
+        let (mut fixed, mut buttons) = (false, None);
         match (self.way.is_empty(), self.ssh.clone(), self.plug().cloned()) {
             (true, Some(form), _) => {
                 let step = form.read(cx).step(cx);
@@ -511,11 +522,13 @@ impl Render for FormPage {
                     heading = host.map(|host| host.name.into()).unwrap_or_default();
                 }
                 card = self.render_ssh(&form, step, cx);
+                buttons = form.update(cx, |form, cx| form.render_buttons(cx));
                 left = Some(form.into_any_element());
             }
             (false, _, Some(form)) => {
                 heading = form.read(cx).title();
                 card = form.update(cx, |form, cx| form.render_card(cx));
+                buttons = Some(form.update(cx, |form, cx| form.render_buttons(cx)));
                 left = Some(form.into_any_element());
             }
             _ => {}
@@ -523,61 +536,20 @@ impl Render for FormPage {
         if self.mode == Mode::Add {
             heading = tr("添加主机").into();
         }
-        let theme = cx.theme();
-        let (border, panel, background) = (theme.border, theme.sidebar, theme.background);
-        let card = beside().child(
-            v_flex()
-                .gap(px(10.))
-                .p(px(18.))
-                .rounded(px(10.))
-                .border_1()
-                .border_color(border)
-                .bg(panel)
-                .children(card),
-        );
+        let card = lay::form_card(cx).children(card);
         let left = v_flex()
-            .w(px(FORM_WIDTH))
-            .max_w_full()
-            .flex_none()
+            .w_full()
             .gap(px(14.))
             .children(self.render_ways(fixed, cx))
             .children(left);
-        div()
-            .id("ssh-host-form")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(background)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(1040.))
-                    .mx_auto()
-                    .px(px(40.))
-                    .py(px(28.))
-                    .gap(px(14.))
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            // 按钮自己有内边距：往左挪一点，箭头和下面各格的标题对齐
-                            .ml(px(-8.))
-                            .child(
-                                Button::new("form-back")
-                                    .ghost()
-                                    .small()
-                                    .icon(ui::icon(IconName::ArrowLeft))
-                                    .tooltip(tr("返回"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                            )
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(heading),
-                            ),
-                    )
-                    .child(columns().child(left).child(card)),
-            )
+        // 改已有的、连上了的有「关闭」；正在添加的，表单自己的「取消」就是
+        let close = (self.mode != Mode::Add || fixed).then(|| {
+            Button::new("form-back")
+                .secondary()
+                .label(tr("关闭"))
+                .on_click(cx.listener(|this, _, _, cx| this.back(cx)))
+        });
+        let buttons = h_flex().gap(px(6.)).children(close).children(buttons);
+        lay::form_page("ssh-host-form", heading, buttons, left, card, cx)
     }
 }

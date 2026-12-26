@@ -14,6 +14,7 @@ use gpui_kit::component::button::Button;
 use super::plug_form::Trial;
 use super::ways::usable;
 use super::*;
+use fr_ui::lay::SHEET_GAP;
 
 /// 右边看着哪种视图。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -497,8 +498,7 @@ impl SshPage {
         server: Option<&Host>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (bg, border) = (theme.background, theme.border);
+        let bg = cx.theme().background;
         let head = self.render_term_head(lines, (host, line), server, true, cx);
         let page = v_flex().flex_1().min_w_0().h_full().bg(bg).child(head);
         let view = self.view(&host.id, self.look);
@@ -511,7 +511,7 @@ impl SshPage {
         // 文件不用一直连着：列出来以后由两栏自己列
         let listed = self.look == Look::Files && view.is_some_and(|view| view.mark == Mark::On);
         if let Some(files) = self.files.get(&host.id).filter(|_| listed && able) {
-            let body = div().flex_1().min_h_0().mx(px(12.)).mb(px(12.));
+            let body = div().flex_1().min_h_0();
             return page.child(body.child(files.clone())).into_any_element();
         }
         let alone = view.is_some_and(OpenView::alone) && mark == Mark::Lost;
@@ -526,17 +526,13 @@ impl SshPage {
             .then(|| self.render_term_detail(host, line, server, since, lost, cx));
         if let Some(web) = &web {
             web.update(cx, |web, cx| {
-                web.set_corners(Corners::all(px(11.)), cx);
+                web.set_corners(Corners::all(px(14.)), cx);
             });
         }
         let frame = div()
             .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(border)
+            .size_full()
+            .rounded(px(14.))
             .bg(bg)
             .overflow_hidden()
             .children(web.map(|web| div().size_full().child(web)))
@@ -545,10 +541,16 @@ impl SshPage {
             h_flex()
                 .flex_1()
                 .min_h_0()
-                .mx(px(12.))
-                .mb(px(12.))
-                .gap(px(10.))
-                .child(frame)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl(px(12.))
+                        .pr(px(SHEET_GAP))
+                        .pb(px(SHEET_GAP))
+                        .child(frame),
+                )
                 .children(detail),
         )
         .into_any_element()
@@ -771,24 +773,17 @@ pub(super) fn lost_bar(
     let theme = cx.theme();
     h_flex()
         .absolute()
-        .left_0()
-        .right_0()
-        .bottom_0()
+        .left(px(12.))
+        .right(px(12.))
+        .bottom(px(10.))
         .occlude()
-        .px(px(14.))
-        .py(px(10.))
+        .pl(px(16.))
+        .pr(px(8.))
+        .py(px(8.))
         .gap(px(10.))
-        .bg(theme.sidebar)
-        .border_t_1()
-        .border_color(theme.border)
+        .rounded(px(12.))
+        .bg(ui::tones(cx).card)
         .text_size(ui::text_px(13.))
-        .child(
-            div()
-                .flex_none()
-                .size(px(8.))
-                .rounded_full()
-                .bg(ui::tones(cx).dim),
-        )
         .child(
             div()
                 .flex_none()

@@ -10,16 +10,19 @@ use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm, Source};
 use fr_ui::settings::Server;
+use fr_ui::{lay, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::host_form::{
-    Common, FORM_WIDTH, HostFormEvent, Mode, Step, advanced_head, field, own_step,
+    Common, HostFormEvent, Mode, Step, advanced_head, button_row, field, own_step,
 };
 
 pub(crate) struct ReachForm {
@@ -39,6 +42,8 @@ pub(crate) struct ReachForm {
     problem: Option<SharedString>,
     /// 添加时：存下的那台，连得上才算添加
     added: Option<String>,
+    /// 按钮画在外面那一页的顶上
+    pub(crate) apart: bool,
     _changed: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -113,6 +118,7 @@ impl ReachForm {
                 advanced: false,
                 problem: None,
                 added: None,
+                apart: false,
                 _changed: Vec::new(),
                 _subscriptions: subscriptions,
             };
@@ -374,26 +380,28 @@ impl ReachForm {
     fn render_advanced(&self, cx: &mut Context<Self>) -> Div {
         let more = self.cells.update(cx, |cells, cx| cells.more(cx));
         v_flex()
-            .gap(px(12.))
-            .p(px(14.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(cx.theme().border)
+            .gap(px(14.))
             .children(more)
             .child(field(tr("初始目录"), None, Input::new(&self.start_dir), cx))
-            .child(
-                Checkbox::new("auto-connect")
-                    .label(tr("启动时自动连接"))
-                    .checked(self.auto_connect)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.auto_connect = *checked;
-                        this.touched(cx);
-                    })),
-            )
+            .child(field(
+                tr("启动时自动连接"),
+                None,
+                h_flex().min_h(px(32.)).child(
+                    Switch::new("auto-connect")
+                        .small()
+                        .checked(self.auto_connect)
+                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                            this.auto_connect = *checked;
+                            this.touched(cx);
+                        })),
+                ),
+                cx,
+            ))
     }
 
-    fn render_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let row = h_flex().gap(px(8.)).pt(px(4.));
+    /// 一排按钮（见 [`crate::host_form::button_row`]）。
+    pub(crate) fn render_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let row = button_row(self.apart);
         if matches!(self.mode, Mode::Edit(_)) {
             let dirty = self.dirty(cx);
             return Some(
@@ -411,7 +419,6 @@ impl ReachForm {
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
                 )
-                .child(div().flex_1())
                 .child(
                     Button::new("host-test")
                         .ghost()
@@ -447,11 +454,10 @@ impl ReachForm {
                         cx.emit(HostFormEvent::Close);
                     })),
             )
-            .child(div().flex_1())
             .when(failed, |row| {
                 row.child(
                     Button::new("add-keep")
-                        .ghost()
+                        .secondary()
                         .label(tr("仍然保存"))
                         .tooltip(tr("保存此主机，稍后连接"))
                         .on_click(cx.listener(|this, _, _, cx| this.keep(cx))),
@@ -466,10 +472,16 @@ pub(crate) fn rows(list: Vec<(String, String)>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     let row = |(name, value): (String, String)| {
         h_flex()
-            .min_h(px(32.))
-            .gap(px(8.))
-            .text_sm()
-            .child(div().w(px(96.)).flex_none().text_color(muted).child(name))
+            .min_h(px(28.))
+            .gap(px(16.))
+            .text_size(ui::text_px(13.))
+            .child(
+                div()
+                    .w(px(lay::FORM_LABEL))
+                    .flex_none()
+                    .text_color(muted)
+                    .child(name),
+            )
             .child(div().flex_1().min_w_0().whitespace_normal().child(value))
     };
     v_flex().gap(px(2.)).children(list.into_iter().map(row))
@@ -500,8 +512,7 @@ impl Render for ReachForm {
         let head = advanced_head(self.advanced, self.summary(cx), toggle, cx);
         let advanced = self.advanced.then(|| self.render_advanced(cx));
         v_flex()
-            .w(px(FORM_WIDTH))
-            .max_w_full()
+            .w_full()
             .gap(px(14.))
             .children(way)
             .child(self.cells.clone())
@@ -509,6 +520,6 @@ impl Render for ReachForm {
             .child(head)
             .children(advanced)
             .children((self.problem.clone()).map(|text| problem_line(text, cx)))
-            .children(self.render_buttons(cx))
+            .children((!self.apart).then(|| self.render_buttons(cx)).flatten())
     }
 }

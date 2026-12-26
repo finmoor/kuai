@@ -19,10 +19,13 @@ use super::table::{self, Col};
 use super::*;
 
 const NAME: Col = Col::Share(1., 140.);
-const KIND: Col = Col::Fixed(84.);
-const PRINT: Col = Col::Share(1.4, 0.);
-const USED: Col = Col::Fixed(72.);
-const ACTIONS: Col = Col::Fixed(196.);
+const PRINT: Col = Col::Share(1.6, 0.);
+const USED: Col = Col::Fixed(76.);
+/// 「复制公钥」写字的宽一些
+const ACTIONS: Col = Col::Fixed(168.);
+const ACTIONS_WIDE: Col = Col::Fixed(262.);
+/// 右边有这么宽，「复制公钥」才写字，窄了只有图标
+const WIDE: f32 = 820.;
 
 /// 密钥页的状态。
 #[derive(Default)]
@@ -549,19 +552,17 @@ impl SshPage {
     fn render_key_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         let (ready, saving) = (self.key_typed(cx).is_some(), self.keys.saving);
         let kind = |id: &'static str, label: &'static str, rsa: bool| {
-            table::segment(id, label, draft.rsa == rsa, cx).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if let Some(draft) = &mut this.keys.draft {
-                        draft.rsa = rsa;
-                    }
-                    cx.notify();
-                },
-            ))
+            ui::seg(id, label, draft.rsa == rsa, cx).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(draft) = &mut this.keys.draft {
+                    draft.rsa = rsa;
+                }
+                cx.notify();
+            }))
         };
         table::add_row(cx)
             .child(div().flex_none().w(px(200.)).child(Input::new(&draft.name)))
             .child(
-                table::segments(cx)
+                ui::segs(cx)
                     .child(kind("key-kind-ed25519", "ED25519", false))
                     .child(kind("key-kind-rsa", "RSA 4096", true)),
             )
@@ -604,6 +605,7 @@ impl SshPage {
         key: &Key,
         used: usize,
         hosts: &[(String, SharedString)],
+        wide: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -618,33 +620,35 @@ impl SshPage {
                 }))
                 .child(Input::new(&renaming.input).small())
                 .into_any_element(),
-            _ => table::name_cell(
-                ("key-name", index),
-                IconName::KeyRound,
-                muted,
-                key.name.clone(),
-            )
-            .when(key.encrypted, |cell| {
-                cell.child(
-                    div()
-                        .id(("key-lock", index))
-                        .flex_none()
-                        .tooltip(|window, cx| ui::tip(tr("有口令"), window, cx))
-                        .child(Icon::new(IconName::Lock).size(px(13.)).text_color(muted)),
-                )
-            })
-            .into_any_element(),
+            _ => {
+                let small = match key.encrypted {
+                    true => format!("{} · {}", key.kind, tr("有口令")),
+                    false => key.kind.clone(),
+                };
+                table::name_cell(("key-name", index), key.name.clone(), small, cx)
+                    .into_any_element()
+            }
         };
-        let plain = |text: SharedString| div().text_color(muted).child(text);
         let installing = self.keys.installing.contains(&key.id);
         let public = key.public.clone();
         let copy = Button::new(("key-copy", index))
-            .ghost()
             .small()
-            .icon(ui::icon(IconName::Copy))
             .on_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(public.clone()));
             });
+        let copy = match wide {
+            true => copy
+                .secondary()
+                .icon(ui::icon_small(IconName::Copy))
+                .label(tr("复制公钥"))
+                .into_any_element(),
+            false => div()
+                .id(("key-copy-tip", index))
+                .flex_none()
+                .tooltip(|window, cx| ui::tip(tr("复制公钥"), window, cx))
+                .child(copy.ghost().icon(ui::icon(IconName::Copy)))
+                .into_any_element(),
+        };
         let install = Button::new(("key-install", index))
             .secondary()
             .small()
@@ -656,13 +660,7 @@ impl SshPage {
         let tools = h_flex()
             .justify_end()
             .gap(px(4.))
-            .child(
-                div()
-                    .id(("key-copy-tip", index))
-                    .flex_none()
-                    .tooltip(|window, cx| ui::tip(tr("复制公钥"), window, cx))
-                    .child(copy),
-            )
+            .child(copy)
             .child(install)
             .child(
                 Button::new(("key-more", index))
@@ -673,7 +671,6 @@ impl SshPage {
             );
         table::row(("key-row", index), cx)
             .child(NAME.cell().child(name))
-            .child(KIND.cell().child(plain(key.kind.clone().into())))
             .child(
                 PRINT
                     .cell()
@@ -681,9 +678,16 @@ impl SshPage {
             )
             .child(
                 USED.cell()
-                    .child(plain(tf!("{n} 台", n = used.to_string()).into())),
+                    .text_right()
+                    .text_size(ui::text_px(12.5))
+                    .text_color(muted)
+                    .children((used > 0).then(|| tf!("用于 {n} 台", n = used))),
             )
-            .child(ACTIONS.cell().child(tools))
+            .child(
+                if wide { ACTIONS_WIDE } else { ACTIONS }
+                    .cell()
+                    .child(tools),
+            )
             .context_menu(self.key_menu(key, cx))
             .into_any_element()
     }
@@ -713,11 +717,10 @@ impl SshPage {
             .text_color(muted)
             .child(NAME.cell().child(table::name_cell(
                 ("key-loose-name", index),
-                IconName::KeyRound,
-                muted,
                 key.name.clone(),
+                key.kind.clone(),
+                cx,
             )))
-            .child(KIND.cell().child(key.kind.clone()))
             .child(PRINT.cell().child(Self::print_cell(
                 ("key-loose-print", index),
                 &key.fingerprint,
@@ -756,27 +759,28 @@ impl SshPage {
         }
     }
 
-    pub(super) fn render_keys(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// 密钥页；`room` 是右边这一块的宽度。
+    pub(super) fn render_keys(&self, room: f32, cx: &mut Context<Self>) -> AnyElement {
+        let wide = room > WIDE;
         let (bg, muted) = (cx.theme().background, cx.theme().muted_foreground);
         let store = (self.app.read(cx).machine(&self.home))
             .map(|machine| machine.store.clone())
             .unwrap_or_default();
         let keys = &store.keys;
         let state = &self.keys;
-        let head = table::head(trc("列表", "密钥"), keys.len().to_string().into(), None, cx)
+        let head = table::head(trc("列表", "密钥"), Vec::new(), cx)
             .children(self.render_sync(cx))
             .child(
                 Button::new("key-import")
                     .secondary()
+                    .small()
+                    .h(px(30.))
                     .label(tr("导入…"))
                     .disabled(state.saving)
                     .on_click(cx.listener(|this, _, window, cx| this.import_key(window, cx))),
             )
             .child(
-                Button::new("key-new")
-                    .primary()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(tr("生成…"))
+                fr_ui::lay::create("key-new", tr("生成…"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_key_draft(window, cx))),
             );
         let draft = (state.draft.as_ref()).map(|draft| self.render_key_draft(draft, cx));
@@ -800,7 +804,7 @@ impl SshPage {
         let mut rows: Vec<AnyElement> = (keys.iter().enumerate())
             .map(|(index, key)| {
                 let used = users(&store, &key.id);
-                self.render_key_row(index, key, used, &hosts, cx)
+                self.render_key_row(index, key, used, &hosts, wide, cx)
             })
             .collect();
         match (&loose, &state.error) {
@@ -844,18 +848,7 @@ impl SshPage {
             }
             _ => {}
         }
-        page.child(table::header(
-            &[
-                (NAME, tr("名称")),
-                (KIND, tr("类型")),
-                (PRINT, tr("指纹")),
-                (USED, tr("用于")),
-                (ACTIONS, ""),
-            ],
-            cx,
-        ))
-        .child(table::body("key-rows", rows))
-        .into_any_element()
+        page.child(table::body("key-rows", rows)).into_any_element()
     }
 }
 

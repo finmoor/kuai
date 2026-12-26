@@ -8,24 +8,18 @@ use fr_ui::plugin_host::HostPlugins;
 
 use super::*;
 
-/// 主机的色块：分组的颜色垫底，上面是主机图标；插件连的画连接方式的图标，缺插件的画断开的插头。
-pub(super) fn host_chip(color: Hsla, size: f32, way: &HostWay) -> Div {
-    let icon = size * 0.6;
-    let glyph = |name: IconName| Icon::new(name).size(px(icon)).into_any_element();
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded(px(size * 0.3))
-        .bg(color.opacity(0.16))
-        .text_color(color)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(match (way.missing.is_empty(), way.id.is_empty()) {
-            (false, _) => glyph(IconName::Unplug),
-            (true, true) => glyph(IconName::Server),
-            (true, false) => ui::plugin_mark(&way.icon, icon, color),
-        })
+/// 主机的图标，灰的：SSH 是主机图标，插件连的画连接方式的，缺插件的画断开的插头。
+pub(super) fn way_mark(size: f32, way: &HostWay, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let glyph = |name: IconName| {
+        let icon = Icon::new(name).size(px(size)).flex_none();
+        icon.text_color(muted).into_any_element()
+    };
+    match (way.missing.is_empty(), way.id.is_empty()) {
+        (false, _) => glyph(IconName::Unplug),
+        (true, true) => glyph(IconName::Server),
+        (true, false) => ui::plugin_mark(&way.icon, size, muted),
+    }
 }
 
 /// 能连：不缺插件，电脑版也打得开。

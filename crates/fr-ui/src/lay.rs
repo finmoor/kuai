@@ -1,0 +1,397 @@
+//! 列表加详情的几页（Git 的几页、远程、任务、插件）共用的画法：宽时左右两栏，窄时上下排；详情在一块圆角
+//! 的面上。
+
+use fr_core::i18n::tr;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use crate::ui;
+
+/// 画列表、详情用的颜色，每帧取一次。
+#[derive(Clone, Copy)]
+pub struct Look {
+    pub fg: Hsla,
+    pub muted: Hsla,
+    pub dim: Hsla,
+    pub selected: Hsla,
+    pub hover: Hsla,
+    pub danger: Hsla,
+    pub warning: Hsla,
+    /// 引用小牌的底；当前分支的
+    pub chip: Hsla,
+    pub trunk: Hsla,
+}
+
+impl Look {
+    pub fn of(cx: &App) -> Look {
+        let (theme, tones) = (cx.theme(), ui::tones(cx));
+        Look {
+            fg: theme.foreground,
+            muted: theme.muted_foreground,
+            dim: tones.dim,
+            selected: theme.list_active,
+            hover: theme.list_hover,
+            danger: theme.danger,
+            warning: theme.warning,
+            // 选中的行上也看得出：不用选中的那个底色
+            chip: theme.foreground.opacity(0.09),
+            trunk: tones.stick_dark.opacity(0.24),
+        }
+    }
+}
+
+/// 右边看内容的那一块圆角的面（改动、提交详情、主机详情……）：比底色高一点，里面竖着排。外面右边、下面
+/// 让开 [`SHEET_GAP`]。
+pub fn sheet(cx: &App) -> Div {
+    v_flex()
+        .size_full()
+        .rounded(px(14.))
+        .bg(ui::tones(cx).sheet)
+        .overflow_hidden()
+}
+
+/// 见 [`sheet`]
+pub const SHEET_GAP: f32 = 10.;
+
+/// 一行多高：标题一行、小字一行
+pub const ROW: f32 = 48.;
+/// 左右两栏时列表多宽
+const LIST: f32 = 340.;
+/// 右边不到这么宽就上下排
+const STACK_BELOW: f32 = 700.;
+/// 上下排时详情占多少
+const BELOW: f32 = 0.55;
+
+/// 右边 `main` 这么宽时是不是上下排。
+pub fn stacked(main: f32) -> bool {
+    main < STACK_BELOW
+}
+
+/// 顶上的一行：左边一句话或分栏、过滤，右边按钮。
+pub fn top() -> Div {
+    h_flex()
+        .flex_none()
+        .w_full()
+        .min_h(px(40.))
+        .pl(px(20.))
+        .pr(px(16.))
+        .pb(px(6.))
+        .gap(px(6.))
+}
+
+/// 顶上右边的主按钮（「创建…」「新建工作树…」）。
+pub fn create(id: &'static str, label: &'static str) -> Button {
+    Button::new(id)
+        .primary()
+        .small()
+        .flex_none()
+        .h(px(30.))
+        .px(px(12.))
+        .rounded(px(9.))
+        .accessibility_label(label)
+        .child(
+            h_flex()
+                .gap(px(6.))
+                .text_size(ui::text_px(13.))
+                .child(Icon::new(IconName::Plus).size(px(15.)))
+                .child(label),
+        )
+}
+
+/// 详情里的「⋯」。
+pub fn more(id: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .h(px(26.))
+        .icon(ui::icon(IconName::Ellipsis))
+        .accessibility_label(tr("更多"))
+}
+
+/// 列表和详情。
+pub fn panes(list: impl IntoElement, detail: impl IntoElement, main: f32, cx: &App) -> AnyElement {
+    split(list, detail, LIST, stacked(main), cx)
+}
+
+/// 同上，自己定列表多宽、是不是上下排。
+pub fn split(
+    list: impl IntoElement,
+    detail: impl IntoElement,
+    wide: f32,
+    stacked: bool,
+    cx: &App,
+) -> AnyElement {
+    let list = div().overflow_hidden().child(list);
+    let pane = sheet(cx).child(detail);
+    match stacked {
+        false => h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .child(list.flex_none().w(px(wide)).h_full())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pr(px(SHEET_GAP))
+                    .pb(px(SHEET_GAP))
+                    .child(pane),
+            )
+            .into_any_element(),
+        true => v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(list.flex_1().min_h_0().w_full())
+            .child(
+                div()
+                    .flex_none()
+                    .h(relative(BELOW))
+                    .w_full()
+                    .px(px(SHEET_GAP))
+                    .pb(px(SHEET_GAP))
+                    .child(pane),
+            )
+            .into_any_element(),
+    }
+}
+
+/// 列表的一行：两边让开 8，里面圆角。`id` 之后的都加在里面那块上，放进 [`slot`]。
+pub fn row(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .size_full()
+        .px(px(12.))
+        .gap(px(12.))
+        .rounded(px(10.))
+        .cursor_pointer()
+        .when(on, |row| row.bg(look.selected))
+        .when(!on, |row| row.hover(|s| s.bg(look.hover)))
+}
+
+pub fn slot(row: impl IntoElement) -> AnyElement {
+    div()
+        .flex_none()
+        .h(px(ROW))
+        .w_full()
+        .px(px(8.))
+        .child(row)
+        .into_any_element()
+}
+
+/// 一行里的字：标题，下面一行小字。
+pub fn words(
+    id: (&'static str, usize),
+    title: impl Into<SharedString>,
+    small: impl Into<SharedString>,
+    look: Look,
+) -> Div {
+    let (name, ix) = id;
+    let below = ElementId::NamedInteger(format!("{name}-small").into(), ix as u64);
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(ui::clipped((name, ix), title).text_size(ui::text_px(13.5)))
+        .child(
+            ui::clipped(below, small)
+                .text_size(ui::text_px(12.))
+                .text_color(look.muted),
+        )
+}
+
+/// 一行右边的那一格。
+pub fn cell(look: Look) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(px(6.))
+        .whitespace_nowrap()
+        .text_size(ui::text_px(12.5))
+        .text_color(look.muted)
+}
+
+/// 详情：整块一起滚。
+pub fn info(id: &'static str) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .px(px(24.))
+        .pt(px(18.))
+        .pb(px(24.))
+}
+
+pub fn title(id: &'static str, text: impl Into<SharedString>) -> Div {
+    h_flex().flex_none().child(
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .whitespace_normal()
+            .text_size(ui::text_px(17.))
+            .line_height(px(26.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text.into()),
+    )
+}
+
+/// 标题下面的一行小字，几样并排，放不下时换行。
+pub fn meta(look: Look) -> Div {
+    h_flex()
+        .flex_none()
+        .mt(px(6.))
+        .flex_wrap()
+        .gap_x(px(12.))
+        .gap_y(px(4.))
+        .text_size(ui::text_px(12.5))
+        .text_color(look.muted)
+}
+
+/// 标题下面的一排按钮。
+pub fn acts() -> Div {
+    h_flex().flex_none().mt(px(12.)).flex_wrap().gap(px(6.))
+}
+
+/// 一段的标题，后面跟个数。
+pub fn head(text: impl Into<SharedString>, count: Option<String>, look: Look) -> Div {
+    h_flex()
+        .flex_none()
+        .mt(px(20.))
+        .mb(px(4.))
+        .min_h(px(20.))
+        .gap(px(6.))
+        .text_size(ui::text_px(12.))
+        .text_color(look.muted)
+        .child(text.into())
+        .children(count.filter(|count| !count.is_empty()))
+}
+
+/// 名称和值，一行一样。
+pub fn facts(rows: Vec<(&'static str, AnyElement)>, look: Look) -> Div {
+    v_flex()
+        .flex_none()
+        .mt(px(18.))
+        .gap(px(8.))
+        .text_size(ui::text_px(13.))
+        .line_height(px(20.))
+        .children(rows.into_iter().map(|(name, value)| {
+            h_flex()
+                .items_start()
+                .gap(px(14.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(76.))
+                        .text_color(look.muted)
+                        .child(name),
+                )
+                .child(div().flex_1().min_w_0().whitespace_normal().child(value))
+        }))
+}
+
+/// 面里的一句话：正在读、没有、读不到。
+pub fn nt(text: impl Into<SharedString>, look: Look) -> Div {
+    div()
+        .flex_none()
+        .whitespace_normal()
+        .text_size(ui::text_px(13.))
+        .line_height(px(20.))
+        .text_color(look.muted)
+        .child(text.into())
+}
+
+/// 占一页的表单里名称那一列多宽
+pub const FORM_LABEL: f32 = 104.;
+
+/// 占一页的表单里的一行：左边名称，右边填的地方。没有名称的也让出那一列，和上面对齐。
+pub fn form_row(label: impl IntoElement, body: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .items_start()
+        .gap(px(16.))
+        .child(
+            div()
+                .flex_none()
+                .w(px(FORM_LABEL))
+                .pt(px(6.))
+                .text_size(ui::text_px(13.))
+                .line_height(px(20.))
+                .text_color(cx.theme().muted_foreground)
+                .whitespace_normal()
+                .child(label),
+        )
+        .child(v_flex().flex_1().min_w_0().gap(px(6.)).child(body))
+}
+
+/// 表单里填的地方下面、旁边的一句小字。
+pub fn form_note(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(ui::text_px(12.5))
+        .line_height(px(19.))
+        .text_color(cx.theme().muted_foreground)
+        .whitespace_normal()
+        .child(text.into())
+}
+
+/// 表单右边淡底的卡片（连接路径、主机要求）；放不下时排到表单下面。
+pub fn form_card(cx: &App) -> Div {
+    v_flex()
+        .flex_none()
+        .w(px(260.))
+        .mt(px(2.))
+        .px(px(18.))
+        .pt(px(16.))
+        .pb(px(18.))
+        .gap(px(10.))
+        .rounded(px(16.))
+        .bg(cx.theme().list_hover)
+}
+
+/// 占一页的表单：顶上标题、右边一排按钮（主按钮在最右），下面表单和 [`form_card`] 并排。
+pub fn form_page(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    buttons: impl IntoElement,
+    form: impl IntoElement,
+    card: impl IntoElement,
+    cx: &App,
+) -> Div {
+    v_flex()
+        .size_full()
+        .bg(cx.theme().background)
+        .child(
+            h_flex()
+                .flex_none()
+                .min_h(px(48.))
+                .py(px(6.))
+                .pl(px(24.))
+                .pr(px(14.))
+                .gap(px(14.))
+                .child(
+                    ui::clipped("form-page-title", title)
+                        .flex_1()
+                        .text_size(ui::text_px(15.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .child(buttons),
+        )
+        .child(
+            div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
+                h_flex()
+                    .w_full()
+                    .max_w(px(988.))
+                    .mx_auto()
+                    .px(px(24.))
+                    .pt(px(12.))
+                    .pb(px(40.))
+                    .flex_wrap()
+                    .items_start()
+                    .gap_x(px(40.))
+                    .gap_y(px(20.))
+                    .child(div().flex_1().min_w(px(420.)).child(form))
+                    .child(card),
+            ),
+        )
+}

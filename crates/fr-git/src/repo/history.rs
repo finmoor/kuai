@@ -49,7 +49,8 @@ use gpui_kit::*;
 
 mod view;
 
-pub(super) use view::{Look, diff_file_header, line, note, pane_bar, slot, small_row, time_cell};
+pub(super) use fr_ui::lay::Look;
+pub(super) use view::{diff_file_header, line, note, pane_bar, slot, small_row, time_cell};
 
 use super::RepoView;
 use super::compare::End;

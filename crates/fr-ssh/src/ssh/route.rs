@@ -231,11 +231,10 @@ enum Kind {
 
 fn node(stop: &Stop, kind: Kind, cx: &App) -> Div {
     let theme = cx.theme();
-    let (fg, muted, primary, border, chip) = (
+    let (fg, muted, plain, chip) = (
         theme.foreground,
         theme.muted_foreground,
-        theme.primary,
-        theme.border,
+        theme.list_hover,
         theme.secondary,
     );
     let dim = ui::tones(cx).dim;
@@ -245,8 +244,7 @@ fn node(stop: &Stop, kind: Kind, cx: &App) -> Div {
         _ => None,
     };
     let (text, mark) = match kind {
-        Kind::Origin => (primary, primary),
-        Kind::Reached => (fg, muted),
+        Kind::Origin | Kind::Reached => (fg, muted),
         Kind::Ahead => (dim, dim),
     };
     h_flex()
@@ -259,9 +257,8 @@ fn node(stop: &Stop, kind: Kind, cx: &App) -> Div {
         .text_size(ui::text_px(12.5))
         .text_color(text)
         .map(|node| match kind {
-            Kind::Origin => node.bg(primary.opacity(0.16)),
-            Kind::Reached => node.bg(chip),
-            Kind::Ahead => node.border_1().border_color(border),
+            Kind::Origin | Kind::Reached => node.bg(chip),
+            Kind::Ahead => node.bg(plain),
         })
         .children(icon.map(|icon| Icon::new(icon).size(px(13.)).flex_none().text_color(mark)))
         .child(div().min_w_0().truncate().child(stop.name.clone()))
@@ -275,8 +272,8 @@ fn link(leg: Leg, cx: &App) -> Div {
     let theme = cx.theme();
     let (color, dashed, moving) = match leg {
         Leg::Idle => (ui::tones(cx).line_strong, true, false),
-        Leg::Run => (theme.primary, true, true),
-        Leg::Ok => (theme.success, false, false),
+        Leg::Run => (ui::tones(cx).stick, true, true),
+        Leg::Ok => (theme.muted_foreground, false, false),
         Leg::Bad => (theme.danger.opacity(0.6), true, false),
     };
     let (danger, bg) = (theme.danger, theme.background);
@@ -342,7 +339,7 @@ fn link(leg: Leg, cx: &App) -> Div {
 /// 详情里的路径链：本机 › 经的那台 › 跳板机 › 目标主机。
 pub(super) fn chain(stops: &[Stop], cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, primary, chip) = (theme.muted_foreground, theme.primary, theme.secondary);
+    let (muted, chip) = (theme.muted_foreground, theme.list_hover);
     let dim = ui::tones(cx).dim;
     let last = stops.len().saturating_sub(1);
     let mut line = h_flex().flex_wrap().gap(px(4.)).text_size(ui::text_px(13.));
@@ -363,17 +360,11 @@ pub(super) fn chain(stops: &[Stop], cx: &App) -> Div {
                 .px(px(8.))
                 .gap(px(5.))
                 .rounded(px(7.))
-                .map(|node| match origin {
-                    true => node.bg(primary.opacity(0.16)).text_color(primary),
-                    false => node.bg(chip),
-                })
+                .bg(chip)
                 .when(at == last, |node| node.font_weight(FontWeight::MEDIUM))
-                .children(icon.map(|icon| {
-                    Icon::new(icon)
-                        .size(px(13.))
-                        .flex_none()
-                        .text_color(if origin { primary } else { muted })
-                }))
+                .children(
+                    icon.map(|icon| Icon::new(icon).size(px(13.)).flex_none().text_color(muted)),
+                )
                 .child(div().min_w_0().truncate().child(stop.name.clone())),
         );
     }
@@ -402,49 +393,31 @@ pub(super) fn stops(
     stops
 }
 
-/// 卡片上的路径标记：固定了的标图钉，经别的主机连通过的标路径图标；自动直连的不标。
-pub(super) fn tag(
-    id: impl Into<ElementId>,
+/// 卡片上写的路径：经哪台（跳板机、连通过的别的主机），固定了的写固定的那条；后一项是悬停时写全的。自动直连、
+/// 没有跳板机的不写。
+pub(super) fn by(
     app: &AppState,
     home: &str,
     now: &RouteNow,
+    jumps: &[SharedString],
     path: &[Stop],
-    cx: &App,
-) -> Option<Stateful<Div>> {
-    let pinned = now.pin.is_some();
-    let text = match (&now.via, &now.pin) {
-        (Some((_, name)), _) => name.clone(),
-        (None, Some(pin)) => app.ssh_route_name(home, Some(pin)),
-        (None, None) => return None,
+) -> Option<(SharedString, SharedString)> {
+    let via = now.via.as_ref().map(|(_, name)| name.clone());
+    let mid: Vec<&str> = (via.iter().chain(jumps))
+        .map(|name| name.as_ref())
+        .collect();
+    let text: SharedString = match (mid.is_empty(), &now.pin) {
+        (false, _) => tf!("经 {m}", m = mid.join(" › ")).into(),
+        (true, Some(pin)) => app.ssh_route_name(home, Some(pin)),
+        (true, None) => return None,
     };
     let names: Vec<&str> = path.iter().map(|stop| stop.name.as_ref()).collect();
-    let tip: SharedString = match (pinned, now.via.is_some()) {
-        (true, true) => tf!("经由 {path} · 已固定", path = names.join(" → ")).into(),
-        (true, false) => tr("已固定").into(),
+    let tip: SharedString = match (now.pin.is_some(), mid.is_empty()) {
+        (true, false) => tf!("经由 {path} · 已固定", path = names.join(" → ")).into(),
+        (true, true) => tr("已固定").into(),
         (false, _) => tf!("经由 {path}", path = names.join(" → ")).into(),
     };
-    let theme = cx.theme();
-    let (muted, chip) = (theme.muted_foreground, theme.secondary);
-    let icon = match pinned {
-        true => IconName::Pin,
-        false => IconName::Route,
-    };
-    Some(
-        h_flex()
-            .id(id)
-            .flex_none()
-            .max_w(px(120.))
-            .h(px(18.))
-            .px(px(6.))
-            .gap(px(4.))
-            .rounded(px(5.))
-            .bg(chip)
-            .text_size(ui::text_px(11.5))
-            .text_color(muted)
-            .child(Icon::new(icon).size(px(11.)).flex_none())
-            .child(div().min_w_0().truncate().child(text))
-            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
-    )
+    Some((text, tip))
 }
 
 /// 连接路径下拉里的一项。

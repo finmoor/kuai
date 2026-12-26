@@ -14,14 +14,13 @@ use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_front::servers;
 use fr_ui::app_state::AppState;
+use fr_ui::{lay, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::host_form::{
-    FORM_WIDTH, HostForm, HostFormEvent, Mode, Step, beside, columns, field, way_chips,
-};
+use crate::host_form::{HostForm, HostFormEvent, Mode, Step, field, way_chips};
 use crate::reach_form::{ReachForm, machine};
 
 pub enum HostAddEvent {
@@ -45,7 +44,11 @@ impl EventEmitter<HostAddEvent> for HostAdd {}
 
 impl HostAdd {
     pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let form = cx.new(|cx| HostForm::new(app.clone(), Mode::Add, window, cx));
+        let form = cx.new(|cx| {
+            let mut form = HostForm::new(app.clone(), Mode::Add, window, cx);
+            form.apart = true;
+            form
+        });
         let subscriptions = vec![
             cx.observe(&app, |_, _, cx| cx.notify()),
             cx.observe(&form, |_, _, cx| cx.notify()),
@@ -85,6 +88,7 @@ impl HostAdd {
             let Some(form) = ReachForm::open(&self.app, Mode::Add, way, window, cx) else {
                 return;
             };
+            form.update(cx, |form, _| form.apart = true);
             self._subscriptions
                 .push(cx.observe(&form, |_, _, cx| cx.notify()));
             self._subscriptions
@@ -162,53 +166,41 @@ impl HostAdd {
     /// 右边：还没开始连时列主机要求，开始以后是连接到哪一步了。
     fn render_progress(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border, panel, success, danger) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.sidebar,
-            theme.success,
-            theme.danger,
-        );
-        let card = v_flex()
-            .gap(px(10.))
-            .p(px(18.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(panel);
+        let (muted, success, danger) = (theme.muted_foreground, theme.success, theme.danger);
+        let card = lay::form_card(cx);
         let (step, id) = self.step(cx);
         let name = self.app.read(cx).machine_name(&id);
         let body = match step {
             Step::Form => {
                 let row = |label: &'static str, value: &'static str| {
                     h_flex()
+                        .items_start()
                         .gap(px(12.))
-                        .text_sm()
-                        .child(div().w(px(64.)).flex_none().text_color(muted).child(label))
+                        .text_size(ui::text_px(13.))
+                        .child(div().w(px(40.)).flex_none().text_color(muted).child(label))
                         .child(div().flex_1().min_w_0().child(value))
                 };
                 card.child(
                     div()
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(ui::text_px(12.))
+                        .text_color(muted)
                         .child(tr("主机要求")),
                 )
                 .child(row(tr("系统"), tr("x86_64 的 Linux 或 Windows")))
                 .child(row("Git", tr("2.31 及以上")))
                 .children((self.reach().is_none()).then(|| row(tr("登录"), tr("SSH 密钥或密码"))))
                 .child(
-                    div()
-                        .pt(px(2.))
-                        .text_xs()
-                        .text_color(muted)
-                        .whitespace_normal()
-                        .child(match self.reach() {
+                    lay::form_note(
+                        match self.reach() {
                             None => tr(
                                 "首次连接时核对主机密钥指纹，并在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。",
                             ),
                             Some(_) => {
                                 tr("首次连接时在主机的 ~/.kuai/ 安装 kuaid，无需 root 权限。")
                             }
-                        }),
+                        },
+                        cx,
+                    ),
                 )
             }
             Step::Connecting(text) => card
@@ -269,6 +261,7 @@ impl HostAdd {
                         .child(
                             Button::new("add-open")
                                 .primary()
+                                .small()
                                 .label(tr("打开"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(HostAddEvent::Open {
@@ -280,6 +273,7 @@ impl HostAdd {
                         .child(
                             Button::new("add-open-fresh")
                                 .secondary()
+                                .small()
                                 .label(tr("在新窗口打开"))
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(HostAddEvent::Open {
@@ -291,7 +285,7 @@ impl HostAdd {
                 )
             }
         };
-        beside().child(body).into_any_element()
+        body.into_any_element()
     }
 }
 
@@ -303,43 +297,19 @@ impl Render for HostAdd {
             self.pick("", window, cx);
         }
         let ways = self.render_ways(cx);
-        let form = match self.reach() {
-            Some(form) => form.clone().into_any_element(),
-            None => self.ssh.clone().into_any_element(),
+        let (form, buttons) = match self.reach().cloned() {
+            Some(form) => {
+                let buttons = form.update(cx, |form, cx| form.render_buttons(cx));
+                (form.into_any_element(), buttons)
+            }
+            None => {
+                let buttons = self.ssh.update(cx, |form, cx| form.render_buttons(cx));
+                (self.ssh.clone().into_any_element(), buttons)
+            }
         };
         let progress = self.render_progress(cx);
-        div()
-            .id("host-add")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(cx.theme().background)
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(1040.))
-                    .mx_auto()
-                    .px(px(40.))
-                    .py(px(28.))
-                    .gap(px(14.))
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr("添加主机")),
-                    )
-                    .child(
-                        columns()
-                            .child(
-                                v_flex()
-                                    .w(px(FORM_WIDTH))
-                                    .max_w_full()
-                                    .flex_none()
-                                    .gap(px(14.))
-                                    .children(ways)
-                                    .child(form),
-                            )
-                            .child(progress),
-                    ),
-            )
+        let form = v_flex().w_full().gap(px(14.)).children(ways).child(form);
+        let buttons = h_flex().children(buttons);
+        lay::form_page("host-add", tr("添加主机"), buttons, form, progress, cx)
     }
 }

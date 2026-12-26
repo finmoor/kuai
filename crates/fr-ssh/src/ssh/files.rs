@@ -39,7 +39,8 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::popover::{Popover, PopoverState};
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Selectable, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -59,8 +60,6 @@ const KEPT_MAX: usize = 30;
 const EDIT_POLL: Duration = Duration::from_millis(1500);
 /// 传成的在队列里留这么久
 const DONE_KEPT: Duration = Duration::from_secs(15);
-/// 两栏之间、两栏和队列之间隔这么多
-const GAP: f32 = 12.;
 
 /// 一栏按宽度怎么排。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -73,7 +72,7 @@ struct Fit {
 
 /// 整个文件页宽 `width` 时一栏怎么排。
 fn fit(width: f32) -> Fit {
-    let pane = (width - GAP) / 2.;
+    let pane = width / 2.;
     Fit {
         time: pane >= 400.,
         size: pane >= 250.,
@@ -486,14 +485,14 @@ impl FilesView {
         app.ssh_way(&self.home, &host)
     }
 
-    /// 一处的图标：本机、别的电脑、SSH 主机（分组颜色）。
+    /// 一处的图标：本机、别的电脑、SSH 主机。
     fn glyph(&self, site: &Site, cx: &App) -> AnyElement {
         match (&site.host, site.via == LOCAL) {
             (Some(id), _) => {
                 let app = self.app.read(cx);
                 let host = app.ssh_host(&site.via, id).unwrap_or_default();
                 let way = app.ssh_way(&site.via, &host);
-                super::host_chip(self.site_color(site, cx), 17., &way).into_any_element()
+                super::ways::way_mark(15., &way, cx)
             }
             (None, true) => ui::icon(IconName::Monitor).into_any_element(),
             (None, false) => ui::icon(IconName::Server).into_any_element(),
@@ -508,22 +507,6 @@ impl FilesView {
                 Some(host) => host.name.into(),
                 None => id.clone().into(),
             },
-        }
-    }
-
-    /// 主机的颜色（同左栏）。
-    fn site_color(&self, site: &Site, cx: &App) -> Hsla {
-        let muted = cx.theme().muted_foreground;
-        let app = self.app.read(cx);
-        let host = (site.host.as_deref()).and_then(|id| app.ssh_host(&site.via, id));
-        let Some(group) = host.and_then(|host| host.group) else {
-            return muted;
-        };
-        let groups = app.ssh_groups(&site.via);
-        let tree = fr_core::store::GroupTree(&groups);
-        match tree.get(&group) {
-            Some(_) => super::hosts::group_color(tree, &group, cx),
-            None => muted,
         }
     }
 
@@ -2111,36 +2094,31 @@ impl FilesView {
         }
     }
 
+    /// 一栏顶上：在哪、几个操作，下面一条是路径。
     fn render_head(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, border, hover) = (
+        let (fg, muted, hover, active) = (
             theme.foreground,
             theme.muted_foreground,
-            theme.border,
             theme.list_hover,
+            theme.list_active,
         );
-        let card = ui::tones(cx).card;
         let pane = self.pane(side);
         let name = self.site_name(&pane.site, cx);
         let who = match side {
-            Side::Right => h_flex()
-                .flex_none()
-                .max_w(px(200.))
-                .gap(px(7.))
-                .text_size(ui::text_px(13.))
-                .child(self.glyph(&pane.site, cx))
-                .child(ui::clipped(("files-who", side.ix()), name).min_w_0())
+            Side::Right => ui::clipped(("files-who", side.ix()), name)
+                .min_w_0()
+                .text_size(ui::text_px(13.5))
+                .font_weight(FontWeight::MEDIUM)
                 .into_any_element(),
             // 左栏任选一处；旁边写和右栏之间怎么传
             Side::Left => {
                 let view = cx.entity().downgrade();
                 let query = self.query.clone();
                 let chip = SourceChip {
-                    content: h_flex()
+                    content: ui::clipped("files-source-name", name)
                         .max_w(px(180.))
-                        .gap(px(7.))
-                        .child(self.glyph(&pane.site, cx))
-                        .child(ui::clipped("files-source-name", name).min_w_0())
+                        .font_weight(FontWeight::MEDIUM)
                         .into_any_element(),
                     open: false,
                 };
@@ -2168,83 +2146,70 @@ impl FilesView {
                     .into_any_element()
             }
         };
-        // 路径：前面一截淡、最后一段加粗；点它填路径前往
+        // 路径：前面一截淡；点它填路径前往
         let shown = match pane.path.is_empty() {
             true => pane.asked.clone(),
             false => pane.path.clone(),
         };
         let (front, last) = split_path(&shown);
-        let path = h_flex()
-            .id(("files-path", side.ix()))
-            .flex_1()
-            .min_w_0()
-            .h(px(28.))
-            .px(px(6.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover))
-            .font_family(fr_ui::fonts::mono())
-            .text_size(ui::text_px(12.5))
-            .child(
-                ui::clipped(("files-path-front", side.ix()), front.to_string())
-                    .flex_shrink(4.)
-                    .min_w_0()
-                    .text_ellipsis_start()
-                    .text_color(muted),
-            )
-            .child(
-                ui::clipped(("files-path-last", side.ix()), last.to_string())
-                    .min_w_0()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.go_dialog(side, window, cx)));
         let ix = side.ix();
-        let has_up = pane.parent.is_some();
-        let sendable = !pane.picked.is_empty() && self.pane(side.other()).writable();
+        let up = Self::tool(
+            ("files-up", ix),
+            IconName::ArrowUp,
+            tr("上一级"),
+            (false, pane.parent.is_some()),
+            cx,
+            move |this, window, cx| this.up(side, window, cx),
+        );
+        let path = h_flex()
+            .flex_none()
+            .mx(px(12.))
+            .mb(px(6.))
+            .h(px(30.))
+            .px(px(1.))
+            .rounded(px(8.))
+            .bg(hover)
+            .child(up.test_support())
+            .child(
+                h_flex()
+                    .id(("files-path", ix))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .px(px(6.))
+                    .rounded(px(7.))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(active))
+                    .font_family(fr_ui::fonts::mono())
+                    .text_size(ui::text_px(12.5))
+                    .child(
+                        ui::clipped(("files-path-front", ix), front.to_string())
+                            .flex_shrink(4.)
+                            .min_w_0()
+                            .text_ellipsis_start()
+                            .text_color(muted),
+                    )
+                    .child(
+                        ui::clipped(("files-path-last", ix), last.to_string())
+                            .min_w_0()
+                            .text_color(fg),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.go_dialog(side, window, cx)),
+                    ),
+            );
         let mut tools: Vec<Stateful<Div>> = Vec::new();
         // 有终端的主机才能跟着终端的目录走
         if side == Side::Right && has_look(&self.host_way(cx), Look::Term) {
             tools.push(Self::tool(
                 ("files-follow", ix),
-                IconName::SquareTerminal,
+                IconName::Link,
                 tr("跟随终端目录"),
                 (self.follow, true),
                 cx,
                 |this, _, cx| this.toggle_follow(cx),
             ));
         }
-        tools.push(Self::tool(
-            ("files-up", ix),
-            IconName::ArrowUp,
-            tr("上一级"),
-            (false, has_up),
-            cx,
-            move |this, window, cx| this.up(side, window, cx),
-        ));
-        tools.push(Self::tool(
-            ("files-refresh", ix),
-            IconName::RotateCw,
-            tr("刷新"),
-            (false, true),
-            cx,
-            move |this, window, cx| this.refresh(side, window, cx),
-        ));
-        let (send_icon, send_tip) = match side {
-            Side::Left => (IconName::Upload, tr("上传")),
-            Side::Right => (IconName::Download, tr("下载")),
-        };
-        tools.push(Self::tool(
-            ("files-send", ix),
-            send_icon,
-            send_tip,
-            (false, sendable),
-            cx,
-            move |this, window, cx| {
-                let names = this.pane(side).picked.iter().cloned().collect();
-                this.transfer(side, names, window, cx);
-            },
-        ));
         if side == Side::Right && pane.can(Can::Mkdir) {
             tools.push(Self::tool(
                 ("files-mkdir", ix),
@@ -2255,27 +2220,50 @@ impl FilesView {
                 move |this, window, cx| this.new_folder(side, window, cx),
             ));
         }
+        tools.push(Self::tool(
+            ("files-refresh", ix),
+            IconName::RotateCw,
+            tr("刷新"),
+            (false, true),
+            cx,
+            move |this, window, cx| this.refresh(side, window, cx),
+        ));
+        // 选了几项才有：「上传 2 项」
+        let picked = pane.picked.len();
+        let send = (picked > 0).then(|| {
+            let (icon, label) = match side {
+                Side::Left => (IconName::Upload, tf!("上传 {n} 项", n = picked)),
+                Side::Right => (IconName::Download, tf!("下载 {n} 项", n = picked)),
+            };
+            Button::new(("files-send", ix))
+                .secondary()
+                .small()
+                .flex_none()
+                .icon(ui::icon_small(icon))
+                .label(label)
+                .disabled(!self.pane(side.other()).writable())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let names = this.pane(side).picked.iter().cloned().collect();
+                    this.transfer(side, names, window, cx);
+                }))
+        });
         let tools = tools.into_iter().map(|tool| tool.test_support());
-        let bar = h_flex()
-            .h(px(HEAD))
+        v_flex()
             .flex_none()
-            .pl(px(14.))
-            .pr(px(6.))
-            .gap(px(2.))
-            .child(who);
-        let head = v_flex()
-            .flex_none()
-            .border_b_1()
-            .border_color(border)
-            .bg(card);
-        match fit(self.width.get()).time {
-            true => head.child(bar.child(path).children(tools)),
-            // 窄：路径另起一行
-            false => head
-                .child(bar.child(div().flex_1()).children(tools))
-                .child(h_flex().flex_none().px(px(8.)).pb(px(8.)).child(path)),
-        }
-        .into_any_element()
+            .child(
+                h_flex()
+                    .h(px(HEAD))
+                    .flex_none()
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .gap(px(4.))
+                    .child(who)
+                    .child(div().flex_1())
+                    .children(send)
+                    .children(tools),
+            )
+            .child(path)
+            .into_any_element()
     }
 
     fn render_rows(
@@ -2291,7 +2279,6 @@ impl FilesView {
             true => theme.sidebar_accent,
             false => theme.list_active.opacity(0.5),
         };
-        let folder = cx.theme().muted_foreground;
         let fit = fit(self.width.get());
         let pane = self.pane(side);
         let now = Local::now();
@@ -2329,19 +2316,14 @@ impl FilesView {
                         .id((ids[0], ix))
                         .h(px(ROW))
                         .w_full()
-                        .px(px(8.))
+                        .px(px(12.))
                         .gap(px(9.))
                         .rounded(px(8.))
                         .text_size(ui::text_px(13.5))
                         .cursor_pointer()
                         .when(picked, |row| row.bg(active))
                         .when(!picked, |row| row.hover(|s| s.bg(hover)))
-                        .child(
-                            Icon::new(icon)
-                                .size(px(15.))
-                                .flex_none()
-                                .text_color(if entry.dir { folder } else { muted }),
-                        )
+                        .child(Icon::new(icon).size(px(15.)).flex_none().text_color(muted))
                         .child(
                             ui::clipped((ids[1], ix), entry.name.clone())
                                 .flex_1()
@@ -2377,7 +2359,7 @@ impl FilesView {
 
     fn render_pane(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (bg, border, muted) = (theme.background, theme.border, theme.muted_foreground);
+        let (border, muted) = (theme.border, theme.muted_foreground);
         let pane = self.pane(side);
         let head = self.render_head(side, cx);
         let note = |text: SharedString| {
@@ -2431,10 +2413,10 @@ impl FilesView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
+            // 两栏之间一条细线
+            .when(side == Side::Right, |pane| {
+                pane.border_l_1().border_color(border)
+            })
             .overflow_hidden()
             .child(head)
             .child(
@@ -2442,7 +2424,8 @@ impl FilesView {
                     .id(("files-area", side.ix()))
                     .flex_1()
                     .min_h_0()
-                    .p(px(6.))
+                    .px(px(6.))
+                    .pb(px(6.))
                     .when(loading && count > 0, |area| area.opacity(0.6))
                     .child(body)
                     // 点空白处：不选了
@@ -2495,14 +2478,14 @@ impl FilesView {
             return None;
         }
         let theme = cx.theme();
-        let (fg, muted, border, primary, track) = (
+        let (fg, muted, border, bar, track) = (
             theme.foreground,
             theme.muted_foreground,
             theme.border,
-            theme.primary,
+            theme.muted_foreground,
             theme.secondary,
         );
-        let card = ui::tones(cx).card;
+        let live = self.jobs.iter().filter(|job| job.live()).count();
         // 正在传的在最上面，接着是排着的，再是有了结果的
         let mut jobs: Vec<&Job> = self.jobs.iter().collect();
         jobs.sort_by_key(|job| match job.state {
@@ -2521,9 +2504,9 @@ impl FilesView {
                     }
                     _ => None,
                 };
-                let icon = match job.up {
-                    true => IconName::Upload,
-                    false => IconName::Download,
+                let act = match job.up {
+                    true => tr("上传"),
+                    false => tr("下载"),
                 };
                 let close_tip = match job.live() {
                     true => tr("取消"),
@@ -2534,26 +2517,43 @@ impl FilesView {
                     (JobState::Failed(_), After::Saved(edit, _)) => Some(edit),
                     _ => None,
                 };
-                let line = h_flex()
-                    .h(px(24.))
-                    .gap(px(8.))
-                    .child(Icon::new(icon).size(px(14.)).flex_none().text_color(muted))
+                let progress = ratio.map(|ratio| {
+                    div()
+                        .flex_none()
+                        .h(px(4.))
+                        .w(px(150.))
+                        .rounded_full()
+                        .bg(track)
+                        .child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(bar)
+                                .w(relative(ratio.max(0.01))),
+                        )
+                });
+                h_flex()
+                    .flex_none()
+                    .h(px(30.))
+                    .gap(px(12.))
                     .child(
                         ui::clipped(("files-job-name", ix), job.name.clone())
                             .flex_shrink(1.)
                             .max_w(px(240.))
+                            .text_size(ui::text_px(13.))
                             .text_color(fg),
                     )
                     .child(
                         ui::clipped_with_tip(
                             ("files-job-route", ix),
-                            job.route.clone(),
+                            format!("{act} · {}", job.route),
                             job.route.clone(),
                         )
                         .flex_1()
                         .min_w_0(),
                     )
                     .child(way_tag(("files-job-way", ix), &job.way, cx))
+                    .children(progress)
                     .child(
                         ui::clipped_with_tip(("files-job-status", ix), status.clone(), status)
                             .flex_shrink(1.)
@@ -2582,42 +2582,58 @@ impl FilesView {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.close_job(id, window, cx)
                             })),
-                    );
-                v_flex()
-                    .child(line)
-                    .children(ratio.map(|ratio| {
-                        div()
-                            .h(px(2.))
-                            .w_full()
-                            .mb(px(3.))
-                            .rounded_full()
-                            .bg(track)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(primary)
-                                    .w(relative(ratio.max(0.01))),
-                            )
-                    }))
+                    )
                     .into_any_element()
             })
             .collect();
+        let state = match live {
+            0 => tr("全部完成").to_string(),
+            n => tf!("{n} 项正在传输", n),
+        };
+        let done = self.jobs.len() > live;
+        let head = h_flex()
+            .flex_none()
+            .h(px(36.))
+            .gap(px(10.))
+            .text_size(ui::text_px(13.))
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(fg)
+                    .child(tr("传输")),
+            )
+            .child(div().flex_1().text_size(ui::text_px(12.5)).child(state))
+            .when(done, |head| {
+                head.child(
+                    Button::new("files-queue-clear")
+                        .ghost()
+                        .small()
+                        .label(tr("清除已完成"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.jobs.retain(Job::live);
+                            cx.notify();
+                        })),
+                )
+            });
         Some(
             v_flex()
-                .id("files-queue")
                 .flex_none()
-                .max_h(px(138.))
-                .overflow_y_scroll()
-                .rounded(px(12.))
-                .border_1()
+                .w_full()
+                .border_t_1()
                 .border_color(border)
-                .bg(card)
-                .px(px(14.))
-                .py(px(6.))
-                .text_size(ui::text_px(12.5))
+                .pl(px(18.))
+                .pr(px(10.))
+                .pb(px(8.))
+                .text_size(ui::text_px(12.))
                 .text_color(muted)
-                .children(rows)
+                .child(head)
+                .child(
+                    v_flex()
+                        .id("files-queue")
+                        .max_h(px(150.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
                 .into_any_element(),
         )
     }
@@ -2637,8 +2653,8 @@ fn way_tag(id: impl Into<ElementId>, way: &Way, cx: &App) -> Stateful<Div> {
         .px(px(6.))
         .gap(px(4.))
         .rounded(px(5.))
-        .bg(theme.secondary)
-        .text_size(ui::text_px(11.5))
+        .bg(theme.list_hover)
+        .text_size(ui::text_px(12.))
         .text_color(theme.muted_foreground)
         .whitespace_nowrap()
         .child(Icon::new(icon).size(px(11.)).flex_none())
@@ -2843,13 +2859,11 @@ impl Render for FilesView {
             .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key_down))
-            .gap(px(GAP))
             .child(measure)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .gap(px(GAP))
                     .child(self.render_pane(Side::Left, cx))
                     .child(self.render_pane(Side::Right, cx)),
             )

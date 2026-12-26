@@ -188,7 +188,7 @@ impl SshPage {
         if text.is_empty() || self.listing(source) {
             return None;
         }
-        let warning = cx.theme().warning;
+        let (warning, hover) = (cx.theme().warning, cx.theme().list_hover);
         let id = source.id.clone();
         let bar =
             h_flex()
@@ -201,10 +201,8 @@ impl SshPage {
                 .pr(px(10.))
                 .py(px(8.))
                 .gap(px(10.))
-                .rounded(px(9.))
-                .border_1()
-                .border_color(warning.opacity(0.35))
-                .bg(warning.opacity(0.08))
+                .rounded(px(12.))
+                .bg(hover)
                 .text_size(ui::text_px(13.))
                 .child(
                     Icon::new(IconName::TriangleAlert)

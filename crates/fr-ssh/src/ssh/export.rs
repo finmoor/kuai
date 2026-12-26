@@ -9,7 +9,6 @@ use fr_core::store::Store;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::Input;
 
-use super::table;
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -275,11 +274,11 @@ impl Render for ExportDialog {
         if !self.picks.is_empty() {
             scopes.push((Scope::Picked, counted(tr("已选").into(), self.picks.len())));
         }
-        let mut scope_row = table::segments(cx);
+        let mut scope_row = ui::segs(cx);
         for (at, (scope, text)) in scopes.into_iter().enumerate() {
             let on = scope == self.scope;
             scope_row = scope_row.child(
-                table::segment(
+                ui::seg(
                     ["ssh-export-all", "ssh-export-group", "ssh-export-picked"][at],
                     text,
                     on,
@@ -300,16 +299,14 @@ impl Render for ExportDialog {
             ),
             ("ssh-export-csv", ExportFormat::Csv, "CSV"),
         ];
-        let mut format_row = table::segments(cx);
+        let mut format_row = ui::segs(cx);
         for (id, format, text) in formats {
-            format_row = format_row.child(
-                table::segment(id, text, self.format == format, cx).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.format = format;
-                        cx.notify();
-                    },
-                )),
-            );
+            format_row = format_row.child(ui::seg(id, text, self.format == format, cx).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    this.format = format;
+                    cx.notify();
+                }),
+            ));
         }
         let mut parts = h_flex().flex_wrap().gap_x(px(24.)).gap_y(px(8.));
         for (at, part) in PARTS.into_iter().enumerate() {
@@ -322,7 +319,7 @@ impl Render for ExportDialog {
                 .text_size(ui::text_px(13.5))
                 .when(!usable, |el| el.opacity(0.45))
                 .when(usable, |el| el.cursor_pointer())
-                .child(super::import::check_box(Some(on), cx))
+                .child(ui::check_box(("ssh-export-box", at), Some(on), usable, cx))
                 .child(part.label())
                 .child(div().text_color(muted).child(n.to_string()))
                 .when(usable, |el| {

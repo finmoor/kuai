@@ -6223,5 +6223,15 @@
   "由 {old} 重命名": "Renamed from {old}",
   "已重命名，内容没有变化": "Renamed, no content changes",
   "{n} 个工作树的目录已不存在": "{n} {n|worktree has|worktrees have} a missing directory",
-  "更改起点…": "Change start…"
+  "更改起点…": "Change start…",
+  "仅限受信任的主机": "Trusted hosts only",
+  "使用 {home} 的 ssh-agent，仅限受信任的主机": "Uses the ssh-agent on {home}. Trusted hosts only",
+  "{n} 项正在传输": "{n} {n|item|items} transferring",
+  "上传 {n} 项": "Upload {n} {n|item|items}",
+  "下载 {n} 项": "Download {n} {n|item|items}",
+  "传输": "Transfers",
+  "全部完成": "All done",
+  "清除已完成": "Clear Completed",
+  "添加端口转发…": "Add Port Forward…",
+  "用于 {n} 台": "Used by {n} {n|host|hosts}"
 }

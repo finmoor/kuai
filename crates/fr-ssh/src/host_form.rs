@@ -25,6 +25,7 @@ use fr_core::store::{AUTO, DIRECT, GroupField, GroupTree, Host, Key};
 use fr_core::tf;
 use fr_front::form::{FormCell, FormSecret};
 use fr_ui::app_state::{AppState, ConnStatus};
+use fr_ui::lay;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm, Reader};
 use fr_ui::secrets::Saved;
@@ -33,12 +34,12 @@ use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -52,27 +53,12 @@ use crate::ssh::data::{KEY as SSH_KEY, kept, loose};
 /// 选了跳板机以后，主机地址那一格的提示
 const HOST_VIA_JUMP: &str = "跳板机能访问到的地址，例如内网 IP";
 
-/// 表单那一栏的宽度
-pub(crate) const FORM_WIDTH: f32 = 470.;
+/// 「管理此主机」里表单那一栏的宽度
+pub(crate) const FORM_WIDTH: f32 = 600.;
 
 /// 窗口窄：详情盖在列表上。
 pub(crate) fn tight(window: &Window) -> bool {
     window.viewport_size().width <= px(1000.)
-}
-
-/// 表单和 [`beside`] 那张卡片：并排，放不下时卡片排到下面。
-pub(crate) fn columns() -> Div {
-    h_flex().flex_wrap().items_start().gap_x(px(34.))
-}
-
-/// 表单右边放卡片的那一栏。
-pub(crate) fn beside() -> Div {
-    v_flex()
-        .flex_1()
-        .min_w(px(280.))
-        .max_w(px(FORM_WIDTH))
-        // 卡片和左边第一格的输入框顶上对齐（上面是那一格的标题）
-        .pt(px(25.))
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -81,6 +67,15 @@ pub enum Mode {
     Add,
     /// 改已有的这一台（id）
     Edit(String),
+}
+
+/// 表单的一排按钮，主按钮先放；`apart` 是画在页顶上的，从右往左排。
+pub(crate) fn button_row(apart: bool) -> Div {
+    let row = h_flex().flex_none().gap(px(6.));
+    match apart {
+        true => row.flex_row_reverse(),
+        false => row.pt(px(4.)),
+    }
 }
 
 pub(crate) enum HostFormEvent {
@@ -136,31 +131,27 @@ pub(crate) fn way_chips(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let (primary, muted, hover) = (theme.primary, theme.muted_foreground, theme.list_hover);
-    let (line, fg) = (ui::tones(cx).line_strong, theme.foreground);
+    let (primary, muted, fg) = (theme.primary, theme.muted_foreground, theme.foreground);
+    let (base, hover) = (theme.list_hover, theme.list_active);
     let pick = Rc::new(pick);
     let list = (ways.into_iter().enumerate()).map(|(at, (id, name, icon))| {
         let on = id == now;
         let still = fixed && !on;
-        let color = if on { primary } else { muted };
+        let color = if on { fg } else { muted };
         let icon = ui::reach_mark((&id, &icon, false), 14., color);
         h_flex()
             .id(("way-chip", at))
             .test_support()
             .aria_label(name.clone())
             .h(px(30.))
-            .pl(px(9.))
-            .pr(px(11.))
+            .px(px(11.))
             .gap(px(7.))
-            .rounded(px(7.))
-            .border_1()
+            .rounded(px(9.))
+            .border(px(1.5))
             .text_size(ui::text_px(13.))
             .map(|chip| match on {
-                true => chip
-                    .border_color(primary)
-                    .text_color(primary)
-                    .bg(primary.opacity(0.08)),
-                false => chip.border_color(line).text_color(fg),
+                true => chip.border_color(primary).bg(hover),
+                false => chip.border_color(transparent_black()).bg(base),
             })
             .when(still, |chip| chip.opacity(0.45))
             .when(!still && !on, |chip| {
@@ -182,26 +173,34 @@ pub(crate) fn advanced_head(
     toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> Div {
+    let muted = cx.theme().muted_foreground;
     h_flex()
-        .gap_2()
-        // 按钮自己有内边距：往左挪一点，字和上面各格的标题对齐
-        .ml(px(-8.))
+        .gap(px(10.))
         .child(
-            Button::new("advanced")
-                .ghost()
-                .small()
-                .icon(ui::icon(match open {
-                    true => IconName::ChevronDown,
-                    false => IconName::ChevronRight,
-                }))
-                .label(tr("高级选项"))
+            h_flex()
+                .id("advanced")
+                .test_support()
+                .flex_none()
+                .h(px(24.))
+                .gap(px(5.))
+                .cursor_pointer()
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+                .child(tr("高级选项"))
+                .child(
+                    Icon::new(match open {
+                        true => IconName::ChevronDown,
+                        false => IconName::ChevronRight,
+                    })
+                    .size(px(13.)),
+                )
                 .on_click(toggle),
         )
         .children(summary.filter(|_| !open).map(|summary| {
             ui::clipped("advanced-summary", summary)
                 .flex_1()
-                .text_xs()
-                .text_color(cx.theme().primary)
+                .text_size(ui::text_px(12.5))
+                .text_color(muted)
         }))
 }
 
@@ -597,28 +596,14 @@ pub(crate) fn jump_picker(
         })
 }
 
-/// 表单的一格：上面是名字（右边可以带个小按钮），下面是填的地方。
+/// 表单的一行：左边名称，右边填的地方，下面可以带一句话、一个小按钮。
 pub(crate) fn field(
     label: &'static str,
     aside: Option<AnyElement>,
     body: impl IntoElement,
     cx: &App,
 ) -> Div {
-    v_flex()
-        .gap(px(5.))
-        .child(
-            h_flex()
-                .h(px(20.))
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(label),
-                )
-                .children(aside),
-        )
-        .child(body)
+    lay::form_row(label, v_flex().gap(px(5.)).child(body).children(aside), cx)
 }
 
 /// 换一种连接方式时带过去的。
@@ -667,6 +652,8 @@ pub struct HostForm {
     problem: Option<SharedString>,
     /// 添加时：已经存下、正在连或者连过的那台
     added: Option<String>,
+    /// 按钮画在外面那一页的顶上（见 [`Self::render_buttons`]）
+    pub(crate) apart: bool,
     /// 主机地址那一格上次有几个字：一下子多出几个字的是粘贴进来的（见 [`split_pasted`]）
     address_len: usize,
     /// 远程页打开的表单
@@ -799,6 +786,7 @@ impl HostForm {
             from: None,
             problem: None,
             added: None,
+            apart: false,
             address_len: 0,
             ssh,
             _subscriptions: subscriptions,
@@ -1877,24 +1865,10 @@ impl HostForm {
     }
 
     fn segment(&self, label: &'static str, auth: Auth, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let on = self.auth == auth;
-        div()
-            .id(label)
-            .px(px(14.))
-            .h(px(26.))
-            .flex()
-            .items_center()
-            .rounded(px(5.))
-            .text_sm()
-            .cursor_pointer()
-            .when(on, |seg| seg.bg(theme.background).shadow_sm())
-            .when(!on, |seg| seg.text_color(theme.muted_foreground))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.auth = auth;
-                cx.notify();
-            }))
+        ui::seg(label, label, self.auth == auth, cx).on_click(cx.listener(move |this, _, _, cx| {
+            this.auth = auth;
+            cx.notify();
+        }))
     }
 
     /// 能选作跳板机的：别的已配置的主机，而且不经这台连接（不然绕圈）。
@@ -1925,15 +1899,9 @@ impl HostForm {
             .collect()
     }
 
-    /// 「高级选项」里面：跳板机（选了就画出要经过的几台）、初始目录、转发 ssh-agent、启动时自动连接。
-    fn render_advanced(&self, choices: &[JumpChoice], cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border, accent, chip_bg) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.secondary,
-        );
+    /// 「跳板机」；管理的主机选了它，下面画出要经过的几台（远程页的画在右边的卡片里）。
+    fn render_jump(&self, choices: &[JumpChoice], cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
         let chosen = self
             .jump
             .as_deref()
@@ -1963,56 +1931,68 @@ impl HostForm {
             },
             cx,
         );
-        let jump_field = field(tr("跳板机"), None, picker, cx);
-        // 选了跳板机：把从本机到目标要经过的几台画出来
-        let route_line = chosen.as_ref().map(|choice| {
+        let line = chosen.filter(|_| self.ssh.is_none()).map(|choice| {
             let typed = Target::parse(self.address.read(cx).value().as_ref()).host;
             let target: SharedString = match typed.is_empty() {
                 true => tr("目标主机").into(),
                 false => typed.into(),
             };
-            let from = self.app.read(cx).machine_name(self.home());
-            let mut stops: Vec<(SharedString, bool)> = vec![(from, false)];
-            stops.extend(choice.via.iter().cloned().map(|name| (name, false)));
-            stops.push((choice.name.clone(), false));
-            stops.push((target, true));
-            let mut line = h_flex()
-                .flex_wrap()
-                .gap(px(6.))
-                .child(div().text_xs().text_color(muted).child(tr("连接路径")));
-            for (index, (name, last)) in stops.into_iter().enumerate() {
-                if index > 0 {
-                    line = line.child(ui::icon_small(IconName::ArrowRight).text_color(muted));
-                }
-                line = line.child(
-                    div()
-                        .px(px(8.))
-                        .h(px(22.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(11.))
-                        .text_xs()
-                        .max_w(px(200.))
-                        .truncate()
-                        .map(|chip| match last {
-                            true => chip.bg(accent.opacity(0.16)).text_color(accent),
-                            false => chip.bg(chip_bg),
-                        })
-                        .child(name),
-                );
-            }
-            // 远程页的主机都不安装，不用说
-            let managed = self.ssh.is_none();
-            v_flex().gap(px(6.)).child(line).when(managed, |column| {
-                column.child(
-                    div()
-                        .text_xs()
+            let mut stops = vec![self.app.read(cx).machine_name(self.home())];
+            stops.extend(choice.via.iter().cloned());
+            stops.extend([choice.name.clone(), target]);
+            let stops = stops.into_iter().enumerate().flat_map(|(at, name)| {
+                let arrow = (at > 0).then(|| {
+                    let arrow = Icon::new(IconName::ArrowRight).size(px(12.));
+                    arrow.flex_none().into_any_element()
+                });
+                let name = div().max_w(px(200.)).truncate().child(name);
+                arrow.into_iter().chain([name.into_any_element()])
+            });
+            v_flex()
+                .gap(px(4.))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .text_size(ui::text_px(12.5))
                         .text_color(muted)
-                        .child(tr("跳板机上不安装 kuaid。")),
+                        .children(stops),
                 )
-            })
+                .child(lay::form_note(tr("跳板机上不安装 kuaid。"), cx))
+                .into_any_element()
         });
-        // 连接路径：远程页的主机才有，和跳板机并排
+        field(tr("跳板机"), line, picker, cx)
+    }
+
+    /// 一行开关，旁边一句小字。
+    fn switch_row(
+        id: &'static str,
+        label: &'static str,
+        note: SharedString,
+        on: bool,
+        pick: impl Fn(&mut Self, bool) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let switch = Switch::new(id).small().checked(on).on_click(cx.listener(
+            move |this, on: &bool, _, cx| {
+                pick(this, *on);
+                cx.notify();
+            },
+        ));
+        let row = h_flex()
+            .min_h(px(32.))
+            .gap(px(10.))
+            .child(switch)
+            .when(!note.is_empty(), |row| {
+                row.child(lay::form_note(note, cx).flex_1())
+            });
+        field(label, None, row, cx)
+    }
+
+    /// 「高级选项」里面：管理的主机的跳板机，远程页的连接路径、连接后运行、备注，初始目录、转发 ssh-agent、
+    /// 启动时自动连接。
+    fn render_advanced(&self, choices: &[JumpChoice], cx: &mut Context<Self>) -> Div {
+        // 连接路径：远程页的主机才有
         let route_field = self.ssh.as_ref().map(|ssh| {
             let app = self.app.read(cx);
             let inherit = self.inherited(GroupField::Route, cx).map(|(value, group)| {
@@ -2034,69 +2014,49 @@ impl HostForm {
             });
             field(tr("连接路径"), None, picker, cx)
         });
-        let jump_row = match route_field {
-            Some(route) => h_flex()
-                .gap_3()
-                .items_start()
-                .child(div().flex_1().min_w_0().child(route))
-                .child(div().flex_1().min_w_0().child(jump_field)),
-            None => h_flex().child(div().flex_1().min_w_0().child(jump_field)),
-        };
+        let jump = (self.ssh.is_none()).then(|| self.render_jump(choices, cx));
         let run_field = self.render_run(cx);
         let note_field =
             (self.ssh.as_ref()).map(|ssh| field(tr("备注"), None, Input::new(&ssh.note), cx));
-        let agent_label: SharedString = match self.remote_home() {
+        let agent_note: SharedString = match self.remote_home() {
             Some(home) => {
                 let home = self.app.read(cx).machine_name(home);
                 tf!(
-                    "转发 {home} 的 ssh-agent（仅限受信任的主机）",
+                    "使用 {home} 的 ssh-agent，仅限受信任的主机",
                     home = home.as_ref()
                 )
                 .into()
             }
-            None => tr("转发本机 ssh-agent（仅限受信任的主机）").into(),
+            None => tr("仅限受信任的主机").into(),
         };
+        let agent = Self::switch_row(
+            "forward-agent",
+            tr("转发 ssh-agent"),
+            agent_note,
+            self.forward_agent,
+            |this, on| this.forward_agent = on,
+            cx,
+        );
+        // 启动时自动连接：管理的主机才有
+        let auto = (self.ssh.is_none()).then(|| {
+            Self::switch_row(
+                "auto-connect",
+                tr("启动时自动连接"),
+                SharedString::default(),
+                self.auto_connect,
+                |this, on| this.auto_connect = on,
+                cx,
+            )
+        });
         v_flex()
-            .gap(px(12.))
-            .p(px(14.))
-            .rounded(px(9.))
-            .border_1()
-            .border_color(border)
-            .child(v_flex().gap_2().child(jump_row).children(route_line))
+            .gap(px(14.))
+            .children(jump)
+            .children(route_field)
             .children(run_field)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(field(
-                        tr("初始目录"),
-                        None,
-                        Input::new(&self.start_dir),
-                        cx,
-                    )))
-                    .children(note_field.map(|field| div().flex_1().min_w_0().child(field))),
-            )
-            .child(
-                Checkbox::new("forward-agent")
-                    .label(agent_label)
-                    .checked(self.forward_agent)
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.forward_agent = *checked;
-                        cx.notify();
-                    })),
-            )
-            // 启动时自动连接：管理的主机才有
-            .when(self.ssh.is_none(), |column| {
-                column.child(
-                    Checkbox::new("auto-connect")
-                        .label(tr("启动时自动连接"))
-                        .checked(self.auto_connect)
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.auto_connect = *checked;
-                            cx.notify();
-                        })),
-                )
-            })
+            .child(field(tr("初始目录"), None, Input::new(&self.start_dir), cx))
+            .children(note_field)
+            .child(agent)
+            .children(auto)
     }
 
     /// 一格下拉：按钮上写现在选的，点开是「空着」那一项和各个选项（id、名字）。
@@ -2312,23 +2272,20 @@ impl HostForm {
         ))
     }
 
-    /// 下面一排按钮。添加：连接（没连上以后是重新连接）、取消，没连上时还有「仍然保存」；连上了
-    /// 不要这一排（去处在右边）。改已有的：保存、放弃修改（改了才能点）、测试连接。
-    fn render_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let row = h_flex().gap(px(8.)).pt(px(4.));
+    /// 一排按钮，主按钮在头一个；画在页顶上的（[`Self::apart`]）倒过来，主按钮在最右。添加：连接（没连上以后是
+    /// 重新连接）、取消，没连上时还有「仍然保存」；连上了不要这一排（去处在右边）。改已有的：保存、放弃修改（改了
+    /// 才能点）、测试连接。
+    pub(crate) fn render_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let row = button_row(self.apart);
         if matches!(self.mode, Mode::Edit(_)) {
             let dirty = self.dirty(cx);
-            // 远程页的表单占着整页：右边是「关闭」；「管理此主机」里的是「测试连接」
-            let last = match self.ssh.is_some() {
-                true => Button::new("host-close")
-                    .ghost()
-                    .label(tr("关闭"))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(HostFormEvent::Close))),
-                false => Button::new("host-test")
+            // 远程页的在页顶上另有「关闭」；「管理此主机」里的有「测试连接」
+            let test = (self.ssh.is_none()).then(|| {
+                Button::new("host-test")
                     .ghost()
                     .label(tr("测试连接"))
-                    .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
-            };
+                    .on_click(cx.listener(|this, _, window, cx| this.test(window, cx)))
+            });
             return Some(
                 row.child(
                     Button::new("host-save")
@@ -2344,8 +2301,7 @@ impl HostForm {
                         .disabled(!dirty)
                         .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
                 )
-                .child(div().flex_1())
-                .child(last),
+                .children(test),
             );
         }
         let step = self.step(cx);
@@ -2374,11 +2330,10 @@ impl HostForm {
                     .label(tr("取消"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
-            .child(div().flex_1())
             .when(failed, |row| {
                 row.child(
                     Button::new("add-keep")
-                        .ghost()
+                        .secondary()
                         .label(tr("仍然保存"))
                         .tooltip(tr("保存此主机，稍后连接"))
                         .on_click(cx.listener(|this, _, _, cx| this.keep(cx))),
@@ -2391,30 +2346,21 @@ impl HostForm {
 impl Render for HostForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, primary, secondary, danger) = (
-            theme.muted_foreground,
-            theme.primary,
-            theme.secondary,
-            theme.danger,
-        );
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
         // 别的主机的窗口：主机、密钥、密码都在那台上
         let remote = (self.remote_home()).map(|home| self.app.read(cx).machine_name(home));
         // ~/.ssh/config 里有配好的主机：可以直接选一个；没有就写一句 VPS 控制台里哪一项填在这里
         let hosts = self.ssh_hosts.clone();
         let address_aside = match hosts.is_empty() {
-            true if remote.is_some() => div().into_any_element(),
-            true => div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr("VPS 控制台中的公网 IP"))
-                .into_any_element(),
+            true if remote.is_some() => None,
+            true => Some(lay::form_note(tr("VPS 控制台中的公网 IP"), cx).into_any_element()),
             false => {
                 let address = self.address.clone();
-                Button::new("ssh-config-hosts")
+                let pick = Button::new("ssh-config-hosts")
                     .ghost()
                     .xsmall()
-                    .icon(ui::icon_small(IconName::ChevronDown))
                     .label(tr("选择 ~/.ssh/config 中的主机"))
+                    .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
                         menu = menu.max_h(px(360.)).scrollable(true);
                         for name in &hosts {
@@ -2428,14 +2374,11 @@ impl Render for HostForm {
                             ));
                         }
                         menu
-                    })
-                    .into_any_element()
+                    });
+                Some(h_flex().ml(px(-6.)).child(pick).into_any_element())
             }
         };
-        let auth = h_flex()
-            .p(px(2.))
-            .rounded(px(7.))
-            .bg(secondary)
+        let auth = ui::segs(cx)
             .child(self.segment(tr("密码"), Auth::Password, cx))
             .child(self.segment(tr("密钥"), Auth::Key, cx));
         let key_empty = self.key_file.read(cx).value().trim().is_empty();
@@ -2466,23 +2409,22 @@ impl Render for HostForm {
                     .into_any_element()
             }
             // 没指定私钥文件：一句话，点了才摆出私钥文件、口令两格
-            (Auth::Key, None) if !self.key_open && key_empty => h_flex()
-                .gap(px(6.))
-                .text_xs()
-                .text_color(muted)
-                .child(tr("使用默认密钥和 ssh-agent。"))
-                .child(
-                    div()
-                        .id("key-open")
-                        .text_color(primary)
-                        .cursor_pointer()
-                        .child(tr("指定私钥文件"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+            (Auth::Key, None) if !self.key_open && key_empty => lay::form_row(
+                Empty,
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(ui::text_px(12.5))
+                    .text_color(muted)
+                    .child(tr("使用默认密钥和 ssh-agent。"))
+                    .child(ui::link_text("key-open", tr("指定私钥文件"), cx).on_click(
+                        cx.listener(|this, _, _, cx| {
                             this.key_open = true;
                             cx.notify();
-                        })),
-                )
-                .into_any_element(),
+                        }),
+                    )),
+                cx,
+            )
+            .into_any_element(),
             (Auth::Key, None) => v_flex()
                 .gap(px(14.))
                 .child(field(
@@ -2518,7 +2460,7 @@ impl Render for HostForm {
                 (None, true) => tr("密码和私钥口令存入 Windows 凭据管理器。").into(),
                 (None, false) => tr("密码和私钥口令存入 ~/.kuai 下仅本人可读的文件。").into(),
             };
-            div().mt(px(-6.)).text_xs().text_color(muted).child(text)
+            lay::form_row(Empty, lay::form_note(text, cx), cx).mt(px(-8.))
         });
         // 高级选项：收着时在那一行上写出改过的几项
         let choices = self.jump_choices(cx);
@@ -2558,45 +2500,41 @@ impl Render for HostForm {
         });
         let advanced_toggle = advanced_head(self.advanced, summary, toggle, cx);
         let advanced = self.advanced.then(|| self.render_advanced(&choices, cx));
-        let buttons = self.render_buttons(cx);
+        let buttons = (!self.apart).then(|| self.render_buttons(cx)).flatten();
         let group = self.render_group(cx);
-        v_flex()
-            .w(px(FORM_WIDTH))
-            .max_w_full()
-            .gap(px(14.))
+        let jump = (self.ssh.is_some()).then(|| self.render_jump(&choices, cx));
+        let address = h_flex()
+            .gap(px(10.))
+            .child(div().flex_1().min_w_0().child(Input::new(&self.address)))
             .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(field(
-                        tr("主机地址"),
-                        Some(address_aside),
-                        Input::new(&self.address),
-                        cx,
-                    )))
-                    .child(div().w(px(96.)).flex_none().child(field(
-                        tr("端口"),
-                        None,
-                        Input::new(&self.port),
-                        cx,
-                    ))),
+                div()
+                    .flex_none()
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
+                    .child(tr("端口")),
             )
+            .child(div().w(px(96.)).flex_none().child(Input::new(&self.port)));
+        v_flex()
+            .w_full()
+            .gap(px(14.))
+            .child(field(tr("主机地址"), address_aside, address, cx))
+            .child(field(
+                tr("名称"),
+                None,
+                Input::new(&self.name).aria_label(tr("名称")),
+                cx,
+            ))
             .child(field(tr("用户名"), None, Input::new(&self.user), cx))
-            .child(field(tr("登录方式"), None, h_flex().child(auth), cx))
+            .child(field(
+                tr("登录方式"),
+                None,
+                h_flex().min_h(px(32.)).child(auth),
+                cx,
+            ))
             .child(secret)
             .children(stored)
-            .child(
-                h_flex()
-                    .gap_3()
-                    .items_start()
-                    .child(div().flex_1().min_w_0().child(field(
-                        tr("名称"),
-                        None,
-                        Input::new(&self.name).aria_label(tr("名称")),
-                        cx,
-                    )))
-                    .children(group.map(|group| div().w(px(250.)).flex_none().child(group))),
-            )
+            .children(group)
+            .children(jump)
             .child(advanced_toggle)
             .children(advanced)
             .children(self.problem.clone().map(|problem| {

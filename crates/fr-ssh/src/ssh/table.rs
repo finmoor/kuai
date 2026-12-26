@@ -1,10 +1,9 @@
-//! 端口转发、快捷命令、密钥三页共用的样子（第五版的 `.pg`、`.tbl`、`.addrow`）：页顶一行、
-//! 添加用的一行、表头和表格行。
+//! 端口转发、快捷命令、密钥三页共用的样子：页顶一行、添加用的一行、一条一行的列表。
 
 use super::*;
 
-/// 表格行的高度
-pub(super) const ROW: f32 = 40.;
+/// 一行的高度：名称一行、小字一行
+const ROW: f32 = 48.;
 
 /// 一列有多宽。
 #[derive(Clone, Copy)]
@@ -28,20 +27,16 @@ impl Col {
     }
 }
 
-/// 页顶一行：标题、数量、保存在哪台主机（别的主机的窗口里才写），按钮接在后面。
-pub(super) fn head(
-    title: &'static str,
-    count: SharedString,
-    kept: Option<SharedString>,
-    cx: &App,
-) -> Div {
-    let muted = cx.theme().muted_foreground;
+/// 页顶一行：标题，后面一句小字（几条、保存在哪台主机），按钮接在后面。
+pub(super) fn head(title: &'static str, note: Vec<SharedString>, cx: &App) -> Div {
+    let note = note.join(" · ");
     h_flex()
         .flex_none()
-        .h(px(56.))
-        .pl(px(20.))
-        .pr(px(16.))
-        .gap(px(8.))
+        .min_h(px(48.))
+        .py(px(6.))
+        .pl(px(24.))
+        .pr(px(14.))
+        .gap(px(6.))
         .child(
             div()
                 .flex_none()
@@ -50,26 +45,15 @@ pub(super) fn head(
                 .child(title),
         )
         .child(
-            div()
-                .flex_none()
-                .text_size(ui::text_px(13.))
-                .text_color(muted)
-                .child(count),
-        )
-        .children(kept.map(|text| {
-            h_flex()
-                .flex_none()
-                .ml(px(8.))
-                .gap(px(6.))
+            ui::clipped("ssh-table-note", note)
+                .flex_1()
+                .ml(px(4.))
                 .text_size(ui::text_px(12.5))
-                .text_color(muted)
-                .child(Icon::new(IconName::Server).size(px(13.)))
-                .child(text)
-        }))
-        .child(div().flex_1())
+                .text_color(cx.theme().muted_foreground),
+        )
 }
 
-/// 添加、编辑用的那一行（带边框的卡片）。
+/// 添加、编辑用的那一行（淡底的一块）。
 pub(super) fn add_row(cx: &App) -> Div {
     add_card(h_flex(), cx)
 }
@@ -80,70 +64,16 @@ pub(super) fn add_rows(cx: &App) -> Div {
 }
 
 fn add_card(card: Div, cx: &App) -> Div {
-    let border = cx.theme().border;
-    let bg = ui::tones(cx).card;
     card.flex_none()
-        .mx(px(20.))
-        .mb(px(10.))
-        .p(px(10.))
+        .mx(px(12.))
+        .mb(px(8.))
+        .p(px(12.))
         .gap(px(8.))
         .rounded(px(12.))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
-}
-
-/// 几选一的那一条（「ED25519 / RSA 4096」）：里面放 [`segment`]。
-pub(super) fn segments(cx: &App) -> Div {
-    h_flex()
-        .flex_none()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(9.))
         .bg(cx.theme().list_hover)
 }
 
-/// 其中一格；`on` 是选中的。
-pub(super) fn segment(
-    id: &'static str,
-    label: impl Into<SharedString>,
-    on: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
-    let lift = ui::tones(cx).lift;
-    div()
-        .id(id)
-        .h(px(26.))
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .rounded(px(7.))
-        .text_size(ui::text_px(13.))
-        .text_color(if on { fg } else { muted })
-        .when(on, |seg| seg.bg(lift))
-        .when(!on, |seg| seg.cursor_pointer().hover(|s| s.text_color(fg)))
-        .child(label.into())
-}
-
-/// 表头。
-pub(super) fn header(cols: &[(Col, &'static str)], cx: &App) -> Div {
-    let muted = cx.theme().muted_foreground;
-    let mut row = h_flex()
-        .flex_none()
-        .h(px(30.))
-        .mx(px(12.))
-        .px(px(12.))
-        .gap(px(14.))
-        .text_size(ui::text_px(12.))
-        .text_color(muted);
-    for (col, label) in cols {
-        row = row.child(col.cell().child(*label));
-    }
-    row
-}
-
-/// 表格的一行（悬停变底色）；各列用 [`Col::cell`] 接在后面。
+/// 一行（悬停变底色）；各列用 [`Col::cell`] 接在后面。
 pub(super) fn row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     let hover = cx.theme().list_hover;
     h_flex()
@@ -151,27 +81,31 @@ pub(super) fn row(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         .flex_none()
         .h(px(ROW))
         .px(px(12.))
-        .gap(px(14.))
-        .rounded(px(9.))
+        .gap(px(12.))
+        .rounded(px(10.))
         .text_size(ui::text_px(13.5))
         .hover(move |s| s.bg(hover))
 }
 
-/// 名称一格：前面一个图标，名字加粗，后面可以跟小标。
+/// 名称一格：名称，下面一行小字（没有的不占位置）。
 pub(super) fn name_cell(
-    id: impl Into<ElementId>,
-    icon: IconName,
-    color: Hsla,
+    id: (&'static str, usize),
     name: impl Into<SharedString>,
+    small: impl Into<SharedString>,
+    cx: &App,
 ) -> Div {
-    h_flex()
-        .gap(px(10.))
-        .child(Icon::new(icon).size(px(14.)).flex_none().text_color(color))
-        .child(
-            ui::clipped(id, name)
-                .min_w_0()
-                .font_weight(FontWeight::MEDIUM),
-        )
+    let small: SharedString = small.into();
+    let below = ElementId::NamedInteger(format!("{}-small", id.0).into(), id.1 as u64);
+    v_flex()
+        .min_w_0()
+        .child(ui::clipped(id, name))
+        .when(!small.is_empty(), |cell| {
+            cell.child(
+                ui::clipped(below, small)
+                    .text_size(ui::text_px(12.))
+                    .text_color(cx.theme().muted_foreground),
+            )
+        })
 }
 
 /// 等宽、淡色的一格（命令、指纹）。

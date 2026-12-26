@@ -81,10 +81,12 @@ impl SshPage {
     /// 主机页顶上的「导入…」「导出…」。
     pub(super) fn render_port_buttons(&self, cx: &mut Context<Self>) -> Div {
         h_flex()
-            .gap(px(8.))
+            .gap(px(6.))
             .child(
                 Button::new("ssh-import")
                     .secondary()
+                    .small()
+                    .h(px(30.))
                     .label(tr("导入…"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_import(window, cx))),
             )
@@ -92,6 +94,8 @@ impl SshPage {
                 el.child(
                     Button::new("ssh-export")
                         .secondary()
+                        .small()
+                        .h(px(30.))
                         .label(tr("导出…"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_export(window, cx))),
                 )
@@ -163,32 +167,6 @@ fn kuai_locked(files: &[ImportFile]) -> bool {
     ssh_import::kuai_encrypted(&data)
 }
 
-/// 勾选框：勾上、部分勾上（None）、没勾。
-pub(super) fn check_box(on: Option<bool>, cx: &App) -> Div {
-    let theme = cx.theme();
-    let filled = on != Some(false);
-    div()
-        .flex_none()
-        .size(px(15.))
-        .rounded(px(4.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(filled, |el| el.bg(theme.primary))
-        .when(!filled, |el| {
-            el.border_1().border_color(ui::tones(cx).line_strong)
-        })
-        .children(filled.then(|| {
-            let icon = match on {
-                Some(true) => IconName::Check,
-                _ => IconName::Minus,
-            };
-            Icon::new(icon)
-                .size(px(11.))
-                .text_color(theme.primary_foreground)
-        }))
-}
-
 /// 一组里勾了几台：全勾是 Some(true)，一台没勾是 Some(false)，部分是 None。
 fn tri(on: usize, all: usize) -> Option<bool> {
     match on {
@@ -200,10 +178,11 @@ fn tri(on: usize, all: usize) -> Option<bool> {
 
 #[derive(Clone, Copy)]
 enum Chip {
+    /// 说明：登录方式、已存在
     Plain,
-    Outline,
-    Update,
+    /// 导入后会变的：将更新、新分组
     New,
+    /// 要留意的
     Warn,
 }
 
@@ -217,20 +196,13 @@ fn chip(text: &'static str, kind: Chip, cx: &App) -> Div {
         .rounded(px(5.))
         .flex()
         .items_center()
-        .text_size(ui::text_px(11.5))
+        .text_size(ui::text_px(12.))
+        .bg(theme.list_hover)
         .child(text);
     match kind {
-        Chip::Plain => base.bg(theme.list_hover).text_color(theme.muted_foreground),
-        Chip::Outline => (base.border_1())
-            .border_color(theme.border)
-            .text_color(theme.muted_foreground),
-        Chip::Update => base
-            .bg(theme.primary.opacity(0.14))
-            .text_color(theme.primary),
-        Chip::New => base
-            .bg(theme.success.opacity(0.13))
-            .text_color(theme.success),
-        Chip::Warn => base.bg(theme.danger.opacity(0.12)).text_color(theme.danger),
+        Chip::Plain => base.text_color(theme.muted_foreground),
+        Chip::New => base.bg(theme.list_active).text_color(theme.foreground),
+        Chip::Warn => base.text_color(theme.warning),
     }
 }
 
@@ -608,7 +580,6 @@ impl Render for ImportDialog {
         if std::mem::take(&mut self.retype) {
             (self.passphrase).update(cx, |input, cx| input.select_all(window, cx));
         }
-        let border = cx.theme().border;
         // 窗口矮时跟着矮
         let height = (window.viewport_size().height - px(80.))
             .min(px(610.))
@@ -618,8 +589,6 @@ impl Render for ImportDialog {
             .h(px(52.))
             .pl(px(20.))
             .pr(px(12.))
-            .border_b_1()
-            .border_color(border)
             .child(
                 div()
                     .flex_1()
@@ -657,7 +626,6 @@ impl ImportDialog {
     fn render_sources(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (muted, hover, active) = (theme.muted_foreground, theme.list_hover, theme.list_active);
-        let (border, side) = (theme.border, theme.sidebar);
         let dim = ui::tones(cx).dim;
         let machines = self.machines(cx);
         let this = cx.entity().downgrade();
@@ -702,11 +670,8 @@ impl ImportDialog {
             let on = self.source == source;
             let count = counts.get(&source).copied();
             let missing = !source.is_file() && scanned && count.is_none();
-            let (text, color) = source.badge();
-            let color: Hsla = match missing {
-                true => dim,
-                false => rgb(color).into(),
-            };
+            let (text, _) = source.badge();
+            let color = if missing { dim } else { muted };
             let label: SharedString = match source.is_file() {
                 true => format!("{}…", source.label()).into(),
                 false => source.label().into(),
@@ -736,7 +701,7 @@ impl ImportDialog {
                         .text_size(ui::text_px(9.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(color)
-                        .bg(color.opacity(0.17))
+                        .bg(hover)
                         .child(text),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(label))
@@ -763,12 +728,9 @@ impl ImportDialog {
             .w(px(214.))
             .h_full()
             .px(px(8.))
-            .py(px(10.))
+            .pb(px(10.))
             .gap(px(1.))
             .overflow_y_scroll()
-            .border_r_1()
-            .border_color(border)
-            .bg(side)
             .child(div().flex_none().mb(px(8.)).child(picker));
         for source in found.into_iter().chain(rest) {
             list = list.child(row(source, cx));
@@ -910,7 +872,7 @@ impl ImportDialog {
     /// 读到的：顶上一行全选、来源、搜索；下面按文件夹分好。
     fn render_tree(&self, batch: &Batch, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, hover, border) = (theme.muted_foreground, theme.list_hover, theme.border);
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let shown = self.shown(cx);
         let all_on = shown.iter().filter(|at| self.on[**at]).count();
         let title: SharedString = match &self.file {
@@ -921,14 +883,17 @@ impl ImportDialog {
         let head = h_flex()
             .id("ssh-import-all")
             .flex_none()
-            .h(px(50.))
+            .h(px(40.))
             .pl(px(24.))
             .pr(px(16.))
             .gap(px(10.))
-            .border_b_1()
-            .border_color(border)
             .cursor_pointer()
-            .child(check_box(tri(all_on, shown.len()), cx))
+            .child(ui::check_box(
+                "ssh-import-all-box",
+                tri(all_on, shown.len()),
+                true,
+                cx,
+            ))
             .child(
                 ui::clipped("ssh-import-title", title)
                     .min_w_0()
@@ -1016,7 +981,12 @@ impl ImportDialog {
                             cx.notify();
                         })),
                 )
-                .child(check_box(tri(on, members.len()), cx))
+                .child(ui::check_box(
+                    ("ssh-import-folder-box", index),
+                    tri(on, members.len()),
+                    true,
+                    cx,
+                ))
                 .child(Icon::new(IconName::Folder).size(px(15.)).text_color(muted))
                 .child(
                     ui::clipped(("ssh-import-folder-name", index), name)
@@ -1059,8 +1029,8 @@ impl ImportDialog {
             _ => None,
         };
         let state = match (&item.existing, on) {
-            (Some(_), true) => Some(chip(tr("将更新"), Chip::Update, cx)),
-            (Some(_), false) => Some(chip(tr("已存在"), Chip::Outline, cx)),
+            (Some(_), true) => Some(chip(tr("将更新"), Chip::New, cx)),
+            (Some(_), false) => Some(chip(tr("已存在"), Chip::Plain, cx)),
             (None, _) if item.jump_lost => Some(chip(tr("跳板机未导入"), Chip::Warn, cx)),
             _ => None,
         };
@@ -1075,7 +1045,7 @@ impl ImportDialog {
             .cursor_pointer()
             .text_size(ui::text_px(13.5))
             .hover(|s| s.bg(hover))
-            .child(check_box(Some(on), cx))
+            .child(ui::check_box(("ssh-import-box", at), Some(on), true, cx))
             .child(
                 ui::clipped(("ssh-import-name", at), item.name.clone())
                     .w(px(180.))
@@ -1112,7 +1082,7 @@ impl ImportDialog {
     /// 底下：分组方式、带不带密码和密钥、取消、导入。
     fn render_foot(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let muted = theme.muted_foreground;
         let picked = self.picked();
         let passwords = picked.iter().filter(|item| item.has_password).count();
         let keys = (picked.iter())
@@ -1161,7 +1131,7 @@ impl ImportDialog {
                 .ml(px(8.))
                 .gap(px(9.))
                 .cursor_pointer()
-                .child(check_box(Some(on), cx))
+                .child(ui::check_box((id, 1usize), Some(on), true, cx))
                 .child(text)
                 .child(div().text_color(muted).child(n.to_string()))
         };
@@ -1187,8 +1157,6 @@ impl ImportDialog {
             .pl(px(20.))
             .pr(px(16.))
             .gap(px(12.))
-            .border_t_1()
-            .border_color(border)
             .text_size(ui::text_px(13.5))
             .when(ready, |foot| {
                 foot.child(

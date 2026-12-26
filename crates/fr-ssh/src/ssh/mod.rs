@@ -68,7 +68,7 @@ use fr_front::remote::{self, HostWay, Stored};
 pub(crate) use keys::{fallback as key_fallback, key_name, key_picker};
 use open::{Look, OpenView, busy_title, cover, dot_title, lost_bar, why};
 pub(crate) use route::{choices as route_choices, picker as route_picker};
-use ways::{host_chip, usable};
+use ways::usable;
 
 use crate::host_form::Mode;
 
@@ -162,7 +162,6 @@ struct Line {
 struct HostLines {
     id: String,
     name: SharedString,
-    color: Hsla,
     way: HostWay,
     /// 能开几个终端（见 [`SshPage::many`]）
     many: bool,
@@ -184,7 +183,13 @@ impl HostLines {
         let mark = self.lines.first().map_or(Mark::Lost, |line| line.mark);
         if self.many {
             let text = tf!("{n} 个终端", n = self.lines.len().to_string());
-            return (theme.success, text.into());
+            let on = self.lines.iter().any(|line| line.mark == Mark::On);
+            let color = match (on, mark) {
+                (true, _) => theme.success,
+                (false, Mark::Failed) => theme.danger,
+                _ => ui::tones(cx).dim,
+            };
+            return (color, text.into());
         }
         let color = match mark {
             Mark::On => theme.success,
@@ -285,12 +290,6 @@ pub(crate) fn where_text(destination: &str) -> String {
         true => format!("{}{port}", target.host),
         false => format!("{}@{}{port}", target.user, target.host),
     }
-}
-
-/// `#rrggbb` 读成颜色。
-fn hex_color(text: &str) -> Option<Hsla> {
-    let hex = text.strip_prefix('#').filter(|hex| hex.len() == 6)?;
-    Some(rgb(u32::from_str_radix(hex, 16).ok()?).into())
 }
 
 impl SshPage {
@@ -543,20 +542,6 @@ impl SshPage {
         self.tabs.iter().find(|tab| tab.slot == *slot)
     }
 
-    /// 主机的颜色：它分组的颜色（没设的沿用上级）；没分组是灰的。
-    fn host_color(&self, host: Option<&Host>, cx: &App) -> Hsla {
-        let muted = cx.theme().muted_foreground;
-        let Some(group) = host.and_then(|host| host.group.as_deref()) else {
-            return muted;
-        };
-        let groups = self.app.read(cx).ssh_groups(&self.home);
-        let tree = fr_core::store::GroupTree(&groups);
-        match tree.get(group) {
-            Some(_) => hosts::group_color(tree, group, cx),
-            None => muted,
-        }
-    }
-
     // ---- 终端 ----
 
     /// 终端的名字：起过的名字，没起过是「终端 N」。
@@ -724,7 +709,6 @@ impl SshPage {
                         Some(host) => host.name.clone().into(),
                         None => id.clone().into(),
                     },
-                    color: self.host_color(host, cx),
                     id,
                     way,
                     many,
@@ -1250,6 +1234,11 @@ impl SshPage {
             hosts::Filter::Group(id) => Some(id),
             _ => None,
         };
+        self.add_host_in(group, window, cx);
+    }
+
+    /// 添加主机，放进分组 `group`。
+    fn add_host_in(&mut self, group: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_form(Mode::Add, window, cx);
         if let (Some(group), Some(page)) = (group, &self.form) {
             page.update(cx, |page, cx| page.set_group(group, window, cx));
@@ -1327,16 +1316,23 @@ impl SshPage {
         });
     }
 
-    /// 行尾的状态：连着是绿点，正在连转圈，连不上红点，断开灰点。
-    fn mark_badge(mark: Mark, cx: &App) -> AnyElement {
+    /// 行尾的状态：正在连是筷子，连不上是红的，断开写一句；连着的不标。`narrow`：左栏缩着一半，不写字。
+    fn mark_badge(mark: Mark, narrow: bool, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
-        let dim = ui::tones(cx).dim;
-        let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
-        match mark {
-            Mark::Connecting => fr_ui::marks::sticks(13.).into_any_element(),
-            Mark::On => dot(theme.success).into_any_element(),
-            Mark::Failed => dot(theme.danger).into_any_element(),
-            Mark::Lost | Mark::Offline => dot(dim).into_any_element(),
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let say = |text: &'static str, color: Hsla| {
+            let word = div().flex_none().text_size(ui::text_px(12.));
+            Some(word.text_color(color).child(text).into_any_element())
+        };
+        match (mark, narrow) {
+            (Mark::On, _) | (Mark::Lost | Mark::Offline, true) => None,
+            (Mark::Connecting, _) => Some(fr_ui::marks::sticks(13.).into_any_element()),
+            (Mark::Failed, true) => {
+                let dot = div().flex_none().size(px(6.)).rounded_full().bg(danger);
+                Some(dot.into_any_element())
+            }
+            (Mark::Failed, false) => say(tr("连接失败"), danger),
+            (Mark::Lost | Mark::Offline, false) => say(tr("已断开"), muted),
         }
     }
 
@@ -1369,6 +1365,7 @@ impl SshPage {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let on = self.scene == Scene::Term && self.is_shown(line);
+        let lost = matches!(line.mark, Mark::Lost | Mark::Offline);
         let (for_click, for_end) = (line.slot.clone(), line.slot.clone());
         let hint = match host.many && line.look == Look::Term {
             true => tr("结束终端"),
@@ -1398,13 +1395,20 @@ impl SshPage {
                     .flex_none()
                     .text_color(muted),
             )
-            .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
             .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .when(lost, |name| name.text_color(muted))
+                    .child(line.name.clone()),
+            )
+            .children(Self::mark_badge(line.mark, narrow, cx).map(|badge| {
                 div()
                     .flex_none()
                     .group_hover("ssh-row", |s| s.invisible())
-                    .child(Self::mark_badge(line.mark, cx)),
-            )
+                    .child(badge)
+            }))
             .child(
                 h_flex()
                     .absolute()
@@ -1565,7 +1569,6 @@ impl SshPage {
             .rounded(px(ROW_RADIUS))
             .cursor_pointer()
             .hover(|s| s.bg(hover))
-            .child(host_chip(host.color, 16., &host.way))
             .child(
                 div()
                     .flex_1()
@@ -1587,8 +1590,7 @@ impl SshPage {
     /// 左栏，宽度跟着外面那一层（见 [`Self::render_left`]）。`narrow`：缩着一半，右边叠着分组栏，
     /// 不出端口转发的个数和拖宽度的分隔条。
     fn render_side(&self, lines: &[HostLines], narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (panel, border) = (theme.sidebar, theme.sidebar_border);
+        let panel = cx.theme().sidebar;
         let mut items: Vec<AnyElement> = Vec::new();
         let mut index = 0;
         for host in lines {
@@ -1603,8 +1605,6 @@ impl SshPage {
             .size_full()
             .relative()
             .bg(panel)
-            .border_r_1()
-            .border_color(border)
             .child(
                 v_flex()
                     .flex_none()
@@ -1676,7 +1676,7 @@ impl SshPage {
 
     /// 左栏和分组栏。有分组栏时（主机页、添加主机的表单）左栏从整宽 `full` 缩到一半 `half`，分组栏
     /// 从左边滑出、叠在左栏上；离开时反过来。用弹簧：中途换页从当时的位置接着走，系统设了减少动态
-    /// 效果时直接到位。分组栏是圆角卡片、往左投影，宽度跟着滑出的多少变，里面的树不跟着挤，从左边
+    /// 效果时直接到位。分组栏比左栏高一层：圆角、往左投影，宽度跟着滑出的多少变，里面的树不跟着挤，从左边
     /// 带进来；左栏收起时（`side` 是 None）贴着窗口左边。
     fn render_left(
         &self,
@@ -1687,7 +1687,7 @@ impl SshPage {
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, card) = (theme.border, ui::tones(cx).card);
+        let shelf = ui::tones(cx).shelf;
         let shadow = hsla(0., 0., 0., if theme.is_dark() { 0.5 } else { 0.12 });
         let docked = side.is_none();
         let spring = SpringAnimation::new(GROUPS_SPRING).to(if layered { 1. } else { 0. });
@@ -1709,38 +1709,29 @@ impl SshPage {
                 let Some(groups) = groups.filter(|_| value > 0.01) else {
                     return this;
                 };
-                let (margin, cast) = match docked {
-                    true => (
-                        8.,
-                        BoxShadow::new(px(0.), px(6.), shadow).blur_radius(px(20.)),
-                    ),
-                    false => (
-                        -GROUPS_OVERLAP,
-                        BoxShadow::new(px(-14.), px(0.), shadow).blur_radius(px(30.)),
-                    ),
-                };
+                let margin = if docked { 8. } else { -GROUPS_OVERLAP };
+                let cast = (BoxShadow::new(px(-12.), px(0.), shadow).blur_radius(px(24.)))
+                    .spread_radius(px(-10.));
                 this.child(
                     div()
                         .flex_none()
                         .h_full()
-                        .py(px(8.))
+                        .pb(px(8.))
                         .ml(px(margin * value))
                         .w(px(GROUPS_WIDTH * value))
                         .child(
                             div()
                                 .size_full()
                                 .rounded(px(14.))
-                                .border_1()
-                                .border_color(border)
-                                .bg(card)
-                                .shadow(vec![cast])
+                                .bg(shelf)
+                                .when(!docked, |shelf| shelf.shadow(vec![cast]))
                                 .overflow_hidden()
                                 .opacity(value)
                                 .child(
                                     div()
                                         .relative()
                                         .left(px(-48. * (1. - value)))
-                                        .w(px(GROUPS_WIDTH - 2.))
+                                        .w(px(GROUPS_WIDTH))
                                         .h_full()
                                         .child(groups),
                                 ),
@@ -1757,9 +1748,6 @@ impl SshPage {
         if way.views.len() < 2 {
             return None;
         }
-        let theme = cx.theme();
-        let (fg, muted, track) = (theme.foreground, theme.muted_foreground, theme.list_hover);
-        let lift = ui::tones(cx).lift;
         let segment = |look: Look, label: String| {
             let on = look == self.look;
             let id = match look {
@@ -1767,36 +1755,15 @@ impl SshPage {
                 Look::Files => "ssh-mode-files",
                 Look::Web => "ssh-mode-web",
             };
-            div()
-                .id(id)
-                .test_support()
-                .h(px(26.))
-                .px(px(12.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .text_size(ui::text_px(13.))
-                .text_color(if on { fg } else { muted })
-                .when(on, |seg| seg.bg(lift))
-                .when(!on, |seg| {
-                    seg.cursor_pointer().hover(|s| s.text_color(fg)).on_click(
-                        cx.listener(move |this, _, window, cx| this.switch_look(look, window, cx)),
-                    )
-                })
-                .child(label)
+            (ui::seg(id, label, on, cx).test_support()).when(!on, |seg| {
+                seg.on_click(
+                    cx.listener(move |this, _, window, cx| this.switch_look(look, window, cx)),
+                )
+            })
         };
         let views = way.views.iter();
         let views = views.filter_map(|view| Some(segment(Look::of(&view.id)?, view.name.clone())));
-        Some(
-            h_flex()
-                .flex_none()
-                .mr(px(6.))
-                .p(px(2.))
-                .gap(px(2.))
-                .rounded(px(9.))
-                .bg(track)
-                .children(views),
-        )
+        Some(ui::segs(cx).mr(px(4.)).children(views))
     }
 
     /// 网页顶栏上的「重新加载」「在浏览器中打开」。
@@ -1830,7 +1797,7 @@ impl SshPage {
         ]
     }
 
-    /// 顶栏：主机 / 终端名、地址，右边「正在记录」、换视图（`switch`）、并排、快捷命令、
+    /// 顶栏：主机，后面淡色的终端名、地址、经由哪台，右边「正在记录」、换视图（`switch`）、并排、快捷命令、
     /// 详情和「⋯」。
     fn render_term_head(
         &self,
@@ -1863,43 +1830,33 @@ impl SshPage {
                 }))
                 .test_support()
         });
-        let theme = cx.theme();
-        let (fg, muted) = (theme.foreground, theme.muted_foreground);
-        let dim = ui::tones(cx).dim;
-        let address = server.map(|host| self.address(host, cx));
+        let address =
+            (server.map(|host| self.address(host, cx))).filter(|address| !address.is_empty());
+        let by = self.path_by(host, line, cx);
+        let (by, tip) = by.map_or((None, None), |(by, tip)| (Some(by), Some(tip)));
+        let more: Vec<String> = [Some(line.name.to_string()), address, by]
+            .into_iter()
+            .flatten()
+            .collect();
+        let more = SharedString::from(more.join(" · "));
+        let tip = tip.unwrap_or_else(|| more.clone());
         let crumb = h_flex()
             .flex_1()
             .min_w_0()
-            .gap(px(8.))
-            .text_size(ui::text_px(14.))
-            .child(host_chip(host.color, 17., &host.way))
+            .gap(px(10.))
             .child(
                 ui::clipped("ssh-head-host", host.name.clone())
                     .flex_none()
                     .max_w(px(240.))
-                    .text_color(muted),
+                    .text_size(ui::text_px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD),
             )
-            .child(div().flex_none().text_color(dim).child("/"))
             .child(
-                ui::clipped("ssh-head-name", line.name.clone())
-                    .flex_none()
-                    .max_w(px(240.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(fg),
-            )
-            .children(
-                address
-                    .filter(|address| !address.is_empty())
-                    .map(|address| {
-                        ui::clipped("ssh-head-address", address)
-                            .min_w_0()
-                            .ml(px(6.))
-                            .font_family(fr_ui::fonts::mono())
-                            .text_size(ui::text_px(12.))
-                            .text_color(dim)
-                    }),
-            )
-            .children(self.render_path_chip(host, line, cx));
+                ui::clipped_with_tip("ssh-head-name", more, tip)
+                    .min_w_0()
+                    .text_size(ui::text_px(12.5))
+                    .text_color(cx.theme().muted_foreground),
+            );
         h_flex()
             .h(px(HEAD_HEIGHT))
             .flex_none()
@@ -1920,13 +1877,8 @@ impl SshPage {
             .into_any_element()
     }
 
-    /// 顶栏上的路径：连着的时候，经别的主机、跳板机的写出经过的几台。
-    fn render_path_chip(
-        &self,
-        host: &HostLines,
-        line: &Line,
-        cx: &mut Context<Self>,
-    ) -> Option<Stateful<Div>> {
+    /// 连着的时候，经别的主机、跳板机的写出经过的几台；后一项是从头写全的。
+    fn path_by(&self, host: &HostLines, line: &Line, cx: &App) -> Option<(String, SharedString)> {
         let tab = self.tab(&line.slot)?;
         let view = tab.view.read(cx);
         if view.ssh_state() != SshState::Ready {
@@ -1942,29 +1894,13 @@ impl SshPage {
             return None;
         }
         let names: Vec<&str> = mid.iter().map(|name| name.as_ref()).collect();
-        let shown = names.join(" › ");
         let mut path = vec![self.home_name(cx).to_string()];
         path.extend(names.iter().map(|name| name.to_string()));
         path.push(host.name.to_string());
-        let tip: SharedString = tf!("经由 {path}", path = path.join(" → ")).into();
-        let primary = cx.theme().primary;
-        Some(
-            h_flex()
-                .id("ssh-head-path")
-                .flex_none()
-                .max_w(px(260.))
-                .h(px(22.))
-                .ml(px(4.))
-                .px(px(8.))
-                .gap(px(5.))
-                .rounded(px(6.))
-                .bg(primary.opacity(0.12))
-                .text_color(primary)
-                .text_size(ui::text_px(12.))
-                .child(Icon::new(IconName::Route).size(px(11.)).flex_none())
-                .child(div().min_w_0().truncate().child(shown))
-                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx)),
-        )
+        Some((
+            tf!("经由 {path}", path = names.join(" › ")),
+            tf!("经由 {path}", path = path.join(" → ")).into(),
+        ))
     }
 
     /// 盖在终端画面上的那一层：正在连、连不上（居中，盖住画面）；断开了（底下一条）。
@@ -2134,8 +2070,7 @@ impl SshPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (bg, border, primary) = (theme.background, theme.border, theme.primary);
+        let bg = cx.theme().background;
         let blank = || div().flex_1().min_w_0().h_full().bg(bg).into_any_element();
         // 只占一行的主机，看着的可能是收在那一行里的终端
         let found = self.shown.as_ref().and_then(|slot| {
@@ -2159,7 +2094,6 @@ impl SshPage {
             return self.render_split(lines, window, cx);
         }
         let state = tab.view.read(cx).ssh_state();
-        let typing = tab.view.focus_handle(cx).contains_focused(window, cx);
         let files = (self.files.get(&host.id)).filter(|_| self.look == Look::Files);
         // 没连上的时候不给换到文件（已经在看文件的留着；默认不是终端的，别的视图自己连着）
         let switch = files.is_some() || matches!(state, SshState::Ready) || !host.many;
@@ -2171,14 +2105,7 @@ impl SshPage {
                 .h_full()
                 .bg(bg)
                 .child(head)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .mx(px(12.))
-                        .mb(px(12.))
-                        .child(files.clone()),
-                )
+                .child(div().flex_1().min_h_0().child(files.clone()))
                 .into_any_element();
         }
         let overlay = self.render_overlay(host, line, server.as_ref(), &state, cx);
@@ -2192,10 +2119,9 @@ impl SshPage {
             .flex_1()
             .min_w_0()
             .h_full()
-            .p(px(4.))
-            .rounded(px(12.))
-            .border_1()
-            .border_color(if typing { primary.opacity(0.5) } else { border })
+            .pl(px(12.))
+            .pr(px(4.))
+            .pb(px(6.))
             .bg(bg)
             .overflow_hidden()
             .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
@@ -2215,16 +2141,7 @@ impl SshPage {
             .h_full()
             .bg(bg)
             .child(head)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .mx(px(12.))
-                    .mb(px(12.))
-                    .gap(px(10.))
-                    .child(frame)
-                    .children(detail),
-            )
+            .child(h_flex().flex_1().min_h_0().child(frame).children(detail))
             .children(uploads)
             .into_any_element()
     }
@@ -2277,7 +2194,7 @@ impl Render for SshPage {
             (Scene::Term, _) => self.render_term(&lines, window, cx),
             (Scene::Forwards, _) => self.render_forwards(cx),
             (Scene::Snippets, _) => self.render_snippets(&lines, cx),
-            (Scene::Keys, _) => self.render_keys(cx),
+            (Scene::Keys, _) => self.render_keys(viewport - width, cx),
             _ => self.render_hosts(viewport - width, &lines, window, cx),
         };
         h_flex()
@@ -2315,7 +2232,7 @@ fn clamp_side(width: f32, viewport: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex_color, where_text};
+    use super::where_text;
 
     #[test]
     fn 地址写成用户名和主机_默认端口不写() {
@@ -2323,13 +2240,5 @@ mod tests {
         assert_eq!(where_text("dev@203.0.113.7:22"), "dev@203.0.113.7");
         assert_eq!(where_text("dev@203.0.113.7:2222"), "dev@203.0.113.7:2222");
         assert_eq!(where_text("web"), "web");
-    }
-
-    #[test]
-    fn 分组的颜色只认六位十六进制() {
-        assert!(hex_color("#34d399").is_some());
-        assert!(hex_color("34d399").is_none());
-        assert!(hex_color("#abc").is_none());
-        assert!(hex_color("#zzzzzz").is_none());
     }
 }

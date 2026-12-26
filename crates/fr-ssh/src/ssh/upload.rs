@@ -109,8 +109,8 @@ impl SshPage {
             .py(px(8.))
             .rounded(px(10.))
             .border_1()
-            .border_color(theme.primary.opacity(0.5))
-            .bg(theme.background)
+            .border_color(ui::tones(cx).fresh)
+            .bg(theme.popover)
             .shadow_md()
             .text_size(ui::text_px(13.))
             .text_color(theme.foreground)
@@ -118,7 +118,7 @@ impl SshPage {
                 Icon::new(IconName::Upload)
                     .size(px(15.))
                     .flex_none()
-                    .text_color(theme.primary),
+                    .text_color(ui::tones(cx).fresh),
             )
             .child(
                 div()
@@ -148,12 +148,7 @@ impl SshPage {
                 continue;
             };
             if let Some(queue) = files.update(cx, |files, cx| files.render_queue(cx)) {
-                let strip = div()
-                    .id(("ssh-uploads", index))
-                    .flex_none()
-                    .mx(px(12.))
-                    .mb(px(12.))
-                    .child(queue);
+                let strip = div().id(("ssh-uploads", index)).flex_none().child(queue);
                 strips.push(strip.into_any_element());
             }
         }
