@@ -432,6 +432,12 @@ pub(crate) fn shell_env(extra: &[(String, String)], term: &str) -> Vec<(String, 
         }
     }
     super::add_kuai_env(&mut env);
+    // 给了的盖掉原有的：Windows 上名字不分大小写，留两份时程序读到哪份不一定
+    let same = |a: &str, b: &str| match cfg!(windows) {
+        true => a.eq_ignore_ascii_case(b),
+        false => a == b,
+    };
+    env.retain(|(key, _)| !extra.iter().any(|(name, _)| same(name, key)));
     env.extend(extra.iter().cloned());
     env
 }

@@ -189,7 +189,9 @@ fn single(screen: &Screen, end: usize) -> View {
             view.progress = Some(Progress {
                 secs: working.and_then(|at| elapsed(&rows[at].text)),
                 why: "work".into(),
-                what: working.map_or(String::new(), |at| running(&rows[..at])),
+                what: working.map_or(String::new(), |at| {
+                    reconnecting(&rows[at..top]).unwrap_or_else(|| running(&rows[..at]))
+                }),
             });
         } else {
             // 状态行没了的，正往外写回答也看不出来
@@ -550,6 +552,23 @@ fn running(rows: &[Line]) -> String {
         };
     }
     String::new()
+}
+
+/// 连不上接口、程序自己在重试：干活那一行和它下面写着的原话，`Reconnecting... 1/4 · Unexpected status 503`。
+fn reconnecting(rows: &[Line]) -> Option<String> {
+    let (head, under) = rows.split_first()?;
+    let said = head.text.trim().trim_start_matches(['•', '◦', '▸', ' ']);
+    let said = said.split_once(" (")?.0;
+    if !said.starts_with("Reconnecting") {
+        return None;
+    }
+    let why = under
+        .iter()
+        .find_map(|row| row.text.trim().strip_prefix('└'));
+    Some(match why.map(str::trim).filter(|why| !why.is_empty()) {
+        Some(why) => format!("{said} · {why}"),
+        None => said.to_string(),
+    })
 }
 
 /// 干活那一行括号里写的用时：`(12s •`、`(1m 05s •`。
@@ -1404,6 +1423,23 @@ mod tests {
         assert_eq!(typed.busy, Tri::Yes);
         assert_eq!(typed.progress.unwrap().secs, Some(65));
         assert_eq!(typed.status, Status::default());
+
+        // 连不上接口，在重试
+        let again = view(&screen(&[
+            ("• Reconnecting... 1/4 (0s • esc to interrupt)", 0),
+            ("  └ Unexpected status 503 Service Unavailable", 0),
+            ("", 0),
+            (RULE, 0),
+            ("› Ask Codex to do anything", 25),
+            (RULE, 0),
+            ("  ? for shortcuts", 0),
+        ]));
+        let progress = again.progress.unwrap();
+        assert_eq!(progress.secs, Some(0));
+        assert_eq!(
+            progress.what,
+            "Reconnecting... 1/4 · Unexpected status 503 Service Unavailable"
+        );
 
         // 开头敲了 `!`，要运行命令
         let shell = |first: &str, faint: usize| {

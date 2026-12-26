@@ -225,7 +225,7 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                         true => "compact".into(),
                         false => "work".into(),
                     },
-                    ..Progress::default()
+                    what: retrying(&rows[..end]),
                 });
             }
             view.status = Status {
@@ -1230,6 +1230,27 @@ fn above(view: &mut View, top: usize) {
     }
 }
 
+/// 接口出错、程序自己在重试：转圈那一行写着的原话，去掉一直在变的倒数。
+/// `✻ API error · retrying in 1s · attempt 2/10` 是 `API error · retrying · attempt 2/10`。
+fn retrying(rows: &[Row]) -> String {
+    let said = |row: &Row| -> Option<String> {
+        let first = row.text.chars().next()?;
+        if first.is_alphanumeric()
+            || first.is_whitespace()
+            || matches!(first, '●' | '⎿' | '❯' | '│')
+        {
+            return None;
+        }
+        let (why, rest) = (row.text[first.len_utf8()..].trim()).split_once(" · retrying in ")?;
+        let tries = rest
+            .split(" · ")
+            .find(|part| part.starts_with("attempt "))?;
+        Some(format!("{why} · retrying · {tries}"))
+    };
+    let tail = &rows[rows.len().saturating_sub(24)..];
+    tail.iter().rev().find_map(said).unwrap_or_default()
+}
+
 /// 转圈的那一行：顶格，开头一个符号（不是回复、工具调用、提示符的），接着英文的动词和「…」，后面
 /// 可以带括号里的计时（`✢ Considering… (4s · ↓ 77 tokens)`；刚开始的第一秒只有 `· Considering…`）。
 /// 回复里的字都缩进着或以 `●` 开头，不会顶格这样写。
@@ -1595,6 +1616,33 @@ mod tests {
             Some("~/.claude/plans/plan-create-hello-txt-containing-polished-bear.md")
         );
         assert_eq!(found(&[" esc to cancel"], 40), None);
+    }
+
+    #[test]
+    fn 接口出错在重试的写出原话_不带倒数() {
+        let seen = |line: &str| {
+            let lines = [
+                "❯ 你好",
+                "",
+                line,
+                "  ⎿  If it persists, check your inference gateway (127.0.0.1)",
+                "",
+                RULE,
+                "❯ ",
+                RULE,
+                "  esc to interrupt",
+            ];
+            let seen = view(&screen(&lines));
+            assert_eq!((seen.screen, seen.busy), (ScreenKind::Input, Tri::Yes));
+            seen.progress.unwrap().what
+        };
+        assert_eq!(
+            seen("✻ 529 Overloaded · retrying in 12s · attempt 3/10"),
+            "529 Overloaded · retrying · attempt 3/10"
+        );
+        assert_eq!(seen("✢ Considering… (4s · ↓ 77 tokens)"), "");
+        // 回答里写着同样的字
+        assert_eq!(seen("● API error · retrying in 1s · attempt 2/10"), "");
     }
 
     /// 聊的就是命令行程序的画面：回答里有一段确认框，下面是空着的、打着字的输入框。
