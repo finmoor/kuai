@@ -434,7 +434,7 @@
     <string name="sharing">Preparing to share…</string>
     <string name="view_source">View source</string>
     <string name="view_page">View page</string>
-    <string name="view_formatted">View formatted</string>
+    <plurals name="lines_count"><item quantity="one">%d line</item><item quantity="other">%d lines</item></plurals>
     <string name="wrap_lines">Wrap lines</string>
     <string name="page_width">Page width</string>
     <string name="width_auto">Auto</string>
@@ -469,6 +469,7 @@
     <string name="outside_chat">External chat</string>
     <string name="no_continue">This chat can’t be continued</string>
     <string name="no_match_files">No matching files</string>
+    <string name="hide_ignored">Hide ignored files</string>
     <string name="show_ignored">Show ignored files</string>
     <plurals name="items_count"><item quantity="one">%d item</item><item quantity="other">%d items</item></plurals>
     <string name="this_host">This host</string>

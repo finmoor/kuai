@@ -90,10 +90,7 @@ private fun Said(text: String, bad: Boolean, onRetry: () -> Unit) = SumLine {
 private fun PreviewOne(view: PreviewView, pad: PaddingValues, top: @Composable () -> Unit) {
     val context = LocalContext.current
     when (view) {
-        is PreviewView.Sheets -> Below(pad) {
-            top()
-            SheetsView(view.sheets, view.cut)
-        }
+        is PreviewView.Sheets -> SheetsView(view.sheets, view.cut, pad, top)
         is PreviewView.Text -> PlainLines(view.text, pad) {
             Column {
                 top()
@@ -143,9 +140,9 @@ private fun SheetsDiff(sheets: List<SheetChanges>, note: String, pad: PaddingVal
     val whole = sheet.whole
     var picked by remember(sheet) { mutableStateOf<CellChange?>(null) }
     if (whole != null) {
-        Below(pad) {
+        Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())) {
             head()
-            key(at) { SheetTable(whole) }
+            key(at) { SheetTable(whole, pad.calculateBottomPadding()) }
         }
         return
     }

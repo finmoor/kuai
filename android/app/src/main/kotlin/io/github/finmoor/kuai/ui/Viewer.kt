@@ -48,6 +48,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
@@ -83,8 +85,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -177,8 +179,9 @@ private fun Content.mtime(): ULong? = when (this) {
 }
 
 /** 怎么看：SVG 交给 WebView。 */
-private fun viewKind(path: String): FileKind =
-    if (path.lowercase().endsWith(".svg")) FileKind.HTML else fileKind(path)
+private fun viewKind(path: String): FileKind = if (isSvg(path)) FileKind.HTML else fileKind(path)
+
+private fun isSvg(path: String) = path.lowercase().endsWith(".svg")
 
 /** 文字切成行（制表符换成 4 个空格），顺带算最长一行占几列（中日韩字算两列）。 */
 private fun linesOf(text: String): Pair<List<String>, Int> {
@@ -270,43 +273,57 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
             BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
         }
     }
-    if (now is Content.Picture) {
-        PictureBody(now, bars, header) { bars = !bars }
-    } else {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            header()
-            if (sided && now !is Content.Missing && now !is Content.Dir) {
-                Sides(listOf(stringResource(R.string.source_file), stringResource(R.string.preview)), if (preview) 1 else 0) {
-                    page.preview = it == 1
-                    app.setSide("file", by.extension, it == 1)
-                }
-            }
-            when (now) {
-                is Content.Busy, is Content.Dir -> Waiting(stringResource(R.string.reading))
-                is Content.Missing -> MissingBody(file.full)
-                is Content.Failed -> Empty(R.drawable.ic_triangle_alert, stringResource(R.string.file_failed), now.reason, action = stringResource(R.string.retry)) { round++ }
-                is Content.Other -> OtherBody(nav, file, now, if (now.why.isEmpty()) null else ({ round++ }))
-                is Content.Page -> FilePageView(nav, file, page.width, round) { info = it }
-                is Content.Md -> {
-                    CutBand(now.cut)
-                    MarkdownDoc(nav, file, now.blocks, page.scroll)
-                }
-                is Content.Sheets -> SheetsView(now.sheets, now.cut)
-                is Content.Html -> HtmlView(now.text)
-                is Content.Lines -> CodeLines(
+    // 预览和源文件的切换浮在底部；网页自己可能有底栏，不盖住它，收在「⋯」里
+    val both = (sided || kind == FileKind.MARKDOWN || (kind == FileKind.HTML && isSvg(file.path))) && now !is Content.Missing && now !is Content.Dir
+    val body: @Composable (PaddingValues) -> Unit = { pad ->
+        when (now) {
+            is Content.Busy, is Content.Dir -> Below(pad) { Waiting(stringResource(R.string.reading)) }
+            is Content.Missing -> Below(pad) { MissingBody(file.full) }
+            is Content.Failed -> Below(pad) { Empty(R.drawable.ic_triangle_alert, stringResource(R.string.file_failed), now.reason, action = stringResource(R.string.retry)) { round++ } }
+            is Content.Other -> Below(pad) { OtherBody(nav, file, now, if (now.why.isEmpty()) null else ({ round++ })) }
+            is Content.Page -> Below(pad) { FilePageView(nav, file, page.width, round) { info = it } }
+            is Content.Md -> MarkdownDoc(nav, file, now.blocks, page.scroll, pad) { CutBand(now.cut) }
+            is Content.Sheets -> SheetsView(now.sheets, now.cut, pad)
+            is Content.Html -> Below(pad) { HtmlView(now.text) }
+            is Content.Lines -> {
+                val count = pluralStringResource(R.plurals.lines_count, now.lines.size, now.lines.size)
+                CodeLines(
                     now.lines,
                     wrap = page.wrap ?: (now.cols > LINE_MAX),
                     state = page.list,
                     cols = now.cols,
-                    pad = PaddingValues(top = 8.dp, bottom = 24.dp),
+                    pad = pad,
+                    end = if (now.cut) "" else "$count · ${sizeText(now.size)}",
                 ) { if (now.cut) CutBand(now.note.ifEmpty { stringResource(R.string.file_cut, sizeText(now.size)) }) }
-                is Content.Picture -> {}
             }
+            is Content.Picture -> {}
         }
     }
-    if (menu) {
-        ViewerMenu(nav, page, kind, now, info, by) { menu = false }
+    when {
+        now is Content.Picture -> PictureBody(now, bars, header) { bars = !bars }
+        // 网页铺到底，顶栏不盖在它上面
+        !both && (now is Content.Page || now is Content.Html) -> Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            header()
+            body(PaddingValues(0.dp))
+        }
+        else -> Page(
+            head = header,
+            foot = if (!both) null else ({
+                FootMiddle {
+                    Segments(listOf(stringResource(R.string.preview), stringResource(R.string.source_file)), if (source) 1 else 0, glass = true) {
+                        if (sided) {
+                            page.preview = it == 0
+                            app.setSide("file", by.extension, it == 0)
+                        } else {
+                            page.source = it == 1
+                        }
+                    }
+                }
+            }),
+            content = body,
+        )
     }
+    if (menu) ViewerMenu(nav, page, kind, now, info, by) { menu = false }
 }
 
 /** 图片铺满黑底，顶栏和下面的尺寸点一下收起；状态栏用浅色字。 */
@@ -399,11 +416,6 @@ private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, on
         }
     }
 }
-
-/** 两面切换：顶栏下面一条。 */
-@Composable
-internal fun Sides(labels: List<String>, at: Int, onPick: (Int) -> Unit) =
-    Segments(labels, at, Modifier.wide().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp), onPick = onPick)
 
 private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean, by: OpenedView): Content {
     val core = nav.core
@@ -532,7 +544,7 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other, onRetry
     }
 }
 
-/** 查看页的「⋯」：页面宽度、查看源码、自动换行、分享、复制路径，插件的命令。 */
+/** 查看页的「⋯」：网页的宽度和源码，自动换行、分享、复制路径，插件的命令。 */
 @Composable
 private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, content: Content, info: String?, by: OpenedView, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -542,11 +554,12 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
     var error by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf(false) }
     if (opening) return OpenerSheet(nav, by, onDismiss)
-    Sheet(onDismiss) {
-        if (kind == FileKind.HTML && !page.source && content is Content.Page) {
+    Sheet(onDismiss, baseName(page.file.path)) {
+        PathLine(parentOf(page.file.path))
+        if (kind == FileKind.HTML && !page.source && content is Content.Page && !isSvg(page.file.path)) {
             WidthRow(page.width, info) { page.width = it }
         }
-        if (kind == FileKind.HTML) {
+        if (kind == FileKind.HTML && !isSvg(page.file.path)) {
             MenuRow(
                 if (page.source) R.drawable.ic_monitor else R.drawable.ic_code,
                 stringResource(if (page.source) R.string.view_page else R.string.view_source),
@@ -555,22 +568,10 @@ private fun ViewerMenu(nav: FileNav, page: FilePage.View, kind: FileKind, conten
                 onDismiss()
             }
         }
-        if (kind == FileKind.MARKDOWN && by.kind != OpenKind.PREVIEW) {
-            MenuRow(
-                if (page.source) R.drawable.ic_file_text else R.drawable.ic_code,
-                stringResource(if (page.source) R.string.view_formatted else R.string.view_source),
-            ) {
-                page.source = !page.source
-                onDismiss()
-            }
-        }
         if (by.choices.size > 1) OpenerRow(by) { opening = true }
         if (content is Content.Lines) {
             val wrap = page.wrap ?: (content.cols > LINE_MAX)
-            MenuRow(R.drawable.ic_text_wrap, stringResource(R.string.wrap_lines), checked = wrap) {
-                page.wrap = !wrap
-                onDismiss()
-            }
+            SwitchRow(stringResource(R.string.wrap_lines), wrap) { page.wrap = it }
         }
         if (content !is Content.Missing) {
             MenuRow(R.drawable.ic_share_2, stringResource(if (sharing) R.string.sharing else R.string.share), busy = sharing) {
@@ -614,15 +615,7 @@ private fun WidthRow(width: PageWidth, info: String?, onPick: (PageWidth) -> Uni
 /** 没给全的说明（顶上一条）；空的不画。 */
 @Composable
 internal fun CutBand(text: String) {
-    if (text.isEmpty()) return
-    val p = kuai
-    Text(
-        text,
-        color = p.wait,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 6.dp),
-    )
+    if (text.isNotEmpty()) SumLine { Sum(text) }
 }
 
 /** 插件转出来的网页：不跑脚本、不联网。 */
@@ -673,7 +666,7 @@ private fun CodeLines(
     val p = kuai
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 21.sp)
+    val style = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 21.sp)
     val charW = remember(density) { measurer.measure("0000000000", style).size.width / 10f }
     val digits = lines.size.toString().length
     val gutter = with(density) { (charW * digits).toDp() } + 28.dp
@@ -726,7 +719,7 @@ private fun CodeLines(
 
 /** Markdown 排好显示；里面的相对链接、图片按这个文件所在的目录找，网址照对话里的规则开。 */
 @Composable
-private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scroll: ScrollState) {
+private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scroll: ScrollState, pad: PaddingValues, top: @Composable () -> Unit) {
     val dir = parentOf(file.path)
     val handler = remember(file) {
         object : UriHandler {
@@ -749,9 +742,9 @@ private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scro
     val image: @Composable (MdBlock) -> Unit = { MdImage(nav, file, dir, it) }
     CompositionLocalProvider(LocalUriHandler provides handler, LocalLinkHold provides null, LocalMdImage provides image) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 22.dp + sideOf(maxWidth), vertical = 12.dp)) {
-                Markdown(blocks)
-                Spacer(Modifier.height(24.dp).navigationBarsPadding())
+            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(pad.wideIn(maxWidth))) {
+                top()
+                Column(Modifier.padding(horizontal = EDGE)) { Markdown(blocks) }
             }
         }
     }
@@ -933,10 +926,18 @@ private fun rewriteViewport(bytes: ByteArray, width: Int): ByteArray {
 private fun respond(status: Int, reason: String) =
     WebResourceResponse("text/plain", "utf-8", status, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
+/** SVG 外面包的一页：一块圆角的底，图铺满它的宽度。棋盘格深浅都用浅的，黑线条看得清。`back` 是页面的底色。 */
+private fun svgPage(back: Color): String {
+    val color = "#%06x".format(back.toArgb() and 0xFFFFFF)
+    return """<!doctype html><meta name="viewport" content="width=device-width"><style>body{margin:0;padding:12px 20px;background:$color}
+img{display:block;box-sizing:border-box;width:100%;border-radius:16px;background:repeating-conic-gradient(#efeeea 0 25%,#fff 0 50%) 0 0/18px 18px}</style><img src="?raw">"""
+}
+
 /** 主机上的网页文件：资源从 [FILES_HOST] 拦下来经核心读（限在读取范围中），一页内读过的记着。 */
 @Composable
 private fun FilePageView(nav: FileNav, file: FileRef, width: PageWidth, round: Int, onInfo: (String) -> Unit) {
     val cache = remember(file, round) { ConcurrentHashMap<String, ByteArray>() }
+    val back = kuai.bg
     val url = remember(file) {
         Uri.Builder().scheme("https").authority(FILES_HOST).apply { file.path.split('/').forEach { appendPath(it) } }.build().toString()
     }
@@ -963,6 +964,9 @@ private fun FilePageView(nav: FileNav, file: FileRef, width: PageWidth, round: I
         serve = { request, viewport ->
             if (request.url.host != FILES_HOST) return@PageView null
             val path = (request.url.path ?: "").trimStart('/')
+            if (request.isForMainFrame && isSvg(path)) {
+                return@PageView WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(svgPage(back).toByteArray()))
+            }
             val bytes = cache[path] ?: runCatching { nav.core.readBlob(nav.host, file.root, path, BLOB_MAX) }.getOrNull()?.let {
                 if (it.tooBig) return@PageView respond(413, "Too Large")
                 it.bytes.also { bytes -> cache[path] = bytes }

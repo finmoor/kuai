@@ -1,7 +1,6 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
@@ -12,12 +11,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,12 +69,13 @@ private const val COL_MAX = 240f
 /** 格子里最多画这么多个字：再多也看不见 */
 private const val CELL_MAX = 200
 
-/** 插件转出来的表格：几张工作表时顶上一排，点了切换；没给全的在下面写明。 */
+/** 插件转出来的表格：几张工作表时上面一排，点了切换；没给全的在下面写明。`top` 是最上面的几行。 */
 @Composable
-internal fun SheetsView(sheets: List<SheetView>, cut: String) {
+internal fun SheetsView(sheets: List<SheetView>, cut: String, pad: PaddingValues, top: @Composable () -> Unit = {}) {
     var at by rememberSaveable { mutableIntStateOf(0) }
     val now = at.coerceIn(0, (sheets.size - 1).coerceAtLeast(0))
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding())) {
+        top()
         if (sheets.size > 1) SheetChips(sheets.map { it.name to "" }, now) { at = it }
         val sheet = sheets.getOrNull(now)
         CutBand(listOf(sheet?.cut.orEmpty(), cut).filter { it.isNotEmpty() }.joinToString(" · "))
@@ -81,7 +83,7 @@ internal fun SheetsView(sheets: List<SheetView>, cut: String) {
             Blank(R.drawable.ic_file, stringResource(R.string.sheet_empty))
         } else {
             // 换一张从头看起
-            key(now) { SheetTable(sheet) }
+            key(now) { SheetTable(sheet, pad.calculateBottomPadding()) }
         }
     }
 }
@@ -104,18 +106,18 @@ internal fun oneLine(text: String) = text.take(CELL_MAX).replace("\r\n", " ").re
 
 /**
  * 一张表：行号、列名固定，上下滚的是列表，左右滚各行一起动；只画看得见的列。头一行是列名的（`head`）留在列号下面。
- * 点一格选中，底部写出它的全文，可以复制，再点一次收起。
+ * 点一格选中，底部写出它的全文，可以复制，再点一次收起。`below`：底部让出多高。
  */
 @Composable
-internal fun SheetTable(sheet: SheetView) {
+internal fun SheetTable(sheet: SheetView, below: Dp) {
     val p = kuai
     val density = LocalDensity.current
     val measurer = rememberTextMeasurer()
-    val style = TextStyle(fontSize = 13.sp)
-    val bold = style.copy(fontWeight = FontWeight.SemiBold)
+    val style = TextStyle(fontSize = 14.sp)
+    val bold = style.copy(fontWeight = FontWeight.Medium)
     val mono = TextStyle(fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
     // 高度跟系统字号走
-    val rowHeight = with(density) { 32.sp.toDp() }
+    val rowHeight = with(density) { 38.sp.toDp() }
     val pad = 10.dp
     // 各列的宽（像素）：头一行是粗的，都照粗的量
     val widths = remember(sheet, density) {
@@ -152,10 +154,9 @@ internal fun SheetTable(sheet: SheetView) {
                     first until last
                 }
             }
-            // 格子右边、下边的线
+            // 行和行之间的线
             val lines = Modifier.drawBehind {
                 val w = 1.dp.toPx()
-                drawLine(p.line, Offset(size.width - w / 2, 0f), Offset(size.width - w / 2, size.height), w)
                 drawLine(p.line, Offset(0f, size.height - w / 2), Offset(size.width, size.height - w / 2), w)
             }
             val cells: @Composable (@Composable (Int, Modifier) -> Unit) -> Unit = { cell ->
@@ -172,18 +173,18 @@ internal fun SheetTable(sheet: SheetView) {
                 }
             }
             Column(Modifier.fillMaxSize().scrollable(drag, Orientation.Horizontal)) {
-                Row(Modifier.fillMaxWidth().background(well)) {
+                Row(Modifier.fillMaxWidth()) {
                     Box(Modifier.width(gutter).height(rowHeight).then(lines))
                     cells { col, size ->
-                        Box(size.then(lines), contentAlignment = Alignment.Center) { Text(sheet.columns[col].name, color = p.mute, style = style, maxLines = 1) }
+                        Box(size.then(lines), contentAlignment = Alignment.Center) { Text(sheet.columns[col].name, color = p.dim, style = style, maxLines = 1) }
                     }
                 }
                 val rowOf: @Composable (Int) -> Unit = { row ->
                     val line = sheet.rows[row]
                     val named = sheet.head && row == 0
-                    Row(Modifier.fillMaxWidth().then(if (named) Modifier.background(well) else Modifier)) {
-                        Box(Modifier.width(gutter).height(rowHeight).background(well).then(lines).padding(horizontal = pad), contentAlignment = Alignment.CenterEnd) {
-                            Text((row + 1).toString(), color = p.mute, style = mono, maxLines = 1)
+                    Row(Modifier.fillMaxWidth()) {
+                        Box(Modifier.width(gutter).height(rowHeight).then(lines).padding(horizontal = pad), contentAlignment = Alignment.CenterEnd) {
+                            Text((row + 1).toString(), color = p.dim, style = mono, maxLines = 1)
                         }
                         cells { col, size ->
                             val value = line.getOrElse(col) { "" }
@@ -192,7 +193,7 @@ internal fun SheetTable(sheet: SheetView) {
                             Box(
                                 size
                                     .then(lines)
-                                    .then(if (on) Modifier.background(p.f2).border(2.dp, p.fg) else Modifier)
+                                    .then(if (on) Modifier.background(p.f2, RoundedCornerShape(8.dp)) else Modifier)
                                     .clickable(remember { MutableInteractionSource() }, indication = null) { picked = if (on) null else row to col }
                                     .padding(horizontal = pad),
                                 contentAlignment = if (number) Alignment.CenterEnd else Alignment.CenterStart,
@@ -200,7 +201,7 @@ internal fun SheetTable(sheet: SheetView) {
                                 if (value.isNotEmpty()) {
                                     Text(
                                         oneLine(value),
-                                        color = p.fg,
+                                        color = if (named) p.mute else p.fg,
                                         style = if (named) bold else style,
                                         textAlign = if (number) TextAlign.End else TextAlign.Start,
                                         maxLines = 1,
@@ -213,41 +214,37 @@ internal fun SheetTable(sheet: SheetView) {
                 }
                 val above = if (sheet.head && sheet.rows.isNotEmpty()) 1 else 0
                 if (above > 0) rowOf(0)
-                LazyColumn(Modifier.fillMaxSize(), state = list) {
+                LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = if (picked == null) below else 12.dp)) {
                     items(sheet.rows.size - above) { rowOf(it + above) }
                     if (sheet.tail.isNotEmpty()) {
                         item { Text(sheet.tail, color = p.mute, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
                     }
-                    item { Box(Modifier.navigationBarsPadding()) }
                 }
             }
         }
         val cell = picked
         val value = cell?.let { sheet.rows.getOrNull(it.first)?.getOrNull(it.second) }.orEmpty()
         if (cell != null && value.isNotEmpty()) {
-            CellPanel(sheet.columns[cell.second].name + (cell.first + 1), value)
+            CellPanel(sheet.columns[cell.second].name + (cell.first + 1), value, Modifier.padding(bottom = below))
         }
     }
 }
 
-/** 选中的格子：位置、全文（长的能滚，可选中文字）、复制。 */
+/** 选中的格子：位置、全文（长的能滚，可选中文字）、复制。浮在表格下面的一块。 */
 @Composable
-private fun CellPanel(place: String, value: String) {
+private fun CellPanel(place: String, value: String, modifier: Modifier) {
     val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxWidth().background(p.f1)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(p.line))
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp).navigationBarsPadding(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(place, color = p.mute, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 11.dp))
-            Box(Modifier.weight(1f).heightIn(max = 160.dp).verticalScroll(rememberScrollState()).padding(vertical = 10.dp)) {
-                SelectionContainer { Text(value, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp) }
-            }
-            BarButton(R.drawable.ic_copy, stringResource(R.string.copy)) { copyText(clipboard, scope, value) }
+    Row(
+        modifier.wide().padding(horizontal = 20.dp).fillMaxWidth().glass(RoundedCornerShape(24.dp)).padding(start = 18.dp, end = 4.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(place, color = p.mute, fontSize = 13.sp, lineHeight = 21.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 14.dp))
+        Box(Modifier.weight(1f).heightIn(max = 160.dp).verticalScroll(rememberScrollState()).padding(vertical = 13.dp)) {
+            SelectionContainer { Text(value, color = p.fg, fontSize = 14.5.sp, lineHeight = 21.sp) }
         }
+        BarButton(R.drawable.ic_copy, stringResource(R.string.copy)) { copyText(clipboard, scope, value) }
     }
 }

@@ -433,7 +433,7 @@
     <string name="sharing">正在准备分享…</string>
     <string name="view_source">查看源码</string>
     <string name="view_page">查看页面</string>
-    <string name="view_formatted">查看排版</string>
+    <plurals name="lines_count"><item quantity="other">%d 行</item></plurals>
     <string name="wrap_lines">自动换行</string>
     <string name="page_width">页面宽度</string>
     <string name="width_auto">自动</string>
@@ -468,6 +468,7 @@
     <string name="outside_chat">外部对话</string>
     <string name="no_continue">此对话无法继续</string>
     <string name="no_match_files">未找到匹配的文件</string>
+    <string name="hide_ignored">隐藏忽略的文件</string>
     <string name="show_ignored">显示忽略的文件</string>
     <plurals name="items_count"><item quantity="other">%d 项</item></plurals>
     <string name="this_host">此主机</string>

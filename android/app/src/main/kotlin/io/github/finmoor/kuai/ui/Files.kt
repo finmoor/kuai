@@ -10,18 +10,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,7 +41,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
@@ -103,7 +99,7 @@ internal sealed class FilePage {
     class Browse(val root: String, val name: String, val start: String) : FilePage() {
         var dir by mutableStateOf(start)
         val history = mutableStateListOf<String>()
-        var query by mutableStateOf<String?>(null)
+        var query by mutableStateOf("")
         var ignored by mutableStateOf(false)
         private val lists = HashMap<String, LazyListState>()
         fun listOf(dir: String): LazyListState = lists.getOrPut(dir) { LazyListState() }
@@ -283,12 +279,10 @@ private val CODE_EXTS = setOf(
     "sh", "ps1", "vue", "svelte", "dart", "lua", "zig", "html", "htm", "css", "json", "toml", "yaml", "yml", "xml", "sql",
 )
 
-/** 一行文件、目录：能进到里面的右边有箭头，忽略的（`dimmed`）淡一档。 */
+/** 一行文件、目录：右边是 `note`，忽略的（`dimmed`）淡一档。 */
 @Composable
-private fun FileLine(name: String, sub: String, dir: Boolean, into: Boolean = dir, dimmed: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
-    RowItem(name, sub = sub, icon = if (dir) R.drawable.ic_folder else fileIcon(name), off = dimmed, onLong = onLong, onClick = onClick) {
-        if (into) Glyph(R.drawable.ic_chevron_right)
-    }
+private fun FileLine(name: String, sub: String, dir: Boolean, note: String = "", dimmed: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
+    RowItem(name, sub = sub, size = 16.sp, icon = if (dir) R.drawable.ic_folder else fileIcon(name), off = dimmed, onLong = onLong, onClick = onClick) { Tail(note) }
 }
 
 // ---------------- 文件和网址 ----------------
@@ -324,28 +318,26 @@ internal fun FilesSheet(nav: FileNav, session: String, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                 )
                 else -> {
-                    if (now.files.isNotEmpty()) {
-                        SectionLabel(stringResource(R.string.files_group), first = true)
-                        now.files.forEach { row ->
-                            val sub = listOf(row.place, stringResource(actText(row.act)), atText(row.at))
-                                .filter { it.isNotEmpty() }
-                                .joinToString(" · ")
-                            FileLine(row.name, sub, dir = false) {
-                                onDismiss()
-                                nav.push(FilePage.View(row.file))
-                            }
-                        }
-                    }
                     if (now.urls.isNotEmpty()) {
-                        SectionLabel(stringResource(R.string.links_group), first = now.files.isEmpty())
+                        SectionLabel(stringResource(R.string.links_group), first = true)
                         now.urls.forEach { row ->
                             val sub = listOf(if (row.local) stringResource(R.string.local_url) else "", atText(row.at))
                                 .filter { it.isNotEmpty() }
                                 .joinToString(" · ")
-                            RowItem(row.shown, sub = sub, icon = if (row.local) R.drawable.ic_monitor else R.drawable.ic_globe, onClick = {
+                            RowItem(row.shown, sub = sub, size = 16.sp, icon = if (row.local) R.drawable.ic_monitor else R.drawable.ic_globe, onClick = {
                                 onDismiss()
                                 if (row.local) nav.push(FilePage.Web(row.url)) else openUrl(context, row.url)
                             }) { if (!row.local) Glyph(R.drawable.ic_external_link) }
+                        }
+                    }
+                    if (now.files.isNotEmpty()) {
+                        SectionLabel(stringResource(R.string.files_group), first = now.urls.isEmpty())
+                        now.files.forEach { row ->
+                            val sub = listOf(row.place, atText(row.at)).filter { it.isNotEmpty() }.joinToString(" · ")
+                            FileLine(row.name, sub, dir = false, note = stringResource(actText(row.act))) {
+                                onDismiss()
+                                nav.push(FilePage.View(row.file))
+                            }
                         }
                     }
                 }
@@ -403,17 +395,18 @@ private fun MissingScreen(nav: FileNav, page: FilePage.Missing) {
     BackHandler { nav.pop() }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        TopBar(baseName(page.shown).ifEmpty { nav.hostName }, { nav.pop() }, sub = if (page.shown.isEmpty()) null else nav.hostName)
-        if (page.reason != null) {
-            Empty(R.drawable.ic_triangle_alert, page.reason)
-        } else {
-            Empty(
-                R.drawable.ic_file_x,
-                stringResource(R.string.file_missing),
-                stringResource(R.string.file_missing_body),
-                action = stringResource(R.string.copy_path),
-            ) { copyText(clipboard, scope, page.shown) }
+    Page(head = { TopBar(baseName(page.shown).ifEmpty { nav.hostName }, { nav.pop() }, sub = if (page.shown.isEmpty()) null else nav.hostName) }) { pad ->
+        Below(pad) {
+            if (page.reason != null) {
+                Empty(R.drawable.ic_triangle_alert, page.reason)
+            } else {
+                Empty(
+                    R.drawable.ic_file_x,
+                    stringResource(R.string.file_missing),
+                    stringResource(R.string.file_missing_body),
+                    action = stringResource(R.string.copy_path),
+                ) { copyText(clipboard, scope, page.shown) }
+            }
         }
     }
 }
@@ -427,15 +420,14 @@ private sealed class Listing {
 }
 
 /**
- * 浏览读取范围：路径栏、目录在前；忽略的文件默认不列，⋮ 里打开后淡着列出。搜索按名称。返回：搜索中先
- * 退出搜索；点进来的回到上一处；从中间一层直接打开的往上一层，到顶再关掉。
+ * 浏览读取范围：各层的路径，目录在前；忽略的文件默认不列，顶栏的眼睛打开后淡着列出。底下按名称搜索。返回：先清掉搜索的
+ * 字；点进来的回到上一处；从中间一层直接打开的往上一层，到顶再关掉。
  */
 @Composable
 private fun BrowseScreen(nav: FileNav, page: FilePage.Browse) {
-    val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    var menu by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
     var held by remember { mutableStateOf<Held?>(null) }
     var round by remember { mutableIntStateOf(0) }
     fun go(dir: String) {
@@ -443,48 +435,58 @@ private fun BrowseScreen(nav: FileNav, page: FilePage.Browse) {
         page.history.add(page.dir)
         page.dir = dir
     }
-    BackHandler {
+    val back = {
         when {
-            page.query != null -> page.query = null
+            page.query.isNotEmpty() -> page.query = ""
             page.history.isNotEmpty() -> page.dir = page.history.removeAt(page.history.lastIndex)
             page.dir.isNotEmpty() -> page.dir = parentOf(page.dir)
             else -> nav.pop()
         }
     }
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        val query = page.query
-        if (query != null) {
-            SearchBar(query, onChange = { page.query = it }, onBack = { page.query = null })
-            SearchResults(nav, page, query) { held = it }
-        } else {
-            TopBar(page.name, { nav.pop() }, sub = nav.hostName) {
-                BarButton(R.drawable.ic_search, stringResource(R.string.search)) { page.query = "" }
-                BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
+    BackHandler(onBack = back)
+    val dir = page.dir
+    // 换一层时先转圈；同一层重试、刷新时留着原来的
+    var listing by remember(dir) { mutableStateOf<Listing>(Listing.Busy) }
+    LaunchedEffect(dir, round) {
+        listing = call { nav.core.listDir(nav.host, page.root, dir) }.fold({ Listing.Done(it) }, { Listing.Failed(it.reason()) })
+    }
+    Page(
+        head = {
+            TopBar(baseName(dir).ifEmpty { page.name }, back, sub = nav.hostName) {
+                BarButton(
+                    if (page.ignored) R.drawable.ic_eye_off else R.drawable.ic_eye,
+                    stringResource(if (page.ignored) R.string.hide_ignored else R.string.show_ignored),
+                ) { page.ignored = !page.ignored }
+                BarButton(R.drawable.ic_copy, stringResource(R.string.copy_path)) { copyText(clipboard, scope, fileAt(page.root, dir).full) }
             }
-            Crumbs(page.name, page.dir) { go(it) }
-            val dir = page.dir
-            // 换一层时先转圈；同一层重试、刷新时留着原来的
-            var listing by remember(dir) { mutableStateOf<Listing>(Listing.Busy) }
-            LaunchedEffect(dir, round) {
-                listing = call { nav.core.listDir(nav.host, page.root, dir) }.fold({ Listing.Done(it) }, { Listing.Failed(it.reason()) })
+        },
+        foot = {
+            SearchField(page.query, stringResource(R.string.search_by_name), modifier = Modifier.wide(), glass = true, onDone = { keyboard?.hide() }) { page.query = it }
+        },
+    ) { pad ->
+        if (page.query.isNotBlank()) {
+            SearchResults(nav, page, page.query, pad) { held = it }
+            return@Page
+        }
+        val top: @Composable () -> Unit = { if (dir.isNotEmpty()) Crumbs(page.name, dir) { go(it) } }
+        when (val now = listing) {
+            is Listing.Busy -> Below(pad) {
+                top()
+                Waiting(stringResource(R.string.reading))
             }
-            when (val now = listing) {
-                is Listing.Busy -> Waiting(stringResource(R.string.reading))
-                is Listing.Failed -> Empty(R.drawable.ic_triangle_alert, now.reason, action = stringResource(R.string.retry)) { round++ }
-                is Listing.Done -> {
-                    val rows = now.rows.filter { page.ignored || !it.ignored }
-                    if (rows.isEmpty()) {
-                        Blank(R.drawable.ic_folder, stringResource(R.string.no_files))
-                    } else {
-                        LazyColumn(Modifier.fillMaxSize(), state = page.listOf(dir), contentPadding = PaddingValues(bottom = 16.dp)) {
-                            items(rows, key = { it.name }) { row ->
-                                val path = if (dir.isEmpty()) row.name else "$dir/${row.name}"
-                                val inside = row.dir || row.pack
-                                DirLine(row, onLong = { held = Held(fileAt(page.root, path), row.dir, row.pack) }) {
-                                    if (inside) go(path) else nav.push(FilePage.View(fileAt(page.root, path)))
-                                }
-                            }
-                            item { Spacer(Modifier.navigationBarsPadding()) }
+            is Listing.Failed -> Below(pad) {
+                top()
+                Empty(R.drawable.ic_triangle_alert, now.reason, action = stringResource(R.string.retry)) { round++ }
+            }
+            is Listing.Done -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                val rows = now.rows.filter { page.ignored || !it.ignored }
+                LazyColumn(Modifier.fillMaxSize(), state = page.listOf(dir), contentPadding = pad.wideIn(maxWidth)) {
+                    item(key = "/") { top() }
+                    if (rows.isEmpty()) item(key = "//") { Blank(R.drawable.ic_folder, stringResource(R.string.no_files)) }
+                    items(rows, key = { it.name }) { row ->
+                        val path = if (dir.isEmpty()) row.name else "$dir/${row.name}"
+                        DirLine(row, onLong = { held = Held(fileAt(page.root, path), row.dir, row.pack) }) {
+                            if (row.dir || row.pack) go(path) else nav.push(FilePage.View(fileAt(page.root, path)))
                         }
                     }
                 }
@@ -494,37 +496,24 @@ private fun BrowseScreen(nav: FileNav, page: FilePage.Browse) {
     held?.let { one -> FileSheet(nav, one.file, one.dir, one.pack, onOpen = {
         held = null
         if (one.dir || one.pack) {
-            page.query = null
+            page.query = ""
             go(one.file.path)
         } else {
             nav.push(FilePage.View(one.file))
         }
     }) { held = null } }
-    if (menu) {
-        Sheet({ menu = false }) {
-            MenuRow(R.drawable.ic_eye, stringResource(R.string.show_ignored), checked = page.ignored) {
-                page.ignored = !page.ignored
-                menu = false
-            }
-            MenuRow(R.drawable.ic_copy, stringResource(R.string.copy_path)) {
-                copyText(clipboard, scope, fileAt(page.root, page.dir).full)
-                menu = false
-            }
-        }
-    }
 }
 
 /** 长按着的一个文件、目录 */
 private class Held(val file: FileRef, val dir: Boolean, val pack: Boolean)
 
+/** 目录写有几项，文件写大小和时间。 */
 @Composable
 private fun DirLine(row: DirRow, onLong: () -> Unit, onClick: () -> Unit) {
-    val sub = when {
-        row.dir && row.count >= 0 -> pluralStringResource(R.plurals.items_count, row.count, row.count)
-        row.dir -> if (row.mtime > 0u) whenText(row.mtime / 1000u) else ""
-        else -> listOf(sizeText(row.size), if (row.mtime > 0u) whenText(row.mtime / 1000u) else "").filter { it.isNotEmpty() }.joinToString(" · ")
-    }
-    FileLine(row.name, sub, row.dir, into = row.dir || row.pack, dimmed = row.ignored, onLong = onLong, onClick = onClick)
+    val time = if (row.mtime > 0u) whenText(row.mtime / 1000u) else ""
+    val note = if (!row.dir) "" else if (row.count >= 0) pluralStringResource(R.plurals.items_count, row.count, row.count) else time
+    val sub = if (row.dir) "" else listOf(sizeText(row.size), time).filter { it.isNotEmpty() }.joinToString(" · ")
+    FileLine(row.name, sub, row.dir, note, dimmed = row.ignored, onLong = onLong, onClick = onClick)
 }
 
 /** 路径栏：范围的名字和各层，点了回到那一层；当前这层加粗。放不下时横着滑，停在最后。 */
@@ -535,7 +524,7 @@ private fun Crumbs(rootName: String, dir: String, onGo: (String) -> Unit) {
     val scroll = rememberScrollState()
     LaunchedEffect(dir) { scroll.scrollTo(scroll.maxValue) }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().horizontalScroll(scroll).padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val segs = listOf(rootName to "") + parts.mapIndexed { i, name -> name to parts.take(i + 1).joinToString("/") }
@@ -557,32 +546,11 @@ private fun Crumbs(rootName: String, dir: String, onGo: (String) -> Unit) {
     }
 }
 
-/** 搜索时的顶栏：返回、输入框。 */
 @Composable
-private fun SearchBar(query: String, onChange: (String) -> Unit, onBack: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        RoundButton(R.drawable.ic_arrow_left, stringResource(R.string.back), onClick = onBack)
-        SearchField(query, stringResource(R.string.search_by_name), modifier = Modifier.weight(1f), focus = focus, onDone = { keyboard?.hide() }, onChange = onChange)
-    }
-}
-
-@Composable
-private fun SearchResults(nav: FileNav, page: FilePage.Browse, query: String, onHold: (Held) -> Unit) {
-    val p = kuai
+private fun SearchResults(nav: FileNav, page: FilePage.Browse, query: String, pad: PaddingValues, onHold: (Held) -> Unit) {
     var found by remember { mutableStateOf<List<FoundRow>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(query, page.ignored) {
-        if (query.isBlank()) {
-            found = null
-            return@LaunchedEffect
-        }
         delay(250)
         call { nav.core.searchFiles(nav.host, page.root, query.trim(), page.ignored) }.fold(
             { found = it; error = null },
@@ -591,24 +559,24 @@ private fun SearchResults(nav: FileNav, page: FilePage.Browse, query: String, on
     }
     val rows = found
     when {
-        query.isBlank() -> {}
-        error != null -> ErrorLine(error)
-        rows == null -> Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) { Sticks(20.dp) }
-        rows.isEmpty() -> Blank(R.drawable.ic_search, stringResource(R.string.no_match_files))
-        else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-            items(rows, key = { it.path }) { row ->
-                val hold = { onHold(Held(fileAt(page.root, row.path), row.isDir, row.pack)) }
-                FileLine(row.name, row.dir.ifEmpty { page.name }, row.isDir, into = row.isDir || row.pack, onLong = hold) {
-                    if (row.isDir || row.pack) {
-                        page.query = null
-                        page.history.add(page.dir)
-                        page.dir = row.path
-                    } else {
-                        nav.push(FilePage.View(fileAt(page.root, row.path)))
+        error != null -> Below(pad) { ErrorLine(error) }
+        rows == null -> Below(pad) { Waiting(stringResource(R.string.reading)) }
+        rows.isEmpty() -> Below(pad) { Blank(R.drawable.ic_search, stringResource(R.string.no_match_files)) }
+        else -> BoxWithConstraints(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = pad.wideIn(maxWidth)) {
+                items(rows, key = { it.path }) { row ->
+                    val hold = { onHold(Held(fileAt(page.root, row.path), row.isDir, row.pack)) }
+                    FileLine(row.name, row.dir.ifEmpty { page.name }, row.isDir, onLong = hold) {
+                        if (row.isDir || row.pack) {
+                            page.query = ""
+                            page.history.add(page.dir)
+                            page.dir = row.path
+                        } else {
+                            nav.push(FilePage.View(fileAt(page.root, row.path)))
+                        }
                     }
                 }
             }
-            item { Spacer(Modifier.navigationBarsPadding()) }
         }
     }
 }
