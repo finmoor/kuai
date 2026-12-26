@@ -76,10 +76,13 @@ pub struct Layout {
     /// 本地修改里文件列表的宽度
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_list: Option<f32>,
-    /// 提交历史下面详情区的高度
+    /// 提交列表的宽度（右边是选中的提交）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_list: Option<f32>,
+    /// 窗口窄、提交列表和详情上下排时，详情的高度
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details_height: Option<f32>,
-    /// 详情区左边一栏（说明、改动的文件）的宽度
+    /// 比较页左边一栏（提交、改动的文件）的宽度
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details_width: Option<f32>,
     /// 窗口窄、左栏自动藏起时手动展开了（只在这次运行里记着，窗口宽到不用自动藏起时清掉，

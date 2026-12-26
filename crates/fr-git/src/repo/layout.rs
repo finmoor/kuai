@@ -1,5 +1,5 @@
 //! 仓库页里几块的大小，和改它们的分隔条：侧栏的宽度、本地修改里文件列表的宽度、
-//! 提交历史下面详情区的高度和它左边一栏的宽度。
+//! 提交列表的宽度（右边是选中的提交；窗口窄时上下排，改的是详情的高度）、比较页左边一栏的宽度。
 //!
 //! 大小存在设置里（所有标签页共用），拖分隔条时改，双击分隔条回到默认值。存的是用户拖出来的数；
 //! 用的时候再按窗口现在的大小收一收（见 [`sizes`]），窗口变小了也不会把别的块挤没。
@@ -22,7 +22,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
-pub(crate) use fr_ui::side_split::{SIDEBAR_DEFAULT, sidebar_open};
+pub(crate) use fr_ui::side_split::sidebar_open;
 
 /// 不画线的分隔条：鼠标移上去、拖着时才显出一条线。
 fn quiet_line() -> base::ResizeHandleRenderer {
@@ -49,9 +49,11 @@ pub(super) enum Split {
     Sidebar,
     /// 本地修改里文件列表的右边
     ChangesList,
-    /// 提交列表和下面详情区之间
+    /// 提交列表的右边
+    LogList,
+    /// 上下排时，提交列表和下面详情之间
     DetailsHeight,
-    /// 详情区里左边一栏的右边
+    /// 比较页左边一栏的右边
     DetailsWidth,
 }
 
@@ -80,18 +82,31 @@ pub(super) const SPLIT_MIN: f32 = 560.;
 /// 拖侧栏的分隔条：离左边不到这么远就藏起
 const COLLAPSE_AT: f32 = 100.;
 pub(super) const CHANGES_LIST_DEFAULT: f32 = 300.;
-/// 标题栏、仓库标签栏、顶栏、搜索行、列标题、状态行加起来的高度：详情区上面不归提交列表的部分
-const HISTORY_CHROME: f32 = 40. + 38. + 48. + 40. + 24. + 26.;
+/// 右边窄于这么多时，提交列表和详情上下排
+const LOG_STACK_BELOW: f32 = 780.;
+/// 提交列表默认占右边的这么多，自己、旁边的详情各至少这么宽
+const LOG_SHARE: f32 = 0.56;
+const LOG_LIST_MIN: f32 = 320.;
+const LOG_PANE_MIN: f32 = 380.;
+/// 标题栏、仓库标签栏、顶栏、搜索行和底下的空隙加起来的高度：详情上面不归提交列表的部分
+const HISTORY_CHROME: f32 = 40. + 38. + 48. + 40. + super::SHEET_GAP;
 /// 提交列表至少留这么高（三行）
-const COMMIT_LIST_MIN: f32 = 78.;
+pub(super) const COMMIT_LIST_MIN: f32 = 102.;
 
 /// 各块现在实际用的大小（逻辑像素）。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Sizes {
     pub(crate) sidebar: f32,
     pub(crate) changes_list: f32,
+    /// 上下排时是整个右边
+    pub(crate) log_list: f32,
     pub(crate) details_height: f32,
     pub(crate) details_width: f32,
+}
+
+/// 右边（去掉侧栏）这么宽时，提交列表和详情上下排。
+pub(super) fn log_stacks(main: f32) -> bool {
+    main < LOG_STACK_BELOW
 }
 
 /// 该不该自动藏起（不看手动收起、展开）：窗口窄于 [`AUTO_HIDE_BELOW`]；或者本地修改页正并排着
@@ -143,7 +158,15 @@ pub(super) fn sizes(layout: &Layout, viewport: Size<Pixels>, split: bool) -> Siz
     };
     let main = vw - sidebar;
     let changes_list = changes_list(layout, vw, sidebar);
-    // 详情区左边一栏：默认占窗口宽度的三成
+    let log_list = match log_stacks(main) {
+        true => main,
+        false => fit(
+            layout.log_list.unwrap_or(main * LOG_SHARE),
+            LOG_LIST_MIN,
+            main - LOG_PANE_MIN,
+        ),
+    };
+    // 比较页左边一栏：默认占窗口宽度的三成
     let details_width = fit(
         layout.details_width.unwrap_or((vw * 0.3).clamp(250., 380.)),
         200.,
@@ -160,6 +183,7 @@ pub(super) fn sizes(layout: &Layout, viewport: Size<Pixels>, split: bool) -> Siz
     Sizes {
         sidebar,
         changes_list,
+        log_list,
         details_height,
         details_width,
     }
@@ -255,7 +279,7 @@ impl RepoView {
         }
         let value = match split {
             Split::Sidebar => from_left,
-            Split::ChangesList | Split::DetailsWidth => from_left - sidebar,
+            Split::ChangesList | Split::LogList | Split::DetailsWidth => from_left - sidebar,
             Split::DetailsHeight => from_bottom,
         };
         // 存之前先按现在的窗口收一下：拖到头以后再往回拖，马上就跟手
@@ -265,6 +289,7 @@ impl RepoView {
         let value = match split {
             Split::Sidebar => fitted.sidebar,
             Split::ChangesList => fitted.changes_list,
+            Split::LogList => fitted.log_list,
             Split::DetailsHeight => fitted.details_height,
             Split::DetailsWidth => fitted.details_width,
         };
@@ -339,6 +364,11 @@ impl RepoView {
         f32::from(self.viewport.width) < STACK_BELOW
     }
 
+    /// 提交列表和详情上下排（见 [`log_stacks`]）。
+    pub(super) fn stacked_log(&self, cx: &App) -> bool {
+        log_stacks(f32::from(self.viewport.width) - self.sizes(cx).sidebar)
+    }
+
     /// 提交框收成一行（窗口窄于 [`COMPACT_COMMIT_BELOW`] 或矮于 [`COMPACT_COMMIT_LOWER`]）。
     pub(super) fn compact_commit(&self) -> bool {
         f32::from(self.viewport.width) < COMPACT_COMMIT_BELOW
@@ -350,6 +380,7 @@ fn set(layout: &mut Layout, split: Split, value: Option<f32>) {
     match split {
         Split::Sidebar => layout.sidebar = value,
         Split::ChangesList => layout.changes_list = value,
+        Split::LogList => layout.log_list = value,
         Split::DetailsHeight => layout.details_height = value,
         Split::DetailsWidth => layout.details_width = value,
     }
@@ -359,7 +390,9 @@ fn set(layout: &mut Layout, split: Split, value: Option<f32>) {
 mod tests {
     use fr_ui::settings::Layout;
 
-    use super::{COMMIT_LIST_MIN, HISTORY_CHROME, SPLIT_MIN, Sizes, changes_diff, sizes};
+    use super::{
+        COMMIT_LIST_MIN, HISTORY_CHROME, SPLIT_MIN, Sizes, changes_diff, log_stacks, sizes,
+    };
     use gpui_kit::{px, size};
 
     fn at(layout: Layout, width: f32, height: f32) -> Sizes {
@@ -377,17 +410,17 @@ mod tests {
         // 1400 宽：侧栏 264、文件列表 300，改动区 836，够，不动
         let (s, diff) = split_at(Layout::default(), 1400.);
         assert_eq!((s.sidebar, diff), (264., 836.));
-        // 1180 宽：改动区本来只有 616，侧栏藏起后 880
+        // 1180 宽：改动区本来只有 638，侧栏藏起后 880
         let (s, diff) = split_at(Layout::default(), 1180.);
         assert_eq!((s.sidebar, diff), (0., 880.));
         // 不并排时 1180 宽不藏
-        assert_eq!(at(Layout::default(), 1180., 752.).sidebar, 264.);
+        assert_eq!(at(Layout::default(), 1180., 752.).sidebar, 242.);
         // 手动展开了就不再藏（只在这次运行里记着）
         let open = Layout {
             narrow_open: true,
             ..Layout::default()
         };
-        assert_eq!(split_at(open, 1180.).0.sidebar, 264.);
+        assert_eq!(split_at(open, 1180.).0.sidebar, 242.);
         // 790 宽：侧栏本来就藏着，改动区 490，不足并排的下限（暂以上下排显示）
         let (s, diff) = split_at(Layout::default(), 790.);
         assert_eq!((s.sidebar, diff), (0., 490.));
@@ -406,6 +439,26 @@ mod tests {
     }
 
     #[test]
+    fn 提交列表默认占五成六_右边不够宽就上下排() {
+        // 1400 宽：侧栏 264，右边 1136
+        let s = at(Layout::default(), 1400., 900.);
+        assert_eq!(s.log_list.round(), 636.);
+        // 1100 宽：详情留够 380
+        assert_eq!(
+            at(Layout::default(), 1100., 900.).log_list,
+            1100. - 242. - 380.
+        );
+        // 750 宽：上下排，占满
+        assert!(log_stacks(750.) && !log_stacks(1000.));
+        assert_eq!(at(Layout::default(), 750., 900.).log_list, 750.);
+        let wide = Layout {
+            log_list: Some(2000.),
+            ..Layout::default()
+        };
+        assert_eq!(at(wide, 1400., 900.).log_list, 1400. - 264. - 380.);
+    }
+
+    #[test]
     fn 没拖过时用默认值() {
         let s = at(Layout::default(), 1400., 900.);
         assert_eq!(s.sidebar, 264.);
@@ -421,7 +474,7 @@ mod tests {
             narrow_open: true,
             ..Layout::default()
         };
-        assert_eq!(at(open, 900., 560.).sidebar, 264.);
+        assert_eq!(at(open, 900., 560.).sidebar, 242.);
     }
 
     #[test]

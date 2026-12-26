@@ -19,10 +19,8 @@ use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::text::human_size;
 use fr_ui::ui;
-use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -245,8 +243,7 @@ impl ImageDiff {
 
     /// 上面一行：两边的尺寸和大小，右边是三种看法的切换（两边都有图时才有）。
     fn render_bar(&self, both: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
         let describe = |side: &Side| -> Option<String> {
             match side {
                 Side::Ready(pane) => Some(match pane.size {
@@ -269,18 +266,15 @@ impl ImageDiff {
         };
         let layout = self.layout(cx);
         let pick = |id: &'static str, to: Layout, label: &'static str, tip: &'static str| {
-            Button::new(id)
-                .xsmall()
-                .ghost()
-                .label(label)
-                .selected(layout == to)
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_layout(to, cx)))
+            let on = layout == to;
+            ui::seg(id, label, on, cx)
+                .tooltip(move |window, cx| ui::tip(tip, window, cx))
+                .when(!on, |seg| {
+                    seg.on_click(cx.listener(move |this, _, _, cx| this.set_layout(to, cx)))
+                })
         };
         let modes = both.then(|| {
-            h_flex()
-                .flex_none()
-                .gap(px(2.))
+            ui::segs(cx)
                 .child(pick(
                     "image-side",
                     Layout::SideBySide,
@@ -301,15 +295,13 @@ impl ImageDiff {
                 ))
         });
         h_flex()
-            .h(px(30.))
+            .h(px(36.))
             .flex_none()
-            .px_3()
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .text_xs()
+            .pl(px(20.))
+            .pr(px(14.))
+            .gap(px(8.))
+            .text_size(ui::text_px(12.5))
             .text_color(muted)
-            .child(ui::icon_small(IconName::Image).flex_none())
             .child(ui::clipped("image-info", info).flex_1())
             .children(modes)
             .into_any_element()
@@ -331,9 +323,7 @@ impl ImageDiff {
                     .min_h_0()
                     .max_w_full()
                     .p(px(12.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.border)
+                    .rounded(px(10.))
                     .bg(theme.foreground.opacity(0.06))
                     .overflow_hidden()
                     .child(
@@ -370,10 +360,7 @@ impl ImageDiff {
             .child(
                 div()
                     .p(px(16.))
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_sm()
+                    .text_size(ui::text_px(13.))
                     .text_color(theme.muted_foreground)
                     .whitespace_normal()
                     .child(text),
@@ -391,7 +378,7 @@ impl ImageDiff {
     /// 滑动、叠加：两张图叠在同一个框里，下面一个滑块。
     fn stacked(&self, old: &Pane, new: &Pane, layout: Layout, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, accent) = (theme.border, theme.muted_foreground, theme.primary);
+        let (muted, accent) = (theme.muted_foreground, theme.primary);
         let backdrop = theme.foreground.opacity(0.06);
         // 框按两张里大的那张定，放不下就等比缩小；留出边距和下面滑块的地方
         let natural = |pane: &Pane| pane.size.unwrap_or((640, 420));
@@ -425,9 +412,7 @@ impl ImageDiff {
             .flex_none()
             .w(px(box_w))
             .h(px(box_h))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
+            .rounded(px(6.))
             .bg(backdrop)
             .overflow_hidden()
             // 新的垫在下面

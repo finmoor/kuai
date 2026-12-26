@@ -10,14 +10,14 @@ use std::ops::Range;
 
 use fr_core::blame::Blame;
 use fr_core::repo::BlameAsk;
-use gpui_kit::component::button::Button;
+use fr_ui::ui;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::history::{Look, note};
 use super::{Mode, RepoView};
 
 const ROW_HEIGHT: f32 = 22.;
@@ -365,116 +365,99 @@ impl RepoView {
     }
 
     pub(super) fn render_blame(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
+        let look = Look::of(cx);
         let Some(view) = &self.blame else {
             return div().into_any_element();
         };
-        let steps = view.trail.len();
-        let loaded = view.data.is_some();
-        let body: AnyElement = match (&view.data, &view.error) {
-            (_, Some(err)) => div()
-                .p_3()
-                .text_sm()
-                .text_color(danger)
-                .child(err.clone())
-                .into_any_element(),
-            (None, None) => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child(tr("正在读取…"))
-                .into_any_element(),
+        let body = match (&view.data, &view.error) {
+            (_, Some(err)) => note(err.clone(), look.danger),
+            (None, None) => note(tr("正在读取…"), look.muted),
             (Some(data), None) => uniform_list(
                 "blame",
                 data.lines.len(),
-                cx.processor(|this, range: Range<usize>, _, cx| this.render_blame_rows(range, cx)),
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    this.render_blame_rows(range, look, cx)
+                }),
             )
             .track_scroll(&view.scroll)
             .size_full()
             .into_any_element(),
         };
+        let (path, focus) = (view.path.clone(), view.focus.clone());
+        let versions = self.render_blame_versions(look, cx);
+        let bar = h_flex()
+            .h(px(40.))
+            .flex_none()
+            .pl(px(20.))
+            .pr(px(12.))
+            .pb(px(4.))
+            .gap(px(8.));
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .h(px(30.))
-                    .flex_none()
-                    .px_3()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .text_sm()
-                    .child(div().text_color(muted).child(tr("逐行追溯")))
-                    .child(fr_ui::ui::clipped("blame-path", view.path.clone()).flex_1())
-                    // 追溯的是哪个版本：提交里的写短哈希，工作区写「当前版本」
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(match &view.rev {
-                                Some(rev) => SharedString::from(tf!(
-                                    "提交 {rev}",
-                                    rev = &rev[..rev.len().min(8)]
-                                )),
-                                None => tr("当前版本").into(),
-                            }),
-                    )
-                    .when(steps > 0, |bar| {
-                        bar.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(tf!("已追溯 {steps} 步", steps)),
-                        )
-                    })
-                    .child(
-                        Button::new("blame-older")
-                            .xsmall()
-                            .label(tr("更早的版本"))
-                            .tooltip(tr(
-                                "追溯选中行的上一次修改；未选中时，查看文件上次修改前的版本",
-                            ))
-                            .disabled(!loaded)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.blame_older(None, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("blame-newer")
-                            .xsmall()
-                            .label(tr("较新的版本"))
-                            .tooltip(tr("返回上一步"))
-                            .disabled(steps == 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.blame_newer(cx))),
-                    )
-                    .child(
-                        Button::new("close-blame")
-                            .xsmall()
-                            .label(tr("关闭"))
-                            .on_click(cx.listener(|this, _, _, cx| this.close_blame(cx))),
-                    ),
-            )
+            .child(self.path_bar(bar, path, Some(versions), cx))
             .child(div().flex_1().min_h_0().child(body))
-            .track_focus(&view.focus)
+            .track_focus(&focus)
             .on_key_down(cx.listener(Self::blame_key))
+            .into_any_element()
+    }
+
+    /// 追溯的是哪个版本，往前、往后换。
+    fn render_blame_versions(&self, look: Look, cx: &mut Context<Self>) -> AnyElement {
+        let Some(view) = &self.blame else {
+            return div().into_any_element();
+        };
+        let version = match &view.rev {
+            Some(rev) => tf!("提交 {rev}", rev = &rev[..rev.len().min(8)]),
+            None => tr("当前版本").into(),
+        };
+        // 点不动的照样占着地方，淡一些
+        let step = |id: &'static str, icon: IconName, tip: &'static str, on: bool| {
+            let button = ui::head_button(id, icon, false, cx)
+                .aria_label(tip)
+                .tooltip(move |window, cx| ui::tip(tip, window, cx));
+            if on { button } else { button.opacity(0.35) }
+        };
+        let (loaded, back) = (view.data.is_some(), !view.trail.is_empty());
+        h_flex()
+            .flex_none()
+            .child(
+                div()
+                    .px(px(4.))
+                    .text_size(ui::text_px(12.5))
+                    .text_color(look.muted)
+                    .child(version),
+            )
+            .child(
+                step(
+                    "blame-older",
+                    IconName::ArrowLeft,
+                    tr("更早的版本：选中行上一次修改之前"),
+                    loaded,
+                )
+                .when(loaded, |el| {
+                    el.on_click(
+                        cx.listener(|this, _, window, cx| this.blame_older(None, window, cx)),
+                    )
+                }),
+            )
+            .child(
+                step("blame-newer", IconName::ArrowRight, tr("较新的版本"), back)
+                    .when(back, |el| {
+                        el.on_click(cx.listener(|this, _, _, cx| this.blame_newer(cx)))
+                    }),
+            )
             .into_any_element()
     }
 
     fn render_blame_rows(
         &mut self,
         range: Range<usize>,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (border, muted, hover, active) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-        );
+        let border = cx.theme().border;
+        // 窄时只写作者和说明
+        let wide = f32::from(self.viewport.width) - self.sizes(cx).sidebar >= 700.;
         let Some(view) = &self.blame else {
             return Vec::new();
         };
@@ -487,30 +470,23 @@ impl RepoView {
                 let line = data.lines.get(ix)?;
                 let commit = data.commits.get(line.commit)?;
                 // 提交信息只在一段的第一行显示
-                let (who, what): (SharedString, SharedString) = if !line.first {
-                    ("".into(), "".into())
-                } else if commit.uncommitted() {
-                    ("".into(), tr("未提交").into())
-                } else {
-                    (
-                        format!(
-                            "{} {}",
-                            &commit.id[..8],
-                            super::history::format_date(commit.time)
-                        )
-                        .into(),
-                        format!("{} · {}", commit.author, commit.summary).into(),
-                    )
+                let (who, what, day) = match (line.first, commit.uncommitted()) {
+                    (false, _) => (String::new(), String::new(), String::new()),
+                    (true, true) => (String::new(), tr("未提交").to_string(), String::new()),
+                    (true, false) => (
+                        commit.author.clone(),
+                        commit.summary.clone(),
+                        super::history::format_date(commit.time),
+                    ),
                 };
                 Some(
                     h_flex()
                         .id(ix)
                         .h(px(ROW_HEIGHT))
                         .w_full()
-                        .text_xs()
                         .cursor_pointer()
-                        .when(selected == Some(ix), |row| row.bg(active))
-                        .hover(|s| s.bg(hover))
+                        .when(selected == Some(ix), |row| row.bg(look.selected))
+                        .hover(|s| s.bg(look.hover))
                         .when(line.first && ix > 0, |row| {
                             row.border_t_1().border_color(border)
                         })
@@ -554,31 +530,36 @@ impl RepoView {
                             }
                         })
                         .child(
-                            div()
-                                .w(px(150.))
+                            h_flex()
+                                .w(px(if wide { 290. } else { 170. }))
                                 .flex_none()
-                                .px_2()
-                                .font_family(fr_ui::fonts::mono())
-                                .text_color(muted)
-                                .child(who),
+                                .pl(px(20.))
+                                .pr(px(12.))
+                                .gap(px(9.))
+                                .overflow_hidden()
+                                .text_size(ui::text_px(12.))
+                                .text_color(look.muted)
+                                .when(!who.is_empty(), |cell| {
+                                    cell.child(
+                                        ui::clipped(("who", ix), who)
+                                            .max_w(px(90.))
+                                            .flex_none()
+                                            .text_color(look.fg),
+                                    )
+                                })
+                                .child(ui::clipped(("what", ix), what).flex_1())
+                                .when(wide && !day.is_empty(), |cell| {
+                                    cell.child(div().flex_none().child(day))
+                                }),
                         )
                         .child(
                             div()
-                                .w(px(260.))
+                                .w(px(48.))
                                 .flex_none()
-                                .pr_2()
-                                .text_color(muted)
-                                .child(fr_ui::ui::clipped("what", what)),
-                        )
-                        .child(
-                            div()
-                                .w(px(44.))
-                                .flex_none()
-                                .pr_2()
+                                .pr(px(12.))
                                 .text_right()
-                                .text_color(muted)
-                                .border_l_1()
-                                .border_color(border)
+                                .text_size(ui::text_px(11.5))
+                                .text_color(look.dim)
                                 .child((ix + 1).to_string()),
                         )
                         .child(

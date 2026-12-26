@@ -581,6 +581,7 @@ impl RepoView {
                         },
                     );
                     [
+                        ("git.file_history", IconName::FileClock),
                         ("git.curate", IconName::ListOrdered),
                         ("git.sweep", IconName::BrushCleaning),
                         ("git.author", IconName::Pencil),

@@ -919,33 +919,6 @@ impl RepoView {
 
     // ---------- 画 ----------
 
-    /// 「所有提交」搜索行右边的入口：当前分支有待推送的提交时出现。
-    pub(super) fn render_curate_entry(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let count = self.history.unpushed_count();
-        let on_branch = self
-            .status
-            .as_ref()
-            .is_some_and(|status| status.branch.is_some() && status.upstream.is_some());
-        if count < 2 || !on_branch || self.in_progress.is_some() {
-            return None;
-        }
-        // 窗口窄时只留图标
-        let words = !super::compact_toolbar();
-        Some(
-            Button::new("curate-unpushed")
-                .small()
-                .ghost()
-                .icon(ui::icon(IconName::ListOrdered))
-                .when(words, |button| {
-                    button.label(tf!("整理待推送的 {count} 个提交…", count))
-                })
-                .tooltip(tr("整理提交：调整顺序、合并、修改说明、拆分"))
-                .disabled(self.op.is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.curate_unpushed(window, cx)))
-                .into_any_element(),
-        )
-    }
-
     /// 整理视图：上面一条（范围、取消、开始），中间左边清单、右边选中提交的改动，下面是会怎样。
     pub(super) fn render_curate(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(curate) = &self.curate else {

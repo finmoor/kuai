@@ -1,5 +1,5 @@
-//! 提交详情里看那个提交时的全部文件：「改动的文件｜全部文件」切换，全部文件按目录排、
-//! 目录先收着；点一个文件在右边看它那时的内容（只读），可以另存到本机。
+//! 提交详情里看那个提交时的全部文件：「改动｜全部文件」切换，全部文件按目录排、目录先收着；点一个
+//! 文件换成它那时的内容（只读），可以另存到本机。
 //!
 //! 文件清单是 `git ls-tree -r`，内容是 `git show 提交:路径`，本机和服务器上的仓库一样。
 
@@ -10,16 +10,17 @@ use fr_core::repo::{BlobAsk, TreeAsk};
 use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
+use super::diff_tools::tool;
 use super::file_tree::{self, Row as ListRow};
+use super::history::{Look, note, small_row};
 
 /// 全部文件最多列这么多行（目录展开得太多时）：再多一下子画不过来，用过滤框找
 const MAX_ROWS: usize = 1500;
@@ -39,9 +40,8 @@ pub(super) struct CommitTree {
     _task: Option<Task<()>>,
 }
 
-/// 右边预览的一个文件。
+/// 点开看的一个文件。
 pub(super) struct Preview {
-    commit: String,
     path: String,
     editor: Option<Entity<EditorState>>,
     /// 显示不了时的说明（二进制、太大、读不出来）
@@ -119,32 +119,28 @@ impl RepoView {
     pub(super) fn render_commit_tree_rows(
         &mut self,
         needle: &str,
-        hover: Hsla,
-        selected: Hsla,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let muted = cx.theme().muted_foreground;
+        let said = |text: SharedString, color: Hsla| {
+            div()
+                .px(px(14.))
+                .py(px(4.))
+                .text_size(ui::text_px(12.5))
+                .text_color(color)
+                .whitespace_normal()
+                .child(text)
+                .into_any_element()
+        };
         let Some(tree) = &self.history.tree else {
             return Vec::new();
         };
         if tree.loading {
-            return vec![
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("正在读取文件清单…"))
-                    .into_any_element(),
-            ];
+            return vec![said(tr("正在读取文件清单…").into(), look.muted)];
         }
-        if let Some(error) = tree.error.clone() {
-            return vec![
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .whitespace_normal()
-                    .child(tf!("读取文件清单失败：{err}", err = error.to_string()))
-                    .into_any_element(),
-            ];
+        if let Some(error) = &tree.error {
+            let text = tf!("读取文件清单失败：{err}", err = error.to_string());
+            return vec![said(text.into(), look.danger)];
         }
         let files: Vec<(&str, usize)> = tree
             .paths
@@ -157,107 +153,68 @@ impl RepoView {
         let open = &tree.open;
         let rows = file_tree::rows(&files, true, &|path| !filtering && !open.contains(path));
         let total = rows.len();
-        let opened = self
-            .history
-            .preview
-            .as_ref()
-            .map(|preview| preview.path.clone());
         let commit = tree.commit.clone();
         let mut out: Vec<AnyElement> = rows
             .iter()
             .take(MAX_ROWS)
             .enumerate()
-            .filter_map(|(row_ix, row)| {
-                let indent = |depth: usize| px(4. + depth as f32 * file_tree::INDENT);
-                match row {
-                    ListRow::Dir {
-                        path,
+            .filter_map(|(row_ix, row)| match row {
+                ListRow::Dir {
+                    path,
+                    label,
+                    depth,
+                    files,
+                    open,
+                } => {
+                    let key = path.clone();
+                    let cells = file_tree::dir_cells(
+                        ("tree-dir-name", row_ix),
                         label,
-                        depth,
-                        files,
-                        open,
-                    } => {
-                        let key = path.clone();
-                        let cells = file_tree::dir_cells(
-                            ("tree-dir-name", row_ix),
-                            label,
-                            path,
-                            *files,
-                            *open,
-                            cx,
-                        );
-                        Some(
-                            h_flex()
-                                .id(("tree-dir", row_ix))
-                                .h(px(22.))
-                                .pl(indent(*depth))
-                                .pr_1()
-                                .gap(px(5.))
-                                .rounded_sm()
-                                .text_xs()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hover))
-                                .children(cells)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(tree) = &mut this.history.tree
-                                        && !tree.open.remove(&key)
-                                    {
-                                        tree.open.insert(key.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                                .into_any_element(),
-                        )
-                    }
-                    ListRow::File { index, depth } => {
-                        let path = tree.paths.get(*index)?.clone();
-                        let name = file_tree::split_name(&path).1.to_string();
-                        let is_open = opened.as_deref() == Some(path.as_str());
-                        let at = Some((commit.clone(), false));
-                        let menu = self.tree_file_menu(path.clone(), at, cx);
-                        let open_path = path.clone();
-                        Some(
-                            h_flex()
-                                .id(("tree-file", row_ix))
-                                .h(px(22.))
-                                .pl(indent(*depth))
-                                .pr_1()
-                                .gap(px(7.))
-                                .rounded_sm()
-                                .text_xs()
-                                .cursor_pointer()
-                                .when(is_open, |row| row.bg(selected))
-                                .when(!is_open, |row| row.hover(|s| s.bg(hover)))
-                                .child(div().flex_none().w(px(file_tree::FILE_LEAD)))
-                                .child(ui::icon_small(IconName::File).flex_none().text_color(muted))
-                                .child(ui::clipped(("tree-file-name", row_ix), name).flex_1())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.open_tree_file(open_path.clone(), window, cx)
-                                }))
-                                .context_menu(menu)
-                                .into_any_element(),
-                        )
-                    }
+                        path,
+                        *files,
+                        *open,
+                        cx,
+                    );
+                    Some(
+                        small_row(("tree-dir", row_ix), *depth, false, look)
+                            .children(cells)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(tree) = &mut this.history.tree
+                                    && !tree.open.remove(&key)
+                                {
+                                    tree.open.insert(key.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    )
+                }
+                ListRow::File { index, depth } => {
+                    let path = tree.paths.get(*index)?.clone();
+                    let name = file_tree::split_name(&path).1.to_string();
+                    let at = Some((commit.clone(), false));
+                    let menu = self.tree_file_menu(path.clone(), at, cx);
+                    let open_path = path.clone();
+                    Some(
+                        small_row(("tree-file", row_ix), *depth, false, look)
+                            .child(div().flex_none().w(px(file_tree::FILE_LEAD)))
+                            .child(ui::icon(IconName::File).flex_none().text_color(look.muted))
+                            .child(ui::clipped(("tree-file-name", row_ix), name).flex_1())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_tree_file(open_path.clone(), window, cx)
+                            }))
+                            .context_menu(menu)
+                            .into_any_element(),
+                    )
                 }
             })
             .collect();
         if total > MAX_ROWS {
-            out.push(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tf!("另有 {n} 项未显示", n = total - MAX_ROWS))
-                    .into_any_element(),
-            );
+            let more = tf!("另有 {n} 项未显示", n = total - MAX_ROWS);
+            out.push(said(more.into(), look.muted));
         }
         if out.is_empty() {
-            out.push(
-                div()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("没有匹配的文件"))
-                    .into_any_element(),
-            );
+            out.push(said(tr("没有匹配的文件").into(), look.muted));
         }
         out
     }
@@ -353,7 +310,6 @@ impl RepoView {
             .ok();
         });
         self.history.preview = Some(Preview {
-            commit,
             path,
             editor: None,
             note: None,
@@ -417,80 +373,55 @@ impl RepoView {
         .detach();
     }
 
-    /// 右边的预览：顶上一条写着哪个文件、哪个提交，另存、关闭；下面是内容。没打开文件时没有。
+    /// 点开的文件：上面一行返回、文件名、另存，下面是内容。没打开文件时没有。
     pub(super) fn render_tree_preview(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let preview = self.history.preview.as_ref()?;
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let look = Look::of(cx);
         let path = preview.path.clone();
-        let title: SharedString = format!(
-            "{} @ {}",
-            preview.path,
-            &preview.commit[..preview.commit.len().min(8)]
-        )
-        .into();
         let body = match (&preview.editor, &preview.note, preview.loading) {
-            (_, _, true) => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child(tr("正在读取…"))
-                .into_any_element(),
-            (_, Some(note), _) => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .whitespace_normal()
-                .child(note.clone())
-                .into_any_element(),
+            (_, _, true) => note(tr("正在读取…"), look.muted),
+            (_, Some(text), _) => note(text.clone(), look.muted),
             (Some(editor), None, false) => Editor::new(editor)
                 .readonly(true)
+                .appearance(false)
                 .h_full()
                 .into_any_element(),
             (None, None, false) => div().into_any_element(),
         };
+        let back = tool(
+            "tree-preview-close",
+            IconName::ArrowLeft,
+            false,
+            tr("返回全部文件"),
+            cx,
+            cx.listener(|this, _, _, cx| {
+                this.history.preview = None;
+                cx.notify();
+            }),
+        );
+        let name = file_tree::file_name("tree-preview-title", &path, path.clone(), false, cx)
+            .text_size(ui::text_px(13.5));
+        let save = tool(
+            "tree-preview-save",
+            IconName::Download,
+            false,
+            tr("另存为…"),
+            cx,
+            cx.listener(move |this, _, window, cx| this.save_tree_file(path.clone(), window, cx)),
+        );
         Some(
             v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
+                .size_full()
                 .child(
                     h_flex()
-                        .h(px(28.))
+                        .h(px(36.))
                         .flex_none()
-                        .pl_3()
-                        .pr_2()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(border)
-                        .text_xs()
-                        .child(
-                            ui::icon_small(IconName::FileText)
-                                .flex_none()
-                                .text_color(muted),
-                        )
-                        .child(ui::clipped("tree-preview-title", title).flex_1())
-                        .child(
-                            Button::new("tree-preview-save")
-                                .xsmall()
-                                .ghost()
-                                .icon(ui::icon_small(IconName::Download))
-                                .label(tr("另存为…"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.save_tree_file(path.clone(), window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("tree-preview-close")
-                                .xsmall()
-                                .ghost()
-                                .icon(ui::icon_small(IconName::X))
-                                .tooltip(tr("关闭预览"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.history.preview = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        .pl(px(16.))
+                        .pr(px(10.))
+                        .gap(px(6.))
+                        .child(back)
+                        .child(name)
+                        .child(save),
                 )
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),

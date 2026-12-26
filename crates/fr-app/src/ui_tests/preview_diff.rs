@@ -418,6 +418,7 @@ async fn 提交详情里单看一个文件_文件头上有预览_返回全部改
         window,
         "commit-file-title"
     )));
+    click(cx, handle, "details-files-list");
     click(cx, handle, "history-whole-file");
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, "commit-file-title") && shown(window, ("changed-file", 0usize))

@@ -6202,5 +6202,22 @@
   "弹出最近的贮藏": "Pop latest stash",
   "生成图片": "Generate image",
   "过滤文件": "Filter files",
-  "对话|会话": "Chat"
+  "对话|会话": "Chat",
+  "{files} 个文件 · +{additions} −{deletions}": "{files} files · +{additions} −{deletions}",
+  "{matches} 项匹配": "{matches} matches",
+  "仅主线": "Mainline only",
+  "已隐藏 {n} 个": "{n} hidden",
+  "挑拣到 {cur}": "Cherry-pick onto {cur}",
+  "挑拣到当前分支": "Cherry-pick onto current branch",
+  "提交者 {name} · {time}": "Committed by {name} · {time}",
+  "改动 {n}": "Changes {n}",
+  "文件在此提交中重命名，显示全部改动": "File renamed in this commit; showing all changes",
+  "文件清单": "File list",
+  "显示贮藏": "Show stashes",
+  "更早的版本：选中行上一次修改之前": "Older version: before the last change to the selected line",
+  "此提交中文件名称不同，显示全部改动": "File had a different name in this commit; showing all changes",
+  "父提交：{subject}": "Parent: {subject}",
+  "补丁过大，{n} 个文件未显示": "Patch too large; {n} files not shown",
+  "返回全部文件": "Back to all files",
+  "领先 {ahead} · 落后 {behind}": "{ahead} ahead · {behind} behind"
 }

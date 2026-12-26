@@ -2,11 +2,11 @@
 //!
 //! 侧栏「所有提交」下面有一项「比较」，整个主区域用来比较（单独的比较视图，原型在
 //! `docs/design/review-changes/`）：
-//! - 顶上一条：基准、对比两端各是一个下拉，可以换成本地修改、HEAD、任意分支、标签，或者填一个
-//!   提交的哈希；中间的按钮交换两边；右边写对比比基准领先、落后几个提交，一共改了几个文件。
-//! - 左边两栏：「文件」是两端之间有改动的文件（树形或平铺、可过滤，见 [`super::file_tree`]），
-//!   「提交」列出两边各自独有的提交。
-//! - 右边是选中的那个文件的改动。
+//! - 顶上一行：基准、对比两端各是一个下拉，可以换成本地修改、HEAD、任意分支、标签，或者填一个
+//!   提交的哈希；中间的按钮交换两边；后面写对比比基准领先、落后几个提交；「文件｜提交」换左边列什么。
+//! - 左边：「文件」是两端之间有改动的文件（树形或平铺、可过滤，见 [`super::file_tree`]），「提交」列出
+//!   两边各自独有的提交。
+//! - 右边一块圆角的面是选中的那个文件的改动。
 //!
 //! 两端直接比（`git diff 基准 对比`），看到的是「把基准变成对比要改什么」。一端是本地修改时
 //! 没跟踪的文件也算进去（git 自己不列它们，从工作区状态里补）。
@@ -36,14 +36,11 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffMode, DiffState};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::diff::{DiffMode, DiffState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
-};
+use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -51,13 +48,16 @@ use super::dialogs::Ask;
 use super::diff_search::Where;
 use super::diff_tools;
 use super::file_tree::{self, Row};
+use super::history::{Look, line, note, pane_bar};
 use super::image_diff::{self, Blob, ImageDiff, Source};
 use super::layout::Split;
 use super::preview_diff::PreviewDiff;
 use super::sidebar::SideItem;
-use super::{Mode, RepoView};
+use super::{Mode, RepoView, SHEET_GAP, sheet};
 
-const ROW_HEIGHT: f32 = 24.;
+const ROW_HEIGHT: f32 = 32.;
+/// 右边（去掉侧栏）窄于这么多时，「文件｜提交」放到清单上面
+const TABS_ABOVE: f32 = 760.;
 /// 「提交」一栏里每边最多列这么多个
 const COMMITS_MAX: usize = 300;
 /// 下拉里分支、标签各最多列这么多个，再多的填名字
@@ -88,15 +88,6 @@ impl End {
             End::Tag(name) => format!("refs/tags/{name}"),
             End::Commit(id) => id.clone(),
         })
-    }
-
-    fn icon(&self) -> IconName {
-        match self {
-            End::Worktree => IconName::FileDiff,
-            End::Head | End::Commit(_) => IconName::GitCommitHorizontal,
-            End::Branch(_) | End::Remote(_) => IconName::GitBranch,
-            End::Tag(_) => IconName::Tag,
-        }
     }
 }
 
@@ -399,6 +390,16 @@ fn pick_summary(room: f32, widths: &[f32], needs: (f32, f32)) -> Option<usize> {
     widths
         .iter()
         .position(|width| summary_fits(room, *width, needs))
+}
+
+/// 清单里的一格：两边让开 8。
+fn cell(row: impl IntoElement) -> AnyElement {
+    div()
+        .h(px(ROW_HEIGHT))
+        .w_full()
+        .px(px(8.))
+        .child(row)
+        .into_any_element()
 }
 
 fn short(id: &str) -> &str {
@@ -1119,9 +1120,8 @@ impl RepoView {
     // ---------- 画 ----------
 
     pub(super) fn render_compare(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let (border, bg) = (cx.theme().border, cx.theme().background);
         let Some((base, other)) = self.compare.ends.clone() else {
-            return div().size_full().bg(bg).into_any_element();
+            return div().size_full().into_any_element();
         };
         // 并排还是上下排跟着设置走：别处改了，这里重画时跟上。改动区不够宽时暂以上下排显示
         let split_wanted = self.app.read(cx).settings.diff_split;
@@ -1142,95 +1142,80 @@ impl RepoView {
         let right = self.render_compare_diff(split_wanted, split, cx);
         v_flex()
             .size_full()
-            .bg(bg)
             .child(bar)
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .items_stretch()
                     .child(
                         div()
                             .w(left_width)
                             .flex_none()
                             .h_full()
                             .relative()
-                            .border_r_1()
-                            .border_color(border)
                             .child(left)
                             .child(self.split_handle(Split::DetailsWidth, cx)),
                     )
-                    .child(right),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .pr(px(SHEET_GAP))
+                            .pb(px(SHEET_GAP))
+                            .child(right),
+                    ),
             )
             .into_any_element()
     }
 
-    /// 顶上一条：两端、交换、差多少、关闭。
+    fn compare_main_width(&self, cx: &App) -> f32 {
+        f32::from(self.viewport.width) - self.sizes(cx).sidebar
+    }
+
+    /// 顶上一行：两端、交换、差多少、「文件｜提交」、关闭。
     fn render_compare_bar(&self, base: &End, other: &End, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, accent, danger) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.primary,
-            theme.danger,
-        );
-        let (added_color, removed_color) = (theme.success, theme.danger);
-        let label = |text: &'static str| {
-            div()
-                .flex_none()
-                .text_xs()
-                .text_color(muted)
-                .child(text)
-                .into_any_element()
-        };
+        let look = Look::of(cx);
         let both_worktree = matches!((base, other), (End::Worktree, End::Worktree));
-        // 右边那句话：差几个提交、几个文件、增删多少行。地方不够时依次换短的写法（见
-        // [`pick_summary`]）：「↑5 ↓6 · 15 个文件」、「↑5 ↓6」、不写增删行数；第一种是全的。
+        // 后面那句话：差几个提交、增删多少行。地方不够时依次换短的写法（见 [`pick_summary`]）：不写增删
+        // 行数、「↑5 ↓6」；第一种是全的
         let (forms, totals): (Vec<SummaryForm>, Option<(usize, usize)>) = match &self.compare.load {
             Load::Loading => (vec![(tr("正在读取…").into(), false)], None),
             Load::Failed(_) => (Vec::new(), None),
             Load::Ready if both_worktree => (Vec::new(), None),
             Load::Ready => {
-                let files = tf!("{n} 个文件", n = self.compare.files.len());
                 let forms = match self.compare.counts {
                     Some((behind, ahead)) => {
-                        let arrows = format!("↑{ahead} ↓{behind}");
-                        let short = format!("{arrows} · {files}");
-                        let full = tf!(
-                            "领先 {ahead} · 落后 {behind} · {files}",
-                            ahead,
-                            behind,
-                            files
-                        );
+                        let full: SharedString =
+                            tf!("领先 {ahead} · 落后 {behind}", ahead, behind).into();
                         vec![
-                            (full.into(), true),
-                            (short.into(), true),
-                            (arrows.clone().into(), true),
-                            (arrows.into(), false),
+                            (full.clone(), true),
+                            (full, false),
+                            (format!("↑{ahead} ↓{behind}").into(), false),
                         ]
                     }
-                    // 只有文件数（一端是本地修改）：再短就只写增删的行数
-                    None => vec![(files.into(), true), (SharedString::default(), true)],
+                    // 一端是本地修改：只有增删的行数
+                    None => vec![(SharedString::default(), true)],
                 };
                 (forms, Some(self.compare.totals()))
             }
         };
         let numbers = totals.map(|(added, removed)| (format!("+{added}"), format!("−{removed}")));
-        // 放不放得下是估的：这一条的宽度去掉固定的那些，剩下的够不够两个下拉加那句话
-        let (title, base_label, other_label, close) =
-            (tr("比较"), tr("基准"), tr("对比"), tr("关闭"));
+        // 放不放得下是估的：这一行的宽度去掉固定的那些，剩下的够不够两个下拉加那句话
+        let main = self.compare_main_width(cx);
+        let tabs = (main >= TABS_ABOVE).then(|| self.compare_tabs(cx));
         // 字号是默认界面字号下的，按现在的界面字号换算
         let scale = ui::scale(cx);
         let text_width = |text: &str, size: f32| text_width(text, size * scale);
-        // 第一项是「只看对比引入的改动」那个按钮
-        let fixed = 24.
-            + 24.
-            + 14.
-            + text_width(title, 14.)
-            + text_width(base_label, 12.)
-            + text_width(other_label, 12.)
-            + 24.
-            + (30. + text_width(close, 14.))
-            + 8. * 9.;
+        let tabs_width = match tabs {
+            Some(_) => {
+                52. + text_width(tr("文件"), 12.5) + text_width(trc("分栏", "提交"), 12.5) + 56.
+            }
+            None => 0.,
+        };
+        // 两边的内边距、四个图标按钮、各样之间
+        let fixed = 32. + 28. * 4. + 6. * 8. + tabs_width;
         let numbers_width = numbers.as_ref().map_or(0., |(added, removed)| {
             text_width(added, 12.) + text_width(removed, 12.) + 16.
         });
@@ -1240,22 +1225,23 @@ impl RepoView {
                 text_width(text, 12.) + if *with_numbers { numbers_width } else { 0. }
             })
             .collect();
-        let room = f32::from(self.viewport.width) - self.sizes(cx).sidebar - fixed;
+        let room = main - fixed;
         // 下拉里：图标、名字、哈希、箭头，加两边的内边距
         let need = |end: &End| {
             let sha = match end {
                 End::Commit(_) | End::Worktree => 0.,
                 _ => 6. + text_width("00000000", 12.),
             };
-            26. + 14. + 6. + text_width(&self.end_name(end), 15.) + sha + 6. + 16.
+            let label = text_width(tr("基准"), 12.) + 6.;
+            22. + label + text_width(&self.end_name(end), 13.5) + sha + 6. + 14.
         };
         let chosen = pick_summary(room, &widths, (need(base), need(other)));
         let summary: AnyElement = match (&self.compare.load, chosen) {
             // 读取失败的原因总要写出来，占剩下的地方
             (Load::Failed(err), _) => ui::clipped("compare-error", err.clone())
                 .flex_1()
-                .text_xs()
-                .text_color(danger)
+                .text_size(ui::text_px(12.5))
+                .text_color(look.danger)
                 .into_any_element(),
             (_, None) => div().into_any_element(),
             (_, Some(i)) => {
@@ -1279,18 +1265,16 @@ impl RepoView {
                 h_flex()
                     .id("compare-summary")
                     .flex_none()
-                    .gap(px(8.))
-                    .text_xs()
+                    .pl(px(6.))
+                    .gap(px(10.))
+                    .text_size(ui::text_px(12.5))
                     .when(!text.is_empty(), |summary| {
-                        summary.child(div().text_color(muted).child(text))
+                        summary.child(div().text_color(look.muted).child(text))
                     })
                     .when(with_numbers, |summary| {
-                        summary.children(numbers.map(|(added, removed)| {
-                            h_flex()
-                                .gap(px(8.))
-                                .child(div().text_color(added_color).child(added))
-                                .child(div().text_color(removed_color).child(removed))
-                        }))
+                        summary.children(
+                            totals.map(|(added, removed)| ui::plus_minus(added, removed, cx)),
+                        )
                     })
                     .when_some(tip, |summary, tip| {
                         summary.tooltip(move |window, cx| match i {
@@ -1301,100 +1285,119 @@ impl RepoView {
                     .into_any_element()
             }
         };
-        h_flex()
-            .flex_none()
-            .h(px(44.))
-            .px(px(12.))
-            .gap(px(8.))
-            .border_b_1()
-            .border_color(border)
-            .child(
-                ui::icon(IconName::GitCompare)
-                    .flex_none()
-                    .text_color(accent),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(label(base_label))
-            .child(self.end_button(Side::Base, base, cx))
-            .child(
-                Button::new("compare-swap")
-                    .ghost()
-                    .xsmall()
-                    .flex_none()
-                    .icon(ui::icon(IconName::ArrowLeftRight))
-                    .tooltip(tr("交换两边"))
-                    .on_click(cx.listener(|this, _, _, cx| this.swap_compare(cx))),
-            )
-            .child(label(other_label))
-            .child(self.end_button(Side::Other, other, cx))
-            .child({
-                // 只看对比引入的改动：两端都是提交才有共同祖先可比
-                let both_revs = !matches!(base, End::Worktree) && !matches!(other, End::Worktree);
-                let on = self.compare.from_base && both_revs;
-                let tip: SharedString = match both_revs {
-                    true => tf!(
-                        "只看 {other} 从共同祖先以来的改动，不含 {base} 上之后的提交",
-                        other = self.end_name(other),
-                        base = self.end_name(base)
-                    )
-                    .into(),
-                    false => tr("一端是本地修改时不可用").into(),
-                };
-                Button::new("compare-from-base")
-                    .ghost()
-                    .xsmall()
-                    .flex_none()
-                    .icon(ui::icon(IconName::GitMerge))
-                    .selected(on)
-                    .disabled(!both_revs)
-                    .tooltip(tip)
-                    .on_click(cx.listener(|this, _, _, cx| {
+        // 只看对比引入的改动：两端都是提交才有共同祖先可比
+        let both_revs = !matches!(base, End::Worktree) && !matches!(other, End::Worktree);
+        let from_base = {
+            let on = self.compare.from_base && both_revs;
+            let tip: SharedString = match both_revs {
+                true => tf!(
+                    "只看 {other} 从共同祖先以来的改动，不含 {base} 上之后的提交",
+                    other = self.end_name(other),
+                    base = self.end_name(base)
+                )
+                .into(),
+                false => tr("一端是本地修改时不可用").into(),
+            };
+            ui::head_button("compare-from-base", IconName::GitMerge, on, cx)
+                .aria_label(tip.clone())
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+                .map(|el| match both_revs {
+                    true => el.on_click(cx.listener(|this, _, _, cx| {
                         this.compare.from_base = !this.compare.from_base;
                         this.load_compare(true, cx);
                         cx.notify();
-                    }))
-            })
+                    })),
+                    false => el.opacity(0.35),
+                })
+        };
+        h_flex()
+            .flex_none()
+            .h(px(40.))
+            .pl(px(20.))
+            .pr(px(12.))
+            .pb(px(4.))
+            .gap(px(6.))
+            .child(self.end_button(Side::Base, base, cx))
+            .child(diff_tools::tool(
+                "compare-swap",
+                IconName::ArrowLeftRight,
+                false,
+                tr("交换两边"),
+                cx,
+                cx.listener(|this, _, _, cx| this.swap_compare(cx)),
+            ))
+            .child(self.end_button(Side::Other, other, cx))
+            .child(from_base)
             .child(summary)
             .child(div().flex_1())
+            .children(tabs)
             // 两端的差异导出、复制成补丁。不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
             .children(
                 patch_range(base, other, self.compare.from_base).map(|source| {
                     let view = cx.entity().downgrade();
                     Button::new("compare-patch")
                         .ghost()
-                        .xsmall()
+                        .small()
                         .flex_none()
-                        .icon(ui::icon(IconName::FileDiff))
-                        .label(tr("补丁"))
-                        .dropdown_caret(true)
+                        .icon(ui::icon(IconName::Ellipsis))
+                        .accessibility_label(tr("更多"))
                         .dropdown_menu(move |menu, _, _| {
                             super::patch_io::patch_items(menu, &view, source.clone())
                         })
                 }),
             )
-            .child(
-                Button::new("compare-close")
-                    .ghost()
-                    .small()
-                    .flex_none()
-                    .icon(ui::icon(IconName::X))
-                    .label(close)
-                    .tooltip(tr("返回「所有提交」"))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_compare(cx))),
-            )
+            .child(diff_tools::tool(
+                "compare-close",
+                IconName::X,
+                false,
+                tr("关闭"),
+                cx,
+                cx.listener(|this, _, _, cx| this.close_compare(cx)),
+            ))
+            .into_any_element()
+    }
+
+    /// 「文件 N｜提交 N」。
+    fn compare_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let commits = match self.compare.counts {
+            Some((behind, ahead)) => behind + ahead,
+            None => self.compare.behind.len() + self.compare.ahead.len(),
+        };
+        let tab = |id: &'static str, which: Tab, title: &'static str, count: usize| {
+            let on = self.compare.tab == which;
+            ui::seg(id, format!("{title} {count}"), on, cx)
+                .aria_label(title)
+                .when(!on, |seg| {
+                    seg.on_click(cx.listener(move |this, _, _, cx| {
+                        this.compare.tab = which;
+                        cx.notify();
+                    }))
+                })
+        };
+        ui::segs(cx)
+            .child(tab(
+                "compare-tab-files",
+                Tab::Files,
+                tr("文件"),
+                self.compare.files.len(),
+            ))
+            .child(tab(
+                "compare-tab-commits",
+                Tab::Commits,
+                trc("分栏", "提交"),
+                commits,
+            ))
             .into_any_element()
     }
 
     /// 一端的下拉：现在是什么，点开换成别的。
     fn end_button(&self, side: Side, end: &End, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let look = Look::of(cx);
         let name = self.end_name(end);
+        let label = match side {
+            Side::Base => tr("基准"),
+            Side::Other => tr("对比"),
+        };
         let sha = match end {
             // 名字已经是哈希了
             End::Commit(_) => None,
@@ -1422,8 +1425,9 @@ impl RepoView {
             Side::Other => "compare-other",
         };
         Button::new(id)
-            .outline()
+            .secondary()
             .small()
+            .rounded(px(8.))
             .flex_shrink(1.)
             .min_w(px(END_MIN))
             .max_w(px(END_MAX))
@@ -1431,21 +1435,27 @@ impl RepoView {
                 h_flex()
                     .min_w_0()
                     .gap(px(6.))
-                    .child(ui::icon(end.icon()).flex_none().text_color(muted))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(ui::text_px(12.))
+                            .text_color(look.muted)
+                            .child(label),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(gone, |name| name.text_color(muted).line_through())
+                            .text_size(ui::text_px(13.5))
+                            .when(gone, |name| name.text_color(look.muted).line_through())
                             .child(name),
                     )
                     .children(sha.map(|sha| {
                         div()
                             .flex_none()
-                            .text_xs()
+                            .text_size(ui::text_px(12.))
                             .font_family(fr_ui::fonts::mono())
-                            .text_color(muted)
+                            .text_color(look.dim)
                             .child(short(&sha).to_string())
                     })),
             )
@@ -1506,84 +1516,27 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 左边：「文件」「提交」两栏。
+    /// 左边：有改动的文件，或者两边各自独有的提交。
     fn render_compare_left(
         &mut self,
         base: &End,
         other: &End,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, accent, fg) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.primary,
-            theme.foreground,
-        );
-        let now = self.compare.tab;
-        let commits = match self.compare.counts {
-            Some((behind, ahead)) => behind + ahead,
-            None => self.compare.behind.len() + self.compare.ahead.len(),
-        };
-        let tab = |id: &'static str, which: Tab, title: &'static str, count: usize| {
-            let on = now == which;
+        let tabs = (self.compare_main_width(cx) < TABS_ABOVE).then(|| {
             h_flex()
-                .id(id)
-                .h_full()
-                .px(px(4.))
-                .gap(px(6.))
-                .border_b_2()
-                .border_color(if on {
-                    accent
-                } else {
-                    gpui_kit::transparent_black()
-                })
-                .text_sm()
-                .when(on, |tab| tab.font_weight(FontWeight::SEMIBOLD))
-                .when(!on, |tab| {
-                    tab.text_color(muted)
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(fg))
-                })
-                .child(title)
-                .child(
-                    div()
-                        .text_size(fr_ui::ui::text_px(11.))
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(muted)
-                        .child(count.to_string()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.compare.tab = which;
-                    cx.notify();
-                }))
-        };
-        let tabs = h_flex()
-            .flex_none()
-            .h(px(32.))
-            .px(px(10.))
-            .gap(px(12.))
-            .border_b_1()
-            .border_color(border)
-            .child(tab(
-                "compare-tab-files",
-                Tab::Files,
-                tr("文件"),
-                self.compare.files.len(),
-            ))
-            .child(tab(
-                "compare-tab-commits",
-                Tab::Commits,
-                trc("分栏", "提交"),
-                commits,
-            ));
-        let body = match now {
+                .flex_none()
+                .px(px(14.))
+                .pb(px(6.))
+                .child(self.compare_tabs(cx))
+        });
+        let body = match self.compare.tab {
             Tab::Files => self.render_compare_files(base, other, cx),
             Tab::Commits => self.render_compare_commits(base, other, cx),
         };
         v_flex()
             .size_full()
-            .child(tabs)
+            .children(tabs)
             .child(body)
             .into_any_element()
     }
@@ -1595,22 +1548,19 @@ impl RepoView {
         other: &End,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
+        let look = Look::of(cx);
         let tree = self.app.read(cx).settings.file_tree;
         let (app, view) = (self.app.clone(), cx.entity().downgrade());
         let head = h_flex()
             .flex_none()
-            .px(px(8.))
-            .pt(px(8.))
-            .pb(px(4.))
+            .px(px(14.))
+            .pb(px(6.))
             .gap(px(6.))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.compare.filter)
-                        .small()
-                        .cleanable(true)
-                        .prefix(ui::icon(IconName::Search).text_color(muted)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::filter_field(&self.compare.filter, cx)),
             )
             .child(file_tree::mode_toggle(
                 "compare-list-mode",
@@ -1622,30 +1572,21 @@ impl RepoView {
                     view.update(cx, |_, cx| cx.notify()).ok();
                 },
             ));
-        let note = |text: SharedString, color: Hsla| {
-            div()
-                .p_3()
-                .text_sm()
-                .text_color(color)
-                .whitespace_normal()
-                .child(text)
-                .into_any_element()
-        };
         let rows = Rc::new(self.compare_rows(cx));
         let both_worktree = matches!((base, other), (End::Worktree, End::Worktree));
         let list: AnyElement = match &self.compare.load {
-            Load::Failed(err) => note(err.clone(), danger),
-            Load::Loading if self.compare.files.is_empty() => note(tr("正在读取…").into(), muted),
-            _ if both_worktree => note(tr("两端均为本地修改，无法比较。").into(), muted),
-            _ if self.compare.files.is_empty() => note(tr("两端没有差异。").into(), muted),
-            _ if rows.is_empty() => note(tr("没有匹配的文件").into(), muted),
+            Load::Failed(err) => note(err.clone(), look.danger),
+            Load::Loading if self.compare.files.is_empty() => note(tr("正在读取…"), look.muted),
+            _ if both_worktree => note(tr("两端均为本地修改，无法比较。"), look.muted),
+            _ if self.compare.files.is_empty() => note(tr("两端没有差异。"), look.muted),
+            _ if rows.is_empty() => note(tr("没有匹配的文件"), look.muted),
             _ => {
                 let rows = rows.clone();
                 uniform_list(
                     "compare-files",
                     rows.len(),
                     cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        this.render_compare_rows(&rows, range, tree, cx)
+                        this.render_compare_rows(&rows, range, tree, look, cx)
                     }),
                 )
                 .track_scroll(&self.compare.scroll)
@@ -1674,19 +1615,12 @@ impl RepoView {
         rows: &[Row],
         range: Range<usize>,
         tree: bool,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (muted, selected_bg, hover, info) = (
-            theme.muted_foreground,
-            theme.list_active,
-            theme.list_hover,
-            theme.info,
-        );
-        let (added_color, removed_color) = (theme.success, theme.danger);
         range
             .filter_map(|ix| {
-                let indent = |depth: usize| px(8. + depth as f32 * file_tree::INDENT);
+                let indent = |depth: usize| px(10. + depth as f32 * file_tree::INDENT);
                 match rows.get(ix)? {
                     Row::Dir {
                         path,
@@ -1696,17 +1630,9 @@ impl RepoView {
                         open,
                     } => {
                         let key = path.clone();
-                        Some(
-                            h_flex()
-                                .id(("compare-dir", ix))
-                                .h(px(ROW_HEIGHT))
-                                .w_full()
+                        Some(cell(
+                            line(("compare-dir", ix), false, look)
                                 .pl(indent(*depth))
-                                .pr(px(10.))
-                                .gap(px(5.))
-                                .text_sm()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(hover))
                                 .children(file_tree::dir_cells(
                                     ("compare-dir-name", ix),
                                     label,
@@ -1721,59 +1647,40 @@ impl RepoView {
                                         this.compare.folded.insert(key.clone());
                                     }
                                     cx.notify();
-                                }))
-                                .into_any_element(),
-                        )
+                                })),
+                        ))
                     }
                     Row::File { index, depth } => {
                         let item = self.compare.files.get(*index)?;
                         let path = item.file.path.clone();
                         let is_selected = self.compare.selected.as_deref() == Some(path.as_str());
-                        let stats: AnyElement = match (&item.origin, item.file.lines) {
-                            (Origin::Untracked, _) => div()
+                        let word = |text: &'static str| {
+                            div()
                                 .flex_none()
-                                .text_size(fr_ui::ui::text_px(11.))
-                                .text_color(muted)
-                                .child(tr("未跟踪"))
-                                .into_any_element(),
-                            (_, None) => div()
-                                .flex_none()
-                                .text_size(fr_ui::ui::text_px(11.))
-                                .text_color(muted)
-                                .child(tr("二进制"))
-                                .into_any_element(),
-                            (_, Some((added, removed))) => h_flex()
-                                .flex_none()
-                                .gap(px(4.))
-                                .text_size(fr_ui::ui::text_px(11.))
-                                .child(div().text_color(added_color).child(format!("+{added}")))
-                                .child(div().text_color(removed_color).child(format!("−{removed}")))
-                                .into_any_element(),
+                                .text_size(ui::text_px(12.))
+                                .text_color(look.muted)
+                                .child(text)
+                                .into_any_element()
+                        };
+                        let stats = match (&item.origin, item.file.lines) {
+                            (Origin::Untracked, _) => word(tr("未跟踪")),
+                            (_, None) => word(tr("二进制")),
+                            (_, Some((added, removed))) => {
+                                ui::plus_minus(added as usize, removed as usize, cx)
+                                    .into_any_element()
+                            }
                         };
                         let full = match &item.file.orig_path {
                             Some(orig) => format!("{orig} → {path}"),
                             None => path.clone(),
                         };
-                        let row = h_flex()
-                            .id(("compare-file", ix))
+                        let row = line(("compare-file", ix), is_selected, look)
                             .aria_label(path.clone())
                             .test_support()
-                            .h(px(ROW_HEIGHT))
-                            .w_full()
                             .pl(indent(*depth))
-                            .pr(px(10.))
                             // 树形里和本地修改一样：前面空出箭头那么宽，名字对着目录的名字
-                            .gap(px(if tree { 3. } else { 8. }))
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(is_selected, |row| row.bg(selected_bg))
-                            .when(!is_selected, |row| row.hover(|s| s.bg(hover)))
-                            // 右边显示的是哪个文件：左边一条色带，和本地修改里一样
-                            .border_l_2()
-                            .border_color(if is_selected {
-                                info
-                            } else {
-                                gpui_kit::transparent_black()
+                            .when(tree, |row| {
+                                row.child(div().flex_none().w(px(file_tree::FILE_LEAD)))
                             })
                             .on_click(cx.listener({
                                 let path = path.clone();
@@ -1799,10 +1706,8 @@ impl RepoView {
                         // 逐行追溯看「对比」那一端的版本；文件在对比那端被删了，看基准那端的
                         let at = self.compare_blame_at(item.file.status == 'D');
                         Some(match item.origin == Origin::Untracked {
-                            true => row.into_any_element(),
-                            false => row
-                                .context_menu(self.tracked_file_menu(path, at, cx))
-                                .into_any_element(),
+                            true => cell(row),
+                            false => cell(row.context_menu(self.tracked_file_menu(path, at, cx))),
                         })
                     }
                 }
@@ -1817,22 +1722,12 @@ impl RepoView {
         other: &End,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let look = Look::of(cx);
         if matches!(self.compare.load, Load::Loading) && self.compare.counts.is_none() {
-            return div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child(tr("正在读取…"))
-                .into_any_element();
+            return note(tr("正在读取…"), look.muted);
         }
         if let Some(err) = self.compare.commits_error.clone() {
-            return div()
-                .p_3()
-                .text_sm()
-                .text_color(cx.theme().danger)
-                .child(err)
-                .into_any_element();
+            return note(err, look.danger);
         }
         let (behind_total, ahead_total) = self
             .compare
@@ -1862,7 +1757,7 @@ impl RepoView {
                     "compare-commits",
                     count,
                     cx.processor(move |this, range: Range<usize>, _window, cx| {
-                        this.render_compare_commit_rows(&rows, range, cx)
+                        this.render_compare_commit_rows(&rows, range, look, cx)
                     }),
                 )
                 .track_scroll(&self.compare.commit_scroll)
@@ -1875,43 +1770,29 @@ impl RepoView {
         &mut self,
         rows: &[CommitRow],
         range: Range<usize>,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (muted, selected_bg, hover, accent) = (
-            theme.muted_foreground,
-            theme.list_active,
-            theme.list_hover,
-            theme.primary,
-        );
         let view = cx.entity().downgrade();
+        let word = |text: String| {
+            h_flex()
+                .size_full()
+                .px(px(12.))
+                .gap(px(8.))
+                .text_size(ui::text_px(12.5))
+                .text_color(look.muted)
+                .child(div().min_w_0().truncate().child(text))
+        };
         range
             .filter_map(|ix| {
-                let line = || h_flex().h(px(ROW_HEIGHT)).w_full().px(px(12.)).gap(px(8.));
                 Some(match rows.get(ix)? {
-                    CommitRow::Title(title, count) => line()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(ui::clipped(("compare-group", ix), title.clone()).flex_shrink(1.))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(muted)
-                                .child(count.to_string()),
-                        )
-                        .into_any_element(),
-                    CommitRow::None => line()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(tr("无"))
-                        .into_any_element(),
-                    CommitRow::More(shown) => line()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(tf!("仅列出最近 {n} 个", n = shown))
-                        .into_any_element(),
+                    CommitRow::Title(title, count) => cell(
+                        word(title.to_string()).child(div().flex_none().child(count.to_string())),
+                    ),
+                    CommitRow::None => cell(word(tr("无").into()).text_color(look.dim)),
+                    CommitRow::More(shown) => {
+                        cell(word(tf!("仅列出最近 {n} 个", n = shown)).text_color(look.dim))
+                    }
                     CommitRow::Commit(ahead, at) => {
                         let list = match ahead {
                             true => &self.compare.ahead,
@@ -1929,73 +1810,67 @@ impl RepoView {
                         .into();
                         let (click_id, menu_id, copy_id) = (id.clone(), id.clone(), id.clone());
                         let menu_view = view.clone();
-                        line()
-                            .id(("compare-commit", ix))
-                            .text_sm()
-                            .cursor_pointer()
-                            .when(is_picked, |row| row.bg(selected_bg))
-                            .when(!is_picked, |row| row.hover(|s| s.bg(hover)))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(9.))
-                                    .rounded_full()
-                                    .border_2()
-                                    .border_color(accent),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(SharedString::from(commit.subject.to_string())),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .font_family(fr_ui::fonts::mono())
-                                    .text_color(muted)
-                                    .child(short(&id).to_string()),
-                            )
-                            .tooltip(move |window, cx| ui::full_text_tip(tip.clone(), window, cx))
-                            // 单击选中，双击到提交历史里看它
-                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                this.compare.picked = Some(click_id.clone());
-                                if event.click_count() >= 2 {
-                                    this.reveal_from_compare(click_id.clone(), window, cx);
-                                }
-                                cx.notify();
-                            }))
-                            .context_menu(move |menu, _, _| {
-                                let (view, id, copy) =
-                                    (menu_view.clone(), menu_id.clone(), copy_id.clone());
-                                menu.item(PopupMenuItem::new(tr("在所有提交中显示")).on_click(
-                                    move |_, window, cx| {
-                                        let id = id.clone();
-                                        view.update(cx, |this, cx| {
-                                            this.reveal_from_compare(id, window, cx)
-                                        })
-                                        .ok();
+                        cell(
+                            line(("compare-commit", ix), is_picked, look)
+                                .pl(px(12.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(SharedString::from(commit.subject.to_string())),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(ui::text_px(12.))
+                                        .font_family(fr_ui::fonts::mono())
+                                        .text_color(look.dim)
+                                        .child(short(&id).to_string()),
+                                )
+                                .tooltip(move |window, cx| {
+                                    ui::full_text_tip(tip.clone(), window, cx)
+                                })
+                                // 单击选中，双击到提交历史里看它
+                                .on_click(cx.listener(
+                                    move |this, event: &ClickEvent, window, cx| {
+                                        this.compare.picked = Some(click_id.clone());
+                                        if event.click_count() >= 2 {
+                                            this.reveal_from_compare(click_id.clone(), window, cx);
+                                        }
+                                        cx.notify();
                                     },
                                 ))
-                                .separator()
-                                .item(
-                                    PopupMenuItem::new(tr("复制哈希")).on_click(move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            copy.clone(),
-                                        ));
-                                    }),
-                                )
-                            })
-                            .into_any_element()
+                                .context_menu(move |menu, _, _| {
+                                    let (view, id, copy) =
+                                        (menu_view.clone(), menu_id.clone(), copy_id.clone());
+                                    menu.item(PopupMenuItem::new(tr("在所有提交中显示")).on_click(
+                                        move |_, window, cx| {
+                                            let id = id.clone();
+                                            view.update(cx, |this, cx| {
+                                                this.reveal_from_compare(id, window, cx)
+                                            })
+                                            .ok();
+                                        },
+                                    ))
+                                    .separator()
+                                    .item(
+                                        PopupMenuItem::new(tr("复制哈希")).on_click(
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    copy.clone(),
+                                                ));
+                                            },
+                                        ),
+                                    )
+                                }),
+                        )
                     }
                 })
             })
             .collect()
     }
 
-    /// 右边：选中的文件的改动。
     /// 右边选中文件的改动。`split_wanted`：并排的设置开着；`split`：现在真的并排着（改动区够宽）。
     fn render_compare_diff(
         &mut self,
@@ -2021,69 +1896,38 @@ impl RepoView {
         let viewed_counts = viewed.as_ref().map(|view| view.read(cx).counts());
         let narrow_strip = (split_wanted && !split && viewed.is_none())
             .then(|| self.narrow_split_strip("compare-narrow-split", cx));
-        let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
-        let (added_color, removed_color) = (theme.success, theme.danger);
+        let look = Look::of(cx);
         let item = self.compare.selected.as_deref();
         let item = item.and_then(|path| self.compare.item(path));
-        let title: AnyElement = match item {
-            None => div().flex_1().into_any_element(),
-            Some(item) => {
-                let (dir, name) = file_tree::split_name(&item.file.path);
-                let old = item.file.orig_path.clone();
-                // 比预览时写它的；比表格的不写
-                let plain = item
-                    .file
-                    .lines
-                    .map(|(plus, minus)| (plus as usize, minus as usize));
-                let lines = viewed_counts.unwrap_or(plain);
-                let stats = lines.map(|(added, removed)| {
-                    h_flex()
-                        .flex_none()
-                        .gap(px(4.))
-                        .text_xs()
-                        .child(div().text_color(added_color).child(format!("+{added}")))
-                        .child(div().text_color(removed_color).child(format!("−{removed}")))
-                });
-                let path: AnyElement = match old {
-                    // 改名的：原来的路径和现在的写成一句，放不下时省略前面
-                    Some(old) => ui::clipped(
-                        "compare-renamed-path",
-                        format!("{old} → {}", item.file.path),
-                    )
-                    .flex_shrink(1.)
-                    .text_ellipsis_start()
-                    .text_sm()
-                    .into_any_element(),
-                    None => h_flex()
-                        .flex_shrink(1.)
-                        .min_w_0()
-                        .text_sm()
-                        .child(
-                            ui::clipped("compare-dir-path", dir.to_string())
-                                .flex_shrink(1.)
-                                .text_ellipsis_start()
-                                .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(ui::one_line(name.to_string())),
-                        )
-                        .into_any_element(),
-                };
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(8.))
-                    .child(ui::icon(IconName::File).flex_none().text_color(muted))
-                    .child(path)
-                    .children(stats)
-                    .child(div().flex_1())
-                    .into_any_element()
-            }
-        };
+        let title = item.map(|item| {
+            let path = item.file.path.clone();
+            let full = match &item.file.orig_path {
+                Some(old) => format!("{old} → {path}"),
+                None => path.clone(),
+            };
+            // 比预览时写它的；比表格的不写
+            let plain = item
+                .file
+                .lines
+                .map(|(plus, minus)| (plus as usize, minus as usize));
+            let lines = viewed_counts.unwrap_or(plain);
+            h_flex()
+                .flex_1()
+                .min_w(px(160.))
+                .gap(px(8.))
+                .child(
+                    file_tree::file_name("compare-path", &path, full, false, cx)
+                        .flex_initial()
+                        .min_w(px(40.))
+                        .text_size(ui::text_px(13.5)),
+                )
+                .children(lines.map(|(added, removed)| ui::plus_minus(added, removed, cx)))
+                .child(file_tree::kind_mark(
+                    item.file.status.to_string(),
+                    false,
+                    cx,
+                ))
+        });
         let whole_file = self.compare.whole_file;
         let ws_toggle = self.ws_toggle("compare-ignore-ws", cx);
         let search_toggle = self.search_toggle(Where::Compare, cx);
@@ -2102,62 +1946,63 @@ impl RepoView {
         let item = item.and_then(|path| self.compare.item(path));
         let (prev_state, next_state) = (self.compare.diff.clone(), self.compare.diff.clone());
         let has_diff = self.compare.diff_note.is_none() && item.is_some();
-        let bar = h_flex()
-            .h(px(32.))
-            .flex_none()
-            .pl(px(12.))
-            .pr(px(8.))
-            .gap(px(2.))
-            .border_b_1()
-            .border_color(border)
-            .child(title);
-        let bar = match &viewed {
-            Some(view) => bar.children(PreviewDiff::tools(view, cx)),
-            None => bar
-                .when(has_diff, |bar| {
-                    bar.child(
-                        Button::new("compare-prev-change")
-                            .xsmall()
-                            .ghost()
-                            .icon(ui::icon(IconName::ArrowUp))
-                            .tooltip(tr("上一处改动"))
-                            .on_click(move |_, _, cx| {
+        let tools = match &viewed {
+            Some(view) => PreviewDiff::tools(view, cx),
+            None => {
+                let steps = has_diff.then(|| {
+                    [
+                        diff_tools::tool(
+                            "compare-prev-change",
+                            IconName::ArrowUp,
+                            false,
+                            tr("上一处改动"),
+                            cx,
+                            move |_, _, cx| {
                                 prev_state.update(cx, |state, cx| state.previous_change(cx))
-                            }),
-                    )
-                    .child(
-                        Button::new("compare-next-change")
-                            .xsmall()
-                            .ghost()
-                            .icon(ui::icon(IconName::ArrowDown))
-                            .tooltip(tr("下一处改动"))
-                            .on_click(move |_, _, cx| {
+                            },
+                        ),
+                        diff_tools::tool(
+                            "compare-next-change",
+                            IconName::ArrowDown,
+                            false,
+                            tr("下一处改动"),
+                            cx,
+                            move |_, _, cx| {
                                 next_state.update(cx, |state, cx| state.next_change(cx))
-                            }),
-                    )
-                })
-                .child(search_toggle)
-                .child(ws_toggle)
-                .child(
-                    Button::new("compare-whole-file")
-                        .xsmall()
-                        .ghost()
-                        .icon(ui::icon(IconName::UnfoldVertical))
-                        .selected(whole_file)
-                        .tooltip(tr("显示整个文件"))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_compare_whole_file(cx))),
-                )
-                .child(
-                    Button::new("compare-split")
-                        .xsmall()
-                        .ghost()
-                        .icon(ui::icon(IconName::Columns2))
-                        .selected(split_wanted)
-                        .tooltip(tr("并排显示：旧版在左，新版在右"))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
-                ),
+                            },
+                        ),
+                    ]
+                });
+                let rest = [
+                    search_toggle,
+                    ws_toggle,
+                    diff_tools::tool(
+                        "compare-whole-file",
+                        IconName::UnfoldVertical,
+                        whole_file,
+                        tr("显示整个文件"),
+                        cx,
+                        cx.listener(|this, _, _, cx| this.toggle_compare_whole_file(cx)),
+                    ),
+                    diff_tools::tool(
+                        "compare-split",
+                        IconName::Columns2,
+                        split_wanted,
+                        tr("并排显示：旧版在左，新版在右"),
+                        cx,
+                        cx.listener(|this, _, _, cx| this.toggle_split(cx)),
+                    ),
+                ];
+                steps.into_iter().flatten().chain(rest).collect()
+            }
         };
-        let note = match (&self.compare.diff_note, item.is_some()) {
+        // 没选文件：没有名字，也不用工具
+        let bar = title.map(|title| {
+            pane_bar()
+                .child(title)
+                .child(h_flex().flex_none().children(tools))
+        });
+        let text = match (&self.compare.diff_note, item.is_some()) {
             (Some(note), _) => Some(note.clone()),
             (None, false) if matches!(self.compare.load, Load::Ready) => {
                 Some(match self.compare.files.is_empty() {
@@ -2170,37 +2015,21 @@ impl RepoView {
         };
         // 图片不显示「二进制文件有差异」，显示两张图（读没读到它自己会写）
         let image = self.compare.image.clone().filter(|_| item.is_some());
-        let guard = (note.is_none() && image.is_none() && viewed.is_none())
+        let guard = (text.is_none() && image.is_none() && viewed.is_none())
             .then(|| self.width_guard(super::diff_tools::DiffAt::Compare));
-        let body: AnyElement = match note {
+        let body: AnyElement = match text {
             _ if viewed.is_some() => div().size_full().children(viewed).into_any_element(),
             _ if image.is_some() => div().size_full().children(image).into_any_element(),
-            Some(note) => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .text_sm()
-                .text_color(muted)
-                .whitespace_normal()
-                .child(note)
-                .into_any_element(),
-            None => Diff::new(&self.compare.diff)
-                .line_number(true)
-                .syntax_highlight(true)
+            Some(text) => note(text, look.muted),
+            None => diff_tools::plain_diff(&self.compare.diff)
                 // 并排时两侧各占一半、长行折行
                 .soft_wrap(split)
                 .decorations(search_marks)
                 .header_visible(false)
-                .size_full()
                 .into_any_element(),
         };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(bar)
+        sheet(cx)
+            .children(bar)
             .children(sides)
             .children(search_bar)
             .children(narrow_strip)

@@ -28,7 +28,7 @@ use gpui_kit::base::actions::{
     SelectPrevColumn, SelectUp,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffMode, DiffState};
+use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{
@@ -998,29 +998,28 @@ impl PreviewDiff {
     }
 
     /// 标题栏下面那一条。
-    fn bar(&self, rule: bool, cx: &mut Context<Self>) -> Div {
+    fn bar(&self, cx: &mut Context<Self>) -> Div {
         h_flex()
             .flex_none()
             .min_h(px(40.))
             .pt(px(6.))
             .pr(px(8.))
             .pb(px(6.))
-            .pl(px(12.))
+            .pl(px(20.))
             .gap(px(8.))
             .text_size(ui::text_px(12.5))
-            .when(rule, |bar| bar.border_b_1().border_color(cx.theme().border))
             .children(self.render_sides(cx))
     }
 
     /// 只有切换的那一条；没有切换的不画。
-    fn plain_bar(&self, rule: bool, cx: &mut Context<Self>) -> Option<Div> {
-        self.both().then(|| self.bar(rule, cx))
+    fn plain_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        self.both().then(|| self.bar(cx))
     }
 
     fn render_trouble(&self, text: SharedString, cx: &mut Context<Self>) -> AnyElement {
         v_flex()
             .size_full()
-            .children(self.plain_bar(true, cx))
+            .children(self.plain_bar(cx))
             .child(
                 h_flex()
                     .py(px(14.))
@@ -1082,7 +1081,7 @@ impl PreviewDiff {
         v_flex()
             .size_full()
             .child(
-                self.bar(true, cx)
+                self.bar(cx)
                     .child(
                         ui::clipped("preview-only-said", said.clone())
                             .aria_label(said)
@@ -1124,7 +1123,7 @@ impl PreviewDiff {
         v_flex()
             .size_full()
             .child(
-                self.bar(true, cx)
+                self.bar(cx)
                     .children((!self.both()).then(|| {
                         div()
                             .flex_none()
@@ -1142,13 +1141,10 @@ impl PreviewDiff {
                     .flex_1()
                     .min_h_0()
                     .child(
-                        Diff::new(&state)
-                            .line_number(true)
-                            .syntax_highlight(true)
+                        diff_tools::plain_diff(&state)
                             .soft_wrap(split)
                             .decorations(marks)
-                            .header_visible(false)
-                            .size_full(),
+                            .header_visible(false),
                     )
                     .child(diff_tools::width_guard(&state, self.seen.clone()))
                     .child(fr_ui::zoom::wheel_zoom(self.app.clone())),
@@ -1278,7 +1274,7 @@ impl PreviewDiff {
             .size_full()
             .child(
                 // 窄得连按钮都放不下的，按钮换到下一行
-                self.bar(true, cx)
+                self.bar(cx)
                     .flex_wrap()
                     .child(kind)
                     .child(
@@ -1357,12 +1353,11 @@ impl PreviewDiff {
         }
         let (sheet, _) = self.now()?;
         let (row, place) = (sheet.rows.get(row_at)?, sheet.cols.get(col)?);
-        let theme = cx.theme();
-        let (add, del, muted, border, mono) = (
-            theme.success,
-            theme.danger,
+        let (theme, tones) = (cx.theme(), ui::tones(cx));
+        let (add, del, muted, mono) = (
+            tones.add_fg,
+            tones.del_fg,
             theme.muted_foreground,
-            theme.border,
             theme.mono_font_family.clone(),
         );
         let (old, new) = row.cells.get(col).map_or(("", ""), |cell| cell.both());
@@ -1398,10 +1393,8 @@ impl PreviewDiff {
             .test_support()
             .flex_none()
             .h(px(32.))
-            .px(px(14.))
+            .px(px(20.))
             .gap(px(10.))
-            .border_t_1()
-            .border_color(border)
             .text_size(ui::text_px(13.))
             .child(
                 div()
@@ -1439,13 +1432,13 @@ impl PreviewDiff {
     }
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let theme = cx.theme();
-        let (add, del, warn) = (theme.success, theme.danger, theme.warning);
+        let tones = ui::tones(cx);
+        let (add, del, muted) = (tones.add_fg, tones.del_fg, cx.theme().muted_foreground);
         let tabs = self.sheets().iter().zip(self.made()).map(|(sheet, made)| {
             let chip = match sheet.state {
                 Change::Added => Some((tr("新增").into(), add)),
                 Change::Removed => Some((tr("已删除").into(), del)),
-                _ if made.count > 0 => Some((made.count.to_string().into(), warn)),
+                _ if made.count > 0 => Some((made.count.to_string().into(), muted)),
                 _ => None,
             };
             SheetTab {
@@ -1478,14 +1471,14 @@ impl Focusable for PreviewDiff {
 impl Render for PreviewDiff {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.on(cx) {
-            return div().children(self.plain_bar(true, cx)).into_any_element();
+            return div().children(self.plain_bar(cx)).into_any_element();
         }
         let muted = cx.theme().muted_foreground;
         let compared = self.compared.clone();
         let body = match (&mut self.body, compared) {
             (None, _) => v_flex()
                 .size_full()
-                .children(self.plain_bar(true, cx))
+                .children(self.plain_bar(cx))
                 .child(
                     div()
                         .py(px(14.))
@@ -1506,7 +1499,7 @@ impl Render for PreviewDiff {
                 };
                 v_flex()
                     .size_full()
-                    .children(self.plain_bar(false, cx))
+                    .children(self.plain_bar(cx))
                     .child(
                         div()
                             .flex_1()
@@ -1683,40 +1676,13 @@ fn segments<const N: usize>(
     pick: impl Fn(&bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (fg, muted, line, track) = (
-        theme.foreground,
-        theme.muted_foreground,
-        theme.border,
-        theme.list_hover,
-    );
-    let lift = ui::tones(cx).lift;
     let pick = Rc::new(pick);
-    h_flex()
-        .flex_none()
-        .p(px(2.))
-        .rounded(px(8.))
-        .bg(track)
+    ui::segs(cx)
         .children(items.map(|(id, label, value)| {
             let (on, pick) = (value == now, pick.clone());
-            h_flex()
-                .id(id)
-                .test_support()
-                .h(px(24.))
-                .px(px(12.))
-                .rounded(px(6.))
-                .text_size(ui::text_px(13.))
-                .text_color(if on { fg } else { muted })
-                .when(on, |seg| {
-                    let ring = BoxShadow::new(px(0.), px(0.), line).spread_radius(px(1.));
-                    seg.bg(lift).shadow(vec![ring])
-                })
-                .when(!on, |seg| {
-                    seg.cursor_pointer()
-                        .hover(|s| s.text_color(fg))
-                        .on_click(move |_, window, cx| pick(&value, window, cx))
-                })
-                .child(label)
+            (ui::seg(id, label, on, cx).test_support()).when(!on, |seg| {
+                seg.on_click(move |_, window, cx| pick(&value, window, cx))
+            })
         }))
         .into_any_element()
 }

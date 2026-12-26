@@ -12,11 +12,9 @@ use fr_core::write::{self, Write, WriteAsk};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -288,8 +286,7 @@ impl RepoView {
         if picked.len() < 2 {
             return None;
         }
-        let theme = cx.theme();
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.muted);
+        let look = super::history::Look::of(cx);
         let count = picked.len();
         let busy = self.op.is_some();
         let squash = self.squash_check(&picked);
@@ -300,15 +297,15 @@ impl RepoView {
             .take(12)
             .map(|p| {
                 h_flex()
-                    .h(px(22.))
-                    .gap_2()
-                    .text_sm()
+                    .h(px(28.))
+                    .gap(px(12.))
+                    .text_size(ui::text_px(13.))
                     .child(
                         div()
                             .flex_none()
                             .font_family(fr_ui::fonts::mono())
-                            .text_xs()
-                            .text_color(muted)
+                            .text_size(ui::text_px(12.))
+                            .text_color(look.dim)
                             .child(p.id[..p.id.len().min(8)].to_string()),
                     )
                     .child(div().min_w_0().truncate().child(p.subject.clone()))
@@ -320,50 +317,45 @@ impl RepoView {
             Ok(_) => tr("其余提交将并入最早的提交，可在「整理提交」中调整").into(),
             Err(reason) => (*reason).into(),
         };
+        let button =
+            |id: &'static str, label: String| ui::note_button(Button::new(id).secondary(), label);
         Some(
             v_flex()
                 .size_full()
-                .p_3()
-                .gap_3()
-                .border_t_1()
-                .border_color(border)
+                .px(px(22.))
+                .pt(px(16.))
+                .gap(px(10.))
                 .child(
-                    h_flex()
-                        .gap_2()
-                        .child(ui::icon(IconName::ListChecks).text_color(muted))
+                    v_flex()
+                        .gap(px(4.))
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(ui::text_px(16.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(tf!("已选 {count} 个提交", count)),
                         )
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(muted)
+                                .text_size(ui::text_px(12.5))
+                                .text_color(look.muted)
                                 .child(tr("Ctrl+点击增减，Shift+点击连选，Esc 取消多选")),
                         ),
                 )
                 .child(
                     h_flex()
                         .flex_wrap()
-                        .gap_2()
+                        .gap(px(6.))
                         .when_some(pair, |row, (a, b)| {
                             row.child(
-                                Button::new("multi-compare")
-                                    .small()
-                                    .primary()
-                                    .icon(ui::icon(IconName::GitCompare))
-                                    .label(tr("比较这两个提交"))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                button("multi-compare", tr("比较这两个提交").into()).on_click(
+                                    cx.listener(move |this, _, window, cx| {
                                         this.compare_commits(a.clone(), b.clone(), window, cx)
-                                    })),
+                                    }),
+                                ),
                             )
                         })
                         .child(
-                            Button::new("multi-pick")
-                                .small()
-                                .label(tf!("挑拣到当前分支（{count}）", count))
+                            button("multi-pick", tr("挑拣到当前分支").into())
                                 .tooltip(tr("按从旧到新的顺序"))
                                 .disabled(busy || detached)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -371,9 +363,7 @@ impl RepoView {
                                 })),
                         )
                         .child(
-                            Button::new("multi-revert")
-                                .small()
-                                .label(tr("还原…"))
+                            button("multi-revert", tr("还原…").into())
                                 .tooltip(tr("从新到旧，各创建一个还原提交"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -382,9 +372,7 @@ impl RepoView {
                         )
                         .child(
                             div().id("multi-squash-wrap").child(
-                                Button::new("multi-squash")
-                                    .small()
-                                    .label(tr("压缩为一个…"))
+                                button("multi-squash", tr("压缩为一个…").into())
                                     .tooltip(squash_tip)
                                     .disabled(busy || squash.is_err())
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -393,24 +381,12 @@ impl RepoView {
                             ),
                         )
                         .child(
-                            Button::new("multi-copy")
+                            Button::new("multi-more")
                                 .small()
                                 .ghost()
-                                .icon(ui::icon(IconName::Copy))
-                                .label(tr("复制哈希"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.copy_picked_hashes(cx)),
-                                ),
-                        )
-                        .child(
-                            Button::new("multi-export")
-                                .small()
-                                .ghost()
-                                .icon(ui::icon(IconName::FileDown))
-                                .label(tr("导出为补丁…"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.export_picked_patches(window, cx)
-                                })),
+                                .icon(ui::icon(IconName::Ellipsis))
+                                .accessibility_label(tr("更多"))
+                                .dropdown_menu(self.multi_commit_menu(cx)),
                         ),
                 )
                 .child(
@@ -419,15 +395,13 @@ impl RepoView {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .p_2()
-                        .rounded(px(ui::RADIUS))
-                        .bg(panel.opacity(0.4))
+                        .pb(px(12.))
                         .children(rows)
                         .when(more > 0, |list| {
                             list.child(
                                 div()
-                                    .text_xs()
-                                    .text_color(muted)
+                                    .text_size(ui::text_px(12.5))
+                                    .text_color(look.muted)
                                     .child(tf!("另有 {more} 个", more)),
                             )
                         }),

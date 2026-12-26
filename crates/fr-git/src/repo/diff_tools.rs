@@ -15,7 +15,7 @@ use fr_core::{patch, tf};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::diff::{DiffFile, DiffState};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -102,6 +102,16 @@ fn hidden_lines(plain: &[u8], ignored: &[u8]) -> (usize, usize) {
         all_added.saturating_sub(added),
         all_removed.saturating_sub(removed),
     )
+}
+
+/// 组件库的改动视图，放在圆角的面上：自己不要底色、边框。
+pub(super) fn plain_diff(state: &Entity<DiffState>) -> Diff {
+    Diff::new(state)
+        .line_number(true)
+        .syntax_highlight(true)
+        .bg(transparent_black())
+        .border_0()
+        .size_full()
 }
 
 /// 改动上面的一行说明：一个图标一句话。
@@ -210,10 +220,20 @@ impl RepoView {
         self.split_forced || width >= super::layout::SPLIT_MIN
     }
 
-    /// 提交详情、比较页右边的改动区多宽（左边是侧栏和文件清单）。
+    /// 比较页右边的改动区多宽（左边是侧栏和文件清单）。
     pub(super) fn details_diff_width(&self, cx: &App) -> f32 {
         let sizes = self.sizes(cx);
-        f32::from(self.viewport.width) - sizes.sidebar - sizes.details_width
+        f32::from(self.viewport.width) - sizes.sidebar - sizes.details_width - super::SHEET_GAP
+    }
+
+    /// 提交详情多宽：列表右边的，上下排时是整个右边。
+    pub(super) fn commit_pane_width(&self, cx: &App) -> f32 {
+        let sizes = self.sizes(cx);
+        let main = f32::from(self.viewport.width) - sizes.sidebar;
+        match super::layout::log_stacks(main) {
+            true => main - super::SHEET_GAP * 2.,
+            false => main - sizes.log_list - super::SHEET_GAP,
+        }
     }
 
     pub(super) fn width_guard(&self, at: DiffAt) -> AnyElement {

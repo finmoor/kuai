@@ -1,8 +1,8 @@
 //! 找回提交（原型见 `docs/design/reliability/` 的方向 A）：侧栏「工作树」下面
 //! 一项，右边按时间列出 HEAD 和各本地分支移动过的每一步（reflog）：提交、修改提交、重置、变基、
-//! 切换、拉取，和在 Kuai 里删掉的分支。不在任何分支上的标出来；选中一条，上面一条横幅说清它是
-//! 怎么来的，「从这里新建分支…」把它留住（不动当前分支），下面是那个提交的详情和改动（和提交历史
-//! 共用一块，见 [`super::history`]）。
+//! 切换、拉取，和在 Kuai 里删掉的分支。不在任何分支上的标出来；选中一条，右边上面说清它是怎么来的，
+//! 「从这里新建分支…」把它留住（不动当前分支），接着是那个提交的详情和改动（和提交历史共用一块，见
+//! [`super::history`]）。
 //!
 //! - 数据：`git log -g HEAD --branches`。HEAD 和某个分支上同一时刻、同一提交、同一句话的两条合成
 //!   一条：分支那条说明动的是哪个分支、动之前在哪。变基中间的每一步（start、pick）在分支上的不列。
@@ -21,40 +21,27 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::history::{Look, line, note, slot, time_cell};
 use super::sidebar::SideItem;
 use super::{Mode, RepoView};
 use fr_core::recover::{
     MARK, Op, Source, Step, deleted_step, merge, short, shown, source, to_loose_steps,
 };
 
-/// 这一步用什么颜色。
-fn op_color(op: Op, cx: &App) -> Hsla {
-    let theme = cx.theme();
-    match op {
-        Op::Commit | Op::NewBranch => theme.success,
-        Op::Amend | Op::Rebase | Op::CherryPick | Op::Revert | Op::Loose | Op::Stash => {
-            theme.warning
-        }
-        Op::Reset | Op::Deleted => theme.danger,
-        Op::Merge | Op::Pull | Op::Fetch => theme.blue,
-        Op::Checkout | Op::Rename | Op::Other => theme.muted_foreground,
-    }
-}
-
 /// 最多读多少条 reflog（git 默认留 90 天，一般远到不了）
 const MAX_ENTRIES: usize = 2000;
-const ROW_HEIGHT: f32 = 28.;
-const TIME_WIDTH: f32 = 92.;
-const OP_WIDTH: f32 = 80.;
-const FROM_WIDTH: f32 = 52.;
-const SHA_WIDTH: f32 = 70.;
+/// 「操作」那一格
+const OP_WIDTH: f32 = 64.;
+/// 「来自」那一格
+const FROM_WIDTH: f32 = 36.;
+const SHA_WIDTH: f32 = 62.;
 /// 读的状态。
 enum Load {
     Idle,
@@ -472,278 +459,178 @@ impl RepoView {
         });
     }
 
-    /// 「找回提交」这一页的上半部分（下半部分的详情和改动是提交历史的，见 `render_history`）。
-    pub(super) fn render_recover(&mut self, collapsed: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
-        let off_count = self.recover.off_count();
+    /// 「找回提交」列表上面那一行：看哪些、找零散的、搜索、收起详情。
+    pub(super) fn render_recover_bar(
+        &mut self,
+        stacked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let look = Look::of(cx);
         let only_off = self.recover.only_off;
-        let toolbar = h_flex()
+        let bare = f32::from(self.viewport.width) - self.sizes(cx).sidebar < 700.;
+        let pick = |only: bool| {
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.recover.only_off = only;
+                this.refilter_recover(cx);
+            })
+        };
+        let (all, off) = (pick(false), pick(true));
+        let segs = ui::segs(cx)
+            .child(
+                ui::seg("recover-all", tr("全部"), !only_off, cx)
+                    .when(only_off, |seg| seg.on_click(all)),
+            )
+            .child(
+                ui::seg(
+                    "recover-off",
+                    tf!("不在分支上的 {n}", n = self.recover.off_count()),
+                    only_off,
+                    cx,
+                )
+                .when(!only_off, |seg| seg.on_click(off)),
+            );
+        let find = matches!(self.recover.loose, Load::Idle | Load::Failed(_)).then(|| {
+            let tip = tr("查找无引用的提交，大型仓库耗时较长");
+            let run = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| this.find_loose(cx));
+            match bare {
+                true => super::diff_tools::tool(
+                    "recover-find-loose",
+                    IconName::FileSearch,
+                    false,
+                    tr("查找零散的提交"),
+                    cx,
+                    run,
+                ),
+                false => ui::note_button(
+                    Button::new("recover-find-loose").ghost(),
+                    tr("查找零散的提交"),
+                )
+                .tooltip(tip)
+                .on_click(run)
+                .into_any_element(),
+            }
+        });
+        let said: Option<(SharedString, Hsla)> = match &self.recover.loose {
+            Load::Loading => Some((tr("正在查找零散的提交…").into(), look.muted)),
+            Load::Ready(steps) if steps.is_empty() => {
+                Some((tr("没有零散的提交").into(), look.muted))
+            }
+            Load::Failed(err) => Some((err.clone(), look.danger)),
+            _ => None,
+        };
+        let said = said.map(|(text, color)| {
+            ui::clipped("recover-loose-note", text)
+                .flex_shrink(1.)
+                .text_size(ui::text_px(12.5))
+                .text_color(color)
+        });
+        h_flex()
             .h(px(40.))
             .flex_none()
-            .px(px(12.))
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
+            .pl(px(20.))
+            .pr(px(12.))
+            .pb(px(4.))
+            .gap(px(8.))
+            .child(segs)
+            .children(said)
+            .children(find)
+            .child(div().flex_1())
             .child(
                 div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("找回提交")),
+                    .w(px(220.))
+                    .flex_shrink(1.)
+                    .min_w(px(110.))
+                    .child(ui::search_field(&self.recover.search, cx)),
             )
-            .child(
-                ui::clipped(
-                    "recover-intro",
-                    tr("HEAD 和分支的变动记录（reflog），含终端操作"),
-                )
-                .flex_1()
-                .text_xs()
-                .text_color(muted),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(2.))
-                    .child(
-                        Button::new("recover-all")
-                            .xsmall()
-                            .ghost()
-                            .selected(!only_off)
-                            .label(tr("全部"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.recover.only_off = false;
-                                this.refilter_recover(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("recover-off")
-                            .xsmall()
-                            .ghost()
-                            .selected(only_off)
-                            .label(tf!("不在分支上的 {n}", n = off_count))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.recover.only_off = true;
-                                this.refilter_recover(cx);
-                            })),
-                    ),
-            )
-            .child(
-                div().w(px(240.)).flex_shrink(1.).min_w(px(120.)).child(
-                    Input::new(&self.recover.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(ui::icon(IconName::Search).text_color(muted)),
-                ),
-            );
-        let header = h_flex()
-            .h(px(24.))
-            .flex_none()
-            .px(px(12.))
-            .gap_2()
-            .border_b_1()
-            .border_color(border)
-            .text_size(fr_ui::ui::text_px(11.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(muted)
-            .child(div().w(px(TIME_WIDTH)).flex_none().child(tr("时间")))
-            .child(div().w(px(OP_WIDTH)).flex_none().child(tr("操作")))
-            .child(div().flex_1().child(tr("内容")))
-            .child(div().w(px(FROM_WIDTH)).flex_none().child(tr("来自")))
-            .child(div().w(px(SHA_WIDTH)).flex_none().child(tr("提交")));
-        let empty = |text: SharedString, color: Hsla| {
-            div()
-                .flex_1()
-                .p_4()
-                .text_sm()
-                .text_color(color)
-                .child(text)
-                .into_any_element()
-        };
+            .child(self.pane_toggle("recover-toggle-details", stacked, cx))
+            .into_any_element()
+    }
+
+    pub(super) fn render_recover_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
         let list = match &self.recover.load {
-            Load::Idle | Load::Loading => empty(tr("正在读取记录…").into(), muted),
-            Load::Failed(err) => empty(err.clone(), danger),
+            Load::Idle | Load::Loading => note(tr("正在读取记录…"), look.muted),
+            Load::Failed(err) => note(err.clone(), look.danger),
             Load::Ready(_) if self.recover.lines.is_empty() => {
-                let text = match self.recover.needle.is_empty() && !only_off {
-                    true => tr("暂无记录"),
-                    false => tr("没有匹配的记录"),
-                };
-                empty(text.into(), muted)
+                let all = self.recover.needle.is_empty() && !self.recover.only_off;
+                note(
+                    if all {
+                        tr("暂无记录")
+                    } else {
+                        tr("没有匹配的记录")
+                    },
+                    look.muted,
+                )
             }
             Load::Ready(_) => uniform_list(
                 "recover-steps",
                 self.recover.lines.len(),
-                cx.processor(|this, range: Range<usize>, _window, cx| {
-                    this.render_recover_rows(range, cx)
+                cx.processor(move |this, range: Range<usize>, _window, cx| {
+                    this.render_recover_rows(range, look, cx)
                 }),
             )
             .track_scroll(&self.recover.scroll)
             .size_full()
             .into_any_element(),
         };
-        let banner = self.render_recover_banner(cx);
-        let steps = self.recover.steps().len();
-        let status: SharedString = match &self.recover.load {
-            Load::Ready(_) => tf!(
-                "{n} 条记录 · {off} 条不在分支上",
-                n = steps + self.recover.loose_steps().len(),
-                off = off_count
-            )
-            .into(),
-            _ => "".into(),
-        };
-        let loose_button = match &self.recover.loose {
-            Load::Idle | Load::Failed(_) => Some(
-                Button::new("recover-find-loose")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(IconName::Search))
-                    .label(tr("查找零散的提交"))
-                    .tooltip(tr("查找无引用的提交，大型仓库耗时较长"))
-                    .on_click(cx.listener(|this, _, _, cx| this.find_loose(cx))),
-            ),
-            _ => None,
-        };
-        let loose_note: Option<(SharedString, Hsla)> = match &self.recover.loose {
-            Load::Loading => Some((tr("正在查找零散的提交…").into(), muted)),
-            Load::Ready(steps) if steps.is_empty() => Some((tr("没有零散的提交").into(), muted)),
-            Load::Failed(err) => Some((err.clone(), danger)),
-            _ => None,
-        };
-        let status_bar = h_flex()
-            .h(px(26.))
-            .flex_none()
-            .px_3()
-            .gap_2()
-            .border_t_1()
-            .border_color(border)
-            .text_xs()
-            .text_color(muted)
-            .child(ui::clipped("recover-status", status).flex_1())
-            .children(loose_note.map(|(text, color)| {
-                ui::clipped("recover-loose-note", text)
-                    .flex_shrink(1.)
-                    .text_color(color)
-            }))
-            .children(loose_button)
-            .child(
-                Button::new("recover-toggle-details")
-                    .xsmall()
-                    .ghost()
-                    .icon(ui::icon(if collapsed {
-                        IconName::PanelBottomOpen
-                    } else {
-                        IconName::PanelBottomClose
-                    }))
-                    .label(if collapsed {
-                        tr("展开详情")
-                    } else {
-                        tr("收起详情")
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_history_details(cx))),
-            );
-        v_flex()
-            .flex_1()
-            .min_h_0()
-            .child(toolbar)
-            .child(header)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h(px(78.))
-                    .overflow_hidden()
-                    .track_focus(&self.recover.focus)
-                    .on_key_down(cx.listener(Self::recover_key))
-                    .child(list),
-            )
-            .children(banner)
-            .child(status_bar)
+        div()
+            .size_full()
+            .track_focus(&self.recover.focus)
+            .on_key_down(cx.listener(Self::recover_key))
+            .child(list)
             .into_any_element()
     }
 
     fn render_recover_rows(
         &mut self,
         range: Range<usize>,
+        look: Look,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let theme = cx.theme();
-        let (muted, fg, selected_bg, hover, warning, border) = (
-            theme.muted_foreground,
-            theme.foreground,
-            theme.list_active,
-            theme.list_hover,
-            theme.warning,
-            theme.border,
-        );
         let now = chrono::Utc::now().timestamp();
+        let alone = self.history.list_alone();
+        let small = |width: f32| {
+            div()
+                .w(px(width))
+                .flex_none()
+                .whitespace_nowrap()
+                .text_size(ui::text_px(12.5))
+                .text_color(look.muted)
+        };
         range
             .filter_map(|ix| {
-                let line = *self.recover.lines.get(ix)?;
-                if line == Line::LooseHeader {
-                    return Some(
+                let at = *self.recover.lines.get(ix)?;
+                if at == Line::LooseHeader {
+                    return Some(slot(
                         h_flex()
                             .id(("recover-line", ix))
-                            .w_full()
-                            .h(px(ROW_HEIGHT))
+                            .size_full()
                             .px(px(12.))
-                            .gap_2()
-                            .border_t_1()
-                            .border_color(border)
-                            .text_xs()
-                            .text_color(muted)
+                            .gap(px(10.))
+                            .text_size(ui::text_px(12.5))
+                            .text_color(look.muted)
+                            .child(div().flex_none().child(tr("零散的提交")))
                             .child(
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tr("零散的提交")),
-                            )
-                            .child(ui::clipped(
-                                ("recover-loose-intro", ix),
-                                tr("无引用，Git 约两周后将清理"),
-                            ))
-                            .into_any_element(),
-                    );
+                                ui::clipped(
+                                    ("recover-loose-intro", ix),
+                                    tr("无引用，Git 约两周后将清理"),
+                                )
+                                .text_color(look.dim),
+                            ),
+                    ));
                 }
-                let step = self.recover.step(line)?;
-                let color = op_color(step.op, cx);
+                let step = self.recover.step(at)?;
                 let (text, bold) = step.content();
-                let content = h_flex().flex_1().min_w_0().gap_2().child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .truncate()
-                        .text_color(fg)
-                        .child(rich(&text, bold.as_deref())),
-                );
-                let content = content.when(step.off && !step.gone, |content| {
-                    content.child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_dashed()
-                            .border_color(warning.opacity(0.8))
-                            .text_xs()
-                            .text_color(warning)
-                            .child(tr("不在任何分支上")),
-                    )
-                });
-                let content = content.when(step.gone, |content| {
-                    content.child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("已被清理")),
-                    )
-                });
+                let state = match (step.gone, step.off) {
+                    (true, _) => Some(tr("已被清理")),
+                    (false, true) => Some(tr("不在任何分支上")),
+                    (false, false) => None,
+                };
                 let from = match step.from {
                     Source::Kuai => "Kuai",
                     Source::Terminal => tr("终端"),
                     Source::Unknown => "",
                 };
-                let is_selected = self.recover.selected == Some(line);
                 let menu = (!step.gone).then(|| {
                     self.object_menu(
                         step.target().to_string(),
@@ -751,143 +638,107 @@ impl RepoView {
                         cx,
                     )
                 });
-                let row = h_flex()
-                    .id(("recover-line", ix))
-                    .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .px(px(12.))
-                    .gap_2()
-                    .text_sm()
-                    .when(is_selected, |row| row.bg(selected_bg))
-                    .when(!is_selected, |row| row.hover(|style| style.bg(hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_recover(line, cx)))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, _, _, cx| this.select_recover(line, cx)),
-                    )
-                    .child(
-                        div()
-                            .w(px(TIME_WIDTH))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(when(step.at, now)),
-                    )
-                    .child(
-                        div().w(px(OP_WIDTH)).flex_none().child(
-                            div()
-                                .w(px(OP_WIDTH - 8.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(color.opacity(0.16))
-                                .text_xs()
-                                .text_center()
-                                .text_color(color)
-                                .truncate()
-                                .child(step.op.label()),
-                        ),
-                    )
-                    .child(content)
-                    .child(
-                        div()
-                            .w(px(FROM_WIDTH))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(from),
-                    )
-                    .child(
-                        div()
-                            .w(px(SHA_WIDTH))
-                            .flex_none()
-                            .text_xs()
+                let row = line(
+                    ("recover-line", ix),
+                    self.recover.selected == Some(at),
+                    look,
+                )
+                .pl(px(12.))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_recover(at, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, _, _, cx| this.select_recover(at, cx)),
+                )
+                .child(time_cell(("recover-time", ix), step.at, now, look).text_left())
+                .child(small(OP_WIDTH).truncate().child(step.op.label()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(rich(&text, bold.as_deref())),
+                )
+                .children(state.map(|state| {
+                    div()
+                        .flex_none()
+                        .text_size(ui::text_px(12.5))
+                        .text_color(look.muted)
+                        .child(state)
+                }))
+                .when(alone, |row| {
+                    row.child(small(FROM_WIDTH).child(from)).child(
+                        small(SHA_WIDTH)
                             .font_family(fr_ui::fonts::mono())
-                            .text_color(muted)
+                            .text_size(ui::text_px(12.))
+                            .text_color(look.dim)
                             .child(short(&step.id).to_string()),
-                    );
-                Some(match menu {
+                    )
+                });
+                Some(slot(match menu {
                     Some(menu) => row.context_menu(menu).into_any_element(),
                     None => row.into_any_element(),
-                })
+                }))
             })
             .collect()
     }
 
-    /// 选中一条时列表下面的横幅：说清它是怎么来的，和「从这里新建分支…」「⋯」。
-    fn render_recover_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 选中的那条指着的提交已经被清理了：没有详情可看。
+    pub(super) fn recover_gone(&self) -> bool {
+        (self.recover.selected)
+            .and_then(|line| self.recover.step(line))
+            .is_some_and(|step| step.gone)
+    }
+
+    /// 选中一条时右边最上面的一段：说清它是怎么来的，和「从这里新建分支…」「⋯」。
+    pub(super) fn render_recover_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let line = self.recover.selected?;
         let step = self.recover.step(line)?.clone();
-        let theme = cx.theme();
-        let (warning, secondary, fg, muted, border) = (
-            theme.warning,
-            theme.secondary,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.border,
-        );
+        let muted = cx.theme().muted_foreground;
         let off = step.off && !step.gone;
         let now = chrono::Utc::now().timestamp();
-        let label = step.action_label();
         let menu = self.object_menu(
             step.target().to_string(),
             step.target_subject().to_string(),
             cx,
         );
         Some(
-            h_flex()
+            v_flex()
                 .flex_none()
-                .px(px(12.))
-                .py(px(8.))
-                .gap_3()
-                .border_t_1()
-                .border_color(if off { warning.opacity(0.5) } else { border })
-                .bg(if off {
-                    warning.opacity(0.12)
-                } else {
-                    secondary
-                })
-                .child(
-                    ui::icon(if off {
-                        IconName::TriangleAlert
-                    } else {
-                        IconName::Info
-                    })
-                    .flex_none()
-                    .text_color(if off { warning } else { muted }),
-                )
+                .px(px(22.))
+                .pt(px(16.))
+                .gap(px(10.))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_sm()
-                        .text_color(fg)
+                        .text_size(ui::text_px(13.))
+                        .line_height(px(20.))
+                        .text_color(muted)
                         .whitespace_normal()
                         .child(step.explain(&when(step.at, now))),
                 )
                 .when(!step.gone, |banner| {
-                    banner
-                        .child(
-                            Button::new("recover-branch")
-                                .small()
-                                .with_variant(if off {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Default
-                                })
-                                .icon(ui::icon(IconName::GitBranchPlus))
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                    let branch = Button::new("recover-branch");
+                    let branch = if off {
+                        branch.primary()
+                    } else {
+                        branch.secondary()
+                    };
+                    banner.child(
+                        h_flex()
+                            .gap(px(6.))
+                            .child(ui::note_button(branch, step.action_label()).on_click(
+                                cx.listener(move |this, _, window, cx| {
                                     this.recover_branch(line, window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("recover-more")
-                                .small()
-                                .ghost()
-                                .icon(ui::icon(IconName::Ellipsis))
-                                .tooltip(tr("更多"))
-                                .dropdown_menu(menu),
-                        )
+                                }),
+                            ))
+                            .child(
+                                Button::new("recover-more")
+                                    .small()
+                                    .ghost()
+                                    .icon(ui::icon(IconName::Ellipsis))
+                                    .accessibility_label(tr("更多"))
+                                    .dropdown_menu(menu),
+                            ),
+                    )
                 })
                 .into_any_element(),
         )
@@ -895,7 +746,7 @@ impl RepoView {
 }
 
 /// 时间一栏：今天、昨天写几点，今年写月日，更早的写年月日。
-fn when(at: i64, now: i64) -> String {
+pub(super) fn when(at: i64, now: i64) -> String {
     use chrono::{Datelike as _, Local, TimeZone as _};
     let (Some(time), Some(today)) = (
         Local.timestamp_opt(at, 0).single(),

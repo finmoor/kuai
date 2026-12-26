@@ -1366,7 +1366,7 @@ impl RepoView {
         );
     }
 
-    fn cherry_pick(
+    pub(super) fn cherry_pick(
         &mut self,
         id: String,
         is_merge: bool,
@@ -1386,7 +1386,7 @@ impl RepoView {
         });
     }
 
-    fn revert_commit(
+    pub(super) fn revert_commit(
         &mut self,
         id: String,
         is_merge: bool,

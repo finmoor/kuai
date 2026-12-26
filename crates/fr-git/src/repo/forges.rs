@@ -129,7 +129,7 @@ pub(super) fn check_icon(kind: CheckKind, size: f32, cx: &App) -> Option<AnyElem
     let theme = cx.theme();
     let (icon, color) = match kind {
         CheckKind::None => return None,
-        CheckKind::Pass => (IconName::CircleCheck, theme.success),
+        CheckKind::Pass => (IconName::CircleCheck, theme.muted_foreground),
         CheckKind::Fail => (IconName::CircleX, theme.danger),
         CheckKind::Skipped => (IconName::CircleMinus, ui::tones(cx).dim),
         CheckKind::Running => {
@@ -141,14 +141,13 @@ pub(super) fn check_icon(kind: CheckKind, size: f32, cx: &App) -> Option<AnyElem
 }
 
 pub(super) fn request_icon(kind: RequestKind, size: f32, cx: &App) -> Icon {
-    let theme = cx.theme();
-    let (icon, color) = match kind {
-        RequestKind::Open => (IconName::GitPullRequest, theme.green),
-        RequestKind::Draft => (IconName::GitPullRequest, theme.muted_foreground),
-        RequestKind::Merged => (IconName::GitMerge, theme.magenta),
-        RequestKind::Closed => (IconName::GitPullRequestClosed, theme.danger),
+    let icon = match kind {
+        RequestKind::Open => IconName::GitPullRequest,
+        RequestKind::Draft => IconName::GitPullRequestDraft,
+        RequestKind::Merged => IconName::GitMerge,
+        RequestKind::Closed => IconName::GitPullRequestClosed,
     };
-    Icon::new(icon).size(px(size)).flex_none().text_color(color)
+    (Icon::new(icon).size(px(size)).flex_none()).text_color(cx.theme().muted_foreground)
 }
 
 /// 评审那几个字。
@@ -159,7 +158,6 @@ pub(super) fn review(text: &str, tone: &str, cx: &App) -> Div {
         .whitespace_nowrap()
         .text_size(ui::text_px(12.5))
         .text_color(match tone {
-            "ok" => theme.success,
             "warn" => theme.warning,
             _ => theme.muted_foreground,
         })
@@ -174,7 +172,7 @@ pub(super) fn is_open(line: &RequestLine) -> bool {
 /// 提交行上的小牌占多宽：引用的牌子让出来。
 pub(super) fn commit_mark_width(mark: &ForgeMark) -> f32 {
     match &mark.request {
-        Some(request) => 44. + request.id.chars().count() as f32 * 7.,
+        Some(request) => 48. + request.id.chars().count() as f32 * 7.,
         None => 26.,
     }
 }
@@ -431,13 +429,11 @@ impl RepoView {
         let (fg, muted) = (cx.theme().foreground, cx.theme().muted_foreground);
         let chip = chip
             .h(px(18.))
-            .px(px(5.))
+            .px(px(7.))
             .gap(px(4.))
-            .rounded(px(4.))
-            .border_1()
-            .border_color(muted.opacity(0.45))
-            .bg(muted.opacity(0.12))
-            .text_size(px(11.))
+            .rounded(px(5.))
+            .bg(fg.opacity(0.09))
+            .text_size(ui::text_px(11.5))
             .text_color(if on { fg } else { muted })
             .hover(|s| s.text_color(fg))
             .child(request_icon(request.kind, 11., cx))

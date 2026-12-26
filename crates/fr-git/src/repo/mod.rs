@@ -1445,24 +1445,6 @@ pub enum GitShortcut {
     Branch,
 }
 
-thread_local! {
-    /// 窗口窄于 [`COMPACT_TOOLBAR_BELOW`]：工具栏只留图标。主窗口每次画之前记下
-    static COMPACT_TOOLBAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// 窗口窄于这么多时工具栏只留图标，名字写在悬停提示里
-const COMPACT_TOOLBAR_BELOW: f32 = 1000.;
-
-/// 工具栏现在是不是只留图标。
-pub(crate) fn compact_toolbar() -> bool {
-    COMPACT_TOOLBAR.with(|compact| compact.get())
-}
-
-/// 按窗口的宽度记下工具栏要不要只留图标（画之前调）。
-pub(crate) fn note_window_width(width: f32) {
-    COMPACT_TOOLBAR.with(|compact| compact.set(width < COMPACT_TOOLBAR_BELOW));
-}
-
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 进到了子仓库、别的工作树里：整个页面是它的
@@ -1471,12 +1453,9 @@ impl Render for RepoView {
         }
         self.tick_bench(window, cx);
         self.viewport = window.viewport_size();
-        note_window_width(f32::from(self.viewport.width));
         self.forget_narrow_open(cx);
         self.drop_stale_curate();
         self.sync_split(window, cx);
-        let sizes = self.sizes(cx);
-        self.history.set_layout(self.content_viewport(), sizes);
         self.focus_blame_if_new(window, cx);
         self.sync_files(window, cx);
         self.sync_commit_placeholder(window, cx);

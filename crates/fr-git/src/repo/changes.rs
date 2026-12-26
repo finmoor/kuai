@@ -25,7 +25,7 @@ use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState};
+use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
@@ -3491,13 +3491,10 @@ impl RepoView {
             None if image.is_some() => div().size_full().children(image).into_any_element(),
             // 并排：组件库的改动视图，文件名那一条我们自己已经有了。两侧各占一半，长行在本侧折行
             // （不折的话两侧各按最长一行的宽度排，行一长画面里只剩左边那一侧）
-            None if split => Diff::new(&split_state)
-                .line_number(true)
-                .syntax_highlight(true)
+            None if split => diff_tools::plain_diff(&split_state)
                 .soft_wrap(true)
                 .decorations(search_marks)
                 .header_visible(false)
-                .size_full()
                 .into_any_element(),
             None => uniform_list(
                 "stage-diff",

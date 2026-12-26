@@ -39,13 +39,11 @@ pub(super) fn sheet_tabs<V: 'static>(
         return None;
     }
     let theme = cx.theme();
-    let (border, side, bg, fg, muted, accent) = (
-        theme.border,
-        theme.sidebar,
-        theme.background,
+    let (fg, muted, active, hover) = (
         theme.foreground,
         theme.muted_foreground,
-        theme.primary,
+        theme.list_active,
+        theme.list_hover,
     );
     let tabs = tabs.into_iter().enumerate().map(|(ix, tab)| {
         let (on, pick) = (ix == at, pick.clone());
@@ -53,16 +51,15 @@ pub(super) fn sheet_tabs<V: 'static>(
             .id(("sheet-tab", ix))
             .test_support()
             .flex_none()
-            .h_full()
+            .h(px(26.))
             .max_w(px(240.))
-            .px(px(14.))
-            .border_t_2()
-            .border_color(if on { accent } else { transparent_black() })
+            .px(px(12.))
+            .rounded(px(8.))
             .text_color(if on { fg } else { muted })
-            .when(on, |tab| tab.bg(bg))
+            .when(on, |tab| tab.bg(active))
             .when(!on, |tab| {
                 tab.cursor_pointer()
-                    .hover(|s| s.text_color(fg))
+                    .hover(|s| s.bg(hover).text_color(fg))
                     .on_click(cx.listener(move |this, _, window, cx| pick(this, ix, window, cx)))
             })
             .child(match tab.tip == tab.name {
@@ -77,16 +74,10 @@ pub(super) fn sheet_tabs<V: 'static>(
                     .into_any_element(),
             })
             .children(tab.chip.map(|(text, color)| {
-                h_flex()
+                div()
                     .flex_none()
-                    .justify_center()
-                    .min_w(px(18.))
-                    .h(px(16.))
                     .ml(px(7.))
-                    .px(px(5.))
-                    .rounded(px(8.))
-                    .bg(color.opacity(0.17))
-                    .text_size(ui::text_px(11.))
+                    .text_size(ui::text_px(12.))
                     .text_color(color)
                     .child(text)
             }))
@@ -95,11 +86,9 @@ pub(super) fn sheet_tabs<V: 'static>(
         h_flex()
             .id("sheet-tabs")
             .flex_none()
-            .h(px(32.))
-            .pl(px(8.))
-            .border_t_1()
-            .border_color(border)
-            .bg(side)
+            .h(px(38.))
+            .px(px(10.))
+            .gap(px(2.))
             .text_size(ui::text_px(13.))
             .overflow_x_scroll()
             .track_scroll(scroll)
