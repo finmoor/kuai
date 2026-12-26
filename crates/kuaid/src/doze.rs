@@ -700,22 +700,19 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
 }
 
 /// 恢复好了：比休眠前宽松的（包装脚本里写着跳过确认）换回去，换不回去是假。更严的不管：命令里写着休眠前那种，
-/// Antigravity 要过几秒才变成「自动」，这时替它按键反倒停在别的上。
+/// Antigravity 要过几秒才变成「自动」，这时替它按键反倒停在别的上。恢复以后人自己换过的也不管。
 fn same_mode(shared: &Shared, woke: &Session, plan: &Plan) -> bool {
-    let (native, want) = (&shared.native, plan.mode.as_str());
-    let turns = Program::by_bin(&plan.program).is_some_and(|program| native.turns_mode(program));
-    if want.is_empty() || !turns {
+    if woke.unproven().is_none() {
         return true;
     }
-    let loose = native.too_loose(
-        woke,
-        deliver::eye(native, Some(&plan.program)).as_mut(),
-        want,
-    );
+    let mut eye = deliver::eye(&shared.native, Some(&plan.program));
+    let loose = (shared.native).too_loose(woke, eye.as_mut(), || woke.unproven())
+        // 替它换的这一会儿人自己换过了
+        && woke.unproven().is_some();
     if loose {
         crate::daemon::log(&format!(
-            "终端 {} 恢复后的权限比休眠前宽松（{want}），输入的字没有按回车",
-            woke.id
+            "终端 {} 恢复后的权限比休眠前宽松（{}），输入的字没有按回车",
+            woke.id, plan.mode
         ));
     }
     !loose
