@@ -24,6 +24,11 @@ struct Kept {
     done: Map<String, Value>,
 }
 
+/// 表单 `form` 是哪个会话问的。
+fn owner(form: &Value) -> &str {
+    form["sessionID"].as_str().unwrap_or_default()
+}
+
 /// `mark` 是表单的：表单的编号、第几题。
 pub fn marked(mark: &str) -> Option<(&str, usize)> {
     let (id, at) = mark.strip_prefix(MARK)?.rsplit_once(':')?;
@@ -55,6 +60,13 @@ impl Forms {
 
     pub fn forget(&self, session: &str) {
         self.all().remove(session);
+    }
+
+    /// 会话 `session` 等着填的表单 `id` 是哪个会话问的：它自己，或者它的子会话。
+    pub fn owner(&self, session: &str, id: &str) -> Option<String> {
+        let all = self.all();
+        let kept = all.get(session).filter(|kept| kept.form["id"] == id)?;
+        Some(owner(&kept.form).to_string()).filter(|owner| !owner.is_empty())
     }
 
     /// 会话 `session` 等着填的表单 → 提问：还没答的头一题。

@@ -12,6 +12,8 @@
 //! 启动：先经服务建好会话，再起 `opencode --session <号>`（会话不存在时界面停在首页、等说第一句话才
 //! 建，那时经服务发的话它不跟）。会话号写在命令里，认会话就看命令。
 
+#[cfg(test)]
+mod fake;
 pub mod forms;
 pub mod http;
 pub mod records;
@@ -19,7 +21,8 @@ pub mod search;
 pub mod service;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use fr_plugin::manifest::Group;
@@ -28,7 +31,8 @@ use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::{Agent, Builtin, Reply, cancelled};
 use serde_json::{Value, json};
 
-use http::Http;
+use fr_core::agent::Body;
+use http::{Failed, Http, at_dir};
 use service::CALL_WAIT;
 
 /// 清单（`plugin.toml`）。
@@ -53,6 +57,12 @@ const ONESHOT_WAIT: Duration = Duration::from_secs(290);
 const MODELS_WAIT: Duration = Duration::from_secs(15);
 /// 屏幕不变时 kuaid 隔这么久再来问一次（状态在服务那边，不看屏幕）
 const VIEW_TTL_MS: u64 = 1000;
+/// 只能做一次的（批准、运行命令）最多等这么久：不能再来一遍，比 kuaid 的时限（1 分钟）早一点
+const ONCE_WAIT: Duration = Duration::from_secs(45);
+/// 子任务最多几层
+const DEPTH: usize = 8;
+/// 压缩对话的命令
+const COMPACT: &str = "compact";
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -67,30 +77,51 @@ struct Open {
     conversation: Option<String>,
 }
 
+/// 连着的一个后台服务，和问过它的几样。
+#[derive(Clone)]
+struct Served {
+    http: Http,
+    known: Arc<Mutex<Known>>,
+}
+
+#[derive(Default)]
+struct Known {
+    /// 各模型（`提供方/模型`）的上下文上限
+    windows: HashMap<String, u64>,
+    /// 各会话的上级；主会话的是空的
+    parents: HashMap<String, String>,
+}
+
+impl Served {
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// 一套目录的后台服务，连不上了重新找。
+type Slot = Arc<Mutex<Option<Served>>>;
+
 pub struct OpenCode {
     sessions: Mutex<HashMap<String, Open>>,
-    /// 连着的服务（连不上了重新找）
-    http: Mutex<Option<Http>>,
+    /// 各套目录（各个账号）的后台服务，照它写地址的文件分
+    services: Mutex<HashMap<PathBuf, Slot>>,
     books: records::Books,
     /// 各会话上次问到的状态
     views: Mutex<HashMap<String, (Instant, View)>>,
     forms: forms::Forms,
-    /// 生成会话号用：同一毫秒里的第几个
+    /// 编号用：同一毫秒里的第几个
     made: Mutex<u64>,
-    /// 各模型的上下文上限（问到过的）
-    windows: Mutex<Option<HashMap<String, u64>>>,
 }
 
 impl Default for OpenCode {
     fn default() -> Self {
         OpenCode {
             sessions: Mutex::default(),
-            http: Mutex::default(),
+            services: Mutex::default(),
             books: records::Books::new(now_ms()),
             views: Mutex::default(),
             forms: forms::Forms::default(),
             made: Mutex::default(),
-            windows: Mutex::default(),
         }
     }
 }
@@ -110,6 +141,12 @@ fn session_arg(argv: &[String]) -> Option<String> {
     None
 }
 
+/// 用的不是共用的后台服务：自己另起一个（`--standalone`），或者连别处的（`--server`）。
+fn apart(argv: &[String]) -> bool {
+    (argv.iter())
+        .any(|arg| arg == "--standalone" || arg == "--server" || arg.starts_with("--server="))
+}
+
 /// 在运行环境里起的计划：里面连不上主机的后台服务，它自己起一个的话又会改掉主机上服务的那个文件，所以不用服务
 /// （`--standalone`）。读对话、发话都要问服务，这样起的只能在终端里用。
 fn standalone(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
@@ -117,7 +154,7 @@ fn standalone(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
         true => vec!["opencode".to_string()],
         false => ask.ctx.argv.clone(),
     };
-    if !(argv.iter()).any(|arg| arg == "--standalone" || arg == "--server") {
+    if !apart(&argv) {
         argv.push("--standalone".into());
     }
     if let Some(reference) = resume {
@@ -146,14 +183,41 @@ fn standalone(ask: &LaunchAsk, resume: Option<&Ref>) -> Reply<Plan> {
     })
 }
 
-/// `提供方/模型` → 服务认的写法（思考深度是 `variant`）。
-fn model_ref(model: &str, effort: &str) -> Option<Value> {
-    let (provider, id) = model.split_once('/')?;
-    let mut value = json!({ "providerID": provider, "id": id });
+/// `提供方/模型` → 服务认的写法。
+fn model_ref(model: &str) -> Reply<Value> {
+    let (provider, id) = model.split_once('/').ok_or_else(|| {
+        RpcError::bad_params(format!("模型要写成「提供方/模型」：{model}"))
+            .en(format!("Write the model as provider/model: {model}"))
+    })?;
+    Ok(json!({ "providerID": provider, "id": id }))
+}
+
+/// 思考深度是模型的一档（`variant`）；空着是不指定。
+fn with_effort(mut model: Value, effort: &str) -> Value {
     if !effort.is_empty() {
-        value["variant"] = json!(effort);
+        model["variant"] = json!(effort);
     }
-    Some(value)
+    model
+}
+
+/// 斜杠命令：名字、后面的字。
+fn slash(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim().strip_prefix('/')?;
+    let (name, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    (!name.is_empty()).then(|| (name, rest.trim_start()))
+}
+
+/// 话里提到了技能 `name`（`$名字`，前后不连着别的字母、数字）。
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let tag = format!("${name}");
+    (text.match_indices(&tag)).any(|(at, _)| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| word(c) || c == '$')
+            && !text[at + tag.len()..].chars().next().is_some_and(word)
+    })
 }
 
 /// 一个能用的模型也没有
@@ -166,7 +230,9 @@ fn models(http: &Http) -> Reply<Vec<Value>> {
     // 空过以后，上一次问到几个
     let mut early: Option<usize> = None;
     loop {
-        let mut found = (http.call("GET", "/api/model", None, CALL_WAIT)).map_err(failed)?;
+        let mut found = http
+            .call("GET", "/api/model", None, CALL_WAIT)
+            .map_err(failed)?;
         let found = match found["data"].take() {
             Value::Array(found) => found,
             _ => Vec::new(),
@@ -180,13 +246,18 @@ fn models(http: &Http) -> Reply<Vec<Value>> {
     }
 }
 
-fn failed(err: (u16, String)) -> RpcError {
+fn failed(err: Failed) -> RpcError {
     match err {
-        (0, text) => RpcError::other(format!("连不上 OpenCode 的后台服务：{text}"))
+        Failed::Away(text) => RpcError::other(format!("连不上 OpenCode 的后台服务：{text}"))
             .en(format!("Cannot connect to the OpenCode service: {text}")),
-        (_, text) => RpcError::other(text),
+        Failed::Lost(text) => RpcError::other(format!("OpenCode 的后台服务未回应：{text}"))
+            .en(format!("The OpenCode service did not respond: {text}")),
+        Failed::Said(_, text) => RpcError::other(text),
     }
 }
+
+/// 问什么：方法、地址、正文。
+type Request<'a> = (&'a str, &'a str, Option<&'a Value>);
 
 impl OpenCode {
     pub fn new() -> Arc<OpenCode> {
@@ -211,101 +282,212 @@ impl OpenCode {
         })
     }
 
-    /// 连着的服务；`start`：没在运行就起。
-    fn http(&self, ctx: &Ctx, start: bool) -> Reply<Http> {
-        let mut kept = self.http.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(http) = kept
-            .as_ref()
-            .filter(|http| service::version(http).is_some())
+    fn slot(&self, ctx: &Ctx) -> Slot {
+        let mut services = self.services.lock().unwrap_or_else(|e| e.into_inner());
+        (services.entry(service::state_file(ctx)).or_default()).clone()
+    }
+
+    /// `ctx` 那套目录的服务；`start`：没在运行就起。
+    fn served(&self, ctx: &Ctx, start: bool) -> Reply<Served> {
+        let slot = self.slot(ctx);
+        let mut kept = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(served) =
+            (kept.as_ref()).filter(|served| service::version(&served.http).is_some())
         {
-            return Ok(http.clone());
+            return Ok(served.clone());
         }
-        let found = service::connect(&ctx.home, &ctx.env, start)?;
+        let found = Served {
+            http: service::connect(ctx, start)?,
+            known: Arc::default(),
+        };
         *kept = Some(found.clone());
         Ok(found)
     }
 
     /// 已经连着的就用它（不每次探活）；没有再找。
-    fn http_kept(&self, ctx: &Ctx) -> Reply<Http> {
-        let kept = (self.http.lock().unwrap_or_else(|e| e.into_inner())).clone();
+    fn served_kept(&self, ctx: &Ctx) -> Reply<Served> {
+        let slot = self.slot(ctx);
+        let kept = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match kept {
-            Some(http) => Ok(http),
-            None => self.http(ctx, false),
+            Some(served) => Ok(served),
+            None => self.served(ctx, false),
         }
     }
 
     /// 读哪个对话、问哪个服务：运行中的会话的（还没认出是哪个对话的是 None），或者说好的那个。
-    fn kept(&self, at: Option<&At>, reference: Option<&Ref>) -> Reply<Option<(Http, String)>> {
+    fn kept(&self, at: Option<&At>, reference: Option<&Ref>) -> Reply<Option<(Served, String)>> {
         match (at, reference) {
             (Some(at), _) => {
                 let open = self.open(at)?;
                 let Some(id) = open.conversation else {
                     return Ok(None);
                 };
-                Ok(Some((self.http_kept(&open.open.ctx)?, id)))
+                Ok(Some((self.served_kept(&open.open.ctx)?, id)))
             }
             // 没在跑的对话也要服务在：没起就起
-            (None, Some(reference)) => {
-                let ctx = Ctx {
-                    home: fr_core::dir::home(),
-                    cwd: reference.origin.cwd.clone(),
-                    ..Ctx::default()
-                };
-                Ok(Some((
-                    self.http(&ctx, true)?,
-                    reference.conversation.clone(),
-                )))
-            }
+            (None, Some(reference)) => Ok(Some((
+                self.served(&service::place(reference), true)?,
+                reference.conversation.clone(),
+            ))),
             (None, None) => {
                 Err(RpcError::bad_params("没说读哪个对话").en("No conversation to read was given"))
             }
         }
     }
 
-    /// 问服务；连不上的重新找一次服务再问（服务重启过，端口、密码都换了）。
-    fn call(&self, ctx: &Ctx, method: &str, path: &str, body: Option<&Value>) -> Reply<Value> {
-        let http = self.http_kept(ctx)?;
-        match http.call(method, path, body, CALL_WAIT) {
-            Err((0 | 401, _)) => {
-                let http = self.http(ctx, false)?;
-                http.call(method, path, body, CALL_WAIT).map_err(failed)
-            }
-            other => other.map_err(failed),
+    /// 问服务。没发出去的重新找一次服务再问（服务重启过，端口、密码都换了）；发出去了没等到回答的，`once`（再来
+    /// 一遍会多做一次）的不重来。
+    fn ask(
+        &self,
+        ctx: &Ctx,
+        (method, path, body): Request,
+        once: bool,
+    ) -> Reply<Result<Value, Failed>> {
+        let wait = if once { ONCE_WAIT } else { CALL_WAIT };
+        let first = (self.served_kept(ctx)?.http).call(method, path, body, wait);
+        let again = match &first {
+            Err(Failed::Away(_) | Failed::Said(401, _)) => true,
+            Err(Failed::Lost(_)) => !once,
+            _ => false,
+        };
+        if !again {
+            return Ok(first);
         }
+        Ok((self.served(ctx, false)?.http).call(method, path, body, wait))
+    }
+
+    /// 读一样东西。没有的、旧版没有这个地址的是 None。
+    fn find(&self, ctx: &Ctx, path: &str) -> Reply<Option<Value>> {
+        match self.ask(ctx, ("GET", path, None), false)? {
+            Err(Failed::Said(400 | 404, _)) => Ok(None),
+            found => found.map(Some).map_err(failed),
+        }
+    }
+
+    /// 服务列出来的一样东西（命令、技能），照会话所在的目录。
+    fn listed(&self, ctx: &Ctx, path: &str) -> Reply<Vec<Value>> {
+        let found = self.find(ctx, &at_dir(path, &ctx.cwd))?;
+        match found.unwrap_or_default()["data"].take() {
+            Value::Array(list) => Ok(list),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    /// 会话 `id` 的信息。
+    fn info(&self, ctx: &Ctx, id: &str) -> Reply<Value> {
+        let path = format!("/api/session/{id}");
+        let mut found = self
+            .ask(ctx, ("GET", &path, None), false)?
+            .map_err(failed)?;
+        Ok(found["data"].take())
     }
 
     /// 这个模型（`提供方/模型`）的上下文上限；不知道是 0。头一次问服务要一遍模型列表，记着。
-    fn window(&self, http: &Http, model: &str) -> u64 {
-        let mut kept = self.windows.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.as_ref().is_none_or(|known| !known.contains_key(model)) {
-            let Ok(found) = http.call("GET", "/api/model", None, CALL_WAIT) else {
-                return 0;
-            };
-            let mut known: HashMap<String, u64> = (found["data"].as_array().into_iter().flatten())
-                .filter_map(|one| {
-                    let id = format!("{}/{}", one["providerID"].as_str()?, one["id"].as_str()?);
-                    Some((id, one["limit"]["context"].as_u64()?))
-                })
-                .collect();
-            // 列表里没有的记成不知道，不每次都问
-            known.entry(model.to_string()).or_insert(0);
-            *kept = Some(known);
+    fn window(&self, served: &Served, model: &str) -> u64 {
+        if let Some(max) = served.known().windows.get(model) {
+            return *max;
         }
-        (kept.as_ref())
-            .and_then(|known| known.get(model).copied())
-            .unwrap_or(0)
+        let Ok(found) = served.http.call("GET", "/api/model", None, CALL_WAIT) else {
+            return 0;
+        };
+        let all = (found["data"].as_array().into_iter().flatten()).filter_map(|one| {
+            let id = format!("{}/{}", one["providerID"].as_str()?, one["id"].as_str()?);
+            Some((id, one["limit"]["context"].as_u64()?))
+        });
+        let windows = &mut served.known().windows;
+        windows.extend(all);
+        // 列表里没有的记成不知道，不每次都问
+        *windows.entry(model.to_string()).or_insert(0)
     }
 
-    /// 新的会话号，照 OpenCode 自己的写法（`ses_` + 12 位十六进制 + 14 位字母数字；前 12 位是毫秒数左移
-    /// 12 位加序号、按位取反，新的排在前面）。
+    /// 没选模型时用的，照目录 `dir` 那里的配置。
+    fn default_model(&self, ctx: &Ctx, dir: &str) -> Reply<Value> {
+        let found = self.find(ctx, &at_dir("/api/model/default", dir))?;
+        let model = found.unwrap_or_default()["data"].take();
+        match model["id"].is_string() {
+            true => Ok(json!({ "providerID": model["providerID"], "id": model["id"] })),
+            false => Err(RpcError::other("OpenCode 没有默认模型，请先选择模型")
+                .en("OpenCode has no default model. Choose a model first")),
+        }
+    }
+
+    /// 会话 `id` 现在用的模型，不带思考深度。
+    fn model_now(&self, ctx: &Ctx, id: &str) -> Reply<Value> {
+        let info = self.info(ctx, id)?;
+        let mut messages = Vec::new();
+        if !info["model"]["id"].is_string() {
+            let found = self.find(ctx, &format!("/api/session/{id}/message?limit=20"))?;
+            if let Value::Array(found) = found.unwrap_or_default()["data"].take() {
+                messages = found;
+                messages.reverse();
+            }
+        }
+        match records::model_of(&info, &messages) {
+            Some(model) => Ok(json!({ "providerID": model["providerID"], "id": model["id"] })),
+            None => {
+                let dir = info["location"]["directory"].as_str();
+                self.default_model(ctx, dir.unwrap_or(&ctx.cwd))
+            }
+        }
+    }
+
+    /// 会话 `id` 的上级，主会话的是空的。问不到是 None。
+    fn parent(&self, ctx: &Ctx, id: &str) -> Option<String> {
+        let served = self.served_kept(ctx).ok()?;
+        if let Some(up) = served.known().parents.get(id) {
+            return Some(up.clone());
+        }
+        let info = self.info(ctx, id).ok()?;
+        let up = (info["parentID"].as_str().unwrap_or_default()).to_string();
+        (served.known().parents).insert(id.to_string(), up.clone());
+        Some(up)
+    }
+
+    /// `child` 是 `id` 派出去的，隔几层都算。
+    fn under(&self, ctx: &Ctx, child: &str, id: &str) -> bool {
+        let mut at = child.to_string();
+        for _ in 0..DEPTH {
+            match self.parent(ctx, &at) {
+                Some(up) if up == id => return true,
+                Some(up) if !up.is_empty() => at = up,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// 会话 `id`（信息是 `info`）自己在不在跑、派出去的哪些在跑。子任务起在后台，主会话那一轮先结束。
+    fn running(&self, ctx: &Ctx, id: &str, info: &Value) -> Reply<(bool, Vec<String>)> {
+        let Some(found) = self.find(ctx, "/api/session/active")? else {
+            let busy = info["time"]["busy"].as_u64() > info["time"]["idle"].as_u64();
+            return Ok((busy, Vec::new()));
+        };
+        let all = || (found["data"].as_object().into_iter()).flat_map(|all| all.keys());
+        let children = all().filter(|one| *one != id && self.under(ctx, one, id));
+        Ok((all().any(|one| one == id), children.cloned().collect()))
+    }
+
+    /// 新的消息号，照 OpenCode 自己的写法。同一个号交两遍只算一次。
+    fn message_id(&self) -> String {
+        let (head, tail) = self.serial();
+        format!("msg_{head:012x}{tail}")
+    }
+
+    /// 新的会话号，照 OpenCode 自己的写法：前 12 位按位取反，新的排在前面。
     fn new_id(&self) -> String {
+        let (head, tail) = self.serial();
+        format!("ses_{:012x}{tail}", !head & 0xffff_ffff_ffff)
+    }
+
+    /// 编号里的两段：12 位十六进制（毫秒数左移 12 位加序号）、14 位字母数字。
+    fn serial(&self) -> (u64, String) {
         let serial = {
             let mut made = self.made.lock().unwrap_or_else(|e| e.into_inner());
             *made += 1;
             *made
         };
         let now = now_ms();
-        let head = !((now << 12) + (serial & 0xfff)) & 0xffff_ffff_ffff;
+        let head = ((now << 12) + (serial & 0xfff)) & 0xffff_ffff_ffff;
         // 后 14 位：不用随机数的包，拿时刻、进程号、序号搅一搅
         const ALPHABET: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
         let nanos = std::time::SystemTime::now()
@@ -320,7 +502,7 @@ impl OpenCode {
                 ALPHABET[((state >> 33) % ALPHABET.len() as u64) as usize] as char
             })
             .collect();
-        format!("ses_{head:012x}{tail}")
+        (head, tail)
     }
 
     /// 启动、恢复的计划。新开的先经服务建好会话（带目录、模型、权限模式）；恢复的照选的换模型、模式。
@@ -332,10 +514,7 @@ impl OpenCode {
             true => vec!["opencode".to_string()],
             false => ask.ctx.argv.clone(),
         };
-        if argv
-            .iter()
-            .any(|arg| arg == "--standalone" || arg == "--server")
-        {
+        if apart(&argv) {
             return Err(RpcError::other(
                 "OpenCode 带 --standalone、--server 时没法在对话中使用，请切换到终端",
             ).en("OpenCode started with --standalone or --server cannot be used as a chat. Switch to the terminal"));
@@ -354,10 +533,9 @@ impl OpenCode {
                 "OpenCode has no speed tiers",
             ));
         }
-        let http = self.http(&ask.ctx, true)?;
-        let call = |method: &str, path: &str, body: &Value| {
-            http.call(method, path, Some(body), CALL_WAIT)
-                .map_err(failed)
+        self.served(&ask.ctx, true)?;
+        let post = |path: &str, body: &Value| {
+            (self.ask(&ask.ctx, ("POST", path, Some(body)), true)?).map_err(failed)
         };
         let id = match resume {
             Some(reference) => {
@@ -365,33 +543,36 @@ impl OpenCode {
                 if !id.starts_with("ses") {
                     return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
                 }
-                if let Some(model) = model_ref(model, effort) {
-                    call(
-                        "POST",
-                        &format!("/api/session/{id}/model"),
-                        &json!({ "model": model }),
-                    )?;
+                let model = match (model, effort) {
+                    ("", "") => None,
+                    ("", _) => Some(self.model_now(&ask.ctx, &id)?),
+                    (model, _) => Some(model_ref(model)?),
+                };
+                if let Some(model) = model {
+                    let model = json!({ "model": with_effort(model, effort) });
+                    post(&format!("/api/session/{id}/model"), &model)?;
                 }
                 if !mode.is_empty() {
-                    let agent = records::agent_of(mode);
-                    call(
-                        "POST",
-                        &format!("/api/session/{id}/agent"),
-                        &json!({ "agent": agent }),
-                    )?;
+                    let agent = json!({ "agent": records::agent_of(mode) });
+                    post(&format!("/api/session/{id}/agent"), &agent)?;
                 }
                 id
             }
             None => {
                 let id = self.new_id();
                 let mut body = json!({ "id": id, "location": { "directory": ask.ctx.cwd } });
-                if let Some(model) = model_ref(model, effort) {
-                    body["model"] = model;
+                let model = match (model, effort) {
+                    ("", "") => None,
+                    ("", _) => Some(self.default_model(&ask.ctx, &ask.ctx.cwd)?),
+                    (model, _) => Some(model_ref(model)?),
+                };
+                if let Some(model) = model {
+                    body["model"] = with_effort(model, effort);
                 }
                 if !mode.is_empty() {
                     body["agent"] = json!(records::agent_of(mode));
                 }
-                call("POST", "/api/session", &body)?;
+                post("/api/session", &body)?;
                 id
             }
         };
@@ -417,10 +598,10 @@ impl OpenCode {
             return Ok(view);
         };
         let ctx = &open.open.ctx;
-        let info = self.call(ctx, "GET", &format!("/api/session/{id}"), None)?;
-        let info = &info["data"];
-        let asks = self.call(ctx, "GET", &format!("/api/session/{id}/permission"), None)?;
-        let busy = info["time"]["busy"].as_u64() > info["time"]["idle"].as_u64();
+        let info = &self.info(ctx, id)?;
+        let (own, children) = self.running(ctx, id, info)?;
+        let busy = own || !children.is_empty();
+        view.only_subtasks = busy && !own;
         view.screen = ScreenKind::Input;
         view.can_send = true;
         view.busy = match busy {
@@ -432,9 +613,14 @@ impl OpenCode {
             ..Draft::default()
         };
         if busy {
+            let since = match own {
+                true => info["time"]["busy"].as_u64(),
+                false => (children.iter())
+                    .filter_map(|child| self.info(ctx, child).ok()?["time"]["busy"].as_u64())
+                    .min(),
+            };
             view.progress = Some(Progress {
-                secs: (info["time"]["busy"].as_u64())
-                    .map(|since| now_ms().saturating_sub(since) / 1000),
+                secs: since.map(|since| now_ms().saturating_sub(since) / 1000),
                 why: "work".into(),
                 ..Progress::default()
             });
@@ -448,17 +634,10 @@ impl OpenCode {
             effort: model["variant"].as_str().map(str::to_string),
             mode: Some(records::mode_of(info["agent"].as_str().unwrap_or("build")).to_string()),
         };
-        let session = &open.open.at.session;
-        let asked = asks["data"].as_array().and_then(|list| list.first());
-        let form = match asked {
-            Some(_) => None,
-            None => self.form(ctx, id)?,
-        };
-        view.ask = match (asked, form) {
-            (Some(request), _) => ask_of(request),
-            (None, Some(form)) => self.forms.ask(session, &form),
-            (None, None) => {
-                self.forms.forget(session);
+        view.ask = match self.asked(open, id, &children)? {
+            Some(ask) => ask,
+            None => {
+                self.forms.forget(&open.open.at.session);
                 AskView {
                     state: Presence::None,
                     ..AskView::default()
@@ -471,30 +650,90 @@ impl OpenCode {
         Ok(view)
     }
 
-    /// 会话 `id` 等着填的头一张表单。旧版没有这个地址。
-    fn form(&self, ctx: &Ctx, id: &str) -> Reply<Option<Value>> {
-        let path = format!("/api/session/{id}/form");
-        let found = (self.http_kept(ctx)?).call("GET", &path, None, CALL_WAIT);
-        if matches!(found, Err((404, _))) {
-            return Ok(None);
+    /// 等着人的头一件：会话 `id` 自己的在前，再是在跑的 `children` 的——终端里的界面一样把它们问的都摆出来。
+    fn asked(&self, open: &Open, id: &str, children: &[String]) -> Reply<Option<AskView>> {
+        let ctx = &open.open.ctx;
+        // 旧版没有表单这个地址
+        let first = |owner: &str, what: &str| -> Reply<Option<Value>> {
+            let found = self.find(ctx, &format!("/api/session/{owner}/{what}"))?;
+            let list = found.unwrap_or_default()["data"].take();
+            Ok(list.as_array().and_then(|list| list.first()).cloned())
+        };
+        for owner in std::iter::once(id).chain(children.iter().map(String::as_str)) {
+            if let Some(request) = first(owner, "permission")? {
+                return Ok(Some(match owner == id {
+                    true => ask_of(&request),
+                    false => self.child_ask(ctx, owner, &request)?,
+                }));
+            }
+            if let Some(form) = first(owner, "form")? {
+                return Ok(Some(self.forms.ask(&open.open.at.session, &form)));
+            }
         }
-        let mut found = found.map_err(failed)?;
-        let list = found["data"].as_array_mut();
-        Ok(list.and_then(|list| (!list.is_empty()).then(|| list.swap_remove(0))))
+        Ok(None)
     }
 
-    /// 做一个动作：请求服务里这个会话的 `path`。
-    fn post(&self, at: &At, path: &str, body: Value) -> Reply<()> {
-        self.act(at, "POST", path, Some(&body))
+    /// 子会话 `child` 等着批准的 `request`。这个对话的记录里没有这一条：要做的事照子会话自己的消息写，`detail` 写是
+    /// 哪个子任务。
+    fn child_ask(&self, ctx: &Ctx, child: &str, request: &Value) -> Reply<AskView> {
+        let mut ask = ask_of(request);
+        ask.mark = format!("{child}/{}", ask.mark);
+        let call = std::mem::take(&mut ask.item);
+        let info = self.info(ctx, child)?;
+        let named = |key: &str| info[key].as_str().filter(|name| !name.trim().is_empty());
+        let who = named("title").or_else(|| named("agent")).unwrap_or(child);
+        // 去项目外的目录、反复做同一件事：问的不是这一条，范围留在 `detail`
+        if matches!(&*ask.title, "external_directory" | "doom_loop") {
+            return Ok(ask);
+        }
+        let message = request["source"]["messageID"].as_str().unwrap_or_default();
+        let found = match message.is_empty() {
+            true => None,
+            false => self.find(ctx, &format!("/api/session/{child}/message/{message}"))?,
+        };
+        let found = found.unwrap_or_default();
+        let part = (found["data"]["content"].as_array().into_iter().flatten())
+            .find(|part| part["id"].as_str() == Some(&*call));
+        let lines = |text: &str| text.lines().map(str::to_string).collect();
+        match part.map(records::call_body) {
+            Some(Body::Command { command, cwd, .. }) => {
+                (ask.about, ask.body, ask.cwd) = ("command".into(), lines(&command), cwd);
+                ask.detail = who.to_string();
+            }
+            Some(Body::Edit { files, .. }) => {
+                (ask.about, ask.files) = ("edit".into(), files);
+                ask.detail = who.to_string();
+            }
+            _ => ask.detail = format!("{who}\n{}", ask.detail),
+        }
+        Ok(ask)
     }
 
-    fn act(&self, at: &At, method: &str, path: &str, body: Option<&Value>) -> Reply<()> {
+    /// 做一个动作：请求服务里会话 `owner`（没写是这个终端里的）的 `path`。`once` 见 [`Self::ask`]。
+    fn act(&self, at: &At, owner: Option<&str>, request: Request, once: bool) -> Reply<()> {
         let open = self.open(at)?;
-        let id = self.conversation(at)?;
+        let id = match owner {
+            Some(owner) => owner.to_string(),
+            None => self.conversation(at)?,
+        };
+        let (method, path, body) = request;
         let path = format!("/api/session/{id}{path}");
-        self.call(&open.open.ctx, method, &path, body)?;
+        match self.ask(&open.open.ctx, (method, &path, body), once)? {
+            Err(Failed::Lost(_)) => {
+                return Err(
+                    RpcError::other("OpenCode 的后台服务未回应，不确定是否已生效")
+                        .en("The OpenCode service did not respond, so this may or may not have taken effect"),
+                );
+            }
+            done => done.map_err(failed)?,
+        };
         self.acted(at);
         Ok(())
+    }
+
+    /// 换这个会话的一样设置：再来一遍结果一样。
+    fn put(&self, at: &At, path: &str, body: Value) -> Reply<()> {
+        self.act(at, None, ("POST", path, Some(&body)), false)
     }
 
     /// 动过了：下次问状态不用记着的。
@@ -508,13 +747,16 @@ impl OpenCode {
             .map(|text| text.trim())
             .filter(|text| !text.is_empty())
             .collect();
+        let owner = self.forms.owner(&act.at.session, id);
+        let owner = owner.as_deref();
         if picked.is_empty() {
-            return self.act(&act.at, "DELETE", &format!("/form/{id}"), None);
+            let path = format!("/form/{id}");
+            return self.act(&act.at, owner, ("DELETE", &path, None), true);
         }
         match (self.forms).answer(&act.at.session, (id, at), &picked)? {
             Some(answer) => {
-                let path = format!("/form/{id}/reply");
-                self.post(&act.at, &path, json!({ "answer": answer }))
+                let (path, body) = (format!("/form/{id}/reply"), json!({ "answer": answer }));
+                self.act(&act.at, owner, ("POST", &path, Some(&body)), true)
             }
             // 还有下一题
             None => {
@@ -525,7 +767,7 @@ impl OpenCode {
     }
 }
 
-/// 一个等着批准的请求 → 提问。`mark` 就是请求的编号（回答时照它回）。
+/// 一个等着批准的请求 → 提问。`mark` 就是请求的编号（回答时照它回），子会话的前面加上它的会话号。
 fn ask_of(request: &Value) -> AskView {
     let list = |key: &str| -> Vec<String> {
         (request[key].as_array().into_iter().flatten())
@@ -559,15 +801,20 @@ fn ask_of(request: &Value) -> AskView {
 
 impl Agent for OpenCode {
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
-        // 两个组记同一份：状态、动作也要知道是哪个会话。在运行环境里的不经主机的服务，认了也管不着
-        let conversation = match &open.runner {
-            Some(_) => None,
-            None => session_arg(&open.argv).or_else(|| open.conversation.clone()),
+        // 两个组记同一份：状态、动作也要知道是哪个会话、哪一套目录。变量只给会话组，画面组的不能盖掉它，单有画面组的
+        // 先不认。在运行环境里的、自己另起服务的不经共用的服务，认了也管不着
+        let told = open.group == Group::Session;
+        let conversation = match !told || open.runner.is_some() || apart(&open.argv) {
+            true => None,
+            false => session_arg(&open.argv).or_else(|| open.conversation.clone()),
         };
         let kept = Open { conversation, open };
         let mut sessions = self.sessions();
-        let newer = (sessions.get(&kept.open.at.session))
-            .is_none_or(|old| old.open.at.run <= kept.open.at.run);
+        let run = kept.open.at.run;
+        let newer = (sessions.get(&kept.open.at.session)).is_none_or(|old| {
+            let old = old.open.at.run;
+            old < run || old == run && told
+        });
         if newer {
             sessions.insert(kept.open.at.session.clone(), kept);
         }
@@ -580,8 +827,10 @@ impl Agent for OpenCode {
         }
         let mut sessions = self.sessions();
         if (sessions.get(&close.at.session)).is_some_and(|open| open.open.at.run == close.at.run) {
-            if let Some(gone) = sessions.remove(&close.at.session)
-                && let Some(id) = gone.conversation
+            let gone = sessions.remove(&close.at.session);
+            // 别的终端还开着同一个对话的留着
+            if let Some(id) = gone.and_then(|gone| gone.conversation)
+                && !(sessions.values()).any(|open| open.conversation.as_ref() == Some(&id))
             {
                 self.books.forget(&id);
             }
@@ -592,18 +841,14 @@ impl Agent for OpenCode {
 
     /// 运行配置：状态目录里服务的那个文件在哪（哪一个后台服务）。
     fn config_resolve(&self, ConfigAsk { ctx }: ConfigAsk) -> Reply<ConfigResolved> {
-        let home = match ctx.home.is_empty() {
-            true => fr_core::dir::home(),
-            false => ctx.home.clone(),
-        };
-        let file = service::state_file(&home, &ctx.env);
+        let file = service::state_file(&ctx);
         let dir = (file.parent().unwrap_or(&file).to_string_lossy()).into_owned();
         Ok(ConfigResolved {
             origin: Origin {
                 config_dir: dir,
                 cwd: ctx.cwd.clone(),
             },
-            ..ConfigResolved::default()
+            records: service::told(&ctx),
         })
     }
 
@@ -629,11 +874,12 @@ impl Agent for OpenCode {
                 ..Located::default()
             });
         };
-        let version =
-            (self.http_kept(&open.open.ctx).ok()).and_then(|http| service::version(&http));
+        let version = (self.served_kept(&open.open.ctx).ok())
+            .and_then(|served| service::version(&served.http));
         Ok(Located {
             state: LocateState::Bound,
             conversation: Some(id),
+            records: service::told(&open.open.ctx),
             sure: true,
             version: version.filter(|version| !version.is_empty()),
             ..Located::default()
@@ -641,21 +887,21 @@ impl Agent for OpenCode {
     }
 
     fn records_read(&self, ask: RecordsAsk) -> Reply<Records> {
-        let Some((http, id)) = self.kept(ask.at.as_ref(), ask.reference.as_ref())? else {
+        let Some((served, id)) = self.kept(ask.at.as_ref(), ask.reference.as_ref())? else {
             return Ok(Records::default());
         };
-        let window = |model: &str| self.window(&http, model);
-        Ok(records::read(&http, &self.books, &id, &ask, window))
+        let window = |model: &str| self.window(&served, model);
+        Ok(records::read(&served.http, &self.books, &id, &ask, window))
     }
 
     fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
         self.kept(ask.at.as_ref(), ask.reference.as_ref())?
-            .and_then(|(http, id)| records::image(&http, &id, &ask.id))
+            .and_then(|(served, id)| records::image(&served.http, &id, &ask.id))
             .ok_or_else(|| RpcError::other("未找到图片").en("Image not found"))
     }
 
     fn sessions_list(&self, ask: SessionsAsk) -> Reply<Sessions> {
-        let http = self.http(&ask.ctx, true)?;
+        let http = self.served(&ask.ctx, true)?.http;
         let limit = ask.limit.clamp(1, 200);
         let mut path = format!("/api/session?limit={limit}&parentID=null");
         if let Some(after) = &ask.after {
@@ -677,7 +923,7 @@ impl Agent for OpenCode {
                             cwd: ask.ctx.cwd.clone(),
                             ..Origin::default()
                         },
-                        ..Ref::default()
+                        records: service::told(&ask.ctx),
                     },
                     title: one["title"].as_str().unwrap_or_default().to_string(),
                     updated: one["time"]["updated"].as_u64().unwrap_or(0),
@@ -698,37 +944,39 @@ impl Agent for OpenCode {
     fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
         let mut body = json!({ "prompt": ask.prompt });
         if !ask.model.is_empty() {
-            body["model"] = model_ref(&ask.model, "").ok_or_else(|| {
-                RpcError::bad_params(format!("模型要写成「提供方/模型」：{}", ask.model))
-                    .en(format!("Write the model as provider/model: {}", ask.model))
-            })?;
+            body["model"] = model_ref(&ask.model)?;
         }
         // 服务刚起来时模型、登录还没加载完：先说没有模型，接着拿错的登录去问。出错的隔一会儿再问。不去等
         // `/api/model` 有东西：它另外加载主目录的配置，MCP 服务又多起一份
-        let mut cold = self.http(&ask.ctx, false).is_err();
-        let http = self.http(&ask.ctx, true)?;
+        let mut cold = self.served(&ask.ctx, false).is_err();
+        let http = self.served(&ask.ctx, true)?.http;
         let path = "/api/experimental/generate/text";
         let since = Instant::now();
         let found = loop {
             let found = http.call("POST", path, Some(&body), ONESHOT_WAIT);
-            cold |= matches!(&found, Err((_, text)) if text.starts_with(NO_MODEL));
+            cold |= matches!(&found, Err(Failed::Said(_, text)) if text.starts_with(NO_MODEL));
             // 到了上限、没有这个地址（不带说明）的，再问也一样
             let over = match &found {
-                Ok(_) | Err((429, _)) => true,
-                Err((_, text)) => text == "null",
+                Ok(_) | Err(Failed::Said(429, _)) => true,
+                Err(Failed::Said(_, text)) => text == "null",
+                Err(_) => false,
             };
             if over || !cold || since.elapsed() >= MODELS_WAIT || cancelled() {
                 break found;
             }
             std::thread::sleep(Duration::from_secs(2));
         };
-        let found = found.map_err(|(status, text)| match status {
-            404 if text == "null" => RpcError::other("此版本的 OpenCode 不支持一次性问答，请更新")
-                .en("This version of OpenCode cannot answer a single question. Please update it"),
-            401 | 403 => RpcError::new(RpcError::LOGIN, text),
-            429 => RpcError::new(RpcError::LIMIT, text),
-            _ if text.starts_with(NO_MODEL) => RpcError::new(RpcError::LOGIN, text),
-            _ => failed((status, text)),
+        let found = found.map_err(|err| match err {
+            Failed::Said(404, text) if text == "null" => RpcError::other(
+                "此版本的 OpenCode 不支持一次性问答，请更新",
+            )
+            .en("This version of OpenCode cannot answer a single question. Please update it"),
+            Failed::Said(401 | 403, text) => RpcError::new(RpcError::LOGIN, text),
+            Failed::Said(429, text) => RpcError::new(RpcError::LIMIT, text),
+            Failed::Said(_, text) if text.starts_with(NO_MODEL) => {
+                RpcError::new(RpcError::LOGIN, text)
+            }
+            err => failed(err),
         })?;
         Ok(Oneshot {
             text: found["data"]["text"]
@@ -741,11 +989,7 @@ impl Agent for OpenCode {
 
     fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
         use fr_core::agent::{Caps, Command, Mode, Model};
-        let http = self.http(&ask.ctx, true)?;
-        let list = |path: &str| -> Reply<Vec<Value>> {
-            let found = http.call("GET", path, None, CALL_WAIT).map_err(failed)?;
-            Ok(found["data"].as_array().cloned().unwrap_or_default())
-        };
+        let http = self.served(&ask.ctx, true)?.http;
         let found = models(&http)?;
         let default =
             (http.call("GET", "/api/model/default", None, CALL_WAIT).ok()).and_then(|value| {
@@ -776,7 +1020,7 @@ impl Agent for OpenCode {
             .collect();
         let mut commands = Vec::new();
         for (path, skill) in [("/api/command", false), ("/api/skill", true)] {
-            for entry in list(path).unwrap_or_default() {
+            for entry in self.listed(&ask.ctx, path).unwrap_or_default() {
                 let Some(name) = entry["name"].as_str() else {
                     continue;
                 };
@@ -793,6 +1037,14 @@ impl Agent for OpenCode {
                     skill,
                 });
             }
+        }
+        // 它的界面自己的命令，服务不列；做得了的只有这一条（见 [`Self::act_send`]）
+        if !(commands.iter()).any(|command| command.name == COMPACT) {
+            commands.push(Command {
+                name: COMPACT.to_string(),
+                detail: "compact the session".to_string(),
+                ..Command::default()
+            });
         }
         Ok(Caps {
             models,
@@ -818,13 +1070,10 @@ impl Agent for OpenCode {
         if !safe {
             return Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID"));
         }
-        let ctx = Ctx {
-            home: fr_core::dir::home(),
-            cwd: ask.reference.origin.cwd.clone(),
-            ..Ctx::default()
-        };
-        let http = self.http(&ctx, true)?;
-        let path = (std::env::temp_dir().join("kuai-handoff")).join(format!("opencode-{id}.json"));
+        let http = (self.served(&service::place(&ask.reference), true)?).http;
+        let data = std::env::var_os("KUAI_PLUGIN_DATA").filter(|dir| !dir.is_empty());
+        let dir = data.map_or_else(std::env::temp_dir, PathBuf::from);
+        let path = (dir.join("handoff")).join(format!("opencode-{id}.json"));
         records::export(&http, id, &path).map_err(RpcError::other)?;
         Ok(HandoffPath {
             path: path.to_string_lossy().into(),
@@ -854,22 +1103,57 @@ impl Agent for OpenCode {
     }
 
     fn act_send(&self, act: ActSend) -> Reply<()> {
-        // 干活时说的插进这一轮（OpenCode 的默认做法）
+        let open = self.open(&act.at)?;
+        let ctx = &open.open.ctx;
         let files: Vec<Value> = (act.images.iter())
             .map(|path| {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
                 json!({ "uri": fr_core::term_link::file_url(path), "name": name })
             })
             .collect();
-        self.post(
-            &act.at,
-            "/prompt",
-            json!({ "text": act.text, "files": files }),
-        )
+        let mut body = json!({ "files": files });
+        // 提到的技能要另外写明，不然只是几个字
+        if act.text.contains('$') {
+            let skills: Vec<Value> = (self.listed(ctx, "/api/skill")?.iter())
+                .filter(|skill| {
+                    (skill["name"].as_str()).is_some_and(|name| mentions(&act.text, name))
+                })
+                .map(|skill| json!({ "id": skill["id"] }))
+                .collect();
+            if !skills.is_empty() {
+                body["skills"] = json!(skills);
+            }
+        }
+        if let Some((name, rest)) = slash(&act.text) {
+            let known = self.listed(ctx, "/api/command")?;
+            if known.iter().any(|command| command["name"] == name) {
+                (body["name"], body["text"]) = (json!(name), json!(rest));
+                return self.act(&act.at, None, ("POST", "/command", Some(&body)), true);
+            }
+            if name == COMPACT && rest.is_empty() && act.images.is_empty() {
+                let body = json!({ "id": self.message_id() });
+                return self.act(&act.at, None, ("POST", "/compact", Some(&body)), false);
+            }
+        }
+        // 干活时说的插进这一轮（OpenCode 的默认做法）。自己编了号：没等到回答时再交一遍也只算一次
+        (body["id"], body["text"]) = (json!(self.message_id()), json!(act.text));
+        self.act(&act.at, None, ("POST", "/prompt", Some(&body)), false)
     }
 
+    /// 自己在干活的停自己的；只剩派出去的在跑，停它们。
     fn act_interrupt(&self, act: ActInterrupt) -> Reply<()> {
-        self.post(&act.at, "/interrupt", json!({}))
+        let (open, id) = (self.open(&act.at)?, self.conversation(&act.at)?);
+        let ctx = &open.open.ctx;
+        let (own, children) = self.running(ctx, &id, &self.info(ctx, &id)?)?;
+        let targets = match own || children.is_empty() {
+            true => vec![id],
+            false => children,
+        };
+        for target in &targets {
+            let request = ("POST", "/interrupt", Some(&json!({})));
+            self.act(&act.at, Some(target), request, false)?;
+        }
+        Ok(())
     }
 
     fn act_answer(&self, act: ActAnswer) -> Reply<()> {
@@ -882,34 +1166,34 @@ impl Agent for OpenCode {
             "deny" => "reject",
             _ => return Err(RpcError::bad_params("没有这一项").en("No such item")),
         };
-        let path = format!("/permission/{}/reply", act.mark);
-        self.post(&act.at, &path, json!({ "decision": decision }))
+        // 子会话问的，记号前面写着它的会话号
+        let (owner, request) = match act.mark.split_once('/') {
+            Some((owner, request)) => (Some(owner), request),
+            None => (None, &*act.mark),
+        };
+        let (path, body) = (
+            format!("/permission/{request}/reply"),
+            json!({ "decision": decision }),
+        );
+        self.act(&act.at, owner, ("POST", &path, Some(&body)), true)
     }
 
     fn option_set(&self, set: OptionSet) -> Reply<()> {
         match set.id.as_str() {
             "model" => {
-                let model = model_ref(&set.value, "").ok_or_else(|| {
-                    RpcError::bad_params("模型要写成 提供方/模型")
-                        .en("The model must be written as provider/model")
-                })?;
-                self.post(&set.at, "/model", json!({ "model": model }))
+                let model = model_ref(&set.value)?;
+                self.put(&set.at, "/model", json!({ "model": model }))
             }
             // 思考深度是模型的一档：模型不变，换这一档
             "effort" => {
                 let open = self.open(&set.at)?;
                 let id = self.conversation(&set.at)?;
-                let info = self.call(&open.open.ctx, "GET", &format!("/api/session/{id}"), None)?;
-                let now = &info["data"]["model"];
-                let mut model = json!({ "providerID": now["providerID"], "id": now["id"] });
-                if !set.value.is_empty() {
-                    model["variant"] = json!(set.value);
-                }
-                self.post(&set.at, "/model", json!({ "model": model }))
+                let model = with_effort(self.model_now(&open.open.ctx, &id)?, &set.value);
+                self.put(&set.at, "/model", json!({ "model": model }))
             }
             "mode" => {
                 let agent = records::agent_of(&set.value);
-                self.post(&set.at, "/agent", json!({ "agent": agent }))
+                self.put(&set.at, "/agent", json!({ "agent": agent }))
             }
             _ => Err(RpcError::unsupported()),
         }
@@ -919,6 +1203,7 @@ impl Agent for OpenCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fake::Fake;
 
     #[test]
     fn 会话号_从命令里认_新编的照它的写法() {
@@ -992,11 +1277,11 @@ mod tests {
 
     #[test]
     fn 模型的写法_等批准的请求出成提问() {
-        assert_eq!(
-            model_ref("openai/gpt-6.2-sol", "low"),
-            Some(json!({"providerID": "openai", "id": "gpt-6.2-sol", "variant": "low"}))
-        );
-        assert_eq!(model_ref("gpt-6.2-sol", ""), None);
+        let model = model_ref("openai/gpt-6.2-sol").unwrap();
+        assert_eq!(model, json!({"providerID": "openai", "id": "gpt-6.2-sol"}));
+        assert_eq!(with_effort(model.clone(), ""), model);
+        assert_eq!(with_effort(model, "low")["variant"], "low");
+        assert!(model_ref("gpt-6.2-sol").is_err());
         let ask = ask_of(
             &json!({"id": "per_1", "sessionID": "ses_1", "action": "bash",
             "resources": ["rm -rf x"], "save": ["rm *"], "source": {"id": "call_9"}}),
@@ -1020,56 +1305,16 @@ mod tests {
         );
     }
 
-    type Asked = Arc<Mutex<Vec<(String, Value)>>>;
-
-    /// 假的服务：会话 `ses_1` 在干活，等着填 `form`（空的是旧版，没有这个地址）。收到的回答、取消记下来，
-    /// 收到以后就没有表单了。
-    fn service(form: Option<Value>) -> (Http, Asked) {
-        use std::io::{BufRead as _, Read as _, Write as _};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let http = Http::new(listener.local_addr().unwrap().port(), "u", "p");
-        let told = Asked::default();
-        let kept = told.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
-                let (mut first, mut line, mut len) = (String::new(), String::new(), 0);
-                reader.read_line(&mut first).unwrap();
-                while reader.read_line(&mut line).unwrap() > 2 {
-                    if let Some(rest) = line.to_lowercase().strip_prefix("content-length:") {
-                        len = rest.trim().parse().unwrap();
-                    }
-                    line.clear();
-                }
-                let mut body = vec![0; len];
-                reader.read_exact(&mut body).unwrap();
-                let what = first.trim_end_matches(" HTTP/1.1\r\n").to_string();
-                let mut told = kept.lock().unwrap();
-                let (status, body) = match what.as_str() {
-                    "GET /api/session/ses_1" => (200, json!({"data": {"time": {"busy": 2}}})),
-                    "GET /api/session/ses_1/permission" => (200, json!({"data": []})),
-                    "GET /api/session/ses_1/form" => match &form {
-                        None => (404, Value::Null),
-                        Some(_) if !told.is_empty() => (200, json!({"data": []})),
-                        Some(form) => (200, json!({"data": [form]})),
-                    },
-                    _ => {
-                        told.push((what, serde_json::from_slice(&body).unwrap_or_default()));
-                        (200, Value::Null)
-                    }
-                };
-                let body = body.to_string();
-                let head = "Connection: close\r\nContent-Length: ";
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} x\r\n{head}{}\r\n\r\n{body}",
-                    body.len()
-                )
-                .unwrap();
-            }
-        });
-        (http, told)
+    /// 会话 `ses_1` 在干活、没有等着人的服务。
+    fn service() -> Fake {
+        let fake = Fake::new();
+        fake.data(
+            "/api/session/ses_1",
+            json!({"id": "ses_1", "time": {"busy": 2}}),
+        );
+        fake.data("/api/session/active", json!({"ses_1": {"type": "running"}}));
+        fake.data("/api/session/ses_1/permission", json!([]));
+        fake
     }
 
     fn at() -> At {
@@ -1080,45 +1325,86 @@ mod tests {
         }
     }
 
-    fn agent(http: Http) -> OpenCode {
+    fn put(agent: &OpenCode, ctx: &Ctx, http: &Http) {
+        let served = Served {
+            http: http.clone(),
+            known: Arc::default(),
+        };
+        *agent.slot(ctx).lock().unwrap() = Some(served);
+    }
+
+    fn open(agent: &OpenCode, at: At, ctx: &Ctx, argv: &[&str]) {
+        let open = json!({ "at": at, "group": Group::Session, "argv": argv, "ctx": ctx });
+        (agent.session_open(serde_json::from_value(open).unwrap())).unwrap();
+    }
+
+    fn agent(fake: &Fake) -> OpenCode {
         let agent = OpenCode::default();
-        *agent.http.lock().unwrap() = Some(http);
-        let open =
-            json!({ "at": at(), "group": Group::Session, "argv": ["opencode", "-s", "ses_1"] });
+        put(&agent, &Ctx::default(), &fake.http);
+        open(&agent, at(), &Ctx::default(), &["opencode", "-s", "ses_1"]);
         agent
-            .session_open(serde_json::from_value(open).unwrap())
-            .unwrap();
-        agent
+    }
+
+    fn say(text: &str) -> ActSend {
+        ActSend {
+            at: at(),
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+
+    /// 用单独一套目录的：后台服务写地址的文件指着 `port`。
+    fn set(name: &str, port: u16) -> Ctx {
+        let dir = std::env::temp_dir().join(format!("opencode-{name}-{}", std::process::id()));
+        let mut ctx = Ctx::default();
+        let base = dir.to_string_lossy().into_owned();
+        ctx.env.insert("XDG_STATE_HOME".into(), base);
+        let file = service::state_file(&ctx);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let told = json!({"url": format!("http://127.0.0.1:{port}"), "password": "p"});
+        std::fs::write(&file, told.to_string()).unwrap();
+        ctx
+    }
+
+    /// 没有人在听的端口。
+    fn dead() -> Http {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        Http::new(listener.local_addr().unwrap().port(), "opencode", "p")
+    }
+
+    fn whats(told: &[(String, Value)]) -> Vec<&str> {
+        told.iter().map(|(what, _)| what.as_str()).collect()
     }
 
     #[test]
     fn 附的图照文件的网址交() {
-        let (http, told) = service(None);
-        let send = |text: &str, images: &[&str]| ActSend {
-            at: at(),
-            text: text.into(),
-            images: images.iter().map(|path| path.to_string()).collect(),
-        };
-        let agent = agent(http);
-        agent
-            .act_send(send("看这张", &["C:\\a b\\图#1.png"]))
-            .unwrap();
-        agent.act_send(send("你好", &[])).unwrap();
+        let fake = service();
+        let agent = agent(&fake);
+        let images = vec!["C:\\a b\\图#1.png".into()];
+        (agent.act_send(ActSend {
+            images,
+            ..say("看这张")
+        }))
+        .unwrap();
+        agent.act_send(say("你好")).unwrap();
         let want = [
             json!({"text": "看这张", "files": [
                 {"uri": "file:///C:/a%20b/%E5%9B%BE%231.png", "name": "图#1.png"}]}),
             json!({"text": "你好", "files": []}),
         ];
-        let told: Vec<Value> = told
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|one| one.1.clone())
+        let told: Vec<Value> = (fake.told().into_iter())
+            .map(|(_, mut body)| {
+                let id = body.as_object_mut().unwrap().remove("id").unwrap();
+                assert!(id.as_str().unwrap().starts_with("msg_"));
+                body
+            })
             .collect();
         assert_eq!(told, want);
     }
 
     fn asked(agent: &OpenCode) -> AskView {
+        // 不用刚才记着的
+        agent.acted(&at());
         let screen = Screen::default();
         agent.view(ViewAsk { at: at(), screen }).unwrap().ask
     }
@@ -1144,8 +1430,10 @@ mod tests {
             {"key": "q1", "title": "配料", "description": "要哪几样？", "type": "multiselect",
              "options": [option("奶酪"), option("火腿")], "custom": true},
         ]});
-        let (http, told) = service(Some(form.clone()));
-        let one = agent(http);
+        let fake = service();
+        let forms = "/api/session/ses_1/form";
+        fake.data(forms, json!([form]));
+        let one = agent(&fake);
         let first = asked(&one);
         assert_eq!(
             (
@@ -1167,7 +1455,7 @@ mod tests {
             ("蓝", "说明")
         );
         answer(&one, &first, &["蓝"]).unwrap();
-        assert!(told.lock().unwrap().is_empty(), "还有一题");
+        assert!(fake.told().is_empty(), "还有一题");
         // 接着问第二题；头一题的卡片再点不算
         let second = asked(&one);
         assert_eq!(second.title, "要哪几样？");
@@ -1180,18 +1468,17 @@ mod tests {
         answer(&one, &second, &["火腿", "多放点"]).unwrap();
         let want = json!({"answer": {"q0": "蓝", "q1": ["火腿", "多放点"]}});
         let reply = "POST /api/session/ses_1/form/frm_1/reply".to_string();
-        assert_eq!(*told.lock().unwrap(), [(reply, want)]);
+        assert_eq!(fake.told(), [(reply, want)]);
+        fake.data(forms, json!([]));
         assert_eq!(asked(&one).state, Presence::None);
 
         // 一样都没选是不回答：整张取消
-        let (http, told) = service(Some(form));
-        let one = agent(http);
+        fake.data(forms, json!([form]));
         answer(&one, &asked(&one), &[]).unwrap();
         assert_eq!(
-            told.lock().unwrap()[0].0,
-            "DELETE /api/session/ses_1/form/frm_1"
+            whats(&fake.told()),
+            ["DELETE /api/session/ses_1/form/frm_1"]
         );
-        assert_eq!(asked(&one).state, Presence::None);
     }
 
     /// 认不得的字段请人到终端里填，只给一个取消；旧版没有表单，照没有提问。
@@ -1199,13 +1486,268 @@ mod tests {
     fn 要登录网页的表单到终端里填_旧版没有表单() {
         let form = json!({"id": "frm_2", "sessionID": "ses_1", "title": "MCP authorization",
             "fields": [{"key": "a", "type": "external", "url": "https://example.com/login"}]});
-        let (http, _) = service(Some(form));
-        let ask = asked(&agent(http));
+        let fake = service();
+        let one = agent(&fake);
+        assert_eq!(asked(&one).state, Presence::None);
+        fake.data("/api/session/ses_1/form", json!([form]));
+        let ask = asked(&one);
         assert_eq!(
             (ask.kind.as_str(), ask.title.as_str()),
             ("dialog", "MCP authorization")
         );
         assert_eq!(ask.choices.len(), 1);
-        assert_eq!(asked(&agent(service(None).0)).state, Presence::None);
+    }
+
+    #[test]
+    fn 几套目录各连各的服务() {
+        let agent = OpenCode::default();
+        let fakes = [service(), service()];
+        let ctxs = [set("one", fakes[0].port), set("two", fakes[1].port)];
+        let place = |n: usize| At {
+            session: format!("t{n}"),
+            ..at()
+        };
+        for (n, ctx) in ctxs.iter().enumerate() {
+            open(&agent, place(n), ctx, &["opencode", "-s", "ses_1"]);
+            // 画面组的不带变量
+            let screen = json!({ "at": place(n), "group": Group::Screen, "argv": ["opencode", "-s", "ses_1"] });
+            (agent.session_open(serde_json::from_value(screen).unwrap())).unwrap();
+        }
+        for n in [0, 1, 0] {
+            (agent.act_send(ActSend {
+                at: place(n),
+                ..say("你好")
+            }))
+            .unwrap();
+            assert_eq!(fakes[n].told().len(), 1);
+            assert!(fakes[1 - n].told().is_empty());
+        }
+        // 没在跑的照引用里记着的那一套
+        fakes[1].data("/api/session/ses_1/message", json!([]));
+        let located = agent.locate(LocateAsk {
+            at: place(1),
+            ..LocateAsk::default()
+        });
+        let reference = Ref {
+            conversation: "ses_1".into(),
+            records: located.unwrap().records,
+            ..Ref::default()
+        };
+        let read = agent.records_read(RecordsAsk {
+            reference: Some(reference),
+            ..RecordsAsk::default()
+        });
+        assert_eq!(read.unwrap().state, fr_plugin::proto::RecordsState::Ok);
+        assert_eq!(fakes[1].asked("/api/session/ses_1/message").len(), 1);
+        assert!(fakes[0].asked("/api/session/ses_1/message").is_empty());
+        for ctx in ctxs {
+            let _ = std::fs::remove_dir_all(&ctx.env["XDG_STATE_HOME"]);
+        }
+    }
+
+    /// 服务重启过，端口换了：没发出去的重新找一次服务再交。
+    #[test]
+    fn 没发出去的重新找服务再交() {
+        let fake = service();
+        let ctx = set("moved", fake.port);
+        let agent = OpenCode::default();
+        put(&agent, &ctx, &dead());
+        open(&agent, at(), &ctx, &["opencode", "-s", "ses_1"]);
+        agent.act_send(say("你好")).unwrap();
+        assert_eq!(whats(&fake.told()), ["POST /api/session/ses_1/prompt"]);
+        let _ = std::fs::remove_dir_all(&ctx.env["XDG_STATE_HOME"]);
+    }
+
+    #[test]
+    fn 没等到回答的_只能做一次的不重来() {
+        let fake = service();
+        fake.data("/api/command", json!([{"name": "count"}]));
+        let agent = agent(&fake);
+        // 说的话带着自己编的号，再交一遍还是那一条
+        fake.lose("POST /api/session/ses_1/prompt");
+        agent.act_send(say("你好")).unwrap();
+        let told = fake.told();
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[0], told[1]);
+
+        let lost = |what: &str, done: Reply<()>| {
+            let err = done.unwrap_err();
+            assert!(err.said().contains("不确定"), "{err:?}");
+            assert_eq!(whats(&fake.told()), [what]);
+        };
+        let what = "POST /api/session/ses_1/command";
+        fake.lose(what);
+        lost(what, agent.act_send(say("/count 苹果")));
+        let what = "POST /api/session/ses_1/permission/per_1/reply";
+        fake.lose(what);
+        let reply = ActAnswer {
+            at: at(),
+            mark: "per_1".into(),
+            choice: "allow".into(),
+            answers: Vec::new(),
+        };
+        lost(what, agent.act_answer(reply));
+    }
+
+    #[test]
+    fn 命令和技能照它的写法交() {
+        let fake = service();
+        fake.data("/api/command", json!([{"name": "count"}, {"name": "init"}]));
+        let skills = json!([{"id": "sk_1", "name": "tidy-notes"}, {"id": "sk_2", "name": "tidy"}]);
+        fake.data("/api/skill", skills);
+        let agent = agent(&fake);
+        let send = |text: &str| {
+            agent.act_send(say(text)).unwrap();
+            let (what, mut body) = fake.told().remove(0);
+            let id = body.as_object_mut().unwrap().remove("id");
+            (what.rsplit('/').next().unwrap().to_string(), body, id)
+        };
+        let (what, body, id) = send("/count 苹果 梨\n桃");
+        let want = json!({"name": "count", "text": "苹果 梨\n桃", "files": []});
+        assert_eq!((what.as_str(), body, id), ("command", want, None));
+        let (what, body, _) = send("/compact");
+        assert_eq!((what.as_str(), body), ("compact", json!({})));
+        // 不认得的命令、写在话中间的照普通的话
+        for text in ["/usr/bin 下面有什么", "先 /count", "/compact 一下"] {
+            let (what, body, id) = send(text);
+            let want = json!({"text": text, "files": []});
+            assert_eq!((what.as_str(), body), ("prompt", want));
+            assert!(id.is_some());
+        }
+        let used = |text: &str| send(text).1["skills"].clone();
+        assert_eq!(used("用 $tidy-notes 理一下"), json!([{"id": "sk_1"}]));
+        assert_eq!(used("（$tidy，$tidy-notes）").as_array().unwrap().len(), 2);
+        assert_eq!(used("$tidy-notesx a$tidy $$tidy $5"), Value::Null);
+        let (what, body, _) = send("/count $tidy");
+        assert_eq!(what, "command");
+        assert_eq!(body["skills"], json!([{"id": "sk_2"}]));
+    }
+
+    /// 子任务起在后台：主会话那一轮早完了，批准只列在子会话自己那里。
+    #[test]
+    fn 子任务要批准的也列出来_停止时停它() {
+        let fake = service();
+        let one = |id: &str, up: &str, title: &str| json!({"id": id, "parentID": up, "title": title, "time": {"busy": 5, "idle": 4}});
+        fake.data(
+            "/api/session/ses_1",
+            json!({"id": "ses_1", "time": {"busy": 2, "idle": 3}}),
+        );
+        fake.data("/api/session/ses_2", one("ses_2", "ses_1", "查调用方"));
+        fake.data("/api/session/ses_3", one("ses_3", "ses_2", "再往下一层"));
+        fake.data("/api/session/ses_9", json!({"id": "ses_9", "time": {}}));
+        let all = json!({"ses_3": {"type": "running"}, "ses_9": {"type": "running"}});
+        fake.data("/api/session/active", all);
+        let request = json!({"id": "per_7", "sessionID": "ses_3", "action": "shell",
+            "resources": ["ping -n 3 x"], "save": ["ping *"],
+            "source": {"type": "tool", "messageID": "msg_5", "id": "call_5"}});
+        fake.data("/api/session/ses_3/permission", json!([request]));
+        let call = json!({"type": "tool", "id": "call_5", "name": "shell",
+            "state": {"status": "running", "input": {"command": "ping -n 3 x\necho 好", "workdir": "/w"}}});
+        fake.data(
+            "/api/session/ses_3/message/msg_5",
+            json!({"id": "msg_5", "content": [call]}),
+        );
+        let agent = agent(&fake);
+        let screen = Screen::default();
+        let view = agent.view(ViewAsk { at: at(), screen }).unwrap();
+        assert!(view.only_subtasks);
+        assert_eq!(view.screen, ScreenKind::Ask);
+        let ask = view.ask;
+        assert_eq!(ask.mark, "ses_3/per_7");
+        // 这个对话的记录里没有这一条
+        assert_eq!(ask.item, "");
+        assert_eq!(ask.detail, "再往下一层");
+        assert_eq!((ask.about.as_str(), ask.cwd.as_str()), ("command", "/w"));
+        assert_eq!(ask.body, ["ping -n 3 x", "echo 好"]);
+        assert_eq!(ask.choices[1].scope, "ping *");
+        let reply = ActAnswer {
+            at: at(),
+            mark: ask.mark,
+            choice: "allow".into(),
+            answers: Vec::new(),
+        };
+        agent.act_answer(reply).unwrap();
+        agent.act_interrupt(ActInterrupt { at: at() }).unwrap();
+        let want = [
+            "POST /api/session/ses_3/permission/per_7/reply",
+            "POST /api/session/ses_3/interrupt",
+        ];
+        assert_eq!(whats(&fake.told()), want);
+
+        // 自己也在干活：停自己的，自己问的在前
+        let all = json!({"ses_1": {"type": "running"}, "ses_3": {"type": "running"}});
+        fake.data("/api/session/active", all);
+        let own = json!({"id": "per_1", "sessionID": "ses_1", "action": "shell", "source": {"id": "call_1"}});
+        fake.data("/api/session/ses_1/permission", json!([own]));
+        let ask = asked(&agent);
+        assert_eq!((ask.mark.as_str(), ask.item.as_str()), ("per_1", "call_1"));
+        agent.act_interrupt(ActInterrupt { at: at() }).unwrap();
+        assert_eq!(whats(&fake.told()), ["POST /api/session/ses_1/interrupt"]);
+    }
+
+    #[test]
+    fn 只选思考深度的_照现在用的模型换() {
+        let fake = service();
+        let agent = agent(&fake);
+        let model = |id: &str| json!({"providerID": "p", "id": id});
+        let set = |value: &str| {
+            agent.option_set(OptionSet {
+                at: at(),
+                id: "effort".into(),
+                value: value.into(),
+            })
+        };
+        // 会话上没写、没回答过、没有默认的：不发空的
+        fake.data("/api/model/default", Value::Null);
+        assert!(set("high").is_err());
+        assert!(fake.told().is_empty());
+        fake.data("/api/model/default", model("usual"));
+        fake.data("/api/session/ses_1/message", json!([]));
+        set("high").unwrap();
+        let answered = json!([{"id": "m1", "type": "assistant", "model": model("last")}]);
+        fake.data("/api/session/ses_1/message", answered);
+        set("high").unwrap();
+        let info =
+            json!({"time": {}, "model": {"providerID": "p", "id": "picked", "variant": "low"}});
+        fake.data("/api/session/ses_1", info);
+        set("").unwrap();
+        let told: Vec<Value> = (fake.told().into_iter())
+            .map(|(_, mut body)| body["model"].take())
+            .collect();
+        let want = [
+            json!({"providerID": "p", "id": "usual", "variant": "high"}),
+            json!({"providerID": "p", "id": "last", "variant": "high"}),
+            json!({"providerID": "p", "id": "picked"}),
+        ];
+        assert_eq!(told, want);
+
+        // 新开的只选了思考深度：照那个目录的默认模型
+        let mut ask = LaunchAsk::default();
+        ask.ctx.cwd = "C:\\a b".into();
+        ask.options.insert("effort".into(), json!("high"));
+        agent.launch(ask).unwrap();
+        let (what, body) = fake.told().remove(0);
+        assert_eq!(what, "POST /api/session");
+        assert_eq!(body["model"]["id"], "usual");
+        let asked = fake.asked("/api/model/default");
+        let want = "/api/model/default?location[directory]=C%3A%5Ca%20b";
+        assert_eq!(asked.last().unwrap(), want);
+    }
+
+    /// 自己另起服务的、连别处的，共用的服务里没有它的对话。
+    #[test]
+    fn 不用共用服务的不认对话() {
+        let agent = OpenCode::default();
+        for argv in [
+            vec!["opencode", "--standalone", "-s", "ses_1"],
+            vec!["opencode", "--server=http://x", "-s", "ses_1"],
+        ] {
+            open(&agent, at(), &Ctx::default(), &argv);
+            let located = agent.locate(LocateAsk {
+                at: at(),
+                ..LocateAsk::default()
+            });
+            assert_eq!(located.unwrap().conversation, None, "{argv:?}");
+        }
     }
 }

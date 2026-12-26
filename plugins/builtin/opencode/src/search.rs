@@ -17,6 +17,8 @@ use serde_json::Value as Json;
 
 struct Store {
     path: PathBuf,
+    /// 记在引用里的：是哪一套目录
+    told: Json,
     db: Db,
     sessions: Table,
     messages: Table,
@@ -58,7 +60,9 @@ pub fn search(ask: &SearchAsk) -> Reply<Searched> {
         if !path.is_file() || !seen.insert(real(&path)) {
             continue;
         }
-        let opened = Store::open(&path).and_then(|store| Ok((store.talks(stores.len())?, store)));
+        let told = crate::service::told(ctx);
+        let opened =
+            (Store::open(&path, &told)).and_then(|store| Ok((store.talks(stores.len())?, store)));
         let (talks, store) = opened.map_err(|Broken| {
             RpcError::other("读不了这一版 OpenCode 的库")
                 .en("Cannot read the database of this version of OpenCode")
@@ -76,7 +80,7 @@ pub fn search(ask: &SearchAsk) -> Reply<Searched> {
             let store = &stores[talk.store];
             // 读到一半库变了：重开再读一次
             (store.look(&needle, talk))
-                .or_else(|Broken| Store::open(&store.path)?.look(&needle, talk))
+                .or_else(|Broken| Store::open(&store.path, &store.told)?.look(&needle, talk))
                 .unwrap_or(None)
         },
     );
@@ -84,11 +88,12 @@ pub fn search(ask: &SearchAsk) -> Reply<Searched> {
 }
 
 impl Store {
-    fn open(path: &Path) -> Read<Store> {
+    fn open(path: &Path, told: &Json) -> Read<Store> {
         let db = Db::open(path)?;
         let table = |name: &str| db.table(name)?.ok_or(Broken);
         Ok(Store {
             path: path.to_path_buf(),
+            told: told.clone(),
             sessions: table("session_v2")?,
             messages: table("session_message")?,
             parts: table("session_part")?,
@@ -196,7 +201,7 @@ impl Store {
                     cwd: text("directory")?,
                     ..Origin::default()
                 },
-                ..Ref::default()
+                records: self.told.clone(),
             },
             title: match named.trim().is_empty() {
                 true => title.unwrap_or_default(),

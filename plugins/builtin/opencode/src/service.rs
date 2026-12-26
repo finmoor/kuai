@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use fr_plugin::proto::{Ctx, Ref};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 use serde_json::Value;
@@ -18,37 +19,56 @@ const PING_WAIT: Duration = Duration::from_secs(3);
 /// 起服务最多等多久
 const START_WAIT: Duration = Duration::from_secs(40);
 
-/// 状态目录里那个文件：`XDG_STATE_HOME`（起程序的命令前面设的优先）或 `~/.local/state`。
-pub fn state_file(home: &str, env: &BTreeMap<String, String>) -> PathBuf {
-    let base = (env.get("XDG_STATE_HOME").cloned())
-        .or_else(|| std::env::var("XDG_STATE_HOME").ok())
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(home).join(".local").join("state"));
-    base.join("opencode").join("service.json")
-}
+/// 它的四个目录在哪些变量里、没设时在主目录下的哪里：配置、数据（登录和对话）、状态、缓存。换一套就是换一个
+/// 账号，各套有各套的后台服务。
+const DIRS: [(&str, &str); 4] = [
+    ("XDG_CONFIG_HOME", ".config"),
+    ("XDG_DATA_HOME", ".local/share"),
+    ("XDG_STATE_HOME", ".local/state"),
+    ("XDG_CACHE_HOME", ".cache"),
+];
 
-/// 它用的四个目录：配置、数据（登录和对话）、状态、缓存。
-pub fn dirs(ctx: &fr_plugin::proto::Ctx) -> Vec<PathBuf> {
+/// 那四个目录，次序同 [`DIRS`]：起程序的命令前面设的优先。
+pub fn dirs(ctx: &Ctx) -> [PathBuf; 4] {
     let home = match ctx.home.is_empty() {
         true => fr_core::dir::home(),
         false => ctx.home.clone(),
     };
-    [
-        ("XDG_CONFIG_HOME", ".config"),
-        ("XDG_DATA_HOME", ".local/share"),
-        ("XDG_STATE_HOME", ".local/state"),
-        ("XDG_CACHE_HOME", ".cache"),
-    ]
-    .into_iter()
-    .map(|(name, usual)| {
+    DIRS.map(|(name, usual)| {
         let base = (ctx.env.get(name).cloned())
             .or_else(|| std::env::var(name).ok())
             .filter(|dir| !dir.is_empty())
             .map_or_else(|| Path::new(&home).join(usual), PathBuf::from);
         base.join("opencode")
     })
-    .collect()
+}
+
+/// 后台服务写地址的那个文件，在状态目录里。
+pub fn state_file(ctx: &Ctx) -> PathBuf {
+    let [_, _, state, _] = dirs(ctx);
+    state.join("service.json")
+}
+
+/// 记在对话引用里的：命令前面设的那几个目录。没设的（用默认的那套）是 null。
+pub fn told(ctx: &Ctx) -> Value {
+    let set: BTreeMap<&str, &String> = (DIRS.iter())
+        .filter_map(|(name, _)| Some((*name, ctx.env.get(*name).filter(|dir| !dir.is_empty())?)))
+        .collect();
+    match set.is_empty() {
+        true => Value::Null,
+        false => serde_json::json!({ "env": set }),
+    }
+}
+
+/// 引用里的对话是在哪套目录里开的（[`told`]）。
+pub fn place(reference: &Ref) -> Ctx {
+    let env = reference.records["env"].clone();
+    Ctx {
+        home: fr_core::dir::home(),
+        cwd: reference.origin.cwd.clone(),
+        env: serde_json::from_value(env).unwrap_or_default(),
+        ..Ctx::default()
+    }
 }
 
 /// 文件里写的服务。读不出、地址不是本机的是 None。
@@ -59,8 +79,10 @@ pub fn read(file: &Path) -> Option<Http> {
 }
 
 fn port_of(url: &str) -> Option<u16> {
-    let rest = url.strip_prefix("http://127.0.0.1:")?;
-    rest.trim_end_matches('/').parse().ok()
+    let (host, port) = url.strip_prefix("http://")?.rsplit_once(':')?;
+    // 在所有地址上听的，本机的也通
+    let here = ["127.0.0.1", "localhost", "0.0.0.0"].contains(&host);
+    port.trim_end_matches('/').parse().ok().filter(|_| here)
 }
 
 /// 服务在听、认这个密码：给它的版本号。
@@ -70,8 +92,8 @@ pub fn version(http: &Http) -> Option<String> {
 }
 
 /// 连上服务。没在运行的：`start` 时起一个（`opencode service start`），不然报错。
-pub fn connect(home: &str, env: &BTreeMap<String, String>, start: bool) -> Reply<Http> {
-    let file = state_file(home, env);
+pub fn connect(ctx: &Ctx, start: bool) -> Reply<Http> {
+    let file = state_file(ctx);
     let live = || read(&file).filter(|http| version(http).is_some());
     if let Some(http) = live() {
         return Ok(http);
@@ -82,7 +104,7 @@ pub fn connect(home: &str, env: &BTreeMap<String, String>, start: bool) -> Reply
         );
     }
     let mut command = shell("opencode");
-    command.args(["service", "start"]).envs(env.iter());
+    command.args(["service", "start"]).envs(ctx.env.iter());
     let mut child = command.spawn().map_err(|err| {
         RpcError::other(format!("无法启动 OpenCode 的后台服务：{err}"))
             .en(format!("Failed to start the OpenCode service: {err}"))
@@ -127,16 +149,36 @@ mod tests {
 
     #[test]
     fn 状态文件的位置_只认本机的地址() {
-        let mut env = BTreeMap::new();
+        let mut ctx = Ctx {
+            home: "/home/u".into(),
+            ..Ctx::default()
+        };
+        assert_eq!(told(&ctx), Value::Null);
         if std::env::var("XDG_STATE_HOME").is_err() {
-            let file = state_file("/home/u", &env);
+            let file = state_file(&ctx);
             assert!(file.ends_with("opencode/service.json"));
             assert!(file.starts_with("/home/u/.local/state"));
         }
-        env.insert("XDG_STATE_HOME".to_string(), "/elsewhere".to_string());
-        assert!(state_file("/home/u", &env).starts_with("/elsewhere"));
+        for (name, dir) in [("XDG_STATE_HOME", "/elsewhere"), ("PATH", "/bin")] {
+            ctx.env.insert(name.into(), dir.into());
+        }
+        assert!(state_file(&ctx).starts_with("/elsewhere"));
+        // 记进引用、照引用找，还是那一套
+        let reference = Ref {
+            records: told(&ctx),
+            ..Ref::default()
+        };
+        assert_eq!(place(&reference).env.len(), 1);
+        assert_eq!(state_file(&place(&reference)), state_file(&ctx));
         assert_eq!(port_of("http://127.0.0.1:28894"), Some(28894));
         assert_eq!(port_of("http://127.0.0.1:28894/"), Some(28894));
-        assert_eq!(port_of("https://example.com:443"), None);
+        assert_eq!(port_of("http://0.0.0.0:4096"), Some(4096));
+        for other in [
+            "https://127.0.0.1:443",
+            "http://example.com:80",
+            "http://127.0.0.1",
+        ] {
+            assert_eq!(port_of(other), None, "{other}");
+        }
     }
 }

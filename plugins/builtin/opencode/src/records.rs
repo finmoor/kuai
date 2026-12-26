@@ -11,6 +11,8 @@
 //! - 子任务起在后台：那次调用马上就有结果（一句「在后台跑」），做完了另来一条 `synthetic` 消息；同一个
 //!   子任务可以接着派活，每一轮来一条。
 //! - 第几轮：接口不给，从后往前读也数不出来。用这一轮第一句话的时刻当轮号（十分之一秒，只增不重）。
+//! - 撤销（`/undo`）：先只在会话上记 `revert`（撤到哪条消息为止），消息都还在；再说一句话，撤掉的才删。撤掉的
+//!   都不给，给过的少了就换一代，kuaid 丢掉手上的重新读。
 
 use std::collections::HashMap;
 use std::hash::{Hash as _, Hasher as _};
@@ -25,7 +27,7 @@ use fr_plugin::proto::{
 };
 use serde_json::Value;
 
-use crate::http::Http;
+use crate::http::{Failed, Http};
 use crate::service::CALL_WAIT;
 
 /// 跟着读时每次重新要最近这么多条消息
@@ -34,6 +36,8 @@ const TAIL_MESSAGES: usize = 40;
 const PAGE_MAX: usize = 200;
 /// 导出整个对话时最多要这么多页
 const EXPORT_PAGES: usize = 25;
+/// 导出的留多久
+const EXPORT_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 /// 为了凑到一轮的开头，最多再往前要这么多次
 const EXTEND: usize = 6;
 /// 命令、工具的输出最多留这么多（尾部）
@@ -42,15 +46,45 @@ const OUTPUT_MAX: usize = 64 * 1024;
 const STEPS: usize = 50;
 /// 记着多少个做完的子任务，多了清掉重读
 const SUBS_KEPT: usize = 200;
+/// 记着多少个会话的条目，多了丢掉最久没读的
+const SESSIONS_KEPT: usize = 100;
 
 /// 各会话的条目上次是什么样、第几版。
 #[derive(Default)]
 pub struct Books {
-    /// 这个进程什么时候起来的：换了进程版本号重新数，`gen` 跟着换
+    /// 这个进程什么时候起来的
     boot: u64,
-    seen: Mutex<HashMap<String, HashMap<String, (u64, u64)>>>,
+    seen: Mutex<Seen>,
     /// 做完的子任务（它的会话号）：各步、最后的报告
     subs: Mutex<HashMap<(String, usize), (Sub, String)>>,
+}
+
+#[derive(Default)]
+struct Seen {
+    books: HashMap<String, Book>,
+    /// 读了几次、换过几代：都只增不减
+    reads: u64,
+    epochs: u64,
+}
+
+/// 一个会话给过的。
+#[derive(Default)]
+struct Book {
+    epoch: u64,
+    used: u64,
+    /// 各条目的哈希、第几版。只增不减：同一个会话几处一起读（几个终端开着它、别处照引用看一眼），手上的都算数
+    revs: HashMap<String, (u64, u64)>,
+    /// 最近一段给到的各条消息，旧的在前
+    last: Vec<Given>,
+}
+
+/// 一条消息，和读它以前到了哪：第几轮、什么时候开始的、完了没有。
+#[derive(Clone)]
+struct Given {
+    message: String,
+    turn: u32,
+    started: u64,
+    open: bool,
 }
 
 impl Books {
@@ -62,19 +96,51 @@ impl Books {
         }
     }
 
-    /// 这一份记录的代：会话号加进程起来的时刻。
+    fn seen(&self) -> std::sync::MutexGuard<'_, Seen> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 这一份记录的代：会话号、进程起来的时刻、换过几次。
     fn generation(&self, session: &str) -> String {
-        format!("{session}@{}", self.boot)
+        let epoch = self.seen().book(session).epoch;
+        format!("{session}@{}.{epoch}", self.boot)
     }
 
     pub fn forget(&self, session: &str) {
-        (self.seen.lock().unwrap_or_else(|e| e.into_inner())).remove(session);
+        self.seen().books.remove(session);
+    }
+
+    /// `message` 上次给过的话，读它以前到了哪。
+    fn given(&self, session: &str, message: &str) -> Option<Given> {
+        let mut seen = self.seen();
+        let last = &seen.book(session).last;
+        last.iter().find(|one| one.message == message).cloned()
+    }
+
+    /// 最近一段这次读到 `now`。给过的有不在了的（撤销、删掉的）换一代；隔得太久、和上次接不上的也换，不然中间缺一截。
+    fn turned(&self, session: &str, now: Vec<Given>) {
+        let mut seen = self.seen();
+        let last = &seen.book(session).last;
+        let still = |one: &Given| now.iter().any(|new| new.message == one.message);
+        let gone = match last.iter().position(still) {
+            Some(first) => !last[first..].iter().all(still),
+            None => !last.is_empty(),
+        };
+        if gone {
+            seen.epochs += 1;
+        }
+        let epoch = seen.epochs;
+        let book = seen.book(session);
+        book.last = now;
+        if gone {
+            book.epoch = epoch;
+        }
     }
 
     /// 给条目定版本号：和上次一样的不变，变了的加一。
     fn stamp(&self, session: &str, items: &mut [RecItem]) {
-        let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
-        let seen = seen.entry(session.to_string()).or_default();
+        let mut seen = self.seen();
+        let seen = &mut seen.book(session).revs;
         for rec in items {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             serde_json::to_string(&rec.item)
@@ -90,7 +156,28 @@ impl Books {
     }
 }
 
-type Failed = (u16, String);
+impl Seen {
+    /// 会话 `session` 的那一本。没有的新开一本，代次不和以前的重。
+    fn book(&mut self, session: &str) -> &mut Book {
+        self.reads += 1;
+        if !self.books.contains_key(session) {
+            if self.books.len() >= SESSIONS_KEPT {
+                let oldest = (self.books.iter()).min_by_key(|(_, book)| book.used);
+                if let Some(oldest) = oldest.map(|(id, _)| id.clone()) {
+                    self.books.remove(&oldest);
+                }
+            }
+            self.epochs += 1;
+        }
+        let (epoch, used) = (self.epochs, self.reads);
+        let book = (self.books.entry(session.to_string())).or_insert_with(|| Book {
+            epoch,
+            ..Book::default()
+        });
+        book.used = used;
+        book
+    }
+}
 
 /// `records.read`。
 pub fn read(
@@ -108,7 +195,7 @@ pub fn read(
     };
     let info = match http.call("GET", &format!("/api/session/{session}"), None, CALL_WAIT) {
         Ok(info) => info["data"].clone(),
-        Err((404, _)) => return gone(RecordsState::Gone),
+        Err(Failed::Said(404, _)) => return gone(RecordsState::Gone),
         Err(_) => return gone(RecordsState::Busy),
     };
     // 游标是上一代的（插件重启过）：从头来
@@ -129,14 +216,39 @@ pub fn read(
     if older && cursor.is_none() {
         return gone(RecordsState::Cursor);
     }
-    let (messages, head, full) = match page(http, session, cursor.as_deref(), limit) {
+    // 往前翻的都在撤到的那条以前
+    let until = (info["revert"]["messageID"].as_str()).filter(|_| !older);
+    let (messages, head, full) = match page(http, session, cursor.as_deref(), limit, until) {
         Ok(found) => found,
         Err(_) => return gone(RecordsState::Busy),
     };
     let busy = info["time"]["busy"].as_u64() > info["time"]["idle"].as_u64();
     let mut maker = Maker::default();
+    // 一轮长到凑不出开头的，接着上次给它的轮号
+    let first = messages.first().filter(|first| first["type"] != "user");
+    if let Some(known) = first.and_then(|first| books.given(session, first["id"].as_str()?)) {
+        (maker.turn, maker.started, maker.open) = (known.turn, known.started, known.open);
+    }
+    let mut given = Vec::with_capacity(messages.len());
     for message in &messages {
+        given.push(Given {
+            message: message["id"].as_str().unwrap_or_default().to_string(),
+            turn: maker.turn,
+            started: maker.started,
+            open: maker.open,
+        });
         maker.message(message);
+    }
+    if !older {
+        books.turned(session, given);
+        let now = books.generation(session);
+        if now != generation && ask.mode == ReadMode::Tail {
+            return Records {
+                state: RecordsState::Cursor,
+                r#gen: now,
+                ..Records::default()
+            };
+        }
     }
     let open_turn = !older && (busy || maker.open);
     let mut items = maker.items;
@@ -147,14 +259,11 @@ pub fn read(
         }
     }
     if !older {
-        if ask.mode == ReadMode::Open {
-            books.forget(session);
-        }
         books.stamp(session, &mut items);
     }
     Records {
         state: RecordsState::Ok,
-        r#gen: generation,
+        r#gen: books.generation(session),
         tail: (messages.last())
             .and_then(|message| message["id"].as_str())
             .unwrap_or_default()
@@ -189,7 +298,7 @@ fn attach_sub(
     let (steps, report, ended) = match known {
         Some((sub, report)) => (sub, report, true),
         None => {
-            let Ok((messages, ..)) = page(http, &child.0, None, PAGE_MAX) else {
+            let Ok((messages, ..)) = page(http, &child.0, None, PAGE_MAX, None) else {
                 return;
             };
             let (sub, report, ended) = sub_of(&messages);
@@ -294,13 +403,14 @@ fn task_result(text: &str) -> &str {
         .trim()
 }
 
-/// 一页消息，旧的在前：游标 `cursor` 之前的（没给就是最近的）最多 `limit` 条，再往前凑到一轮的开头。
-/// 返回消息、再往前翻的游标、这一页满没满（满了才可能还有更早的）。
+/// 一页消息，旧的在前：游标 `cursor` 之前的（没给就是最近的）最多 `limit` 条，再往前凑到一轮的开头。`until` 那条
+/// 和它后面的不要（撤掉的）。返回消息、再往前翻的游标、这一页满没满（满了才可能还有更早的）。
 fn page(
     http: &Http,
     session: &str,
     cursor: Option<&str>,
     limit: usize,
+    until: Option<&str>,
 ) -> Result<(Vec<Value>, Option<String>, bool), Failed> {
     let fetch =
         |cursor: Option<&str>, limit: usize| -> Result<(Vec<Value>, Option<String>), Failed> {
@@ -315,10 +425,22 @@ fn page(
     // 新的在前
     let (mut newest_first, mut next) = fetch(cursor, limit)?;
     let mut full = newest_first.len() >= limit;
+    if let Some(until) = until {
+        for _ in 0..EXPORT_PAGES {
+            if let Some(at) = newest_first.iter().position(|one| one["id"] == until) {
+                newest_first.drain(..=at);
+                break;
+            }
+            // 这一页全是撤掉的
+            let Some(more) = next.clone().filter(|_| full) else {
+                break;
+            };
+            (newest_first, next) = fetch(Some(&more), limit)?;
+            full = newest_first.len() >= limit;
+        }
+    }
     for _ in 0..EXTEND {
-        let starts_turn = newest_first
-            .last()
-            .is_none_or(|oldest| oldest["type"] == "user");
+        let starts_turn = (newest_first.last()).is_some_and(|oldest| oldest["type"] == "user");
         let Some(more) = next.clone().filter(|_| full && !starts_turn) else {
             break;
         };
@@ -333,9 +455,12 @@ fn page(
 
 /// 整个对话导出成一个文件（接续时交给接手的那家读）：会话的信息和一条条消息，旧的在前，原样。
 pub fn export(http: &Http, session: &str, to: &std::path::Path) -> Result<(), String> {
-    let failed = |(_, text): Failed| text;
+    let failed = |failed: Failed| match failed {
+        Failed::Away(text) | Failed::Lost(text) | Failed::Said(_, text) => text,
+    };
     let info =
         (http.call("GET", &format!("/api/session/{session}"), None, CALL_WAIT)).map_err(failed)?;
+    let until = info["data"]["revert"]["messageID"].as_str();
     let mut messages: Vec<Value> = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..EXPORT_PAGES {
@@ -352,23 +477,55 @@ pub fn export(http: &Http, session: &str, to: &std::path::Path) -> Result<(), St
             break;
         }
     }
+    // 撤掉的不给
+    let revert = until.and_then(|until| messages.iter().position(|one| one["id"] == until));
+    if let Some(at) = revert {
+        messages.drain(..=at);
+    }
     messages.reverse();
     let whole = serde_json::json!({ "session": info["data"], "messages": messages });
-    if let Some(dir) = to.parent() {
-        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
-    }
     let text = serde_json::to_string_pretty(&whole).map_err(|err| err.to_string())?;
-    std::fs::write(to, text).map_err(|err| err.to_string())
+    private(to, text.as_bytes()).map_err(|err| err.to_string())
+}
+
+/// 整段对话只给自己看：一台主机可能几个人用。
+fn private(file: &std::path::Path, text: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if let Some(dir) = file.parent() {
+        let mut make = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+        make.recursive(true).create(dir)?;
+        // 过了一天的没有人再读了
+        for old in std::fs::read_dir(dir)?.flatten() {
+            let old = old.path();
+            if (old.metadata().and_then(|meta| meta.modified()))
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= EXPORT_KEPT))
+            {
+                let _ = std::fs::remove_file(old);
+            }
+        }
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(file)?.write_all(text)
+}
+
+/// 会话现在用的模型。没选过的（用着默认的）会话上没写：照最近一次回答用的（`messages` 旧的在前）。
+pub fn model_of<'a>(info: &'a Value, messages: &'a [Value]) -> Option<&'a Value> {
+    let own = Some(&info["model"]).filter(|model| model["id"].is_string());
+    own.or_else(|| {
+        (messages.iter().rev())
+            .map(|message| &message["model"])
+            .find(|model| model["id"].is_string())
+    })
 }
 
 fn info_of(info: &Value, messages: &[Value], turn: u32) -> RecInfo {
     let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_string);
-    // 没选过模型的（用着默认的）会话上没写：照最近一次回答用的
-    let answered = || (messages.iter().rev()).find(|message| message["model"]["id"].is_string());
-    let model = match info["model"]["id"].is_string() {
-        true => &info["model"],
-        false => answered().map_or(&Value::Null, |message| &message["model"]),
-    };
+    let model = model_of(info, messages).unwrap_or(&Value::Null);
     let used = ["input", "output", "reasoning"]
         .iter()
         .filter_map(|key| info["tokens"][key].as_u64())
@@ -717,6 +874,12 @@ fn tail(text: &str, max: usize) -> String {
     text[from..].to_string()
 }
 
+/// 消息里的一次调用 `part` 要做什么，不带结果。
+pub fn call_body(part: &Value) -> Body {
+    let name = part["name"].as_str().unwrap_or_default();
+    tool_body(name, &part["state"]["input"])
+}
+
 /// 一次工具调用 → 条目（照它的名字和参数）。
 fn tool_body(name: &str, input: &Value) -> Body {
     let arg = |key: &str| input[key].as_str().unwrap_or_default().to_string();
@@ -888,6 +1051,7 @@ fn apply_result(body: &mut Body, text: &str, metadata: &Value, failed: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::Fake;
     use fr_core::agent::TurnEnd;
     use serde_json::json;
 
@@ -1289,6 +1453,173 @@ mod tests {
         let mut items = [rec("好了")];
         books.stamp("ses_1", &mut items);
         assert_eq!(items[0].rev, 2);
-        assert_eq!(books.generation("ses_1"), "ses_1@7");
+        let one = books.generation("ses_1");
+        assert!(one.starts_with("ses_1@7."));
+        // 忘掉以后版本号重新数，代也换
+        books.forget("ses_1");
+        assert_ne!(books.generation("ses_1"), one);
+    }
+
+    fn said(n: usize) -> [Value; 3] {
+        let at = |more: usize| json!({"created": 1_000_000 + n * 10_000 + more});
+        [
+            json!({"id": format!("u{n}"), "type": "user", "text": format!("第 {n} 句"), "time": at(0)}),
+            json!({"id": format!("a{n}"), "type": "assistant", "time": at(100),
+                "content": [{"type": "text", "text": format!("答 {n}")}]}),
+            json!({"id": format!("i{n}"), "type": "idle", "outcome": "succeeded", "time": at(200)}),
+        ]
+    }
+
+    const MESSAGES: &str = "/api/session/ses_1/message";
+
+    fn look(fake: &Fake, books: &Books, mode: ReadMode, last: &Records) -> Records {
+        let ask = RecordsAsk {
+            mode,
+            r#gen: Some(last.r#gen.clone()),
+            head: Some(last.head.clone()),
+            limit: 6,
+            ..RecordsAsk::default()
+        };
+        read(&fake.http, books, "ses_1", &ask, |_| 0)
+    }
+
+    fn users(found: &Records) -> Vec<&str> {
+        (found.items.iter())
+            .filter_map(|rec| match &rec.item.body {
+                Body::User { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn 撤销的不给_手上有的重新读() {
+        let fake = Fake::new();
+        let books = Books::new(1);
+        let info = |revert: Value| json!({"id": "ses_1", "time": {}, "revert": revert});
+        let set = |all: Vec<Value>| fake.data(MESSAGES, json!(all));
+        let all: Vec<Value> = (1..=5).flat_map(said).collect();
+        fake.data("/api/session/ses_1", info(Value::Null));
+        set(all.clone());
+        let first = look(&fake, &books, ReadMode::Open, &Records::default());
+        assert_eq!(users(&first), ["第 4 句", "第 5 句"]);
+        let same = look(&fake, &books, ReadMode::Tail, &first);
+        assert_eq!((same.state, &same.r#gen), (RecordsState::Ok, &first.r#gen));
+
+        // 撤到第 5 句：消息还在，只在会话上记着
+        fake.data("/api/session/ses_1", info(json!({"messageID": "u5"})));
+        let cut = look(&fake, &books, ReadMode::Tail, &first);
+        assert_eq!(cut.state, RecordsState::Cursor);
+        let again = look(&fake, &books, ReadMode::Open, &cut);
+        assert_ne!(again.r#gen, first.r#gen);
+        assert_eq!(users(&again).last(), Some(&"第 4 句"));
+        // 再往前撤，最近一整页都是撤掉的
+        fake.data("/api/session/ses_1", info(json!({"messageID": "u2"})));
+        let far = look(&fake, &books, ReadMode::Open, &again);
+        assert_eq!(users(&far), ["第 1 句"]);
+        // 再说一句：撤掉的真的删了，接着往下
+        fake.data("/api/session/ses_1", info(Value::Null));
+        set(all[..3].iter().cloned().chain(said(9)).collect());
+        let next = look(&fake, &books, ReadMode::Tail, &far);
+        assert_eq!((next.state, &next.r#gen), (RecordsState::Ok, &far.r#gen));
+        assert_eq!(users(&next).last(), Some(&"第 9 句"));
+        // 全撤了
+        fake.data("/api/session/ses_1", info(json!({"messageID": "u1"})));
+        assert_eq!(
+            look(&fake, &books, ReadMode::Tail, &next).state,
+            RecordsState::Cursor
+        );
+        assert!(users(&look(&fake, &books, ReadMode::Open, &next)).is_empty());
+    }
+
+    /// 同一个对话两个终端开着：后开的那个重新读，不动先开的手上的。
+    #[test]
+    fn 别处重新读_版本号不倒退() {
+        let fake = Fake::new();
+        let books = Books::new(1);
+        fake.data("/api/session/ses_1", json!({"id": "ses_1", "time": {}}));
+        let mut all: Vec<Value> = said(1).to_vec();
+        let rev = |found: &Records| {
+            found
+                .items
+                .iter()
+                .find(|rec| rec.item.id.starts_with("a1"))
+                .unwrap()
+                .rev
+        };
+        fake.data(MESSAGES, json!(all));
+        let first = look(&fake, &books, ReadMode::Open, &Records::default());
+        all[1]["content"][0]["text"] = json!("答 1，还有");
+        fake.data(MESSAGES, json!(all));
+        let more = look(&fake, &books, ReadMode::Tail, &first);
+        assert!(rev(&more) > rev(&first));
+        let other = look(&fake, &books, ReadMode::Open, &Records::default());
+        assert_eq!((rev(&other), &other.r#gen), (rev(&more), &first.r#gen));
+        let still = look(&fake, &books, ReadMode::Tail, &more);
+        assert_eq!((still.state, rev(&still)), (RecordsState::Ok, rev(&more)));
+    }
+
+    /// 一轮长到往前凑也凑不出开头：接着上次给它的轮号。
+    #[test]
+    fn 很长的一轮_轮号不变() {
+        let fake = Fake::new();
+        let books = Books::new(1);
+        fake.data("/api/session/ses_1", json!({"id": "ses_1", "time": {}}));
+        let mut all = vec![said(1)[0].clone()];
+        let mut last = Records::default();
+        let mut turn = 0;
+        let whole = TAIL_MESSAGES * (EXTEND + 2);
+        let mut step = 0;
+        while all.len() < whole {
+            for _ in 0..TAIL_MESSAGES / 2 {
+                step += 1;
+                all.push(json!({"id": format!("s{step}"), "type": "assistant",
+                    "time": {"created": 1_010_100 + step * 1000}, "content": [{"type": "text", "text": "一步"}]}));
+            }
+            fake.data(MESSAGES, json!(all));
+            let mode = if turn == 0 {
+                ReadMode::Open
+            } else {
+                ReadMode::Tail
+            };
+            last = look(&fake, &books, mode, &last);
+            assert_eq!(last.state, RecordsState::Ok);
+            assert!(last.open_turn);
+            if turn == 0 {
+                turn = last.items[0].item.turn;
+            }
+            assert!(last.items.iter().all(|rec| rec.item.turn == turn), "{step}");
+        }
+        assert!(users(&last).is_empty(), "开头已经够不着了");
+    }
+
+    #[test]
+    fn 导出的只给自己看_撤掉的不给_旧的删掉() {
+        let fake = Fake::new();
+        let info = json!({"id": "ses_1", "revert": {"messageID": "u2"}});
+        fake.data("/api/session/ses_1", info);
+        fake.data(MESSAGES, json!((1..=2).flat_map(said).collect::<Vec<_>>()));
+        let dir = std::env::temp_dir().join(format!("opencode-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, hours) in [("old.json", 25), ("new.json", 1)] {
+            let file = std::fs::File::create(dir.join(name)).unwrap();
+            let age = std::time::Duration::from_secs(hours * 3600);
+            (file.set_modified(std::time::SystemTime::now() - age)).unwrap();
+        }
+        let to = dir.join("one.json");
+        export(&fake.http, "ses_1", &to).unwrap();
+        let whole: Value = serde_json::from_slice(&std::fs::read(&to).unwrap()).unwrap();
+        let ids: Vec<&str> = (whole["messages"].as_array().unwrap().iter())
+            .map(|one| one["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["u1", "a1", "i1"]);
+        assert!(!dir.join("old.json").exists() && dir.join("new.json").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
