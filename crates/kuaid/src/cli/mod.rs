@@ -65,9 +65,11 @@ pub(crate) mod tty;
 mod view;
 mod worktree;
 
+use std::any::TypeId;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
-use clap::builder::{StringValueParser, TypedValueParser as _};
+use clap::builder::{PathBufValueParser, StringValueParser, TypedValueParser as _};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, Command, CommandFactory as _, FromArgMatches as _};
 use fr_core::i18n::{Lang, tr, trc};
@@ -94,7 +96,7 @@ pub fn run(args: Vec<OsString>) -> i32 {
         quiet: cli.quiet,
         yes: cli.yes,
     };
-    client::set_target(cli.at_host);
+    client::set_target(cli.at_host.map(unpadded));
     // `--current` 说的是这台电脑上的会话：带了 `--host` 的不等连上那台主机再报
     let done = match client::target().is_some() && flagged(&matches, "current") {
         true => Err(out::usage(tf!(
@@ -157,18 +159,30 @@ fn is_prose(text: &str, shorts: &[char]) -> bool {
     text.starts_with('-') && !attached && !name.chars().all(of_name)
 }
 
-/// 收文字的参数把垫的字去掉。
-fn unpad(cmd: Command) -> Command {
-    let strip = |text: String| match text.strip_prefix(PAD) {
+/// 去掉垫的字。
+fn unpadded(text: String) -> String {
+    match text.strip_prefix(PAD) {
         Some(own) if own.starts_with('-') => own.to_string(),
         _ => text,
+    }
+}
+
+/// 收文字、路径的参数把垫的字去掉。
+fn unpad(cmd: Command) -> Command {
+    let path = |path: PathBuf| match path.into_os_string().into_string() {
+        Ok(text) => PathBuf::from(unpadded(text)),
+        Err(path) => PathBuf::from(path),
     };
     cmd.mut_args(|arg| {
-        let text = arg.get_action().takes_values()
-            && arg.get_value_parser().type_id() == std::any::TypeId::of::<String>();
-        match text {
-            true => arg.value_parser(StringValueParser::new().map(strip)),
-            false => arg,
+        let taken = arg.get_value_parser().type_id();
+        match arg.get_action().takes_values() {
+            true if taken == TypeId::of::<String>() => {
+                arg.value_parser(StringValueParser::new().map(unpadded))
+            }
+            true if taken == TypeId::of::<PathBuf>() => {
+                arg.value_parser(PathBufValueParser::new().map(path))
+            }
+            _ => arg,
         }
     })
     .mut_subcommands(unpad)
@@ -518,10 +532,15 @@ mod tests {
         assert_eq!(text(&line, "query").unwrap(), ["- a", "- b"]);
         let line = ["session", "send", "t1", "--enter", "--", "-中文"];
         assert_eq!(text(&line, "text").unwrap(), ["-中文"]);
-        // 短选项后面紧跟着的是它的值
-        for (own, want) in [("-o报告 1.md", "报告 1.md"), ("-o=a b.md", "a b.md")] {
-            let found = given(&["session", "export", "t1", own]).unwrap();
-            let output: Option<&std::path::PathBuf> = found.get_one("output");
+        // 短选项后面紧跟着的是它的值；路径也一样
+        for (own, want) in [
+            (&["-o报告 1.md"][..], "报告 1.md"),
+            (&["-o=a b.md"], "a b.md"),
+            (&["--output", "- 会话 1.md"], "- 会话 1.md"),
+        ] {
+            let line = [&["session", "export", "t1"], own].concat();
+            let found = given(&line).unwrap();
+            let output: Option<&PathBuf> = found.get_one("output");
             assert_eq!(output.unwrap(), std::path::Path::new(want));
         }
         // 写错的选项不会当成话；一段话多出来了的，报的是它自己
