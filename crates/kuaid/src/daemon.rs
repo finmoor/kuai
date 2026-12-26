@@ -378,8 +378,9 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         upgrading: AtomicBool::new(false),
     };
     let shared = Shared::new(terms, Some(Box::new(daemon)), build);
-    crate::tasks::Tasks::start(&shared);
+    // 休眠的会话都读回来了，定时任务才看时间：它靠登记表认「继续对话」的会话还在不在
     shared.start_archive();
+    crate::tasks::Tasks::start(&shared);
     crate::awake::Awake::start(&shared);
     crate::doze::start_idle(&shared);
     // 开着开机时启动的话，改成启动这一版

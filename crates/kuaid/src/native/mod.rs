@@ -1867,7 +1867,8 @@ fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
 }
 
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {
-    let mut beat = Instant::now();
+    // 头一次马上做：触发器早点交给插件盯
+    let mut beat: Option<Instant> = None;
     // 看插件的来源里有没有新版：起来后过一阵看第一次，之后隔 [`UPDATES_EVERY`]
     let mut updates = Instant::now() + UPDATES_FIRST;
     loop {
@@ -1893,8 +1894,8 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         observe(&inner, &terms);
         inner.triggers.poll(&inner.plugins);
         inner.plugins.opens.revive(&inner.plugins);
-        if beat.elapsed() >= BEAT {
-            beat = Instant::now();
+        if beat.is_none_or(|at| at.elapsed() >= BEAT) {
+            beat = Some(Instant::now());
             // 插件重起过、任务改了没对上的：补上。要等插件回，另起线程：不挡着认终端
             let syncing = inner.clone();
             let _ = std::thread::Builder::new()

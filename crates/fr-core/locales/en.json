@@ -6164,5 +6164,7 @@
   "主机上此公钥已设有使用限制，未作更改": "This public key already has restrictions on the host. No changes were made.",
   "跳板机未响应（{n} 秒）": "The jump host did not respond ({n} s)",
   "固定的路径经过的主机「{name}」已停用": "The host on the pinned path, “{name}”, is disabled",
-  "固定的路径经过的主机「{name}」未连接": "The host on the pinned path, “{name}”, is not connected"
+  "固定的路径经过的主机「{name}」未连接": "The host on the pinned path, “{name}”, is not connected",
+  "任务「{name}」的计划时间已过": "The scheduled time for “{name}” has passed",
+  "正在删除此次运行的工作树，请稍后重试": "The worktree for this run is being deleted. Try again shortly."
 }

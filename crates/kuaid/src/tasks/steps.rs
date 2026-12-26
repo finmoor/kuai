@@ -529,12 +529,15 @@ impl Tasks {
     /// 依次做运行后的步骤。
     fn after(&self, shared: &Arc<Shared>, turn: &Turn) {
         let id = turn.run.clone();
+        // 做着的时候任务可能被删，运行记录跟着没了：收拾工作树照这一份
+        let mut last: Option<(Run, Task)> = None;
         loop {
             let (run, snap, ix) = match next(&self.file.locked(), &id) {
                 Next::Step(run, snap, ix) => (*run, *snap, ix),
-                Next::Over => break,
-                Next::Lost => return,
+                Next::Lost if last.is_none() => return,
+                Next::Over | Next::Lost => break,
             };
+            last = Some((run.clone(), snap.task.clone()));
             let Some(step) = ix
                 .checked_sub(snap.task.before.len())
                 .and_then(|ix| snap.task.after.get(ix))
@@ -580,13 +583,22 @@ impl Tasks {
                 }
             });
         }
-        self.wind_up(shared, &id, !turn.cancelled());
+        self.wind_up(shared, &id, !turn.cancelled(), last);
     }
 
-    /// 运行后的步骤都做完了：会话已经结束的收拾工作树；`report`：报结果（取消的不报）。
-    fn wind_up(&self, shared: &Shared, id: &str, report: bool) {
+    /// 运行后的步骤都做完了：会话已经结束的收拾工作树；`report`：报结果（取消的不报）。`last`：做最后一步
+    /// 时的运行和任务，运行记录跟着任务删了的照它收拾。
+    fn wind_up(&self, shared: &Shared, id: &str, report: bool, last: Option<(Run, Task)>) {
         let mut file = self.file.locked();
         let Some(run) = file.runs.iter().find(|run| run.id == id).cloned() else {
+            drop(file);
+            if let Some((mut run, task)) = last {
+                let open =
+                    (run.term.as_deref()).is_some_and(|term| shared.terms.get(term).is_some());
+                if run.ended.is_some() || !open {
+                    self.tidy(&mut run, Some(&task));
+                }
+            }
             return;
         };
         let task = file.task(&run.task).cloned();
@@ -681,6 +693,22 @@ impl Tasks {
             .unwrap_or_default())
     }
 
+    /// 常驻进程刚启动：上一个没来得及停下的步骤，命令还在跑的结束掉（Windows 上系统已经结束了）。
+    pub(super) fn reap(&self) {
+        #[cfg(target_os = "linux")]
+        for run in (std::fs::read_dir(&self.outputs).into_iter().flatten()).flatten() {
+            for file in (std::fs::read_dir(run.path()).into_iter().flatten()).flatten() {
+                let path = file.path();
+                // 这次启动后已经在做的不算：「立即运行」可能比头一次看时间还早
+                let ours =
+                    || (self.going.0.locked()).contains_key(&*run.file_name().to_string_lossy());
+                if path.extension().is_some_and(|ext| ext == "pid") && !ours() {
+                    crate::launch_env::reap(&path);
+                }
+            }
+        }
+    }
+
     /// 运行记录里已经没有了的，输出也删掉。`kept` 说一次运行还在不在。
     pub(super) fn prune_outputs(&self, kept: impl Fn(&str) -> bool) {
         for entry in (std::fs::read_dir(&self.outputs).into_iter().flatten()).flatten() {
@@ -745,6 +773,7 @@ fn command(site: &Site, step: &Step, cwd: &str, wait: Duration, log: &Log) -> Re
         &site.task.shell,
         Path::new(cwd),
         &env,
+        Some(&log.path.with_extension("pid")),
         wait,
         || site.stop.load(Ordering::SeqCst),
         |bytes| log.add(bytes),
@@ -1030,5 +1059,28 @@ mod tests {
         drop(late);
         drop(turn);
         assert!(going.enter("r1").is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 收拾上次留下的步骤_这次刚起的不动() {
+        use crate::term::keep::{alive, stat};
+        let dir = crate::files::tests::TempDir::new();
+        let tasks = Tasks::new(dir.0.join("tasks.json"));
+        let mark = tasks.outputs.join("r1").join("0.pid");
+        std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+        let mut cmd = std::process::Command::new("sleep");
+        let (tree, _) = fr_core::exec::Tree::spawn(cmd.arg("60")).unwrap();
+        let pid = tree.killer().pid().unwrap();
+        let (_, started) = stat(pid as i32).unwrap();
+        std::fs::write(&mark, format!("{pid} {started}")).unwrap();
+        // 头一次看时间以前就点了「立即运行」
+        let turn = tasks.going.enter("r1").unwrap();
+        tasks.reap();
+        assert!(alive(pid as i32, started) && mark.exists());
+        drop(turn);
+        tasks.reap();
+        assert!(!alive(pid as i32, started) && !mark.exists());
+        let _ = tree.wait();
     }
 }

@@ -124,11 +124,16 @@ pub fn restore(made: &Made, setup: &WorktreeSetup) -> Result<(Vec<String>, bool)
 
 /// 定时任务的「继续对话」：那次运行新建的工作树删了的，建回原处（Claude Code 按目录找会话）。分支还在
 /// 的照分支建；没有改动才会连分支一起删，删了的照开出来的提交重建分支，内容和当时一样。目录还在的
-/// 不动。
+/// 不动；删得只剩空目录的（有程序占着目录）在里面建回来。
 pub fn rebuild(made: &Made) -> Result<()> {
     let (root, dir) = (Path::new(&made.repo), Path::new(&made.path));
     if dir.is_dir() {
-        return Ok(());
+        if !unlinked(dir) {
+            return Ok(());
+        }
+        if std::fs::read_dir(dir)?.next().is_some() {
+            bail!("{}", tf!("{path} 已存在", path = made.path.as_str()));
+        }
     }
     let _ = fr_core::git::run(root, &["worktree", "prune"]);
     if branch_exists(root, &made.branch) {
@@ -800,6 +805,27 @@ mod tests {
     fn clean(repo: &Path) {
         let _ = std::fs::remove_dir_all(repo.with_extension("worktrees"));
         let _ = std::fs::remove_dir_all(repo);
+    }
+
+    #[test]
+    fn 继续对话_删得只剩空目录的在里面建回来_有别的东西的不动() {
+        let repo = repo("rebuild");
+        let made = make(&repo.to_string_lossy(), "auto", WorktreeBase::Head, "").unwrap();
+        let dir = PathBuf::from(&made.path);
+        rebuild(&made).unwrap();
+        // 后台在删，目录还被占着
+        git(&repo, &["worktree", "remove", "--force", &made.path]);
+        git(&repo, &["branch", "-D", &made.branch]);
+        std::fs::create_dir_all(&dir).unwrap();
+        rebuild(&made).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "1");
+        assert!(branch_exists(&repo, &made.branch));
+        git(&repo, &["worktree", "remove", "--force", &made.path]);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("left.txt"), "x").unwrap();
+        assert!(rebuild(&made).is_err());
+        assert!(dir.join("left.txt").exists() && !dir.join("a.txt").exists());
+        clean(&repo);
     }
 
     fn new(branch: &str) -> NewWorktree {

@@ -1056,6 +1056,12 @@ impl Archive {
                     Err(err) => crate::daemon::log(&format!("无法存下终端画面：{err:#}")),
                 }
             }
+            // 认会话号要几秒：这一阵里归档、关掉了的，刚写上的不留
+            if session.discarded() || self.filed(&session) {
+                remove_pair(&Self::live_dir(dir), &session.id);
+                seen.remove(&session.id);
+                continue;
+            }
             self.state.locked().live.insert(session.id.clone(), live);
         }
         // 已经不在了、没归档的（定时任务的终端）：忘掉
@@ -1067,6 +1073,13 @@ impl Archive {
         for term in gone {
             state.drop_live(&term);
         }
+    }
+
+    /// 这个会话归档好了。
+    fn filed(&self, session: &Session) -> bool {
+        (self.state.locked().list.iter()).any(|stored| {
+            stored.info.term == session.id && stored.info.created == session.created_at()
+        })
     }
 
     /// 上一轮认出的 AI 程序（`claude` 这样）和它的会话号；没认出程序是 None。要现在的用 `Shared::resume_of`。
@@ -1919,6 +1932,44 @@ mod tests {
             (info.program.as_str(), info.resume.as_deref()),
             ("codex", Some("s3"))
         );
+    }
+
+    #[test]
+    fn 正在认会话号时归档_关掉的_不再写回在跑的记录() {
+        let temp = TempDir::new();
+        let archive = Archive::new(temp.0.clone());
+        let (registry, fakes) = crate::term::tests::fake_registry();
+        let kept = || {
+            let files = std::fs::read_dir(Archive::live_dir(&temp.0));
+            files.map_or(0, |files| files.count())
+        };
+        let look = |session: &Arc<Session>, meanwhile: &dyn Fn()| {
+            let talk = |_: &str| {
+                meanwhile();
+                None
+            };
+            archive.tick(vec![session.clone()], |_| false, talk, true);
+        };
+        let session = opened(&fakes, &registry, None);
+        session.output(b"hello");
+        look(&session, &|| {});
+        assert!(kept() > 0);
+        let filed = || {
+            let info = archive.save(&session, ArchiveReason::Manual, "", true, &[]);
+            assert!(info.unwrap().is_some());
+        };
+        session.output(b" again");
+        look(&session, &filed);
+        assert_eq!(kept(), 0);
+        assert!(archive.state.locked().live.is_empty());
+
+        let session = opened(&fakes, &registry, None);
+        session.output(b"hello");
+        look(&session, &|| {
+            registry.close(&session.id);
+        });
+        assert_eq!(kept(), 0);
+        assert!(archive.state.locked().live.is_empty());
     }
 
     #[test]

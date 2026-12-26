@@ -496,11 +496,14 @@ pub enum Left {
 /// 见 [`command_in`]，最多等 `wait`，两路输出照先后交给 `said`。`stop` 随时会被问到：是 true 就连同它起的
 /// 一起结束。
 /// 它自己退了、留在后台的程序还占着输出的，不等。
+/// 做着的时候常驻进程没了，它也不留着：Windows 上由系统结束；Linux 上进程号记在 `mark` 里，下次启动时
+/// 由 [`reap`] 结束。
 pub fn follow(
     script: &str,
     shell: &[String],
     dir: &std::path::Path,
     env: &[(String, String)],
+    mark: Option<&std::path::Path>,
     wait: Duration,
     stop: impl Fn() -> bool,
     mut said: impl FnMut(&[u8]),
@@ -513,10 +516,11 @@ pub fn follow(
             .stdout(writer.try_clone().context(tr("无法获取标准输出"))?)
             .stderr(writer);
         // 写的那一头跟着 `cmd` 关掉，不然读不到头
-        (fr_core::exec::Tree::spawn(&mut cmd))
+        (fr_core::exec::Tree::spawn_tied(&mut cmd))
             .context(tr("无法启动 shell"))?
             .0
     };
+    let _mark = mark.map(|path| Mark::put(path, tree.killer().pid()));
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut chunk = [0u8; 8192];
@@ -576,6 +580,59 @@ pub fn follow(
     let status = ended.join().ok().transpose();
     let status = status.context(tr("等待命令结束失败"))?;
     Ok(Left::Exit(status.and_then(|status| status.code())))
+}
+
+/// [`follow`] 正在跑的命令记在哪，丢掉就删。
+struct Mark<'a>(&'a std::path::Path);
+
+impl<'a> Mark<'a> {
+    fn put(path: &'a std::path::Path, pid: Option<u32>) -> Mark<'a> {
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = pid
+            && let Some((_, started)) = crate::term::keep::stat(pid as i32)
+        {
+            let _ = path.parent().map(std::fs::create_dir_all);
+            if let Err(err) = std::fs::write(path, format!("{pid} {started}")) {
+                crate::daemon::log(&format!("无法写入 {}：{err}", path.display()));
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = pid;
+        Mark(path)
+    }
+}
+
+impl Drop for Mark<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
+}
+
+/// 上一个常驻进程没了、它的命令（[`follow`] 的 `mark`）还在跑：连同它起的一起结束。
+#[cfg(target_os = "linux")]
+pub fn reap(mark: &std::path::Path) {
+    use crate::term::keep::alive;
+    let text = std::fs::read_to_string(mark).unwrap_or_default();
+    let _ = std::fs::remove_file(mark);
+    let mut parts = text.split_whitespace();
+    let pid = parts.next().and_then(|pid| pid.parse::<i32>().ok());
+    let started = parts.next().and_then(|at| at.parse::<u64>().ok());
+    let (Some(pid), Some(started)) = (pid.filter(|pid| *pid > 1), started) else {
+        return;
+    };
+    for (signal, grace) in [(libc::SIGTERM, 20), (libc::SIGKILL, 5)] {
+        if !alive(pid, started) {
+            return;
+        }
+        // SAFETY: 只是发信号；启动时刻对得上，还是那个进程，它自己一个进程组
+        unsafe { libc::kill(-pid, signal) };
+        for _ in 0..grace {
+            if !alive(pid, started) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// 终端默认开的那个 shell：程序，和它的写法。
@@ -867,6 +924,47 @@ mod tests {
         assert!(!echoed.stdout.is_empty());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 上次没跑完的命令_连它起的一起结束_号给了别人的不动() {
+        use crate::term::keep::{alive, stat};
+        let dir = crate::files::tests::TempDir::new();
+        let mark = dir.0.join("0.pid");
+        let start = || {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "trap '' TERM; sleep 60 & echo $!; wait"]);
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped());
+            fr_core::exec::Tree::spawn(&mut cmd).unwrap()
+        };
+        let (tree, pipes) = start();
+        let mut line = String::new();
+        use std::io::BufRead as _;
+        std::io::BufReader::new(pipes.stdout.unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let inner: i32 = line.trim().parse().unwrap();
+        let pid = tree.killer().pid().unwrap();
+        let (_, started) = stat(pid as i32).unwrap();
+        // 启动时刻对不上：不是它
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(&mark, format!("{pid} {}", started + 1)).unwrap();
+        reap(&mark);
+        assert!(alive(pid as i32, started) && !mark.exists());
+        std::fs::write(&mark, format!("{pid} {started}")).unwrap();
+        reap(&mark);
+        assert!(!alive(pid as i32, started));
+        assert!(!alive(inner, 0));
+        let _ = tree.wait();
+        // 做完的不留记号
+        let wait = Duration::from_secs(20);
+        let seen = std::cell::Cell::new(false);
+        let said = |_: &[u8]| seen.set(mark.exists());
+        let line = "echo a; sleep 0.3";
+        let left = follow(line, &[], &dir.0, &[], Some(&mark), wait, || false, said).unwrap();
+        assert_eq!(left, Left::Exit(Some(0)));
+        assert!(seen.get() && !mark.exists());
+    }
+
     /// PowerShell 自己把程序的退出码都变成 1。
     #[cfg(windows)]
     #[test]
@@ -875,7 +973,7 @@ mod tests {
         let code = |script: &str| {
             let wait = Duration::from_secs(60);
             let dir = std::env::temp_dir();
-            let left = follow(script, &shell, &dir, &[], wait, || false, |_| {}).unwrap();
+            let left = follow(script, &shell, &dir, &[], None, wait, || false, |_| {}).unwrap();
             match left {
                 Left::Exit(code) => code,
                 left => panic!("{script}：{left:?}"),
