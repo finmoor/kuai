@@ -53,6 +53,73 @@ pub fn is_junction(_: &Path) -> bool {
     false
 }
 
+/// 在 `at` 建一个指向目录 `target`（完整路径）的联接。不要符号链接的那个权限。
+#[cfg(windows)]
+pub fn create(target: &Path, at: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().collect::<Vec<u16>>();
+    let shown = wide(target.as_os_str());
+    // 内核里的写法：`\??\C:\…`；`\\?\` 开头的（卷）只换开头
+    let bare = shown.strip_prefix(wide(r"\\?\".as_ref()).as_slice());
+    let real = [wide(r"\??\".as_ref()).as_slice(), bare.unwrap_or(&shown)].concat();
+    // REPARSE_DATA_BUFFER：标记、后面的长度、保留，再是两个名字各自的位置和长度、两个名字（都以 0 结尾）
+    let (real_len, shown_len) = (real.len() * 2, shown.len() * 2);
+    let size = |n: usize| u16::try_from(n).map_err(|_| std::io::ErrorKind::InvalidInput);
+    let mut data: Vec<u16> = vec![
+        IO_REPARSE_TAG_MOUNT_POINT as u16,
+        (IO_REPARSE_TAG_MOUNT_POINT >> 16) as u16,
+        size(8 + real_len + 2 + shown_len + 2)?,
+        0,
+        0,
+        size(real_len)?,
+        size(real_len + 2)?,
+        size(shown_len)?,
+    ];
+    data.extend(real);
+    data.push(0);
+    data.extend(shown);
+    data.push(0);
+
+    std::fs::create_dir(at)?;
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(at)
+        .and_then(|dir| {
+            let mut returned = 0;
+            // SAFETY: 句柄在 `dir` 手里，`data` 的大小照实给，不收回什么
+            let ok = unsafe {
+                DeviceIoControl(
+                    dir.as_raw_handle().cast(),
+                    FSCTL_SET_REPARSE_POINT,
+                    data.as_ptr().cast(),
+                    (data.len() * 2) as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    &raw mut returned,
+                    std::ptr::null_mut(),
+                )
+            };
+            match ok {
+                0 => Err(std::io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        });
+    if made.is_err() {
+        let _ = std::fs::remove_dir(at);
+    }
+    made
+}
+
 /// `dir` 里面的联接（不进联接、链接里面）。读不了的目录报错：里面可能有。
 fn find(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut found = Vec::new();
@@ -133,20 +200,34 @@ pub(crate) mod tests {
     /// 建一个指向 `target` 的联接；别的系统上建符号链接。
     pub(crate) fn link(at: &Path, target: &Path) {
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            let made = std::process::Command::new("cmd")
-                .raw_arg(format!(
-                    "/c mklink /J \"{}\" \"{}\"",
-                    at.display(),
-                    target.display()
-                ))
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "{made:?}");
-        }
+        create(target, at).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    /// 和 `mklink /J` 建出来的一样：系统读得出指到哪，走得进去。
+    #[cfg(windows)]
+    #[test]
+    fn 建的联接和系统的一样() {
+        let temp = TempDir::new();
+        let out = temp.0.join("外面 (1)");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a.txt"), "x").unwrap();
+        let (ours, theirs) = (temp.0.join("ours"), temp.0.join("theirs"));
+        create(&out, &ours).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&theirs, &out])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        for link in [&ours, &theirs] {
+            assert!(is_junction(link));
+            assert_eq!(std::fs::read_link(link).unwrap(), out);
+            assert_eq!(std::fs::read_to_string(link.join("a.txt")).unwrap(), "x");
+        }
+        // 已经有东西的不动
+        assert!(create(&out, &ours).is_err() && is_junction(&ours));
     }
 
     #[test]
