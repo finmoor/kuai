@@ -159,7 +159,10 @@ class Kuai : Application() {
         talks = it
     }
 
-    /** 屏幕上正打开着的会话（主机、编号）：App 在前台时不为它发通知。 */
+    /** App 在前台。 */
+    val front = MutableStateFlow(false)
+
+    /** 正打开着的会话（主机、编号）：App 在前台时不为它发通知。 */
     val shown = MutableStateFlow<Pair<String, String>?>(null)
 
     /** 点了通知要打开的会话或定时任务的一次运行：界面打开后清掉。 */
@@ -218,9 +221,6 @@ class Kuai : Application() {
     /** 离开（窗口不可见）的时刻（[SystemClock.elapsedRealtime]），0 是没离开 */
     private var leftAt = 0L
 
-    @Volatile
-    private var foreground = false
-
     /** 开着通知（前台服务在跑）：切到后台也保持连接 */
     @Volatile
     private var keep = false
@@ -278,12 +278,12 @@ class Kuai : Application() {
                 } catch (e: Exception) {
                     Log.e(TAG, "密钥库不可用", e)
                 }
-                core.setForeground(foreground)
+                core.setForeground(front.value)
                 core.setKeep(keep)
                 core.start()
                 this.core = core
                 // 建好之前改过的
-                core.setForeground(foreground)
+                core.setForeground(front.value)
                 core.setKeep(keep)
                 core.setLang(lang)
             } catch (e: Exception) {
@@ -295,7 +295,7 @@ class Kuai : Application() {
     }
 
     fun setForeground(on: Boolean) {
-        foreground = on
+        front.value = on
         core?.setForeground(on)
     }
 

@@ -356,6 +356,7 @@
     <string name="channel_other">其他待查看</string>
     <string name="channel_keep">后台连接</string>
     <string name="keep_connected">已连接 %1$s</string>
+    <string name="answering">正在回答…</string>
     <string name="answer_failed">回答失败：%1$s</string>
     <string name="busy_hint">下一次请求起生效</string>
     <string name="mode">模式</string>

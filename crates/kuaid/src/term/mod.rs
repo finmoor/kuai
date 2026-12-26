@@ -1456,6 +1456,8 @@ impl Session {
             age: now_secs().saturating_sub(self.created),
             idle_ms: state.activity.last_change.map(ago),
             work_ms: work.map(ago),
+            idle_at: state.activity.last_change.map(Moment::unix_ms),
+            work_at: work.map(Moment::unix_ms),
             seen_ms,
             hook: state.hooked(),
             told: state.told().and_then(|told| told.mine.clone()),

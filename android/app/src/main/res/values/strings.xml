@@ -357,6 +357,7 @@
     <string name="channel_other">Other updates</string>
     <string name="channel_keep">Background connection</string>
     <string name="keep_connected">Connected to %1$s</string>
+    <string name="answering">Answering…</string>
     <string name="answer_failed">Could not answer: %1$s</string>
     <string name="busy_hint">Takes effect from the next request</string>
     <string name="mode">Mode</string>

@@ -550,17 +550,19 @@ impl Core {
         self.inner.waiting_rows()
     }
 
-    /// 在通知上回答确认（[`WaitingRow::ask`] 里的选项）。要等主机回话，在 IO 线程上调。
+    /// 在通知上回答确认（[`WaitingRow::ask`] 里的选项）。要等主机回话，最多 `wait` 毫秒，在 IO 线程上调。
     pub fn answer_ask(
         &self,
         host: String,
         session: String,
         ask: String,
         choice: String,
+        wait: u32,
     ) -> Result<(), CoreError> {
-        let conn = self.inner.conn_of(&host).ok_or_else(|| CoreError::Failed {
-            reason: fr_core::i18n::tr("主机未连接").to_string(),
-        })?;
+        let failed = |text| CoreError::Failed {
+            reason: fr_core::i18n::tr(text).to_string(),
+        };
+        let conn = (self.inner.conn_of(&host)).ok_or_else(|| failed("主机未连接"))?;
         let answer = fr_core::agent::Answer {
             id: session,
             ask,
@@ -568,7 +570,12 @@ impl Core {
             message: String::new(),
             answers: Vec::new(),
         };
-        runtime().block_on(conn.agent_answer(&answer))?;
+        // 网络断在半路：不等保活判断出来，系统只给广播十来秒
+        let wait = std::time::Duration::from_millis(wait.into());
+        let told = async { tokio::time::timeout(wait, conn.agent_answer(&answer)).await };
+        runtime()
+            .block_on(told)
+            .map_err(|_| failed("主机未响应"))??;
         Ok(())
     }
 

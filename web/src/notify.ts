@@ -40,9 +40,10 @@ export interface WaitingRow {
   text: string;
   preview: string;
   since: number;
+  mark: string;
 }
 
-/** 通知过的：会话加停下的时刻。同一次停下只发一次。 */
+/** 通知过的：会话加这一次等待的印记。同一次停下只发一次。 */
 const told = new Set<string>();
 let primed = false;
 
@@ -52,8 +53,8 @@ let primed = false;
  */
 export function announce(rows: WaitingRow[], viewing: string | null, open: (row: WaitingRow) => void): void {
   const wanted = rows.filter((row) => row.needs || row.notice);
-  const fresh = wanted.filter((row) => !told.has(`${row.session}@${row.since}`));
-  for (const row of wanted) told.add(`${row.session}@${row.since}`);
+  const fresh = wanted.filter((row) => !told.has(`${row.session}@${row.mark}`));
+  for (const row of wanted) told.add(`${row.session}@${row.mark}`);
   if (!primed) {
     primed = true;
     return;

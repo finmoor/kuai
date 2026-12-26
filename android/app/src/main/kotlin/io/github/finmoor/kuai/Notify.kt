@@ -94,8 +94,8 @@ object SystemSide {
  * 待查看的通知：按核心推来的各台待查看（[io.github.finmoor.kuai.Board.waiting]）发、收回；开着通知时让前台服务
  * （[KeepService]）在后台保持连接。
  *
- * 只为新出现的待查看发：每一次停下记一个印记（主机、会话、停下的时刻、原因、确认的编号），见过的不再发，
- * 印记存在设置里，App 被系统结束后重开也不重发。手机上正打开着的会话不发。
+ * 只为新出现的待查看发：每一次停下记一个印记（主机、会话、核心给的这一次的记号），见过的不再发，
+ * 印记存在设置里，App 被系统结束后重开也不重发。手机上正看着的会话不发；锁屏、切出去时还在等人处理的补发。
  */
 class Notifier(private val app: Kuai) {
     private val prefs = app.getSharedPreferences("notify", Context.MODE_PRIVATE)
@@ -124,7 +124,10 @@ class Notifier(private val app: Kuai) {
         set(value) = prefs.edit().putBoolean("asked", value).apply()
 
     /** 见过的印记，先见的在前 */
-    private val seen = LinkedHashSet(prefs.getStringSet("seen", emptySet()).orEmpty())
+    private val seen = LinkedHashSet(prefs.getString("marks", "").orEmpty().lines().filter { it.isNotEmpty() })
+
+    /** 正看着时来的、要人处理的，没发通知：切出去时还在等就补发 */
+    private val held = mutableSetOf<String>()
 
     /** 发着的待查看通知：标签 → 印记 */
     private val posted = mutableMapOf<String, String>()
@@ -147,8 +150,8 @@ class Notifier(private val app: Kuai) {
         }
         scope.launch {
             combine(app.board.waiting, app.board.hosts, _level, _decided, _allowed) { rows, hosts, _, _, _ -> rows to hosts }
-                .combine(app.shown) { (rows, hosts), shown -> Triple(rows, hosts, shown) }
-                .collect { (rows, hosts, shown) -> update(rows, hosts.orEmpty(), shown) }
+                .combine(combine(app.shown, app.front, ::Pair)) { (rows, hosts), at -> Triple(rows, hosts, at) }
+                .collect { (rows, hosts, at) -> update(rows, hosts.orEmpty(), at.first, at.second) }
         }
     }
 
@@ -201,31 +204,37 @@ class Notifier(private val app: Kuai) {
         NotifyLevel.OFF -> false
     }
 
-    private fun update(rows: List<WaitingRow>, hosts: List<HostView>, shown: Pair<String, String>?) {
+    /** [shown]：打开着的会话；[front]：App 在前台（不在前台的，打开着也没在看）。 */
+    private fun update(rows: List<WaitingRow>, hosts: List<HostView>, shown: Pair<String, String>?, front: Boolean) {
         hosts.filter { it.status is HostStatus.Connected }.forEach { reported += it.id }
         val active = keeping
         val now = rows.associateBy { tagOf(it.host, it.session) }
+        val marks = rows.mapTo(mutableSetOf(), ::stampOf)
+        val open = { row: WaitingRow -> front && shown == (row.host to row.session) }
+        held.retainAll(marks)
         var changed = false
         for (row in rows) {
             val stamp = stampOf(row)
             val fresh = seen.add(stamp)
             changed = changed || fresh
-            val open = shown == (row.host to row.session)
-            if (fresh && active && wanted(row) && !open) post(row, stamp)
+            if (fresh && open(row) && row.needs) held += stamp
+            val late = !front && held.remove(stamp)
+            if ((fresh || late) && active && wanted(row) && !open(row)) post(row, stamp)
         }
         for ((tag, _) in posted.toList()) {
             val row = now[tag]
             val gone = when {
                 !active -> true
                 row == null -> tag.substringBefore('/') in reported
-                else -> !wanted(row) || shown == (row.host to row.session)
+                else -> !wanted(row) || open(row)
             }
             if (gone) cancelNow(tag)
         }
         if (!changed) return
-        // 只留最近的，免得越存越多
-        while (seen.size > SEEN_MAX) seen.remove(seen.first())
-        prefs.edit().putStringSet("seen", HashSet(seen)).apply()
+        // 只留最近的，免得越存越多；还在等的不去掉
+        val old = seen.filter { it !in marks }
+        seen -= old.take((seen.size - SEEN_MAX).coerceAtLeast(0)).toSet()
+        prefs.edit().remove("seen").putString("marks", seen.joinToString("\n")).apply()
     }
 
     private fun post(row: WaitingRow, stamp: String) {
@@ -235,7 +244,7 @@ class Notifier(private val app: Kuai) {
             return
         }
         val tag = tagOf(row.host, row.session)
-        manager.notify(tag, WAIT_ID, build(row, tag, null))
+        manager.notify(tag, WAIT_ID, build(row, tag))
         posted[tag] = stamp
     }
 
@@ -244,25 +253,34 @@ class Notifier(private val app: Kuai) {
         posted.remove(tag)
     }
 
-    /** 回答了：收回这一条（会话不再待查看时也会收回，这里先收）。 */
-    fun cancel(tag: String) {
-        scope.launch { cancelNow(tag) }
+    /** 回答了 [ask]：收回这一条（会话不再待查看时也会收回，这里先收）。已经换成下一件的不动。 */
+    fun cancel(tag: String, ask: String) {
+        scope.launch { if (posted[tag].orEmpty().let { it.isEmpty() || it.endsWith(":ask:$ask") }) cancelNow(tag) }
     }
 
+    /** 点了「允许」「拒绝」：[ask] 那一条换成「正在回答」，不留能再点的按钮。 */
+    fun answering(host: String, session: String, ask: String) = again(host, session, ask, app.getString(R.string.answering), false)
+
     /** 在通知上回答失败：照原样再发一次，写上原因，按钮留着。 */
-    fun answerFailed(host: String, session: String, reason: String) {
+    fun answerFailed(host: String, session: String, ask: String, reason: String) =
+        again(host, session, ask, app.getString(R.string.answer_failed, reason), true)
+
+    private fun again(host: String, session: String, ask: String, note: String, buttons: Boolean) {
         scope.launch {
             val row = app.board.waiting.value.firstOrNull { it.host == host && it.session == session } ?: return@launch
             val tag = tagOf(host, session)
+            if (row.ask?.id != ask) return@launch
             if (ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED ||
                 Build.VERSION.SDK_INT < 33
             ) {
-                manager.notify(tag, WAIT_ID, build(row, tag, app.getString(R.string.answer_failed, reason)))
+                manager.notify(tag, WAIT_ID, build(row, tag, note, buttons))
+                posted[tag] = stampOf(row)
             }
         }
     }
 
-    private fun build(row: WaitingRow, tag: String, error: String?): Notification {
+    /** [note]：正文换成这一句（在通知上回答时），不再响；[buttons]：给不给「允许」「拒绝」。 */
+    private fun build(row: WaitingRow, tag: String, note: String? = null, buttons: Boolean = true): Notification {
         // 定时任务启动失败也要人处理
         val need = row.why == WaitWhy.ASK || row.why == WaitWhy.QUESTION || (row.run.isNotEmpty() && row.why == WaitWhy.FAILED)
         val approve = row.ask?.kind as? AskViewKind.Approve
@@ -271,7 +289,7 @@ class Notifier(private val app: Kuai) {
         // 一句里已写了命令的头一行（「等待确认 · 运行 npm test」）；没写的（网址这些）接在后面；有新回复的写 AI 最后
         // 一段回复；别的写原因和回复（同电脑版）
         val text = when {
-            error != null -> error
+            note != null -> note
             first.isNotEmpty() && !row.text.contains(first) -> row.text + " · " + first
             what.isNotEmpty() -> row.text
             !row.needs && row.run.isEmpty() && row.preview.isNotEmpty() -> row.preview
@@ -279,7 +297,7 @@ class Notifier(private val app: Kuai) {
             else -> row.text
         }
         // 展开时多行的命令整段放第二行
-        val big = if (error == null && what.isNotEmpty() && !text.contains(what)) row.text.substringBefore(" · ") + "\n" + what else text
+        val big = if (note == null && what.isNotEmpty() && !text.contains(what)) row.text.substringBefore(" · ") + "\n" + what else text
         val builder = NotificationCompat.Builder(app, if (need) CH_NEED else CH_OTHER)
             .setSmallIcon(R.drawable.ic_bell)
             .setContentTitle(row.title)
@@ -289,7 +307,7 @@ class Notifier(private val app: Kuai) {
             .setWhen(row.since.toLong() * 1000)
             .setShowWhen(true)
             // 要人处理的每次都响；本轮结束这些在通知栏里还有这个会话的就不再响（脚本、别的 AI 连着发时一轮一响）
-            .setOnlyAlertOnce(error != null || !need)
+            .setOnlyAlertOnce(note != null || !need)
             .setAutoCancel(true)
             .setCategory(if (need) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
             .setPriority(if (need) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -301,7 +319,7 @@ class Notifier(private val app: Kuai) {
             is AskViewKind.Plan -> kind.allow?.let { a -> kind.deny?.let { d -> a to d } }
             else -> null
         }
-        if (ask != null && choices != null) {
+        if (ask != null && choices != null && buttons) {
             val (allow, deny) = choices
             val allowAction = NotificationCompat.Action.Builder(0, allow.label, answerIntent(row, tag, ask.id, allow.id))
                 // 允许要先解锁：锁屏上别人拿着手机不能替你批准
@@ -313,8 +331,13 @@ class Notifier(private val app: Kuai) {
         return builder.build()
     }
 
+    /**
+     * 一个按钮只对应一件确认的一个选项，点一次作废：系统照 `data` 分是不是同一个，来了下一件不会改到这一件的按钮上
+     * （点「允许」要先解锁，这几秒里可能已经换了一件）。
+     */
     private fun answerIntent(row: WaitingRow, tag: String, ask: String, choice: String): PendingIntent {
         val intent = Intent(app, AnswerReceiver::class.java)
+            .setData(Uri.Builder().scheme("kuai").authority("answer").appendPath(row.host).appendPath(row.session).appendPath(ask).appendPath(choice).build())
             .putExtra(EXTRA_HOST, row.host)
             .putExtra(EXTRA_SESSION, row.session)
             .putExtra(EXTRA_ASK, ask)
@@ -322,9 +345,9 @@ class Notifier(private val app: Kuai) {
             .putExtra(EXTRA_TAG, tag)
         return PendingIntent.getBroadcast(
             app,
-            (tag + "/" + choice).hashCode(),
+            0,
             intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
         )
     }
 
@@ -361,8 +384,7 @@ class Notifier(private val app: Kuai) {
 
         fun tagOf(host: String, session: String) = "$host/$session"
 
-        private fun stampOf(row: WaitingRow) =
-            "${row.host}/${row.session}@${row.since}:${row.why.name}:${row.ask?.id.orEmpty()}"
+        private fun stampOf(row: WaitingRow) = "${row.host}/${row.session}:${row.mark}"
 
         /** 点通知：打开 App，切到那台主机、打开会话（定时任务的打开那次运行）。 */
         fun openIntent(context: Context, host: String?, session: String?, task: String = "", run: String = ""): PendingIntent {
@@ -447,19 +469,22 @@ class AnswerReceiver : BroadcastReceiver() {
         val choice = intent.getStringExtra(Notifier.EXTRA_CHOICE) ?: return
         val tag = intent.getStringExtra(Notifier.EXTRA_TAG) ?: Notifier.tagOf(host, session)
         val kuai = context.applicationContext as Kuai
+        kuai.notifier.answering(host, session, ask)
         val pending = goAsync()
         thread(name = "answer") {
             try {
                 // App 刚被拉起：核心还在启动、主机还没连上，等一会儿（通知上的按钮发的广播 10 秒内要处理完）
                 val deadline = System.currentTimeMillis() + 8_000
                 var failure: Throwable? = null
-                while (System.currentTimeMillis() < deadline) {
+                while (true) {
+                    val left = deadline - System.currentTimeMillis()
+                    if (left <= 0) break
                     val core = kuai.core
                     if (core == null) {
                         Thread.sleep(300)
                         continue
                     }
-                    val done = runCatching { core.answerAsk(host, session, ask, choice) }
+                    val done = runCatching { core.answerAsk(host, session, ask, choice, left.toUInt()) }
                     if (done.isSuccess) {
                         failure = null
                         break
@@ -470,11 +495,11 @@ class AnswerReceiver : BroadcastReceiver() {
                     Thread.sleep(1500)
                 }
                 if (failure == null && kuai.core != null) {
-                    kuai.notifier.cancel(tag)
+                    kuai.notifier.cancel(tag, ask)
                 } else {
                     val reason = failure?.reason() ?: context.getString(R.string.not_connected)
                     Log.w(Kuai.TAG, "在通知上回答失败：$reason")
-                    kuai.notifier.answerFailed(host, session, reason)
+                    kuai.notifier.answerFailed(host, session, ask, reason)
                 }
             } finally {
                 pending.finish()

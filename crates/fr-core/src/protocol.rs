@@ -2136,6 +2136,12 @@ pub struct TermInfo {
     /// 空着是还没干过活
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_ms: Option<u64>,
+    /// 最近一次输出、最近一次「干活」的时刻，照主机的钟（1970 年以来的毫秒）：同一次停下的一直是同一个数，
+    /// 不像上面两个要减去路上花的时间。只拿来认「是不是同一次停下」（通知只发一次）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_at: Option<u64>,
     /// 屏幕上最后一行有字的内容，列表里给人看一眼用
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
