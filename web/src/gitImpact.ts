@@ -61,17 +61,18 @@ export function countText(listed: Listed): string {
   return impact_count_text(listed.total, listed.pushed);
 }
 
-/** 一行：图标、一句话；给了 `listed` 时下面列出那几个提交。 */
-export function row(tone: ImpactRow["tone"], icon: string, text: string, listed?: Listed): ImpactRow {
-  return { tone, icon, text, ...(listed ? { commits: listed.commits, more: Math.max(0, listed.total - listed.commits.length) } : {}) };
+/** 一行：图标、名称、一句话；给了 `listed` 时下面列出那几个提交。 */
+export function row(tone: ImpactRow["tone"], icon: string, key: string, text: string, listed?: Listed): ImpactRow {
+  return { tone, icon, key, text, ...(listed ? { commits: listed.commits, more: Math.max(0, listed.total - listed.commits.length) } : {}) };
 }
 
 /** [`listAlone`] 数出来的那一行；没数出来的不能当成没有。 */
-export function aloneRow(listed: Listed): ImpactRow {
-  return listed.error ? row("warn", "commit", t("无法确认是否有未合并的提交。")) : row("warn", "commit", countText(listed), listed);
+export function aloneRow(key: string, listed: Listed): ImpactRow {
+  if (listed.error) return row("warn", "commit", key, t("无法确认是否有未合并的提交。"));
+  return listed.total === 0 ? row("plain", "commit", key, t("无")) : row("warn", "commit", key, countText(listed), listed);
 }
 
 /** 「怎么找回」那一行常用的话：提交还在「找回提交」里。 */
 export function findRow(): ImpactRow {
-  return row("good", "archiveRestore", t("提交在「找回提交」中保留 30 天。"));
+  return row("good", "archiveRestore", t("怎么找回"), t("提交在「找回提交」中保留 30 天。"));
 }

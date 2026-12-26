@@ -1014,8 +1014,8 @@ export type Route =
   | { page: "settings"; section?: string }
   /** Git 页：`repo` 是仓库在网址里的写法（见 git.ts 的 `slugOf`）；没有是 Git 的首页（窄屏上的左栏） */
   /** `bare`：网址只到仓库（`/git/<仓库>`），看哪一页由 Git 页定（同电脑版：上次看的，没有按改动定） */
-  /** `request`：「合并请求」页选中的那一个 */
-  | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string; request?: string; bare?: boolean }
+  /** `request`：「合并请求」页选中的那一个；`child`：「工作树」「子仓库」页选中的那一个 */
+  | { page: "git"; repo?: string; view: GitView; commit?: string; file?: string; rev?: string; request?: string; child?: string; bare?: boolean }
   /** 文件页：`repo` 同 Git 页，`path` 是仓库里的文件（相对仓库根） */
   | { page: "files"; repo?: string; path?: string }
   /** 远程页：`host` 是主机的 id，`n` 是它的第几个终端 */
@@ -1080,7 +1080,7 @@ export function parse(address: string): Route {
       // `/git/<仓库>` 上次看的（见 Git 页），`/git/<仓库>/changes` 本地修改，`/git/<仓库>/log` 所有提交，`/git/<仓库>/commit/<提交>` 选中一个提交
       // `/git/<仓库>/file/<路径>?commit=<提交>` 文件历史，`/git/<仓库>/blame/<路径>?rev=<版本>` 逐行追溯；
       // `/merge/<路径>` 合并编辑器；`/requests/<编号>` 合并请求；`/compare`、`/recover`、`/curate`、`/subrepos`、
-      // `/worktrees`
+      // `/worktrees`（这两张后面可以跟选着哪一个）
       if (parts[2] === "commit") return { page: "git", repo: parts[1], view: "log", commit: parts[3] };
       if (parts[2] === "requests") return { page: "git", repo: parts[1], view: "requests", request: parts[3] };
       if (parts[2] === "file" || parts[2] === "blame" || parts[2] === "merge") {
@@ -1098,6 +1098,7 @@ export function parse(address: string): Route {
       return {
         page: "git",
         repo: parts[1],
+        child: parts[2] === "subrepos" || parts[2] === "worktrees" ? parts[3] : undefined,
         view: (["changes", "log", "compare", "recover", "curate", "subrepos", "worktrees"] as GitView[]).find((one) => one === parts[2]) ?? "changes",
       };
     case "files":

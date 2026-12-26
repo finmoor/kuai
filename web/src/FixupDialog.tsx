@@ -4,10 +4,10 @@ import { signal } from "@preact/signals";
 import { fixup_rows } from "./core/fr_web";
 import { curateBlocked, notifyWritten, undoPoint } from "./gitCurate";
 import { changes, current, repoPath, write, writeCall } from "./gitState";
-import { Icon } from "./icons";
+import { row as impact } from "./gitImpact";
 import { t, tf } from "./i18n";
 import { connection } from "./state";
-import { Dialog, fail } from "./ui";
+import { Dialog, fail, ImpactBox } from "./ui";
 import { dayOf } from "./gitTime";
 
 interface FixupRow {
@@ -84,7 +84,7 @@ export function FixupDialog() {
           <label key={row.id} class={`fx-row ${selected === ix ? "on" : ""} ${row.blocked ? "off" : ""}`}>
             <input type="radio" name="fx-pick" checked={selected === ix} disabled={!!row.blocked} onChange={() => pick(ix)} />
             <span class="fx-id">{short(row.id)}</span>
-            {!row.unpushed && !row.blocked && <span class="cu-pushed">{t("已推送")}</span>}
+            {!row.unpushed && !row.blocked && <span class="fx-pushed">{t("已推送")}</span>}
             <span class="fx-subj" title={row.subject}>
               {row.subject}
             </span>
@@ -93,25 +93,13 @@ export function FixupDialog() {
         ))}
       </div>
       {selected !== null && (
-        <div class="fx-impact">
-          <div>
-            <Icon name="commit" />
-            <span class="k">{t("重新生成|影响")}</span>
-            <span>{tf("从 {id} 起的 {rewritten} 个提交，不新增提交。", { id: short(rows[selected].id), rewritten: selected + 1 })}</span>
-          </div>
-          {pushed > 0 && (
-            <div class="warn">
-              <Icon name="up" />
-              <span class="k">{t("已推送")}</span>
-              <span>{tf("{pushed} 个提交 · 并入后须强制推送。", { pushed })}</span>
-            </div>
-          )}
-          <div class="ok">
-            <Icon name="undo" />
-            <span class="k">{t("怎么找回")}</span>
-            <span>{t("可在完成通知中撤销，也可在侧栏「找回提交」中找回原位置。")}</span>
-          </div>
-        </div>
+        <ImpactBox
+          rows={[
+            impact("plain", "commit", t("重新生成|影响"), tf("从 {id} 起的 {rewritten} 个提交，不新增提交。", { id: short(rows[selected].id), rewritten: selected + 1 })),
+            ...(pushed > 0 ? [impact("warn", "up", t("已推送"), tf("{pushed} 个提交 · 并入后须强制推送。", { pushed }))] : []),
+            impact("good", "archiveRestore", t("怎么找回"), t("可在完成通知中撤销，也可在侧栏「找回提交」中找回原位置。")),
+          ]}
+        />
       )}
       <div class="dbtns fx-btns">
         <span class="fx-foot">{t("未暂存的改动不受影响。")}</span>

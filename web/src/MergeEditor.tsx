@@ -16,21 +16,29 @@ export interface ResultApi {
   value(): string;
   /** 按钮换掉一段（不报给 `onEdit`） */
   replace(from: number, to: number, text: string): void;
-  /** 没解决的几处标底色 */
-  mark(ranges: { start: number; end: number }[]): void;
+  /** 几处冲突标底色 */
+  mark(ranges: Mark[]): void;
   /** 滚到这一处并把光标放过去 */
   reveal(at: number): void;
 }
 
-const setMarks = StateEffect.define<{ start: number; end: number }[]>();
-const unresolved = Decoration.mark({ class: "mg-open" });
+/** 一处冲突：没解决的是琥珀色，当前这一处（`now`）深一些；解决了的只标当前这一处。 */
+export interface Mark {
+  start: number;
+  end: number;
+  open: boolean;
+  now: boolean;
+}
+
+const setMarks = StateEffect.define<Mark[]>();
+const tint = (one: Mark) => Decoration.mark({ class: one.open ? (one.now ? "mg-open mg-now" : "mg-open") : "mg-now" });
 const marks = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, tr) {
     let next = value.map(tr.changes);
     for (const effect of tr.effects) {
       if (!effect.is(setMarks)) continue;
-      const list: CmRange<Decoration>[] = effect.value.filter((one) => one.end > one.start).map((one) => unresolved.range(one.start, one.end));
+      const list: CmRange<Decoration>[] = effect.value.filter((one) => one.end > one.start && (one.open || one.now)).map((one) => tint(one).range(one.start, one.end));
       next = Decoration.set(list, true);
     }
     return next;
@@ -44,12 +52,14 @@ const look = EditorView.theme({
   ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "20px", overflow: "auto" },
   ".cm-content": { caretColor: "var(--fg)", padding: "6px 0" },
   ".cm-line": { padding: "0 16px 0 10px" },
-  ".cm-gutters": { backgroundColor: "var(--bg)", color: "var(--dim)", border: "none" },
+  ".cm-gutters": { backgroundColor: "var(--code)", color: "var(--dim)", border: "none" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "40px" },
   ".cm-activeLine": { backgroundColor: "var(--hov)" },
   ".cm-cursor": { borderLeftColor: "var(--fg)", borderLeftWidth: "1.5px" },
   ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { backgroundColor: "color-mix(in srgb, var(--new) 30%, transparent)" },
-  ".mg-open": { backgroundColor: "color-mix(in srgb, var(--wait) 18%, transparent)" },
+  ".mg-now": { backgroundColor: "color-mix(in srgb, var(--pri) 12%, transparent)" },
+  ".mg-open": { backgroundColor: "color-mix(in srgb, var(--wait) 13%, transparent)" },
+  ".mg-open.mg-now": { backgroundColor: "color-mix(in srgb, var(--wait) 24%, transparent)" },
 });
 
 export default function MergeResult(props: { value: string; onReady: (api: ResultApi) => void; onEdit: (changes: Change[], value: string) => void }) {

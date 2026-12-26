@@ -140,10 +140,11 @@ export function Notice() {
 
 // ---------- 对话框 ----------
 
-/** 确认框里「会怎样」的一行（同电脑版 impact.rs 的 Row）：图标、一句话，下面可以列几个提交。 */
+/** 确认框里「会怎样」的一行（同电脑版 impact.rs 的 Row）：图标、名称、一句话，下面可以列几个提交。 */
 export interface ImpactRow {
   tone: "plain" | "warn" | "bad" | "good";
   icon: string;
+  key: string;
   text: string;
   commits?: { id: string; subject: string; pushed?: boolean; note?: string }[];
   /** 没列出来的还有几个 */
@@ -154,7 +155,7 @@ interface Confirm {
   kind: "confirm";
   title: string;
   body?: string;
-  /** 「会怎样」的几行，带一圈边框 */
+  /** 「会怎样」的几行，垫一层淡底 */
   impact?: ImpactRow[];
   action: string;
   danger?: boolean;
@@ -209,7 +210,7 @@ interface Choose {
 /** 表单里的一栏：一行字、几行字，或者一个勾选。 */
 export type Field =
   | { name: string; label?: string; placeholder?: string; value: string; area?: boolean; mono?: boolean }
-  | { name: string; check: true; label: string; value: boolean };
+  | { name: string; check: true; label: string; value: boolean; note?: string; warn?: boolean };
 
 export type Values = Record<string, string | boolean>;
 
@@ -371,6 +372,7 @@ export function ImpactBox(props: { rows: ImpactRow[] }) {
       {props.rows.map((row, at) => (
         <div key={at} class={`imp-row ${row.tone}`}>
           <Icon name={row.icon} />
+          <span class="imp-k">{row.key}</span>
           <div class="imp-txt">
             <div>{row.text}</div>
             {(row.commits ?? []).map((one) => (
@@ -602,6 +604,8 @@ function ModalBox(props: { now: Asked }) {
               <Check
                 key={field.name}
                 label={field.label}
+                note={field.note}
+                warn={field.warn}
                 on={values[field.name] === true}
                 onChange={(on) => setValues((old) => ({ ...old, [field.name]: on }))}
               />
@@ -664,12 +668,19 @@ function ModalBox(props: { now: Asked }) {
   );
 }
 
-/** 一个勾选。 */
-export function Check(props: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+/** 一个勾选；`note` 是下面的一行小字（`warn` 要留神的）。 */
+export function Check(props: { label: string; note?: string; warn?: boolean; on: boolean; onChange: (on: boolean) => void }) {
   return (
     <button type="button" class="dcheck" role="checkbox" aria-checked={props.on} onClick={() => props.onChange(!props.on)}>
       <i class={`cx ${props.on ? "on" : ""}`}>{props.on && <Icon name="check" />}</i>
-      {props.label}
+      {props.note ? (
+        <span>
+          {props.label}
+          <small class={props.warn ? "warn" : ""}>{props.note}</small>
+        </span>
+      ) : (
+        props.label
+      )}
     </button>
   );
 }

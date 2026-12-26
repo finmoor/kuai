@@ -5,7 +5,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Diff, image_mime } from "./core/fr_web";
-import { ChangeNav, DiffBody, FileName, PlusMinus, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
+import { ChangeNav, DiffBody, FileName, onlyRenamed, PlusMinus, SplitToggle, useFitSplit, useSplit } from "./GitDiff";
 import { DiffOptions, plainCounts, WsNote, type Changed, type DiffEnds } from "./GitFileDiff";
 import { FindBar, FindToggle, useFind } from "./GitFind";
 import { diffWhole, diffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
@@ -93,9 +93,6 @@ export interface Reveal {
   path: string;
   turn: number;
 }
-
-/** 只改了名字，内容没动。 */
-const onlyRenamed = (file: FileView) => file.status === "renamed" && !file.binary && file.hunks.length === 0;
 
 const sameFile = (file: FileView, path: string) => file.path === path || file.old_path === path;
 

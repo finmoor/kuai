@@ -154,12 +154,6 @@ function byPlaceholder(by: SearchBy): string {
   }[by];
 }
 
-/** 头像：名字的首字。 */
-export function Who(props: { name: string; big?: boolean }) {
-  const first = Array.from(props.name.trim()).find((char) => /[\p{L}\p{N}]/u.test(char));
-  return <span class={`who ${props.big ? "big" : ""}`}>{first ? first.toUpperCase() : "?"}</span>;
-}
-
 /** `web`：在网页查看提交、复制提交链接（[`commitWebItems`]）。 */
 export function commitMenu(row: PaneRow, web: MenuEntry[] = [], marked?: string): MenuEntry[] {
   const cur = currentName();

@@ -504,7 +504,8 @@ export function treeLoaded(): boolean {
 }
 
 export interface Marks {
-  files: Record<string, [letter: string, color: string]>;
+  /** 路径 → 改动种类的字母 */
+  files: Record<string, string>;
   dirs: string[];
 }
 

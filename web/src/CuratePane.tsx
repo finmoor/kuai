@@ -1,6 +1,6 @@
 // 整理提交的视图（同电脑版 fr-git/src/repo/curate.rs 的 render_curate）：上面一条是范围、更改起点、
-// 取消、开始；左边清单（新的在上，行首选怎么处理，拖动或 Alt+↑↓ 换顺序），右边选中提交的改动；下面写
-// 整理后剩几个提交、要不要强制推送、别的分支跟不跟着动。
+// 取消、开始；左边清单（新的在上，行首选怎么处理，拖动或 Alt+↑↓ 换顺序），清单下面写整理后剩几个提交、要不要
+// 强制推送、别的分支跟不跟着动；右边选中提交的改动。
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
   KINDS,
@@ -23,6 +23,7 @@ import {
 import { CommitPane } from "./CommitPane";
 import { busy, changes, gitUrl, head, round, write, writeCall } from "./gitState";
 import { Icon } from "./icons";
+import { ListPage, Note, Top } from "./lay";
 import { sentences, t, tf } from "./i18n";
 import { git_at_least } from "./core/fr_web";
 import { go, handshake, narrow } from "./state";
@@ -136,7 +137,7 @@ export function CuratePane(props: { repo: string }) {
     return map;
   }, [loaded]);
 
-  if (!loaded) return <div class="empty">{t("正在读取…")}</div>;
+  if (!loaded) return <Note text={t("正在读取…")} />;
 
   const count = rows.length;
   const untouched = rows.every((row) => row.kind === "pick") && rows.every((row, ix) => row.commit.id === loaded.original[ix]);
@@ -276,53 +277,81 @@ export function CuratePane(props: { repo: string }) {
   };
   const picked = rows.find((row) => row.commit.id === selected)?.commit;
 
-  return (
-    <div class="cu">
-      <div class="cu-hd">
-        <b>{t("整理提交")}</b>
-        <span class="cu-range" title={range}>
-          {range}
-        </span>
-        {narrow.value ? (
-          <button class="ib" title={t("更多")} onClick={moreMenu}>
-            <Icon name="more" />
+  const top = (
+    <Top>
+      <span class="cu-top">{range}</span>
+      {narrow.value ? (
+        <button class="ib" title={t("更多")} onClick={moreMenu}>
+          <Icon name="more" />
+        </button>
+      ) : (
+        <>
+          <button class="btn sm ghost" onClick={baseMenu}>
+            {t("更改起点…")}
           </button>
+          <button class="btn sm ghost" disabled={untouched} onClick={reset}>
+            {t("全部恢复为保留")}
+          </button>
+        </>
+      )}
+      <button class="btn sm" onClick={close}>
+        {t("取消")}
+      </button>
+      <button class="btn sm pri" disabled={!!busy.value} onClick={() => void start()}>
+        {t("开始整理")}
+      </button>
+    </Top>
+  );
+  const names = loaded.others.map(([, name]) => name).join(t("、"));
+  // 整理后会怎样
+  const sum = (
+    <div class="cu-sum">
+      <b>{splits > 0 ? tf("整理后至少 {left} 个提交", { left }) : tf("整理后 {left} 个提交", { left })}</b>
+      <p>{tf("原 {count} 个 · 并入 {melded} 个 · 丢弃 {dropped} 个", { count, melded, dropped })}</p>
+      {pushedCount === 0 ? (
+        <p>{tf("{count} 个提交均未推送。", { count })}</p>
+      ) : (
+        <p class="warn">{tf("已推送 {pushed} 个提交 · 整理后须强制推送", { pushed: pushedCount })}</p>
+      )}
+      {pauses > 0 && <p>{tf("将暂停 {pauses} 次。", { pauses })}</p>}
+      {loaded.others.length > 0 &&
+        (canMove() ? (
+          <label class="chk">
+            <input type="checkbox" checked={moveOthers} onChange={() => setMoveOthers(!moveOthers)} />
+            {tf("同步更新分支指向：{names}（--update-refs）", { names })}
+          </label>
         ) : (
-          <>
-            <button class="btn sm ghost" onClick={baseMenu}>
-              {t("更改起点")}
-              <Icon name="down" />
-            </button>
-            <button class="btn sm ghost" disabled={untouched} onClick={reset}>
-              {t("全部恢复为保留")}
-            </button>
-          </>
-        )}
-        <button class="btn sm" onClick={close}>
-          {t("取消")}
-        </button>
-        <button class="btn sm pri" disabled={!!busy.value} onClick={() => void start()}>
-          {t("开始整理")}
-        </button>
-      </div>
-      <div class="cu-body">
-        <div class="cu-list">
+          <p class="warn">{tf("{names} 将留在旧提交上（主机 Git 低于 2.38）。", { names })}</p>
+        ))}
+      {loaded.elsewhere.length > 0 && <p class="warn">{tf("{names} 在其他工作树中检出，不会随之移动。", { names: loaded.elsewhere.join(t("、")) })}</p>}
+      {dirty && <p>{t("整理前贮藏未提交改动，完成后自动恢复（--autostash）。")}</p>}
+      <p>{t("整理前的位置见侧栏「找回提交」；可在通知中撤销。")}</p>
+      {problem && <p class="bad">{problem}</p>}
+    </div>
+  );
+  /** 说明下面一小行：这样处理会怎样。 */
+  const noteOf = (row: Row, ix: number): { text: string; bad?: boolean } | null => {
+    if (melds(row.kind)) {
+      const target = meldTarget(ix);
+      return target ? { text: tf("并入 {id}「{subject}」", { id: short(target.id), subject: subjectOf(target) }) } : { text: t("下方没有可并入的提交"), bad: true };
+    }
+    if (row.kind === "edit") return { text: t("整理到此提交时暂停：修改并暂存后继续，改动并入此提交") };
+    if (row.kind === "split") return { text: t("暂停并将改动移至「本地修改」，分多次提交") };
+    return null;
+  };
+  return (
+    <ListPage
+      picked={false}
+      wide={(main) => Math.min(Math.max(main * 0.5, 380), 600)}
+      top={top}
+      list={
+        <>
           <div class="cu-hint">{narrow.value ? t("较新提交在上") : t("较新提交在上 · 拖动或 Alt+↑↓ 排序")}</div>
           <div class="cu-rows" ref={list} tabIndex={0} onKeyDown={key}>
             {rows.map((row, ix) => {
               const id = row.commit.id;
               const files = loaded.counts[id];
-              const target = melds(row.kind) ? meldTarget(ix) : undefined;
-              const note =
-                melds(row.kind)
-                  ? target
-                    ? { text: tf("并入 {id}「{subject}」", { id: short(target.id), subject: subjectOf(target) }), bad: false }
-                    : { text: t("下方没有可并入的提交"), bad: true }
-                  : row.kind === "edit"
-                    ? { text: t("整理到此提交时暂停：修改并暂存后继续，改动并入此提交"), bad: false }
-                    : row.kind === "split"
-                      ? { text: t("暂停并将改动移至「本地修改」，分多次提交"), bad: false }
-                      : null;
+              const note = noteOf(row, ix);
               return (
                 <div
                   key={id}
@@ -345,9 +374,7 @@ export function CuratePane(props: { repo: string }) {
                   }}
                 >
                   <div class="cu-line">
-                    <span class="cu-grip">
-                      <Icon name="grip" />
-                    </span>
+                    <Icon name="grip" />
                     <button
                       class="cu-kind"
                       onClick={(event) => {
@@ -358,26 +385,22 @@ export function CuratePane(props: { repo: string }) {
                       <span>{kindLabel(row.kind)}</span>
                       <Icon name="down" />
                     </button>
-                    <span class="cu-id">{short(id)}</span>
-                    {loaded.pushed.has(id) && <span class="cu-pushed">{t("已推送")}</span>}
-                    <span class={`cu-subj ${row.kind === "drop" ? "gone" : ""}`} title={subjectOf(row.commit)}>
-                      {subjectOf(row.commit)}
+                    <span class="cu-words">
+                      <b class={row.kind === "drop" ? "gone" : melds(row.kind) ? "meld" : ""}>{subjectOf(row.commit)}</b>
+                      {note && <small class={note.bad ? "bad" : ""}>{note.text}</small>}
                     </span>
-                    {files !== undefined && <span class="cu-files">{tf("{files} 个文件", { files })}</span>}
+                    {loaded.pushed.has(id) && <span class="cu-mu">{t("已推送")}</span>}
+                    {files !== undefined && <span class="cu-mu cu-files">{tf("{files} 个文件", { files })}</span>}
+                    <span class="cu-id">{short(id)}</span>
                   </div>
-                  {note && (
-                    <div class={`cu-note ${note.bad ? "bad" : ""}`}>
-                      <Icon name="corner" />
-                      <span title={note.text}>{note.text}</span>
-                    </div>
-                  )}
                   {row.kind === "reword" && (
                     <div class="cu-msg" onClick={(event) => event.stopPropagation()}>
                       <textarea
+                        class="field"
                         value={row.message ?? row.commit.message}
                         spellcheck={false}
                         onInput={(event) => {
-                          const value = (event.target as HTMLTextAreaElement).value;
+                          const value = event.currentTarget.value;
                           setRows((old) => old.map((one, at) => (at === ix ? { ...one, message: value } : one)));
                           setProblem(null);
                         }}
@@ -390,67 +413,32 @@ export function CuratePane(props: { repo: string }) {
             {/* 起点那一行：不动，拖到它上面就是挪到最下面 */}
             <div class={`cu-row base ${over === count ? "over" : ""}`} onDragOver={overOn(count)} onDrop={dropOn(count)}>
               <div class="cu-line">
-                <span class="cu-basel">{t("起点，不改动")}</span>
+                <Icon name="commit" />
+                <span class="tx">{loaded.baseSubject}</span>
+                <span>{t("起点，不改动")}</span>
                 <span class="cu-id">{short(loaded.base)}</span>
-                <span class="cu-subj" title={loaded.baseSubject}>
-                  {loaded.baseSubject}
-                </span>
               </div>
             </div>
+            {sum}
           </div>
-        </div>
-        {!narrow.value && (
-          <div class="cu-preview">
-            {picked && (
-              <CommitPane
-                path={repo}
-                compact={false}
-                row={{
-                  id: picked.id,
-                  parents: [parentOf.get(picked.id) ?? loaded.base],
-                  author: picked.author,
-                  time: picked.time,
-                  subject: subjectOf(picked),
-                }}
-              />
-            )}
-          </div>
-        )}
-      </div>
-      <div class="cu-ft">
-        <div class="cu-sum">
-          <b>{splits > 0 ? tf("整理后至少 {left} 个提交", { left }) : tf("整理后 {left} 个提交", { left })}</b>
-          <span>{tf("原 {count} 个 · 并入 {melded} 个 · 丢弃 {dropped} 个", { count, melded, dropped })}</span>
-          {problem && <p class="cu-problem">{problem}</p>}
-        </div>
-        <div class="cu-notes">
-          {pushedCount === 0 ? (
-            <Note icon="check" tone="ok" text={tf("{count} 个提交均未推送。", { count })} />
-          ) : (
-            <Note icon="warn" tone="warn" text={tf("已推送 {pushed} 个提交 · 整理后须强制推送", { pushed: pushedCount })} />
-          )}
-          {pauses > 0 && <Note icon="clock" text={tf("将暂停 {pauses} 次。", { pauses })} />}
-          {loaded.others.length > 0 &&
-            (canMove() ? (
-              <label class="chk cu-move">
-                <input type="checkbox" checked={moveOthers} onChange={() => setMoveOthers(!moveOthers)} />
-                {tf("同步更新分支指向：{names}（--update-refs）", { names: loaded.others.map(([, name]) => name).join(t("、")) })}
-              </label>
-            ) : (
-              <Note
-                icon="warn"
-                tone="warn"
-                text={tf("{names} 将留在旧提交上（主机 Git 低于 2.38）。", { names: loaded.others.map(([, name]) => name).join(t("、")) })}
-              />
-            ))}
-          {loaded.elsewhere.length > 0 && (
-            <Note icon="warn" tone="warn" text={tf("{names} 在其他工作树中检出，不会随之移动。", { names: loaded.elsewhere.join(t("、")) })} />
-          )}
-          {dirty && <Note icon="archive" text={t("整理前贮藏未提交改动，完成后自动恢复（--autostash）。")} />}
-          <Note icon="undo" text={t("整理前的位置见侧栏「找回提交」；可在通知中撤销。")} />
-        </div>
-      </div>
-    </div>
+        </>
+      }
+      detail={
+        picked && (
+          <CommitPane
+            path={repo}
+            compact={false}
+            row={{
+              id: picked.id,
+              parents: [parentOf.get(picked.id) ?? loaded.base],
+              author: picked.author,
+              time: picked.time,
+              subject: subjectOf(picked),
+            }}
+          />
+        )
+      }
+    />
   );
 }
 
@@ -458,13 +446,4 @@ function presetKind(preset: Preset | undefined, id: string): CurateKind {
   if (!preset) return "pick";
   if ("squash" in preset) return preset.squash.includes(id) ? "squash" : "pick";
   return preset.one === id ? preset.kind : "pick";
-}
-
-function Note(props: { icon: string; text: string; tone?: "ok" | "warn" }) {
-  return (
-    <div class={`cu-n ${props.tone ?? ""}`}>
-      <Icon name={props.icon} />
-      <span>{props.text}</span>
-    </div>
-  );
 }

@@ -8,8 +8,18 @@ import { t, tf } from "./i18n";
 import { copyText } from "./ui";
 
 /** 远程说的话：`remote:` 开头的行。 */
-function remoteLines(text: string): string[] {
-  return text.split("\n").filter((line) => line.trimStart().startsWith("remote:"));
+const isRemote = (line: string) => line.trimStart().startsWith("remote:");
+
+/** 一步的输出，挨着的几行一段：远程说的（颜色深）、git 自己的。 */
+function runs(lines: string[]): { remote: boolean; text: string }[] {
+  const out: { remote: boolean; text: string }[] = [];
+  for (const line of lines) {
+    const remote = isRemote(line);
+    const last = out.at(-1);
+    if (last?.remote === remote) last.text += `\n${line}`;
+    else out.push({ remote, text: line });
+  }
+  return out;
 }
 
 function stateText(list: Activity[]): string {
@@ -22,14 +32,15 @@ function stateText(list: Activity[]): string {
 export function OutputPanel(props: { repo: string }) {
   const open = outputOpen.value;
   const [remoteOnly, setRemoteOnly] = useState(false);
-  const body = useRef<HTMLPreElement>(null);
+  const body = useRef<HTMLDivElement>(null);
   const all = activity.value[props.repo] ?? [];
   const op = open?.op ?? all[0]?.op;
   // 记录是新的在前：倒过来按执行的先后
   const steps = all.filter((one) => one.op === op).reverse();
-  const text = remoteOnly
-    ? steps.flatMap((one) => remoteLines(one.output)).join("\n")
-    : steps.map((one) => [`$ ${one.command}`, one.output].filter(Boolean).join("\n")).join("\n\n");
+  const blocks = steps
+    .map((one) => ({ key: one.key, command: one.command, lines: one.output.split("\n").filter((line, ix, all) => (remoteOnly ? isRemote(line) : line !== "" || ix < all.length - 1)) }))
+    .filter((one) => !remoteOnly || one.lines.length > 0);
+  const text = blocks.map((one) => [`$ ${one.command}`, ...one.lines].join("\n")).join("\n");
   // 跟着新输出滚到底：只在原来就看着底部时（往上翻着看的不拉下去，同电脑版）
   const atEnd = useRef(true);
   useEffect(() => {
@@ -37,33 +48,56 @@ export function OutputPanel(props: { repo: string }) {
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
   }, [text]);
   if (!open || open.repo !== props.repo) return null;
-  const empty = steps.length === 0 ? t("暂无输出") : remoteOnly && !text ? t("远程无输出。") : !text ? t("（无输出）") : "";
+  const running = steps.some((one) => one.state === "running");
+  const empty = steps.length === 0 ? t("暂无输出") : blocks.length > 0 ? "" : remoteOnly ? t("远程无输出。") : t("（无输出）");
   return (
     <div class="gout">
-      <div class="gout-hd">
-        <Icon name="term" />
-        <b>{steps.length ? tf("输出 · {label}", { label: steps[0].label }) : t("输出")}</b>
-        {steps.length > 0 && <span class={`st ${steps.some((one) => one.state === "failed") ? "bad" : ""}`}>{stateText(steps)}</span>}
-        <span class="sp" />
-        <span class="seg">
-          <button class={remoteOnly ? "" : "on"} onClick={() => setRemoteOnly(false)}>
-            {t("全部")}
+      <div class="ly-sheet">
+        <div class="gout-hd">
+          <b>{steps.length ? tf("输出 · {label}", { label: steps[0].label }) : t("输出")}</b>
+          {steps.length > 0 && (
+            <span class={`st ${steps.some((one) => one.state === "failed") ? "bad" : ""}`}>
+              {running && <i class="spin sm" />}
+              {stateText(steps)}
+            </span>
+          )}
+          <span class="sp" />
+          <span class="seg">
+            <button class={remoteOnly ? "" : "on"} onClick={() => setRemoteOnly(false)}>
+              {t("全部")}
+            </button>
+            <button class={remoteOnly ? "on" : ""} onClick={() => setRemoteOnly(true)}>
+              {t("仅远程输出")}
+            </button>
+          </span>
+          <button class="ib" title={t("复制输出")} disabled={!text} onClick={() => void copyText(text)}>
+            <Icon name="copy" />
           </button>
-          <button class={remoteOnly ? "on" : ""} onClick={() => setRemoteOnly(true)}>
-            {t("仅远程输出")}
+          <button class="ib" title={t("关闭")} onClick={() => (outputOpen.value = null)}>
+            <Icon name="x" />
           </button>
-        </span>
-        <button class="ib" title={t("复制输出")} disabled={!text} onClick={() => void copyText(text)}>
-          <Icon name="copy" />
-        </button>
-        <button class="ib" title={t("关闭")} onClick={() => (outputOpen.value = null)}>
-          <Icon name="x" />
-        </button>
-      </div>
-      {empty ? <div class="gout-empty">{empty}</div> : <pre ref={body} onScroll={(event) => {
+        </div>
+        <div
+          class="gout-tx"
+          ref={body}
+          onScroll={(event) => {
             const el = event.currentTarget;
-            atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4;
-          }}>{text}</pre>}
+            atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+          }}
+        >
+          {empty ||
+            blocks.map((one) => (
+              <pre key={one.key}>
+                <span>{`$ ${one.command}`}</span>
+                {runs(one.lines).map((run, ix) => (
+                  <span key={ix} class={run.remote ? "rm" : ""}>
+                    {run.text}
+                  </span>
+                ))}
+              </pre>
+            ))}
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,5 +1,7 @@
-// 工作树、子仓库两张总览表（同电脑版 worktrees.rs、subs.rs 的总览）：每行在哪个分支、有几个改动、和上游差几个
-// 提交、最近一次提交；点一行进到它的 Git 页。工作树上面可以新建、清理，子仓库上面可以过滤、全部获取、全部拉取。
+// 工作树、子仓库两页（同电脑版 worktrees.rs、subs.rs 的总览）：左边列着每个在哪个分支、有几个改动、和上游差几个
+// 提交，点一个在旁边看它的详情，双击、点「进入」进到它的 Git 页。工作树上面可以新建、清理，子仓库上面可以过滤、
+// 全部获取、全部拉取。
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { worktree_default_path } from "./core/fr_web";
 import { dirtyIn, openInFiles } from "./filesState";
@@ -22,161 +24,54 @@ import {
   type Summary,
   type TreeRow,
 } from "./gitTrees";
-import { busy, current, head, refs, reloads, type Branch, type Node, type RefsView } from "./gitState";
+import { busy, current, gitUrl, head, refs, reloads, type Branch, type Node, type RefsView } from "./gitState";
 import { refNameError } from "./gitActions";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { generation, groups } from "./state";
+import { Cell, CreateButton, Facts, FilterField, Info, ListPage, MoreButton, Note, Nt, Row, Top } from "./lay";
+import { generation, go, groups, narrow } from "./state";
 import { termMenu } from "./termMenu";
 import { copyText, Dialog, fail, menu, type MenuEntry } from "./ui";
 
 const leaf = (path: string) => path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? path;
 
-/** 表里的一行。 */
-interface Line {
-  key: string;
-  name: string;
-  /** 名字后面的小标签 */
-  tags: { text: string; strong?: boolean }[];
-  locked?: string;
-  /** 写短的位置（空的不写）、完整路径；`clipEnd`：放不下省略后面 */
-  short: string;
-  clipEnd?: boolean;
-  full: string;
-  branch: string;
-  /** 不在分支上：分支图标标黄 */
-  detached: boolean;
-  gone: boolean;
-  own: boolean;
-  summary?: Summary;
-  enter: () => void;
-  items: () => MenuEntry[];
+/** 和上游差几个：「↑2 ↓1」「已同步」「无上游」。 */
+function sync(s: Summary): string {
+  const far = [s.ahead > 0 ? `↑${s.ahead}` : "", s.behind > 0 ? `↓${s.behind}` : ""].filter(Boolean).join(" ");
+  return far || (s.upstream ? t("已同步") : t("无上游"));
 }
 
-function Table(props: { first: string; lines: Line[]; empty?: string; note?: string }) {
+/** 一行右边的两格：几个改动、和上游差几个。 */
+function StateCells(props: { of?: Summary }) {
+  const s = props.of;
+  if (!s) return null;
+  if (s.error) return <Cell tone="bad">{t("读取失败")}</Cell>;
   return (
-    <div class="tt">
-      <div class="tt-hd">
-        <span class="c-name">{props.first}</span>
-        <span class="c-br">{t("分支")}</span>
-        <span class="c-ch">{t("改动")}</span>
-        <span class="c-sy">{t("同步")}</span>
-        <span class="c-last">{t("最近提交")}</span>
-        <span class="c-act" />
-      </div>
-      <div class="tt-rows">
-        {props.lines.length === 0 && props.empty && <div class="empty">{props.empty}</div>}
-        {props.lines.map((line) => (
-          <Row key={line.key} line={line} />
-        ))}
-        {props.lines.length > 0 && props.note && <p class="tp-note">{props.note}</p>}
-      </div>
-    </div>
+    <>
+      {s.changes > 0 && <Cell>{tf("{n} 个改动", { n: s.changes })}</Cell>}
+      <Cell class="tr-sync">{sync(s)}</Cell>
+    </>
   );
 }
 
-function Row(props: { line: Line }) {
-  const { line } = props;
-  const s = line.summary;
-  const dash = <span class="mu">—</span>;
-  const sync = s ? [s.ahead > 0 ? `↑${s.ahead}` : "", s.behind > 0 ? `↓${s.behind}` : ""].filter(Boolean).join(" ") : "";
-  return (
-    <div
-      class={`tt-row ${line.own ? "own" : ""} ${line.gone ? "gone" : ""}`}
-      onClick={line.enter}
-      onContextMenu={(event) => menu(event, line.items())}
-    >
-      <div class="c-name">
-        <div class="nm">
-          <Icon name="folderGit" class="ic" />
-          <span class="tx" title={line.full}>
-            {line.name}
-          </span>
-          {line.tags.map((tag) => (
-            <span key={tag.text} class={`tg ${tag.strong ? "on" : ""}`}>
-              {tag.text}
-            </span>
-          ))}
-          {line.locked !== undefined && (
-            <span class="lk" title={line.locked ? tf("已锁定：{reason}", { reason: line.locked }) : t("已锁定：清理时保留")}>
-              <Icon name="key" />
-            </span>
-          )}
-        </div>
-        {/* 工作树省略前面：结尾才认得出是哪个目录（从右往左排会把开头的 `..` 挪到后面，前后加从左往右的标记）；
-            子仓库写它在哪个目录下，省略后面（同电脑版） */}
-        {line.short &&
-          (line.clipEnd ? (
-            <div class="pt tt-pt-end" title={line.full}>
-              {line.short}
-            </div>
-          ) : (
-            <div class="pt" title={line.full}>
-              {`\u200e${line.short}\u200e`}
-            </div>
-          ))}
-      </div>
-      <div class="c-br">
-        {line.branch === "" ? (
-          dash
-        ) : (
-          <>
-            {!line.gone && <Icon name="branch" class={line.detached ? "warn" : ""} />}
-            <span class="tx">{line.branch}</span>
-          </>
-        )}
-      </div>
-      <div class="c-ch">{line.gone ? dash : s && !s.error ? s.changes > 0 ? <span class="pill">{s.changes}</span> : dash : null}</div>
-      <div class="c-sy">{line.gone ? dash : s && !s.error ? sync || (s.upstream ? dash : <span class="mu">{t("无上游")}</span>) : null}</div>
-      <div class="c-last">
-        {line.gone ? (
-          dash
-        ) : !s ? (
-          <span class="mu">{t("正在读取…")}</span>
-        ) : s.error ? (
-          <span class="bad" title={s.error}>
-            {s.error}
-          </span>
-        ) : s.time === 0 ? (
-          dash
-        ) : (
-          <>
-            <span class="tx" title={s.subject}>
-              {s.subject}
-            </span>
-            {/* 年月日时分（同电脑版） */}
-            <span class="mu tt-at">{stamp(s.time)}</span>
-          </>
-        )}
-      </div>
-      <div class="c-act">
-        {!line.gone && (
-          <>
-            <button
-              class="ib"
-              title={t("在此新建终端")}
-              onClick={(event) => {
-                event.stopPropagation();
-                menu(event.currentTarget as HTMLElement, termMenu(line.full, line.name));
-              }}
-            >
-              <Icon name="term" />
-            </button>
-            <button
-              class="ib"
-              title={t("在文件页中打开")}
-              onClick={(event) => {
-                event.stopPropagation();
-                openInFiles(line.full, "", { dir: true });
-              }}
-            >
-              <Icon name="files" />
-            </button>
-          </>
-        )}
-      </div>
-    </div>
-  );
+/** 详情里的几行：改动、同步、最近提交。 */
+function stateFacts(s?: Summary): [string, ComponentChildren][] {
+  if (!s) return [[t("改动"), <span class="mu">{t("正在读取…")}</span>]];
+  if (s.error) return [[t("改动"), <span class="bad">{s.error}</span>]];
+  const rows: [string, ComponentChildren][] = [
+    [t("改动"), s.changes === 0 ? t("无") : s.changes],
+    [t("同步"), sync(s)],
+  ];
+  if (s.time !== 0) {
+    rows.push([
+      t("最近提交"),
+      <>
+        {s.subject}
+        <small>{stamp(s.time)}</small>
+      </>,
+    ]);
+  }
+  return rows;
 }
 
 /** 路径写成好比的样子：正斜杠、去掉结尾的斜杠，Windows 的不分大小写。 */
@@ -197,25 +92,23 @@ function removeBlock(tree: TreeRow): string | null {
   return null;
 }
 
-function branchText(branch: string | undefined, sha: string | undefined, gone: boolean): string {
-  if (gone) return t("目录已不存在");
+/** 在哪个分支：分离的写提交。 */
+function branchOf(branch: string | undefined, sha: string | undefined): string {
   if (branch) return branch;
-  if (sha) return tf("分离的 HEAD（{head}）", { head: sha.slice(0, 8) });
-  return t("暂无提交");
+  return sha ? tf("分离的 HEAD（{head}）", { head: sha.slice(0, 8) }) : t("暂无提交");
 }
 
 // ---------- 工作树 ----------
 
-export function WorktreesPane(props: { repo: string }) {
+export function WorktreesPane(props: { repo: string; child?: string }) {
   const { repo } = props;
   const list = refs.value ? worktrees() : [];
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
   const [removing, setRemoving] = useState<TreeRow | null>(null);
-  const live = list.filter((tree) => tree.prunable === undefined);
   const key = list.map((tree) => `${tree.path}:${tree.head ?? ""}:${tree.branch ?? ""}`).join("|");
   useEffect(() => {
     let gone = false;
-    const dirs = live.filter((tree) => !tree.bare).map((tree) => tree.dir);
+    const dirs = list.filter((tree) => tree.prunable === undefined && !tree.bare).map((tree) => tree.dir);
     void summarize(dirs).then(
       (got) => !gone && setSummaries(got),
       () => undefined,
@@ -224,77 +117,134 @@ export function WorktreesPane(props: { repo: string }) {
       gone = true;
     };
   }, [key, generation.value, head.value?.history, reloads.value]);
-  const lines: Line[] = list.map((tree) => {
-    const gone = tree.prunable !== undefined;
-    const enter = () => {
-      if (gone) return fail(t("工作树目录已不存在。"));
-      if (tree.here) return;
-      enterChild(repo, tree.dir, "worktree");
-    };
-    const items = (): MenuEntry[] => {
-      const copy: MenuEntry = { text: t("复制路径"), run: () => void copyText(tree.dir) };
-      if (gone) return [{ text: t("移除记录…"), run: () => void pruneTrees() }, { sep: true }, copy];
-      const out: MenuEntry[] = [];
-      if (!tree.here) out.push({ text: t("进入此工作树"), run: enter });
-      out.push(
-        { text: t("在此新建终端"), head: true },
-        ...termMenu(tree.dir, tree.name).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
-        { text: t("在文件页中打开"), run: () => openInFiles(tree.dir, "", { dir: true }) },
-        { sep: true },
-        copy,
-      );
-      if (tree.main) return out;
-      out.push(
-        { sep: true },
-        { text: tree.locked !== undefined ? t("解除锁定") : t("锁定"), run: () => void lockTree(tree, tree.locked === undefined) },
-        {
-          text: t("移除…"),
-          run: () => {
-            const why = removeBlock(tree);
-            if (why) fail(why);
-            else setRemoving(tree);
-          },
+  const enter = (tree: TreeRow) => {
+    if (tree.prunable !== undefined) return fail(t("工作树目录已不存在。"));
+    if (!tree.here) enterChild(repo, tree.dir, "worktree");
+  };
+  const itemsOf = (tree: TreeRow): MenuEntry[] => {
+    const copy: MenuEntry = { text: t("复制路径"), run: () => void copyText(tree.dir) };
+    if (tree.prunable !== undefined) return [{ text: t("移除记录…"), run: () => void pruneTrees() }, { sep: true }, copy];
+    const out: MenuEntry[] = [];
+    if (!tree.here) out.push({ text: t("进入此工作树"), run: () => enter(tree) });
+    out.push(
+      { text: t("在此新建终端"), children: termMenu(tree.dir, tree.name) },
+      { text: t("在文件页中打开"), run: () => openInFiles(tree.dir, "", { dir: true }) },
+      { sep: true },
+      copy,
+    );
+    if (tree.main) return out;
+    out.push(
+      { sep: true },
+      { text: tree.locked !== undefined ? t("解除锁定") : t("锁定"), run: () => void lockTree(tree, tree.locked === undefined) },
+      {
+        text: t("移除…"),
+        run: () => {
+          const why = removeBlock(tree);
+          if (why) fail(why);
+          else setRemoving(tree);
         },
-      );
-      return out;
-    };
-    return {
-      key: tree.path,
-      name: tree.name,
-      tags: [...(tree.made_by ? [{ text: tree.made_by }] : []), ...(tree.here ? [{ text: t("当前"), strong: true }] : [])],
-      locked: tree.locked,
-      short: tree.short,
-      full: tree.dir,
-      branch: branchText(tree.branch, tree.head, gone),
-      detached: !tree.branch,
-      gone,
-      own: tree.here,
-      summary: summaries[tree.dir],
-      enter,
-      items,
-    };
-  });
+      },
+    );
+    return out;
+  };
   const stale = staleTrees().length;
+  const asked = list.find((tree) => tree.path === props.child);
+  const picked = asked ?? list.find((tree) => tree.here) ?? list[0];
+  const pick = (tree: TreeRow) => go(gitUrl(repo, `/worktrees/${encodeURIComponent(tree.path)}`), !narrow.value);
   return (
-    <div class="tp">
-      <div class="tp-bar">
-        <b>{t("工作树")}</b>
-        <span class="pill tp-n">{live.length}</span>
-        <span class="tp-what">{t("为同一仓库同时检出多个分支。")}</span>
-        {stale > 0 && (
-          <button class="btn sm" title={t("移除目录缺失的工作树记录（git worktree prune）")} disabled={!!busy.value} onClick={() => void pruneTrees()}>
-            <Icon name="brushCleaning" />
-            {t("清理…")}
-          </button>
-        )}
-        <button class="btn sm pri" disabled={!!busy.value} onClick={() => (newTreeAsk.value = {})}>
-          <Icon name="plus" />
-          {t("新建工作树…")}
-        </button>
-      </div>
-      <Table first={t("工作树|列")} lines={lines} />
+    <>
+      <ListPage
+        picked={!!asked}
+        top={
+          <Top>
+            <span class="ly-what">{stale > 0 ? tf("{n} 个工作树的目录已不存在", { n: stale }) : t("为同一仓库同时检出多个分支。")}</span>
+            {stale > 0 && (
+              <button class="btn sm" title={t("移除目录缺失的工作树记录（git worktree prune）")} disabled={!!busy.value} onClick={() => void pruneTrees()}>
+                {t("清理…")}
+              </button>
+            )}
+            <span class="sp" />
+            <CreateButton text={t("新建工作树…")} disabled={!!busy.value} onClick={() => (newTreeAsk.value = {})} />
+          </Top>
+        }
+        list={
+          <div class="ly-rows">
+            {list.map((tree) => {
+              const gone = tree.prunable !== undefined;
+              return (
+                <Row
+                  key={tree.path}
+                  icon="folderGit"
+                  title={tree.name}
+                  small={branchOf(tree.branch, tree.head)}
+                  on={!narrow.value && tree === picked}
+                  gone={gone}
+                  onPick={() => pick(tree)}
+                  onEnter={() => enter(tree)}
+                  menu={() => itemsOf(tree)}
+                >
+                  {tree.locked !== undefined && <Icon name="lock" class="lk" />}
+                  {gone ? <Cell tone="warn">{t("目录已不存在")}</Cell> : <StateCells of={summaries[tree.dir]} />}
+                </Row>
+              );
+            })}
+          </div>
+        }
+        detail={picked && <TreeDetail tree={picked} summary={summaries[picked.dir]} enter={() => enter(picked)} items={() => itemsOf(picked)} />}
+      />
       {removing && <RemoveTreeDialog tree={removing} changes={summaries[removing.dir]?.changes ?? 0} onClose={() => setRemoving(null)} />}
-    </div>
+    </>
+  );
+}
+
+function TreeDetail(props: { tree: TreeRow; summary?: Summary; enter: () => void; items: () => MenuEntry[] }) {
+  const { tree } = props;
+  const gone = tree.prunable !== undefined;
+  const said = [
+    tree.here && t("当前"),
+    tree.made_by,
+    tree.locked !== undefined && (tree.locked ? tf("已锁定：{reason}", { reason: tree.locked }) : t("已锁定：清理时保留")),
+  ].filter(Boolean);
+  return (
+    <Info
+      at={tree.path}
+      title={tree.name}
+      meta={said.length > 0 && said.map((one) => <span key={String(one)}>{one}</span>)}
+      acts={
+        <>
+          {!tree.here && !gone && (
+            <button class="btn sm pri" onClick={props.enter}>
+              {t("进入此工作树")}
+            </button>
+          )}
+          {gone ? (
+            <button class="btn sm" disabled={!!busy.value} onClick={() => void pruneTrees()}>
+              {t("移除记录…")}
+            </button>
+          ) : (
+            <TermButton dir={tree.dir} name={tree.name} />
+          )}
+          <MoreButton items={props.items} />
+        </>
+      }
+    >
+      <Facts
+        rows={[
+          [t("分支"), branchOf(tree.branch, tree.head)],
+          [t("目录"), <code>{tree.dir}</code>],
+          ...(gone ? [[t("状态"), t("目录已不存在")] as [string, string]] : stateFacts(props.summary)),
+        ]}
+      />
+    </Info>
+  );
+}
+
+/** 「在此新建终端」：点开选预设。 */
+function TermButton(props: { dir: string; name: string }) {
+  return (
+    <button class="btn sm" onClick={(event) => menu(event.currentTarget, termMenu(props.dir, props.name))}>
+      {t("在此新建终端")}
+    </button>
   );
 }
 
@@ -470,7 +420,7 @@ function RemoveTreeDialog(props: { tree: TreeRow; changes: number; onClose: () =
 
 // ---------- 子仓库 ----------
 
-export function SubreposPane(props: { repo: string }) {
+export function SubreposPane(props: { repo: string; child?: string }) {
   const { repo } = props;
   const found = subrepos.value[repo];
   const [summaries, setSummaries] = useState<Record<string, Summary>>({});
@@ -515,77 +465,113 @@ export function SubreposPane(props: { repo: string }) {
       setRound((n) => n + 1);
     }
   };
-  const lines: Line[] = shown.map((relative) => {
+  const enter = (relative: string) => enterChild(repo, subPath(repo, relative), "subrepo");
+  const itemsOf = (relative: string): MenuEntry[] => {
     const full = subPath(repo, relative);
-    const s = summaries[full];
-    const enter = () => enterChild(repo, full, "subrepo");
-    return {
-      key: relative,
-      name: leaf(relative),
-      tags: [],
-      short: relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : "",
-      clipEnd: true,
-      full,
-      branch: s && !s.error ? branchText(s.branch, s.head, false) : "",
-      detached: !!s && !s.error && !s.branch,
-      gone: false,
-      own: false,
-      summary: s,
-      enter,
-      items: () => [
-        { text: t("进入此仓库"), run: enter },
-        { text: t("在此新建终端"), head: true },
-        ...termMenu(full, leaf(relative)).map((item) => ("sep" in item || item.head ? item : { ...item, sub: true })),
-        { text: t("在文件页中打开"), run: () => openInFiles(full, "", { dir: true }) },
-        { sep: true },
-        { text: t("复制路径"), run: () => void copyText(full) },
-      ],
-    };
-  });
-  const empty = !found ? t("正在查找子仓库…") : list.length === 0 ? t("未找到子仓库") : t("没有匹配的子仓库");
-  // 同电脑版：先写在做的（全部获取、拉取几个了），再写正在查找
+    return [
+      { text: t("进入此仓库"), run: () => enter(relative) },
+      { text: t("在此新建终端"), children: termMenu(full, leaf(relative)) },
+      { text: t("在文件页中打开"), run: () => openInFiles(full, "", { dir: true }) },
+      { sep: true },
+      { text: t("复制路径"), run: () => void copyText(full) },
+    ];
+  };
+  const branchAt = (relative: string) => {
+    const s = summaries[subPath(repo, relative)];
+    return s && !s.error ? branchOf(s.branch, s.head) : "";
+  };
+  const asked = shown.find((relative) => relative === props.child);
+  const picked = asked ?? shown[0];
+  const pick = (relative: string) => go(gitUrl(repo, `/subrepos/${encodeURIComponent(relative)}`), !narrow.value);
+  // 先写在做的（全部获取、拉取几个了），再写正在查找
   const progress = bulk ? tf("{label}：{done}/{total}", bulk) : !found ? t("正在查找子仓库…") : "";
-  return (
-    <div class="tp">
-      <div class="tp-bar">
-        <label class="f tp-filter">
-          <Icon name="search" />
-          <input type="text" value={filter} placeholder={t("过滤子仓库…")} spellcheck={false} onInput={(event) => setFilter(event.currentTarget.value)} />
-          {filter && (
-            <button class="tp-clr" title={t("清除")} onClick={() => setFilter("")}>
-              <Icon name="x" />
-            </button>
-          )}
-        </label>
-        <button class={`btn sm ghost ${onlyChanged ? "" : "on"}`} onClick={() => setOnlyChanged(false)}>
+  const top = (
+    <Top>
+      <span class="seg">
+        <button class={onlyChanged ? "" : "on"} onClick={() => setOnlyChanged(false)}>
           {tf("全部 {n}", { n: list.length })}
         </button>
-        <button class={`btn sm ghost ${onlyChanged ? "on" : ""}`} onClick={() => setOnlyChanged(true)}>
+        <button class={onlyChanged ? "on" : ""} onClick={() => setOnlyChanged(true)}>
           {tf("有改动 {n}", { n: changed })}
         </button>
-        <span class="sp" />
-        {progress && <span class="tp-prog">{progress}</span>}
-        <button class="btn sm" title={t("各子仓库：git fetch --all")} disabled={!!bulk} onClick={() => void run(false)}>
-          <Icon name="dn" />
-          {t("全部获取")}
-        </button>
-        <button class="btn sm" title={t("仅快进（git pull --ff-only）")} disabled={!!bulk} onClick={() => void run(true)}>
-          <Icon name="dl" />
-          {t("全部拉取")}
-        </button>
-        <button
-          class="ib"
-          title={t("重新扫描子仓库")}
-          disabled={!found}
-          onClick={() => {
-            subrepos.value = { ...subrepos.value, [repo]: undefined };
-            setRound((n) => n + 1);
-          }}
-        >
-          <Icon name="refresh" />
-        </button>
+      </span>
+      <FilterField search value={filter} placeholder={t("过滤子仓库…")} onInput={setFilter} />
+      <span class="tr-prog">
+        {progress && (
+          <>
+            <i class="spin sm" />
+            <span>{progress}</span>
+          </>
+        )}
+      </span>
+      <button class="btn sm" title={t("各子仓库：git fetch --all")} disabled={!!bulk} onClick={() => void run(false)}>
+        {t("全部获取")}
+      </button>
+      <button class="btn sm" title={t("仅快进（git pull --ff-only）")} disabled={!!bulk} onClick={() => void run(true)}>
+        {t("全部拉取")}
+      </button>
+      <button
+        class="ib"
+        title={t("重新扫描子仓库")}
+        disabled={!found}
+        onClick={() => {
+          subrepos.value = { ...subrepos.value, [repo]: undefined };
+          setRound((n) => n + 1);
+        }}
+      >
+        <Icon name="refresh" />
+      </button>
+    </Top>
+  );
+  if (!picked) {
+    return (
+      <div class="ly-page">
+        {top}
+        <Note text={!found ? t("正在查找子仓库…") : list.length === 0 ? t("未找到子仓库") : t("没有匹配的子仓库")} />
       </div>
-      <Table first={t("仓库")} lines={lines} empty={empty} note={found?.truncated ? t("目录过多，子仓库未全部列出。") : undefined} />
-    </div>
+    );
+  }
+  const branch = branchAt(picked);
+  return (
+    <ListPage
+      picked={!!asked}
+      top={top}
+      list={
+        <div class="ly-rows">
+          {shown.map((relative) => (
+            <Row
+              key={relative}
+              icon="layers"
+              title={leaf(relative)}
+              small={[branchAt(relative), relative.includes("/") ? relative.slice(0, relative.lastIndexOf("/")) : ""].filter(Boolean).join(" · ")}
+              on={!narrow.value && relative === picked}
+              onPick={() => pick(relative)}
+              onEnter={() => enter(relative)}
+              menu={() => itemsOf(relative)}
+            >
+              <StateCells of={summaries[subPath(repo, relative)]} />
+            </Row>
+          ))}
+          {found?.truncated && <Nt>{t("目录过多，子仓库未全部列出。")}</Nt>}
+        </div>
+      }
+      detail={
+        <Info
+          at={picked}
+          title={leaf(picked)}
+          acts={
+            <>
+              <button class="btn sm pri" onClick={() => enter(picked)}>
+                {t("进入此仓库")}
+              </button>
+              <TermButton dir={subPath(repo, picked)} name={leaf(picked)} />
+              <MoreButton items={() => itemsOf(picked)} />
+            </>
+          }
+        >
+          <Facts rows={[branch !== "" && [t("分支"), branch], [t("目录"), <code>{picked}</code>], ...stateFacts(summaries[subPath(repo, picked)])]} />
+        </Info>
+      }
+    />
   );
 }

@@ -1536,7 +1536,7 @@ export function GitPage(props: { at: GitRoute }) {
   return (
     <>
       {/* 窄屏一次一栏：看着提交时退回提交列表，别的退回左栏 */}
-      <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : at.request ? requestUrl(path) : "/git"} changes={at.view === "changes"} />
+      <GitHead path={path} back={at.commit ? gitUrl(path, "/log") : at.request ? requestUrl(path) : at.child ? gitUrl(path, `/${at.view}`) : "/git"} changes={at.view === "changes"} />
       <OpBanner />
       <ActivityDialog />
       <PatchDialog />
@@ -1567,15 +1567,15 @@ export function GitPage(props: { at: GitRoute }) {
       ) : at.view === "curate" ? (
         <CuratePane repo={path} />
       ) : at.view === "worktrees" ? (
-        <WorktreesPane repo={path} />
+        <WorktreesPane repo={path} child={at.child} />
       ) : at.view === "subrepos" ? (
-        <SubreposPane repo={path} />
+        <SubreposPane repo={path} child={at.child} />
       ) : at.view === "requests" ? (
         <RequestsPane key={path} repo={path} request={at.request} />
       ) : (
         <ChangesPane />
       )}
-      <DetailsCard repo={path} sub={!repos.value.some((one) => one.path === path)} inside />
+      <DetailsCard repo={path} sub={!repos.value.some((one) => one.path === path)} />
       </div>
       <OutputPanel repo={path} />
     </>

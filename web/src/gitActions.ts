@@ -409,13 +409,13 @@ export async function forcePush(branch?: Branch): Promise<void> {
   if (remoteId) {
     rows.push(
       lost.total === 0
-        ? row("plain", "cloud", t("无"))
-        : row("bad", "cloud", tf("将从 {to} 移除 {total} 个远程独有提交：", { total: lost.total, to }), lost),
+        ? row("plain", "cloud", t("远程会丢"), t("无"))
+        : row("bad", "cloud", t("远程会丢"), tf("将从 {to} 移除 {total} 个远程独有提交：", { total: lost.total, to }), lost),
     );
-    if (ours.total > 0) rows.push(row("plain", "up", tf("{total} 个提交", { total: ours.total }), ours));
+    if (ours.total > 0) rows.push(row("plain", "up", t("本地推上去"), tf("{total} 个提交", { total: ours.total }), ours));
   }
-  rows.push(row("plain", "info", t("远程有新提交时拒绝推送（--force-with-lease）。")));
-  if (lost.total > 0) rows.push(row("warn", "archiveRestore", tf("移除的提交可从本地 {to} 的记录找回，其他协作者须自行恢复。", { to })));
+  rows.push(row("plain", "info", t("保护"), t("远程有新提交时拒绝推送（--force-with-lease）。")));
+  if (lost.total > 0) rows.push(row("warn", "archiveRestore", t("怎么找回"), tf("移除的提交可从本地 {to} 的记录找回，其他协作者须自行恢复。", { to })));
   const ok = await confirm({
     title: tf("强制推送 {name}？", { name: mine.name }),
     body:
@@ -465,7 +465,7 @@ async function leaveDetached(target: string): Promise<boolean> {
   const picked = await confirmAlt({
     title: tf("切换到 {target}？", { target }),
     body: t("切换后，分离的 HEAD 上的新提交将不属于任何分支。"),
-    impact: [aloneRow(orphans), findRow()],
+    impact: [aloneRow(t("不在分支上"), orphans), row("good", "archiveRestore", t("怎么找回"), t("这些提交在「找回提交」中保留 30 天。"))],
     alt: t("直接切换"),
     action: t("新建分支并切换…"),
   });
@@ -585,10 +585,16 @@ export async function deleteBranch(branch: Branch): Promise<void> {
   if (end.changed || end.broken || !end.detail) return report(end);
   // 不肯删一般是没合并。不认 git 的话（跟着系统语言变）：数出只在这条分支上的，由人决定
   const only = await listAlone(`refs/heads/${name}`);
+  // 同名的远程分支：`origin/name` 这样的
+  const same = remoteBranches().map((one) => one.name).filter((one) => splitRemote(one)?.[1] === name);
   const force = await confirm({
     title: tf("强制删除分支 {name}？", { name }),
     body: only.total > 0 ? t("此分支有未合并到其他分支的提交。") : tf("删除 {name} 失败：{text}", { name, text: end.detail.trim() }),
-    impact: [...(only.total > 0 || only.error ? [aloneRow(only)] : []), ...(only.total > 0 ? [row("good", "archiveRestore", tf("可在侧栏「找回提交」中从 {id} 按原名恢复分支。", { id: branch.target.slice(0, 8) }))] : [])],
+    impact: [
+      aloneRow(t("只在此分支"), only),
+      row("plain", "cloud", t("远程"), same.length === 0 ? t("无同名分支。") : tf("{names} · 不受影响", { names: same.join(t("、")) })),
+      ...(only.total > 0 ? [row("good", "archiveRestore", t("怎么找回"), tf("可在侧栏「找回提交」中从 {id} 按原名恢复分支。", { id: branch.target.slice(0, 8) }))] : []),
+    ],
     action: t("强制删除"),
     danger: true,
   });
@@ -638,7 +644,7 @@ export async function deleteBranches(names: string[]): Promise<void> {
 }
 
 /** 逐个看分支的提交在不在某个远程分支里，在的默认勾上，不在的标出有几个提交会丢；勾选后一起删（`-D`）。 */
-async function sweepDialog(branches: Branch[], title: string, body: string, action: string): Promise<void> {
+async function sweepDialog(branches: Branch[], title: string, note: string, action: string): Promise<void> {
   const live = connection();
   if (!live) return;
   const repo = repoPath.value;
@@ -664,8 +670,8 @@ async function sweepDialog(branches: Branch[], title: string, body: string, acti
   );
   const got = await form({
     title,
-    body,
-    fields: rows.map((row, ix) => ({ name: `b${ix}`, check: true as const, label: `${row.branch.name} · ${row.detail}`, value: row.merged })),
+    note,
+    fields: rows.map((row, ix) => ({ name: `b${ix}`, check: true as const, label: row.branch.name, note: row.detail, warn: !row.merged, value: row.merged })),
     action,
     danger: true,
     validate: (values) => (rows.some((_, ix) => values[`b${ix}`] === true) ? null : ""),
@@ -831,10 +837,10 @@ export async function rebase(onto: string, shown = onto, full?: string): Promise
   const pinned = full ? refTarget(full) : undefined;
   // 列出要重新生成的（同电脑版 confirm_rebase_onto）
   const moved = await listCommits([`${pinned ?? onto}..HEAD`], false, true);
-  const rows: ImpactRow[] = [row("plain", "commit", countText(moved), moved)];
-  if (moved.pushed > 0) rows.push(row("warn", "up", tf("{pushed} 个提交 · 变基后须强制推送。", { pushed: moved.pushed })));
-  if (moved.total > 0) rows.push(row("good", "archiveRestore", t("侧栏「找回提交」保留变基前的位置。")));
-  if (hasTrackedChanges()) rows.push(row("plain", "archive", t("自动贮藏和恢复未提交的改动（--autostash）。")));
+  const rows: ImpactRow[] = [row("plain", "commit", t("重新生成|影响"), countText(moved), moved)];
+  if (moved.pushed > 0) rows.push(row("warn", "up", t("已推送"), tf("{pushed} 个提交 · 变基后须强制推送。", { pushed: moved.pushed })));
+  if (moved.total > 0) rows.push(row("good", "archiveRestore", t("怎么找回"), t("侧栏「找回提交」保留变基前的位置。")));
+  if (hasTrackedChanges()) rows.push(row("plain", "archive", t("本地修改"), t("自动贮藏和恢复未提交的改动（--autostash）。")));
   const ok = await confirm({
     title: tf("将 {cur} 变基到 {shown}？", { cur, shown }),
     body: tf("{cur} 独有的提交将在 {shown} 之后重新生成。", { cur, shown }),
@@ -888,10 +894,10 @@ export async function reset(target: string, mode: "soft" | "mixed" | "hard"): Pr
   }
   const leaving = await listCommits([`${target}..HEAD`], false, true);
   const from = head.value?.head?.slice(0, 7) ?? "?";
-  const rows: ImpactRow[] = [row("plain", "branch", tf("{cur}：{from} → {target}", { cur, from, target: shown }))];
+  const rows: ImpactRow[] = [row("plain", "branch", t("分支"), tf("{cur}：{from} → {target}", { cur, from, target: shown }))];
   if (leaving.total > 0) {
     const text = countText(leaving) + (leaving.pushed > 0 ? t("（重置后须强制推送）") : "");
-    rows.push(row("warn", "commit", text, leaving));
+    rows.push(row("warn", "commit", t("离开此分支"), text, leaving));
   }
   if (mode === "hard") {
     const now = changes.value;
@@ -899,8 +905,8 @@ export async function reset(target: string, mode: "soft" | "mixed" | "hard"): Pr
     const staged = now?.staged_total ?? 0;
     rows.push(
       worktree + staged === 0
-        ? row("plain", "min", t("无"))
-        : row("bad", "min", tf("工作区 {worktree} 个文件 · 暂存区 {staged} 个文件。未提交的改动无法找回。", { worktree, staged })),
+        ? row("plain", "circleMinus", t("丢弃的改动"), t("无"))
+        : row("bad", "circleMinus", t("丢弃的改动"), tf("工作区 {worktree} 个文件 · 暂存区 {staged} 个文件。未提交的改动无法找回。", { worktree, staged })),
     );
   }
   if (leaving.total > 0) rows.push(findRow());

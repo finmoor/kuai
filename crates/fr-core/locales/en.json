@@ -2261,6 +2261,7 @@
   "恢复到此提交之前的版本…": "Restore to the version before this commit…",
   "恢复文件": "Restore file",
   "目标版本无此文件，将从工作区删除。": "The file is absent from the target version and will be deleted from the working tree.",
+  "未提交的改动": "Uncommitted changes",
   "将被覆盖，可在通知中撤销。": "Will be overwritten. Undo from the notification.",
   "未提交的改动将被覆盖，可在通知中撤销。": "Uncommitted changes will be overwritten. Undo from the notification.",
   "{name} → {remote}/{name}（新分支，设为上游）": "{name} → {remote}/{name} (new branch, set as upstream)",

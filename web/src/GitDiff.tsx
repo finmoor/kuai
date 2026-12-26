@@ -49,6 +49,11 @@ export function statusLetter(status: string): string {
   );
 }
 
+/** 只改了名（或复制了一份），内容没动。 */
+export function onlyRenamed(file: FileView): boolean {
+  return (file.status === "renamed" || file.status === "copied") && !file.binary && file.hunks.length === 0;
+}
+
 /** 各块各行的着色，和 `file.hunks` 一一对着；没着色的行空着。 */
 type Painted = (Token[] | undefined)[][];
 

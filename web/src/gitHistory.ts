@@ -1,6 +1,7 @@
 // 文件历史、逐行追溯共用的（同电脑版 fr-git/src/repo/file_picker.rs、restore.rs）：网址里的路径、恢复文件到某个版本。
 import { openInFiles } from "./filesState";
 import { customItems } from "./gitCustom";
+import { row } from "./gitImpact";
 import { gitUrl, statusEntryOf, undoable, writeCall, write } from "./gitState";
 import { t, tf } from "./i18n";
 import { connection, go } from "./state";
@@ -86,12 +87,12 @@ export async function restoreFile(repo: string, path: string, commit: string, be
     : version.target
       ? tf("{id}「{subject}」之前（{parent}）", { id: short(commit), subject: version.subject, parent: short(version.target) })
       : tf("{id}「{subject}」之前（首个提交前无文件）", { id: short(commit), subject: version.subject });
-  const lines = [t("仅改写工作区中的此文件，不暂存、不提交。"), `${path}`, which];
-  if (version.renamed_from) lines.push(tf("此文件由 {old} 重命名而来。将删除当前路径并恢复 {old}。", { old: version.renamed_from }));
-  else if (!version.exists) lines.push(t("目标版本无此文件，将从工作区删除。"));
-  if (statusEntryOf(path)) lines.push(t("未提交的改动将被覆盖，可在通知中撤销。"));
+  const rows = [row("plain", "file", t("文件"), path), row("plain", "commit", t("版本"), which)];
+  if (version.renamed_from) rows.push(row("warn", "circleMinus", t("结果"), tf("此文件由 {old} 重命名而来。将删除当前路径并恢复 {old}。", { old: version.renamed_from })));
+  else if (!version.exists) rows.push(row("warn", "circleMinus", t("结果"), t("目标版本无此文件，将从工作区删除。")));
+  if (statusEntryOf(path)) rows.push(row("warn", "warn", t("未提交的改动"), t("将被覆盖，可在通知中撤销。")));
   const name = baseName(path);
-  const ok = await confirm({ title: tf("恢复 {name}？", { name }), body: lines.join("\n"), action: t("恢复") });
+  const ok = await confirm({ title: tf("恢复 {name}？", { name }), body: t("仅改写工作区中的此文件，不暂存、不提交。"), impact: rows, action: t("恢复") });
   if (!ok) return;
   const what = writeCall(
     "repo.file.restore",

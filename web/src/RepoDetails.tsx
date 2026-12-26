@@ -7,7 +7,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { AgentIcon, RowCell } from "./SideList";
+import { RowCell } from "./SideList";
 import { attempt, copyText, input, menu, type MenuEntry } from "./ui";
 import { call, core, go, groups, hostName, revealGroup, see, tick } from "./state";
 import { openWorkspace } from "./Manage";
@@ -88,9 +88,8 @@ function homeMenu(path: string, homes: Home[]): MenuEntry[] {
   ];
 }
 
-/** 浮在内容右上角的面板。`repo` 是仓库根；`sub` 是子仓库（跟着它所在的仓库，不单独加入工作区）。 */
-/** `inside`：放在内容区里（Git 页：浮在内容区右上角、操作横幅下面），不然贴着标题行下面。 */
-export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boolean }) {
+/** 浮在内容区右上角的面板。`repo` 是仓库根；`sub` 是子仓库（跟着它所在的仓库，不单独加入工作区）。 */
+export function DetailsCard(props: { repo: string; sub?: boolean }) {
   void tick.value;
   const box = useRef<HTMLDivElement>(null);
   // Esc 关
@@ -108,7 +107,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
   const mine = homes.filter((one) => one.on);
   const rows = groups.value.find((group) => group.kind !== "scratch" && same_dir(group.key, repo))?.sessions ?? [];
   return (
-    <div class={`rdet ${props.inside ? "inside" : ""}`} ref={box}>
+    <div class="rdet" ref={box}>
       <div class="sec">
         <div class="cr">
           <Icon name="monitor" />
@@ -152,7 +151,6 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
               go(`/s/${encodeURIComponent(row.id)}`);
             }}
           >
-            <AgentIcon look={row.side} />
             <span class={`grow nm ${row.side.tone} ${row.side.bold ? "b" : ""}`}>{row.title}</span>
             <RowCell look={row.side} />
           </button>

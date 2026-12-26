@@ -43,14 +43,14 @@ const look = EditorView.theme({
   "&.cm-focused .cm-matchingBracket": { backgroundColor: "var(--cur)", outline: "1px solid var(--line)" },
   ".cm-specialChar": { color: "var(--bad)" },
   ".cm-panels": { backgroundColor: "var(--bg)", color: "var(--fg)" },
-  ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--line)" },
-  ".cm-panel.cm-search": { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", padding: "8px 34px 8px 12px", fontFamily: "var(--ui, inherit)", fontSize: "13px" },
-  ".cm-panel.cm-search br": { flexBasis: "100%", height: "0", content: '""' },
-  ".cm-panel.cm-search label": { display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "12.5px", color: "var(--mute)", margin: "0 4px 0 0" },
-  ".cm-textfield": { height: "28px", padding: "0 9px", margin: "0", fontSize: "13px", color: "var(--fg)", backgroundColor: "var(--code)", border: "1px solid var(--line)", borderRadius: "7px", outline: "none", minWidth: "0", width: "200px", maxWidth: "100%" },
-  ".cm-textfield:focus": { borderColor: "var(--edge)" },
-  ".cm-button": { height: "28px", padding: "0 10px", margin: "0", fontSize: "12.5px", color: "var(--fg)", backgroundImage: "none", backgroundColor: "var(--code)", border: "1px solid var(--line)", borderRadius: "7px" },
-  ".cm-button:hover": { backgroundColor: "var(--hov)" },
+  ".cm-panels.cm-panels-top": { border: "none" },
+  // 查找一行，替换一行（中间的 br 是它自己的）
+  ".cm-panel.cm-search": { padding: "3px 40px 5px 20px", fontFamily: "var(--ui, inherit)", fontSize: "13px" },
+  ".cm-panel.cm-search label": { display: "inline-flex", alignItems: "center", gap: "4px", margin: "3px 8px 3px 0", fontSize: "12.5px", color: "var(--mute)", verticalAlign: "middle" },
+  ".cm-panel.cm-search .cm-textfield": { height: "28px", padding: "0 9px", margin: "3px 6px 3px 0", fontSize: "13px", color: "var(--fg)", backgroundColor: "var(--hov)", border: "none", borderRadius: "8px", outline: "none", width: "240px", maxWidth: "100%", verticalAlign: "middle" },
+  ".cm-panel.cm-search .cm-textfield:focus": { backgroundColor: "var(--cur)" },
+  ".cm-panel.cm-search .cm-button": { height: "26px", padding: "0 9px", margin: "3px 6px 3px 0", verticalAlign: "middle", fontSize: "12.5px", color: "var(--fg)", backgroundImage: "none", backgroundColor: "var(--cur)", border: "none", borderRadius: "8px" },
+  ".cm-panel.cm-search .cm-button:hover": { backgroundColor: "var(--press)" },
   ".cm-panel.cm-search [name=close]": { position: "absolute", top: "8px", right: "8px", width: "26px", height: "26px", fontSize: "18px", color: "var(--mute)", backgroundColor: "transparent", border: "none", borderRadius: "7px" },
 });
 

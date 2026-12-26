@@ -34,13 +34,14 @@ import {
 import { checkoutBranch, checkoutRemote, fetchFrom, pushForRequest } from "./gitActions";
 import { compareEnds, type Side } from "./GitCompare";
 import { FileRow, type Changed } from "./GitFileDiff";
-import { Who } from "./GitLog";
 import { allRefs, busy, cancelBusy, rtick, type Branch, type Node } from "./gitState";
 import { stamp } from "./gitTime";
 import { hasTreesItem, newTreeAsk, treeHolding } from "./gitTrees";
 import { createRequest, creating, openWeb, requestUrl } from "./gitWeb";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { Cell, CreateButton, FilterField, Head, Info, ListPage, MoreButton, Note, Nt, Row, Top } from "./lay";
+import { PlusMinus } from "./GitDiff";
 import { connection, generation, go, link, narrow } from "./state";
 import { autofocus, Cancel, Check, copyText, Dialog, menu, type MenuEntry, reason, say, useDismiss } from "./ui";
 import "./forge.css";
@@ -51,25 +52,19 @@ const TAB_NAMES: Record<Tab, () => string> = {
   closed: () => t("已关闭|合并请求"),
 };
 
-/** 图标，样式名 */
-const CHECKS: Record<CheckKind, [string, string]> = {
-  none: ["", ""],
-  pass: ["circleCheck", "ok"],
-  fail: ["circleX", "bad"],
-  running: ["loaderCircle", "run"],
-  skipped: ["circleMinus", "off"],
-};
-const REQUESTS: Record<RequestKind, string> = { open: "pr", draft: "pr", merged: "merge", closed: "prClosed" };
+const CHECKS: Record<CheckKind, string> = { none: "", pass: "circleCheck", fail: "circleX", running: "", skipped: "circleMinus" };
+const REQUESTS: Record<RequestKind, string> = { open: "pr", draft: "prDraft", merged: "merge", closed: "prClosed" };
 /** 核心给的 Lucide 名字 → 这里的 */
 const NOTICES: Record<string, string> = { "key-round": "keyRound", package: "pkg", "triangle-alert": "triangleAlert" };
 
 function CheckIcon(props: { kind: CheckKind }) {
-  const [icon, tone] = CHECKS[props.kind];
-  return icon ? <Icon name={icon} class={`px-ck ${tone}`} /> : null;
+  if (props.kind === "running") return <i class="spin px-ck" />;
+  const icon = CHECKS[props.kind];
+  return icon ? <Icon name={icon} class={`px-ck ${props.kind}`} /> : null;
 }
 
 function RequestIcon(props: { kind: RequestKind }) {
-  return <Icon name={REQUESTS[props.kind]} class={`px-pr ${props.kind}`} />;
+  return <Icon name={REQUESTS[props.kind]} class="px-pr" />;
 }
 
 function openUrl(url: string): void {
@@ -220,7 +215,7 @@ function RefreshChecks(props: { got: ForgeCard }) {
   const { got } = props;
   return (
     <button class="ib" title={t("刷新")} disabled={got.reading || link.value.phase !== "live"} onClick={() => refreshChecks(got.commit)}>
-      <Icon name="refresh" class={got.reading ? "px-turn" : ""} />
+      {got.reading ? <i class="spin" /> : <Icon name="refresh" />}
     </button>
   );
 }
@@ -290,7 +285,7 @@ function CardBody(props: { card: Card; repo: string }) {
   return (
     <div ref={box} class="pop px-popb px-mpop" style={{ left: `${left}px`, ...place }}>
       <div class="px-mh">
-        {request ? <RequestIcon kind={request.kind} /> : <Icon name="branch" class="px-pr open" />}
+        {request ? <RequestIcon kind={request.kind} /> : <Icon name="branch" class="px-pr" />}
         <b title={request?.title ?? here?.name}>{request?.title ?? here?.name ?? commit.slice(0, 8)}</b>
         {request ? <code>{request.id}</code> : <span class="px-rv">{tf("暂无{request}", { request: home?.request ?? "" })}</span>}
       </div>
@@ -314,23 +309,23 @@ function CardBody(props: { card: Card; repo: string }) {
             <span class="t">{got.checks.count && tf("{count} 通过", { count: got.checks.count })}</span>
             <RefreshChecks got={got} />
           </div>
-          <div class="px-cl">{rows > 0 ? <CheckRows items={got.checks.items} /> : <div class="px-none">{noChecks(got)}</div>}</div>
+          <div class="px-cl">{rows > 0 ? <CheckRows items={got.checks.items} /> : <p class="px-none">{noChecks(got)}</p>}</div>
         </>
       )}
       <div class="px-mf">
         {request ? (
           <>
-            <button class="btn sm" onClick={() => (close(), go(requestUrl(repo, request.id)))}>
+            <button class="btn" onClick={() => (close(), go(requestUrl(repo, request.id)))}>
               {t("查看详情")}
             </button>
-            <button class="btn sm" onClick={() => (close(), void compareRequest(repo, request))}>
+            <button class="btn" onClick={() => (close(), void compareRequest(repo, request))}>
               {t("查看改动")}
             </button>
           </>
         ) : (
           here?.local &&
           here.local !== mainOf && (
-            <button class="btn sm pri" onClick={() => (close(), void createRequest(here.local))}>
+            <button class="btn pri" onClick={() => (close(), void createRequest(here.local))}>
               {tf("创建{request}…", { request: home?.request ?? "" })}
             </button>
           )
@@ -448,8 +443,11 @@ async function switchTo(line: RequestLine): Promise<void> {
 
 const hasRemote = (far: string) => (allRefs.value?.remotes ?? []).some((one) => everyBranch(one.children).some((branch) => branch.name === far));
 
+/** 打开着的（草稿也算）。 */
+const isOpen = (line: RequestLine) => line.kind === "open" || line.kind === "draft";
+
 /** 能切到来源分支：打开着的，在这个仓库里，不是当前分支。 */
-const switchable = (line: RequestLine) => (line.kind === "open" || line.kind === "draft") && !line.fork && !line.current;
+const switchable = (line: RequestLine) => isOpen(line) && !line.fork && !line.current;
 
 function requestMenu(repo: string, line: RequestLine): MenuEntry[] {
   const items: MenuEntry[] = [{ text: t("查看改动"), run: () => void compareRequest(repo, line) }];
@@ -472,130 +470,99 @@ function requestMenu(repo: string, line: RequestLine): MenuEntry[] {
   return items;
 }
 
+/** 详情里最多列这么多个文件，再多的去「比较」里看。 */
+const FILES_MAX = 200;
+
 function Detail(props: { repo: string; line: RequestLine }) {
   const { repo, line } = props;
-  const [part, setPart] = useState<"checks" | "files">("checks");
   const [files, again] = useFiles(repo, line);
-  const checks = spot.value?.checks ?? false;
-  const shown = checks ? part : "files";
   useEffect(() => {
     watch("detail", line.head);
     return () => watch("detail", "");
   }, [line.head]);
   const got = cardOf(line.head, line.id);
-  const sum = (of: "added" | "removed") => (files.items ?? []).reduce((all, one) => all + (one[of] ?? 0), 0);
-  const list = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (list.current) list.current.scrollTop = 0;
-  }, [line.id, shown]);
-  const row = (name: string, value: string) => (
-    <div class="kv">
-      <span class="k1">{name}</span>
-      <span class="v" title={value}>
-        {value}
-      </span>
-    </div>
-  );
+  const items = files.items;
+  const sum = (of: "added" | "removed") => (items ?? []).reduce((all, one) => all + (one[of] ?? 0), 0);
   return (
-    <div class="hdet px-det">
-      <div class="hinfo">
-        <div class="ar">
-          <Who name={line.author} big />
-          <div>
-            <b>{line.author}</b>
-            <span>{stamp(line.updated / 1000)}</span>
-          </div>
-        </div>
-        <div class="msg">
-          <b>{line.title}</b>
-        </div>
-        <div class="hln" />
-        <div class="kvs" style="--kw:48px">
-          {row(t("编号"), line.id)}
-          <div class="kv">
-            <span class="k1">{t("状态")}</span>
-            <span class="px-kv">
-              <RequestIcon kind={line.kind} />
-              {line.state}
-            </span>
-          </div>
-          {row(t("来源"), line.source)}
-          {row(t("目标"), line.target)}
-          {line.review && (
-            <div class="kv">
-              <span class="k1">{t("评审")}</span>
-              <span class={`px-rv ${line.review_tone}`}>{line.review}</span>
-            </div>
-          )}
-        </div>
-        <div class="px-dbt">
+    <Info
+      at={line.id}
+      title={line.title}
+      meta={
+        <>
+          <span>{line.state}</span>
+          <span>{line.id}</span>
+          {line.author && <span>{line.author}</span>}
+          <span>{stamp(line.updated / 1000)}</span>
+          <code>
+            {line.source} → {line.target}
+          </code>
+        </>
+      }
+      acts={
+        <>
           {switchable(line) && (
             <button class="btn sm" onClick={() => switchTo(line)}>
               {t("切换到此分支")}
             </button>
           )}
-          {line.url && (
-            <button class="btn sm" onClick={() => openUrl(line.url)}>
-              <Icon name="ext" />
-              {t("在网页上查看")}
-            </button>
-          )}
-        </div>
-      </div>
-      <div class="dcard">
-        <div class="px-dtabs">
-          <span class="seg">
-            {checks && (
-              <button class={shown === "checks" ? "on" : ""} onClick={() => setPart("checks")}>
-                {t("检查")} {got?.checks.count}
-              </button>
-            )}
-            <button class={shown === "files" ? "on" : ""} onClick={() => setPart("files")}>
-              {t("改动")} {files.items?.length}
-            </button>
-          </span>
-          <span class="sp" />
-          {shown === "checks" && got && (
-            <>
-              <code title={t("检查的提交")}>{line.head.slice(0, 8)}</code>
-              <RefreshChecks got={got} />
-            </>
-          )}
-          {shown === "files" && files.items && (
-            <>
-              <span class="pm plus">+{sum("added")}</span>
-              <span class="pm minus">−{sum("removed")}</span>
-              <button class="ib" title={t("在「比较」中打开")} onClick={() => void compareRequest(repo, line)}>
-                <Icon name="compare" />
-              </button>
-            </>
-          )}
-        </div>
-        <div class="px-dl" ref={list}>
-          {shown === "checks" ? (
-            got && (got.checks.items.length > 0 ? <CheckRows items={got.checks.items} /> : <div class="px-none">{noChecks(got)}</div>)
-          ) : files.items ? (
-            files.items.map((one) => <FileRow key={one.path} file={one} on={false} onClick={() => void compareRequest(repo, line, one.path)} />)
-          ) : (
-            <div class="px-none">
-              {files.error ?? t("正在读取…")}
-              {files.missing ? (
-                <button class="btn sm" disabled={!!busy.value} onClick={() => void fetchRequest(line).then((ok) => ok && again())}>
-                  {busy.value?.label === t("获取") && <i class="spin sm" />}
-                  {t("获取")}
-                </button>
-              ) : (
-                files.error && (
-                  <button class="btn sm" onClick={again}>
-                    {t("重试")}
-                  </button>
-                )
-              )}
+          <button class="btn sm" onClick={() => void compareRequest(repo, line)}>
+            {t("查看改动")}
+          </button>
+          <MoreButton items={() => requestMenu(repo, line)} />
+        </>
+      }
+    >
+      {spot.value?.checks && got && (
+        <>
+          <Head text={t("检查")} count={got.checks.count}>
+            <RefreshChecks got={got} />
+          </Head>
+          {got.checks.items.length > 0 ? (
+            // 每行里面留了 8，字和标题对齐
+            <div class="px-crs">
+              <CheckRows items={got.checks.items} />
             </div>
+          ) : (
+            <Nt>{noChecks(got)}</Nt>
           )}
-        </div>
-      </div>
-    </div>
+        </>
+      )}
+      {line.review && (
+        <>
+          <Head text={t("评审")} />
+          <span class={`px-rv ${line.review_tone}`}>{line.review}</span>
+        </>
+      )}
+      <Head text={t("改动")} count={items?.length}>
+        {items && <PlusMinus added={sum("added")} removed={sum("removed")} />}
+      </Head>
+      {items ? (
+        <>
+          <div class="px-files">
+            {items.slice(0, FILES_MAX).map((one) => (
+              <FileRow key={one.path} file={one} on={false} onClick={() => void compareRequest(repo, line, one.path)} />
+            ))}
+          </div>
+          {items.length > FILES_MAX && <Nt>{tf("另有 {n} 个", { n: items.length - FILES_MAX })}</Nt>}
+        </>
+      ) : (
+        <>
+          <Nt>{files.error ?? t("正在读取…")}</Nt>
+          {files.missing ? (
+            <button class="btn sm px-again" disabled={!!busy.value} onClick={() => void fetchRequest(line).then((ok) => ok && again())}>
+              {busy.value?.label === t("获取") && <i class="spin sm" />}
+              {t("获取")}
+            </button>
+          ) : (
+            files.error && (
+              <button class="btn sm px-again" onClick={again}>
+                {t("重试")}
+              </button>
+            )
+          )}
+        </>
+      )}
+    </Info>
   );
 }
 
@@ -613,7 +580,7 @@ function Notice(props: { notice: ForgeNotice }) {
   const icon = NOTICES[notice.icon] ?? notice.icon;
   if (notice.banner) {
     return (
-      <div class="sbn px-sbn">
+      <div class="sbn">
         <Icon name={icon} class="warn" />
         <span class="sbt">{notice.title}</span>
         <span class="sbd" title={notice.text}>
@@ -681,9 +648,9 @@ export function RequestsPane(props: { repo: string; request?: string }) {
   const box = useRef<HTMLDivElement>(null);
   // 选着的不在画面里：滚过去
   useLayoutEffect(() => {
-    box.current?.querySelector(".tt-row.on")?.scrollIntoView({ block: "nearest" });
+    box.current?.querySelector(".ly-row.on")?.scrollIntoView({ block: "nearest" });
   }, [props.request, tab, list === null]);
-  if (!at || !list) return <div class="empty">{at || !known ? t("正在读取…") : t("远程地址不属于托管平台")}</div>;
+  if (!at || !list) return <Note text={at || !known ? t("正在读取…") : t("远程地址不属于托管平台")} />;
   const { rows, notice } = list;
   // 正看着的刚合并、关闭，这一栏里没有它了：详情留着，选了别的才换
   const spotted = `${repo}:${tab}`;
@@ -696,8 +663,6 @@ export function RequestsPane(props: { repo: string; request?: string }) {
   const line =
     rows.find((one) => one.id === props.request) ?? left ?? (narrow.value ? undefined : (rows.find((one) => one.current) ?? rows[0]));
   shown.current = { at: spotted, id: line?.id ?? "" };
-  // 窄屏一次一栏：选了一个就只看它
-  if (narrow.value && line) return <Detail repo={repo} line={line} />;
   const keys = (event: KeyboardEvent) => {
     if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || rows.length === 0) return;
     event.preventDefault();
@@ -708,10 +673,9 @@ export function RequestsPane(props: { repo: string; request?: string }) {
   const create = () => void createRequest();
   const blank = notice && !notice.banner;
   const none = !blank && tab === "open" && !filter.trim() && rows.length === 0 && !list.loading && !line;
-  return (
-    <div class="tp px-tp">
-      <div class="tp-bar">
-        <b>{at.heading}</b>
+  const top = (
+    <>
+      <Top>
         <span class="seg">
           {TABS.map((one) => (
             <button key={one} class={one === tab ? "on" : ""} onClick={() => set({ tab: one })}>
@@ -720,9 +684,10 @@ export function RequestsPane(props: { repo: string; request?: string }) {
             </button>
           ))}
         </span>
+        <FilterField search value={filter} placeholder={tf("过滤{request}…", { request: at.request })} onInput={(text) => set({ filter: text })} />
         {others.length > 1 ? (
           <button
-            class="tp-what px-remote"
+            class="px-remote"
             title={at.shown}
             onClick={(event) =>
               menu(
@@ -735,132 +700,90 @@ export function RequestsPane(props: { repo: string; request?: string }) {
             <Icon name="down" />
           </button>
         ) : (
-          <span class="tp-what" title={at.shown}>
-            {at.shown}
+          <span class="px-remote">
+            <span>{at.shown}</span>
           </span>
         )}
-        <label class="tp-filter">
-          <Icon name="search" />
-          <input
-            type="text"
-            aria-label={tf("过滤{request}…", { request: at.request })}
-            placeholder={tf("过滤{request}…", { request: at.request })}
-            value={filter}
-            onInput={(event) => set({ filter: event.currentTarget.value })}
-          />
-          {filter && (
-            <button class="tp-clr" title={t("清除")} onClick={() => set({ filter: "" })}>
-              <Icon name="x" />
-            </button>
-          )}
-        </label>
         <button class="ib" title={t("刷新")} disabled={list.busy || link.value.phase !== "live"} onClick={refreshRequests}>
-          <Icon name="refresh" class={list.busy ? "px-turn" : ""} />
+          {list.busy ? <i class="spin sm" /> : <Icon name="refresh" />}
         </button>
-        <button class="btn sm ghost" onClick={create}>
-          <Icon name="plus" />
-          {t("创建…")}
-        </button>
-      </div>
+        <CreateButton text={t("创建…")} onClick={create} />
+      </Top>
       {notice?.banner && <Notice notice={notice} />}
-      {blank ? (
-        <Notice notice={notice} />
-      ) : none ? (
-        <div class="snohost">
-          <Icon name="pr" class="big" />
-          <b>{list.empty}</b>
-          <div class="sbtns">
-            <button class="btn" onClick={create}>
-              <Icon name="plus" />
-              {tf("创建{request}…", { request: at.request })}
-            </button>
+    </>
+  );
+  if (blank || none) {
+    return (
+      <div class="ly-page px-page">
+        {top}
+        {blank ? (
+          <Notice notice={notice} />
+        ) : (
+          <div class="snohost">
+            <Icon name="pr" class="big" />
+            <b>{list.empty}</b>
+            <div class="sbtns">
+              <button class="btn" onClick={create}>
+                {tf("创建{request}…", { request: at.request })}
+              </button>
+            </div>
           </div>
-        </div>
-      ) : (
+        )}
+      </div>
+    );
+  }
+  const more = list.more && (
+    <div class="px-more">
+      {list.paging ? (
         <>
-          <div class="tt px-tt">
-            <div class="tt-hd">
-              <span class="c-name">{at.heading}</span>
-              <span class="px-c1">{t("作者")}</span>
-              {at.checks && <span class="px-c2">{t("检查")}</span>}
-              <span class="px-c3">{t("评审")}</span>
-              <span class="px-c4">{t("更新时间")}</span>
-            </div>
-            <div class="tt-rows" ref={box} tabIndex={0} onKeyDown={keys}>
-              {list.loading ? <div class="empty">{t("正在读取…")}</div> : rows.length === 0 && <div class="empty">{list.empty}</div>}
-              {rows.map((one) => {
-                const way = `${one.id} · ${one.source} → ${one.target}`;
-                return (
-                  <div
-                    key={one.id}
-                    class={`tt-row ${one.id === line?.id ? "on" : ""}`}
-                    onClick={() => pick(one.id, !narrow.value)}
-                    onContextMenu={(event) => {
-                      if (!narrow.value) pick(one.id, true);
-                      menu(event, requestMenu(repo, one));
-                    }}
-                  >
-                    <div class="c-name">
-                      <div class="nm">
-                        <RequestIcon kind={one.kind} />
-                        <span class="tx" title={one.title}>
-                          {one.title}
-                        </span>
-                        {one.kind === "draft" && <span class="tg">{one.state}</span>}
-                        {one.current && <span class="tg">{t("当前分支")}</span>}
-                      </div>
-                      <div class="pt tt-pt-end" title={way}>
-                        {way}
-                      </div>
-                    </div>
-                    <div class="px-c1" title={one.author}>
-                      <Who name={one.author} />
-                      <span class="tx">{one.author}</span>
-                    </div>
-                    {at.checks && (
-                      <div class="px-c2">
-                        {one.checks === "none" ? (
-                          <span class="mu">—</span>
-                        ) : (
-                          <>
-                            <CheckIcon kind={one.checks} />
-                            <span class="tx">{one.checked}</span>
-                          </>
-                        )}
-                      </div>
-                    )}
-                    <div class="px-c3">
-                      <span class={`px-rv ${one.review_tone}`}>{one.review}</span>
-                    </div>
-                    <div class="px-c4 mu">{stamp(one.updated / 1000)}</div>
-                  </div>
-                );
-              })}
-              {list.more && (
-                <div class="px-more">
-                  {list.paging ? (
-                    <>
-                      <i class="spin sm" />
-                      {t("正在读取…")}
-                    </>
-                  ) : (
-                    <button class="btn sm" onClick={() => moreOf(tab)}>
-                      {t("加载更多")}
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </div>
-          {line && (
-            <>
-              <div class="px-split" />
-              <Detail repo={repo} line={line} />
-            </>
-          )}
+          <i class="spin sm" />
+          {t("正在读取…")}
         </>
+      ) : (
+        <button class="btn sm" onClick={() => moreOf(tab)}>
+          {t("加载更多")}
+        </button>
       )}
     </div>
+  );
+  return (
+    <ListPage
+      class="px-page"
+      picked={narrow.value && !!line}
+      top={top}
+      list={
+        list.loading || rows.length === 0 ? (
+          <Note text={list.loading ? t("正在读取…") : list.empty}>{more}</Note>
+        ) : (
+          <div class="ly-rows" ref={box} tabIndex={0} onKeyDown={keys}>
+            {rows.map((one) => (
+              <Row
+                key={one.id}
+                title={one.title}
+                small={[one.kind === "draft" && one.state, one.id, one.author, one.source].filter(Boolean).join(" · ")}
+                on={one.id === line?.id}
+                onPick={() => pick(one.id, !narrow.value)}
+                menu={() => {
+                  if (!narrow.value) pick(one.id, true);
+                  return requestMenu(repo, one);
+                }}
+              >
+                {/* 打开着的写检查，别的写状态 */}
+                {!isOpen(one) ? (
+                  <Cell>{one.state}</Cell>
+                ) : one.checks === "running" ? (
+                  <i class="spin sm" />
+                ) : (
+                  one.checks !== "none" && <Cell tone={one.checks === "fail" ? "bad" : undefined}>{one.checked}</Cell>
+                )}
+              </Row>
+            ))}
+            {more}
+          </div>
+        )
+      }
+      detail={line && <Detail repo={repo} line={line} />}
+    />
   );
 }
 
@@ -1062,7 +985,7 @@ function CreateDialog(props: { repo: string; remote: string; source: string; onC
         {exists ? (
           <>
             <div class="dopts">
-              <button type="button" class="dopt" onClick={() => show(exists.id)}>
+              <button type="button" class="dopt px-had" onClick={() => show(exists.id)}>
                 <RequestIcon kind={"kind" in exists ? exists.kind : exists.draft ? "draft" : "open"} />
                 <span>
                   <b>{exists.title}</b>

@@ -215,12 +215,6 @@ body.sashing-x, body.sashing-x * { cursor: col-resize !important; user-select: n
 body.sashing-y, body.sashing-y * { cursor: row-resize !important; user-select: none !important; }
 body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }
 
-/* 文件页 */
-.etabs { height: 38px; flex: none; display: flex; align-items: center; border-bottom: 1px solid var(--line); padding-right: 10px; }
-.etab { height: 100%; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; font-size: calc(13px * var(--k)); color: var(--mute); border-right: 1px solid var(--line); }
-.etab.on { color: var(--fg); background: var(--code); }
-.etab svg { width: 12px; height: 12px; }
-
 /* 主区顶栏 */
 .hd { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 20px; }
 .hd .crumb { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }

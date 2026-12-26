@@ -72,7 +72,7 @@ export function ActivityDialog() {
                     <div class="act-full">{entry.command}</div>
                     <pre>{entry.output || t("（无输出）")}</pre>
                     <div>
-                      <button class="btn" onClick={() => void copyText(`${entry.command}\n${entry.output}`)}>
+                      <button class="btn xs" onClick={() => void copyText(`${entry.command}\n${entry.output}`)}>
                         {t("复制命令和输出")}
                       </button>
                     </div>
@@ -85,7 +85,7 @@ export function ActivityDialog() {
       )}
       <div class="act-foot">
         <span>{t("仅记录此浏览器中修改仓库或联网的命令，刷新页面后清空。")}</span>
-        <button class="btn ghost" onClick={close}>
+        <button class="btn sm ghost" onClick={close}>
           {t("关闭")}
         </button>
       </div>

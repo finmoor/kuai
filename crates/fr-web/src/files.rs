@@ -268,11 +268,11 @@ impl Index {
     }
 }
 
-/// 目录树上的改动标记：文件的字母和颜色，里面有改动的目录。
+/// 目录树上的改动标记：文件的字母，里面有改动的目录。
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct Marks {
-    /// 路径 → [字母, 颜色（`add`、`del`、`ren`、`mod`）]
-    pub files: BTreeMap<String, [&'static str; 2]>,
+    /// 路径 → [`Kind::letter`]
+    pub files: BTreeMap<String, &'static str>,
     pub dirs: BTreeSet<String>,
 }
 
@@ -288,15 +288,7 @@ pub fn marks(status: &Status) -> Marks {
             (Some(kind), _) | (None, Some(kind)) => kind,
             (None, None) => continue,
         };
-        let mark = match kind {
-            Kind::Untracked => ["U", "add"],
-            Kind::Added => ["A", "add"],
-            Kind::Deleted => ["D", "del"],
-            Kind::Conflicted => ["!", "del"],
-            Kind::Renamed => ["R", "ren"],
-            _ => ["M", "mod"],
-        };
-        marks.files.insert(entry.path.clone(), mark);
+        marks.files.insert(entry.path.clone(), kind.letter());
         if kind == Kind::Deleted {
             continue;
         }
@@ -447,11 +439,11 @@ mod tests {
             ..Status::default()
         };
         let marks = marks(&status);
-        assert_eq!(marks.files["src/a/x.rs"], ["M", "mod"]);
-        assert_eq!(marks.files["src/new.rs"], ["U", "add"]);
-        assert_eq!(marks.files["docs/old.md"], ["D", "del"]);
-        assert_eq!(marks.files["lib/add.rs"], ["A", "add"]);
-        assert_eq!(marks.files["clash.txt"], ["!", "del"]);
+        assert_eq!(marks.files["src/a/x.rs"], "M");
+        assert_eq!(marks.files["src/new.rs"], "U");
+        assert_eq!(marks.files["docs/old.md"], "D");
+        assert_eq!(marks.files["lib/add.rs"], "A");
+        assert_eq!(marks.files["clash.txt"], "!");
         let dirs: Vec<&str> = marks.dirs.iter().map(String::as_str).collect();
         assert_eq!(dirs, ["lib", "src", "src/a"]);
     }

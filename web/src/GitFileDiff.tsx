@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Diff, image_limit, image_mime, ws_note } from "./core/fr_web";
 import { readAll, sizeText } from "./filesState";
-import { ChangeNav, DiffBody, FileName, KindMark, PlusMinus, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
+import { ChangeNav, DiffBody, FileName, KindMark, onlyRenamed, PlusMinus, SplitToggle, statusLetter, useFitSplit, useSplit } from "./GitDiff";
 import { FindBar, FindToggle, useFind, type Find } from "./GitFind";
 import { diffWhole, diffWs, toggleDiffWhole, toggleDiffWs, WHOLE_FILE, type DiffView, type FileView } from "./gitState";
 import { Icon } from "./icons";
@@ -158,6 +158,8 @@ export function FileDiffCard(props: {
               text={!current ? (props.loading ?? t("正在读取…")) : (current.error ?? (diffWs.value ? t("忽略空白后无差异") : t("两端没有差异。")))}
               bad={!!current?.error}
             />
+          ) : onlyRenamed(current.view) ? (
+            <Note text={t("已重命名，内容没有变化")} />
           ) : (
             <DiffBody file={current.view} split={split} find={find.marks} />
           )}

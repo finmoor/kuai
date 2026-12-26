@@ -1,22 +1,26 @@
-// 合并编辑器（同电脑版 fr-git/src/repo/merge.rs）：上半对照「当前｜传入」（可加共同祖先），每一处冲突头上「采纳当前」
-// 「采纳传入」「采纳两者」，采纳后跳到下一处没解决的；没冲突的地方只留前后几行。下半是结果，可以直接改，每一处的位置
+// 合并编辑器（同电脑版 fr-git/src/repo/merge.rs）：上半对照「当前｜传入」（可加共同祖先；窄了一次只看一边），每一处冲突
+// 头上「采纳当前」「采纳传入」「采纳两者」，采纳后跳到下一处没解决的；没冲突的地方只留前后几行。下半是结果，可以直接改，每一处的位置
 // 跟着编辑挪（fr_core::conflict）。保存时结果里不能再有冲突标记，写回后 `git add`。关掉时没保存的留着，文件没被改过
 // 再打开接着编辑。
 import { signal } from "@preact/signals";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { conflict_blocks, conflict_has_marker, conflict_replace, conflict_transform, file_decode, file_encode } from "./core/fr_web";
+import { sideLabels } from "./gitActions";
 import { gitUrl, selected, write, writeCall } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { losable } from "./leave";
 import type { Change, ResultApi } from "./MergeEditor";
-import { connection, go, narrow } from "./state";
-import { fail, reason, say } from "./ui";
+import { FileName } from "./GitDiff";
+import { Note, Top } from "./lay";
+import { connection, go } from "./state";
+import { fail, reason, say, useWidth } from "./ui";
 
 /** 冲突前后各留几行没冲突的 */
 const CONTEXT = 3;
 
 type Choice = "current" | "incoming" | "both" | "manual";
+type Side = "current" | "base" | "incoming";
 
 interface Range {
   start: number;
@@ -127,9 +131,10 @@ export function MergePane(props: { repo: string; path: string }) {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [error, setError] = useState("");
   const [showBase, setShowBase] = useState(false);
-  const [side, setSide] = useState<"current" | "base" | "incoming">("current");
+  const [side, setSide] = useState<Side>("current");
   const [focus, setFocus] = useState(0);
   const [unfolded, setUnfolded] = useState<Set<number>>(new Set());
+  const [main, box] = useWidth();
   const [saving, setSaving] = useState(false);
   const api = useRef<ResultApi | null>(null);
   const compare = useRef<HTMLDivElement>(null);
@@ -175,11 +180,11 @@ export function MergePane(props: { repo: string; path: string }) {
   const value = draft?.value ?? "";
   const open_ = (ix: number) => (draft ? conflict_has_marker(value.slice(draft.regions[ix].start, draft.regions[ix].end)) : false);
   const left = draft ? draft.regions.filter((_, ix) => open_(ix)).length : 0;
-  // 结果里没解决的几处标底色
+  const marked = () => (draft?.regions ?? []).map((region, ix) => ({ ...region, open: open_(ix), now: ix === focus }));
+  // 结果里几处冲突标底色
   useEffect(() => {
-    if (!draft || !api.current) return;
-    api.current.mark(draft.regions.filter((_, ix) => open_(ix)));
-  }, [draft, mod]);
+    if (draft) api.current?.mark(marked());
+  }, [draft, mod, focus]);
 
   const edited = (changes: Change[], next: string) => {
     setDraft((now) => {
@@ -300,119 +305,182 @@ export function MergePane(props: { repo: string; path: string }) {
     return out;
   }, [draft?.blocks, draft?.lines, showBase, unfolded]);
 
-  if (error) {
-    return (
-      <div class="mg">
-        <div class="mg-bar">
-          <b>{t("解决冲突")}</b>
-          <span class="mg-path">{path}</span>
-          <span class="sp" />
-          <button class="btn" onClick={back}>
-            {t("关闭")}
-          </button>
-        </div>
-        <div class="empty">{error}</div>
-      </div>
-    );
-  }
-  if (!draft) return <div class="empty">{t("正在读取文件…")}</div>;
-
-  const blocks = draft.blocks;
-  const cols = showBase && draft.hasBase && !narrow.value ? 3 : narrow.value ? 1 : 2;
-  const status = (ix: number): [string, string] => {
-    const choice = draft.choices[ix];
-    const still = open_(ix);
-    if (still && choice === "manual") return [t("已手动修改，仍有冲突标记"), "warn"];
-    if (still) return [t("未解决"), "warn"];
-    if (choice === "current") return [t("已采纳当前"), "ok"];
-    if (choice === "incoming") return [t("已采纳传入"), "ok"];
-    if (choice === "both") return [t("已采纳两者"), "ok"];
-    return [t("已手动修改"), "ok"];
+  const blocks = draft?.blocks ?? null;
+  const total = blocks?.length ?? 0;
+  const waits = left > 0 && total > 0;
+  // 窄了对照一次只看一边
+  const oneSide = main > 0 && main < 760;
+  const base = showBase && !!draft?.hasBase;
+  const columns: Side[] = oneSide ? [side] : base ? ["current", "base", "incoming"] : ["current", "incoming"];
+  const [oursLong, theirsLong] = sideLabels();
+  const status = !draft
+    ? error
+      ? ""
+      : t("正在读取文件…")
+    : !blocks
+      ? t("冲突标记不完整，无法对照。请删除结果中的冲突标记后保存。")
+      : total === 0
+        ? t("无冲突标记。请核对内容后保存。")
+        : tf("冲突 {at}/{total} · {left} 处未解决", { at: focus + 1, total, left });
+  const stateOf = (ix: number): [string, string] => {
+    const choice = draft!.choices[ix];
+    if (open_(ix)) return [choice === "manual" ? t("已手动修改，仍有冲突标记") : t("未解决"), "warn"];
+    if (choice === "current") return [t("已采纳当前"), ""];
+    if (choice === "incoming") return [t("已采纳传入"), ""];
+    if (choice === "both") return [t("已采纳两者"), ""];
+    return [t("已手动修改"), ""];
   };
-  const line = (ix: number | undefined) => (ix === undefined ? "" : (draft.lines[ix] ?? "").replace(/\n$/, ""));
-  const cell = (range: Range | undefined, k: number, kind: string) => {
-    const at = range && range.start + k < range.end ? range.start + k : undefined;
+  const lineAt = (ix: number) => (draft!.lines[ix] ?? "").replace(/\n$/, "");
+  /** 一处冲突的一行：没有内容的一边空着；采纳了的那边变绿，没采纳的淡下去。 */
+  const cell = (at: Side, block: number, k: number) => {
+    const one = blocks![block];
+    const range = at === "current" ? one.ours : at === "incoming" ? one.theirs : one.base;
+    if (!range || range.start + k >= range.end) return <span key={at} class="mg-c" />;
+    const choice = draft!.choices[block];
+    const solved = !open_(block);
+    const taken = solved && at !== "base" && (choice === at || choice === "both");
+    const faded = solved && !taken && (at === "base" || choice !== "manual");
     return (
-      <span class={`mg-c ${kind} ${at === undefined ? "pad" : ""}`}>
-        <span class="mg-n">{at === undefined ? "" : at + 1}</span>
-        <span class="mg-t">{line(at)}</span>
+      <span key={at} class={`mg-c ${taken ? "taken" : "part"} ${faded ? "faded" : ""}`}>
+        {lineAt(range.start + k)}
       </span>
     );
   };
-  const resultLabel = !blocks || blocks.length === 0 ? t("结果 · 可编辑") : left === 0 ? t("结果 · 全部已解决") : tf("结果 · {left} 处未解决", { left });
-  return (
-    <div class="mg">
-      <div class="mg-bar">
-        <Icon name="merge" class="mg-ic" />
-        <b>{t("解决冲突")}</b>
-        <span class="mg-path" title={path}>
-          <bdi>{path}</bdi>
+  const headOf = (ix: number) => {
+    const block = blocks![ix];
+    const [label, tone] = stateOf(ix);
+    const choice = draft!.choices[ix];
+    const solved = !open_(ix);
+    const pick = (to: Choice, text: string, tip?: string) => (
+      <button
+        class={`btn xs ${solved && choice === to ? "on" : ""}`}
+        title={tip}
+        onClick={(event) => {
+          event.stopPropagation();
+          take(ix, to);
+        }}
+      >
+        {text}
+      </button>
+    );
+    const reset = choice !== null && (
+      <button
+        class="ib"
+        title={t("恢复带冲突标记的原文")}
+        onClick={(event) => {
+          event.stopPropagation();
+          take(ix, null, false);
+        }}
+      >
+        <Icon name="rotateCcw" />
+      </button>
+    );
+    const nth = <b>{tf("第 {n} 处", { n: ix + 1 })}</b>;
+    if (oneSide) {
+      return (
+        <span class="mg-hc">
+          {nth}
+          <span class={`mg-st lb ${tone}`}>{label}</span>
+          {pick("current", t("当前"), t("采纳当前"))}
+          {pick("incoming", t("传入"), t("采纳传入"))}
+          {pick("both", t("两者"), t("采纳两者：先当前、后传入"))}
+          {reset}
         </span>
-        <button class="btn pri" disabled={saving} onClick={() => void save()}>
+      );
+    }
+    return columns.map((at) => (
+      <span key={at} class="mg-hc">
+        {at === "current" ? (
+          <>
+            {nth}
+            <span class={`mg-st ${tone}`}>{label}</span>
+            <span class="lb">{tf("当前 · {label}", { label: block.ours_label })}</span>
+            {pick("current", t("采纳当前"))}
+          </>
+        ) : at === "base" ? (
+          <span class="lb">{t("共同祖先")}</span>
+        ) : (
+          <>
+            <span class="lb">{tf("传入 · {label}", { label: block.theirs_label })}</span>
+            {pick("incoming", t("采纳传入"))}
+            {pick("both", t("采纳两者"), t("先当前、后传入"))}
+            {reset}
+          </>
+        )}
+      </span>
+    ));
+  };
+  return (
+    <div class="mg" ref={box}>
+      <Top>
+        <FileName path={path} />
+        <span class={`mg-status ${waits ? "warn" : ""}`}>{status}</span>
+        {total > 0 && (
+          <>
+            <button class="ib" title={t("上一处冲突")} onClick={() => goTo((focus - 1 + total) % total)}>
+              <Icon name="chevUp" />
+            </button>
+            <button class="ib" title={t("下一处冲突")} onClick={() => goTo((focus + 1) % total)}>
+              <Icon name="down" />
+            </button>
+          </>
+        )}
+        <span class="sp" />
+        {total > 0 && (
+          <>
+            {!oneSide && (
+              <button
+                class={`mg-base ${base ? "on" : ""}`}
+                aria-pressed={base}
+                aria-disabled={!draft?.hasBase}
+                title={draft?.hasBase ? t("冲突双方修改前的共同版本") : t("冲突后文件有改动或合并选项不兼容，无法对照共同祖先")}
+                onClick={() => draft?.hasBase && setShowBase(!showBase)}
+              >
+                {t("共同祖先")}
+              </button>
+            )}
+            <button class="btn sm" title={oursLong} onClick={() => takeAll("current")}>
+              {t("全部采纳当前")}
+            </button>
+            <button class="btn sm" title={theirsLong} onClick={() => takeAll("incoming")}>
+              {t("全部采纳传入")}
+            </button>
+          </>
+        )}
+        <button class="btn sm pri" disabled={!draft || saving} onClick={() => void save()}>
           {t("保存并标记为已解决")}
         </button>
-        <button class="btn ghost" title={t("返回「本地修改」，保留未保存的选择和编辑。")} onClick={back}>
-          {t("关闭")}
+        <button class="ib" title={t("返回「本地修改」，保留未保存的选择和编辑。")} onClick={back}>
+          <Icon name="x" />
         </button>
-      </div>
-      {/* 状态一行（同电脑版）：第几处、还剩几处没解决；下面是上一处、下一处、全部采纳、共同祖先 */}
-      <div class="mg-tools">
-        <span class={`mg-status ${left > 0 && blocks && blocks.length > 0 ? "warn" : ""}`}>
-          {!blocks
-            ? t("冲突标记不完整，无法对照。请删除结果中的冲突标记后保存。")
-            : blocks.length === 0
-              ? t("无冲突标记。请核对内容后保存。")
-              : tf("冲突 {at}/{total} · {left} 处未解决", { at: focus + 1, total: blocks.length, left })}
-        </span>
-      {blocks && blocks.length > 0 && (
-        <>
-          <button class="ib" title={t("上一处冲突")} onClick={() => goTo((focus - 1 + blocks.length) % blocks.length)}>
-            <Icon name="up" />
-          </button>
-          <button class="ib" title={t("下一处冲突")} onClick={() => goTo((focus + 1) % blocks.length)}>
-            <Icon name="down" />
-          </button>
-          <button class="btn sm" onClick={() => takeAll("current")}>
-            {t("全部采纳当前")}
-          </button>
-          <button class="btn sm" onClick={() => takeAll("incoming")}>
-            {t("全部采纳传入")}
-          </button>
-          {!narrow.value && (
-            <label class={`mg-check ${draft.hasBase ? "" : "off"}`} title={draft.hasBase ? t("冲突双方修改前的共同版本") : t("冲突后文件有改动或合并选项不兼容，无法对照共同祖先")}>
-              <input type="checkbox" checked={showBase && draft.hasBase} disabled={!draft.hasBase} onChange={() => setShowBase(!showBase)} />
-              {t("显示共同祖先")}
-            </label>
-          )}
-          {narrow.value && (
-            <div class="seg">
-              <span class="mg-l">{t("对照：")}</span>
-              <button class={side === "current" ? "on" : ""} onClick={() => setSide("current")}>
-                {t("当前")}
+      </Top>
+      {total > 0 && oneSide && (
+        <div class="mg-one">
+          <span class="seg">
+            <button class={side === "current" ? "on" : ""} onClick={() => setSide("current")}>
+              {t("当前")}
+            </button>
+            <button class={side === "incoming" ? "on" : ""} onClick={() => setSide("incoming")}>
+              {t("传入")}
+            </button>
+            {draft?.hasBase && (
+              <button class={side === "base" ? "on" : ""} onClick={() => setSide("base")}>
+                {t("共同祖先")}
               </button>
-              <button class={side === "incoming" ? "on" : ""} onClick={() => setSide("incoming")}>
-                {t("传入")}
-              </button>
-              {draft.hasBase && (
-                <button class={side === "base" ? "on" : ""} onClick={() => setSide("base")}>
-                  {t("共同祖先")}
-                </button>
-              )}
-            </div>
-          )}
-        </>
+            )}
+          </span>
+        </div>
       )}
-      </div>
-      {blocks && blocks.length > 0 && (
-      <div class={`mg-compare cols${cols}`} ref={compare}>
-        {rows.map((row) => {
+      {error && <Note text={error} bad />}
+      {total > 0 && (
+        <div class="mg-compare" ref={compare}>
+          {rows.map((row) => {
             if (row.kind === "same") {
               return (
                 <div class="mg-row same" key={`s${row.line}`}>
-                  {Array.from({ length: cols }, (_, ix) => (
-                    <span class="mg-c" key={ix}>
-                      <span class="mg-n">{row.line + 1}</span>
-                      <span class="mg-t">{line(row.line)}</span>
+                  {columns.map((at) => (
+                    <span class="mg-c" key={at}>
+                      {lineAt(row.line)}
                     </span>
                   ))}
                 </div>
@@ -421,101 +489,50 @@ export function MergePane(props: { repo: string; path: string }) {
             if (row.kind === "fold") {
               return (
                 <button class="mg-fold" key={`f${row.key}`} onClick={() => setUnfolded(new Set([...unfolded, row.key]))}>
+                  <Icon name="chevs" />
                   {tf("展开 {n} 行相同内容", { n: row.to - row.from })}
                 </button>
               );
             }
-            const block = blocks[row.block];
             if (row.kind === "head") {
-              const [label, tone] = status(row.block);
-              const chosen = draft.choices[row.block] !== null;
-              const reset = chosen && (
-                <button class="ib" title={t("恢复带冲突标记的原文")} onClick={() => take(row.block, null, false)}>
-                  <Icon name="undo" />
-                </button>
-              );
               return (
-                <div class={`mg-head ${row.block === focus ? "on" : ""}`} key={`h${row.block}`} data-block={row.block}>
-                  <div class="mg-hl">
-                    <b>{tf("第 {n} 处", { n: row.block + 1 })}</b>
-                    <span class={`mg-st ${tone}`}>{label}</span>
-                  </div>
-                  {narrow.value ? (
-                    <div class="mg-hb">
-                      <button class="btn sm" title={t("采纳当前")} onClick={() => take(row.block, "current")}>
-                        {t("当前")}
-                      </button>
-                      <button class="btn sm" title={t("采纳传入")} onClick={() => take(row.block, "incoming")}>
-                        {t("传入")}
-                      </button>
-                      <button class="btn sm" title={t("采纳两者：先当前、后传入")} onClick={() => take(row.block, "both")}>
-                        {t("两者")}
-                      </button>
-                      {reset}
-                    </div>
-                  ) : (
-                    <div class={`mg-hc cols${cols}`}>
-                      <span class="mg-side ours">
-                        <span class="lb">{tf("当前 · {label}", { label: block.ours_label })}</span>
-                        <button class="btn sm" onClick={() => take(row.block, "current")}>
-                          {t("采纳当前")}
-                        </button>
-                      </span>
-                      {cols === 3 && (
-                        <span class="mg-side base" title={t("冲突双方修改前的共同版本")}>
-                          <span class="lb">{t("共同祖先")}</span>
-                        </span>
-                      )}
-                      <span class="mg-side theirs">
-                        <span class="lb">{tf("传入 · {label}", { label: block.theirs_label })}</span>
-                        <button class="btn sm" onClick={() => take(row.block, "incoming")}>
-                          {t("采纳传入")}
-                        </button>
-                        <button class="btn sm" title={t("先当前、后传入")} onClick={() => take(row.block, "both")}>
-                          {t("采纳两者")}
-                        </button>
-                        {reset}
-                      </span>
-                    </div>
-                  )}
+                <div class={`mg-row head ${row.block === focus ? "on" : ""}`} key={`h${row.block}`} data-block={row.block} onClick={() => goTo(row.block)}>
+                  {headOf(row.block)}
                 </div>
               );
             }
             return (
-              <div class="mg-row pair" key={`p${row.block}:${row.k}`}>
-                {narrow.value ? (
-                  side === "current" ? cell(block.ours, row.k, "ours") : side === "incoming" ? cell(block.theirs, row.k, "theirs") : cell(block.base, row.k, "base")
-                ) : (
-                  <>
-                    {cell(block.ours, row.k, "ours")}
-                    {cols === 3 && cell(block.base, row.k, "base")}
-                    {cell(block.theirs, row.k, "theirs")}
-                  </>
-                )}
+              <div class="mg-row" key={`p${row.block}:${row.k}`}>
+                {columns.map((at) => cell(at, row.block, row.k))}
               </div>
             );
           })}
-      </div>
+        </div>
       )}
-      <div class="mg-rhead">
-        <i class={`mg-dot ${left > 0 && blocks && blocks.length > 0 ? "warn" : "ok"}`} />
-        <span>{resultLabel}</span>
-      </div>
-      <div class="mg-rbox">
-        {mod ? (
-          <mod.default
-            key={key}
-            value={draft.value}
-            onReady={(ready) => {
-              api.current = ready;
-              ready.mark(draft.regions.filter((_, ix) => open_(ix)));
-            }}
-            onEdit={edited}
-          />
-        ) : (
-          <div class="dnote">{t("正在读取…")}</div>
-        )}
-      </div>
+      {draft && (
+        <div class="mg-out">
+          <div class="ly-sheet">
+            <div class={`mg-rhead ${waits ? "warn" : ""}`}>
+              {total === 0 ? t("结果 · 可编辑") : left === 0 ? t("结果 · 全部已解决") : tf("结果 · {left} 处未解决", { left })}
+            </div>
+            <div class="mg-rbox">
+              {mod ? (
+                <mod.default
+                  key={key}
+                  value={draft.value}
+                  onReady={(ready) => {
+                    api.current = ready;
+                    ready.mark(marked());
+                  }}
+                  onEdit={edited}
+                />
+              ) : (
+                <Note text={t("正在读取…")} />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

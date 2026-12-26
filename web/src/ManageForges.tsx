@@ -318,7 +318,7 @@ export function ForgesSection() {
         {t("托管平台")}
         <span class="sp" />
         <button class="ib sm" title={t("刷新")} disabled={off || checking.value} onClick={() => void loadForges(true)}>
-          <Icon name="refresh" class={checking.value ? "px-turn" : ""} />
+          {checking.value ? <i class="spin sm" /> : <Icon name="refresh" />}
         </button>
         <button class="btn sm" disabled={off || !now?.now} onClick={() => void openSite("add")}>
           <Icon name="plus" />

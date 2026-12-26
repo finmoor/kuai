@@ -5,6 +5,7 @@ import { human_size, patch_apply_view, patch_commits } from "./core/fr_web";
 import { pickPatchFile, patchOpen, type Loaded } from "./gitPatch";
 import { notifyWritten, undoPoint } from "./gitCurate";
 import { changes, head, repoPath, undoable, write, writeCall } from "./gitState";
+import { KindMark, PlusMinus } from "./GitDiff";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { connection, hostName } from "./state";
@@ -129,11 +130,11 @@ function Apply(props: { patch: Loaded }) {
         <div class="pt-files">
           {files.map((file) => (
             <div class="pt-file" key={file.path}>
-              <span class={`pt-l ${file.letter}`}>{file.letter}</span>
               <span class="pt-path" title={file.orig ? `${file.orig} → ${file.path}` : file.path}>
                 <bdi>{file.path}</bdi>
               </span>
-              <span class="pt-n">{file.lines ? `+${file.lines[0]} −${file.lines[1]}` : t("二进制")}</span>
+              {file.lines ? <PlusMinus added={file.lines[0]} removed={file.lines[1]} /> : <span class="pt-n">{t("二进制")}</span>}
+              <KindMark letter={file.letter} />
               <span class={`pt-fit ${file.tone}`}>{file.label}</span>
             </div>
           ))}
