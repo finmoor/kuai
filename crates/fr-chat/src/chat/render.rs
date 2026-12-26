@@ -29,7 +29,7 @@ const THUMB_HIGH: f32 = 190.;
 const THUMB_WIDE: f32 = 360.;
 /// 摆在过程下面的：只有一张的大一些，几张的小一些
 const SHOT_ONE: (f32, f32) = (480., 260.);
-const SHOT_MANY: (f32, f32) = (240., 130.);
+pub(super) const SHOT_MANY: (f32, f32) = (240., 130.);
 /// 对比、命令输出最多显示这么多行
 pub(super) const MAX_LINES: usize = 80;
 /// 一轮改了很多文件时先列几个
@@ -58,7 +58,7 @@ pub(super) fn glyph(icon: Glyph) -> IconName {
 }
 
 /// 缩到框里的大小（不放大）。
-fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
+pub(super) fn fit(width: u32, height: u32, max_w: f32, max_h: f32) -> (f32, f32) {
     let (w, h) = (width.max(1) as f32, height.max(1) as f32);
     let scale = (max_w / w).min(max_h / h).min(1.);
     ((w * scale).max(24.), (h * scale).max(24.))
@@ -255,54 +255,24 @@ impl ChatView {
         Some(h_flex().p(px(8.)).gap(px(6.)).flex_wrap().children(thumbs))
     }
 
-    /// 折起来的过程下面的一行图：最后几张，更早的合成「+N」。
+    /// 折起来的过程下面的一行图：只有一张的摆大，几张的一行里左右滑（见 [`super::strip`]）。
     fn render_shown(&mut self, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some((key, images)) = self.layout.shots.get(at).cloned() else {
             return div().into_any_element();
         };
-        let hidden = images.len().saturating_sub(model::SHOTS);
-        let size = match images.len() {
-            1 => SHOT_ONE,
-            _ => SHOT_MANY,
-        };
-        let more = (hidden > 0).then(|| {
-            let theme = cx.theme();
-            let images = images.clone();
-            h_flex()
-                .id(SharedString::from(format!("chat-more-{key}")))
-                .test_support()
-                .flex_none()
-                .w(px(64.))
-                .h(px(SHOT_MANY.1))
-                .justify_center()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme.border)
-                .text_size(fonts::chat_px(13.))
-                .text_color(theme.muted_foreground)
-                .cursor_pointer()
-                .hover(|s| s.border_color(theme.primary))
-                .child(format!("+{hidden}"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.show_among(images.clone(), hidden - 1, window, cx)
-                }))
-        });
-        let thumbs: Vec<AnyElement> = (hidden..images.len())
-            .map(|index| {
-                let id = SharedString::from(format!("chat-shown-{key}-{index}"));
-                self.render_image(id, &images, index, size, cx)
-            })
-            .collect();
-        h_flex()
-            .gap(px(6.))
-            .flex_wrap()
-            .children(more)
-            .children(thumbs)
-            .into_any_element()
+        match images.len() {
+            1 => {
+                let id = SharedString::from(format!("chat-shown-{key}-0"));
+                h_flex()
+                    .child(self.render_image(id, &images, 0, SHOT_ONE, cx))
+                    .into_any_element()
+            }
+            _ => self.render_strip(&key, &images, cx),
+        }
     }
 
     /// 会话里的一张图（`images` 里的第 `at` 张）：缩略图，点了看大图，能换到别的几张。
-    fn render_image(
+    pub(super) fn render_image(
         &mut self,
         id: SharedString,
         images: &[AgentImage],
@@ -896,24 +866,23 @@ impl ChatView {
                     .into_any_element()
             }
             Body::Reasoning { text } => {
-                let open = self.is_open(key, false);
+                let has_body = fr_core::agent_view::gist(text).1;
+                let open = has_body && self.is_open(key, false);
                 let line = self.item_line(at);
                 let head = self.draw_line(
                     SharedString::from(format!("chat-think-{key}")),
                     line,
-                    Some((key.to_string(), open)),
+                    has_body.then(|| (key.to_string(), open)),
                     cx,
                 );
                 let muted = cx.theme().muted_foreground;
                 let body = open.then(|| {
-                    div()
+                    self.linked_text(&item.id, text.trim(), cx)
                         .ml(px(22.))
                         .mb(px(6.))
                         .text_size(fonts::chat_px(13.5))
                         .line_height(relative(1.6))
                         .text_color(muted)
-                        .whitespace_normal()
-                        .child(text.clone())
                 });
                 v_flex()
                     .w_full()

@@ -540,6 +540,64 @@ fn 取一张图() {
 }
 
 #[test]
+fn 子代理生成的图摆在派出去的那一条上_从子代理的记录里取() {
+    let image = temp("drawn").join("dot.jpg");
+    std::fs::write(&image, "jpg").unwrap();
+    let draw =
+        json!([{ "name": "generate_image", "args": { "ImageName": "dot", "Prompt": "一个圆点" } }]);
+    let look = json!([{ "name": "view_file", "args": { "AbsolutePath": "/w/a.png" } }]);
+    let media = json!([{ "mime_type": "image/jpeg", "uri": url(&image) }]);
+    let mut drawn = result(1, 3, 4, "Generated image is saved at dot.jpg.");
+    drawn["media"] = media.clone();
+    let mut seen = result(3, 4, 5, "The following is the end");
+    seen["media"] = media;
+    let sub = [
+        reply(0, 3, json!({ "tool_calls": draw })),
+        drawn,
+        reply(2, 4, json!({ "tool_calls": look })),
+        seen,
+    ];
+    let home = Home::new("drawn-home", &[("a", &[], 1), ("sub-1", &sub, 1)]);
+    let born = json!({ "conversationId": "sub-1", "logAbsoluteUri": url(&home.file("sub-1")) });
+    let born = format!("Created the following subagent:\n{born:#}\n");
+    let calls = json!([{ "name": "invoke_subagent", "args": { "Role": "Image Generator" } }]);
+    let main = [
+        user(0, "画一个", 1),
+        reply(1, 2, json!({ "tool_calls": calls })),
+        result(2, 2, 3, &born),
+        system(3, 5, "sub-1", "dot.jpg"),
+    ];
+    std::fs::write(home.file("a"), lines(&main)).unwrap();
+    let at = home.open(1, &[]);
+    home.locate(&at, Some("a"));
+    let read = (home.agy)
+        .records_read(RecordsAsk {
+            at: Some(at.clone()),
+            ..RecordsAsk::default()
+        })
+        .unwrap();
+    let fr_core::agent::Body::Tool { images, sub, .. } = &read.items[1].item.body else {
+        panic!("{:?}", read.items[1])
+    };
+    // 它看过的图不摆，生成的才摆
+    let ids: Vec<&str> = images.iter().map(|image| &*image.id).collect();
+    assert_eq!(ids, ["sub-1/1#0"]);
+    let first = &sub.as_ref().unwrap().steps[0].body;
+    assert!(matches!(first, fr_core::agent::Body::Tool { target, .. } if target == "dot"));
+    let get = |id: &str| {
+        home.agy.records_image(ImageAsk {
+            at: Some(at.clone()),
+            id: id.into(),
+            ..ImageAsk::default()
+        })
+    };
+    assert_eq!(get("sub-1/1#0").unwrap().data, fr_core::b64::encode(b"jpg"));
+    for id in ["sub-1/1#1", "../a/1#0", "sub-2/1#0"] {
+        assert!(get(id).unwrap_err().is(RpcError::MISSING), "{id}");
+    }
+}
+
+#[test]
 fn 在同一个终端里退出再启动_上一次的关闭晚到_不动新的() {
     let home = Home::new(
         "again",

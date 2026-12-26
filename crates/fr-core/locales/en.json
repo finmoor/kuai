@@ -6189,5 +6189,16 @@
   "直接在 {host} 上运行": "Runs directly on {host}",
   "编辑预设…": "Edit presets…",
   "选择目录": "Choose a folder",
-  "首条消息": "First message"
+  "首条消息": "First message",
+  "更早的图": "Earlier images",
+  "更新的图": "Newer images",
+  "后台任务有了结果": "A background task has a result",
+  "{n}/{total} 已暂存": "{n}/{total} staged",
+  "仓库详情": "Repository details",
+  "全部丢弃…": "Discard all…",
+  "在此仓库中新建会话": "New session in this repository",
+  "弹出最近的贮藏": "Pop latest stash",
+  "生成图片": "Generate image",
+  "过滤文件": "Filter files",
+  "对话|会话": "Chat"
 }
