@@ -71,22 +71,27 @@ import kotlinx.coroutines.launch
 internal fun fieldsOf(kind: String, key: String, saved: String) =
     FieldFrom(key.substringBefore('/'), "$kind/" + key.substringAfter('/'), saved)
 
-/** 去处理缺的插件：`install` 到插件库里它的介绍，`enable` 先确认再启用。[done] 是关掉、启用好了，或者没启用成的原因。 */
+/** 去处理缺的插件：`install` 到插件库里它的介绍，`enable` 先确认再启用（随 Kuai 提供的不用确认）。[done] 是关掉、启用好了，
+ *  或者没启用成的原因。 */
 @Composable
 internal fun MendPlugin(core: Core, host: String, name: String, action: String, done: (String?) -> Unit) {
     val scope = rememberCoroutineScope()
     var ask by remember { mutableStateOf<EnableAsk?>(null) }
     if (action == "enable") {
+        suspend fun enable(now: EnableAsk) = done(call { core.pluginEnable(host, name, now.digest) }.exceptionOrNull()?.reason())
         LaunchedEffect(name) {
-            call { core.plugins(host) }.fold({ list ->
-                ask = list.plugins.firstOrNull { it.name == name }?.enable
-                if (ask == null) done(null)
-            }, { done(it.reason()) })
+            val list = call { core.plugins(host) }.getOrElse { return@LaunchedEffect done(it.reason()) }
+            val now = list.plugins.firstOrNull { it.name == name }?.enable
+            when {
+                now == null -> done(null)
+                now.asks -> ask = now
+                else -> enable(now)
+            }
         }
         ask?.let { now ->
             Confirm(now.title, now.body, stringResource(R.string.enable), danger = false, onDismiss = { done(null) }) {
                 ask = null
-                scope.launch { done(call { core.pluginEnable(host, name, now.digest) }.exceptionOrNull()?.reason()) }
+                scope.launch { enable(now) }
             }
         }
         return
