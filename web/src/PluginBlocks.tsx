@@ -24,14 +24,15 @@ export function ViewIcon(props: { name: string; class?: string }) {
 
 export function StatusDot(props: { status: ViewItem["status"]; title?: string }) {
   if (!props.status) return null;
-  const look = { ok: "", busy: "ing", warn: "warn", error: "bad" }[props.status];
+  if (props.status === "busy") return <i class="spin sm" title={props.title} />;
+  const look = { ok: "", warn: "warn", error: "bad" }[props.status];
   return <i class={`sd ${look}`} title={props.title} />;
 }
 
 /** 正在执行的：按钮的编号，表格里的加上行的编号。 */
 const slot = (action: string, item: string) => `${action}\n${item}`;
 
-/** 页面、面板里的按钮和表单怎么办：先问的先问，执行中转圈、不能再点，做完照插件回的办。 */
+/** 页面、面板里的按钮和表单怎么办：先问的先问，执行中不能再点，做完照插件回的办。 */
 export function useActions(view: OpenView) {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const running = async (key: string, work: () => Promise<void>) => {
@@ -267,7 +268,7 @@ function FormBlock(props: { form: Extract<ViewShape, { kind: "form" }>; on: Acti
         }}
       />
       <div class="pv-send">
-        <button type="submit" class="btn pri" disabled={!on.ready || busy} aria-busy={busy}>
+        <button type="submit" class="btn pri h30" disabled={!on.ready || busy} aria-busy={busy}>
           {busy && <i class="spin sm" />}
           {form.submit}
         </button>
@@ -323,7 +324,7 @@ function Table(props: { table: Extract<ViewShape, { kind: "table" }>; on: Action
               {ops && (
                 <td class="ops">
                   {row.buttons.map((button) => (
-                    <ViewButtonOne key={button.id} button={button} item={row.id} on={props.on} class="sm ghost" />
+                    <ViewButtonOne key={button.id} button={button} item={row.id} on={props.on} class={button.style ? "h24" : "h24 ghost"} />
                   ))}
                 </td>
               )}

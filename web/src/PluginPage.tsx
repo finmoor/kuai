@@ -231,7 +231,7 @@ function PageBlocked(props: { at: PluginRoute }) {
 /** 主区中间的图标、标题、原因和按钮。 */
 function Notes(props: { icon: string; title: string; text?: string; why?: string; children?: preact.ComponentChildren }) {
   return (
-    <div class="snohost">
+    <div class="snohost pv-notes">
       <Icon name={props.icon} class="big" />
       <b>{props.title}</b>
       {props.text && <p>{props.text}</p>}
@@ -324,7 +324,7 @@ function PageOpen(props: { tab: ViewTab; at: PluginRoute }) {
         </div>
         <div class="tools">
           {drawn?.buttons.map((button) => (
-            <ViewButtonOne key={button.id} button={button} on={on} />
+            <ViewButtonOne key={button.id} button={button} on={on} class="h30" />
           ))}
           {drawn?.web && !view.error && (
             <>
@@ -589,7 +589,7 @@ function Panel(props: { tab: ViewTab; session: string }) {
           {drawn.buttons.length > 0 && (
             <div class="pv-row">
               {drawn.buttons.map((button) => (
-                <ViewButtonOne key={button.id} button={button} on={on} class="sm" />
+                <ViewButtonOne key={button.id} button={button} on={on} class="h24" />
               ))}
             </div>
           )}

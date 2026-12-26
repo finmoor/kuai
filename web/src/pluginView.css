@@ -1,4 +1,4 @@
-/* 插件的页面、会话详情里的面板（照原型 plugin-pages.html；同电脑版）。 */
+/* 插件的页面、会话详情里的面板（同电脑版 plugin_page.rs、plugin_view/）。 */
 
 /* 插件的图标：单色，照字的颜色上色 */
 .pmark { display: inline-block; flex: none; width: 15px; height: 15px; background: currentColor; mask: center / contain no-repeat; -webkit-mask: center / contain no-repeat; }
@@ -15,17 +15,17 @@
 /* ---------- 页头、左栏 ---------- */
 .pv-pi { display: inline-flex; color: var(--mute); }
 .pv-pi .pmark, .pv-pi svg { width: 16px; height: 16px; }
-.pv-side .gh2 { margin-top: 10px; }
+.pv-side .gh2 { margin-top: 6px; }
 .pv-side > .pv-node:first-child > .gh2 { margin-top: 0; }
-.pv-side .tr { gap: 0; padding: 0; }
+.pv-side .tr { gap: 0; height: 30px; padding: 0; }
 .pv-side .tr.on { background: var(--cur); }
-.pv-side .tfold { flex: none; width: 22px; height: 32px; display: grid; place-items: center; }
+.pv-side .tfold { flex: none; width: 18px; height: 30px; margin-left: -4px; display: grid; place-items: center; }
 .pv-side .tfold.none { pointer-events: none; }
 .pv-side .tfold svg { width: 12px; height: 12px; color: var(--dim); }
-.pv-side .pv-it { flex: 1; min-width: 0; height: 32px; display: flex; align-items: center; gap: 10px; padding-right: 6px; color: var(--fg); text-align: left; }
+.pv-side .pv-it { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; gap: 7px; padding-right: 10px; color: var(--fg); text-align: left; }
 .pv-side .pv-it > svg { flex: none; width: 15px; height: 15px; color: var(--mute); }
-.pv-side .sd { margin: 0 1.5px 0 3.5px; }
-.pv-side .sd.ing { margin: 0 0 0 2px; }
+.pv-side .pv-it .n { color: var(--dim); }
+.pv-side :is(.sd, .spin) { margin: 0 1.5px 0 3.5px; }
 .sd.warn { background: var(--wait); }
 
 /* ---------- 内容 ---------- */
@@ -35,7 +35,7 @@
 .pv-stale { pointer-events: none; }
 .pv-stale > * { opacity: .5; transition: opacity .15s .25s; }
 .pv-doc { max-width: 900px; padding: 6px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
-.pv-doc .md.sm { font-size: var(--t); }
+.pv-doc .md.sm { font-size: calc(14px * var(--k)); line-height: 1.65; }
 .pv-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t); }
 .pv-none { padding: 10px 14px; border-radius: 10px; font-size: calc(13px * var(--k)); color: var(--mute); background: var(--hov); }
 
@@ -65,21 +65,22 @@ body:has(.toast) .pworks { bottom: calc(104px + var(--dock, 0px)); }
 .pv-pairs span { flex: none; min-width: 72px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
 .pv-pairs b { min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.pv-list, .pv-table, .pv-form, .pv-diff { border-radius: 12px; background: var(--code); overflow: hidden; }
-.pv-li { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px; font-size: var(--t); text-align: left; color: var(--fg); text-decoration: none; border-top: 1px solid var(--line); }
-.pv-li:first-child { border-top: 0; }
+.pv-list, .pv-table, .pv-form, .pv-diff { border-radius: 14px; background: var(--hov); overflow: hidden; }
+.pv-form, .pv-diff { border-radius: 12px; }
+.pv-li { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px; font-size: var(--t); text-align: left; color: var(--fg); text-decoration: none; }
 button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-li > svg { flex: none; width: 15px; height: 15px; color: var(--mute); }
 .pv-li > svg.go { width: 13px; height: 13px; color: var(--dim); }
-.pv-li > .sd { margin: 0 4px; }
-.pv-li > .sd.ing { margin: 0 2.5px; }
+.pv-li > :is(.sd, .spin) { margin: 0 4px; }
+:is(.pv-side, .pv-li) .sd { width: 7px; height: 7px; }
 .pv-li .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv-li .dt { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 
-.pv-table { overflow-x: auto; }
+/* 表头那 32 高不垫底色 */
+.pv-table { overflow-x: auto; background: linear-gradient(transparent 32px, var(--hov) 32px); }
 .pv-table table { width: 100%; border-collapse: collapse; font-size: var(--t); }
-.pv-table th { height: 32px; padding: 0 14px; text-align: left; font-weight: 400; font-size: var(--s); color: var(--mute); background: var(--bg); white-space: nowrap; }
-.pv-table td { height: 40px; padding: 0 14px; border-top: 1px solid var(--line); white-space: nowrap; }
+.pv-table th { height: 32px; padding: 0 14px; text-align: left; font-weight: 400; font-size: var(--s); color: var(--mute); white-space: nowrap; }
+.pv-table td { height: 40px; padding: 0 14px; white-space: nowrap; }
 .pv-table .right { text-align: right; }
 .pv-table .center { text-align: center; }
 /* 第一列占剩下的，放不下的省略；别的列照内容宽 */
@@ -117,7 +118,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-diff .dbox { margin: 0; border: 0; border-radius: 0; max-height: none; background: var(--bg); }
 
 .pv-img { margin: 0; }
-.pv-img button { display: block; max-width: 420px; padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; cursor: zoom-in; }
+.pv-img button { display: block; max-width: 420px; padding: 0; border-radius: 10px; overflow: hidden; cursor: zoom-in; }
 .pv-img img { display: block; max-width: 100%; height: auto; }
 .pv-img figcaption { margin-top: 6px; font-size: var(--s); color: var(--mute); }
 
@@ -131,11 +132,12 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 /* ---------- 正在启动、出错 ---------- */
 .pv-wait { display: inline-flex; align-items: center; gap: 9px; color: var(--mute); opacity: 0; animation: pv-in 0s .3s forwards; }
 @keyframes pv-in { to { opacity: 1; } }
+.pv-notes .big { width: 34px; height: 34px; }
 .snohost .pv-why { max-width: 640px; font: calc(12.5px * var(--k))/1.6 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
-.pv-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; margin: 0 12px 12px; padding: 0 14px; border-radius: 12px; background: var(--code); font-size: calc(13px * var(--k)); }
+.pv-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; margin: 0 12px 12px; padding: 0 14px; border-radius: 12px; background: var(--hov); font-size: calc(13px * var(--k)); }
 .pv-strip b { font-weight: 500; }
 .pv-strip span { color: var(--mute); }
-.pv-ended { position: absolute; right: 12px; bottom: 10px; z-index: 7; padding: 4px 10px; border-radius: 7px; background: var(--code); font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.pv-ended { position: absolute; right: 12px; bottom: 10px; z-index: 7; padding: 4px 10px; border-radius: 7px; background: var(--hov); font-size: calc(12.5px * var(--k)); color: var(--mute); }
 
 /* ---------- 会话详情里的面板：280 宽 ---------- */
 .pv-panel .ph { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); height: 24px; margin: 0 -8px; padding: 0 8px; border-radius: 7px; font-size: var(--s); text-align: left; color: var(--mute); }
@@ -148,13 +150,13 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-msg .ib svg { width: 13px; height: 13px; }
 .pv-body { display: flex; flex-direction: column; gap: 8px; padding-top: 3px; }
 .pv-body .md.sm { font-size: calc(13px * var(--k)); }
-.pv-body .pv-table, .pv-body .pv-list { border: 0; border-radius: 0; background: none; }
+.pv-body .pv-table, .pv-body .pv-list { border-radius: 0; background: none; }
 .pv-body .pv-table table, .pv-body .pv-li, .pv-body .pv-pairs, .pv-body .pgoing { font-size: calc(13px * var(--k)); }
-.pv-body .pv-table th { height: 24px; padding: 0 0 0 10px; background: none; color: var(--dim); }
-.pv-body .pv-table td { height: 26px; padding: 0 0 0 10px; border-top: 0; }
+.pv-body .pv-table th { height: 24px; padding: 0 0 0 10px; color: var(--dim); }
+.pv-body .pv-table td { height: 26px; padding: 0 0 0 10px; }
 .pv-body .pv-table th:first-child, .pv-body .pv-table td:first-child { padding-left: 0; }
 .pv-body .pv-table .ops { padding: 0 0 0 6px; }
-.pv-body .pv-li { min-height: 32px; margin: 0 -10px; padding: 0 10px; width: calc(100% + 20px); border-top: 0; border-radius: 9px; }
+.pv-body .pv-li { min-height: 32px; margin: 0 -10px; padding: 0 10px; width: calc(100% + 20px); border-radius: 9px; }
 .pv-body .pv-pairs { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .pv-body .pv-form { padding: 10px 12px; }
 .pv-body .pv-form .pfm { max-width: none; }
