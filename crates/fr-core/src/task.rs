@@ -747,9 +747,10 @@ impl Launch {
         }
     }
 
-    /// 带着提示词 `prompt` 时用的：太长的不当参数传，等程序起来以后粘贴。运行完就退出的没法粘贴，照旧。
+    /// 带着提示词 `prompt` 时用的：没写的不留位置（`agy -i " "` 会当成说了一句空的），太长的不当参数传、等程序起来
+    /// 以后粘贴。运行完就退出的没法粘贴，照旧。
     pub fn carrying(mut self, prompt: &str) -> Launch {
-        if prompt.len() > ARG_MAX && !self.exits {
+        if (prompt.trim().is_empty() || prompt.len() > ARG_MAX) && !self.exits {
             self.prompt = PromptVia::Paste;
         }
         self
@@ -2007,6 +2008,11 @@ mod tests {
             Confirm::Default,
         );
         assert!(once.exits && once.clone().carrying(&long) == once);
+        // 没写提示词的只有命令，不留一个空的
+        let agy = compose("agy", Some(Program::AGY), "", "", Confirm::Default);
+        for none in ["", " \n"] {
+            assert_eq!(agy.clone().carrying(none).line(Shell::Posix), "agy");
+        }
         let carried = |command: &str, text: &str| prompt_env(command, text).map(|(_, text)| text);
         assert!(carried("claude", &long).is_some());
         assert!(carried("claude", &"a".repeat(ENV_MAX + 1)).is_none());
