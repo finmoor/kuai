@@ -22,6 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use fr_core::program::{Finder, Program, Server};
 use serde::Deserialize;
 
+use crate::term::holds::{self, Opened};
 use crate::term::{Procs, Session};
 
 /// 找日志、会话时，比第一次看到程序在跑早这么久写的也算（看的间隔）
@@ -250,39 +251,66 @@ impl AgySeen {
     }
 }
 
-/// 跟着一个终端里的 AI 程序认它在用哪个对话，给对话用：归档那边 10 秒才看一轮。只认要靠 kuaid 认的
-/// （`agy`），别的插件自己认得准。
+/// 跟着一个终端里的 AI 程序认它在用哪个对话，给对话用：归档那边 10 秒才看一轮。只看插件自己认不准的：`agy`
+/// 和占着锁的（程序表的 `locks`）。
 #[derive(Debug, Default)]
 pub(crate) struct Spotted {
     agy: AgySeen,
     id: Option<String>,
+    /// 占着锁的程序的配置目录：看过没有、看到的
+    home: Option<Option<PathBuf>>,
+}
+
+/// kuaid 看到的，带给插件的 `locate`。
+#[derive(Debug, Default)]
+pub(crate) struct Spot {
+    /// 在用的会话号
+    pub conversation: Option<String>,
+    /// 开着的对话
+    pub opened: Opened,
 }
 
 impl Spotted {
-    /// 终端 `session` 里的程序 `program`（进程 `pid`，不早于 `since` 启动）现在用的会话号。
+    /// 终端 `session` 里的程序 `program`（进程 `pid`、参数 `argv`，不早于 `since` 启动）。
     pub(crate) fn look(
         &mut self,
         session: &Session,
         program: Program,
-        pid: u32,
+        (pid, argv): (u32, &[String]),
         since: SystemTime,
-    ) -> Option<String> {
-        if program.term.finder != Some(Finder::Agy) {
-            return None;
-        }
-        let shell = session.shell_pid()?;
-        if self.agy.follow(Some(pid), false) {
-            self.id = None;
-        }
+    ) -> Spot {
+        let Some(shell) = session.shell_pid() else {
+            return Spot::default();
+        };
         // 看到新的会话号才要查是谁的进程
         let procs = std::cell::OnceCell::new();
         let inside = |other| {
             other == pid || crate::term::descends(procs.get_or_init(Procs::take), other, shell)
         };
+        if let Some(locks) = &program.term.locks {
+            let home =
+                (self.home).get_or_insert_with(|| crate::homes::dir_in_use(program, pid, argv));
+            let opened = home
+                .as_deref()
+                .map(|home| holds::opened(home, locks, &inside));
+            return Spot {
+                opened: opened.unwrap_or_default(),
+                ..Spot::default()
+            };
+        }
+        if program.term.finder != Some(Finder::Agy) {
+            return Spot::default();
+        }
+        if self.agy.follow(Some(pid), false) {
+            self.id = None;
+        }
         if let Some(id) = (self.agy).look(&agy_dir(), &inside, self.id.as_deref(), since) {
             self.id = Some(id);
         }
-        self.id.clone()
+        Spot {
+            conversation: self.id.clone(),
+            ..Spot::default()
+        }
     }
 }
 

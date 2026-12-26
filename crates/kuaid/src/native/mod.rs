@@ -14,6 +14,8 @@ mod compare;
 pub mod connects;
 #[cfg(debug_assertions)]
 pub mod fake;
+#[cfg(debug_assertions)]
+pub mod fake_codex;
 mod forges;
 mod host;
 mod images;

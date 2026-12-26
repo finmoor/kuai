@@ -165,6 +165,8 @@ pub struct Term {
     pub resume: Option<Resume>,
     /// 认出终端里的会话号
     pub finder: Option<Finder>,
+    /// 开着的对话各占一把锁
+    pub locks: Option<Locks>,
     /// 状态钩子
     pub hooks: Option<Hooks>,
     /// 在干活时屏幕底部的字（不分大小写）
@@ -228,6 +230,14 @@ pub enum Finder {
     OpenCode,
     /// 启动日志
     Agy,
+}
+
+/// 程序给开着的对话各占一把锁：`<配置目录>/<dir>/<会话号>.lock`，关了就删（kuaid 的 `term/holds.rs`）。
+#[derive(Debug, Clone, Copy)]
+pub struct Locks {
+    pub dir: &'static str,
+    /// 命令行里有这个词的，是几个终端共用的后台服务：它占着的看不出是哪个终端开的
+    pub server: &'static str,
 }
 
 /// 状态钩子（kuaid 的 `hooks.rs`）。
@@ -1227,6 +1237,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
         term: Term {
             resume: None,
             finder: None,
+            locks: None,
             hooks: None,
             busy: &[],
             reply: None,
@@ -1268,6 +1279,7 @@ const NO_SETUP: Setup = Setup {
 const NO_TERM: Term = Term {
     resume: None,
     finder: None,
+    locks: None,
     hooks: None,
     busy: &[],
     reply: None,
@@ -1347,6 +1359,7 @@ static SPECS: [Spec; 17] = [
                 subcommands: &[],
             }),
             finder: Some(Finder::Claude),
+            locks: None,
             hooks: Some(Hooks::Claude),
             busy: &["esc to interrupt"],
             reply: Some('●'),
@@ -1451,6 +1464,10 @@ static SPECS: [Spec; 17] = [
                 subcommands: &["resume", "fork"],
             }),
             finder: Some(Finder::Codex),
+            locks: Some(Locks {
+                dir: "thread-writer-locks",
+                server: "app-server",
+            }),
             hooks: Some(Hooks::Codex),
             busy: &["esc to interrupt"],
             reply: Some('•'),
@@ -1563,6 +1580,7 @@ static SPECS: [Spec; 17] = [
                 subcommands: &[],
             }),
             finder: Some(Finder::OpenCode),
+            locks: None,
             hooks: None,
             busy: &["esc interrupt"],
             reply: None,
@@ -1677,6 +1695,7 @@ static SPECS: [Spec; 17] = [
                 subcommands: &[],
             }),
             finder: Some(Finder::Agy),
+            locks: None,
             hooks: None,
             busy: &["esc to cancel"],
             reply: None,

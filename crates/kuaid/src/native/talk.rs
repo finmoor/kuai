@@ -36,6 +36,7 @@ use super::plugins::Plugins;
 use super::runners::Wrapped;
 use super::running::{Running, both};
 use crate::out::Outbox;
+use crate::resume::{Spot, Spotted};
 use crate::sync::LockExt as _;
 use crate::term::screen::Shot;
 use crate::term::{Seen, Session, Stretch, Unstretched};
@@ -708,7 +709,7 @@ pub struct Talk {
     /// 问过这家程序能选什么了
     caps_asked: AtomicBool,
     /// kuaid 自己认的会话号（[`Talk::spot`]）
-    spotted: Mutex<crate::resume::Spotted>,
+    spotted: Mutex<Spotted>,
     core: Mutex<Core>,
 }
 
@@ -1227,11 +1228,14 @@ impl Talk {
 
     // ---------- 认会话 ----------
 
-    /// kuaid 自己认出来的会话号（见 [`LocateAsk::conversation`]）。运行环境里的进程看不见，认不了。
-    fn spot(&self) -> Option<String> {
-        let session = self.session.upgrade().filter(|_| self.wrapped.is_none())?;
+    /// kuaid 自己看到的（见 [`LocateAsk::conversation`]、[`LocateAsk::open`]）。运行环境里的进程看不见，认不了。
+    fn spot(&self) -> Spot {
+        let Some(session) = self.session.upgrade().filter(|_| self.wrapped.is_none()) else {
+            return Spot::default();
+        };
         let since = UNIX_EPOCH + Duration::from_millis(self.opened);
-        (self.spotted.locked()).look(&session, self.program, self.pid, since)
+        let process = (self.pid, &self.argv[..]);
+        (self.spotted.locked()).look(&session, self.program, process, since)
     }
 
     fn locate(&self, plugin: &Arc<Running>) {
@@ -1250,10 +1254,13 @@ impl Talk {
             LocateAsk {
                 at: self.at(&core, Group::Session),
                 title: core.title.clone(),
-                conversation: None,
+                ..LocateAsk::default()
             }
         };
-        ask.conversation = self.spot();
+        let spot = self.spot();
+        ask.conversation = spot.conversation;
+        (ask.open, ask.elsewhere) = (spot.opened.here, spot.opened.elsewhere);
+        ask.entered = (self.session.upgrade()).and_then(|session| session.entered_at());
         let found: Located = match plugin.call("locate", &ask) {
             Ok(found) => found,
             Err(err) => return self.failed(Group::Session, plugin, &err),

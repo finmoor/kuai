@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 #[path = "plugins/accounts.rs"]
 mod accounts;
+#[path = "plugins/codex.rs"]
+mod codex;
 #[path = "plugins/commands.rs"]
 mod commands;
 #[path = "plugins/compare.rs"]

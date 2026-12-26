@@ -7,6 +7,7 @@
 
 #[cfg(windows)]
 pub mod conpty;
+pub(crate) mod holds;
 #[cfg(windows)]
 pub mod host;
 #[cfg(windows)]
@@ -1382,6 +1383,11 @@ impl Session {
             entered: state.entered.map(|at| at.elapsed()),
             viewed: state.viewed.map(|at| now.since(at)),
         }
+    }
+
+    /// 客户端、kuaid 最近一次往里按回车的时刻（毫秒）；没按过、换程序以前按的是 None。
+    pub fn entered_at(&self) -> Option<u64> {
+        self.state.locked().entered.map(Moment::unix_ms)
     }
 
     /// 程序结束多久了；还没结束是 None。

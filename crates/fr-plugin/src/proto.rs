@@ -180,6 +180,15 @@ pub struct LocateAsk {
     /// kuaid 自己照进程认出来的会话号，有就照它。只有插件认不准的程序带着（`agy`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
+    /// 这次运行开着的对话，后开的在后：kuaid 照程序占着的锁文件认的，只有写锁的程序（`codex`）有。空的是看不出
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<String>,
+    /// 别的进程开着的对话，不会是这次运行的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elsewhere: Vec<String>,
+    /// 最近一次在这个终端里按回车（人按的、kuaid 替人发的）的时刻，毫秒。没按过、不知道的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entered: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -57,6 +57,8 @@ gpui-pre = { version = "=0.3.12", features = ["profiler"] }
 # 「单编 fr-app」和「fr-app、kuaid 一起编」的特性不同，GPUI 和自家的包都要各编一份。
 # 版本和 GPUI、alacritty_terminal 用的一致，不多编一份
 windows-sys = { version = "0.59", features = [
+    # kuaid：谁开着一个文件（Codex、Antigravity CLI 的锁文件）
+    "Wdk_Storage_FileSystem",
     # kuaid：主机信息：各个进程占的 CPU、内存（系统调用）和各块网卡的流量
     "Wdk_System_SystemInformation",
     # kuaid：读别的进程的命令行（node 运行的是哪个 npm 装的命令）
@@ -87,7 +89,7 @@ windows-sys = { version = "0.59", features = [
     # kuaid：休眠对话会话时量程序占的内存
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
-    # kuaid：谁开着一个文件（认 Antigravity CLI 在用的对话）
+    # kuaid：同上，文件系统答不了时问它
     "Win32_System_RestartManager",
     # kuaid：定时任务按本地时间运行：本地时间、时区
     "Win32_System_SystemInformation",
