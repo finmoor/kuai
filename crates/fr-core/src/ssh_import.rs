@@ -75,21 +75,21 @@ impl Source {
         )
     }
 
-    /// 来源列表里的小方块：缩写和颜色（RGB）。
-    pub fn badge(self) -> (&'static str, u32) {
+    /// 来源列表里的小方块：缩写。
+    pub fn badge(self) -> &'static str {
         match self {
-            Source::Openssh => ("SSH", 0x94a3b8),
-            Source::Xshell => ("Xs", 0xfb923c),
-            Source::Putty => ("Pu", 0x60a5fa),
-            Source::Mobaxterm => ("Mx", 0x4ade80),
-            Source::Securecrt => ("Cr", 0xa78bfa),
-            Source::Finalshell => ("Fs", 0x38bdf8),
-            Source::Windterm => ("Wt", 0xf472b6),
-            Source::Tabby => ("Tb", 0xfacc15),
-            Source::Winscp => ("Ws", 0x2dd4bf),
-            Source::Electerm => ("el", 0x86efac),
-            Source::Csv => ("CSV", 0x94a3b8),
-            Source::Kuai => ("K", 0x8aaaff),
+            Source::Openssh => "SSH",
+            Source::Xshell => "Xs",
+            Source::Putty => "Pu",
+            Source::Mobaxterm => "Mx",
+            Source::Securecrt => "Cr",
+            Source::Finalshell => "Fs",
+            Source::Windterm => "Wt",
+            Source::Tabby => "Tb",
+            Source::Winscp => "Ws",
+            Source::Electerm => "el",
+            Source::Csv => "CSV",
+            Source::Kuai => "K",
         }
     }
 

@@ -17,23 +17,17 @@ pub struct SourceRow {
     /// 选文件时选文件夹
     pub folder: bool,
     pub badge: String,
-    /// 颜色，`#rrggbb`
-    pub color: String,
 }
 
 /// 九种程序、三种文件。
 pub fn sources() -> Vec<SourceRow> {
     (Source::PROGRAMS.into_iter().chain(Source::FILES))
-        .map(|source| {
-            let (badge, color) = source.badge();
-            SourceRow {
-                source,
-                label: source.label().to_string(),
-                file: source.is_file(),
-                folder: source.folder(),
-                badge: badge.to_string(),
-                color: format!("#{color:06x}"),
-            }
+        .map(|source| SourceRow {
+            source,
+            label: source.label().to_string(),
+            file: source.is_file(),
+            folder: source.folder(),
+            badge: source.badge().to_string(),
         })
         .collect()
 }

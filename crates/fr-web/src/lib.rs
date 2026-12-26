@@ -482,16 +482,6 @@ pub fn push_summary(push: &str, branch: &str) -> String {
     push.summary((!branch.is_empty()).then_some(branch))
 }
 
-/// `text` 的二维码（[`web_access::Qr`]，JSON）；画不了是 `null`。
-/// 仓库色块（同电脑版 `repo_chip`）：`{initials, color}`，颜色是第几种。
-#[wasm_bindgen]
-pub fn repo_chip(name: &str) -> String {
-    json(&serde_json::json!({
-        "initials": fr_core::chip::initials(name),
-        "color": fr_core::chip::name_slot(name, fr_core::chip::REPO_HUES),
-    }))
-}
-
 /// 定时任务的时刻写法（「明天 02:00」，同 `task_text::when`）：`at`、`now` 是同一时区的第几分钟
 /// （`Wall::minutes`）。任务详情换算本机时间用。
 #[wasm_bindgen]
@@ -634,6 +624,7 @@ pub fn fit_tabs(widths: Vec<f32>, active: i32, room: f32, more: f32, gap: f32) -
         .collect()
 }
 
+/// `text` 的二维码（[`web_access::Qr`]，JSON）；画不了是 `null`。
 #[wasm_bindgen]
 pub fn qr(text: &str) -> String {
     json(&web_access::qr(text))

@@ -659,7 +659,7 @@ impl ImportDialog {
             let on = self.source == source;
             let count = counts.get(&source).copied();
             let missing = !source.is_file() && scanned && count.is_none();
-            let (text, _) = source.badge();
+            let text = source.badge();
             let color = if missing { dim } else { muted };
             let label: SharedString = match source.is_file() {
                 true => format!("{}…", source.label()).into(),

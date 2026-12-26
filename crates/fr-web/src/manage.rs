@@ -2,7 +2,6 @@
 //! `fr-app/src/manager.rs` 的「仓库」一节）。写都走 `state.apply`：这里只拼动作，界面去调。
 
 use anyhow::{Result, bail};
-use fr_core::chip::{HUES, hue_slots};
 use fr_core::i18n::tr;
 use fr_core::store::{Op, RepoRef, WorktreeSetup, new_workspace_id, unique_name};
 use fr_core::tf;
@@ -29,8 +28,6 @@ pub struct Filter {
     pub key: String,
     pub name: String,
     pub count: usize,
-    /// 工作区的颜色（第几种，共 [`HUES`] 种，同电脑版 `workspace_hues`）；全部、未加入没有
-    pub hue: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -56,7 +53,6 @@ pub struct RepoRow {
 pub struct WorkspaceRef {
     pub id: String,
     pub name: String,
-    pub hue: usize,
 }
 
 /// 新建工作区：起好的 id 和要发的动作。
@@ -81,15 +77,13 @@ impl Board {
             seen
         };
         let terms = self.terms_by_repo(online);
-        let hues = hue_slots(store.workspaces.iter().map(|ws| ws.name.as_str()));
         let rows: Vec<RepoRow> = (repos.iter())
             .map(|path| {
-                let workspaces = (store.workspaces.iter().zip(&hues))
-                    .filter(|(ws, _)| ws.repos.iter().any(|r| self.is_local(r, path)))
-                    .map(|(ws, slot)| WorkspaceRef {
+                let workspaces = (store.workspaces.iter())
+                    .filter(|ws| ws.repos.iter().any(|r| self.is_local(r, path)))
+                    .map(|ws| WorkspaceRef {
                         id: ws.id.clone(),
                         name: ws.name.clone(),
-                        hue: slot % HUES,
                     })
                     .collect();
                 let (terms, term_dot) = (terms.iter())
@@ -110,16 +104,14 @@ impl Board {
             key: String::new(),
             name: tr("全部").to_string(),
             count: rows.len(),
-            hue: None,
         }];
-        for (ws, slot) in store.workspaces.iter().zip(&hues) {
+        for ws in &store.workspaces {
             filters.push(Filter {
                 key: ws.id.clone(),
                 name: ws.name.clone(),
                 count: (rows.iter())
                     .filter(|row| row.workspaces.iter().any(|w| w.id == ws.id))
                     .count(),
-                hue: Some(slot % HUES),
             });
         }
         if !store.workspaces.is_empty() {
@@ -127,7 +119,6 @@ impl Board {
                 key: UNBOUND.to_string(),
                 name: tr("未加入").to_string(),
                 count: rows.iter().filter(|row| row.workspaces.is_empty()).count(),
-                hue: None,
             });
         }
         let known = filters.iter().any(|f| f.key == filter);

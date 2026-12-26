@@ -3,7 +3,6 @@
 //! 收哪些、当前的是哪个照 [`fr_core::repo_tabs`]，两端一样。先后记在这个浏览器里（电脑版记在那台
 //! 电脑上），由界面存取、每次交进来。
 
-use fr_core::chip::{HUES, REPO_HUES, hue_slots, initials, name_slot};
 use fr_core::i18n::tr;
 use fr_core::repo_tabs::{self, TabSpot};
 use serde::Serialize;
@@ -23,9 +22,6 @@ pub struct Choice {
     /// 选它记成什么（见 [`ALL`]、[`UNBOUND`]，工作区是 id）
     pub pick: String,
     pub name: String,
-    /// 工作区的颜色（第几种，共 [`HUES`] 种）；全部仓库、未加入工作区是灰的
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hue: Option<usize>,
     pub count: usize,
 }
 
@@ -34,9 +30,6 @@ pub struct Choice {
 pub struct Tab {
     pub path: String,
     pub name: String,
-    /// 色块里的字和颜色（第几种，共 [`REPO_HUES`] 种）
-    pub initials: String,
-    pub color: usize,
     pub pinned: bool,
     /// 固定的子仓库所在的仓库的名字（名字前面带上它）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -195,18 +188,15 @@ impl Board {
     ) -> TabRow {
         let pick = self.tab_resolve(pick);
         let groups = self.tab_groups();
-        let slots = hue_slots(groups.iter().map(|(_, name, _)| name.as_str()));
         let mut choices = vec![Choice {
             pick: ALL.to_string(),
             name: tr("全部仓库").to_string(),
-            hue: None,
             count: self.tab_candidates().len(),
         }];
-        for ((id, name, members), slot) in groups.iter().zip(slots) {
+        for (id, name, members) in &groups {
             choices.push(Choice {
                 pick: id.clone(),
                 name: name.clone(),
-                hue: Some(slot % HUES),
                 count: members.len(),
             });
         }
@@ -215,7 +205,6 @@ impl Board {
             choices.push(Choice {
                 pick: UNBOUND.to_string(),
                 name: tr("未加入工作区").to_string(),
-                hue: None,
                 count: unbound,
             });
         }
@@ -242,8 +231,6 @@ impl Board {
                     })
                     .flatten();
                 Tab {
-                    initials: initials(&name),
-                    color: name_slot(&name, REPO_HUES),
                     path: entry.path.clone(),
                     name,
                     pinned: *pinned,

@@ -849,7 +849,7 @@ pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
         .child(initial(name))
 }
 
-pub use fr_core::chip::{HUES, hue_slots, initial, initials, name_slot};
+pub use fr_core::chip::{HUES, initial, name_slot};
 
 /// 预设图标的第 `slot` 种颜色。从当前主题的标志色取，换主题跟着换。不用黄色：等着处理的是琥珀色；红色
 /// 单用像出错，和黄、紫各混一半。
@@ -894,24 +894,6 @@ pub fn reach_mark(way: (&str, &str, bool), size: f32, color: Hsla) -> AnyElement
         ("", ..) => glyph(IconName::Server),
         (_, icon, false) => plugin_mark(icon, size, color),
     }
-}
-
-/// 仓库的小块：名字的缩写。
-pub fn repo_chip(name: &str, size: f32, cx: &App) -> Div {
-    let theme = cx.theme();
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded(px(size * 0.3))
-        .bg(theme.list_active)
-        .text_color(theme.muted_foreground)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(size * 0.5))
-        .line_height(px(size))
-        .font_weight(FontWeight::BOLD)
-        .child(initials(name))
 }
 
 /// 会话不在运行时，画面上方的一条（归档、休眠、定时任务结束了的运行，会话页第五版 `.banner`）：
