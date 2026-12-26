@@ -295,12 +295,15 @@ impl Prompts {
             let at = asked.iter().position(|(one, _)| *one == name);
             at.map_or("", |at| text(&filled, &format!("v{at}")))
         });
-        // 问的时候被删了的照样插入，只是没处记次数
-        self.change(|items| {
+        // 问的时候被删了的、次数存不下的照样插入
+        let counted = self.change(|items| {
             if let Some(was) = items.iter_mut().find(|was| was.id == one.id) {
                 was.used += 1;
             }
-        })?;
+        });
+        if let Err(err) = counted {
+            self.log(&err.message);
+        }
         self.refresh();
         Ok(Outcome {
             insert: Some(Insert {
