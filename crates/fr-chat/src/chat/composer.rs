@@ -1010,19 +1010,10 @@ impl ChatView {
                 }
                 if let Some(approve) = approve {
                     let ask_id = ask.id.clone();
-                    // 没有单独的「批准」、拿第一个选项顶上时，它是程序照自己的名字列的（同一类有
-                    // 几个，像「批准并自动接受修改」「批准、修改逐个确认」）：按钮上写它的名字，
-                    // 不然点下去选的是哪个看不出来
-                    let label: SharedString = match approve.kind {
-                        ChoiceKind::Other if !approve.label.trim().is_empty() => {
-                            choice_label(approve.kind, &approve.label, plan).into()
-                        }
-                        _ => tr("批准").into(),
-                    };
                     buttons.push(
                         Button::new("chat-ask-approve")
                             .primary()
-                            .label(label)
+                            .label(model::main_label(&approve))
                             .loading(answering)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.answer(
@@ -1243,7 +1234,7 @@ impl ChatView {
             .tooltip(tr("更多"))
             .disabled(answering)
             .dropdown_menu_with_anchor(Anchor::BottomRight, move |mut menu, _, _| {
-                menu = menu.min_w(px(260.)).max_w(px(480.));
+                menu = menu.min_w(px(260.)).max_w(px(600.));
                 for (id, label) in &others {
                     let (view, id, ask_id) = (view.clone(), id.clone(), ask_id.clone());
                     menu = menu.item(PopupMenuItem::new(label.clone()).on_click(

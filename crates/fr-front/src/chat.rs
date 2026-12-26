@@ -1664,14 +1664,8 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             })
             .map(view)
             .collect();
-        // 主按钮写「批准」；没有单独的批准、拿程序照自己的名字列的第一项顶上时写它的名字（同电脑版）
         let allow = allow.map(|choice| ChoiceView {
-            label: match choice.kind {
-                ChoiceKind::Other if !choice.label.trim().is_empty() => {
-                    view::choice_label(choice.kind, &choice.label, plan)
-                }
-                _ => tr("批准").to_string(),
-            },
+            label: view::main_label(choice),
             ..view(choice)
         });
         (allow, deny.map(view), others)
