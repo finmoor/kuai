@@ -323,7 +323,7 @@ function Table(props: { table: Extract<ViewShape, { kind: "table" }>; on: Action
               {ops && (
                 <td class="ops">
                   {row.buttons.map((button) => (
-                    <ViewButtonOne key={button.id} button={button} item={row.id} on={props.on} class="bsm bgh" />
+                    <ViewButtonOne key={button.id} button={button} item={row.id} on={props.on} class="sm ghost" />
                   ))}
                 </td>
               )}

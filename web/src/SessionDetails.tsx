@@ -1,49 +1,40 @@
-// 会话页右边的详情面板（同电脑版 term_overview/details.rs）：主机和目录、「在文件页中打开」；分支、
-// 提交、改动（没有改动时是未推送的提交）；此仓库的会话。主区宽时排在会话右边，开、关记下来；窄时默认收起，
-// 点按钮浮在会话上（不记）。网页没有「在 VS Code 中打开」那一行。
+// 会话页右边的详情面板（同电脑版 term_overview/details.rs）：改动的文件；运行环境（程序、目录、分支、主机，在
+// 文件页中打开）；插件的面板；提供方；此仓库的会话。一整块圆角的面，几段之间不画线。主区宽时排在会话右边，
+// 开、关记下来；窄时默认收起，点按钮浮在会话上（不记）。网页没有「VS Code」那几种打开方式。
 import { signal } from "@preact/signals";
-import { useEffect, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useEffect } from "preact/hooks";
 import { provider_rows } from "./core/fr_web";
 import { filesUrl } from "./filesState";
-import { gitUrl } from "./gitState";
+import { gitUrl, wantedChange } from "./gitState";
+import { programName } from "./handoff";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
 import { pluginRow } from "./PluginDialogs";
 import { PluginPanels } from "./PluginPage";
 import { loadPlugins } from "./plugins";
-import { AgentIcon, RowBadge } from "./SideList";
+import { AgentIcon, RowCell } from "./SideList";
+import { Counts, PathText } from "./ChatRows";
 import { sidePrefs } from "./sessionMenu";
 import { connection, go, groupOf, groups, hostName, see, sessionInfo, tick, type SessionRow } from "./state";
 import { Mark } from "./taskParts";
+import { useWide } from "./ui";
 import "./details.css";
 
 /** 主区（左栏右边）至少这么宽，面板才排在会话旁边 */
 const INLINE_MIN = 900;
+/** 改动的文件最多列几个，其余的到 Git 页看 */
+const FILES_MAX = 30;
 const SHOWN = "kuai.details.session";
 
 /** 排在旁边时开着没有（记下来）；浮着时开着没有（不记） */
 const inlineShown = signal(localStorage.getItem(SHOWN) === "1");
 const floatShown = signal(false);
 
-/** 主区宽不宽：够宽面板排在旁边。 */
-function useInline(): boolean {
-  const width = () => (document.querySelector(".main") as HTMLElement | null)?.clientWidth ?? window.innerWidth;
-  const [wide, setWide] = useState(() => width() >= INLINE_MIN);
-  useEffect(() => {
-    const check = () => setWide(width() >= INLINE_MIN);
-    const watch = new ResizeObserver(check);
-    const main = document.querySelector(".main");
-    if (main) watch.observe(main);
-    check();
-    return () => watch.disconnect();
-  }, []);
-  return wide;
-}
-
 /** 顶栏的按钮：开、关详情面板。 */
 export function SessionDetailsButton() {
-  const inline = useInline();
+  const inline = useWide(INLINE_MIN);
   const on = inline ? inlineShown.value : floatShown.value;
   return (
     <button
@@ -72,10 +63,16 @@ interface Summary {
   error?: string;
 }
 
+interface ChangedFile {
+  path: string;
+  added?: number;
+  removed?: number;
+}
+
 interface Stat {
   summary: Summary | null;
-  /** 改动的增、删行数（读不了是 null） */
-  lines: [number, number] | null;
+  /** 改动的文件；还没提交过的仓库、读不了是 null */
+  files: ChangedFile[] | null;
   at: number;
 }
 
@@ -84,7 +81,7 @@ const STALE = 20_000;
 const stats = signal<Record<string, Stat>>({});
 const asking = new Set<string>();
 
-/** 分支、改动（同电脑版 `want_details`：仓库摘要，加上相对 HEAD 的增删行数）。 */
+/** 分支、改动（同电脑版 `want_details`：仓库摘要，加上相对 HEAD 改动的文件）。 */
 async function want(repo: string): Promise<void> {
   const old = stats.value[repo];
   if ((old && Date.now() - old.at < STALE) || asking.has(repo)) return;
@@ -92,7 +89,7 @@ async function want(repo: string): Promise<void> {
   if (!live) return;
   asking.add(repo);
   let summary: Summary | null = null;
-  let lines: [number, number] | null = null;
+  let files: ChangedFile[] | null = null;
   try {
     const got = await live.call<{ items: { head?: { branch?: string; head?: string; changes?: number; ahead?: number }; error?: string }[] }>(
       "repo.status",
@@ -102,29 +99,108 @@ async function want(repo: string): Promise<void> {
     summary = item?.head
       ? { branch: item.head.branch, head: item.head.head, changes: item.head.changes ?? 0, ahead: item.head.ahead ?? 0 }
       : { changes: 0, ahead: 0, error: item?.error ?? "" };
-    const files = await live
-      .call<{ items: { added?: number; removed?: number }[] }>("repo.diff.files", { repo, from: { commit: "HEAD" }, to: "worktree" })
+    files = await live
+      .call<{ items: ChangedFile[] }>("repo.diff.files", { repo, from: { commit: "HEAD" }, to: "worktree" })
+      .then((got) => got.items)
       .catch(() => null);
-    if (files) lines = files.items.reduce<[number, number]>((sum, file) => [sum[0] + (file.added ?? 0), sum[1] + (file.removed ?? 0)], [0, 0]);
   } catch {
     summary = summary ?? { changes: 0, ahead: 0, error: "" };
   } finally {
     asking.delete(repo);
   }
-  stats.value = { ...stats.value, [repo]: { summary, lines, at: Date.now() } };
+  stats.value = { ...stats.value, [repo]: { summary, files, at: Date.now() } };
+}
+
+/** 会话在哪个目录里干活：对话实际在改的工作树，没有就是会话开在的那个。`branch` 是那里现在的分支，读不到是空的。 */
+export function useWork(id: string) {
+  void tick.value;
+  const group = groupOf(id);
+  const info = sessionInfo(id) as Info | null;
+  const work = info?.talk?.work || info?.tree || "";
+  const dir = work || (group && group.kind !== "scratch" ? group.key : (info?.cwd ?? ""));
+  const git = group?.kind === "repo";
+  useEffect(() => {
+    if (git && dir) void want(dir);
+  }, [git, dir, tick.value]);
+  const stat = stats.value[dir] as Stat | undefined;
+  const summary = stat?.summary;
+  const branch = !summary || summary.error !== undefined ? "" : (summary.branch ?? summary.head?.slice(0, 8) ?? "");
+  return { group, info, work, dir, git, stat, branch };
+}
+
+type Info = NonNullable<ReturnType<typeof sessionInfo>> & {
+  tree?: string;
+  talk?: { agent?: string; work?: string; by?: unknown[] };
+  start?: { name?: string };
+};
+
+/** 面板里的一段：小标题，右边能放链接。 */
+function Part(props: { title: string; end?: ComponentChildren; children: ComponentChildren }) {
+  return (
+    <section>
+      <h6>
+        <span>{props.title}</span>
+        {props.end}
+      </h6>
+      {props.children}
+    </section>
+  );
+}
+
+/** 「目录　~/code/web」这样的一行：放不下折行。 */
+function Fact(props: { label: string; title?: string; children: ComponentChildren }) {
+  return (
+    <div class="fact">
+      <span>{props.label}</span>
+      <span title={props.title}>{props.children}</span>
+    </div>
+  );
+}
+
+/** 改动：一个文件一行，点了到 Git 页看它。没提交过的仓库只有个数。 */
+function Files(props: { dir: string; stat: Stat | undefined }) {
+  const { dir, stat } = props;
+  if (!stat?.summary) return null;
+  const files = stat.files ?? [];
+  const total = Math.max(files.length, stat.summary.changes);
+  const shown = files.slice(0, FILES_MAX);
+  if (total === 0) {
+    return (
+      <Part title={t("改动")}>
+        <p>{t("暂无改动")}</p>
+      </Part>
+    );
+  }
+  return (
+    <Part title={`${t("改动")} ${total}`}>
+      {shown.map((file) => (
+        <button
+          key={file.path}
+          class="line"
+          onClick={() => {
+            wantedChange.value = { repo: dir, path: file.path };
+            go(gitUrl(dir, "/changes"));
+          }}
+        >
+          <PathText path={file.path} />
+          <Counts added={file.added ?? 0} removed={file.removed ?? 0} />
+        </button>
+      ))}
+      {total > shown.length && (
+        <div class="rest">
+          <button class="lnk" onClick={() => go(gitUrl(dir))}>
+            {shown.length === 0 ? tf("{n} 个文件", { n: total }) : tf("其余 {n} 个文件", { n: total - shown.length })}
+          </button>
+        </div>
+      )}
+    </Part>
+  );
 }
 
 /** 会话页的详情面板：`row` 是显示着的会话。`floating`：浮在会话上（窄的时候）。 */
 function Card(props: { row: SessionRow; floating: boolean }) {
   const { row } = props;
-  void tick.value;
-  const group = groupOf(row.id);
-  const info = sessionInfo(row.id) as (ReturnType<typeof sessionInfo> & { tree?: string; talk?: { work?: string; by?: unknown[] } }) | null;
-  const home = group && group.kind !== "scratch" ? group.key : (info?.cwd ?? "");
-  // 对话实际在改的工作树，没有就是会话开在的那个
-  const work = info?.talk?.work || info?.tree || "";
-  const dir = work || home;
-  const git = group?.kind === "repo";
+  const { group, info, work, dir, git, stat, branch } = useWork(row.id);
   // 这一次运行各组由谁提供
   const by = info?.talk?.by?.length ? (JSON.parse(provider_rows(JSON.stringify(info.talk.by))) as [string, string, string][]) : [];
   const box = row.runner?.plugin ?? "";
@@ -132,31 +208,11 @@ function Card(props: { row: SessionRow; floating: boolean }) {
     if (box) void loadPlugins();
   }, [box]);
   if (box) by.push([t("运行环境|字段"), box, pluginRow(box)?.version ?? ""]);
-  useEffect(() => {
-    if (git && dir) void want(dir);
-  }, [git, dir, tick.value]);
-  const stat = stats.value[dir];
   const summary = stat?.summary;
-  // 在别的工作树里时只写它的目录名（整条路径开头和会话的目录一样，截断后分不出来）
+  const ahead = summary?.error === undefined ? (summary?.ahead ?? 0) : 0;
+  // 在别的工作树里时只写它的目录名（整条路径开头和会话的目录一样）
   const path = work ? (work.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? work) : dir;
-  const branch = !summary ? "" : summary.error !== undefined ? t("读取失败") : (summary.branch ?? summary.head?.slice(0, 8) ?? "");
-  let change: { label: string; end: preact.ComponentChildren } = { label: t("改动"), end: null };
-  if (summary && summary.error === undefined) {
-    const [add, del] = stat.lines ?? [0, 0];
-    if (summary.changes > 0 && add + del > 0) {
-      change = {
-        label: t("改动"),
-        end: (
-          <span class="lines">
-            <span class="add">+{add}</span>
-            <span class="del">−{del}</span>
-          </span>
-        ),
-      };
-    } else if (summary.changes > 0) change = { label: t("改动"), end: tf("{n} 个文件", { n: summary.changes }) };
-    else if (summary.ahead > 0) change = { label: t("未推送"), end: tf("{n} 个提交", { n: summary.ahead }) };
-    else change = { label: t("改动"), end: <span class="nil">{t("无")}</span> };
-  }
+  const program = info?.start?.name || programName(info?.talk?.agent);
   // 此仓库的会话：照左栏的先后（固定的在前），连正在看的一起列；只有它自己时不列
   const rows = (() => {
     if (!group || group.kind === "scratch") return [];
@@ -164,71 +220,65 @@ function Card(props: { row: SessionRow; floating: boolean }) {
     const pins = sidePrefs.value.terms;
     return [...list.filter((one) => pins.includes(one.id)), ...list.filter((one) => !pins.includes(one.id))];
   })();
-  const toRepo = () => go(gitUrl(dir));
   return (
-    <div class={`rdet sdet ${props.floating ? "float" : ""}`}>
-      <div class="sec">
-        <div class="cr">
-          <Icon name="monitor" />
-          <span class="place">{hostName()}</span>
-          <span class="path" title={dir}>
-            {path}
-          </span>
-          {dir && (
-            <button class="cp" title={t("在文件页中打开")} onClick={() => (git ? go(filesUrl(dir)) : void openDir(dir, true))}>
-              <Icon name="folder" />
+    <div class={`sdtl ${props.floating ? "float" : ""}`}>
+      {git && <Files dir={dir} stat={stat} />}
+      <Part
+        title={t("运行环境")}
+        end={
+          git && (
+            <button class="lnk" onClick={() => go(gitUrl(dir))}>
+              {t("在 Git 页中查看")}
             </button>
-          )}
-        </div>
+          )
+        }
+      >
+        {program && <Fact label={t("程序")}>{program}</Fact>}
+        <Fact label={t("目录")} title={dir}>
+          {path}
+        </Fact>
+        {git && summary && (branch || summary.error !== undefined) && <Fact label={t("分支")}>{branch || t("读取失败")}</Fact>}
+        {git && ahead > 0 && <Fact label={t("未推送")}>{tf("{n} 个提交", { n: ahead })}</Fact>}
+        <Fact label={t("主机")}>{hostName()}</Fact>
         {row.runner && (
-          <div class="cr" title={row.runner.tip}>
-            <Mark mark={row.runner.mark} />
-            <span class="place">{row.runner.name}</span>
-            <span class="path">{row.runner.label}</span>
+          <Fact label={t("环境")} title={row.runner.tip}>
+            <span class="rnr">
+              <Mark mark={row.runner.mark} />
+              {row.runner.name}
+              <i>{row.runner.label}</i>
+            </span>
+          </Fact>
+        )}
+        {dir && (
+          <div class="ways">
+            <button class="lnk" onClick={() => (git ? go(filesUrl(dir)) : void openDir(dir, true))}>
+              {t("在文件页中打开")}
+            </button>
           </div>
         )}
-      </div>
-      {git && (
-        <div class="sec">
-          <button class="cr act" title={t("在 Git 页查看")} onClick={toRepo}>
-            <Icon name="gitBranch" />
-            <span class="grow mono">{branch}</span>
-          </button>
-          <button class="cr act" title={t("在 Git 页查看")} onClick={toRepo}>
-            <Icon name="commit" />
-            {t("提交")}
-          </button>
-          <button class="cr act" title={t("在 Git 页查看")} onClick={toRepo}>
-            <Icon name="fileDiff" />
-            {change.label}
-            <span class="end">{change.end}</span>
-          </button>
-        </div>
-      )}
+      </Part>
       <PluginPanels session={row.id} />
       {by.length > 0 && (
-        <div class="sec">
-          <div class="cr head">{t("提供方")}</div>
+        <Part title={t("提供方")}>
           {by.map(([name, who, version]) => (
-            <div key={name} class="cr by">
-              {name}
-              <span class="end" title={who}>
-                <span class="byw">{who}</span>
-                {version && <code>{version}</code>}
+            <div key={name} class="by">
+              <span>{name}</span>
+              <span class="who" title={who}>
+                {who}
               </span>
+              {version && <small>{version}</small>}
             </div>
           ))}
-        </div>
+        </Part>
       )}
       {rows.some((one) => one.id !== row.id) && (
-        <div class="sec">
-          <div class="cr head">{git ? tf("此仓库的会话 · {n}", { n: rows.length }) : tf("此目录的会话 · {n}", { n: rows.length })}</div>
+        <Part title={git ? t("此仓库的会话") : t("此目录的会话")}>
           {rows.map((one) => {
             const on = one.id === row.id;
             return (
               <button
                 key={one.id}
-                class={`cr ${on ? "on" : "act"}`}
+                class={`line ${on ? "on" : ""}`}
                 title={one.side.tip}
                 aria-current={on}
                 onClick={() => {
@@ -238,12 +288,12 @@ function Card(props: { row: SessionRow; floating: boolean }) {
                 }}
               >
                 <AgentIcon look={one.side} />
-                <span class={`grow nm ${one.side.tone} ${one.side.bold ? "b" : ""}`}>{one.title}</span>
-                <RowBadge look={one.side} />
+                <span class="nm">{one.title}</span>
+                {one.side.cell !== "logo" && <RowCell look={one.side} />}
               </button>
             );
           })}
-        </div>
+        </Part>
       )}
     </div>
   );
@@ -251,7 +301,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
 
 /** 会话旁边的详情面板（开着才画）。 */
 export function SessionDetails(props: { row: SessionRow }) {
-  const inline = useInline();
+  const inline = useWide(INLINE_MIN);
   if (!(inline ? inlineShown.value : floatShown.value)) return null;
   return <Card row={props.row} floating={!inline} />;
 }

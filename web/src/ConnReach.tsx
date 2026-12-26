@@ -81,7 +81,7 @@ export function Advanced(props: { open: boolean; summary: string | null; onToggl
   return (
     <>
       <div class="cadv-h">
-        <button class="btn sm cgh" aria-expanded={props.open} onClick={props.onToggle}>
+        <button class="btn sm ghost" aria-expanded={props.open} onClick={props.onToggle}>
           <Icon name={props.open ? "down" : "right"} />
           {t("高级选项")}
         </button>
@@ -266,7 +266,7 @@ export function FormButtons(props: {
             {t("放弃修改")}
           </button>
           <span class="sp" />
-          <button class="btn cgh" onClick={props.onTest}>
+          <button class="btn ghost" onClick={props.onTest}>
             {t("测试连接")}
           </button>
         </>

@@ -45,8 +45,10 @@ pub struct WindowRow {
     pub used: u8,
     /// 什么时候重置（1970 年以来的秒数）；不知道是 None
     pub resets: Option<u64>,
-    /// 一个周期多少分钟（画「本周期已过多少」的竖线）
+    /// 一个周期多少分钟（算本周期已过多少）
     pub minutes: u32,
+    /// 是双圈里的哪一圈：外圈 `short`（不到一天的），内圈 `long`（每周的），都不是的是空的
+    pub ring: &'static str,
 }
 
 /// 没有数的一行（名字和图标）：还在读时照预设排的，看着的会话用的、没读到的那个。
@@ -110,6 +112,11 @@ pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
                     used: window.used,
                     resets: window.resets,
                     minutes: window.minutes,
+                    ring: match (window.scope.is_empty(), window.minutes) {
+                        (true, ..1440) => "short",
+                        (true, 10_080) => "long",
+                        _ => "",
+                    },
                 })
                 .collect(),
             extra_usage: account.extra_usage,

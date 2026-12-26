@@ -201,7 +201,7 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
         </button>
       </div>
       {doc.conflict && (
-        <div class="banner fban">
+        <div class="fban">
           <Icon name="warn" />
           <span class="why">{doc.gone ? t("主机上的文件已删除，仍有未保存的修改。") : t("主机上的文件已被修改，与未保存的修改冲突。")}</span>
           <span class="bs">
@@ -215,7 +215,7 @@ export function SshEdit(props: { via: Via; host: string | null; path: string; si
         </div>
       )}
       {doc.readonly && doc.state === "ready" && (
-        <div class="banner info fban muted">
+        <div class="fban ro">
           <Icon name="shield" />
           <span class="why">{doc.readonly}</span>
         </div>

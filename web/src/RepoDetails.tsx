@@ -7,7 +7,7 @@ import { useEffect, useRef } from "preact/hooks";
 import { worktree_same_path as same_dir } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { AgentIcon, RowBadge } from "./SideList";
+import { AgentIcon, RowCell } from "./SideList";
 import { attempt, copyText, input, menu, type MenuEntry } from "./ui";
 import { call, core, go, groups, hostName, revealGroup, see, tick } from "./state";
 import { openWorkspace } from "./Manage";
@@ -37,30 +37,21 @@ interface Home {
   id: string;
   name: string;
   on: boolean;
-  hue?: number;
 }
 
-/** 这个仓库在哪几个工作区里，各工作区的颜色。 */
+/** 这个仓库在哪几个工作区里。 */
 function homesOf(path: string): Home[] {
   const host = core();
   if (!host) return [];
   const page = JSON.parse(host.repos_page("")) as { rows: { path: string; workspaces: { id: string }[] }[]; filters: { key: string; name: string }[] };
   const mine = page.rows.find((row) => same_dir(row.path, path))?.workspaces.map((ws) => ws.id) ?? [];
-  const hues = new Map(
-    (JSON.parse(host.tab_row("*", "[]", "[]", undefined)) as { choices: { pick: string; hue?: number }[] }).choices.map((one) => [one.pick, one.hue]),
-  );
   return page.filters
     .filter((one) => one.key !== "" && one.key !== "-")
-    .map((one) => ({ id: one.key, name: one.name, on: mine.includes(one.key), hue: hues.get(one.key) }));
+    .map((one) => ({ id: one.key, name: one.name, on: mine.includes(one.key) }));
 }
 
 function apply(ops: unknown): Promise<boolean> {
   return attempt(() => call("state.apply", { ops }));
-}
-
-/** 工作区一项前面的色块。 */
-function hueLead(one: Home) {
-  return one.hue !== undefined ? <i class={`hm whue${one.hue}`} /> : <i class="hm" />;
 }
 
 /** 加入工作区的几项（同电脑版 ws_links::add_items）：没加入的工作区，最后「新建工作区并添加…」。 */
@@ -70,7 +61,7 @@ function addItems(path: string, rest: Home[]): MenuEntry[] {
   return [
     ...(rest.length === 0
       ? [{ text: t("暂无可加入的工作区"), head: true } as MenuEntry]
-      : rest.map((one) => ({ text: one.name, lead: hueLead(one), run: () => void apply(JSON.parse(host.workspace_member(one.id, path, true))) }))),
+      : rest.map((one) => ({ text: one.name, icon: "layers", run: () => void apply(JSON.parse(host.workspace_member(one.id, path, true))) }))),
     { sep: true },
     {
       text: t("新建工作区并添加…"),
@@ -92,7 +83,7 @@ function homeMenu(path: string, homes: Home[]): MenuEntry[] {
   if (mine.length === 0) return [{ text: t("添加到工作区"), head: true }, ...addItems(path, rest)];
   return [
     { text: t("打开工作区"), head: true },
-    ...mine.map((one) => ({ text: one.name, lead: hueLead(one), run: () => openWorkspace(one.id) })),
+    ...mine.map((one) => ({ text: one.name, icon: "layers", run: () => openWorkspace(one.id) })),
     ...(rest.length > 0 ? [{ sep: true } as MenuEntry, { text: t("添加到其他工作区"), children: addItems(path, rest) }] : []),
   ];
 }
@@ -136,7 +127,6 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
             <span class="end">
               {mine.length > 0 ? (
                 <>
-                  {mine[0].hue !== undefined && <i class={`hm whue${mine[0].hue}`} />}
                   <span class="wn">{mine[0].name}</span>
                   {mine.length > 1 && `+${mine.length - 1}`}
                 </>
@@ -164,7 +154,7 @@ export function DetailsCard(props: { repo: string; sub?: boolean; inside?: boole
           >
             <AgentIcon look={row.side} />
             <span class={`grow nm ${row.side.tone} ${row.side.bold ? "b" : ""}`}>{row.title}</span>
-            <RowBadge look={row.side} />
+            <RowCell look={row.side} />
           </button>
         ))}
         <button class="cr act rdet-new" onClick={() => go(`/new?dir=${encodeURIComponent(repo)}`)}>

@@ -1,15 +1,16 @@
-// 主机信息：左栏底部的一行和点开的弹窗、「管理此主机 › 概览」、SSH 主机的「负载」。数由 kuaid 量，只在看得见
+// 主机信息：标题栏右边的占用和点开的弹层、主机菜单每行的占用、「管理此主机 › 概览」、SSH 主机的「负载」。数由 kuaid 量，只在看得见
 // 时才要；写成什么字、哪里换颜色由核心定（`fr_front::system`）。
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { computed, signal } from "@preact/signals";
 import { system_hosts, system_view } from "./core/fr_web";
 import type { Conn, Stream } from "./conn";
 import { Back } from "./Head";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { leaving } from "./leave";
-import { can, connection, generation, go, hostName, link, narrow, quietOn, switchHost, via } from "./state";
-import { besideRow, useDismiss } from "./ui";
+import { can, connection, generation, go, hostName, link, narrow, quietOn, via } from "./state";
+import { Bar as LoadBar } from "./marks";
+import { Popup } from "./ui";
 import "./host.css";
 
 interface Meter {
@@ -259,7 +260,7 @@ function BySeg(props: { by: By; onChange: (by: By) => void }) {
     </button>
   );
   return (
-    <span class="mwt-seg">
+    <span class="seg">
       {one("cpu", "CPU")}
       {one("mem", t("内存"))}
     </span>
@@ -456,134 +457,148 @@ export function HostLoad(props: { host: string }) {
   );
 }
 
-// ---------- 左栏底部的一行、弹窗 ----------
+// ---------- 标题栏的占用、主机菜单里的 ----------
 
-/** 换到弹窗里的一台：窗口所在的进它的「概览」，停用的到它的「连接」，同主机菜单。 */
-async function pick(one: HostView): Promise<void> {
-  if (one.host === via) return go(can("system") ? "/manage/overview" : "/manage");
-  if (!one.disabled) return switchHost(one.host, one.name);
-  if (!(await leaving(tf("切换到 {name}？", { name: one.name }), t("切换")))) return;
-  sessionStorage.setItem(`kuai.host:${one.host}`, one.name);
-  location.assign(`/h/${encodeURIComponent(one.host)}/manage/conn`);
+/** 登录的那台名单里各台的一份（带正看着的这台）。标题栏显示着时才有。 */
+const seen = signal<HostsView | null>(null);
+/** 主机菜单开着几处：没连着的也去连 */
+const looking = signal(0);
+
+/** 其他主机上快满了的，一句一条。 */
+export const farHeavy = computed<string[]>(() => seen.value?.far ?? []);
+
+const known = (chain: string) => seen.value?.hosts.find((one) => one.host === chain);
+
+/** 三根竖条的内容：CPU 忽高忽低，不换颜色。 */
+function cells(info: InfoView): { name: string; percent: number | null; high: boolean }[] {
+  return [
+    { name: "CPU", percent: info.cpu, high: false },
+    { name: t("内存"), percent: info.mem.percent, high: info.mem.high },
+    { name: t("磁盘"), percent: info.disk?.percent ?? null, high: info.disk?.high ?? false },
+  ];
 }
 
-/**
- * 会话页左栏底部的一行：窗口所在主机的 CPU、内存和用得最满的磁盘，点开看主机菜单里的全部主机。其他主机有快满了
- * 的，图标上带圆点。
- */
-export function HostFoot() {
+const loadText = (info: InfoView) => cells(info).map((one) => `${one.name} ${per(one.percent)}`).join("　");
+
+/** 主机菜单一行的右边：占用；正在连的是筷子，连不上的是断开的图标。`link` 是这个窗口自己知道的连接状态。 */
+export function HostGauge(props: { chain: string; state: "ok" | "bad" | "busy" | "off" }) {
+  useEffect(() => {
+    looking.value++;
+    return () => void looking.value--;
+  }, []);
+  const one = known(props.chain);
+  if (one?.info && one.on) {
+    return (
+      <span class="gau" title={loadText(one.info)}>
+        {cells(one.info).map((cell) => (
+          <LoadBar key={cell.name} percent={cell.percent} high={cell.high} />
+        ))}
+      </span>
+    );
+  }
+  if (props.state === "busy" || one?.dot === "busy") return <i class="spin gau" />;
+  if (one?.on || props.state === "ok") return <span class="gau" />;
+  return <Icon name="cloudOff" class={`gau ${props.state === "bad" ? "bad" : ""}`} />;
+}
+
+/** 主机菜单一行名称下面的一句：连着的写系统，别的写状态、连不上的原因。`way` 是接入方式的名字（SSH 的不写）。 */
+export function HostSay(props: { chain: string; state: string; live: boolean; way: string }) {
+  const one = known(props.chain);
+  const text = one?.on ? one.info?.system[0] : one?.dot === "busy" ? one.state : one?.why || (props.live ? "" : props.state);
+  return <>{[props.way, text].filter(Boolean).join(" · ") || props.state}</>;
+}
+
+/** 标题栏右边：正看着的主机的 CPU、内存和用得最满的磁盘。窄了只留竖条。点开是 [`HostNow`]。 */
+export function HostLoadButton() {
   void lang.value;
-  const row = useRef<HTMLDivElement>(null);
-  const seen = useSeen(row);
   const live = link.value.phase === "live";
-  const [sample, setSample] = useState<string | null>(null);
-  const [open, setOpen] = useState(false);
   // 登录的那台能不能问：看的就是它时握手说过，不是它时连上才知道
   const usable = live && (Boolean(via) || can("system"));
-  // 开着弹窗时没连着的也去连
-  const params = { hosts: open ? "all" : "linked" };
-  useWatch(seen && usable ? { method: "system.watch", params, home: true } : null, setSample);
-  useDismiss(open, ".hi-pop, .hi-row", () => setOpen(false));
-  const now = sample ? (JSON.parse(system_hosts(sample, via)) as HostsView) : null;
-  const mine = now?.hosts.find((one) => one.host === via);
+  const [front, setFront] = useState(!document.hidden);
+  useEffect(() => {
+    const tell = () => setFront(!document.hidden);
+    document.addEventListener("visibilitychange", tell);
+    return () => document.removeEventListener("visibilitychange", tell);
+  }, []);
+  const params = { hosts: looking.value > 0 ? "all" : "linked" };
+  useWatch(usable && front ? { method: "system.watch", params, home: true } : null, (text) => (seen.value = JSON.parse(system_hosts(text, via)) as HostsView));
+  const info = usable ? known(via)?.info : undefined;
+  if (!info) return null;
   return (
-    <div class={`hi-foot ${usable && now ? "" : "none"}`} ref={row}>
-      {usable && now && (
-        <div class={`qrow hi-row ${open ? "on" : ""}`} role="button" title={now.far.join("\n") || undefined} onClick={() => setOpen(!open)}>
-          <span class={`hi-act ${now.far.length > 0 ? "far" : ""}`}>
-            <Icon name="activity" />
-          </span>
-          {mine && !mine.on ? (
-            <span class="hi-off">{mine.state}</span>
-          ) : (
-            <span class="hi-brief">
-              <Slot label={t("磁盘")} meter={mine?.info?.disk} tip />
-              <Slot label={t("内存")} meter={mine?.info?.mem} />
-              <Slot label="CPU" percent={mine?.info?.cpu} />
+    <Popup
+      class="p-now"
+      button={(open, toggle) => (
+        <button class={`load ${open ? "on" : ""}`} aria-label={`${hostName()}　${loadText(info)}`} title={open ? undefined : loadText(info)} onClick={toggle}>
+          {cells(info).map((one) => (
+            <span key={one.name} class={one.high ? "high" : ""}>
+              <LoadBar percent={one.percent} high={one.high} />
+              <b>{per(one.percent)}</b>
             </span>
-          )}
+          ))}
+        </button>
+      )}
+    >
+      {(close) => <HostNow first={info} close={close} />}
+    </Popup>
+  );
+}
+
+/** 点开：只看当前主机，约 2 秒一份。 */
+function HostNow(props: { first: InfoView; close: () => void }) {
+  const [sample, setSample] = useState<string | null>(null);
+  const [by, setBy] = useState<By>("cpu");
+  useWatch(can("system") ? { method: "system.watch", params: {} } : null, setSample);
+  const info = sample ? (JSON.parse(system_view(sample, hostName())) as InfoView) : props.first;
+  const disks = info.disks.map((disk) => `${disk.name}　${disk.pair}　${per(disk.percent)}`).join("\n");
+  const line = (name: string, percent: number | null, more: string, high = false, tip?: string) => (
+    <div class="kvb" title={tip}>
+      <span>{name}</span>
+      <i class="kbar">
+        <i class={high ? "near" : ""} style={{ width: `${percent ?? 0}%` }} />
+      </i>
+      <em class={high ? "wait" : ""}>{per(percent)}</em>
+      <small>{more}</small>
+    </div>
+  );
+  return (
+    <>
+      <h4>
+        <span>{hostName()}</span>
+        <small title={info.brief}>{info.brief}</small>
+      </h4>
+      <div class="kvs">
+        {line("CPU", info.cpu, info.cores, false, info.cpu_model)}
+        {line(t("内存"), info.mem.percent, info.mem.pair, info.mem.high)}
+        {info.disk && line(t("磁盘"), info.disk.percent, info.disk.pair, info.disk.high, disks)}
+        {info.gpus.map((gpu) => line(t("显卡"), gpu.percent, gpu.mem.pair, false, [gpu.name, gpu.temp].filter(Boolean).join("　")))}
+      </div>
+      <div class="kv2">
+        <span>{t("网络")}</span>
+        <em>
+          {t("下行")} {info.down || "—"}　{t("上行")} {info.up || "—"}
+        </em>
+      </div>
+      {info.load.length > 0 && (
+        <div class="kv2" title={t("最近 1、5、15 分钟")}>
+          <span>{t("平均负载")}</span>
+          <em>{info.load.join("　")}</em>
         </div>
       )}
-      {open && now && row.current && <HostsPop view={now} row={row.current} />}
-    </div>
-  );
-}
-
-function Slot(props: { label: string; meter?: Meter | null; percent?: number | null; tip?: boolean }) {
-  const { meter } = props;
-  return (
-    <span
-      class={meter?.high ? "warn" : ""}
-      title={props.tip && meter && meter.percent !== null ? tf("{name} 已用 {n}%", { name: meter.name, n: meter.percent }) : undefined}
-    >
-      {props.label}
-      <i>{per(props.percent ?? meter?.percent)}</i>
-    </span>
-  );
-}
-
-/** 点开的弹窗。 */
-function HostsPop(props: { view: HostsView; row: HTMLElement }) {
-  return (
-    <div class="qpop hi-pop" style={besideRow(props.row)}>
-      {props.view.hosts.map((one) => (
-        <HostBlock key={one.host} one={one} />
-      ))}
-    </div>
-  );
-}
-
-function HostBlock(props: { one: HostView }) {
-  const { one } = props;
-  const { info } = one;
-  const mine = one.host === via;
-  const switchTo = mine ? t("概览") : tf("切换到 {name}", { name: one.name });
-  const disks = info?.disks.map((disk) => `${disk.name}　${disk.pair}　${per(disk.percent)}`).join("\n");
-  return (
-    <div
-      class={`hi-host ${one.on ? "" : "off"}`}
-      role="button"
-      tabIndex={0}
-      title={one.on ? switchTo : one.why || switchTo}
-      onClick={() => pick(one)}
-      onKeyDown={(event) => event.key === "Enter" && pick(one)}
-    >
-      <div class="qph">
-        <span class="qic">
-          <Icon name={one.host ? "server" : "monitor"} />
-        </span>
-        <span class="qn">{one.name}</span>
-        <span class="qplan hi-link">
-          <i class={one.dot} />
-          {one.state}
-        </span>
-      </div>
-      {one.on && (
-        <div class="hi-cells">
-          <Cell label="CPU" percent={info?.cpu} more={info?.cores} />
-          <Cell label={t("内存")} meter={info?.mem} />
-          <Cell label={t("磁盘")} name={info?.disk?.name} meter={info?.disk} tip={disks} />
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Cell(props: { label: string; name?: string; meter?: Meter | null; percent?: number | null; more?: string; tip?: string }) {
-  const part = props.percent ?? props.meter?.percent ?? null;
-  const tone = props.meter?.high ? "warn" : "";
-  return (
-    <div class="qw" title={props.tip}>
-      <div class="qwh">
-        <span class="qn">
-          {props.label} {props.name && <small>{props.name}</small>}
-        </span>
-        <span class={`qu ${tone}`}>{per(part)}</span>
-      </div>
-      <div class={`qwb ${part === null ? "wait" : ""}`}>
-        <i class={tone} style={{ width: `${part ? Math.max(2, part) : 0}%` }} />
-      </div>
-      <div class="qwr">{props.more ?? props.meter?.pair ?? ""}&nbsp;</div>
-    </div>
+      <h5>
+        {t("占用最多的进程")}
+        <BySeg by={by} onChange={setBy} />
+      </h5>
+      <Processes info={info.by_cpu.length > 0 ? info : null} by={by} />
+      <button
+        class="mi"
+        onClick={() => {
+          props.close();
+          go("/manage/overview");
+        }}
+      >
+        <span class="mt">{t("概览")}</span>
+        <Icon name="right" class="more" />
+      </button>
+    </>
   );
 }

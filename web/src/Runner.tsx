@@ -1,16 +1,15 @@
 // 运行环境（插件带来的 `[[runner]]`：把程序放进容器这样的地方运行）：新建会话、预设、定时任务里选，会话、归档、
 // 一次运行上标出来。画什么由核心算（fr-front 的 runner.rs）。
-import { Fragment } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef } from "preact/hooks";
 import { plugin_lack } from "./core/fr_web";
-import { Icon } from "./icons";
-import { t } from "./i18n";
+import { tf } from "./i18n";
 import { PluginForm, sourceOf, typedOf, type FormCell, type Typed } from "./PluginForm";
 import { loadPlugins, pluginsRaw } from "./plugins";
+import { Choice } from "./sessionParts";
 import type { Lack } from "./sshState";
 import { hostName } from "./state";
 import { Lacking, Mark, type Filling, type KindMark } from "./taskParts";
-import { Popup, type MenuEntry } from "./ui";
+import type { MenuEntry } from "./ui";
 import "./runner.css";
 
 /** 标在会话、归档、预设、任务上的：在哪种运行环境里、哪一个。 */
@@ -95,98 +94,49 @@ export const runnerItems = (look: RunnerLook, pick: (key: string) => void): Menu
     run: () => one.key !== look.key && pick(one.key),
   }));
 
-/** 新建会话：仓库、位置后面的「运行环境」。点开 380 宽的弹层，选主机或哪一种，选了的在下面填。 */
-export function RunnerPick(props: {
-  look: RunnerLook;
-  now: Filling | null;
-  tried: boolean;
-  open: boolean;
-  onOpen: (open: boolean) => void;
-  onPick: (key: string) => void;
-  onChange: (now: Filling) => void;
-  onLeave: (to: string) => void;
-}) {
+/** 新建会话页的「运行环境」一节：主机、各种运行环境；选着的那一种下面是要填的（插件不在的写缺什么），放不进去的写
+ *  原因，不然写里面看得到哪些地方。`tried`：按过几次「开始」，没填对的光标放进那一格。 */
+export function RunnerSection(props: { look: RunnerLook; now: Filling | null; tried: number; onPick: (key: string) => void; onChange: (now: Filling) => void; onLeave: (to: string) => void }) {
   const { look } = props;
-  const button = useRef<HTMLButtonElement>(null);
-  // 往下弹；窗口太矮时往上，不伸到标题栏底下。放不下的在里面滚
-  const [at, setAt] = useState({ up: false, room: 0 });
-  useLayoutEffect(() => {
-    if (!props.open || !button.current) return;
-    const { top, bottom } = button.current.getBoundingClientRect();
-    const under = window.innerHeight - bottom;
-    const above = top - 48;
-    const up = under < 260 && above > under;
-    // 减去标题一行、到窗口边的空
-    setAt({ up, room: Math.max(160, (up ? above : under) - 54) });
-  }, [props.open]);
-  // 没填好开始不了而打开的：光标放进那一格
-  const wrong = props.open && props.tried && look.missing !== "";
+  const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (wrong) focusWrong(button.current?.closest(".popbox"));
-  }, [wrong]);
+    if (props.tried === 0) return;
+    root.current?.scrollIntoView({ block: "nearest" });
+    focusWrong(root.current);
+  }, [props.tried]);
+  const note = look.key ? look.problem || look.note : look.blocked;
   return (
-    <Popup
-      align="left"
-      up={at.up}
-      open={props.open}
-      onOpen={props.onOpen}
-      class="pick ns-place ns-envp"
-      button={(open, toggle) => (
-        <button
-          ref={button}
-          class={`ns-tail ns-placec ns-env ${open ? "open" : ""} ${look.key ? "marked" : ""} ${look.problem || (props.tried && look.missing) ? "bad" : ""}`}
-          title={look.key ? look.tip : t("运行环境|字段")}
-          onClick={toggle}
-        >
-          <Mark mark={look.mark} />
-          <span>{look.text}</span>
-          <Icon name="down" class="cv" />
-        </button>
-      )}
-    >
-      {(close) => (
-        <div class="ns-placem" style={{ "--room": `${at.room}px` }}>
-          <div class="colh">{t("运行环境|字段")}</div>
-          <div class="plist">
-            {look.choices.map((one) => {
-              const on = one.key === look.key;
-              const off = Boolean(look.blocked) && one.key !== "" && !on;
-              return (
-                <Fragment key={one.key}>
-                  <button
-                    class={`prow ${on ? "on" : ""}`}
-                    disabled={off}
-                    onClick={() => {
-                      if (!on) props.onPick(one.key);
-                      if (!one.key) close();
-                    }}
-                  >
-                    <Mark mark={one.mark} />
-                    <span class="ns-cut">{one.name}</span>
-                    {!one.key && <span class="ns-tag">{hostName()}</span>}
-                    {on && <Icon name="check" class="pck" />}
-                  </button>
-                  {/* 要填的紧跟着选着的那一种 */}
-                  {on && one.key && (
-                    <div class="ns-newtree ns-envf">
-                      {look.gone ? (
-                        <div class="ns-lack">
-                          <Lacking kind="runner" plugin={look.plugin} id={look.key} onLeave={props.onLeave} />
-                        </div>
-                      ) : (
-                        <RunnerForm look={look} now={props.now} tried={props.tried} onChange={props.onChange} />
-                      )}
-                      {look.problem ? <div class="ns-pnote bad">{look.problem}</div> : look.note && <div class="ns-pnote">{look.note}</div>}
-                    </div>
-                  )}
-                </Fragment>
-              );
-            })}
-            {!look.key && look.blocked && <div class="ns-pnote ns-envw">{look.blocked}</div>}
-          </div>
+    <div ref={root}>
+      <div class="ns-choices">
+        {look.choices.map((one) => {
+          const on = one.key === look.key;
+          return (
+            <Choice
+              key={one.key}
+              name={one.name}
+              small={one.key ? (on ? look.label : "") : tf("直接在 {host} 上运行", { host: hostName() })}
+              title={on && look.tip ? look.tip : undefined}
+              on={on}
+              disabled={Boolean(look.blocked) && one.key !== "" && !on}
+              onClick={() => props.onPick(one.key)}
+            />
+          );
+        })}
+      </div>
+      {(look.key || note) && (
+        <div class="ns-env">
+          {look.key &&
+            (look.gone ? (
+              <div class="ns-lack">
+                <Lacking kind="runner" plugin={look.plugin} id={look.key} onLeave={props.onLeave} />
+              </div>
+            ) : (
+              <RunnerForm look={look} now={props.now} tried={props.tried > 0} onChange={props.onChange} />
+            ))}
+          {note && <div class={`ns-pnote ${look.key && look.problem ? "bad" : ""}`}>{note}</div>}
         </div>
       )}
-    </Popup>
+    </div>
   );
 }
 

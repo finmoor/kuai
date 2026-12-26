@@ -72,9 +72,8 @@ interface FormView {
 /** 预设的图标：程序的标志用它的颜色，自己挑的颜色用第几种，线条图标用次要文字的颜色。 */
 export function PresetIcon(props: { icon: IconView; class?: string }) {
   const { color } = props.icon;
-  const tone = color.startsWith("hue") ? `p${color}` : color === "fg" ? "pfg" : color ? "" : "pmut";
   return (
-    <span class={`picon ${tone} ${props.class ?? ""}`} style={color.startsWith("#") ? { color } : undefined}>
+    <span class={`picon ${color.startsWith("hue") ? `p${color}` : "pmut"} ${props.class ?? ""}`}>
       <Logo name={props.icon.name} />
     </span>
   );

@@ -42,14 +42,14 @@ const look = EditorView.theme({
   "&": { height: "100%", fontSize: "13px", color: "var(--fg)", backgroundColor: "transparent" },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "20px", overflow: "auto" },
-  ".cm-content": { caretColor: "var(--acc-t)", padding: "6px 0" },
+  ".cm-content": { caretColor: "var(--fg)", padding: "6px 0" },
   ".cm-line": { padding: "0 16px 0 10px" },
-  ".cm-gutters": { backgroundColor: "var(--main)", color: "var(--dim)", border: "none" },
+  ".cm-gutters": { backgroundColor: "var(--bg)", color: "var(--dim)", border: "none" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "40px" },
-  ".cm-activeLine": { backgroundColor: "var(--hover)" },
-  ".cm-cursor": { borderLeftColor: "var(--acc-t)", borderLeftWidth: "1.5px" },
-  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { backgroundColor: "rgba(59,108,240,.32)" },
-  ".mg-open": { backgroundColor: "color-mix(in srgb, var(--warn) 18%, transparent)" },
+  ".cm-activeLine": { backgroundColor: "var(--hov)" },
+  ".cm-cursor": { borderLeftColor: "var(--fg)", borderLeftWidth: "1.5px" },
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { backgroundColor: "color-mix(in srgb, var(--new) 30%, transparent)" },
+  ".mg-open": { backgroundColor: "color-mix(in srgb, var(--wait) 18%, transparent)" },
 });
 
 export default function MergeResult(props: { value: string; onReady: (api: ResultApi) => void; onEdit: (changes: Change[], value: string) => void }) {

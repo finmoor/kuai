@@ -113,7 +113,7 @@ function TaskList() {
           <span title={summary}>{summary}</span>
         </div>
         <button
-          class="btn pri bsm"
+          class="btn pri sm"
           disabled={!live}
           title={live ? t("新建任务") : t("连接主机后才能新建任务。")}
           onClick={() => go("/tasks?new")}
@@ -273,15 +273,15 @@ function TaskPage(props: { task: TaskView }) {
                 {task.enabled ? t("已启用") : t("已暂停")}
                 <Switch small on={task.enabled} label={t("启用任务")} disabled={!live} onChange={(on) => enable(task, on)} />
               </span>
-              <button class="btn bsm" disabled={!live} onClick={() => runNow(task)}>
+              <button class="btn sm" disabled={!live} onClick={() => runNow(task)}>
                 <Icon name="play" />
                 {t("立即运行")}
               </button>
-              <button class="btn bsm" disabled={!live} onClick={() => go(`${taskUrl(task)}?edit`)}>
+              <button class="btn sm" disabled={!live} onClick={() => go(`${taskUrl(task)}?edit`)}>
                 <Icon name="pen" />
                 {t("编辑")}
               </button>
-              <button class="btn bsm bgh tk-more" title={t("更多")} disabled={!live} onClick={more}>
+              <button class="btn sm ghost tk-more" title={t("更多")} disabled={!live} onClick={more}>
                 <Icon name="more" />
               </button>
             </div>
@@ -290,7 +290,7 @@ function TaskPage(props: { task: TaskView }) {
             <div class="tk-trust">
               <Icon name="shieldAlert" />
               <span>{tf("{program} 尚未信任 {repo}，运行将等待确认。", { program: trust.look.program, repo: trust.look.repo })}</span>
-              <button class="btn bsm" onClick={() => void trustNow()}>
+              <button class="btn sm" onClick={() => void trustNow()}>
                 {t("信任此目录")}
               </button>
             </div>

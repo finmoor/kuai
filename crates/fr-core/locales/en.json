@@ -958,6 +958,8 @@
   "清理 {n}": "Clean up {n}",
   "{n} 个子仓库已完成": "{n} {n|sub-repository|sub-repositories} done",
   "，{n} 个失败": ", {n} failed",
+  "{n} 个失败": "{n} failed",
+  "冲突": "Conflicts",
   "，{n} 个已跳过": ", {n} skipped",
   "全部 {n}": "All {n}",
   "全部拉取": "Pull all",

@@ -30,7 +30,7 @@ export interface Exit {
   reason?: string | null;
 }
 
-/** 终端的颜色（同电脑版 `terminal/colors.rs`）：底色、字色、光标用界面主题的，选区是主色 40%，16 个基本色由核心给。 */
+/** 终端的颜色（同电脑版 `terminal/colors.rs`）：底色、字色、光标用界面主题的，选区是 --new 的 30%，16 个基本色由核心给。 */
 function palette(): ITheme {
   const css = getComputedStyle(document.documentElement);
   const pick = (name: string) => css.getPropertyValue(name).trim();
@@ -43,11 +43,11 @@ function palette(): ITheme {
     colors[`bright${name[0].toUpperCase()}${name.slice(1)}`] = base[index + 8];
   });
   return {
-    background: pick("--main"),
+    background: pick("--bg"),
     foreground: pick("--fg"),
     cursor: pick("--fg"),
-    cursorAccent: pick("--main"),
-    selectionBackground: light ? "rgba(47,91,216,.4)" : "rgba(59,108,240,.4)",
+    cursorAccent: pick("--bg"),
+    selectionBackground: `${pick("--new")}4d`,
     ...colors,
   };
 }
@@ -813,7 +813,6 @@ export function TermView(props: {
       {props.head(null)}
       <div class="termrow">
         <div class="termcol">
-          {props.asleep && <SleepBanner id={id} />}
           <div
             class={`termwrap ${props.bare ? "bare" : ""}`}
             ref={wrap}
@@ -853,6 +852,11 @@ export function TermView(props: {
             {notice && <div class="ended">{notice}</div>}
             {props.children}
           </div>
+          {props.asleep && (
+            <div class="slb">
+              <SleepBanner id={id} />
+            </div>
+          )}
         </div>
         {props.side}
       </div>
@@ -894,7 +898,7 @@ function Pinned(props: { terminal: Terminal; fixed: { top: number; len: number }
   const width = props.width / terminal.cols;
   const css = getComputedStyle(document.documentElement);
   const fg = css.getPropertyValue("--fg").trim();
-  const bg = css.getPropertyValue("--main").trim();
+  const bg = css.getPropertyValue("--bg").trim();
   const rows = [];
   for (let row = 0; row < props.fixed.len; row++) {
     const line = buffer.getLine(buffer.baseY + props.fixed.top + row);
@@ -1137,7 +1141,7 @@ function whenText(at: number): string {
   return `${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}`;
 }
 
-/** 终端框上方的横幅（同电脑版 `sleep_banner`）：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。 */
+/** 画面下面的横幅，在对话输入框的位置（同电脑版 `sleep_banner`）：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。 */
 function SleepBanner(props: { id: string }) {
   void generation.value;
   void tick.value;
@@ -1150,7 +1154,7 @@ function SleepBanner(props: { id: string }) {
     const detail = !typed ? "" : slept.enter ? tf("· 就绪后发送：{text}", { text: typed }) : tf("· 就绪后交给程序：{text}", { text: typed });
     return (
       <div class="sbn">
-        <Icon name="loaderCircle" />
+        <i class="spin" />
         <span class="sbt">{t("正在恢复…")}</span>
         <span class="sbd">{detail}</span>
       </div>
@@ -1163,10 +1167,10 @@ function SleepBanner(props: { id: string }) {
           <Icon name="triangleAlert" class="warn" />
           <span class="sbt">{t("恢复失败")}</span>
           <span class="sbd">{tf("· {why}", { why: first(slept.failed) })}</span>
-          <button class="btn bgh bsm" onClick={() => setOpen(!open)}>
+          <button class="btn ghost sm" onClick={() => setOpen(!open)}>
             {open ? t("收起") : t("查看输出")}
           </button>
-          <button class="btn pri bsm" onClick={wake}>
+          <button class="btn pri sm" onClick={wake}>
             {t("重试")}
           </button>
         </div>
@@ -1186,7 +1190,7 @@ function SleepBanner(props: { id: string }) {
       <Icon name="moon" />
       <span class="sbt">{t("已休眠")}</span>
       <span class="sbd">{slept.at ? detail : ""}</span>
-      <button class="btn pri bsm" title={t("恢复会话")} onClick={wake}>
+      <button class="btn pri sm" title={t("恢复会话")} onClick={wake}>
         {t("继续")}
       </button>
     </div>

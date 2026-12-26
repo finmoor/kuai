@@ -210,7 +210,7 @@ export function DiagnoseDialog(props: {
         <small>{t("密码、口令和令牌不会复制。")}</small>
       </div>
       <div>
-        <button class="btn xs cgh" onClick={() => setPreview(!preview)}>
+        <button class="btn xs ghost" onClick={() => setPreview(!preview)}>
           <Icon name={preview ? "down" : "right"} />
           {preview ? t("返回检查结果") : t("预览复制内容")}
         </button>

@@ -174,27 +174,17 @@ function byPlaceholder(by: SearchBy): string {
   }[by];
 }
 
-/** 名字落在第几个颜色上（同电脑版 chip::name_slot，FNV-1a）。 */
-function nameSlot(name: string, slots: number): number {
-  let hash = 0x811c9dc5;
-  for (const byte of new TextEncoder().encode(name.trim().toLowerCase())) {
-    hash ^= byte;
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash % slots;
-}
-
-/** 头像（同电脑版 ui::avatar）：蓝、绿、紫、青、黄、红里按名字挑一个，里面是名字的首字。 */
+/** 头像：名字的首字。 */
 export function Who(props: { name: string; big?: boolean }) {
   const first = Array.from(props.name.trim()).find((char) => /[\p{L}\p{N}]/u.test(char));
-  return <span class={`who c${nameSlot(props.name, 6)} ${props.big ? "big" : ""}`}>{first ? first.toUpperCase() : "?"}</span>;
+  return <span class={`who ${props.big ? "big" : ""}`}>{first ? first.toUpperCase() : "?"}</span>;
 }
 
 function Graph(props: { row: LogRow; width: number }) {
   const { graph } = props.row;
   const x = (lane: number) => 14 + lane * LANE;
   const mid = ROW / 2;
-  const paths = (graph.segs ?? []).map(([kind, from, to, color], index) => {
+  const paths = (graph.segs ?? []).map(([kind, from, to], index) => {
     const [a, b] = [x(from), x(to)];
     const d =
       kind === 0
@@ -208,17 +198,20 @@ function Graph(props: { row: LogRow; width: number }) {
           : a === b
             ? `M${a} ${mid}V${ROW}`
             : `M${a} ${mid}C${a} ${mid * 1.7} ${b} ${mid * 1.3} ${b} ${ROW}`;
-    return <path key={index} d={d} class={`g${color % 8}`} />;
+    // 最左那条线深一点
+    const main = kind === 0 ? from === 0 && to === 0 : graph.lane === 0 && (kind === 1 ? from : to) === 0;
+    return <path key={index} d={d} class={main ? "me" : ""} />;
   });
   const cx = x(graph.lane);
+  const me = graph.lane === 0 ? "me" : "";
   const hollow = props.row.refs?.some((label) => label.kind === "current" || label.kind === "head");
   return (
     <svg class="g" style={{ width: `${props.width}px`, height: `${ROW}px` }} viewBox={`0 0 ${props.width} ${ROW}`}>
       {paths}
       {props.row.stash ? (
-        <rect x={cx - 4} y={mid - 4} width="8" height="8" rx="2" class={`n g${graph.color % 8}`} />
+        <rect x={cx - 4} y={mid - 4} width="8" height="8" rx="2" class={`n ${me}`} />
       ) : (
-        <circle cx={cx} cy={mid} r={hollow ? 4.5 : 4} class={`n g${graph.color % 8} ${hollow ? "hollow" : ""}`} />
+        <circle cx={cx} cy={mid} r={hollow ? 4.5 : 4} class={`n ${me} ${hollow ? "hollow" : ""}`} />
       )}
       {graph.clipped && (
         <text x={props.width - 12} y={mid + 3} class="clip">

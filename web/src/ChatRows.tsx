@@ -1,32 +1,19 @@
-// 对话里的一行行：话、过程、回答、改动、出错。排成什么样由核心定（ChatRow），这里只管画。
+// 对话里的一行行（同电脑版 fr-chat 的 render.rs）：话、过程、回答、改动、出错。排成什么样由核心定（ChatRow），这里只管画。
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
 import { fetchImage } from "./attach";
 import { Icon } from "./icons";
-import { t, tf } from "./i18n";
+import { t, tf, tk } from "./i18n";
 import { markdown } from "./md";
 import { generation } from "./state";
 import { clock, copyText, menu, type MenuEntry } from "./ui";
 
-const STEP_ICON: Record<StepIcon, string> = {
-  file_text: "file",
-  search: "search",
-  folder_search: "folderSearch",
-  globe: "globe",
-  wrench: "wrench",
-  file_plus: "filePlus",
-  file_minus: "fileMinus",
-  arrow_right_left: "swap",
-  pencil: "pen",
-  terminal: "prompt",
-  list_todo: "list",
-  brain: "brain",
-  bot: "bot",
-  plug: "plug",
-  shield_alert: "shield",
-  circle: "circle",
-};
+/** 一轮改了很多文件时先列几个 */
+const CHANGES_FIRST = 8;
+
+/** 改文件的一行开头写什么：看核心给的图标。 */
+const EDIT_VERB: Partial<Record<StepIcon, string>> = { file_plus: tk("新建"), file_minus: tk("删除"), arrow_right_left: tk("移动") };
 
 /** 对一行能做的事。 */
 export interface RowActions {
@@ -46,20 +33,32 @@ export function Markdown(props: { text: string; class?: string; item?: string })
   return <div class={`md ${props.class ?? ""}`} data-item={props.item} dangerouslySetInnerHTML={{ __html: markdown(props.text) }} />;
 }
 
-function Counts(props: { added: number; removed: number }) {
+export function Counts(props: { added: number; removed: number }) {
+  if (props.added === 0 && props.removed === 0) return null;
   return (
-    <>
+    <span class="pmn">
       {props.added > 0 && <span class="plus">+{props.added}</span>}
       {props.removed > 0 && <span class="minus">−{props.removed}</span>}
-    </>
+    </span>
   );
 }
 
+/** 一条路径（同电脑版 `path_text`）：目录淡、放不下时省略，文件名一直看得全。 */
+export function PathText(props: { path: string }) {
+  const at = Math.max(props.path.lastIndexOf("/"), props.path.lastIndexOf("\\")) + 1;
+  return (
+    <span class="ptx" title={props.path}>
+      {at > 0 && <span class="d">{props.path.slice(0, at)}</span>}
+      <span class="f">{props.path.slice(at)}</span>
+    </span>
+  );
+}
+
+/** 一步的那一行（同电脑版 `draw_line`）：做什么、对着什么、加减几行，没有图标；能点开的最后一个箭头。 */
 function Line(props: { line: LineView; open?: boolean; onClick?: () => void }) {
   const { line } = props;
   const body = (
     <>
-      {line.busy ? <i class="spin sm" /> : <Icon name={STEP_ICON[line.icon]} />}
       {line.verb && <span class="vb">{line.verb}</span>}
       <span class={`tg ${line.mono ? "mono" : ""} ${line.path ? "path" : ""}`} title={line.target}>
         {line.path ? <bdi>{line.target}</bdi> : line.target}
@@ -109,33 +108,33 @@ export function Diff(props: { lines: DiffLine[]; more: number }) {
   );
 }
 
-/** 一个文件：一行，点开是对比。 */
-export function FileRow(props: { file: FileView; id: string; actions: Pick<RowActions, "open" | "toggle"> }) {
+/** 几个文件合成一步时里面的一个：一行，点开是对比。 */
+function FileRow(props: { file: FileView; id: string; actions: RowActions }) {
   const { file, id, actions } = props;
   const open = actions.open.has(id);
   const can = file.lines.length > 0;
   return (
     <>
-      <button class="fr" disabled={!can} aria-expanded={open} onClick={() => actions.toggle(id)}>
-        <Icon name={can ? (open ? "down" : "right") : "circle"} class="cv" />
-        <Icon name={STEP_ICON[file.icon]} />
-        <span class="p mono" title={file.path}>
-          {file.path}
-        </span>
-        <span class="sp" />
-        <Counts added={file.added} removed={file.removed} />
-      </button>
-      {open && can && <Diff lines={file.lines} more={file.more} />}
+      <Line
+        line={{ icon: file.icon, busy: false, waiting: false, verb: t(EDIT_VERB[file.icon] ?? tk("修改")), target: file.path, mono: true, path: true, added: file.added, removed: file.removed, note: "", chip: null }}
+        open={open}
+        onClick={can ? () => actions.toggle(id) : undefined}
+      />
+      {open && can && (
+        <div class="sheet">
+          <Diff lines={file.lines} more={file.more} />
+        </div>
+      )}
     </>
   );
 }
 
-function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) {
+function Detail(props: { detail: StepDetail; id: string; actions: RowActions; quiet?: boolean }) {
   const { detail } = props;
   switch (detail.kind) {
     case "output":
       return (
-        <div class="dt box">
+        <div class="sheet">
           {detail.command && <pre class="cmd">{detail.command}</pre>}
           {detail.output && (
             <pre class="out">
@@ -153,17 +152,22 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
           )}
         </div>
       );
-    case "text":
-      return <div class="dt think">{detail.text}</div>;
     case "markdown":
       return (
-        <div class="dt">
+        <div class={`sdt ${props.quiet ? "think" : ""}`}>
           <Markdown text={detail.md} class="sm" />
         </div>
       );
     case "diff":
+      if (detail.files.length === 1) {
+        return (
+          <div class="sheet">
+            <Diff lines={detail.files[0].lines} more={detail.files[0].more} />
+          </div>
+        );
+      }
       return (
-        <div class="dt box files">
+        <div class="sdt sub">
           {detail.files.map((file, index) => (
             <FileRow key={file.path} file={file} id={`${props.id}#${index}`} actions={props.actions} />
           ))}
@@ -171,7 +175,7 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
       );
     case "agent":
       return (
-        <div class="dt sub">
+        <div class="sdt sub">
           {detail.note && <div class="nt">{detail.note}</div>}
           {detail.lines.map((line, index) => (
             <Line key={index} line={line} />
@@ -181,7 +185,7 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
       );
     case "lines":
       return (
-        <div class="dt">
+        <div class="sdt sub reads">
           {detail.lines.map((line, index) => (
             <Line key={index} line={line} />
           ))}
@@ -189,11 +193,11 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
       );
     case "todos":
       return (
-        <div class="dt todos">
+        <div class="sheet todos">
           {detail.todos.map((todo, index) => (
             <div key={index} class={`todo ${todo.state}`}>
-              <i>{todo.state === "done" && <Icon name="check" />}</i>
-              {todo.text}
+              <i>{todo.state === "done" ? <Icon name="check" /> : todo.state === "active" ? <span class="spin" /> : null}</i>
+              <span>{todo.text}</span>
             </div>
           ))}
         </div>
@@ -205,23 +209,142 @@ function Step(props: { step: StepView; actions: RowActions }) {
   const { step, actions } = props;
   switch (step.kind) {
     case "say":
-      return <Markdown text={step.md} class="say" item={step.key} />;
+      return <Markdown text={step.md} item={step.key} />;
     case "note":
-      return <div class={`note ${step.error ? "err" : step.warn ? "warn" : ""}`}>{step.text}</div>;
+      return <Note text={step.text} warn={step.warn} error={step.error} />;
     case "line": {
       const open = actions.open.has(step.key);
       return (
         <>
           <Line line={step.line} open={open} onClick={step.detail ? () => actions.toggle(step.key) : undefined} />
-          {open && step.detail && <Detail detail={step.detail} id={step.key} actions={actions} />}
+          {open && step.detail && <Detail detail={step.detail} id={step.key} actions={actions} quiet={step.line.icon === "brain"} />}
         </>
       );
     }
   }
 }
 
-/** 话里附的一张图：取来以后显示缩略图，点开看大图。 */
-function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
+/** 点开的过程：和外面的行一样靠左；中间说的话上面空开。`first`：头一行上面空多少。 */
+function Steps(props: { steps: StepView[]; first: number; actions: RowActions }) {
+  return (
+    <>
+      {props.steps.map((step, at) => (
+        <div key={step.key} style={{ paddingTop: `${at === 0 && props.first > 0 ? props.first : step.kind === "line" ? 0 : 8}px` }}>
+          <Step step={step} actions={props.actions} />
+        </div>
+      ))}
+    </>
+  );
+}
+
+/** 提示（换了模型、压缩了对话）；出错的是红色三角加一句，`title` 是原因、原话在下面。 */
+function Note(props: { text: string; title?: string; warn?: boolean; error?: boolean }) {
+  if (props.error) {
+    return (
+      <div class="nrow err">
+        <Icon name="triangleAlert" />
+        <div class="nb">
+          <div>{props.title || props.text}</div>
+          {props.title && <div class="nd">{props.text}</div>}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div class={`nrow ${props.warn ? "warn" : ""}`}>
+      {props.warn && <Icon name="triangleAlert" />}
+      <span class="nb">{props.text}</span>
+    </div>
+  );
+}
+
+/** 对话里能排成一行的：核心给的各种行，加上「显示更早的对话」、列里的提示、进行中的那一行。 */
+export type RowKind = ChatRow["kind"] | "older" | "banner" | "working";
+
+/** 一行上面空多少（同电脑版 `top_space`）：一轮和一轮之间宽，一轮里面的过程紧。`before` 是上一行；`said`：
+ *  这一步是一段话。 */
+export function topSpace(kind: RowKind, before: RowKind | undefined, said = false): number {
+  const space: Record<RowKind, number> = {
+    older: 14,
+    banner: 14,
+    user: before === undefined || before === "older" ? 6 : 20,
+    notice: 18,
+    step: said ? 8 : 0,
+    run: 0,
+    answer: before === "fold" ? 12 : 8,
+    plan: before === "fold" ? 12 : 8,
+    error: before === "fold" ? 12 : 8,
+    limit: before === "fold" ? 12 : 8,
+    fold: 18,
+    copy: 2,
+    shots: before === "fold" ? 12 : 6,
+    changes: 8,
+    queued: 16,
+    pending: 16,
+    working: 10,
+  };
+  // 紧挨着用户的话、图的隔开一点
+  if (before === "user") return Math.max(space[kind], 18);
+  if (before === "shots") return Math.max(space[kind], 12);
+  return space[kind];
+}
+
+/** 离看得见的地方这么近（像素）就取 */
+const NEAR = 300;
+
+/** 过程里的几张图（同电脑版 strip.rs）：全部排在一行里，左右滑着看，默认停在最右（最新的）。倒着排，位置从右边算起：
+ *  左边的图陆续取回来、宽度变了，看着的不动。 */
+function Shots(props: { of: object; images: ImageRef[]; onZoom: (at: number) => void }) {
+  const { images } = props;
+  const strip = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ left: false, right: false });
+  /** 哪一边还有图。最右是 0，往左是负的 */
+  const check = () => {
+    const el = strip.current;
+    if (!el) return;
+    const [left, right] = [el.scrollWidth - el.clientWidth + el.scrollLeft > 1, el.scrollLeft < -1];
+    setMore((now) => (now.left === left && now.right === right ? now : { left, right }));
+  };
+  useEffect(() => {
+    const watch = new ResizeObserver(check);
+    watch.observe(strip.current!);
+    return () => watch.disconnect();
+  }, []);
+  useEffect(check, [images.length]);
+  const slide = (side: 1 | -1) => strip.current?.scrollBy({ left: side * strip.current.clientWidth * 0.8, behavior: "smooth" });
+  return (
+    <div class="shots">
+      <div class="strip" ref={strip} onScroll={check} onLoadCapture={check}>
+        {images.map((image, at) => <Picture key={image.id} lazy of={props.of} image={image} onZoom={() => props.onZoom(at)} />).reverse()}
+      </div>
+      {more.left && (
+        <button class="back" title={t("更早的图")} onClick={() => slide(-1)}>
+          <Icon name="left" />
+        </button>
+      )}
+      {more.right && (
+        <button class="fore" title={t("更新的图")} onClick={() => slide(1)}>
+          <Icon name="right" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 话里附的一张图：取来以后显示缩略图，点开看大图。`lazy`：在能滑的一行里，滑到附近才取。 */
+function Picture(props: { of: object; image: ImageRef; lazy?: boolean; onZoom: () => void }) {
+  const blank = useRef<HTMLSpanElement>(null);
+  const [near, setNear] = useState(!props.lazy);
+  useEffect(() => {
+    const el = blank.current;
+    if (near || !el) return;
+    const watch = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && setNear(true), {
+      root: el.closest(".strip"),
+      rootMargin: `0px ${NEAR}px`,
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [near]);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState("");
@@ -237,7 +360,7 @@ function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
   );
   useEffect(() => {
     // 重连以后：没读到的再读，读到了的不动
-    if (made.current) return;
+    if (made.current || !near) return;
     let gone = false;
     setFailed(false);
     void fetchImage(props.of, props.image.id)
@@ -250,9 +373,13 @@ function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
     return () => {
       gone = true;
     };
-  }, [which, generation.value]);
+  }, [which, near, generation.value]);
   if (!url || failed) {
-    return <span class="pic ld">{failed ? t("图片无法显示") : <i class="spin sm" />}</span>;
+    return (
+      <span class="pic ld" ref={blank}>
+        {failed ? t("图片无法显示") : near && <i class="spin" />}
+      </span>
+    );
   }
   return (
     <button class="pic" title={size} onClick={props.onZoom}>
@@ -292,143 +419,94 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       const can = row.steps.length > 0;
       return (
         <>
-          <button
-            class={`fold ${row.failed ? "bad" : ""}`}
-            disabled={!can}
-            aria-expanded={open}
-            onClick={() => actions.toggle(row.key)}
-          >
+          <button class={`fold ${row.failed ? "bad" : ""}`} disabled={!can} aria-expanded={open} onClick={() => actions.toggle(row.key)}>
             {row.label}
-            {can && <Icon name={open ? "down" : "right"} />}
+            {can && <small>{tf("{n} 步", { n: row.steps.length })}</small>}
+            {can && <Icon name={open ? "down" : "right"} class="cv" />}
           </button>
-          {open && (
-            <div class="steps">
-              {row.steps.map((step) => (
-                <Step key={step.key} step={step} actions={actions} />
-              ))}
-            </div>
-          )}
+          {open && <Steps steps={row.steps} first={4} actions={actions} />}
         </>
       );
     }
     case "step":
-      return (
-        <div class="steps live">
-          <Step step={row.step} actions={actions} />
-        </div>
-      );
+      return <Step step={row.step} actions={actions} />;
     case "run": {
       const open = actions.open.has(row.key);
       return (
-        <div class="steps live">
+        <>
           <Line line={row.line} open={open} onClick={() => actions.toggle(row.key)} />
-          {open && (
-            <div class="steps in">
-              {row.steps.map((step) => (
-                <Step key={step.key} step={step} actions={actions} />
-              ))}
-            </div>
-          )}
-        </div>
+          {open && <Steps steps={row.steps} first={0} actions={actions} />}
+        </>
       );
     }
     case "shots":
-      return (
-        <div class={`pics shots ${row.images.length === 1 ? "one" : ""}`}>
-          {row.hidden > 0 && (
-            <button class="pic more" onClick={() => actions.zoom(row.images, row.hidden - 1)}>
-              +{row.hidden}
-            </button>
-          )}
-          {row.images.slice(row.hidden).map((image, at) => (
-            <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, row.hidden + at)} />
-          ))}
+      return row.images.length === 1 ? (
+        <div class="pics one">
+          <Picture of={actions.of} image={row.images[0]} onZoom={() => actions.zoom(row.images, 0)} />
         </div>
+      ) : (
+        <Shots of={actions.of} images={row.images} onZoom={(at) => actions.zoom(row.images, at)} />
       );
     case "answer":
-      return <Markdown text={row.md} class="a" item={row.key} />;
+      return <Markdown text={row.md} item={row.key} />;
     case "plan": {
       const shut = actions.open.has(`${row.key}:shut`);
       return (
         <div class="plan" data-item={row.key}>
-          <div class="phd">
-            <Line
-              line={{ icon: "list_todo", busy: false, waiting: false, verb: t("计划"), target: "", mono: false, path: false, added: 0, removed: 0, note: "", chip: null }}
-              open={!shut}
-              onClick={() => actions.toggle(`${row.key}:shut`)}
-            />
-          </div>
-          {!shut && row.md.trim() && <Markdown text={row.md} class="pb" />}
+          <Line
+            line={{ icon: "list_todo", busy: false, waiting: false, verb: t("计划"), target: "", mono: false, path: false, added: 0, removed: 0, note: "", chip: null }}
+            open={!shut}
+            onClick={() => actions.toggle(`${row.key}:shut`)}
+          />
+          {!shut && row.md.trim() && <Markdown text={row.md} />}
         </div>
       );
     }
     case "copy":
       return <CopyButton text={row.text} more={actions.more && (() => actions.more!(row.item))} />;
     case "changes": {
-      const added = row.files.reduce((sum, file) => sum + file.added, 0);
-      const removed = row.files.reduce((sum, file) => sum + file.removed, 0);
-      const open = actions.open.has(row.key);
-      const single = row.files.length === 1;
+      const { files } = row;
+      const all = files.length <= CHANGES_FIRST + 1 || actions.open.has(row.key);
+      const shown = all ? files : files.slice(0, CHANGES_FIRST);
       return (
         <div class="chg">
-          <button class="chh" aria-expanded={open} onClick={() => actions.toggle(row.key)}>
-            <span>{tf("{n} 个文件", { n: row.files.length })}</span>
-            <Counts added={added} removed={removed} />
-            <span class="sp" />
-            <span class="chv">
-              <Icon name="fileDiff" />
-              {open ? t("收起改动") : t("查看改动")}
-            </span>
-          </button>
-          {open &&
-            row.files.map((file, index) => {
-              const id = `${row.key}#${index}`;
-              const shown = single || actions.open.has(id);
-              return (
-                <Fragment key={file.path}>
-                  <button class={`chf ${single ? "one" : ""}`} disabled={single} onClick={() => actions.toggle(id)}>
-                    <Icon name={STEP_ICON[file.icon]} />
-                    <span class="p mono" title={file.path}>
-                      <bdi>{file.path}</bdi>
-                    </span>
-                    <Counts added={file.added} removed={file.removed} />
-                    {!single && <Icon name={shown ? "down" : "right"} class="cv" />}
-                  </button>
-                  {shown && file.lines.length > 0 && (
-                    <div class="chd">
-                      <Diff lines={file.lines} more={file.more} />
-                    </div>
-                  )}
-                </Fragment>
-              );
-            })}
+          <div class="chh">
+            <Icon name="fileDiff" />
+            <b>{tf("{n} 个文件", { n: files.length })}</b>
+            <Counts added={files.reduce((sum, file) => sum + file.added, 0)} removed={files.reduce((sum, file) => sum + file.removed, 0)} />
+          </div>
+          {shown.map((file, index) => {
+            const id = `${row.key}#${index}`;
+            const open = actions.open.has(id);
+            return (
+              <Fragment key={file.path}>
+                <button class="chf" aria-expanded={open} onClick={() => actions.toggle(id)}>
+                  <Icon name={open ? "down" : "right"} class="cv" />
+                  <PathText path={file.path} />
+                  <Counts added={file.added} removed={file.removed} />
+                </button>
+                {open && file.lines.length > 0 && (
+                  <div class="sheet">
+                    <Diff lines={file.lines} more={file.more} />
+                  </div>
+                )}
+              </Fragment>
+            );
+          })}
+          {!all && (
+            <button class="lnk chr" onClick={() => actions.toggle(row.key)}>
+              {tf("其余 {n} 个文件", { n: files.length - shown.length })}
+            </button>
+          )}
         </div>
       );
     }
     case "notice":
-      return (
-        <div class={`nrow ${row.warn ? "warn" : ""}`}>
-          {row.warn && <Icon name="triangleAlert" />}
-          <span class="nt2">{row.text}</span>
-        </div>
-      );
+      return <Note text={row.text} warn={row.warn} />;
     case "error":
-      return (
-        <div class="nrow err">
-          <Icon name="alert" />
-          <div class="nb">
-            {row.title ? <div>{row.title}</div> : <div>{row.text}</div>}
-            {row.title && <div class="nd">{row.text}</div>}
-          </div>
-        </div>
-      );
+      return <Note text={row.text} title={row.title} error />;
     case "limit":
-      return (
-        <div class="nrow lim">
-          <Icon name="clock" />
-          <span class="nt2">{row.resets != null ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) }) : row.head}</span>
-        </div>
-      );
+      return <Note text={row.resets != null ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) }) : row.head} error />;
     case "queued":
       return row.first ? (
         <div class="urow">

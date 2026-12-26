@@ -32,6 +32,7 @@ import { commandsAt, runCommand } from "./pluginCommands";
 import { PluginMark } from "./pluginMark";
 import { viewTabs } from "./pluginOpen";
 import { askAdd } from "./RepoAdd";
+import { otherGroups } from "./RepoTabs";
 import { can, connection, go, keyed, pluginUrl, route, toggleSide } from "./state";
 import { copyText, Dialog, type MenuEntry, reason } from "./ui";
 import "./palette.css";
@@ -136,6 +137,7 @@ function commands(): Cmd[] {
     { id: "page.tasks", name: t("定时任务"), group: page, run: () => go("/tasks") },
     { id: "app.hosts", name: t("管理此主机"), group: page, run: () => go("/manage") },
     { id: "view.side", name: t("收起或展开侧栏"), group: page, keys: hint("sidebar"), run: toggleSide },
+    ...otherGroups().map((one) => ({ id: `workspace.${one.pick}`, name: tf("切换到 {name}", { name: one.name }), group: t("工作区"), run: one.run })),
     { id: "app.open", name: t("打开仓库…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("open") },
     { id: "app.clone", name: t("克隆…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("clone") },
     { id: "app.new_project", name: t("新建项目…"), group: t("仓库"), off: connection() ? undefined : t("主机未连接"), run: () => addRepo("new") },

@@ -1,6 +1,6 @@
 // 对话会话：kuaid 推来的事件交给核心（WebAssembly）排成一行行，这里画出来；下面是输入框。
 // 几种来源：开着的会话（能说话）；归档的对话、定时任务一次运行的对话、外部对话（都只看）。
-import { Fragment } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   Activity,
@@ -11,7 +11,7 @@ import type {
   ChoiceView,
 } from "./chat-types";
 import { ChatFind } from "./ChatFind";
-import { Diff, Markdown, Row, type RowActions } from "./ChatRows";
+import { Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
 import { AttachStrip, dropDraft, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
 import { Chat } from "./core/fr_web";
 import { Icon } from "./icons";
@@ -19,15 +19,17 @@ import { ApiError } from "./conn";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
-import { ContextChip, ModeChip, ModelChip } from "./chatPick";
+import { AddButton, ContextChip, ModeChip, ModelChip, Trigger, typeMark } from "./chatPick";
 import { useKey } from "./keys";
 import { chatAttach, chatFinds } from "./sessionMenu";
 import { ahead, chatAppend, chatReturn, draftOf, joined, keepDraft, returnDraft } from "./chatDrafts";
 import { useLinkWeb } from "./links";
+import { usedTone } from "./marks";
+import { PickMark } from "./pick";
 import { commandItems, commandsAt, messageItems, runCommand, slashed } from "./pluginCommands";
 import { TokenMenuView, useTokenMenu } from "./tokenMenu";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
-import { resetLabel } from "./Shell";
+import { resetLabel } from "./Quota";
 import { swapProvider } from "./plugins";
 import { showTerminal } from "./termPrefs";
 import { call, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
@@ -280,8 +282,11 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   useKey("git.find", showFind);
   useEffect(() => {
     if (!id || !shown) return;
-    chatFinds.set(id, showFind);
-    return () => void chatFinds.delete(id);
+    chatFinds.value = { ...chatFinds.value, [id]: showFind };
+    return () => {
+      const { [id]: _, ...rest } = chatFinds.value;
+      chatFinds.value = rest;
+    };
   }, [id, shown]);
   const closeFind = () => {
     setFinding(null);
@@ -302,6 +307,17 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   };
 
   const ask = live ? (info.asks[0] ?? null) : null;
+  /** 列里的上一行：各行上面空多少照它算 */
+  let above: RowKind | undefined = info.older ? "older" : undefined;
+  const line = (key: string, kind: RowKind, said: boolean, body: ComponentChildren) => {
+    const top = topSpace(kind, above, said);
+    above = kind;
+    return (
+      <div key={key} style={{ paddingTop: `${top}px` }}>
+        {body}
+      </div>
+    );
+  };
   const empty = loaded && rows.length === 0 && !info.activity && !ask;
   // 盖在画面上的：读到了才画，读不出照旧露出画面
   if (source.kind === "transcript" && !shown) return null;
@@ -352,37 +368,19 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
       >
         <div class="cw">
           {info.older && (
-            <button class="older" disabled={info.loading_older} onClick={() => void older()}>
-              {info.loading_older ? <i class="spin sm" /> : <Icon name="up" />}
+            <button class="btn sm ghost older" disabled={info.loading_older} onClick={() => void older()}>
+              {info.loading_older ? <i class="spin" /> : <Icon name="chevUp" />}
               {t("显示更早的对话")}
             </button>
           )}
-          {rows.map((row) => (
-            <Row key={row.key} row={row} actions={actions} />
-          ))}
-          {live && loaded && info.activity && <ActivityLine session={id!} activity={info.activity} />}
+          {rows.map((row) => line(row.key, row.kind, row.kind === "step" && row.step.kind !== "line", <Row row={row} actions={actions} />))}
+          {live && loaded && info.activity && line("~working", "working", false, <ActivityLine session={id!} activity={info.activity} />)}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
-          {!loaded && !lost && (
-            <div class="cbn">
-              <i class="spin sm" />
-              {t("正在读取会话…")}
-            </div>
-          )}
-          {empty && (
-            <div class="cbn">
-              <Icon name="messageSquare" />
-              {t("暂无消息")}
-            </div>
-          )}
-          {lost && (
-            <div class="cbn">
-              <Icon name="alert" />
-              {lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost}
-            </div>
-          )}
+          {!loaded && !lost && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
+          {empty && line("~banner", "banner", false, <Banner icon="messageSquare" text={t("暂无消息")} />)}
+          {lost && line("~banner", "banner", false, <Banner icon="alert" text={lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost} />)}
         </div>
       </div>
-      {live && <UsageBanner info={info} session={id!} />}
       {live && (
         <Composer
           key={id!}
@@ -395,7 +393,6 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
           onZoom={setZoom}
           onDraftTaken={() => setDraft(null)}
           noted={noted.current?.ids.length ?? 0}
-          actions={actions}
           onSent={(text) => {
             sentNotes.current = noted.current;
             noted.current = null;
@@ -425,6 +422,26 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
 /** 额度用到这么多（%）时在输入框上方提示（同电脑版 `USAGE_WARN`） */
 const USAGE_WARN = 75;
 
+/** 列里的一行提示。 */
+function Banner(props: { icon?: string; text: string }) {
+  return (
+    <div class="cbn">
+      {props.icon ? <Icon name={props.icon} /> : <i class="spin" />}
+      <span>{props.text}</span>
+    </div>
+  );
+}
+
+/** 一条用了多少：到 75% 变警告色，用完变红。 */
+function UsedBar(props: { used: number }) {
+  const tone = usedTone(props.used);
+  return (
+    <span class={`ubbar ${tone === "wait" ? "warn" : tone}`}>
+      <i style={{ width: `${Math.min(props.used, 100)}%` }} />
+    </span>
+  );
+}
+
 /** 额度用了 75% 以上：输入框上方一条（同电脑版 `usage_banner`），「详情」看各个时段，用完了的带「转交」。 */
 function UsageBanner(props: { info: ChatInfo; session: string }) {
   const limits = props.info.limits ?? [];
@@ -432,30 +449,27 @@ function UsageBanner(props: { info: ChatInfo; session: string }) {
   if (!hot) return null;
   let text = tf("{window}额度已用 {n}%", { window: hot.label, n: hot.used });
   if (hot.resets) text += ` · ${resetLabel(hot.resets)}`;
-  const bar = (used: number, warn: boolean) => (
-    <span class="ubbar">
-      <i class={warn ? "warn" : ""} style={{ width: `${Math.min(used, 100)}%` }} />
-    </span>
-  );
   return (
     <div class="ubn">
-      {bar(hot.used, true)}
-      <span class="ubt">{text}</span>
+      <UsedBar used={hot.used} />
+      <span class="ubt" title={text}>
+        {text}
+      </span>
       {hot.used >= 100 && canHandOff() && (
-        <button class="btn bgh bsm ubh" onClick={(event) => menu(event.currentTarget, handoffItems(props.session), HANDOFF_SIZE)}>
+        <button class="btn xs ghost" onClick={(event) => menu(event.currentTarget, handoffItems(props.session), HANDOFF_SIZE)}>
           <Icon name="arrowLR" />
           {t("转交")}
-          <Icon name="down" class="hcar" />
+          <Icon name="down" />
         </button>
       )}
       <Popup
         up
-        align="left"
+        align="right"
         class="ubpop"
-        button={(_, toggle) => (
-          <button class="ubd" onClick={toggle}>
+        button={(open, toggle) => (
+          <Trigger open={open} onClick={toggle}>
             {t("详情")}
-          </button>
+          </Trigger>
         )}
       >
         {() => (
@@ -467,10 +481,8 @@ function UsageBanner(props: { info: ChatInfo; session: string }) {
                   <span>{one.label}</span>
                   <span>{one.used}%</span>
                 </div>
-                <span class="ubbar wide">
-                  <i class={one.used >= USAGE_WARN ? "warn" : "acc"} style={{ width: `${Math.min(one.used, 100)}%` }} />
-                </span>
-                {one.resets && <div class="ubw">{resetLabel(one.resets)}</div>}
+                <UsedBar used={one.used} />
+                {one.resets && <small>{resetLabel(one.resets)}</small>}
               </div>
             ))}
           </div>
@@ -493,22 +505,23 @@ const ACTIVITY_ICON: Record<string, string> = {
 function ActivityLine(props: { session: string; activity: Activity }) {
   const { session: id, activity } = props;
   const mark =
-    activity.kind === "busy" || activity.kind === "proxy" ? <i class="spin sm" /> : <Icon name={ACTIVITY_ICON[activity.kind] ?? "info"} />;
+    activity.kind === "busy" || activity.kind === "proxy" ? <i class="spin" /> : <Icon name={ACTIVITY_ICON[activity.kind] ?? "info"} />;
+  const tone = activity.kind === "fail" ? "err" : activity.kind === "busy" || activity.kind === "proxy" ? "" : "wait";
   if (activity.again || activity.terminal) {
     return (
-      <div class={`nrow start ${activity.kind === "fail" ? "err" : ""}`}>
+      <div class={`actv start ${tone}`}>
         {mark}
         <div class="nb">
           <div>{activity.text}</div>
           {activity.note && <div class="nd">{activity.note}</div>}
           <div class="nbtn">
             {activity.again && (
-              <button class="btn" onClick={() => void attempt(() => call("chat.restart", { id }))}>
+              <button class="btn sm" onClick={() => void attempt(() => call("chat.restart", { id }))}>
                 {activity.again}
               </button>
             )}
             {activity.terminal && (
-              <button class="btn" onClick={() => showTerminal(id)}>
+              <button class="btn sm" onClick={() => showTerminal(id)}>
                 {t("切换到终端")}
               </button>
             )}
@@ -518,157 +531,225 @@ function ActivityLine(props: { session: string; activity: Activity }) {
     );
   }
   return (
-    <div class={`actv ${activity.kind}`}>
+    <div class={`actv ${tone}`}>
       {mark}
-      <div class="actw">
-        <span>{activity.text}</span>
-        {activity.kind === "proxy" && (
-          <>
-            <button class="lk" onClick={() => go("/manage/daemon")}>
-              {t("代理设置…")}
-            </button>
-            <button
-              class="lk"
-              onClick={() =>
-                void call("session.cancel_launch", { id }).catch((err) => fail(tf("取消失败：{err}", { err: reason(err) })))
-              }
-            >
-              {t("取消")}
-            </button>
-          </>
-        )}
-        {activity.stop && (
-          <button class="lk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
-            {t("停止")}
+      <span class="acts" title={activity.text}>
+        {activity.text}
+      </span>
+      {activity.kind === "proxy" && (
+        <>
+          <button class="lnk" onClick={() => go("/manage/daemon")}>
+            {t("代理设置…")}
           </button>
-        )}
-      </div>
+          <button class="lnk" onClick={() => void call("session.cancel_launch", { id }).catch((err) => fail(tf("取消失败：{err}", { err: reason(err) })))}>
+            {t("取消")}
+          </button>
+        </>
+      )}
+      {activity.stop && (
+        <button class="lnk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
+          {t("停止")}
+        </button>
+      )}
     </div>
   );
 }
 
 // ---------- 要回答的事 ----------
 
-/** 输入卡顶上的确认、计划、提问（同电脑版 `render_ask`）：标题前一个 14 的图标，12.5 号半粗；下面一条线。 */
-function AskPanel(props: {
+/** 确认、计划、提问的卡片，在输入框上面（同电脑版 `render_ask`、`ask_buttons`）：标题前面一个琥珀色的点，按钮在
+ *  卡片里，「此会话中不再询问」这样的靠左。 */
+function AskCard(props: {
   ask: AskView;
+  /** 输入框里写着的：拒绝、跳过时一起发 */
+  text: string;
   picks: (string | null)[][];
-  onPick: (question: number, option: string | null, multi: boolean) => void;
-  /** 点了列出来的一项：就答它 */
-  onAnswer: (choice: ChoiceView) => void;
   answering: boolean;
-  actions: RowActions;
+  onPick: (question: number, option: string | null, multi: boolean) => void;
+  onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
+  onSubmit: () => void;
+  onTerminal: () => void;
 }) {
-  const { ask } = props;
+  const { ask, answering } = props;
   const kind = ask.kind;
-  const head = (icon: string, text: string, tone: string) => (
-    <div class={`akh ${tone}`}>
-      <Icon name={icon} />
-      {text}
+  const typed = props.text.trim();
+  const choose = (one: ChoiceView) => props.onAnswer(one, "", [], "");
+  const plain = (key: string, label: string, run: () => void) => (
+    <button key={key} class="btn sm" disabled={answering} onClick={run}>
+      {label}
+    </button>
+  );
+  const main = (label: string, run: () => void) => (
+    <button class="btn sm pri" disabled={answering} onClick={run}>
+      {answering && <i class="spin" />}
+      {label}
+    </button>
+  );
+  /** 标题；程序在等的前面一个琥珀色的点 */
+  const head = (text: string, waits = true, small = "") => (
+    <div class="akh">
+      {waits && <i />}
+      <b>{text}</b>
+      {small && <small>{small}</small>}
     </div>
   );
+  let body: ComponentChildren;
+  let left: ComponentChildren = null;
+  let right: ComponentChildren = null;
+  // 批准、计划：不止一种「不再询问」时其余的收进「⋯」
+  const approve = (one: { allow: ChoiceView | null; deny: ChoiceView | null; others: ChoiceView[] }, refuse: string) => {
+    const [first, ...more] = one.others;
+    left = first && (
+      <>
+        <button class="btn sm ghost akalso" title={first.label} disabled={answering} onClick={() => choose(first)}>
+          <span>{first.label}</span>
+        </button>
+        {more.length > 0 && (
+          <button
+            class="ib"
+            title={t("更多")}
+            disabled={answering}
+            onClick={(event) => menu(event.currentTarget, more.map((choice) => ({ text: choice.label, run: () => choose(choice) })), { min: 260 })}
+          >
+            <Icon name="more" />
+          </button>
+        )}
+      </>
+    );
+    right = (
+      <>
+        {one.deny && plain("deny", refuse, () => props.onAnswer(one.deny, typed, [], typed))}
+        {one.allow && main(one.allow.label, () => choose(one.allow!))}
+      </>
+    );
+  };
   switch (kind.kind) {
     case "approve":
-      return (
-        <div class="akp">
-          {kind.custom ? (
-            // 让人选一样的：标题就是程序写的那一句
-            head(kind.terminal ? "term" : "list", kind.title, ask.own ? "" : kind.terminal ? "warn" : "acc")
-          ) : (
-            <>
-              {head("shieldAlert", t("需要确认"), "warn")}
-              <div class="akt">{kind.title}</div>
-            </>
-          )}
+      body = (
+        <>
+          {head(kind.title, !kind.custom || !ask.own)}
           {(kind.what || kind.files.length > 0) && (
-            <div class="akw">
+            <div class="akw sheet">
               {kind.what && <pre class="cmd">{kind.what}</pre>}
-              {kind.files.length > 0 && (
-                <div class="akd">
-                  <Diff lines={kind.files.flatMap((file) => file.lines)} more={kind.files.reduce((sum, file) => sum + file.more, 0)} />
-                </div>
-              )}
+              {kind.files.length > 0 && <Diff lines={kind.files.flatMap((file) => file.lines)} more={kind.files.reduce((sum, file) => sum + file.more, 0)} />}
             </div>
           )}
           {kind.detail && <div class="akx">{kind.detail}</div>}
           {kind.options.length > 0 && kind.row && (
-            <>
-              <div class="aklv">
+            <div>
+              <div class="seg wide">
                 {kind.options.map((one) => (
-                  <button key={one.id} class={one.current ? "on" : ""} aria-pressed={one.current} disabled={props.answering} onClick={() => props.onAnswer(one)}>
-                    {one.label}
+                  <button key={one.id} class={one.current ? "on" : ""} aria-pressed={one.current} disabled={answering} onClick={() => choose(one)}>
+                    <span>{one.label}</span>
                   </button>
                 ))}
               </div>
-              <div class="akends">
+              <div class="pends">
                 <span>{t("更快")}</span>
                 <span>{t("更聪明")}</span>
               </div>
-            </>
+            </div>
           )}
           {kind.options.length > 0 && !kind.row && (
             <div class="akqs">
               {kind.options.map((one) => (
-                <button key={one.id} class="akopt pick" disabled={props.answering} onClick={() => props.onAnswer(one)}>
-                  <span>
-                    <b>{one.label}</b>
-                    {one.detail && <small>{one.detail}</small>}
-                  </span>
-                  {one.current && <em>{t("当前")}</em>}
-                </button>
+                <AskOption key={one.id} on={one.current} label={one.label} detail={one.detail} disabled={answering} onClick={() => choose(one)} />
               ))}
             </div>
           )}
-        </div>
+        </>
       );
+      if (!kind.custom) approve(kind, t("拒绝"));
+      else {
+        // 第一个是主按钮（靠右）；选项列在卡片里的，这里只有取消；只能在终端里操作的是关闭和「切换到终端」
+        right = (
+          <>
+            {[...kind.others, ...(kind.deny ? [kind.deny] : [])].map((one) => plain(one.id, one.label, () => choose(one)))}
+            {kind.allow && main(kind.allow.label, () => choose(kind.allow!))}
+            {kind.terminal && (
+              <button class="btn sm pri" onClick={props.onTerminal}>
+                {t("切换到终端")}
+              </button>
+            )}
+          </>
+        );
+      }
+      break;
     case "plan":
-      return (
-        <div class="akp">
-          {head("list", t("执行此计划？"), "acc")}
+      body = (
+        <>
+          {head(t("执行此计划？"))}
           <div class="akplan">
             <Markdown text={kind.md} />
           </div>
-        </div>
+        </>
       );
+      approve(kind, t("继续规划"));
+      break;
     case "question":
-      return (
-        <div class="akp">
-          {head("messageSquare", kind.title, "acc")}
-          <div class="akqs">
-            {kind.questions.map((question, q) => {
-              const picked = props.picks[q] ?? [];
-              const option = (key: string, on: boolean, label: string, detail: string, value: string | null) => (
-                <button
-                  key={key}
-                  class={`akopt ${on ? "on" : ""}`}
-                  role={question.multi ? "checkbox" : "radio"}
-                  aria-checked={on}
-                  onClick={() => props.onPick(q, value, question.multi)}
-                >
-                  <i class={question.multi ? "box" : "dot"} />
-                  <span>
-                    <b>{label}</b>
-                    {detail && <small>{detail}</small>}
-                  </span>
-                </button>
-              );
-              return (
-                <Fragment key={q}>
-                  {question.header && <div class={`akqh ${q > 0 ? "gap" : ""}`}>{question.header}</div>}
-                  <div class="akqt">{question.text}</div>
-                  {question.options.length > 0 && (
-                    <div class="akos">
-                      {question.options.map((one, o) => option(String(o), picked.includes(one.label), one.label, one.detail, one.label))}
-                      {question.other && option("other", picked.includes(null), t("其他"), t("用输入框中的文字回答"), null)}
-                    </div>
-                  )}
-                </Fragment>
-              );
-            })}
-          </div>
+      body = (
+        <div class="akqs">
+          {kind.questions.map((question, q) => {
+            const picked = props.picks[q] ?? [];
+            const small = [question.header, question.multi ? t("可多选") : ""].filter(Boolean).join(" · ");
+            return (
+              <div key={q} class="akq">
+                {head(question.text, q === 0, small)}
+                {question.options.map((one, o) => (
+                  <AskOption
+                    key={o}
+                    multi={question.multi}
+                    on={picked.includes(one.label)}
+                    label={one.label}
+                    detail={one.detail}
+                    onClick={() => props.onPick(q, one.label, question.multi)}
+                  />
+                ))}
+                {question.other && question.options.length > 0 && (
+                  <AskOption
+                    multi={question.multi}
+                    on={picked.includes(null)}
+                    label={t("其他")}
+                    detail={t("用输入框中的文字回答")}
+                    onClick={() => props.onPick(q, null, question.multi)}
+                  />
+                )}
+              </div>
+            );
+          })}
         </div>
       );
+      right = (
+        <>
+          {plain("skip", t("跳过"), () => props.onAnswer(null, typed, [], typed))}
+          {main(t("提交|回答"), props.onSubmit)}
+        </>
+      );
+      break;
   }
+  return (
+    <div class="akc">
+      {body}
+      <div class="akf">
+        {left}
+        <span class="sp" />
+        {right}
+      </div>
+    </div>
+  );
+}
+
+/** 卡片里的一个选项：圆圈（选一个）或方框（选几个），名字，下面是说明。 */
+function AskOption(props: { on: boolean; multi?: boolean; label: string; detail: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button class="akopt" role={props.multi ? "checkbox" : "radio"} aria-checked={props.on} disabled={props.disabled} onClick={props.onClick}>
+      <PickMark on={props.on} multi={props.multi} />
+      <span>
+        {props.label}
+        {props.detail && <small>{props.detail}</small>}
+      </span>
+    </button>
+  );
 }
 
 /** 自己写的答案拆成几份（同电脑版 `typed_answers`）：一题照原样，几题每行一个，行数对不上是 null。 */
@@ -703,7 +784,6 @@ function Composer(props: {
   onFailed: () => void;
   /** 填进来的批注有几条（「来自 N 条批注」） */
   noted: number;
-  actions: RowActions;
 }) {
   const { session, info, ask } = props;
   // 草稿按会话留着（同电脑版）：切走再回来还在
@@ -807,7 +887,11 @@ function Composer(props: {
   const menu = useTokenMenu({ text, caret, commands: info.commands, cwd: props.cwd, session, asking: ask != null });
   const take = (index: number) => {
     const next = menu.take(index);
-    if (!next) return;
+    if (next) put(next);
+  };
+  const mark = (sign: "@" | "$") => put(typeMark(text, area.current?.selectionStart ?? text.length, sign));
+  /** 换成新的一份字，光标到它说的位置 */
+  const put = (next: { text: string; caret: number }) => {
     setText(next.text);
     requestAnimationFrame(() => {
       area.current?.setSelectionRange(next.caret, next.caret);
@@ -924,7 +1008,7 @@ function Composer(props: {
     here.current = true;
     // 右下角的提示、插件的进度挡着输入框时，让到它上面
     const root = document.documentElement;
-    const box = dock.current!.querySelector(".comp")!;
+    const box = dock.current!;
     const fit = () => {
       const at = box.getBoundingClientRect();
       const under = at.right > window.innerWidth - 336;
@@ -932,7 +1016,7 @@ function Composer(props: {
     };
     const watch = new ResizeObserver(fit);
     watch.observe(box);
-    watch.observe(dock.current!.parentElement!);
+    watch.observe(box.parentElement!);
     return () => {
       here.current = false;
       watch.disconnect();
@@ -974,25 +1058,26 @@ function Composer(props: {
 
   const settings = JSON.parse(props.chat.settings()) as ChatSettings;
   const has = text.trim() !== "" || images.length > 0;
-  const stopping = info.busy && !has;
+  const stopping = info.busy && !has && !ask;
   const compact = info.commands.some((command) => command.name === "compact" && !command.skill);
   return (
     <div class="cdock" ref={dock}>
+      <UsageBanner info={info} session={session} />
       {uploading && (
-        <div class="cnote up">
-          <i class="spin sm" />
-          <span>{uploading.text}</span>
-          <button class="btn sm" onClick={uploading.stop}>
+        <div class="csay up">
+          <i class="spin" />
+          <span title={uploading.text}>{uploading.text}</span>
+          <button class="btn xs" onClick={uploading.stop}>
             {t("取消")}
           </button>
         </div>
       )}
       {notice && (
-        <div class="cnote">
+        <div class="csay">
           <Icon name="alert" />
           <span>{notice}</span>
           {swap && (
-            <button class="btn sm" onClick={() => swapProvider(info.program)}>
+            <button class="btn xs ghost" onClick={() => swapProvider(info.program)}>
               {t("更换提供方")}
             </button>
           )}
@@ -1000,6 +1085,19 @@ function Composer(props: {
             <Icon name="x" />
           </button>
         </div>
+      )}
+      {ask && (
+        <AskCard
+          key={ask.id}
+          ask={ask}
+          text={text}
+          picks={picked}
+          answering={answering}
+          onPick={pick}
+          onAnswer={(choice, message, answers, used) => void answer(choice, message, answers, used)}
+          onSubmit={submitAnswers}
+          onTerminal={() => showTerminal(session)}
+        />
       )}
       <div
         class="comp"
@@ -1011,62 +1109,61 @@ function Composer(props: {
         }}
       >
         {menu.menu && <TokenMenuView menu={menu.menu} onHover={menu.hover} onPick={take} />}
-        {ask && <AskPanel key={ask.id} ask={ask} picks={picked} onPick={pick} onAnswer={(one) => void answer(one, "", [], "")} answering={answering} actions={props.actions} />}
-        <AttachStrip
-          drafts={images}
-          onOpen={props.onZoom}
-          onRemove={(index) => {
-            dropDraft(images[index]);
-            setImages(images.filter((_, at) => at !== index));
-          }}
-        />
-        <textarea
-          ref={area}
-          rows={2}
-          value={text}
-          placeholder={hint}
-          onInput={(event) => {
-            setText(event.currentTarget.value);
-            setCaret(event.currentTarget.selectionStart ?? 0);
-          }}
-          onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-          onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-          onPaste={(event) => {
-            const pasted = Array.from(event.clipboardData?.files ?? []);
-            if (pasted.length > 0) {
-              event.preventDefault();
-              add(pasted);
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.isComposing) return;
-            if (menu.menu) {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        <div class="cbody">
+          <AttachStrip
+            drafts={images}
+            onOpen={props.onZoom}
+            onRemove={(index) => {
+              dropDraft(images[index]);
+              setImages(images.filter((_, at) => at !== index));
+            }}
+          />
+          <textarea
+            ref={area}
+            rows={2}
+            value={text}
+            placeholder={hint}
+            onInput={(event) => {
+              setText(event.currentTarget.value);
+              setCaret(event.currentTarget.selectionStart ?? 0);
+            }}
+            onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onClick={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+            onPaste={(event) => {
+              const pasted = Array.from(event.clipboardData?.files ?? []);
+              if (pasted.length > 0) {
                 event.preventDefault();
-                menu.step(event.key === "ArrowDown" ? 1 : -1);
-                return;
+                add(pasted);
               }
-              if ((event.key === "Enter" || event.key === "Tab") && menu.menu.items.length > 0) {
+            }}
+            onKeyDown={(event) => {
+              if (event.isComposing) return;
+              if (menu.menu) {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  menu.step(event.key === "ArrowDown" ? 1 : -1);
+                  return;
+                }
+                if ((event.key === "Enter" || event.key === "Tab") && menu.menu.items.length > 0) {
+                  event.preventDefault();
+                  take(menu.menu.selected);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  menu.close();
+                  return;
+                }
+              }
+              if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                take(menu.menu.selected);
-                return;
+                send();
               }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                menu.close();
-                return;
-              }
-            }
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              send();
-            }
-          }}
-        />
-        <div class="row">
-          <button class="cattach" title={t("添加图片或文件")} onClick={() => picker.current?.click()}>
-            <Icon name="clip" />
-          </button>
+            }}
+          />
+        </div>
+        <div class="cfoot">
+          <AddButton files={props.cwd !== ""} skills={info.commands.some((command) => command.skill)} onFiles={() => picker.current?.click()} onMark={mark} />
           <input
             ref={picker}
             type="file"
@@ -1077,6 +1174,9 @@ function Composer(props: {
               event.currentTarget.value = "";
             }}
           />
+          <ModelChip settings={settings} name={info.model} busy={live} off={ask !== null} onPick={change} />
+          <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={ask !== null} onPick={(id) => change({ mode: id })} />
+          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
           {props.noted > 0 && (
             <span class="noted" title={t("发送后删除这些批注")}>
               <Icon name="msgSquare" />
@@ -1084,108 +1184,19 @@ function Composer(props: {
             </span>
           )}
           <span class="sp" />
-          {ask ? (
-            <AskButtons ask={ask} answering={answering} text={text} onAnswer={answer} onSubmit={submitAnswers} onTerminal={() => showTerminal(props.session)} />
-          ) : (
-            <>
-          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
-          <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} onPick={(id) => change({ mode: id })} />
-          <ModelChip settings={settings} name={info.model} busy={live} onPick={change} />
           {stopping ? (
-            <button class="send stop" title={t("停止")} onClick={() => !early() && stop()}>
+            <button class="csend" title={t("停止")} onClick={() => !early() && stop()}>
               <i />
             </button>
           ) : (
-            <button
-              class="send"
-              title={denies ? t("拒绝并发送") : info.busy ? t("发送（Enter），加入这一轮") : t("发送（Enter）")}
-              disabled={!has}
-              onClick={send}
-            >
+            <button class="csend" title={info.busy && !ask ? t("发送（Enter），加入这一轮") : t("发送（Enter）")} disabled={!has} onClick={send}>
               <Icon name="up" />
             </button>
-          )}
-            </>
           )}
         </div>
       </div>
     </div>
   );
-}
-
-/** 确认、提问时输入框右下角的按钮（同电脑版 `ask_buttons`）。 */
-function AskButtons(props: {
-  ask: AskView;
-  answering: boolean;
-  text: string;
-  onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
-  onSubmit: () => void;
-  onTerminal: () => void;
-}) {
-  const { ask, answering } = props;
-  const kind = ask.kind;
-  const more = (items: ChoiceView[]) =>
-    items.length > 0 && (
-      <button
-        class="btn akb"
-        title={t("更多")}
-        disabled={answering}
-        onClick={(event) => menu(event.currentTarget, items.map((one) => ({ text: one.label, run: () => props.onAnswer(one, "", [], "") })), { end: true })}
-      >
-        <Icon name="more" />
-      </button>
-    );
-  const primary = (label: string, run: () => void) => (
-    <button class="btn pri akb" disabled={answering} onClick={run}>
-      {answering && <i class="spin sm" />}
-      {label}
-    </button>
-  );
-  switch (kind.kind) {
-    case "question":
-      return (
-        <>
-          <button class="btn akb" disabled={answering} onClick={() => props.onAnswer(null, props.text.trim(), [], props.text.trim())}>
-            {t("跳过")}
-          </button>
-          {primary(t("提交|回答"), props.onSubmit)}
-        </>
-      );
-    case "approve":
-    case "plan": {
-      const custom = kind.kind === "approve" && kind.custom;
-      if (custom) {
-        // 第一个是主按钮（靠右）；选项多的列在卡片里，这里只有取消。只能在终端里操作的是关闭和「切换到终端」
-        return (
-          <>
-            {[...kind.others, ...(kind.deny ? [kind.deny] : [])].map((one) => (
-              <button key={one.id} class="btn akb" disabled={answering} onClick={() => props.onAnswer(one, "", [], "")}>
-                {one.label}
-              </button>
-            ))}
-            {kind.allow && primary(kind.allow.label, () => props.onAnswer(kind.allow, "", [], ""))}
-            {kind.terminal && (
-              <button class="btn pri akb" onClick={props.onTerminal}>
-                {t("切换到终端")}
-              </button>
-            )}
-          </>
-        );
-      }
-      const typed = props.text.trim();
-      return (
-        <>
-          {more(kind.others)}
-          {kind.deny && (
-            <button class="btn akb" disabled={answering} onClick={() => props.onAnswer(kind.deny, typed, [], typed)}>
-              {kind.kind === "plan" ? t("继续规划") : t("拒绝")}
-            </button>
-          )}
-          {kind.allow && primary(kind.allow.label, () => props.onAnswer(kind.allow, "", [], ""))}
-        </>
-      );
-    }
-  }
 }
 
 /** 换个提供方可能就行的错误（同核心 `agent::swappable`）。 */
@@ -1198,19 +1209,17 @@ function Unseen(props: { info: ChatInfo; session: string }) {
   return (
     <div class="unseen">
       <div>
-        <Icon name="alert" />
+        <Icon name="triangleAlert" />
         <span>{t("无法识别程序的界面，请切换到终端操作。")}</span>
         {props.info.swap && (
-          <button class="btn sm ghost" onClick={() => swapProvider(props.info.program)}>
+          <button class="btn xs ghost" onClick={() => swapProvider(props.info.program)}>
             {t("更换提供方")}
           </button>
         )}
-        <button class="btn sm" onClick={() => showTerminal(props.session)}>
+        <button class="btn xs" onClick={() => showTerminal(props.session)}>
           {t("切换到终端")}
         </button>
       </div>
     </div>
   );
 }
-
-/** 输入框下面的模式（权限）：能切的有两种以上才有。 */

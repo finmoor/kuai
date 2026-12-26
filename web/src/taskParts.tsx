@@ -214,7 +214,7 @@ export function Chip(props: { text: string; on?: boolean; mono?: boolean; dashed
 export function Drop(props: { label: string; name?: string; disabled?: boolean; items: () => MenuEntry[]; size?: MenuSize }) {
   return (
     <button
-      class="btn bsm te-drop"
+      class="btn sm te-drop"
       disabled={props.disabled}
       title={props.label}
       aria-label={props.name && `${props.name} ${props.label}`}
@@ -272,7 +272,7 @@ export function Lacking(props: { kind: string; plugin: string; id: string; onLea
         {lack.text}
       </span>
       {lack.action && (
-        <button class="btn bsm" onClick={() => (lack.action === "install" ? props.onLeave(introUrl("store", name)) : pluginDialog("enable", name))}>
+        <button class="btn sm" onClick={() => (lack.action === "install" ? props.onLeave(introUrl("store", name)) : pluginDialog("enable", name))}>
           {lack.button}
         </button>
       )}

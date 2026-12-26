@@ -191,7 +191,7 @@ export function useTokenMenu(ask: TokenAsk) {
 }
 
 /** 菜单（同电脑版 `menu::render`）：在卡片上面（对话页）或下面（新建会话页），最高 320／260。 */
-export function TokenMenuView(props: { menu: TokenMenu; below?: boolean; onHover: (index: number) => void; onPick: (index: number) => void }) {
+export function TokenMenuView(props: { menu: TokenMenu; onHover: (index: number) => void; onPick: (index: number) => void }) {
   const { menu } = props;
   const box = useRef<HTMLDivElement>(null);
   // 上下键选到看不见的地方：滚过去
@@ -200,7 +200,7 @@ export function TokenMenuView(props: { menu: TokenMenu; below?: boolean; onHover
   }, [menu.selected]);
   let index = -1;
   return (
-    <div class={`tmenu ${props.below ? "below" : ""} ${menu.stale ? "stale" : ""}`} ref={box} onMouseDown={(event) => event.preventDefault()}>
+    <div class={`tmenu ${menu.stale ? "stale" : ""}`} ref={box} onMouseDown={(event) => event.preventDefault()}>
       {menu.items.length === 0 && (
         <>
           <div class="tmh">{t("文件")}</div>

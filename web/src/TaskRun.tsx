@@ -136,19 +136,19 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
           </button>
         )}
         {run.can_detach && (
-          <button class="btn bsm" disabled={!live} title={moves} onClick={() => void detach()}>
+          <button class="btn sm" disabled={!live} title={moves} onClick={() => void detach()}>
             <Icon name="ext" />
             {t("转为普通会话")}
           </button>
         )}
         {(run.cancel === "run" || run.cancel === "after") && (
-          <button class="btn bsm" disabled={!live} onClick={() => stopRun(run)}>
+          <button class="btn sm" disabled={!live} onClick={() => stopRun(run)}>
             <Icon name="x" />
             {run.cancel === "run" ? t("取消运行") : t("停止步骤")}
           </button>
         )}
         {open && (
-          <button class="btn bsm" disabled={!live} onClick={() => void end()}>
+          <button class="btn sm" disabled={!live} onClick={() => void end()}>
             <Icon name="stop" />
             {t("结束")}
           </button>
@@ -219,7 +219,7 @@ function Steps(props: { run: RunView; seen: boolean; look: number; slim: boolean
         {run.steps
           .filter((one) => one.url)
           .map((one) => (
-            <button class="btn bsm tkr-link" title={link(one)} onClick={() => web(one.url)}>
+            <button class="btn sm tkr-link" title={link(one)} onClick={() => web(one.url)}>
               <Icon name="ext" />
               <span>{link(one)}</span>
             </button>
@@ -421,22 +421,22 @@ function EndedBanner(props: { task: TaskView; run: RunView }) {
         {run.ended_note}
       </span>
       {(run.answer || run.talk_saved) && (
-        <button class="btn bgh bsm" onClick={() => exportChat(picks(run).id, task.name)}>
+        <button class="btn ghost sm" onClick={() => exportChat(picks(run).id, task.name)}>
           {t("导出…")}
         </button>
       )}
       {run.kept_tree && (
-        <button class="btn bgh bsm" onClick={() => go(gitUrl(run.kept_tree!))}>
+        <button class="btn ghost sm" onClick={() => go(gitUrl(run.kept_tree!))}>
           {t("打开工作树")}
         </button>
       )}
       {run.moved_chat ? (
-        <button class="btn pri bsm" onClick={() => go(`/s/${encodeURIComponent(run.moved_chat!)}`)}>
+        <button class="btn pri sm" onClick={() => go(`/s/${encodeURIComponent(run.moved_chat!)}`)}>
           {t("打开对话")}
         </button>
       ) : (
         run.can_continue && (
-          <button class="btn pri bsm" title={t("在此接续本次运行的对话")} disabled={busy} onClick={() => void resume()}>
+          <button class="btn pri sm" title={t("在此接续本次运行的对话")} disabled={busy} onClick={() => void resume()}>
             {busy && <i class="spin sm" />}
             {t("继续对话")}
           </button>

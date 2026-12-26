@@ -51,7 +51,7 @@ export function StepsPage(props: {
           )}
           <span class="sp" />
           <button
-            class="btn bsm"
+            class="btn sm"
             onClick={(event) =>
               menu(
                 event.currentTarget,
@@ -316,7 +316,7 @@ export function RulesPage(props: { draft: Draft; look: Look; set: (change: Parti
             )}
             <span class="sp" />
             <button
-              class="btn bsm"
+              class="btn sm"
               onClick={() => {
                 const first = look.asks[0];
                 added.current = true;
