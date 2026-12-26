@@ -70,6 +70,63 @@ pub fn stacked(main: f32) -> bool {
     main < STACK_BELOW
 }
 
+/// 占一页的页头：标题，后面一句小字，右边一排按钮（主按钮在最右）。
+pub fn page_head(
+    title: impl Into<SharedString>,
+    note: impl Into<SharedString>,
+    buttons: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let note: SharedString = note.into();
+    h_flex()
+        .flex_none()
+        .w_full()
+        .min_h(px(48.))
+        .py(px(6.))
+        .pl(px(24.))
+        .pr(px(14.))
+        .gap(px(14.))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_baseline()
+                .gap(px(10.))
+                .child(
+                    ui::clipped("page-title", title)
+                        .flex_shrink(1.)
+                        .text_size(ui::text_px(15.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .when(!note.is_empty(), |head| {
+                    head.child(
+                        ui::clipped("page-note", note)
+                            .flex_shrink(20.)
+                            .text_size(ui::text_px(12.5))
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                }),
+        )
+        .child(buttons)
+}
+
+/// 同上，标题前面有返回按钮的。
+pub fn back_head(
+    back: impl IntoElement,
+    title: impl Into<SharedString>,
+    note: impl Into<SharedString>,
+    buttons: impl IntoElement,
+    cx: &App,
+) -> Div {
+    h_flex().flex_none().w_full().pl(px(16.)).child(back).child(
+        page_head(title, note, buttons, cx)
+            .flex_1()
+            .min_w_0()
+            .pl(px(6.)),
+    )
+}
+
 /// 顶上的一行：左边一句话或分栏、过滤，右边按钮。
 pub fn top() -> Div {
     h_flex()
@@ -269,7 +326,7 @@ pub fn head(text: impl Into<SharedString>, count: Option<String>, look: Look) ->
 }
 
 /// 名称和值，一行一样。
-pub fn facts(rows: Vec<(&'static str, AnyElement)>, look: Look) -> Div {
+pub fn facts<L: IntoElement>(rows: Vec<(L, AnyElement)>, look: Look) -> Div {
     v_flex()
         .flex_none()
         .mt(px(18.))
@@ -289,6 +346,23 @@ pub fn facts(rows: Vec<(&'static str, AnyElement)>, look: Look) -> Div {
                 )
                 .child(div().flex_1().min_w_0().whitespace_normal().child(value))
         }))
+}
+
+/// 要留意的一条：淡底，前面一个图标，后面一句话和按钮由调用的地方接上。
+pub fn strip(icon: IconName, color: Hsla, cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .w_full()
+        .min_h(px(38.))
+        .pl(px(14.))
+        .pr(px(8.))
+        .py(px(6.))
+        .gap(px(10.))
+        .rounded(px(11.))
+        .bg(cx.theme().list_hover)
+        .text_size(ui::text_px(13.))
+        .line_height(px(20.))
+        .child(Icon::new(icon).size(px(16.)).flex_none().text_color(color))
 }
 
 /// 面里的一句话：正在读、没有、读不到。
@@ -361,22 +435,7 @@ pub fn form_page(
     v_flex()
         .size_full()
         .bg(cx.theme().background)
-        .child(
-            h_flex()
-                .flex_none()
-                .min_h(px(48.))
-                .py(px(6.))
-                .pl(px(24.))
-                .pr(px(14.))
-                .gap(px(14.))
-                .child(
-                    ui::clipped("form-page-title", title)
-                        .flex_1()
-                        .text_size(ui::text_px(15.))
-                        .font_weight(FontWeight::SEMIBOLD),
-                )
-                .child(buttons),
-        )
+        .child(page_head(title, "", buttons, cx))
         .child(
             div().id(id).flex_1().min_h_0().overflow_y_scroll().child(
                 h_flex()

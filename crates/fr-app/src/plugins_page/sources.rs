@@ -17,8 +17,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::store::{KEPT, message, tile};
+use super::store::{KEPT, message};
 use super::{PluginsPage, chip};
+use crate::plugin_view::parts::glyph;
 
 pub(super) struct Sources {
     page: WeakEntity<PluginsPage>,
@@ -183,7 +184,7 @@ impl Sources {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
         let icon = match row.removable {
             true => "folder-git-2",
             false => "package",
@@ -195,12 +196,11 @@ impl Sources {
             .aria_label(row.label.clone())
             .flex_none()
             .gap(px(12.))
-            .min_h(px(60.))
-            .py(px(9.))
-            .pl(px(14.))
+            .min_h(px(56.))
+            .py(px(8.))
+            .pl(px(16.))
             .pr(px(12.))
-            .when(at > 0, |line| line.border_t_1().border_color(border))
-            .child(tile(icon, 32., 16., 8., cx))
+            .child(glyph(icon).size(px(17.)).flex_none().text_color(muted))
             .child(
                 v_flex()
                     .flex_1()
@@ -212,8 +212,7 @@ impl Sources {
                             .gap(px(8.))
                             .child(
                                 ui::clipped(("source-name", at), row.label.clone())
-                                    .text_size(ui::text_px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD),
+                                    .text_size(ui::text_px(13.5)),
                             )
                             .when(!row.chip.is_empty(), |line| {
                                 line.child(chip(row.chip.clone(), "", cx))
@@ -287,12 +286,7 @@ impl Render for Sources {
         let page = page.read(cx);
         let (rows, live, reading) = (page.origins(cx), page.live(cx).is_some(), page.reading);
         let theme = cx.theme();
-        let (muted, danger, border, card) = (
-            theme.muted_foreground,
-            theme.danger,
-            theme.border,
-            theme.sidebar,
-        );
+        let (muted, danger, card) = (theme.muted_foreground, theme.danger, theme.list_hover);
         let empty = rows.is_empty().then(|| {
             let text = match live {
                 true => tr("正在读取…"),
@@ -315,9 +309,7 @@ impl Render for Sources {
             .child(
                 div()
                     .relative()
-                    .border_1()
-                    .border_color(border)
-                    .rounded(px(8.))
+                    .rounded(px(14.))
                     .bg(card)
                     .child(
                         v_flex()

@@ -1342,19 +1342,18 @@ impl Render for Diagnose {
 /// 各步一行：图标、名字、结果（下面灰字补充、ssh 的原话）。
 fn steps_box(steps: &[Step], cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, border, success, danger, fg, secondary) = (
+    let (muted, success, danger, fg, secondary) = (
         theme.muted_foreground,
-        theme.border,
         theme.success,
         theme.danger,
         theme.foreground,
         theme.secondary,
     );
     v_flex()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(border)
-        .children(steps.iter().enumerate().map(|(ix, step)| {
+        .rounded(px(12.))
+        .py(px(4.))
+        .bg(theme.list_hover)
+        .children(steps.iter().map(|step| {
             let icon: AnyElement = match step.state {
                 State::Wait => crate::marks::sticks(14.).into_any_element(),
                 State::Ok => ui::icon(IconName::CircleCheck)
@@ -1376,7 +1375,6 @@ fn steps_box(steps: &[Step], cx: &App) -> Div {
                 .gap_3()
                 .px_3()
                 .py(px(9.))
-                .when(ix > 0, |row| row.border_t_1().border_color(border))
                 .child(div().pt(px(2.)).flex_none().child(icon))
                 .child(
                     div()
@@ -1437,10 +1435,8 @@ fn report_box(text: String, cx: &App) -> AnyElement {
         .max_h(px(440.))
         .overflow_y_scroll()
         .p_2()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.secondary)
+        .rounded(px(10.))
+        .bg(theme.list_hover)
         .text_xs()
         .font_family(crate::fonts::mono())
         .whitespace_normal()

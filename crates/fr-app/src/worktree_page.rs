@@ -1,7 +1,7 @@
 //! 「管理此主机 → 仓库」里一个仓库的工作树：新建会话开新工作树时用的设置（位置、准备命令、拷贝的
 //! 文件、会话结束后怎么处理，存在主机上，见 `Store::worktrees`），和仓库现有的工作树。
 
-use fr_core::i18n::{tr, tr_key, trc};
+use fr_core::i18n::{tr, trc};
 use fr_core::protocol::CAP_WORKTREE;
 use fr_core::store::{AfterEnd, Op, WorktreeSetup};
 use fr_core::tf;
@@ -9,11 +9,11 @@ use fr_core::worktree::Row;
 use fr_term::term_board::TermBoard;
 use fr_ui::app_state::{AppState, HostConnected};
 use fr_ui::settings::RepoEntry;
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -206,112 +206,63 @@ impl WorktreePage {
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
         let typed = self.typed(cx);
         let stored = saved(self.app.read(cx), &self.entry);
         let changed = WorktreeSetup {
             after: stored.after,
             ..typed
         } != stored;
-        let row = |title: &'static str, hint: Option<&'static str>, control: AnyElement| {
-            h_flex()
-                .items_start()
-                .gap(px(16.))
-                .px(px(14.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(border)
-                .child(
-                    v_flex()
-                        .w(px(200.))
-                        .flex_none()
-                        .gap(px(2.))
-                        .pt(px(4.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(tr(title)),
-                        )
-                        .children(hint.map(|hint| {
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .whitespace_normal()
-                                .child(tr(hint))
-                        })),
-                )
-                .child(div().flex_1().min_w_0().child(control))
-        };
+        let field = |input: AnyElement| div().w(px(320.)).child(input);
         let after = segmented(stored.after, cx);
-        let save = Button::new("wt-save")
-            .secondary()
-            .small()
-            .label(tr("保存"))
+        let save = prefs::button("wt-save", tr("保存"))
             .disabled(!changed)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
         let save = match changed {
             true => save.primary(),
             false => save,
         };
+        let rows = [
+            prefs::line(
+                tr("新工作树的位置"),
+                None,
+                field(Input::new(&self.dir).small().into_any_element()),
+                cx,
+            ),
+            prefs::line(
+                tr("准备命令"),
+                Some(tr("创建工作树后运行").into()),
+                field(Input::new(&self.prep).small().into_any_element()),
+                cx,
+            ),
+            prefs::line(
+                tr("复制的文件"),
+                Some(tr("从原目录复制被忽略的文件，每行一个模式").into()),
+                field(Textarea::new(&self.copy).into_any_element()),
+                cx,
+            ),
+            prefs::line(tr("会话结束后"), None, after, cx),
+        ];
+        let rows = rows.map(|row| row.into_any_element());
         v_flex()
-            .border_1()
-            .border_color(border)
-            .rounded(px(10.))
-            .bg(panel)
-            .child(
-                row(
-                    tr_key("新工作树的位置"),
-                    None,
-                    Input::new(&self.dir).small().into_any_element(),
-                )
-                .border_t_0(),
-            )
-            .child(row(
-                tr_key("准备命令"),
-                Some(tr_key("创建工作树后运行")),
-                Input::new(&self.prep).small().into_any_element(),
-            ))
-            .child(row(
-                tr_key("复制的文件"),
-                Some(tr_key("从原目录复制被忽略的文件，每行一个模式")),
-                Textarea::new(&self.copy).into_any_element(),
-            ))
-            .child(row(tr_key("会话结束后"), None, after.into_any_element()))
-            .child(
-                h_flex()
-                    .justify_end()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .border_t_1()
-                    .border_color(border)
-                    .child(save),
-            )
+            .w_full()
+            .mb(px(20.))
+            .child(prefs::card(rows, cx))
+            .child(h_flex().mt(px(10.)).justify_end().child(save))
     }
 
     fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, panel, warning) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.sidebar,
-            theme.warning,
-        );
+        let look = lay::Look::of(cx);
         let rows = match &self.rows {
             None => return div().into_any_element(),
             // 读不到：写原因，给「重新读取」（别的窗口、命令行改了工作树也能点它重读）
             Some(Err(err)) => {
                 return h_flex()
                     .gap(px(10.))
-                    .text_sm()
-                    .text_color(muted)
+                    .text_size(ui::text_px(13.))
+                    .text_color(look.muted)
                     .child(err.clone())
                     .child(
-                        Button::new("wt-reload")
-                            .secondary()
-                            .small()
-                            .label(tr("重新读取"))
+                        prefs::button("wt-reload", tr("重新读取"))
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                     )
                     .into_any_element();
@@ -319,77 +270,28 @@ impl WorktreePage {
             Some(Ok(rows)) => rows,
         };
         let machine = self.machine();
-        let cells = |branch: AnyElement, dir: AnyElement, state: AnyElement, act: AnyElement| {
-            h_flex()
-                .gap(px(12.))
-                .px(px(14.))
-                .min_h(px(40.))
-                .border_t_1()
-                .border_color(border)
-                .child(div().w(px(220.)).flex_none().min_w_0().child(branch))
-                .child(div().flex_1().min_w_0().child(dir))
-                .child(div().w(px(150.)).flex_none().child(state))
-                .child(div().w(px(64.)).flex_none().flex().justify_end().child(act))
-        };
-        let head = |text: &'static str| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr(text))
-                .into_any_element()
-        };
-        let mut table = v_flex()
-            .border_1()
-            .border_color(border)
-            .rounded(px(10.))
-            .bg(panel)
-            .text_sm()
-            .child(
-                cells(
-                    head(tr_key("分支")),
-                    head(tr_key("目录")),
-                    head(tr_key("状态")),
-                    div().into_any_element(),
-                )
-                .border_t_0(),
-            );
+        let mut lines: Vec<AnyElement> = Vec::new();
         for (index, tree) in rows.iter().enumerate() {
             let sessions = match tree.main {
                 true => 0,
                 false => self.board.read(cx).sessions_in(&machine, &tree.path, ""),
             };
             let state = match (tree.main, tree.gone, sessions, tree.changed) {
-                (true, ..) => div().text_color(muted).child(tr("主工作树")),
-                (_, true, ..) => div().text_color(muted).child(tr("目录不存在")),
-                (_, _, n, _) if n > 0 => div().child(tf!("{n} 个会话", n = n.to_string())),
-                (_, _, _, n) if n > 0 => div()
-                    .text_color(warning)
-                    .child(tf!("{n} 个文件未提交", n = n.to_string())),
-                _ => div(),
+                (true, ..) => tr("主工作树").to_string(),
+                (_, true, ..) => tr("目录不存在").to_string(),
+                (_, _, n, _) if n > 0 => tf!("{n} 个会话", n = n.to_string()),
+                (_, _, _, n) if n > 0 => tf!("{n} 个文件未提交", n = n.to_string()),
+                _ => String::new(),
             };
             let name = match tree.branch.is_empty() {
                 true => tr("（分离的 HEAD）").to_string(),
                 false => tree.branch.clone(),
             };
-            let branch = h_flex()
-                .gap(px(6.))
-                .child(ui::icon(IconName::GitBranch).size(px(13.)).flex_none())
-                .child(div().min_w_0().truncate().child(name));
             // git 给的是正斜杠：仓库路径用反斜杠写的（Windows）也换成反斜杠
             let path = match self.entry.path.contains('\\') {
                 true => tree.path.replace('/', "\\"),
                 false => tree.path.clone(),
             };
-            let dir = div()
-                .id(("wt-dir", index))
-                .truncate()
-                .text_color(muted)
-                .font_family(fr_ui::fonts::mono())
-                .child(path.clone())
-                .tooltip({
-                    let path = path.clone();
-                    move |window, cx| ui::tip(path.clone(), window, cx)
-                });
             let open = (!tree.main && !tree.gone).then(|| {
                 // 同 repo/worktrees.rs 的 tree_dir：本机的按这边的写法，服务器上的照 git 给的
                 let entry = RepoEntry {
@@ -399,59 +301,38 @@ impl WorktreePage {
                         false => tree.path.clone(),
                     },
                 };
-                Button::new(("wt-open", index))
-                    .xsmall()
-                    .secondary()
-                    .label(tr("打开"))
+                prefs::button(("wt-open", index), tr("打开"))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(WorktreePageEvent::Open(entry.clone()))
                     }))
                     .into_any_element()
             });
-            table = table.child(cells(
-                branch.into_any_element(),
-                dir.into_any_element(),
-                state.into_any_element(),
-                open.unwrap_or_else(|| div().into_any_element()),
-            ));
+            let icon = ui::icon(IconName::GitBranch).size(px(16.)).flex_none();
+            lines.push(
+                prefs::list_row(("wt-row", index), cx)
+                    .child(icon.text_color(look.muted))
+                    .child(lay::words(("wt-dir", index), name, path, look))
+                    .child(lay::cell(look).child(state))
+                    .children(open)
+                    .into_any_element(),
+            );
         }
-        table.into_any_element()
+        prefs::list(lines, cx).into_any_element()
     }
 }
 
 /// 「会话结束后」三选一：保留、询问、无改动时删除。点了马上存。
 fn segmented(now: AfterEnd, cx: &mut Context<WorktreePage>) -> Div {
-    let theme = cx.theme();
-    let (secondary, background, muted) =
-        (theme.secondary, theme.background, theme.muted_foreground);
     let items = [
         (AfterEnd::Keep, trc("工作树", "保留")),
         (AfterEnd::Ask, tr("询问")),
         (AfterEnd::Clean, tr("无改动时删除")),
     ];
-    h_flex()
-        .p(px(2.))
-        .gap(px(2.))
-        .rounded(px(ui::RADIUS))
-        .bg(secondary)
-        .children(items.into_iter().map(|(value, label)| {
-            let on = value == now;
-            div()
-                .id(SharedString::from(format!("wt-after-{value:?}")))
-                .px(px(10.))
-                .h(px(24.))
-                .flex()
-                .items_center()
-                .rounded(px(4.))
-                .text_xs()
-                .cursor_pointer()
-                .when(on, |b| {
-                    b.bg(background).shadow_xs().font_weight(FontWeight::MEDIUM)
-                })
-                .when(!on, |b| b.text_color(muted))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_after(value, cx)))
-                .child(label)
-        }))
+    ui::segs(cx).children(items.into_iter().map(|(value, label)| {
+        let id = SharedString::from(format!("wt-after-{value:?}"));
+        ui::seg(id, label, value == now, cx)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_after(value, cx)))
+    }))
 }
 
 /// 主机上存的这个仓库的设置。
@@ -476,47 +357,30 @@ impl Render for WorktreePage {
                 .ok();
             });
         }
-        let muted = cx.theme().muted_foreground;
-        let app = self.app.read(cx);
-        let name = app.repo_name(&self.entry);
+        let name = self.app.read(cx).repo_name(&self.entry);
         let back = Button::new("wt-back")
             .ghost()
             .small()
             .icon(ui::icon(IconName::ArrowLeft))
             .tooltip(tr("返回"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(WorktreePageEvent::Back)));
-        // 和「仓库」「常驻进程」一样：标题、说明一行
-        let head = h_flex()
-            .gap(px(8.))
-            .child(back)
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tf!("{name} · 工作树", name = name.as_ref())),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tf!(
-                        "{path} · 保存在此主机，此仓库的会话共用",
-                        path = self.entry.path.as_str()
-                    )),
-            );
-        v_flex()
-            .gap(px(16.))
-            .child(head)
+        let note = tf!(
+            "{path} · 保存在此主机，此仓库的会话共用",
+            path = self.entry.path.as_str()
+        );
+        let title = tf!("{name} · 工作树", name = name.as_ref());
+        let head = lay::back_head(back, title, note, div(), cx);
+        let body = v_flex()
+            .w_full()
             .child(self.render_settings(cx))
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(tr("此仓库的工作树")),
-            )
-            .child(self.render_rows(cx))
+            .child(prefs::heading(tr("此仓库的工作树"), cx))
+            .child(self.render_rows(cx));
+        prefs::page(
+            "host-worktrees",
+            head,
+            prefs::WIDE,
+            None,
+            [body.into_any_element()],
+        )
     }
 }

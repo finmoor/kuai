@@ -13,7 +13,7 @@ use fr_core::system::SystemInfo;
 use fr_front::system::{GpuView, InfoView};
 use fr_ssh::load::{self, Bar, By, OnScreen, Past};
 use fr_ui::app_state::AppState;
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -307,16 +307,13 @@ const LABEL: f32 = 52.;
 
 /// 一格。
 fn tile(cx: &App) -> Div {
-    let theme = cx.theme();
     v_flex()
         .min_w_0()
-        .px(px(14.))
+        .px(px(16.))
         .pt(px(11.))
-        .pb(px(10.))
-        .rounded(px(10.))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar)
+        .pb(px(12.))
+        .rounded(px(14.))
+        .bg(cx.theme().list_hover)
 }
 
 /// 一格顶上的一行：名称，后面接着放别的。
@@ -333,7 +330,6 @@ fn head(name: &'static str, _: &App) -> Div {
 impl Render for OverviewPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         load::on_screen(window, cx, |this| &mut this.screen, Self::follow);
-        let muted = cx.theme().muted_foreground;
         let app = self.app.read(cx);
         let live = app.live_conn(&self.key).is_some();
         let viewport = f32::from(window.viewport_size().width);
@@ -342,32 +338,18 @@ impl Render for OverviewPage {
         let name = app.machine_name(&self.key);
         let info = (self.latest.as_ref()).map(|info| fr_front::system::view(info, &name));
         let info = info.as_ref();
-        let system = match info {
-            Some(info) => info.system.join(" · "),
-            None => tr("正在读取…").to_string(),
+        let system = match (live, info) {
+            (false, _) => String::new(),
+            (true, Some(info)) => info.system.join(" · "),
+            (true, None) => tr("正在读取…").to_string(),
         };
-        let title = h_flex()
-            .items_baseline()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("概览")),
-            )
-            .when(live, |title| {
-                title.child(
-                    ui::clipped("overview-system", system)
-                        .flex_1()
-                        .text_xs()
-                        .text_color(muted),
-                )
-            });
-        let page = v_flex().id("host-overview").gap(px(12.)).child(title);
+        let head = lay::page_head(tr("概览"), system, div(), cx);
+        let whole =
+            |body: Vec<AnyElement>| prefs::page("host-overview", head, prefs::WIDE, None, body);
         if !live {
-            return page.child(div().text_sm().text_color(muted).child(tr("主机未连接")));
+            return whole(vec![prefs::lead(tr("主机未连接"), cx).into_any_element()]);
         }
+        let page = v_flex().gap(px(10.));
         let cpu = self.cpu(info, cx);
         let (memory, network) = (Self::memory(info, cx), Self::network(info, cx));
         let disks = Self::disks(info, cx);
@@ -376,28 +358,27 @@ impl Render for OverviewPage {
             .collect::<Vec<_>>();
         let top = self.top(info, cx);
         if stacked {
-            return page
-                .child(cpu)
-                .child(memory)
-                .child(network)
-                .child(disks)
+            let page = (page.child(cpu).child(memory).child(network).child(disks))
                 .children(gpus)
                 .child(top);
+            return whole(vec![page.into_any_element()]);
         }
         // 两栏一样宽；CPU 和「内存、网络」一样高
-        let row = || h_flex().items_stretch().gap(px(12.));
-        let column = || v_flex().flex_1().min_w_0().gap(px(12.));
-        page.child(
-            row().child(column().child(cpu.flex_1())).child(
-                column()
-                    .child(memory)
-                    .child(network.flex_1().justify_center()),
-            ),
-        )
-        .child(
-            row()
-                .child(column().child(top))
-                .child(column().child(disks).children(gpus)),
-        )
+        let row = || h_flex().items_stretch().gap(px(10.));
+        let column = || v_flex().flex_1().min_w_0().gap(px(10.));
+        let page = page
+            .child(
+                row().child(column().child(cpu.flex_1())).child(
+                    column()
+                        .child(memory)
+                        .child(network.flex_1().justify_center()),
+                ),
+            )
+            .child(
+                row()
+                    .child(column().child(top))
+                    .child(column().child(disks).children(gpus)),
+            );
+        whole(vec![page.into_any_element()])
     }
 }

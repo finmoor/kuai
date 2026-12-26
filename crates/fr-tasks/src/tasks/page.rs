@@ -1,9 +1,9 @@
-//! 标题栏「任务」页：左边按主机列出任务，右边是选中的那个的详情和运行记录（原型见
-//! `docs/design/scheduled-tasks/design-demos/scheduled-tasks.html`，方向 A）。
+//! 「定时任务」页：左边一列任务，右边一块圆角的面，是选中的那个的详情和运行记录；窄了上下排。没选过的
+//! 看第一个。
 //!
-//! 时间都是任务所在主机的时间：主机名后面、详情的标题下面写明是哪台的时间、哪个时区；和本机
-//! 时区不同时「下次运行」另写一遍本机时间。常驻进程不在这里配置：主机名右边只写一句这台上的任务
-//! 到点会不会运行，主机重启后不会运行时是黄色的，点了去主机页。
+//! 时间都是任务所在主机的时间：页头写明是哪台的、哪个时区（经这台连着的主机也有任务时写在各段的标题上）；
+//! 和本机时区不同时「下次运行」另写一遍本机时间。常驻进程不在这里配置：主机重启后任务不会运行时，详情里
+//! 有一条提醒，点了去主机页。
 //!
 //! 任务开出来的终端只在这一页里看（第四版原型 `scheduled-tasks-v4.html` 的方向 A，会话页、仓库的
 //! 终端页不列）：运行记录里点会话还在的那一次，右边换成它的终端，可以接着输入，「←」回到任务。
@@ -38,6 +38,7 @@ use fr_term::term_board::{Shown, TermBoard, TermId};
 use fr_term::terminal::{LinkBase, TerminalEvent, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::kinds::{self, Lacks};
+use fr_ui::lay::{self, Look};
 use fr_ui::machines::{LOCAL, machine_of, own_entry};
 use fr_ui::settings::RepoEntry;
 use fr_ui::{runner, ui};
@@ -56,18 +57,12 @@ use super::{TrustKey, host_now, local_now, text};
 
 mod run;
 
-/// 左边顶上那一条的高度（和主机页、会话页一样）
-const HEAD_HEIGHT: f32 = 52.;
 /// 隔这么久重画一遍：「21 小时后」「现在 12:14」要跟着走
 const TICK: std::time::Duration = std::time::Duration::from_secs(20);
 /// 有运行在等代理时隔这么久重画一遍（[`TaskPage::wait_tick`]）
 const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
-/// 任务详情顶上：名字留不到这么宽时按钮折到下一行
-const TITLE_MIN: f32 = 180.;
-/// 运行记录表窄于这么多时一次运行折成两行、不画表头
-const TABLE_MIN: f32 = 540.;
-/// 运行记录里「状态」那一列的宽：放得下最长的英文（Waiting for proxy）
-const STATE_WIDTH: f32 = 132.;
+/// 运行记录窄于这么多时一次运行折成两行
+const RUNS_MIN: f32 = 480.;
 /// 旧版本存的画面没记大小：任务的终端开出来就是这么大（kuaid 的 `tasks::SIZE`）
 const OLD_SCREEN: (u16, u16) = (120, 36);
 
@@ -142,7 +137,7 @@ pub struct TaskPage {
     board: Entity<TermBoard>,
     /// 只列这台主机上的任务（经它连的主机上的也算）：一个窗口只属于一台主机
     host: String,
-    /// 打开着详情的：哪台主机上的哪个任务。没有时是任务卡片
+    /// 看着的：哪台主机上的哪个任务。没有时是第一个
     selected: Option<(String, String)>,
     /// 这个窗口看过的各台主机离开时选中的任务（见 [`Self::set_host`]）
     left: std::collections::HashMap<String, (String, String)>,
@@ -174,8 +169,8 @@ pub struct TaskPage {
     rail: ScrollHandle,
     /// 上一帧量到的宽
     width: Rc<Cell<f32>>,
-    /// 上一帧量到的运行记录表的宽
-    table: Rc<Cell<f32>>,
+    /// 上一帧量到的运行记录的宽
+    runs: Rc<Cell<f32>>,
     /// 任务用着的插件停用、卸载了：写什么、能怎么办
     lacks: Entity<Lacks>,
     /// 这一页显示着
@@ -210,8 +205,12 @@ fn tone_color(tone: &str, cx: &App) -> Hsla {
     }
 }
 
+/// 一次运行的状态写成什么颜色：等着的琥珀，没成的红，别的灰。
 fn state_color(state: RunState, cx: &App) -> Hsla {
-    tone_color(front::tone_of(state), cx)
+    match front::tone_of(state) {
+        tone @ ("warn" | "bad") => tone_color(tone, cx),
+        _ => cx.theme().muted_foreground,
+    }
 }
 
 /// 主机 `machine` 上的这次运行现在怎么样（[`fr_core::tasks::run_state`]）。`live`：那台连着。
@@ -316,7 +315,7 @@ impl TaskPage {
             step: None,
             rail: ScrollHandle::new(),
             width: Rc::default(),
-            table: Rc::default(),
+            runs: Rc::default(),
             lacks,
             visible: false,
             focus: cx.focus_handle(),
@@ -369,7 +368,7 @@ impl TaskPage {
     }
 
     /// 窗口换到另一台主机：只列它的任务。记下原来那台打开着哪个任务的详情，换回来时接着看它（任务
-    /// 已经删了的回到卡片，见 `render`）；打开着的那次运行收起。
+    /// 已经删了的看第一个，见 `render`）；打开着的那次运行收起。
     pub fn set_host(&mut self, host: String, cx: &mut Context<Self>) {
         if self.host != host {
             let old = std::mem::replace(&mut self.host, host);
@@ -383,15 +382,14 @@ impl TaskPage {
         }
     }
 
-    /// 打开着详情的任务：(主机, 任务编号)。
+    /// 选中的任务：(主机, 任务编号)；没选过是 None。
     pub fn selected(&self) -> Option<&(String, String)> {
         self.selected.as_ref()
     }
 
-    /// 回到任务卡片（左边的「定时任务」、详情上面的「← 定时任务」）。
-    pub fn show_cards(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 回到任务列表（左边的「定时任务」）。
+    pub fn show_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_run(window, cx);
-        self.selected = None;
         cx.notify();
     }
 
@@ -408,7 +406,7 @@ impl TaskPage {
             .collect()
     }
 
-    /// 打开主机 `machine` 上任务 `id` 的详情（点了卡片；新建、编辑、「设为定时任务…」存好以后）。
+    /// 打开主机 `machine` 上任务 `id` 的详情（点了列表里的；新建、编辑、「设为定时任务…」存好以后）。
     /// 打开着的运行收起：存的时候对话框开着，焦点不在终端里。
     pub fn select(&mut self, machine: &str, id: &str, cx: &mut Context<Self>) {
         self.drop_run();
@@ -682,6 +680,7 @@ impl TaskPage {
         }
         let same = self.peek.as_ref().is_some_and(|peek| peek.id == id);
         let view = cx.new(|cx| TerminalView::watch(&conn, &id, cols, rows, window, cx));
+        view.update(cx, |view, _| view.banner_outside());
         // 没选仓库的：终端里的路径不认（文件页是按仓库打开的）
         let events = match task.in_task_dir() {
             true => cx.subscribe(&view, |_, _, _: &TerminalEvent, _| {}),
@@ -1364,205 +1363,134 @@ impl TaskPage {
 
     // ---- 画 ----
 
-    /// 任务卡片：上面一行标题、几个任务、「新建任务」，下面按主机列卡片。点卡片进详情。
-    fn render_cards(&self, tasks: &[(String, TaskDef)], cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let total = tasks.len();
-        // 待查看的是几次运行，正在运行的是几个任务
-        let (waiting, running, can_add) = {
-            let app = self.app.read(cx);
-            let board = self.board.read(cx);
-            let (mut waiting, mut running) = (0, 0);
-            for (machine, task) in tasks {
-                let Some(book) = app.task_book(machine) else {
-                    continue;
+    /// 任务列表和选中的那个的详情。
+    fn render_page(
+        &self,
+        tasks: &[(String, TaskDef)],
+        current: Option<&(String, TaskDef)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let app = self.app.read(cx);
+        let can_add = app
+            .task_hosts()
+            .iter()
+            .any(|machine| self.machines(cx).contains(machine) || *machine == self.host);
+        // 只有这台主机的：时区写在页头
+        let own = tasks.iter().all(|(machine, _)| *machine == self.host);
+        let note = match own && !tasks.is_empty() {
+            true => self.zone_note(&self.host, cx),
+            false => String::new(),
+        };
+        let add = lay::create("task-new", tr("新建任务"))
+            .disabled(!can_add)
+            .when(!can_add, |add| add.tooltip(tr("连接主机后才能新建任务。")))
+            .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx)));
+        let head = lay::page_head(tr("定时任务"), note, add, cx);
+        let body = match current {
+            None => self.render_empty(can_add, cx),
+            Some((machine, task)) => {
+                let list = self.render_list(tasks, (machine, &task.id), own, cx);
+                // 换了任务从头看
+                let detail = div()
+                    .id(SharedString::from(format!("task-of-{machine}-{}", task.id)))
+                    .size_full()
+                    .child(self.render_detail(machine, task, cx));
+                let main = match self.width.get() {
+                    width if width > 0. => width,
+                    _ => f32::MAX,
                 };
-                let mut busy = false;
-                for run in book.file.runs_of(&task.id) {
-                    let state = run_state(run, machine, book.live, board);
-                    waiting += usize::from(fr_core::tasks::attention(&book.file, run, state));
-                    busy |= state.going();
-                }
-                running += usize::from(busy);
+                lay::panes(list, detail, main, cx)
             }
-            let can_add = app
-                .task_hosts()
-                .iter()
-                .any(|machine| self.machines(cx).contains(machine) || *machine == self.host);
-            (waiting, running, can_add)
         };
-        let summary = match (waiting, running) {
-            (0, 0) => tf!("{n} 个任务", n = total),
-            (0, _) => tf!("{n} 个任务 · {m} 个正在运行", n = total, m = running),
-            _ => tf!("{n} 个任务 · {m} 次运行待查看", n = total, m = waiting),
-        };
-        let mut list = v_flex().gap(px(6.));
-        let mut ix = 0;
-        for machine in self.machines(cx) {
-            let own: Vec<&TaskDef> = tasks
-                .iter()
-                .filter(|(m, _)| *m == machine)
-                .map(|(_, task)| task)
-                .collect();
-            if own.is_empty() {
-                continue;
-            }
-            let mut grid = h_flex().flex_wrap().items_stretch().gap(px(12.));
-            for task in own {
-                grid = grid.child(self.render_card(ix, &machine, task, cx));
-                ix += 1;
-            }
-            list = list.child(self.render_host_head(&machine, cx)).child(grid);
-        }
         v_flex()
             .size_full()
-            .child(
-                h_flex()
-                    .flex_none()
-                    .px(px(28.))
-                    .pt(px(22.))
-                    .pb(px(10.))
-                    .gap(px(12.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_size(fr_ui::ui::text_px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(tr("定时任务")),
-                            )
-                            .child(
-                                ui::clipped("tasks-summary", summary)
-                                    .text_size(fr_ui::ui::text_px(12.))
-                                    .text_color(muted),
-                            ),
-                    )
-                    .child(
-                        Button::new("task-new")
-                            .primary()
-                            .small()
-                            .icon(ui::icon(IconName::Plus))
-                            .label(tr("新建任务"))
-                            .disabled(!can_add)
-                            .tooltip(match can_add {
-                                true => tr("新建任务"),
-                                false => tr("连接主机后才能新建任务。"),
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .id("task-cards")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(22.))
-                    .pb(px(24.))
-                    .child(list),
-            )
+            .relative()
+            .child(gauge(&self.width, stacked, cx))
+            .child(head)
+            .child(body)
             .into_any_element()
     }
 
-    /// 主机这一组的标题：名字、时区；断开时下面一行「未连接」，列出的是断开前的内容。
-    /// 没开开机时启动的提醒在任务详情和主机页，这里不写。
-    fn render_host_head(&self, machine: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, secondary) = (theme.muted_foreground, theme.secondary);
+    /// 「按本机的时区运行（UTC+08:00）」；没连着时写没连着。
+    fn zone_note(&self, machine: &str, cx: &App) -> String {
         let app = self.app.read(cx);
-        let name = app.machine_name(machine);
+        let host = app.machine_name(machine).to_string();
+        let Some(book) = app.task_book(machine).filter(|book| book.live) else {
+            return tf!("{host} 未连接", host);
+        };
+        match book.file.clock.as_ref().map(|clock| clock.offset_text()) {
+            Some(zone) => tf!("按 {host} 的时区运行（{zone}）", host, zone),
+            None => String::new(),
+        }
+    }
+
+    fn render_list(
+        &self,
+        tasks: &[(String, TaskDef)],
+        current: (&String, &String),
+        own: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut list = v_flex()
+            .id("tasks")
+            .size_full()
+            .overflow_y_scroll()
+            .pt(px(4.))
+            .pb(px(20.));
+        let mut shown: Option<&String> = None;
+        for (ix, (machine, task)) in tasks.iter().enumerate() {
+            if !own && shown != Some(machine) {
+                shown = Some(machine);
+                list = list.child(self.render_host_head(ix, machine, cx));
+            }
+            let on = current == (machine, &task.id);
+            list = list.child(self.render_row(ix, machine, task, on, cx));
+        }
+        list.into_any_element()
+    }
+
+    /// 一台主机这一段的标题：名字、时区；断开时写「未连接」，列出的是断开前的内容。
+    fn render_host_head(&self, ix: usize, machine: &str, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        let app = self.app.read(cx);
         let book = app.task_book(machine);
-        let zone = book
+        let live = book.is_some_and(|book| book.live);
+        let zone = (book.filter(|_| live))
             .and_then(|book| book.file.clock.as_ref())
             .map(|clock| clock.offset_text());
-        let live = book.is_some_and(|book| book.live);
-        // 名字和时区一行，「未连接」另起一行：挤在一行时窄侧栏里名字只剩一个字
-        v_flex()
-            .id(SharedString::from(format!("task-host-{machine}")))
-            .mx(px(6.))
-            .mt(px(8.))
-            .mb(px(2.))
-            .px(px(8.))
-            .gap(px(1.))
-            .text_xs()
-            .child(
-                h_flex()
-                    .h(px(22.))
-                    .gap(px(6.))
-                    .child(
-                        Icon::new(if machine == LOCAL {
-                            IconName::Monitor
-                        } else {
-                            IconName::Server
-                        })
-                        .size(px(13.))
-                        .text_color(muted),
-                    )
-                    .child(
-                        ui::clipped(
-                            SharedString::from(format!("task-host-name-{machine}")),
-                            name,
-                        )
-                        .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .children(zone.map(|zone| {
-                        div()
-                            .flex_none()
-                            .px(px(5.))
-                            .rounded(px(4.))
-                            .bg(secondary)
-                            .text_size(fr_ui::ui::text_px(10.5))
-                            .text_color(muted)
-                            .child(zone)
-                    })),
-            )
-            .when(!live, |head| {
-                head.child(
-                    h_flex()
-                        .min_w_0()
-                        .pl(px(19.))
-                        .gap(px(5.))
-                        .text_color(muted)
-                        .child(div().flex_none().size(px(6.)).rounded_full().bg(muted))
-                        // 侧栏拖窄时截断，悬停看全文
-                        .child(ui::clipped(
-                            SharedString::from(format!("task-host-note-{machine}")),
-                            tr("未连接"),
-                        )),
-                )
-            })
+        h_flex()
+            .flex_none()
+            .h(px(28.))
+            .px(px(20.))
+            .when(ix > 0, |head| head.mt(px(8.)))
+            .gap(px(8.))
+            .text_size(ui::text_px(12.))
+            .text_color(look.muted)
+            .child(ui::clipped(("task-host", ix), app.machine_name(machine)).flex_shrink(1.))
+            .child(div().flex_none().text_color(look.dim).child(match zone {
+                Some(zone) => zone,
+                None if live => String::new(),
+                None => tr("未连接").to_string(),
+            }))
             .into_any_element()
     }
 
-    /// 一张任务卡片：程序图标和名字，什么时候运行，在哪个仓库；右上角是状态（运行中、待查看、
-    /// 已暂停，别的写下次运行在多久以后）。
-    fn render_card(
+    /// 一个任务：图标、名字，下面一行什么时候运行、在哪个仓库；右边一格是状态（运行中、等待确认、没成、
+    /// 已暂停），别的写多久以后运行。
+    fn render_row(
         &self,
         ix: usize,
         machine: &str,
         task: &TaskDef,
+        on: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (border, hover, muted, fg, bg, accent) = (
-            theme.border,
-            theme.list_hover,
-            theme.muted_foreground,
-            theme.foreground,
-            theme.background,
-            theme.primary,
-        );
+        let look = Look::of(cx);
         let app = self.app.read(cx);
         let book = app.task_book(machine);
         let live = book.is_some_and(|book| book.live);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let place = place_name(app, machine, windows, task);
-        let bound = !task.in_task_dir();
         let board = self.board.read(cx);
         let latest = book.and_then(|book| {
             book.file.runs_of(&task.id).find_map(|run| {
@@ -1572,117 +1500,68 @@ impl TaskPage {
             })
         });
         let now = book.and_then(|book| book.file.clock.as_ref()).map(host_now);
-        let (right, color): (Option<String>, Hsla) = match latest {
-            Some(state) => (Some(state.label().to_string()), state_color(state, cx)),
-            None if !task.enabled => (Some(tr("已暂停").to_string()), muted),
-            None => (
-                now.and_then(|now| next_run(task, &now).map(|next| text::until(&next, &now))),
-                muted,
-            ),
+        let until = || {
+            let now = now?;
+            next_run(task, &now).map(|next| text::until(&next, &now))
+        };
+        let right = match latest {
+            Some(state) => Some(state_mark(state, cx)),
+            None if !task.enabled => Some(tr("已暂停").into_any_element()),
+            None => until().map(|until| until.into_any_element()),
         };
         let icon = job_icon(&self.kit(machine, cx), task, 16., cx);
-        let (target_machine, target_id) = (machine.to_string(), task.id.clone());
-        v_flex()
-            .id(("task-card", ix))
-            .w(px(300.))
-            .p(px(14.))
-            .gap(px(8.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(bg)
-            .cursor_pointer()
-            .text_color(fg)
-            .hover(|s| s.bg(hover).border_color(accent.opacity(0.5)))
-            .when(!task.enabled, |card| card.opacity(0.75))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select(&target_machine, &target_id, cx);
-            }))
-            .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(div().flex_none().child(icon))
-                    .child(
-                        ui::clipped(("task-name", ix), task.name.clone())
-                            .flex_1()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .children(right.map(|right| {
-                        h_flex()
-                            .flex_none()
-                            .gap(px(4.))
-                            .text_xs()
-                            .text_color(color)
-                            .when(latest.is_some(), |r| {
-                                r.child(div().size(px(6.)).rounded_full().bg(color))
-                            })
-                            .child(right)
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .text_xs()
-                    .text_color(muted)
-                    .child(ui::icon_small(IconName::Clock).flex_none())
-                    .child(ui::clipped(("task-when", ix), text::when_runs(task))),
-            )
-            .child(
-                h_flex()
-                    .gap(px(6.))
-                    .text_xs()
-                    .text_color(muted)
-                    .child(
-                        ui::icon_small(match bound {
-                            true => IconName::FolderGit2,
-                            false => IconName::Folder,
-                        })
-                        .flex_none(),
-                    )
-                    .child(ui::clipped(("task-place", ix), place)),
-            )
-            .into_any_element()
+        let small = format!("{} · {place}", text::when_runs(task));
+        let (machine, id) = (machine.to_string(), task.id.clone());
+        lay::slot(
+            lay::row(("task-item", ix), on, look)
+                .test_support()
+                .aria_label(task.name.clone())
+                .aria_selected(on)
+                .on_click(cx.listener(move |this, _, _, cx| this.select(&machine, &id, cx)))
+                .child(div().flex_none().child(icon))
+                .child(
+                    lay::words(("task-name", ix), task.name.clone(), small, look)
+                        .when(!task.enabled, |words| words.text_color(look.muted)),
+                )
+                .children(right.map(|right| lay::cell(look).child(right))),
+        )
     }
 
-    fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let can_add = !self.app.read(cx).task_hosts().is_empty();
+    fn render_empty(&self, can_add: bool, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
         v_flex()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .items_center()
             .justify_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .px(px(32.))
-            .text_color(muted)
-            .child(Icon::new(IconName::Clock).size_8())
+            .pb(px(64.))
+            .text_size(ui::text_px(13.))
+            .line_height(px(20.))
+            .text_color(look.muted)
+            .child(
+                Icon::new(IconName::Clock)
+                    .size(px(26.))
+                    .text_color(look.dim),
+            )
             .child(
                 div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(fg)
+                    .mt(px(4.))
+                    .text_size(ui::text_px(14.))
+                    .text_color(look.fg)
                     .child(tr("暂无定时任务")),
             )
             .child(
                 div()
                     .max_w(px(460.))
-                    .text_sm()
                     .text_center()
                     .whitespace_normal()
-                    .child(tr("主机按计划在终端运行程序并发送提示词，无需打开 Kuai。")),
+                    .child(match can_add {
+                        true => tr("主机按计划在终端运行程序并发送提示词，无需打开 Kuai。"),
+                        false => tr("连接主机后才能新建任务。"),
+                    }),
             )
-            .child(
-                Button::new("task-new-empty")
-                    .primary()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(tr("新建任务"))
-                    .disabled(!can_add)
-                    .on_click(cx.listener(|this, _, window, cx| this.new_task(window, cx))),
-            )
-            .when(!can_add, |col| {
-                col.child(div().text_xs().child(tr("连接主机后才能新建任务。")))
-            })
             .into_any_element()
     }
 
@@ -1752,12 +1631,7 @@ impl TaskPage {
         let warning = cx.theme().warning;
         let (machine, id) = (machine.to_string(), task.id.clone());
         Some(
-            warn_bar(warning)
-                .child(
-                    ui::icon(IconName::ShieldAlert)
-                        .flex_none()
-                        .text_color(warning),
-                )
+            lay::strip(IconName::ShieldAlert, warning, cx)
                 .child(div().flex_1().min_w_0().whitespace_normal().child(tf!(
                     "{program} 尚未信任 {repo}，运行将等待确认。",
                     program = key.program.name,
@@ -1824,22 +1698,9 @@ impl TaskPage {
         .detach();
     }
 
-    fn render_detail(
-        &self,
-        machine: &str,
-        task: &TaskDef,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, accent, warning, secondary, fg) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.warning,
-            theme.secondary,
-            theme.foreground,
-        );
+    fn render_detail(&self, machine: &str, task: &TaskDef, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        let (muted, warning) = (look.muted, look.warning);
         let app = self.app.read(cx);
         let book = app.task_book(machine);
         let live = book.is_some_and(|book| book.live);
@@ -1851,25 +1712,7 @@ impl TaskPage {
             true => text::task_dir(&task.dir).into(),
             false => app.repo_name(&own_entry(machine, windows, &task.repo)),
         };
-        // 标题下面那一行：什么时候运行（哪台的时间），下次在什么时候
-        let mut when = text::when_runs(task);
-        if let Some(clock) = &clock
-            && !matches!(task.schedule, Schedule::Manual)
-        {
-            when = match machine == LOCAL {
-                true => tf!(
-                    "{when}（本机时间，{zone}）",
-                    when,
-                    zone = clock.offset_text()
-                ),
-                false => tf!(
-                    "{when}（{host} 时间，{zone}）",
-                    when,
-                    host = host.to_string(),
-                    zone = clock.offset_text()
-                ),
-            };
-        }
+        let when = text::when_runs(task);
         let next: Option<String> = clock.as_ref().and_then(|clock| {
             let now = host_now(clock);
             let next = next_run(task, &now)?;
@@ -1909,250 +1752,103 @@ impl TaskPage {
         let (t1, t2, t3) = (task.clone(), task.clone(), task.clone());
         let id_run = task.id.clone();
         let id_enable = task.id.clone();
-        let enabled = task.enabled;
         let head = h_flex()
-            .flex_wrap()
+            .flex_none()
             .items_start()
             .gap(px(12.))
             .child(
                 div()
-                    .flex_none()
-                    .size(px(40.))
-                    .rounded(px(9.))
-                    .bg(secondary)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(job_icon(&kit, task, 20., cx)),
-            )
-            .child(
-                v_flex()
+                    .id("task-title")
+                    .test_support()
                     .flex_1()
-                    .flex_basis(px(TITLE_MIN))
                     .min_w_0()
-                    .gap(px(4.))
-                    .child(
-                        ui::clipped("task-title", task.name.clone())
-                            .test_support()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    // 窗口窄、放不下一行时「下次运行」换到下一行，自己一行还放不下就折行，不截断；所以
-                    // 中间不用「·」（换行后会落在第二行开头），靠空隙和颜色分开
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .flex_wrap()
-                            .gap_x(px(14.))
-                            .gap_y(px(2.))
-                            .text_xs()
-                            .text_color(muted)
-                            .child(div().min_w_0().whitespace_normal().child(when))
-                            .children(state_line.map(|line| {
-                                div()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .text_color(fg)
-                                    .child(line)
-                            })),
-                    ),
+                    .whitespace_normal()
+                    .text_size(ui::text_px(17.))
+                    .line_height(px(26.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(task.name.clone()),
             )
             .child(
-                h_flex()
-                    .flex_none()
-                    .gap(px(8.))
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .text_xs()
-                            .text_color(muted)
-                            .child(match enabled {
-                                true => tr("已启用"),
-                                false => tr("已暂停"),
-                            })
-                            .child(
-                                Switch::new("task-enabled")
-                                    .accessibility_label(tr("启用任务"))
-                                    .small()
-                                    .checked(enabled)
-                                    .disabled(!live)
-                                    .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                                        this.set_enabled(&m1, &id_enable, *on, cx)
-                                    })),
-                            ),
-                    )
-                    .child(
-                        Button::new("task-run")
-                            .secondary()
-                            .small()
-                            .icon(ui::icon(IconName::Play))
-                            .label(tr("立即运行"))
-                            .disabled(!live)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.app
-                                    .update(cx, |app, cx| app.run_task(&m2, &id_run, cx))
-                            })),
-                    )
-                    .child(
-                        Button::new("task-edit")
-                            .secondary()
-                            .small()
-                            .icon(ui::icon(IconName::Pencil))
-                            .label(tr("编辑"))
-                            .disabled(!live)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.edit(m3.clone(), t1.clone(), false, window, cx)
-                            })),
-                    )
-                    .child({
-                        let page = cx.entity().downgrade();
-                        Button::new("task-more")
-                            .small()
-                            .ghost()
-                            .icon(ui::icon(IconName::Ellipsis))
-                            .disabled(!live)
-                            .dropdown_menu(move |menu, _, _| {
-                                let (copy_page, remove_page) = (page.clone(), page.clone());
-                                let (m4, m5, t2, t3) =
-                                    (m4.clone(), m5.clone(), t2.clone(), t3.clone());
-                                menu.item(PopupMenuItem::new(tr("复制为新任务…")).on_click(
-                                    move |_, window, cx| {
-                                        copy_page
-                                            .update(cx, |page, cx| {
-                                                page.edit(m4.clone(), t2.clone(), true, window, cx)
-                                            })
-                                            .ok();
-                                    },
-                                ))
-                                .separator()
-                                .item(
-                                    PopupMenuItem::new(tr("删除…")).on_click(
-                                        move |_, window, cx| {
-                                            remove_page
-                                                .update(cx, |page, cx| {
-                                                    page.remove(m5.clone(), t3.clone(), window, cx)
-                                                })
-                                                .ok();
-                                        },
-                                    ),
-                                )
-                            })
+                h_flex().flex_none().h(px(26.)).child(
+                    Switch::new("task-enabled")
+                        .accessibility_label(tr("启用任务"))
+                        .small()
+                        .checked(task.enabled)
+                        .disabled(!live)
+                        .tooltip(tr("启用任务"))
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            this.set_enabled(&m1, &id_enable, *on, cx)
+                        })),
+                ),
+            );
+        let page = cx.entity().downgrade();
+        let acts = lay::acts()
+            .child(
+                Button::new("task-run")
+                    .secondary()
+                    .small()
+                    .icon(ui::icon(IconName::Play))
+                    .label(tr("立即运行"))
+                    .disabled(!live)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        (this.app).update(cx, |app, cx| app.run_task(&m2, &id_run, cx))
+                    })),
+            )
+            .child(
+                Button::new("task-edit")
+                    .secondary()
+                    .small()
+                    .icon(ui::icon(IconName::Pencil))
+                    .label(tr("编辑"))
+                    .disabled(!live)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit(m3.clone(), t1.clone(), false, window, cx)
+                    })),
+            )
+            .child(
+                lay::more("task-more")
+                    .disabled(!live)
+                    .dropdown_menu(move |menu, _, _| {
+                        let (copy_page, remove_page) = (page.clone(), page.clone());
+                        let (m4, m5, t2, t3) = (m4.clone(), m5.clone(), t2.clone(), t3.clone());
+                        menu.item(PopupMenuItem::new(tr("复制为新任务…")).on_click(
+                            move |_, window, cx| {
+                                copy_page
+                                    .update(cx, |page, cx| {
+                                        page.edit(m4.clone(), t2.clone(), true, window, cx)
+                                    })
+                                    .ok();
+                            },
+                        ))
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(tr("删除…")).on_click(move |_, window, cx| {
+                                remove_page
+                                    .update(cx, |page, cx| {
+                                        page.remove(m5.clone(), t3.clone(), window, cx)
+                                    })
+                                    .ok();
+                            }),
+                        )
                     }),
             );
-        // 位置、运行内容、模型、思考深度、需要确认时、插件的种类填了的、设了的规则、触发器。
-        // 各格按内容的宽度排、再平分剩下的宽度，一行放不下就换行：主机名、仓库名、模型名长的时候
-        // 不被等分的格子截断（只有一格独占一行还放不下时才截断）
-        let cell = |label: SharedString, value: AnyElement| {
-            v_flex()
-                .flex_auto()
-                .min_w(px(120.))
-                .gap(px(3.))
-                .px(px(14.))
-                .py(px(10.))
-                .child(div().text_xs().text_color(muted).child(label))
-                .child(value)
-        };
-        let value = |id: SharedString, text: SharedString| {
-            ui::clipped(id, text).text_sm().into_any_element()
-        };
-        let location = value("task-repo".into(), format!("{host} / {repo}").into());
-        let preset = h_flex()
-            .min_w_0()
-            .gap(px(6.))
-            .child(job_icon(&kit, task, 14., cx))
-            .child(ui::clipped("task-preset", front::preset_name(&kit, task)).text_sm())
-            .into_any_element();
-        // 命令是自定义的：这三样没加进命令，要的话写在命令里
-        let in_command = || {
-            div()
-                .text_sm()
-                .text_color(muted)
-                .child(tr("由命令指定"))
-                .into_any_element()
-        };
-        let model = match (task.custom, task.model.is_empty()) {
-            (true, _) => in_command(),
-            (false, true) => value("task-model".into(), tr("按程序设置").into()),
-            (false, false) => ui::clipped("task-model", task.model.clone())
-                .text_sm()
-                .font_family(fr_ui::fonts::mono())
+        let mut facts: Vec<(SharedString, AnyElement)> = vec![
+            (
+                tr("时间").into(),
+                fact(look)
+                    .child(when)
+                    .children(state_line.map(|line| small(line, look)))
+                    .into_any_element(),
+            ),
+            (
+                tr("位置").into(),
+                match machine == self.host {
+                    true => repo,
+                    false => format!("{host} / {repo}").into(),
+                }
                 .into_any_element(),
-        };
-        // Antigravity CLI 的模型名里带了档位的，写那一档（任务里存的思考深度是空的）
-        let in_model = (fr_core::program::Program::with_args(&task.preset.command))
-            .and_then(|program| program.effort_in_model(&task.model));
-        let effort = match task.custom {
-            true => in_command(),
-            false => value(
-                "task-effort".into(),
-                text::effort(in_model.unwrap_or(&task.effort)).into(),
             ),
-        };
-        let confirm = match task.custom {
-            true => in_command(),
-            false => value("task-confirm".into(), text::confirm(task.confirm).into()),
-        };
-        // 「将运行」：插件带来的种类没有这一行
-        let (command, line) = match &task.job {
-            Some(job) => (
-                task_run::command_of(task).unwrap_or_default().into_owned(),
-                job.line().trim().to_string(),
-            ),
-            None => (
-                fr_core::task::shown_command(&task.launch.command),
-                task.launch.line(fr_core::task::Shell::Posix),
-            ),
-        };
-        let command_row = (!command.is_empty()).then(|| {
-            h_flex()
-                .min_w_0()
-                .gap(px(8.))
-                .px(px(14.))
-                .py(px(9.))
-                .border_t_1()
-                .border_color(border)
-                .text_xs()
-                .child(div().flex_none().text_color(muted).child(tr("将运行")))
-                .child(
-                    ui::clipped_with_tip("task-command", command, line)
-                        .flex_shrink(1.)
-                        .font_family(fr_ui::fonts::mono()),
-                )
-                .when(task.job.is_none(), |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .bg(accent.opacity(0.12))
-                            .text_color(accent)
-                            .child(match task.launch.prompt {
-                                PromptVia::Arg => text::prompt_chip(&task.launch),
-                                PromptVia::Paste => tr("提示词粘贴为首条消息").to_string(),
-                            }),
-                    )
-                })
-                .when(task.launch.exits, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .text_color(muted)
-                            .child(tr("运行结束即退出")),
-                    )
-                })
-                .when(task.custom, |row| {
-                    row.child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(border)
-                            .text_color(muted)
-                            .child(tr("自定义")),
-                    )
-                })
-        });
+        ];
         // 没单独选的照预设
         let runner = task.runner_in(&fr_ui::presets::all(machine, cx));
         let place = runner::mark_on(app, machine, runner.as_ref()).map(|mark| {
@@ -2166,7 +1862,6 @@ impl TaskPage {
                 .test_support()
                 .aria_label(tip.clone())
                 .min_w_0()
-                .text_sm()
                 .gap(px(6.))
                 .child(fr_ui::kinds::mark(&mark.mark, 14., muted))
                 .child(div().min_w_0().truncate().child(said))
@@ -2177,47 +1872,39 @@ impl TaskPage {
         let chain = task_run::chain(&kit, task, &program);
         let runners = Runners::of(&app.ssh_machine(machine).unwrap_or_default());
         let lost = task_run::lost(&kit, &runners, task, runner.as_ref());
-        let facts = [task_run::facts(&kit, task), task_run::rules(task)].concat();
         let trigger = (self.triggers.as_ref())
             .filter(|(at, _)| at == machine)
             .and_then(|(_, got)| got.look(task));
-        let info = v_flex()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(border)
-            .bg(secondary.opacity(0.5))
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .child(cell(tr("位置").into(), location))
-                    .children(place.map(|place| cell(trc("字段", "运行环境").into(), place)))
-                    .child(match task.job.is_some() {
-                        true => cell(tr("运行内容").into(), preset),
-                        false => cell(tr("终端预设").into(), preset),
-                    })
-                    // 命令、插件带来的种类没有这三样
-                    .when(task.job.is_none(), |row| {
-                        row.child(cell(tr("模型").into(), model))
-                            .child(cell(tr("思考深度").into(), effort))
-                            .child(cell(tr("需要确认时").into(), confirm))
-                    })
-                    .children(facts.into_iter().enumerate().map(|(ix, one)| {
-                        cell(
-                            one.label.into(),
-                            value(format!("task-fact-{ix}").into(), one.value.into()),
-                        )
-                    }))
-                    .when_some(trigger.clone(), |row, look| {
-                        row.child(cell(
-                            tr("触发器").into(),
-                            value("task-trigger-text".into(), look.text.into()),
-                        ))
-                    }),
-            )
-            .when(!chain.is_empty(), |info| {
-                info.child(render_chain(&kit, task, &chain, cx))
-            })
-            .children(command_row);
+        facts.extend(place.map(|place| (trc("字段", "运行环境").into(), place)));
+        facts.push((
+            tr("运行内容").into(),
+            fact(look)
+                .child(
+                    h_flex()
+                        .min_w_0()
+                        .gap(px(6.))
+                        .child(job_icon(&kit, task, 15., cx))
+                        .child(ui::clipped("task-preset", front::preset_name(&kit, task))),
+                )
+                .children(settings_text(task).map(|text| small(text, look)))
+                .into_any_element(),
+        ));
+        facts.extend(command_row(task, look).map(|row| (tr("将运行").into(), row)));
+        if !chain.is_empty() {
+            facts.push((tr("步骤").into(), render_chain(&kit, task, &chain, cx)));
+        }
+        if !task.prompt.trim().is_empty() {
+            facts.push((
+                tr("提示词").into(),
+                task.prompt.trim().to_string().into_any_element(),
+            ));
+        }
+        for one in [task_run::facts(&kit, task), task_run::rules(task)].concat() {
+            facts.push((one.label.into(), one.value.into_any_element()));
+        }
+        if let Some(look) = &trigger {
+            facts.push((tr("触发器").into(), look.text.clone().into_any_element()));
+        }
         let trigger_error = (trigger.map(|look| look.error))
             .filter(|error| live && task.enabled && !error.is_empty())
             .map(|error| {
@@ -2230,28 +1917,8 @@ impl TaskPage {
                         None,
                         cx,
                     ))
+                    .into_any_element()
             });
-        let prompt = (!task.prompt.trim().is_empty()).then(|| {
-            v_flex()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("提示词")),
-                )
-                .child(
-                    div()
-                        .px(px(14.))
-                        .py(px(10.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .text_sm()
-                        .whitespace_normal()
-                        .child(task.prompt.trim().to_string()),
-                )
-        });
         // 提醒：没连着；主机重启后不会运行
         let mut notes: Vec<AnyElement> = Vec::new();
         if !live {
@@ -2290,26 +1957,29 @@ impl TaskPage {
                 notes.push(note_bar(warning, text.into(), link, cx));
             }
         }
-        let runs = self.render_runs(machine, task, live, window, cx);
-        let trust = self.render_trust_bar(machine, task, live, cx);
+        let runs = self.render_runs(machine, task, live, cx);
         let lost = match live {
             true => self.render_lost(machine, lost, cx),
             false => Vec::new(),
         };
-        v_flex()
-            .w_full()
-            .max_w(px(1000.))
-            .mx_auto()
-            .px(px(28.))
-            .py(px(22.))
-            .gap(px(16.))
+        let strips: Vec<AnyElement> = (self.render_trust_bar(machine, task, live, cx).into_iter())
+            .chain(lost)
+            .chain(trigger_error)
+            .chain(notes)
+            .collect();
+        lay::info("task-detail")
             .child(head)
-            .children(trust)
-            .children(lost)
-            .children(trigger_error)
-            .child(info)
-            .children(prompt)
-            .children(notes)
+            .child(acts)
+            .when(!strips.is_empty(), |info| {
+                info.child(
+                    v_flex()
+                        .flex_none()
+                        .mt(px(14.))
+                        .gap(px(6.))
+                        .children(strips),
+                )
+            })
+            .child(lay::facts(facts, look))
             .child(runs)
             .into_any_element()
     }
@@ -2330,8 +2000,7 @@ impl TaskPage {
             let install = lack.action == "install";
             let (host, name) = (machine.to_string(), plugin.clone());
             out.push(
-                warn_bar(warning)
-                    .child(ui::icon(IconName::Unplug).flex_none().text_color(warning))
+                lay::strip(IconName::Unplug, warning, cx)
                     .child(
                         ui::clipped(
                             SharedString::from(format!("task-lost {plugin}")),
@@ -2369,18 +2038,10 @@ impl TaskPage {
         machine: &str,
         task: &TaskDef,
         live: bool,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, accent, danger, fg, hover) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.danger,
-            theme.foreground,
-            theme.list_hover,
-        );
+        let look = Look::of(cx);
+        let (muted, fg) = (look.muted, look.fg);
         let kit = self.kit(machine, cx);
         let app = self.app.read(cx);
         let board = self.board.read(cx);
@@ -2394,24 +2055,22 @@ impl TaskPage {
         let explain = front::keep_note(task);
         // 说明放不下时换到标题下面一行，再放不下就折行，不截断
         let header = h_flex()
+            .flex_none()
+            .mt(px(24.))
+            .mb(px(4.))
             .flex_wrap()
             .items_baseline()
-            .gap_x(px(8.))
-            .gap_y(px(2.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("运行记录")),
-            )
+            .gap_x(px(10.))
+            .text_size(ui::text_px(12.))
+            .line_height(px(20.))
+            .text_color(muted)
+            .child(div().flex_none().child(tr("运行记录")))
             .when(!explain.is_empty(), |header| {
                 header.child(
                     div()
                         .min_w_0()
                         .whitespace_normal()
-                        .text_xs()
-                        .text_color(muted)
+                        .text_color(look.dim)
                         .child(explain),
                 )
             });
@@ -2425,47 +2084,13 @@ impl TaskPage {
                 false => tr("暂无运行记录"),
             };
             return v_flex()
-                .gap(px(8.))
+                .flex_none()
                 .child(header)
-                .child(
-                    div()
-                        .px(px(14.))
-                        .py(px(18.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .text_sm()
-                        .text_color(muted)
-                        .whitespace_normal()
-                        .child(empty),
-                )
+                .child(lay::nt(empty, look))
                 .into_any_element();
         }
-        // 窄了各格不再对齐
-        let narrow = short(self.table.get());
-        let col = |w: f32| div().flex_none().when(!narrow, |cell| cell.w(px(w)));
-        let head_row = h_flex()
-            .id("task-runs-head")
-            .test_support()
-            .px(px(14.))
-            .h(px(30.))
-            .gap(px(10.))
-            .text_xs()
-            .text_color(muted)
-            .border_b_1()
-            .border_color(border)
-            .child(col(128.).child(tr("开始时间")))
-            .child(col(STATE_WIDTH).child(tr("状态")))
-            .child(col(84.).child(tr("用时")))
-            .child(div().flex_1().child(tr("最后一行")))
-            .child(col(64.));
-        let mut table = v_flex()
-            .rounded(px(8.))
-            .relative()
-            .border_1()
-            .border_color(border)
-            .child(gauge(&self.table, short, cx))
-            .when(!narrow, |table| table.child(head_row));
+        let narrow = short(self.runs.get());
+        let mut list = v_flex().relative().child(gauge(&self.runs, short, cx));
         for (ix, run) in runs.iter().enumerate() {
             let state = run_state(run, machine, live, board);
             // 实际开始的时刻（主机时区）；补运行的计划时刻在前面，靠「补运行」标签区分
@@ -2477,7 +2102,7 @@ impl TaskPage {
             let took = match (&run.wait, run.seconds) {
                 (Some(wait), _) => fr_ui::proxy::waited(wait.since),
                 (None, Some(seconds)) => text::duration(seconds),
-                (None, None) => "—".into(),
+                (None, None) => String::new(),
             };
             // 有网页可看的那步（合并请求），点了在浏览器里打开
             let link = (run.steps.iter()).rfind(|step| !step.url.is_empty());
@@ -2487,11 +2112,10 @@ impl TaskPage {
                     true => &step.name,
                     false => &step.message,
                 });
-                let mark = kinds::mark(&kit.step_mark(&step.step), 11., accent);
-                let color = (accent.opacity(0.5), accent);
+                let mark = kinds::mark(&kit.step_mark(&step.step), 12., fg);
                 run_chip(
                     ("task-run-link", ix),
-                    color,
+                    (look, fg),
                     mark,
                     &said,
                     tr("在浏览器中打开"),
@@ -2507,8 +2131,9 @@ impl TaskPage {
             let failed = task_run::failed_step(run).map(|step| {
                 let name = text::reason(&step.name);
                 let said = tf!("{name} 失败", name);
-                let color = (danger.opacity(0.45), danger);
-                run_chip(("task-run-failed", ix), color, IconName::CircleX, &said, "")
+                let color = (look, look.danger);
+                let mark = Icon::new(IconName::CircleX);
+                run_chip(("task-run-failed", ix), color, mark, &said, "")
                     .test_support()
                     .aria_label(name)
             });
@@ -2516,7 +2141,8 @@ impl TaskPage {
             let retry = (!retry.is_empty()).then(|| {
                 let close = Icon::new(IconName::Close).size(px(11.));
                 let id = ("task-run-retry", ix);
-                run_chip(id, (border, muted), IconName::Hourglass, &retry, "").child(
+                let mark = Icon::new(IconName::Hourglass);
+                run_chip(id, (look, muted), mark, &retry, "").child(
                     div()
                         .id(("task-run-unretry", ix))
                         .test_support()
@@ -2533,11 +2159,12 @@ impl TaskPage {
             // 工作树：会话还在写「工作树」，结束了有改动写改了几个文件（点了打开），没改动写已删除
             let tree: Option<AnyElement> = run.worktree.as_ref().map(|path| {
                 let chip = |color, said: &str, tip: &str| {
-                    run_chip(("task-run-tree", ix), color, IconName::GitBranch, said, tip)
+                    let mark = Icon::new(IconName::GitBranch);
+                    run_chip(("task-run-tree", ix), (look, color), mark, said, tip)
                 };
                 let kept = |said: &str, cx: &Context<Self>| {
                     let entry = own_entry(machine, windows, path);
-                    chip((accent.opacity(0.5), accent), said, tr("打开工作树"))
+                    chip(fg, said, tr("打开工作树"))
                         .cursor_pointer()
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
@@ -2547,20 +2174,22 @@ impl TaskPage {
                 };
                 match run.changes {
                     Some(n) if n > 0 => kept(&tf!("{n} 个文件有改动", n), cx),
-                    Some(_) => chip((border, muted), tr("工作树已删除"), "").into_any_element(),
+                    Some(_) => chip(muted, tr("工作树已删除"), "").into_any_element(),
                     // 结束了却没记成删了：读不出有没有改动、没删掉，留着（原因在说明里）
                     None if run.ended.is_some() && !run.detached => kept(tr("工作树已保留"), cx),
                     None => {
                         let said = trc("运行记录", "工作树");
-                        chip((border, muted), said, path).into_any_element()
+                        chip(muted, said, path).into_any_element()
                     }
                 }
             });
             let (last, last_tone) = front::last_line(run, state, clock.as_ref());
-            let last_color = (!last_tone.is_empty()).then(|| tone_color(last_tone, cx));
-            // 会话还开着的：点这一行（或者「打开」）右边换成它的终端；结束了、存了画面的，和设了步骤的：点
-            // 这一行（或者「查看」）右边换成存下的画面、各步的结果
-            // 接着聊的对话还在的：点这一行右边是它的对话页
+            let last_color = match last_tone {
+                "" => muted,
+                tone => tone_color(tone, cx),
+            };
+            // 会话还开着的：点这一行换成它的终端；结束了、存了画面的，和设了步骤的：换成存下的画面、各步的
+            // 结果；接着聊的对话还在的：是它的对话页；转成了普通会话的：到会话页看它
             let chatting = own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
             let opens = (run.enterable(state) || chatting) && live;
             let open = {
@@ -2570,7 +2199,6 @@ impl TaskPage {
                     this.open_run(&machine, &task_id, &run_id, window, cx)
                 }
             };
-            // 转成了普通会话、会话还在：到会话页看它
             let detached = run
                 .term
                 .as_ref()
@@ -2581,117 +2209,190 @@ impl TaskPage {
                 })
                 .filter(|id| board.row(id).is_some());
             let does = front::action(run, state, live, opens, detached.is_some());
-            let clicks = matches!(does, "open" | "view");
-            let action: Option<AnyElement> = match does {
-                "open" | "view" => {
-                    let open = open.clone();
-                    let (id, label) = match does {
-                        "open" => ("task-run-open", tr("打开")),
-                        _ => ("task-run-screen", tr("查看")),
-                    };
-                    Some(
-                        link_text((id, ix), label, cx)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                open(this, window, cx)
-                            }))
-                            .into_any_element(),
+            let clicks = matches!(does, "open" | "view" | "session");
+            let cancel = (does == "cancel").then(|| {
+                link_text(("task-run-cancel", ix), tr("取消"), cx)
+                    .on_click(self.stop(machine, run, cx))
+            });
+            let mut last = Some(
+                h_flex()
+                    .min_w_0()
+                    .gap(px(6.))
+                    .text_size(ui::text_px(12.5))
+                    .children(
+                        (!tag.is_empty())
+                            .then(|| div().flex_none().text_color(look.dim).child(tag)),
                     )
-                }
-                "cancel" => Some(
-                    link_text(("task-run-cancel", ix), tr("取消"), cx)
-                        .on_click(self.stop(machine, run, cx))
-                        .into_any_element(),
-                ),
-                _ => detached.map(|id| {
-                    link_text(("task-run-session", ix), tr("打开会话"), cx)
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(TaskPageEvent::OpenTerminal(id.clone()))
-                        }))
-                        .into_any_element()
-                }),
-            };
-            let color = state_color(state, cx);
-            let does = col(64.).flex().justify_end().children(action);
-            let last = h_flex()
-                .min_w_0()
-                .gap(px(6.))
-                .children(link)
-                .children(failed)
-                .children(tree)
-                .children(retry)
-                .child(
-                    // 放不下时先缩这一行，再缩小牌
-                    ui::clipped(("task-run-last", ix), last.clone())
-                        .test_support()
-                        .aria_label(last)
-                        .flex_shrink(50.)
-                        .font_family(fr_ui::fonts::mono())
-                        .when_some(last_color, |t, color| t.text_color(color)),
-                );
-            table = table.child(
+                    .children(link)
+                    .children(failed)
+                    .children(tree)
+                    .children(retry)
+                    .child(
+                        // 放不下时先缩这一行，再缩小牌
+                        ui::clipped(("task-run-last", ix), last.clone())
+                            .test_support()
+                            .aria_label(last)
+                            .flex_shrink(50.)
+                            .text_color(last_color),
+                    ),
+            );
+            let small = |cell: Div| cell.flex_none().text_size(ui::text_px(12.5));
+            list = list.child(
                 h_flex()
                     .id(("task-run", ix))
                     .test_support()
-                    .px(px(14.))
+                    .aria_label(format!("{started} · {}", state.label()))
+                    .mx(px(-8.))
+                    .px(px(8.))
                     .min_h(px(34.))
-                    .gap(px(10.))
-                    .when(narrow, |row| row.flex_wrap().gap_y(px(3.)).py(px(7.)))
-                    .text_xs()
-                    .when(ix > 0, |row| row.border_t_1().border_color(border))
-                    .hover(|s| s.bg(hover))
+                    .gap(px(12.))
+                    .rounded(px(8.))
+                    .text_size(ui::text_px(13.))
+                    .when(narrow, |row| row.flex_wrap().gap_y(px(2.)).py(px(7.)))
                     .when(clicks, |row| {
-                        row.cursor_pointer().on_click(
-                            cx.listener(move |this, _, window, cx| open(this, window, cx)),
-                        )
+                        row.cursor_pointer()
+                            .hover(|s| s.bg(look.hover))
+                            .on_click(cx.listener(move |this, _, window, cx| match &detached {
+                                Some(id) => cx.emit(TaskPageEvent::OpenTerminal(id.clone())),
+                                None => open(this, window, cx),
+                            }))
                     })
-                    .child(
-                        col(128.)
-                            .flex()
-                            .gap(px(4.))
-                            .items_center()
-                            .child(started.clone())
-                            .children((!tag.is_empty()).then(|| {
-                                div()
-                                    .px(px(4.))
-                                    .rounded(px(3.))
-                                    .border_1()
-                                    .border_color(border)
-                                    .text_size(fr_ui::ui::text_px(10.5))
-                                    .text_color(muted)
-                                    .child(tag)
-                            })),
+                    .child(small(div()).min_w(px(84.)).text_color(muted).child(started))
+                    .child(match narrow {
+                        true => div().flex_1(),
+                        false => last.take().unwrap_or_else(div).flex_1(),
+                    })
+                    .children(
+                        (!took.is_empty()).then(|| small(div()).text_color(look.dim).child(took)),
                     )
+                    .children(cancel)
                     .child(
-                        col(STATE_WIDTH)
-                            .flex()
-                            .gap(px(5.))
-                            .items_center()
-                            .text_color(color)
-                            .child(match state {
-                                RunState::Proxy => fr_ui::marks::sticks(13.).into_any_element(),
-                                _ => run::state_dot(state, color),
-                            })
-                            .child(state.label()),
+                        small(h_flex())
+                            .min_w(px(44.))
+                            .justify_end()
+                            .child(state_mark(state, cx)),
                     )
-                    .child(col(84.).text_color(muted).child(took))
-                    .map(|row| match narrow {
-                        true => row.child(does.ml_auto()).child(last.w_full()),
-                        false => row.child(last.flex_1()).child(does),
-                    }),
+                    .children(last.map(|last| last.w_full())),
             );
         }
         v_flex()
-            .gap(px(8.))
+            .flex_none()
             .child(header)
-            .child(table)
+            .child(list)
             .into_any_element()
     }
 }
 
-/// 运行记录表折成两行；头一次画、还没量过的（0）先当放得下。
+/// 一次运行折成两行；头一次画、还没量过的（0）先当放得下。
 fn short(width: f32) -> bool {
-    width > 0. && width < TABLE_MIN
+    width > 0. && width < RUNS_MIN
+}
+
+/// 列表和详情上下排，同上。
+fn stacked(width: f32) -> bool {
+    width > 0. && lay::stacked(width)
+}
+
+/// 一次运行怎么样：在跑的是两根筷子，别的写成字。
+fn state_mark(state: RunState, cx: &App) -> AnyElement {
+    if state == RunState::Running {
+        return fr_ui::marks::sticks(15.).into_any_element();
+    }
+    h_flex()
+        .flex_none()
+        .gap(px(6.))
+        .text_color(state_color(state, cx))
+        .when(state == RunState::Proxy, |mark| {
+            mark.child(fr_ui::marks::sticks(13.))
+        })
+        .child(state.label())
+        .into_any_element()
+}
+
+/// 详情里的一个值，后面可以跟一句小字；放不下时小字换到下一行。
+fn fact(look: Look) -> Div {
+    h_flex()
+        .min_w_0()
+        .flex_wrap()
+        .gap_x(px(10.))
+        .text_color(look.fg)
+}
+
+/// 见 [`fact`]
+fn small(text: impl Into<SharedString>, look: Look) -> Div {
+    div()
+        .min_w_0()
+        .whitespace_normal()
+        .text_size(ui::text_px(12.5))
+        .text_color(look.muted)
+        .child(text.into())
+}
+
+/// AI 对话的模型、思考深度、确认方式；命令、插件的种类、自定义命令的没有这一句。
+fn settings_text(task: &TaskDef) -> Option<String> {
+    if task.job.is_some() || task.custom {
+        return None;
+    }
+    // Antigravity CLI 的模型名里带了档位的，写那一档（任务里存的思考深度是空的）
+    let in_model =
+        Program::with_args(&task.preset.command).and_then(|one| one.effort_in_model(&task.model));
+    let effort = in_model.unwrap_or(&task.effort);
+    let mut out = Vec::new();
+    if !task.model.is_empty() {
+        out.push(task.model.clone());
+    }
+    if !effort.is_empty() {
+        out.push(format!("{} {}", tr("思考深度"), text::effort(effort)));
+    }
+    if task.confirm != fr_core::task::Confirm::Default {
+        out.push(text::confirm(task.confirm).to_string());
+    }
+    match out.is_empty() {
+        true => Some(tr("按程序设置").to_string()),
+        false => Some(out.join(" · ")),
+    }
+}
+
+/// 「将运行」：命令，后面写提示词怎么交、结束了怎样。插件带来的种类没有。
+fn command_row(task: &TaskDef, look: Look) -> Option<AnyElement> {
+    let (command, line) = match &task.job {
+        Some(job) => (
+            task_run::command_of(task).unwrap_or_default().into_owned(),
+            job.line().trim().to_string(),
+        ),
+        None => (
+            fr_core::task::shown_command(&task.launch.command),
+            task.launch.line(fr_core::task::Shell::Posix),
+        ),
+    };
+    if command.is_empty() {
+        return None;
+    }
+    let mut notes: Vec<String> = Vec::new();
+    if task.job.is_none() {
+        notes.push(match task.launch.prompt {
+            PromptVia::Arg => text::prompt_chip(&task.launch),
+            PromptVia::Paste => tr("提示词粘贴为首条消息").to_string(),
+        });
+    }
+    if task.launch.exits {
+        notes.push(tr("运行结束即退出").to_string());
+    }
+    if task.custom {
+        notes.push(tr("自定义").to_string());
+    }
+    Some(
+        fact(look)
+            .child(
+                ui::clipped_with_tip("task-command", command, line)
+                    .text_size(ui::text_px(12.5))
+                    .font_family(fr_ui::fonts::mono()),
+            )
+            .when(!notes.is_empty(), |row| {
+                row.child(small(notes.join(" · "), look))
+            })
+            .into_any_element(),
+    )
 }
 
 /// 量一块有多宽，记在 `width` 里；`narrow` 说的排法要换的等这一帧画完再画一次。
@@ -2736,29 +2437,20 @@ fn job_icon(kit: &Kit, task: &TaskDef, size: f32, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 信息卡上「步骤」一行：运行前的，运行内容（主色），运行后的；插件不在了的是黄的。
-fn render_chain(kit: &Kit, task: &TaskDef, chain: &[task_run::ChainStep], cx: &App) -> Div {
-    let theme = cx.theme();
-    let (muted, border, accent, warning, bg, fg) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.primary,
-        theme.warning,
-        theme.background,
-        theme.foreground,
-    );
-    let dim = ui::tones(cx).dim;
-    let mut chips = h_flex().flex_1().min_w_0().flex_wrap().gap(px(6.));
+/// 「步骤」：运行前的，运行内容，运行后的，用箭头连着；插件不在了的是琥珀的。
+fn render_chain(kit: &Kit, task: &TaskDef, chain: &[task_run::ChainStep], cx: &App) -> AnyElement {
+    let look = Look::of(cx);
+    let mut line = h_flex().min_w_0().flex_wrap().gap_x(px(6.)).gap_y(px(4.));
     for (ix, one) in chain.iter().enumerate() {
         if ix > 0 {
-            chips = chips.child(
+            line = line.child(
                 Icon::new(IconName::ChevronRight)
                     .size(px(12.))
                     .flex_none()
-                    .text_color(dim),
+                    .text_color(look.dim),
             );
         }
-        let color = if one.gone { warning } else { muted };
+        let color = if one.gone { look.warning } else { look.muted };
         let icon = match one.core && !one.gone {
             true => job_icon(kit, task, 13., cx),
             false => kinds::mark(&one.mark, 13., color),
@@ -2767,76 +2459,36 @@ fn render_chain(kit: &Kit, task: &TaskDef, chain: &[task_run::ChainStep], cx: &A
             true => one.name.clone(),
             false => one.tip.clone(),
         };
-        let line = match (one.gone, one.core) {
-            (true, _) => warning.opacity(0.45),
-            (_, true) => accent.opacity(0.4),
-            _ => border,
-        };
-        chips = chips.child(
+        line = line.child(
             h_flex()
                 .id(("task-chain", ix))
                 .test_support()
                 .aria_label(tip.clone())
                 .min_w_0()
-                .max_w(px(240.))
-                .h(px(24.))
-                .px(px(9.))
+                .max_w(px(260.))
                 .gap(px(6.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(line)
-                .bg(match one.core {
-                    true => bg.blend(accent.opacity(0.08)),
-                    false => bg,
-                })
-                .text_color(fg)
+                .text_color(if one.gone { look.warning } else { look.fg })
                 .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                 .child(icon)
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .when(one.code, |name| name.font_family(fr_ui::fonts::mono()))
+                        .when(one.code, |name| {
+                            name.text_size(ui::text_px(12.5))
+                                .font_family(fr_ui::fonts::mono())
+                        })
                         .child(one.name.clone()),
                 ),
         );
     }
-    h_flex()
-        .items_start()
-        .min_w_0()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(7.))
-        .border_t_1()
-        .border_color(border)
-        .text_xs()
-        .child(
-            div()
-                .flex_none()
-                .line_height(px(24.))
-                .text_color(muted)
-                .child(tr("步骤")),
-        )
-        .child(chips)
-}
-
-/// 详情上面要处理的一条：黄边、淡底。
-fn warn_bar(warning: Hsla) -> Div {
-    h_flex()
-        .gap(px(10.))
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(8.))
-        .border_1()
-        .border_color(warning.opacity(0.45))
-        .bg(warning.opacity(0.07))
-        .text_sm()
+    line.into_any_element()
 }
 
 /// 运行记录里的小牌：工作树、合并请求、失败的步骤、等着的重试。放不下时缩窄，悬停写全文，下一行是 `tip`。
 fn run_chip(
     id: impl Into<ElementId>,
-    (line, color): (Hsla, Hsla),
+    (look, color): (Look, Hsla),
     mark: impl IntoElement,
     text: &str,
     tip: &str,
@@ -2850,46 +2502,39 @@ fn run_chip(
         .id(id)
         .flex_shrink(1.)
         .min_w(px(40.))
-        .gap(px(3.))
-        .px(px(6.))
-        .rounded_full()
-        .border_1()
-        .border_color(line)
-        .text_xs()
+        .h(px(20.))
+        .gap(px(4.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .bg(look.chip)
+        .text_size(ui::text_px(12.))
         .text_color(color)
-        .child(div().flex_none().text_size(px(11.)).child(mark))
+        .child(div().flex_none().text_size(px(12.)).child(mark))
         .child(div().min_w_0().max_w(px(200.)).truncate().child(text))
         .tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
 }
 
-/// 一行提醒：灰色（没连着）或黄色（主机重启后不运行），后面可以跟一个链接。
+/// 一行提醒：灰色（没连着）或琥珀（主机重启后不运行），后面可以跟一个按钮。
 fn note_bar(
     color: Hsla,
     text: SharedString,
     link: Option<(&'static str, TaskPageEvent)>,
     cx: &Context<TaskPage>,
 ) -> AnyElement {
-    let mut link = link;
-    h_flex()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(9.))
-        .rounded(px(8.))
-        .bg(color.opacity(0.12))
-        .text_xs()
-        .child(
-            Icon::new(IconName::TriangleAlert)
-                .size(px(13.))
-                .text_color(color),
-        )
-        .child(div().min_w_0().whitespace_normal().child(text))
-        .children(link.take().map(|(label, event)| {
+    lay::strip(IconName::TriangleAlert, color, cx)
+        .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+        .children(link.map(|(label, event)| {
             let event = std::cell::RefCell::new(Some(event));
-            ui::link_text("task-note-link", label, cx).on_click(cx.listener(move |_, _, _, cx| {
-                if let Some(event) = event.borrow_mut().take() {
-                    cx.emit(event);
-                }
-            }))
+            Button::new("task-note-link")
+                .secondary()
+                .small()
+                .flex_none()
+                .label(label)
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if let Some(event) = event.borrow_mut().take() {
+                        cx.emit(event);
+                    }
+                }))
         }))
         .into_any_element()
 }
@@ -2926,10 +2571,7 @@ impl Render for TaskPage {
             (false, true) => self.wait_tick = None,
             _ => {}
         }
-        let (background, muted, fg) = {
-            let theme = cx.theme();
-            (theme.background, theme.muted_foreground, theme.foreground)
-        };
+        let background = cx.theme().background;
         // 这台主机上的任务：(主机, 任务)
         let tasks: Vec<(String, TaskDef)> = {
             let app = self.app.read(cx);
@@ -2944,8 +2586,8 @@ impl Render for TaskPage {
                 })
                 .collect()
         };
-        // 打开着详情的不在了（删了、主机移除了）：回到卡片。那台的任务还没读到时先留着：刚换回这台
-        // 主机、它还在连，读到了接着显示
+        // 选中的不在了（删了、主机移除了）：看第一个。那台的任务还没读到时先留着：刚换回这台主机、它还在
+        // 连，读到了接着显示
         let current = self.selected.as_ref().and_then(|(machine, id)| {
             tasks
                 .iter()
@@ -2957,6 +2599,7 @@ impl Render for TaskPage {
         if current.is_none() && loaded {
             self.selected = None;
         }
+        let current = current.or_else(|| tasks.first().cloned());
         self.sync_trust(current.as_ref(), cx);
         self.sync_trigger(current.as_ref(), cx);
         // 打开着的那次运行（是这个任务的）：整块是它的终端或者存下的画面，不滚动
@@ -2965,55 +2608,14 @@ impl Render for TaskPage {
                 .as_ref()
                 .is_some_and(|(m, t)| m == machine && t.id == task.id)
         });
-        let main = match (opened, &current) {
-            (Some((machine, task, run)), _) => div()
-                .id("task-main")
-                .size_full()
-                .child(self.render_run(&machine, &task, &run, window, cx)),
-            (None, Some((machine, task))) => v_flex()
-                .id("task-main")
-                .size_full()
-                // 回到卡片
-                .child(
-                    h_flex().flex_none().px(px(20.)).pt(px(12.)).child(
-                        h_flex()
-                            .id("task-back")
-                            .h(px(26.))
-                            .px(px(8.))
-                            .gap(px(5.))
-                            .rounded(px(ui::RADIUS))
-                            .cursor_pointer()
-                            .text_size(fr_ui::ui::text_px(12.5))
-                            .text_color(muted)
-                            .hover(|s| s.text_color(fg))
-                            .child(ui::icon_small(IconName::ArrowLeft))
-                            .child(tr("定时任务"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.show_cards(window, cx)),
-                            ),
-                    ),
-                )
-                .child(
-                    div()
-                        .id("task-detail")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(self.render_detail(machine, task, window, cx)),
-                ),
-            (None, None) if tasks.is_empty() => div()
-                .id("task-main")
-                .size_full()
-                .child(self.render_empty(cx)),
-            (None, None) => div()
-                .id("task-main")
-                .size_full()
-                .child(self.render_cards(&tasks, cx)),
+        let main = match opened {
+            Some((machine, task, run)) => self.render_run(&machine, &task, &run, window, cx),
+            None => self.render_page(&tasks, current.as_ref(), cx),
         };
         div()
             .size_full()
             .bg(background)
             .track_focus(&self.focus)
-            .child(main)
+            .child(div().id("task-main").size_full().child(main))
     }
 }

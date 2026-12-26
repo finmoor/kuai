@@ -756,7 +756,7 @@ impl Render for PresetForm {
         self.hints = hints;
 
         let theme = cx.theme();
-        let (muted, primary, border) = (theme.muted_foreground, theme.primary, theme.border);
+        let muted = theme.muted_foreground;
         let label = |text: &'static str| div().text_sm().child(text);
         let hint = |text: SharedString| div().text_xs().text_color(muted).child(text);
         // 命令下面：一句说明，或刚把前面的变量移走了
@@ -787,9 +787,7 @@ impl Render for PresetForm {
                     .py_1p5()
                     .gap_3()
                     .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(primary.opacity(0.4))
-                    .bg(primary.opacity(0.12))
+                    .bg(cx.theme().list_hover)
                     .text_sm()
                     .child(div().flex_1().min_w_0().whitespace_normal().child(text))
                     .child(
@@ -825,8 +823,7 @@ impl Render for PresetForm {
                 .items_center()
                 .justify_center()
                 .rounded(px(ui::RADIUS))
-                .border_1()
-                .border_color(if on { primary } else { border })
+                .when(on, |el| el.bg(cx.theme().list_active))
                 .cursor_pointer()
                 .child(icon(choice).size_4().text_color(color(chosen_hue, cx)))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -851,7 +848,7 @@ impl Render for PresetForm {
                     .justify_center()
                     .rounded_full()
                     .border_2()
-                    .border_color(if on { primary } else { transparent_black() })
+                    .border_color(if on { muted } else { transparent_black() })
                     .cursor_pointer()
                     .child(div().size(px(14.)).rounded_full().bg(swatch))
                     .when(hue.is_none(), |el| {

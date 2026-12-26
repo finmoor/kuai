@@ -795,24 +795,12 @@ pub(crate) fn winfsp_banner(app: &Entity<AppState>, cx: &App) -> Option<AnyEleme
     let theme = cx.theme();
     let app = app.clone();
     Some(
-        h_flex()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(theme.warning.opacity(0.45))
-            .bg(theme.warning.opacity(0.08))
-            .child(
-                ui::icon(IconName::TriangleAlert)
-                    .flex_none()
-                    .text_color(theme.warning),
-            )
+        crate::lay::strip(IconName::TriangleAlert, theme.warning, cx)
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_sm()
+                    .whitespace_normal()
                     .child(need_install_text()),
             )
             .when(cfg!(windows), |banner| {
@@ -940,11 +928,7 @@ pub fn map_dialog(
         if first_build.replace(false) {
             remote_input.focus_handle(cx).focus(window, cx);
         }
-        let (muted, danger, border) = (
-            cx.theme().muted_foreground,
-            cx.theme().danger,
-            cx.theme().border,
-        );
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let accent = cx.theme().primary;
         let as_drive = use_drive.get();
         let read = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_string();
@@ -1122,8 +1106,7 @@ pub fn map_dialog(
                 .px_3()
                 .py_2()
                 .rounded(px(ui::RADIUS))
-                .border_1()
-                .border_color(border)
+                .bg(cx.theme().list_hover)
                 .child(
                     ui::clipped("preview-remote", remote_now.clone())
                         .text_ellipsis_start()
@@ -1471,43 +1454,20 @@ fn status_word(status: &MountStatus, installed: bool) -> Option<&'static str> {
 
 /// 「管理此主机 → 目录映射」：这台主机的映射一条一行，能加、能改、能取消，马上生效。
 pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement {
-    let theme = cx.theme();
-    let (muted, border, accent, danger) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.primary,
-        theme.danger,
-    );
+    let look = crate::lay::Look::of(cx);
+    let (muted, danger) = (look.muted, look.danger);
     let state = app.read(cx);
     let installed = state.winfsp_installed();
     let mappings = state
         .server(&server.id)
         .map(|server| server.mappings.clone())
         .unwrap_or_default();
-    let add = {
-        let (app, id) = (app.clone(), server.id.clone());
-        let start = server.start_dir.clone().unwrap_or_default();
-        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-            map_dialog(app.clone(), id.clone(), start.clone(), None, window, cx)
-        }
-    };
-    let mut list = v_flex()
-        .rounded(px(ui::RADIUS))
-        .border_1()
-        .border_color(border);
+    let mut rows: Vec<AnyElement> = Vec::new();
     if mappings.is_empty() {
-        list = list.child(
-            div()
-                .px_3()
-                .py_3()
-                .text_sm()
-                .text_color(muted)
-                .child(tr("尚未映射目录。")),
-        );
+        rows.push(crate::prefs::nothing(tr("尚未映射目录。"), cx));
     }
     for (index, mapping) in mappings.iter().enumerate() {
         let status = state.mount_status(&mapping.id);
-        let live = status == MountStatus::Live;
         let tags = mapping_tags(mapping);
         // 没映射上的那个词用红色，和服务器卡片上红色的标记对得上
         let word = status_word(&status, installed);
@@ -1536,57 +1496,37 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
                 remove_mapping(&app, &id, window, cx)
             }
         };
-        list = list.child(
-            h_flex()
-                .id(("mapping-row", index))
-                .h(px(48.))
-                .px_3()
-                .gap_3()
-                .when(index > 0, |row| row.border_t_1().border_color(border))
+        rows.push(
+            crate::prefs::list_row(("mapping-row", index), cx)
                 // 开头是它的标记：写本机的位置，点开是打开、复制路径、断开、立即映射这些
                 .child(chip(app, server, mapping, cx))
                 .child(
                     v_flex()
                         .flex_1()
                         .min_w_0()
+                        .font_family(crate::fonts::mono())
                         // 路径长的时候省略前面：结尾才认得出是哪个目录
                         .child(
                             ui::clipped("remote", mapping.remote.clone())
                                 .text_ellipsis_start()
-                                .font_family(crate::fonts::mono())
-                                .text_xs(),
+                                .text_size(ui::text_px(12.5)),
                         )
                         .child(
-                            h_flex()
-                                .gap_1()
-                                .min_w_0()
-                                .child(
-                                    ui::icon_small(IconName::ArrowRight)
-                                        .flex_none()
-                                        .text_color(muted),
-                                )
-                                .child(
-                                    ui::clipped("local", mapping.local_root())
-                                        .flex_1()
-                                        .text_ellipsis_start()
-                                        .font_family(crate::fonts::mono())
-                                        .text_xs()
-                                        .text_color(if live { accent } else { muted }),
-                                ),
+                            ui::clipped("local", mapping.local_root())
+                                .text_ellipsis_start()
+                                .text_size(ui::text_px(12.))
+                                .text_color(muted),
                         ),
                 )
                 .child(
-                    h_flex()
+                    crate::lay::cell(look)
                         .id("tags")
-                        .flex_none()
-                        .text_xs()
-                        .text_color(muted)
                         .child(tags)
                         .when_some(word, |tags, word| {
                             tags.child(
                                 div()
                                     .when(failed, |word| word.text_color(danger))
-                                    .child(format!(" · {word}")),
+                                    .child(word),
                             )
                         })
                         // 原因可能很长（带着路径）：用会折行的提示
@@ -1597,56 +1537,50 @@ pub fn section(app: &Entity<AppState>, server: &Server, cx: &App) -> AnyElement 
                         }),
                 )
                 .child(
-                    Button::new("edit")
-                        .ghost()
-                        .xsmall()
-                        .icon(ui::icon(IconName::Pencil).text_color(muted))
-                        .tooltip(tr("修改"))
-                        .on_click(edit),
+                    h_flex()
+                        .flex_none()
+                        .child(
+                            Button::new("edit")
+                                .ghost()
+                                .small()
+                                .icon(ui::icon(IconName::Pencil).text_color(muted))
+                                .tooltip(tr("修改"))
+                                .on_click(edit),
+                        )
+                        .child(
+                            Button::new("remove")
+                                .ghost()
+                                .small()
+                                .icon(ui::icon(IconName::X).text_color(muted))
+                                .tooltip(tr("取消映射"))
+                                .on_click(remove),
+                        ),
                 )
-                .child(
-                    Button::new("remove")
-                        .ghost()
-                        .xsmall()
-                        .icon(ui::icon(IconName::X).text_color(muted))
-                        .tooltip(tr("取消映射"))
-                        .on_click(remove),
-                ),
+                .into_any_element(),
         );
     }
     v_flex()
-        .gap_2()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(ui::icon(IconName::HardDrive).flex_none())
-                .child(
-                    div()
-                        .flex_1()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr("映射到本机")),
-                )
-                .child(
-                    Button::new("add-mapping")
-                        .secondary()
-                        .small()
-                        .icon(ui::icon(IconName::Plus))
-                        .label(tr("添加映射…"))
-                        .on_click(add),
-                ),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(match cfg!(windows) {
-                    true => tr("将远程主机目录映射到本机盘符或文件夹。仅在 Kuai 运行时可用。"),
-                    false => tr("将远程主机目录映射到本机文件夹。仅在 Kuai 运行时可用。"),
-                }),
-        )
-        .children(winfsp_banner(app, cx))
-        .child(list)
+        .w_full()
+        .child(crate::prefs::lead(
+            match cfg!(windows) {
+                true => tr("将远程主机目录映射到本机盘符或文件夹。仅在 Kuai 运行时可用。"),
+                false => tr("将远程主机目录映射到本机文件夹。仅在 Kuai 运行时可用。"),
+            },
+            cx,
+        ))
+        .children(winfsp_banner(app, cx).map(|banner| div().mb(px(14.)).child(banner)))
+        .child(crate::prefs::list(rows, cx))
+        .into_any_element()
+}
+
+/// 映射页头上的「添加映射…」。
+pub fn add_button(app: &Entity<AppState>, server: &Server) -> AnyElement {
+    let (app, id) = (app.clone(), server.id.clone());
+    let start = server.start_dir.clone().unwrap_or_default();
+    crate::lay::create("add-mapping", tr("添加映射…"))
+        .on_click(move |_, window, cx| {
+            map_dialog(app.clone(), id.clone(), start.clone(), None, window, cx)
+        })
         .into_any_element()
 }
 
@@ -1663,7 +1597,7 @@ pub(crate) fn chip(
     let installed = state.winfsp_installed();
     let live = status == MountStatus::Live;
     let color = match &status {
-        MountStatus::Live => theme.primary,
+        MountStatus::Live => theme.foreground,
         MountStatus::Failed(_) => theme.danger,
         _ => theme.muted_foreground,
     };
@@ -1688,7 +1622,7 @@ pub(crate) fn chip(
                 .rounded(px(9.))
                 .text_xs()
                 .text_color(color)
-                .bg(color.opacity(0.13))
+                .bg(theme.list_active)
                 .child(
                     Icon::new(match mapping.is_drive() {
                         true => IconName::HardDrive,

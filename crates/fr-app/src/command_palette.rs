@@ -18,11 +18,12 @@ use fr_core::palette::{self, Group, parse, score, tokens};
 use fr_core::tf;
 use fr_git::repo::{FileAction, PaletteRef, RefAction, RefKind, RepoView};
 use fr_ui::app_state::AppState;
+use fr_ui::lay::Look;
 use fr_ui::settings::RepoEntry;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -141,8 +142,10 @@ pub fn show(palette: Entity<Palette>, window: &mut Window, cx: &mut App) {
         }
         let on_enter = palette.clone();
         dialog
-            .title(tr("快速打开"))
-            .w(px(680.))
+            .w(px(640.))
+            .close_button(false)
+            .p_0()
+            .rounded(px(18.))
             // 回车选中高亮的那个
             .on_ok(move |_, window, cx| {
                 on_enter.update(cx, |palette, cx| palette.pick_selected(window, cx));
@@ -479,14 +482,7 @@ impl Palette {
 
     /// 上面那一排范围：全部、仓库、命令、分支和标签、文件。
     fn render_scopes(&self, current: Scope, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, primary, hover, active) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.list_hover,
-            theme.list_active,
-        );
+        let look = Look::of(cx);
         let has_repo = self.repo.is_some();
         let chips: [(Scope, SharedString, &'static str); 5] = [
             (None, tr("全部").into(), ""),
@@ -504,24 +500,24 @@ impl Palette {
                 let usable = has_repo || !matches!(scope, Some(Group::Refs) | Some(Group::Files));
                 h_flex()
                     .id(("palette-scope", ix))
-                    .h(px(24.))
-                    .px_2()
-                    .gap_1()
-                    .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(if on { primary } else { border })
-                    .text_xs()
-                    .when(on, |chip| chip.bg(active))
+                    .h(px(26.))
+                    .px(px(10.))
+                    .gap(px(7.))
+                    .rounded(px(8.))
+                    .text_size(ui::text_px(12.5))
+                    .text_color(if on { look.fg } else { look.muted })
+                    .when(on, |chip| chip.bg(look.selected))
                     .when(!usable, |chip| chip.opacity(0.45))
                     .when(usable && !on, |chip| {
-                        chip.hover(|s| s.bg(hover)).cursor_pointer()
+                        chip.hover(|s| s.text_color(look.fg)).cursor_pointer()
                     })
                     .child(label)
                     .when(!prefix.is_empty(), |chip| {
                         chip.child(
                             div()
                                 .font_family(fr_ui::fonts::mono())
-                                .text_color(muted)
+                                .text_size(ui::text_px(11.))
+                                .text_color(look.muted)
                                 .child(prefix),
                         )
                     })
@@ -533,7 +529,13 @@ impl Palette {
                         )
                     })
             });
-        h_flex().gap_1().children(row).into_any_element()
+        h_flex()
+            .flex_none()
+            .px(px(12.))
+            .pb(px(8.))
+            .gap(px(3.))
+            .children(row)
+            .into_any_element()
     }
 
     /// 点了上面的范围：记下来，输入框里开头的 `>`、`@`、`/` 去掉（不然它说了算）。
@@ -560,141 +562,110 @@ impl Palette {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, hover, active, accent) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-            theme.primary,
-        );
-        let row = h_flex()
-            .id(("palette-item", ix))
+        let look = Look::of(cx);
+        let muted = look.muted;
+        let row = pick_row(("palette-item", ix), selected, look)
             .test_support()
-            .min_h(px(30.))
-            .px_2()
-            .py(px(3.))
-            .gap_2()
-            .rounded(px(ui::RADIUS))
-            .cursor_pointer()
-            // 高亮的是回车会选的
-            .when(selected, |row| row.bg(active))
-            .when(!selected, |row| row.hover(|s| s.bg(hover)))
             .on_click(cx.listener({
                 let item = item.clone();
                 move |this, _, window, cx| this.pick(item.clone(), window, cx)
             }));
-        let tail = |text: SharedString| div().flex_none().text_xs().text_color(muted).child(text);
-        match item {
-            Item::Repo { entry, title, mark } => {
-                let glyph = match entry.server.is_some() {
-                    true => IconName::Server,
-                    false => IconName::FolderGit2,
-                };
-                row.child(ui::icon(glyph).flex_none().text_color(muted))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(ui::clipped(("palette-title", ix), title.clone()).text_sm())
-                            .child(
-                                ui::clipped(("palette-path", ix), entry.path.clone())
-                                    .text_xs()
-                                    .text_color(muted),
-                            ),
+        let icon = |icon: IconName| Icon::new(icon).size(px(16.)).flex_none().text_color(muted);
+        // 名称，后面一句小字
+        let words = |id: &'static str, name: SharedString, small: SharedString| {
+            let below = ElementId::NamedInteger(format!("{id}-small").into(), ix as u64);
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(11.))
+                .child(
+                    ui::clipped((id, ix), name)
+                        .flex_shrink(1.)
+                        .text_size(ui::text_px(13.5)),
+                )
+                .when(!small.is_empty(), |line| {
+                    line.child(
+                        ui::clipped(below, small)
+                            .flex_shrink(6.)
+                            .text_size(ui::text_px(12.5))
+                            .text_color(muted),
                     )
-                    .children(mark.clone().map(tail))
-                    .into_any_element()
-            }
+                })
+        };
+        let tail = |text: SharedString| {
+            div()
+                .flex_none()
+                .text_size(ui::text_px(12.))
+                .text_color(muted)
+                .child(text)
+        };
+        match item {
+            Item::Repo { entry, title, mark } => row
+                .child(icon(IconName::FolderGit2))
+                .child(words(
+                    "palette-title",
+                    title.clone(),
+                    entry.path.clone().into(),
+                ))
+                .children(mark.clone().map(tail))
+                .into_any_element(),
             Item::Command(at) => {
                 let Some(command) = self.commands.get(*at) else {
                     return div().into_any_element();
                 };
                 let off = command.why_not.is_some();
+                let end = match &command.why_not {
+                    Some(why) => why.clone(),
+                    None => command.keys.clone(),
+                };
                 row.when(off, |row| row.opacity(0.55))
                     .child(match &command.mark {
-                        Some(mark) => ui::plugin_mark(mark, 14., muted),
-                        None => ui::icon(IconName::ChevronRight)
-                            .flex_none()
-                            .text_color(muted)
-                            .into_any_element(),
+                        Some(mark) => ui::plugin_mark(mark, 16., muted),
+                        None => icon(command_icon(&command.id)).into_any_element(),
                     })
-                    .child(
-                        ui::clipped(("palette-command", ix), command.name.clone())
-                            .flex_1()
-                            .text_sm(),
-                    )
-                    .child(tail(match &command.why_not {
-                        Some(why) => why.clone(),
-                        None => command.group.clone(),
-                    }))
-                    .when(!command.keys.is_empty() && !off, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .border_1()
-                                .border_color(muted.opacity(0.4))
-                                .text_xs()
-                                .text_color(muted)
-                                .child(command.keys.clone()),
-                        )
-                    })
+                    .child(words(
+                        "palette-command",
+                        command.name.clone(),
+                        command.group.clone(),
+                    ))
+                    .when(!end.is_empty(), |row| row.child(tail(end)))
                     .into_any_element()
             }
             Item::Ref(target) => {
                 let (glyph, kind) = match target.kind {
-                    RefKind::Branch if target.current => (IconName::Check, tr("当前分支")),
+                    RefKind::Branch if target.current => (IconName::GitBranch, tr("当前分支")),
                     RefKind::Branch => (IconName::GitBranch, tr("本地分支")),
                     RefKind::Remote => (IconName::Cloud, tr("远程分支")),
                     RefKind::Tag => (IconName::Tag, tr("标签")),
                 };
-                row.child(
-                    ui::icon(glyph)
-                        .flex_none()
-                        .text_color(match target.current {
-                            true => accent,
-                            false => muted,
-                        }),
-                )
-                .child(
-                    ui::clipped(("palette-ref", ix), target.name.clone())
-                        .flex_1()
-                        .text_sm(),
-                )
-                .child(tail(kind.into()))
-                .into_any_element()
+                row.child(icon(glyph))
+                    .child(words(
+                        "palette-ref",
+                        target.name.clone().into(),
+                        kind.into(),
+                    ))
+                    .when(target.current, |row| {
+                        row.child(icon(IconName::Check).text_color(look.fg))
+                    })
+                    .into_any_element()
             }
             Item::File(path) => {
                 let (dir, name) = match path.rsplit_once('/') {
                     Some((dir, name)) => (dir.to_string(), name.to_string()),
                     None => (String::new(), path.to_string()),
                 };
-                row.child(ui::icon(IconName::File).flex_none().text_color(muted))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(320.))
-                            .truncate()
-                            .text_sm()
-                            .child(name),
-                    )
-                    .child(
-                        ui::clipped(("palette-dir", ix), dir)
-                            .flex_1()
-                            .text_xs()
-                            .text_color(muted),
-                    )
+                row.child(icon(IconName::File))
+                    .child(words("palette-file", name.into(), dir.into()))
                     .into_any_element()
             }
             Item::Talks(query) => {
                 let text = tf!("在对话中搜索「{word}」", word = query);
-                row.child(ui::icon(IconName::Search).flex_none().text_color(muted))
+                row.child(icon(IconName::Search))
                     .child(
                         ui::clipped("palette-talks", text)
                             .test_support()
                             .flex_1()
-                            .text_sm(),
+                            .text_size(ui::text_px(13.5)),
                     )
                     .into_any_element()
             }
@@ -702,8 +673,8 @@ impl Palette {
                 .child(div().flex_none().w(px(16.)))
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(accent)
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
                         .child(tf!("另有 {more} 项…", more)),
                 )
                 .into_any_element(),
@@ -712,45 +683,67 @@ impl Palette {
 
     /// 「更多操作」那一小列。
     fn render_sub(&self, sub: &Sub, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, hover, active, border) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-            theme.border,
-        );
+        let look = Look::of(cx);
         let rows = sub.actions.iter().enumerate().map(|(ix, (label, chosen))| {
             let chosen = chosen.clone();
-            h_flex()
-                .id(("palette-sub", ix))
-                .h(px(28.))
-                .px_2()
-                .rounded(px(ui::RADIUS))
-                .cursor_pointer()
-                .text_sm()
-                .when(ix == sub.selected, |row| row.bg(active))
-                .when(ix != sub.selected, |row| row.hover(|s| s.bg(hover)))
+            pick_row(("palette-sub", ix), ix == sub.selected, look)
+                .text_size(ui::text_px(13.5))
                 .child(label.clone())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(chosen.clone())))
         });
         v_flex()
-            .gap_1()
-            .p_1()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(border)
+            .px(px(8.))
+            .pb(px(8.))
             .child(
                 h_flex()
-                    .px_2()
-                    .h(px(24.))
-                    .gap_2()
-                    .text_xs()
-                    .text_color(muted)
+                    .px(px(11.))
+                    .h(px(28.))
+                    .gap(px(8.))
+                    .text_size(ui::text_px(12.))
+                    .text_color(look.muted)
                     .child(ui::clipped("palette-sub-title", sub.title.clone()).flex_1())
                     .child(div().flex_none().child(tr("Esc 返回"))),
             )
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// 列表里能选的一行；`on` 是回车会选的。
+fn pick_row(id: (&'static str, usize), on: bool, look: Look) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .flex_none()
+        .w_full()
+        .min_h(px(34.))
+        .px(px(11.))
+        .gap(px(12.))
+        .rounded(px(9.))
+        .cursor_pointer()
+        .when(on, |row| row.bg(look.selected))
+        .when(!on, |row| row.hover(|s| s.bg(look.hover)))
+}
+
+/// Kuai 自己的命令用哪个图标：照编号分类。
+fn command_icon(id: &str) -> IconName {
+    let has = |part: &str| id.contains(part);
+    match id.split('.').next().unwrap_or_default() {
+        "git" if has("fetch") => IconName::RefreshCw,
+        "git" if has("pull") => IconName::ArrowDownToLine,
+        "git" if has("push") => IconName::ArrowUpFromLine,
+        "git" if has("stash") => IconName::Archive,
+        "git" if has("tag") => IconName::Tag,
+        "git" if has("compare") => IconName::GitCompare,
+        "git" if has("request") => IconName::GitPullRequest,
+        "git" if has("web") => IconName::ExternalLink,
+        "git" => IconName::GitBranch,
+        "new" => IconName::SquarePen,
+        "term" => IconName::SquareTerminal,
+        "file" => IconName::File,
+        "settings" => IconName::Settings,
+        "app" if has("hosts") => IconName::Server,
+        "app" => IconName::FolderGit2,
+        _ => IconName::ChevronRight,
     }
 }
 
@@ -765,16 +758,16 @@ impl Render for Palette {
             .count();
         self.selected = self.selected.min(count.saturating_sub(1));
         let selected = self.selected;
-        let muted = cx.theme().muted_foreground;
+        let (muted, dim) = (cx.theme().muted_foreground, ui::tones(cx).dim);
+        let border = cx.theme().border;
         let mut at = 0;
         let head = || {
             h_flex()
-                .h(px(22.))
-                .px_2()
-                .mt(px(2.))
-                .gap_2()
-                .text_size(fr_ui::ui::text_px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .flex_none()
+                .h(px(28.))
+                .px(px(11.))
+                .gap(px(6.))
+                .text_size(ui::text_px(12.))
                 .text_color(muted)
         };
         // 「在对话中搜索」不算找到的
@@ -786,11 +779,7 @@ impl Render for Palette {
                 Line::Talks => head().child(tr("对话")).into_any_element(),
                 Line::Header(group, total) => head()
                     .child(group.title())
-                    .child(
-                        div()
-                            .font_weight(FontWeight::NORMAL)
-                            .child(total.to_string()),
-                    )
+                    .child(total.to_string())
                     .into_any_element(),
                 Line::Item(item) => {
                     let ix = at;
@@ -819,15 +808,31 @@ impl Render for Palette {
         };
         let sub = self.sub.as_ref().map(|sub| self.render_sub(sub, cx));
         let hint = self.hint.clone();
+        let find = div()
+            .flex_none()
+            .h(px(52.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .child(
+                Input::new(&self.input)
+                    .appearance(false)
+                    .text_size(ui::text_px(16.))
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .size(px(18.))
+                            .mr(px(4.))
+                            .text_color(muted),
+                    ),
+            );
         v_flex()
-            .gap_2()
             // Tab 在这个上下文里绑成了「换一个」（见 `main.rs`）：这里是列出更多操作
             .key_context(crate::workspace::QUICK_OPEN_CONTEXT)
             .capture_key_down(cx.listener(Self::on_key))
             .on_action(cx.listener(|this, _: &fr_ui::NextProgram, _, cx| this.toggle_sub(cx)))
             .on_action(cx.listener(|this, _: &fr_ui::PrevProgram, _, cx| this.toggle_sub(cx)))
+            .child(find)
             .child(self.render_scopes(scope, cx))
-            .child(Input::new(&self.input))
             .child(match sub {
                 Some(sub) => sub,
                 None => div()
@@ -835,26 +840,42 @@ impl Render for Palette {
                     .max_h(list_height)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
-                    .children(empty.map(|text| div().p_2().text_sm().text_color(muted).child(text)))
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .children(empty.map(|text| {
+                        div()
+                            .px(px(11.))
+                            .py(px(24.))
+                            .text_center()
+                            .text_size(ui::text_px(13.))
+                            .text_color(muted)
+                            .child(text)
+                    }))
                     .child(v_flex().children(rows))
                     .into_any_element(),
             })
             .children(hint.map(|hint| {
                 div()
-                    .px_2()
-                    .text_xs()
+                    .px(px(19.))
+                    .pb(px(8.))
+                    .text_size(ui::text_px(12.5))
                     .text_color(cx.theme().warning)
                     .whitespace_normal()
                     .child(hint)
             }))
             .child(
-                ui::clipped(
-                    "palette-keys",
-                    tr("↑↓ 选择 · Enter 确认 · Tab 更多操作 · 前缀：> 命令、@ 分支和标签、/ 文件"),
-                )
-                .px_2()
-                .text_xs()
-                .text_color(muted),
+                h_flex()
+                    .flex_none()
+                    .h(px(34.))
+                    .px(px(19.))
+                    .border_t_1()
+                    .border_color(border)
+                    .text_size(ui::text_px(12.))
+                    .text_color(dim)
+                    .child(ui::clipped(
+                        "palette-keys",
+                        tr("↑↓ 选择 · Enter 确认 · Tab 更多操作"),
+                    )),
             )
     }
 }

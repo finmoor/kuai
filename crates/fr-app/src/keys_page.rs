@@ -3,12 +3,9 @@
 //! 换到它那一层、圈出它的键；点键盘上用了的键，下面滚到那一项；点空着的键，就地分给一个还没有快捷键的
 //! 操作；在下面录新的键时，键盘图跟着亮出按下的键，撞了别的操作标红。
 //!
-//! 键盘图固定在上面、下面的列表单独滚：这一块的高度按它在窗口里的位置算到窗口底，设置页自己的列表就不用
-//! 再滚。录键、按键搜索时焦点在一个看不见的元素上（[`keymap::RECORD_CONTEXT`]），按什么都送到这里。
+//! 键盘图固定在上面，下面的列表单独滚。录键、按键搜索时焦点在一个看不见的元素上（[`keymap::RECORD_CONTEXT`]），按什么都送到这里。
 
-use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::time::Duration;
 
 use fr_core::i18n::tr;
@@ -18,10 +15,8 @@ use fr_ui::keymap::{self, Check, Entry, Group, InTerminal};
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -211,8 +206,6 @@ pub struct KeysPage {
     /// 录键、按键搜索时接按键（见模块说明）
     focus: FocusHandle,
     list: ScrollHandle,
-    /// 这一块的上边在窗口里的位置（画的时候量），用来算高度
-    top: Rc<Cell<f32>>,
     /// 按键搜索：直接按组合键，查它被谁占了
     key_search: bool,
     key_query: Option<String>,
@@ -246,7 +239,6 @@ impl KeysPage {
             search,
             focus,
             list: ScrollHandle::new(),
-            top: Rc::new(Cell::new(150.)),
             key_search: false,
             key_query: None,
             only_changed: false,
@@ -600,37 +592,43 @@ fn key_tip(entries: &[Entry], keymap: &BTreeMap<String, Vec<String>>, keys: &str
     }
 }
 
-fn caps(keys: &str, big: bool, cx: &App) -> Div {
+/// 一组键的键帽；`fixed` 是改不了的，只描边。
+fn caps(keys: &str, fixed: bool, cx: &App) -> Div {
     let theme = cx.theme();
-    let (edge, bg, fg) = (theme.input, theme.background, theme.foreground);
+    let (line, fill, fg, muted) = (
+        theme.border,
+        theme.list_active,
+        theme.foreground,
+        theme.muted_foreground,
+    );
     h_flex()
         .gap(px(3.))
         .children(keymap::display(keys).split('+').map(|part| {
             div()
                 .flex_none()
-                .min_w(px(if big { 30. } else { 20. }))
-                .h(px(if big { 28. } else { 20. }))
-                .px(px(if big { 9. } else { 5. }))
+                .min_w(px(20.))
+                .h(px(20.))
+                .px(px(5.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(if big { 6. } else { 4. }))
-                .border_1()
-                .border_b_2()
-                .border_color(edge)
-                .bg(bg)
-                .text_size(px(if big { 13. } else { 11. }))
-                .text_color(fg)
+                .rounded(px(5.))
+                .font_family(fr_ui::fonts::mono())
+                .text_size(px(11.5))
+                .map(|cap| match fixed {
+                    true => cap.border_1().border_color(line).text_color(muted),
+                    false => cap.bg(fill).text_color(fg),
+                })
                 .child(part.to_string())
         }))
 }
 
 /// 一项现在的键：键帽，几个键之间写「或」；没有键写「未设置」。
-fn keys_view(keys: &[String], cx: &App) -> AnyElement {
+fn keys_view(keys: &[String], fixed: bool, cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     if keys.is_empty() {
         return div()
-            .text_xs()
+            .text_size(ui::text_px(12.5))
             .text_color(muted)
             .child(tr("未设置"))
             .into_any_element();
@@ -640,50 +638,30 @@ fn keys_view(keys: &[String], cx: &App) -> AnyElement {
         if index > 0 {
             row = row.child(div().text_xs().text_color(muted).child(tr("或")));
         }
-        row = row.child(caps(keys, false, cx));
+        row = row.child(caps(keys, fixed, cx));
     }
     row.into_any_element()
-}
-
-/// 每一组在键盘图上的颜色：工作区那一组颜色里挑（终端里的那些用次要文字的灰）。
-fn group_color(group: Group, cx: &App) -> Hsla {
-    let slot = match group {
-        Group::Window => 0,
-        Group::Page => 1,
-        Group::NewTerminal => 4,
-        Group::Hub => 2,
-        Group::Git => 3,
-        Group::File => 5,
-        Group::Terminal => return cx.theme().muted_foreground,
-    };
-    ui::hue(slot, cx)
 }
 
 impl KeysPage {
     fn render_toolbar(&self, any_changed: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, accent, bg) = (theme.muted_foreground, theme.primary, theme.background);
+        let (muted, ground) = (theme.muted_foreground, theme.list_hover);
         let search: AnyElement = match self.key_search {
-            false => Input::new(&self.search)
-                .small()
-                .cleanable(true)
-                .prefix(ui::icon_small(IconName::Search).text_color(muted))
-                .into_any_element(),
-            // 和小号输入框一样高（24），切换按键搜索时下面的键盘图不跳
+            false => ui::search_field(&self.search, cx).into_any_element(),
+            // 和搜索框一样高，切换按键搜索时下面的列表不跳
             true => h_flex()
-                .h(px(24.))
-                .px(px(8.))
+                .h(px(30.))
+                .px(px(10.))
                 .gap(px(8.))
-                .rounded(px(ui::RADIUS))
-                .border_1()
-                .border_color(accent)
-                .bg(bg)
-                .text_xs()
+                .rounded(px(8.))
+                .bg(ground)
+                .text_size(ui::text_px(12.5))
                 .text_color(muted)
-                .child(ui::icon_small(IconName::Keyboard).text_color(accent))
+                .child(ui::icon_small(IconName::Keyboard))
                 .child(match &self.key_query {
                     Some(keys) => h_flex()
-                        .gap(px(6.))
+                        .gap(px(8.))
                         .child(caps(keys, false, cx))
                         .child(tr("Esc 退出按键搜索"))
                         .into_any_element(),
@@ -691,16 +669,21 @@ impl KeysPage {
                 })
                 .into_any_element(),
         };
+        let by_key = match self.key_search {
+            true => Button::new("keys-by-key").secondary(),
+            false => Button::new("keys-by-key").ghost(),
+        };
+        let only = self.only_changed;
         h_flex()
+            .flex_none()
+            .flex_wrap()
             .gap(px(8.))
-            .child(div().flex_1().min_w(px(200.)).child(search))
+            .child(div().w(px(260.)).child(search))
             .child(
-                Button::new("keys-by-key")
-                    .secondary()
+                by_key
                     .small()
                     .icon(ui::icon_small(IconName::Keyboard))
                     .label(tr("按键搜索"))
-                    .selected(self.key_search)
                     .tooltip(tr("按组合键查询用途"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.key_search = !this.key_search;
@@ -713,12 +696,21 @@ impl KeysPage {
                         cx.notify();
                     })),
             )
+            .child(div().flex_1())
             .child(
-                Button::new("keys-changed")
-                    .secondary()
-                    .small()
-                    .label(tr("仅显示已修改"))
-                    .selected(self.only_changed)
+                h_flex()
+                    .id("keys-changed")
+                    .test_support()
+                    .aria_label(tr("仅显示已修改"))
+                    .aria_selected(only)
+                    .h(px(28.))
+                    .px(px(6.))
+                    .gap(px(7.))
+                    .cursor_pointer()
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
+                    .child(ui::check_box("keys-changed-box", Some(only), true, cx))
+                    .child(tr("仅显示已修改"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.only_changed = !this.only_changed;
                         cx.notify();
@@ -726,7 +718,7 @@ impl KeysPage {
             )
             .child(
                 Button::new("keys-reset-all")
-                    .secondary()
+                    .ghost()
                     .small()
                     .label(tr("全部恢复默认"))
                     .disabled(!any_changed)
@@ -757,16 +749,19 @@ impl KeysPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, muted, border, panel, bg, accent, danger, warning) = (
+        let (fg, muted, line, ground, accent, danger, warning) = (
             theme.foreground,
             theme.muted_foreground,
             theme.border,
-            theme.sidebar,
-            theme.background,
+            theme.list_hover,
             theme.primary,
             theme.danger,
             theme.warning,
         );
+        let (used, on_accent) = (theme.list_active, theme.primary_foreground);
+        let dim = ui::tones(cx).dim;
+        // 终端程序常用的：斜纹
+        let often = || pattern_slash(ground, 1.5, 5.);
         let layer = self.shown_layer(cx);
         let owner = |keys: &str| owner_of(entries, keymap, keys);
         let hovered_keys: Option<String> = self.hover.as_ref().and_then(|id| {
@@ -783,109 +778,63 @@ impl KeysPage {
             };
             Some((keys, tone))
         });
-        let tabs = h_flex()
-            .gap(px(2.))
-            .children(Layer::ALL.into_iter().enumerate().map(|(ix, each)| {
-                Button::new(("keys-layer", ix))
-                    .xsmall()
-                    .ghost()
-                    .label(each.label())
-                    .selected(each == layer)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.layer = each;
-                        this.free = None;
-                        cx.notify();
-                    }))
-            }));
-        let swatch = |color: Hsla, fill: Hsla| {
-            div()
-                .flex_none()
-                .size(px(10.))
-                .rounded(px(3.))
-                .border_1()
-                .border_color(color)
-                .bg(fill)
-        };
+        let tabs = ui::segs(cx).children(Layer::ALL.into_iter().enumerate().map(|(ix, each)| {
+            ui::seg(("keys-layer", ix), each.label(), each == layer, cx).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.layer = each;
+                    this.free = None;
+                    cx.notify();
+                },
+            ))
+        }));
+        let sample = || div().flex_none().size(px(13.)).rounded(px(4.));
+        let kind = |mark: Div, name: &'static str| h_flex().gap(px(6.)).child(mark).child(name);
         let legend = h_flex()
-            // 靠右；窗口窄（比如英文、900 宽）放不下时整块换到下一行，不被挤出卡片
+            // 靠右；窗口窄（比如英文、900 宽）放不下时整块换到下一行
             .ml_auto()
             .flex_wrap()
-            .gap(px(12.))
-            .text_xs()
+            .gap(px(14.))
+            .text_size(ui::text_px(12.))
             .text_color(muted)
-            .child(
-                h_flex()
-                    .gap(px(5.))
-                    // 用了的键按分组着色（下面每组标题前的圆点是它的颜色），这里用中性的灰
-                    .child(swatch(fg.opacity(0.35), fg.opacity(0.1)))
-                    .child(tr("已使用")),
-            )
-            .child(
-                h_flex()
-                    .gap(px(5.))
-                    .child(swatch(warning.opacity(0.5), warning.opacity(0.16)))
-                    .child(tr("终端程序常用")),
-            )
-            .child(
-                h_flex()
-                    .gap(px(5.))
-                    .child(swatch(border, bg))
-                    .child(tr("未使用")),
-            );
-        let fold = h_flex()
-            .id("keys-fold")
-            .gap(px(4.))
-            .cursor_pointer()
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(fg)
-            .child(
-                ui::icon_small(if self.folded {
-                    IconName::ChevronRight
-                } else {
-                    IconName::ChevronDown
-                })
-                .text_color(muted),
-            )
-            .child(tr("键盘图"))
-            .when(self.folded, |row| {
-                row.child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_color(muted)
-                        .child(tr("查看未使用的键")),
-                )
-            })
+            .child(kind(sample().bg(used), tr("已使用")))
+            .child(kind(sample().bg(often()), tr("终端程序常用")))
+            .child(kind(sample().border_1().border_color(line), tr("未使用")));
+        let folded = self.folded;
+        let tip = match folded {
+            true => tr("展开键盘图"),
+            false => tr("收起键盘图"),
+        };
+        let icon = match folded {
+            true => IconName::ChevronRight,
+            false => IconName::ChevronDown,
+        };
+        let fold = ui::icon_button("keys-fold", icon, false, (24., 14.), cx)
+            .test_support()
+            .aria_label(tip)
+            .tooltip(move |window, cx| ui::tip(tip, window, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.folded = !this.folded;
                 this.free = None;
                 cx.notify();
             }));
-        let mut panel_view = v_flex()
-            .flex_none()
-            .gap(px(8.))
-            .p(px(10.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(border)
-            .bg(panel)
-            .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_x(px(10.))
-                    .gap_y(px(4.))
-                    .child(fold)
-                    .when(!self.folded, |row| row.child(tabs).child(legend)),
-            );
-        if self.folded {
+        let mut panel_view = v_flex().flex_none().gap(px(8.)).child(
+            h_flex()
+                .flex_wrap()
+                .gap_x(px(10.))
+                .gap_y(px(4.))
+                .when(folded, |row| {
+                    row.child(fold_label(cx)).child(div().flex_1())
+                })
+                .when(!folded, |row| row.child(tabs).child(legend))
+                .child(fold),
+        );
+        if folded {
             return panel_view;
         }
         let mut key_ix = 0usize;
         let page = cx.entity();
         let rows = ROWS.iter().enumerate().map(|(row_ix, row)| {
-            // 第二行写占用它的操作：两行字的高度要算准（界面库默认的行高放不下第二行）
-            let height = if row_ix == 0 { 24. } else { 36. };
+            let height = if row_ix == 0 { 25. } else { 31. };
             h_flex()
                 .gap(px(4.))
                 .children(row.iter().map(|&(name, cap, units)| {
@@ -895,68 +844,41 @@ impl KeysPage {
                         .min_w_0()
                         .w(width)
                         .h(px(height))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(px(6.))
-                        .overflow_hidden();
+                        .overflow_hidden()
+                        .text_size(ui::text_px(12.));
                     if name.is_empty() && cap.is_empty() {
                         return base.into_any_element();
                     }
                     if name.is_empty() && MODIFIERS.contains(&cap) {
                         let lit = layer.holds(cap);
                         return base
-                            .border_1()
-                            .border_b_2()
-                            .border_color(if lit { accent } else { border })
-                            .bg(if lit { accent } else { bg.opacity(0.6) })
-                            .px(px(5.))
-                            .py(px(3.))
-                            .text_size(fr_ui::ui::text_px(11.))
-                            .text_color(if lit { gpui_kit::white() } else { muted })
+                            .map(|key| match lit {
+                                true => key.bg(accent).text_color(on_accent),
+                                false => (key.border_1().border_color(line))
+                                    .text_color(dim)
+                                    .opacity(0.55),
+                            })
                             .child(cap)
                             .into_any_element();
                     }
                     let keys = format!("{}{name}", layer.prefix());
                     let user = owner(&keys);
                     let pass = user.is_none() && keymap::terminal_use(&keys).is_some();
-                    let color = user.map(|entry| group_color(entry.group, cx));
                     let mut key = base
                         // 按位置起名、不按组合键：换层时按下和松开还算同一个键，点击不会丢
                         .id(("keys-key", key_ix))
-                        .flex()
-                        .flex_col()
-                        .justify_between()
-                        .px(px(5.))
-                        .py(px(3.))
-                        .border_1()
-                        .border_b_2()
                         .cursor_pointer()
-                        .border_color(match color {
-                            Some(color) => color.opacity(0.55),
-                            None if pass => warning.opacity(0.45),
-                            None => border,
+                        .map(|key| match user.is_some() {
+                            true => (key.bg(used).text_color(fg)).font_weight(FontWeight::MEDIUM),
+                            false if pass => key.bg(often()).text_color(muted),
+                            false => key.border_1().border_color(line).text_color(dim),
                         })
-                        .bg(match color {
-                            Some(color) => color.opacity(0.16),
-                            None if pass => warning.opacity(0.14),
-                            None => bg,
-                        })
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .line_height(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color.unwrap_or(fg))
-                                .child(cap),
-                        )
-                        .when_some(user.filter(|_| row_ix > 0), |key, entry| {
-                            key.child(
-                                div()
-                                    .text_size(px(10.))
-                                    .line_height(px(12.))
-                                    .text_color(fg)
-                                    .truncate()
-                                    .child(entry.name.clone()),
-                            )
-                        });
+                        .hover(|s| s.bg(used).text_color(fg))
+                        .child(cap);
                     let highlighted = hovered_keys.as_deref() == Some(keys.as_str())
                         || self.free.as_deref() == Some(keys.as_str());
                     if highlighted {
@@ -1158,23 +1080,20 @@ impl KeysPage {
         &self,
         position: usize,
         index: usize,
-        (first, last): (bool, bool),
         entries: &[Entry],
         keymap: &BTreeMap<String, Vec<String>>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let entry = &entries[index];
         let theme = cx.theme();
-        let (fg, muted, border, bg, accent, hover_bg, danger, warning, success) = (
+        let (fg, muted, accent, hover_bg, picked, danger, warning) = (
             theme.foreground,
             theme.muted_foreground,
-            theme.border,
-            theme.background,
             theme.primary,
             theme.list_hover,
+            theme.list_active,
             theme.danger,
             theme.warning,
-            theme.success,
         );
         let keys = keymap::keys_of(entry, keymap);
         let changed = keymap::changed(entry, keymap);
@@ -1210,56 +1129,36 @@ impl KeysPage {
             }
         });
         let id = entry.id.clone();
+        let shell = h_flex()
+            .id(("keys-chip", position))
+            .flex_none()
+            .min_w(px(60.))
+            .min_h(px(28.))
+            .px(px(6.))
+            .gap(px(8.))
+            .justify_end()
+            .rounded(px(7.))
+            .text_size(ui::text_px(12.5));
         let chip: AnyElement = match (entry.editable(), recording) {
-            (false, _) => div()
-                .id(("keys-chip", position))
-                .flex_none()
-                .min_h(px(30.))
-                .px(px(8.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .border_1()
-                .border_dashed()
-                .border_color(border)
-                .child(keys_view(&keys, cx))
+            (false, _) => shell
+                .child(keys_view(&keys, true, cx))
                 .tooltip(|window, cx| ui::tip(tr("由终端或输入框处理，不可修改"), window, cx))
                 .into_any_element(),
-            (true, Some(recording)) => h_flex()
-                .flex_none()
-                .min_h(px(30.))
-                .px(px(8.))
-                .gap(px(6.))
-                .rounded(px(7.))
+            (true, Some(recording)) => shell
+                .px(px(10.))
                 .border_1()
                 .border_color(accent)
-                .bg(accent.opacity(0.08))
-                .child(div().size(px(7.)).rounded_full().bg(accent))
                 .child(match &recording.keys {
                     Some(keys) => caps(keys, false, cx).into_any_element(),
-                    None => div()
-                        .text_xs()
-                        .text_color(accent)
-                        .child(tr("按下组合键…"))
-                        .into_any_element(),
+                    None => div().child(tr("按下组合键…")).into_any_element(),
                 })
                 .into_any_element(),
             (true, None) => {
                 let id = id.clone();
-                div()
-                    .id(("keys-chip", position))
-                    .flex_none()
-                    .min_h(px(30.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(7.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(bg)
+                shell
                     .cursor_pointer()
-                    .hover(|style| style.border_color(accent.opacity(0.6)))
-                    .child(keys_view(&keys, cx))
+                    .hover(|style| style.bg(picked))
+                    .child(keys_view(&keys, false, cx))
                     .tooltip(|window, cx| ui::tip(tr("点击修改"), window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.start_recording(id.clone(), window, cx)
@@ -1285,18 +1184,20 @@ impl KeysPage {
         let hover_id = entry.id.clone();
         let row = h_flex()
             .id(("keys-row", position))
-            .px(px(14.))
-            .py(px(9.))
-            .gap(px(16.))
+            .min_h(px(40.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .py(px(4.))
+            .gap(px(10.))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
                     .child(
                         h_flex()
-                            .gap(px(7.))
-                            .text_sm()
+                            .gap(px(8.))
+                            .text_size(ui::text_px(13.5))
+                            .line_height(px(19.))
                             .text_color(fg)
                             .children(icon)
                             // 预设的名字可能很长：放不下就省略，悬停看全文
@@ -1306,7 +1207,13 @@ impl KeysPage {
                             }),
                     )
                     .when(!desc.is_empty(), |col| {
-                        col.child(div().text_xs().text_color(muted).child(desc))
+                        col.child(
+                            div()
+                                .text_size(ui::text_px(12.))
+                                .line_height(px(17.))
+                                .text_color(muted)
+                                .child(desc),
+                        )
                     }),
             )
             .child(h_flex().flex_none().gap(px(4.)).children(reset).child(chip))
@@ -1328,24 +1235,17 @@ impl KeysPage {
                 entries,
                 keymap,
                 changed,
-                (danger, warning, success, muted),
+                (danger, warning, muted),
                 cx,
             )
         });
         v_flex()
             .id(("keys-item", position))
-            .border_x_1()
-            .border_color(border)
-            .bg(if flashing {
-                accent.opacity(0.12)
-            } else if lit {
-                hover_bg
-            } else {
-                bg
-            })
-            .when(first, |item| item.border_t_1().rounded_t(px(10.)))
-            .when(!first, |item| item.border_t_1())
-            .when(last, |item| item.border_b_1().rounded_b(px(10.)))
+            .flex_none()
+            .mx(px(-10.))
+            .rounded(px(9.))
+            .when(flashing, |item| item.bg(picked))
+            .when(!flashing && lit, |item| item.bg(hover_bg))
             .child(row)
             .children(message)
             .into_any_element()
@@ -1360,7 +1260,7 @@ impl KeysPage {
         entries: &[Entry],
         keymap: &BTreeMap<String, Vec<String>>,
         changed: bool,
-        (danger, warning, success, muted): (Hsla, Hsla, Hsla, Hsla),
+        (danger, warning, muted): (Hsla, Hsla, Hsla),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (text, tone, primary): (SharedString, Hsla, Option<(&'static str, bool)>) =
@@ -1373,7 +1273,7 @@ impl KeysPage {
                 Some(keys) => match keymap::check(&entry.id, keys, entries, keymap) {
                     Check::Ok => (
                         tr("Enter 确定 · Esc 取消").into(),
-                        success,
+                        muted,
                         Some((tr("确定"), false)),
                     ),
                     Check::TerminalUses(what) => (
@@ -1416,8 +1316,9 @@ impl KeysPage {
             };
         let id = entry.id.clone();
         h_flex()
-            .px(px(14.))
-            .pb(px(10.))
+            .pl(px(10.))
+            .pr(px(6.))
+            .pb(px(8.))
             .gap(px(8.))
             .flex_wrap()
             .child(
@@ -1430,7 +1331,7 @@ impl KeysPage {
             )
             .child(
                 Button::new("keys-rec-clear")
-                    .secondary()
+                    .ghost()
                     .xsmall()
                     .label(tr("清除"))
                     .on_click(cx.listener({
@@ -1442,7 +1343,7 @@ impl KeysPage {
                 let id = id.clone();
                 row.child(
                     Button::new("keys-rec-reset")
-                        .secondary()
+                        .ghost()
                         .xsmall()
                         .label(tr("恢复默认"))
                         .on_click(
@@ -1474,17 +1375,29 @@ impl KeysPage {
     }
 }
 
+/// 键盘图收起时写的那一行。
+fn fold_label(cx: &App) -> Div {
+    h_flex()
+        .gap(px(8.))
+        .text_size(ui::text_px(13.))
+        .child(tr("键盘图"))
+        .child(
+            div()
+                .text_size(ui::text_px(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child(tr("查看未使用的键")),
+        )
+}
+
 impl Render for KeysPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = keymap::entries(cx);
         let current = self.keymap(cx);
         let any_changed = entries.iter().any(|entry| keymap::changed(entry, &current));
         let items = self.items(&entries, &current, cx);
         let theme = cx.theme();
-        let (fg, muted) = (theme.foreground, theme.muted_foreground);
-        // 高度：从这一块的上边到窗口底（设置页的列表下边还留着 16 的空）
-        let viewport = f32::from(window.viewport_size().height);
-        let height = (viewport - self.top.get() - 20.).max(360.);
+        let muted = theme.muted_foreground;
+        let dim = ui::tones(cx).dim;
         let mut rows: Vec<AnyElement> = Vec::new();
         for (position, item) in items.iter().enumerate() {
             match item {
@@ -1499,44 +1412,22 @@ impl Render for KeysPage {
                         .collect();
                     rows.push(
                         h_flex()
-                            .pt(px(if position == 0 { 2. } else { 16. }))
-                            .pb(px(6.))
-                            .gap(px(8.))
-                            // 这一组的键在键盘图上的颜色
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(8.))
-                                    .rounded_full()
-                                    .bg(group_color(*group, cx)),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(fg)
-                                    .child(group.title()),
-                            )
+                            .flex_none()
+                            .pt(px(if position == 0 { 4. } else { 18. }))
+                            .pb(px(2.))
+                            .gap(px(10.))
+                            .text_size(ui::text_px(12.))
+                            .line_height(px(20.))
+                            .text_color(muted)
+                            .child(group.title())
                             .when(!lead.is_empty(), |row| {
-                                row.child(div().text_xs().text_color(muted).child(lead.join(" · ")))
+                                row.child(div().text_color(dim).child(lead.join(" · ")))
                             })
                             .into_any_element(),
                     );
                 }
                 Item::Entry(index) => {
-                    let first = matches!(
-                        items.get(position.wrapping_sub(1)),
-                        Some(Item::Head(_)) | None
-                    );
-                    let last = !matches!(items.get(position + 1), Some(Item::Entry(_)));
-                    rows.push(self.render_row(
-                        position,
-                        *index,
-                        (first, last),
-                        &entries,
-                        &current,
-                        cx,
-                    ));
+                    rows.push(self.render_row(position, *index, &entries, &current, cx));
                 }
             }
         }
@@ -1550,28 +1441,10 @@ impl Render for KeysPage {
                     .into_any_element(),
             );
         }
-        let top = self.top.clone();
         v_flex()
             .relative()
-            .w_full()
-            .h(px(height))
-            .gap(px(12.))
-            .child(
-                // 量一下这一块在窗口里的上边：高度按它算到窗口底
-                canvas(
-                    move |bounds, window, _| {
-                        let y = f32::from(bounds.origin.y);
-                        if (y - top.get()).abs() > 0.5 {
-                            top.set(y);
-                            // 画的时候不能直接重画：下一帧按量到的位置重算高度
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .size_full(),
-            )
+            .size_full()
+            .gap(px(10.))
             .child(
                 // 录键、按键搜索时接按键的地方
                 div()
@@ -1581,8 +1454,8 @@ impl Render for KeysPage {
                     .key_context(keymap::RECORD_CONTEXT)
                     .on_key_down(cx.listener(Self::on_key)),
             )
-            .child(self.render_toolbar(any_changed, cx))
             .child(self.render_keyboard(&entries, &current, cx))
+            .child(self.render_toolbar(any_changed, cx))
             .child(
                 div()
                     .id("keys-list")
@@ -1592,7 +1465,9 @@ impl Render for KeysPage {
                     .flex_col()
                     .overflow_y_scroll()
                     .track_scroll(&self.list)
-                    .pr(px(4.))
+                    // 行的底色比字宽一圈，左右让开才不被裁掉
+                    .mx(px(-10.))
+                    .px(px(10.))
                     // 每一行直接放在滚动的这一层里：滚到第几项（`scroll_to_item`）按这一层的子元素数
                     .children(rows),
             )

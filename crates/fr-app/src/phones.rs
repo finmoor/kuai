@@ -17,7 +17,9 @@ use fr_core::protocol::{CAP_PAIR, CAP_SSH_PAIR};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
+use fr_ui::prefs;
 use fr_ui::settings::PhoneJump;
+use fr_ui::ui::text_px;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
@@ -332,8 +334,8 @@ fn danger_text(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
-fn card() -> Div {
-    v_flex().w_full().rounded_md().border_1().overflow_hidden()
+fn card(cx: &App) -> Div {
+    (v_flex().w_full().rounded(px(12.)).overflow_hidden()).bg(cx.theme().list_hover)
 }
 
 // ---------- 设置里的那一页 ----------
@@ -639,7 +641,6 @@ impl PhonesPage {
 
     /// 手机连接本机的地址：账户和地址、检查结果；「更改…」。
     fn local_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let configured = self.app.read(cx).settings.phone_address.trim().to_string();
         let local = &self.local;
         let title = match (local.address.is_some(), configured.is_empty()) {
@@ -662,59 +663,37 @@ impl PhonesPage {
                 muted_text(text, cx)
             }
         };
-        h_flex()
-            .w_full()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .child(Icon::new(IconName::Monitor).text_color(muted))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(fr_ui::ui::clipped("phone-address", title).text_sm())
-                    .child(hint),
-            )
-            .child(
-                Button::new("phone-address")
-                    .small()
-                    .secondary()
-                    .label(tr("更改…"))
-                    .on_click(cx.listener(|this, _, window, cx| this.change_address(window, cx))),
-            )
-            .into_any_element()
+        prefs::line_of(
+            v_flex()
+                .child(fr_ui::ui::clipped("phone-address", title).text_size(text_px(13.5)))
+                .child(hint),
+            prefs::button("phone-address", tr("更改…"))
+                .on_click(cx.listener(|this, _, window, cx| this.change_address(window, cx))),
+        )
+        .into_any_element()
     }
 
     fn jump_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, hint, button) = match jump_line(self.app.read(cx)) {
             Some((name, hint)) => (name, hint, tr("更改…")),
             None => (
-                tr("未设置").to_string(),
+                String::new(),
                 tr("手机仅在与本机同一网络时可连接").to_string(),
                 tr("设置…"),
             ),
         };
-        h_flex()
-            .w_full()
-            .gap_3()
-            .px_3()
-            .py_2()
-            .child(Icon::new(IconName::Server).text_color(cx.theme().muted_foreground))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_sm().child(title))
-                    .child(muted_text(hint, cx)),
-            )
-            .child(
-                Button::new("phone-jump")
-                    .small()
-                    .secondary()
-                    .label(button)
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_jump(window, cx))),
-            )
-            .into_any_element()
+        let title = match title.is_empty() {
+            true => tr("跳板机").to_string(),
+            false => format!("{} · {title}", tr("跳板机")),
+        };
+        prefs::line(
+            title,
+            Some(hint.into()),
+            prefs::button("phone-jump", button)
+                .on_click(cx.listener(|this, _, window, cx| this.pick_jump(window, cx))),
+            cx,
+        )
+        .into_any_element()
     }
 }
 
@@ -742,110 +721,78 @@ trait Closing {
 
 impl Render for PhonesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
-        let phones: Vec<AnyElement> = match self.phones.is_empty() {
-            true => vec![
-                div()
-                    .px_3()
-                    .py_3()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(match self.reading {
-                        true => tr("正在读取…"),
-                        false => tr("暂无手机"),
-                    })
-                    .into_any_element(),
-            ],
-            false => self
-                .phones
-                .clone()
-                .into_iter()
-                .enumerate()
-                .map(|(ix, phone)| {
-                    let hosts: Vec<&str> =
-                        phone.hosts.iter().map(|(_, name)| name.as_str()).collect();
-                    let busy = self.removing.contains(&phone.key);
-                    let row = phone.clone();
+        let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
+        let mut phones: Vec<AnyElement> = (self.phones.clone().into_iter().enumerate())
+            .map(|(ix, phone)| {
+                let hosts: Vec<&str> = phone.hosts.iter().map(|(_, name)| name.as_str()).collect();
+                let busy = self.removing.contains(&phone.key);
+                let row = phone.clone();
+                let words = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_size(text_px(13.5)).child(phone.name.clone()))
+                    .child(muted_text(hosts.join(tr("、")), cx))
+                    .when(phone.old, |col| {
+                        col.child(
+                            div()
+                                .text_size(text_px(12.))
+                                .text_color(warning)
+                                .whitespace_normal()
+                                .child(tr("旧版添加，请移除后重新添加")),
+                        )
+                    });
+                prefs::line_of(
                     h_flex()
-                        .w_full()
-                        .gap_3()
-                        .px_3()
-                        .py_2()
-                        .when(ix > 0, |row| row.border_t_1().border_color(border))
+                        .gap(px(12.))
                         .child(
-                            Icon::new(IconName::Smartphone).text_color(cx.theme().muted_foreground),
+                            Icon::new(IconName::Smartphone)
+                                .size(px(16.))
+                                .flex_none()
+                                .text_color(muted),
                         )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .child(div().text_sm().child(phone.name.clone()))
-                                .child(muted_text(hosts.join(tr("、")), cx))
-                                .when(phone.old, |col| {
-                                    col.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().warning)
-                                            .whitespace_normal()
-                                            .child(tr("旧版添加，请移除后重新添加")),
-                                    )
-                                }),
-                        )
-                        .child(
-                            Button::new(("phone-remove", ix))
-                                .small()
-                                .secondary()
-                                .label(tr("移除…"))
-                                .loading(busy)
-                                .disabled(busy)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.confirm_remove(row.clone(), window, cx)
-                                })),
-                        )
-                        .into_any_element()
-                })
-                .collect(),
-        };
-        let section = |text: &'static str| {
-            div()
-                .mt_3()
-                .mb_1()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(tr(text))
-        };
+                        .child(words),
+                    prefs::button(("phone-remove", ix), tr("移除…"))
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_remove(row.clone(), window, cx)
+                        })),
+                )
+                .into_any_element()
+            })
+            .collect();
+        if phones.is_empty() {
+            phones.push(prefs::nothing(
+                match self.reading {
+                    true => tr("正在读取…"),
+                    false => tr("暂无手机"),
+                },
+                cx,
+            ));
+        }
+        let ways = vec![self.local_row(cx), self.jump_row(cx)];
         v_flex()
             .w_full()
-            .gap_1()
+            .child(prefs::lead(
+                tr("手机经本机访问全部主机；本机关机或睡眠时无法访问。"),
+                cx,
+            ))
+            .child(prefs::section(None, prefs::card(phones, cx), cx))
             .child(
-                h_flex()
-                    .w_full()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .whitespace_normal()
-                            .child(tr("手机经本机访问全部主机；本机关机或睡眠时无法访问。")),
-                    )
-                    .child(
-                        Button::new("phone-add")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(tr("添加手机…"))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.add_phone(window, cx)),
-                            ),
-                    ),
+                prefs::acts().child(
+                    Button::new("phone-add")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr("添加手机…"))
+                        .on_click(cx.listener(|this, _, window, cx| this.add_phone(window, cx))),
+                ),
             )
-            .child(section("已添加的手机"))
-            .child(card().border_color(border).children(phones))
-            .child(section("手机连接本机的地址"))
-            .child(card().border_color(border).child(self.local_row(cx)))
-            .child(section("跳板机"))
-            .child(card().border_color(border).child(self.jump_row(cx)))
+            .child(prefs::section(
+                Some(tr("手机连接本机的地址").into()),
+                prefs::card(ways, cx),
+                cx,
+            ))
     }
 }
 
@@ -1099,7 +1046,6 @@ impl JumpPicker {
 
 impl Render for JumpPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
         let had = self.app.read(cx).settings.phone_jump.is_some();
         let (muted, fg) = (cx.theme().muted_foreground, cx.theme().foreground);
         let mut rows: Vec<AnyElement> = self
@@ -1119,7 +1065,6 @@ impl Render for JumpPicker {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .when(ix > 0, |row| row.border_t_1().border_color(border))
                     .child(
                         Radio::new(("jump-pick", ix))
                             .label(choice.name.clone())
@@ -1146,9 +1091,6 @@ impl Render for JumpPicker {
                 .px_3()
                 .py_2()
                 .gap_2()
-                .when(!self.choices.is_empty(), |row| {
-                    row.border_t_1().border_color(border)
-                })
                 .text_sm()
                 .text_color(muted)
                 .cursor_pointer()
@@ -1214,7 +1156,7 @@ impl Render for JumpPicker {
                     .id("jump-list")
                     .max_h(px(260.))
                     .overflow_y_scroll()
-                    .child(card().border_color(border).children(rows)),
+                    .child(card(cx).children(rows)),
             )
             .when(picked.is_some(), |this| {
                 this.child(div().mt_2().text_sm().child(tr("手机连接的地址")))
@@ -1557,7 +1499,7 @@ impl AddressPicker {
 
 impl Render for AddressPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let muted = cx.theme().muted_foreground;
         let mut choices = vec![(AddressChoice::Auto, tr("自动选择").to_string(), None)];
         choices.extend((self.listed.iter().flatten()).map(|(address, interface)| {
             (
@@ -1577,7 +1519,6 @@ impl Render for AddressPicker {
                     .px_3()
                     .py_2()
                     .gap_2()
-                    .when(ix > 0, |row| row.border_t_1().border_color(border))
                     .child(
                         h_flex()
                             .gap_2()
@@ -1622,7 +1563,7 @@ impl Render for AddressPicker {
                     .id("address-list")
                     .max_h(px(300.))
                     .overflow_y_scroll()
-                    .child(card().border_color(border).children(rows)),
+                    .child(card(cx).children(rows)),
             )
             .children(malformed.then(|| danger_text(tr("地址须为 主机:端口"), cx)))
             .child(
@@ -2418,8 +2359,7 @@ impl AddPhone {
                     .into_any_element()
             })
             .collect();
-        card()
-            .border_color(border)
+        card(cx)
             .child(self.self_row(status, cx))
             .when(!others.is_empty(), |card| {
                 card.child(v_flex().pb_1p5().children(others))
@@ -2470,7 +2410,6 @@ impl AddPhone {
     }
 
     fn render_select(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let border = cx.theme().border;
         let label = |text: SharedString| {
             div()
                 .text_sm()
@@ -2491,10 +2430,7 @@ impl AddPhone {
                 .child(self.hosts_card(true, cx))
                 .into_any_element(),
             label(tr("跳板机").into()).mt_2().into_any_element(),
-            card()
-                .border_color(border)
-                .child(self.jump_row(cx))
-                .into_any_element(),
+            card(cx).child(self.jump_row(cx)).into_any_element(),
             h_flex()
                 .mt_1()
                 .gap_2()

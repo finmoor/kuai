@@ -273,13 +273,11 @@ impl TaskEditor {
             v_flex()
                 .gap(px(6.))
                 .mt(px(2.))
-                .px(px(10.))
-                .py(px(8.))
-                .rounded(px(ui::RADIUS))
-                .border_1()
-                .border_color(warning.opacity(0.45))
-                .bg(warning.opacity(0.07))
-                .text_xs()
+                .px(px(12.))
+                .py(px(10.))
+                .rounded(px(11.))
+                .bg(theme.list_hover)
+                .text_size(ui::text_px(12.5))
                 .child(
                     h_flex()
                         .items_start()
@@ -371,10 +369,8 @@ impl TaskEditor {
             .min_h(px(42.))
             .pl(px(12.))
             .pr(px(10.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.secondary.opacity(0.45))
+            .rounded(px(10.))
+            .bg(theme.list_hover)
             .child(
                 ui::icon(IconName::Unplug)
                     .size(px(15.))
@@ -584,11 +580,10 @@ impl TaskEditor {
 
     fn render_command(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, accent, border, secondary) = (
+        let (muted, ground, plate) = (
             theme.muted_foreground,
-            theme.primary,
-            theme.border,
-            theme.secondary,
+            theme.list_hover,
+            theme.foreground.opacity(0.09),
         );
         let launch = self.launch(cx);
         let via = match (launch.prompt, launch.exits) {
@@ -628,11 +623,9 @@ impl TaskEditor {
             .gap(px(8.))
             .px(px(12.))
             .py(px(8.))
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(border)
-            .bg(secondary.opacity(0.6))
-            .text_xs()
+            .rounded(px(10.))
+            .bg(ground)
+            .text_size(ui::text_px(12.5))
             .child(div().flex_none().text_color(muted).child(tr("将运行")))
             .child(command)
             .child(
@@ -640,9 +633,9 @@ impl TaskEditor {
                     .id("task-prompt-via")
                     .flex_none()
                     .px(px(6.))
-                    .rounded(px(4.))
-                    .bg(accent.opacity(0.12))
-                    .text_color(accent)
+                    .rounded(px(5.))
+                    .bg(plate)
+                    .text_color(muted)
                     .child(chip)
                     .tooltip(move |window, cx| ui::tip(via, window, cx)),
             )

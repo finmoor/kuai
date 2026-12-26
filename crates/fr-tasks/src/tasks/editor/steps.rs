@@ -51,13 +51,12 @@ impl Render for DragStep {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         div()
-            .px_2()
-            .py_1()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(theme.border)
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(9.))
             .bg(theme.popover)
-            .text_sm()
+            .shadow_md()
+            .text_size(ui::text_px(13.))
             .child(self.name.clone())
     }
 }
@@ -246,7 +245,7 @@ impl TaskEditor {
 
     pub(super) fn render_steps(&mut self, kit: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (accent, border, muted) = (theme.primary, theme.border, theme.muted_foreground);
+        let (muted, ground, near) = (theme.muted_foreground, theme.list_hover, theme.list_active);
         let (text, code) = match self.job.as_str() {
             "" => (self.prompt.read(cx).value().to_string(), false),
             key => (kit.job_text(&self.job_now()), key == steps::COMMAND),
@@ -257,21 +256,19 @@ impl TaskEditor {
             .test_support()
             .aria_label(tr("编辑运行内容"))
             .w_full()
-            .min_h(px(42.))
+            .min_h(px(38.))
             .gap(px(9.))
             .pl(px(24.))
             .pr(px(12.))
-            .rounded(px(8.))
-            .border_1()
-            .border_color(border.blend(accent.opacity(0.28)))
-            .bg(accent.opacity(0.07))
-            .hover(|s| s.bg(accent.opacity(0.12)))
+            .rounded(px(10.))
+            .bg(ground)
+            .hover(|s| s.bg(near))
             .cursor_pointer()
             .child(self.run_icon(kit, 15., cx))
             .child(
                 div()
                     .flex_none()
-                    .text_size(ui::text_px(14.))
+                    .text_size(ui::text_px(13.))
                     .child(self.run_name(kit, cx)),
             )
             .child(
@@ -335,12 +332,7 @@ impl TaskEditor {
                 }
                 menu.min_w(px(260.))
             });
-        let theme = cx.theme();
-        let (border, second, dim) = (
-            theme.border,
-            theme.secondary,
-            theme.muted_foreground.opacity(0.8),
-        );
+        let dim = ui::tones(cx).dim;
         v_flex()
             .gap(px(6.))
             .child(
@@ -359,15 +351,7 @@ impl TaskEditor {
                     .child(add),
             )
             .when(!rows.is_empty(), |part| {
-                part.child(
-                    v_flex()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(second.opacity(0.45))
-                        .overflow_hidden()
-                        .children(rows),
-                )
+                part.child(v_flex().gap(px(4.)).children(rows))
             })
             .into_any_element()
     }
@@ -382,12 +366,8 @@ impl TaskEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, danger, accent) = (
-            theme.border,
-            theme.muted_foreground,
-            theme.danger,
-            theme.primary,
-        );
+        let (muted, danger, ground) = (theme.muted_foreground, theme.danger, theme.list_hover);
+        let fresh = ui::tones(cx).fresh;
         let fill = &self.part(when)[at];
         let (uid, form) = (fill.uid, fill.form.clone());
         let open = uid == self.opened;
@@ -423,7 +403,7 @@ impl TaskEditor {
             .test_support()
             .aria_label(row.name.clone())
             .min_w_0()
-            .min_h(px(42.))
+            .min_h(px(38.))
             .gap(px(9.))
             .map(|head| match row.gone {
                 true => head.flex_shrink(1.),
@@ -434,7 +414,7 @@ impl TaskEditor {
             .child(
                 div()
                     .flex_none()
-                    .text_size(ui::text_px(14.))
+                    .text_size(ui::text_px(13.))
                     .child(row.name.clone()),
             )
             .children(said.map(|(text, color, code)| {
@@ -534,14 +514,15 @@ impl TaskEditor {
                 })
         });
         v_flex()
-            .when(at > 0, |one| one.border_t_1().border_color(border))
+            .rounded(px(10.))
+            .bg(ground)
             .when(moving, |one| one.opacity(0.45))
             .drag_over::<DragStep>(move |style, drag, _, _| {
                 if drag.when != when || drag.from == at {
                     return style;
                 }
                 let y = if at < drag.from { 2. } else { -2. };
-                style.shadow(vec![BoxShadow::new(px(0.), px(y), accent).inset()])
+                style.shadow(vec![BoxShadow::new(px(0.), px(y), fresh).inset()])
             })
             .on_drop(cx.listener(move |this, drag: &DragStep, _, cx| {
                 if drag.when == when {

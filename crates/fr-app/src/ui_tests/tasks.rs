@@ -300,6 +300,7 @@ async fn 编辑框_改过的先问再关_别处改了别的照样存_改了同�
         }
     };
     wait(handle, cx, gone).await;
+    wait(handle, cx, closed).await;
     wait(handle, cx, |window, _| ready(window, "task-edit")).await;
 
     // 改过：先问，取消了接着填。这时它在别处暂停了：改的名称存得上，还是暂停着
@@ -639,7 +640,7 @@ fn span(window: &Window, id: impl Into<gpui_kit::ElementId>) -> (Pixels, Pixels)
 }
 
 #[gpui_kit::test]
-async fn 窗口窄了_按钮折到名字下面_一次运行折成两行(cx: &mut TestAppContext) {
+async fn 窗口窄了_详情排到列表下面_一次运行折成两行(cx: &mut TestAppContext) {
     let ui = Ui::new(cx);
     let id = add(&ui, &["--job", &step(&ui, "say built")]);
     ui.kuai(&["task", "run", &id]);
@@ -651,37 +652,31 @@ async fn 窗口窄了_按钮折到名字下面_一次运行折成两行(cx: &mut
     cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
     look(handle, &ws, &id, cx).await;
     let last = ("task-run-last", 0usize);
-    let see = ("task-run-screen", 0usize);
-    // 都在一行
+    let row = ("task-run", 0usize);
+    let item = ("task-item", 0usize);
+    let tall = |window: &Window| window.find(row).bounds().size.height;
+    // 列表在左、详情在右，一次运行一行
     wait(handle, cx, |window, _| {
         shown(window, last)
-            && shown(window, see)
             && label(window, last).contains("built")
-            && shown(window, "task-runs-head")
-            && span(window, last).0 < span(window, see).1
-            && span(window, "task-edit").0 < span(window, "task-title").1
+            && tall(window) < px(40.)
+            && window.find("task-title").bounds().left() > window.find(item).bounds().right()
     })
     .await;
 
-    // 窄了：按钮在名字下面，名字不让；最后一行在下面占一整行。中文的按钮短，比窗口能收到的
-    // 720 再窄些才折，英文的 720 就折
+    // 窄了：详情在列表下面，最后一行在下面占一整行，都在窗口里
     cx.simulate_window_resize(handle, size(px(660.), px(700.)));
     wait(handle, cx, |window, _| {
-        !shown(window, "task-runs-head")
-            && span(window, last).0 > span(window, see).0
-            && span(window, "task-edit").0 >= span(window, "task-title").1
+        tall(window) > px(40.) && span(window, "task-title").0 > span(window, item).1
     })
     .await;
     in_window(cx, handle, |window, _| {
         assert!(window.find("task-title").bounds().size.width >= px(180.));
-        assert!(window.find(see).bounds().right() < px(660.));
+        assert!(window.find(row).bounds().right() < px(660.));
         assert!(window.find("task-edit").bounds().right() < px(660.));
     });
 
     cx.simulate_window_resize(handle, size(px(1200.), px(800.)));
-    wait(handle, cx, |window, _| {
-        shown(window, "task-runs-head") && span(window, last).0 < span(window, see).1
-    })
-    .await;
+    wait(handle, cx, |window, _| tall(window) < px(40.)).await;
     ui.finish(cx);
 }

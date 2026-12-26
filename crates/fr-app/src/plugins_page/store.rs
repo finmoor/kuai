@@ -12,10 +12,10 @@ use fr_front::store::{
     IntroView, SourceRow, StoreAct, StoreHere, StoreRow, StoreView, intro_view, source_rows,
     store_view,
 };
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -208,11 +208,14 @@ impl PluginsPage {
         ))
     }
 
-    /// 插件库的页头右边：什么时候的，刷新，插件源。
+    /// 目录是什么时候取的。
+    pub(super) fn store_when(&self, cx: &App) -> String {
+        self.drawn(cx).map(|view| view.fetched).unwrap_or_default()
+    }
+
+    /// 插件库的页头右边：刷新，插件源。
     pub(super) fn store_tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
         let live = self.live(cx).is_some();
-        let when = self.drawn(cx).map(|view| view.fetched).unwrap_or_default();
         let narrow = window.viewport_size().width.as_f32() <= NARROW;
         let sources = Button::new("store-sources")
             .secondary()
@@ -220,10 +223,7 @@ impl PluginsPage {
             .disabled(!live)
             .on_click(cx.listener(|this, _, window, cx| this.sources_dialog(window, cx)));
         h_flex()
-            .gap(px(8.))
-            .when(!when.is_empty() && !narrow, |row| {
-                row.child(div().text_xs().text_color(muted).child(when.clone()))
-            })
+            .gap(px(6.))
             .child(
                 Button::new("store-refresh")
                     .ghost()
@@ -233,17 +233,14 @@ impl PluginsPage {
                         ui::busy(button, IconName::RotateCw, "", busy)
                     })
                     .disabled(!live || self.reading)
-                    .tooltip(match narrow && !when.is_empty() {
-                        true => format!("{}\n{when}", tr("刷新")),
-                        false => tr("刷新").to_string(),
-                    })
+                    .tooltip(tr("刷新"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_store(true, cx))),
             )
             .child(match narrow {
                 true => (sources.ghost())
                     .icon(ui::icon(IconName::FolderGit2))
                     .tooltip(tr("插件源…")),
-                false => sources.secondary().label(tr("插件源…")),
+                false => sources.label(tr("插件源…")),
             })
     }
 
@@ -260,7 +257,7 @@ impl PluginsPage {
             return None;
         }
         let theme = cx.theme();
-        let (muted, danger, success) = (theme.muted_foreground, theme.danger, theme.success);
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
         if !act.act.is_empty() {
             let live = self.live(cx).is_some();
             let (name, source) = (name.to_string(), source.to_string());
@@ -291,18 +288,10 @@ impl PluginsPage {
                 .test_support()
                 .aria_label(act.label.clone())
                 .gap(px(6.))
-                .text_size(ui::text_px(13.))
+                .text_size(ui::text_px(12.5))
                 .text_color(if act.tone == "bad" { danger } else { muted })
                 .when(act.tone == "busy", |row| {
                     row.child(fr_ui::marks::sticks(15.))
-                })
-                .when(act.tone == "ok", |row| {
-                    row.child(
-                        Icon::new(IconName::Check)
-                            .size(px(13.))
-                            .flex_none()
-                            .text_color(success),
-                    )
                 })
                 .child(
                     div()
@@ -318,32 +307,21 @@ impl PluginsPage {
         )
     }
 
+    /// 插件库：分栏那一行后面接的（搜索、来源），和下面的列表。
     pub(super) fn render_store(
         &mut self,
         find: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
+    ) -> (Vec<AnyElement>, AnyElement) {
+        let muted = cx.theme().muted_foreground;
         let live = self.live(cx).is_some();
-        let table = || {
-            v_flex()
-                .border_1()
-                .border_color(border)
-                .rounded(px(8.))
-                .bg(panel)
-                .overflow_hidden()
-                .text_sm()
-        };
         let Some(view) = self.drawn(cx).filter(|view| !view.waiting) else {
             let text = match live {
                 true => tr("正在读取…"),
                 false => tr("主机未连接"),
             };
-            return table()
-                .child(message(text.to_string(), muted))
-                .into_any_element();
+            return (Vec::new(), prefs::lead(text, cx).into_any_element());
         };
         let retry = |cx: &mut Context<Self>| {
             Button::new("store-retry")
@@ -357,7 +335,7 @@ impl PluginsPage {
                 .on_click(cx.listener(|this, _, _, cx| this.load_store(true, cx)))
         };
         if !view.failed.is_empty() {
-            return v_flex()
+            let page = v_flex()
                 .min_h(px(420.))
                 .items_center()
                 .justify_center()
@@ -395,6 +373,7 @@ impl PluginsPage {
                     ),
                 )
                 .into_any_element();
+            return (Vec::new(), page);
         }
         let warning = cx.theme().warning;
         let stale = (!view.stale.is_empty()).then(|| {
@@ -412,57 +391,37 @@ impl PluginsPage {
                 .id("store-stale")
                 .test_support()
                 .aria_label(view.stale.clone())
-                .child(
-                    warn(vec![view.stale.clone()], warning, 0.35, 0.08).child(button.secondary()),
-                )
+                .mb(px(12.))
+                .child(warn(vec![view.stale.clone()], warning, cx).child(button.secondary()))
         });
         let clear = find.clone();
         let width = window.viewport_size().width.as_f32();
-        let top = h_flex()
-            .flex_wrap()
-            .gap_x(px(14.))
-            .gap_y(px(10.))
-            .child(
-                div()
-                    .id("store-find")
-                    .test_support()
-                    .w(px(220.))
-                    .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" && !clear.read(cx).value().is_empty() {
-                            cx.stop_propagation();
-                            clear.update(cx, |find, cx| find.set_value("", window, cx));
-                            cx.refresh_windows();
-                        }
-                    })
-                    .child(
-                        Input::new(&find)
-                            .cleanable(true)
-                            .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
-                    ),
-            )
-            // 窄了分类自己占几行，选来源的留在搜索那一行
-            .map(|top| {
-                let (tags, pick) = (self.render_tags(&view, cx), self.source_pick(&view, cx));
-                match width > WIDE {
-                    true => top.child(tags).children(pick),
-                    false => top.children(pick).child(tags),
+        let field = div()
+            .id("store-find")
+            .test_support()
+            .w(px(240.))
+            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && !clear.read(cx).value().is_empty() {
+                    cx.stop_propagation();
+                    clear.update(cx, |find, cx| find.set_value("", window, cx));
+                    cx.refresh_windows();
                 }
-            });
-        let rows: Vec<AnyElement> = (view.rows.iter().enumerate())
+            })
+            .child(ui::search_field(&find, cx));
+        let mut top = vec![field.into_any_element()];
+        top.extend(self.source_pick(&view, cx));
+        let mut rows: Vec<AnyElement> = (view.rows.iter().enumerate())
             .map(|(at, row)| self.store_row(at, row, width, cx))
             .collect();
-        v_flex()
-            .gap(px(12.))
+        if !view.empty.is_empty() {
+            rows.insert(0, prefs::nothing(view.empty.clone(), cx));
+        }
+        let body = v_flex()
+            .w_full()
             .children(stale)
-            .child(top)
-            .child(
-                table()
-                    .when(!view.empty.is_empty(), |table| {
-                        table.child(message(view.empty.clone(), muted))
-                    })
-                    .children(rows),
-            )
-            .into_any_element()
+            .child(self.render_tags(&view, cx).ml(px(-11.)).mb(px(10.)))
+            .child(prefs::list(rows, cx));
+        (top, body.into_any_element())
     }
 
     /// 只看一个插件源里的；只有一个源时没有。
@@ -508,48 +467,22 @@ impl PluginsPage {
     }
 
     fn render_tags(&self, view: &StoreView, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (fg, hover, accent, line, dim) = (
-            theme.foreground,
-            theme.list_hover,
-            theme.primary,
-            ui::tones(cx).line_strong,
-            ui::tones(cx).dim,
-        );
-        let mark = ui::pick_tint(cx).mark;
         let tags = view.tags.iter().enumerate().map(|(at, one)| {
-            let on = one.id == self.tag;
             let id = one.id.clone();
-            h_flex()
-                .id(("store-tag", at))
-                .test_support()
-                .aria_label(one.label.clone())
-                .aria_selected(on)
-                .h(px(26.))
-                .px(px(10.))
-                .gap(px(6.))
-                .rounded_full()
-                .border_1()
-                .text_xs()
-                .cursor_pointer()
-                .map(|tag| match on {
-                    true => (tag.border_color(accent))
-                        .bg(accent.opacity(0.08))
-                        .text_color(mark),
-                    false => (tag.border_color(line).text_color(fg)).hover(|s| s.bg(hover)),
-                })
-                .child(one.label.clone())
-                .child(
-                    div()
-                        .text_color(if on { mark.opacity(0.75) } else { dim })
-                        .child(one.count.to_string()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tag = id.clone();
-                    cx.notify();
-                }))
+            let on = one.id == self.tag;
+            ui::pick_chip(
+                ("store-tag", at),
+                one.label.clone(),
+                Some(one.count as usize),
+                on,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tag = id.clone();
+                cx.notify();
+            }))
         });
-        h_flex().flex_wrap().gap(px(6.)).children(tags)
+        h_flex().flex_wrap().gap(px(3.)).children(tags)
     }
 
     fn store_row(
@@ -559,37 +492,26 @@ impl PluginsPage {
         width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, danger, border, hover) = (
-            theme.muted_foreground,
-            theme.danger,
-            theme.border,
-            theme.list_hover,
-        );
+        let look = lay::Look::of(cx);
+        let (muted, danger) = (look.muted, look.danger);
         let about = SharedString::from(row.about.clone());
         let (name, source) = (row.name.clone(), row.source.clone());
         let kinds = match width > WIDE {
             true => 150.,
             false => 84.,
         };
-        h_flex()
-            .id(("store-row", at))
+        prefs::list_row(("store-row", at), cx)
             .test_support()
             .aria_label(row.name.clone())
-            .min_h(px(56.))
-            .gap(px(12.))
-            .px(px(14.))
-            .when(at > 0, |line| line.border_t_1().border_color(border))
             .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .child(tile(&row.icon, 32., 16., 8., cx))
+            .child(glyph(&row.icon).size(px(17.)).flex_none().text_color(muted))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap(px(1.))
                     .child(
-                        name_line(at, &row.name, &row.version, 14., cx).children(from_chip(
+                        name_line(at, &row.name, &row.version, 13.5, cx).children(from_chip(
                             at,
                             &row.from,
                             &row.source,
@@ -598,7 +520,7 @@ impl PluginsPage {
                     )
                     .child(
                         ui::clipped_with_tip(("store-about", at), about.clone(), about)
-                            .text_size(ui::text_px(13.))
+                            .text_size(ui::text_px(12.))
                             .text_color(if row.failed { danger } else { muted }),
                     ),
             )
@@ -606,7 +528,7 @@ impl PluginsPage {
                 line.child(
                     div().flex_none().w(px(kinds)).child(
                         ui::clipped(("store-kinds", at), row.kinds.clone())
-                            .text_size(ui::text_px(13.))
+                            .text_size(ui::text_px(12.5))
                             .text_color(muted),
                     ),
                 )
@@ -631,30 +553,28 @@ impl PluginsPage {
         wide: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, panel, danger, warning) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.sidebar,
-            theme.danger,
-            theme.warning,
-        );
+        let look = lay::Look::of(cx);
+        let (muted, danger, warning) = (look.muted, look.danger, look.warning);
         let back = Button::new("intro-back")
             .ghost()
             .small()
-            .mt(px(-6.))
-            .ml(px(-8.))
             .icon(
                 Icon::new(IconName::ArrowLeft)
                     .size(px(14.))
                     .text_color(muted),
             )
-            .child(div().text_color(muted).child(match store {
-                true => tr("插件库"),
-                false => tr("已安装"),
-            }))
+            .child(
+                div()
+                    .text_size(ui::text_px(13.))
+                    .text_color(muted)
+                    .child(match store {
+                        true => tr("插件库"),
+                        false => tr("已安装"),
+                    }),
+            )
             .on_click(cx.listener(|this, _, _, cx| this.close_intro(cx)));
-        let back = h_flex().child(back);
+        let head = h_flex().flex_none().min_h(px(48.)).px(px(16.)).child(back);
+        let scroll = self.scroll.clone();
         let live = self.live(cx).is_some();
         let read = self.intros.get(&self.intro_key(name, source, cx));
         let intro = read.and_then(|read| read.got.clone());
@@ -670,18 +590,8 @@ impl PluginsPage {
                 (_, true) => tr("正在读取…").to_string(),
                 _ => tf!("插件库中没有「{name}」", name),
             };
-            return v_flex()
-                .gap(px(10.))
-                .child(back)
-                .child(
-                    div()
-                        .border_1()
-                        .border_color(border)
-                        .rounded(px(8.))
-                        .bg(panel)
-                        .text_sm()
-                        .child(message(text, muted)),
-                )
+            let said = prefs::lead(text, cx).into_any_element();
+            return prefs::page("host-plugins", head, prefs::WIDE, Some(&scroll), [said])
                 .into_any_element();
         };
         let doc = v_flex()
@@ -706,31 +616,28 @@ impl PluginsPage {
                 .gap(px(36.))
                 .child(doc)
                 .child(aside.flex_none().w(px(268.))),
-            false => v_flex()
-                .gap(px(22.))
-                .child(aside.w_full().pb(px(18.)).border_b_1().border_color(border))
-                .child(doc),
+            false => v_flex().gap(px(22.)).child(aside.w_full()).child(doc),
         };
-        let notes = |texts: Vec<String>, color: Hsla, fill: f32| {
-            div().pt(px(14.)).child(warn(texts, color, 0.35, fill))
+        let notes = |texts: Vec<String>, color: Hsla| {
+            let cx: &App = cx;
+            div().pt(px(14.)).child(warn(texts, color, cx))
         };
-        v_flex()
-            .child(back)
-            .child(div().h(px(10.)))
+        let (trouble, wrong) = (
+            (!view.trouble.is_empty()).then(|| notes(vec![view.trouble.clone()], danger)),
+            (!view.wrong.is_empty()).then(|| notes(view.wrong.clone(), warning)),
+        );
+        let page = v_flex()
+            .w_full()
             .child(self.intro_head(&view, live, cx))
-            .when(!view.trouble.is_empty(), |page| {
-                page.child(notes(vec![view.trouble.clone()], danger, 0.07))
-            })
-            .when(!view.wrong.is_empty(), |page| {
-                page.child(notes(view.wrong.clone(), warning, 0.08))
-            })
+            .children(trouble)
+            .children(wrong)
             .child(body.pt(px(20.)))
-            .into_any_element()
+            .into_any_element();
+        prefs::page("host-plugins", head, prefs::WIDE, Some(&scroll), [page]).into_any_element()
     }
 
     fn intro_head(&self, view: &IntroView, live: bool, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = cx.theme().muted_foreground;
         // 装着的可能是别的源里同名的那一个
         let row = (self.host.read(cx).row(&view.name))
             .filter(|_| view.installed)
@@ -739,9 +646,6 @@ impl PluginsPage {
         let name = view.name.clone();
         h_flex()
             .gap(px(14.))
-            .pb(px(18.))
-            .border_b_1()
-            .border_color(border)
             .child(tile(&view.icon, 48., 23., 12., cx))
             .child(
                 v_flex()
@@ -884,31 +788,14 @@ fn wait(text: impl Into<SharedString>, muted: Hsla) -> Div {
 }
 
 /// 一条提醒：几行字，前面一个三角。
-fn warn(lines: Vec<String>, color: Hsla, edge: f32, fill: f32) -> Div {
-    h_flex()
-        .gap(px(10.))
-        .py(px(7.))
-        .pl(px(12.))
-        .pr(px(8.))
-        .min_h(px(36.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(color.opacity(edge))
-        .bg(color.opacity(fill))
-        .text_size(ui::text_px(13.))
-        .child(
-            Icon::new(IconName::TriangleAlert)
-                .size(px(15.))
-                .flex_none()
-                .text_color(color),
-        )
-        .child(
-            v_flex().flex_1().min_w_0().children(
-                lines
-                    .into_iter()
-                    .map(|line| div().whitespace_normal().child(line)),
-            ),
-        )
+fn warn(lines: Vec<String>, color: Hsla, cx: &App) -> Div {
+    lay::strip(IconName::TriangleAlert, color, cx).child(
+        v_flex().flex_1().min_w_0().children(
+            lines
+                .into_iter()
+                .map(|line| div().whitespace_normal().child(line)),
+        ),
+    )
 }
 
 fn title(text: &'static str, first: bool, muted: Hsla) -> Div {
@@ -946,8 +833,7 @@ fn changes(view: &IntroView, cx: &App) -> Option<Div> {
     if view.changes.is_empty() {
         return None;
     }
-    let theme = cx.theme();
-    let (muted, border) = (theme.muted_foreground, theme.border);
+    let muted = cx.theme().muted_foreground;
     let rows = view.changes.iter().enumerate().map(|(at, one)| {
         h_flex()
             .id(("intro-change", at))
@@ -955,9 +841,7 @@ fn changes(view: &IntroView, cx: &App) -> Option<Div> {
             .aria_label(format!("{} {}", one.version, one.items.join(" ")))
             .items_start()
             .gap(px(14.))
-            .py(px(9.))
-            .border_t_1()
-            .border_color(border)
+            .py(px(7.))
             .child(
                 v_flex()
                     .flex_none()

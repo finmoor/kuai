@@ -62,8 +62,9 @@ async fn counted(cx: &mut TestAppContext, handle: AnyWindowHandle, want: &'stati
     .await;
 }
 
+/// 打开着的那次运行结束了：没有「结束」可点。
 fn over(window: &mut Window, _: &mut App) -> bool {
-    shown(window, "task-run-ended")
+    shown(window, "task-run-more") && !shown(window, "task-run-end")
 }
 
 #[gpui_kit::test]
@@ -132,7 +133,12 @@ async fn 运行开着时从搜索结果看它的对话_结束以后换成对话_
     counted(cx, handle, "2 / 2").await;
 
     // 导出：文件名默认是任务的名字
-    in_window(cx, handle, |window, cx| window.click("task-run-export", cx));
+    in_window(cx, handle, |window, cx| window.click("task-run-more", cx));
+    until(cx, handle, "导出…", |window, _| {
+        dump(window).contains("导出…")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_label(window, "导出…", cx));
     until(cx, handle, "导出对话", |window, _| {
         ready(window, "export-chat-ok")
     })
@@ -191,11 +197,11 @@ async fn open_run(
         ws.update(cx, |ws, cx| ws.select_task(task, window, cx))
     });
     until(cx, handle, "运行记录", |window, _| {
-        shown(window, ("task-run-open", 0usize))
+        ready(window, ("task-run", 0usize)) && shown(window, "task-edit")
     })
     .await;
     in_window(cx, handle, |window, cx| {
-        window.click(("task-run-open", 0usize), cx)
+        window.click(("task-run", 0usize), cx)
     });
     until(cx, handle, "开着的终端", |window, _| {
         shown(window, "task-run-end")
@@ -258,10 +264,7 @@ async fn 全屏的运行结束后直接显示对话_不能换成画面(cx: &mut 
     let (handle, ws, task, term) = ran(&mut ui, true, cx).await;
     open_run(handle, &ws, &task, cx).await;
     ui.kuai(&["session", "close", &term, "-y"]);
-    until(cx, handle, "已结束、能导出", |window, cx| {
-        over(window, cx) && ready(window, "task-run-export")
-    })
-    .await;
+    until(cx, handle, "已结束、能导出", over).await;
     until(cx, handle, "对话", |window, _| {
         dump(window).contains("chat-said")
     })

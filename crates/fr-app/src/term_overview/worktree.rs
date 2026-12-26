@@ -108,13 +108,12 @@ fn ask_remove(
     };
     ui::cancel_pending_tip(window, cx);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+        let muted = cx.theme().muted_foreground;
         let card = v_flex()
             .px(px(12.))
             .py(px(8.))
             .rounded(px(8.))
-            .border_1()
-            .border_color(border)
+            .bg(cx.theme().list_hover)
             .text_sm()
             .child(commits.clone())
             .child(div().text_color(muted).child(tr("无未提交的改动")));

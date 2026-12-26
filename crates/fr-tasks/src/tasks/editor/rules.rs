@@ -9,7 +9,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -275,12 +275,7 @@ impl TaskEditor {
     }
 
     fn render_answers(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (border, second, dim) = (
-            theme.border,
-            theme.secondary,
-            theme.muted_foreground.opacity(0.8),
-        );
+        let dim = ui::tones(cx).dim;
         let asks = asks();
         let rows: Vec<AnyElement> = (self.rules.answers.iter().enumerate())
             .map(|(at, one)| self.render_answer(at, one, &asks, cx))
@@ -310,14 +305,7 @@ impl TaskEditor {
                     .child(add),
             )
             .when(!rows.is_empty(), |part| {
-                part.child(
-                    v_flex()
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(second.opacity(0.45))
-                        .children(rows),
-                )
+                part.child(v_flex().gap(px(6.)).children(rows))
             })
             .into_any_element()
     }
@@ -383,12 +371,8 @@ impl TaskEditor {
                 .min_w_0()
                 .child(Input::new(state).small().aria_label(label))
         };
-        let border = cx.theme().border;
         h_flex()
             .gap(px(8.))
-            .px(px(8.))
-            .py(px(7.))
-            .when(at > 0, |row| row.border_t_1().border_color(border))
             .child(div().flex_none().child(on))
             .child(
                 input(&one.asked, ask.example.clone().into())

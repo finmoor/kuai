@@ -54,13 +54,32 @@ pub fn nav_row(
     on: bool,
     cx: &App,
 ) -> Stateful<Div> {
+    nav_row_at(id, icon, label, on, cx)
+}
+
+/// 同上，编号、文字不是写死的（设置、管理主机的各页）。
+pub fn nav_row_at(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let muted = cx.theme().muted_foreground;
+    let icon = Icon::new(icon).size(px(16.)).flex_none().text_color(muted);
+    nav_row_with(id, icon, label, on, cx)
+}
+
+/// 同上，图标自己画。
+pub fn nav_row_with(
+    id: impl Into<ElementId>,
+    icon: impl IntoElement,
+    label: impl Into<SharedString>,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, selected, hover) = (
-        theme.foreground,
-        theme.muted_foreground,
-        theme.sidebar_accent,
-        theme.list_hover,
-    );
+    let (fg, selected, hover) = (theme.foreground, theme.sidebar_accent, theme.list_hover);
     h_flex()
         .id(id)
         .flex_none()
@@ -74,8 +93,8 @@ pub fn nav_row(
         .text_color(fg)
         .when(on, |row| row.bg(selected))
         .when(!on, |row| row.hover(|s| s.bg(hover)))
-        .child(Icon::new(icon).size(px(16.)).flex_none().text_color(muted))
-        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(icon)
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
 /// 顶上一行右边的字（几条、几个失败）。

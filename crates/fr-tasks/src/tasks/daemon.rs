@@ -7,7 +7,7 @@
 //! 进程认得才有；再下面是这台的代理（见 `fr_ui::proxy`）。最下面一行小字说什么时候退出。重启要先确认：
 //! 会结束这台上的终端。
 
-use fr_core::i18n::{tr, trc};
+use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,7 +22,7 @@ use gpui_kit::*;
 use fr_core::protocol::LogonState;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
-use fr_ui::ui;
+use fr_ui::{prefs, ui};
 
 use super::{host_now, text};
 
@@ -89,13 +89,7 @@ pub fn render(
     }
     let status = daemon.map(|(status, _)| status);
     let theme = cx.theme();
-    let (muted, border, success, warning, secondary) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.success,
-        theme.warning,
-        theme.secondary,
-    );
+    let (muted, warning) = (theme.muted_foreground, theme.warning);
     let local = key == LOCAL;
     // 第一行
     let mut facts: Vec<String> = Vec::new();
@@ -110,17 +104,18 @@ pub fn render(
             now = format!("{:02}:{:02}", now.hour, now.minute)
         ));
     }
-    let (dot, state_text) = match restarting {
-        true => (muted, tr("正在重启…")),
-        false => (success, tr("运行中")),
-    };
+    let state = h_flex()
+        .gap(px(8.))
+        .text_size(ui::text_px(13.5))
+        .line_height(px(20.))
+        .when(restarting, |line| line.child(fr_ui::marks::sticks(15.)))
+        .child(match restarting {
+            true => tr("正在重启…"),
+            false => tr("运行中"),
+        });
     let restart = {
         let (app, key, host) = (app.clone(), key.to_string(), host.clone());
-        Button::new("daemon-restart")
-            .secondary()
-            .small()
-            .icon(ui::icon(IconName::RotateCw))
-            .label(tr("重启…"))
+        prefs::button("daemon-restart", tr("重启…"))
             .disabled(restarting)
             .on_click(move |_, window, cx| {
                 let (app, key) = (app.clone(), key.clone());
@@ -154,23 +149,18 @@ pub fn render(
                 );
             })
     };
-    let first = h_flex()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(10.))
-        .text_xs()
-        .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
-        .child(div().flex_none().text_color(dot).child(state_text))
-        // 窗口窄、英文长时放不下就折行，不截掉时区和现在几点
-        .child(
+    // 窗口窄、英文长时放不下就折行，不截掉时区和现在几点
+    let first = prefs::line_of(
+        v_flex().min_w_0().child(state).child(
             div()
-                .min_w_0()
-                .flex_1()
                 .whitespace_normal()
+                .text_size(ui::text_px(12.5))
+                .line_height(px(18.))
                 .text_color(muted)
                 .child(facts.join(" · ")),
-        )
-        .child(div().flex_none().child(restart));
+        ),
+        restart,
+    );
     // 常驻进程经 ssh 拉起、带着 Redirection Guard（没能交给任务计划程序起：普通用户默认没有批处理
     // 登录的权限，见 kuaid 的 `win_task`）：它开的终端进不了目录联接。这台的 Kuai 起来后会搬到桌面上
     let guarded = (!local && !restarting)
@@ -178,10 +168,11 @@ pub fn render(
         .flatten()
         .filter(|status| status.info.guarded && status.info.session == Some(0))
         .map(|_| {
-            div().px(px(14.)).pb(px(10.)).child(warning_note(
+            warning_note(
                 tr("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。"),
                 warning,
-            ))
+            )
+            .into_any_element()
         });
     // 第二行：开机时启动
     let (title, description, on, usable, error): (&str, &str, bool, bool, Option<String>) =
@@ -244,39 +235,19 @@ pub fn render(
             n = tasks
         ),
     });
-    let second = v_flex()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(10.))
-        .border_t_1()
-        .border_color(border)
-        .child(
-            h_flex()
-                .gap(px(12.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .whitespace_normal()
-                                .child(description),
-                        ),
-                )
-                .child(div().flex_none().child(toggle)),
-        )
-        .children(error.map(|error| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .whitespace_normal()
-                .child(error)
-        }))
-        .children(warn.map(|warn| warning_note(warn, warning)));
+    let error = error.map(|error| {
+        div()
+            .text_size(ui::text_px(12.5))
+            .text_color(muted)
+            .whitespace_normal()
+            .child(error)
+            .into_any_element()
+    });
+    let warn = warn.map(|warn| warning_note(warn, warning).into_any_element());
+    let second = item(
+        prefs::line(title, Some(description.into()), toggle, cx),
+        error.into_iter().chain(warn),
+    );
     // Windows 主机（含本机）：保存的 Windows 密码。认得的常驻进程才报
     let logon = (status.as_ref().and_then(|status| status.logon.as_ref()))
         .map(|logon| super::logon::row(app, key, logon, restarting, cx));
@@ -285,11 +256,11 @@ pub fn render(
         let now = (status.as_ref())
             .and_then(|status| status.awake.clone())
             .filter(|now| now.on && on);
-        // 现在的状态（和上面的说明分开：带圆点，颜色照状态）
+        // 现在的状态，和上面的说明分开
         let hint = now.and_then(|now| match (now.error.is_empty(), now.held, now.working) {
             (false, ..) => Some((tf!("无法阻止睡眠：{err}", err = now.error), warning)),
             (true, true, 0) => Some((tr("稍后允许睡眠").to_string(), muted)),
-            (true, true, n) => Some((tf!("已阻止睡眠 · {n} 个会话正在工作", n), success)),
+            (true, true, n) => Some((tf!("已阻止睡眠 · {n} 个会话正在工作", n), muted)),
             (true, false, _) => None,
         });
         let title = tr("AI 工作时阻止系统睡眠");
@@ -303,39 +274,18 @@ pub fn render(
                     app.update(cx, |app, cx| app.set_awake(&key, *on, cx));
                 })
         };
-        v_flex()
-            .gap(px(6.))
-            .px(px(14.))
-            .py(px(10.))
-            .border_t_1()
-            .border_color(border)
-            .child(
-                h_flex()
-                    .gap(px(12.))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(2.))
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .whitespace_normal()
-                                    .child(tr("屏幕照常关闭。")),
-                            ),
-                    )
-                    .child(div().flex_none().child(toggle)),
-            )
-            .children(hint.map(|(hint, color)| {
-                h_flex()
-                    .gap(px(6.))
-                    .text_xs()
-                    .text_color(color)
-                    .child(div().flex_none().size(px(7.)).rounded_full().bg(color))
-                    .child(div().min_w_0().whitespace_normal().child(hint))
-            }))
+        let hint = hint.map(|(hint, color)| {
+            div()
+                .text_size(ui::text_px(12.5))
+                .text_color(color)
+                .whitespace_normal()
+                .child(hint)
+                .into_any_element()
+        });
+        item(
+            prefs::line(title, Some(tr("屏幕照常关闭。").into()), toggle, cx),
+            hint,
+        )
     });
     // 休眠闲置的 AI 会话（对话会话、跑着 AI 程序的终端）：开关，开着时选闲置多久
     let sleep = sleep.map(|(on, minutes)| {
@@ -376,97 +326,67 @@ pub fn render(
                     app.update(cx, |app, cx| app.set_sleep(&key, *on, 0, cx));
                 })
         };
-        h_flex()
-            .gap(px(12.))
-            .px(px(14.))
-            .py(px(10.))
-            .border_t_1()
-            .border_color(border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .whitespace_normal()
-                            .child(tr("结束程序以释放内存，可随时恢复。")),
-                    ),
-            )
-            .child(div().flex_none().child(after))
-            .child(div().flex_none().child(toggle))
+        prefs::line(
+            title,
+            Some(tr("结束程序以释放内存，可随时恢复。").into()),
+            h_flex().flex_none().gap(px(8.)).child(after).child(toggle),
+            cx,
+        )
+        .into_any_element()
     });
-    let third = div()
-        .px(px(14.))
-        .py(px(9.))
-        .border_t_1()
-        .border_color(border)
-        .text_xs()
-        .text_color(muted)
-        .whitespace_normal()
-        .child(tr(
-            "退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。",
-        ));
+    let rows = [item(first, guarded), second]
+        .into_iter()
+        .chain(logon)
+        .chain(awake)
+        .chain(sleep)
+        .chain(proxy);
     Some(
         v_flex()
-            .gap(px(8.))
-            // 说明放不下时换到标题下面一行，再放不下就折行，不截断
+            .w_full()
+            .child(prefs::card(rows, cx))
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_x(px(8.))
-                    .gap_y(px(2.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(trc("标题", "常驻进程")),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("kuaid · 管理终端和定时任务")),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
-                    .bg(secondary.opacity(0.5))
-                    .child(first)
-                    .children(guarded)
-                    .child(second)
-                    .children(logon)
-                    .children(awake)
-                    .children(sleep)
-                    .children(proxy)
-                    .child(third),
+                prefs::lead(
+                    tr("退出 Kuai 后，终端和定时任务继续运行。更新 Kuai 时终端不中断。"),
+                    cx,
+                )
+                .mt(px(10.))
+                .mb(px(18.)),
             )
             .into_any_element(),
     )
 }
 
-/// 黄色的提示条：图标加一句话。
+/// 一项：`line` 是名称、说明和控件，`more` 接在它下面。
+pub(super) fn item(line: Div, more: impl IntoIterator<Item = AnyElement>) -> AnyElement {
+    let more: Vec<AnyElement> = more.into_iter().collect();
+    v_flex()
+        .w_full()
+        .child(line)
+        .when(!more.is_empty(), |el| {
+            el.child(
+                v_flex()
+                    .gap(px(6.))
+                    .pl(px(16.))
+                    .pr(px(14.))
+                    .pb(px(12.))
+                    .children(more),
+            )
+        })
+        .into_any_element()
+}
+
+/// 要留意的一句：前面一个三角。
 pub(super) fn warning_note(text: impl Into<SharedString>, warning: Hsla) -> Div {
     h_flex()
+        .items_start()
         .gap(px(8.))
-        .px(px(10.))
-        .py(px(7.))
-        .rounded(px(ui::RADIUS))
-        .bg(warning.opacity(0.12))
-        .text_xs()
+        .text_size(ui::text_px(12.5))
+        .line_height(px(18.))
         .child(
             Icon::new(IconName::TriangleAlert)
-                .size(px(13.))
+                .size(px(14.))
+                .mt(px(2.))
+                .flex_none()
                 .text_color(warning),
         )
         .child(div().min_w_0().whitespace_normal().child(text.into()))

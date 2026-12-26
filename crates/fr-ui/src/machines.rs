@@ -1589,31 +1589,6 @@ impl AppState {
     }
 
     /// 工作区的名字：读到了用读到的，没读到用上次记下的。
-    /// 各个工作区是第几种颜色（见 [`crate::ui::hue`]）。按名字分，撞了挑用得最少的、从名字分到的
-    /// 那一种往后数；按电脑的先后（本机、各台主机）、各自工作区的先后挨个分。所以前六个工作区各是
-    /// 各的颜色，加工作区不会改已有的；同一个工作区在各个页面上同色。
-    pub fn workspace_hues(&self) -> HashMap<WorkspaceKey, usize> {
-        let mut all: Vec<(WorkspaceKey, &str)> = Vec::new();
-        for machine in self.machine_keys() {
-            let Some(loaded) = self.machines.get(&machine) else {
-                continue;
-            };
-            for workspace in &loaded.store.workspaces {
-                all.push((WorkspaceKey::new(&machine, &workspace.id), &workspace.name));
-            }
-        }
-        let slots = crate::ui::hue_slots(all.iter().map(|(_, name)| *name));
-        all.into_iter().map(|(key, _)| key).zip(slots).collect()
-    }
-
-    /// 一个工作区的颜色是第几种（见 [`Self::workspace_hues`]）。不知道的按名字分。
-    pub fn workspace_hue(&self, key: &WorkspaceKey) -> usize {
-        self.workspace_hues()
-            .get(key)
-            .copied()
-            .unwrap_or_else(|| crate::ui::name_slot(&self.workspace_name(key), crate::ui::HUES))
-    }
-
     pub fn workspace_name(&self, key: &WorkspaceKey) -> SharedString {
         match self.workspace(key) {
             Some(workspace) => workspace.name.clone().into(),

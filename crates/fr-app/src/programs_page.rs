@@ -4,17 +4,17 @@
 
 use std::collections::HashSet;
 
-use fr_core::i18n::{tr, tr_key};
+use fr_core::i18n::tr;
 use fr_core::plugins::{Choice, GroupRow, Provider};
 use fr_core::programs::{Home, Login, Programs, ProgramsAsk, State};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::presets::{self, Start};
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -194,64 +194,55 @@ impl ProgramsPage {
 
     /// 点开一家程序看到的一个组：由谁提供、怎么定的；有第二个候选时带下拉。
     fn render_group(&self, id: usize, program: &str, group: &GroupRow, cx: &App) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
-        let accent = theme.primary;
+        let look = lay::Look::of(cx);
         let pointed =
             (self.pointed.as_ref()).is_some_and(|(at, id)| at == program && *id == group.group);
         let who: AnyElement = match group.by.is_empty() {
             true => ui::clipped(("group-missing", id), group.missing.clone())
-                .text_color(warning)
+                .text_color(look.warning)
                 .into_any_element(),
             false => h_flex()
-                .gap(px(6.))
+                .gap(px(8.))
                 .child(group.by.clone())
-                .child(div().text_color(muted).child("·"))
                 .child(
-                    div()
+                    ui::clipped(("group-why", id), group.why.clone())
                         .flex_1()
-                        .min_w_0()
-                        .child(ui::clipped(("group-why", id), group.why.clone()).text_color(muted)),
+                        .text_color(look.muted),
                 )
                 .into_any_element(),
         };
         let choice = (group.choice.as_ref())
             .map(|choice| self.choice(("group-pick", id), program, &group.group, choice, cx));
         h_flex()
-            .gap(px(12.))
-            .px(px(14.))
             .relative()
-            .min_h(px(34.))
-            .border_t_1()
-            .border_color(border)
-            .bg(match pointed {
-                true => accent.opacity(0.1),
-                false => theme.background.opacity(0.5),
-            })
+            .gap(px(12.))
+            .min_h(px(38.))
+            .pl(px(INNER))
+            .pr(px(16.))
+            .text_size(ui::text_px(12.5))
             .when(pointed, |row| {
-                row.child(
+                row.bg(look.selected).child(
                     div()
                         .id("group-pointed")
                         .test_support()
                         .absolute()
                         .left_0()
-                        .top_0()
-                        .bottom_0()
+                        .top(px(9.))
+                        .bottom(px(9.))
                         .w(px(3.))
-                        .bg(accent),
+                        .rounded(px(2.))
+                        .bg(ui::pick_tint(cx).mark),
                 )
             })
-            .text_size(ui::text_px(12.5))
             .child(
                 div()
-                    .w(px(200.))
+                    .w(px(150.))
                     .flex_none()
-                    .pl(px(43.))
+                    .text_color(look.muted)
                     .child(group.label.clone()),
             )
             .child(div().flex_1().min_w_0().child(who))
-            .child(div().w(px(PROVIDER)).flex_none().children(choice))
-            .child(div().w(px(ACTIONS)).flex_none())
+            .children(choice)
             .into_any_element()
     }
 
@@ -259,24 +250,15 @@ impl ProgramsPage {
         let provider = self.provider(state.program.id, cx);
         let expands = provider.as_ref().is_some_and(|one| !one.groups.is_empty());
         let open = expands && self.open.contains(state.program.id);
-        let theme = cx.theme();
-        let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
-        let hover = theme.list_hover;
+        let look = lay::Look::of(cx);
+        let muted = look.muted;
         let label = state.program.spec().name;
         let icon = state.program.spec().logo.unwrap_or_default();
         let color = presets::color(None, cx);
-        let version: AnyElement = match (state.version.is_empty(), state.outdated()) {
-            (true, _) => div()
-                .text_color(muted)
-                .child(tr("未安装"))
-                .into_any_element(),
-            (false, true) => h_flex()
-                .gap(px(4.))
-                .child(state.version.clone())
-                .child(div().text_color(muted).child("→"))
-                .child(div().text_color(warning).child(state.latest.clone()))
-                .into_any_element(),
-            (false, false) => div().child(state.version.clone()).into_any_element(),
+        let version = match (state.version.is_empty(), state.outdated()) {
+            (true, _) => tr("未安装").to_string(),
+            (false, true) => format!("{} → {}", state.version, state.latest),
+            (false, false) => state.version.clone(),
         };
         let login: AnyElement = match state.version.is_empty() {
             true => div().into_any_element(),
@@ -305,11 +287,7 @@ impl ProgramsPage {
             if let Some(command) = install.map(|(command, _)| command.to_string()) {
                 let name = tf!("安装 {program}", program = label);
                 actions = actions.child(
-                    Button::new(("program-install", index))
-                        .small()
-                        .secondary()
-                        .icon(ui::icon(IconName::Download))
-                        .label(tr("安装"))
+                    prefs::button(("program-install", index), tr("安装"))
                         .tooltip(command.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run(&me, name.clone(), command.clone(), cx)
@@ -323,11 +301,7 @@ impl ProgramsPage {
                 let (me, command) = (state.clone(), command.to_string());
                 let name = tf!("更新 {program}", program = label);
                 actions = actions.child(
-                    Button::new(("program-update", index))
-                        .small()
-                        .primary()
-                        .icon(ui::icon(IconName::Download))
-                        .label(tr("更新"))
+                    prefs::button(("program-update", index), tr("更新"))
                         .tooltip(command.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run(&me, name.clone(), command.clone(), cx)
@@ -340,10 +314,7 @@ impl ProgramsPage {
                 let (me, command) = (state.clone(), command.to_string());
                 let name = tf!("登录 {program}", program = label);
                 actions = actions.child(
-                    Button::new(("program-login", index))
-                        .small()
-                        .secondary()
-                        .label(tr("登录…"))
+                    prefs::button(("program-login", index), tr("登录…"))
                         .tooltip(command.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.run(&me, name.clone(), command.clone(), cx)
@@ -377,30 +348,28 @@ impl ProgramsPage {
                 .text_color(muted)
             }))
         });
-        let row = cells(
-            border,
-            h_flex()
-                .gap(px(8.))
-                .children(caret)
-                .child(presets::icon(icon).size(px(15.)).text_color(color))
-                .child(label)
-                .into_any_element(),
-            version,
-            login,
-            provided,
-            div()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(actions)
-                .into_any_element(),
-        );
+        let row = prefs::list_row(("program-row", index), cx)
+            .children(caret)
+            .child(
+                presets::icon(icon)
+                    .size(px(17.))
+                    .flex_none()
+                    .text_color(color),
+            )
+            .child(lay::words(("program", index), label, version, look))
+            .child(login)
+            .children(provided.map(|one| place(PROVIDER).child(one)))
+            .child(
+                place(ACTIONS)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(actions),
+            );
         if !expands {
             return vec![row.into_any_element()];
         }
         let id = state.program.id.to_string();
         let mut rows = vec![
-            row.id(("program-row", index))
-                .cursor_pointer()
-                .hover(|row| row.bg(hover))
+            row.cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.pointed = None;
                     if !this.open.remove(&id) {
@@ -422,13 +391,14 @@ impl ProgramsPage {
 impl ProgramsPage {
     /// 预设用的别的配置目录一行：目录、用它的预设、登录状态；没登录的带「登录…」（带着这个目录运行
     /// 登录命令）。
-    fn render_home(&self, id: usize, state: &State, home: &Home, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border, mono) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.mono_font_family.clone(),
-        );
+    fn render_home(
+        &self,
+        id: usize,
+        state: &State,
+        home: &Home,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let look = lay::Look::of(cx);
         let presets = home.presets.join(tr("、"));
         let login: AnyElement = match home.exists {
             true => login_cell(
@@ -438,10 +408,7 @@ impl ProgramsPage {
                 &home.plan,
                 cx,
             ),
-            false => div()
-                .text_color(muted)
-                .child(tr("目录不存在"))
-                .into_any_element(),
+            false => login_text(tr("目录不存在"), cx).into_any_element(),
         };
         let mut actions = h_flex().gap(px(6.)).justify_end();
         let host = presets::machine_id(&self.key, cx);
@@ -454,38 +421,31 @@ impl ProgramsPage {
             let name = tf!("登录 {program}", program = state.program.spec().name);
             let me = state.clone();
             actions = actions.child(
-                Button::new(("home-login", id))
-                    .small()
-                    .secondary()
-                    .label(tr("登录…"))
+                prefs::button(("home-login", id), tr("登录…"))
                     .tooltip(command.clone())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run(&me, name.clone(), command.clone(), cx)
                     })),
             );
         }
-        cells(
-            border,
-            ui::clipped(("home-dir", id), home.dir.clone())
-                .pl(px(match self.plugins {
-                    Some(_) => 43.,
-                    None => 23.,
-                }))
-                .text_xs()
-                .font_family(mono)
-                .into_any_element(),
-            ui::clipped(("home-presets", id), presets)
-                .text_color(muted)
-                .into_any_element(),
-            login,
-            self.plugins.as_ref().map(|_| div().into_any_element()),
-            actions.into_any_element(),
-        )
-        .min_h(px(36.))
+        prefs::list_row(("program-home", id), cx)
+            .pl(px(match self.plugins {
+                Some(_) => INNER,
+                None => INNER - 24.,
+            }))
+            .child(lay::words(
+                ("home-dir", id),
+                home.dir.clone(),
+                presets,
+                look,
+            ))
+            .child(login)
+            .children(self.plugins.as_ref().map(|_| place(PROVIDER)))
+            .child(place(ACTIONS).child(actions))
     }
 }
 
-/// 「登录」那一格：已登录（后面是账号、订阅）、未登录；不知道的空着。
+/// 「登录」那一格：账号、订阅；不知道是谁的写「已登录」，没登录的写「未登录」，问不出来的空着。
 fn login_cell(
     id: impl Into<ElementId>,
     login: Login,
@@ -493,84 +453,54 @@ fn login_cell(
     plan: &str,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    let (muted, success, warning) = (theme.muted_foreground, theme.success, theme.warning);
     match login {
-        Login::Unknown => div().into_any_element(),
-        Login::No => div()
-            .text_color(warning)
-            .child(tr("未登录"))
-            .into_any_element(),
+        Login::Unknown => login_text("", cx).into_any_element(),
+        Login::No => login_text(tr("未登录"), cx).into_any_element(),
         Login::Yes => {
             let who: Vec<&str> = [account, plan]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect();
-            h_flex()
-                .gap(px(8.))
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(4.))
-                        .text_color(success)
-                        .child(ui::icon(IconName::Check).size(px(13.)))
-                        .child(tr("已登录")),
-                )
-                .when(!who.is_empty(), |cell| {
-                    cell.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(ui::clipped(id, who.join(" · ")).text_color(muted)),
-                    )
-                })
-                .into_any_element()
+            match who.is_empty() {
+                true => login_text(tr("已登录"), cx).into_any_element(),
+                false => login_text("", cx)
+                    .child(ui::clipped(id, who.join(" · ")).max_w_full())
+                    .into_any_element(),
+            }
         }
     }
 }
 
-/// 「版本」「提供方」「按钮」三列的宽度：有「提供方」时按钮那列定宽（前面的各列才对得齐）、版本那列收窄，
-/// 给「登录」留地方
-const VERSION: f32 = 180.;
-const VERSION_NARROW: f32 = 140.;
-const PROVIDER: f32 = 150.;
-const ACTIONS: f32 = 130.;
-
-/// 表格的一行：程序、版本、登录、提供方（主机有插件这项功能才有）、按钮。窗口窄时程序、版本、提供方三列
-/// 收窄，按钮那列不动。
-fn cells(
-    border: Hsla,
-    program: AnyElement,
-    version: AnyElement,
-    login: AnyElement,
-    provider: Option<AnyElement>,
-    act: AnyElement,
-) -> Div {
-    let version_width = match provider {
-        Some(_) => VERSION_NARROW,
-        None => VERSION,
-    };
+fn login_text(text: &'static str, cx: &App) -> Div {
     h_flex()
-        .gap(px(12.))
-        .px(px(14.))
-        .min_h(px(44.))
-        .border_t_1()
-        .border_color(border)
-        .child(div().w(px(200.)).min_w(px(120.)).child(program))
-        .child(div().w(px(version_width)).min_w(px(90.)).child(version))
-        .child(div().flex_1().min_w(px(80.)).child(login))
-        .children(provider.map(|provider| div().w(px(PROVIDER)).min_w(px(90.)).child(provider)))
-        .child(h_flex().w(px(ACTIONS)).flex_none().justify_end().child(act))
+        .flex_1()
+        .min_w(px(60.))
+        .justify_end()
+        .text_size(ui::text_px(12.5))
+        .text_color(cx.theme().muted_foreground)
+        .when(!text.is_empty(), |cell| cell.child(text))
+}
+
+/// 行首的小箭头、标志占的宽度：展开的组、别的配置目录从这里开始写
+const INNER: f32 = 69.;
+/// 「提供方」、按钮两格：定宽，各行对得齐
+const PROVIDER: f32 = 140.;
+const ACTIONS: f32 = 84.;
+
+fn place(width: f32) -> Div {
+    h_flex()
+        .flex_none()
+        .w(ui::text_px(width))
+        .justify_end()
+        .text_size(ui::text_px(12.5))
 }
 
 impl Render for ProgramsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
         // 主机名左上角已有：这里只写 node 版本
         let node = match &self.status {
-            Some(Ok(status)) if !status.node.is_empty() => Some(format!("node {}", status.node)),
-            _ => None,
+            Some(Ok(status)) if !status.node.is_empty() => format!("node {}", status.node),
+            _ => String::new(),
         };
         let refresh = Button::new("programs-refresh")
             .ghost()
@@ -579,76 +509,12 @@ impl Render for ProgramsPage {
             .tooltip(tr("刷新"))
             .disabled(self.loading)
             .on_click(cx.listener(|this, _, _, cx| this.load(true, cx)));
-        // 和「仓库」「常驻进程」一样：标题、说明一行，按钮靠右
-        let head = h_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("AI 程序")),
-            )
-            .children(node.map(|node| {
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(node)
-            }))
-            .child(div().flex_1())
-            .child(refresh);
-        let head_cell = |text: &'static str| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr(text))
-                .into_any_element()
-        };
-        let mut table = v_flex()
-            .border_1()
-            .border_color(border)
-            .rounded(px(8.))
-            .bg(panel)
-            .text_sm()
-            .child(
-                cells(
-                    border,
-                    head_cell(tr_key("程序")),
-                    head_cell(tr_key("版本")),
-                    head_cell(tr_key("登录")),
-                    self.plugins.as_ref().map(|_| head_cell(tr_key("提供方"))),
-                    div().into_any_element(),
-                )
-                .border_t_0(),
-            );
+        let head = lay::page_head(tr("AI 程序"), node, refresh, cx);
+        let mut rows: Vec<AnyElement> = Vec::new();
         match &self.status {
-            None => {
-                table = table.child(
-                    div()
-                        .px(px(14.))
-                        .py(px(12.))
-                        .border_t_1()
-                        .border_color(border)
-                        .text_color(muted)
-                        .child(tr("正在检查…")),
-                );
-            }
-            Some(Err(err)) => {
-                table = table.child(
-                    div()
-                        .px(px(14.))
-                        .py(px(12.))
-                        .border_t_1()
-                        .border_color(border)
-                        .text_color(muted)
-                        .whitespace_normal()
-                        .child(err.clone()),
-                );
-            }
+            None => rows.push(prefs::nothing(tr("正在检查…"), cx)),
+            Some(Err(err)) => rows.push(prefs::nothing(err.clone(), cx)),
             Some(Ok(status)) => {
-                let mut rows: Vec<AnyElement> = Vec::new();
                 for (index, state) in status.items.iter().enumerate() {
                     rows.extend(self.render_row(index, state, cx));
                     for (sub, home) in state.homes.iter().enumerate() {
@@ -656,9 +522,9 @@ impl Render for ProgramsPage {
                         rows.push(home.into_any_element());
                     }
                 }
-                table = table.children(rows);
             }
         }
-        v_flex().gap(px(16.)).child(head).child(table)
+        let list = prefs::list(rows, cx).into_any_element();
+        prefs::page("host-programs", head, prefs::WIDE, None, [list])
     }
 }

@@ -13,14 +13,11 @@ use fr_core::skill::{InstallAsk, SkillDir, SkillList, SkillState};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::browser::{BrowserEvent, RemoteBrowser};
-use fr_ui::ui;
-use gpui_kit::assets::IconName;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -346,79 +343,27 @@ impl Render for SkillCard {
         self.refresh_if_stale(cx);
         let live = self.conn(cx).is_some();
         let (home, windows) = (self.home.clone(), self.windows);
-        let theme = cx.theme();
-        let (muted, border, success, warning, danger, mono) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.success,
-            theme.warning,
-            theme.danger,
-            theme.mono_font_family.clone(),
-        );
-        let header = h_flex()
-            .px(px(14.))
-            .py(px(10.))
-            .gap(px(12.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(tr("kuai 技能")),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("供 AI 程序调用 kuai，随常驻进程更新。")),
-                    ),
-            )
-            .child(
-                Button::new("skill-add")
-                    .secondary()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label(tr("添加目录…"))
-                    .disabled(!live)
-                    .on_click(cx.listener(|this, _, window, cx| this.add_dialog(window, cx))),
-            );
-        let row = |id: usize| {
-            h_flex()
-                .id(("skill-row", id))
-                .px(px(14.))
-                .min_h(px(38.))
-                .gap(px(14.))
-                .border_t_1()
-                .border_color(border)
-        };
+        let look = lay::Look::of(cx);
+        let mono = cx.theme().mono_font_family.clone();
+        let add = prefs::button("skill-add", tr("添加目录…"))
+            .disabled(!live)
+            .on_click(cx.listener(|this, _, window, cx| this.add_dialog(window, cx)));
         let mut rows: Vec<AnyElement> = Vec::new();
         match (&self.list, &self.failed) {
-            (None, None) => rows.push(
-                row(0)
-                    .text_xs()
-                    .text_color(muted)
-                    .child(tr("正在读取…"))
-                    .into_any_element(),
-            ),
+            (None, None) => rows.push(prefs::nothing(tr("正在读取…"), cx)),
             (None, Some(failed)) => rows.push(
-                row(0)
-                    .text_xs()
+                prefs::list_row("skill-failed", cx)
+                    .text_size(ui::text_px(13.))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_color(danger)
+                            .whitespace_normal()
+                            .text_color(look.danger)
                             .child(tf!("无法读取：{err}", err = failed.as_str())),
                     )
                     .child(
-                        Button::new("skill-retry")
-                            .secondary()
-                            .small()
-                            .label(tr("重试"))
+                        prefs::button("skill-retry", tr("重试"))
                             .disabled(!live || self.asking)
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx))),
                     )
@@ -433,7 +378,7 @@ impl Render for SkillCard {
                             tr("无法确定目录"),
                             item.error.clone(),
                         )
-                        .text_color(warning),
+                        .text_color(look.warning),
                         false => ui::clipped(
                             ("skill-dir", index),
                             fr_core::dir::tilde(&item.dir, &home, windows),
@@ -445,58 +390,62 @@ impl Render for SkillCard {
                         false => item.presets.join(tr("、")),
                     };
                     let current = list.version.as_str();
-                    let state = state_cell(
-                        item, current, index, busy, live, success, warning, muted, cx,
-                    );
+                    let state = state_cell(item, current, index, busy, live, cx);
                     rows.push(
-                        row(index)
-                            .child(div().w(px(240.)).flex_none().text_xs().child(dir_cell))
+                        prefs::list_row(("skill-row", index), cx)
+                            .child(
+                                ui::clipped(("skill-who", index), who)
+                                    .w(px(200.))
+                                    .flex_none()
+                                    .text_size(ui::text_px(13.5)),
+                            )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(ui::clipped(("skill-who", index), who)),
+                                    .text_size(ui::text_px(12.5))
+                                    .text_color(look.muted)
+                                    .child(dir_cell),
                             )
-                            .child(
-                                h_flex()
-                                    .flex_none()
-                                    .min_w(px(150.))
-                                    .justify_end()
-                                    .gap(px(10.))
-                                    .text_xs()
-                                    .child(state),
-                            )
+                            .child(state)
                             .into_any_element(),
                     );
                 }
             }
         }
         v_flex()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(border)
+            .w_full()
+            .mb(px(18.))
             .when(!live, |card| card.opacity(0.55))
-            .child(header)
-            .children(rows)
+            .child(prefs::heading_with(tr("kuai 技能"), add, cx))
+            .child(prefs::list(rows, cx))
+            .child(
+                prefs::lead(tr("供 AI 程序调用 kuai，随常驻进程更新。"), cx)
+                    .mt(px(8.))
+                    .mb_0(),
+            )
     }
 }
 
 /// 一行的状态和按钮：已安装（版本、卸载）、旧版或改动过（更新）、没装（安装）、别人放的。`current` 是
 /// 常驻进程的版本。
-#[allow(clippy::too_many_arguments)]
 fn state_cell(
     item: &SkillDir,
     current: &str,
     index: usize,
     busy: bool,
     live: bool,
-    success: Hsla,
-    warning: Hsla,
-    muted: Hsla,
     cx: &mut Context<SkillCard>,
 ) -> AnyElement {
+    let look = lay::Look::of(cx);
+    let cell = |said: Option<String>, tone: Hsla, button: Option<Button>| {
+        h_flex()
+            .flex_none()
+            .gap(px(12.))
+            .children(said.map(|said| lay::cell(look).text_color(tone).child(said)))
+            .children(button)
+            .into_any_element()
+    };
     if !item.error.is_empty() {
         return div().into_any_element();
     }
@@ -504,55 +453,36 @@ fn state_cell(
     let enabled = live && !busy;
     let install = |label: &'static str, cx: &mut Context<SkillCard>| {
         let dir = dir.clone();
-        Button::new(("skill-install", index))
-            .secondary()
-            .small()
-            .label(label)
+        prefs::button(("skill-install", index), label)
             .disabled(!enabled)
             .on_click(cx.listener(move |this, _, window, cx| this.install(dir.clone(), window, cx)))
     };
     match item.state {
         SkillState::Installed => {
             let dir = dir.clone();
-            h_flex()
-                .gap(px(10.))
-                .child(
-                    h_flex()
-                        .gap(px(4.))
-                        .text_color(success)
-                        .child(ui::icon(IconName::Check))
-                        .child(tr("已安装")),
-                )
-                .child(div().text_color(muted).child(item.version.clone()))
-                .child(
-                    Button::new(("skill-uninstall", index))
-                        .link()
-                        .small()
-                        .label(tr("卸载"))
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.uninstall(dir.clone(), window, cx)
-                        })),
-                )
-                .into_any_element()
+            let remove = prefs::button(("skill-uninstall", index), tr("卸载"))
+                .disabled(!enabled)
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.uninstall(dir.clone(), window, cx)),
+                );
+            let said = format!("{} · {}", tr("已安装"), item.version);
+            cell(Some(said), look.muted, Some(remove))
         }
-        SkillState::Outdated => h_flex()
-            .gap(px(10.))
-            .child(
-                div()
-                    .text_color(warning)
-                    .child(match item.version == current {
-                        // 同一版、内容不一样：文件被改过
-                        true => tr("已改动").to_string(),
-                        false => tf!("旧版 {version}", version = item.version.as_str()),
-                    }),
-            )
-            .child(install(tr("更新"), cx))
-            .into_any_element(),
-        SkillState::Foreign => div()
-            .text_color(warning)
-            .child(tr("已有其他 kuai 技能"))
-            .into_any_element(),
-        SkillState::Absent | SkillState::Other => install(tr("安装"), cx).into_any_element(),
+        SkillState::Outdated => {
+            let said = match item.version == current {
+                // 同一版、内容不一样：文件被改过
+                true => tr("已改动").to_string(),
+                false => tf!("旧版 {version}", version = item.version.as_str()),
+            };
+            cell(Some(said), look.warning, Some(install(tr("更新"), cx)))
+        }
+        SkillState::Foreign => cell(
+            Some(tr("已有其他 kuai 技能").to_string()),
+            look.warning,
+            None,
+        ),
+        SkillState::Absent | SkillState::Other => {
+            cell(None, look.muted, Some(install(tr("安装"), cx)))
+        }
     }
 }

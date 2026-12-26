@@ -220,7 +220,7 @@ impl PluginPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (panel, border) = (theme.sidebar, theme.sidebar_border);
+        let panel = theme.sidebar;
         let mut rows: Vec<AnyElement> = Vec::new();
         for (index, (depth, item)) in parts::flat(items, &self.shut).into_iter().enumerate() {
             if !item.head.is_empty() {
@@ -248,8 +248,6 @@ impl PluginPage {
             .w(px(width))
             .h_full()
             .bg(panel)
-            .border_r_1()
-            .border_color(border)
             .child(
                 div()
                     .relative()
@@ -464,10 +462,8 @@ impl PluginPage {
             .mb(px(12.))
             .px(px(14.))
             .gap(px(10.))
-            .border_1()
-            .border_color(theme.border)
             .rounded(px(12.))
-            .bg(ui::tones(cx).card)
+            .bg(cx.theme().list_hover)
             .text_size(ui::text_px(13.))
             .child(fr_ui::marks::sticks(15.))
             .child(

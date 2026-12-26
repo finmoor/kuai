@@ -9,17 +9,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use fr_channel::Connection;
-use fr_core::i18n::{tr, tr_key, trc};
+use fr_core::i18n::{tr, trc};
 use fr_core::library::Listing;
 use fr_core::plugins::{Pick, PluginRow, Source, View, method};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -29,7 +30,7 @@ use serde_json::{Value, json};
 
 use crate::plugin_host::HostPlugins;
 
-/// 窗口宽过它：已安装的「用途」一列、「设置」「停用」按钮排得下，介绍分两栏
+/// 窗口宽过它：介绍分两栏
 const WIDE: f32 = 1100.;
 
 pub enum PluginsEvent {
@@ -434,258 +435,205 @@ impl PluginsPage {
         (self.host).update(cx, |host, cx| host.settings_dialog(name, None, window, cx));
     }
 
-    fn render_row(&self, index: usize, row: &PluginRow, wide: bool, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border, accent) = (theme.muted_foreground, theme.border, theme.primary);
+    /// 装着的一个：名称、版本，下面一句说它做什么；右边是不寻常的状态、更新、设置、开关、「⋯」。
+    fn render_row(&self, index: usize, row: &PluginRow, cx: &mut Context<Self>) -> AnyElement {
+        let look = lay::Look::of(cx);
         let live = self.live(cx).is_some();
         let working = (self.host.read(cx).works().iter())
             .any(|one| one.name == row.name && one.error.is_empty());
         let busy = self.busy(cx) || working || !live;
+        let aside = |text: String| {
+            div()
+                .flex_none()
+                .text_size(ui::text_px(12.))
+                .text_color(look.muted)
+                .child(text)
+        };
         let open = row.name.clone();
-        let name = v_flex()
+        let title = h_flex()
             .min_w_0()
+            .items_baseline()
+            .gap(px(8.))
             .child(
-                // 放不下时小牌折到下一行，名称不截
-                h_flex()
-                    .flex_wrap()
-                    .gap_x(px(8.))
-                    .gap_y(px(2.))
-                    .child(
-                        ui::clipped(("plugin-name", index), row.name.clone())
-                            .aria_label(row.name.clone())
-                            .test_support()
-                            .flex_none()
-                            .max_w_full()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .when(row.intro, |name| {
-                                name.cursor_pointer().hover(|s| s.underline()).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.open_intro(&open, "", cx)
-                                    }),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .font_family(fr_ui::fonts::mono())
-                            .text_color(muted)
-                            .child(row.version.clone()),
-                    )
-                    .when(!row.resident.is_empty(), |line| {
-                        line.child(chip(row.resident.clone(), "", cx))
-                    })
-                    .when(!row.newer.is_empty(), |line| {
-                        line.child(
-                            div()
-                                .id(("plugin-newer", index))
-                                .test_support()
-                                .flex_none()
-                                .px(px(6.))
-                                .rounded(px(8.))
-                                .bg(accent.opacity(0.14))
-                                .text_size(ui::text_px(11.5))
-                                .text_color(ui::pick_tint(cx).mark)
-                                .child(row.newer.clone()),
-                        )
+                ui::clipped(("plugin-name", index), row.name.clone())
+                    .aria_label(row.name.clone())
+                    .test_support()
+                    .flex_shrink(1.)
+                    .text_size(ui::text_px(13.5))
+                    .when(row.intro, |name| {
+                        name.cursor_pointer()
+                            .hover(|s| s.underline())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_intro(&open, "", cx)
+                            }))
                     }),
             )
-            .when(!row.source.is_empty(), |cell| {
-                cell.child(
-                    ui::clipped(("plugin-source", index), row.source.clone())
-                        .text_xs()
-                        .font_family(fr_ui::fonts::mono())
-                        .text_color(muted),
+            .child(aside(row.version.clone()))
+            .when(!row.resident.is_empty(), |line| {
+                line.child(aside(row.resident.clone()))
+            })
+            .when(!row.newer.is_empty(), |line| {
+                line.child(
+                    aside(row.newer.clone())
+                        .id(("plugin-newer", index))
+                        .test_support()
+                        .text_color(look.fg),
                 )
             });
-        let state = v_flex()
-            .items_start()
-            .gap(px(2.))
-            .child(chip(row.state.clone(), row.tone, cx))
-            .when(!row.note.is_empty(), |cell| {
-                cell.child(
-                    ui::clipped(("plugin-note", index), row.note.clone())
-                        .max_w_full()
-                        .text_xs()
-                        .text_color(muted),
-                )
-            });
-        let button = |id: &'static str, text: SharedString| {
-            Button::new((id, index))
-                .secondary()
-                .small()
-                .label(text)
-                .disabled(busy)
+        // 做什么；没写的写它给哪家程序、提供哪几样。悬停看全，另装的后面写来源
+        let gives = [row.program.as_str(), row.groups.as_str()];
+        let gives: Vec<&str> = gives.into_iter().filter(|part| !part.is_empty()).collect();
+        let gives = gives.join(" · ");
+        let small = match row.about.is_empty() {
+            true => gives.clone(),
+            false => row.about.clone(),
         };
-        let mut actions = h_flex().gap(px(6.)).justify_end();
+        let whole: Vec<&str> = [row.about.as_str(), gives.as_str(), row.source.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        let whole = whole.join("\n");
+        // 平常启用着的不写状态
+        let odd = row.enable.is_some() || matches!(row.tone, "warn" | "bad");
+        let said: Vec<&str> = [if odd { row.state.as_str() } else { "" }, row.note.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect();
+        let said = (!said.is_empty()).then(|| {
+            ui::clipped(("plugin-note", index), said.join(" · "))
+                .flex_shrink(1.)
+                .max_w(px(260.))
+                .text_size(ui::text_px(12.5))
+                .text_color(match (row.tone, row.note.is_empty()) {
+                    ("bad", _) => look.danger,
+                    ("warn", _) | (_, false) => look.warning,
+                    _ => look.muted,
+                })
+        });
+        let mut tools = h_flex()
+            .flex_none()
+            .gap(px(8.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         if working {
-            actions = actions.child(
+            tools = tools.child(
                 h_flex()
                     .id(("plugin-updating", index))
                     .test_support()
                     .gap(px(6.))
-                    .text_size(ui::text_px(13.))
-                    .text_color(muted)
+                    .text_size(ui::text_px(12.5))
+                    .text_color(look.muted)
                     .child(fr_ui::marks::sticks(15.))
                     .child(tr("正在更新…")),
             );
         } else {
-            if let Some(enable) = &row.enable {
-                let name = row.name.clone();
-                let button = button("plugin-enable", enable.label.clone().into());
-                actions = actions.child(
-                    match enable.primary {
-                        true => button.primary(),
-                        false => button.secondary(),
-                    }
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        (this.host).update(cx, |host, cx| host.enable_dialog(&name, window, cx))
-                    })),
-                );
-            }
-            // 来源里有新版本的突出它；没有的在菜单里
+            // 来源里有新版本的给按钮；没有的在菜单里
             if row.update && !row.newer.is_empty() {
                 let name = row.name.clone();
-                actions = actions.child(
-                    button("plugin-update", tr("更新").into())
-                        .primary()
+                tools = tools.child(
+                    prefs::button(("plugin-update", index), tr("更新"))
+                        .disabled(busy)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             (this.host).update(cx, |host, cx| host.update(name.clone(), window, cx))
                         })),
                 );
             }
-            if wide && row.settings.is_some() {
+            if row.settings.is_some() {
                 let name = row.name.clone();
-                actions =
-                    actions.child(
-                        button("plugin-settings", tr("设置").into())
-                            .secondary()
+                tools =
+                    tools.child(
+                        Button::new(("plugin-settings", index))
+                            .ghost()
+                            .small()
+                            .icon(ui::icon(IconName::Settings).text_color(look.muted))
+                            .tooltip(tr("设置…"))
+                            .disabled(busy)
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.settings(&name, window, cx)
                             })),
                     );
             }
-            if wide && row.disable {
-                let name = row.name.clone();
-                actions = actions.child(
-                    button("plugin-disable", tr("停用").into())
-                        .secondary()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            (this.host)
-                                .update(cx, |host, cx| host.disable(name.clone(), window, cx))
-                        })),
-                );
-            }
+            // 开关：没启用的点了先确认，确认了才开
+            let name = row.name.clone();
+            tools = tools.child(
+                h_flex().flex_none().w(px(36.)).justify_end().children(
+                    match (&row.enable, row.disable) {
+                        (Some(enable), _) => Some(
+                            Switch::new(("plugin-enable", index))
+                                .accessibility_label(row.name.clone())
+                                .checked(false)
+                                .disabled(busy)
+                                .tooltip(enable.label.clone())
+                                .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                                    (this.host).update(cx, |host, cx| {
+                                        host.enable_dialog(&name, window, cx)
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                        (None, true) => Some(
+                            Switch::new(("plugin-disable", index))
+                                .accessibility_label(row.name.clone())
+                                .checked(true)
+                                .disabled(busy)
+                                .tooltip(tr("停用"))
+                                .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                                    (this.host).update(cx, |host, cx| {
+                                        host.disable(name.clone(), window, cx)
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                        (None, false) => None,
+                    },
+                ),
+            );
         }
-        let actions = actions.child(self.menu_button(index, row, false, cx));
-        cells(
-            border,
-            wide,
-            [
-                name.into_any_element(),
-                ui::clipped(("plugin-program", index), row.program.clone()).into_any_element(),
-                ui::clipped(("plugin-groups", index), row.groups.clone()).into_any_element(),
-                state.into_any_element(),
-                actions.into_any_element(),
-            ],
-        )
+        let tools = tools.child(self.menu_button(index, row, false, cx));
+        let go = row.name.clone();
+        prefs::list_row(("plugin-row", index), cx)
+            .child(
+                v_flex().flex_1().min_w_0().child(title).child(
+                    ui::clipped_with_tip(("plugin-about", index), small, whole)
+                        .text_size(ui::text_px(12.))
+                        .text_color(look.muted),
+                ),
+            )
+            .children(said)
+            .child(tools)
+            .when(row.intro, |line| {
+                line.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_intro(&go, "", cx)))
+            })
+            .into_any_element()
     }
 
-    fn render_installed(&mut self, wide: bool, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
-        let head = |text: &'static str| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .child(tr(text))
-                .into_any_element()
-        };
-        let message = |text: String| {
-            div()
-                .px(px(14.))
-                .py(px(12.))
-                .border_t_1()
-                .border_color(border)
-                .text_color(muted)
-                .whitespace_normal()
-                .child(text)
-        };
-        let table = v_flex()
-            .border_1()
-            .border_color(border)
-            .rounded(px(8.))
-            .bg(panel)
-            .text_sm()
-            .child(
-                cells(
-                    border,
-                    wide,
-                    [
-                        head(tr_key("名称")),
-                        head(tr_key("用途")),
-                        head(tr_key("提供")),
-                        head(tr_key("状态")),
-                        div().into_any_element(),
-                    ],
-                )
-                .min_h(px(32.))
-                .border_t_0(),
-            );
+    fn render_installed(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let host = self.host.read(cx);
-        match (host.view(), host.error()) {
+        let rows: Vec<AnyElement> = match (host.view(), host.error()) {
             (Some(view), _) => {
                 let rows = view.rows.clone();
-                let rows: Vec<Div> = (rows.iter().enumerate())
-                    .map(|(index, row)| self.render_row(index, row, wide, cx))
-                    .collect();
-                table.children(rows)
+                (rows.iter().enumerate())
+                    .map(|(index, row)| self.render_row(index, row, cx))
+                    .collect()
             }
-            (None, Some(err)) => table.child(message(err.to_string())),
-            (None, None) => table.child(message(tr("正在读取…").to_string())),
-        }
+            (None, Some(err)) => vec![prefs::nothing(err.to_string(), cx)],
+            (None, None) => vec![prefs::nothing(tr("正在读取…"), cx)],
+        };
+        prefs::list(rows, cx).into_any_element()
     }
 
     /// 「已安装｜插件库」。
     fn render_switch(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (track, fg, muted, ring) = (
-            theme.list_hover,
-            theme.foreground,
-            theme.muted_foreground,
-            theme.border,
-        );
-        let lift = ui::tones(cx).lift;
         let part = |id: &'static str, text: &'static str, to: Shown| {
             let on = self.shown == to;
-            div()
-                .id(id)
+            ui::seg(id, text, on, cx)
                 .test_support()
                 .aria_label(text)
                 .aria_selected(on)
-                .h(px(24.))
-                .px(px(13.))
-                .flex()
-                .items_center()
-                .rounded(px(6.))
-                .text_size(ui::text_px(13.))
-                .cursor_pointer()
-                .map(|part| match on {
-                    true => (part.bg(lift).text_color(fg)).shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), ring).spread_radius(px(1.)),
-                    ]),
-                    false => part.text_color(muted),
-                })
                 .on_click(cx.listener(move |this, _, _, cx| this.go(to.clone(), cx)))
-                .child(text)
         };
-        h_flex()
-            .flex_none()
-            .ml(px(12.))
-            .p(px(2.))
-            .rounded(px(8.))
-            .bg(track)
+        ui::segs(cx)
             .child(part("plugins-installed", tr("已安装"), Shown::Installed))
             .child(part("plugins-store", tr("插件库"), Shown::Store))
     }
@@ -721,47 +669,24 @@ impl PluginsPage {
     }
 }
 
-/// 一块小牌：状态、「常驻」。`tone` 是 `ok`、`warn`、`bad`；空的不上色。
+/// 一块小牌：状态、「常驻」、来自哪个插件源。`tone` 是 `ok`、`warn`、`bad`；空的不上色。
 fn chip(text: impl Into<SharedString>, tone: &str, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (color, border) = match tone {
-        "ok" => (theme.success, theme.success.opacity(0.4)),
-        "warn" => (theme.warning, theme.warning.opacity(0.4)),
-        "bad" => (theme.danger, theme.danger.opacity(0.4)),
-        _ => (theme.muted_foreground, theme.border),
-    };
+    let look = lay::Look::of(cx);
     div()
         .flex_none()
         .max_w_full()
         .truncate()
         .px(px(7.))
-        .py(px(1.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(border)
-        .text_size(ui::text_px(11.5))
-        .text_color(color)
-        .child(text.into())
-}
-
-/// 表格的一行：名称、用途、提供、状态、按钮。`wide` 不成立时不列用途，按钮那一列也窄。
-fn cells(border: Hsla, wide: bool, parts: [AnyElement; 5]) -> Div {
-    let [name, program, groups, state, act] = parts;
-    let act_width = if wide { 214. } else { 140. };
-    h_flex()
-        .gap(px(12.))
-        .px(px(14.))
-        .py(px(6.))
-        .min_h(px(44.))
-        .border_t_1()
-        .border_color(border)
-        .child(div().flex_1().min_w(px(160.)).child(name))
-        .when(wide, |line| {
-            line.child(div().w(px(120.)).min_w_0().child(program))
+        .rounded(px(6.))
+        .bg(look.selected)
+        .text_size(ui::text_px(12.))
+        .line_height(px(20.))
+        .text_color(match tone {
+            "warn" => look.warning,
+            "bad" => look.danger,
+            _ => look.muted,
         })
-        .child(div().w(px(170.)).min_w_0().child(groups))
-        .child(div().w(px(170.)).min_w_0().child(state))
-        .child(div().flex_none().w(ui::text_px(act_width)).child(act))
+        .child(text.into())
 }
 
 impl Render for PluginsPage {
@@ -783,25 +708,13 @@ impl Render for PluginsPage {
         let find = store.then(|| self.query(window, cx));
         let live = self.live(cx).is_some();
         let busy = self.busy(cx);
-        // 和「仓库」「常驻进程」一样：标题一行，按钮靠右
-        let head = h_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(trc("列表", "插件")),
-            )
-            .child(self.render_switch(cx))
-            .child(div().flex_1())
+        let buttons = h_flex()
+            .flex_none()
+            .gap(px(6.))
             .when(store, |head| head.child(self.store_tools(window, cx)))
             .when(!store, |head| {
                 head.child(
-                    Button::new("plugins-check")
-                        .small()
-                        .ghost()
-                        .label(tr("检查更新"))
+                    prefs::button("plugins-check", tr("检查更新"))
                         .disabled(!live || busy)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.run(method::OUTDATED, json!({}), window, cx)
@@ -809,22 +722,34 @@ impl Render for PluginsPage {
                 )
             })
             .child(
-                Button::new("plugins-add")
-                    .small()
-                    .secondary()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(tr("安装插件…"))
+                lay::create("plugins-add", tr("安装插件…"))
                     .disabled(!live || busy)
                     .on_click(cx.listener(|this, _, window, cx| this.add_dialog(window, cx))),
             );
-        let body = match find {
-            Some(find) => self.render_store(find, window, cx),
-            None => self.render_installed(wide, cx).into_any_element(),
+        let when = match store {
+            true => self.store_when(cx),
+            false => String::new(),
         };
-        v_flex()
-            .gap(px(16.))
-            .child(head)
-            .child(body)
-            .into_any_element()
+        let bar = h_flex().w_full().gap(px(10.)).child(self.render_switch(cx));
+        let (bar, body) = match find {
+            Some(find) => {
+                let (more, body) = self.render_store(find, window, cx);
+                (bar.children(more), body)
+            }
+            None => (bar, self.render_installed(cx)),
+        };
+        // 分栏、搜索不跟着滚
+        let head = v_flex()
+            .flex_none()
+            .child(lay::page_head(trc("列表", "插件"), when, buttons, cx))
+            .child(prefs::column(prefs::WIDE).pb(px(6.)).child(bar));
+        prefs::page(
+            "host-plugins",
+            head,
+            prefs::WIDE,
+            Some(&self.scroll),
+            [body],
+        )
+        .into_any_element()
     }
 }

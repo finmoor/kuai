@@ -9,14 +9,14 @@ use fr_core::tf;
 use fr_core::web::{Browser, Code, Set, Status};
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -289,9 +289,8 @@ impl WebPage {
         browser: &Browser,
         now: u64,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+    ) -> AnyElement {
+        let look = lay::Look::of(cx);
         let date = date_text(browser.expires);
         let line = match browser.online {
             true => tf!("在线 · 有效期至 {date}", date),
@@ -302,33 +301,24 @@ impl WebPage {
             ),
         };
         let me = browser.clone();
-        h_flex()
-            .gap(px(12.))
-            .px(px(14.))
-            .py(px(10.))
-            .when(index > 0, |row| row.border_t_1().border_color(border))
+        prefs::list_row(("web-browser", index), cx)
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(browser_name(browser)),
-                    )
-                    .child(div().text_xs().text_color(muted).child(line)),
+                Icon::new(IconName::Globe)
+                    .size(px(17.))
+                    .flex_none()
+                    .text_color(look.muted),
             )
+            .child(lay::words(
+                ("web-browser-name", index),
+                browser_name(browser),
+                line,
+                look,
+            ))
             .child(
-                Button::new(("web-revoke", index))
-                    .ghost()
-                    .small()
-                    .icon(ui::icon(IconName::Trash))
-                    .tooltip(tr("移除"))
+                prefs::button(("web-revoke", index), tr("移除"))
                     .on_click(cx.listener(move |this, _, window, cx| this.remove(&me, window, cx))),
             )
+            .into_any_element()
     }
 }
 
@@ -356,8 +346,7 @@ fn now_secs() -> u64 {
 
 /// 一行等宽的文字加复制按钮。
 fn copy_line(id: &'static str, text: String, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (border, panel) = (theme.border, theme.muted);
+    let ground = cx.theme().list_hover;
     let copied = text.clone();
     h_flex()
         .gap(px(8.))
@@ -365,12 +354,10 @@ fn copy_line(id: &'static str, text: String, cx: &App) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(border)
-                .bg(panel.opacity(0.4))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .bg(ground)
                 .font_family(fr_ui::fonts::mono())
                 .text_sm()
                 .whitespace_normal()
@@ -435,86 +422,26 @@ fn code_dialog(code: Code, share: bool, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// 卡片里的一行：标题、说明，右边是控件。
-fn row(
-    index: usize,
-    title: &'static str,
-    description: AnyElement,
-    control: AnyElement,
-    cx: &App,
-) -> Div {
-    let border = cx.theme().border;
-    h_flex()
-        .gap(px(12.))
-        .px(px(14.))
-        .py(px(10.))
-        .when(index > 0, |row| row.border_t_1().border_color(border))
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.))
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                .child(description),
-        )
-        .child(div().flex_none().child(control))
-}
-
-/// 说明文字。
-fn note(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
-    div()
-        .text_xs()
-        .text_color(color)
-        .whitespace_normal()
-        .child(text.into())
-        .into_any_element()
-}
-
 impl Render for WebPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, border, panel, warning) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.sidebar,
-            theme.warning,
-        );
-        let card = || {
-            v_flex()
-                .border_1()
-                .border_color(border)
-                .rounded(px(8.))
-                .bg(panel)
-                .text_sm()
-        };
-        let plain = |text: String| div().text_color(muted).child(text);
+        let warning = cx.theme().warning;
         let can = (self.app.read(cx).live_conn(&self.key)).is_some_and(|conn| conn.can(CAP_WEB));
+        let said = |text: String, cx: &App| {
+            let head = lay::page_head(tr("网页"), "", div(), cx);
+            let said = prefs::lead(text, cx).into_any_element();
+            prefs::page("host-web", head, prefs::NARROW, None, [said])
+        };
         let status = match &self.status {
-            _ if !can => return v_flex().child(plain(tr("主机未连接").to_string())),
-            None => return v_flex().child(plain(tr("正在读取…").to_string())),
-            Some(Err(err)) => return v_flex().child(plain(err.clone())),
+            _ if !can => return said(tr("主机未连接").to_string(), cx),
+            None => return said(tr("正在读取…").to_string(), cx),
+            Some(Err(err)) => return said(err.clone(), cx),
             Some(Ok(status)) => status.clone(),
         };
         let running = status.enabled && status.listening.is_some();
-        let head = h_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("网页")),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("web-open")
-                    .small()
-                    .secondary()
-                    .icon(ui::icon(IconName::ExternalLink))
-                    .label(tr("在浏览器中打开"))
-                    .disabled(!running)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_browser(cx))),
-            );
+        let open = prefs::button("web-open", tr("在浏览器中打开"))
+            .disabled(!running)
+            .on_click(cx.listener(|this, _, _, cx| this.open_browser(cx)));
+        let head = lay::page_head(tr("网页"), "", open, cx);
         // 网页访问
         let toggle = Switch::new("web-enabled")
             .accessibility_label(tr("网页访问"))
@@ -530,11 +457,11 @@ impl Render for WebPage {
             }))
             .into_any_element();
         // 地址：没在监听时不写值；开着却没监听上，错误写在说明位置
-        let address_note = match (&status.error, status.enabled) {
-            (Some(error), true) => note(error.clone(), warning),
-            _ => note(
-                tr("仅监听 127.0.0.1，从其他电脑访问须经 SSH 转发或反向代理。"),
-                muted,
+        let (address_note, address_bad) = match (&status.error, status.enabled) {
+            (Some(error), true) => (error.clone(), true),
+            _ => (
+                tr("仅监听 127.0.0.1，从其他电脑访问须经 SSH 转发或反向代理。").to_string(),
+                false,
             ),
         };
         let address: AnyElement = match status.listening {
@@ -543,7 +470,12 @@ impl Render for WebPage {
                 let copied = url.clone();
                 h_flex()
                     .gap(px(4.))
-                    .child(div().font_family(fr_ui::fonts::mono()).child(url))
+                    .child(
+                        div()
+                            .font_family(fr_ui::fonts::mono())
+                            .text_size(ui::text_px(12.5))
+                            .child(url),
+                    )
                     .child(
                         Button::new("web-address-copy")
                             .ghost()
@@ -559,96 +491,90 @@ impl Render for WebPage {
             None => div().into_any_element(),
         };
         // 端口：设置的被占用、实际换了一个时写出来
-        let port_note = match status.listening {
-            Some(listening) if status.enabled && listening != status.port => note(
+        let (port_note, port_bad) = match status.listening {
+            Some(listening) if status.enabled && listening != status.port => (
                 tf!(
                     "端口 {port} 已被占用，正在使用 {listening}。",
                     port = status.port,
                     listening
                 ),
-                warning,
+                true,
             ),
-            _ => note(tr("默认 5824"), muted),
+            _ => (tr("默认 5824").to_string(), false),
         };
-        let rows = [
-            row(
-                0,
-                tr("网页访问"),
-                note(
-                    tf!(
-                        "使用账号 {user} 的密码登录。开启后常驻进程保持运行，并在开机时启动。",
-                        user = status.user.clone()
-                    ),
-                    muted,
+        let login = tf!(
+            "使用账号 {user} 的密码登录。开启后常驻进程保持运行，并在开机时启动。",
+            user = status.user.clone()
+        );
+        // 出了岔子的说明用琥珀色
+        let row = |title: &'static str, note: String, bad: bool, control: AnyElement| {
+            let line = match bad {
+                false => prefs::line(title, Some(note.into()), control, cx),
+                true => prefs::line_of(
+                    v_flex()
+                        .min_w_0()
+                        .child(prefs::name(title.into(), None, cx))
+                        .child(
+                            div()
+                                .whitespace_normal()
+                                .text_size(ui::text_px(12.5))
+                                .line_height(px(18.))
+                                .text_color(warning)
+                                .child(note),
+                        ),
+                    control,
                 ),
-                toggle,
-                cx,
-            ),
-            row(1, tr("地址"), address_note, address, cx),
-            row(
-                2,
-                tr("端口"),
-                port_note,
-                div()
-                    .w(px(110.))
-                    .child(Input::new(&self.port))
-                    .into_any_element(),
-                cx,
-            ),
-            row(
-                3,
-                tr("外部地址"),
-                note(tr("经反向代理访问时填写。"), muted),
-                div()
-                    .w(px(260.))
-                    .child(Input::new(&self.origin))
-                    .into_any_element(),
-                cx,
-            ),
-        ];
-        let settings = card().children(rows);
-        let missing = (!status.bundled).then(|| note(tr("此版本未包含网页。"), warning));
+            };
+            line.into_any_element()
+        };
+        let field = |input: &Entity<InputState>, width: f32| {
+            div()
+                .w(px(width))
+                .child(Input::new(input).small())
+                .into_any_element()
+        };
+        let settings = prefs::card(
+            [
+                row(tr("网页访问"), login, false, toggle),
+                row(tr("地址"), address_note, address_bad, address),
+                row(tr("端口"), port_note, port_bad, field(&self.port, 110.)),
+                row(
+                    tr("外部地址"),
+                    tr("经反向代理访问时填写。").to_string(),
+                    false,
+                    field(&self.origin, 260.),
+                ),
+            ],
+            cx,
+        );
+        let missing = (!status.bundled).then(|| {
+            lay::strip(IconName::TriangleAlert, warning, cx)
+                .mb(px(14.))
+                .child(tr("此版本未包含网页。"))
+        });
         // 已登录的浏览器
         let now = now_secs();
-        let browsers = h_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("已登录的浏览器")),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("web-code")
-                    .small()
-                    .secondary()
-                    .icon(ui::icon(IconName::KeyRound))
-                    .label(tr("生成登录码…"))
-                    .disabled(!status.enabled)
-                    .on_click(cx.listener(|this, _, _, cx| this.show_code(cx))),
-            );
-        let list = match status.browsers.is_empty() {
-            true => card().child(
-                div()
-                    .px(px(14.))
-                    .py(px(12.))
-                    .text_color(muted)
-                    .child(tr("暂无已登录的浏览器")),
-            ),
-            false => {
-                let rows: Vec<Div> = (status.browsers.iter().enumerate())
-                    .map(|(index, browser)| self.render_browser(index, browser, now, cx))
-                    .collect();
-                card().children(rows)
-            }
+        let code = prefs::button("web-code", tr("生成登录码…"))
+            .disabled(!status.enabled)
+            .on_click(cx.listener(|this, _, _, cx| this.show_code(cx)));
+        let rows: Vec<AnyElement> = match status.browsers.is_empty() {
+            true => vec![prefs::nothing(tr("暂无已登录的浏览器"), cx)],
+            false => (status.browsers.iter().enumerate())
+                .map(|(index, browser)| self.render_browser(index, browser, now, cx))
+                .collect(),
         };
-        v_flex()
-            .gap(px(16.))
-            .child(head)
-            .child(v_flex().gap(px(6.)).child(settings).children(missing))
-            .child(browsers)
-            .child(list)
+        let body = v_flex()
+            .w_full()
+            .children(missing)
+            .child(prefs::section(None, settings, cx))
+            .child(prefs::heading_with(tr("已登录的浏览器"), code, cx))
+            .child(prefs::list(rows, cx));
+        prefs::page(
+            "host-web",
+            head,
+            prefs::NARROW,
+            None,
+            [body.into_any_element()],
+        )
     }
 }

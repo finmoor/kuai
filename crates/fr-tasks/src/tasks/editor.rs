@@ -1410,44 +1410,26 @@ impl TaskEditor {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
     ) -> Div {
-        let theme = cx.theme();
-        let (secondary, background, muted) =
-            (theme.secondary, theme.background, theme.muted_foreground);
         let pick = Rc::new(pick);
         // 窄窗口、英文时一行放不下，折行
-        h_flex()
+        ui::segs(cx)
+            .flex_shrink(1.)
             .min_w_0()
             .flex_wrap()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(ui::RADIUS))
-            .bg(secondary)
             .when(disabled, |row| row.opacity(0.5))
             .children(items.into_iter().enumerate().map(|(ix, (value, label))| {
                 let on = value == *current;
                 let pick = pick.clone();
-                div()
-                    .id((id, ix))
+                ui::seg((id, ix), label, on, cx)
                     .test_support()
                     .aria_selected(on)
-                    .px(px(10.))
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(4.))
-                    .text_xs()
-                    .when(on, |b| {
-                        b.bg(background).shadow_xs().font_weight(FontWeight::MEDIUM)
+                    .when(disabled, |seg| seg.cursor_default())
+                    .when(!disabled, |seg| {
+                        seg.on_click(cx.listener(move |this, _, window, cx| {
+                            pick(this, value.clone(), window, cx);
+                            this.edited(cx);
+                        }))
                     })
-                    .when(!on, |b| b.text_color(muted))
-                    .when(!disabled, |b| {
-                        b.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                pick(this, value.clone(), window, cx);
-                                this.edited(cx);
-                            }))
-                    })
-                    .child(label)
             }))
     }
 
@@ -1518,17 +1500,23 @@ impl TaskEditor {
             .id(id)
             .test_support()
             .aria_selected(on)
-            .px(px(8.))
-            .h(px(22.))
+            .px(px(9.))
+            .h(px(24.))
             .flex()
             .items_center()
-            .rounded_full()
-            .border_1()
-            .border_color(if on { theme.primary } else { theme.border })
-            .when(on, |c| {
-                c.text_color(theme.primary).bg(theme.primary.opacity(0.08))
+            .rounded(px(7.))
+            .bg(if on {
+                theme.list_active
+            } else {
+                theme.list_hover
             })
-            .text_xs()
+            .text_color(if on {
+                theme.foreground
+            } else {
+                theme.muted_foreground
+            })
+            .hover(|s| s.text_color(theme.foreground))
+            .text_size(ui::text_px(12.5))
             .when(mono, |c| c.font_family(fr_ui::fonts::mono()))
             .cursor_pointer()
             .when(!label.is_empty(), |chip| chip.child(label))
@@ -1543,9 +1531,11 @@ impl TaskEditor {
         cx: &App,
     ) -> ObservedElement<Stateful<Div>> {
         Self::chip(id, String::new(), on, false, cx)
-            .rounded(px(ui::RADIUS))
-            .h(px(28.))
-            .gap(px(6.))
+            .px(px(11.))
+            .h(px(30.))
+            .rounded(px(9.))
+            .gap(px(7.))
+            .text_size(ui::text_px(13.))
             .children(icon)
             .child(label)
     }
@@ -1579,14 +1569,8 @@ impl TaskEditor {
     /// 左边的四页；窗口窄时排成顶上一行，只有名字。
     fn render_nav(&self, kit: &Kit, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let (fg, muted, danger, border) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.danger,
-            theme.border,
-        );
+        let (fg, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
         let (hover, picked) = (theme.list_hover, theme.list_active);
-        let side = theme.sidebar.opacity(0.6);
         let items = Page::ALL.into_iter().enumerate().map(|(ix, page)| {
             let on = page == self.page;
             let bad = self
@@ -1616,7 +1600,7 @@ impl TaskEditor {
                 .aria_label(page.label())
                 .aria_selected(on)
                 .relative()
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .cursor_pointer()
                 .when(on, |item| item.bg(picked))
                 .when(!on, |item| item.hover(|s| s.bg(hover)))
@@ -1650,7 +1634,7 @@ impl TaskEditor {
                             .flex_1()
                             .min_w_0()
                             .gap(px(1.))
-                            .child(name.text_size(ui::text_px(14.)))
+                            .child(name.text_size(ui::text_px(13.5)))
                             .child(
                                 ui::clipped(("task-page-brief", ix), brief)
                                     .text_size(ui::text_px(12.))
@@ -1663,16 +1647,9 @@ impl TaskEditor {
         let items: Vec<_> = items.collect();
         let nav = div().id("task-pages").flex().flex_none().gap(px(2.));
         match narrow {
-            true => nav.px(px(8.)).py(px(6.)).border_b_1(),
-            false => nav
-                .flex_col()
-                .w(px(214.))
-                .px(px(10.))
-                .py(px(12.))
-                .border_r_1(),
+            true => nav.px(px(8.)).pb(px(6.)),
+            false => nav.flex_col().w(px(206.)).pl(px(6.)).pt(px(4.)),
         }
-        .border_color(border)
-        .bg(side)
         .children(items)
     }
 }
@@ -1710,13 +1687,13 @@ impl Render for TaskEditor {
                     .overflow_y_scroll()
                     .track_scroll(scroll)
                     .gap(px(14.))
-                    .py(px(if narrow { 14. } else { 16. }))
+                    .pt(px(if narrow { 10. } else { 6. }))
+                    .pb(px(16.))
                     .pl(px(if narrow { 18. } else { 22. }))
                     .pr(px(if narrow { 18. } else { 24. }))
                     .children(rows),
             )
             .vertical_scrollbar(scroll);
-        let border = cx.theme().border;
         div()
             .track_focus(&self.focus)
             .flex()
@@ -1724,8 +1701,6 @@ impl Render for TaskEditor {
             .flex_1()
             .min_h_0()
             .mx(px(-16.))
-            .border_y_1()
-            .border_color(border)
             .child(self.render_nav(&kit, narrow, cx))
             .child(page)
     }

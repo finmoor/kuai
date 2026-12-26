@@ -203,49 +203,26 @@ impl Render for ProxyField {
             }));
         }
         let theme = cx.theme();
-        let (muted, border, success, warning, danger) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.success,
-            theme.warning,
-            theme.danger,
-        );
-        let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
-        let status: Option<AnyElement> = match (&typed, changed, &state) {
-            (None, ..) => Some(
-                div()
-                    .text_color(danger)
-                    .child(tr("代理地址须为 http://主机:端口"))
-                    .into_any_element(),
-            ),
-            (Some(_), false, Some(state)) if state.ready => Some(
-                h_flex()
-                    .gap(px(6.))
-                    .child(dot(success))
-                    .child(div().text_color(success).child(tr("已就绪")))
-                    .into_any_element(),
-            ),
+        let (muted, warning, danger) = (theme.muted_foreground, theme.warning, theme.danger);
+        let said = |text: SharedString, color: Hsla| div().text_color(color).child(text);
+        let status: Option<Div> = match (&typed, changed, &state) {
+            (None, ..) => Some(said(tr("代理地址须为 http://主机:端口").into(), danger)),
+            (Some(_), false, Some(state)) if state.ready => Some(said(tr("已就绪").into(), muted)),
             (Some(_), false, Some(state)) => Some(
                 h_flex()
                     .gap(px(6.))
-                    .child(dot(warning))
-                    .child(div().text_color(warning).child(tr("无法连接")))
+                    .child(said(tr("无法连接").into(), warning))
                     .when(state.waiting > 0, |line| {
-                        line.child(div().text_color(muted).child("·")).child(
-                            div()
-                                .text_color(muted)
-                                .child(tf!("{n} 个会话等待中", n = state.waiting)),
-                        )
-                    })
-                    .into_any_element(),
+                        line.child(said("·".into(), muted)).child(said(
+                            tf!("{n} 个会话等待中", n = state.waiting).into(),
+                            muted,
+                        ))
+                    }),
             ),
             // 没设：写明，免得把灰色的例子当成填好的
-            (Some(_), false, None) if saved.is_empty() => Some(
-                div()
-                    .text_color(muted)
-                    .child(tr("未使用代理"))
-                    .into_any_element(),
-            ),
+            (Some(_), false, None) if saved.is_empty() => {
+                Some(said(tr("未使用代理").into(), muted))
+            }
             _ => None,
         };
         let save = Button::new("proxy-save")
@@ -259,31 +236,30 @@ impl Render for ProxyField {
             false => save,
         };
         v_flex()
+            .w_full()
             .gap(px(8.))
-            .px(px(14.))
-            .py(px(10.))
-            .border_t_1()
-            .border_color(border)
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(trc("标题", "代理")),
-                    )
-                    .child(div().text_xs().text_color(muted).whitespace_normal().child(tr(
-                        "终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。",
-                    ))),
-            )
+            .pl(px(16.))
+            .pr(px(14.))
+            .pt(px(8.))
+            .pb(px(12.))
+            .child(crate::prefs::name(
+                trc("标题", "代理").into(),
+                Some(
+                    tr("终端、对话会话和 Git 经此代理访问网络，SSH 除外；对新建的会话生效。")
+                        .into(),
+                ),
+                cx,
+            ))
             .child(
                 h_flex()
                     .flex_wrap()
                     .gap(px(8.))
                     .child(div().w(px(260.)).child(Input::new(&self.input).small()))
                     .child(save)
-                    .children(status.map(|status| div().text_xs().child(status))),
+                    .children(
+                        status
+                            .map(|status| div().text_size(crate::ui::text_px(12.5)).child(status)),
+                    ),
             )
             // 没设代理时这一项没有意义
             .when(!saved.is_empty(), |this| {

@@ -640,6 +640,47 @@ pub fn segs(cx: &App) -> Div {
         .bg(cx.theme().list_hover)
 }
 
+/// 一排里挑一个的（全部、各个工作区、插件的各类）：选中的底色深一档，后面跟个数。
+pub fn pick_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    count: Option<usize>,
+    on: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fg, muted, selected, hover) = (
+        theme.foreground,
+        theme.muted_foreground,
+        theme.list_active,
+        theme.list_hover,
+    );
+    let label: SharedString = label.into();
+    h_flex()
+        .id(id)
+        .aria_label(label.clone())
+        .aria_selected(on)
+        .flex_none()
+        .h(px(28.))
+        .px(px(11.))
+        .gap(px(6.))
+        .rounded(px(14.))
+        .whitespace_nowrap()
+        .cursor_pointer()
+        .text_size(text_px(13.))
+        .map(|el| match on {
+            true => el.bg(selected).text_color(fg),
+            false => (el.text_color(muted)).hover(|s| s.bg(hover).text_color(fg)),
+        })
+        .child(label)
+        .children(count.map(|n| {
+            div()
+                .text_size(text_px(12.))
+                .text_color(muted)
+                .child(n.to_string())
+        }))
+}
+
 /// 分段控件里的一格；选中的（`on`）不用接点击。
 pub fn seg(
     id: impl Into<ElementId>,
@@ -774,8 +815,8 @@ pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
 
 pub use fr_core::chip::{HUES, hue_slots, initial, initials, name_slot};
 
-/// 第 `slot` 种工作区颜色（哪个工作区是第几种见 `AppState::workspace_hues`）。从当前主题的标志色
-/// 取，换主题跟着换。不用黄色：终端「已停下」是黄的；红色单用像出错，和黄、紫各混一半。
+/// 预设图标的第 `slot` 种颜色。从当前主题的标志色取，换主题跟着换。不用黄色：等着处理的是琥珀色；红色
+/// 单用像出错，和黄、紫各混一半。
 pub fn hue(slot: usize, cx: &App) -> Hsla {
     let theme = cx.theme();
     match slot % HUES {
@@ -786,15 +827,6 @@ pub fn hue(slot: usize, cx: &App) -> Hsla {
         4 => theme.red.blend(theme.yellow.opacity(0.5)),
         _ => theme.red.blend(theme.magenta.opacity(0.5)),
     }
-}
-
-/// 工作区的色块：会话页侧栏的分节标题、工作区页的列表、「已固定」的行尾都用它标是哪个工作区。
-pub fn hue_mark(color: Hsla, size: f32) -> Div {
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded(px(size / 4.))
-        .bg(color)
 }
 
 /// 插件自己的图标（页面、面板的标签，连接方式）：单色的 SVG，照 `color` 上色；没给的画通用的。

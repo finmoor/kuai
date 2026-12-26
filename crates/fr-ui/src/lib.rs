@@ -43,6 +43,7 @@ pub mod plugin_links;
 pub mod plugin_work;
 mod plugins_settings;
 pub mod port_forward;
+pub mod prefs;
 mod preset_form;
 pub mod presets;
 pub mod proxy;

@@ -353,12 +353,11 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
     };
     let notes_box = release.map(|release| {
         v_flex()
-            .gap_1()
-            .p_3()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(theme.primary.opacity(0.25))
-            .bg(theme.primary.opacity(0.05))
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(12.))
+            .rounded(px(14.))
+            .bg(theme.list_hover)
             .child(
                 h_flex()
                     .gap_3()
@@ -369,30 +368,32 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
             )
             .child(notes(release, cx))
     });
+    let name = v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .text_size(ui::text_px(20.))
+                .line_height(px(28.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Kuai"),
+        )
+        .child(
+            div()
+                .text_size(ui::text_px(13.))
+                .text_color(muted)
+                .child(tf!("版本 {version}", version = env!("CARGO_PKG_VERSION"))),
+        );
     v_flex()
         .w_full()
-        .gap_3()
+        .pt(px(6.))
+        .gap(px(14.))
         .child(
             h_flex()
                 .w_full()
-                .items_start()
-                .justify_between()
-                .gap_4()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(tf!("版本 {version}", version = env!("CARGO_PKG_VERSION"))),
-                        )
-                        .child(div().text_xs().text_color(muted).child(tr(
-                            "远程开发工具：管理本机和远程主机上仓库的 Git、终端和文件。",
-                        ))),
-                )
+                .gap(px(16.))
+                .child(img(crate::workspace::kuai_logo()).flex_none().size(px(56.)))
+                .child(name)
                 .child(right),
         )
         .children(notes_box)

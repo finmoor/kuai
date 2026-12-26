@@ -6233,5 +6233,17 @@
   "全部完成": "All done",
   "清除已完成": "Clear Completed",
   "添加端口转发…": "Add Port Forward…",
-  "用于 {n} 台": "Used by {n} {n|host|hosts}"
+  "用于 {n} 台": "Used by {n} {n|host|hosts}",
+  "按 {host} 的时区运行（{zone}）": "Runs on {host} time ({zone})",
+  "展开键盘图": "Show keyboard",
+  "收起键盘图": "Hide keyboard",
+  "搜索设置": "Search settings",
+  "改动立即作用于所有已打开的终端。": "Changes apply immediately to all open terminals.",
+  "运行测试，修复发现的问题。": "Run the tests and fix any issues you find.",
+  "减小": "Decrease",
+  "增大": "Increase",
+  "↑↓ 选择 · Enter 确认 · Tab 更多操作": "↑↓ Select · Enter Confirm · Tab More actions",
+  "{n} 个仓库": "{n} {n|repository|repositories}",
+  "{n} 个未确认": "{n} unconfirmed",
+  "{n} 个预设 · 连接此主机的设备共用": "{n} {n|preset|presets} · Shared by all devices connected to this host"
 }

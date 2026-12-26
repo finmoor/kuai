@@ -18,7 +18,6 @@ use gpui_kit::*;
 use crate::app_state::AppState;
 use crate::machines::WorkspaceKey;
 use crate::settings::RepoEntry;
-use crate::ui;
 
 /// 把仓库放进工作区。会话页的要顺带展开那一节、选中它（见 `TermOverview::add_to_workspace`），
 /// 别处直接放（[`plain_add`]）。
@@ -85,16 +84,15 @@ pub(crate) fn open(key: WorkspaceKey, entry: RepoEntry, window: &mut Window, cx:
     crate::hooks::go_to_workspace(key, Some(entry), window, cx);
 }
 
-/// 菜单里一个工作区那一行要画的：色块、名字，行尾淡淡写在哪台（和几个仓库）。
+/// 菜单里一个工作区那一行要画的：名字，行尾淡淡写在哪台（和几个仓库）。
 #[derive(Clone)]
 struct Row {
     key: WorkspaceKey,
-    color: Hsla,
     name: SharedString,
     aside: SharedString,
 }
 
-fn rows(app: &AppState, keys: Vec<WorkspaceKey>, count: bool, cx: &App) -> Vec<Row> {
+fn rows(app: &AppState, keys: Vec<WorkspaceKey>, count: bool) -> Vec<Row> {
     keys.into_iter()
         .map(|key| {
             let place: SharedString = match key.is_local() {
@@ -106,7 +104,6 @@ fn rows(app: &AppState, keys: Vec<WorkspaceKey>, count: bool, cx: &App) -> Vec<R
                 false => place,
             };
             Row {
-                color: ui::hue(app.workspace_hue(&key), cx),
                 name: app.workspace_name(&key),
                 aside,
                 key,
@@ -120,17 +117,11 @@ fn item(
     muted: Hsla,
     on_click: impl Fn(WorkspaceKey, &mut Window, &mut App) + 'static,
 ) -> PopupMenuItem {
-    let Row {
-        key,
-        color,
-        name,
-        aside,
-    } = row;
+    let Row { key, name, aside } = row;
     PopupMenuItem::element(move |_, _| {
         h_flex()
             .w_full()
             .gap(px(8.))
-            .child(ui::hue_mark(color, 8.))
             .child(
                 div()
                     .flex_shrink(1.)
@@ -217,7 +208,7 @@ fn dropdown(
         let state = app.read(cx);
         let homes = homes(state, entry, first);
         let more = addable(state, entry);
-        (rows(state, homes, true, cx), rows(state, more, false, cx))
+        (rows(state, homes, true), rows(state, more, false))
     };
     if homes.is_empty() {
         return add_items(menu.label(tr("添加到工作区")), app, more, entry, add, muted);
@@ -290,10 +281,7 @@ pub fn context_items(
         let state = app.read(cx);
         let homes = homes(state, entry, first);
         let others = addable(state, entry);
-        (
-            rows(state, homes, false, cx),
-            rows(state, others, false, cx),
-        )
+        (rows(state, homes, false), rows(state, others, false))
     };
     // 子仓库不放进工作区（工作区页在仓库下面列出它的子仓库）：不出这一项。别的没有能加的工作区时
     // 照样有，里面是「新建工作区并添加…」

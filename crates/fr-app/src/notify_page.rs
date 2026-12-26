@@ -5,17 +5,19 @@
 
 use std::collections::HashMap;
 
-use fr_core::i18n::{tr, tr_key};
+use fr_core::i18n::tr;
 use fr_core::notice::{Board, Draft, Filled, Row, method};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::plugin_form::{self, Changed, Layout, PluginForm, Source};
-use fr_ui::ui;
+use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -253,239 +255,137 @@ impl NotifyPage {
         );
     }
 
-    fn render_row(&self, index: usize, row: &Row, compact: bool, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
-        let tone = match row.tone {
-            "ok" => theme.success,
-            "warn" => theme.warning,
-            "bad" => theme.danger,
-            _ => muted,
-        };
-        let name = v_flex()
-            .min_w_0()
-            .child(
-                ui::clipped(("notify-name", index), row.name.clone())
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .child(
-                ui::clipped(("notify-channel", index), row.channel.clone())
-                    .text_xs()
-                    .text_color(muted),
-            );
-        let note = match self.sent.as_deref() == Some(row.id.as_str()) {
-            true => tr("测试通知已发送").to_string(),
-            false => row.note.clone(),
-        };
-        let state = v_flex()
-            .items_start()
-            .gap(px(2.))
-            .child(
-                div()
-                    .px(px(7.))
-                    .rounded(px(9.))
-                    .border_1()
-                    .border_color(match row.tone {
-                        "" => border,
-                        _ => tone.opacity(0.4),
-                    })
-                    .text_xs()
-                    .text_color(tone)
-                    .whitespace_nowrap()
-                    .child(row.state.clone()),
-            )
-            .when(!note.is_empty(), |cell| {
-                cell.child(
-                    ui::clipped(("notify-note", index), note)
-                        .max_w_full()
-                        .text_xs()
-                        .text_color(muted)
-                        .test_support(),
-                )
-            });
+    fn render_row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        let look = lay::Look::of(cx);
         let busy = self.busy;
-        let mut actions = h_flex().gap(px(2.)).justify_end();
-        let button = |id: &'static str, label: &'static str| {
-            Button::new((id, index))
-                .small()
-                .ghost()
-                .label(label)
-                .disabled(busy)
-        };
-        if row.usable {
-            let (test, edit, toggle) = (row.id.clone(), row.id.clone(), row.id.clone());
-            actions = actions
+        // 右边那一格：测试通知发出去了、没发出去和原因；平常的不写
+        let sent = self.sent.as_deref() == Some(row.id.as_str());
+        let bad = !matches!(row.tone, "ok" | "");
+        let mut parts: Vec<String> = Vec::new();
+        match (sent, bad) {
+            (true, _) => parts.push(tr("测试通知已发送").to_string()),
+            (false, true) => parts.push(row.state.clone()),
+            (false, false) => {}
+        }
+        if !sent && !row.note.is_empty() {
+            parts.push(row.note.clone());
+        }
+        let said = (!parts.is_empty()).then(|| {
+            ui::clipped(("notify-note", index), parts.join(" · "))
+                .test_support()
+                .flex_shrink(1.)
+                .max_w(px(280.))
+                .text_size(ui::text_px(12.5))
+                .text_color(match (sent, row.tone) {
+                    (false, "bad") => look.danger,
+                    (false, "warn") => look.warning,
+                    _ => look.muted,
+                })
+        });
+        let tools = row.usable.then(|| {
+            let (test, toggle) = (row.id.clone(), row.id.clone());
+            h_flex()
+                .flex_none()
+                .gap(px(12.))
                 .child(
-                    button("notify-test", tr("测试"))
+                    prefs::button(("notify-test", index), tr("测试"))
+                        .disabled(busy)
                         .on_click(cx.listener(move |this, _, _, cx| this.test(test.clone(), cx))),
                 )
                 .child(
-                    button("notify-edit", tr("编辑")).on_click(
-                        cx.listener(move |this, _, window, cx| this.edit(&edit, window, cx)),
-                    ),
+                    Switch::new(("notify-toggle", index))
+                        .accessibility_label(row.name.clone())
+                        .checked(row.enabled)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _: &bool, window, cx| {
+                            let wanted = this.board().and_then(|board| board.toggled(&toggle));
+                            if let Some(wanted) = wanted {
+                                this.run(method::SET, json!(wanted), window, cx);
+                            }
+                        })),
                 )
-                .child(
-                    button(
-                        "notify-toggle",
-                        match row.enabled {
-                            true => tr("停用"),
-                            false => tr("启用"),
+        });
+        let (page, gone) = (cx.entity().downgrade(), row.clone());
+        let more = Button::new(("notify-more", index))
+            .ghost()
+            .small()
+            .icon(ui::icon(IconName::Ellipsis))
+            .tooltip(tr("更多"))
+            .disabled(busy)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let (edit_on, edit) = (page.clone(), gone.id.clone());
+                let (remove_on, gone) = (page.clone(), gone.clone());
+                let item = |id: &'static str, text: &'static str, red: bool| {
+                    PopupMenuItem::element(move |_, cx| {
+                        div()
+                            .id(id)
+                            .test_support()
+                            .when(red, |item| item.text_color(cx.theme().danger))
+                            .child(text)
+                    })
+                };
+                menu.min_w(px(130.))
+                    .when(gone.usable, |menu| {
+                        menu.item(item("notify-edit", tr("编辑…"), false).on_click(
+                            move |_, window, cx| {
+                                edit_on
+                                    .update(cx, |page, cx| page.edit(&edit, window, cx))
+                                    .ok();
+                            },
+                        ))
+                        .separator()
+                    })
+                    .item(item("notify-remove", tr("删除…"), true).on_click(
+                        move |_, window, cx| {
+                            remove_on
+                                .update(cx, |page, cx| page.remove(&gone, window, cx))
+                                .ok();
                         },
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let wanted = this.board().and_then(|board| board.toggled(&toggle));
-                        if let Some(wanted) = wanted {
-                            this.run(method::SET, json!(wanted), window, cx);
-                        }
-                    })),
-                );
-        }
-        let gone = row.clone();
-        actions = actions.child(
-            button("notify-remove", tr("删除"))
-                .on_click(cx.listener(move |this, _, window, cx| this.remove(&gone, window, cx))),
-        );
-        let kinds = ui::clipped(("notify-kinds", index), row.kinds.clone());
-        if compact {
-            // 放不下四列：前三样叠起来，按钮在右下（同网页）
-            return h_flex()
-                .items_end()
-                .gap(px(12.))
-                .px(px(14.))
-                .py(px(8.))
-                .when(index > 0, |line| line.border_t_1().border_color(border))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(4.))
-                        .child(name)
-                        .child(kinds)
-                        .child(state),
-                )
-                .child(div().flex_none().child(actions));
-        }
-        cells(
-            border,
-            name.into_any_element(),
-            kinds.into_any_element(),
-            state.into_any_element(),
-            actions.into_any_element(),
-        )
+                    ))
+            });
+        let small = [row.channel.as_str(), row.kinds.as_str()]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        prefs::list_row(("notify-row", index), cx)
+            .child(lay::words(
+                ("notify-name", index),
+                row.name.clone(),
+                small,
+                look,
+            ))
+            .children(said)
+            .children(tools)
+            .child(more)
+            .into_any_element()
     }
 }
 
-/// 窗口窄过它：表格四列放不下，叠起来
-const STACK_BELOW: f32 = 1000.;
-
-/// 表格的一行：名称、通知类型、状态、按钮。
-fn cells(
-    border: Hsla,
-    name: AnyElement,
-    kinds: AnyElement,
-    state: AnyElement,
-    act: AnyElement,
-) -> Div {
-    h_flex()
-        .gap(px(12.))
-        .px(px(14.))
-        .py(px(6.))
-        .min_h(px(44.))
-        .border_t_1()
-        .border_color(border)
-        .child(div().flex_1().min_w(px(120.)).child(name))
-        .child(div().flex_1().flex_grow(2.).min_w(px(80.)).child(kinds))
-        .child(div().w(px(130.)).min_w(px(110.)).child(state))
-        .child(div().flex_none().w(px(212.)).child(act))
-}
-
 impl Render for NotifyPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let compact = window.viewport_size().width.as_f32() < STACK_BELOW;
-        let (muted, border, panel) = (theme.muted_foreground, theme.border, theme.sidebar);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let live = self.app.read(cx).live_conn(&self.key).is_some();
-        let head = h_flex()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("通知")),
-            )
-            .child(
-                div().flex_1().min_w_0().child(
-                    ui::clipped(
-                        "notify-about",
-                        tr("此主机将通知发送到以下渠道，Kuai 未打开时也发送。"),
-                    )
-                    .text_xs()
-                    .text_color(muted),
-                ),
-            )
-            .child(
-                Button::new("notify-add")
-                    .small()
-                    .secondary()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(tr("添加通知渠道…"))
-                    .disabled(!live || self.busy || self.board().is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.edit("", window, cx))),
-            );
-        let head_cell = |text: &'static str| {
-            div()
-                .text_xs()
-                .text_color(muted)
-                .whitespace_nowrap()
-                .child(tr(text))
-                .into_any_element()
-        };
-        let message = |text: String| {
-            div()
-                .px(px(14.))
-                .py(px(12.))
-                .border_t_1()
-                .border_color(border)
-                .text_color(muted)
-                .whitespace_normal()
-                .child(text)
-        };
-        let mut table = v_flex()
-            .border_1()
-            .border_color(border)
-            .rounded(px(8.))
-            .bg(panel)
-            .text_sm();
-        let some = (self.board.as_ref())
-            .is_some_and(|got| matches!(got, Ok(board) if !board.destinations.is_empty()));
-        if !(compact && some) {
-            table = table.child(
-                cells(
-                    border,
-                    head_cell(tr_key("名称")),
-                    head_cell(tr_key("通知类型")),
-                    head_cell(tr_key("状态")),
-                    div().into_any_element(),
-                )
-                .min_h(px(32.))
-                .border_t_0(),
-            );
-        }
-        match &self.board {
-            None => table = table.child(message(tr("正在读取…").to_string())),
-            Some(Err(err)) => table = table.child(message(err.clone())),
+        let add = lay::create("notify-add", tr("添加通知渠道…"))
+            .disabled(!live || self.busy || self.board().is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.edit("", window, cx)));
+        let head = lay::page_head(
+            tr("通知"),
+            tr("此主机将通知发送到以下渠道，Kuai 未打开时也发送。"),
+            add,
+            cx,
+        );
+        let rows: Vec<AnyElement> = match &self.board {
+            None => vec![prefs::nothing(tr("正在读取…"), cx)],
+            Some(Err(err)) => vec![prefs::nothing(err.clone(), cx)],
             Some(Ok(board)) if board.destinations.is_empty() => {
-                table = table.child(message(tr("暂无通知渠道").to_string()))
+                vec![prefs::nothing(tr("暂无通知渠道"), cx)]
             }
-            Some(Ok(board)) => {
-                let rows: Vec<Div> = (board.view().iter().enumerate())
-                    .map(|(index, row)| self.render_row(index, row, compact, cx))
-                    .collect();
-                table = table.children(rows);
-            }
-        }
-        v_flex().gap(px(16.)).child(head).child(table)
+            Some(Ok(board)) => (board.view().iter().enumerate())
+                .map(|(index, row)| self.render_row(index, row, cx))
+                .collect(),
+        };
+        let list = prefs::list(rows, cx).into_any_element();
+        prefs::page("host-notify", head, prefs::WIDE, None, [list])
     }
 }
 
@@ -689,39 +589,19 @@ impl NotifyForm {
 impl Render for NotifyForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border, secondary, background) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.secondary,
-            theme.background,
-        );
-        let (success, danger) = (theme.success, theme.danger);
-        let channels = h_flex()
-            .flex_wrap()
-            .p(px(2.))
-            .gap(px(2.))
-            .rounded(px(ui::RADIUS))
-            .bg(secondary)
-            .children(
-                (self.draft.channels.iter().enumerate()).map(|(index, one)| {
-                    let on = one.key == self.draft.channel;
-                    let key = one.key.clone();
-                    div()
-                        .id(("notify-type", index))
-                        .h(px(26.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .when(on, |b| b.bg(background).shadow_xs())
-                        .when(!on, |b| b.text_color(muted))
-                        .cursor_pointer()
-                        .on_click(
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
+        let channels =
+            ui::segs(cx)
+                .flex_wrap()
+                .children(
+                    (self.draft.channels.iter().enumerate()).map(|(index, one)| {
+                        let on = one.key == self.draft.channel;
+                        let key = one.key.clone();
+                        ui::seg(("notify-type", index), one.name.clone(), on, cx).on_click(
                             cx.listener(move |this, _, window, cx| this.pick(&key, window, cx)),
                         )
-                        .child(one.name.clone())
-                }),
-            );
+                    }),
+                );
         let kinds: Vec<Div> = (self.draft.kinds.iter().enumerate())
             .map(|(index, one)| {
                 h_flex()
@@ -744,11 +624,7 @@ impl Render for NotifyForm {
                     .when(!one.plugin.is_empty(), |row| {
                         row.child(
                             ui::clipped(("notify-kind-from", index), one.plugin.clone())
-                                .px(px(7.))
-                                .rounded(px(9.))
-                                .border_1()
-                                .border_color(border)
-                                .text_xs()
+                                .text_size(ui::text_px(12.))
                                 .text_color(muted),
                         )
                     })
@@ -786,7 +662,7 @@ impl Render for NotifyForm {
                     })
                     .test_support()
                     .text_color(match good {
-                        true => success,
+                        true => muted,
                         false => danger,
                     })
                     .whitespace_normal()

@@ -1,5 +1,6 @@
-//! 打开着的一次运行（同网页 `TaskRun.tsx`）：顶上一条；左边是各步的结果，放不下时是顶上换行的一排；右边是点着
-//! 的那一步：运行内容是它的终端、接着聊的对话、结束后存下的画面，别的步骤是输出。没设步骤的没有左边一栏。
+//! 打开着的一次运行（同网页 `TaskRun.tsx`）：页头是任务的名字（点了回到任务）、什么时候的运行、能做的几样；
+//! 左边是各步的结果，放不下时是顶上换行的一排；右边是点着的那一步：运行内容是它的终端、接着聊的对话、结束后
+//! 存下的画面，别的步骤是输出。没设步骤的没有左边一栏。
 //!
 //! 各步怎么样、先看哪一步、提醒什么由 [`fr_front::task_run`] 算。
 
@@ -13,11 +14,13 @@ use fr_core::tf;
 use fr_front::task_run::{self, AnswerView, RunStep};
 use fr_front::tasks as front;
 use fr_term::term_board::TermId;
+use fr_ui::lay::{self, Look as Tint};
 use fr_ui::machines::own_entry;
 use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ObservedElement, SelectableText, TextSelectionHandle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
@@ -26,13 +29,13 @@ use gpui_kit::*;
 
 use super::super::{host_now, text};
 use super::{
-    HEAD_HEIGHT, TaskPage, TaskPageEvent, chat_status, gauge, kept_worktree, link_text, own_chat,
-    place_name, run_state, talk_id, tone_color,
+    TaskPage, TaskPageEvent, chat_status, gauge, kept_worktree, link_text, own_chat, place_name,
+    run_state, state_mark, talk_id,
 };
 
 /// 窄于这么多，左边一栏改成顶上一排
 const RAIL: f32 = 820.;
-const RAIL_WIDTH: f32 = 252.;
+const RAIL_WIDTH: f32 = 232.;
 /// 正在做的一步隔这么久再读一遍它的输出
 const STEP_TICK: Duration = Duration::from_millis(1500);
 
@@ -228,8 +231,7 @@ impl TaskPage {
         }
     }
 
-    /// 打开着的一次运行：顶上一条（「←」回到任务、什么时候的运行、状态、用时和位置，能做的几样），要提醒的
-    /// 一句，再下面左边是各步，右边是点着的那一步。
+    /// 打开着的一次运行：页头，要提醒的一句，再下面左边是各步，右边是点着的那一步。
     pub(super) fn render_run(
         &self,
         machine: &str,
@@ -238,14 +240,8 @@ impl TaskPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, secondary, bg, fg) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.secondary,
-            theme.background,
-            theme.foreground,
-        );
+        let tint = Tint::of(cx);
+        let bg = cx.theme().background;
         let app = self.app.read(cx);
         let board = self.board.read(cx);
         let book = app.task_book(machine);
@@ -255,40 +251,23 @@ impl TaskPage {
         let host = app.machine_name(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let repo = place_name(app, machine, windows, task);
-        let place = match task.in_task_dir() {
-            true => text::task_dir(&task.dir).into(),
-            false => repo.clone(),
-        };
         let state = run_state(run, machine, live, board);
-        let color = tone_color(front::tone_of(state), cx);
-        let meta = match front::elapsed(task, run, state) {
-            took if took.is_empty() => format!("{host} / {place}"),
-            took => format!("{took} · {host} / {place}"),
-        };
-        let back = h_flex()
+        // 点名字回到任务
+        let back = div()
             .id("task-run-back")
             .test_support()
             .aria_label(tr("回到任务"))
             .flex_shrink(1.)
             .min_w(px(60.))
-            .gap(px(4.))
-            .px(px(6.))
-            .h(px(26.))
-            .rounded(px(6.))
+            .truncate()
+            .text_size(ui::text_px(15.))
+            .line_height(px(22.))
+            .font_weight(FontWeight::SEMIBOLD)
             .cursor_pointer()
-            .text_color(muted)
-            .hover(|s| s.bg(secondary).text_color(fg))
-            .child(Icon::new(IconName::ArrowLeft).size(px(14.)))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .child(task.name.clone()),
-            )
+            .hover(|s| s.underline())
+            .child(task.name.clone())
             .tooltip(|window, cx| ui::tip(tr("回到任务"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.close_run(window, cx)));
-        // 结束了、接着聊的对话还在：和开着的终端一样，下面是它，顶上有转为普通会话、结束
         let ended = run.ended.is_some();
         let chatting = ended && own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
         let open = chatting || run.enterable(state);
@@ -312,35 +291,42 @@ impl TaskPage {
         .into();
         let cancel = task_run::cancel(run);
         let answers = task_run::answers(run, clock.as_ref());
-        let chip = h_flex()
-            .flex_none()
-            .gap(px(5.))
-            .text_xs()
-            .text_color(color)
-            .child(state_dot(state, color))
-            .child(state.label());
+        // 什么时候的、用了多久、为什么结束（闲置、超时）、为什么不能接着聊
+        let mut meta = vec![text::when(&run.at, &now), front::elapsed(task, run, state)];
+        if ended {
+            let why = front::ended_note(task, run);
+            meta.push(why.trim_start_matches("· ").to_string());
+        }
+        meta.retain(|one| !one.is_empty());
         let head = h_flex()
             .flex_none()
-            .h(px(HEAD_HEIGHT))
-            .px(px(12.))
-            .gap(px(10.))
-            .border_b_1()
-            .border_color(border)
-            .child(back)
-            .child(div().flex_none().w(px(1.)).h(px(16.)).bg(border))
+            .min_h(px(48.))
+            .py(px(6.))
+            .pl(px(24.))
+            .pr(px(14.))
+            .gap(px(12.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .child(back)
+                    .child(
+                        ui::clipped("task-run-meta", meta.join(" · "))
+                            .flex_shrink(20.)
+                            .text_size(ui::text_px(12.5))
+                            .text_color(tint.muted),
+                    ),
+            )
             .child(
                 div()
+                    .id("task-run-state")
+                    .test_support()
+                    .aria_label(state.label())
                     .flex_none()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text::when(&run.at, &now)),
-            )
-            .child(chip)
-            .child(
-                ui::clipped("task-run-meta", meta)
-                    .flex_1()
-                    .text_xs()
-                    .text_color(muted),
+                    .text_size(ui::text_px(12.5))
+                    .child(state_mark(state, cx)),
             )
             .children(
                 runner::mark_on(self.app.read(cx), machine, run.runner.as_ref())
@@ -396,6 +382,10 @@ impl TaskPage {
                         .disabled(!live)
                         .on_click(cx.listener(|this, _, window, cx| this.end_run(window, cx))),
                 )
+            })
+            .when(ended && !open, |head| {
+                head.children(self.go_on(machine, run, cx))
+                    .children(self.run_menu(machine, task, run, cx))
             });
         let notice = task_run::notice(run, state, clock.as_ref());
         let notice = (!notice.is_empty()).then(|| {
@@ -409,17 +399,14 @@ impl TaskPage {
         let look = (self.look.as_ref()).map_or(0, |look| look.at);
         let view = match steps.get(look).filter(|step| step.part != "run") {
             Some(step) => self.render_output(&host, step, cx),
-            None => self.render_core(machine, task, run, &steps, state, window, cx),
+            None => self.render_core(machine, run, &steps, state, cx),
         };
         // 运行内容有终端、对话、画面可看
         let seen = open || ended && (run.screen || run.talk().is_some());
         let body = match (steps.is_empty(), slim(self.width.get())) {
             (true, _) => v_flex(),
             (_, true) => v_flex().child(self.render_strip(&steps, look, seen, cx)),
-            (_, false) => div()
-                .flex()
-                .flex_row()
-                .child(self.render_rail(&steps, look, seen, cx)),
+            (_, false) => (div().flex().flex_row()).child(self.render_rail(&steps, look, seen, cx)),
         };
         v_flex()
             .relative()
@@ -467,9 +454,9 @@ impl TaskPage {
                 part = &step.part;
                 rail = rail.child(
                     div()
-                        .px(px(10.))
+                        .px(px(12.))
                         .pt(px(10.))
-                        .pb(px(4.))
+                        .pb(px(2.))
                         .text_size(ui::text_px(12.))
                         .text_color(muted)
                         .child(step.part_name.clone()),
@@ -483,7 +470,7 @@ impl TaskPage {
                 .min_w_0()
                 .gap(px(1.))
                 .child(
-                    step_name(("task-step-name", ix), step, 13.5, 12.5)
+                    step_name(("task-step-name", ix), step, 13., 12.5)
                         .line_height(px(20.))
                         .when(quiet, |name| name.text_color(muted)),
                 )
@@ -502,8 +489,8 @@ impl TaskPage {
                 .flex_1()
                 .min_w_0()
                 .items_start()
-                .gap(px(9.))
-                .pl(px(10.))
+                .gap(px(10.))
+                .pl(px(12.))
                 .pr(px(8.))
                 .py(px(7.))
                 .child(sign(("task-step-sign", ix), step, cx))
@@ -515,7 +502,7 @@ impl TaskPage {
                 .aria_selected(on)
                 .items_start()
                 .min_h(px(34.))
-                .rounded(px(8.))
+                .rounded(px(10.))
                 .when(on, |row| row.bg(picked))
                 .when(can, |row| {
                     row.cursor_pointer()
@@ -576,7 +563,7 @@ impl TaskPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, border) = (theme.muted_foreground, theme.border);
+        let muted = theme.muted_foreground;
         let (hover, picked, dim) = (theme.list_hover, theme.list_active, ui::tones(cx).dim);
         let mut line = h_flex().flex_1().min_w_0().flex_wrap().gap(px(2.));
         for (ix, step) in steps.iter().enumerate() {
@@ -642,10 +629,8 @@ impl TaskPage {
         h_flex()
             .flex_none()
             .gap(px(8.))
-            .px(px(10.))
-            .py(px(6.))
-            .border_b_1()
-            .border_color(border)
+            .px(px(16.))
+            .pb(px(6.))
             .child(line)
             .children(links)
             .into_any_element()
@@ -658,13 +643,7 @@ impl TaskPage {
         step: &RunStep,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, danger, bg) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.danger,
-            theme.background,
-        );
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         if !step.output {
             let bad = step.state == "fail";
             let said = match step.text.is_empty() {
@@ -709,49 +688,56 @@ impl TaskPage {
             .when(!tail.is_empty(), |col| {
                 col.child(div().text_color(danger).child(run(2, "step-tail", tail)))
             });
-        framed(border, bg)
+        // 一块代码的底，内容多高它多高，放不下时里面滚
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .px(px(24.))
+            .pt(px(6.))
+            .pb(px(16.))
             .child(
-                div()
-                    .id("task-step-output")
-                    .test_support()
-                    .aria_label(said)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&shown.scroll)
-                    .pt(px(10.))
-                    .pb(px(12.))
-                    .pl(px(16.))
-                    .pr(px(12.))
-                    .whitespace_normal()
-                    .font_family(fr_ui::fonts::mono())
-                    .text_size(ui::text_px(13.))
-                    .line_height(relative(1.55))
-                    .child(text),
+                v_flex()
+                    .relative()
+                    .flex_shrink(1.)
+                    .min_h_0()
+                    .w_full()
+                    .rounded(px(12.))
+                    .bg(ui::tones(cx).sheet)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("task-step-output")
+                            .test_support()
+                            .aria_label(said)
+                            .flex_shrink(1.)
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&shown.scroll)
+                            .px(px(16.))
+                            .py(px(13.))
+                            .whitespace_normal()
+                            .font_family(fr_ui::fonts::mono())
+                            .text_size(ui::text_px(12.5))
+                            .line_height(relative(1.68))
+                            .child(text),
+                    )
+                    .vertical_scrollbar(&shown.scroll),
             )
-            .vertical_scrollbar(&shown.scroll)
             .into_any_element()
     }
 
     /// 运行内容：开着的是它的终端（或接着聊的对话），结束了的是存下的画面，还没轮到、没开起来的写一句。
-    #[allow(clippy::too_many_arguments)]
     fn render_core(
         &self,
         machine: &str,
-        task: &TaskDef,
         run: &Run,
         steps: &[RunStep],
         state: RunState,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, border, primary, danger, bg) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.danger,
-            theme.background,
-        );
+        let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
         let host = self.app.read(cx).machine_name(machine).to_string();
         let live = (self.app.read(cx).task_book(machine)).is_some_and(|book| book.live);
         let ended = run.ended.is_some();
@@ -774,27 +760,27 @@ impl TaskPage {
                     false => centered(muted, tr("正在连接终端…").to_string()),
                 };
             };
-            // 正往里输入时框是主色的（和会话页一样）
-            let line = match self.typing(window, cx) {
-                true => primary.opacity(0.5),
-                false => border,
-            };
-            return framed(line, bg)
-                // 点进终端里焦点就换了（终端自己接的）：这一页跟着重画，框的颜色才跟得上
-                .on_any_mouse_down(cx.listener(|_, _, _, cx| cx.notify()))
-                .child(peek.view.clone())
+            // 休眠的下面一条横幅，在输入框的位置（同会话页）
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(screen(peek.view.clone()))
+                .children(fr_term::terminal::sleep_banner(&peek.view, cx))
                 .into_any_element();
         }
-        // 命令的没有可继续的，只在工作树留着时有横幅
-        let banner = (ended && (task_run::is_ai(task, run) || kept_worktree(run).is_some()))
-            .then(|| self.render_ended_banner(machine, task, run, cx));
         let talk = (self.talk.as_ref())
             .filter(|talk| talk.id == talk_id(machine, run))
             .filter(|talk| talk.view.read(cx).transcript_ready());
-        let body = match self.screen.as_ref().map(|shown| shown.view.as_ref()) {
-            _ if talk.is_some() => screen_frame(border, bg)
-                .children(talk.map(|talk| talk.view.clone()))
-                .into_any_element(),
+        if let Some(talk) = talk {
+            return div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .child(talk.view.clone())
+                .into_any_element();
+        }
+        match self.screen.as_ref().map(|shown| shown.view.as_ref()) {
             _ if !run.screen || !ended => {
                 let mine = steps.iter().find(|one| one.part == "run");
                 let said = match mine {
@@ -806,39 +792,17 @@ impl TaskPage {
                 let bad = mine.is_some_and(|one| one.state == "fail");
                 centered(if bad { danger } else { muted }, said)
             }
-            Some(Some(Ok(view))) => screen_frame(border, bg)
-                .child(view.clone())
-                .into_any_element(),
+            Some(Some(Ok(view))) => screen(view.clone()).into_any_element(),
             Some(Some(Err(err))) => centered(danger, err.clone()),
             Some(None) => centered(muted, tr("正在读取…").to_string()),
             None => unplugged(muted, tf!("{host} 未连接。", host)),
-        };
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .pt(px(12.))
-            .children(banner)
-            .child(body)
-            .into_any_element()
+        }
     }
 
-    /// 结束了的运行上面的横幅（和会话页的归档一样）：为什么结束；「继续对话」开对话会话接着这次对话，
-    /// 工作树里有改动的「打开工作树」。交互的程序没有「继续对话」时写上为什么。
-    fn render_ended_banner(
-        &self,
-        machine: &str,
-        task: &TaskDef,
-        run: &Run,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let icon = Icon::new(IconName::SquareTerminal).size(px(14.));
-        let windows = (self.app.read(cx).machine(machine)).is_some_and(|m| m.windows);
-        let tree = kept_worktree(run).map(|path| own_entry(machine, windows, path));
-        let resume = fr_core::tasks::continue_target(run).is_ok();
-        let busy = self.continuing.as_deref() == Some(run.id.as_str());
-        let target = (machine.to_string(), run.id.clone());
-        // 接着聊的对话转成了普通会话、还在：到会话页打开它，不再新开
+    /// 结束了的能接着聊：「继续对话」开对话会话接着这次对话；接着聊的已经转成了普通会话、还在的，到会话页
+    /// 打开它，不再新开。
+    fn go_on(&self, machine: &str, run: &Run, cx: &mut Context<Self>) -> Option<Button> {
+        fr_core::tasks::continue_target(run).ok()?;
         let opened = run
             .chat
             .as_ref()
@@ -848,52 +812,65 @@ impl TaskPage {
                 term: chat.clone(),
             })
             .filter(|id| self.board.read(cx).row(id).is_some());
-        let note = front::ended_note(task, run);
+        Some(match opened {
+            Some(id) => Button::new("task-run-open-chat")
+                .small()
+                .primary()
+                .label(tr("打开对话"))
+                .on_click(
+                    cx.listener(move |_, _, _, cx| cx.emit(TaskPageEvent::OpenChat(id.clone()))),
+                ),
+            None => {
+                let busy = self.continuing.as_deref() == Some(run.id.as_str());
+                let target = (machine.to_string(), run.id.clone());
+                Button::new("task-run-continue")
+                    .small()
+                    .primary()
+                    .label(tr("继续对话"))
+                    .tooltip(tr("在此接续本次运行的对话"))
+                    .loading(busy)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.continue_run(&target.0, &target.1, window, cx)
+                    }))
+            }
+        })
+    }
+
+    /// 结束了的「⋯」：工作树留着的能打开，存了对话的能导出；都没有时没有。
+    fn run_menu(
+        &self,
+        machine: &str,
+        task: &TaskDef,
+        run: &Run,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let windows = (self.app.read(cx).machine(machine)).is_some_and(|m| m.windows);
+        let tree = kept_worktree(run).map(|path| own_entry(machine, windows, path));
         let talk = (run.talk().is_some()).then(|| (talk_id(machine, run), task.name.clone()));
-        ui::banner("task-run-ended", icon, tr("已结束"), note, cx)
-            .children(talk.map(|(talk, title)| {
-                Button::new("task-run-export")
-                    .small()
-                    .ghost()
-                    .label(tr("导出…"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TaskPageEvent::Export {
-                            talk: talk.clone(),
-                            title: title.clone(),
-                        })
-                    }))
-            }))
-            .children(tree.map(|entry| {
-                Button::new("task-run-tree")
-                    .small()
-                    .ghost()
-                    .label(tr("打开工作树"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TaskPageEvent::OpenRepo(entry.clone()))
-                    }))
-            }))
-            .children(resume.then(|| {
-                match opened {
-                    Some(id) => Button::new("task-run-open-chat")
-                        .small()
-                        .primary()
-                        .label(tr("打开对话"))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(TaskPageEvent::OpenChat(id.clone()))
-                        })),
-                    None => Button::new("task-run-continue")
-                        .small()
-                        .primary()
-                        .label(tr("继续对话"))
-                        .tooltip(tr("在此接续本次运行的对话"))
-                        .loading(busy)
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.continue_run(&target.0, &target.1, window, cx)
-                        })),
-                }
-            }))
-            .into_any_element()
+        if tree.is_none() && talk.is_none() {
+            return None;
+        }
+        let page = cx.entity().downgrade();
+        Some(lay::more("task-run-more").dropdown_menu(move |menu, _, _| {
+            let (one, two) = (page.clone(), page.clone());
+            menu.when_some(tree.clone(), |menu, entry| {
+                menu.item(
+                    PopupMenuItem::new(tr("打开工作树")).on_click(move |_, _, cx| {
+                        let entry = entry.clone();
+                        one.update(cx, |_, cx| cx.emit(TaskPageEvent::OpenRepo(entry)))
+                            .ok();
+                    }),
+                )
+            })
+            .when_some(talk.clone(), |menu, (talk, title)| {
+                menu.item(PopupMenuItem::new(tr("导出…")).on_click(move |_, _, cx| {
+                    let (talk, title) = (talk.clone(), title.clone());
+                    two.update(cx, |_, cx| cx.emit(TaskPageEvent::Export { talk, title }))
+                        .ok();
+                }))
+            })
+        }))
     }
 }
 
@@ -932,17 +909,20 @@ fn step_name(id: impl Into<ElementId>, step: &RunStep, size: f32, code: f32) -> 
 
 /// 一步怎么样的图标；悬停写是什么。
 fn sign(id: impl Into<ElementId>, step: &RunStep, cx: &App) -> AnyElement {
-    let color = tone_color(&step.tone, cx);
-    let icon = match step.state.as_str() {
-        "ok" => IconName::CircleCheck,
-        "fail" => IconName::CircleX,
-        "skip" => IconName::CircleMinus,
-        "ask" => IconName::ShieldAlert,
-        _ => IconName::Circle,
-    };
+    let (tint, tones) = (Tint::of(cx), ui::tones(cx));
+    let stroke = |icon, color| (Icon::new(icon).size(px(15.)).text_color(color)).into_any_element();
     let glyph = match step.state.as_str() {
         "busy" => fr_ui::marks::sticks(15.).into_any_element(),
-        _ => (Icon::new(icon).size(px(15.)).text_color(color)).into_any_element(),
+        "ok" => stroke(IconName::Check, tones.add_fg),
+        "fail" => stroke(IconName::X, tint.danger),
+        "skip" => stroke(IconName::Minus, tint.dim),
+        "ask" => div()
+            .mx(px(4.))
+            .size(px(7.))
+            .rounded_full()
+            .bg(tint.warning)
+            .into_any_element(),
+        _ => stroke(IconName::Circle, tint.dim),
     };
     let label = SharedString::from(step.label.clone());
     h_flex()
@@ -954,46 +934,24 @@ fn sign(id: impl Into<ElementId>, step: &RunStep, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// 状态前面的点。
-pub(super) fn state_dot(state: RunState, color: Hsla) -> AnyElement {
-    let hollow = front::hollow(state);
-    div()
-        .flex_none()
-        .size(px(7.))
-        .rounded_full()
-        .when(hollow, |dot| dot.border_1().border_color(color))
-        .when(!hollow, |dot| dot.bg(color))
-        .into_any_element()
-}
-
-/// 标题栏下面要提醒的一句：回答的时限、额度什么时候重置、什么时候重试。
+/// 页头下面要提醒的一句：回答的时限、额度什么时候重置、什么时候重试。
 fn render_notice(
     text: String,
     link: Option<ObservedElement<Stateful<Div>>>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.theme();
-    h_flex()
-        .id("task-run-notice")
-        .test_support()
-        .aria_label(text.clone())
+    div()
         .flex_none()
-        .gap(px(6.))
-        .px(px(14.))
-        .py(px(6.))
-        .border_b_1()
-        .border_color(theme.border)
-        .bg(theme.warning.opacity(0.09))
-        .text_xs()
-        .text_color(theme.foreground)
+        .px(px(24.))
+        .pb(px(8.))
         .child(
-            Icon::new(IconName::Hourglass)
-                .size(px(13.))
-                .flex_none()
-                .text_color(theme.warning),
+            lay::strip(IconName::Hourglass, cx.theme().warning, cx)
+                .id("task-run-notice")
+                .test_support()
+                .aria_label(text.clone())
+                .child(div().min_w_0().whitespace_normal().child(text))
+                .children(link),
         )
-        .child(div().min_w_0().whitespace_normal().child(text))
-        .children(link)
         .into_any_element()
 }
 
@@ -1045,25 +1003,18 @@ fn render_answers(answers: Vec<AnswerView>) -> impl IntoElement {
         })
 }
 
-/// 放终端、画面、输出的圆角框，上面空一截。
-fn framed(border: Hsla, bg: Hsla) -> Div {
-    screen_frame(border, bg).mt(px(12.))
-}
-
-fn screen_frame(border: Hsla, bg: Hsla) -> Div {
+/// 放终端、画面的地方，四边的空和会话页一样。
+fn screen(view: impl IntoElement) -> Div {
     div()
         .relative()
         .flex_1()
         .min_w_0()
         .min_h_0()
-        .mx(px(12.))
-        .mb(px(12.))
-        .p(px(4.))
-        .rounded(px(12.))
-        .border_1()
-        .border_color(border)
-        .bg(bg)
+        .pl(px(20.))
+        .pr(px(8.))
+        .pb(px(8.))
         .overflow_hidden()
+        .child(view)
 }
 
 /// 没有画面时居中写的一句话。

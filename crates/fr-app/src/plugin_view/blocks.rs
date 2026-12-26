@@ -226,15 +226,14 @@ impl PluginView {
 
     /// 主机上的一张图：点开看大图。
     fn picture(&self, path: &str, alt: &str, cx: &mut Context<Self>) -> AnyElement {
-        let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let muted = cx.theme().muted_foreground;
         let shown = match self.pictures.get(path) {
             None => None,
             Some(Picture::Failed(err)) => Some(
                 div()
                     .px(px(14.))
                     .py(px(10.))
-                    .border_1()
-                    .border_color(border)
+                    .bg(cx.theme().list_hover)
                     .rounded(px(10.))
                     .text_size(ui::text_px(13.))
                     .text_color(muted)
@@ -248,8 +247,6 @@ impl PluginView {
                         .id(id("pv-img", path))
                         .test_support()
                         .max_w(px(420.))
-                        .border_1()
-                        .border_color(border)
                         .rounded(px(10.))
                         .overflow_hidden()
                         .cursor_pointer()
@@ -285,13 +282,9 @@ impl PluginView {
 
     /// 圆角的框：列表、表格、表单。面板里不画框。
     fn boxed(&self, cx: &App) -> Div {
-        let theme = cx.theme();
+        let ground = cx.theme().list_hover;
         v_flex().w_full().when(!self.panel(), |el| {
-            el.border_1()
-                .border_color(theme.border)
-                .rounded(px(12.))
-                .bg(ui::tones(cx).card)
-                .overflow_hidden()
+            el.rounded(px(14.)).bg(ground).overflow_hidden()
         })
     }
 
@@ -304,23 +297,20 @@ impl PluginView {
     ) -> AnyElement {
         let panel = self.panel();
         let theme = cx.theme();
-        let (border, muted, hover) = (theme.border, theme.muted_foreground, theme.list_hover);
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let dim = ui::tones(cx).dim;
-        let shell = |at: usize| {
+        let shell = || {
             h_flex()
                 .w_full()
                 .gap(px(10.))
                 .text_size(ui::text_px(if panel { 13. } else { 13.5 }))
                 .map(|row| match panel {
                     true => row.min_h(px(32.)).px(px(10.)).rounded(px(9.)),
-                    false => row
-                        .min_h(px(40.))
-                        .px(px(14.))
-                        .when(at > 0, |row| row.border_t_1().border_color(border)),
+                    false => row.min_h(px(40.)).px(px(14.)),
                 })
         };
-        let rows: Vec<AnyElement> = (items.iter().enumerate())
-            .map(|(at, item)| {
+        let rows: Vec<AnyElement> = (items.iter())
+            .map(|item| {
                 let tip = match item.tip.is_empty() {
                     true => item.text.clone(),
                     false => item.tip.clone(),
@@ -334,7 +324,7 @@ impl PluginView {
                     ViewGoes::Url { .. } => IconName::ExternalLink,
                     _ => IconName::ChevronRight,
                 });
-                let row = shell(at)
+                let row = shell()
                     .id(id("pv-item", &item.key))
                     .test_support()
                     .map(|row| match item.icon.is_empty() {
@@ -373,7 +363,7 @@ impl PluginView {
             .when(panel, |el| el.w_auto().mx(px(-10.)))
             .children(rows)
             .when(!none.is_empty(), |el| {
-                el.child(shell(0).text_color(muted).child(none.to_string()))
+                el.child(shell().text_color(muted).child(none.to_string()))
             })
             .into_any_element()
     }
@@ -451,16 +441,13 @@ impl PluginView {
                 )
             });
         let panel = self.panel();
-        let theme = cx.theme();
         let form = div().w_full().max_w(px(560.)).child(ui_.form.clone());
         div()
             .id(id("pv-form", key))
             .test_support()
             .w_full()
-            .border_1()
-            .border_color(theme.border)
             .rounded(px(12.))
-            .bg(ui::tones(cx).card)
+            .bg(cx.theme().list_hover)
             .map(|el| match panel {
                 true => el.px(px(12.)).py(px(10.)),
                 false => el.px(px(16.)).py(px(14.)),
@@ -504,7 +491,7 @@ impl PluginView {
         let pad = if panel { 10. } else { 14. };
         let widths = self.measure(key, columns, rows, ops, window, cx);
         let theme = cx.theme();
-        let (border, muted, side) = (theme.border, theme.muted_foreground, theme.sidebar);
+        let (muted, side) = (theme.muted_foreground, theme.sidebar);
         let dim = ui::tones(cx).dim;
         let last = columns.len();
         let slot = |at: usize| {
@@ -573,7 +560,6 @@ impl PluginView {
                 h_flex()
                     .w_full()
                     .h(px(if panel { 26. } else { 40. }))
-                    .when(!panel, |row| row.border_t_1().border_color(border))
                     .children(cells)
                     .children(buttons)
             })
@@ -589,9 +575,7 @@ impl PluginView {
                 el.child(
                     h_flex()
                         .h(px(if panel { 26. } else { 40. }))
-                        .when(!panel, |row| {
-                            row.px(px(pad)).border_t_1().border_color(border)
-                        })
+                        .when(!panel, |row| row.px(px(pad)))
                         .text_color(muted)
                         .child(none.to_string()),
                 )
@@ -684,8 +668,7 @@ fn fenced(text: &str, lang: &str) -> String {
 /// 一个文件的改动。
 fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
     let theme = cx.theme();
-    let (border, muted, success, danger, bg) = (
-        theme.border,
+    let (muted, success, danger, bg) = (
         theme.muted_foreground,
         theme.success,
         theme.danger,
@@ -704,10 +687,8 @@ fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
     };
     v_flex()
         .w_full()
-        .border_1()
-        .border_color(border)
         .rounded(px(12.))
-        .bg(ui::tones(cx).card)
+        .bg(cx.theme().list_hover)
         .overflow_hidden()
         .child(
             h_flex()

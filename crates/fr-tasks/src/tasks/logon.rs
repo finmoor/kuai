@@ -7,6 +7,7 @@
 use fr_core::i18n::tr;
 use fr_core::protocol::{Logon, LogonState};
 use fr_ui::app_state::AppState;
+use fr_ui::prefs;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{
@@ -16,30 +17,25 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 /// 「Windows 密码」这一行。`busy`：常驻进程正在重启，按钮先不让点。
-pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, cx: &App) -> Div {
+pub(crate) fn row(
+    app: &Entity<AppState>,
+    key: &str,
+    logon: &Logon,
+    busy: bool,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
-    let (muted, border, success, warning) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.success,
-        theme.warning,
-    );
-    let dot = |color: Hsla| div().flex_none().size(px(7.)).rounded_full().bg(color);
-    let state = match logon.state {
-        LogonState::None => h_flex().text_xs().text_color(muted).child(tr("未设置")),
-        LogonState::Saved => h_flex()
-            .gap(px(6.))
-            .text_xs()
-            .text_color(success)
-            .child(dot(success))
-            .child(tr("已保存")),
-        LogonState::Invalid => h_flex()
-            .gap(px(6.))
-            .text_xs()
-            .text_color(warning)
-            .child(dot(warning))
-            .child(tr("已失效")),
+    let (muted, warning) = (theme.muted_foreground, theme.warning);
+    let (color, said) = match logon.state {
+        LogonState::None => (muted, tr("未设置")),
+        LogonState::Saved => (muted, tr("已保存")),
+        LogonState::Invalid => (warning, tr("已失效")),
     };
+    let state = div()
+        .flex_none()
+        .text_size(fr_ui::ui::text_px(12.5))
+        .text_color(color)
+        .child(said);
     let edit = {
         let (app, key, account) = (app.clone(), key.to_string(), logon.account.clone());
         let label = match logon.state {
@@ -90,51 +86,30 @@ pub(crate) fn row(app: &Entity<AppState>, key: &str, logon: &Logon, busy: bool, 
                 );
             })
     });
-    v_flex()
-        .gap(px(8.))
-        .px(px(14.))
-        .py(px(10.))
-        .border_t_1()
-        .border_color(border)
-        .child(
-            h_flex()
-                .gap(px(12.))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(tr("Windows 密码")),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(muted)
-                                .whitespace_normal()
-                                .child(tr(
-                                    "无人登录时，常驻进程用此密码读取凭据管理器（例如 Antigravity CLI 的登录）。由任务计划程序保存。",
-                                )),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(8.))
-                        .child(state)
-                        .child(edit)
-                        .children(clear),
-                ),
+    let warn = (logon.state == LogonState::Invalid).then(|| {
+        super::daemon::warning_note(
+            tr("无人登录时无法读取凭据管理器。请重新设置密码。"),
+            warning,
         )
-        .when(logon.state == LogonState::Invalid, |this| {
-            this.child(super::daemon::warning_note(
-                tr("无人登录时无法读取凭据管理器。请重新设置密码。"),
-                warning,
-            ))
-        })
+        .into_any_element()
+    });
+    super::daemon::item(
+        prefs::line(
+            tr("Windows 密码"),
+            Some(
+                tr("无人登录时，常驻进程用此密码读取凭据管理器（例如 Antigravity CLI 的登录）。由任务计划程序保存。")
+                    .into(),
+            ),
+            h_flex()
+                .flex_none()
+                .gap(px(8.))
+                .child(state)
+                .child(edit)
+                .children(clear),
+            cx,
+        ),
+        warn,
+    )
 }
 
 /// 「设置 Windows 密码」对话框。

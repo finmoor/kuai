@@ -51,7 +51,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{
@@ -64,7 +64,7 @@ pub(crate) use self::plugin_tabs::{plugin_insert, plugin_open, plugin_place};
 use crate::host_load::{HostLoad, ShowOverview};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
-use crate::settings_page::SettingsPage;
+use crate::settings_page::{Page as SettingsAt, SettingsPage};
 use crate::term_overview::{Go, TermOverview};
 use crate::update::{UpdateEvent, Updater};
 
@@ -585,7 +585,7 @@ impl Workspace {
                     }
                     Go::Tasks => {
                         this.tasks_page
-                            .update(cx, |page, cx| page.show_cards(window, cx));
+                            .update(cx, |page, cx| page.show_list(window, cx));
                         this.show_page(Page::Tasks, window, cx);
                     }
                     Go::Sessions => this.show_terms(window, cx),
@@ -1469,14 +1469,13 @@ impl Workspace {
             })
         };
         window.open_dialog(cx, move |dialog, _, cx| {
-            let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
+            let muted = cx.theme().muted_foreground;
             let list = (!lines.is_empty()).then(|| {
                 v_flex()
                     .gap(px(4.))
                     .p(px(8.))
                     .rounded(px(ui::RADIUS))
-                    .border_1()
-                    .border_color(border)
+                    .bg(cx.theme().list_hover)
                     .children(lines.iter().map(|(name, place, color)| {
                         h_flex()
                             .gap(px(8.))
@@ -3261,7 +3260,7 @@ impl Workspace {
             });
             runners.insert(command.id.to_string(), PaletteRun::Repo(command.run));
         }
-        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 9] = [
+        let app_commands: [(&str, &'static str, &'static str, PaletteAppRun); 11] = [
             (
                 "app.open_local",
                 tr("添加本机仓库…"),
@@ -3292,37 +3291,49 @@ impl Workspace {
                 "settings.general",
                 tr("常规"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(0, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::General, window, cx),
             ),
             (
                 "settings.appearance",
                 tr("外观"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(1, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::Look, window, cx),
             ),
             (
                 "settings.terminal",
                 tr("终端"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(2, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::Terminal, window, cx),
+            ),
+            (
+                "settings.alerts",
+                tr("提醒"),
+                tr("设置"),
+                |this, window, cx| this.open_settings_at(SettingsAt::Alerts, window, cx),
+            ),
+            (
+                "settings.sessions",
+                tr("AI 会话"),
+                tr("设置"),
+                |this, window, cx| this.open_settings_at(SettingsAt::Sessions, window, cx),
             ),
             (
                 "settings.keys",
                 tr("快捷键"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(3, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::Keys, window, cx),
             ),
             (
                 "settings.phone",
                 tr("手机"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(4, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::Phones, window, cx),
             ),
             (
                 "settings.about",
                 tr("关于"),
                 tr("设置"),
-                |this, window, cx| this.open_settings_at(5, window, cx),
+                |this, window, cx| this.open_settings_at(SettingsAt::About, window, cx),
             ),
         ];
         for (id, name, group, run) in app_commands {
@@ -3367,8 +3378,8 @@ impl Workspace {
         (rows, runners)
     }
 
-    /// 打开设置的第几页（见 `SettingsPage::show_at`）。
-    fn open_settings_at(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// 打开设置的某一页。
+    fn open_settings_at(&mut self, page: SettingsAt, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_page
             .update(cx, |settings, cx| settings.show_at(page, cx));
         if !self.showing_settings {
@@ -3800,7 +3811,7 @@ enum ToastJob {
 }
 
 /// Kuai 的标志：和程序图标同一张图，只解一次。
-fn kuai_logo() -> Arc<Image> {
+pub(crate) fn kuai_logo() -> Arc<Image> {
     static LOGO: std::sync::OnceLock<Arc<Image>> = std::sync::OnceLock::new();
     LOGO.get_or_init(|| {
         Arc::new(Image::from_bytes(
@@ -4161,85 +4172,30 @@ impl QuickOpen {
                 .filter(|entry| self.in_filter(app, entry, filter))
                 .count()
         };
-        let hues = app.workspace_hues();
-        let mut chips: Vec<(String, SharedString, Option<Hsla>, usize)> =
-            vec![(String::new(), tr("全部").into(), None, all.len())];
+        let mut chips: Vec<(String, SharedString, usize)> =
+            vec![(String::new(), tr("全部").into(), all.len())];
         for (key, name, _) in &workspaces {
             if self.adding.as_ref() == Some(key) {
                 continue;
             }
-            let slot = hues
-                .get(key)
-                .copied()
-                .unwrap_or_else(|| ui::name_slot(name, ui::HUES));
-            chips.push((
-                key.id.clone(),
-                name.clone().into(),
-                Some(ui::hue(slot, cx)),
-                count(&key.id),
-            ));
+            chips.push((key.id.clone(), name.clone().into(), count(&key.id)));
         }
         let unbound = count("-");
         if unbound > 0 {
-            chips.push(("-".into(), tr("未加入").into(), None, unbound));
+            chips.push(("-".into(), tr("未加入").into(), unbound));
         }
         let on = self.filter(app);
-        let theme = cx.theme();
-        let (muted, border, primary, hover, active, foreground) = (
-            theme.muted_foreground,
-            theme.border,
-            theme.primary,
-            theme.list_hover,
-            theme.list_active,
-            theme.foreground,
-        );
-        let chips: Vec<AnyElement> = chips
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (id, name, hue, n))| {
-                let lit = id == on;
-                h_flex()
-                    .id(("pick-workspace", ix))
-                    .h(px(24.))
-                    .px(px(9.))
-                    .gap(px(6.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if lit { primary } else { border })
-                    .when(lit, |chip| chip.bg(active))
-                    .when(!lit, |chip| chip.hover(|s| s.bg(hover)))
-                    .cursor_pointer()
-                    .text_size(fr_ui::ui::text_px(12.))
-                    .text_color(foreground)
-                    .children(hue.map(|hue| div().flex_none().size(px(8.)).rounded(px(2.)).bg(hue)))
-                    .when(id == "-", |chip| {
-                        chip.child(
-                            div()
-                                .flex_none()
-                                .size(px(8.))
-                                .rounded(px(2.))
-                                .border_1()
-                                .border_color(muted),
-                        )
-                    })
-                    .child(name)
-                    .child(
-                        div()
-                            .text_size(fr_ui::ui::text_px(11.))
-                            .text_color(muted)
-                            .child(n.to_string()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(id.clone(), cx)))
-                    .into_any_element()
-            })
-            .collect();
+        let chips = chips.into_iter().enumerate().map(|(ix, (id, name, n))| {
+            ui::pick_chip(("pick-workspace", ix), name, Some(n), id == on, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(id.clone(), cx)))
+        });
+        let chips: Vec<_> = chips.collect();
         Some(
             h_flex()
                 .flex_wrap()
-                .gap(px(6.))
-                .text_size(fr_ui::ui::text_px(12.))
-                .text_color(muted)
-                .child(div().flex_none().mr(px(2.)).child(tr("工作区")))
+                .mt(px(10.))
+                .mx(px(-4.))
+                .gap(px(3.))
                 .children(chips)
                 .into_any_element(),
         )
@@ -4249,8 +4205,8 @@ impl QuickOpen {
 impl Render for QuickOpen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_height = (window.viewport_size().height - px(240.)).clamp(px(120.), px(360.));
-        let theme = cx.theme();
-        let (muted, hover, active) = (theme.muted_foreground, theme.list_hover, theme.list_active);
+        let look = fr_ui::lay::Look::of(cx);
+        let muted = look.muted;
         let matches = self.matches(cx);
         // 高亮的那个不在列表里了（还没选过、列表变了）：高亮第一个，记下它
         let selected = match self
@@ -4269,41 +4225,48 @@ impl Render for QuickOpen {
             .enumerate()
             .map(|(ix, (entry, title, mark))| {
                 let path = entry.path.clone();
-                let glyph = if entry.path.is_empty() {
-                    IconName::MessageSquare
-                } else if entry.server.is_some() {
-                    IconName::Server
-                } else {
-                    IconName::FolderGit2
+                let glyph = match entry.path.is_empty() {
+                    true => IconName::MessageSquare,
+                    false => IconName::FolderGit2,
                 };
                 h_flex()
                     .id(ix)
-                    .px_2()
-                    .py_1()
-                    .gap_2()
-                    .rounded(px(ui::RADIUS))
+                    .w_full()
+                    .min_h(px(46.))
+                    .px(px(12.))
+                    .gap(px(11.))
+                    .rounded(px(10.))
                     .cursor_pointer()
                     // 高亮的是回车会打开的
-                    .when(ix == selected, |row| row.bg(active))
-                    .when(ix != selected, |row| row.hover(|s| s.bg(hover)))
+                    .when(ix == selected, |row| row.bg(look.selected))
+                    .when(ix != selected, |row| row.hover(|s| s.bg(look.hover)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Picked(entry.clone()))))
-                    .child(ui::icon(glyph).flex_none().text_color(muted))
+                    .child(Icon::new(glyph).size(px(16.)).flex_none().text_color(muted))
                     .child(
                         v_flex()
+                            .flex_1()
                             .min_w_0()
-                            .child(ui::clipped(("quick-title", ix), title).text_sm())
+                            .child(
+                                ui::clipped(("quick-title", ix), title)
+                                    .text_size(ui::text_px(13.5)),
+                            )
                             // 「不选仓库」那一行没有路径
                             .when(!path.is_empty(), |cell| {
                                 cell.child(
                                     ui::clipped(("quick-path", ix), path)
-                                        .text_xs()
+                                        .text_size(ui::text_px(12.))
                                         .text_color(muted),
                                 )
                             }),
                     )
                     .when_some(mark, |row, mark| {
-                        row.child(div().flex_1())
-                            .child(div().flex_none().text_xs().text_color(muted).child(mark))
+                        row.child(
+                            div()
+                                .flex_none()
+                                .text_size(ui::text_px(12.5))
+                                .text_color(muted)
+                                .child(mark),
+                        )
                     })
                     .into_any_element()
             })
@@ -4311,21 +4274,23 @@ impl Render for QuickOpen {
         let empty = rows.is_empty();
         let filter = self.render_filter(cx);
         v_flex()
-            .gap_2()
             .capture_key_down(cx.listener(Self::on_key))
-            .child(Input::new(&self.input))
+            .child(ui::search_field(&self.input, cx))
             .children(filter)
             .child(
                 div()
                     .id("quick-open-list")
+                    .mt(px(8.))
+                    .mx(px(-10.))
                     .max_h(list_height)
                     .overflow_y_scroll()
-                    .child(v_flex().gap_1().children(rows))
+                    .child(v_flex().children(rows))
                     .when(empty, |list| {
                         list.child(
                             div()
-                                .p_2()
-                                .text_sm()
+                                .px(px(12.))
+                                .py(px(10.))
+                                .text_size(ui::text_px(13.))
                                 .text_color(muted)
                                 .child(tr("没有匹配的仓库")),
                         )
@@ -4334,19 +4299,15 @@ impl Render for QuickOpen {
             // 不是仓库的目录也能开会话
             .when(self.adding.is_none(), |picker| {
                 picker.child(
-                    h_flex()
-                        .pt_1()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            Button::new("pick-other-dir")
-                                .ghost()
-                                .small()
-                                .icon(ui::icon(IconName::FolderOpen))
-                                .label(tr("其他目录…"))
-                                .tooltip(tr("在非仓库目录中新建会话"))
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
-                        ),
+                    h_flex().pt(px(8.)).child(
+                        Button::new("pick-other-dir")
+                            .ghost()
+                            .small()
+                            .icon(ui::icon(IconName::FolderOpen))
+                            .label(tr("其他目录…"))
+                            .tooltip(tr("在非仓库目录中新建会话"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickDir))),
+                    ),
                 )
             })
     }

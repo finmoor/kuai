@@ -272,7 +272,7 @@ impl PluginLog {
 impl Render for PluginLog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted, danger) = (theme.border, theme.muted_foreground, theme.danger);
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
         let empty = self.lines.as_ref().is_none_or(|lines| lines.is_empty());
         let note = match (&self.error, &self.lines) {
             (Some(_), _) => None,
@@ -305,8 +305,7 @@ impl Render for PluginLog {
                     .flex_1()
                     .min_h_0()
                     .rounded(px(8.))
-                    .border_1()
-                    .border_color(border)
+                    .bg(cx.theme().list_hover)
                     .overflow_hidden()
                     .py(px(6.))
                     .font_family(fr_ui::fonts::mono())

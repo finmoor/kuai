@@ -514,9 +514,8 @@ pub fn read_store<T: 'static>(
 impl Render for SiteForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, border, hover, accent, danger) = (
+        let (muted, hover, accent, danger) = (
             theme.muted_foreground,
-            theme.border,
             theme.list_hover,
             theme.primary,
             theme.danger,
@@ -537,9 +536,7 @@ impl Render for SiteForm {
                             .px(px(12.))
                             .py(px(7.))
                             .rounded(px(10.))
-                            .border_1()
-                            .border_color(if on { accent } else { border })
-                            .when(on, |row| row.bg(accent.opacity(0.08)))
+                            .when(on, |row| row.bg(cx.theme().list_active))
                             .when(!on, |row| row.hover(|s| s.bg(hover)))
                             .cursor_pointer()
                             .child(div().flex_none().size(px(14.)).rounded_full().map(

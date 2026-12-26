@@ -35,7 +35,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::setting::{SettingGroup, SettingItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -45,6 +44,7 @@ use gpui_kit::*;
 
 use crate::app_state::AppState;
 use crate::leave::Leave;
+use crate::prefs::{SettingField, SettingGroup, SettingItem};
 use crate::ui;
 
 /// 主机 `machine` 上出现在 `place` 这种对象的右键菜单里的命令。
@@ -708,31 +708,14 @@ pub(crate) fn run_dialog(
 /// 设置页终端那一页的「新建终端」一组：预设存在各台主机上，这里只留一行，点了到当前窗口那台主机的
 /// 预设页。
 pub fn settings_group() -> SettingGroup {
-    let row = SettingItem::render(|_, _, cx| {
-        let muted = cx.theme().muted_foreground;
-        h_flex()
-            .w_full()
-            .gap_3()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_sm().child(tr("预设")))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(tr("保存在各主机上")),
-                    ),
-            )
-            .child(
-                Button::new("preset-manage")
-                    .secondary()
-                    .small()
-                    .label(tr("管理此主机的预设…"))
-                    .on_click(|_, _, cx| open_manage(cx)),
-            )
+    let manage = SettingField::render(|_, _, _| {
+        Button::new("preset-manage")
+            .secondary()
+            .small()
+            .label(tr("管理此主机的预设…"))
+            .on_click(|_, _, cx| open_manage(cx))
     });
+    let row = SettingItem::new(tr("预设"), manage).description(tr("保存在各主机上"));
     SettingGroup::new().title(tr("新建终端")).item(row)
 }
 
@@ -754,8 +737,7 @@ fn copy_sources(app: &AppState, machine: &str, cx: &App) -> Vec<(String, SharedS
 /// 「管理此主机 → 预设」：主机 `machine` 的预设。默认运行、预设表、添加、从其他主机复制、恢复内置。
 /// 这次运行没读到过它的只写「主机未连接」；断开着的照旧列出来、不能改。
 pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyElement {
-    let theme = cx.theme();
-    let (muted, border, warning) = (theme.muted_foreground, theme.border, theme.warning);
+    let warning = cx.theme().warning;
     let state = app.read(cx);
     let name = state.machine_name(machine);
     let loaded = state.machine(machine).is_some();
@@ -771,57 +753,22 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
             });
         }
     };
-    let heading = |sub: Option<SharedString>| {
-        v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(tr("预设")),
-            )
-            .children(sub.map(|sub| div().text_xs().text_color(muted).child(sub)))
-    };
     if !loaded {
         return v_flex()
-            .gap_3()
             .items_start()
-            .child(heading(None))
-            .child(div().text_sm().text_color(muted).child(tr("主机未连接")))
-            .child(
-                Button::new("preset-connect")
-                    .secondary()
-                    .small()
-                    .label(tr("连接"))
-                    .on_click(connect),
-            )
+            .child(crate::prefs::lead(tr("主机未连接"), cx))
+            .child(crate::prefs::button("preset-connect", tr("连接")).on_click(connect))
             .into_any_element();
     }
     let presets = all(machine, cx);
-    let sub = tf!(
-        "{name} · {n} 个预设 · 连接此主机的设备共用",
-        name = name.clone(),
-        n = presets.len()
-    );
     // 改不了时上面一条说明原因：断开了的带「重新连接」
     let banner = (!writable).then(|| {
         let text = tf!("{name} 未连接，无法修改。", name = name.clone());
-        h_flex()
-            .px_3()
-            .py_2()
-            .gap_3()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(warning.opacity(0.4))
-            .bg(warning.opacity(0.12))
-            .text_sm()
-            .child(div().flex_1().min_w_0().child(text))
+        crate::lay::strip(IconName::TriangleAlert, warning, cx)
+            .mb(px(14.))
+            .child(div().flex_1().min_w_0().whitespace_normal().child(text))
             .child(
-                Button::new("preset-reconnect")
-                    .secondary()
-                    .small()
-                    .label(tr("重新连接"))
-                    .on_click(connect.clone()),
+                crate::prefs::button("preset-reconnect", tr("重新连接")).on_click(connect.clone()),
             )
     });
     // 默认运行
@@ -838,66 +785,51 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
             .map(|preset| (preset.id.clone(), preset.name.clone().into())),
     );
     let pick_on = key.clone();
-    let default = h_flex()
-        .px_3()
-        .py_2()
-        .gap_3()
-        .rounded(px(ui::RADIUS))
-        .border_1()
-        .border_color(border)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_sm().child(tr("默认运行")))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(crate::keymap::with_key(
-                            tr("用于侧栏「新终端」（Ctrl+Shift+`），也是「新建会话」页的初始选择。"),
-                            "new.default",
-                            cx,
-                        )),
-                ),
-        )
-        .child(
-            Button::new("preset-default")
-                .secondary()
-                .small()
-                .label(chosen_name)
-                .dropdown_caret(true)
-                .disabled(!writable)
-                .dropdown_menu(move |mut menu, _, _| {
-                    for (id, name) in &options {
-                        let (host, id) = (pick_on.clone(), id.clone());
-                        let on = chosen_id.as_deref().unwrap_or_default() == id;
-                        menu = menu.item(PopupMenuItem::new(name.clone()).checked(on).on_click(
-                            move |_, _, cx| {
-                                let id = id.clone();
-                                edit(&host, cx, move |_, default| *default = id);
-                            },
-                        ));
-                    }
-                    menu
-                }),
-        );
+    let pick = Button::new("preset-default")
+        .secondary()
+        .small()
+        .label(chosen_name)
+        .dropdown_caret(true)
+        .disabled(!writable)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (id, name) in &options {
+                let (host, id) = (pick_on.clone(), id.clone());
+                let on = chosen_id.as_deref().unwrap_or_default() == id;
+                menu = menu.item(PopupMenuItem::new(name.clone()).checked(on).on_click(
+                    move |_, _, cx| {
+                        let id = id.clone();
+                        edit(&host, cx, move |_, default| *default = id);
+                    },
+                ));
+            }
+            menu
+        });
+    let note = crate::keymap::with_key(
+        tr("用于侧栏「新终端」（Ctrl+Shift+`），也是「新建会话」页的初始选择。"),
+        "new.default",
+        cx,
+    );
+    let default = crate::prefs::line(tr("默认运行"), Some(note.into()), pick, cx);
+    let default = crate::prefs::card([default.into_any_element()], cx);
     let table = table(app, machine, writable, has_sources, cx);
     v_flex()
-        .gap_3()
-        .child(heading(Some(sub.into())))
+        .w_full()
         .children(banner)
-        .child(default)
-        .child(
-            div()
-                .px_1()
-                .py_2()
-                .rounded(px(ui::RADIUS))
-                .border_1()
-                .border_color(border)
-                .child(table),
-        )
+        .child(crate::prefs::section(None, default, cx))
+        .child(table)
         .into_any_element()
+}
+
+/// 预设页标题后面的一句：几个、和谁共用；没连着的空着。
+pub fn host_note(app: &Entity<AppState>, machine: &str, cx: &App) -> SharedString {
+    match app.read(cx).machine(machine).is_some() {
+        true => tf!(
+            "{n} 个预设 · 连接此主机的设备共用",
+            n = all(machine, cx).len()
+        )
+        .into(),
+        false => SharedString::default(),
+    }
 }
 
 /// 「从其他主机复制…」：挑别的主机上的预设复制到 `machine`。这台有同一个的换成那边的，没有的加进来；
@@ -1140,11 +1072,10 @@ impl Render for DragPreset {
         div()
             .px_2()
             .py_1()
-            .rounded(px(ui::RADIUS))
-            .border_1()
-            .border_color(theme.border)
+            .rounded(px(8.))
+            .shadow_md()
             .bg(theme.popover)
-            .text_sm()
+            .text_size(ui::text_px(13.5))
             .child(self.name.clone())
     }
 }
@@ -1163,28 +1094,8 @@ fn table(
     let presets = all(machine, cx);
     let id = machine_id(machine, cx);
     let machine: SharedString = machine.to_string().into();
-    let theme = cx.theme();
-    let (muted, border, hover, mono) = (
-        theme.muted_foreground,
-        theme.border,
-        theme.list_hover,
-        theme.mono_font_family.clone(),
-    );
-    // 每一列的宽度：名字固定，两列命令平分剩下的
-    let name_col = |el: Div| el.w(px(170.)).flex_none();
-    let cmd_col = |el: Div| el.flex_1().min_w_0();
-    let header = h_flex()
-        .px_2()
-        .pb_1()
-        .gap_3()
-        .text_xs()
-        .text_color(muted)
-        .child(div().w(px(14.)).flex_none())
-        .child(name_col(div()).child(tr("预设")))
-        .child(cmd_col(div()).child(tr("命令")))
-        .child(cmd_col(div()).child(tr("继续上次的对话")))
-        .child(div().w(px(36.)).flex_none().child(tr("显示")))
-        .child(div().w(px(52.)).flex_none());
+    let look = crate::lay::Look::of(cx);
+    let (muted, mono) = (look.muted, cx.theme().mono_font_family.clone());
     let runners = crate::runner::on_host(app.read(cx), &machine).runners;
     let rows = presets.iter().enumerate().map(|(index, preset)| {
         let builtin = preset.builtin();
@@ -1207,31 +1118,64 @@ fn table(
                 Some((_, home)) => format!("{} · {home}", program.name),
                 None => program.name.to_string(),
             });
-        let resume: AnyElement = match (preset.resume.is_empty(), preset.resume_command(&id)) {
-            (false, _) => ui::clipped(("preset-resume", index), preset.resume.clone())
-                .text_xs()
-                .font_family(mono.clone())
-                .into_any_element(),
-            // 留空、照程序表得出的：悬停看是哪一条
-            (true, Some(derived)) => div()
+        // 还出现在哪些右键菜单里：「显示」只管新建终端的菜单，关着也照样在右键菜单里
+        let places: Vec<&str> = preset.places.iter().map(|place| place.label()).collect();
+        let places =
+            (!places.is_empty()).then(|| tf!("右键菜单：{places}", places = places.join(tr("、"))));
+        let small: Vec<String> = runs.into_iter().chain(places).collect();
+        // 在运行环境里的：哪一个
+        let inside = runners.mark(preset.runner.as_ref()).map(|mark| {
+            let tip = mark.tip.clone();
+            let said = match mark.label.is_empty() {
+                true => mark.name,
+                false => mark.label,
+            };
+            h_flex()
+                .id(("preset-in", index))
+                .test_support()
+                .aria_label(tip.clone())
+                .min_w_0()
+                .gap(px(5.))
+                .text_size(ui::text_px(12.))
+                .text_color(muted)
+                .child(crate::kinds::mark(&mark.mark, 12., muted))
+                .child(div().min_w_0().truncate().child(said))
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+        });
+        // 继续上次的对话用的命令：自己写了的写在命令下面，留空的悬停命令看照程序表得出的是哪一条
+        let own = (!preset.resume.is_empty()).then(|| {
+            h_flex()
                 .id(("preset-resume", index))
-                .text_xs()
-                .text_color(muted)
-                .child(tr("自动"))
-                .tooltip(move |window, cx| ui::tip(derived.clone(), window, cx))
-                .into_any_element(),
-            (true, None) => div()
-                .text_xs()
-                .text_color(muted)
-                .child("—")
-                .into_any_element(),
-        };
+                .min_w_0()
+                .gap(px(5.))
+                .text_size(ui::text_px(12.))
+                .child(Icon::new(IconName::RotateCw).size(px(11.)).flex_none())
+                .child(div().min_w_0().truncate().child(preset.resume.clone()))
+                .tooltip(|window, cx| ui::tip(tr("继续上次的对话"), window, cx))
+        });
+        let mut whole = preset.command.clone();
+        if own.is_none()
+            && let Some(derived) = preset.resume_command(&id)
+        {
+            whole = format!("{whole}\n{}\n{derived}", tr("继续上次的对话"));
+        }
+        let commands = v_flex()
+            .flex_1()
+            .flex_grow(1.4)
+            .min_w_0()
+            .font_family(mono.clone())
+            .text_color(muted)
+            .child(
+                ui::clipped_with_tip(("preset-command", index), preset.command.clone(), whole)
+                    .text_size(ui::text_px(12.5)),
+            )
+            .children(own);
         let actions = match builtin {
-            true => h_flex().w(px(52.)).flex_none().justify_end().child(
+            true => h_flex().child(
                 Button::new(("preset-duplicate", index))
                     .ghost()
-                    .xsmall()
-                    .icon(IconName::Copy)
+                    .small()
+                    .icon(ui::icon(IconName::Copy).text_color(muted))
                     .tooltip(tr("复制为新预设"))
                     .disabled(!writable)
                     .on_click(move |_, window, cx| {
@@ -1240,14 +1184,11 @@ fn table(
                     }),
             ),
             false => h_flex()
-                .w(px(52.))
-                .flex_none()
-                .gap_1()
                 .child(
                     Button::new(("preset-edit", index))
                         .ghost()
-                        .xsmall()
-                        .icon(IconName::Pencil)
+                        .small()
+                        .icon(ui::icon(IconName::Pencil).text_color(muted))
                         .tooltip(tr("编辑"))
                         .disabled(!writable)
                         .on_click(move |_, window, cx| {
@@ -1257,8 +1198,8 @@ fn table(
                 .child(
                     Button::new(("preset-delete", index))
                         .ghost()
-                        .xsmall()
-                        .icon(IconName::Trash)
+                        .small()
+                        .icon(ui::icon(IconName::Trash).text_color(muted))
                         .tooltip(tr("删除"))
                         .disabled(!writable)
                         .on_click(move |_, _, cx| {
@@ -1267,118 +1208,59 @@ fn table(
                         }),
                 ),
         };
-        h_flex()
-            .id(("preset-row", index))
-            .px_2()
-            .py_1()
-            .gap_3()
-            .rounded(px(ui::RADIUS))
-            .hover(|style| style.bg(hover))
+        crate::prefs::list_row(("preset-row", index), cx)
             .cursor_grab()
             .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
             .drag_over::<DragPreset>(move |style, _, _, cx| {
-                style.border_t_2().border_color(cx.theme().primary)
+                style.border_t_2().border_color(ui::pick_tint(cx).mark)
             })
             .on_drop(move |drag: &DragPreset, _, cx| move_preset(&drop_on, drag.index, index, cx))
             .child(
-                ui::icon(IconName::GripVertical)
+                icon(&preset.icon)
                     .flex_none()
-                    .text_color(muted.opacity(0.6)),
+                    .size(px(17.))
+                    .text_color(color(preset.hue, cx)),
             )
             .child(
-                name_col(v_flex())
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                icon(&preset.icon)
-                                    .flex_none()
-                                    .size_4()
-                                    .text_color(color(preset.hue, cx)),
-                            )
-                            .child(
-                                ui::clipped(("preset-name", index), preset.name.clone()).text_sm(),
-                            )
-                            .when(builtin, |name| {
-                                name.child(
-                                    div()
-                                        .flex_none()
-                                        .px_1()
-                                        .rounded(px(3.))
-                                        .border_1()
-                                        .border_color(border)
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(tr("内置")),
-                                )
-                            }),
+                        ui::clipped(("preset-name", index), preset.name.clone())
+                            .text_size(ui::text_px(13.5)),
                     )
-                    .children(runs.map(|runs| {
-                        ui::clipped(("preset-runs", index), runs)
-                            .pl(px(24.))
-                            .text_xs()
-                            .text_color(muted)
-                    }))
-                    // 在运行环境里的：哪一个
-                    .children(runners.mark(preset.runner.as_ref()).map(|mark| {
-                        let tip = mark.tip.clone();
-                        let said = match mark.label.is_empty() {
-                            true => mark.name,
-                            false => mark.label,
-                        };
-                        h_flex()
-                            .id(("preset-in", index))
-                            .test_support()
-                            .aria_label(tip.clone())
-                            .pl(px(24.))
-                            .gap(px(5.))
-                            .text_xs()
-                            .text_color(muted)
-                            .child(crate::kinds::mark(&mark.mark, 12., muted))
-                            .child(div().min_w_0().truncate().child(said))
-                            .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                    }))
-                    // 还出现在哪些右键菜单里：「显示」只管新建终端的菜单，关着也照样在右键菜单里
-                    .when(!preset.places.is_empty(), |name| {
-                        let places: Vec<&str> =
-                            preset.places.iter().map(|place| place.label()).collect();
+                    .when(!small.is_empty(), |name| {
                         name.child(
-                            ui::clipped(
-                                ("preset-places", index),
-                                tf!("右键菜单：{places}", places = places.join(tr("、"))),
-                            )
-                            .pl(px(24.))
-                            .text_xs()
-                            .text_color(muted),
+                            ui::clipped(("preset-runs", index), small.join(" · "))
+                                .text_size(ui::text_px(12.))
+                                .text_color(muted),
                         )
+                    })
+                    .children(inside),
+            )
+            .child(commands)
+            .child(
+                crate::lay::cell(look)
+                    .min_w(ui::text_px(28.))
+                    .when(builtin, |cell| cell.child(tr("内置"))),
+            )
+            .child(
+                Switch::new(("preset-shown", index))
+                    .small()
+                    .checked(preset.shown)
+                    .disabled(!writable)
+                    .tooltip(tr("在「新建终端」菜单中显示"))
+                    .on_click(move |on, _, cx| {
+                        let (id, on) = (shown_id.clone(), *on);
+                        edit(&shown_on, cx, move |list, _| {
+                            if let Some(preset) = list.iter_mut().find(|p| p.id == id) {
+                                preset.shown = on;
+                            }
+                        });
                     }),
             )
-            .child(
-                cmd_col(div()).child(
-                    ui::clipped(("preset-command", index), preset.command.clone())
-                        .text_xs()
-                        .font_family(mono.clone()),
-                ),
-            )
-            .child(cmd_col(div()).child(resume))
-            .child(
-                div().w(px(36.)).flex_none().child(
-                    Switch::new(("preset-shown", index))
-                        .small()
-                        .checked(preset.shown)
-                        .disabled(!writable)
-                        .tooltip(tr("在「新建终端」菜单中显示"))
-                        .on_click(move |on, _, cx| {
-                            let (id, on) = (shown_id.clone(), *on);
-                            edit(&shown_on, cx, move |list, _| {
-                                if let Some(preset) = list.iter_mut().find(|p| p.id == id) {
-                                    preset.shown = on;
-                                }
-                            });
-                        }),
-                ),
-            )
-            .child(actions)
+            .child(actions.w(px(56.)).flex_none().justify_end())
+            .into_any_element()
     });
     // 拖到底下这一行：排到最后（每一行的指示线都画在上边，拖到一行上是排到它前面）
     let count = presets.len();
@@ -1391,11 +1273,11 @@ fn table(
     let copy_app = app.clone();
     let footer = h_flex()
         .id("preset-footer")
-        .pt_2()
-        .gap_2()
+        .pt(px(8.))
+        .gap(px(6.))
         .flex_wrap()
         .drag_over::<DragPreset>(|style, _, _, cx| {
-            style.border_t_2().border_color(cx.theme().primary)
+            style.border_t_2().border_color(ui::pick_tint(cx).mark)
         })
         .on_drop(move |drag: &DragPreset, _, cx| move_preset(&end_on, drag.index, count, cx))
         .child(
@@ -1439,17 +1321,17 @@ fn table(
                     copy_dialog(copy_app.clone(), copy_on.clone(), window, cx)
                 }),
         );
+    let rows: Vec<AnyElement> = rows.collect();
     v_flex()
         .w_full()
-        .child(header)
-        .children(rows)
+        .mb(px(18.))
+        .child(crate::prefs::heading(tr("新建终端"), cx))
+        .child(crate::prefs::list(rows, cx))
         .child(footer)
         .child(
-            div()
-                .pt_2()
-                .text_xs()
-                .text_color(muted)
-                .child(tr("在仓库目录中运行，程序退出后返回 shell。")),
+            crate::prefs::lead(tr("在仓库目录中运行，程序退出后返回 shell。"), cx)
+                .mt(px(10.))
+                .mb_0(),
         )
         .into_any_element()
 }

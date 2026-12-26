@@ -136,15 +136,18 @@ async fn 通知页添加渠道_发测试通知_停用_发不出去写原因_删�
         cx.executor().timer(Duration::from_millis(200)).await;
     }
 
-    // 删除：先确认
-    let remove = ("notify-remove", 0usize);
-    cx.wait_for(handle, WAIT, |window, _| ready(window, remove))
+    // 删除：在「⋯」里，先确认
+    let more = ("notify-more", 0usize);
+    cx.wait_for(handle, WAIT, |window, _| ready(window, more))
         .await;
-    in_window(cx, handle, |window, cx| window.click(remove, cx));
+    in_window(cx, handle, |window, cx| window.click(more, cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "notify-remove"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("notify-remove", cx));
     cx.wait_for(handle, WAIT, settled("ok")).await;
     assert_eq!(list(&ui).len(), 1, "还没确认");
     in_window(cx, handle, |window, cx| window.click("ok", cx));
-    cx.wait_for(handle, WAIT, |window, _| !shown(window, remove))
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, more))
         .await;
     assert!(list(&ui).is_empty());
     ui.finish(cx);
