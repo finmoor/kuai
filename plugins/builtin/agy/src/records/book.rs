@@ -279,7 +279,11 @@ impl Book {
         if self.stamp == Some(stamp) {
             return Ok(());
         }
-        let follows = self.stamp.is_some_and(|old| old.id == stamp.id) && self.at <= stamp.size;
+        let same = self.stamp.is_some_and(|old| old.id == stamp.id);
+        if !same {
+            self.items.spoken.clear();
+        }
+        let follows = same && self.at <= stamp.size;
         let info = self.items.info.clone();
         self.items.epoch += 1;
         if !(follows && self.more(&file)?) {
@@ -298,6 +302,10 @@ impl Book {
         let Some(mut reader) = self.reader.take() else {
             return Ok(false);
         };
+        let at = (stamp.at).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+        if let (Some(reader), Some(at)) = (&self.reader, at) {
+            reader.written(&mut self.items, at.as_millis() as u64);
+        }
         let mut seam = vec![0; self.seam.len()];
         let mut from = file;
         from.seek(SeekFrom::Start(self.at - seam.len() as u64))?;
@@ -320,7 +328,7 @@ impl Book {
 
     /// 从头读一遍，没变的条目照旧。
     fn again(&mut self, file: &File) -> std::io::Result<()> {
-        let epoch = self.items.epoch;
+        let (epoch, spoken) = (self.items.epoch, std::mem::take(&mut self.items.spoken));
         let fresh = || Items {
             epoch,
             ..Items::default()
@@ -336,6 +344,7 @@ impl Book {
         }
         if turned {
             (items, reader) = (fresh(), Reader::new());
+            spoken: spoken.clone(),
             let mut line = Vec::new();
             let mut from = file;
             // 第一遍读完以后写的下次再读

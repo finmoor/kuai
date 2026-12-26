@@ -394,11 +394,11 @@ pub fn sig(item: &Item) -> u64 {
     h.finish()
 }
 
-/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已停止」「失败 · 12 秒」（不到一秒的只写「失败」）。
+/// 结束了的一轮折起来的那一行：「用时 1 分 12 秒」「已完成」「已停止」「失败 · 12 秒」（不到一秒的只写「失败」）。
 pub fn fold_label(end: End) -> String {
     match end {
-        // Antigravity 的记录只精确到秒
-        End::Done(0..100) => tr("用时不到 1 秒").to_string(),
+        // 不知道用了多久的写 0
+        End::Done(0..100) => tr("已完成").to_string(),
         End::Done(ms) => tf!("用时 {time}", time = duration_label(ms)),
         End::Stopped(_) => tr("已停止").to_string(),
         End::Failed(0..1000) => tr("失败").to_string(),
@@ -1951,7 +1951,7 @@ mod tests {
         assert_eq!(error_detail("API Error: 500 oops"), "API Error: 500 oops");
         assert_eq!(fold_label(End::Failed(12_000)), "失败 · 12 秒");
         assert_eq!(fold_label(End::Failed(40)), "失败");
-        assert_eq!(fold_label(End::Done(0)), "用时不到 1 秒");
+        assert_eq!(fold_label(End::Done(0)), "已完成");
         assert_eq!(
             error_title(&failure(Fail::Auth, 0), Program::OTHER, "Qwen Code").as_deref(),
             Some("Qwen Code 登录已失效，请重新登录。")

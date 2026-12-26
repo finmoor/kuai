@@ -546,7 +546,7 @@ bins = ["pi"]
 | `plan` | 提出的计划，Markdown | `text` |
 | `notice` | 提示：换了模型、压缩了对话 | `text`；要人留意的 `warn`；自己写的提示另给一份英文 `text_en` |
 | `error` | 出错 | `text` 是程序的原话；归得了类的写 `fail`；自己写的另给一份英文 `text_en` |
-| `turn` | 一轮结束 | `ms` 用了多久，`stop` 怎么停的 |
+| `turn` | 一轮结束 | `ms` 用了多久（毫秒，不知道写 0），`stop` 怎么停的 |
 
 ```json RecItem
 {"id": "u3", "rev": 1, "turn": 3, "at": 1797870300000, "status": "done", "kind": "user", "text": "照这张图改",
