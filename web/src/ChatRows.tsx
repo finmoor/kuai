@@ -291,8 +291,62 @@ export function topSpace(kind: RowKind, before: RowKind | undefined, said = fals
   return space[kind];
 }
 
-/** 话里附的一张图：取来以后显示缩略图，点开看大图。 */
-function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
+/** 离看得见的地方这么近（像素）就取 */
+const NEAR = 300;
+
+/** 过程里的几张图（同电脑版 strip.rs）：全部排在一行里，左右滑着看，默认停在最右（最新的）。倒着排，位置从右边算起：
+ *  左边的图陆续取回来、宽度变了，看着的不动。 */
+function Shots(props: { of: object; images: ImageRef[]; onZoom: (at: number) => void }) {
+  const { images } = props;
+  const strip = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState({ left: false, right: false });
+  /** 哪一边还有图。最右是 0，往左是负的 */
+  const check = () => {
+    const el = strip.current;
+    if (!el) return;
+    const [left, right] = [el.scrollWidth - el.clientWidth + el.scrollLeft > 1, el.scrollLeft < -1];
+    setMore((now) => (now.left === left && now.right === right ? now : { left, right }));
+  };
+  useEffect(() => {
+    const watch = new ResizeObserver(check);
+    watch.observe(strip.current!);
+    return () => watch.disconnect();
+  }, []);
+  useEffect(check, [images.length]);
+  const slide = (side: 1 | -1) => strip.current?.scrollBy({ left: side * strip.current.clientWidth * 0.8, behavior: "smooth" });
+  return (
+    <div class="shots">
+      <div class="strip" ref={strip} onScroll={check} onLoadCapture={check}>
+        {images.map((image, at) => <Picture key={image.id} lazy of={props.of} image={image} onZoom={() => props.onZoom(at)} />).reverse()}
+      </div>
+      {more.left && (
+        <button class="back" title={t("更早的图")} onClick={() => slide(-1)}>
+          <Icon name="left" />
+        </button>
+      )}
+      {more.right && (
+        <button class="fore" title={t("更新的图")} onClick={() => slide(1)}>
+          <Icon name="right" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 话里附的一张图：取来以后显示缩略图，点开看大图。`lazy`：在能滑的一行里，滑到附近才取。 */
+function Picture(props: { of: object; image: ImageRef; lazy?: boolean; onZoom: () => void }) {
+  const blank = useRef<HTMLSpanElement>(null);
+  const [near, setNear] = useState(!props.lazy);
+  useEffect(() => {
+    const el = blank.current;
+    if (near || !el) return;
+    const watch = new IntersectionObserver((seen) => seen.some((one) => one.isIntersecting) && setNear(true), {
+      root: el.closest(".strip"),
+      rootMargin: `0px ${NEAR}px`,
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [near]);
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState("");
@@ -308,7 +362,7 @@ function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
   );
   useEffect(() => {
     // 重连以后：没读到的再读，读到了的不动
-    if (made.current) return;
+    if (made.current || !near) return;
     let gone = false;
     setFailed(false);
     void fetchImage(props.of, props.image.id)
@@ -321,9 +375,13 @@ function Picture(props: { of: object; image: ImageRef; onZoom: () => void }) {
     return () => {
       gone = true;
     };
-  }, [which, generation.value]);
+  }, [which, near, generation.value]);
   if (!url || failed) {
-    return <span class="pic ld">{failed ? t("图片无法显示") : <i class="spin" />}</span>;
+    return (
+      <span class="pic ld" ref={blank}>
+        {failed ? t("图片无法显示") : near && <i class="spin" />}
+      </span>
+    );
   }
   return (
     <button class="pic" title={size} onClick={props.onZoom}>
@@ -384,17 +442,12 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       );
     }
     case "shots":
-      return (
-        <div class={`pics shots ${row.images.length === 1 ? "one" : ""}`}>
-          {row.hidden > 0 && (
-            <button class="pic more" onClick={() => actions.zoom(row.images, row.hidden - 1)}>
-              +{row.hidden}
-            </button>
-          )}
-          {row.images.slice(row.hidden).map((image, at) => (
-            <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, row.hidden + at)} />
-          ))}
+      return row.images.length === 1 ? (
+        <div class="pics one">
+          <Picture of={actions.of} image={row.images[0]} onZoom={() => actions.zoom(row.images, 0)} />
         </div>
+      ) : (
+        <Shots of={actions.of} images={row.images} onZoom={(at) => actions.zoom(row.images, at)} />
       );
     case "answer":
       return <Markdown text={row.md} item={row.key} />;

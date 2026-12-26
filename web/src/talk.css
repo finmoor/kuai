@@ -17,11 +17,20 @@
 .pic img { display: block; max-width: min(360px, 100%); max-height: 190px; object-fit: contain; }
 .pic.ld { width: 140px; height: 90px; display: grid; place-items: center; background: none; cursor: default; font-size: var(--s); color: var(--mute); }
 .pic.ld:hover { border-color: var(--line); }
-/* 折起来的过程下面的一行图 */
-.pics.shots { justify-content: flex-start; }
-.pics.shots .pic img { max-width: 240px; max-height: 130px; }
-.pics.shots.one .pic img { max-width: min(480px, 100%); max-height: 260px; }
-.pic.more { width: 64px; height: 130px; display: grid; place-items: center; background: none; color: var(--mute); font-size: calc(13px * var(--k)); }
+/* 折起来的过程下面的图：一张的摆大，几张的排成一行左右滑；两头的箭头悬停才出现 */
+.pics.one { justify-content: flex-start; }
+.pics.one .pic img { max-width: min(480px, 100%); max-height: 260px; }
+.shots { position: relative; }
+.strip { display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; border-radius: 8px; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; }
+.strip > :first-child { margin-right: auto; }
+.strip .pic img { max-width: 240px; max-height: 130px; }
+.strip .pic.ld { width: 96px; height: 130px; padding: 0 8px; text-align: center; }
+.shots > button { position: absolute; top: calc(50% - 14px); width: 28px; height: 28px; display: grid; place-items: center; border-radius: 50%; background: var(--pop); box-shadow: inset 0 0 0 1px var(--line), 0 2px 8px var(--sh); color: var(--mute); opacity: 0; }
+.shots > button:hover { color: var(--fg); }
+.shots:hover > button, .shots > button:focus-visible { opacity: 1; }
+.shots > button svg { width: 16px; height: 16px; }
+.shots > .back { left: 8px; } .shots > .fore { right: 8px; }
+@media (hover: none) { .shots > button { display: none; } }
 /* 大图 */
 .zoom { position: fixed; inset: 0; z-index: 25; background: rgba(0, 0, 0, .72); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
 .zoom img { max-width: 100%; max-height: 100%; }

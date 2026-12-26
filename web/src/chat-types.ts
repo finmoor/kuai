@@ -79,7 +79,7 @@ export type ChatRow =
   | { kind: "fold"; key: string; label: string; failed: boolean; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
-  | { kind: "shots"; key: string; images: ImageRef[]; hidden: number }
+  | { kind: "shots"; key: string; images: ImageRef[] }
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
   | { kind: "copy"; key: string; text: string; item: string }
