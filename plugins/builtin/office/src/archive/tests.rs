@@ -115,9 +115,11 @@ fn zipped(files: &[One], comment: &str) -> Vec<u8> {
         let method = if file.stored { 0 } else { 8 };
         // 2020-05-06 07:08:10
         let time = [(7 << 11) | (8 << 5) | 5, (40 << 9) | (5 << 5) | 6];
+        let mut sum = Crc::new();
+        sum.update(file.data);
         let shared = [
             u16s(&[file.flags.into(), method, time[0], time[1]]),
-            u32s(&[0, body.len(), file.data.len()]),
+            u32s(&[sum.sum() as usize, body.len(), file.data.len()]),
             u16s(&[file.name.len()]),
         ]
         .concat();
@@ -462,6 +464,38 @@ fn 链接套链接_一层翻一倍的也马上停下() {
     assert!(since.elapsed().as_secs() < 1);
 }
 
+/// 名字太长、太深的不列；一点点大的包里写出很多很多的，报放不下，不把内存吃光。
+#[test]
+fn 名字太长太深的不列_展开来太多的不读() {
+    let named = |name: &str, data: &str| [item("L", b'L', "", name.as_bytes()), file("x", data)];
+    let deep = |steps: usize| format!("{}f", "d/".repeat(steps));
+    let items = [
+        named(&"n".repeat(4097), "long"),
+        named(&deep(256), "deep"),
+        named("ok/a.txt", "a"),
+        named(&deep(255), "fits"),
+    ];
+    let got = reading(&tarred(&items.concat())).unwrap();
+    assert_eq!(got.names("/"), ["d", "ok"]);
+    assert_eq!(got.text(&deep(255)), "fits");
+    let zip = zipped(&[one(&"z/".repeat(3000), ""), one("b", "b")], "");
+    assert_eq!(reading(&zip).unwrap().names("/"), ["b"]);
+
+    // 一条附加的管着后面每一项：每项一块，展开来各有几万段
+    let spans = pax("GNU.sparse.map", &vec!["0"; 100_000].join(","));
+    let shared = item("g", b'g', "", spans.as_bytes());
+    let sized = pax("GNU.sparse.size", "0");
+    let many = |count: usize| {
+        let mut all = vec![shared.clone(), item("g", b'g', "", sized.as_bytes())];
+        all.extend((0..count).map(|at| file(&format!("f{at}"), "")));
+        gzip(&tarred(&all))
+    };
+    assert_eq!(reading(&many(3)).unwrap().names("/"), ["f0", "f1", "f2"]);
+    let bomb = many(100);
+    assert!(bomb.len() < 10_000, "{}", bomb.len());
+    assert_eq!(code(reading(&bomb)), RpcError::TOO_BIG);
+}
+
 #[test]
 fn tar_不是_tar_的_截断的报坏了() {
     assert_eq!(code(reading(&[b'x'; 600])), RpcError::BROKEN);
@@ -596,6 +630,22 @@ fn 经插件打开_自解压的_zip_末尾是_zip_的_tar_各认各的_大包报
     };
     one.call("files.get", get("run.sh", "/in.txt", 9, "k0"));
     assert_eq!(std::fs::read_to_string(&out.0).unwrap(), "里面的");
+
+    // 没压的里坏了一个字节：解的时候看不出来，照写着的校验认。只取开头的对不了
+    let whole = One {
+        stored: true,
+        ..self::one("in.txt", "里面的")
+    };
+    let mut bad = zipped(&[whole], "");
+    let at = (bad.windows(9)).position(|part| part == "里面的".as_bytes());
+    bad[at.unwrap()] ^= 1;
+    let source = Temp::new(&bad);
+    let ask = json!({ "key": "bad", "files": "archive", "source": source.0 });
+    one.call("files.open", ask);
+    let id = one.send("files.get", get("bad", "/in.txt", 9, ""));
+    let failed = one.next(|message| message["id"] == id);
+    assert_eq!(failed["error"]["code"], RpcError::BROKEN, "{failed}");
+    one.call("files.get", get("bad", "/in.txt", 3, ""));
 
     let id = one.send("files.get", get("big.tgz", "/small", 3, "k1"));
     let progress =

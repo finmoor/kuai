@@ -26,6 +26,8 @@ const WIDE: u64 = 0xffff_ffff;
 pub struct Packed {
     method: u16,
     locked: bool,
+    /// 解开以后的校验
+    pub crc: u32,
     /// 压着的有多长
     size: u64,
     /// 从第几个字节起，头也算
@@ -202,6 +204,7 @@ pub fn index(source: &Path) -> Reply<Tree> {
         let body = Packed {
             method: le(&head[10..12]) as u16,
             locked: head[8] & 1 != 0,
+            crc: le(&head[16..20]) as u32,
             size: packed,
             offset: offset.checked_add(shift).ok_or_else(broken)?,
         };
@@ -232,7 +235,7 @@ pub fn index(source: &Path) -> Reply<Tree> {
                 body: Body::Zip(body),
             },
         };
-        tree.put(&name, mtime, unix & 0o7777, kind);
+        tree.put(&name, mtime, unix & 0o7777, kind)?;
     }
 }
 

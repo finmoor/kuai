@@ -108,7 +108,7 @@ fn 很长的一行_很长的一串换行_很多反引号_都不拖住() {
                 json!([stream("` ".repeat(300_000)), stream("\r".repeat(1 << 20))])
             ),
             markdown("![".repeat(20_000)),
-            markdown("![](data:".repeat(20_000)),
+            markdown("![](data:".repeat(300_000)),
             markdown("<img src ".repeat(20_000) + ">"),
             markdown("<".repeat(1 << 20) + ">"),
             code(
@@ -244,6 +244,29 @@ fn 放不下_长的几段截短_后面的照给_代码块补上围栏_不截断�
     assert!(many.text.len() > 95_000);
     // 正好放得下的不截
     assert!(!page(cells, 301_000).cut);
+}
+
+/// Jupyter 里一格一格分开画，忘了收尾的看不出来：转出来接在一起，不收住后面全乱。
+#[test]
+fn 代码块没收尾的补上_不连累后面的格子() {
+    let after = |text: &str| page(json!([markdown(text), markdown("后面")]), ALL).text;
+    let kept = |text: &str| assert_eq!(after(text), format!("{text}\n\n后面"));
+    let added = |text: &str, end: &str| {
+        assert_eq!(after(text), format!("{text}\n{end}\n\n后面"));
+    };
+    added("```bash\nls", "```");
+    // 写着语言的不是收尾；短的也收不住
+    added("````\n```\n```js\n", "````");
+    // 写在列表里的照它缩进：顶格的收不住它，反倒另开一段
+    added("1. 先\n   ~~~\n   ls", "   ~~~");
+    kept("```bash\nls\n```  ");
+    // 一行里的、缩进四格的不是围栏
+    kept("```a```");
+    kept("    ```");
+    // 输出里写的 Markdown 一样
+    let output = json!([shown(json!({ "text/markdown": "```\nx" }))]);
+    let text = page(json!([code("", output), markdown("后面")]), ALL).text;
+    assert_eq!(text, "```\nx\n```\n\n后面");
 }
 
 #[test]
