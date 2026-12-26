@@ -4,6 +4,7 @@
 //! `repo.staged`），导出补丁（`repo.patch.export`），配置（`repo.config.get`）。跑 git、解析，回结构化的结果；补丁、文件内容这类
 //! 原样字节放载荷。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -138,11 +139,29 @@ fn ends(root: &Path, from: &End, to: &End, merge_base: bool) -> Result<Ends> {
     Ok(Ends::Args(args))
 }
 
+/// 截下来的补丁多读这么几个字节：够认出下一个文件的头（最长的是 `diff --combined `），前一个完整的才不会
+/// 当成没给全。
+const BEYOND: u64 = 16;
+
 /// 跑 diff：`--no-index` 有差异时以 1 退出，也算成功。
 fn run_diff(root: &Path, args: Vec<String>, no_index: bool) -> Result<Vec<u8>> {
-    let (running, _killer) = exec::spawn_env(root, &args, None, None, &[])?;
-    let (out, finished) = running.collect()?;
+    run_diff_to(root, args, no_index, u64::MAX)
+}
+
+/// 同 [`run_diff`]，读到比 `max` 多 [`BEYOND`] 就结束 git：几百 MB 的补丁不整份收进内存。
+fn run_diff_to(root: &Path, args: Vec<String>, no_index: bool, max: u64) -> Result<Vec<u8>> {
+    let (running, killer) = exec::spawn_env(root, &args, None, None, &[])?;
+    let most = usize::try_from(max.saturating_add(BEYOND)).unwrap_or(usize::MAX);
+    let mut out = Vec::new();
+    let finished = running.finish(|chunk| {
+        let room = most - out.len();
+        out.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if out.len() == most && room > 0 {
+            killer.kill();
+        }
+    })?;
     match finished.code {
+        _ if out.len() == most => Ok(out),
         Some(0) => Ok(out),
         Some(1) if no_index => Ok(out),
         _ => {
@@ -198,29 +217,54 @@ pub fn diff(root: &Path, ask: &DiffAsk) -> Result<(DiffResult, Vec<u8>)> {
     if ask.ignore_ws {
         head.push("-w");
     }
+    let max = ask.max_bytes.unwrap_or(MAX_DIFF);
     let mut patch = match ask.disk {
         true => disk_patch(root, ask, &head)?,
         false => {
             let (args, no_index) = diff_args(root, ask, &head)?;
-            run_diff(root, args, no_index)?
+            run_diff_to(root, args, no_index, max)?
         }
     };
     let mut files = diff::index(&patch);
-    let rev = r::digest([patch.as_slice()]);
-    let max = ask.max_bytes.unwrap_or(MAX_DIFF);
+    let mut rev = r::digest([patch.as_slice()]);
     let truncated = patch.len() as u64 > max;
     if truncated {
         // 整个文件放得下的给，放不下的只列出来
-        let cut = (files.iter())
-            .map(|file| file.start + file.len)
-            .take_while(|&end| end <= max)
-            .last()
-            .unwrap_or(0);
-        for file in files.iter_mut().filter(|file| file.start + file.len > cut) {
-            file.omitted = true;
-            file.start = 0;
-            file.len = 0;
-            file.hunks.clear();
+        let kept = (files.iter())
+            .take_while(|file| file.start + file.len <= max)
+            .count();
+        let cut = (files[..kept].last()).map_or(0, |file| file.start + file.len);
+        if ask.disk {
+            for file in &mut files[kept..] {
+                file.omitted = true;
+                file.start = 0;
+                file.len = 0;
+                file.hunks.clear();
+            }
+        } else {
+            // 补丁没有读完：剩下的另问一遍（先后和补丁里的一样）
+            let list = changed(root, ask)?;
+            rev = r::digest([patch.as_slice(), list.as_slice()]);
+            // 类型变了的在补丁里是两个同名的文件：后一个没给全的也算没给
+            let half: HashSet<String> = (files.split_off(kept).into_iter())
+                .map(|file| file.path)
+                .collect();
+            let given: HashSet<String> = (files.iter().map(|file| file.path.clone()))
+                .filter(|path| !half.contains(path))
+                .collect();
+            let rest = (compare::parse_files(&list).into_iter())
+                .filter(|file| !given.contains(&file.path))
+                .map(|file| diff::File {
+                    path: file.path,
+                    old_path: file.orig_path,
+                    status: diff::Status::from_letter(file.status),
+                    binary: file.lines.is_none(),
+                    added: file.lines.map_or(0, |(added, _)| added),
+                    removed: file.lines.map_or(0, |(_, removed)| removed),
+                    omitted: true,
+                    ..Default::default()
+                });
+            files.extend(rest);
         }
         patch.truncate(cut as usize);
     }
@@ -298,6 +342,19 @@ pub fn diff_files(root: &Path, ask: &DiffAsk) -> Result<Vec<ChangedFile>> {
             })
             .collect();
     }
+    Ok((compare::parse_files(&changed(root, ask)?).into_iter())
+        .map(|file| ChangedFile {
+            path: file.path,
+            old_path: file.orig_path,
+            status: diff::Status::from_letter(file.status),
+            added: file.lines.map(|(added, _)| added),
+            removed: file.lines.map(|(_, removed)| removed),
+        })
+        .collect())
+}
+
+/// 改了哪些文件、各增删几行，git 的原样输出（[`compare::parse_files`] 读）。
+fn changed(root: &Path, ask: &DiffAsk) -> Result<Vec<u8>> {
     let head = [
         "--no-ext-diff",
         "--no-textconv",
@@ -308,16 +365,7 @@ pub fn diff_files(root: &Path, ask: &DiffAsk) -> Result<Vec<ChangedFile>> {
         "-M",
     ];
     let (args, no_index) = diff_args(root, ask, &head)?;
-    let out = run_diff(root, args, no_index)?;
-    Ok((compare::parse_files(&out).into_iter())
-        .map(|file| ChangedFile {
-            path: file.path,
-            old_path: file.orig_path,
-            status: diff::Status::from_letter(file.status),
-            added: file.lines.map(|(added, _)| added),
-            removed: file.lines.map(|(_, removed)| removed),
-        })
-        .collect())
+    run_diff(root, args, no_index)
 }
 
 /// `repo.commit.get`：几个提交的详情。
