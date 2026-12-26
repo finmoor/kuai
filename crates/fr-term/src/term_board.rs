@@ -1362,12 +1362,8 @@ impl TermBoard {
             task,
             talk: listed.info.talking().cloned(),
             chat_first: (listed.info.start.as_ref()).is_some_and(|start| start.chat),
-            // 连着的对话在等，终端里的程序的钩子报着等确认
-            asking: listed
-                .info
-                .talking()
-                .is_some_and(|brief| brief.status == fr_core::agent::Status::Waiting)
-                || listed.info.hook == Some(fr_core::protocol::HookState::Asking),
+            asking: fr_core::session_state::reported(listed.info.talking(), listed.info.hook)
+                == Some(fr_core::protocol::HookState::Asking),
             reply: listed.info.reply.clone(),
             hook: listed.info.hook,
             told: listed.info.told.clone(),

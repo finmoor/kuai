@@ -15,8 +15,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +43,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +58,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +75,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboard
@@ -107,6 +114,7 @@ import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.relJoin
 import io.github.finmoor.kuai.core.rootLabel
 import io.github.finmoor.kuai.core.svgImage
+import io.github.finmoor.kuai.front.ImageRef
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -306,54 +314,87 @@ private fun PictureBody(picture: Content.Picture, bars: Boolean, header: @Compos
     LightStatusIcons()
     CompositionLocalProvider(LocalPalette provides DarkPalette) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            ImageBody(picture.bitmap, onTap)
+            ImageBody(picture.bitmap, {}, onTap)
             if (bars) {
                 Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) { header() }
-                Text(
-                    "${picture.width} × ${picture.height} · ${sizeText(picture.size)}",
-                    color = Color(0xFFC9CED6),
-                    fontSize = 13.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.6f))
-                        .navigationBarsPadding()
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                )
+                PictureNote(picture.note(), Modifier.align(Alignment.BottomStart))
             }
         }
     }
 }
 
-/** 看对话里的一张图。 */
+private fun Content.Picture.note() = "$width × $height · ${sizeText(size)}"
+
+/** 看图时最下面一条：尺寸、大小。 */
+@Composable
+private fun PictureNote(text: String, modifier: Modifier) {
+    Text(
+        text,
+        color = Color(0xFFC9CED6),
+        fontSize = 13.sp,
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color.Black.copy(alpha = 0.6f))
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+    )
+}
+
+/** 看对话里的图：左右滑动换一张，放大了的先复原再换。 */
 @Composable
 internal fun ShotScreen(nav: FileNav, page: FilePage.Shot) {
     BackHandler { nav.pop() }
-    var round by remember(page) { mutableIntStateOf(0) }
     var bars by remember(page) { mutableStateOf(true) }
-    var content by remember(page) { mutableStateOf<Content>(Content.Busy) }
+    var zoomed by remember(page) { mutableStateOf(false) }
+    val sizes = remember(page) { mutableStateMapOf<Int, String>() }
+    val pager = rememberPagerState(page.start) { page.images.size }
+    val at = pager.currentPage
+    LightStatusIcons()
+    CompositionLocalProvider(LocalPalette provides DarkPalette) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(
+                pager,
+                Modifier.fillMaxSize(),
+                beyondViewportPageCount = 1,
+                pageSpacing = 12.dp,
+                userScrollEnabled = !zoomed,
+            ) { nth ->
+                ShotBody(page.shots, page.images[nth], { sizes[nth] = it }, { if (nth == pager.currentPage) zoomed = it }) { bars = !bars }
+            }
+            if (bars) {
+                Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) {
+                    val name = page.images[at].name.ifEmpty { stringResource(R.string.image) }
+                    TitleBar(name, if (page.images.size > 1) "${at + 1} / ${page.images.size}" else nav.hostName, { nav.pop() }) {}
+                }
+                PictureNote(sizes[at].orEmpty(), Modifier.align(Alignment.BottomStart))
+            }
+        }
+    }
+}
+
+/** 其中一张：没取到以前先放大缩略图。 */
+@Composable
+private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
+    var round by remember { mutableIntStateOf(0) }
+    var content by remember { mutableStateOf<Content>(Content.Busy) }
     val unshown = stringResource(R.string.image_failed)
-    LaunchedEffect(page, round) {
+    LaunchedEffect(round, shots.turn) {
+        if (content is Content.Picture) return@LaunchedEffect
         content = Content.Busy
-        content = page.read().fold({ bytes ->
-            when (val image = call { decodeImage(bytes) }.getOrNull()) {
+        content = shots.read(image.id).fold({ bytes ->
+            when (val got = call { decodeImage(bytes) }.getOrNull()) {
                 null -> Content.Failed(unshown)
-                else -> Content.Picture(image.first.asImageBitmap(), image.second, image.third, bytes.size.toULong(), 0u)
+                else -> Content.Picture(got.first.asImageBitmap(), got.second, got.third, bytes.size.toULong(), 0u)
             }
         }, { Content.Failed(it.reason()) })
-    }
-    val header: @Composable () -> Unit = {
-        TitleBar(page.name.ifEmpty { stringResource(R.string.image) }, nav.hostName, { nav.pop() }) {}
+        (content as? Content.Picture)?.let { onSize(it.note()) }
     }
     when (val now = content) {
-        is Content.Picture -> PictureBody(now, bars, header) { bars = !bars }
-        else -> Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            header()
-            if (now is Content.Failed) {
-                Empty(R.drawable.ic_triangle_alert, unshown, now.reason.takeIf { it != unshown }.orEmpty(), action = stringResource(R.string.retry)) { round++ }
-            } else {
-                Waiting(stringResource(R.string.reading))
-            }
+        is Content.Picture -> ImageBody(now.bitmap, onZoom, onTap)
+        is Content.Failed -> Empty(R.drawable.ic_triangle_alert, unshown, now.reason.takeIf { it != unshown }.orEmpty(), action = stringResource(R.string.retry)) { round++ }
+        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            shots.kept(image.id)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
+            Spinner(24.dp)
         }
     }
 }
@@ -772,13 +813,17 @@ internal fun ImageLink(block: MdBlock) {
 
 // ---------------- 图片 ----------------
 
-/** 图片：双指缩放、拖动，双击放大或复原，单击 `onTap`。 */
+/** 图片：双指缩放、拖动，双击放大或复原，单击 `onTap`。没放大时单指的滑动留给外面（换一张）。 */
 @Composable
-private fun ImageBody(bitmap: ImageBitmap, onTap: () -> Unit) {
+private fun ImageBody(bitmap: ImageBitmap, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
     var scale by remember(bitmap) { mutableFloatStateOf(1f) }
     var offset by remember(bitmap) { mutableStateOf(Offset.Zero) }
     var box by remember { mutableStateOf(IntSize.Zero) }
     val tap by rememberUpdatedState(onTap)
+    val zoomed = scale > 1.01f
+    LaunchedEffect(zoomed) { onZoom(zoomed) }
+    // 滑到别的图了又没扔掉的、扔掉的：都不再占着
+    DisposableEffect(Unit) { onDispose { onZoom(false) } }
     fun clamp(o: Offset): Offset {
         val maxX = box.width * (scale - 1) / 2
         val maxY = box.height * (scale - 1) / 2
@@ -805,9 +850,26 @@ private fun ImageBody(bitmap: ImageBitmap, onTap: () -> Unit) {
                 )
             }
             .pointerInput(bitmap) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    scale = (scale * zoom).coerceIn(1f, 8f)
-                    offset = if (scale <= 1f) Offset.Zero else clamp(offset + pan)
+                val slop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var gone = Offset.Zero
+                    var moving = false
+                    do {
+                        val event = awaitPointerEvent()
+                        val fingers = event.changes.count { it.pressed }
+                        if (event.changes.any { it.isConsumed }) break
+                        if (fingers >= 2 || scale > 1.01f) {
+                            val (pan, zoom) = event.calculatePan() to event.calculateZoom()
+                            gone += pan
+                            moving = moving || fingers >= 2 || gone.getDistance() > slop
+                            if (moving) {
+                                scale = (scale * zoom).coerceIn(1f, 8f)
+                                offset = if (scale <= 1f) Offset.Zero else clamp(offset + pan)
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             },
     ) {

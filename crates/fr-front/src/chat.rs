@@ -288,6 +288,12 @@ pub enum ChatRow {
         line: LineView,
         steps: Vec<StepView>,
     },
+    /// 上面那一行过程里的图：摆出最后几张，前 `hidden` 张合成「+N」；点开在 `images` 里换着看
+    Shots {
+        key: String,
+        images: Vec<ImageRef>,
+        hidden: u32,
+    },
     Answer {
         key: String,
         md: String,
@@ -552,6 +558,8 @@ pub enum ChatChange {
 pub struct AskView {
     pub id: String,
     pub kind: AskViewKind,
+    /// 人自己打开的面板：不是程序在等，不用等待的颜色和说法
+    pub own: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -824,7 +832,12 @@ fn live(state: &ChatState) -> bool {
 }
 
 fn working(chat: &agent::State) -> bool {
-    chat.info.status.busy() || !chat.asks.is_empty()
+    chat.info.status.busy()
+}
+
+/// 程序在等人回答的那一件。人自己打开的面板也在 `asks` 里，那时状态不是在等。
+pub fn waited(chat: &agent::State) -> Option<&Ask> {
+    (chat.asks.first()).filter(|_| chat.info.status == Status::Waiting)
 }
 
 fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
@@ -853,12 +866,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             rows.push(ChatRow::User {
                 key: items[head].id.clone(),
                 text: text.clone(),
-                images: (images.iter())
-                    .map(|image| ImageRef {
-                        id: image.id.clone(),
-                        name: image.name.clone(),
-                    })
-                    .collect(),
+                images: images.iter().map(image_ref).collect(),
                 undelivered: items[head].status == agent::ItemStatus::Failed,
             });
         }
@@ -872,22 +880,25 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                     Live::One(at) if ctx.waiting_in(turn.steps[at].items()).is_some() => {}
                     Live::One(at) => {
                         let step = step_view(&ctx, linker, &turn.steps[at]);
-                        rows.push(ChatRow::Step {
-                            key: step_key(items, &turn.steps[at]),
-                            step,
-                        });
+                        let key = step_key(items, &turn.steps[at]);
+                        let shots = shots_row(items, &key, [&turn.steps[at]]);
+                        rows.push(ChatRow::Step { key, step });
+                        rows.extend(shots);
                     }
                     Live::Run(run) => {
                         let line = ctx.run_line(&turn.steps, &run, Some(index) == last);
                         let first = &items[turn.steps[run[0]].first()].id;
+                        let key = format!("{first}~run");
+                        let shots = shots_row(items, &key, run.iter().map(|&at| &turn.steps[at]));
                         rows.push(ChatRow::Run {
-                            key: format!("{first}~run"),
+                            key,
                             line: line.into(),
                             steps: run
                                 .iter()
                                 .map(|&at| step_view(&ctx, linker, &turn.steps[at]))
                                 .collect(),
                         });
+                        rows.extend(shots);
                     }
                 }
             }
@@ -903,8 +914,10 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
         if fold {
             // 同电脑版：只写用时，不写几步
             let label = view::fold_label(turn.end);
+            let key = format!("{key}~fold");
+            let shots = shots_row(items, &key, &turn.steps);
             rows.push(ChatRow::Fold {
-                key: format!("{key}~fold"),
+                key,
                 label,
                 failed: matches!(turn.end, End::Failed(_)),
                 steps: turn
@@ -913,6 +926,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                     .map(|step| step_view(&ctx, linker, step))
                     .collect(),
             });
+            rows.extend(shots);
         }
         for &at in turn.plans.iter() {
             if let Body::Plan { text } = &items[at].body {
@@ -1048,6 +1062,29 @@ fn step_key(items: &[Item], step: &Step) -> String {
 }
 
 /// 过程里的一步：一行和点开看的。
+/// `key` 那一行过程里有图的，跟着摆一行。
+fn shots_row<'a>(
+    items: &[Item],
+    key: &str,
+    steps: impl IntoIterator<Item = &'a Step>,
+) -> Option<ChatRow> {
+    let images: Vec<ImageRef> = (view::step_shots(items, steps).iter())
+        .map(image_ref)
+        .collect();
+    (!images.is_empty()).then(|| ChatRow::Shots {
+        key: format!("{key}~shots"),
+        hidden: images.len().saturating_sub(view::SHOTS) as u32,
+        images,
+    })
+}
+
+fn image_ref(image: &agent::Image) -> ImageRef {
+    ImageRef {
+        id: image.id.clone(),
+        name: image.name.clone(),
+    }
+}
+
 fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
     let items = ctx.items;
     let key = step_key(items, step);
@@ -1170,12 +1207,7 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
 
 /// 命令、工具点开看的：命令（多行的）、参数（`args`，读取、搜索的不给）、输出的最后几行、结果里的图。
 fn tool_detail(item: &Item, args: bool) -> Option<StepDetail> {
-    let images: Vec<ImageRef> = (view::shots(item).iter())
-        .map(|image| ImageRef {
-            id: image.id.clone(),
-            name: image.name.clone(),
-        })
-        .collect();
+    let images: Vec<ImageRef> = view::shots(item).iter().map(image_ref).collect();
     let (command, output, note) = match &item.body {
         Body::Command {
             command,
@@ -1380,7 +1412,10 @@ fn info_of(state: &ChatState) -> ChatInfo {
         asks: match state.archived {
             true => Vec::new(),
             false => (chat.asks.iter())
-                .map(|ask| ask_view(&ctx, info.agent.label(), ask))
+                .map(|ask| AskView {
+                    own: info.status != Status::Waiting,
+                    ..ask_view(&ctx, info.agent.label(), ask)
+                })
                 .collect(),
         },
         older: chat.first > 0,
@@ -1572,7 +1607,7 @@ pub fn activity_of(
     if !working(chat) {
         return None;
     }
-    if let Some(ask) = chat.asks.first() {
+    if let Some(ask) = waited(chat) {
         let (kind, text) = match &ask.kind {
             AskKind::Question { .. } => (ActivityKind::Answer, tr("等待回答").to_string()),
             AskKind::Plan { .. } => (ActivityKind::Plan, tr("等待确认计划").to_string()),
@@ -1771,6 +1806,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
         },
     };
     AskView {
+        own: false,
         id: ask.id.clone(),
         kind,
     }
@@ -2108,6 +2144,77 @@ mod tests {
             (what.as_str(), files.len(), shell),
             ("table: users", 0, false)
         );
+    }
+
+    #[test]
+    fn 过程里的图摆在折起来的那一行下面_多的只摆最后几张() {
+        let read = |id: &str, shots: &[&str]| {
+            let images = (shots.iter())
+                .map(|id| agent::Image {
+                    id: id.to_string(),
+                    mime: "image/png".into(),
+                    name: String::new(),
+                })
+                .collect();
+            item(
+                id,
+                Body::Tool {
+                    class: ToolClass::Read,
+                    name: "Read".into(),
+                    target: "/w/a.png".into(),
+                    detail: String::new(),
+                    input: String::new(),
+                    output: String::new(),
+                    images,
+                    sub: None,
+                },
+            )
+        };
+        let said = |id: &str| {
+            item(
+                id,
+                Body::Assistant {
+                    text: "看看".into(),
+                },
+            )
+        };
+        let shots = |items: Vec<Item>| -> Vec<(String, usize, u32)> {
+            (rows_of(&mut state(items)).into_iter())
+                .filter_map(|row| match row {
+                    ChatRow::Shots {
+                        key,
+                        images,
+                        hidden,
+                    } => Some((key, images.len(), hidden)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let asked = item(
+            "u1",
+            Body::User {
+                text: "看看".into(),
+                images: Vec::new(),
+            },
+        );
+        let ended = item(
+            "k1",
+            Body::Turn {
+                ms: 2500,
+                outcome: TurnEnd::Done,
+            },
+        );
+        let done = vec![
+            asked.clone(),
+            read("r1", &["a", "b", "c"]),
+            said("t1"),
+            read("r2", &["d", "e"]),
+            said("t2"),
+            ended.clone(),
+        ];
+        assert_eq!(shots(done), [("u1~fold~shots".to_string(), 5, 1)]);
+        let none = vec![asked, read("r1", &[]), said("t1"), ended];
+        assert!(shots(none).is_empty());
     }
 
     #[test]

@@ -532,6 +532,12 @@ impl Talk {
         self.core().spoke = Some(Instant::now());
     }
 
+    /// 说过话有一阵了。
+    #[cfg(test)]
+    pub fn hushed(&self) {
+        self.core().spoke = None;
+    }
+
     /// 停在输入框上才能操作（[`on_input`]）；盖着只给人看的一屏（[`View::leave`]）的先关掉。
     fn at_input(&self, session: &Session, plugin: &Arc<Running>, mut view: View) -> Result<View> {
         // 可能有几层（翻看对话时又在找字），一层按一次

@@ -40,6 +40,7 @@ mod runners;
 mod search;
 mod secrets;
 mod seen;
+mod shots;
 mod starts;
 mod tasks;
 mod unwritable;

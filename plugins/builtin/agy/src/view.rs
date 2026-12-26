@@ -368,11 +368,16 @@ fn nav(toggle: &str) -> Option<Nav> {
 fn dialog(top: Option<usize>, rows: &[&str], foot: &Option<Foot>, names: &Names) -> View {
     let heading = (rows.iter()).find(|row| !row.is_empty() && !row.ends_with("(tab to cycle)"));
     let heading = heading.map_or("", |row| row.trim());
+    let below = heading.starts_with("└ ");
     let heading = heading.strip_prefix("└ ").unwrap_or(heading);
     let shown = re!(r"\s{2,}").split(heading).next().unwrap_or_default();
     let shown: String = shown.chars().take(80).collect();
     let mut panels = panels(&shown, rows, names).into_iter();
     let panel = panels.next();
+    // 人用命令、按键打开的：`/usage`（挂在输入框下面）、`/model`、`/effort`、`/config`、`/resume`、`/rewind`
+    let opened = below
+        || panel.is_some()
+        || re!(r"^(Settings|Conversations|Set Effort|Rewind Conversation\b.*)$").is_match(&shown);
     // 窗口矮了，看得见的头一行不是标题
     let title = match &panel {
         Some(panel) if panel.id == "model" => "Switch Model".to_string(),
@@ -387,6 +392,7 @@ fn dialog(top: Option<usize>, rows: &[&str], foot: &Option<Foot>, names: &Names)
             mark: mark(["dialog", &title]),
             kind: "dialog".into(),
             title,
+            opened,
             complete: true,
             choices: vec![cancel()],
             ..AskView::default()

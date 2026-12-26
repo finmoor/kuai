@@ -105,10 +105,10 @@ pub(crate) fn next(
 
 /// 屏幕变了以后的状态：`shown` 是这家干活时的字（[`Hooked::busy`]，压缩对话时的不算）在不在。闲着时
 /// 冒出来是它自己接着干了：Claude Code 被后台任务做完叫醒时只在干完报做完，不报开始。不改的话一直当它
-/// 在上次做完时闲下，定时任务干到一半被当成闲置结束（12-16）。
+/// 在上次做完时闲下，定时任务干到一半被当成闲置结束（12-16）。等确认时确认框盖着这些字，又冒出来是答过了：
+/// 在官方 app 里答的，终端里没有人按键（12-26）。
 pub(crate) fn screen(prev: Hooked, shown: bool) -> Hooked {
-    let woke =
-        shown && !prev.busy_shown && matches!(prev.state, HookState::Done | HookState::Ready);
+    let woke = shown && !prev.busy_shown && !matches!(prev.state, HookState::Working);
     Hooked {
         state: if woke { HookState::Working } else { prev.state },
         busy_shown: shown,

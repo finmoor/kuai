@@ -139,6 +139,19 @@ pub fn shots(item: &Item) -> &[crate::agent::Image] {
     }
 }
 
+/// 折成一行的过程下面摆几张图：最新的几张，更早的合成「+N」。
+pub const SHOTS: usize = 4;
+
+/// 这几步的结果里的图，照先后。
+pub fn step_shots<'a>(
+    items: &[Item],
+    steps: impl IntoIterator<Item = &'a Step>,
+) -> Vec<crate::agent::Image> {
+    (steps.into_iter().flat_map(Step::items))
+        .flat_map(|&at| shots(&items[at]).iter().cloned())
+        .collect()
+}
+
 fn is_edit(item: &Item) -> bool {
     matches!(item.body, Body::Edit { .. })
 }

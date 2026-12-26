@@ -1661,14 +1661,18 @@ fn 叫停以后终端里的程序也结束_运行时的文件删掉() {
     assert!(ok, "{text}");
     client.wait_closed();
     wait_until("shell 退出", || !process_exists(&shell_pid));
-    // 只留下锁文件和日志
+    // 只留下锁文件和日志；放终端说明的目录空着留下
+    let cards = home.run_dir().join("pty");
+    wait_until("终端的说明删掉", || {
+        std::fs::read_dir(&cards).is_ok_and(|mut dir| dir.next().is_none())
+    });
     let mut left: Vec<String> = std::fs::read_dir(home.run_dir())
         .unwrap()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     left.sort();
-    assert_eq!(left, ["kuaid.lock", "kuaid.log"]);
+    assert_eq!(left, ["kuaid.lock", "kuaid.log", "pty"]);
     // 再连：拉起一个新的
     let mut again = home.connect(&exe);
     assert!(again.hello().daemon);

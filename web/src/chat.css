@@ -87,9 +87,21 @@ select.field { appearance: auto; color: var(--fg); }
 .pic img { display: block; max-width: 360px; max-height: 190px; object-fit: contain; }
 .pic.ld { width: 140px; height: 90px; display: grid; place-items: center; background: none; cursor: default; font-size: calc(12px * var(--k)); color: var(--mute); }
 .pic.ld:hover { border-color: var(--line); }
+/* 折起来的过程下面的一行图 */
+.pics.shots { justify-content: flex-start; margin: 6px 0 12px; }
+.pics.shots .pic img { max-width: 240px; max-height: 130px; }
+.pics.shots.one .pic img { max-width: min(480px, 100%); max-height: 260px; }
+.pic.more { width: 64px; height: 132px; display: grid; place-items: center; background: none; color: var(--mute); font-size: calc(13px * var(--k)); }
 /* 大图：黑色 .72 的蒙层，四周留 24 */
 .zoom { position: fixed; inset: 0; z-index: 25; background: rgba(0,0,0,.72); display: grid; place-items: center; padding: 24px; cursor: zoom-out; }
 .zoom img { max-width: 100%; max-height: 100%; }
+.zoom-go { position: absolute; top: 50%; margin-top: -20px; width: 40px; height: 40px; display: grid; place-items: center; border-radius: 50%; background: rgba(0,0,0,.5); color: #fff; }
+.zoom-go:hover { background: rgba(0,0,0,.8); }
+.zoom-go.prev { left: 16px; }
+.zoom-go.next { right: 16px; }
+.zoom-at { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); padding: 3px 10px; border-radius: 999px; background: rgba(0,0,0,.5); color: #fff; font-size: 12.5px; }
+.zoom-no { color: #fff; font-size: 14px; }
+.zoom > .spin { color: #fff; }
 
 /* 结束了的一轮（同电脑版 render_fold）：「用时 …」后面箭头，下面一条线 */
 button.fold { width: 100%; display: flex; align-items: center; gap: 4px; margin: 0 0 12px; padding: 0 0 12px; border-bottom: 1px solid var(--line); font-size: calc(14px * var(--k)); color: var(--mute); text-align: left; }

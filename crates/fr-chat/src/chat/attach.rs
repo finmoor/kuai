@@ -281,6 +281,93 @@ pub fn zoom(
     source: ImageSource,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    cover(id, whole(source), close).into_any_element()
+}
+
+/// 看几张里的一张（`at`、一共几张）：两边的箭头换，下面写第几张。`turn`：换到后一张（true）、前一张。
+pub fn gallery(
+    id: &'static str,
+    body: AnyElement,
+    (at, count): (usize, usize),
+    turn: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let arrow = |forward: bool| {
+        let turn = turn.clone();
+        let (id, icon) = match forward {
+            true => ("zoom-next", IconName::ChevronRight),
+            false => ("zoom-prev", IconName::ChevronLeft),
+        };
+        let button = div()
+            .id(id)
+            .test_support()
+            .size(px(40.))
+            .rounded_full()
+            .bg(black().opacity(0.5))
+            .hover(|s| s.bg(black().opacity(0.8)))
+            .text_color(white())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(icon).size(px(20.)))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                turn(forward, window, cx)
+            });
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .map(|el| match forward {
+                true => el.right(px(16.)),
+                false => el.left(px(16.)),
+            })
+            .flex()
+            .items_center()
+            .child(button)
+    };
+    let many = count > 1;
+    cover(id, body, close)
+        .when(many && at > 0, |el| el.child(arrow(false)))
+        .when(many && at + 1 < count, |el| el.child(arrow(true)))
+        .when(many, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom(px(16.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .py(px(3.))
+                            .rounded_full()
+                            .bg(black().opacity(0.5))
+                            .text_size(px(12.5))
+                            .text_color(white())
+                            .child(format!("{} / {count}", at + 1)),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+/// 整张图：放不下的缩小。
+pub fn whole(source: ImageSource) -> AnyElement {
+    img(source)
+        .max_w_full()
+        .max_h_full()
+        .object_fit(ObjectFit::ScaleDown)
+        .into_any_element()
+}
+
+fn cover(
+    id: &'static str,
+    body: AnyElement,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -298,13 +385,7 @@ pub fn zoom(
                 close(window, cx);
             }
         })
-        .child(
-            img(source)
-                .max_w_full()
-                .max_h_full()
-                .object_fit(ObjectFit::ScaleDown),
-        )
-        .into_any_element()
+        .child(body)
 }
 
 #[cfg(test)]

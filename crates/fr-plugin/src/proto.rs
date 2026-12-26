@@ -2058,6 +2058,9 @@ pub struct AskView {
     /// 找不到的照屏幕上写的给，kuaid 不去读
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub file: String,
+    /// 只有人自己用命令、按键才打得开的（`/usage`、`/model`）：不算在等人，不提醒
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
     /// 要做的事和每个选项会放开的范围都读全了
     #[serde(default)]
     pub complete: bool,
