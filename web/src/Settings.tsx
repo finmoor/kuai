@@ -15,7 +15,7 @@ import { canNotify, notifying, setNotifying } from "./notify";
 import { KeysPage } from "./KeysPage";
 import { PhonesSection } from "./ManagePhones";
 import { Aside, Btn, Card, Choice, Free, Line, PrefPage, Section, Stepper } from "./prefs";
-import { can, go, handshake, narrow, route } from "./state";
+import { can, generation, go, handshake, narrow, route } from "./state";
 import { CURSORS, LINE_HEIGHTS, SCROLLBACKS, SIZE, TERM_DEFAULTS, setTermPrefs, termPrefs, type TermCursor, type TermPrefs } from "./termPrefs";
 import { CHAT_SIZES, fontChoices, isLight, look, setLook, setTheme, theme, UI_SIZE, UI_SIZES, type Theme } from "./theme";
 import { clock, fail, Switch } from "./ui";
@@ -87,6 +87,8 @@ function fontItem(first: string, value: string, pick: (name: string) => void): I
 const px = (size: number): [number, string] => [size, `${size} px`];
 
 function pages(me: Me): Page[] {
+  // 连上了才知道主机能不能添加手机、是哪一版
+  void generation.value;
   const shook = handshake();
   const term = termPrefs.value;
   const now = look.value;
