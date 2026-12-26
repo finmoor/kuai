@@ -1,27 +1,13 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.union
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,7 +18,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.FieldFrom
@@ -100,41 +85,39 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
         return
     }
     BackHandler(onBack = onBack)
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(stringResource(R.string.notify), onBack)
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            Column(Modifier.wide()) {
-                Lead(stringResource(R.string.notify_sub))
-                val note = when {
-                    list == null && error == null -> R.string.reading
-                    list?.isEmpty() == true -> R.string.notify_none
-                    else -> null
-                }
-                note?.let { Lead(stringResource(it)) }
-                ErrorLine(error)
-                list?.forEach { line ->
-                    val note = if (sent == line.id) stringResource(R.string.notify_sent) else line.note
-                    RowItem(
-                        line.name,
-                        sub = listOf(line.channel, line.kinds, note).filter { it.isNotEmpty() }.joinToString("\n"),
-                        subLines = 6,
-                        onLong = { menu = line.id },
-                        onClick = { menu = line.id },
-                    ) {
-                        Tail(line.state, when (line.tone) {
+    Page(head = { TopBar(stringResource(R.string.notify), onBack) }) { pad ->
+        Rolling(pad) {
+            Lead(stringResource(R.string.notify_sub))
+            ErrorLine(error)
+            val rows = list
+            if (rows == null) {
+                if (error == null) Waiting(stringResource(R.string.reading))
+                return@Rolling
+            }
+            if (rows.isEmpty()) Lead(stringResource(R.string.notify_none))
+            rows.forEach { line ->
+                val note = if (sent == line.id) stringResource(R.string.notify_sent) else line.note
+                RowItem(
+                    line.name,
+                    sub = listOf(line.channel, line.kinds, note).filter { it.isNotEmpty() }.joinToString("\n"),
+                    subLines = 6,
+                    off = line.usable && !line.enabled,
+                    onLong = { menu = line.id },
+                    onClick = { menu = line.id },
+                ) {
+                    // 启用着的不写
+                    Tail(
+                        line.state.takeUnless { line.tone == "ok" }.orEmpty(),
+                        when (line.tone) {
                             "warn" -> p.wait
                             "bad" -> p.bad
                             else -> p.mute
-                        })
-                        Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
-                    }
+                        },
+                    )
                 }
-                if (list != null) {
-                    Spacer(Modifier.height(18.dp))
-                    RowItem(stringResource(R.string.notify_add), icon = R.drawable.ic_plus, enabled = !busy, onClick = { edit("") }) { if (busy) Sticks(20.dp) }
-                }
-                Spacer(Modifier.navigationBarsPadding().height(24.dp))
             }
+            Spacer(Modifier.height(18.dp))
+            RowItem(stringResource(R.string.notify_add), icon = R.drawable.ic_plus, enabled = !busy, onClick = { edit("") }) { if (busy) Sticks(20.dp) }
         }
     }
     list?.firstOrNull { it.id == menu }?.let { line ->
@@ -172,7 +155,6 @@ fun NotifyScreen(core: Core, host: String, onBack: () -> Unit) {
 @Composable
 private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () -> Unit, onSaved: (List<NotifyLine>) -> Unit) {
     BackHandler(onBack = onBack)
-    val p = kuai
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf(draft.name) }
     var channel by remember { mutableStateOf(draft.channel) }
@@ -210,17 +192,20 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
             testing = false
         }
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(p.bg)
-            .statusBarsPadding()
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
-    ) {
-        TopBar(stringResource(if (draft.id.isEmpty()) R.string.notify_add_title else R.string.notify_edit_title), onBack, close = true)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide().padding(horizontal = EDGE)) {
-            Spacer(Modifier.height(10.dp))
-            FieldName(stringResource(R.string.notify_type))
+    Page(
+        head = { TopBar(stringResource(if (draft.id.isEmpty()) R.string.notify_add_title else R.string.notify_edit_title), onBack, close = true) },
+        foot = {
+            // 结果写在按钮上面：表单比屏幕长，写在里面看不到
+            FootColumn(if (sent && error == null) stringResource(R.string.notify_sent) else "", error) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Btn(stringResource(R.string.notify_send_test), Modifier.weight(1f), Kind.SOFT, wide = true, busy = testing, onClick = ::test)
+                    Btn(stringResource(if (draft.id.isEmpty()) R.string.add else R.string.save), Modifier.weight(1f), Kind.MAIN, wide = true, busy = busy && !testing, onClick = ::save)
+                }
+            }
+        },
+    ) { pad ->
+        FormBody(pad) {
+            FieldName(stringResource(R.string.type_label))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 draft.channels.forEach { one ->
                     Tag(one.name, one.key == channel) {
@@ -251,16 +236,6 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
                     }
                 }
             }
-            Spacer(Modifier.height(16.dp))
-        }
-        // 结果写在按钮上面：表单比屏幕长，写在里面看不到
-        ErrorLine(error)
-        if (sent) {
-            Text(stringResource(R.string.notify_sent), color = p.mute, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(horizontal = EDGE, vertical = 6.dp))
-        }
-        Row(Modifier.wide().padding(horizontal = 20.dp).padding(top = 8.dp, bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Btn(stringResource(R.string.notify_send_test), Modifier.weight(1f), wide = true, busy = testing, onClick = ::test)
-            Btn(stringResource(if (draft.id.isEmpty()) R.string.add else R.string.save), Modifier.weight(1f), Kind.MAIN, wide = true, busy = busy && !testing, onClick = ::save)
         }
     }
 }

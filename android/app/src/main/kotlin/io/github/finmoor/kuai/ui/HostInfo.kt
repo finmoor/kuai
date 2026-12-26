@@ -3,21 +3,14 @@ package io.github.finmoor.kuai.ui
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -151,6 +144,27 @@ private fun LoadCell(label: String, part: UInt?, high: Boolean, modifier: Modifi
     }
 }
 
+/** 主机页上的占用：各项一项一行，点了看全部；网速、平均负载、占用最多的进程。 */
+@Composable
+internal fun HostLoads(feed: LoadFeed, onMore: () -> Unit) {
+    val p = kuai
+    val latest by feed.info.collectAsState()
+    val info = latest
+    var byMemory by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().rowTap(onClick = onMore).padding(horizontal = EDGE, vertical = 6.dp)) { LoadLines(info) }
+    RowItem(stringResource(R.string.network)) {
+        Rate(R.drawable.ic_arrow_down_to_line, stringResource(R.string.net_down), info?.down)
+        Rate(R.drawable.ic_arrow_up_from_line, stringResource(R.string.net_up), info?.up, Modifier.padding(start = 6.dp))
+    }
+    // Windows 上没有
+    if (info != null && info.load.isNotEmpty()) {
+        RowItem(stringResource(R.string.load_average)) {
+            Text(info.load.joinToString("   "), color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, style = TABULAR)
+        }
+    }
+    Processes(info, byMemory) { byMemory = it }
+}
+
 /** 「概览」（SSH 主机是「负载」）：[feed] 的全部。 */
 @Composable
 internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: LoadFeed, onBack: () -> Unit) {
@@ -166,14 +180,10 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
         if (!connected) delay(3_000)
         off = !connected
     }
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(title, onBack, sub = host)
-        if (off) {
-            Empty(R.drawable.ic_cloud_off, stringResource(R.string.host_not_connected))
-            return@Column
-        }
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            Column(Modifier.wide()) {
+    Page(head = { TopBar(title, onBack, sub = host) }) { pad ->
+        Rolling(pad) {
+            if (off) return@Rolling Empty(R.drawable.ic_cloud_off, stringResource(R.string.host_not_connected))
+            Column {
                 Column(Modifier.padding(start = EDGE, end = EDGE, top = 4.dp, bottom = 12.dp)) {
                     // 系统、内核、架构一行，主机名、已运行多久一行
                     val lines = info?.system?.chunked(3)?.map { it.joinToString(" · ") } ?: listOf(stringResource(R.string.reading))
@@ -191,7 +201,7 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
                     info?.disks?.forEach { MeterRow(it.name, it, mono = true) }
                 }
                 SectionLabel(stringResource(R.string.network))
-                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
                     Rate(R.drawable.ic_arrow_down_to_line, stringResource(R.string.net_down), info?.down, Modifier.weight(1f))
                     Rate(R.drawable.ic_arrow_up_from_line, stringResource(R.string.net_up), info?.up, Modifier.weight(1f))
                 }
@@ -201,7 +211,6 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
                     MeterRow(gpu.mem.name, gpu.mem)
                 }
                 Processes(info, byMemory) { byMemory = it }
-                Spacer(Modifier.height(24.dp).navigationBarsPadding())
             }
         }
     }
@@ -299,7 +308,7 @@ private fun MeterRow(name: String, meter: Meter?, mono: Boolean = false) {
 
 /** 网速：一个方向。 */
 @Composable
-private fun Rate(icon: Int, label: String, rate: String?, modifier: Modifier) {
+private fun Rate(icon: Int, label: String, rate: String?, modifier: Modifier = Modifier) {
     val p = kuai
     Row(
         modifier.semantics { contentDescription = label },
@@ -307,23 +316,21 @@ private fun Rate(icon: Int, label: String, rate: String?, modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Ico(icon, p.mute, size = 16.dp)
-        Text(rate?.ifEmpty { null } ?: "—", color = p.fg, fontSize = 15.sp, maxLines = 1, style = TABULAR)
+        Text(rate?.ifEmpty { null } ?: "—", color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, style = TABULAR)
     }
 }
 
 @Composable
 private fun Processes(info: InfoView?, byMemory: Boolean, onPick: (Boolean) -> Unit) {
     val p = kuai
-    Spacer(Modifier.height(4.dp))
     SectionLabel(stringResource(R.string.top_processes)) {
         Segments(listOf("CPU", stringResource(R.string.memory)), if (byMemory) 1 else 0, small = true) { onPick(it == 1) }
     }
-    Spacer(Modifier.height(4.dp))
-    Column(Modifier.padding(horizontal = EDGE, vertical = 4.dp)) {
+    Column(Modifier.padding(horizontal = EDGE, vertical = 6.dp)) {
         val rows: List<ProcessView?> = info?.let { if (byMemory) it.byMem else it.byCpu }?.ifEmpty { null } ?: List(TOP) { null }
         rows.forEach { row ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(row?.name ?: "", color = p.fg, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Row(Modifier.fillMaxWidth().heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(row?.name ?: "", color = p.fg, fontSize = 14.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 listOf(row?.cpu to !byMemory, row?.mem to byMemory).forEach { (text, on) ->
                     Text(
                         text ?: "",

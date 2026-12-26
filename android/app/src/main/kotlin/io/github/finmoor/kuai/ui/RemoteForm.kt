@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
@@ -331,13 +330,9 @@ internal fun RemoteFormScreen(
     Page(
         head = { TopBar(stringResource(if (at.isEmpty()) R.string.add_host else R.string.edit_host), onClose, close = true) },
         foot = if (!ready) null else ({
-            FootColumn {
-                // 结果写在按钮上面：表单比屏幕长，写在里面看不到
-                val said = error ?: tested?.let { listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · ") }
-                if (!said.isNullOrEmpty()) {
-                    val color = if (error != null) kuai.bad else kuai.mute
-                    Text(said, color = color, fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp))
-                }
+            // 结果写在按钮上面：表单比屏幕长，写在里面看不到
+            val said = tested?.takeIf { error == null }?.let { listOf(stringResource(R.string.test_ok), it).filter(String::isNotEmpty).joinToString(" · ") }
+            FootColumn(said.orEmpty(), error) {
                 // 横屏打着字：只留正填的那一格
                 if (headerHidden()) return@FootColumn
                 val filled = way.isNotEmpty() || carry.address.isNotBlank()
@@ -500,7 +495,7 @@ private fun Ways(ways: List<RemoteWay>, now: String, onPick: (String) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ways.forEach { one ->
             val on = one.id == now
-            Tag(one.name, on, trail = { WayIcon(one.id, one.icon, if (on) p.fg else p.mute, 16.dp) }) { if (!on) onPick(one.id) }
+            Tag(one.name, on, lead = { WayIcon(one.id, one.icon, if (on) p.fg else p.mute, 16.dp) }) { if (!on) onPick(one.id) }
         }
     }
 }

@@ -12,17 +12,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -206,8 +202,8 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
     }
 }
 
-/** 主机页：状态、占用（进「概览」，见 HostInfo.kt）、地址、账户、连接方式；连着时下面是「AI 程序」「插件」两行
- * （各进一页，见 Plugins.kt）。主机有这几项功能才有。
+/** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「插件」「通知」
+ * （各进一页，见 Plugins.kt、Notify.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
  * 电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，在电脑版中管理。
  * `hub` 是电脑，`others` 是经它连接的主机有几台。 */
 @Composable
@@ -249,101 +245,88 @@ fun HostScreen(
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
     }
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(host.name, onBack)
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).wide()) {
-            val status = host.status
-            val (said, bad) = hostState(host)
-            // 缺插件的：写缺什么，下面是去处理的按钮
-            val fix = if (lacking(host, hub) && hub != null) rememberFix(core, hub.id, host) else null
-            val word = fix?.text ?: said
-            val route = detail?.let { d ->
-                when {
-                    !d.hub -> stringResource(R.string.route_hub, d.via)
-                    d.jump.isEmpty() -> stringResource(R.string.route_direct)
-                    status is HostStatus.Connected -> if (status.jump) stringResource(R.string.route_via, d.jump) else stringResource(R.string.route_direct)
-                    else -> stringResource(R.string.route_auto, d.jump)
-                }
-            }
-            Text(word, color = if (bad) p.bad else p.fg, fontSize = 16.sp, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 8.dp))
-            val note = when (status) {
-                // 「kuaid 版本 · 线路 · 用时」：连得慢时看慢在哪
-                is HostStatus.Connected -> detail?.let { d ->
-                    listOfNotNull(d.kuaid.takeIf { it.isNotEmpty() }?.let { "kuaid $it" }, route, d.took.takeIf { it.isNotEmpty() })
-                        .joinToString(" · ")
-                        .takeIf { it.isNotEmpty() }
-                }
-                is HostStatus.Failed -> if (fix != null) fix.error else listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
-                is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
-                is HostStatus.Revoked -> stringResource(R.string.revoked_body)
-                is HostStatus.Unavailable -> hub?.let { h ->
-                    when (h.status) {
-                        is HostStatus.Revoked -> stringResource(R.string.revoked_title, h.name)
-                        is HostStatus.Failed, is HostStatus.KeyChanged -> stringResource(R.string.unreachable_title, h.name)
-                        else -> stringResource(R.string.connecting_to, h.name)
+    val status = host.status
+    val (said) = hostState(host)
+    // 缺插件的：写缺什么，下面是去处理的按钮
+    val fix = if (lacking(host, hub) && hub != null) rememberFix(core, hub.id, host) else null
+    val again = stringResource(if (status is HostStatus.Idle || host.off) R.string.connect else R.string.reconnect)
+    val scan = stringResource(R.string.scan_qr)
+    val next: Pair<String, () -> Unit>? = when {
+        status is HostStatus.Revoked || status is HostStatus.KeyChanged -> scan to onScan
+        fix != null -> if (fix.button.isEmpty()) null else fix.button to fix.act
+        status is HostStatus.Failed || status is HostStatus.Idle -> again to { core.reconnect(host.id) }
+        else -> null
+    }
+    val info by load.info.collectAsState()
+    val d = detail
+    Page(
+        head = { TopBar(host.name, onBack, sub = if (connected) info?.brief else null) },
+        foot = next?.let { (text, go) -> { Btn(text, kind = Kind.MAIN, wide = true, onClick = go) } },
+    ) { pad ->
+        Rolling(pad) {
+            if (!connected) {
+                val why = when (status) {
+                    is HostStatus.Failed -> if (fix != null) fix.error else listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
+                    is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
+                    is HostStatus.Revoked -> stringResource(R.string.revoked_body)
+                    is HostStatus.Unavailable -> hub?.let { h ->
+                        when (h.status) {
+                            is HostStatus.Revoked -> stringResource(R.string.revoked_title, h.name)
+                            is HostStatus.Failed, is HostStatus.KeyChanged -> stringResource(R.string.unreachable_title, h.name)
+                            else -> stringResource(R.string.connecting_to, h.name)
+                        }
                     }
+                    else -> null
                 }
-                else -> null
-            }
-            note?.let { Text(it, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 3.dp)) }
-            if (status is HostStatus.Revoked) {
-                Box(Modifier.padding(start = EDGE, end = EDGE, top = 14.dp)) { Btn(stringResource(R.string.scan_qr), kind = Kind.MAIN, onClick = onScan) }
-            }
-            if (fix != null) {
-                if (fix.button.isNotEmpty()) Box(Modifier.padding(start = EDGE, end = EDGE, top = 14.dp)) { Btn(fix.button, kind = Kind.MAIN, onClick = fix.act) }
-            } else if (status is HostStatus.Failed || status is HostStatus.Idle) {
-                val again = if (status is HostStatus.Idle || host.off) R.string.connect else R.string.reconnect
-                Box(Modifier.padding(start = EDGE, end = EDGE, top = 14.dp)) { Btn(stringResource(again), kind = Kind.MAIN) { core.reconnect(host.id) } }
-            }
-            if ("system" in extras) {
-                val info by load.info.collectAsState()
-                SectionLabel(stringResource(R.string.overview), info?.brief ?: "")
-                LoadCard(load) { sub = "overview" }
-            }
-            val d = detail
-            if (d != null) {
-                SectionLabel(stringResource(R.string.connection))
-                if (d.rows.isEmpty()) {
-                    Field(stringResource(R.string.host_address), d.address, mono = true)
-                    if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
+                val icon = when {
+                    fix != null -> R.drawable.ic_unplug
+                    status is HostStatus.Connecting -> 0
+                    status is HostStatus.KeyChanged -> R.drawable.ic_shield_alert
+                    status is HostStatus.Revoked -> R.drawable.ic_circle_x
+                    status is HostStatus.Disabled || status is HostStatus.Idle || host.off -> R.drawable.ic_power
+                    else -> R.drawable.ic_cloud_off
                 }
-                d.rows.forEach { row -> Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) }) }
-                Field(stringResource(R.string.route), route ?: "")
-                if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
-                val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
-                if (programs || plugins || notify) {
-                    SectionLabel(stringResource(R.string.this_host))
-                    if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
-                    if (plugins) {
-                        // 等着确认的插件有几个（未确认、文件变了）
-                        ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.wait) { sub = "plugins" }
-                    }
-                    if (notify) {
-                        ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
-                    }
-                }
-                if (d.hub) {
-                    Spacer(Modifier.height(14.dp))
-                    RowItem(stringResource(R.string.remove_host_ellipsis), danger = true, onClick = { removing = true })
-                } else {
-                    Row(
-                        Modifier.padding(start = EDGE, end = EDGE, top = 22.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Ico(R.drawable.ic_monitor, p.dim, size = 16.dp)
-                        val source = host.way.source
-                        Text(
-                            if (source.isEmpty()) stringResource(R.string.managed_on_hub, d.via) else stringResource(R.string.listed_by, source),
-                            color = p.mute,
-                            fontSize = 14.sp,
-                            lineHeight = 20.sp,
-                        )
-                    }
-                }
-                ErrorLine(error)
+                Empty(icon, fix?.text ?: said, body = why, bad = status is HostStatus.KeyChanged || status is HostStatus.Revoked)
             }
-            Spacer(Modifier.navigationBarsPadding().height(24.dp))
+            if ("system" in extras) HostLoads(load) { sub = "overview" }
+            if (d == null) return@Rolling
+            val route = when {
+                !d.hub -> stringResource(R.string.route_hub, d.via)
+                d.jump.isEmpty() -> stringResource(R.string.route_direct)
+                status is HostStatus.Connected -> if (status.jump) stringResource(R.string.route_via, d.jump) else stringResource(R.string.route_direct)
+                else -> stringResource(R.string.route_auto, d.jump)
+            }
+            SectionLabel(stringResource(R.string.connection))
+            if (connected) {
+                // 「kuaid 版本 · 用时」：连得慢时看慢在哪
+                val note = listOfNotNull(d.kuaid.takeIf { it.isNotEmpty() }?.let { "kuaid $it" }, d.took.takeIf { it.isNotEmpty() }).joinToString(" · ")
+                Field(stringResource(R.string.status), said, note = note.ifEmpty { null })
+            }
+            if (d.rows.isEmpty()) {
+                Field(stringResource(R.string.host_address), d.address, mono = true)
+                if (d.user.isNotEmpty()) Field(stringResource(R.string.user_name), d.user, mono = true)
+            }
+            d.rows.forEach { row -> Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) }) }
+            Field(stringResource(R.string.route), route)
+            if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
+            val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
+            if (programs || plugins || notify) {
+                SectionLabel(stringResource(R.string.this_host))
+                if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
+                if (plugins) {
+                    // 等着确认的插件有几个（未确认、文件变了）
+                    ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.wait) { sub = "plugins" }
+                }
+                if (notify) ValueRow(stringResource(R.string.notify), "") { sub = "notify" }
+            }
+            Spacer(Modifier.height(18.dp))
+            if (d.hub) {
+                RowItem(stringResource(R.string.remove_host_ellipsis), icon = R.drawable.ic_trash, danger = true, onClick = { removing = true })
+            } else {
+                val source = host.way.source
+                Lead(if (source.isEmpty()) stringResource(R.string.managed_on_hub, d.via) else stringResource(R.string.listed_by, source))
+            }
+            ErrorLine(error)
         }
     }
     if (removing) {
@@ -455,24 +438,16 @@ private fun DisplaySection(app: Kuai) {
         appLanguage(context) ?: stringResource(R.string.follow_system),
         onClick = if (perApp) ({ SystemSide.openLanguageSettings(context) }) else null,
     )
-    Row(
-        Modifier.fillMaxWidth().padding(start = EDGE, end = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(stringResource(R.string.term_font_size), color = p.fg, modifier = Modifier.weight(1f))
-        fun step(by: Float) {
-            font = (font.roundToInt() + by).coerceIn(Kuai.TERM_FONT_MIN, Kuai.TERM_FONT_MAX)
-            app.setTermFont(font)
+    fun step(by: Float) {
+        font = (font.roundToInt() + by).coerceIn(Kuai.TERM_FONT_MIN, Kuai.TERM_FONT_MAX)
+        app.setTermFont(font)
+    }
+    RowItem(stringResource(R.string.term_font_size)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            StepButton(R.drawable.ic_minus, stringResource(R.string.smaller), enabled = font > Kuai.TERM_FONT_MIN) { step(-1f) }
+            Text(font.roundToInt().toString(), color = p.fg, fontSize = 16.sp, textAlign = TextAlign.Center, modifier = Modifier.widthIn(min = 30.dp))
+            StepButton(R.drawable.ic_plus, stringResource(R.string.larger), enabled = font < Kuai.TERM_FONT_MAX) { step(1f) }
         }
-        StepButton(R.drawable.ic_minus, stringResource(R.string.smaller), enabled = font > Kuai.TERM_FONT_MIN) { step(-1f) }
-        Text(
-            font.roundToInt().toString(),
-            color = p.mute,
-            fontSize = 14.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(min = 28.dp),
-        )
-        StepButton(R.drawable.ic_plus, stringResource(R.string.larger), enabled = font < Kuai.TERM_FONT_MAX) { step(1f) }
     }
     ValueRow(stringResource(R.string.session_show), showName(show), sub = stringResource(R.string.session_show_sub)) { pickingShow = true }
     SwitchRow(stringResource(R.string.keep_screen_on), keepOn, sub = stringResource(R.string.keep_screen_on_sub)) { app.setKeepOn(it) }
@@ -501,8 +476,8 @@ private fun DisplaySection(app: Kuai) {
 /** 加减字号的按钮。 */
 @Composable
 private fun StepButton(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(Modifier.tap(label, enabled, onClick = onClick).size(44.dp, 48.dp), contentAlignment = Alignment.Center) {
-        Ico(icon, if (enabled) kuai.fg else kuai.dim.copy(alpha = 0.5f), 18.dp)
+    Box(Modifier.tap(label, enabled, onClick = onClick).size(40.dp).background(well, CircleShape), contentAlignment = Alignment.Center) {
+        Ico(icon, if (enabled) kuai.fg else kuai.dim.copy(alpha = 0.5f), 16.dp)
     }
 }
 
@@ -604,45 +579,35 @@ private fun UpdateSection(updater: Updater, onUpdate: () -> Unit) {
 /** 设置 → 关于：版本、源代码、许可证（同电脑版）。 */
 @Composable
 private fun AboutSection(updater: Updater) {
-    val p = kuai
     val context = LocalContext.current
     SectionLabel(stringResource(R.string.about))
     ValueRow(stringResource(R.string.version), updater.current)
     ValueRow(stringResource(R.string.source_code), "GitHub", icon = R.drawable.ic_external_link) { openUrl(context, Updater.SOURCE) }
-    RowItem(stringResource(R.string.license), sub = stringResource(R.string.license_text), subLines = 6)
+    var license by remember { mutableStateOf(false) }
+    ValueRow(stringResource(R.string.license), "GPL 3.0") { license = true }
+    if (license) Sheet({ license = false }, stringResource(R.string.license), scroll = true) { SheetText(stringResource(R.string.license_text)) }
 }
 
 /** 设置：显示、通知、安全、此手机（名称、密钥指纹）、更新、关于。 */
 @Composable
 fun SettingsScreen(app: Kuai, core: Core, updater: Updater, notifier: Notifier, onUpdate: () -> Unit, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
-    val p = kuai
     var name by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         name = call { core.phoneName() }.getOrDefault("")
         fingerprint = call { core.keyFingerprint() }.getOrDefault("")
     }
-    Column(Modifier.fillMaxSize().background(p.bg).statusBarsPadding()) {
-        TopBar(stringResource(R.string.settings), onBack)
-        // 横屏时内容限宽居中，滑动仍是整个宽度
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            Column(Modifier.wide()) {
-                DisplaySection(app)
-                NotifySection(notifier)
-                SecuritySection(app)
-                SectionLabel(stringResource(R.string.this_phone))
-                if (name.isNotEmpty()) Field(stringResource(R.string.name), name)
-                Field(
-                    stringResource(R.string.key_fingerprint),
-                    fingerprint.ifEmpty { "—" },
-                    mono = true,
-                    note = stringResource(R.string.key_in_keystore),
-                )
-                UpdateSection(updater, onUpdate)
-                AboutSection(updater)
-                Spacer(Modifier.navigationBarsPadding().height(24.dp))
-            }
+    Page(head = { TopBar(stringResource(R.string.settings), onBack) }) { pad ->
+        Rolling(pad) {
+            DisplaySection(app)
+            NotifySection(notifier)
+            SecuritySection(app)
+            SectionLabel(stringResource(R.string.this_phone))
+            if (name.isNotEmpty()) Field(stringResource(R.string.name), name)
+            Field(stringResource(R.string.key_fingerprint), fingerprint.ifEmpty { "—" }, mono = true, note = stringResource(R.string.key_in_keystore))
+            UpdateSection(updater, onUpdate)
+            AboutSection(updater)
         }
     }
 }

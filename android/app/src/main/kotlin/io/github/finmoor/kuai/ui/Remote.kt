@@ -293,7 +293,7 @@ internal fun SourceHead(core: Core, host: String, source: RemoteSource, first: B
     }
     val trouble = error ?: view?.trouble.orEmpty()
     if (trouble.isNotEmpty() && !now) {
-        RowItem(trouble, lines = 4, size = 15.sp, lead = { Ico(R.drawable.ic_triangle_alert, kuai.wait, 18.dp) }) {
+        Notice(R.drawable.ic_triangle_alert, trouble) {
             TextLink(stringResource(R.string.retry), onClick = ::refresh)
         }
     }

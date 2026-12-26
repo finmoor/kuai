@@ -160,22 +160,28 @@ private fun Current(core: Core, host: HostView, onClick: () -> Unit) {
             )
             Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
         }
-        // 还没读到的先占着地方，不然弹层会跳一下
-        if (system) {
-            val names = listOf("CPU", stringResource(R.string.memory), stringResource(R.string.disk)) + if (info?.gpus.isNullOrEmpty()) emptyList() else listOf(stringResource(R.string.gpu))
-            val measurer = rememberTextMeasurer()
-            val style = LocalTextStyle.current.copy(fontSize = 15.sp)
-            // 名称一列按最长的那个：英文、大字号也对得齐
-            val density = LocalDensity.current
-            fun widest(texts: List<String>, style: TextStyle) = with(density) { texts.maxOf { measurer.measure(it, style, maxLines = 1).size.width }.toDp() + 1.dp }
-            val wide = widest(names, style)
-            val sizes = listOf(info?.load?.joinToString(" ").orEmpty(), info?.mem?.pair.orEmpty(), info?.disk?.pair.orEmpty())
-            val last = widest(sizes, style.copy(fontSize = 13.5.sp, fontFeatureSettings = "tnum")).coerceIn(76.dp, 140.dp)
-            LoadLine("CPU", info?.cpu, false, sizes[0], wide, last)
-            LoadLine(stringResource(R.string.memory), info?.mem?.percent, info?.mem?.high == true, sizes[1], wide, last)
-            LoadLine(stringResource(R.string.disk), info?.disk?.percent, info?.disk?.high == true, sizes[2], wide, last)
-            info?.gpus?.firstOrNull()?.let { LoadLine(stringResource(R.string.gpu), it.percent, false, it.temp, wide, last) }
-        }
+        if (system) LoadLines(info)
+    }
+}
+
+/** 各项占用一项一行；还没读到的先占着地方，不然下面的会跳一下。 */
+@Composable
+internal fun LoadLines(info: InfoView?) {
+    val gpu = info?.gpus?.firstOrNull()
+    val names = listOf("CPU", stringResource(R.string.memory), stringResource(R.string.disk)) + listOfNotNull(gpu?.let { stringResource(R.string.gpu) })
+    val measurer = rememberTextMeasurer()
+    val style = LocalTextStyle.current.copy(fontSize = 15.sp)
+    // 名称一列按最长的那个：英文、大字号也对得齐
+    val density = LocalDensity.current
+    fun widest(texts: List<String>, style: TextStyle) = with(density) { texts.maxOf { measurer.measure(it, style, maxLines = 1).size.width }.toDp() + 1.dp }
+    val wide = widest(names, style)
+    val sizes = listOf(info?.cores.orEmpty(), info?.mem?.pair.orEmpty(), info?.disk?.pair.orEmpty())
+    val last = widest(sizes, style.copy(fontSize = 13.5.sp, fontFeatureSettings = "tnum")).coerceIn(76.dp, 140.dp)
+    Column {
+        LoadLine(names[0], info?.cpu, false, sizes[0], wide, last)
+        LoadLine(names[1], info?.mem?.percent, info?.mem?.high == true, sizes[1], wide, last)
+        LoadLine(names[2], info?.disk?.percent, info?.disk?.high == true, sizes[2], wide, last)
+        if (gpu != null) LoadLine(names[3], gpu.percent, false, gpu.temp, wide, last)
     }
 }
 

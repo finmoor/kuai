@@ -480,7 +480,6 @@
     <string name="notify_add_title">添加通知渠道</string>
     <string name="notify_edit_title">编辑通知渠道</string>
     <string name="type_label">种类</string>
-    <string name="notify_type">种类</string>
     <string name="notify_kinds">通知类型</string>
     <string name="notify_test">测试</string>
     <string name="notify_edit">编辑</string>
