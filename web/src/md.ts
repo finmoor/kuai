@@ -2,7 +2,14 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 
-marked.setOptions({ gfm: true, breaks: false });
+marked.use({
+  gfm: true,
+  breaks: false,
+  renderer: {
+    // 任务列表的勾选框：`<input>` 会被滤掉，写成字（同手机版）
+    checkbox: ({ checked }) => `<span data-check="${checked ? "done" : ""}">${checked ? "☑" : "☐"}</span> `,
+  },
+});
 
 DOMPurify.addHook("afterSanitizeAttributes", (node) => {
   if (node instanceof HTMLAnchorElement) {
