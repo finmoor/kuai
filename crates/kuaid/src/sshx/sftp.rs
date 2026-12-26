@@ -23,6 +23,7 @@ use fr_core::exec::{Killer, Tree};
 use fr_core::i18n::tr;
 use fr_core::protocol::{Place, SftpCopy, SftpEntry, SftpListing, SftpProgress};
 use fr_core::store::Store;
+use fr_core::transfer::Unsent;
 use fr_core::{ssh, tf};
 
 use self::drive::{Drive, Getting};
@@ -362,26 +363,31 @@ impl Client {
             broken: false,
             sig: super::route_sig(&dial.store, host),
         };
-        // 握手：等到这里才算登录上了（中间可能在问密码、确认主机密钥）
+        client.greet()?;
+        Ok(client)
+    }
+
+    /// 握手：等到这里才算登录上了（中间可能在问密码、确认主机密钥）。
+    fn greet(&mut self) -> Result<()> {
         let hello = [&5u32.to_be_bytes()[..], &[kind::INIT], &3u32.to_be_bytes()].concat();
-        let (kind, version) = match client.write(&hello).and_then(|()| client.read()) {
+        let (kind, version) = match self.write(&hello).and_then(|()| self.read()) {
             Ok(reply) => reply,
             Err(err) => {
-                super::answers::reject(&client.tags);
+                super::answers::reject(&self.tags);
                 return Err(err);
             }
         };
-        super::answers::confirm(&client.tags);
+        super::answers::confirm(&self.tags);
         if kind != kind::VERSION {
-            client.broken = true;
+            self.broken = true;
             bail!(tr("主机返回的数据格式错误"));
         }
         let mut body = In(&version);
         body.u32()?;
         while let (Ok(name), Ok(_)) = (body.text(), body.bytes()) {
-            client.posix_rename |= name == POSIX_RENAME;
+            self.posix_rename |= name == POSIX_RENAME;
         }
-        Ok(client)
+        Ok(())
     }
 
     /// 读写断了：ssh 最后报的错，没有就说断开了。
@@ -516,7 +522,7 @@ impl Client {
         })();
         let closed = self.call(kind::CLOSE, Out::default().bytes(&handle));
         listed.and(closed.map(drop))?;
-        // 符号链接指向的是不是目录：一起问，再一起收
+        // 符号链接的大小、权限、是不是目录都看它指向的（传的是那里面的内容）；断了的留它自己的。一起问，再一起收
         let mut asked = Vec::new();
         for (index, entry) in entries.iter().enumerate().filter(|(_, entry)| entry.link) {
             let target = join(path, &entry.name);
@@ -525,7 +531,12 @@ impl Client {
         for (index, id) in asked {
             let reply = self.wait(id)?;
             if reply.0 == kind::ATTRS {
-                entries[index].dir = In(&reply.1).attrs()?.is_dir();
+                let attrs = In(&reply.1).attrs()?;
+                let entry = &mut entries[index];
+                *entry = SftpEntry {
+                    link: true,
+                    ..attrs.entry(std::mem::take(&mut entry.name))
+                };
             }
         }
         Ok(entries)
@@ -1381,6 +1392,15 @@ impl End {
         }
     }
 
+    /// 连接断了：后面的也不用传了。
+    fn lost(&self) -> bool {
+        match self {
+            End::Local => false,
+            End::Remote(client) => client.broken,
+            End::Plugin(drive) => drive.gone,
+        }
+    }
+
     fn close(self, pool: &Arc<Pool>, place: &Place) {
         let line = match self {
             End::Local => return,
@@ -1969,11 +1989,11 @@ struct Item {
 }
 
 /// 目录里要传的全部：目录、文件，一层层往下。指向目录的符号链接不跟（可能绕回来），遇到了 `linked`
-/// 记下。
+/// 记下。名字用不了的、打不开的目录记在 `unsent` 里。
 fn walk(
     src: &mut End,
     (root, rel): (&str, &str),
-    (items, linked): (&mut Vec<Item>, &mut bool),
+    (items, linked, unsent): (&mut Vec<Item>, &mut bool, &mut Unsent),
     job: &Job,
 ) -> Result<()> {
     job.check()?;
@@ -1981,18 +2001,21 @@ fn walk(
         true => root.to_string(),
         false => join(root, rel),
     };
-    for entry in src.list(&dir)? {
-        // 名字要拼到目标目录下面：带 `\` 的在 Windows 上会走出去
-        if !fr_core::protocol::sftp_name_ok(&entry.name) {
-            bail!(tf!(
-                "无法传输 {name}：名称含有不支持的字符",
-                name = entry.name
-            ));
+    let entries = match src.list(&dir) {
+        Err(err) if !rel.is_empty() && !src.lost() => {
+            unsent.add(rel, &format!("{err:#}"));
+            return Ok(());
         }
+        listed => listed?,
+    };
+    for entry in entries {
         let child = match rel.is_empty() {
             true => entry.name.clone(),
             false => join(rel, &entry.name),
         };
+        if !unsent.name_ok(&child, &entry.name) {
+            continue;
+        }
         match (entry.dir, entry.link) {
             (true, true) => *linked = true,
             (true, false) => {
@@ -2000,7 +2023,7 @@ fn walk(
                     rel: child.clone(),
                     entry,
                 });
-                walk(src, (root, &child), (items, linked), job)?;
+                walk(src, (root, &child), (items, linked, unsent), job)?;
             }
             (false, _) => items.push(Item { rel: child, entry }),
         }
@@ -2126,8 +2149,10 @@ fn copy_between(
         _ => {}
     }
     let (mut items, mut linked) = (Vec::new(), false);
+    let mut unsent = Unsent::new(&to);
     if root.dir {
-        walk(src, (&from, ""), (&mut items, &mut linked), job)?;
+        let found = (&mut items, &mut linked, &mut unsent);
+        walk(src, (&from, ""), found, job)?;
     }
     let total: u64 = match root.dir {
         true => (items.iter().filter(|item| !item.entry.dir))
@@ -2150,9 +2175,9 @@ fn copy_between(
             });
         }
     };
-    // 直传：目标已有的（要合并、覆盖）、目录里有指向目录的链接的（scp 会跟进去）照常中转
+    // 直传：目标已有的（要合并、覆盖）、目录里有指向目录的链接的（scp 会跟进去）、有传不了的照常中转
     if let (true, None, false, Some(from_host), Some(to_host), End::Remote(client)) = (
-        ask.direct && matches!(src, End::Remote(_)),
+        ask.direct && matches!(src, End::Remote(_)) && unsent.is_empty(),
         &target,
         linked,
         &ask.from.host,
@@ -2201,15 +2226,28 @@ fn copy_between(
         job.check()?;
         let (source, dest) = (join(&from, &item.rel), join(&to, &item.rel));
         if item.entry.dir {
+            if unsent.within_closed(&item.rel) {
+                continue;
+            }
             // 合并进已有的目录
-            match dst.stat(&dest)? {
-                Some(there) if there.dir => {}
-                Some(_) => bail!(tf!("目标已存在同名文件：{path}", path = item.rel)),
-                None => dst.mkdir(&dest)?,
+            let made = match dst.stat(&dest) {
+                Ok(Some(there)) if there.dir => Ok(()),
+                Ok(Some(_)) => Err(anyhow!(tr("目标已存在同名文件"))),
+                Ok(None) => dst.mkdir(&dest),
+                Err(err) => Err(err),
+            };
+            if let Err(err) = made {
+                if dst.lost() {
+                    return Err(err);
+                }
+                unsent.close(&item.rel, &format!("{err:#}"));
             }
             continue;
         }
-        copy_file(
+        if !unsent.begin(&item.rel) {
+            continue;
+        }
+        let copied = copy_file(
             (src, &source),
             (dst, &dest),
             (&item.entry, spool),
@@ -2218,11 +2256,24 @@ fn copy_between(
                 bytes += moved;
                 report(&item.rel, files, bytes, false);
             },
-        )?;
+        );
+        if let Err(err) = copied {
+            job.check()?;
+            // 断了、这台电脑的盘满了：后面的也传不了
+            let full = (err.chain()).any(|cause| {
+                (cause.downcast_ref::<std::io::Error>())
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::StorageFull)
+            });
+            if full || src.lost() || dst.lost() {
+                return Err(err);
+            }
+            unsent.add(&item.rel, &format!("{err:#}"));
+            continue;
+        }
         files += 1;
         report(&item.rel, files, bytes, true);
     }
-    Ok((files, bytes))
+    unsent.outcome(files, bytes)
 }
 
 /// [`open`] 打开着的文件。
@@ -2572,6 +2623,150 @@ mod tests {
         let root = crate::dirs::shown(&dir.to_string_lossy());
         assert_eq!(listing.path, join(&root, "inner"));
         assert_eq!(listing.parent.as_deref(), Some(root.as_str()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 系统带的 sftp-server，不经 ssh 直接连上；没装是 None。
+    fn server(run: &Path) -> Option<Client> {
+        let known = [
+            "/usr/lib/openssh/sftp-server",
+            "/usr/libexec/openssh/sftp-server",
+            "C:/Windows/System32/OpenSSH/sftp-server.exe",
+        ];
+        let program = known.into_iter().find(|path| Path::new(path).exists())?;
+        let mut cmd = std::process::Command::new(program);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        ssh::no_window(&mut cmd);
+        let (tree, pipes) = Tree::spawn(&mut cmd).unwrap();
+        let mut client = Client {
+            tree,
+            stdin: pipes.stdin.unwrap(),
+            stdout: BufReader::new(pipes.stdout.unwrap()),
+            next: 1,
+            log: run.join("none.log"),
+            tags: Vec::new(),
+            posix_rename: false,
+            early: HashMap::new(),
+            broken: false,
+            sig: String::new(),
+        };
+        client.greet().unwrap();
+        Some(client)
+    }
+
+    /// 目录里有传不了的：别的照样到，最后写明是哪几个。
+    #[test]
+    fn 传目录_一个传不了的不挡别的() {
+        let dir = std::env::temp_dir().join(format!("kuai-sftp-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src/d")).unwrap();
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        for name in ["a.txt", "d/c.txt", "z.txt"] {
+            std::fs::write(dir.join("src").join(name), name).unwrap();
+        }
+        // 打不开的：断了的链接；Windows 上建链接要权限，用别的程序独占着的
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("nowhere", dir.join("src/b.txt")).unwrap();
+        #[cfg(windows)]
+        let _held = {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            let mut open = std::fs::OpenOptions::new();
+            (open.write(true).create(true).share_mode(0))
+                .open(dir.join("src/b.txt"))
+                .unwrap()
+        };
+        // 目标那里有个同名的文件，目录建不成
+        std::fs::create_dir_all(dir.join("dst")).unwrap();
+        std::fs::write(dir.join("dst/d"), b"file").unwrap();
+        let root = crate::dirs::shown(&dir.to_string_lossy());
+        let dial = Dial {
+            store: Store::default(),
+            secrets: BTreeMap::new(),
+            conn: 1,
+            env: Vec::new(),
+            helper: PathBuf::from("kuaid"),
+            run: dir.join("run"),
+            native: Default::default(),
+        };
+        let place = |path: &str| Place {
+            host: None,
+            path: join(&root, path),
+        };
+        let ask = SftpCopy {
+            from: place("src"),
+            to: place("dst"),
+            overwrite: true,
+            ..SftpCopy::default()
+        };
+        let mut ends = vec![End::Local];
+        ends.extend(server(&dir).map(|client| End::Remote(Box::new(client))));
+        for mut src in ends {
+            let sent = copy_between(
+                &mut src,
+                &mut End::Local,
+                (&ask, &dial),
+                &Job::default(),
+                &mut |_| {},
+            );
+            let said = format!("{:#}", sent.unwrap_err());
+            assert!(
+                said.starts_with("3 项未传输，其余 2 个文件已传输"),
+                "{said}"
+            );
+            assert!(
+                said.contains("b.txt（") && said.contains("d/c.txt（"),
+                "{said}"
+            );
+            for name in ["a.txt", "z.txt"] {
+                let path = dir.join("dst").join(name);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), name);
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 目录里指向文件的链接：传的是它指向的全部内容，不是链接自己那几个字节。
+    #[cfg(unix)]
+    #[test]
+    fn 从主机传目录_链接照它指向的传() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("kuai-sftp-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let body = vec![b'x'; 100_000];
+        std::fs::write(dir.join("real.conf"), &body).unwrap();
+        let mode = |mode| std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(dir.join("real.conf"), mode(0o640)).unwrap();
+        std::os::unix::fs::symlink("../real.conf", dir.join("src/on.conf")).unwrap();
+        let Some(client) = server(&dir) else { return };
+        let dial = Dial {
+            store: Store::default(),
+            secrets: BTreeMap::new(),
+            conn: 1,
+            env: Vec::new(),
+            helper: PathBuf::from("kuaid"),
+            run: dir.clone(),
+            native: Default::default(),
+        };
+        let place = |path: &str| Place {
+            host: None,
+            path: dir.join(path).to_string_lossy().into_owned(),
+        };
+        let ask = SftpCopy {
+            from: place("src"),
+            to: place("dst"),
+            ..SftpCopy::default()
+        };
+        let (mut src, mut dst) = (End::Remote(Box::new(client)), End::Local);
+        let asked = (&ask, &dial);
+        let sent = copy_between(&mut src, &mut dst, asked, &Job::default(), &mut |_| {});
+        assert_eq!(sent.unwrap(), (1, 100_000));
+        assert_eq!(std::fs::read(dir.join("dst/on.conf")).unwrap(), body);
+        let got = std::fs::metadata(dir.join("dst/on.conf")).unwrap();
+        assert_eq!(got.permissions().mode() & 0o777, 0o640);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

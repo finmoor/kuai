@@ -65,6 +65,7 @@ import {
   treeRows,
   twoSided,
   upload,
+  UPLOAD_MAX,
   viaPlugin,
   type Doc,
   type Opening,
@@ -396,7 +397,7 @@ function dropProps(dir: string) {
       event.preventDefault();
       event.stopPropagation();
       dropAt.value = null;
-      void dropped(event.dataTransfer!).then((picked) => upload(dir, picked));
+      void dropped(event.dataTransfer!, UPLOAD_MAX).then((picked) => upload(dir, picked));
     },
   };
 }

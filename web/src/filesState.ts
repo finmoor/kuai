@@ -86,7 +86,7 @@ const READ = 4 << 20;
 /** 上传每块这么大 */
 const CHUNK = 512 << 10;
 /** 一次最多上传这么多个文件 */
-const UPLOAD_MAX = 5000;
+export const UPLOAD_MAX = 5000;
 
 /** 文件页的地址。 */
 export function filesUrl(repo: string, path = ""): string {
@@ -1328,8 +1328,10 @@ function track(transfer: Transfer): (patch?: Partial<Transfer>) => void {
 export interface Picked {
   /** 相对目标目录的路径 */
   rel: string;
-  /** 没有的是空目录（拖进来的） */
+  /** 没有的是空目录（拖进来的），或者读不到（看 `error`） */
   file?: File;
+  /** 这一项读不到（刚被删掉、没有权限）：原因 */
+  error?: string;
 }
 
 interface Entry {
@@ -1342,8 +1344,8 @@ interface Entry {
 
 type Item2 = DataTransferItem & { webkitGetAsEntry(): unknown };
 
-/** 拖进来的东西里的全部文件（目录一层层进去）。 */
-export async function dropped(data: DataTransfer): Promise<Picked[]> {
+/** 拖进来的东西里的全部文件（目录一层层进去），超过 `max` 个就不再往下找。读不到的记着原因。 */
+export async function dropped(data: DataTransfer, max = Infinity): Promise<Picked[]> {
   const roots: Entry[] = [];
   const loose: File[] = [];
   for (const item of Array.from(data.items)) {
@@ -1357,16 +1359,21 @@ export async function dropped(data: DataTransfer): Promise<Picked[]> {
   }
   const found: Picked[] = loose.map((file) => ({ rel: file.name, file }));
   const walk = async (entry: Entry, dir: string): Promise<void> => {
-    if (found.length > UPLOAD_MAX) return;
+    if (found.length > max) return;
     const rel = join(dir, entry.name);
     if (entry.isFile) {
-      found.push({ rel, file: await new Promise<File>((done, bad) => entry.file(done, bad)) });
+      const file = await new Promise<File>((done, bad) => entry.file(done, bad)).catch(reason);
+      found.push(typeof file === "string" ? { rel, error: file } : { rel, file });
       return;
     }
     const reader = entry.createReader();
     let any = false;
     for (;;) {
-      const batch = await new Promise<Entry[]>((done, bad) => reader.readEntries(done, bad));
+      const batch = await new Promise<Entry[]>((done, bad) => reader.readEntries(done, bad)).catch(reason);
+      if (typeof batch === "string") {
+        found.push({ rel, error: batch });
+        return;
+      }
       if (batch.length === 0) break;
       any = true;
       for (const child of batch) await walk(child, rel);
@@ -1424,9 +1431,10 @@ export async function upload(dir: string, picked: Picked[]): Promise<void> {
     fail(tf("文件超过 {max} 个，请分批上传。", { max: UPLOAD_MAX }));
     return;
   }
-  const bad = picked.find((one) => file_name_error(one.rel, true));
+  const wrong = (one: Picked) => one.error ?? file_name_error(one.rel, true);
+  const bad = picked.find(wrong);
   if (bad) {
-    fail(tf("{name} 上传失败：{err}", { name: bad.rel, err: file_name_error(bad.rel, true) ?? "" }));
+    fail(tf("{name} 上传失败：{err}", { name: bad.rel, err: wrong(bad) ?? "" }));
     return;
   }
   let stop = false;

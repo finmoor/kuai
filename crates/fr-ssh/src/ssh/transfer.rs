@@ -19,7 +19,7 @@ use fr_channel::{Connection, CopyItem};
 use fr_core::i18n::tr;
 use fr_core::protocol::method as m;
 use fr_core::protocol::{Place, SftpAsk, SftpCopy, SftpEntry, SftpProgress};
-use fr_core::tf;
+use fr_core::transfer::Unsent;
 use futures::channel::{mpsc, oneshot};
 use futures::future::Shared;
 use futures::{FutureExt as _, StreamExt as _};
@@ -241,21 +241,26 @@ async fn relay(
         return Ok((1, bytes));
     }
     // 要传的：目录排在它里面的东西前面。指向目录的符号链接不跟（可能绕回来）
+    let mut unsent = Unsent::new(&to.path);
     let mut items: Vec<(String, SftpEntry)> = Vec::new();
     let mut dirs = vec![String::new()];
     while let Some(rel) = dirs.pop() {
         let dir = join(&from.path, &rel);
-        let listing = or_stop(stop, from.conn.sftp_list(from.ask(&dir))).await?;
-        for entry in listing.entries {
+        let entries = match or_stop(stop, from.conn.sftp_list(from.ask(&dir))).await {
+            Ok(listing) => listing.entries,
+            Err(err) if rel.is_empty() || lost(from, to, stop).await => return Err(err),
+            Err(err) => {
+                unsent.add(&rel, &format!("{err:#}"));
+                continue;
+            }
+        };
+        for entry in entries {
             // 名字要拼到目标目录下面，主机回的不可信（旧版 kuaid 不查）：带分隔符、`..`、控制字符的
             // 拼出来会走出目标目录
-            if !fr_core::protocol::sftp_name_ok(&entry.name) {
-                bail!(tf!(
-                    "无法传输 {name}：名称含有不支持的字符",
-                    name = entry.name
-                ));
-            }
             let child = join(&rel, &entry.name);
+            if !unsent.name_ok(&child, &entry.name) {
+                continue;
+            }
             match (entry.dir, entry.link) {
                 (true, true) => {}
                 (true, false) => {
@@ -282,12 +287,18 @@ async fn relay(
         check(stop).await?;
         let (source, dest) = (join(&from.path, rel), join(&to.path, rel));
         if entry.dir {
-            // 合并进已有的目录
-            match or_stop(stop, to.conn.sftp_stat(to.ask(&dest))).await? {
-                Some(there) if there.dir => {}
-                Some(_) => bail!(tf!("目标已存在同名文件：{path}", path = rel)),
-                None => or_stop(stop, to.conn.sftp_do(m::SFTP_MKDIR, to.ask(&dest))).await?,
+            if unsent.within_closed(rel) {
+                continue;
             }
+            if let Err(err) = or_stop(stop, ensure_dir(to, &dest)).await {
+                if lost(from, to, stop).await {
+                    return Err(err);
+                }
+                unsent.close(rel, &format!("{err:#}"));
+            }
+            continue;
+        }
+        if !unsent.begin(rel) {
             continue;
         }
         let mut moved = |len: u64| {
@@ -300,7 +311,13 @@ async fn relay(
                 ..Default::default()
             });
         };
-        relay_file((from, &source), (to, &dest), stop, &mut moved).await?;
+        if let Err(err) = relay_file((from, &source), (to, &dest), stop, &mut moved).await {
+            if lost(from, to, stop).await {
+                return Err(err);
+            }
+            unsent.add(rel, &format!("{err:#}"));
+            continue;
+        }
         files += 1;
         report(SftpProgress {
             file: rel.clone(),
@@ -310,7 +327,26 @@ async fn relay(
             ..Default::default()
         });
     }
-    Ok((files, bytes))
+    unsent.outcome(files, bytes)
+}
+
+/// 目录 `path` 有了就用它，没有就建。
+async fn ensure_dir(to: &Spot, path: &str) -> Result<()> {
+    match to.conn.sftp_stat(to.ask(path)).await? {
+        Some(there) if there.dir => Ok(()),
+        Some(_) => bail!(tr("目标已存在同名文件")),
+        None => to.conn.sftp_do(m::SFTP_MKDIR, to.ask(path)).await,
+    }
+}
+
+/// 有一项没传成：是两头有一头连不上了（或者取消了），后面的也不用传。
+async fn lost(from: &Spot, to: &Spot, stop: &Stop) -> bool {
+    for spot in [from, to] {
+        if (or_stop(stop, spot.conn.sftp_stat(spot.ask(&spot.path))).await).is_err() {
+            return true;
+        }
+    }
+    false
 }
 
 /// 传一个文件：这边读一块、那边写一块。`moved` 每写完一块调用一次（这一块的字节数）。

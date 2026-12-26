@@ -69,6 +69,8 @@ export interface ZipItem {
   path: string;
   mtime: number;
   read: (() => AsyncGenerator<Uint8Array>) | null;
+  /** 轮到它时先问：false 是读不了，不放进包里 */
+  ready?: () => Promise<boolean>;
 }
 
 /** 几项写成一个不压缩的 zip。不带 ZIP64：调用的先照 [`ZIP_BYTES_MAX`]、[`ZIP_ITEMS_MAX`] 查。 */
@@ -86,6 +88,7 @@ export async function writeZip(out: Sink, items: ZipItem[]): Promise<void> {
   };
   // 一项：本地文件头（大小、校验写在数据后面的描述里）+ 数据 + 描述；目录没有数据
   for (const item of items) {
+    if (item.ready && !(await item.ready())) continue;
     const body = item.read;
     const nameBytes = encoder.encode(item.path);
     const [time, date] = stamp(item.mtime);
