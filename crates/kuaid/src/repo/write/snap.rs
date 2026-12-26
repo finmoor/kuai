@@ -6,6 +6,7 @@
 
 use std::path::{Component, Path};
 
+use fr_core::exec;
 use fr_core::i18n::tr;
 use fr_core::workfile::Shot;
 use fr_core::write::{Overwritten, Shots};
@@ -240,12 +241,31 @@ pub fn expand(run: &Run, paths: &[String]) -> Vec<String> {
     files
 }
 
-/// 这几个文件在暂存区里的样子（模式、对象、阶段）的散列。
+/// 这几个文件在暂存区里的样子（模式、对象、阶段）：`git ls-files -s -z` 的原样输出。
+fn listed(run: &Run, files: &[String]) -> Option<Vec<u8>> {
+    let mut batches: Vec<Vec<u8>> = Vec::new();
+    for batch in super::batches(files) {
+        let mut args: Vec<&str> = vec!["--literal-pathspecs", "ls-files", "-s", "-z", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        batches.push(run.read(&args).ok()?);
+    }
+    if batches.len() == 1 {
+        return batches.pop();
+    }
+    // 分了几批的照 git 的先后排：按路径，同一个路径按阶段
+    let all = batches.concat();
+    let mut entries: Vec<&[u8]> = (all.split_inclusive(|b| *b == 0)).collect();
+    entries.sort_by_key(|entry| {
+        let tab = entry.iter().position(|b| *b == b'\t');
+        let (head, path) = entry.split_at(tab.unwrap_or(0));
+        (path, head.last().copied())
+    });
+    Some(entries.concat())
+}
+
+/// [`listed`] 的散列。
 fn index_digest(run: &Run, files: &[String]) -> Option<String> {
-    let mut args: Vec<&str> = vec!["--literal-pathspecs", "ls-files", "-s", "-z", "--"];
-    args.extend(files.iter().map(String::as_str));
-    let out = run.read(&args).ok()?;
-    Some(fr_core::repo::digest([out.as_slice()]))
+    Some(fr_core::repo::digest([listed(run, files)?.as_slice()]))
 }
 
 /// 存一份再做 `work`：结果的 `data` 是 `{overwritten}`（撤销用）。存不了的、会弄丢占着位置的东西的
@@ -321,11 +341,9 @@ fn record(
     json!({ "overwritten": record })
 }
 
-/// 这几个文件在暂存区里的条目：`git ls-files -s -z` 的原样输出（读不了、名字不是 UTF-8 的不记）。
+/// 这几个文件在暂存区里的条目（[`listed`]；读不了、名字不是 UTF-8 的不记）。
 fn index_entries(run: &Run, files: &[String]) -> Option<String> {
-    let mut args: Vec<&str> = vec!["--literal-pathspecs", "ls-files", "-s", "-z", "--"];
-    args.extend(files.iter().map(String::as_str));
-    String::from_utf8(run.read(&args).ok()?).ok()
+    String::from_utf8(listed(run, files)?).ok()
 }
 
 /// [`index_entries`] 按路径分开：路径 →（条目原样，`模式 对象 阶段\t路径`）。
@@ -433,8 +451,24 @@ pub fn undo(run: &Run, record: Overwritten) -> Done {
     if let Some(step) = reset {
         run.must(step)?;
     }
-    for (file, before, _) in &changed {
-        restore(run, file, before, fine)?;
+    let mut rest = changed.iter().map(|(file, before, _)| (*file, *before));
+    let hashes: Vec<&str> = (changed.iter())
+        .filter_map(|(_, before, _)| blob_of(before))
+        .collect();
+    blobs(run, &hashes, |mut content| {
+        // 前面不用读内容的（要删掉的）一起做，照原来的先后
+        for (file, before) in rest.by_ref() {
+            let read = blob_of(before).is_some();
+            let content = std::mem::replace(&mut content, Ok(Vec::new()));
+            restore(run, file, before, fine, content)?;
+            if read {
+                break;
+            }
+        }
+        Ok(())
+    })?;
+    for (file, before) in rest {
+        restore(run, file, before, fine, Ok(Vec::new()))?;
     }
     if let Some(step) = update {
         run.must(step)?;
@@ -442,16 +476,85 @@ pub fn undo(run: &Run, record: Overwritten) -> Done {
     Ok(None)
 }
 
-/// 把一个文件放回 `before`（对象库里的内容；[`Shot::Absent`] 是删掉），记进 `steps`。`fine` 时可执行位
+/// 放回去要从对象库里读的内容。
+fn blob_of(shot: &Shot) -> Option<&str> {
+    match shot {
+        Shot::File { hash, .. } | Shot::Link(hash) => Some(hash),
+        Shot::Absent | Shot::Unknown => None,
+    }
+}
+
+/// 从对象库里读几份内容，读完一份交给 `each` 一份（起一个 git：几百个文件一个个起要半分钟以上）；`each` 出错
+/// 就停下。
+fn blobs(
+    run: &Run,
+    hashes: &[&str],
+    mut each: impl FnMut(Result<Vec<u8>, String>) -> Result<(), Fail>,
+) -> Result<(), Fail> {
+    if hashes.is_empty() {
+        return Ok(());
+    }
+    let broken = |err: anyhow::Error| Fail::Other(format!("{err:#}"));
+    let args = ["cat-file", "--batch"].map(String::from);
+    let input = Some((hashes.join("\n") + "\n").into_bytes());
+    let (running, killer) =
+        exec::spawn_env(&run.root, &args, input, None, run.env).map_err(broken)?;
+    let (mut buf, mut done, mut left) = (Vec::new(), Ok(()), hashes.len());
+    let finished = running.finish(|chunk| {
+        if done.is_err() {
+            return;
+        }
+        buf.extend_from_slice(chunk);
+        let mut at = 0;
+        while let Some((content, size)) = batch_entry(&buf[at..]) {
+            at += size;
+            left = left.saturating_sub(1);
+            done = each(content);
+            if done.is_err() {
+                killer.kill();
+                break;
+            }
+        }
+        buf.drain(..at);
+    });
+    done?;
+    let finished = finished.map_err(broken)?;
+    match left {
+        0 => Ok(()),
+        _ if finished.stderr.is_empty() => Err(Fail::Other(tr("读取失败").into())),
+        _ => Err(Fail::Other(finished.stderr)),
+    }
+}
+
+/// `git cat-file --batch` 输出里的头一份，和它占多少字节；还没收全是 None。
+fn batch_entry(out: &[u8]) -> Option<(Result<Vec<u8>, String>, usize)> {
+    let head = out.iter().position(|b| *b == b'\n')?;
+    let line = String::from_utf8_lossy(&out[..head]);
+    let start = head + 1;
+    // `<散列> <类型> <大小>`；没有这个对象的是 `<散列> missing`
+    let Some(size) = line
+        .rsplit(' ')
+        .next()
+        .and_then(|size| size.parse::<usize>().ok())
+    else {
+        return Some((Err(line.into_owned()), start));
+    };
+    let content = out.get(start..start + size)?;
+    // 每份后面有一个换行
+    (out.len() > start + size).then(|| (Ok(content.to_vec()), start + size + 1))
+}
+
+/// 把一个文件放回 `before`（内容是 `content`；[`Shot::Absent`] 是删掉），记进 `steps`。`fine` 时可执行位
 /// 也放回（旧版记录不知道，不动）。现在那里是符号链接的先删掉链接，不往链接指向的地方写。
-fn restore(run: &Run, file: &str, before: &Shot, fine: bool) -> Result<(), Fail> {
+fn restore(
+    run: &Run,
+    file: &str,
+    before: &Shot,
+    fine: bool,
+    content: Result<Vec<u8>, String>,
+) -> Result<(), Fail> {
     let path = run.root.join(file);
     let shown = format!("restore {}", fr_core::git::sh_quote(file));
-    let blob = |hash: &str| match run.read(&["cat-file", "blob", hash]) {
-        Ok(bytes) => Ok(bytes),
-        Err(Fail::Other(err)) => Err(err),
-        Err(_) => Err(tr("读取失败").to_string()),
-    };
     let clear = |path: &Path| match std::fs::remove_file(path) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.to_string()),
         _ => Ok(()),
@@ -459,7 +562,7 @@ fn restore(run: &Run, file: &str, before: &Shot, fine: bool) -> Result<(), Fail>
     let is_link = |path: &Path| (path.symlink_metadata()).is_ok_and(|m| m.file_type().is_symlink());
     let result = match before {
         Shot::Absent => clear(&path),
-        Shot::File { hash, exec } => blob(hash).and_then(|bytes| {
+        Shot::File { exec, .. } => content.and_then(|bytes| {
             if is_link(&path) {
                 clear(&path)?;
             }
@@ -471,7 +574,7 @@ fn restore(run: &Run, file: &str, before: &Shot, fine: bool) -> Result<(), Fail>
             }
             Ok(())
         }),
-        Shot::Link(hash) => blob(hash).and_then(|target| {
+        Shot::Link(_) => content.and_then(|target| {
             clear(&path)?;
             (path.parent().map_or(Ok(()), std::fs::create_dir_all))
                 .and_then(|()| make_link(&target, &path))
@@ -529,6 +632,22 @@ fn make_link(target: &[u8], path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 一份一份读对象库的输出() {
+        let entry = |out: &str| batch_entry(out.as_bytes());
+        assert_eq!(
+            entry("ab12 blob 3\na\nb\nab13"),
+            Some((Ok(b"a\nb".to_vec()), 16))
+        );
+        assert_eq!(entry("ab12 blob 0\n\n"), Some((Ok(Vec::new()), 13)));
+        let missing = Some((Err("ab12 missing".to_string()), 13));
+        assert_eq!(entry("ab12 missing\n"), missing);
+        // 没收全的
+        for part in ["", "ab12 bl", "ab12 blob 3\na", "ab12 blob 3\na\nb"] {
+            assert_eq!(entry(part), None, "{part}");
+        }
+    }
 
     /// 一个新建的仓库和记在它上面的写（`Run`）。
     fn repo_run(

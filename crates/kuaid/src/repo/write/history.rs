@@ -183,7 +183,8 @@ pub fn reset(run: &Run, ask: w::Reset) -> Done {
 }
 
 /// `reset --hard` 会盖掉的未跟踪（含忽略的）文件：目标提交里有、暂存区里没有、工作区里却已经有
-/// 东西的路径；或者它的某一级上级在工作区里是没跟踪的文件（要换成目录）。
+/// 东西的路径（现在是目录、里面都是跟踪着的不算，git 自己会换掉）；或者它的某一级上级在工作区里是没跟踪的
+/// 文件（要换成目录）。
 fn untracked_in_way(run: &Run, target: &str) -> Result<Vec<String>, Fail> {
     use std::collections::HashSet;
     let fold = run
@@ -206,8 +207,12 @@ fn untracked_in_way(run: &Run, target: &str) -> Result<Vec<String>, Fail> {
         if tracked.contains(&key(path)) {
             continue;
         }
-        if std::fs::symlink_metadata(native(&run.root, path)).is_ok() {
-            found.push(String::from_utf8_lossy(path).into_owned());
+        let here = native(&run.root, path);
+        if let Ok(meta) = std::fs::symlink_metadata(&here) {
+            let known = |file: &str| tracked.contains(&key(file.as_bytes()));
+            if !meta.is_dir() || strangers(&here, &String::from_utf8_lossy(path), &known) {
+                found.push(String::from_utf8_lossy(path).into_owned());
+            }
             continue;
         }
         // 上级目录在工作区里是个没跟踪的文件
@@ -227,6 +232,23 @@ fn untracked_in_way(run: &Run, target: &str) -> Result<Vec<String>, Fail> {
     found.sort();
     found.dedup();
     Ok(found)
+}
+
+/// 目录 `dir`（仓库里的 `path`）里有没有不是 `known` 的文件；读不了的算有。目录联接不走进去，算文件。
+fn strangers(dir: &std::path::Path, path: &str, known: &dyn Fn(&str) -> bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return true;
+    };
+    entries.into_iter().any(|entry| {
+        entry.is_err()
+            || entry.is_ok_and(|entry| {
+                let path = format!("{path}/{}", entry.file_name().to_string_lossy());
+                match entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    true => strangers(&entry.path(), &path, known),
+                    false => !known(&path),
+                }
+            })
+    })
 }
 
 /// git 给的路径（`/` 分隔、原样的字节）在这台主机上的位置。
