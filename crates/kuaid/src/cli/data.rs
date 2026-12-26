@@ -697,7 +697,31 @@ fn preset_runner(client: &mut Client, preset: &mut Preset, fields: &PresetFields
         .map_err(out::usage)
 }
 
+/// 整份换掉的，读和存之间别处改过（同步、桌面端）时报冲突：重新读一遍再做，还不行才报。
+fn again(mut run: impl FnMut() -> Result<()>) -> Result<()> {
+    use fr_core::protocol::{ApiError, ErrorCode};
+    for _ in 0..4 {
+        match run() {
+            Err(err) if ApiError::code_of(&err) == Some(ErrorCode::Conflict) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+    run()
+}
+
 pub fn preset(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
+    match &cmd {
+        // 从标准输入读的只能读一次
+        PresetCmd::Delete { presets } if presets.iter().any(|preset| preset == "-") => {
+            preset_once(ctx, cmd)
+        }
+        _ => again(|| preset_once(ctx, cmd.clone())),
+    }
+}
+
+fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
     let mut list = fr_core::preset::resolved(&client.hello.machine, &store);
@@ -1241,6 +1265,13 @@ fn git_text(raw: Option<&str>) -> String {
 }
 
 pub fn host(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
+    match &cmd {
+        HostCmd::Set { .. } => again(|| host_once(ctx, cmd.clone())),
+        _ => host_once(ctx, cmd),
+    }
+}
+
+fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
     let mut client = Client::connect(true)?;
     let store = client.store()?;
     let name_of = |id: &Option<String>| {
@@ -1594,6 +1625,37 @@ mod tests {
         // 改设置之前那个代理的
         assert!(current_state(&proxy, Some(state("http://127.0.0.1:1080", true))).is_none());
         assert!(current_state(&proxy, None).is_none());
+    }
+
+    #[test]
+    fn 存的时候别处正好改过_重新来过_一直这样才报() {
+        let conflict = || Err(ApiError::new(ErrorCode::Conflict, "改过了").into());
+        let mut left = 2;
+        again(|| match left {
+            0 => Ok(()),
+            _ => {
+                left -= 1;
+                conflict()
+            }
+        })
+        .unwrap();
+        let mut runs = 0;
+        let err = again(|| {
+            runs += 1;
+            conflict()
+        });
+        assert_eq!(
+            ApiError::code_of(&err.unwrap_err()),
+            Some(ErrorCode::Conflict)
+        );
+        assert_eq!(runs, 5);
+        // 别的错不重来
+        let mut runs = 0;
+        let other = again(|| {
+            runs += 1;
+            bail!("名称重复")
+        });
+        assert!(other.is_err() && runs == 1);
     }
 
     #[test]

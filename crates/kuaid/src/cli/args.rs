@@ -1222,7 +1222,7 @@ pub enum WorkspaceCmd {
     },
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 pub enum PresetCmd {
     #[command(about = tr("列出预设"))]
     List,
@@ -1254,7 +1254,7 @@ pub enum PresetCmd {
     },
 }
 
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub struct PresetFields {
     #[arg(long, value_name = trc("参数名", "名称"))]
     pub name: Option<String>,
@@ -1296,7 +1296,7 @@ pub enum Toggle {
 }
 
 /// 主机菜单里的主机：名单存在常驻进程那台电脑上，和桌面端改的是同一份。
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 pub enum HostCmd {
     #[command(about = tr("列出主机"))]
     List,
@@ -1349,7 +1349,7 @@ pub enum HostCmd {
 }
 
 /// 主机菜单里的主机在连接之外的那几项。
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub struct ServerSettings {
     #[command(flatten)]
     pub server: ServerFields,
@@ -1367,7 +1367,7 @@ pub struct ServerSettings {
     pub from: Option<PathBuf>,
 }
 
-#[derive(Subcommand)]
+#[derive(Clone, Subcommand)]
 pub enum HostSecretCmd {
     #[command(about = tr("保存密码或私钥口令"))]
     Set {
@@ -1386,7 +1386,7 @@ pub enum HostSecretCmd {
 }
 
 /// 不存密码，存从哪取
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub struct SecretFrom {
     #[arg(long, value_name = trc("参数名", "来源"), requires = "name", conflicts_with = "stdin", help = tr("不保存密码，连接时从密钥来源获取，写成「插件名/来源」（见 kuai plugin secrets）"))]
     pub from: Option<String>,
@@ -1394,7 +1394,7 @@ pub struct SecretFrom {
     pub name: Option<String>,
 }
 
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub struct ServerFields {
     #[arg(long, value_name = trc("参数名", "主机"), help = tr("经此跳板机连接；- 表示不经跳板机"))]
     pub jump: Option<String>,
@@ -1571,7 +1571,7 @@ pub enum SshHostCmd {
     },
 }
 
-#[derive(Args)]
+#[derive(Clone, Args)]
 pub struct HostFields {
     #[arg(long, value_name = trc("参数名", "分组"), help = tr("所在分组；- 表示未分组"))]
     pub group: Option<String>,
