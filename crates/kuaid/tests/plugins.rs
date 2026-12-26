@@ -61,6 +61,7 @@ mod shipped_files;
 mod shipped_git;
 #[path = "plugins/shipped_prompts.rs"]
 mod shipped_prompts;
+#[cfg(windows)]
 #[path = "plugins/shipped_wsl.rs"]
 mod shipped_wsl;
 #[path = "plugins/ssh.rs"]
