@@ -53,7 +53,7 @@ pub const PLUGINS: &[Builtin] = &[Builtin {
 /// 程序表里的编号。
 pub const PROGRAM: &str = "agy";
 
-/// 问到的版本用这么久：几个终端一起恢复时只问一次，程序更新了也看得到
+/// 问过版本的，这么久以内不再问：几个终端一起恢复时只问一次
 const FRESH: Duration = Duration::from_secs(60);
 /// 问版本最多等多久
 const VERSION_WAIT: Duration = Duration::from_secs(20);
@@ -96,6 +96,8 @@ struct Title {
 struct Version {
     asked: Option<Instant>,
     known: Option<String>,
+    /// 新开了会话：程序可能更新过
+    renew: bool,
 }
 
 #[derive(Default)]
@@ -123,10 +125,13 @@ impl Agy {
         }
     }
 
-    /// 装着的是哪一版。先回手上的，不等：问到了下一次 `locate` 带上。没问到的下次再问。
+    /// 装着的是哪一版。先回手上的，不等：问到了下一次 `locate` 带上。问到了的一直用，新开了会话再问
+    /// （[`Version::renew`]）。
     fn version(&self) -> Option<String> {
         let mut version = self.version.lock().unwrap_or_else(|e| e.into_inner());
-        if version.asked.is_none_or(|asked| asked.elapsed() >= FRESH) {
+        let due = version.known.is_none() || version.renew;
+        if due && version.asked.is_none_or(|asked| asked.elapsed() >= FRESH) {
+            version.renew = false;
             version.asked = Some(Instant::now());
             let into = self.version.clone();
             std::thread::spawn(move || {
@@ -134,9 +139,11 @@ impl Agy {
                     program: PROGRAM.into(),
                     ..Ctx::default()
                 };
+                // 有的版本每运行一次留一个日志，从不清理
+                let nowhere = if cfg!(windows) { "NUL" } else { "/dev/null" };
                 let started = fr_plugin::run::spawn(&Launch {
                     ctx: &ctx,
-                    args: &["--version".to_string()],
+                    args: &["--log-file", nowhere, "--version"].map(String::from),
                     drop_env: &[],
                     env: &[],
                 });
@@ -146,7 +153,8 @@ impl Agy {
                     let found = re!(r"\d+\.\d+\.\d+").find(&said.stdout)?;
                     Some(found.as_str().to_string())
                 });
-                into.lock().unwrap_or_else(|e| e.into_inner()).known = known;
+                let mut into = into.lock().unwrap_or_else(|e| e.into_inner());
+                into.known = known.or(into.known.take());
             });
         }
         version.known.clone()
@@ -251,6 +259,8 @@ impl Agent for Agy {
             run.argv = open.argv;
         }
         run.config = sessions::config_dir(&open.ctx, &run.argv);
+        drop(runs);
+        self.version.lock().unwrap_or_else(|e| e.into_inner()).renew = true;
         Ok(())
     }
 
