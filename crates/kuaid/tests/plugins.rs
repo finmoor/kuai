@@ -2559,12 +2559,14 @@ impl Events {
     }
 
     fn until(&self, what: &str, check: impl Fn(&Value) -> bool) -> Value {
+        let mut last = Value::Null;
         loop {
             let event = self.events.recv_timeout(TIMEOUT);
-            let event = event.unwrap_or_else(|_| panic!("等不到：{what}"));
+            let event = event.unwrap_or_else(|_| panic!("等不到：{what}，最后是 {last}"));
             if check(&event) {
                 return event;
             }
+            last = event;
         }
     }
 

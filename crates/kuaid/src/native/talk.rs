@@ -1758,8 +1758,8 @@ impl Talk {
                 full.lend(view);
                 return Peeked::No;
             }
-            // 主屏上的程序不为了看改高：它重画会弄乱往回翻的记录
-            if !ask.screen.alt {
+            // 主屏上的程序多半不能为了看改高：它重画会弄乱往回翻的记录
+            if !ask.screen.alt && !view.stretch {
                 return Peeked::No;
             }
             // kuaid 自己在操作：操作完了再看

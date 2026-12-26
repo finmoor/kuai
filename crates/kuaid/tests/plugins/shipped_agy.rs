@@ -4,8 +4,9 @@ use super::*;
 
 const CONVERSATION: &str = "0f52a339-3cb6-42ce-a2ba-2dff222bdbf8";
 
-/// 替身的 agy 1.6.4：照它的样子画屏、写记录和启动日志（会话号从那里认）。说一句答一句；「跑一下」要人批准一条命令，
-/// 「慢慢来」一直干活、按 Esc 停下，「坏了」画上出错的原话。
+/// 替身的 agy 1.6.4：照它的样子画屏、写记录和启动日志（会话号从那里认）。画在主屏上，放不下的只画最下面一屏，改了大小连
+/// 往回翻的记录一起重画（那时的行数记进 `rows.log`）。说一句答一句；「跑一下」「跑一长串」要人批准一条命令，「慢慢来」
+/// 一直干活、按 Esc 停下，「坏了」画上出错的原话。
 const AGY: &str = r#"
 const fs = require("node:fs"), path = require("node:path");
 const home = path.join(__dirname, "..", "..", "..");
@@ -43,15 +44,16 @@ setTimeout(() => {
   draw();
 }, LATE);
 const modes = () => ["plan", "", "accept-edits", ...(ready ? ["auto"] : [])];
-let draft = "", pasting = false, state = "idle", shown = [];
+let draft = "", pasting = false, state = "idle", shown = [], command = "";
 const submit = (text) => {
   draft = "";
   shown.push(`> ${text}`, "");
   put({ type: "USER_INPUT", content: `<USER_REQUEST>\n${text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n</ADDITIONAL_METADATA>` });
   fs.appendFileSync(path.join(data, "history.jsonl"), JSON.stringify({ display: text, workspace: process.cwd(), conversationId: id }) + "\n");
   if (text === "慢慢来") state = "busy";
-  else if (text === "跑一下") {
-    say({ tool_calls: [{ name: "run_command", args: { CommandLine: "echo built", Cwd: process.cwd(), toolSummary: "Build" } }] });
+  else if (text === "跑一下" || text === "跑一长串") {
+    command = text === "跑一下" ? "echo built" : Array.from({ length: 12 }, (_, at) => `echo row${at + 1}`).join("\n");
+    say({ tool_calls: [{ name: "run_command", args: { CommandLine: command, Cwd: process.cwd(), toolSummary: "Build" } }] });
     state = "ask";
   } else if (text === "坏了") {
     step++;
@@ -92,22 +94,31 @@ const foot = (left) => {
   return `\x1b[2m${left.padEnd(cols() - right.length - 1)}${right}\x1b[0m`;
 };
 const body = () => {
-  if (state === "ask")
-    return ["Command", rule(), "", "Requesting permission for:", "   echo built", "", "Run this command?", "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with 'echo built'", "  3. Yes, and always allow for commands that start with 'echo built' (Persist to settings.json)", "  4. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review", foot("esc to cancel")];
+  if (state === "ask") {
+    const lines = command.split("\n").map((line) => `   ${line}`);
+    if (lines.length > 4) lines.splice(4, lines.length, `   ⋯ (${lines.length - 4} lines hidden)`);
+    const start = `for commands that start with '${command.length > 80 ? `${command.slice(0, 80)}\n...` : command}'`;
+    const options = ["> 1. Yes, run command", `  2. Yes, and always allow in this conversation ${start}`, `  3. Yes, and always allow ${start} (Persist to settings.json)`, "  4. No, cancel"];
+    return ["Command", rule(), "", "Requesting permission for:", ...lines, "", "Run this command?", ...options.join("\n").split("\n"), "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command · ctrl+r Review", foot("esc to cancel")];
+  }
   const busy = state === "busy";
   return [...(busy ? ["⣯ Generating... 4s"] : []), rule(), ...draft.split("\n").map((line, at) => `${at ? " " : ">"} ${line}`), rule(), foot(busy ? "esc to cancel" : draft ? "" : "? for shortcuts")];
 };
 const draw = () => {
   const [seen, rows] = [shown.slice(-8), body()];
   const at = seen.length + (state === "busy" ? 3 : 2) + draft.split("\n").length - 1;
-  const lines = [...seen, ...rows].map((line) => `${line}\x1b[K`).join("\r\n");
+  const lines = [...seen, ...rows].slice(-process.stdout.rows).map((line) => `${line}\x1b[K`).join("\r\n");
   process.stdout.write(`\x1b[H${lines}\x1b[J${state === "ask" ? "\x1b[?25l" : `\x1b[?25h\x1b[${at};3H`}`);
 };
-process.stdout.write("\x1b[?1049h\x1b[?2004h");
+process.stdout.write("\x1b[?2004h");
 const first = value("-i");
 if (first) submit(first);
 draw();
-process.stdout.on("resize", draw);
+process.stdout.on("resize", () => {
+  fs.appendFileSync(path.join(home, "rows.log"), `${process.stdout.rows}\n`);
+  process.stdout.write("\x1b[2J\x1b[3J");
+  draw();
+});
 process.stdin.setRawMode(true);
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (data) => {
@@ -243,6 +254,74 @@ fn 随_kuai_提供的_agy_说话_批准_打断_出错() {
     // 能选的模型：从插件进程里请常驻进程去问的
     let models = home.kuai(&["models", "agy", "-q"]);
     assert!(models.contains("gemini-helium"), "{models}");
+}
+
+/// 命令有十几行的批准框比窗口高，程序只画最下面一屏：临时改高看全，全文照记录里的，答完大小还是原来的。停在上面时换了
+/// 常驻进程，休眠前的权限模式也带回来。
+#[test]
+fn 随_kuai_提供的_agy_批准框比窗口高_看得全_停在上面重启也记得权限模式() {
+    let Some(desk) = Desk::new() else { return };
+    let home = &desk.home;
+    let term = desk.open("一", json!({ "mode": "edits" }));
+    let rows = || home.kuai(&["session", "show", &term, "--json"]);
+    let rows = || serde_json::from_str::<Value>(&rows()).unwrap()["rows"].as_u64();
+    let was = rows().unwrap();
+    assert!(was < 34, "{was}");
+    let command: Vec<String> = (1..=12).map(|n| format!("echo row{n}")).collect();
+    let asked = || {
+        let events = Events::new(home, &term);
+        desk.send(&term, "跑一长串");
+        // 画面上只有头几行：和记录里的那一条对上，才看得到全文
+        let ask = events.until("看全的提问", |event| {
+            let choices = event["choices"].as_array().map_or(0, Vec::len);
+            event["ev"] == "ask" && choices == 4 && event["item"].is_string()
+        });
+        let items = desk.items(&term);
+        let item = items.iter().find(|item| item["id"] == ask["item"]);
+        assert_eq!(item.unwrap()["command"], command.join("\n"), "{ask}");
+        ask
+    };
+    let ask = asked();
+    let kinds: Vec<&str> = (ask["choices"].as_array().unwrap().iter())
+        .map(|one| one["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["allow", "session", "always", "deny"], "{ask}");
+    let answer = json!({ "id": term, "ask": ask["id"], "choice": ask["choices"][0]["id"] });
+    home.api("chat.answer", answer);
+    desk.said(&term, "跑完了");
+    home.talking(&term, "idle");
+    assert_eq!(rows(), Some(was));
+    let seen = std::fs::read_to_string(home.dir.join("rows.log")).unwrap();
+    let seen: Vec<u64> = seen.lines().map(|row| row.parse().unwrap()).collect();
+    assert!(seen.iter().any(|rows| *rows >= 34), "{seen:?}");
+    assert_eq!(seen.last(), Some(&was), "{seen:?}");
+
+    asked();
+    home.talking(&term, "waiting");
+    home.kuai(&["daemon", "stop", "--yes"]);
+    home.kuai(&["daemon", "start"]);
+    home.kuai(&["session", "wake", &term]);
+    home.talking(&term, "idle");
+    Events::new(home, &term).info("mode", "edits");
+}
+
+/// 脚本里写着跳过确认的：状态行上写的是别的模式，照样认得出它不会问，定时任务不把提示词交给它。
+#[test]
+fn 随_kuai_提供的_agy_脚本里写着跳过确认_定时任务不运行() {
+    let Some(mut desk) = Desk::new() else { return };
+    (desk.home.env).push(("FR_KUAID_TASK_TICK".into(), "300".into()));
+    let script = starts::skipping(&desk.home, &desk.command);
+    let work = tasks::Work::at(desk.home);
+    let add = ["preset", "add", "--name", "脚本", "--program", "agy"];
+    (work.home).kuai(&[&add[..], &["--command", &script]].concat());
+    for confirm in ["read-only", "accept-edits", "auto"] {
+        let more = ["--preset", "脚本", "--prompt", "你好", "--confirm", confirm];
+        work.add(confirm, &[&more[..], &["--trust", "yes"]].concat());
+        let done = work.done(&work.start(confirm));
+        assert_eq!(done["outcome"], "failed", "{confirm} {done:#}");
+        let why = done["reason"].as_str().unwrap();
+        assert!(why.contains("「需要确认时」未生效"), "{confirm} {why}");
+    }
 }
 
 #[test]

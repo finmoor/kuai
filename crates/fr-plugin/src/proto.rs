@@ -1903,6 +1903,10 @@ pub struct View {
     /// 当成全部
     #[serde(default, skip_serializing_if = "is_false")]
     pub folded: bool,
+    /// 主屏上的程序也可以为了看全临时改高：它改了大小会整个重画，往回翻的记录也重写。不写的只改备用屏上的，别的
+    /// 重画会在往回翻的记录里留下重复的几段
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stretch: bool,
     /// 画面像是换了对话
     #[serde(default, skip_serializing_if = "is_false")]
     pub rebind: bool,

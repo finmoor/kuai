@@ -4,8 +4,9 @@
 use std::path::PathBuf;
 
 use agent_agy::models::Models;
-use agent_agy::view::{Document, stopped, view};
-use fr_plugin::proto::{Line, Presence, Screen, ScreenKind, View};
+use agent_agy::view::{Document, recorded, stopped, view};
+use fr_core::agent::{Body, EditOp, FileEdit, Hunk, Item, ItemStatus};
+use fr_plugin::proto::{Line, Screen, ScreenKind, View};
 use serde_json::{Value, json};
 
 fn samples() -> PathBuf {
@@ -53,32 +54,115 @@ fn 录下来的每一屏都认成原来的结果() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+fn kinds(view: &View) -> Vec<(&str, &str)> {
+    let choices = view.ask.choices.iter();
+    choices.map(|one| (&*one.kind, &*one.key)).collect()
+}
+
 #[test]
-fn 批准框的上边滚出去了_先要滚出去的几行_补上以后和原来的是同一个提问() {
-    let (screen, whole) = sample("ask-command");
+fn 批准框比屏幕高_只差标题的照认_再矮的要临时改高_看不成的只能到终端答() {
+    let (screen, whole) = sample("ask-command-long");
     let title = screen.lines.iter().position(|line| line.text == "Command");
-    let title = title.unwrap();
-    // 标题、横线滚出去了；命令也滚出去了；只剩选项
-    for cut in [title + 2, title + 5, title + 7] {
-        let small = Screen {
-            lines: screen.lines[cut..].to_vec(),
+    let cut = |count: usize, more: usize| {
+        let lines = screen.lines[title.unwrap() + count..].iter().cloned();
+        Screen {
+            lines: (lines.chain(vec![Line::default(); more])).collect(),
             ..screen.clone()
+        }
+    };
+    let high = seen(&cut(2, 4));
+    assert_eq!(high.ask.title, "Command");
+    assert_eq!(
+        (&high.ask.body, &high.ask.choices),
+        (&whole.ask.body, &whole.ask.choices)
+    );
+    // 同样只差标题，窗口很矮的不认；命令也看不到了；只剩选项
+    for small in [cut(2, 0), cut(4, 0), cut(8, 0)] {
+        let view = seen(&small);
+        assert_eq!(view.screen, ScreenKind::Terminal);
+        assert_eq!((&*view.ask.kind, &*view.ask.title), ("dialog", "Command"));
+        assert_eq!(kinds(&view), [("cancel", "esc")]);
+        assert!(view.folded && view.stretch);
+    }
+}
+
+#[test]
+fn 批准框的选项里照抄着命令_有和选项长得一样的行_分不清就不给选项() {
+    let (screen, whole) = sample("ask-command-hidden");
+    let at = screen
+        .lines
+        .iter()
+        .position(|line| line.text == "echo row2");
+    let with = |text: &str| {
+        let mut screen = screen.clone();
+        screen.lines[at.unwrap()].text = text.into();
+        seen(&screen)
+    };
+    let all = [
+        ("allow", "1"),
+        ("session", "2"),
+        ("always", "3"),
+        ("deny", "4"),
+    ];
+    assert_eq!(kinds(&whole), all);
+    for text in [
+        "  1. No, cancel",
+        "> 1. No, cancel",
+        "  3. No, cancel",
+        "  4. No, cancel",
+        "  5. Yes",
+    ] {
+        let view = with(text);
+        assert_eq!(view.ask.kind, "dialog", "{text}");
+        assert_eq!(kinds(&view), [("cancel", "esc")], "{text}");
+        // 改高也分不清
+        assert!(!view.folded, "{text}");
+    }
+    // 空行、别的编号写法不影响
+    for text in ["", "1. No, cancel", "    1. No, cancel"] {
+        assert_eq!(kinds(&with(text)), all, "{text}");
+    }
+}
+
+#[test]
+fn 长改动只画了头二十行_照记录里等着的那一次认() {
+    let (screen, whole) = sample("ask-create-long");
+    assert!(!whole.ask.complete);
+    let ask = seen(&screen).ask;
+    let text = |to: usize| -> Vec<String> { (1..=to).map(|n| format!("+K{n}={n}")).collect() };
+    let edit = |id: &str, path: &str, lines: Vec<String>| {
+        let hunk = Hunk {
+            old_start: 0,
+            new_start: 1,
+            lines,
         };
-        let part = seen(&small);
-        assert_eq!(part.screen, ScreenKind::Ask, "滚出去 {cut} 行");
-        assert!(part.above > 0, "滚出去 {cut} 行");
-        let ask = part.ask;
-        assert_eq!((ask.state, &*ask.mark), (Presence::Unknown, ""));
-        let back = seen(&Screen {
-            over: screen.lines[..cut].to_vec(),
-            ..small
-        });
+        let files = vec![FileEdit::new(path, EditOp::Add, vec![hunk])];
+        let output = String::new();
+        Item {
+            id: id.into(),
+            status: ItemStatus::Running,
+            body: Body::Edit { files, output },
+            ..Item::default()
+        }
+    };
+    let home = r"C:\Users\me\work\.env";
+    let found = |calls: &[Item]| recorded(&ask, calls);
+    assert_eq!(found(&[edit("a", home, text(60))]).as_deref(), Some("a"));
+    // 别的文件、内容对不上的、没画全的那几行都没有的不是
+    for one in [
+        edit("b", r"C:\Users\me\other\.env", text(60)),
+        edit("c", home, text(19)),
+        edit("d", home, vec!["-K1=1".into()]),
+    ] {
+        assert_eq!(found(&[one.clone()]), None, "{}", one.id);
         assert_eq!(
-            (back.ask, back.above),
-            (whole.ask.clone(), 0),
-            "补上 {cut} 行"
+            found(&[one, edit("a", home, text(60))]).as_deref(),
+            Some("a")
         );
     }
+    // 两条都对得上：分不清
+    let twice = [edit("a", home, text(60)), edit("e", home, text(61))];
+    assert_eq!(found(&twice), None);
 }
 
 #[test]
