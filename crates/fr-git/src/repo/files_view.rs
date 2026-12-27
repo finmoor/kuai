@@ -9,6 +9,7 @@ use std::ops::Range;
 use fr_core::i18n::tr;
 use fr_core::status::Kind;
 use fr_core::tf;
+use fr_ui::enlarge::Enlarge;
 use fr_ui::text::human_size;
 use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
@@ -1526,7 +1527,7 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 图片：居中显示，垫一层棋盘格（透明的地方看得出来），下面写尺寸和大小。
+    /// 图片：居中显示，垫一层棋盘格（透明的地方看得出来），下面写尺寸和大小；单击看大图。
     fn render_image(&self, tab: &OpenFile, doc: &ImageDoc, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg) = (theme.muted_foreground, theme.foreground);
@@ -1537,14 +1538,34 @@ impl RepoView {
             None => human_size(tab.stat.size),
         };
         let checker = fg.opacity(0.06);
+        let id = tab.id;
+        let big = (self.files.enlarged == Some(id)).then(|| {
+            let view = cx.weak_entity();
+            Enlarge::new("file-zoom", doc.image.clone(), move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.files.enlarged = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+        });
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .gap(px(12.))
             .p(px(24.))
+            .children(big)
             .child(
                 div()
+                    .id("file-image")
+                    .test_support()
+                    .cursor_pointer()
+                    .tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.files.enlarged = Some(id);
+                        cx.notify();
+                    }))
                     .flex_shrink(1.)
                     .min_h_0()
                     .max_w_full()

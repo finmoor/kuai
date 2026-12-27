@@ -87,11 +87,6 @@ impl Cover {
         self.owner.entity_id() == owner.entity_id()
     }
 
-    /// 对话里放大着的图收起来；没有放大着的是 false。
-    pub fn close_zoom(&self, cx: &mut App) -> bool {
-        self.view.update(cx, |view, cx| view.close_zoom(cx))
-    }
-
     /// 揭掉：画面露出来。
     pub fn lift(self, cx: &mut App) {
         self.owner.update(cx, |owner, cx| owner.set_cover(None, cx));

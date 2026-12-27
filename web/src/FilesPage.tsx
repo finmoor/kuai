@@ -75,6 +75,7 @@ import { findSubrepos, subrepos } from "./gitTrees";
 import { FileName, KindMark } from "./GitDiff";
 import { lastRepo, NoRepo, rememberRepo } from "./RepoTabs";
 import { blameUrl, fileHistoryUrl } from "./gitHistory";
+import { Enlarge } from "./enlarge";
 import { fileIconOf, Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
 import { t, tf } from "./i18n";
@@ -1167,13 +1168,15 @@ function ImageView(props: { doc: Doc }) {
   void ftick.value;
   const { doc } = props;
   const [dims, setDims] = useState("");
+  const [big, setBig] = useState(false);
   const size = doc.stat ? sizeText(doc.stat.size) : "";
   return (
     <div class="fimg">
-      <div class="fpic">
+      <button class="fpic" title={t("查看大图")} onClick={() => setBig(true)}>
         <img src={doc.url} alt={split(doc.path)[1]} onLoad={(event) => setDims(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`)} />
-      </div>
+      </button>
       <div class="fdim">{dims ? `${dims} · ${size}` : size}</div>
+      {big && doc.url && <Enlarge url={doc.url} alt={split(doc.path)[1]} onClose={() => setBig(false)} />}
     </div>
   );
 }

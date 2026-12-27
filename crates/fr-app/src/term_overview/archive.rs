@@ -587,15 +587,10 @@ impl TermOverview {
         true
     }
 
-    /// 右边是归档、搜索页、外部对话时的 Esc：对话里放大着的图先收起来，不然后退一步
-    /// （[`Self::back_step`]）。都不是的是 false。
+    /// 右边是归档、搜索页、外部对话时的 Esc：后退一步（[`Self::back_step`]）。都不是的是 false。
     pub(super) fn archive_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.archive.is_none() && self.archive_page.is_none() && !self.searching {
             return false;
-        }
-        let cover = (self.archive.as_ref()).and_then(|peek| peek.cover.as_ref());
-        if cover.is_some_and(|cover| cover.close_zoom(cx)) || self.close_outside_zoom(cx) {
-            return true;
         }
         self.back_step(window, cx)
     }

@@ -8,6 +8,7 @@ use fr_core::agent::{
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::enlarge::Enlarge;
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -310,9 +311,9 @@ impl ChatView {
                     .hover(|s| s.border_color(primary))
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
                     .child(img(data.clone()).size_full().object_fit(ObjectFit::Contain))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.show_among(images.clone(), at, window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.show_among(images.clone(), at, cx)),
+                    )
                     .into_any_element()
             }
             None => {
@@ -1554,18 +1555,8 @@ impl ChatView {
         )
     }
 
-    fn show_among(
-        &mut self,
-        images: Vec<AgentImage>,
-        at: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn show_among(&mut self, images: Vec<AgentImage>, at: usize, cx: &mut Context<Self>) {
         self.zoom = Some(Zoom::Among(images, at));
-        // 归档的没有输入框：焦点拿过来，左右键才到得了这里
-        if self.archived {
-            window.focus(&self.focus, cx);
-        }
         cx.notify();
     }
 
@@ -1582,7 +1573,9 @@ impl ChatView {
             }
         };
         let (images, at) = match zoom {
-            Zoom::One(image) => return super::attach::zoom("chat-zoom", image, close),
+            Zoom::One(image) => {
+                return Enlarge::new("chat-zoom", image, close).into_any_element();
+            }
             Zoom::Among(images, at) => (images, at),
         };
         let shown = self.picture(&images[at], cx);
@@ -1592,19 +1585,25 @@ impl ChatView {
                 self.picture(image, cx);
             }
         }
-        let body = match shown {
-            Some((image, ..)) => super::attach::whole(ImageSource::Image(image)),
-            None if matches!(self.pictures.get(&images[at].id), Some(Picture::Failed)) => div()
-                .text_size(fonts::chat_px(14.))
-                .text_color(white())
-                .child(tr("图片无法显示"))
-                .into_any_element(),
-            None => fr_ui::marks::sticks(28.).into_any_element(),
+        let failed = matches!(self.pictures.get(&images[at].id), Some(Picture::Failed));
+        let shown = match shown {
+            Some((image, ..)) => Enlarge::new("chat-zoom", image, close),
+            None => {
+                let body = match failed {
+                    true => div()
+                        .text_size(fonts::chat_px(14.))
+                        .text_color(white())
+                        .child(tr("图片无法显示"))
+                        .into_any_element(),
+                    false => fr_ui::marks::sticks(28.).into_any_element(),
+                };
+                Enlarge::empty("chat-zoom", body, close)
+            }
         };
         let turn = move |forward: bool, _: &mut Window, cx: &mut App| {
             view.update(cx, |this, cx| this.turn_zoom(forward, cx)).ok();
         };
-        super::attach::gallery("chat-zoom", body, (at, images.len()), turn, close)
+        (shown.pages(at, images.len(), turn)).into_any_element()
     }
 }
 
@@ -1663,17 +1662,6 @@ impl Render for ChatView {
             }))
             // 弹着 `/ $ @` 菜单时：上下、回车、Tab、Esc 归菜单
             .map(|el| super::menu::keys(el, cx))
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let done = match event.keystroke.key.as_str() {
-                    "escape" => this.close_zoom(cx),
-                    "left" => this.turn_zoom(false, cx),
-                    "right" => this.turn_zoom(true, cx),
-                    _ => false,
-                };
-                if done {
-                    cx.stop_propagation();
-                }
-            }))
             .on_key_down(cx.listener(Self::type_elsewhere))
             .children(unseen)
             .children(find)

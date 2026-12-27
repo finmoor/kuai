@@ -19,6 +19,7 @@ use fr_core::view::{ActionAsk, OpenAsk};
 use fr_front::view::{Drawn, Open, ViewBlock, ViewButton, ViewGoes, ViewShape, ViewTab};
 use fr_term::terminal::{Launch, TerminalView};
 use fr_ui::app_state::AppState;
+use fr_ui::enlarge::Enlarge;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm};
 use fr_ui::plugin_work::{self, Job};
@@ -893,16 +894,7 @@ impl Render for PluginView {
                 })
                 .ok();
             };
-            let full = window.viewport_size();
-            let picture =
-                fr_chat::chat::attach::zoom("plugin-zoom", ImageSource::Image(image), close);
-            // 盖住整个窗口，不只是这一块
-            deferred(
-                anchored()
-                    .position(Point::default())
-                    .child(div().relative().w(full.width).h(full.height).child(picture)),
-            )
-            .with_priority(2)
+            Enlarge::new("plugin-zoom", image, close)
         });
         div()
             .map(|el| match self.panel() {

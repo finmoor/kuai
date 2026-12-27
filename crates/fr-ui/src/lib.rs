@@ -9,6 +9,7 @@ pub mod copies;
 pub mod desktop;
 pub mod diagnose;
 pub mod elevate;
+pub mod enlarge;
 pub mod ext_tools;
 pub mod failure;
 pub mod find_bar;

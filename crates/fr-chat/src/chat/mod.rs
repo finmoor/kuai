@@ -2155,27 +2155,15 @@ impl ChatView {
         cx.notify();
     }
 
-    /// 看着大图时换到前一张、后一张；到头了不动。没在看、只有一张的是 false。
-    fn turn_zoom(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
-        let Some(Zoom::Among(images, at)) = &mut self.zoom else {
-            return false;
-        };
-        *at = match forward {
-            true => (*at + 1).min(images.len() - 1),
-            false => at.saturating_sub(1),
-        };
-        cx.notify();
-        true
-    }
-
-    /// 收起正看着的大图；没在看是 false。归档的对话没有输入框，焦点不在这一页里时 Esc 到不了这里，
-    /// 由外面那一页转过来。
-    pub fn close_zoom(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.zoom.take().is_some();
-        if open {
+    /// 看着大图时换到前一张、后一张；到头了不动。
+    fn turn_zoom(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if let Some(Zoom::Among(images, at)) = &mut self.zoom {
+            *at = match forward {
+                true => (*at + 1).min(images.len() - 1),
+                false => at.saturating_sub(1),
+            };
             cx.notify();
         }
-        open
     }
 
     // ---------- 链接 ----------

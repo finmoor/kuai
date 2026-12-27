@@ -6228,5 +6228,10 @@
   "其他 {n} 台主机": "{n} other {n|host|hosts}",
   "删除预设「{name}」？": "Delete preset \"{name}\"?",
   "暂无": "None",
-  "Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装": "Install Qwen Code, CodeBuddy and other AI programs in Plugins"
+  "Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装": "Install Qwen Code, CodeBuddy and other AI programs in Plugins",
+  "放大|图片": "Zoom in",
+  "缩小": "Zoom out",
+  "原始大小": "Actual size",
+  "适应窗口": "Fit to window",
+  "查看大图": "View larger"
 }

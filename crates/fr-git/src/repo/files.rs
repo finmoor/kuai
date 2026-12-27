@@ -418,6 +418,8 @@ pub(super) struct Files {
     shown: Option<Shown>,
     /// Markdown 预览里远程主机上的图片（见 [`super::markdown`]）
     pub(crate) md_images: super::markdown::MdImages,
+    /// 看着大图的那个标签页
+    pub(super) enlarged: Option<u64>,
     /// 左栏「打开的文件」收起了
     pub(crate) open_folded: bool,
     /// 左栏「已固定」（固定的目录）收起了
@@ -481,6 +483,7 @@ impl Files {
             drop_target: None,
             shown: None,
             md_images: Default::default(),
+            enlarged: None,
             open_folded: false,
             pinned_folded: false,
             tree_folded: false,

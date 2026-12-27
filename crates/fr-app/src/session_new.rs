@@ -25,6 +25,7 @@ use fr_core::task::{self, Confirm, EFFORTS};
 use fr_core::tf;
 use fr_tasks::tasks::Models;
 use fr_ui::app_state::AppState;
+use fr_ui::enlarge::Enlarge;
 use fr_ui::plugin_form::Layout;
 use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
@@ -1363,7 +1364,7 @@ impl Render for NewSession {
         let message = self.render_message(window, cx);
         let zoom = self.zoom.clone().map(|image| {
             let view = cx.weak_entity();
-            attach::zoom("new-zoom", image, move |_, cx| {
+            Enlarge::new("new-zoom", image, move |_, cx| {
                 view.update(cx, |this, cx| {
                     this.zoom = None;
                     cx.notify();
@@ -1425,7 +1426,6 @@ impl Render for NewSession {
             // 没有输入框时回车也开始；Esc 回到会话
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" if this.zoom.take().is_some() => cx.notify(),
                     "escape" => cx.emit(NewSessionEvent::Cancel),
                     "enter" if !this.takes_text(cx) => this.begin(window, cx),
                     _ => {}

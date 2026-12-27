@@ -59,13 +59,17 @@ impl Desk {
             commands.push(fake_program(&mut home, name, FAKE));
         }
         // 只为看着像装了：真去起它就是没连上替身的服务
-        fake_program(&mut home, "opencode", "process.exit(1)");
+        for name in ["opencode", "pi"] {
+            fake_program(&mut home, name, "process.exit(1)");
+        }
         // 起替身要写完整的路径：Windows 上程序的 `PATH` 是照系统的重新拼的
         for (name, command) in ["claude", "codex"].into_iter().zip(&commands) {
             home.kuai(&["preset", "set", name, "--shown", "no"]);
             home.kuai(&["preset", "add", "--name", name, "--command", command]);
         }
-        home.kuai(&["preset", "set", "opencode", "--shown", "no"]);
+        for name in ["opencode", "pi"] {
+            home.kuai(&["preset", "set", name, "--shown", "no"]);
+        }
         // 用户名长的、带括号的 Windows 电脑，临时目录是这样的；空的 MCP 配置写在里面，路径是参数
         let temp = home.dir.join("LONGNA~1 (x)");
         std::fs::create_dir_all(&temp).unwrap();
@@ -261,12 +265,12 @@ fn 一次性问答_各家() {
     let able = |id: &str| {
         let own = |one: &&Value| one["name"] == id;
         let preset = presets["items"].as_array().unwrap().iter().find(own);
-        let command = preset.map_or(json!("opencode"), |one| one["command"].clone());
+        let command = preset.map_or(json!(id), |one| one["command"].clone());
         json!({ "program": id, "installed": true, "command": command })
     };
     assert_eq!(
         setting["programs"],
-        json!([able("claude"), able("codex"), able("opencode")])
+        json!([able("claude"), able("codex"), able("opencode"), able("pi")])
     );
     assert!(home.kuai(&["oneshot", "status"]).contains("使用中（自动）"));
     // 设了默认预设的先用它
@@ -398,7 +402,7 @@ fn 一次性问答_没装_取消() {
         (desk.home).kuai(&["preset", "delete", &desk.preset(name), "--yes"]);
     }
     let (said, why) = desk.refused(&[]);
-    let text = "没有可用的程序。请安装以下任一程序：Claude Code、Codex、OpenCode";
+    let text = "没有可用的程序。请安装以下任一程序：Claude Code、Codex、OpenCode、pi";
     assert_eq!((said.as_str(), why), (text, json!("program")));
     let (said, why) = desk.refused(&["--program", "codex"]);
     assert_eq!((said.as_str(), why), ("Codex 未安装", json!("program")));

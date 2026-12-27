@@ -112,8 +112,24 @@ async fn 过程里的图直接摆出来_大图能换上一张下一张(cx: &mut 
     };
     in_window(cx, handle, |window, cx| window.click(shot(1), cx));
     until(cx, handle, "第二张", arrows(true, true)).await;
+    // 加号放大，单击图回到适应窗口，换一张也是；看着大图按的键不进输入框
+    let sized = |pick: fn(&str) -> bool| {
+        move |window: &mut Window, _: &mut App| {
+            let scale = window.try_find("zoom-scale");
+            scale.is_some_and(|scale| scale.label().is_some_and(pick))
+        }
+    };
+    until(cx, handle, "原来多大", sized(|now| now == "100%")).await;
+    in_window(cx, handle, |window, cx| window.press("=", cx));
+    until(cx, handle, "放大了", sized(|now| now == "125%")).await;
+    in_window(cx, handle, |window, cx| window.click("zoom-in", cx));
+    until(cx, handle, "又大一点", sized(|now| now == "156%")).await;
+    in_window(cx, handle, |window, cx| window.click("zoom-image", cx));
+    until(cx, handle, "适应窗口", sized(|now| now == "100%")).await;
+    in_window(cx, handle, |window, cx| window.press("=", cx));
     in_window(cx, handle, |window, cx| window.press("left", cx));
     until(cx, handle, "第一张", arrows(false, true)).await;
+    until(cx, handle, "换了的从头来", sized(|now| now == "100%")).await;
     for _ in 0..5 {
         in_window(cx, handle, |window, cx| window.press("right", cx));
     }

@@ -161,7 +161,7 @@ impl Home {
         })
     }
 
-    /// 同 [`Home::new`]，随 Kuai 提供的插件都在：别的测试里，插件库也有的那几个让开，好装上那一份来测。
+    /// 同 [`Home::new`]，随 Kuai 提供的插件都在：别的测试里，插件库也有的那几个让开（pi 除外），好装上那一份来测。
     /// `wsl-reach` 除外：它会去列这台电脑上真的 WSL，要测它的先放好替身。
     fn shipped() -> Option<Home> {
         let mut home = Home::new()?;
@@ -178,7 +178,7 @@ impl Home {
         cmd.env("KUAI_LANG", "zh-CN")
             // 终端里不开 PowerShell：它把敲的命令记进用户的历史
             .env("FR_TEST_SHELL", "cmd.exe")
-            .env("FR_TEST_NO_BUILTIN", "*")
+            .env("FR_TEST_NO_BUILTIN", "*,!pi-agent")
             .env("SHELL", "/bin/sh")
             .env("FR_PROFILE", "release")
             .env("FR_SETTINGS", self.dir.join("settings.json"))

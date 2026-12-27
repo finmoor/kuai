@@ -601,12 +601,6 @@ impl TermOverview {
         cx.notify();
     }
 
-    /// 外部对话里放大着的图收起来；没有放大着的是 false。
-    pub(super) fn close_outside_zoom(&mut self, cx: &mut Context<Self>) -> bool {
-        let peek = self.outside.as_ref();
-        peek.is_some_and(|peek| peek.view.update(cx, |view, cx| view.close_zoom(cx)))
-    }
-
     /// 后退一步（标题栏的 ←；归档、外部对话、搜索页上的 Esc）：从搜索结果打开的回到搜索页，在搜索页的回到会话，
     /// 归档的见 [`TermOverview::back_from_archive`]。没有这一步是 false。
     pub(crate) fn back_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
