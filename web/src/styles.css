@@ -127,20 +127,20 @@ input::placeholder, textarea::placeholder { color: var(--mute); opacity: 1; }
 /* 图标按钮 */
 .ib { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--mute); flex: none; transition: background .12s, color .12s; }
 .ib:hover { background: var(--hov); color: var(--fg); }
-.ib.on { background: var(--sel); color: var(--act); }
+.ib:is(.on, [data-open]) { background: var(--sel); color: var(--act); }
 .ib:disabled { opacity: .35; background: none; }
 /* 按钮：次要的有底，主要的深一档，.ghost 平时没有底 */
 .btn { display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px; height: 28px; padding: 0 11px; border-radius: 8px; background: var(--cur); font-size: calc(13px * var(--k)); line-height: 18px; white-space: nowrap; transition: background .12s, color .12s, opacity .12s; }
 a.btn { color: inherit; text-decoration: none; }
 .btn:hover { background: var(--press); }
-.btn.on { background: var(--sel); color: var(--act); }
+.btn:is(.on, [data-open]) { background: var(--sel); color: var(--act); }
 .btn.pri { background: var(--pri); color: var(--on); font-weight: 500; }
 .btn.pri:hover { background: var(--prih); }
 .btn.dgr { background: var(--bad); color: var(--bado); font-weight: 500; }
 .btn.dgr:hover { background: color-mix(in srgb, var(--bad) 88%, var(--fg)); }
 .btn.ghost { background: none; color: var(--mute); }
 .btn.ghost:hover { background: var(--hov); color: var(--fg); }
-.btn.ghost.on { background: var(--sel); color: var(--act); }
+.btn.ghost:is(.on, [data-open]) { background: var(--sel); color: var(--act); }
 .btn.dg, .btn.ghost.dgr { background: none; color: var(--bad); font-weight: 400; }
 .btn.dg:hover, .btn.ghost.dgr:hover { background: var(--del); color: var(--bad); }
 .btn:disabled, .btn.off { opacity: .42; cursor: default; }
@@ -168,7 +168,7 @@ select.field option { background: var(--pop); color: var(--fg); }
 /* 点开来选的：和输入框一样 */
 .btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn { background: var(--field); box-shadow: var(--hair); }
 :is(.btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn):hover { background: var(--fieldh); }
-:is(.btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn).on { background: var(--field); box-shadow: var(--fring); }
+:is(.btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn):is(.on, [data-open]) { background: var(--field); box-shadow: var(--fring); }
 /* 分段控件、开关、勾选框、单选 */
 .seg { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hov); }
 .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }

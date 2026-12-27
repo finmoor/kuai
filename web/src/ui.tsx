@@ -1,5 +1,5 @@
 // 到处用的小件：对话框（确认、输入）、出错时的一条提示、点外面就收起的菜单。
-import { signal } from "@preact/signals";
+import { effect, signal } from "@preact/signals";
 import { type ComponentChildren, createContext } from "preact";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
@@ -837,7 +837,17 @@ export interface MenuSize {
   end?: boolean;
 }
 
-const context = signal<{ x: number; y: number; items: MenuEntry[]; size?: MenuSize } | null>(null);
+const context = signal<{ x: number; y: number; items: MenuEntry[]; size?: MenuSize; from?: HTMLElement } | null>(null);
+
+/** 菜单从哪个按钮弹出来的：开着时那个按钮画成打开的样子（同电脑版）。 */
+let opener: HTMLElement | null = null;
+effect(() => {
+  const from = context.value?.from ?? null;
+  if (from === opener) return;
+  opener?.removeAttribute("data-open");
+  from?.setAttribute("data-open", "");
+  opener = from;
+});
 
 /** 右键菜单里的线条图标不画；带程序、预设标志的那一组（新建终端、转交）照旧，字才对得齐。 */
 function unmarked(items: MenuEntry[]): MenuEntry[] {
@@ -858,7 +868,7 @@ export function menu(at: MouseEvent | HTMLElement, items: MenuEntry[], size?: Me
   if (items.length === 0) return;
   if (at instanceof HTMLElement) {
     const box = at.getBoundingClientRect();
-    context.value = { x: size?.end ? box.right : box.left, y: box.bottom + 4, items: spaced(items), size };
+    context.value = { x: size?.end ? box.right : box.left, y: box.bottom + 4, items: spaced(items), size, from: at };
     return;
   }
   at.preventDefault();
