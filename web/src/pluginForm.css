@@ -65,9 +65,9 @@
 .spk-none { height: 236px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: calc(13px * var(--k)); color: var(--mute); text-align: center; overflow-wrap: anywhere; }
 .spk-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 4px 10px; border-radius: 8px; text-align: left; }
 .spk-row:hover { background: var(--hov); }
-.spk-row.on { background: var(--cur); }
+.spk-row.on { background: var(--sel); }
 .spk-row > svg { width: 15px; height: 15px; flex: none; color: var(--mute); }
-.spk-row > svg.tick { color: var(--fg); }
+.spk-row > svg.tick { color: var(--act); }
 .spk-row span { flex: 1; min-width: 0; }
 .spk-row b { display: block; font-weight: 500; font-size: var(--t); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spk-row small { display: block; font-size: var(--s); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

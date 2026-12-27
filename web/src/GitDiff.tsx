@@ -14,9 +14,9 @@ import { lineKey, NotesAfter, startNote, useFileNotes, type Note } from "./gitNo
 /** 一份改动一次最多画这么多行，再多的点「显示全部」。 */
 const MAX_ROWS = 3000;
 
-/** 改动的种类：灰的一个字母，冲突写成字（同电脑版 kind_mark）。 */
+/** 改动的种类：一个字母，新增绿、删除红，冲突写成字（同电脑版 kind_mark）。 */
 export function KindMark(props: { letter: string }) {
-  return props.letter === "!" ? <span class="km w">{t("冲突")}</span> : <span class="km">{props.letter}</span>;
+  return props.letter === "!" ? <span class="km w">{t("冲突")}</span> : <span class={`km ${props.letter}`}>{props.letter}</span>;
 }
 
 /** 增加、删除了几行；没有的那边不写（同电脑版 plus_minus）。 */

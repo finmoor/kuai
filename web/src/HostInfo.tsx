@@ -545,8 +545,8 @@ function HostNow(props: { first: InfoView; close: () => void }) {
   useWatch(can("system") ? { method: "system.watch", params: {} } : null, setSample);
   const info = sample ? (JSON.parse(system_view(sample, hostName())) as InfoView) : props.first;
   const disks = info.disks.map((disk) => `${disk.name}　${disk.pair}　${per(disk.percent)}`).join("\n");
-  const line = (name: string, percent: number | null, more: string, high = false, tip?: string) => (
-    <div class="kvb" title={tip}>
+  const line = (part: Part, name: string, percent: number | null, more: string, high = false, tip?: string) => (
+    <div class={`kvb p-${part}`} title={tip}>
       <span>{name}</span>
       <i class="kbar">
         <i class={high ? "near" : ""} style={{ width: `${percent ?? 0}%` }} />
@@ -562,10 +562,10 @@ function HostNow(props: { first: InfoView; close: () => void }) {
         <small title={info.brief}>{info.brief}</small>
       </h4>
       <div class="kvs">
-        {line("CPU", info.cpu, info.cores, false, info.cpu_model)}
-        {line(t("内存"), info.mem.percent, info.mem.pair, info.mem.high)}
-        {info.disk && line(t("磁盘"), info.disk.percent, info.disk.pair, info.disk.high, disks)}
-        {info.gpus.map((gpu) => line(t("显卡"), gpu.percent, gpu.mem.pair, false, [gpu.name, gpu.temp].filter(Boolean).join("　")))}
+        {line("cpu", "CPU", info.cpu, info.cores, false, info.cpu_model)}
+        {line("mem", t("内存"), info.mem.percent, info.mem.pair, info.mem.high)}
+        {info.disk && line("disk", t("磁盘"), info.disk.percent, info.disk.pair, info.disk.high, disks)}
+        {info.gpus.map((gpu) => line("gpu", t("显卡"), gpu.percent, gpu.mem.pair, false, [gpu.name, gpu.temp].filter(Boolean).join("　")))}
       </div>
       <div class="kv2">
         <span>{t("网络")}</span>

@@ -5,7 +5,7 @@
 .hi-bar .ldl { overflow: hidden; text-overflow: ellipsis; }
 .hi-bar .ldl.mono { font: calc(12.5px * var(--k)) var(--mono); }
 .hi-bar .ldbar i { background: var(--part); }
-.hi-bar.warn .ldbar i { background: var(--wait); }
+.hi-bar.warn .ldbar i { background: var(--wdot); }
 .hi-bar.warn .ldv, .hi-bar.warn .hi-pc { color: var(--wait); }
 .hi-pc { flex: none; width: 36px; text-align: right; font-size: calc(12.5px * var(--k)); font-variant-numeric: tabular-nums; }
 
@@ -39,7 +39,7 @@
 
 /* 概览：两栏的格子，窄了一栏 */
 .hi-tiles { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
-.hi-tile { min-width: 0; padding: 11px 16px 12px; border-radius: 14px; background: var(--hov); }
+.hi-tile { min-width: 0; padding: 11px 16px 12px; border-radius: 14px; background: var(--field); box-shadow: var(--face); }
 .hi-tile.cpu { grid-area: 1 / 1 / span 2 / auto; display: flex; flex-direction: column; }
 .hi-tile.mem { grid-area: 1 / 2; }
 .hi-tile.flow { grid-area: 2 / 2; }

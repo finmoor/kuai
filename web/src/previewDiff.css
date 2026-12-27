@@ -28,8 +28,8 @@
 .sg-r.pd-add > .rn { color: var(--ga); }
 .sg-r.pd-del > .rn { color: var(--gd); }
 .sg-r > .pd-blank, .sg-r.pd-blank > .c { background: repeating-linear-gradient(135deg, transparent 0 6px, var(--hov) 6px 7px); }
-.sg-r > .c.hit { background: color-mix(in srgb, var(--wait) 24%, transparent); }
-.sg-r > .c.now { background: color-mix(in srgb, var(--wait) 48%, transparent); }
+.sg-r > .c.hit { background: color-mix(in srgb, var(--wdot) 26%, transparent); }
+.sg-r > .c.now { background: color-mix(in srgb, var(--wdot) 50%, transparent); }
 
 /* 没有改动、折起来的一段 */
 .sg-r.sg-fold { background: var(--hov); color: var(--mute); text-align: left; font-size: var(--s); }

@@ -42,7 +42,7 @@ export function Rings(props: { arcs: ([used: number, color: string] | null)[]; c
           return (
             <g key={index}>
               <circle cx="24" cy="24" r={r} stroke="var(--f2)" />
-              {part > 0 && <circle cx="24" cy="24" r={r} stroke={tone ? `var(--${tone})` : color} stroke-dasharray={`${(all * part) / 100} ${all}`} />}
+              {part > 0 && <circle cx="24" cy="24" r={r} stroke={tone === "wait" ? "var(--wdot)" : tone ? "var(--bad)" : color} stroke-dasharray={`${(all * part) / 100} ${all}`} />}
             </g>
           );
         })}

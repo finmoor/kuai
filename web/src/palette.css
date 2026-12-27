@@ -10,7 +10,7 @@
 .cpal-scopes { flex: none; display: flex; flex-wrap: wrap; gap: 3px; padding: 0 12px 8px; }
 .cpal-scopes button { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 10px; border-radius: 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .cpal-scopes button:hover:not(:disabled) { color: var(--fg); }
-.cpal-scopes button.on { background: var(--cur); color: var(--fg); }
+.cpal-scopes button.on { background: var(--sel); color: var(--act); }
 .cpal-scopes button:disabled { opacity: .45; }
 .cpal-scopes em { font: normal calc(11px * var(--k)) var(--mono); color: var(--mute); }
 .cpal-list { max-height: clamp(140px, calc(100vh - 300px), 420px); overflow-y: auto; padding: 0 8px 8px; }
@@ -20,9 +20,10 @@
 .cpal-gh button:hover { color: var(--fg); }
 .cpal-row { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; min-height: 34px; padding: 0 11px; border-radius: 9px; text-align: left; font-size: var(--t); color: var(--fg); }
 .cpal-row:hover { background: var(--hov); }
-.cpal-row.on { background: var(--cur); }
-.cpal-row > svg { width: 16px; height: 16px; flex: none; color: var(--mute); }
-.cpal-row > svg.cpal-now { color: var(--fg); }
+.cpal-row.on { background: var(--sel); }
+.cpal-row > svg { width: 16px; height: 16px; flex: none; color: var(--ico); }
+.cpal-row > svg.cpal-now { color: var(--act); }
+.cpal-row.on > svg { color: var(--act); }
 .cpal-row .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cpal-note { flex: 1 6 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .cpal-trail { flex: none; font-size: var(--s); color: var(--mute); }

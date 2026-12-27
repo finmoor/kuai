@@ -1,5 +1,5 @@
 /* 插件的日志（同电脑版 plugin_log.rs）。没画到的行不排版：开发模式的日志能有几千行 */
-.plog { height: clamp(200px, calc(100vh - 220px), 560px); overflow: auto; padding: 6px 0; border-radius: 8px; font: var(--s)/1.5 var(--mono); background: var(--hov); }
+.plog { height: clamp(200px, calc(100vh - 220px), 560px); overflow: auto; padding: 6px 0; border-radius: 8px; font: var(--s)/1.5 var(--mono); background: var(--field); box-shadow: var(--face); }
 .plog-r { display: flex; align-items: flex-start; gap: 8px; padding: 1px 12px; content-visibility: auto; contain-intrinsic-size: auto calc(20px * var(--k)); }
 .plog-r:hover { background: var(--hov); }
 .plog-r time, .plog-r em, .plog-r button { flex: none; color: var(--mute); font: inherit; }

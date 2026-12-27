@@ -54,12 +54,12 @@ const look = EditorView.theme({
   ".cm-line": { padding: "0 16px 0 10px" },
   ".cm-gutters": { backgroundColor: "var(--code)", color: "var(--dim)", border: "none" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 8px 0 12px", minWidth: "40px" },
-  ".cm-activeLine": { backgroundColor: "var(--hov)" },
+  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--pri) 8%, transparent)" },
   ".cm-cursor": { borderLeftColor: "var(--fg)", borderLeftWidth: "1.5px" },
-  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { backgroundColor: "color-mix(in srgb, var(--new) 30%, transparent)" },
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": { backgroundColor: "var(--mark)" },
   ".mg-now": { backgroundColor: "color-mix(in srgb, var(--pri) 12%, transparent)" },
-  ".mg-open": { backgroundColor: "color-mix(in srgb, var(--wait) 13%, transparent)" },
-  ".mg-open.mg-now": { backgroundColor: "color-mix(in srgb, var(--wait) 24%, transparent)" },
+  ".mg-open": { backgroundColor: "color-mix(in srgb, var(--wdot) 16%, transparent)" },
+  ".mg-open.mg-now": { backgroundColor: "color-mix(in srgb, var(--wdot) 28%, transparent)" },
 });
 
 export default function MergeResult(props: { value: string; onReady: (api: ResultApi) => void; onEdit: (changes: Change[], value: string) => void }) {

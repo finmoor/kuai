@@ -25,7 +25,7 @@ import { t, tf } from "./i18n";
 import { useKey } from "./keys";
 import { FilterField, Note } from "./lay";
 import { badgeBudget, RefBadges, StashBadge } from "./LogBadges";
-import { Graph, graphWidth, lanesIn, trunkOf, type GraphCell } from "./LogGraph";
+import { Graph, graphWidth, lanesIn, laneTone, trunkOf, type GraphCell } from "./LogGraph";
 import { LogPage, PaneToggle, useLogLayout } from "./LogLayout";
 import { commandItems } from "./pluginCommands";
 import { connection, generation, go, keyed, narrow } from "./state";
@@ -780,7 +780,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
       >
         <Graph cell={one.graph} trunk={trunk} row={index} lanes={cols.lanes} height={high} square={one.stash} />
         <span class="sj">
-          {one.refs && <RefBadges labels={one.refs} budget={cols.budget - (one.stash ? 0 : markWidth(one.id))} hidden={hidden} />}
+          {one.refs && <RefBadges labels={one.refs} budget={cols.budget - (one.stash ? 0 : markWidth(one.id))} hidden={hidden} tone={trunk.on[index] ? "t" : laneTone(one.graph.color)} />}
           {one.stash ? <StashBadge /> : <CommitMark id={one.id} />}
           <span class="tx" title={one.subject}>
             {one.subject}

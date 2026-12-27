@@ -18,15 +18,16 @@
 .pv-side .gh2 { margin-top: 6px; }
 .pv-side > .pv-node:first-child > .gh2 { margin-top: 0; }
 .pv-side .tr { gap: 0; height: 30px; padding: 0; }
-.pv-side .tr.on { background: var(--cur); }
+.pv-side .tr.on { background: var(--sel); }
 .pv-side .tfold { flex: none; width: 18px; height: 30px; margin-left: -4px; display: grid; place-items: center; }
 .pv-side .tfold.none { pointer-events: none; }
 .pv-side .tfold svg { width: 12px; height: 12px; color: var(--dim); }
 .pv-side .pv-it { flex: 1; min-width: 0; height: 30px; display: flex; align-items: center; gap: 7px; padding-right: 10px; color: var(--fg); text-align: left; }
-.pv-side .pv-it > svg { flex: none; width: 15px; height: 15px; color: var(--mute); }
+.pv-side .pv-it > svg { flex: none; width: 15px; height: 15px; color: var(--ico); }
+.pv-side .tr.on .pv-it > svg { color: var(--act); }
 .pv-side .pv-it .n { color: var(--dim); }
 .pv-side :is(.sd, .spin) { margin: 0 1.5px 0 3.5px; }
-.sd.warn { background: var(--wait); }
+.sd.warn { background: var(--wdot); }
 
 /* ---------- 内容 ---------- */
 .pv-page { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
@@ -37,7 +38,7 @@
 .pv-doc { max-width: 900px; padding: 6px 20px 28px; display: flex; flex-direction: column; gap: 14px; }
 .pv-doc .md.sm { font-size: calc(14px * var(--k)); line-height: 1.65; }
 .pv-plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--t); }
-.pv-none { padding: 10px 14px; border-radius: 10px; font-size: calc(13px * var(--k)); color: var(--mute); background: var(--hov); }
+.pv-none { padding: 10px 14px; border-radius: 10px; font-size: calc(13px * var(--k)); color: var(--mute); background: var(--field); box-shadow: var(--face); }
 
 .pv-group > button { display: inline-flex; align-items: center; gap: 6px; height: 28px; margin-left: -4px; padding: 0 8px 0 4px; border-radius: 7px; font-size: var(--t); font-weight: 600; color: var(--fg); }
 .pv-group > button:hover { background: var(--hov); }
@@ -50,7 +51,7 @@
 .pgoing-t span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pgoing-t .n { flex: none; margin-left: auto; font-style: normal; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pgoing-b { height: 5px; margin-top: 5px; border-radius: 3px; background: var(--hov); overflow: hidden; }
-.pgoing-b i { display: block; height: 100%; border-radius: 3px; background: var(--mute); transition: width .2s; }
+.pgoing-b i { display: block; height: 100%; border-radius: 3px; background: var(--pri); transition: width .2s; }
 .pworks { position: fixed; right: 16px; bottom: calc(16px + var(--dock, 0px)); z-index: 29; display: flex; flex-direction: column; gap: 8px; width: min(312px, calc(100vw - 32px)); }
 /* 有提示时让到它上面 */
 body:has(.toast) .pworks { bottom: calc(104px + var(--dock, 0px)); }
@@ -65,7 +66,7 @@ body:has(.toast) .pworks { bottom: calc(104px + var(--dock, 0px)); }
 .pv-pairs span { flex: none; min-width: 72px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
 .pv-pairs b { min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.pv-list, .pv-table, .pv-form, .pv-diff { border-radius: 14px; background: var(--hov); overflow: hidden; }
+.pv-list, .pv-table, .pv-form, .pv-diff { border-radius: 14px; background: var(--field); overflow: hidden; box-shadow: var(--face); }
 .pv-form, .pv-diff { border-radius: 12px; }
 .pv-li { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 0 14px; font-size: var(--t); text-align: left; color: var(--fg); text-decoration: none; }
 button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
@@ -77,7 +78,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-li .dt { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 
 /* 表头那 32 高不垫底色 */
-.pv-table { overflow-x: auto; background: linear-gradient(transparent 32px, var(--hov) 32px); }
+.pv-table { overflow-x: auto; }
 .pv-table table { width: 100%; border-collapse: collapse; font-size: var(--t); }
 .pv-table th { height: 32px; padding: 0 14px; text-align: left; font-weight: 400; font-size: var(--s); color: var(--mute); white-space: nowrap; }
 .pv-table td { height: 40px; padding: 0 14px; white-space: nowrap; }
@@ -104,7 +105,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-form.one .pfm-l { width: auto; margin-right: 6px; }
 
 .pv-code { position: relative; }
-.pv-code pre { margin: 0; padding: 11px 44px 11px 14px; border-radius: 10px; background: var(--code); overflow-x: auto; font: calc(12.5px * var(--k))/1.6 var(--mono); }
+.pv-code pre { margin: 0; padding: 11px 44px 11px 14px; border-radius: 10px; background: var(--code); overflow-x: auto; font: calc(12.5px * var(--k))/1.6 var(--mono); box-shadow: var(--face); }
 .pv-code code { font: inherit; }
 .pv-code .ib { position: absolute; top: 6px; right: 6px; width: 26px; height: 26px; }
 .pv-code .ib svg { width: 14px; height: 14px; }
@@ -134,7 +135,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 @keyframes pv-in { to { opacity: 1; } }
 .pv-notes .big { width: 34px; height: 34px; }
 .snohost .pv-why { max-width: 640px; font: calc(12.5px * var(--k))/1.6 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
-.pv-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; margin: 0 12px 12px; padding: 0 14px; border-radius: 12px; background: var(--hov); font-size: calc(13px * var(--k)); }
+.pv-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 44px; margin: 0 12px 12px; padding: 0 14px; border-radius: 12px; background: var(--field); font-size: calc(13px * var(--k)); box-shadow: var(--face); }
 .pv-strip b { font-weight: 500; }
 .pv-strip span { color: var(--mute); }
 .pv-ended { position: absolute; right: 12px; bottom: 10px; z-index: 7; padding: 4px 10px; border-radius: 7px; background: var(--hov); font-size: calc(12.5px * var(--k)); color: var(--mute); }
@@ -150,7 +151,7 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-msg .ib svg { width: 13px; height: 13px; }
 .pv-body { display: flex; flex-direction: column; gap: 8px; padding-top: 3px; }
 .pv-body .md.sm { font-size: calc(13px * var(--k)); }
-.pv-body .pv-table, .pv-body .pv-list { border-radius: 0; background: none; }
+.pv-body .pv-table, .pv-body .pv-list { border-radius: 0; background: none; box-shadow: none; }
 .pv-body .pv-table table, .pv-body .pv-li, .pv-body .pv-pairs, .pv-body .pgoing { font-size: calc(13px * var(--k)); }
 .pv-body .pv-table th { height: 24px; padding: 0 0 0 10px; color: var(--dim); }
 .pv-body .pv-table td { height: 26px; padding: 0 0 0 10px; }

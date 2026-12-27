@@ -1,7 +1,7 @@
 /* 几台主机之间的同步（同电脑版 fr-ui/src/sync.rs、fr-app/src/sync_page.rs） */
 .sybtn { flex: none; display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); white-space: nowrap; }
 .sybtn:hover { background: var(--hov); color: var(--fg); }
-.sybtn.on { background: var(--cur); color: var(--fg); }
+.sybtn.on { background: var(--sel); color: var(--act); }
 .syds { flex: none; display: inline-flex; align-items: center; gap: 4px; }
 .syd { flex: none; width: 6px; height: 6px; border-radius: 50%; box-shadow: inset 0 0 0 1px var(--mute); }
 .syd.full { background: var(--mute); }

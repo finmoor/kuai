@@ -13,17 +13,23 @@
   --mono: Consolas, "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono", "Microsoft YaHei UI", monospace;
 }
 /*
- * 颜色。只有要看的才有颜色：--wait 等待处理，--bad 失败、额度用完，--new 新回复；其余灰阶。
- * 底：--bg 窗口、左栏，--code 看内容的面，--f1 气泡、输入区，--f2 空着的圈，--pop 弹层，--gst 远程页的分组栏。
- * --hov 悬停，--cur 选中。--pw 长条主按钮，--pri 圆形主按钮、开关、勾。--sa --sb 两根筷子。
+ * 颜色。主色（紫）是选中的、能点的、主要的按钮、自己说的话；--wait 等待处理，--bad 失败、额度用完，--new 新回复，
+ * --ga --gd 改动的行；提交图一条分支一个颜色（--g0～--g4）。其余灰阶。
+ * 底：--bg 窗口、左栏，--code 看内容的面，--field 输入框、卡片、提示条，--f2 空着的圈，--pop 弹层，--gst 远程页的分组栏。
+ * --hov 悬停，--cur 次要按钮、标签的底，--sel 选中。--pri 主按钮、开关、勾，--on 上面的字；--act 主色的字和图标；--bub 自己说的话。
+ * --wdot --ndot 等待、新回复的点和条（比字亮一档），--wbg 要人答的卡片。--sa --sb 两根筷子。
  * --str --cmt 代码里的字符串、注释（关键字用 --sb）；--add --del 改动行，--add2 --del2 行里改动的字，--ga --gd 改动的字色。
+ * 边都是往里的影子：--hair 输入框、药丸，--face 卡片、看内容的面，--wface 要人答的卡片。
  */
 :root {
-  --bg: #171716; --fg: #ecebe7; --mute: #b0aea7; --dim: #9d9b93; --f1: #292826; --f2: #3b3936; --pop: #2e2d2a; --code: #20201e;
-  --pri: #e9e6de; --on: #1a1917; --pw: #716d65; --pwo: #fbf9f4; --new: #6ba3f3; --wait: #e6ad4d; --bad: #f0746b;
+  --bg: #171716; --fg: #ecebe7; --mute: #b0aea7; --dim: #9d9b93; --field: #232321; --f2: #3b3936; --pop: #2e2d2a; --code: #20201e;
+  --pri: #7c62dd; --on: #ffffff; --act: #c6b8fc; --sel: rgba(165, 140, 255, .20); --bub: #332c50;
+  --new: #6ba3f3; --ndot: #6ba3f3; --wait: #e6ad4d; --wdot: #e6ad4d; --wbg: #382f21; --bad: #f68e87;
   --sa: #ece3cf; --sb: #cfa36b; --str: #a9bf98; --cmt: #9d9b93;
   --line: rgba(255, 250, 240, .12); --hov: rgba(255, 250, 240, .075); --cur: rgba(255, 250, 240, .145);
+  --hair: inset 0 0 0 1px rgba(255, 250, 240, .15); --face: none; --wface: inset 0 0 0 1px rgba(230, 173, 77, .34);
   --add: rgba(126, 190, 120, .11); --del: rgba(240, 116, 107, .11); --add2: rgba(126, 190, 120, .27); --del2: rgba(240, 116, 107, .28); --ga: #8fc18a; --gd: #ee8d85;
+  --g0: #6f9bf5; --g1: #e07ab4; --g2: #3fb3c0; --g3: #a78bf0; --g4: #a5a84a;
   --sh: rgba(0, 0, 0, .34); --gst: #272624; --gsh: rgba(0, 0, 0, .5);
   /* 自己挑的颜色（SSH 主机、预设）：蓝、紫、青、绿、橙、粉 */
   --hue0: #6ba3f3; --hue1: #c3a3d6; --hue2: #8abcc0; --hue3: #8fc18a; --hue4: #eb915c; --hue5: #da8ca1;
@@ -31,29 +37,50 @@
   color-scheme: dark;
 }
 :root[data-theme="light"] {
-  --bg: #fbfaf8; --fg: #1c1b19; --mute: #54524c; --dim: #626059; --f1: #ebe9e4; --f2: #dbd8d1; --pop: #ffffff; --code: #f0eeea;
-  --pri: #1e1d1b; --on: #fbfaf8; --pw: #1e1d1b; --pwo: #fbfaf8; --new: #245bbd; --wait: #845300; --bad: #b52f27;
+  --bg: #fbfaf8; --fg: #1c1b19; --mute: #54524c; --dim: #626059; --field: #ffffff; --f2: #dbd8d1; --pop: #ffffff; --code: #ffffff;
+  --pri: #6648d4; --on: #ffffff; --act: #5535bd; --sel: rgba(116, 82, 255, .18); --bub: #ebe5fd;
+  --new: #245bbd; --ndot: #1f7ae8; --wait: #845300; --wdot: #cf7f00; --wbg: #fef6e7; --bad: #b52f27;
   --sa: #c9a36a; --sb: #8a5a26; --str: #4d6b36; --cmt: #626059;
   --line: rgba(40, 34, 22, .15); --hov: rgba(40, 34, 22, .065); --cur: rgba(40, 34, 22, .135);
+  --hair: inset 0 0 0 1px rgba(40, 34, 22, .17); --face: inset 0 0 0 1px rgba(40, 34, 22, .13); --wface: inset 0 0 0 1px rgba(200, 125, 0, .36);
   --add: rgba(40, 130, 60, .09); --del: rgba(200, 50, 40, .08); --add2: rgba(40, 130, 60, .22); --del2: rgba(200, 50, 40, .20); --ga: #286a35; --gd: #ab332b;
-  --sh: rgba(40, 34, 22, .12); --gst: #edebe6; --gsh: rgba(40, 34, 22, .16);
+  --g0: #2f6ae0; --g1: #c8418f; --g2: #0b8894; --g3: #7a54d6; --g4: #7c7d17;
+  --sh: rgba(40, 34, 22, .12); --gst: #ffffff; --gsh: rgba(40, 34, 22, .16);
   --hue0: #245bbd; --hue1: #7a4e96; --hue2: #2f6f76; --hue3: #286a35; --hue4: #a84716; --hue5: #9d4161;
   --bado: #ffffff;
   color-scheme: light;
 }
+/* 深色的弹层比窗口亮：选中淡一点，上面的字才够清楚 */
+:root:not([data-theme="light"]) :is(.pop, .dlg) { --sel: rgba(165, 140, 255, .17); }
 /* 从上面算出来的 */
 :root {
-  /* 次要按钮悬停、分段控件选中、输入框焦点的边、勾选框的边、槽 */
+  /* 次要按钮悬停、边、勾选框的边、槽 */
   --press: color-mix(in srgb, var(--fg) 20%, transparent);
-  --seg: color-mix(in srgb, var(--fg) 18%, transparent);
   --edge: color-mix(in srgb, var(--fg) 28%, transparent);
-  --box: color-mix(in srgb, var(--fg) 34%, transparent);
+  --box: color-mix(in srgb, var(--fg) 40%, transparent);
   --rail: color-mix(in srgb, var(--fg) 14%, transparent);
-  /* 主按钮悬停；链接的下划线；弹层的边和影子；琥珀底上的字 */
-  --pwh: color-mix(in srgb, var(--pw) 88%, var(--fg));
-  --ul: color-mix(in srgb, var(--mute) 45%, transparent);
+  /* 主按钮、输入框、选中的行悬停；选中的文字 */
+  --prih: color-mix(in srgb, var(--pri) 87%, #000);
+  --fieldh: color-mix(in srgb, var(--fg) 5%, var(--field));
+  --selh: color-mix(in srgb, var(--act) 26%, transparent);
+  --mark: color-mix(in srgb, var(--pri) 28%, transparent);
+  /* 选中的药丸、卡片的圈；焦点的边：线和圈 */
+  --ring: inset 0 0 0 1.5px var(--pri);
+  --focus: var(--pri);
+  --fring: inset 0 0 0 1.5px var(--focus);
+  /* 带一点主色的图标：导航、分组；文件；改动的字母和点 */
+  --ico: color-mix(in srgb, var(--act) 62%, var(--mute));
+  --icof: color-mix(in srgb, var(--act) 45%, var(--mute));
+  --icom: color-mix(in srgb, var(--act) 80%, var(--mute));
+  /* 链接的下划线；弹层的边和影子；琥珀底上的字 */
+  --ul: color-mix(in srgb, var(--act) 40%, transparent);
   --float: 0 0 0 1px var(--line), 0 16px 44px var(--sh);
   --waito: #1a1408;
+}
+/* 浅色里：勾选框的边深一点，焦点的边淡一点 */
+:root[data-theme="light"] {
+  --box: color-mix(in srgb, var(--fg) 48%, transparent);
+  --focus: color-mix(in srgb, var(--pri) 72%, transparent);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font-family: var(--ui); -webkit-text-size-adjust: 100%; }
@@ -64,8 +91,8 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 button:disabled { cursor: default; }
 input { font: inherit; color: inherit; }
 input::placeholder, textarea::placeholder { color: var(--mute); opacity: 1; }
-::selection { background: color-mix(in srgb, var(--new) 30%, transparent); }
-:is(button, a, [tabindex="0"]):focus-visible { outline: 2px solid var(--new); outline-offset: 1px; }
+::selection { background: var(--mark); }
+:is(button, a, [tabindex="0"]):focus-visible { outline: 2px solid var(--act); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 /* 窗口 */
@@ -94,26 +121,26 @@ input::placeholder, textarea::placeholder { color: var(--mute); opacity: 1; }
 @keyframes kzx { 0%, 100% { transform: rotate(-9deg); } 40%, 58% { transform: rotate(7.6deg); } }
 @keyframes kzy { 0%, 100% { transform: rotate(9deg); } 40%, 58% { transform: rotate(-7.6deg); } }
 /* 一个点：新回复；待处理 */
-.dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--new); }
-.dot.w { background: var(--wait); }
+.dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--ndot); }
+.dot.w { background: var(--wdot); }
 
 /* 图标按钮 */
 .ib { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; color: var(--mute); flex: none; transition: background .12s, color .12s; }
 .ib:hover { background: var(--hov); color: var(--fg); }
-.ib.on { background: var(--cur); color: var(--fg); }
+.ib.on { background: var(--sel); color: var(--act); }
 .ib:disabled { opacity: .35; background: none; }
 /* 按钮：次要的有底，主要的深一档，.ghost 平时没有底 */
 .btn { display: inline-flex; align-items: center; justify-content: center; flex: none; gap: 6px; height: 28px; padding: 0 11px; border-radius: 8px; background: var(--cur); font-size: calc(13px * var(--k)); line-height: 18px; white-space: nowrap; transition: background .12s, color .12s, opacity .12s; }
 a.btn { color: inherit; text-decoration: none; }
 .btn:hover { background: var(--press); }
-.btn.on { background: color-mix(in srgb, var(--fg) 20%, transparent); }
-.btn.pri { background: var(--pw); color: var(--pwo); font-weight: 500; }
-.btn.pri:hover { background: var(--pwh); }
+.btn.on { background: var(--sel); color: var(--act); }
+.btn.pri { background: var(--pri); color: var(--on); font-weight: 500; }
+.btn.pri:hover { background: var(--prih); }
 .btn.dgr { background: var(--bad); color: var(--bado); font-weight: 500; }
 .btn.dgr:hover { background: color-mix(in srgb, var(--bad) 88%, var(--fg)); }
 .btn.ghost { background: none; color: var(--mute); }
 .btn.ghost:hover { background: var(--hov); color: var(--fg); }
-.btn.ghost.on { background: var(--cur); color: var(--fg); }
+.btn.ghost.on { background: var(--sel); color: var(--act); }
 .btn.dg, .btn.ghost.dgr { background: none; color: var(--bad); font-weight: 400; }
 .btn.dg:hover, .btn.ghost.dgr:hover { background: var(--del); color: var(--bad); }
 .btn:disabled, .btn.off { opacity: .42; cursor: default; }
@@ -128,21 +155,25 @@ a.btn { color: inherit; text-decoration: none; }
 .btn.h24 svg { width: 14px; height: 14px; }
 .btn.xs { height: 22px; padding: 0 7px; gap: 4px; border-radius: 6px; font-size: var(--s); }
 .btn.xs svg { width: 13px; height: 13px; }
-.lnk { color: var(--mute); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; cursor: pointer; }
-.lnk:hover { color: var(--fg); }
+.lnk { color: var(--act); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; cursor: pointer; }
+.lnk:hover { text-decoration-color: var(--act); }
 /* 输入框 */
-.field { height: 30px; min-width: 250px; border-radius: 8px; background: var(--hov); box-shadow: inset 0 0 0 1px var(--line); padding: 0 11px; display: inline-flex; align-items: center; border: 0; font-size: calc(13px * var(--k)); color: var(--fg); outline: none; }
-:is(input, textarea).field:focus, .field:focus-within { background: var(--cur); box-shadow: inset 0 0 0 1px var(--edge); }
+.field { height: 30px; min-width: 250px; border-radius: 8px; background: var(--field); box-shadow: var(--hair); padding: 0 11px; display: inline-flex; align-items: center; border: 0; font-size: calc(13px * var(--k)); color: var(--fg); outline: none; }
+:is(input, textarea).field:focus, .field:focus-within { box-shadow: var(--fring); }
 .field.sm { min-width: 86px; }
 .field:disabled { opacity: .55; }
 textarea.field { display: block; width: 100%; height: auto; padding: 8px 11px; font-family: var(--ui); line-height: calc(20px * var(--k)); resize: vertical; }
 select.field { appearance: auto; }
 select.field option { background: var(--pop); color: var(--fg); }
+/* 点开来选的：和输入框一样 */
+.btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn { background: var(--field); box-shadow: var(--hair); }
+:is(.btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn):hover { background: var(--fieldh); }
+:is(.btn:is(.pf-drop, .te-drop, .sfpick, .pickb, .psel), .cu-kind, .srpick, .sshp-pick, .cmp-end, .pcopy-h .btn).on { background: var(--field); box-shadow: var(--fring); }
 /* 分段控件、开关、勾选框、单选 */
 .seg { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hov); }
 .seg button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 24px; padding: 0 10px; border-radius: 6px; font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
 .seg button:hover { color: var(--fg); }
-.seg button.on { background: var(--seg); color: var(--fg); }
+.seg button.on { background: var(--pri); color: var(--on); }
 .sw { position: relative; flex: none; width: 34px; height: 20px; border-radius: 10px; background: color-mix(in srgb, var(--fg) 20%, transparent); cursor: pointer; transition: background .16s; }
 .sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); transition: transform .16s; }
 .sw.on { background: var(--pri); } .sw.on::after { transform: translateX(14px); background: var(--on); }
@@ -186,6 +217,8 @@ label.chk { display: flex; align-items: center; gap: 9px; }
 .psep { height: 1px; background: var(--line); margin: 5px 10px; }
 /* 菜单里的一段小字说明 */
 .menunote { max-width: 300px; padding: 4px 10px 6px; font-size: var(--s); line-height: 1.5; color: var(--mute); white-space: normal; }
+/* 空着的时候：图标在一个圆里 */
+.empty.home .hnew > svg, .empty.sgone > svg, .snohost > .big, .gclean > svg, .gwait.notrepo > svg, .fe-none > svg, .pls-fail > svg, .norepo > svg, .tk-empty > svg, .tk-center > svg { box-sizing: content-box; overflow: visible; padding: 14px; border-radius: 50%; background: var(--sel); color: var(--act); }
 
 /* 对话框 */
 .dim { position: fixed; inset: 0; z-index: 20; display: grid; place-items: safe center; overflow-y: auto; padding: 24px; background: rgba(0, 0, 0, .34); animation: fade .14s; }
@@ -202,7 +235,7 @@ label.chk { display: flex; align-items: center; gap: 9px; }
 @keyframes rise { from { opacity: 0; transform: translate(-50%, 10px); } }
 .toast > svg { color: var(--bad); }
 .toast.info > svg { color: var(--mute); }
-.toast.done > svg { color: var(--fg); }
+.toast.done > svg { color: var(--act); }
 .toast .tx { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; padding: 5px 0; }
 .toast .tx b { font-weight: 500; }
 .toast .tx span { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -220,7 +253,7 @@ label.chk { display: flex; align-items: center; gap: 9px; }
 .sash::after { content: ""; position: absolute; inset: 0; margin: auto; border-radius: 1px; background: transparent; transition: background .12s; }
 .sash.x::after { width: 2px; }
 .sash.y::after { height: 2px; }
-.sash:hover::after { background: var(--edge); }
+.sash:hover::after { background: var(--focus); }
 body.sashing-x, body.sashing-x * { cursor: col-resize !important; user-select: none !important; }
 body.sashing-y, body.sashing-y * { cursor: row-resize !important; user-select: none !important; }
 body.sashing-x iframe, body.sashing-y iframe { pointer-events: none; }

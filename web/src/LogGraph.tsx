@@ -1,5 +1,5 @@
-// 提交图（同电脑版 fr-ui/src/graph_paint.rs）：线都是灰的，当前分支沿第一父提交的那一条是筷子色；当前分支上有的提交
-// 是实心的，别的是空心的。
+// 提交图（同电脑版 fr-ui/src/graph_paint.rs）：一条分支一个颜色，当前分支沿第一父提交的那一条是筷子色；当前分支上有的
+// 提交是实心的，别的是空心的。
 
 const LANE = 14;
 /** 图两边留的 */
@@ -11,11 +11,16 @@ const NODE_LINE = 1.8;
 
 export interface GraphCell {
   lane: number;
+  /** 节点的颜色编号 */
+  color: number;
   /** 有画不下的 */
   clipped?: boolean;
   /** 线段 `[种类, 起点泳道, 终点泳道, 颜色]`：0 从行顶直通行底，1 从行顶汇入节点，2 从节点到行底 */
   segs?: [number, number, number, number][];
 }
+
+/** 颜色编号对应的样式名（log.css 的 `.c0`～`.c4`）。 */
+export const laneTone = (color: number): string => `c${color % 5}`;
 
 /** `lanes` 条泳道、最多 `room` 宽时画前几条。 */
 export function lanesIn(lanes: number, room: number): number {
@@ -72,14 +77,15 @@ export function Graph(props: { cell: GraphCell; trunk: Trunk; row: number; lanes
   const enter = trunk.enter[row];
   const on = trunk.on[row] ?? false;
   let clipped = !!cell.clipped || cell.lane >= lanes;
-  const lines: { d: string; trunk: boolean }[] = [];
-  for (const [kind, from, to] of cell.segs ?? []) {
+  const lines: { d: string; trunk: boolean; tone: string }[] = [];
+  for (const [kind, from, to, color] of cell.segs ?? []) {
     if (from >= lanes || to >= lanes) {
       clipped = true;
       continue;
     }
     const [a, b] = [x(from), x(to)];
     lines.push({
+      tone: laneTone(color),
       // 第一父提交沿用节点的泳道
       trunk: kind === 2 ? on && to === cell.lane : enter === from,
       d:
@@ -99,12 +105,12 @@ export function Graph(props: { cell: GraphCell; trunk: Trunk; row: number; lanes
   // 当前分支的那条最后画，在别的线上面
   lines.sort((a, b) => Number(a.trunk) - Number(b.trunk));
   const r = RADIUS - NODE_LINE / 2;
-  const node = `n ${on ? "t" : ""} ${trunk.mine[row] ? "" : "o"}`;
+  const node = `n ${on ? "t" : laneTone(cell.color)} ${trunk.mine[row] ? "" : "o"}`;
   const cx = x(cell.lane);
   return (
     <svg class="lg-g" width={width} height={height} viewBox={`0 0 ${width} ${height}`} style={{ width: `${width}px`, height: `${height}px` }}>
       {lines.map((line, at) => (
-        <path key={at} d={line.d} class={line.trunk ? "t" : ""} />
+        <path key={at} d={line.d} class={line.trunk ? "t" : line.tone} />
       ))}
       {cell.lane < lanes &&
         (props.square ? <rect x={cx - r} y={mid - r} width={r * 2} height={r * 2} rx="0.8" class={node} /> : <circle cx={cx} cy={mid} r={r} class={node} />)}

@@ -1,8 +1,8 @@
 /* 各页共用的几样（同电脑版 fr-ui/src/lay.rs、history/view.rs） */
 
 /* 看内容的一块圆角的面 */
-.ly-sheet { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: 14px; background: var(--code); overflow: hidden; }
-.ly-sheet .dcard { border-radius: 0; background: none; }
+.ly-sheet { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: 14px; background: var(--code); overflow: hidden; box-shadow: var(--face); }
+.ly-sheet .dcard { border-radius: 0; background: none; box-shadow: none; }
 /* 没有东西可列时居中一句 */
 .ly-note { flex: 1; min-height: 0; height: 100%; display: flex; align-items: center; justify-content: center; padding: 0 24px; font: calc(13px * var(--k)) var(--ui); line-height: 1.5; color: var(--mute); text-align: center; overflow-wrap: anywhere; }
 .ly-note.bad { color: var(--bad); }
@@ -15,21 +15,21 @@
 /* 34 高的一行：提交、比较的文件、找回的记录 */
 .ly-line { display: flex; align-items: center; gap: 10px; height: 34px; margin: 0 8px; padding: 0 12px; border-radius: 10px; font-size: var(--t); white-space: nowrap; cursor: pointer; user-select: none; }
 .ly-line:hover { background: var(--hov); }
-.ly-line.on { background: var(--cur); }
+.ly-line.on { background: var(--sel); font-weight: 500; }
 .ly-line .tx { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ly-line .mu { flex: none; font-size: var(--s); color: var(--mute); }
 .ly-line .id { flex: none; font: var(--s) var(--mono); color: var(--dim); }
 /* 选范围、选条件的按钮：两头圆的，正筛着的深一档 */
-.ly-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 240px; height: 26px; padding: 0 9px; border-radius: 13px; background: var(--hov); font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
-.ly-chip:hover { color: var(--fg); }
-.ly-chip.on { background: var(--cur); color: var(--fg); }
+.ly-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 240px; height: 26px; padding: 0 9px; border-radius: 13px; background: var(--field); font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; box-shadow: var(--face); }
+.ly-chip:hover { color: var(--fg); background: var(--fieldh); }
+.ly-chip.on { background: var(--sel); color: var(--act); box-shadow: var(--ring); }
 .ly-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ly-chip svg { width: 14px; height: 14px; }
 .ly-chip svg.cv { width: 12px; height: 12px; }
 /* 筛选用的小牌：没选中的没有底 */
 .ly-pick { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 14px; font-size: calc(13px * var(--k)); color: var(--mute); white-space: nowrap; }
 .ly-pick:hover { background: var(--hov); color: var(--fg); }
-.ly-pick.on { background: var(--cur); color: var(--fg); }
+.ly-pick.on { background: var(--sel); color: var(--act); box-shadow: var(--ring); }
 .ly-pick span { font-size: var(--s); color: var(--mute); font-variant-numeric: tabular-nums; }
 /* 占一页的页头：标题、一句小字，右边按钮 */
 .ly-ph { flex: none; display: flex; align-items: center; gap: 6px; min-height: 48px; padding: 6px 14px 6px 24px; }
@@ -38,7 +38,7 @@
 .ly-pht small { flex: 0 1 auto; min-width: 0; font-size: calc(12.5px * var(--k)); color: var(--mute); overflow: hidden; text-overflow: ellipsis; }
 .ly-ph > .ib:first-child { margin-left: -10px; }
 /* 要留意的一条 */
-.ly-strip { flex: none; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 8px 6px 14px; border-radius: 11px; background: var(--hov); font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); }
+.ly-strip { flex: none; display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 6px 8px 6px 14px; border-radius: 11px; background: var(--field); font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); box-shadow: var(--face); }
 .ly-strip > svg { color: var(--mute); }
 .ly-strip.warn > svg { color: var(--wait); }
 .ly-strip.bad > svg { color: var(--bad); }
@@ -61,8 +61,11 @@
 /* 一行 48 高：标题、小字，右边一格 */
 .ly-row { display: flex; align-items: center; gap: 12px; height: 48px; margin: 0 8px; padding: 0 12px; border-radius: 10px; white-space: nowrap; cursor: pointer; user-select: none; }
 .ly-row:hover { background: var(--hov); }
-.ly-row.on { background: var(--cur); }
+.ly-row.on { background: var(--sel); font-weight: 500; }
+.ly-row.on b { font-weight: 500; }
+.ly-row.on :is(small, .ly-cell) { font-weight: 400; }
 .ly-row > svg { flex: none; width: 16px; height: 16px; color: var(--mute); }
+.ly-row.on > svg { color: var(--act); }
 .ly-row > svg.lk { width: 12px; height: 12px; }
 .ly-words { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .ly-words > * { overflow: hidden; text-overflow: ellipsis; }
@@ -116,7 +119,7 @@
 .ly-adv button:hover { color: var(--fg); }
 .ly-adv svg { width: 13px; height: 13px; }
 .ly-adv span { min-width: 0; font-size: calc(12.5px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ly-fcard { flex: none; width: 260px; margin-top: 2px; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 18px; border-radius: 16px; background: var(--hov); font-size: calc(13px * var(--k)); }
+.ly-fcard { flex: none; width: 260px; margin-top: 2px; display: flex; flex-direction: column; gap: 10px; padding: 16px 18px 18px; border-radius: 16px; background: var(--field); font-size: calc(13px * var(--k)); box-shadow: var(--face); }
 .ly-fcard h5 { margin: 0; font-size: var(--s); font-weight: 400; color: var(--mute); }
 .ly-fcard h5.top { padding-top: 6px; }
 .ly-chead { display: flex; align-items: center; gap: 8px; margin: 0; font-size: var(--t); font-weight: 600; overflow-wrap: anywhere; }

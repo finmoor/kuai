@@ -47,7 +47,7 @@ function palette(): ITheme {
     foreground: pick("--fg"),
     cursor: pick("--fg"),
     cursorAccent: pick("--bg"),
-    selectionBackground: `${pick("--new")}4d`,
+    selectionBackground: `${pick("--pri")}4d`,
     ...colors,
   };
 }

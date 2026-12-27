@@ -15,8 +15,10 @@
 .ftr { gap: 8px; height: 29px; padding-right: 10px; border: 1px solid transparent; font-size: calc(13.5px * var(--k)); }
 /* 箭头和文件的图标占一样宽：同一层的名字对齐 */
 .ftr > svg.cv { margin: 0 1.5px; }
-.ftr.on, .ftr.on:hover { background: var(--cur); }
-.ftr.half { background: color-mix(in srgb, var(--cur) 50%, transparent); }
+.ftr > svg:not(.cv) { color: var(--icof); }
+.ftr.on > svg:not(.cv) { color: var(--act); }
+.ftr.on, .ftr.on:hover { background: var(--sel); }
+.ftr.half { background: color-mix(in srgb, var(--sel) 50%, transparent); }
 .ftr.ign, .ftr.gone { opacity: .5; }
 .ftr.drop, .ftr.drop:hover { border-color: var(--pri); background: color-mix(in srgb, var(--pri) 12%, transparent); }
 /* 已固定、打开的文件：名字按长短，所在目录占其余 */
@@ -28,7 +30,7 @@
 /* 过滤出来的：所在目录，前面省略 */
 .ftr .par { flex: 0 2 auto; max-width: 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; font-size: calc(11px * var(--k)); color: var(--mute); }
 /* 里面有改动的目录 */
-.ftr .dotm { flex: none; width: 5px; height: 5px; margin: 0 3px; border-radius: 50%; background: var(--mute); }
+.ftr .dotm { flex: none; width: 5px; height: 5px; margin: 0 3px; border-radius: 50%; background: var(--icom); }
 /* 行尾的取消固定、关闭：鼠标停在行上才有；没保存的文件是一个点，改动的是字母，鼠标停上去换成 × */
 .fend { flex: none; position: relative; min-width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; }
 .fend .km + .fx { position: absolute; right: 0; }
@@ -85,7 +87,7 @@
 .btn.fsave { height: 30px; margin-left: 4px; padding: 0 13px; }
 
 /* 横幅（电脑版 `render_file_banner`） */
-.fban { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 12px 8px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--hov); font-size: calc(13px * var(--k)); flex-wrap: wrap; }
+.fban { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; margin: 0 12px 8px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--field); font-size: calc(13px * var(--k)); flex-wrap: wrap; box-shadow: var(--face); }
 .fban > svg { width: 14px; height: 14px; flex: none; color: var(--wait); }
 .fban .why { flex: 1; min-width: 0; white-space: normal; }
 .fban.ro > svg { color: var(--mute); }
@@ -111,7 +113,7 @@
 /* 不在这里显示的文件 */
 .fcard { width: 420px; max-width: 100%; display: flex; flex-direction: column; gap: 14px; }
 .fch { display: flex; align-items: center; gap: 12px; }
-.fci { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--hov); color: var(--mute); }
+.fci { flex: none; width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center; background: var(--sel); color: var(--act); }
 .fci svg { width: 20px; height: 20px; }
 .fcn { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .fcn b { font-size: var(--t); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -136,8 +138,8 @@
 .sg-r > .rn { position: sticky; left: 0; z-index: 1; background: var(--bg); color: var(--mute); text-align: right; font: calc(11.5px * var(--k))/25px var(--mono); }
 /* 头一行是列名的：滚下去还留着 */
 .sg-r.head { position: sticky; top: 26px; z-index: 2; background: var(--bg); font-weight: 600; }
-.sg-r > .hit { background: color-mix(in srgb, var(--wait) 20%, transparent); }
-.sg-r > .now { background: color-mix(in srgb, var(--wait) 45%, transparent); }
+.sg-r > .hit { background: color-mix(in srgb, var(--wdot) 26%, transparent); }
+.sg-r > .now { background: color-mix(in srgb, var(--wdot) 50%, transparent); }
 .sg-r > .sel { box-shadow: inset 0 0 0 1px var(--pri); }
 .sg:focus .sg-r > .sel { box-shadow: inset 0 0 0 2px var(--pri); }
 .sg-tail { position: absolute; left: 0; right: 0; height: 26px; line-height: 26px; font-size: var(--s); color: var(--mute); white-space: nowrap; }
@@ -147,7 +149,7 @@
 .sg-tabs button { flex: none; display: inline-flex; align-items: center; height: 26px; max-width: 240px; padding: 0 12px; border-radius: 8px; color: var(--mute); white-space: nowrap; }
 .sg-tabs button > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .sg-tabs button:hover { background: var(--hov); color: var(--fg); }
-.sg-tabs button.on { background: var(--cur); color: var(--fg); }
+.sg-tabs button.on { background: var(--sel); color: var(--act); }
 
 /* Markdown 预览：左右 36、上下 20 */
 .mdv { flex: 1; min-width: 0; overflow: auto; padding: 20px 36px; }
@@ -167,7 +169,7 @@
 .btn.fe-new { align-self: flex-start; height: 30px; margin: 18px 10px 0; padding: 0 13px; }
 /* 空目录：大图标、标题、新建 */
 .fe-none { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; }
-.fe-none > svg { width: 32px; height: 32px; color: var(--mute); opacity: .5; }
+.fe-none > svg { width: 28px; height: 28px; }
 .fe-none b { font-size: calc(15px * var(--k)); font-weight: 600; }
 
 @media (max-width: 760px) {

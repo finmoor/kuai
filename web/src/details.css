@@ -21,7 +21,7 @@
 @media (max-width: 760px) { .rdet { left: 12px; width: auto; } }
 
 /* 会话页的详情面板（同电脑版 details.rs）：主区宽时是会话右边一整块面，窄时浮在会话上。几段之间不画线 */
-.sdtl { flex: none; align-self: stretch; width: 292px; margin: 0 10px 10px 0; padding: 0 20px 20px; overflow-y: auto; border-radius: 14px; background: var(--code); font-size: calc(13px * var(--k)); }
+.sdtl { flex: none; align-self: stretch; width: 292px; margin: 0 10px 10px 0; padding: 0 20px 20px; overflow-y: auto; border-radius: 14px; background: var(--code); font-size: calc(13px * var(--k)); box-shadow: var(--face); }
 .sdtl.float { position: absolute; top: 2px; right: 10px; bottom: 10px; z-index: 15; margin: 0; background: var(--pop); box-shadow: var(--float); }
 .sdtl section { margin-top: 14px; }
 .sdtl h6 { display: flex; align-items: center; gap: 8px; min-height: 20px; margin: 0 0 3px; font-size: var(--s); font-weight: 400; color: var(--mute); }
@@ -29,7 +29,7 @@
 .sdtl p { margin: 0; color: var(--mute); }
 .sdtl .line { display: flex; align-items: center; gap: 10px; width: calc(100% + 16px); min-height: 32px; margin: 0 -8px; padding: 0 8px; border-radius: 7px; font-size: inherit; text-align: left; color: var(--fg); }
 .sdtl .line:hover { background: var(--hov); }
-.sdtl .line.on { background: var(--cur); cursor: default; }
+.sdtl .line.on { background: var(--sel); cursor: default; }
 .sdtl .line .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sdtl .rest { display: flex; align-items: center; min-height: 30px; }
 .sdtl .fact { display: flex; align-items: flex-start; gap: 12px; padding: 3px 0; line-height: 1.54; }

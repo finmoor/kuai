@@ -76,11 +76,11 @@ function badgeMenu(label: RefLabel): MenuEntry[] | null {
   return branch ? branchMenu(branch) : null;
 }
 
-function RefBadge(props: { label: RefLabel }) {
-  const { label } = props;
+function RefBadge(props: { label: RefLabel; tone?: string }) {
+  const { label, tone } = props;
   return (
     <span
-      class={`rchip ${label.kind}`}
+      class={`rchip ${label.kind} ${tone && label.kind !== "current" && label.kind !== "head" ? tone : ""}`}
       title={label.name}
       onContextMenu={(event) => {
         const items = badgeMenu(label);
@@ -102,18 +102,18 @@ function RefBadge(props: { label: RefLabel }) {
   );
 }
 
-/** 一个提交的小牌，最多拿 `budget` 宽；`hidden` 是藏起来的引用。 */
-export function RefBadges(props: { labels: RefLabel[]; budget: number; hidden?: string[] }) {
+/** 一个提交的小牌，最多拿 `budget` 宽；`hidden` 是藏起来的引用，`tone` 是它那条分支在提交图里的颜色。 */
+export function RefBadges(props: { labels: RefLabel[]; budget: number; hidden?: string[]; tone?: string }) {
   const labels = props.hidden?.length ? props.labels.filter((label) => !props.hidden!.includes(fullName(label))) : props.labels;
   if (labels.length === 0) return null;
   const shown = thatFit(labels.map(widthOf), props.budget);
   return (
     <>
       {labels.slice(0, shown).map((label) => (
-        <RefBadge key={`${label.kind}:${label.name}`} label={label} />
+        <RefBadge key={`${label.kind}:${label.name}`} label={label} tone={props.tone} />
       ))}
       {shown < labels.length && (
-        <span class="rchip" title={labels.slice(shown).map((label) => label.name).join(t("、"))}>
+        <span class={`rchip ${props.tone ?? ""}`} title={labels.slice(shown).map((label) => label.name).join(t("、"))}>
           +{labels.length - shown}
         </span>
       )}

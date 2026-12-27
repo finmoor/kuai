@@ -11,10 +11,12 @@ svg.px-ck.skipped { color: var(--dim); }
 
 /* ---------- 分支、提交旁边的小牌 ---------- */
 .px-mr { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; margin-left: 4px; padding: 0 9px; border-radius: 13px; background: var(--hov); font-size: calc(12.5px * var(--k)); white-space: nowrap; }
-.px-mr:hover, .px-mr.on { background: var(--cur); }
+.px-mr:hover { background: var(--cur); }
+.px-mr.on { background: var(--sel); color: var(--act); }
 .px-mr b { font: 500 calc(12.5px * var(--k)) var(--mono); }
 .px-mk { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 3px; border-radius: 5px; cursor: pointer; }
-.px-mk:hover, .px-mk.on { background: var(--cur); }
+.px-mk:hover { background: var(--cur); }
+.px-mk.on { background: var(--sel); color: var(--act); }
 .px-mk .px-ck, .px-mk .px-pr { width: 13px; height: 13px; }
 .rchip.px-rmr { cursor: pointer; }
 .rchip.px-rmr .spin { width: 11px; height: 11px; }

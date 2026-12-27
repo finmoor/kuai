@@ -26,8 +26,8 @@
 .kk.gap { box-shadow: none; cursor: default; }
 .kk.mod { opacity: .55; cursor: default; }
 .kk.mod.lit { opacity: 1; box-shadow: none; background: var(--pri); color: var(--on); }
-.kk.used, .kbd-legend i.used { box-shadow: none; background: var(--cur); }
-.kk.used { font-weight: 500; color: var(--fg); }
+.kk.used, .kbd-legend i.used { box-shadow: none; background: var(--sel); }
+.kk.used { font-weight: 500; color: var(--act); }
 .kk.tu, .kbd-legend i.tu { box-shadow: none; background: repeating-linear-gradient(135deg, transparent 0 3px, var(--hov) 3px 6px); }
 .kk.tu { color: var(--mute); }
 button.kk:hover { background: var(--cur); color: var(--fg); }
@@ -47,7 +47,7 @@ button.kk:hover { background: var(--cur); color: var(--fg); }
 /* 工具条：搜索、按键搜索，右边仅显示已修改、全部恢复默认 */
 .kp-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .kp-bar .gfilter, .kp-bykey { flex: none; width: 260px; }
-.kp-bykey { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; background: var(--hov); font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
+.kp-bykey { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 8px; background: var(--field); font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; box-shadow: var(--hair); }
 .kp-bykey > svg { flex: none; width: 14px; height: 14px; }
 .kp-bar .pchk { gap: 7px; height: 28px; padding: 0 6px; font-size: calc(13px * var(--k)); color: var(--mute); }
 
@@ -57,8 +57,8 @@ button.kk:hover { background: var(--cur); color: var(--fg); }
 .kp-grp:first-child h5 { padding-top: 4px; }
 .kp-grp h5 span { color: var(--dim); }
 .kp-item { border-radius: 9px; }
-.kp-item.lit { background: var(--hov); }
-.kp-item.flash { background: var(--cur); }
+.kp-item.lit { background: var(--sel); }
+.kp-item.flash { background: var(--selh); }
 .kp-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 6px 4px 10px; }
 .kp-tx { flex: 1; min-width: 0; }
 .kp-name { display: flex; align-items: center; gap: 8px; font-size: calc(13.5px * var(--k)); line-height: calc(19px * var(--k)); }

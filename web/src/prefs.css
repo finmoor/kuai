@@ -10,7 +10,7 @@
 .pf-sec { margin-bottom: 18px; }
 .pf-h { display: flex; align-items: center; gap: 6px; min-height: 26px; font-size: var(--s); color: var(--mute); }
 .pf-h:has(.sp) { margin-bottom: 4px; }
-.pf-card, .pf-list { border-radius: 14px; background: var(--hov); overflow: hidden; }
+.pf-card, .pf-list { border-radius: 14px; background: var(--field); overflow: hidden; box-shadow: var(--face); }
 .pf-card > * + * { border-top: 1px solid var(--line); }
 .pf-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 6px 16px; white-space: nowrap; }
 .pf-row:hover { background: var(--hov); }
@@ -51,7 +51,7 @@
 .pf-drop { min-width: 0; max-width: 280px; }
 .pf-drop > .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .pf-drop > svg:last-child { width: 14px; height: 14px; opacity: .75; }
-.pf-step { flex: none; display: inline-flex; align-items: center; border-radius: 8px; background: var(--cur); }
+.pf-step { flex: none; display: inline-flex; align-items: center; border-radius: 8px; background: var(--field); box-shadow: var(--hair); }
 .pf-step button { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--mute); }
 .pf-step button:hover { color: var(--fg); }
 .pf-step button:disabled { opacity: .35; }

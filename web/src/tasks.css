@@ -8,7 +8,7 @@
 .tk-st .spin { width: 13px; height: 13px; }
 /* 一个任务也没有 */
 .tk-empty { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 0 32px 64px; font-size: calc(13px * var(--k)); line-height: calc(20px * var(--k)); color: var(--mute); text-align: center; }
-.tk-empty > svg { width: 26px; height: 26px; color: var(--dim); }
+.tk-empty > svg { width: 26px; height: 26px; }
 .tk-empty b { margin-top: 4px; font-size: calc(14px * var(--k)); font-weight: 400; color: var(--fg); }
 .tk-empty span { max-width: 460px; }
 
@@ -87,7 +87,7 @@
 .tkr-s:is(.wait, .skip) b { color: var(--mute); }
 .tkr-s.click > button:first-child { cursor: pointer; }
 .tkr-s.click:hover { background: var(--hov); }
-.tkr-s.on, .tkr-s.on:hover { background: var(--cur); }
+.tkr-s.on, .tkr-s.on:hover { background: var(--sel); font-weight: 500; }
 .tkr-s .ib { width: 24px; height: 24px; margin: 5px 6px 0 0; }
 .tkr-s .ib svg { width: 13px; height: 13px; }
 .tkr-sign { flex: none; min-width: 15px; height: calc(20px * var(--k)); display: grid; place-items: center; color: var(--dim); }
@@ -104,14 +104,14 @@
 .tkr-line code { font: var(--s) var(--mono); }
 .tkr-line button:is(.wait, .skip) { color: var(--mute); }
 .tkr-line button:not(:disabled):hover { background: var(--hov); }
-.tkr-line button.on, .tkr-line button.on:hover { background: var(--cur); }
+.tkr-line button.on, .tkr-line button.on:hover { background: var(--sel); }
 .tkr-link { flex: 0 1 auto; min-width: 0; max-width: 220px; }
 .tkr-link span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .tkr-view { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* 一步的输出：一块代码的底，内容多高它多高，放不下时里面滚 */
 .tkr-text { padding: 6px 24px 16px; }
-.tkr-out { min-height: 0; padding: 13px 16px; overflow-y: auto; border-radius: 12px; background: var(--code); font: calc(12.5px * var(--k))/1.68 var(--mono); outline: none; user-select: text; }
+.tkr-out { min-height: 0; padding: 13px 16px; overflow-y: auto; border-radius: 12px; background: var(--code); font: calc(12.5px * var(--k))/1.68 var(--mono); outline: none; user-select: text; box-shadow: var(--face); }
 .tkr-out p, .tkr-out pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tkr-out p { color: var(--mute); }
 .tkr-out p.bad { color: var(--bad); }

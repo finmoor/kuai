@@ -4,7 +4,7 @@
 /* 对话视图的预览 */
 .st-chat { display: flex; flex-direction: column; gap: 10px; font-family: var(--chat-ui); font-size: calc(14px * var(--ck)); line-height: 1.65; }
 .st-chat p { margin: 0; overflow-wrap: anywhere; }
-.st-chat .mine { align-self: flex-end; padding: 7px 14px; border-radius: 17px; background: var(--cur); }
+.st-chat .mine { align-self: flex-end; padding: 7px 14px; border-radius: 17px; background: var(--bub); }
 /* 终端的预览 */
 .st-term { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-family: Consolas, "DejaVu Sans Mono", "Microsoft YaHei UI", monospace; overflow: hidden; }
 .st-term i { display: inline-block; width: 2ch; font-style: normal; text-align: center; }
