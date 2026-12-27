@@ -83,6 +83,7 @@ kuai session send <chat> '<follow-up>' --wait
 - Set the model with `--model`, reasoning effort with `--effort`, speed tier with `--tier`, and permission mode with `--mode`: `supervised` asks every time, `edits` auto-accepts edits, `plan` is read-only planning, `auto` is automatic, and `full` grants full access. Defaults: `full` for Claude (`auto` as root), `auto` for Codex, `edits` for OpenCode, and the program's own setting for others; a mode set in the preset's command takes precedence. Check what is available on this host with `kuai models <program-or-preset>`. `--chat` and `models` look up presets first, then program names.
 - State in the task description whether file changes are allowed and what may be changed. Use `--mode plan` if you only need findings (Codex has no plan mode; say in the task description that no changes are allowed).
 - For long tasks, omit `--wait` (or add `--timeout`). Later, check `talk.status` in `kuai session show <chat> --json`. Once it is `idle`, retrieve the reply with `kuai session capture <chat> -n 20`.
+- Messages sent while the program is working wait until the current step finishes. To deliver them right away: `kuai session push <chat>`. The running command continues in the background (Claude Code and OpenCode; not needed for Codex, which takes them right away).
 - Stop the current turn: `kuai session cancel <chat>`.
 - When the program is waiting for approval (`talk.status` is `waiting`), `--wait` stops and exits with code 1. Tell the user to handle it in Kuai. Do not approve on their behalf.
 - If the turn fails or is stopped, `--wait` exits with code 1.
@@ -274,6 +275,7 @@ To write one: `kuai plugin new <dir>` creates a working plugin, `plugin check <d
 ```sh
 kuai proxy status | set <address> | clear | opencode yes|no  # HTTP proxy for new sessions, programs, and git on this host; change only at the user's request
 kuai quota [--provider claude|codex|agy] [--refresh] --json   # Subscription quota: check what remains before delegating tasks
+kuai quota reset <program-or-preset>                           # Use one limit reset; it cannot be undone. Only when the user explicitly asks
 kuai models <program-or-preset> [--refresh] --json            # Available models, reasoning effort, speed tiers, and permission modes
 kuai programs [--refresh] --json                               # Versions, updates, and sign-in status of the AI programs
 kuai notify list | types | kinds                               # Notification channels (webhook, Telegram, etc.), the types you can add, and what they send

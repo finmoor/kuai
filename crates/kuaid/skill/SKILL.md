@@ -83,6 +83,7 @@ kuai session send <对话> '<追问>' --wait
 - `--model`、`--effort` 指定模型、思考深度，`--tier` 指定速度档，`--mode` 指定权限模式：`supervised` 每次询问、`edits` 自动接受修改、`plan` 规划（只读）、`auto` 自动、`full` 完全访问；默认 Claude 为 `full`（root 上为 `auto`），Codex 为 `auto`，OpenCode 为 `edits`，其他照程序自己的设置；预设的命令里写了的照它。此主机可用的：`kuai models <程序或预设>`。`--chat` 和 `models` 先按预设找，再按程序名。
 - 任务说明中写明能否修改文件、修改范围；只要结论的用 `--mode plan`（Codex 没有，在任务说明中写明不得修改）。
 - 耗时长的不加 `--wait`（或加 `--timeout`），之后看 `kuai session show <对话> --json` 的 `talk.status`，`idle` 后 `kuai session capture <对话> -n 20` 取回复。
+- 干活时发的消息排队，等当前步骤完成才送到。要它马上看到：`kuai session push <对话>`，正在运行的命令转到后台继续（Claude Code、OpenCode；Codex 本身即时处理，不用）。
 - 停止这一轮：`kuai session cancel <对话>`。
 - 程序等人确认时（`talk.status` 为 `waiting`）`--wait` 停下，退出码 1：告知用户到 Kuai 中处理，不代为确认。
 - 这一轮出错、被停止时，`--wait` 退出码 1。
@@ -274,6 +275,7 @@ kuai plugin log <插件> -n 50                         # 收发的消息、标�
 ```sh
 kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
+kuai quota reset <程序或预设>                                # 使用一张重置卡，用掉不能退；用户点名才执行
 kuai models <程序或预设> [--refresh] --json                 # 可用的模型、思考深度、速度档、权限模式
 kuai programs [--refresh] --json                            # 各 AI 程序的版本、新版、登录状态
 kuai notify list | types | kinds                            # 通知渠道（Webhook、Telegram 等）、能加的种类、发哪几类

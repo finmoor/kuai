@@ -425,7 +425,7 @@
     <plurals name="cards">
         <item quantity="other">%1$d 张</item>
     </plurals>
-    <string name="cards_until">%1$s · %2$d 月 %3$d 日到期</string>
+    <string name="cards_until">%1$d 月 %2$d 日到期</string>
     <!-- 会话中的文件和网址 -->
     <string name="files_and_links">文件和网址</string>
     <string name="files_group">文件</string>

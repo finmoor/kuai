@@ -244,8 +244,9 @@ private fun Account(row: QuotaRow, onUse: () -> Unit) {
             Windows(row.windows, toolTint(row.tool))
             if (row.extra.isNotEmpty()) Note(stringResource(R.string.extra_usage), row.extra)
             row.cards?.let { n ->
-                Note(stringResource(R.string.reset_cards), cardsLabel(n.toInt(), row.cardsUntil)) {
-                    if (row.cardsAsk.isNotEmpty()) TextLink(stringResource(R.string.use), onClick = onUse)
+                Note(stringResource(R.string.reset_cards), pluralStringResource(R.plurals.cards, n.toInt(), n.toInt()), cardsUntil(n.toInt(), row.cardsUntil)) {
+                    // 文字和上面几行右边对齐
+                    if (row.cardsAsk.isNotEmpty()) Box(Modifier.offset(x = 10.dp)) { TextLink(stringResource(R.string.use), onClick = onUse) }
                 }
             }
             if (row.cardsHint.isNotEmpty()) Note(row.cardsHint, "")
@@ -259,24 +260,26 @@ private fun Account(row: QuotaRow, onUse: () -> Unit) {
     }
 }
 
-/** 各档下面的一行：额外用量、重置卡。和各档的名称对齐。 */
+/** 各档下面的一行：额外用量、重置卡。和各档的名称对齐，[small] 写在名称下面。 */
 @Composable
-private fun Note(label: String, value: String, after: @Composable () -> Unit = {}) {
+private fun Note(label: String, value: String, small: String = "", after: @Composable () -> Unit = {}) {
     val p = kuai
     Row(Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(start = 23.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(label, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp)
+            if (small.isNotEmpty()) Text(small, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp)
+        }
         if (value.isNotEmpty()) Text(value, color = p.fg, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.End)
         after()
     }
 }
 
-/** 有几张重置卡，最早的那张哪天到期（同电脑版 `cards_label`）。 */
+/** 最早的那张重置卡哪天到期；没有卡、不知道的是空的。 */
 @Composable
-private fun cardsLabel(n: Int, until: ULong): String {
-    val count = pluralStringResource(R.plurals.cards, n, n)
-    if (n == 0 || until == 0uL) return count
+private fun cardsUntil(n: Int, until: ULong): String {
+    if (n == 0 || until == 0uL) return ""
     val at = Instant.ofEpochSecond(until.toLong()).atZone(ZoneId.systemDefault())
-    return stringResource(R.string.cards_until, count, at.monthValue, at.dayOfMonth)
+    return stringResource(R.string.cards_until, at.monthValue, at.dayOfMonth)
 }
 
 /** 各档一行：在哪一圈、名称、用了多少、什么时候重置。放不下（字号大、名称长）时重置时刻写在名称下面。 */

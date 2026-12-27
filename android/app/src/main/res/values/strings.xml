@@ -427,7 +427,7 @@
         <item quantity="one">%1$d left</item>
         <item quantity="other">%1$d left</item>
     </plurals>
-    <string name="cards_until">%1$s · expires %2$d/%3$d</string>
+    <string name="cards_until">Expires %1$d/%2$d</string>
     <!-- Files and links in a session -->
     <string name="files_and_links">Files and links</string>
     <string name="files_group">Files</string>

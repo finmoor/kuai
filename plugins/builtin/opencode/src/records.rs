@@ -43,6 +43,8 @@ const EXPORT_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 360
 const EXTEND: usize = 6;
 /// 命令、工具的输出最多留这么多（尾部）
 const OUTPUT_MAX: usize = 64 * 1024;
+/// 派给子任务的话，服务在前面加的一行
+const SPAWNED: &str = "You are a subagent spawned by another session.\n";
 /// 子任务挂到调用上的最多这么多步（留最近的）
 const STEPS: usize = 50;
 /// 记着多少个做完的子任务，多了清掉重读
@@ -640,8 +642,9 @@ impl Maker {
             "user" => {
                 self.begin(at);
                 let files = message["files"].as_array().into_iter().flatten();
+                let said = text("text");
                 let body = Body::User {
-                    text: text("text"),
+                    text: said.strip_prefix(SPAWNED).unwrap_or(&said).to_string(),
                     images: pictures(files, &format!("{id}#")),
                 };
                 self.push(id, at, Some(at), ItemStatus::Done, body);
@@ -1112,6 +1115,19 @@ mod tests {
             ("压缩对话失败", "Failed to compact the conversation", true),
         ];
         assert_eq!(notes, wanted);
+    }
+
+    #[test]
+    fn 派给子任务的话_不带服务加的那一行() {
+        let mut maker = Maker::default();
+        maker.message(
+            &json!({"id": "m1", "type": "user", "time": {"created": 1_000_000},
+            "text": "You are a subagent spawned by another session.\n看看改了什么\n第二行"}),
+        );
+        let Body::User { text, .. } = &maker.items[0].item.body else {
+            panic!("{:?}", maker.items[0].item);
+        };
+        assert_eq!(text, "看看改了什么\n第二行");
     }
 
     #[test]

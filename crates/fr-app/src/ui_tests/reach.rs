@@ -247,7 +247,12 @@ async fn 添加主机_经插件接入_改设置重连_插件停用了说明原�
     cx.wait_for(handle, WAIT, |window, _| shown(window, "host-save"))
         .await;
 
-    // 用着的自动列出的主机，来源没了：窗口回本机
+    // 用着的自动列出的主机，来源没了：窗口回本机。菜单照打开那一刻的排，先等它重新列出来
+    let state = app.clone();
+    wait(cx, "重新列出来", move |cx| {
+        state.read(cx).settings.server("nest.list.a").is_some()
+    })
+    .await;
     pick(cx, handle, "甲").await;
     wait(cx, "连上了甲", live(&app, "nest.list.a")).await;
     ui.kuai(&["plugin", "disable", "nest", "-y"]);
