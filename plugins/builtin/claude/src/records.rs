@@ -71,11 +71,17 @@ impl Books {
     }
 }
 
+/// 一轮没有回复时程序补的占位
+const QUIET: &str = "No response requested.";
+
 /// 模型说的话：文字块，和干活途中说的（记成思考块，这一行的 `thinkingDisplay` 是 `updates`）。`row` 是
 /// 整行，`block` 是里面的一块。别的思考块不是。
+///
+/// 后台任务叫醒的一轮没什么要说的，程序自己补一句 [`QUIET`]，终端里不显示：也不算说了话。
 pub(crate) fn spoken<'a>(row: &Value, block: &'a Value) -> Option<&'a str> {
     match block["type"].as_str()? {
-        "text" => block["text"].as_str(),
+        "text" => (block["text"].as_str())
+            .filter(|text| text.trim() != QUIET || row["message"]["model"] != "<synthetic>"),
         "thinking" if row["thinkingDisplay"] == "updates" => block["thinking"].as_str(),
         _ => None,
     }

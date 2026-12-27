@@ -128,6 +128,24 @@ fn 自己写的提示两种语言都带着() {
     assert_eq!(said(Lang::En), "A background task has a result");
 }
 
+/// 后台任务叫醒的一轮没什么要说的，程序补一句占位：不显示。模型自己真的这么说的照样显示。
+#[test]
+fn 没有回复时补的占位_不显示() {
+    let mut log = Log::new("quiet");
+    log.user("u1", None, "跑一下测试");
+    log.say("a1", "u1", "在跑了");
+    let first = log.open();
+    log.add(
+        json!({"type": "assistant", "uuid": "a2", "parentUuid": "a1", "closesQuietTurn": true,
+        "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "No response requested."}]}}),
+    );
+    let second = log.tail(&first);
+    assert_eq!(kinds(&second), [] as [&str; 0]);
+    log.say("a3", "a2", "No response requested.");
+    assert_eq!(kinds(&log.tail(&second)), ["say:No response requested."]);
+}
+
 /// 后台命令跑完的通知不另写一行：结果写回起它的那一步。找不到那一步的只写总结的头一行。
 #[test]
 fn 后台命令跑完_写回那一步_不另写一行() {
