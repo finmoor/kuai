@@ -15,6 +15,7 @@ use super::plug_form::Trial;
 use super::ways::usable;
 use super::*;
 use fr_ui::lay::SHEET_GAP;
+use fr_ui::ui::Faces as _;
 
 /// 右边看着哪种视图。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -782,7 +783,7 @@ pub(super) fn lost_bar(
         .py(px(8.))
         .gap(px(10.))
         .rounded(px(12.))
-        .bg(ui::tones(cx).card)
+        .card_face(cx)
         .text_size(ui::text_px(13.))
         .child(
             div()

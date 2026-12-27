@@ -4,6 +4,7 @@
 //!
 //! 看完一个回来还是原样：[`Search`] 离开了也留着，换主机才放。离开了就不接着搜，回来再接。
 
+use fr_ui::ui::Faces as _;
 use std::cell::Cell;
 use std::sync::Weak;
 
@@ -713,7 +714,7 @@ impl TermOverview {
         }
         let search = self.search.as_ref()?;
         let theme = cx.theme();
-        let (bg, muted, hover) = (theme.background, theme.muted_foreground, theme.list_hover);
+        let (bg, muted) = (theme.background, theme.muted_foreground);
         let host = self.app.read(cx).machine_name(&self.host);
         let header = h_flex()
             .flex_none()
@@ -751,19 +752,21 @@ impl TermOverview {
             .gap(px(10.))
             .child(
                 div()
+                    .relative()
                     .h(px(38.))
                     .px(px(4.))
                     .flex()
                     .items_center()
                     .rounded(px(10.))
-                    .bg(hover)
+                    .field_face(cx)
                     .child(
                         Input::new(&search.input)
                             .appearance(false)
                             .aria_label(tr("搜索对话内容"))
                             .cleanable(true)
                             .prefix(ui::icon(IconName::Search).text_color(muted)),
-                    ),
+                    )
+                    .child(ui::FieldLine::new(search.input.focus_handle(cx), 10.)),
             )
             .when(!page.programs.is_empty(), |bar| {
                 let chips = (page.programs.iter().enumerate())
@@ -876,11 +879,11 @@ impl TermOverview {
     /// 只搜哪一家的小块（同「快速打开」的范围）。
     fn render_program(at: usize, one: &TalkProgram, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, hover, active) = (
+        let (fg, muted, hover, act) = (
             theme.foreground,
             theme.muted_foreground,
             theme.list_hover,
-            theme.list_active,
+            theme.link,
         );
         let (on, blocked) = (one.on, SharedString::from(one.blocked.clone()));
         let usable = blocked.is_empty();
@@ -896,8 +899,10 @@ impl TermOverview {
             .gap(px(6.))
             .rounded(px(13.))
             .text_size(ui::text_px(12.5))
-            .text_color(if on { fg } else { muted })
-            .when(on, |chip| chip.bg(active))
+            .map(|chip| match on {
+                true => chip.picked_face(cx).text_color(act),
+                false => chip.text_color(muted),
+            })
             .when(!usable, |chip| {
                 chip.opacity(0.45)
                     .tooltip(move |window, cx| ui::tip(blocked.clone(), window, cx))
@@ -1132,7 +1137,7 @@ impl TermOverview {
 /// 命中的一处，匹配的字标着色。
 fn hit_text(hit: &TalkHit, cx: &App) -> StyledText {
     let mark = HighlightStyle {
-        background_color: Some(cx.theme().warning.opacity(0.3)),
+        background_color: Some(ui::found(false, cx)),
         ..Default::default()
     };
     let (mut text, mut marks) = (String::new(), Vec::new());

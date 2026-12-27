@@ -140,7 +140,10 @@ impl Render for HostLoad {
         };
         let bare = window.viewport_size().width < px(BARE_BELOW);
         let theme = cx.theme();
-        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let (calm, warning) = match self.now.is_some() {
+            true => (theme.link, theme.warning),
+            false => (theme.muted_foreground, theme.warning),
+        };
         let parts = marks::loads(Some(&info));
         let parts = parts.map(|one| {
             h_flex()
@@ -150,7 +153,7 @@ impl Render for HostLoad {
                 .when(!bare, |part| {
                     part.child(
                         div()
-                            .text_color(if one.high { warning } else { muted })
+                            .text_color(if one.high { warning } else { calm })
                             .child(load::percent(one.percent)),
                     )
                 })
@@ -255,7 +258,7 @@ impl Render for HostNow {
         let name = self.app.read(cx).machine_name(&self.host);
         let info = (self.latest.as_ref()).map(|info| front::view(info, &name));
         let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.sidebar_accent);
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
         let me = cx.entity().downgrade();
         let seg = load::by_seg(self.by, 24., cx, move |by, _, cx| {
             me.update(cx, |this, cx| {

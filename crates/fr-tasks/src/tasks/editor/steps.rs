@@ -6,6 +6,7 @@ use fr_core::steps::{self, When};
 use fr_front::form::FormCell;
 use fr_front::task_edit::{Filling, KindChoice, Kit, StepRow, steps_text};
 use fr_ui::plugin_form::{Changed, Fit, Layout, PluginForm, Source};
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, kinds, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -245,7 +246,8 @@ impl TaskEditor {
 
     pub(super) fn render_steps(&mut self, kit: &Kit, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let (muted, ground, near) = (theme.muted_foreground, theme.list_hover, theme.list_active);
+        let muted = theme.muted_foreground;
+        let near = ui::tones(cx).card_hover;
         let (text, code) = match self.job.as_str() {
             "" => (self.prompt.read(cx).value().to_string(), false),
             key => (kit.job_text(&self.job_now()), key == steps::COMMAND),
@@ -261,7 +263,7 @@ impl TaskEditor {
             .pl(px(24.))
             .pr(px(12.))
             .rounded(px(10.))
-            .bg(ground)
+            .card_face(cx)
             .hover(|s| s.bg(near))
             .cursor_pointer()
             .child(self.run_icon(kit, 15., cx))
@@ -366,8 +368,7 @@ impl TaskEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, danger, ground) = (theme.muted_foreground, theme.danger, theme.list_hover);
-        let fresh = ui::tones(cx).fresh;
+        let (muted, danger, primary) = (theme.muted_foreground, theme.danger, theme.primary);
         let fill = &self.part(when)[at];
         let (uid, form) = (fill.uid, fill.form.clone());
         let open = uid == self.opened;
@@ -515,14 +516,14 @@ impl TaskEditor {
         });
         v_flex()
             .rounded(px(10.))
-            .bg(ground)
+            .card_face(cx)
             .when(moving, |one| one.opacity(0.45))
             .drag_over::<DragStep>(move |style, drag, _, _| {
                 if drag.when != when || drag.from == at {
                     return style;
                 }
                 let y = if at < drag.from { 2. } else { -2. };
-                style.shadow(vec![BoxShadow::new(px(0.), px(y), fresh).inset()])
+                style.shadow(vec![BoxShadow::new(px(0.), px(y), primary).inset()])
             })
             .on_drop(cx.listener(move |this, drag: &DragStep, _, cx| {
                 if drag.when == when {

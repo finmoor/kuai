@@ -1,13 +1,13 @@
 //! 插件自动列出的主机（主机来源，如 Tailscale）：列表顶上什么时候更新的、「立即更新」「来源设置」，上次没更新成
 //! 的原因，另存为我的主机。来源在窗口的那台主机上定时列一次（kuaid 的 `sources`），这里只看、请它马上再列。
 
+use fr_ui::ui::Faces as _;
 use std::time::Duration;
 
 use fr_core::plugins::HostSource;
 use fr_front::remote::{self, RemoteSource};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::Input;
 
 use super::hosts::Filter;
 use super::ways::group_picker;
@@ -188,7 +188,7 @@ impl SshPage {
         if text.is_empty() || self.listing(source) {
             return None;
         }
-        let (warning, hover) = (cx.theme().warning, cx.theme().list_hover);
+        let warning = cx.theme().warning;
         let id = source.id.clone();
         let bar =
             h_flex()
@@ -202,7 +202,7 @@ impl SshPage {
                 .py(px(8.))
                 .gap(px(10.))
                 .rounded(px(12.))
-                .bg(hover)
+                .card_face(cx)
                 .text_size(ui::text_px(13.))
                 .child(
                     Icon::new(IconName::TriangleAlert)
@@ -290,7 +290,7 @@ impl SshPage {
                             v_flex()
                                 .gap(px(5.))
                                 .child(label(tr("名称")))
-                                .child(Input::new(&name)),
+                                .child(ui::input(&name, cx)),
                         )
                         .child(
                             v_flex()
@@ -305,6 +305,7 @@ impl SshPage {
                                         *picked.borrow_mut() = to;
                                         window.refresh();
                                     },
+                                    cx,
                                 )),
                         ),
                 )

@@ -6,7 +6,6 @@
 
 use fr_core::store::Snippet;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 
 use super::table::{self, Col};
@@ -254,8 +253,18 @@ impl SshPage {
     fn render_snippet_draft(&self, draft: &Draft, cx: &mut Context<Self>) -> Div {
         let ready = self.snippet_typed(cx).is_some();
         table::add_row(cx)
-            .child(div().flex_none().w(px(200.)).child(Input::new(&draft.name)))
-            .child(div().flex_1().min_w_0().child(Input::new(&draft.command)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(200.))
+                    .child(ui::input(&draft.name, cx)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::input(&draft.command, cx)),
+            )
             .child(
                 Button::new("snippet-cancel")
                     .secondary()

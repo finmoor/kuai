@@ -9,6 +9,7 @@ use fr_core::tasks::WorktreeBase;
 use fr_core::tf;
 use fr_core::worktree::{NewWorktree, Row};
 use fr_term::term_board::BoardHandle;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -288,8 +289,7 @@ impl NewSession {
 
     /// 新工作树要填的：分支、基于哪个提交，下面一行小字写建在哪、准备什么。
     fn render_new_tree(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let muted = cx.theme().muted_foreground;
         let setup = self.setup(cx);
         let branch = self.branch_name(cx);
         let entry_path = self.repo.as_ref().map_or("", |entry| entry.path.as_str());
@@ -345,7 +345,7 @@ impl NewSession {
                     .pr(px(6.))
                     .gap(px(10.))
                     .rounded(px(10.))
-                    .bg(hover)
+                    .card_face(cx)
                     .text_size(fonts::chat_px(13.))
                     .child(label(tr("分支")))
                     .child(

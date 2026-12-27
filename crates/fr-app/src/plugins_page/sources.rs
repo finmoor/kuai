@@ -5,11 +5,12 @@ use std::cell::Cell;
 
 use fr_core::i18n::tr;
 use fr_front::store::SourceRow;
+use fr_ui::ui::Faces as _;
 use fr_ui::{failure, leave, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -286,7 +287,7 @@ impl Render for Sources {
         let page = page.read(cx);
         let (rows, live, reading) = (page.origins(cx), page.live(cx).is_some(), page.reading);
         let theme = cx.theme();
-        let (muted, danger, card) = (theme.muted_foreground, theme.danger, theme.list_hover);
+        let (muted, danger) = (theme.muted_foreground, theme.danger);
         let empty = rows.is_empty().then(|| {
             let text = match live {
                 true => tr("正在读取…"),
@@ -310,7 +311,7 @@ impl Render for Sources {
                 div()
                     .relative()
                     .rounded(px(14.))
-                    .bg(card)
+                    .card_face(cx)
                     .child(
                         v_flex()
                             .id("source-list")
@@ -333,7 +334,7 @@ impl Render for Sources {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                Input::new(&self.url)
+                                ui::input(&self.url, cx)
                                     .aria_label(tr("git 地址"))
                                     .readonly(self.adding),
                             ),

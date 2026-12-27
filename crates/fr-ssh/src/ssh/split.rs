@@ -5,8 +5,8 @@
 //! 也在这里。
 
 use fr_term::terminal::Typed;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::{Disableable as _, Selectable as _};
 
 use super::*;
 use fr_ui::lay;
@@ -139,11 +139,9 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let splitting = self.splitting();
-        let button = Button::new("ssh-split")
-            .ghost()
+        let button = ui::toggle_button(Button::new("ssh-split"), splitting, cx)
             .small()
-            .icon(ui::icon(IconName::Columns2))
-            .selected(splitting);
+            .icon(ui::icon(IconName::Columns2));
         // 并排着的时候写出字来（和「同时输入」一排）；平时只有图标
         let button = match splitting {
             true => button.label(tr("并排")),
@@ -207,12 +205,10 @@ impl SshPage {
             )
             .child(self.render_split_button(lines, cx))
             .child(
-                Button::new("ssh-broadcast")
-                    .ghost()
+                ui::toggle_button(Button::new("ssh-broadcast"), self.broadcast, cx)
                     .small()
                     .icon(ui::icon(IconName::Keyboard))
                     .label(tr("同时输入"))
-                    .selected(self.broadcast)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.broadcast = !this.broadcast;
                         this.focus_scene(window, cx);

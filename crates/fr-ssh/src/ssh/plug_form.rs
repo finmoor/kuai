@@ -767,11 +767,12 @@ impl Render for PlugForm {
                 })
                 .ok();
             },
+            cx,
         );
         let name = field(
             tr("名称"),
             None,
-            Input::new(&self.name).aria_label(tr("名称")),
+            ui::input(&self.name, cx).aria_label(tr("名称")),
             cx,
         );
         let group = field(tr("分组"), None, group, cx);
@@ -782,7 +783,7 @@ impl Render for PlugForm {
             .child(name)
             .child(group)
             .children(jump)
-            .child(field(tr("备注"), None, Input::new(&self.note), cx))
+            .child(field(tr("备注"), None, ui::input(&self.note, cx), cx))
             .children(self.problem.clone().map(|problem| {
                 div()
                     .id("plug-form-problem")

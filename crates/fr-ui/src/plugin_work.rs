@@ -306,7 +306,7 @@ pub fn progress_bar(
 ) -> Div {
     let theme = cx.theme();
     let id: SharedString = id.into();
-    let (muted, track, accent) = (theme.muted_foreground, theme.list_hover, theme.primary);
+    let (muted, track, accent) = (theme.muted_foreground, theme.secondary, theme.primary);
     v_flex()
         .text_size(ui::text_px(size))
         .child(

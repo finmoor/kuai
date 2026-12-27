@@ -1,4 +1,4 @@
-//! 把 fr-core 算好的提交图布局画到一行里：线都是灰的，当前分支沿第一父提交的那一条是筷子色；当前分支上
+//! 把 fr-core 算好的提交图布局画到一行里：一条分支一个颜色，当前分支沿第一父提交的那一条是筷子色；当前分支上
 //! 有的提交是实心的，别的是空心的。
 //!
 //! 竖线直接画成细矩形；只有换泳道的斜线才用路径（贝塞尔曲线），路径要三角化，开销大一些。
@@ -21,6 +21,11 @@ const NODE_RADIUS: f32 = 4.;
 pub fn lanes_in(max_lanes: u16, room: f32) -> u16 {
     let fit = ((room - PAD * 2.) / LANE_WIDTH).floor().max(1.) as u16;
     max_lanes.clamp(1, MAX_LANES).min(fit)
+}
+
+/// 颜色编号对应的颜色。
+pub fn lane_color(color: u8, lanes: &[Hsla]) -> Hsla {
+    lanes[color as usize % lanes.len()]
 }
 
 /// 画 `lanes` 条泳道的那一列多宽。
@@ -79,6 +84,11 @@ impl Trunk {
         }
     }
 
+    /// 这一行的提交在不在当前分支沿第一父提交的那条线上（画成筷子色）。
+    pub fn is_on(&self, row: usize) -> bool {
+        self.on.get(row).copied().unwrap_or(false)
+    }
+
     /// 这一行的提交在不在当前分支上。
     pub fn is_mine(&self, row: usize) -> bool {
         self.mine.get(row).copied().unwrap_or(false)
@@ -89,6 +99,7 @@ impl Trunk {
 pub struct Cell {
     segments: Vec<Segment>,
     lane: u16,
+    color: u8,
     clipped: bool,
     /// 贮藏：节点画成方的
     square: bool,
@@ -104,10 +115,11 @@ impl Cell {
         Cell {
             segments: graph.segments(row).to_vec(),
             lane: graph.rows[row].lane,
+            color: graph.rows[row].color,
             clipped: graph.rows[row].clipped,
             square,
             enter: trunk.enter.get(row).copied().flatten(),
-            on: trunk.on.get(row).copied().unwrap_or(false),
+            on: trunk.is_on(row),
             mine: trunk.is_mine(row),
             lanes,
         }
@@ -116,8 +128,9 @@ impl Cell {
     pub fn render(self, cx: &App) -> impl IntoElement + use<> {
         let tones = crate::ui::tones(cx);
         let ink = Ink {
-            line: tones.dim,
+            lanes: tones.lanes,
             trunk: tones.stick_dark,
+            mark: tones.dim,
             face: cx.theme().background,
         };
         let width = column_width(self.lanes);
@@ -157,7 +170,7 @@ impl Cell {
             }
             let c = match self.is_trunk(s) {
                 true => ink.trunk,
-                false => ink.line,
+                false => lane_color(s.color, &ink.lanes),
             };
             match s.kind {
                 SegmentKind::Through => vline(window, x(s.from), top, bottom, c),
@@ -187,7 +200,7 @@ impl Cell {
             let center = point(x(self.lane), mid);
             let color = match self.on {
                 true => ink.trunk,
-                false => ink.line,
+                false => lane_color(self.color, &ink.lanes),
             };
             window.paint_quad(quad(
                 Bounds {
@@ -202,7 +215,7 @@ impl Cell {
             ));
         }
         if clipped {
-            overflow_mark(window, bounds, mid, ink.line);
+            overflow_mark(window, bounds, mid, ink.mark);
         }
     }
 }
@@ -210,8 +223,10 @@ impl Cell {
 /// 画线用的颜色。
 #[derive(Clone, Copy)]
 struct Ink {
-    line: Hsla,
+    lanes: [Hsla; 5],
     trunk: Hsla,
+    /// 画不下时的三个点
+    mark: Hsla,
     /// 空心的节点里面
     face: Hsla,
 }
@@ -310,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn head_不在列表里时都是灰的() {
+    fn head_不在列表里时没有筷子色的线() {
         let parents = vec![vec![1], vec![]];
         let graph = laid(&parents);
         let trunk = Trunk::new(&graph, 7, |row| &parents[row]);

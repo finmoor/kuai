@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::ui;
+use crate::ui::{self, Faces as _};
 
 /// 画列表、详情用的颜色，每帧取一次。
 #[derive(Clone, Copy)]
@@ -16,7 +16,9 @@ pub struct Look {
     pub fg: Hsla,
     pub muted: Hsla,
     pub dim: Hsla,
+    /// 选中的行：底，图标
     pub selected: Hsla,
+    pub act: Hsla,
     pub hover: Hsla,
     pub danger: Hsla,
     pub warning: Hsla,
@@ -33,12 +35,13 @@ impl Look {
             muted: theme.muted_foreground,
             dim: tones.dim,
             selected: theme.list_active,
+            act: theme.link,
             hover: theme.list_hover,
             danger: theme.danger,
             warning: theme.warning,
             // 选中的行上也看得出：不用选中的那个底色
             chip: theme.foreground.opacity(0.09),
-            trunk: tones.stick_dark.opacity(0.24),
+            trunk: tones.card.blend(tones.stick_dark.opacity(0.26)),
         }
     }
 }
@@ -50,7 +53,7 @@ pub fn sheet(cx: &App) -> Div {
         .relative()
         .size_full()
         .rounded(px(SHEET_RADIUS))
-        .bg(ui::tones(cx).sheet)
+        .sheet_face(cx)
         .overflow_hidden()
 }
 
@@ -281,7 +284,9 @@ pub fn row(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .gap(px(12.))
         .rounded(px(10.))
         .cursor_pointer()
-        .when(on, |row| row.bg(look.selected))
+        .when(on, |row| {
+            row.bg(look.selected).font_weight(FontWeight::MEDIUM)
+        })
         .when(!on, |row| row.hover(|s| s.bg(look.hover)))
 }
 
@@ -311,6 +316,7 @@ pub fn words(
         .child(
             ui::clipped(below, small)
                 .text_size(ui::text_px(12.))
+                .font_weight(FontWeight::NORMAL)
                 .text_color(look.muted),
         )
 }
@@ -322,6 +328,7 @@ pub fn cell(look: Look) -> Div {
         .gap(px(6.))
         .whitespace_nowrap()
         .text_size(ui::text_px(12.5))
+        .font_weight(FontWeight::NORMAL)
         .text_color(look.muted)
 }
 
@@ -415,7 +422,7 @@ pub fn strip(icon: IconName, color: Hsla, cx: &App) -> Div {
         .py(px(6.))
         .gap(px(10.))
         .rounded(px(11.))
-        .bg(cx.theme().list_hover)
+        .card_face(cx)
         .text_size(ui::text_px(13.))
         .line_height(px(20.))
         .child(Icon::new(icon).size(px(16.)).flex_none().text_color(color))
@@ -476,7 +483,7 @@ pub fn form_card(cx: &App) -> Div {
         .pb(px(18.))
         .gap(px(10.))
         .rounded(px(16.))
-        .bg(cx.theme().list_hover)
+        .card_face(cx)
 }
 
 /// 占一页的表单：顶上标题、右边一排按钮（主按钮在最右），下面表单和 [`form_card`] 并排。

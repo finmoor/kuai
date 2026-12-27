@@ -90,7 +90,7 @@ use fr_core::tf;
 use fr_ui::app_state::{AppState, HostConnected};
 use fr_ui::lay::{SHEET_GAP, sheet};
 use fr_ui::settings::RepoEntry;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1061,7 +1061,7 @@ impl RepoView {
             Resolved,
         }
         let theme = cx.theme();
-        let (warning, muted, hover) = (theme.warning, theme.muted_foreground, theme.list_hover);
+        let (warning, muted) = (theme.warning, theme.muted_foreground);
         let entries = self
             .status
             .as_ref()
@@ -1187,7 +1187,7 @@ impl RepoView {
             .py(px(4.))
             .gap(px(9.))
             .rounded(px(12.))
-            .bg(hover)
+            .wait_face(cx)
             .text_size(ui::text_px(13.))
             .child(
                 Icon::new(IconName::GitMerge)
@@ -1327,12 +1327,7 @@ impl RepoView {
             .justify_center()
             .gap(px(6.))
             .px(px(24.))
-            .child(
-                Icon::new(IconName::Folder)
-                    .size(px(28.))
-                    .text_color(muted)
-                    .mb(px(4.)),
-            )
+            .child(ui::empty_mark(Icon::new(IconName::Folder).size(px(28.)), cx).mb(px(4.)))
             .child(div().text_color(fg).child(tr("此目录不是 Git 仓库")))
             .child(
                 div()

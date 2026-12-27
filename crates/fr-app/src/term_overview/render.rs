@@ -1,6 +1,7 @@
 //! 画会话页：左栏、顶栏、右边的画面。
 
 use super::*;
+use fr_ui::ui::Faces as _;
 
 impl TermOverview {
     /// 左边一栏：顶上「定时任务」「已归档」（有归档、或者归档页开着时），中间一个滚动的列表（待查看、已固定、
@@ -25,9 +26,13 @@ impl TermOverview {
                 .py(px(6.))
                 .gap(px(6.))
                 .rounded(px(ROW_RADIUS))
-                .bg(cx.theme().list_hover)
+                .card_face(cx)
                 .text_size(ui::text_px(12.))
-                .child(Icon::new(IconName::Bell).size(px(13.)).text_color(muted))
+                .child(
+                    Icon::new(IconName::Bell)
+                        .size(px(13.))
+                        .text_color(ui::tones(cx).fresh),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -177,15 +182,16 @@ impl TermOverview {
     fn render_foot(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let slim = width < 210.;
         let theme = cx.theme();
-        let (fg, muted, hover, selected, accent, on_accent, accent_hover) = (
+        let (fg, muted, selected, act, accent, on_accent, accent_hover) = (
             theme.foreground,
             theme.muted_foreground,
-            theme.list_hover,
             theme.sidebar_accent,
+            theme.link,
             theme.primary,
             theme.primary_foreground,
             theme.primary_hover,
         );
+        let card_hover = ui::tones(cx).card_hover;
         let searching = self.aside.is_none() && self.composer.is_none() && self.search_shown();
         let search = h_flex()
             .id("overview-search")
@@ -198,9 +204,11 @@ impl TermOverview {
             .rounded_full()
             .cursor_pointer()
             .text_size(ui::text_px(13.))
-            .text_color(if searching { fg } else { muted })
-            .bg(if searching { selected } else { hover })
-            .hover(|s| s.bg(selected).text_color(fg))
+            .field_face(cx)
+            .map(|search| match searching {
+                true => search.bg(selected).text_color(act),
+                false => (search.text_color(muted)).hover(|s| s.bg(card_hover).text_color(fg)),
+            })
             .child(Icon::new(IconName::Search).size(px(15.)).flex_none())
             .map(|search| match slim {
                 true => search
@@ -533,7 +541,10 @@ impl TermOverview {
                 centered()
                     .px(px(24.))
                     .text_color(muted)
-                    .child(Icon::new(IconName::Unplug).size(px(28.)))
+                    .child(ui::empty_mark(
+                        Icon::new(IconName::Unplug).size(px(28.)),
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(ui::text_px(14.))
@@ -566,7 +577,10 @@ impl TermOverview {
                 let entry = entry.clone();
                 centered()
                     .text_color(muted)
-                    .child(Icon::new(IconName::SquareTerminal).size(px(28.)))
+                    .child(ui::empty_mark(
+                        Icon::new(IconName::SquareTerminal).size(px(28.)),
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(ui::text_px(14.))
@@ -586,7 +600,10 @@ impl TermOverview {
             // 这台主机上一个会话都没有（或者没选中）：「新建会话」
             (None, None, None) => centered()
                 .text_color(muted)
-                .child(Icon::new(IconName::SquareTerminal).size(px(28.)))
+                .child(ui::empty_mark(
+                    Icon::new(IconName::SquareTerminal).size(px(28.)),
+                    cx,
+                ))
                 .child(
                     Button::new("overview-new-empty")
                         .primary()

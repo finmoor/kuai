@@ -157,11 +157,12 @@ pub fn cell(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (border, muted, fg, bg) = (
+    let (border, muted, fg, bg, primary) = (
         theme.border,
         theme.muted_foreground,
         theme.foreground,
         theme.background,
+        theme.primary,
     );
     let id: ElementId = id.into();
     let button = |name: &'static str, icon: IconName, tip: &'static str, run: Handler| {
@@ -236,9 +237,9 @@ pub fn cell(
         .overflow_hidden()
         .bg(bg)
         .border_1()
-        .border_color(match head.focused && !head.zoomed {
-            true => fg.opacity(0.34),
-            false => border,
+        .map(|cell| match head.focused && !head.zoomed {
+            true => (cell.border_color(primary)).shadow(ui::inner_line(0.5, primary)),
+            false => cell.border_color(border),
         })
         .on_any_mouse_down(move |_, window, cx| on_focus(window, cx))
         .child(header)

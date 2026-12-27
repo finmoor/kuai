@@ -7,6 +7,7 @@
 //!
 //! [`summarize`]: fr_git::repo::summarize
 
+use fr_ui::ui::Faces as _;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -627,8 +628,7 @@ impl TermOverview {
         let panels = (!self.panels.read(cx).is_empty()).then(|| self.panels.clone());
         let providers = self.providers_part(shown.as_ref(), cx);
         let sessions = self.sessions_part(hub, home, git, cx);
-        let theme = cx.theme();
-        let (popover, sheet) = (theme.popover, ui::tones(cx).sheet);
+        let popover = cx.theme().popover;
         let float = !self.details_inline;
         v_flex()
             .id("details-card")
@@ -636,7 +636,10 @@ impl TermOverview {
             .h_full()
             .flex_none()
             .rounded(px(14.))
-            .bg(if float { popover } else { sheet })
+            .map(|card| match float {
+                true => card.bg(popover),
+                false => card.sheet_face(cx),
+            })
             .overflow_y_scroll()
             .px(px(20.))
             .pb(px(20.))

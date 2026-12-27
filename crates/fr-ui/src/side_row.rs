@@ -22,7 +22,7 @@ pub const PAD_RIGHT: f32 = 11.;
 pub const ROW_LEFT: f32 = 10.;
 pub const ROW_RIGHT: f32 = 6.;
 
-/// 一行的外壳：圆角，选中（`on`）、悬停的底色，`group` 给行尾悬停才出现的按钮用。高度是
+/// 一行的外壳：圆角，选中（`on`）的底色和字重，悬停的底色，`group` 给行尾悬停才出现的按钮用。高度是
 /// [`ROW_HEIGHT`]，左右留白、间隔由各行定。
 pub fn row_shell(
     id: impl Into<ElementId>,
@@ -42,7 +42,7 @@ pub fn row_shell(
         .rounded(px(ROW_RADIUS))
         .cursor_pointer()
         .text_size(ui::text_px(13.5))
-        .when(on, |el| el.bg(selected))
+        .when(on, |el| el.bg(selected).font_weight(FontWeight::MEDIUM))
         .when(!on, |el| el.hover(|s| s.bg(hover)))
 }
 
@@ -65,9 +65,16 @@ pub fn nav_row_at(
     on: bool,
     cx: &App,
 ) -> Stateful<Div> {
-    let muted = cx.theme().muted_foreground;
-    let icon = Icon::new(icon).size(px(16.)).flex_none().text_color(muted);
+    let icon = (Icon::new(icon).size(px(16.)).flex_none()).text_color(nav_color(on, cx));
     nav_row_with(id, icon, label, on, cx)
+}
+
+/// 导航行、分组前面的图标：带一点主色，选中时是主色。
+pub fn nav_color(on: bool, cx: &App) -> Hsla {
+    match on {
+        true => cx.theme().link,
+        false => ui::tones(cx).icon,
+    }
 }
 
 /// 同上，图标自己画。
@@ -91,7 +98,7 @@ pub fn nav_row_with(
         .cursor_pointer()
         .text_size(ui::text_px(13.5))
         .text_color(fg)
-        .when(on, |row| row.bg(selected))
+        .when(on, |row| row.bg(selected).font_weight(FontWeight::MEDIUM))
         .when(!on, |row| row.hover(|s| s.bg(hover)))
         .child(icon)
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
@@ -102,6 +109,7 @@ pub fn nav_note(text: impl Into<SharedString>, color: Hsla) -> Div {
     div()
         .flex_none()
         .text_size(ui::text_px(12.))
+        .font_weight(FontWeight::NORMAL)
         .text_color(color)
         .child(text.into())
 }

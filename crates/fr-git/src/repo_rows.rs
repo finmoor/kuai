@@ -16,7 +16,7 @@ use fr_ui::{prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -147,8 +147,8 @@ pub fn render_block<T: 'static>(
         });
     let terms = block.terms.map(|(count, state, needs)| {
         let mark = match (needs, state) {
-            (true, _) => Some(dot(cx.theme().warning).into_any_element()),
-            (_, TermState::Waiting) => Some(dot(ui::tones(cx).fresh).into_any_element()),
+            (true, _) => Some(dot(ui::tones(cx).wait_dot).into_any_element()),
+            (_, TermState::Waiting) => Some(dot(ui::tones(cx).fresh_dot).into_any_element()),
             (_, TermState::Running) => Some(fr_ui::marks::sticks(13.).into_any_element()),
             _ => None,
         };

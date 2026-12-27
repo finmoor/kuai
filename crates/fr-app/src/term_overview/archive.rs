@@ -860,7 +860,7 @@ impl TermOverview {
             .rounded(px(8.))
             .cursor_pointer()
             .text_size(ui::text_px(13.5))
-            .when(on, |el| el.bg(selected))
+            .when(on, |el| el.bg(selected).font_weight(FontWeight::MEDIUM))
             .when(!on, |el| el.hover(|s| s.bg(hover)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_archive(&for_open, window, cx);
@@ -873,6 +873,7 @@ impl TermOverview {
                     .flex_none()
                     .whitespace_nowrap()
                     .text_size(ui::text_px(12.))
+                    .font_weight(FontWeight::NORMAL)
                     .text_color(muted)
                     .tooltip(move |window, cx| ui::tip(ended.clone(), window, cx))
                     .child(short_when(item.info.ended)),

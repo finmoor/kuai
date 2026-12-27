@@ -21,7 +21,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Confirm;
 use gpui_kit::component::input::{
-    Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
+    Enter, Escape, InputEvent, InputState, MoveDown, MoveUp, TextareaState,
 };
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
@@ -799,20 +799,22 @@ impl PluginForm {
                 }
             }))
             .child(
-                Input::new(input).when(small, |input| input.small()).suffix(
-                    Button::new(("plugin-field-open", index))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::ChevronDown)
-                        .tab_stop(false)
-                        .tooltip(tr("选择"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            match this.open.take_if(|open| open.index == index) {
-                                Some(_) => cx.notify(),
-                                None => this.ask(index, false, cx),
-                            }
-                        })),
-                ),
+                ui::input(input, cx)
+                    .when(small, |input| input.small())
+                    .suffix(
+                        Button::new(("plugin-field-open", index))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::ChevronDown)
+                            .tab_stop(false)
+                            .tooltip(tr("选择"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match this.open.take_if(|open| open.index == index) {
+                                    Some(_) => cx.notify(),
+                                    None => this.ask(index, false, cx),
+                                }
+                            })),
+                    ),
             )
             .when(shown, |field| field.child(self.render_options(index, cx)));
         v_flex()
@@ -829,7 +831,8 @@ impl PluginForm {
     fn render_options(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, hover, warning) = (theme.muted_foreground, theme.list_hover, theme.warning);
-        let (popover, on_bg, tones) = (theme.popover, theme.list_active, ui::tones(cx));
+        let (popover, tones) = (theme.popover, ui::tones(cx));
+        let tint = ui::pick_tint(cx);
         let value = self.text(index, cx);
         let message = || {
             h_flex()
@@ -903,8 +906,8 @@ impl PluginForm {
                             .rounded(px(7.))
                             .cursor_pointer()
                             .text_size(ui::text_px(13.5))
-                            .when(on, |row| row.bg(on_bg))
-                            .hover(|s| s.bg(hover))
+                            .when(on, |row| row.bg(tint.picked))
+                            .hover(|s| s.bg(if on { tint.picked_hover } else { hover }))
                             .child(
                                 ui::clipped_with_tip(("plugin-option-name", ix), name, tip.clone())
                                     .flex_shrink(1.),
@@ -926,6 +929,7 @@ impl PluginForm {
                                     div()
                                         .ml_auto()
                                         .flex_none()
+                                        .text_color(tint.mark)
                                         .child(Icon::new(IconName::Check).size(px(13.))),
                                 )
                             })
@@ -1210,7 +1214,7 @@ impl PluginForm {
                     .id(("plugin-field", index))
                     .test_support()
                     .child(
-                        Input::new(input)
+                        ui::input(input, cx)
                             .suffix(eye)
                             .when(small, |input| input.small()),
                     )
@@ -1218,8 +1222,7 @@ impl PluginForm {
             }
             Some(one) => {
                 let source = source_name(&machine, &one.from);
-                let row = Button::new(("plugin-secret-ref", index))
-                    .secondary()
+                let row = ui::field_button(Button::new(("plugin-secret-ref", index)), cx)
                     .w_full()
                     .justify_start()
                     .when(small, |button| button.small())
@@ -1309,7 +1312,7 @@ impl PluginForm {
                 .id(("plugin-field", index))
                 .test_support()
                 .child(
-                    Input::new(input)
+                    ui::input(input, cx)
                         .aria_label(cell.label.clone())
                         .when(small, |input| input.small()),
                 )
@@ -1327,7 +1330,7 @@ impl PluginForm {
                         }
                     }
                 }))
-                .child(Textarea::new(input).when(small, |input| input.small()))
+                .child(ui::textarea(input, cx).when(small, |input| input.small()))
                 .into_any_element(),
             Control::Picked(value) if page && cell.kind == "bool" => {
                 Checkbox::new(("plugin-field", index))
@@ -1360,8 +1363,7 @@ impl PluginForm {
                 let dropped = this.clone();
                 h_flex()
                     .child(
-                        Button::new(("plugin-field", index))
-                            .secondary()
+                        ui::field_button(Button::new(("plugin-field", index)), cx)
                             .when(small, |button| button.small())
                             .map(|button| match page {
                                 true => (button.w_full()).child(

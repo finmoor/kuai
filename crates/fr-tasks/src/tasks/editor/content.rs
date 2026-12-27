@@ -7,11 +7,10 @@ use fr_core::task::{self, Confirm, EFFORTS, PromptVia};
 use fr_core::tf;
 use fr_front::task_edit::{KindChoice, Kit};
 use fr_ui::machines::LOCAL;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, kinds, presets, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -114,7 +113,7 @@ impl TaskEditor {
             .gap(px(6.))
             .child(Self::label(tr("名称"), cx))
             .child(
-                Input::new(&self.name)
+                ui::input(&self.name, cx)
                     .small()
                     .aria_label(tr("名称"))
                     .into_any_element(),
@@ -179,8 +178,7 @@ impl TaskEditor {
             Some(_) => self.repo_name(cx),
         };
         let now = self.repo.clone();
-        let button = Button::new("task-repo")
-            .secondary()
+        let button = ui::field_button(Button::new("task-repo"), cx)
             .small()
             .min_w(px(96.))
             .label(label)
@@ -276,7 +274,7 @@ impl TaskEditor {
                 .px(px(12.))
                 .py(px(10.))
                 .rounded(px(11.))
-                .bg(theme.list_hover)
+                .card_face(cx)
                 .text_size(ui::text_px(12.5))
                 .child(
                     h_flex()
@@ -326,7 +324,7 @@ impl TaskEditor {
         let danger = cx.theme().danger;
         let (drop, lack) = self.runner.update(cx, |field, cx| {
             let lack = look.gone.then(|| field.render_lack(13., cx));
-            let button = Button::new("task-runner").secondary().small().w_full();
+            let button = Button::new("task-runner").small().w_full();
             (field.render_drop(button, cx), lack)
         });
         let left = v_flex()
@@ -370,7 +368,7 @@ impl TaskEditor {
             .pl(px(12.))
             .pr(px(10.))
             .rounded(px(10.))
-            .bg(theme.list_hover)
+            .card_face(cx)
             .child(
                 ui::icon(IconName::Unplug)
                     .size(px(15.))
@@ -383,11 +381,11 @@ impl TaskEditor {
 
     /// 运行哪一种：AI 程序、命令、插件带来的。
     fn render_jobs(&self, kit: &Kit, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let (muted, act) = (cx.theme().muted_foreground, cx.theme().link);
         let chips = (kit.jobs(&self.job).into_iter().enumerate()).map(|(ix, one)| {
             let on = one.key == self.job;
             let key = one.key.clone();
-            let icon = Some(kinds::mark(&one.mark, 14., muted));
+            let icon = Some(kinds::mark(&one.mark, 14., if on { act } else { muted }));
             Self::icon_chip(("task-job", ix), icon, one.name, on, cx)
                 .when(!one.by.is_empty(), |chip| {
                     let tip = tf!("由插件「{name}」提供", name = one.by.as_str());
@@ -421,9 +419,11 @@ impl TaskEditor {
             .gap(px(6.))
             .child(Self::label(tr("命令"), cx))
             .child(
-                div()
-                    .font_family(fonts::mono())
-                    .child(Textarea::new(&self.line).aria_label(tr("命令")).h(px(96.))),
+                div().font_family(fonts::mono()).child(
+                    ui::textarea(&self.line, cx)
+                        .aria_label(tr("命令"))
+                        .h(px(96.)),
+                ),
             )
             .child(Self::note(note, cx))
             .into_any_element()
@@ -566,7 +566,7 @@ impl TaskEditor {
             .child(Self::label(tr("提示词"), cx))
             .child(
                 div().flex_1().min_h(px(72.)).child(
-                    Textarea::new(&self.prompt)
+                    ui::textarea(&self.prompt, cx)
                         .aria_label(tr("提示词"))
                         .h(relative(1.)),
                 ),
@@ -580,11 +580,7 @@ impl TaskEditor {
 
     fn render_command(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, ground, plate) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.foreground.opacity(0.09),
-        );
+        let (muted, plate) = (theme.muted_foreground, theme.foreground.opacity(0.09));
         let launch = self.launch(cx);
         let via = match (launch.prompt, launch.exits) {
             (PromptVia::Paste, _) => tr("提示词粘贴为首条消息"),
@@ -612,7 +608,11 @@ impl TaskEditor {
                 .flex_1()
                 .min_w_0()
                 .font_family(fonts::mono())
-                .child(Input::new(&self.command).small().aria_label(tr("将运行")))
+                .child(
+                    ui::input(&self.command, cx)
+                        .small()
+                        .aria_label(tr("将运行")),
+                )
                 .into_any_element(),
             false => ui::clipped("task-editor-command", task::shown_command(&launch.command))
                 .flex_shrink(1.)
@@ -624,7 +624,7 @@ impl TaskEditor {
             .px(px(12.))
             .py(px(8.))
             .rounded(px(10.))
-            .bg(ground)
+            .card_face(cx)
             .text_size(ui::text_px(12.5))
             .child(div().flex_none().text_color(muted).child(tr("将运行")))
             .child(command)

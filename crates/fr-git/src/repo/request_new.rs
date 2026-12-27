@@ -14,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -511,8 +511,7 @@ impl CreateForm {
         };
         let view = cx.entity().downgrade();
         let off = self.busy() || all.is_empty();
-        let button = Button::new(id)
-            .secondary()
+        let button = ui::field_button(Button::new(id), cx)
             .w_full()
             .h(px(34.))
             .disabled(off)
@@ -646,7 +645,7 @@ impl CreateForm {
     /// 已经有打开着的：写出是哪一个，点了去看。
     fn existing(&self, line: RequestLine, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme();
-        let (muted, rest, hover) = (theme.muted_foreground, theme.list_hover, theme.list_active);
+        let (muted, rest, hover) = (theme.muted_foreground, theme.list_hover, theme.secondary);
         let way = format!("{} · {} → {}", line.id, line.source, line.target);
         let said = tf!(
             "{branch} 已有打开的{request}。",
@@ -731,10 +730,10 @@ impl Render for CreateForm {
         let body = match self.exists(cx) {
             Some(line) => body.child(self.existing(line, cx)),
             None => {
-                let title = Input::new(&self.title)
+                let title = ui::input(&self.title, cx)
                     .aria_label(tr("标题"))
                     .disabled(busy);
-                let text = Textarea::new(&self.body)
+                let text = ui::textarea(&self.body, cx)
                     .aria_label(tr("说明"))
                     .h(px(118.))
                     .disabled(busy);

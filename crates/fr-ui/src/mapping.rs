@@ -23,7 +23,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{
@@ -35,7 +35,7 @@ use gpui_kit::*;
 use crate::app_state::AppState;
 use crate::browser::{BrowserEvent, RemoteBrowser};
 use crate::settings::{Mapping, Server, base_name};
-use crate::ui;
+use crate::ui::{self, Faces as _};
 
 /// WinFsp 的安装包在 winget 里叫什么；没有 winget 时打开的下载页面。
 const WINFSP_PACKAGE: &str = "WinFsp.WinFsp";
@@ -929,7 +929,7 @@ pub fn map_dialog(
             remote_input.focus_handle(cx).focus(window, cx);
         }
         let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
-        let accent = cx.theme().primary;
+        let accent = cx.theme().link;
         let as_drive = use_drive.get();
         let read = |input: &Entity<InputState>, cx: &App| input.read(cx).value().trim().to_string();
 
@@ -1106,7 +1106,7 @@ pub fn map_dialog(
                 .px_3()
                 .py_2()
                 .rounded(px(ui::RADIUS))
-                .bg(cx.theme().list_hover)
+                .card_face(cx)
                 .child(
                     ui::clipped("preview-remote", remote_now.clone())
                         .text_ellipsis_start()
@@ -1176,7 +1176,10 @@ pub fn map_dialog(
                                 h_flex()
                                     .gap_2()
                                     .child(
-                                        div().flex_1().min_w_0().child(Input::new(&remote_input)),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(ui::input(&remote_input, cx)),
                                     )
                                     .child(
                                         Button::new("browse")
@@ -1190,7 +1193,7 @@ pub fn map_dialog(
                         v_flex()
                             .gap_1()
                             .child(div().text_sm().child(tr("本机位置")))
-                            .when(!drives, |row| row.child(Input::new(&folder_input)))
+                            .when(!drives, |row| row.child(ui::input(&folder_input, cx)))
                             .when(drives, |row| {
                                 row.child(
                                     h_flex()
@@ -1202,8 +1205,7 @@ pub fn map_dialog(
                                                 .on_click(pick_kind(true)),
                                         )
                                         .child(
-                                            Button::new("letter")
-                                                .secondary()
+                                            ui::field_button(Button::new("letter"), cx)
                                                 .w(px(76.))
                                                 .flex_none()
                                                 .disabled(!as_drive)
@@ -1223,11 +1225,9 @@ pub fn map_dialog(
                                                     .on_click(pick_kind(false)),
                                             ),
                                         )
-                                        .child(
-                                            div().flex_1().min_w_0().child(
-                                                Input::new(&folder_input).disabled(as_drive),
-                                            ),
-                                        ),
+                                        .child(div().flex_1().min_w_0().child(
+                                            ui::input(&folder_input, cx).disabled(as_drive),
+                                        )),
                                 )
                             }),
                     )
@@ -1237,7 +1237,7 @@ pub fn map_dialog(
                             v_flex()
                                 .gap_1()
                                 .child(div().text_sm().child(tr("名称")))
-                                .child(Input::new(&name_input)),
+                                .child(ui::input(&name_input, cx)),
                         )
                     })
                     .children(preview_box)
@@ -1642,7 +1642,7 @@ pub(crate) fn chip(
                 .rounded(px(9.))
                 .text_xs()
                 .text_color(color)
-                .bg(theme.list_active)
+                .bg(theme.secondary)
                 .child(
                     Icon::new(match mapping.is_drive() {
                         true => IconName::HardDrive,

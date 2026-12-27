@@ -13,7 +13,6 @@
 use fr_core::store::{Group, GroupField, GroupTree};
 use fr_front::remote::{HostWay, RemoteRow, RemoteSource};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 
 use super::open::opens_term;
@@ -21,6 +20,7 @@ use super::ways::{group_items, usable};
 use super::*;
 use crate::host_form::tight;
 use fr_ui::lay::{self, SHEET_GAP};
+use fr_ui::ui::Faces as _;
 
 /// 详情里点了「显示」的那一格密码。
 pub(super) struct Peek {
@@ -101,7 +101,7 @@ impl Render for DraggedHost {
             .rounded(px(8.))
             .bg(theme.popover)
             .border_1()
-            .border_color(ui::tones(cx).fresh)
+            .border_color(theme.primary)
             .shadow_md()
             .text_size(ui::text_px(13.))
             .text_color(theme.foreground)
@@ -762,13 +762,9 @@ impl SshPage {
             .child(count.to_string())
     }
 
-    /// 分组树一行前面的图标：一律灰的，选中的深。
+    /// 分组树一行前面的图标：带一点主色，选中时是主色。
     fn tree_icon(icon: IconName, on: bool, cx: &App) -> Icon {
-        let theme = cx.theme();
-        let color = match on {
-            true => theme.foreground,
-            false => theme.muted_foreground,
-        };
+        let color = fr_ui::side_row::nav_color(on, cx);
         Icon::new(icon).size(px(16.)).flex_none().text_color(color)
     }
 
@@ -811,7 +807,7 @@ impl SshPage {
     ) -> AnyElement {
         let theme = cx.theme();
         // 树在分组栏那一层上
-        let (fresh, background) = (ui::tones(cx).fresh, ui::tones(cx).shelf);
+        let (primary, background) = (theme.primary, ui::tones(cx).shelf);
         let row_bg = match on {
             true => theme.list_active,
             false => theme.list_hover,
@@ -885,7 +881,7 @@ impl SshPage {
             .child(Self::tree_count(count, cx))
             .child(actions)
             .drag_over::<DraggedHost>(move |style, _, _, _| {
-                style.bg(fresh.opacity(0.24)).border_color(fresh)
+                style.bg(primary.opacity(0.22)).border_color(primary)
             })
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<DraggedHost>, _, cx| {
@@ -904,11 +900,8 @@ impl SshPage {
 
     /// 「未分组」：主机拖到上面是移出分组。
     fn tree_loose(&self, count: usize, on: bool, cx: &mut Context<Self>) -> AnyElement {
-        let fresh = ui::tones(cx).fresh;
-        let color = match on {
-            true => cx.theme().foreground,
-            false => cx.theme().muted_foreground,
-        };
+        let primary = cx.theme().primary;
+        let color = fr_ui::side_row::nav_color(on, cx);
         Self::tree_row("ssh-tree-loose", on, cx)
             .pl(px(6.))
             .child(div().w(px(16.)).flex_none())
@@ -916,7 +909,7 @@ impl SshPage {
             .child(div().flex_1().min_w_0().truncate().child(tr("未分组")))
             .child(Self::tree_count(count, cx))
             .drag_over::<DraggedHost>(move |style, _, _, _| {
-                style.bg(fresh.opacity(0.24)).border_color(fresh)
+                style.bg(primary.opacity(0.22)).border_color(primary)
             })
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedHost>, _, cx| {
@@ -962,7 +955,7 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let (color, warning) = (fr_ui::side_row::nav_color(on, cx), theme.warning);
         let node = Filter::Source(source.id.clone());
         let tail = match (self.listing(source), source.error.is_empty()) {
             (true, _) => div()
@@ -991,7 +984,7 @@ impl SshPage {
             .aria_label(source.name.clone())
             .pl(px(6.))
             .child(div().w(px(16.)).flex_none())
-            .child(ui::plugin_mark(&source.icon, 16., muted))
+            .child(ui::plugin_mark(&source.icon, 16., color))
             .child(ui::clipped(("ssh-tree-source-name", index), source.name.clone()).flex_1())
             .child(tail)
             .on_click(
@@ -1222,13 +1215,8 @@ impl SshPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (muted, primary, base, hover, warning) = (
-            theme.muted_foreground,
-            theme.primary,
-            theme.list_hover,
-            theme.list_active,
-            theme.warning,
-        );
+        let (muted, act, warning) = (theme.muted_foreground, theme.link, theme.warning);
+        let hover = ui::tones(cx).card_hover;
         let page_bg = theme.background;
         let way = self.way(host, cx);
         let lack = self.lack(&way, cx);
@@ -1316,18 +1304,13 @@ impl SshPage {
             .relative()
             .flex_none()
             .w(px(width))
-            .px(px(14.))
-            .pt(px(10.))
-            .pb(px(10.))
+            .px(px(15.5))
+            .py(px(11.5))
             .rounded(px(12.))
-            .border(px(1.5))
             .cursor_pointer()
             .map(|card| match on {
-                true => card.border_color(primary).bg(hover),
-                false => card
-                    .border_color(transparent_black())
-                    .bg(base)
-                    .hover(|s| s.bg(hover).opacity(1.)),
+                true => card.picked_face(cx),
+                false => card.field_face(cx).hover(|s| s.bg(hover).opacity(1.)),
             })
             // 来源说没开着的淡一点，指着、选中时照常
             .when(off && !on, |card| card.opacity(0.55))
@@ -1341,6 +1324,7 @@ impl SshPage {
                             .truncate()
                             .text_size(ui::text_px(14.))
                             .font_weight(FontWeight::MEDIUM)
+                            .when(on, |name| name.text_color(act))
                             .child(host.name.clone()),
                     )
                     .children(dot),
@@ -1357,8 +1341,8 @@ impl SshPage {
             .children(go.map(|go| {
                 h_flex()
                     .absolute()
-                    .right(px(8.))
-                    .top(px(8.))
+                    .right(px(9.5))
+                    .top(px(9.5))
                     .rounded(px(7.))
                     .bg(page_bg)
                     .invisible()
@@ -2046,6 +2030,7 @@ impl SshPage {
             move |to, _, cx| {
                 this.update(cx, |this, cx| this.pin_route(&id, to, cx)).ok();
             },
+            cx,
         );
         v_flex()
             .flex_none()
@@ -2109,7 +2094,7 @@ impl SshPage {
                 .flex_none()
                 .gap(px(5.))
                 .child(label(text))
-                .child(Input::new(input))
+                .child(ui::input(input, cx))
         };
         // 上级分组：不能选它自己和它下面的
         let parent_field = {
@@ -2123,8 +2108,7 @@ impl SshPage {
                 .map(|(group, depth)| (group.id.clone(), group.name.clone().into(), depth))
                 .collect();
             let (this, now) = (cx.entity().downgrade(), form.parent.clone());
-            let button = Button::new("ssh-group-parent")
-                .secondary()
+            let button = ui::field_button(Button::new("ssh-group-parent"), cx)
                 .w_full()
                 .child(h_flex().min_w_0().child(div().truncate().child(shown)))
                 .dropdown_caret(true)
@@ -2190,8 +2174,7 @@ impl SshPage {
             None => none.clone(),
         };
         let (this, jump_now) = (cx.entity().downgrade(), form.jump.clone());
-        let jump = Button::new("ssh-group-jump")
-            .secondary()
+        let jump = ui::field_button(Button::new("ssh-group-jump"), cx)
             .w_full()
             .child(h_flex().min_w_0().child(div().truncate().child(chosen)))
             .dropdown_caret(true)
@@ -2256,6 +2239,7 @@ impl SshPage {
                 })
                 .ok();
             },
+            cx,
         );
         // 连接路径：没选的沿用上级的，上级也没有是自动
         let route = {
@@ -2283,6 +2267,7 @@ impl SshPage {
                     })
                     .ok();
                 },
+                cx,
             )
         };
         let title = match (form.id.is_some(), &form.parent) {
@@ -2394,7 +2379,10 @@ impl SshPage {
                 .justify_center()
                 .gap(px(12.))
                 .text_color(muted)
-                .child(Icon::new(IconName::Unplug).size(px(28.)))
+                .child(ui::empty_mark(
+                    Icon::new(IconName::Unplug).size(px(28.)),
+                    cx,
+                ))
                 .child(div().text_size(ui::text_px(14.)).child(tf!(
                     "{home} 未连接，无法读取主机列表。",
                     home = self.home_name(cx)
@@ -2440,7 +2428,10 @@ impl SshPage {
                 .gap(px(12.));
             let middle = match typed.is_empty() {
                 true => middle
-                    .child(Icon::new(IconName::Server).size(px(28.)).text_color(muted))
+                    .child(ui::empty_mark(
+                        Icon::new(IconName::Server).size(px(28.)),
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(ui::text_px(15.))

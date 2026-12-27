@@ -16,9 +16,10 @@ use fr_channel::Channel;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::browser::{BrowserEvent, RemoteBrowser};
 use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -486,7 +487,7 @@ impl Render for CloneView {
                             .child(label(tr("地址")))
                             .child(label(tr("从仓库页的「Code」按钮复制 HTTPS 或 SSH 地址"))),
                     )
-                    .child(Input::new(&self.url).disabled(busy)),
+                    .child(ui::input(&self.url, cx).disabled(busy)),
             )
             .child(
                 v_flex().gap_1().child(label(tr("存放位置"))).child(
@@ -495,7 +496,7 @@ impl Render for CloneView {
                         .child(
                             div()
                                 .flex_1()
-                                .child(Input::new(&self.parent).disabled(busy)),
+                                .child(ui::input(&self.parent, cx).disabled(busy)),
                         )
                         .child(
                             Button::new("browse")
@@ -512,7 +513,7 @@ impl Render for CloneView {
                 v_flex()
                     .gap_1()
                     .child(label(tr("文件夹名称")))
-                    .child(Input::new(&self.name).disabled(busy)),
+                    .child(ui::input(&self.name, cx).disabled(busy)),
             )
             .child(
                 v_flex()

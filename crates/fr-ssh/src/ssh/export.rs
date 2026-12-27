@@ -7,7 +7,6 @@ use fr_core::protocol::{ExportFormat, SshExportAsk};
 use fr_core::ssh_export::{self, PARTS, Part};
 use fr_core::store::Store;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::Input;
 
 use super::*;
 
@@ -346,7 +345,7 @@ impl Render for ExportDialog {
                     tr("加密口令"),
                     div()
                         .w(px(280.))
-                        .child(Input::new(&self.passphrase))
+                        .child(ui::input(&self.passphrase, cx))
                         .into_any_element(),
                 ))
             })

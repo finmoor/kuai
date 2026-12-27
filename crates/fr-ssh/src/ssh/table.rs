@@ -1,6 +1,7 @@
 //! 端口转发、快捷命令、密钥三页共用的样子：页顶一行、添加用的一行、一条一行的列表。
 
 use super::*;
+use fr_ui::ui::Faces as _;
 
 /// 一行的高度：名称一行、小字一行
 const ROW: f32 = 48.;
@@ -70,7 +71,7 @@ fn add_card(card: Div, cx: &App) -> Div {
         .p(px(12.))
         .gap(px(8.))
         .rounded(px(12.))
-        .bg(cx.theme().list_hover)
+        .card_face(cx)
 }
 
 /// 一行（悬停变底色）；各列用 [`Col::cell`] 接在后面。

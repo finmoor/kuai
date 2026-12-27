@@ -12,8 +12,8 @@ use std::ops::Range;
 use fr_core::i18n::tr;
 use fr_core::patch::{self, LineKind};
 use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::diff::{
     DiffDecoration, DiffLinePosition, DiffLineRange, DiffSide, DiffState,
 };
@@ -460,7 +460,7 @@ pub(super) fn decorations(
     state: &Entity<DiffState>,
     cx: &App,
 ) -> Vec<DiffDecoration> {
-    let warning = cx.theme().warning;
+    let found = ui::tones(cx).wait_dot;
     let files = state.read(cx).files();
     let mark = |hit: &Hit, strength: f32| {
         let path = files.get(hit.file)?.path().clone();
@@ -471,7 +471,7 @@ pub(super) fn decorations(
         let line = hit.line as usize;
         Some(
             DiffDecoration::new(DiffLineRange::new(path, side, line, line))
-                .with_background(warning.opacity(strength)),
+                .with_background(found.opacity(strength)),
         )
     };
     let mut out: Vec<DiffDecoration> = Vec::new();
@@ -481,12 +481,12 @@ pub(super) fn decorations(
         let key = (hit.file, hit.old, hit.line);
         if last != Some(key) {
             last = Some(key);
-            out.extend(mark(hit, 0.2));
+            out.extend(mark(hit, 0.16));
         }
     }
     // 现在停着的那一行放在最后（后给的盖住先给的），颜色深一些
     let current = pos.and_then(|pos| hits.get(pos));
-    out.extend(current.and_then(|hit| mark(hit, 0.45)));
+    out.extend(current.and_then(|hit| mark(hit, 0.34)));
     out
 }
 

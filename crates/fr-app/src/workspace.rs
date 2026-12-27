@@ -42,8 +42,8 @@ use fr_ui::hooks::PluginPlace;
 use fr_ui::machines::{LOCAL, WorkspaceKey};
 use fr_ui::settings::{Front, RepoEntry};
 use fr_ui::toast::Toasts;
-use fr_ui::ui;
 use fr_ui::ui::ask_name;
+use fr_ui::ui::{self, Faces as _};
 use fr_ui::win::{self, Hwnd};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -1478,7 +1478,7 @@ impl Workspace {
                     .gap(px(4.))
                     .p(px(8.))
                     .rounded(px(ui::RADIUS))
-                    .bg(cx.theme().list_hover)
+                    .card_face(cx)
                     .children(lines.iter().map(|(name, place, color)| {
                         h_flex()
                             .gap(px(8.))
@@ -3521,26 +3521,31 @@ impl Workspace {
     /// （打开仓库、新建项目、克隆），各点各的（`docs/design/sandbox-1126/` 第 3 题方向 A）。
     fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (primary, border, muted, fg, bg, secondary) = (
+        let (primary, on_primary, act, active, muted, fg, secondary, hover) = (
             theme.primary,
-            theme.border,
+            theme.primary_foreground,
+            theme.link,
+            theme.list_active,
             theme.muted_foreground,
             theme.foreground,
-            theme.background,
             theme.secondary,
+            theme.list_hover,
         );
-        // 卡片的壳：宽度、边框；推荐的那张带主色的边和「推荐」
+        let tones = ui::tones(cx);
+        // 卡片的壳：宽度、底；推荐的那张带一圈主色和「推荐」
         let shell = |main: bool| {
             div()
                 .relative()
                 .flex()
                 .flex_col()
                 .w(px(260.))
-                .p(px(20.))
+                // 边画在里面
+                .p(px(21.))
                 .rounded(px(14.))
-                .border_1()
-                .border_color(if main { primary.opacity(0.55) } else { border })
-                .bg(if main { primary.opacity(0.06) } else { bg })
+                .map(|card| match main {
+                    true => card.field_face_on(cx),
+                    false => card.field_face(cx),
+                })
                 .when(main, |card| {
                     card.child(
                         div()
@@ -3549,9 +3554,9 @@ impl Workspace {
                             .right(px(14.))
                             .px(px(8.))
                             .rounded(px(9.))
-                            .bg(primary.opacity(0.14))
+                            .bg(active)
                             .text_size(fr_ui::ui::text_px(11.))
-                            .text_color(primary)
+                            .text_color(act)
                             .child(tr("推荐")),
                     )
                 })
@@ -3568,7 +3573,7 @@ impl Workspace {
                     .items_center()
                     .justify_center()
                     .bg(if main { primary } else { secondary })
-                    .text_color(if main { gpui_kit::white() } else { fg })
+                    .text_color(if main { on_primary } else { tones.icon })
                     .child(Icon::new(icon).size(px(22.)))
                     .into_any_element(),
                 div()
@@ -3595,9 +3600,9 @@ impl Workspace {
                 .rounded(px(7.))
                 .text_size(fr_ui::ui::text_px(13.))
                 .cursor_pointer()
-                .hover(|s| s.bg(secondary))
+                .hover(|s| s.bg(hover))
                 .when(first, |row| {
-                    row.text_color(primary).font_weight(FontWeight::SEMIBOLD)
+                    row.text_color(act).font_weight(FontWeight::SEMIBOLD)
                 })
                 .child(Icon::new(icon).size(px(15.)))
                 .child(div().flex_1().child(label))
@@ -3644,7 +3649,7 @@ impl Workspace {
                         shell(true)
                             .id("welcome-host")
                             .cursor_pointer()
-                            .hover(|s| s.border_color(primary))
+                            .hover(|s| s.bg(tones.card_hover))
                             .children(head(
                                 IconName::Server,
                                 tr("连接远程主机"),
@@ -3657,7 +3662,7 @@ impl Workspace {
                                     .gap(px(4.))
                                     .text_size(fr_ui::ui::text_px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(primary)
+                                    .text_color(act)
                                     .child(tr("添加主机…"))
                                     .child(Icon::new(IconName::ChevronRight).size(px(14.))),
                             )
@@ -3735,7 +3740,7 @@ impl Workspace {
                         shell(false)
                             .id("welcome-ssh")
                             .cursor_pointer()
-                            .hover(|s| s.border_color(primary))
+                            .hover(|s| s.bg(tones.card_hover))
                             .children(head(
                                 IconName::SquareTerminal,
                                 trc("标签", "远程"),
@@ -3748,7 +3753,7 @@ impl Workspace {
                                     .gap(px(4.))
                                     .text_size(fr_ui::ui::text_px(12.5))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(primary)
+                                    .text_color(act)
                                     .child(tr("打开远程页"))
                                     .child(Icon::new(IconName::ChevronRight).size(px(14.))),
                             )

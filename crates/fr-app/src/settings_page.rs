@@ -482,6 +482,7 @@ impl SettingsPage {
                                 app.update_settings(cx, |s| s.terminal.font = name.to_string())
                             })
                         },
+                        cx,
                     )
                 })
                 .on_reset(
@@ -529,6 +530,7 @@ impl SettingsPage {
                                 app.update_settings(cx, |s| s.terminal.cjk_font = name.to_string())
                             })
                         },
+                        cx,
                     )
                 })
                 .on_reset(
@@ -1451,6 +1453,7 @@ fn text_font(app: &Entity<AppState>, chat: bool, cx: &App) -> SettingItem {
                         app.update_settings(cx, |s| store(name.to_string(), s))
                     })
                 },
+                cx,
             )
         })
         .on_reset(
@@ -1561,7 +1564,8 @@ fn font_dropdown(
     fonts: Vec<FontOption>,
     size: ControlSize,
     pick: impl Fn(SharedString, &mut App) + 'static,
-) -> impl IntoElement {
+    cx: &App,
+) -> AnyElement {
     let in_own_face = |label: SharedString, family: Option<SharedString>| {
         div()
             .when_some(family, |text, family| text.font_family(family))
@@ -1572,10 +1576,9 @@ fn font_dropdown(
         (font.label.clone(), font.family.clone())
     });
     let pick = std::rc::Rc::new(pick);
-    Button::new(id)
+    fr_ui::ui::field_button(Button::new(id), cx)
         .child(in_own_face(label, family))
         .dropdown_caret(true)
-        .secondary()
         .with_size(size)
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let menu = fonts.iter().fold(menu, |menu, font| {
@@ -1589,6 +1592,7 @@ fn font_dropdown(
             });
             fr_ui::ui::long_menu(menu, fonts.len(), 320.)
         })
+        .into_any_element()
 }
 
 /// 12345 → 12,345。
@@ -1616,7 +1620,12 @@ fn theme_key(choice: ThemeChoice) -> &'static str {
 /// 界面切到深色，浅色的切到浅色）；正在用的那个描一圈。
 fn swatches(app: &Entity<AppState>, active: &'static str, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (border, fg, muted) = (theme.border, theme.foreground, theme.muted_foreground);
+    let (border, primary, act, muted) = (
+        theme.border,
+        theme.primary,
+        theme.link,
+        theme.muted_foreground,
+    );
     let color = |hex: &str| gpui_kit::component::try_parse_color(hex).unwrap_or_default();
     let line = |wide: f32, color: Hsla| div().w(px(wide)).h(px(4.)).rounded_full().bg(color);
     let cards = PALETTES.iter().map(|p| {
@@ -1649,7 +1658,7 @@ fn swatches(app: &Entity<AppState>, active: &'static str, cx: &App) -> AnyElemen
                     .overflow_hidden()
                     .bg(color(p.bg))
                     .border_2()
-                    .border_color(if on { fg } else { border })
+                    .border_color(if on { primary } else { border })
                     .when(!on, |card| card.hover(|s| s.border_color(muted)))
                     .child(div().w(px(32.)).h_full().bg(color(p.panel)))
                     .child(
@@ -1669,7 +1678,9 @@ fn swatches(app: &Entity<AppState>, active: &'static str, cx: &App) -> AnyElemen
                     .gap(px(4.))
                     .text_size(fr_ui::ui::text_px(12.5))
                     .child(fr_ui::ui::clipped("palette-name", p.label()).flex_1())
-                    .when(on, |row| row.child(fr_ui::ui::icon_small(IconName::Check))),
+                    .when(on, |row| {
+                        row.child(fr_ui::ui::icon_small(IconName::Check).text_color(act))
+                    }),
             )
     });
     prefs::free(

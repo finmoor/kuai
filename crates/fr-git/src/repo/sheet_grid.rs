@@ -39,10 +39,11 @@ pub(super) fn sheet_tabs<V: 'static>(
         return None;
     }
     let theme = cx.theme();
-    let (fg, muted, active, hover) = (
+    let (fg, muted, active, act, hover) = (
         theme.foreground,
         theme.muted_foreground,
         theme.list_active,
+        theme.link,
         theme.list_hover,
     );
     let tabs = tabs.into_iter().enumerate().map(|(ix, tab)| {
@@ -55,8 +56,8 @@ pub(super) fn sheet_tabs<V: 'static>(
             .max_w(px(240.))
             .px(px(12.))
             .rounded(px(8.))
-            .text_color(if on { fg } else { muted })
-            .when(on, |tab| tab.bg(active))
+            .text_color(if on { act } else { muted })
+            .when(on, |tab| tab.bg(active).font_weight(FontWeight::MEDIUM))
             .when(!on, |tab| {
                 tab.cursor_pointer()
                     .hover(|s| s.bg(hover).text_color(fg))
@@ -179,12 +180,8 @@ impl Grid {
 
     /// 文件里第 `row` 行、第 `at` 列查找到的底色。
     fn mark(&self, row: usize, at: usize, cx: &App) -> Option<Hsla> {
-        let depth = match self.current == Some((row, at)) {
-            true => 0.45,
-            false if self.hits.contains(&(row, at)) => 0.2,
-            false => return None,
-        };
-        Some(cx.theme().warning.opacity(depth))
+        let now = self.current == Some((row, at));
+        (now || self.hits.contains(&(row, at))).then(|| ui::found(now, cx))
     }
 
     /// 照现在的字体、字号量各列的宽；没变时不重量。返回量没量。

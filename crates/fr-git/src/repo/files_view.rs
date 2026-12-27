@@ -10,7 +10,7 @@ use fr_core::i18n::tr;
 use fr_core::status::Kind;
 use fr_core::tf;
 use fr_ui::text::human_size;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Editor;
@@ -281,7 +281,7 @@ impl RepoView {
     fn render_pinned_dirs(&self, dirs: Vec<String>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover) = (theme.muted_foreground, theme.foreground, theme.list_hover);
-        let dim = ui::tones(cx).dim;
+        let (dim, icon) = (ui::tones(cx).dim, ui::tones(cx).icon_file);
         let folded = self.files.pinned_folded;
         let head = self.files_group(
             "pinned-dirs-head",
@@ -343,7 +343,7 @@ impl RepoView {
                         Icon::new(IconName::Folder)
                             .size(px(15.))
                             .flex_none()
-                            .text_color(muted),
+                            .text_color(icon),
                     )
                     .child(
                         div()
@@ -381,13 +381,14 @@ impl RepoView {
     /// 鼠标移上去换成关闭。
     fn render_open_files(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, fg, active, hover) = (
+        let (muted, fg, active, act, hover) = (
             theme.muted_foreground,
             theme.foreground,
             theme.sidebar_accent,
+            theme.link,
             theme.list_hover,
         );
-        let dim = ui::tones(cx).dim;
+        let (dim, icon) = (ui::tones(cx).dim, ui::tones(cx).icon_file);
         let folded = self.files.open_folded;
         let head = self.files_group(
             "open-files-head",
@@ -472,13 +473,13 @@ impl RepoView {
                     .rounded(px(8.))
                     .text_size(ui::text_px(13.5))
                     .cursor_pointer()
-                    .when(on, |row| row.bg(active))
+                    .when(on, |row| row.bg(active).font_weight(FontWeight::MEDIUM))
                     .when(!on, |row| row.hover(|s| s.bg(hover)))
                     .child(
                         Icon::new(file_icon(&tab.path))
                             .size(px(15.))
                             .flex_none()
-                            .text_color(muted),
+                            .text_color(if on { act } else { icon }),
                     )
                     .child(
                         div()
@@ -495,6 +496,7 @@ impl RepoView {
                             .min_w_0()
                             .truncate()
                             .text_size(ui::text_px(12.))
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(dim)
                             .child(ui::one_line(dir)),
                     )
@@ -619,12 +621,14 @@ impl RepoView {
 
     fn render_tree_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let rows = self.files.rows();
-        let dim = ui::tones(cx).dim;
+        let tones = ui::tones(cx);
+        let dim = tones.dim;
         let theme = cx.theme();
-        let (fg, muted, active, hover, accent) = (
+        let (fg, muted, active, act, hover, accent) = (
             theme.sidebar_foreground,
             theme.muted_foreground,
             theme.sidebar_accent,
+            theme.link,
             theme.list_hover,
             theme.primary,
         );
@@ -676,66 +680,70 @@ impl RepoView {
                     (false, false) => Some(file_icon(&row.path)),
                 };
                 let tip = row.path.clone();
-                let inner =
-                    h_flex()
-                        // 要有 id：悬停样式只有带 id 的元素才会在鼠标进出时重画，不然颜色要等别的事触发重画才变
-                        .id("inner")
-                        .h(px(ROW_HEIGHT))
-                        .flex_1()
-                        .min_w_0()
-                        .mx(px(8.))
-                        .pl(px(10. + INDENT * row.depth as f32))
-                        .pr(px(10.))
-                        .gap(px(8.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(gpui_kit::transparent_black())
-                        .text_size(fr_ui::ui::text_px(13.5))
-                        .text_color(fg)
-                        .when(selected, |d| d.bg(active))
-                        .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
-                        .when(!selected, |d| d.hover(|s| s.bg(hover)))
-                        .when(dropping, |d| {
-                            d.border_color(accent).bg(accent.opacity(0.12))
+                let inner = h_flex()
+                    // 要有 id：悬停样式只有带 id 的元素才会在鼠标进出时重画，不然颜色要等别的事触发重画才变
+                    .id("inner")
+                    .h(px(ROW_HEIGHT))
+                    .flex_1()
+                    .min_w_0()
+                    .mx(px(8.))
+                    .pl(px(10. + INDENT * row.depth as f32))
+                    .pr(px(10.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(gpui_kit::transparent_black())
+                    .text_size(fr_ui::ui::text_px(13.5))
+                    .text_color(fg)
+                    .when(selected, |d| d.bg(active).font_weight(FontWeight::MEDIUM))
+                    .when(open_here && !selected, |d| d.bg(active.opacity(0.5)))
+                    .when(!selected, |d| d.hover(|s| s.bg(hover)))
+                    .when(dropping, |d| {
+                        d.border_color(accent).bg(accent.opacity(0.12))
+                    })
+                    .when(row.ignored, |d| d.opacity(0.5))
+                    // 和文件的图标一样宽：同一层的名字对齐
+                    .children(chevron.map(|chevron| {
+                        h_flex()
+                            .flex_none()
+                            .w(px(15.))
+                            .justify_center()
+                            .child(Icon::new(chevron).size(px(12.)).text_color(dim))
+                    }))
+                    .children(glyph.map(|glyph| {
+                        (Icon::new(glyph).size(px(15.)).flex_none()).text_color(if selected {
+                            act
+                        } else {
+                            tones.icon_file
                         })
-                        .when(row.ignored, |d| d.opacity(0.5))
-                        // 和文件的图标一样宽：同一层的名字对齐
-                        .children(chevron.map(|chevron| {
-                            h_flex()
-                                .flex_none()
-                                .w(px(15.))
-                                .justify_center()
-                                .child(Icon::new(chevron).size(px(12.)).text_color(dim))
-                        }))
-                        .children(glyph.map(|glyph| {
-                            Icon::new(glyph).size(px(15.)).flex_none().text_color(muted)
-                        }))
-                        .child(
-                            ui::clipped_with_tip(("tree-name", ix), row.name.clone(), tip)
-                                .flex_1()
-                                .min_w_0(),
+                    }))
+                    .child(
+                        ui::clipped_with_tip(("tree-name", ix), row.name.clone(), tip)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .when_some(row.parent.clone(), |d, parent| {
+                        d.child(
+                            ui::clipped(("tree-parent", ix), parent)
+                                .flex_shrink(2.)
+                                .max_w(px(120.))
+                                .text_ellipsis_start()
+                                .text_size(fr_ui::ui::text_px(11.))
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(muted),
                         )
-                        .when_some(row.parent.clone(), |d, parent| {
-                            d.child(
-                                ui::clipped(("tree-parent", ix), parent)
-                                    .flex_shrink(2.)
-                                    .max_w(px(120.))
-                                    .text_ellipsis_start()
-                                    .text_size(fr_ui::ui::text_px(11.))
-                                    .text_color(muted),
-                            )
-                        })
-                        .children(mark)
-                        .when(dirty_dir, |d| {
-                            d.child(
-                                div()
-                                    .flex_none()
-                                    .mx(px(3.))
-                                    .size(px(5.))
-                                    .rounded_full()
-                                    .bg(muted),
-                            )
-                        });
+                    })
+                    .children(mark)
+                    .when(dirty_dir, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .mx(px(3.))
+                                .size(px(5.))
+                                .rounded_full()
+                                .bg(tones.icon_mark),
+                        )
+                    });
                 let (click, target) = (row.clone(), row.clone());
                 let drop_dir = match row.dir && !row.inside {
                     true => row.path.clone(),
@@ -1365,11 +1373,12 @@ impl RepoView {
     /// 编辑区上面的提示条：冲突、文件被删、只读的原因。
     fn render_file_banner(&self, tab: &OpenFile, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme();
-        let (warning, bg, muted) = (theme.warning, theme.list_hover, theme.muted_foreground);
+        let (warning, muted) = (theme.warning, theme.muted_foreground);
         let id = tab.id;
         let doc = tab.text();
         let bar = |color: Hsla, icon: IconName, text: SharedString| {
             h_flex()
+                .card_face(cx)
                 .flex_none()
                 .min_h(px(40.))
                 .mx(px(12.))
@@ -1379,7 +1388,6 @@ impl RepoView {
                 .py(px(6.))
                 .gap(px(8.))
                 .rounded(px(12.))
-                .bg(bg)
                 .text_size(ui::text_px(13.))
                 .child(ui::icon(icon).flex_none().text_color(color))
                 .child(div().flex_1().min_w_0().whitespace_normal().child(text))
@@ -1558,13 +1566,13 @@ impl RepoView {
     /// 不在这里显示的文件：一张卡片，说清楚是什么、多大，给出能做的事。
     fn render_opaque(&self, tab: &OpenFile, doc: &OpaqueDoc, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, accent, rest, warning, track) = (
+        let (muted, accent, warning, track) = (
             theme.muted_foreground,
             theme.primary,
-            theme.list_hover,
             theme.warning,
             theme.secondary,
         );
+        let (ground, act) = (theme.list_active, theme.link);
         let id = tab.id;
         let remote = self.entry.server.is_some();
         let path = tab.path.clone();
@@ -1703,7 +1711,7 @@ impl RepoView {
                     .py(px(8.))
                     .gap(px(8.))
                     .rounded(px(10.))
-                    .bg(rest)
+                    .card_face(cx)
                     .text_xs()
                     .child(
                         ui::icon(IconName::TriangleAlert)
@@ -1757,12 +1765,12 @@ impl RepoView {
                                     .flex_none()
                                     .size(px(40.))
                                     .rounded(px(10.))
-                                    .bg(rest)
+                                    .bg(ground)
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        Icon::new(file_icon(&tab.path)).size_5().text_color(muted),
+                                        Icon::new(file_icon(&tab.path)).size_5().text_color(act),
                                     ),
                             )
                             .child(
@@ -1819,11 +1827,7 @@ impl RepoView {
                 .items_center()
                 .justify_center()
                 .gap(px(14.))
-                .child(
-                    Icon::new(IconName::Files)
-                        .size_8()
-                        .text_color(muted.opacity(0.5)),
-                )
+                .child(ui::empty_mark(Icon::new(IconName::Files).size(px(28.)), cx))
                 .child(
                     div()
                         .text_size(fr_ui::ui::text_px(15.))

@@ -481,12 +481,13 @@ pub fn pill(app: &Entity<AppState>, key: &str, class: Class, cx: &mut App) -> Op
         id: SharedString::from(format!("sync-pill-{}", class.id())),
         label: label.into(),
         open: false,
-        colors: (
+        colors: [
             theme.foreground,
             theme.muted_foreground,
             theme.list_hover,
             theme.list_active,
-        ),
+            theme.link,
+        ],
     };
     let opened = sync.clone();
     let popover = Popover::new(SharedString::from(format!("sync-{}", class.id())))
@@ -609,7 +610,8 @@ struct Pill {
     id: SharedString,
     label: SharedString,
     open: bool,
-    colors: (Hsla, Hsla, Hsla, Hsla),
+    /// 悬停的字、平时的字、悬停的底、打开着的底和字
+    colors: [Hsla; 5],
 }
 
 impl Selectable for Pill {
@@ -625,7 +627,7 @@ impl Selectable for Pill {
 
 impl RenderOnce for Pill {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let (fg, muted, hover, selected) = self.colors;
+        let [fg, muted, hover, selected, act] = self.colors;
         h_flex()
             .id(self.id)
             .test_support()
@@ -638,8 +640,10 @@ impl RenderOnce for Pill {
             .whitespace_nowrap()
             .text_size(ui::text_px(13.))
             .text_color(muted)
-            .hover(move |s| s.bg(hover).text_color(fg))
-            .when(self.open, |el| el.bg(selected).text_color(fg))
+            .when(!self.open, |el| {
+                el.hover(move |s| s.bg(hover).text_color(fg))
+            })
+            .when(self.open, |el| el.bg(selected).text_color(act))
             .child(self.content)
     }
 }

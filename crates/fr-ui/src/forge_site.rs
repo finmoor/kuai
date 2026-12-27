@@ -14,7 +14,7 @@ use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -540,7 +540,7 @@ impl Render for SiteForm {
                             .px(px(12.))
                             .py(px(7.))
                             .rounded(px(10.))
-                            .when(on, |row| row.bg(cx.theme().list_active))
+                            .when(on, |row| row.bg(ui::tones(cx).select_pop))
                             .when(!on, |row| row.hover(|s| s.bg(hover)))
                             .cursor_pointer()
                             .child(div().flex_none().size(px(14.)).rounded_full().map(
@@ -575,8 +575,7 @@ impl Render for SiteForm {
                 .collect();
             let picked = forge.clone();
             let name = (kind.as_ref()).map_or(String::new(), |kind| kind.name.clone());
-            let picker = Button::new("forge-kind-pick")
-                .secondary()
+            let picker = ui::field_button(Button::new("forge-kind-pick"), cx)
                 .w_full()
                 .child(
                     h_flex()
@@ -603,7 +602,7 @@ impl Render for SiteForm {
                 .when(self.which == Which::Add, |body| {
                     body.child(plugin_form::stacked(
                         tr("网址"),
-                        Input::new(&self.typed).aria_label(tr("网址")),
+                        ui::input(&self.typed, cx).aria_label(tr("网址")),
                         cx,
                     ))
                 })

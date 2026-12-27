@@ -177,8 +177,8 @@ impl SecretPick {
         let (muted, hover, active, accent) = (
             theme.muted_foreground,
             theme.list_hover,
-            theme.list_active,
-            theme.primary,
+            ui::tones(cx).select_pop,
+            theme.link,
         );
         let SecretRow {
             name,
@@ -202,7 +202,7 @@ impl SecretPick {
                 Icon::new(IconName::KeyRound)
                     .size(px(15.))
                     .flex_none()
-                    .text_color(muted),
+                    .text_color(if on { accent } else { muted }),
             )
             .child(
                 v_flex()

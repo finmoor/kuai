@@ -12,7 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::keymap::{self, Check, Entry, Group, InTerminal};
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -597,7 +597,7 @@ fn caps(keys: &str, fixed: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let (line, fill, fg, muted) = (
         theme.border,
-        theme.list_active,
+        theme.secondary,
         theme.foreground,
         theme.muted_foreground,
     );
@@ -645,8 +645,7 @@ fn keys_view(keys: &[String], fixed: bool, cx: &App) -> AnyElement {
 
 impl KeysPage {
     fn render_toolbar(&self, any_changed: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (muted, ground) = (theme.muted_foreground, theme.list_hover);
+        let muted = cx.theme().muted_foreground;
         let search: AnyElement = match self.key_search {
             false => ui::search_field(&self.search, cx).into_any_element(),
             // 和搜索框一样高，切换按键搜索时下面的列表不跳
@@ -655,7 +654,7 @@ impl KeysPage {
                 .px(px(10.))
                 .gap(px(8.))
                 .rounded(px(8.))
-                .bg(ground)
+                .field_face(cx)
                 .text_size(ui::text_px(12.5))
                 .text_color(muted)
                 .child(ui::icon_small(IconName::Keyboard))
@@ -758,7 +757,8 @@ impl KeysPage {
             theme.danger,
             theme.warning,
         );
-        let (used, on_accent) = (theme.list_active, theme.primary_foreground);
+        let (used, act, on_accent) = (theme.list_active, theme.link, theme.primary_foreground);
+        let over = theme.secondary;
         let dim = ui::tones(cx).dim;
         // 终端程序常用的：斜纹
         let often = || pattern_slash(ground, 1.5, 5.);
@@ -873,11 +873,11 @@ impl KeysPage {
                         .id(("keys-key", key_ix))
                         .cursor_pointer()
                         .map(|key| match user.is_some() {
-                            true => (key.bg(used).text_color(fg)).font_weight(FontWeight::MEDIUM),
+                            true => (key.bg(used).text_color(act)).font_weight(FontWeight::MEDIUM),
                             false if pass => key.bg(often()).text_color(muted),
                             false => key.border_1().border_color(line).text_color(dim),
                         })
-                        .hover(|s| s.bg(used).text_color(fg))
+                        .hover(|s| s.bg(over).text_color(fg))
                         .child(cap);
                     let highlighted = hovered_keys.as_deref() == Some(keys.as_str())
                         || self.free.as_deref() == Some(keys.as_str());
@@ -1086,15 +1086,16 @@ impl KeysPage {
     ) -> AnyElement {
         let entry = &entries[index];
         let theme = cx.theme();
-        let (fg, muted, accent, hover_bg, picked, danger, warning) = (
+        let (fg, muted, accent, over, picked, danger, warning) = (
             theme.foreground,
             theme.muted_foreground,
             theme.primary,
-            theme.list_hover,
+            theme.secondary,
             theme.list_active,
             theme.danger,
             theme.warning,
         );
+        let flash = ui::tones(cx).select_hover;
         let keys = keymap::keys_of(entry, keymap);
         let changed = keymap::changed(entry, keymap);
         let recording = self
@@ -1157,7 +1158,7 @@ impl KeysPage {
                 let id = id.clone();
                 shell
                     .cursor_pointer()
-                    .hover(|style| style.bg(picked))
+                    .hover(|style| style.bg(over))
                     .child(keys_view(&keys, false, cx))
                     .tooltip(|window, cx| ui::tip(tr("点击修改"), window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1244,8 +1245,8 @@ impl KeysPage {
             .flex_none()
             .mx(px(-10.))
             .rounded(px(9.))
-            .when(flashing, |item| item.bg(picked))
-            .when(!flashing && lit, |item| item.bg(hover_bg))
+            .when(flashing, |item| item.bg(flash))
+            .when(!flashing && lit, |item| item.bg(picked))
             .child(row)
             .children(message)
             .into_any_element()

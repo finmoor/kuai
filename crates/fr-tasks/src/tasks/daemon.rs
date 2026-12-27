@@ -10,7 +10,7 @@
 use fr_core::i18n::tr;
 use fr_core::tf;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -298,9 +298,8 @@ pub fn render(
         };
         let after = {
             let (app, key) = (app.clone(), key.to_string());
-            Button::new("daemon-sleep-after")
+            ui::field_button(Button::new("daemon-sleep-after"), cx)
                 .small()
-                .secondary()
                 .label(after_text(minutes))
                 .dropdown_caret(true)
                 .disabled(!on || restarting)

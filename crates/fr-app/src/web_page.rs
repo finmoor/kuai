@@ -9,11 +9,12 @@ use fr_core::tf;
 use fr_core::web::{Browser, Code, Set, Status};
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
+use fr_ui::ui::Faces as _;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -346,7 +347,6 @@ fn now_secs() -> u64 {
 
 /// 一行等宽的文字加复制按钮。
 fn copy_line(id: &'static str, text: String, cx: &App) -> Div {
-    let ground = cx.theme().list_hover;
     let copied = text.clone();
     h_flex()
         .gap(px(8.))
@@ -357,7 +357,7 @@ fn copy_line(id: &'static str, text: String, cx: &App) -> Div {
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(8.))
-                .bg(ground)
+                .card_face(cx)
                 .font_family(fr_ui::fonts::mono())
                 .text_sm()
                 .whitespace_normal()
@@ -531,7 +531,7 @@ impl Render for WebPage {
         let field = |input: &Entity<InputState>, width: f32| {
             div()
                 .w(px(width))
-                .child(Input::new(input).small())
+                .child(ui::input(input, cx).small())
                 .into_any_element()
         };
         let settings = prefs::card(

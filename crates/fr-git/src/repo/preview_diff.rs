@@ -32,7 +32,7 @@ use gpui_kit::component::diff::{DiffFile, DiffMode, DiffState};
 use gpui_kit::component::input::{InputEvent, InputState, SelectAll};
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{
-    ActiveTheme as _, FocusableExt as _, Selectable as _, Sizable as _, Size, h_flex, v_flex,
+    ActiveTheme as _, FocusableExt as _, Sizable as _, Size, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -946,11 +946,9 @@ impl PreviewDiff {
         }
         let (find, split) = (view.clone(), view.clone());
         tools.push(
-            Button::new("preview-text-find")
+            ui::toggle_button(Button::new("preview-text-find"), this.find.open, cx)
                 .xsmall()
-                .ghost()
                 .icon(ui::icon(IconName::Search))
-                .selected(this.find.open)
                 .tooltip(fr_ui::keymap::with_key(
                     tr("在改动中搜索（Ctrl+F）"),
                     "git.find",
@@ -962,11 +960,9 @@ impl PreviewDiff {
                 .into_any_element(),
         );
         tools.push(
-            Button::new("preview-text-split")
+            ui::toggle_button(Button::new("preview-text-split"), this.wants_split(cx), cx)
                 .xsmall()
-                .ghost()
                 .icon(ui::icon(IconName::Columns2))
-                .selected(this.wants_split(cx))
                 .tooltip(tr("并排显示：旧版在左，新版在右"))
                 .on_click(move |_, _, cx| split.update(cx, |view, cx| view.toggle_split(cx)))
                 .into_any_element(),

@@ -16,7 +16,7 @@ use fr_ui::browser::{BrowserEvent, RemoteBrowser};
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -247,7 +247,7 @@ impl SkillCard {
                             h_flex()
                                 .gap_2()
                                 .child(div().flex_none().text_sm().child(tr("目录")))
-                                .child(div().flex_1().min_w_0().child(Input::new(&input)))
+                                .child(div().flex_1().min_w_0().child(ui::input(&input, cx)))
                                 .child(
                                     Button::new("skill-browse")
                                         .secondary()

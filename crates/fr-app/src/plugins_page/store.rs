@@ -337,7 +337,10 @@ impl PluginsPage {
                 .gap(px(12.))
                 .p(px(20.))
                 .text_color(muted)
-                .child(Icon::new(IconName::CloudOff).size(px(34.)))
+                .child(ui::empty_mark(
+                    Icon::new(IconName::CloudOff).size(px(28.)),
+                    cx,
+                ))
                 .child(
                     div()
                         .text_size(ui::text_px(15.))
@@ -424,9 +427,8 @@ impl PluginsPage {
         let picked = view.sources.iter().find(|one| one.id == view.source)?;
         let this = cx.entity().downgrade();
         let (all, source) = (view.sources.clone(), view.source.clone());
-        let pick = Button::new("store-source")
+        let pick = ui::field_button(Button::new("store-source"), cx)
             .small()
-            .secondary()
             .child(ui::clipped("store-source-name", picked.label.clone()).max_w(px(210.)))
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
@@ -738,8 +740,8 @@ pub(super) fn tile(icon: &str, size: f32, glyph_size: f32, radius: f32, cx: &App
         .items_center()
         .justify_center()
         .rounded(px(radius))
-        .bg(theme.list_hover)
-        .text_color(theme.muted_foreground)
+        .bg(theme.list_active)
+        .text_color(theme.link)
         .child(glyph(icon).size(px(glyph_size)))
 }
 

@@ -1601,11 +1601,7 @@ impl TaskPage {
             .text_size(ui::text_px(13.))
             .line_height(px(20.))
             .text_color(look.muted)
-            .child(
-                Icon::new(IconName::Clock)
-                    .size(px(26.))
-                    .text_color(look.dim),
-            )
+            .child(ui::empty_mark(Icon::new(IconName::Clock).size(px(26.)), cx))
             .child(
                 div()
                     .mt(px(4.))

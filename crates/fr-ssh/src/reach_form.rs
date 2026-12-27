@@ -12,7 +12,7 @@ use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm, Source};
 use fr_ui::settings::Server;
 use fr_ui::{lay, ui};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -382,7 +382,12 @@ impl ReachForm {
         v_flex()
             .gap(px(14.))
             .children(more)
-            .child(field(tr("初始目录"), None, Input::new(&self.start_dir), cx))
+            .child(field(
+                tr("初始目录"),
+                None,
+                ui::input(&self.start_dir, cx),
+                cx,
+            ))
             .child(field(
                 tr("启动时自动连接"),
                 None,
@@ -516,7 +521,7 @@ impl Render for ReachForm {
             .gap(px(14.))
             .children(way)
             .child(self.cells.clone())
-            .child(field(tr("名称"), None, Input::new(&self.name), cx))
+            .child(field(tr("名称"), None, ui::input(&self.name, cx), cx))
             .child(head)
             .children(advanced)
             .children((self.problem.clone()).map(|text| problem_line(text, cx)))

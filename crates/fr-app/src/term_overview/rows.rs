@@ -116,8 +116,9 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.menu_open(&pick);
+        let (active, act) = (cx.theme().sidebar_accent, cx.theme().link);
         side_row::row_button(id, IconName::Ellipsis, cx)
-            .when(open, |el| el.bg(cx.theme().sidebar_accent))
+            .when(open, |el| el.bg(active).text_color(act))
             .when(!open, |el| {
                 el.invisible().group_hover(group, |s| s.visible())
             })

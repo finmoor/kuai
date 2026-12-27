@@ -3,6 +3,7 @@
 //! `fr_core::ssh_import`）。已存在的（地址、端口、用户名相同）默认不勾，勾上即更新。程序存的会话由
 //! 所选那台的 kuaid 读（密码在那台解出来），选的文件由本机的 kuaid 读。
 
+use fr_ui::ui::Faces as _;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -10,7 +11,6 @@ use fr_core::protocol::{ImportFile, SshImportRead};
 use fr_core::ssh::Target;
 use fr_core::ssh_import::{self, Batch, Candidate, Source};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 
 use super::*;
@@ -193,7 +193,7 @@ fn chip(text: &'static str, kind: Chip, cx: &App) -> Div {
         .child(text);
     match kind {
         Chip::Plain => base.text_color(theme.muted_foreground),
-        Chip::New => base.bg(theme.list_active).text_color(theme.foreground),
+        Chip::New => base.bg(theme.secondary).text_color(theme.foreground),
         Chip::Warn => base.text_color(theme.warning),
     }
 }
@@ -627,8 +627,7 @@ impl ImportDialog {
             true => IconName::Monitor,
             false => IconName::Server,
         };
-        let picker = Button::new("ssh-import-machine")
-            .secondary()
+        let picker = ui::field_button(Button::new("ssh-import-machine"), cx)
             .w_full()
             .child(
                 h_flex()
@@ -743,12 +742,7 @@ impl ImportDialog {
     /// 右边：读到的，或者选文件、填口令、没找到。
     fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, danger, fg, hover) = (
-            theme.muted_foreground,
-            theme.danger,
-            theme.foreground,
-            theme.list_hover,
-        );
+        let (muted, danger, fg) = (theme.muted_foreground, theme.danger, theme.foreground);
         let empty = || {
             v_flex()
                 .size_full()
@@ -798,7 +792,7 @@ impl ImportDialog {
                                 .gap(px(6.))
                                 .text_color(fg)
                                 .child(div().text_size(ui::text_px(13.)).child(tr("口令")))
-                                .child(Input::new(&self.passphrase)),
+                                .child(ui::input(&self.passphrase, cx)),
                         )
                         .child(
                             Button::new("ssh-import-unlock")
@@ -840,7 +834,7 @@ impl ImportDialog {
                         .px(px(10.))
                         .py(px(6.))
                         .rounded(px(7.))
-                        .bg(hover)
+                        .card_face(cx)
                         .font_family(fr_ui::fonts::mono())
                         .text_size(ui::text_px(12.5))
                         .child(format),
@@ -1092,8 +1086,7 @@ impl ImportDialog {
         };
         let this = cx.entity().downgrade();
         let (current, source) = (self.grouping, self.source);
-        let grouping = Button::new("ssh-import-grouping")
-            .secondary()
+        let grouping = ui::field_button(Button::new("ssh-import-grouping"), cx)
             .small()
             .label(label(current, source))
             .dropdown_caret(true)

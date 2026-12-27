@@ -10,7 +10,7 @@ use std::time::Duration;
 use fr_channel::GitOutput;
 use fr_core::i18n::tr;
 use fr_core::tf;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -395,7 +395,7 @@ impl Render for ActivityPanel {
                         .p_2()
                         .gap_2()
                         .rounded(px(10.))
-                        .bg(hover)
+                        .card_face(cx)
                         .font_family(fr_ui::fonts::mono())
                         .text_xs()
                         .child(div().whitespace_normal().child(entry.command.clone()))

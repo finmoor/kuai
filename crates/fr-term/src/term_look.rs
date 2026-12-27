@@ -24,7 +24,7 @@ pub fn dot(state: TermState, size: f32, cx: &App) -> Div {
     let dot = div().flex_none().size(px(size)).rounded_full();
     match state {
         TermState::Running => dot.bg(ui::tones(cx).stick_dark),
-        TermState::Waiting => dot.bg(ui::tones(cx).fresh),
+        TermState::Waiting => dot.bg(ui::tones(cx).fresh_dot),
         TermState::Quiet => dot.bg(muted.opacity(0.7)),
         TermState::Idle => dot.border_1().border_color(muted),
         TermState::Unknown => dot.border_1().border_color(muted.opacity(0.5)),
@@ -144,7 +144,7 @@ pub fn fresh_dot(cx: &App) -> Stateful<Div> {
         .size(px(7.))
         .mx(px(4.))
         .rounded_full()
-        .bg(ui::tones(cx).fresh)
+        .bg(ui::tones(cx).fresh_dot)
 }
 
 /// 多久以前：最近一次输出（AI 终端是最近一次干活）离现在多久，没输出过的从开出来算。

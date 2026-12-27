@@ -589,7 +589,7 @@ impl TerminalView {
     /// 左边一列刻度。
     fn render_ticks(&self, look: &Look, track: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, fg, accent) = (theme.muted_foreground, theme.foreground, theme.primary);
+        let (muted, act) = (theme.muted_foreground, theme.link);
         let shown = shown(&look.lines, self.marks.len());
         let ticks = Ticks::new(shown.len(), track);
         let current = current(&look.lines, look.offset);
@@ -633,9 +633,9 @@ impl TerminalView {
             );
         for (at, &index) in shown.iter().enumerate().skip(ticks.first) {
             let (width, color) = if hovered == Some(index) {
-                (10., accent)
+                (10., act)
             } else if current == Some(index) {
-                (10., fg.opacity(0.85))
+                (10., act.opacity(0.75))
             } else {
                 (6., muted.opacity(0.55))
             };
@@ -771,12 +771,8 @@ impl TerminalView {
     /// 往回翻着时画面底下中间的圆按钮：回到底部。这期间来了新输出，右上角一个蓝点。
     fn render_bottom_button(&self, track: f32, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (bg, fg, border, accent) = (
-            theme.popover,
-            theme.popover_foreground,
-            theme.border,
-            theme.primary,
-        );
+        let (bg, fg, border) = (theme.popover, theme.popover_foreground, theme.border);
+        let fresh = fr_ui::ui::tones(cx).fresh_dot;
         let unseen = self.scroll.unseen;
         div()
             .id("terminal-to-bottom")
@@ -805,7 +801,7 @@ impl TerminalView {
                         .rounded_full()
                         .border_2()
                         .border_color(bg)
-                        .bg(accent),
+                        .bg(fresh),
                 )
             })
             .tooltip(|window, cx| fr_ui::ui::tip(tr("回到底部"), window, cx))

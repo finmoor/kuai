@@ -770,7 +770,12 @@ impl Render for QuotaPanel {
             return div().into_any_element();
         };
         let theme = cx.theme();
-        let (panel, warning, hover) = (theme.sidebar, theme.warning, theme.list_hover);
+        let (panel, warning, hover, active) = (
+            theme.sidebar,
+            theme.warning,
+            theme.list_hover,
+            theme.list_active,
+        );
         let measure = {
             let at = self.at.clone();
             canvas(move |bounds, _, _| at.set(bounds), |_, _, _, _| {})
@@ -803,7 +808,10 @@ impl Render for QuotaPanel {
             .size(px(36.))
             .rounded_full()
             .cursor_pointer()
-            .hover(|s| s.bg(hover))
+            .map(|el| match self.open {
+                true => el.bg(active),
+                false => el.hover(|s| s.bg(hover)),
+            })
             .child(measure)
             .child(first.rings(&self.host, 36., 14., cx))
             .children(failed)

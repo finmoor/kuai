@@ -7,6 +7,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::presets::{self, Preset, program_name};
 use fr_ui::settings::{RepoEntry, SessionForm};
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, hooks, runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -43,7 +44,7 @@ pub(super) fn choice(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+    let (muted, hover, active) = (theme.muted_foreground, theme.list_hover, theme.list_active);
     let (name, small) = (name.into(), small.into());
     h_flex()
         .id(id)
@@ -56,8 +57,9 @@ pub(super) fn choice(
         .rounded(px(9.))
         .text_size(fonts::chat_px(13.))
         .line_height(px(20.))
-        .when(on, |el| el.bg(hover))
-        .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(hover)))
+        .when(on, |el| el.bg(active))
+        .when(enabled, |el| el.cursor_pointer())
+        .when(enabled && !on, |el| el.hover(|s| s.bg(hover)))
         .when(!enabled, |el| el.opacity(0.45))
         .child(div().mt(px(2.)).child(picker::mark(on, false, cx)))
         .child(
@@ -139,12 +141,8 @@ impl NewSession {
     /// 预设：点了就换成它。选着运行环境时，命令放不进去的灰着。
     pub(super) fn render_presets(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, hover, active) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-        );
+        let (fg, muted, act) = (theme.foreground, theme.muted_foreground, theme.link);
+        let card_hover = ui::tones(cx).card_hover;
         let chip = |id: ElementId, on: bool, enabled: bool| {
             h_flex()
                 .id(id)
@@ -153,10 +151,13 @@ impl NewSession {
                 .px(px(12.))
                 .gap(px(7.))
                 .rounded(px(15.))
-                .bg(if on { active } else { hover })
-                .text_color(if on { fg } else { muted })
+                .map(|el| match on {
+                    true => el.picked_face(cx).text_color(act),
+                    false => el.field_face(cx).text_color(muted),
+                })
                 .when(enabled && !on, |el| {
-                    el.cursor_pointer().hover(|s| s.text_color(fg))
+                    el.cursor_pointer()
+                        .hover(|s| s.bg(card_hover).text_color(fg))
                 })
                 .when(!enabled, |el| el.opacity(0.45))
         };
@@ -225,9 +226,8 @@ impl NewSession {
                 .id("new-preset-edit")
                 .h(px(30.))
                 .px(px(12.))
-                .text_color(muted)
+                .text_color(act)
                 .cursor_pointer()
-                .hover(|s| s.text_color(fg))
                 .child(tr("编辑预设…"))
                 .on_click(|_, _, cx| hooks::host_page(hooks::HostPage::Presets, cx)),
         )
@@ -237,29 +237,31 @@ impl NewSession {
     /// 仓库或目录：最近用过的、临时会话，别的在「其他…」里找。
     pub(super) fn render_repos(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, hover, active, primary) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-            theme.primary,
-        );
+        let (muted, act) = (theme.muted_foreground, theme.link);
+        let card_hover = ui::tones(cx).card_hover;
         let card = |id: ElementId, name: SharedString, small: SharedString, on: bool| {
             v_flex()
                 .id(id)
                 .test_support()
                 .aria_label(name.clone())
                 .w_full()
-                .px(px(12.))
-                .py(px(9.))
+                .px(px(13.5))
+                .py(px(10.5))
                 .rounded(px(12.))
-                .border(px(1.5))
-                .border_color(if on { primary } else { transparent_black() })
-                .bg(if on { active } else { hover })
                 .cursor_pointer()
-                .hover(|s| s.bg(active))
+                .map(|el| match on {
+                    true => el.picked_face(cx),
+                    false => el.field_face(cx).hover(|s| s.bg(card_hover)),
+                })
                 .text_size(fonts::chat_px(13.5))
                 .line_height(px(20.))
-                .child(div().truncate().font_weight(FontWeight::MEDIUM).child(name))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(on, |el| el.text_color(act))
+                        .child(name),
+                )
                 .child(
                     div()
                         .truncate()

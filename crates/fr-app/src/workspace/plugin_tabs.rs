@@ -207,7 +207,7 @@ impl Workspace {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let color = match selected {
-            true => theme.foreground,
+            true => theme.link,
             false => theme.muted_foreground,
         };
         let (key, tip) = (tab.key.clone(), SharedString::from(tab.name.clone()));
@@ -240,14 +240,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = cx.theme();
-        let (fg, muted, current) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.sidebar_accent,
-        );
+        let (act, muted, current) = (theme.link, theme.muted_foreground, theme.sidebar_accent);
         let inside = (hidden.iter().find(|(.., on)| *on)).map(|(_, tab, _)| tab.icon.clone());
         let icon = match &inside {
-            Some(icon) => parts::mark(icon, 16., fg),
+            Some(icon) => parts::mark(icon, 16., act),
             None => (Icon::new(IconName::Ellipsis).size(px(16.)))
                 .text_color(muted)
                 .into_any_element(),

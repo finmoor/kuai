@@ -21,7 +21,7 @@ use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -302,7 +302,7 @@ impl PluginsPage {
                     false
                 })
                 .child(
-                    v_flex().gap_1().child(Input::new(&input)).child(
+                    v_flex().gap_1().child(ui::input(&input, cx)).child(
                         div()
                             .text_xs()
                             .text_color(muted)

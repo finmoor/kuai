@@ -2,6 +2,9 @@
 //!
 //! 界面的层级靠三样东西：文字的三级颜色（正文、次要、最弱）、主色只用在「现在选中的」和
 //! 「主要操作」上、同一类东西用同一个行高和圆角。这里把它们集中定下来，各个页面不各写各的。
+//!
+//! 选中有三种画法：当前的行、标签页是淡底加主色的字和图标；分段控件里选中的那格是实底白字；「选一个」的药丸、
+//! 卡片是淡底加一圈主色（[`Faces::picked_face`]）。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,14 +14,18 @@ use fr_core::tf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::{
+    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
+};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -41,7 +48,110 @@ pub fn tones(cx: &App) -> crate::palette::Tones {
     }
 }
 
-/// 选项行的几种底色和勾的颜色，见 [`pick_tint`]。
+/// 往里画的一圈线：不占地方，画在底色上面、内容下面。
+pub fn inner_line(width: f32, color: Hsla) -> Vec<BoxShadow> {
+    let line = BoxShadow::new(px(0.), px(0.), color);
+    vec![line.spread_radius(px(width)).inset()]
+}
+
+/// 查找停着的那一处（底是 `wait_dot` 的实色）上面的字：两套明暗一样，都要深的。
+pub const FOUND_INK: Hsla = Hsla {
+    h: 0.111,
+    s: 0.53,
+    l: 0.067,
+    a: 1.,
+};
+
+/// 查找到的字的底色；`now`：停着的那一处。字的颜色不换，深一档的上面也看得清。
+pub fn found(now: bool, cx: &App) -> Hsla {
+    tones(cx).wait_dot.opacity(if now { 0.5 } else { 0.26 })
+}
+
+/// 几种面：底色和往里的一圈边（同网页的 `--field`、`--face`、`--ring` 这些）。
+pub trait Faces: Styled + Sized {
+    /// 输入框、药丸、点开来选的按钮
+    fn field_face(self, cx: &App) -> Self {
+        let tones = tones(cx);
+        self.bg(tones.card).shadow(inner_line(1., tones.field_line))
+    }
+
+    /// 同上，正在输入、打开着：边换成主色
+    fn field_face_on(self, cx: &App) -> Self {
+        let line = inner_line(1.5, cx.theme().ring);
+        self.bg(tones(cx).card).shadow(line)
+    }
+
+    /// 卡片、列表、提示条
+    fn card_face(self, cx: &App) -> Self {
+        let tones = tones(cx);
+        self.bg(tones.card).shadow(inner_line(1., tones.card_line))
+    }
+
+    /// 看内容的面：差异、右侧栏、代码块
+    fn sheet_face(self, cx: &App) -> Self {
+        let tones = tones(cx);
+        self.bg(tones.sheet).shadow(inner_line(1., tones.card_line))
+    }
+
+    /// 要人答的卡片
+    fn wait_face(self, cx: &App) -> Self {
+        let tones = tones(cx);
+        self.bg(tones.wait_card)
+            .shadow(inner_line(1., tones.wait_line))
+    }
+
+    /// 「选一个」里选中的药丸、卡片：淡底加一圈主色
+    fn picked_face(self, cx: &App) -> Self {
+        let theme = cx.theme();
+        self.bg(theme.list_active)
+            .shadow(inner_line(1.5, theme.primary))
+    }
+}
+
+impl<T: Styled + Sized> Faces for T {}
+
+/// 自己画外框的输入框的边：平时一道细线，`focus` 拿着焦点时一圈主色。外框要 `relative()`，把它放进去盖满，不占地方。
+#[derive(IntoElement)]
+pub struct FieldLine {
+    focus: FocusHandle,
+    radius: f32,
+}
+
+impl FieldLine {
+    pub fn new(focus: FocusHandle, radius: f32) -> Self {
+        Self { focus, radius }
+    }
+}
+
+impl RenderOnce for FieldLine {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let line = match self.focus.is_focused(window) {
+            true => inner_line(1.5, cx.theme().ring),
+            false => inner_line(1., tones(cx).field_line),
+        };
+        (div().absolute().inset_0())
+            .rounded(px(self.radius))
+            .shadow(line)
+    }
+}
+
+/// 单行输入框：底和边同 [`Faces::field_face`]，拿到焦点时边换成主色。
+pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
+    let tones = tones(cx);
+    Input::new(state)
+        .bg(tones.card)
+        .border_color(tones.field_line)
+}
+
+/// 多行的，同 [`input`]。
+pub fn textarea(state: &Entity<TextareaState>, cx: &App) -> Textarea {
+    let tones = tones(cx);
+    Textarea::new(state)
+        .bg(tones.card)
+        .border_color(tones.field_line)
+}
+
+/// 选项行的几种底色和字、勾的颜色，见 [`pick_tint`]。
 #[derive(Clone, Copy)]
 pub struct PickTint {
     /// 悬停
@@ -50,37 +160,36 @@ pub struct PickTint {
     pub picked: Hsla,
     /// 选中的又悬停
     pub picked_hover: Hsla,
-    /// 勾
+    /// 选中的字和勾
     pub mark: Hsla,
 }
 
 /// 弹层里几选一的选项行（模型、思考深度这些）的颜色。
 pub fn pick_tint(cx: &App) -> PickTint {
-    let theme = cx.theme();
+    let tones = tones(cx);
     PickTint {
-        hover: theme.list_hover,
-        picked: theme.list_active,
-        picked_hover: theme.secondary_hover,
-        mark: theme.foreground,
+        hover: cx.theme().list_hover,
+        picked: tones.select_pop,
+        picked_hover: tones.select_hover,
+        mark: cx.theme().link,
     }
 }
 
-/// 文字链接：次要文字的颜色加一道淡的下划线，悬停变成正文色。
+/// 文字链接：主色的字加一道淡的下划线，悬停时下划线变实。
 pub fn link_text(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     cx: &App,
 ) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let link = cx.theme().link;
     div()
         .id(id)
         .flex_none()
         .cursor_pointer()
-        .text_color(muted)
+        .text_color(link)
         .underline()
-        .text_decoration_color(muted.opacity(0.45))
-        .hover(|s| s.text_color(fg))
+        .text_decoration_color(link.opacity(0.4))
+        .hover(|s| s.underline().text_decoration_color(link))
         .child(label.into())
 }
 
@@ -517,7 +626,31 @@ pub fn note_button(button: Button, label: impl Into<SharedString>) -> Button {
     sized_button(button, label.into(), 26., 10., 12.5).rounded(px(8.))
 }
 
-/// 选范围、选条件的按钮（原型 `.chip`）：两头圆的，字淡；`on` 是正筛着，颜色深一档。`label` 空着是只有图标的。
+/// 没有底、能开能关的按钮：开着（`on`）时主色的淡底和图标。
+pub fn toggle_button(button: Button, on: bool, cx: &App) -> Button {
+    let act = cx.theme().link;
+    (button.ghost().selected(on)).when(on, |button| button.text_color(act))
+}
+
+/// 一排按钮里挑一个的：选中的是淡底加一圈主色，没选中的是次要按钮。
+pub fn option_button(button: Button, on: bool, cx: &App) -> Button {
+    match on {
+        true => toggle_button(button, true, cx).picked_face(cx),
+        false => button.secondary(),
+    }
+}
+
+/// 点开来选的按钮：和输入框一样的底和细线，悬停亮一点。
+pub fn field_button(button: Button, cx: &App) -> Button {
+    let tones = tones(cx);
+    let look = (ButtonCustomVariant::new(cx).foreground(cx.theme().foreground))
+        .color(tones.card)
+        .hover(tones.card_hover)
+        .active(tones.card_hover);
+    button.custom(look).field_face(cx)
+}
+
+/// 选范围、选条件的按钮（原型 `.chip`）：两头圆的，字淡；`on` 是正筛着，淡底加一圈主色。`label` 空着是只有图标的。
 pub fn chip_button(
     button: Button,
     icon: Option<IconName>,
@@ -526,33 +659,30 @@ pub fn chip_button(
     cx: &App,
 ) -> Button {
     let theme = cx.theme();
-    let (fg, muted) = (theme.foreground, theme.muted_foreground);
-    let bg = if on {
-        theme.list_active
-    } else {
-        theme.list_hover
-    };
+    let (act, muted) = (theme.link, theme.muted_foreground);
     let label: SharedString = label.into();
     let bare = label.is_empty();
-    button
-        .ghost()
-        .small()
-        .h(px(26.))
-        .px(px(9.))
-        .rounded(px(13.))
-        .bg(bg)
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap(px(6.))
-                .text_size(text_px(12.5))
-                .text_color(if on { fg } else { muted })
-                .children(icon.map(|icon| Icon::new(icon).size(px(14.)).flex_none()))
-                .when(!bare, |chip| {
-                    chip.child(div().min_w_0().truncate().child(label))
-                        .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none())
-                }),
-        )
+    // 正筛着的按选中画：悬停时不变
+    match on {
+        true => button.ghost().selected(true).picked_face(cx),
+        false => field_button(button, cx).card_face(cx),
+    }
+    .small()
+    .h(px(26.))
+    .px(px(9.))
+    .rounded(px(13.))
+    .child(
+        h_flex()
+            .min_w_0()
+            .gap(px(6.))
+            .text_size(text_px(12.5))
+            .text_color(if on { act } else { muted })
+            .children(icon.map(|icon| Icon::new(icon).size(px(14.)).flex_none()))
+            .when(!bare, |chip| {
+                chip.child(div().min_w_0().truncate().child(label))
+                    .child(Icon::new(IconName::ChevronDown).size(px(12.)).flex_none())
+            }),
+    )
 }
 
 /// 组件库的按钮只有几档大小，字号也改不了：字自己放进去。
@@ -637,10 +767,10 @@ pub fn check_box(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (primary, on_primary, fg, muted) = (
+    let (primary, on_primary, edge, muted) = (
         theme.primary,
         theme.primary_foreground,
-        theme.foreground,
+        theme.input,
         theme.muted_foreground,
     );
     let empty = state == Some(false);
@@ -653,7 +783,7 @@ pub fn check_box(
         .items_center()
         .justify_center()
         .map(|el| match empty {
-            true => (el.border(px(1.5)).border_color(fg.opacity(0.34)))
+            true => (el.border(px(1.5)).border_color(edge))
                 .when(enabled, |el| el.hover(|s| s.border_color(muted))),
             false => el.bg(primary).text_color(on_primary),
         })
@@ -676,7 +806,7 @@ pub fn segs(cx: &App) -> Div {
         .bg(cx.theme().list_hover)
 }
 
-/// 一排里挑一个的（全部、各个工作区、插件的各类）：选中的底色深一档，后面跟个数。
+/// 一排里挑一个的（全部、各个工作区、插件的各类）：选中的淡底加一圈主色，后面跟个数。
 pub fn pick_chip(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -685,10 +815,10 @@ pub fn pick_chip(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, selected, hover) = (
+    let (fg, muted, act, hover) = (
         theme.foreground,
         theme.muted_foreground,
-        theme.list_active,
+        theme.link,
         theme.list_hover,
     );
     let label: SharedString = label.into();
@@ -705,7 +835,7 @@ pub fn pick_chip(
         .cursor_pointer()
         .text_size(text_px(13.))
         .map(|el| match on {
-            true => el.bg(selected).text_color(fg),
+            true => el.picked_face(cx).text_color(act),
             false => (el.text_color(muted)).hover(|s| s.bg(hover).text_color(fg)),
         })
         .child(label)
@@ -717,7 +847,7 @@ pub fn pick_chip(
         }))
 }
 
-/// 分段控件里的一格；选中的（`on`）不用接点击。
+/// 分段控件里的一格；选中的（`on`）是主色的实底，不用接点击。
 pub fn seg(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -725,7 +855,8 @@ pub fn seg(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, lift) = (theme.foreground, theme.muted_foreground, tones(cx).lift);
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let (primary, on_primary) = (theme.primary, theme.primary_foreground);
     h_flex()
         .id(id)
         .flex_none()
@@ -736,7 +867,7 @@ pub fn seg(
         .whitespace_nowrap()
         .text_size(text_px(12.5))
         .map(|el| match on {
-            true => el.bg(lift).text_color(fg),
+            true => el.bg(primary).text_color(on_primary),
             false => (el.text_color(muted).cursor_pointer()).hover(|s| s.text_color(fg)),
         })
         .child(label.into())
@@ -757,12 +888,8 @@ pub fn icon_button(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, hover, selected) = (
-        theme.foreground,
-        theme.muted_foreground,
-        theme.list_hover,
-        theme.list_active,
-    );
+    let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+    let (selected, act) = (theme.list_active, theme.link);
     div()
         .id(id)
         .flex_none()
@@ -772,13 +899,13 @@ pub fn icon_button(
         .items_center()
         .justify_center()
         .cursor_pointer()
-        .text_color(if on { fg } else { muted })
+        .text_color(if on { act } else { muted })
         .when(on, |el| el.bg(selected))
         .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))
         .child(Icon::new(icon).size(px(glyph)))
 }
 
-/// 左栏的过滤框：浅底、圆角，没有边框。
+/// 左栏的过滤框：和输入框一样的底和细线，拿到焦点时一圈主色。
 pub fn filter_field(state: &Entity<gpui_kit::component::input::InputState>, cx: &App) -> Div {
     bare_field(state, IconName::ListFilter, cx)
 }
@@ -807,28 +934,42 @@ fn named_field(
     name: Option<&'static str>,
     cx: &App,
 ) -> Div {
-    let theme = cx.theme();
+    let tones = tones(cx);
     div()
+        .relative()
         .h(px(30.))
         .flex()
         .items_center()
         .rounded(px(8.))
-        .bg(theme.list_hover)
+        .bg(tones.card)
         .child(
-            gpui_kit::component::input::Input::new(state)
+            Input::new(state)
                 .appearance(false)
                 .small()
                 .cleanable(true)
                 .when_some(name, |input, name| input.aria_label(name))
-                .prefix(Icon::new(icon).size(px(14.)).text_color(tones(cx).dim)),
+                .prefix(Icon::new(icon).size(px(14.)).text_color(tones.dim)),
         )
+        .child(FieldLine::new(state.focus_handle(cx), 8.))
+}
+
+/// 页面空着时中间的图标（大小由 `icon` 定）：主色的，垫一个淡底的圆。
+pub fn empty_mark(icon: Icon, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex_none()
+        .p(px(14.))
+        .rounded_full()
+        .bg(theme.list_active)
+        .text_color(theme.link)
+        .child(icon)
 }
 
 /// 计数的小块：侧栏「本地修改」后面的数字、分组里有几项。
 pub fn count_pill(count: usize, strong: bool, cx: &App) -> Div {
     let theme = cx.theme();
     let (bg, fg) = match strong {
-        true => (theme.list_active, theme.foreground),
+        true => (theme.list_active, theme.link),
         false => (theme.muted, theme.muted_foreground),
     };
     div()
@@ -853,7 +994,7 @@ pub fn avatar(name: &str, size: f32, cx: &App) -> Div {
         .flex_none()
         .size(px(size))
         .rounded_full()
-        .bg(theme.list_active)
+        .bg(theme.secondary)
         .text_color(theme.muted_foreground)
         .flex()
         .items_center()
@@ -932,7 +1073,7 @@ pub fn banner(
         .pr(px(6.))
         .gap(px(8.))
         .rounded(px(12.))
-        .bg(tones(cx).card)
+        .card_face(cx)
         .text_size(text_px(13.))
         .text_color(muted)
         .child(div().flex_none().flex().items_center().child(icon))
@@ -1119,7 +1260,7 @@ pub fn ask_name(
             .child(
                 v_flex()
                     .gap_3()
-                    .child(Input::new(&input))
+                    .child(self::input(&input, cx))
                     .children(path.clone().map(|path| path_row(path, cx))),
             )
             .footer(
@@ -1216,7 +1357,7 @@ pub fn new_workspace_dialog(
                 v_flex()
                     .gap_2()
                     .child(label(tr("名称")))
-                    .child(Input::new(&input))
+                    .child(self::input(&input, cx))
                     .children(hint.map(|hint| div().text_xs().text_color(muted).child(hint))),
             )
             .footer(

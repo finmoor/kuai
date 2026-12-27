@@ -30,11 +30,11 @@ use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Entered, Layout, PluginForm, Reader};
 use fr_ui::secrets::Saved;
 use fr_ui::settings::{Auth, Server, Target};
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
@@ -131,27 +131,26 @@ pub(crate) fn way_chips(
     cx: &App,
 ) -> Div {
     let theme = cx.theme();
-    let (primary, muted, fg) = (theme.primary, theme.muted_foreground, theme.foreground);
-    let (base, hover) = (theme.list_hover, theme.list_active);
+    let (act, muted, fg) = (theme.link, theme.muted_foreground, theme.foreground);
+    let hover = ui::tones(cx).card_hover;
     let pick = Rc::new(pick);
     let list = (ways.into_iter().enumerate()).map(|(at, (id, name, icon))| {
         let on = id == now;
         let still = fixed && !on;
-        let color = if on { fg } else { muted };
+        let color = if on { act } else { muted };
         let icon = ui::reach_mark((&id, &icon, false), 14., color);
         h_flex()
             .id(("way-chip", at))
             .test_support()
             .aria_label(name.clone())
             .h(px(30.))
-            .px(px(11.))
+            .px(px(12.5))
             .gap(px(7.))
             .rounded(px(9.))
-            .border(px(1.5))
             .text_size(ui::text_px(13.))
             .map(|chip| match on {
-                true => chip.border_color(primary).bg(hover),
-                false => chip.border_color(transparent_black()).bg(base),
+                true => chip.picked_face(cx).text_color(act),
+                false => chip.field_face(cx).text_color(fg),
             })
             .when(still, |chip| chip.opacity(0.45))
             .when(!still && !on, |chip| {
@@ -554,8 +553,7 @@ pub(crate) fn jump_picker(
         None => h_flex().child(none.clone()),
     };
     let pick = std::rc::Rc::new(pick);
-    Button::new("jump")
-        .secondary()
+    ui::field_button(Button::new("jump"), cx)
         .w_full()
         .child(shown)
         .dropdown_caret(true)
@@ -2003,7 +2001,7 @@ impl HostForm {
                 crate::ssh::route_choices(app, &ssh.home, inherit, ssh.route.as_deref(), None);
             let this = cx.entity().downgrade();
             let now = ssh.route.clone();
-            let picker = crate::ssh::route_picker("route", list, now, false, move |to, _, cx| {
+            let pick = move |to, _: &mut Window, cx: &mut App| {
                 this.update(cx, |this, cx| {
                     if let Some(ssh) = &mut this.ssh {
                         ssh.route = to;
@@ -2011,13 +2009,14 @@ impl HostForm {
                     cx.notify();
                 })
                 .ok();
-            });
+            };
+            let picker = crate::ssh::route_picker("route", list, now, false, pick, cx);
             field(tr("连接路径"), None, picker, cx)
         });
         let jump = (self.ssh.is_none()).then(|| self.render_jump(choices, cx));
         let run_field = self.render_run(cx);
         let note_field =
-            (self.ssh.as_ref()).map(|ssh| field(tr("备注"), None, Input::new(&ssh.note), cx));
+            (self.ssh.as_ref()).map(|ssh| field(tr("备注"), None, ui::input(&ssh.note, cx), cx));
         let agent_note: SharedString = match self.remote_home() {
             Some(home) => {
                 let home = self.app.read(cx).machine_name(home);
@@ -2053,7 +2052,12 @@ impl HostForm {
             .children(jump)
             .children(route_field)
             .children(run_field)
-            .child(field(tr("初始目录"), None, Input::new(&self.start_dir), cx))
+            .child(field(
+                tr("初始目录"),
+                None,
+                ui::input(&self.start_dir, cx),
+                cx,
+            ))
             .children(note_field)
             .child(agent)
             .children(auto)
@@ -2075,8 +2079,7 @@ impl HostForm {
             None => none.into(),
         };
         let this = cx.entity().downgrade();
-        let button = Button::new(id)
-            .secondary()
+        let button = ui::field_button(Button::new(id), cx)
             .w_full()
             .child(h_flex().min_w_0().child(div().truncate().child(shown)))
             .dropdown_caret(true)
@@ -2245,6 +2248,7 @@ impl HostForm {
                 this.update(cx, |this, cx| this.set_ssh_group(to, window, cx))
                     .ok();
             },
+            cx,
         );
         Some(field(tr("分组"), None, picker, cx))
     }
@@ -2400,6 +2404,7 @@ impl Render for HostForm {
                     move |to, _, cx| {
                         this.update(cx, |this, cx| this.pick_ssh_key(to, cx)).ok();
                     },
+                    cx,
                 );
                 let passphrase = locked.then(|| self.passphrase.clone());
                 v_flex()
@@ -2432,7 +2437,12 @@ impl Render for HostForm {
                     None,
                     h_flex()
                         .gap_2()
-                        .child(div().flex_1().min_w_0().child(Input::new(&self.key_file)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(ui::input(&self.key_file, cx)),
+                        )
                         .child(
                             Button::new("browse")
                                 .secondary()
@@ -2505,7 +2515,7 @@ impl Render for HostForm {
         let jump = (self.ssh.is_some()).then(|| self.render_jump(&choices, cx));
         let address = h_flex()
             .gap(px(10.))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.address)))
+            .child(div().flex_1().min_w_0().child(ui::input(&self.address, cx)))
             .child(
                 div()
                     .flex_none()
@@ -2513,7 +2523,12 @@ impl Render for HostForm {
                     .text_color(muted)
                     .child(tr("端口")),
             )
-            .child(div().w(px(96.)).flex_none().child(Input::new(&self.port)));
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .child(ui::input(&self.port, cx)),
+            );
         v_flex()
             .w_full()
             .gap(px(14.))
@@ -2521,10 +2536,10 @@ impl Render for HostForm {
             .child(field(
                 tr("名称"),
                 None,
-                Input::new(&self.name).aria_label(tr("名称")),
+                ui::input(&self.name, cx).aria_label(tr("名称")),
                 cx,
             ))
-            .child(field(tr("用户名"), None, Input::new(&self.user), cx))
+            .child(field(tr("用户名"), None, ui::input(&self.user, cx), cx))
             .child(field(
                 tr("登录方式"),
                 None,

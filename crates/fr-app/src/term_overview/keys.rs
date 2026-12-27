@@ -265,7 +265,7 @@ impl TermOverview {
                 }))
                 // 点输入框不当作点了这一行
                 .on_click(|_, _, cx| cx.stop_propagation())
-                .child(Input::new(&renaming.input).small())
+                .child(fr_ui::ui::input(&renaming.input, cx).small())
                 .into_any_element(),
         )
     }

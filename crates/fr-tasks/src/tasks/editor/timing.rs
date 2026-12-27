@@ -5,7 +5,6 @@ use fr_core::schedule::{Cron, CronError, Date, Schedule, Time};
 use fr_core::tasks::{Missed, Overlap};
 use fr_core::tf;
 use fr_ui::ui;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -229,7 +228,7 @@ impl TaskEditor {
                             div()
                                 .w(px(220.))
                                 .font_family(fr_ui::fonts::mono())
-                                .child(Input::new(&self.cron).small().aria_label(tr("时间"))),
+                                .child(ui::input(&self.cron, cx).small().aria_label(tr("时间"))),
                         )
                         .child(
                             div()
@@ -291,14 +290,14 @@ impl TaskEditor {
                 row = row.child(
                     div()
                         .w(px(120.))
-                        .child(Input::new(&self.date).small().aria_label(tr("日期"))),
+                        .child(ui::input(&self.date, cx).small().aria_label(tr("日期"))),
                 );
             }
             if needs_time {
                 row = row.child(
                     div()
                         .w(px(80.))
-                        .child(Input::new(&self.time).small().aria_label(tr("时间"))),
+                        .child(ui::input(&self.time, cx).small().aria_label(tr("时间"))),
                 );
             }
             if self.kind == Kind::Weekly {

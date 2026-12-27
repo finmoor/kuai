@@ -55,11 +55,6 @@ struct Said {
     _watch: Subscription,
 }
 
-/// 匹配的字的底色；`now`：停着的那一处。
-fn mark_color(now: bool, cx: &App) -> Hsla {
-    (cx.theme().warning).opacity(if now { 0.45 } else { 0.2 })
-}
-
 impl ChatView {
     /// 打开查找条；开着的光标进去、选中里面的字。对话还没读到、读不出时不开，是 false。
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -451,7 +446,7 @@ impl ChatView {
         let marks = bar.find.marks(text.as_str());
         let now = at.and_then(|_| drawn(&look, &[text.as_str().to_string()]));
         let now = now.map(|spot| marks[spot.nth as usize]);
-        let (strong, weak) = (mark_color(true, cx), mark_color(false, cx));
+        let (strong, weak) = (ui::found(true, cx), ui::found(false, cx));
         said.marked = Some((text, look.query, at));
         said.state.update(cx, |state, cx| {
             let ranges = marks.iter().map(|&(start, end)| {
@@ -494,7 +489,7 @@ impl ChatView {
             .map(|spot| marks[spot.nth as usize]);
         let text = whole.with_highlights(marks.into_iter().map(|(start, end)| {
             let style = HighlightStyle {
-                background_color: Some(mark_color(now == Some((start, end)), cx)),
+                background_color: Some(ui::found(now == Some((start, end)), cx)),
                 ..Default::default()
             };
             (start..end, style)

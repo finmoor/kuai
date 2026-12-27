@@ -297,7 +297,7 @@ impl RunnerField {
         let this = cx.weak_entity();
         let (choices, now) = (look.choices.clone(), look.key.clone());
         let blocked = !look.blocked.is_empty();
-        button
+        ui::field_button(button, cx)
             .disabled(blocked && now.is_empty())
             .accessibility_label(format!("{} {}", trc("字段", "运行环境"), look.name))
             .child(

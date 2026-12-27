@@ -763,11 +763,7 @@ impl WebView {
             .justify_center()
             .gap(px(14.))
             .p(px(24.))
-            .child(
-                Icon::new(IconName::Globe)
-                    .size_8()
-                    .text_color(muted.opacity(0.5)),
-            )
+            .child(ui::empty_mark(Icon::new(IconName::Globe).size(px(28.)), cx))
             .child(
                 v_flex()
                     .items_center()

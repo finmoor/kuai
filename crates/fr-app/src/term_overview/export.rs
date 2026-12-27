@@ -232,14 +232,16 @@ impl Render for ExportChat {
             .gap(px(10.))
             .child(row(
                 tr("格式"),
-                Button::new("export-chat-format")
-                    .secondary()
+                ui::field_button(Button::new("export-chat-format"), cx)
                     .label(current)
                     .dropdown_caret(true)
                     .dropdown_menu(menu)
                     .into_any_element(),
             ))
-            .child(row(tr("文件名"), Input::new(&self.name).into_any_element()))
+            .child(row(
+                tr("文件名"),
+                ui::input(&self.name, cx).into_any_element(),
+            ))
             .when(markdown, |body| {
                 body.child(
                     div()

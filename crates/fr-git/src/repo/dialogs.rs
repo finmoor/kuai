@@ -9,10 +9,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use fr_core::status::Kind;
+use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
@@ -204,9 +205,9 @@ impl RepoView {
                 input.focus_handle(cx).focus(window, cx);
             }
             let (muted, danger) = (cx.theme().muted_foreground, cx.theme().danger);
-            let mut body = v_flex().gap_3().child(Input::new(&input));
+            let mut body = v_flex().gap_3().child(ui::input(&input, cx));
             if let Some(second) = &second {
-                body = body.child(Input::new(second));
+                body = body.child(ui::input(second, cx));
             }
             for (ix, (label, _)) in checks.iter().enumerate() {
                 let states = states.clone();

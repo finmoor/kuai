@@ -482,7 +482,7 @@ impl Palette {
 
     /// 上面那一排范围：全部、仓库、命令、分支和标签、文件。
     fn render_scopes(&self, current: Scope, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
+        let look = look(cx);
         let has_repo = self.repo.is_some();
         let chips: [(Scope, SharedString, &'static str); 5] = [
             (None, tr("全部").into(), ""),
@@ -505,7 +505,7 @@ impl Palette {
                     .gap(px(7.))
                     .rounded(px(8.))
                     .text_size(ui::text_px(12.5))
-                    .text_color(if on { look.fg } else { look.muted })
+                    .text_color(if on { look.act } else { look.muted })
                     .when(on, |chip| chip.bg(look.selected))
                     .when(!usable, |chip| chip.opacity(0.45))
                     .when(usable && !on, |chip| {
@@ -562,7 +562,7 @@ impl Palette {
         selected: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let look = Look::of(cx);
+        let look = look(cx);
         let muted = look.muted;
         let row = pick_row(("palette-item", ix), selected, look)
             .test_support()
@@ -570,7 +570,11 @@ impl Palette {
                 let item = item.clone();
                 move |this, _, window, cx| this.pick(item.clone(), window, cx)
             }));
-        let icon = |icon: IconName| Icon::new(icon).size(px(16.)).flex_none().text_color(muted);
+        let color = match selected {
+            true => look.act,
+            false => ui::tones(cx).icon,
+        };
+        let icon = |icon: IconName| Icon::new(icon).size(px(16.)).flex_none().text_color(color);
         // 名称，后面一句小字
         let words = |id: &'static str, name: SharedString, small: SharedString| {
             let below = ElementId::NamedInteger(format!("{id}-small").into(), ix as u64);
@@ -620,7 +624,7 @@ impl Palette {
                 };
                 row.when(off, |row| row.opacity(0.55))
                     .child(match &command.mark {
-                        Some(mark) => ui::plugin_mark(mark, 16., muted),
+                        Some(mark) => ui::plugin_mark(mark, 16., color),
                         None => icon(command_icon(&command.id)).into_any_element(),
                     })
                     .child(words(
@@ -645,7 +649,7 @@ impl Palette {
                         kind.into(),
                     ))
                     .when(target.current, |row| {
-                        row.child(icon(IconName::Check).text_color(look.fg))
+                        row.child(icon(IconName::Check).text_color(look.act))
                     })
                     .into_any_element()
             }
@@ -683,7 +687,7 @@ impl Palette {
 
     /// 「更多操作」那一小列。
     fn render_sub(&self, sub: &Sub, cx: &mut Context<Self>) -> AnyElement {
-        let look = Look::of(cx);
+        let look = look(cx);
         let rows = sub.actions.iter().enumerate().map(|(ix, (label, chosen))| {
             let chosen = chosen.clone();
             pick_row(("palette-sub", ix), ix == sub.selected, look)
@@ -706,6 +710,14 @@ impl Palette {
             )
             .children(rows)
             .into_any_element()
+    }
+}
+
+/// 用的颜色：在弹层上，选中淡一档。
+fn look(cx: &App) -> Look {
+    Look {
+        selected: ui::tones(cx).select_pop,
+        ..Look::of(cx)
     }
 }
 

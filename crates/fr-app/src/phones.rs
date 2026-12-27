@@ -19,13 +19,15 @@ use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::prefs;
 use fr_ui::settings::PhoneJump;
+use fr_ui::ui;
+use fr_ui::ui::Faces as _;
 use fr_ui::ui::text_px;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::Radio;
 use gpui_kit::component::{
@@ -335,7 +337,7 @@ fn danger_text(text: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 fn card(cx: &App) -> Div {
-    (v_flex().w_full().rounded(px(12.)).overflow_hidden()).bg(cx.theme().list_hover)
+    (v_flex().w_full().rounded(px(12.)).overflow_hidden()).card_face(cx)
 }
 
 // ---------- 设置里的那一页 ----------
@@ -1160,7 +1162,7 @@ impl Render for JumpPicker {
             )
             .when(picked.is_some(), |this| {
                 this.child(div().mt_2().text_sm().child(tr("手机连接的地址")))
-                    .child(Input::new(&self.input))
+                    .child(ui::input(&self.input, cx))
                     .children(address_hint)
                     .child(check)
                     .when(root, |this| {
@@ -1541,7 +1543,7 @@ impl Render for AddressPicker {
                                     .text_color(muted)
                             })),
                     )
-                    .when(other && on, |row| row.child(Input::new(&self.input)))
+                    .when(other && on, |row| row.child(ui::input(&self.input, cx)))
                     .into_any_element()
             })
             .collect();
@@ -2497,7 +2499,7 @@ impl AddPhone {
                 .items_center()
                 .justify_center()
                 .rounded_md()
-                .bg(cx.theme().secondary)
+                .card_face(cx)
                 .text_size(px(28.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(digit.to_string())

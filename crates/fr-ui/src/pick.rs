@@ -1,12 +1,13 @@
 //! 选程序、模型的弹层和新建页共用的几样：一节的标题、行、行尾的勾、模型的搜索框、选项前的记号。
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::{fonts, ui};
+use crate::fonts;
+use crate::ui::{self, Faces as _};
 
 /// 模型列表最高多高：有搜索框时让出它的高度，弹层总高不变（窗口矮时弹层本就会盖住按钮）。
 pub fn list_high(search: bool) -> Pixels {
@@ -20,7 +21,7 @@ pub fn list_high(search: bool) -> Pixels {
 pub fn search_box(state: &Entity<InputState>, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
     div().px(px(6.)).pt(px(6.)).child(
-        Input::new(state)
+        ui::input(state, cx)
             .small()
             .cleanable(true)
             .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
@@ -75,11 +76,7 @@ pub fn model_line(label: String, detail: &str, many: bool, cx: &App) -> Div {
 /// 选项前面的记号：选一个的是圆圈，选几个的是方框打勾。
 pub fn mark(on: bool, multi: bool, cx: &App) -> Div {
     let theme = cx.theme();
-    let (primary, on_primary, ring) = (
-        theme.primary,
-        theme.primary_foreground,
-        theme.foreground.opacity(0.34),
-    );
+    let (primary, on_primary, ring) = (theme.primary, theme.primary_foreground, theme.input);
     let mark = div()
         .flex_none()
         .size(px(16.))
@@ -159,12 +156,7 @@ pub fn program(
     cx: &App,
 ) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, hover, active) = (
-        theme.foreground,
-        theme.muted_foreground,
-        theme.list_hover,
-        theme.list_active,
-    );
+    let (muted, act, hover) = (theme.muted_foreground, theme.link, theme.list_hover);
     v_flex()
         .id(id)
         .aria_label(name.clone())
@@ -176,8 +168,8 @@ pub fn program(
         .pb(px(8.))
         .rounded(px(10.))
         .text_size(fonts::chat_px(12.))
-        .text_color(if on { fg } else { muted })
-        .when(on, |el| el.bg(active))
+        .text_color(if on { act } else { muted })
+        .when(on, |el| el.picked_face(cx))
         .when(enabled && !on, |el| {
             el.cursor_pointer().hover(|s| s.bg(hover))
         })

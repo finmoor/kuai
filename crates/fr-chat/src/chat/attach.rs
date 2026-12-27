@@ -11,6 +11,7 @@ use fr_core::agent::{IMAGE_MAX, NewImage};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_term::terminal::Attachment;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
@@ -198,12 +199,8 @@ pub fn strip(
         return None;
     }
     let theme = cx.theme();
-    let (fg, muted, hover, active) = (
-        theme.foreground,
-        theme.muted_foreground,
-        theme.list_hover,
-        theme.list_active,
-    );
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let hover = ui::tones(cx).card_hover;
     let items = drafts.iter().enumerate().map(|(at, draft)| {
         let (remove, open) = (remove.clone(), open.clone());
         let close = div()
@@ -237,7 +234,7 @@ pub fn strip(
             .pr(px(6.))
             .gap(px(6.))
             .rounded(px(8.))
-            .bg(hover)
+            .card_face(cx)
             .text_size(fonts::chat_px(12.5));
         match &draft.preview {
             // 图片：小图，点了看大图
@@ -245,7 +242,7 @@ pub fn strip(
                 let shown = source.clone();
                 chip.pl(px(4.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(active))
+                    .hover(|s| s.bg(hover))
                     .on_click(move |_, window, cx| open(shown.clone(), window, cx))
                     .child(
                         div()

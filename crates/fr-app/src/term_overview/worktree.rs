@@ -12,7 +12,7 @@ use fr_core::store::{AfterEnd, Op};
 use fr_core::tf;
 use fr_core::worktree::{Made, Status};
 use fr_ui::app_state::AppState;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
@@ -113,7 +113,7 @@ fn ask_remove(
             .px(px(12.))
             .py(px(8.))
             .rounded(px(8.))
-            .bg(cx.theme().list_hover)
+            .card_face(cx)
             .text_sm()
             .child(commits.clone())
             .child(div().text_color(muted).child(tr("无未提交的改动")));

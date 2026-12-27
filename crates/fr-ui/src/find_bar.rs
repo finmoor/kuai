@@ -8,9 +8,7 @@ use fr_core::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -151,9 +149,8 @@ pub fn find_bar<V: 'static>(
                 .on_click(on(FindAct::Step(1))),
         )
         .children(look.case.map(|case| {
-            button("case", IconName::CaseSensitive, tr("区分大小写"))
-                .selected(case)
-                .on_click(on(FindAct::Case))
+            let button = button("case", IconName::CaseSensitive, tr("区分大小写"));
+            ui::toggle_button(button, case, cx).on_click(on(FindAct::Case))
         }))
         .children(look.more)
         .child(

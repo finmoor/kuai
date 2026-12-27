@@ -30,6 +30,7 @@ use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
 use fr_ui::runner::RunnerField;
 use fr_ui::settings::RepoEntry;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{
@@ -1190,13 +1191,12 @@ impl NewSession {
     /// 首条消息：输入框和它底下的按钮。写不了首条消息时（只开 shell）写一句会怎样。
     fn render_message(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, primary, on_primary) = (
-            theme.border,
+        let (muted, primary, primary_hover, on_primary) = (
             theme.muted_foreground,
             theme.primary,
+            theme.primary_hover,
             theme.primary_foreground,
         );
-        let tones = ui::tones(cx);
         let takes_text = self.takes_text(cx);
         let focused = self.input.focus_handle(cx).is_focused(window);
         let view = cx.entity().downgrade();
@@ -1264,7 +1264,7 @@ impl NewSession {
             .bg(primary)
             .text_color(on_primary)
             .cursor_pointer()
-            .hover(|s| s.bg(primary.opacity(0.88)))
+            .hover(|s| s.bg(primary_hover))
             .child(Icon::new(IconName::ArrowUp).size(px(17.)))
             .tooltip(|window, cx| ui::tip(tr("开始（Enter）"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)));
@@ -1273,9 +1273,12 @@ impl NewSession {
             .relative()
             .w_full()
             .rounded(px(18.))
-            .border_1()
-            .border_color(if focused { tones.line_strong } else { border })
-            .bg(tones.card)
+            // 边画在里面
+            .p(px(1.))
+            .map(|el| match focused {
+                true => el.field_face_on(cx),
+                false => el.field_face(cx),
+            })
             .child(fr_ui::plugin_work::floor())
             .children(menu)
             .child(

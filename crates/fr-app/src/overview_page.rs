@@ -14,6 +14,7 @@ use fr_front::system::{GpuView, InfoView};
 use fr_ssh::load::{self, Bar, By, OnScreen, Past};
 use fr_ui::app_state::AppState;
 use fr_ui::marks::Part;
+use fr_ui::ui::Faces as _;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -317,7 +318,7 @@ fn tile(cx: &App) -> Div {
         .pt(px(11.))
         .pb(px(12.))
         .rounded(px(14.))
-        .bg(cx.theme().list_hover)
+        .card_face(cx)
 }
 
 /// 一格顶上的一行：名称，后面接着放别的。

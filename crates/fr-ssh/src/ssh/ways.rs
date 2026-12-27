@@ -69,7 +69,8 @@ pub(crate) fn group_picker(
     now: Option<String>,
     new: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pick: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+    cx: &App,
+) -> AnyElement {
     let tree = GroupTree(&groups);
     let now = now.filter(|id| tree.get(id).is_some());
     let shown: SharedString = match now.as_deref() {
@@ -78,8 +79,7 @@ pub(crate) fn group_picker(
     };
     let pick: PickGroup = Rc::new(pick);
     use gpui_kit::component::menu::DropdownMenu as _;
-    Button::new(id)
-        .secondary()
+    ui::field_button(Button::new(id), cx)
         .w_full()
         .child(h_flex().min_w_0().child(div().truncate().child(shown)))
         .dropdown_caret(true)
@@ -93,6 +93,7 @@ pub(crate) fn group_picker(
                 ),
             }
         })
+        .into_any_element()
 }
 
 /// 缺的插件：读着的插件列表（[`HostPlugins`]），和上次照哪几个缺的读的。

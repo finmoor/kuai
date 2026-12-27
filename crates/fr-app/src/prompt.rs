@@ -5,13 +5,14 @@
 //! 用户取消或者关掉弹窗就回答「取消」，对应的 git 或 ssh 会放弃这次认证。
 
 use fr_core::i18n::tr;
+use fr_ui::ui::Faces as _;
 use std::sync::mpsc::Sender;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedReceiver};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -158,7 +159,7 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
                             .whitespace_normal()
                             .child(prompt.clone()),
                     )
-                    .child(Input::new(&input))
+                    .child(fr_ui::ui::input(&input, cx))
                     .child(
                         div()
                             .text_xs()
@@ -190,7 +191,8 @@ fn open(request: Request, window: &mut Window, cx: &mut App) {
 /// 主机密钥确认框里的「怎么核对」：在主机上运行的命令（可复制），核对不了时怎么办。这时还没登录，
 /// 不知道主机是什么系统：Linux、Windows 的都列（Windows 的 OpenSSH 把主机密钥放在
 /// `%ProgramData%\ssh`，公钥也只给 Administrators、SYSTEM 读）。
-fn verify_hint(key_type: &str, muted: Hsla, ground: Hsla) -> impl IntoElement {
+fn verify_hint(key_type: &str, cx: &App) -> Div {
+    let muted = cx.theme().muted_foreground;
     let kind = key_type.to_ascii_lowercase();
     let file = if kind.contains("ecdsa") {
         "ssh_host_ecdsa_key.pub"
@@ -212,7 +214,7 @@ fn verify_hint(key_type: &str, muted: Hsla, ground: Hsla) -> impl IntoElement {
                         .px_2()
                         .py_1()
                         .rounded(px(8.))
-                        .bg(ground)
+                        .card_face(cx)
                         .font_family(fr_ui::fonts::mono())
                         .child(command),
                 )
@@ -284,7 +286,7 @@ fn open_host_key(
                         .px_3()
                         .py_2()
                         .rounded(px(fr_ui::ui::RADIUS))
-                        .bg(cx.theme().list_hover)
+                        .card_face(cx)
                         .child(
                             h_flex()
                                 .justify_between()
@@ -315,7 +317,7 @@ fn open_host_key(
                         ),
                 )
                 // 怎么核对：在主机上看它自己的指纹（按密钥的类型找文件），或看云服务商控制台
-                .child(verify_hint(&key.key_type, muted, cx.theme().list_hover))
+                .child(verify_hint(&key.key_type, cx))
                 // ssh 另外说的话（这把密钥还记在哪些名字下之类）原样列出
                 .when(!key.notes.is_empty(), |body| {
                     body.child(
@@ -337,7 +339,7 @@ fn open_host_key(
                         .px_3()
                         .py_2()
                         .rounded(px(fr_ui::ui::RADIUS))
-                        .bg(cx.theme().list_hover)
+                        .card_face(cx)
                         .text_xs()
                         .font_family(fr_ui::fonts::mono())
                         .children(raw.iter().map(|line| div().child(line.clone()))),

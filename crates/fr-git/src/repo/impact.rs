@@ -6,7 +6,7 @@ use std::rc::Rc;
 use fr_channel::Channel;
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -301,7 +301,7 @@ pub(super) fn rows_box(rows: &[Row], cx: &App) -> Div {
         .px(px(14.))
         .py(px(12.))
         .rounded(px(12.))
-        .bg(theme.list_hover)
+        .card_face(cx)
         .children(rows)
 }
 
@@ -314,7 +314,7 @@ pub(super) fn note(text: SharedString, action: Option<AnyElement>, cx: &App) -> 
         .px(px(12.))
         .py(px(9.))
         .rounded(px(10.))
-        .bg(theme.list_hover)
+        .card_face(cx)
         .child(
             div()
                 .flex_none()

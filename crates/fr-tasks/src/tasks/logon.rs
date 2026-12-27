@@ -8,8 +8,9 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{Logon, LogonState};
 use fr_ui::app_state::AppState;
 use fr_ui::prefs;
+use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
@@ -206,7 +207,7 @@ impl Render for LogonDialog {
             )
             .child(div().h(px(4.)))
             .child(label(tr("密码")))
-            .child(Input::new(&self.input).disabled(self.saving))
+            .child(ui::input(&self.input, cx).disabled(self.saving))
             .children(self.problem.clone().map(|problem| {
                 div()
                     .text_sm()

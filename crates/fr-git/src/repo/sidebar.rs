@@ -810,11 +810,16 @@ impl RepoView {
                     .rounded(px(ROW_RADIUS))
                     .text_size(ui::text_px(13.5))
                     .text_color(fg)
-                    .when(selected, |d| d.bg(active))
+                    .when(selected, |d| d.bg(active).font_weight(FontWeight::MEDIUM))
                     .when(!selected && !is_header, |d| d.hover(|s| s.bg(hover)));
-                // 前面的图标：一律灰的
+                // 前面的图标：选中的是主色，几个页面带一点主色，别的灰的
+                let tint = match (selected, item.page()) {
+                    (true, _) => side_row::nav_color(true, cx),
+                    (false, Some(_)) => side_row::nav_color(false, cx),
+                    (false, None) => muted,
+                };
                 let glyph =
-                    |icon: IconName| Icon::new(icon).size(px(16.)).flex_none().text_color(muted);
+                    |icon: IconName| Icon::new(icon).size(px(16.)).flex_none().text_color(tint);
                 let chevron = |open: bool| {
                     Icon::new(match open {
                         true => IconName::ChevronDown,
@@ -822,7 +827,7 @@ impl RepoView {
                     })
                     .size(px(13.))
                     .flex_none()
-                    .text_color(muted)
+                    .text_color(tint)
                 };
                 // 在提交列表里藏起来的、单独看的：名字变淡或者行尾标一下
                 let full = match item {
@@ -854,6 +859,7 @@ impl RepoView {
                     div()
                         .flex_none()
                         .text_size(ui::text_px(12.))
+                        .font_weight(FontWeight::NORMAL)
                         .text_color(color)
                         .child(text)
                 };
@@ -1594,7 +1600,7 @@ impl Render for DraggedRef {
             .border_color(theme.border)
             .shadow_md()
             .text_sm()
-            .child(ui::icon(IconName::GitBranch).text_color(theme.primary))
+            .child(ui::icon(IconName::GitBranch).text_color(theme.link))
             .child(self.name.clone())
     }
 }

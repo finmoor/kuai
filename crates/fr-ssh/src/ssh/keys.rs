@@ -12,7 +12,6 @@ use fr_core::protocol::method as m;
 use fr_core::protocol::{ScannedMachine, SshKeyAsk};
 use fr_core::store::{Key, Store};
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 
 use super::table::{self, Col};
@@ -78,7 +77,8 @@ pub(crate) fn key_picker(
     now: Option<&str>,
     none: SharedString,
     pick: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+    cx: &App,
+) -> AnyElement {
     let chosen: SharedString = match now {
         Some(id) => key_name(keys, id).into(),
         None => none.clone(),
@@ -88,8 +88,7 @@ pub(crate) fn key_picker(
         now.map(str::to_string),
         std::rc::Rc::new(pick),
     );
-    Button::new(id)
-        .secondary()
+    ui::field_button(Button::new(id), cx)
         .w_full()
         .child(h_flex().min_w_0().child(div().truncate().child(chosen)))
         .dropdown_caret(true)
@@ -111,6 +110,7 @@ pub(crate) fn key_picker(
             }
             menu
         })
+        .into_any_element()
 }
 
 /// 用这把密钥登录的主机有几台（套上分组、默认密钥以后的，密码登录的不算）。
@@ -560,7 +560,12 @@ impl SshPage {
             }))
         };
         table::add_row(cx)
-            .child(div().flex_none().w(px(200.)).child(Input::new(&draft.name)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(200.))
+                    .child(ui::input(&draft.name, cx)),
+            )
             .child(
                 ui::segs(cx)
                     .child(kind("key-kind-ed25519", "ED25519", false))
@@ -570,7 +575,7 @@ impl SshPage {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&draft.passphrase)),
+                    .child(ui::input(&draft.passphrase, cx)),
             )
             .child(
                 Button::new("key-cancel")
@@ -618,7 +623,7 @@ impl SshPage {
                         this.finish_key_rename(false, window, cx);
                     }
                 }))
-                .child(Input::new(&renaming.input).small())
+                .child(ui::input(&renaming.input, cx).small())
                 .into_any_element(),
             _ => {
                 let small = match key.encrypted {

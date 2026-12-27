@@ -24,7 +24,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::radio::Radio;
@@ -852,7 +852,7 @@ impl RepoView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(Input::new(&name).disabled(use_existing)),
+                                .child(ui::input(&name, cx).disabled(use_existing)),
                         )
                         .child(
                             div()
@@ -865,7 +865,7 @@ impl RepoView {
                             div()
                                 .w(px(150.))
                                 .flex_none()
-                                .child(Input::new(&base).disabled(use_existing)),
+                                .child(ui::input(&base, cx).disabled(use_existing)),
                         ),
                 );
             let chosen = picked.borrow().clone();
@@ -879,8 +879,7 @@ impl RepoView {
                     let (free, picked) = (free.clone(), picked.clone());
                     let (existing, sync_place) = (existing.clone(), sync_place.clone());
                     let now = chosen.clone();
-                    Button::new("tree-branch-pick")
-                        .secondary()
+                    ui::field_button(Button::new("tree-branch-pick"), cx)
                         .w_full()
                         .disabled(!use_existing)
                         .child(
@@ -951,7 +950,7 @@ impl RepoView {
                     v_flex()
                         .gap_1()
                         .child(div().text_sm().child(tr("位置")))
-                        .child(Input::new(&place)),
+                        .child(ui::input(&place, cx)),
                 )
                 .child(
                     Checkbox::new("tree-open-after")

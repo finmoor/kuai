@@ -96,7 +96,7 @@ impl Render for FixupPicker {
         let (muted, warning, active, hover) = (
             theme.muted_foreground,
             theme.warning,
-            theme.list_active,
+            ui::tones(cx).select_pop,
             theme.list_hover,
         );
         let selected = self.selected;

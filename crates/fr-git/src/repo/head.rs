@@ -318,12 +318,8 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, hover, active) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-        );
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let (active, ink) = (theme.list_active, theme.link);
         let dim = ui::tones(cx).dim;
         let group = SharedString::from(format!("{}-act", act.id));
         let glyph = match act.running {
@@ -373,7 +369,7 @@ impl RepoView {
                         .px(px(5.))
                         .rounded(px(9.))
                         .bg(active)
-                        .text_color(fg)
+                        .text_color(ink)
                         .text_size(ui::text_px(11.5))
                         .line_height(px(17.))
                         .text_center()

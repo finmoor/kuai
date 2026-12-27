@@ -11,7 +11,7 @@ use fr_front::view::{ViewItem, ViewTab, blocked, tabs};
 use fr_term::term_board::TermBoard;
 use fr_ui::app_state::AppState;
 use fr_ui::side_split::{self, DragSide};
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -463,7 +463,7 @@ impl PluginPage {
             .px(px(14.))
             .gap(px(10.))
             .rounded(px(12.))
-            .bg(cx.theme().list_hover)
+            .card_face(cx)
             .text_size(ui::text_px(13.))
             .child(fr_ui::marks::sticks(15.))
             .child(

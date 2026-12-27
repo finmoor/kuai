@@ -658,7 +658,7 @@ impl RepoView {
     /// 子仓库页侧栏顶上的「返回 <根仓库>」：整行的按钮，一眼看得到。根仓库自己的页面没有。
     pub(super) fn render_back(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let of = self.sub_of.as_ref()?;
-        let (bg, hover) = (cx.theme().list_hover, cx.theme().list_active);
+        let (bg, hover) = (cx.theme().list_hover, cx.theme().secondary);
         let (name, tip, worktree) = (of.name.clone(), of.name.clone(), of.worktree);
         Some(
             div()

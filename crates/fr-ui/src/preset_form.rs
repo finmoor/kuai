@@ -25,7 +25,7 @@ use fr_front::task_edit::Filling;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -35,6 +35,7 @@ use crate::app_state::AppState;
 use crate::plugin_form::Layout;
 use crate::presets::{color, icon};
 use crate::runner::{self, RunnerEvent, RunnerField};
+use crate::ui::Faces as _;
 use crate::{leave, ui};
 use fr_core::preset_edit::{
     GLYPHS, HomeState, dir_key, home_of, home_state, icon_for, lift_home, same_login,
@@ -496,8 +497,7 @@ impl PresetForm {
             .gap_1()
             .child(div().text_sm().child(tr("程序")))
             .child(
-                Button::new("preset-program")
-                    .secondary()
+                ui::field_button(Button::new("preset-program"), cx)
                     .accessibility_label(name.clone())
                     .child(
                         h_flex()
@@ -629,7 +629,7 @@ impl PresetForm {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.home)))
+                    .child(div().flex_1().min_w_0().child(ui::input(&self.home, cx)))
                     .when(has_list, |row| {
                         row.child(
                             Button::new("preset-home-list")
@@ -663,7 +663,7 @@ impl PresetForm {
         let lead = (form.as_ref()).and_then(|form| form.update(cx, |form, cx| form.lead(cx)));
         let rest = form.filter(|form| form.read(cx).has_rest());
         let (drop, lack) = self.runner.update(cx, |runner, cx| {
-            let button = Button::new("preset-runner").secondary().w_full();
+            let button = Button::new("preset-runner").w_full();
             let lack = look.gone.then(|| runner.render_lack(13., cx));
             (runner.render_drop(button, cx), lack)
         });
@@ -756,7 +756,7 @@ impl Render for PresetForm {
         self.hints = hints;
 
         let theme = cx.theme();
-        let muted = theme.muted_foreground;
+        let (muted, primary) = (theme.muted_foreground, theme.primary);
         let label = |text: &'static str| div().text_sm().child(text);
         let hint = |text: SharedString| div().text_xs().text_color(muted).child(text);
         // 命令下面：一句说明，或刚把前面的变量移走了
@@ -787,7 +787,7 @@ impl Render for PresetForm {
                     .py_1p5()
                     .gap_3()
                     .rounded(px(ui::RADIUS))
-                    .bg(cx.theme().list_hover)
+                    .card_face(cx)
                     .text_sm()
                     .child(div().flex_1().min_w_0().whitespace_normal().child(text))
                     .child(
@@ -823,7 +823,7 @@ impl Render for PresetForm {
                 .items_center()
                 .justify_center()
                 .rounded(px(ui::RADIUS))
-                .when(on, |el| el.bg(cx.theme().list_active))
+                .when(on, |el| el.picked_face(cx))
                 .cursor_pointer()
                 .child(
                     icon(choice)
@@ -852,7 +852,7 @@ impl Render for PresetForm {
                     .justify_center()
                     .rounded_full()
                     .border_2()
-                    .border_color(if on { muted } else { transparent_black() })
+                    .border_color(if on { primary } else { transparent_black() })
                     .cursor_pointer()
                     .child(div().size(px(14.)).rounded_full().bg(swatch))
                     .when(hue.is_none(), |el| {
@@ -886,13 +886,13 @@ impl Render for PresetForm {
                 v_flex()
                     .gap_1()
                     .child(label(tr("名称")))
-                    .child(Input::new(&self.name).aria_label(tr("名称"))),
+                    .child(ui::input(&self.name, cx).aria_label(tr("名称"))),
             )
             .child(
                 v_flex()
                     .gap_1()
                     .child(label(tr("命令")))
-                    .child(Input::new(&self.command).aria_label(tr("命令")))
+                    .child(ui::input(&self.command, cx).aria_label(tr("命令")))
                     .child(hint(command_hint))
                     .children(suggestion),
             )
@@ -908,7 +908,7 @@ impl Render for PresetForm {
                 v_flex()
                     .gap_1()
                     .child(label(tr("继续上次的对话（可选）")))
-                    .child(Input::new(&self.resume)),
+                    .child(ui::input(&self.resume, cx)),
             )
             .child(
                 v_flex()

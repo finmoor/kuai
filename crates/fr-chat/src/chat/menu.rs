@@ -557,7 +557,7 @@ fn row<T: MenuHost>(
     start: usize,
     cx: &mut Context<T>,
 ) -> AnyElement {
-    let dim = ui::tones(cx).dim;
+    let (dim, picked) = (ui::tones(cx).dim, ui::tones(cx).select_pop);
     let (detail, trail) = (item.detail.clone(), item.trail.clone());
     // 文件独占一行；插件给的写它的名字，说明靠右，都放不下时先省说明
     let (wide, plain) = (kind == TokenKind::File && !item.plain, item.plain);
@@ -581,8 +581,10 @@ fn row<T: MenuHost>(
         .gap(px(12.))
         .rounded(px(8.))
         .cursor_pointer()
-        .when(on, |el| el.bg(hover))
-        .hover(|s| s.bg(hover))
+        .map(|el| match on {
+            true => el.bg(picked),
+            false => el.hover(|s| s.bg(hover)),
+        })
         .child(label)
         .when(!detail.is_empty(), |el| {
             let said = div()

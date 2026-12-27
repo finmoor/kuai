@@ -4,6 +4,7 @@
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_front::chat::SubRow;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -205,7 +206,7 @@ impl ChatView {
                 .mb(px(8.))
                 .p(px(5.))
                 .rounded(px(14.))
-                .bg(ui::tones(cx).card)
+                .card_face(cx)
                 .children(shown)
                 .children(more)
                 .into_any_element(),

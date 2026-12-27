@@ -15,7 +15,6 @@ use fr_core::protocol::{ForwardNow, ForwardState, HostForward};
 use fr_core::store::{Forward, ForwardKind, forward_target};
 use futures::StreamExt as _;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
 
@@ -721,8 +720,7 @@ impl SshPage {
         let picked = draft.host.as_deref().and_then(host_name);
         let current = draft.host.clone();
         let choices = choices.to_vec();
-        let host = Button::new("forward-host")
-            .secondary()
+        let host = ui::field_button(Button::new("forward-host"), cx)
             .label(picked.unwrap_or_else(|| tr("选择主机").into()))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
@@ -797,15 +795,25 @@ impl SshPage {
                 .text_size(ui::text_px(13.))
                 .text_color(muted)
                 .child("SOCKS5"),
-            _ => div().flex_1().min_w_0().child(Input::new(&draft.target)),
+            _ => div().flex_1().min_w_0().child(ui::input(&draft.target, cx)),
         };
         let first = h_flex()
             .gap(px(8.))
-            .child(div().flex_none().w(px(128.)).child(Input::new(&draft.name)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(128.))
+                    .child(ui::input(&draft.name, cx)),
+            )
             .child(host)
             .child(kinds)
             .children(listens)
-            .child(div().flex_none().w(px(78.)).child(Input::new(&draft.port)))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(78.))
+                    .child(ui::input(&draft.port, cx)),
+            )
             .child(target);
         let preview = typed.as_ref().map(|forward| {
             let host = host_name(&forward.host).unwrap_or_default();

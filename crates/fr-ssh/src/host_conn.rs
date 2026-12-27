@@ -8,9 +8,10 @@ use fr_front::servers::{self, ServerWay};
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_host::HostPlugins;
+use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -200,7 +201,7 @@ impl HostConn {
                 .child(v_flex().gap(px(14.)).child(label).child(field(
                     tr("名称"),
                     None,
-                    Input::new(&name),
+                    ui::input(&name, cx),
                     cx,
                 )))
                 .footer(

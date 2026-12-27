@@ -10,9 +10,9 @@ use fr_core::store::{AUTO, DIRECT, RouteTry};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::ssh_state::RouteNow;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -235,7 +235,7 @@ fn node(stop: &Stop, kind: Kind, cx: &App) -> Div {
         theme.foreground,
         theme.muted_foreground,
         theme.list_hover,
-        theme.secondary,
+        theme.list_active,
     );
     let dim = ui::tones(cx).dim;
     let icon = match (kind, stop.machine) {
@@ -339,7 +339,7 @@ fn link(leg: Leg, cx: &App) -> Div {
 /// 详情里的路径链：本机 › 经的那台 › 跳板机 › 目标主机。
 pub(super) fn chain(stops: &[Stop], cx: &App) -> Div {
     let theme = cx.theme();
-    let (muted, chip) = (theme.muted_foreground, theme.list_hover);
+    let muted = theme.muted_foreground;
     let dim = ui::tones(cx).dim;
     let last = stops.len().saturating_sub(1);
     let mut line = h_flex().flex_wrap().gap(px(4.)).text_size(ui::text_px(13.));
@@ -360,7 +360,7 @@ pub(super) fn chain(stops: &[Stop], cx: &App) -> Div {
                 .px(px(8.))
                 .gap(px(5.))
                 .rounded(px(7.))
-                .bg(chip)
+                .card_face(cx)
                 .when(at == last, |node| node.font_weight(FontWeight::MEDIUM))
                 .children(
                     icon.map(|icon| Icon::new(icon).size(px(13.)).flex_none().text_color(muted)),
@@ -535,21 +535,21 @@ pub(crate) fn picker(
     now: Option<String>,
     compact: bool,
     pick: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
+    cx: &App,
+) -> AnyElement {
     let shown = (list.iter())
         .find(|choice| choice.value == now)
         .map(|choice| choice.name.clone())
         .unwrap_or_else(|| tr("自动").into());
     let pick = Rc::new(pick);
-    let button = Button::new(id)
-        .secondary()
+    let button = ui::field_button(Button::new(id), cx)
         .child(h_flex().min_w_0().child(div().truncate().child(shown)))
         .dropdown_caret(true);
     let button = match compact {
         true => button.small(),
         false => button.w_full(),
     };
-    button.dropdown_menu(move |menu, _, cx| {
+    let button = button.dropdown_menu(move |menu, _, cx| {
         let muted = cx.theme().muted_foreground;
         // 带小字的一行顶一行半
         let rows = list
@@ -582,7 +582,8 @@ pub(crate) fn picker(
             );
         }
         menu
-    })
+    });
+    button.into_any_element()
 }
 
 #[cfg(test)]

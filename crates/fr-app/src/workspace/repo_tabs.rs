@@ -926,8 +926,8 @@ impl Workspace {
         )
     }
 
-    /// 一个标签：固定的图钉、名字（看着的是它的子仓库时后面带上）、有几个改动，正在做的是筷子；当前的垫一层
-    /// 浅底，有子仓库时带「⌄」。点了打开它，右键固定、取消固定和仓库的那些操作，能拖着排。
+    /// 一个标签：固定的图钉、名字（看着的是它的子仓库时后面带上）、有几个改动，正在做的是筷子；当前的是主色的
+    /// 淡底和字，有子仓库时带「⌄」。点了打开它，右键固定、取消固定和仓库的那些操作，能拖着排。
     /// `root`：固定的子仓库所在的仓库（名字前面带上它）。
     #[allow(clippy::too_many_arguments)]
     fn render_repo_tab(
@@ -943,13 +943,14 @@ impl Workspace {
     ) -> AnyElement {
         let app = self.app.read(cx);
         let theme = cx.theme();
-        let (fg, muted, hover, current_bg) = (
+        let (fg, muted, hover, current_bg, act, primary) = (
             theme.foreground,
             theme.muted_foreground,
             theme.list_hover,
             theme.sidebar_accent,
+            theme.link,
+            theme.primary,
         );
-        let fresh = ui::tones(cx).fresh;
         let repo = &tab.entry;
         let name = app.repo_name(repo);
         let root_name = root.map(|root| app.repo_name(root));
@@ -996,7 +997,7 @@ impl Workspace {
                     .bottom(px(5.))
                     .w(px(2.))
                     .rounded_full()
-                    .bg(fresh);
+                    .bg(primary);
                 match aim.after {
                     true => line.right(px(-2.5)),
                     false => line.left(px(-2.5)),
@@ -1068,7 +1069,7 @@ impl Workspace {
             .rounded(px(8.))
             .text_size(ui::text_px(13.))
             .cursor_pointer()
-            .when(on, |tab| tab.bg(current_bg).text_color(fg))
+            .when(on, |tab| tab.bg(current_bg).text_color(act))
             .when(!on, |tab| {
                 tab.text_color(muted).hover(|s| s.bg(hover).text_color(fg))
             })

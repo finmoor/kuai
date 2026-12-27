@@ -7,7 +7,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use futures::future::BoxFuture;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -118,7 +118,7 @@ impl Render for FilePicker {
         let (muted, hover, active, danger) = (
             theme.muted_foreground,
             theme.list_hover,
-            theme.list_active,
+            fr_ui::ui::tones(cx).select_pop,
             theme.danger,
         );
         let (matches, total) = self.matches(cx);
@@ -185,7 +185,7 @@ impl Render for FilePicker {
         v_flex()
             .gap_2()
             .capture_key_down(cx.listener(Self::on_key))
-            .child(Input::new(&self.input))
+            .child(fr_ui::ui::input(&self.input, cx))
             .child(
                 div()
                     .id("file-picker-list")

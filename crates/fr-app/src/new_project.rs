@@ -13,8 +13,9 @@ use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::browser::{BrowserEvent, RemoteBrowser};
 use fr_ui::open_dir;
 use fr_ui::settings::RepoEntry;
+use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -307,7 +308,7 @@ impl Render for NewProjectView {
                 v_flex()
                     .gap_1()
                     .child(label(tr("项目名称")))
-                    .child(Input::new(&self.name).disabled(self.busy)),
+                    .child(ui::input(&self.name, cx).disabled(self.busy)),
             )
             .child(
                 v_flex().gap_1().child(label(tr("位置"))).child(
@@ -316,7 +317,7 @@ impl Render for NewProjectView {
                         .child(
                             div()
                                 .flex_1()
-                                .child(Input::new(&self.parent).disabled(self.busy)),
+                                .child(ui::input(&self.parent, cx).disabled(self.busy)),
                         )
                         .child(
                             Button::new("browse")

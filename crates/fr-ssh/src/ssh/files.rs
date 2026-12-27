@@ -30,7 +30,7 @@ use fr_front::remote::HostWay;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
 use fr_ui::text::human_size;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -2097,12 +2097,7 @@ impl FilesView {
     /// 一栏顶上：在哪、几个操作，下面一条是路径。
     fn render_head(&self, side: Side, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (fg, muted, hover, active) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.list_active,
-        );
+        let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         let pane = self.pane(side);
         let name = self.site_name(&pane.site, cx);
         let who = match side {
@@ -2168,7 +2163,7 @@ impl FilesView {
             .h(px(30.))
             .px(px(1.))
             .rounded(px(8.))
-            .bg(hover)
+            .card_face(cx)
             .child(up.test_support())
             .child(
                 h_flex()
@@ -2179,7 +2174,7 @@ impl FilesView {
                     .px(px(6.))
                     .rounded(px(7.))
                     .cursor_pointer()
-                    .hover(move |s| s.bg(active))
+                    .hover(move |s| s.bg(hover))
                     .font_family(fr_ui::fonts::mono())
                     .text_size(ui::text_px(12.5))
                     .child(
@@ -2275,6 +2270,7 @@ impl FilesView {
         let theme = cx.theme();
         // 键盘作用的那一栏，选中用侧栏选中行的颜色；另一栏用淡一半的
         let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let glyph = ui::tones(cx).icon_file;
         let active = match self.active == side {
             true => theme.sidebar_accent,
             false => theme.list_active.opacity(0.5),
@@ -2323,7 +2319,7 @@ impl FilesView {
                         .cursor_pointer()
                         .when(picked, |row| row.bg(active))
                         .when(!picked, |row| row.hover(|s| s.bg(hover)))
-                        .child(Icon::new(icon).size(px(15.)).flex_none().text_color(muted))
+                        .child(Icon::new(icon).size(px(15.)).flex_none().text_color(glyph))
                         .child(
                             ui::clipped((ids[1], ix), entry.name.clone())
                                 .flex_1()
@@ -2482,7 +2478,7 @@ impl FilesView {
             theme.foreground,
             theme.muted_foreground,
             theme.border,
-            theme.muted_foreground,
+            theme.primary,
             theme.secondary,
         );
         let live = self.jobs.iter().filter(|job| job.live()).count();
@@ -2811,6 +2807,7 @@ impl RenderOnce for SourceChip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (hover, muted) = (theme.list_hover, theme.muted_foreground);
+        let (active, act) = (theme.list_active, theme.link);
         h_flex()
             .id("files-source-chip")
             .flex_none()
@@ -2821,13 +2818,15 @@ impl RenderOnce for SourceChip {
             .rounded(px(7.))
             .cursor_pointer()
             .text_size(ui::text_px(13.))
-            .when(self.open, |el| el.bg(hover))
-            .hover(move |s| s.bg(hover))
+            .map(|el| match self.open {
+                true => el.bg(active).text_color(act),
+                false => el.hover(move |s| s.bg(hover)),
+            })
             .child(self.content)
             .child(
                 Icon::new(IconName::ChevronDown)
                     .size(px(12.))
-                    .text_color(muted),
+                    .text_color(if self.open { act } else { muted }),
             )
     }
 }

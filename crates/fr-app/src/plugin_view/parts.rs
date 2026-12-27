@@ -80,7 +80,8 @@ pub fn side_row(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (muted, hover, selected) = (theme.muted_foreground, theme.list_hover, theme.list_active);
+    let (hover, selected) = (theme.list_hover, theme.list_active);
+    let color = fr_ui::side_row::nav_color(on, cx);
     let dim = ui::tones(cx).dim;
     let caret = match closed {
         true => IconName::ChevronRight,
@@ -97,7 +98,7 @@ pub fn side_row(
         .pr(px(10.))
         .rounded(px(8.))
         .text_size(ui::text_px(13.5))
-        .when(on, |row| row.bg(selected))
+        .when(on, |row| row.bg(selected).font_weight(FontWeight::MEDIUM))
         .when(!on, |row| row.hover(|s| s.bg(hover)))
         .when(can, |row| row.cursor_pointer().on_click(pick))
         .child(
@@ -130,7 +131,7 @@ pub fn side_row(
                 .min_w_0()
                 .gap(px(7.))
                 .when(!item.icon.is_empty(), |row| {
-                    row.child(glyph(&item.icon).size(px(15.)).text_color(muted))
+                    row.child(glyph(&item.icon).size(px(15.)).text_color(color))
                 })
                 .child(
                     ui::clipped_with_tip(
@@ -148,6 +149,7 @@ pub fn side_row(
                         div()
                             .flex_none()
                             .text_size(ui::text_px(12.))
+                            .font_weight(FontWeight::NORMAL)
                             .text_color(dim)
                             .child(item.detail.clone()),
                     )
@@ -193,7 +195,7 @@ pub fn notes(
         .gap(px(12.))
         .p(px(20.))
         .text_color(muted)
-        .child(Icon::new(icon).size(px(34.)).text_color(muted))
+        .child(ui::empty_mark(Icon::new(icon).size(px(28.)), cx))
         .child(
             div()
                 .text_size(ui::text_px(15.))

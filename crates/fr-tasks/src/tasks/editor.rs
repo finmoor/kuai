@@ -39,6 +39,7 @@ use fr_ui::plugin_form::Layout;
 use fr_ui::presets::{self, Preset};
 use fr_ui::runner::{self, RunnerEvent, RunnerField};
 use fr_ui::settings::RepoEntry;
+use fr_ui::ui::Faces as _;
 use fr_ui::{kinds, ui};
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName;
@@ -1442,7 +1443,7 @@ impl TaskEditor {
         cx: &mut Context<Self>,
         pick: impl Fn(&mut Self, T) + 'static,
     ) -> AnyElement {
-        let button = Button::new(id).secondary().min_w_0().disabled(off);
+        let button = (ui::field_button(Button::new(id), cx).min_w_0()).disabled(off);
         Self::drop_in(button, items, current, cx, move |this, value, _, _| {
             pick(this, value)
         })
@@ -1496,6 +1497,8 @@ impl TaskEditor {
         cx: &App,
     ) -> ObservedElement<Stateful<Div>> {
         let theme = cx.theme();
+        let (fg, muted, act) = (theme.foreground, theme.muted_foreground, theme.link);
+        let near = ui::tones(cx).card_hover;
         div()
             .id(id)
             .test_support()
@@ -1505,17 +1508,12 @@ impl TaskEditor {
             .flex()
             .items_center()
             .rounded(px(7.))
-            .bg(if on {
-                theme.list_active
-            } else {
-                theme.list_hover
+            .map(|chip| match on {
+                true => chip.picked_face(cx).text_color(act),
+                false => {
+                    (chip.field_face(cx).text_color(muted)).hover(|s| s.bg(near).text_color(fg))
+                }
             })
-            .text_color(if on {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
-            .hover(|s| s.text_color(theme.foreground))
             .text_size(ui::text_px(12.5))
             .when(mono, |c| c.font_family(fr_ui::fonts::mono()))
             .cursor_pointer()
@@ -1570,7 +1568,8 @@ impl TaskEditor {
     fn render_nav(&self, kit: &Kit, narrow: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
         let (fg, muted, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
-        let (hover, picked) = (theme.list_hover, theme.list_active);
+        let (hover, picked, act) = (theme.list_hover, theme.list_active, theme.link);
+        let icon = ui::tones(cx).icon;
         let items = Page::ALL.into_iter().enumerate().map(|(ix, page)| {
             let on = page == self.page;
             let bad = self
@@ -1584,7 +1583,9 @@ impl TaskEditor {
                 Page::Rules => self.rules.draft(cx).text(self.job.is_empty()),
             };
             let tip: SharedString = brief.clone().into();
-            let name = div().text_color(fg).truncate().child(page.label());
+            let name = (div().text_color(fg).truncate())
+                .when(on, |name| name.font_weight(FontWeight::MEDIUM))
+                .child(page.label());
             let dot = bad.then(|| {
                 div()
                     .id(("task-page-bad", ix))
@@ -1627,7 +1628,7 @@ impl TaskEditor {
                         ui::icon(page.icon())
                             .size(px(16.))
                             .flex_none()
-                            .text_color(if on { fg } else { muted }),
+                            .text_color(if on { act } else { icon }),
                     )
                     .child(
                         v_flex()

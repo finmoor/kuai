@@ -22,6 +22,7 @@ use fr_ui::browser::{BrowserEvent, RemoteBrowser};
 use fr_ui::lay::{self, Look};
 use fr_ui::machines::{LOCAL, WorkspaceKey};
 use fr_ui::settings::RepoEntry;
+use fr_ui::ui::Faces as _;
 use fr_ui::{prefs, side_row, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -1651,7 +1652,7 @@ impl ManagerView {
                     }
                     false => {
                         let way = (way.id.as_str(), way.icon.as_str(), !way.missing.is_empty());
-                        let mark = ui::reach_mark(way, 16., look.muted);
+                        let mark = ui::reach_mark(way, 16., side_row::nav_color(on, cx));
                         side_row::nav_row_with(id, mark, server.name, on, cx)
                     }
                 };
@@ -2070,13 +2071,7 @@ impl ManagerView {
             })
             .detach();
         }
-        let theme = cx.theme();
-        let (muted, hover, current, accent) = (
-            theme.muted_foreground,
-            theme.list_hover,
-            theme.sidebar_accent,
-            theme.primary,
-        );
+        let (muted, card_hover) = (cx.theme().muted_foreground, ui::tones(cx).card_hover);
         let ways = [
             (
                 "first-open",
@@ -2113,17 +2108,16 @@ impl ManagerView {
                 .test_support()
                 .flex_1()
                 .min_w(px(180.))
-                .px(px(16.))
-                .pt(px(16.))
-                .pb(px(15.))
+                // 边画在里面
+                .px(px(17.5))
+                .pt(px(17.5))
+                .pb(px(16.5))
                 .rounded(px(14.))
-                .border(px(1.5))
-                .border_color(match what {
-                    AddRepo::Open => accent.opacity(0.62),
-                    _ => gpui_kit::transparent_black(),
+                .map(|card| match what {
+                    AddRepo::Open => card.field_face_on(cx),
+                    _ => card.field_face(cx),
                 })
-                .bg(hover)
-                .hover(|s| s.bg(current))
+                .hover(|s| s.bg(card_hover))
                 .cursor_pointer()
                 .child(Icon::new(icon).size(px(20.)).text_color(muted))
                 .child(

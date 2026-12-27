@@ -34,7 +34,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -680,7 +680,7 @@ pub(crate) fn run_dialog(
             .child(
                 v_flex()
                     .gap_3()
-                    .child(Input::new(&input))
+                    .child(ui::input(&input, cx))
                     .child(
                         div()
                             .text_xs()
@@ -797,8 +797,7 @@ pub fn host_section(app: &Entity<AppState>, machine: &str, cx: &mut App) -> AnyE
             .map(|preset| (preset.id.clone(), preset.name.clone().into())),
     );
     let pick_on = key.clone();
-    let pick = Button::new("preset-default")
-        .secondary()
+    let pick = ui::field_button(Button::new("preset-default"), cx)
         .small()
         .label(chosen_name)
         .dropdown_caret(true)
@@ -1011,8 +1010,7 @@ fn copy_dialog(app: Entity<AppState>, machine: SharedString, window: &mut Window
                             .gap_3()
                             .child(div().text_sm().text_color(muted).child(tr("来源")))
                             .child(
-                                Button::new("copy-source")
-                                    .secondary()
+                                ui::field_button(Button::new("copy-source"), cx)
                                     .small()
                                     .label(from_name)
                                     .dropdown_caret(true)

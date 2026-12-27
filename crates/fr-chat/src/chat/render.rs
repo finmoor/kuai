@@ -8,6 +8,7 @@ use fr_core::agent::{
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -441,7 +442,7 @@ impl ChatView {
         // 代码块是一块面；行内的代码垫一小块浅底
         let code_block = StyleRefinement::default()
             .rounded(px(10.))
-            .bg(ui::tones(cx).sheet)
+            .sheet_face(cx)
             .px(px(14.))
             .py(px(11.))
             .text_size(fonts::chat_px(12.5))
@@ -1532,7 +1533,7 @@ impl ChatView {
                         .pr(px(8.))
                         .py(px(7.))
                         .rounded(px(12.))
-                        .bg(ui::tones(cx).card)
+                        .card_face(cx)
                         .text_size(fonts::chat_px(13.))
                         .child(
                             ui::icon(IconName::TriangleAlert)
@@ -1780,7 +1781,7 @@ pub(super) fn card(cx: &App) -> Div {
         .w_full()
         .rounded(px(16.))
         .overflow_hidden()
-        .bg(ui::tones(cx).card)
+        .card_face(cx)
 }
 
 /// 看内容的一块面：代码、对比、命令的输出。
@@ -1789,7 +1790,7 @@ pub(super) fn sheet(cx: &App) -> Div {
         .w_full()
         .rounded(px(10.))
         .overflow_hidden()
-        .bg(ui::tones(cx).sheet)
+        .sheet_face(cx)
 }
 
 /// 一步点开以后的细节（命令的输出、对比……）。

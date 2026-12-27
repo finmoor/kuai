@@ -12,7 +12,7 @@ use fr_ui::settings::RepoEntry;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -225,19 +225,19 @@ impl WorktreePage {
             prefs::line(
                 tr("新工作树的位置"),
                 None,
-                field(Input::new(&self.dir).small().into_any_element()),
+                field(ui::input(&self.dir, cx).small().into_any_element()),
                 cx,
             ),
             prefs::line(
                 tr("准备命令"),
                 Some(tr("创建工作树后运行").into()),
-                field(Input::new(&self.prep).small().into_any_element()),
+                field(ui::input(&self.prep, cx).small().into_any_element()),
                 cx,
             ),
             prefs::line(
                 tr("复制的文件"),
                 Some(tr("从原目录复制被忽略的文件，每行一个模式").into()),
-                field(Textarea::new(&self.copy).into_any_element()),
+                field(ui::textarea(&self.copy, cx).into_any_element()),
                 cx,
             ),
             prefs::line(tr("会话结束后"), None, after, cx),

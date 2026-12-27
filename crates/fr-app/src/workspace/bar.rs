@@ -6,6 +6,7 @@
 use fr_front::servers::{self, ServerItem, ServerWay};
 use fr_ui::marks;
 use fr_ui::settings::WsPick;
+use fr_ui::ui::Faces as _;
 use gpui_kit::base::ObservedElement;
 use gpui_kit::component::menu::PopupMenu;
 
@@ -637,8 +638,7 @@ impl Workspace {
         let app = self.app.read(cx);
         let groups = host_groups(app, self.board.read(cx), cx);
         let name = app.machine_name(&self.host);
-        let theme = cx.theme();
-        let (muted, warning) = (theme.muted_foreground, theme.warning);
+        let (muted, waiting) = (cx.theme().muted_foreground, ui::tones(cx).wait_dot);
         let elsewhere = (groups.iter().flat_map(|group| &group.rows))
             .any(|row| row.host != self.host && row.waiting > 0);
         let current = self.host.clone();
@@ -679,7 +679,7 @@ impl Workspace {
                                     .ml(px(-3.))
                                     .size(px(6.))
                                     .rounded_full()
-                                    .bg(warning)
+                                    .bg(waiting)
                             }))
                             .child(
                                 Icon::new(IconName::ChevronDown)
@@ -820,7 +820,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let label = trc("页面", "会话");
         let waiting = !selected && self.board.read(cx).attention(&self.host).0 > 0;
-        let warning = cx.theme().warning;
+        let dot = ui::tones(cx).wait_dot;
         page_segment(
             "page-terms",
             IconName::MessageCircle,
@@ -837,7 +837,7 @@ impl Workspace {
                     .right(px(3.))
                     .size(px(6.))
                     .rounded_full()
-                    .bg(warning),
+                    .bg(dot),
             )
         })
         .on_click(cx.listener(|this, _, window, cx| this.show_terms(window, cx)))
@@ -947,7 +947,10 @@ impl Workspace {
             .justify_center()
             .gap(px(12.))
             .text_color(muted)
-            .child(Icon::new(IconName::FolderGit2).size(px(26.)))
+            .child(ui::empty_mark(
+                Icon::new(IconName::FolderGit2).size(px(26.)),
+                cx,
+            ))
             .child(
                 div()
                     .text_size(ui::text_px(13.5))
@@ -1019,7 +1022,10 @@ impl Workspace {
             .justify_center()
             .gap(px(12.))
             .text_color(muted)
-            .child(Icon::new(IconName::CloudOff).size(px(26.)))
+            .child(ui::empty_mark(
+                Icon::new(IconName::CloudOff).size(px(26.)),
+                cx,
+            ))
             .child(div().text_size(ui::text_px(13.5)).child(tr("主机未连接")))
             .into_any_element()
     }
@@ -1045,7 +1051,7 @@ impl Workspace {
             ConnStatus::Idle => (tf!("未连接 {name}", name), false),
         };
         let theme = cx.theme();
-        let (hover, danger, muted) = (theme.list_hover, theme.danger, theme.muted_foreground);
+        let (danger, muted) = (theme.danger, theme.muted_foreground);
         let mark = match connecting {
             true => marks::sticks(17.).into_any_element(),
             false => Icon::new(IconName::CloudOff)
@@ -1070,7 +1076,7 @@ impl Workspace {
                 .py(px(4.))
                 .gap(px(9.))
                 .rounded(px(12.))
-                .bg(hover)
+                .card_face(cx)
                 .text_size(ui::text_px(13.))
                 .child(mark)
                 .child(ui::clipped("conn-text", text).flex_1())
@@ -1210,7 +1216,8 @@ fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> Pop
     PopupMenuItem::element(move |_, cx| {
         use fr_core::system::HostState;
         let theme = cx.theme();
-        let (muted, warning, danger) = (theme.muted_foreground, theme.warning, theme.danger);
+        let (muted, act, danger) = (theme.muted_foreground, theme.link, theme.danger);
+        let tones = ui::tones(cx);
         let known = load.upgrade();
         let known = known.as_ref().and_then(|load| load.read(cx).at(&row.host));
         let info = known.and_then(|one| one.info.as_ref());
@@ -1245,8 +1252,8 @@ fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> Pop
                 .into_any_element(),
         };
         let dot = match (row.waiting, row.fresh) {
-            (1.., _) => Some(warning),
-            (0, 1..) => Some(ui::tones(cx).fresh),
+            (1.., _) => Some(tones.wait_dot),
+            (0, 1..) => Some(tones.fresh_dot),
             _ => None,
         };
         let tip = [
@@ -1283,7 +1290,7 @@ fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> Pop
                                 Icon::new(IconName::Check)
                                     .size(px(14.))
                                     .flex_none()
-                                    .text_color(muted)
+                                    .text_color(act)
                             }))
                             .children(dot.map(|color| {
                                 div().flex_none().size(px(7.)).rounded_full().bg(color)
@@ -1371,13 +1378,14 @@ fn page_segment(
         .when(!narrow, |seg| seg.child(label))
 }
 
-/// 标题栏上一页的外形，里面放什么、两边留多少由用它的定。选中的垫一层浅底。
+/// 标题栏上一页的外形，里面放什么、两边留多少由用它的定。选中的是主色的淡底和字。
 pub(super) fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
-    let (fg, muted, current) = (
+    let (fg, muted, current, act) = (
         theme.foreground,
         theme.muted_foreground,
         theme.sidebar_accent,
+        theme.link,
     );
     h_flex()
         .id(id)
@@ -1388,7 +1396,7 @@ pub(super) fn segment(id: impl Into<ElementId>, selected: bool, cx: &App) -> Sta
         .text_size(ui::text_px(13.5))
         .cursor_pointer()
         .map(|seg| match selected {
-            true => (seg.bg(current).text_color(fg)).font_weight(FontWeight::MEDIUM),
+            true => (seg.bg(current).text_color(act)).font_weight(FontWeight::MEDIUM),
             false => seg.text_color(muted).hover(|s| s.text_color(fg)),
         })
 }

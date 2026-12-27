@@ -6,7 +6,7 @@ use fr_front::chat::{DiffKind, FileView};
 use fr_front::view::{
     ViewBlock, ViewButton, ViewColumn, ViewGoes, ViewItem, ViewPair, ViewRow, ViewShape,
 };
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Confirm;
@@ -181,12 +181,9 @@ impl PluginView {
     }
 
     fn code(&self, key: &str, text: &str, lang: &str, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let card = ui::tones(cx).card;
         let size = if self.panel() { 12. } else { 12.5 };
         let mut style = StyleRefinement::default()
-            .bg(card)
-            .border_color(theme.border)
+            .sheet_face(cx)
             .rounded(px(10.))
             .font_family(fr_ui::fonts::mono())
             .text_size(ui::text_px(size));
@@ -233,7 +230,7 @@ impl PluginView {
                 div()
                     .px(px(14.))
                     .py(px(10.))
-                    .bg(cx.theme().list_hover)
+                    .card_face(cx)
                     .rounded(px(10.))
                     .text_size(ui::text_px(13.))
                     .text_color(muted)
@@ -282,9 +279,8 @@ impl PluginView {
 
     /// 圆角的框：列表、表格、表单。面板里不画框。
     fn boxed(&self, cx: &App) -> Div {
-        let ground = cx.theme().list_hover;
         v_flex().w_full().when(!self.panel(), |el| {
-            el.rounded(px(14.)).bg(ground).overflow_hidden()
+            el.rounded(px(14.)).card_face(cx).overflow_hidden()
         })
     }
 
@@ -447,7 +443,7 @@ impl PluginView {
             .test_support()
             .w_full()
             .rounded(px(12.))
-            .bg(cx.theme().list_hover)
+            .card_face(cx)
             .map(|el| match panel {
                 true => el.px(px(12.)).py(px(10.)),
                 false => el.px(px(16.)).py(px(14.)),
@@ -687,8 +683,10 @@ fn diff_file(key: &str, file: &FileView, cx: &App) -> Div {
     };
     v_flex()
         .w_full()
+        // 边画在里面，不被改动的底盖住
+        .p(px(1.))
         .rounded(px(12.))
-        .bg(cx.theme().list_hover)
+        .card_face(cx)
         .overflow_hidden()
         .child(
             h_flex()

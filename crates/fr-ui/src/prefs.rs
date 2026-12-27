@@ -8,7 +8,7 @@ use std::rc::Rc;
 use fr_core::i18n::tr;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
@@ -17,7 +17,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::ui;
+use crate::ui::{self, Faces as _};
 
 type Read<T> = Rc<dyn Fn(&App) -> T>;
 type Write<T> = Rc<dyn Fn(T, &mut App)>;
@@ -513,15 +513,14 @@ pub fn section(title: Option<SharedString>, body: impl IntoElement, cx: &App) ->
         .child(body)
 }
 
-/// 淡底的圆角一块：几行，行之间一条细线。
+/// 圆角的一块：几行，行之间一条细线。
 pub fn card(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
-    let theme = cx.theme();
-    let (ground, border) = (theme.list_hover, theme.border);
+    let border = cx.theme().border;
     v_flex()
         .w_full()
         .flex_none()
         .rounded(px(14.))
-        .bg(ground)
+        .card_face(cx)
         .overflow_hidden()
         .children(rows.into_iter().enumerate().map(|(ix, row)| {
             div()
@@ -531,13 +530,13 @@ pub fn card(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
         }))
 }
 
-/// 淡底的圆角一块，里面是一张表：行之间不画线，指着的那行变色，见 [`list_row`]。
+/// 圆角的一块，里面是一张表：行之间不画线，指着的那行变色，见 [`list_row`]。
 pub fn list(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     v_flex()
         .w_full()
         .flex_none()
         .rounded(px(14.))
-        .bg(cx.theme().list_hover)
+        .card_face(cx)
         .overflow_hidden()
         .children(rows)
 }
@@ -707,7 +706,7 @@ impl SettingField {
                 let long: usize = options.iter().map(|(_, label)| wide(label)).sum();
                 match options.len() <= 3 && long <= SEGS && !off {
                     true => segs(id, options, now, write, cx),
-                    false => drop(id, title, options, now, off, write),
+                    false => drop(id, title, options, now, off, write, cx),
                 }
             }
             Control::Number(range, read, write) => {
@@ -746,12 +745,12 @@ fn drop(
     now: SharedString,
     off: bool,
     write: Write<SharedString>,
+    cx: &App,
 ) -> AnyElement {
     let label = (options.iter())
         .find(|(key, _)| *key == now)
         .map_or(now.clone(), |(_, label)| label.clone());
-    Button::new(id)
-        .secondary()
+    ui::field_button(Button::new(id), cx)
         .small()
         .accessibility_label(title.clone())
         .label(label)
@@ -782,7 +781,7 @@ fn stepper(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (fg, muted, ground) = (theme.foreground, theme.muted_foreground, theme.list_active);
+    let (fg, muted) = (theme.foreground, theme.muted_foreground);
     let step = |ix: usize, icon: IconName, name: &'static str, to: f64| {
         let live = !off && (range.min..=range.max).contains(&to);
         let write = write.clone();
@@ -808,7 +807,7 @@ fn stepper(
     h_flex()
         .flex_none()
         .rounded(px(8.))
-        .bg(ground)
+        .field_face(cx)
         .child(step(0, IconName::Minus, tr("减小"), now - range.step))
         .child(
             div()
@@ -867,7 +866,7 @@ fn text(
         .w_full()
         .font_family(crate::fonts::mono())
         .child(
-            Input::new(&typed.read(cx).input)
+            ui::input(&typed.read(cx).input, cx)
                 .small()
                 .disabled(off)
                 .aria_label(title.clone()),

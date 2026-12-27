@@ -8,7 +8,7 @@ use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -196,7 +196,8 @@ impl TaskEditor {
         let control = inline()
             .child(limited)
             .when(draft.limited, |row| {
-                row.child(count(&self.rules.wait, tr("限时"))).child(unit)
+                row.child(count(&self.rules.wait, tr("限时"), cx))
+                    .child(unit)
             })
             .into_any_element();
         let note = Some(draft.wait_note()).filter(|note| !note.is_empty());
@@ -218,9 +219,9 @@ impl TaskEditor {
         let control = inline()
             .child(retry)
             .when(draft.retry, |row| {
-                row.child(count(&self.rules.times, tr("重试次数")))
+                row.child(count(&self.rules.times, tr("重试次数"), cx))
                     .child(Self::note(tr("次，间隔"), cx))
-                    .child(count(&self.rules.every, tr("重试间隔")))
+                    .child(count(&self.rules.every, tr("重试间隔"), cx))
                     .child(Self::note(trc("单位", "分钟"), cx))
             })
             .into_any_element();
@@ -328,9 +329,7 @@ impl TaskEditor {
             .map(|ask| (ask.id, ask.answers[0].id))
             .collect();
         let on = Self::drop_in(
-            Button::new(("task-answer-on", at))
-                .secondary()
-                .min_w(px(96.)),
+            ui::field_button(Button::new(("task-answer-on", at)), cx).min_w(px(96.)),
             items,
             one.rule.on,
             cx,
@@ -351,9 +350,7 @@ impl TaskEditor {
             .map(|say| (say.id, say.name.to_string(), true))
             .collect();
         let say = Self::drop_in(
-            Button::new(("task-answer-do", at))
-                .secondary()
-                .min_w(px(96.)),
+            ui::field_button(Button::new(("task-answer-do", at)), cx).min_w(px(96.)),
             items,
             one.rule.r#do,
             cx,
@@ -369,7 +366,7 @@ impl TaskEditor {
             div()
                 .flex_1()
                 .min_w_0()
-                .child(Input::new(state).small().aria_label(label))
+                .child(ui::input(state, cx).small().aria_label(label))
         };
         h_flex()
             .gap(px(8.))
@@ -403,9 +400,9 @@ fn inline() -> Div {
 }
 
 /// 填数的小框。
-fn count(state: &Entity<InputState>, label: &'static str) -> Div {
+fn count(state: &Entity<InputState>, label: &'static str, cx: &App) -> Div {
     div().w(px(52.)).child(
-        Input::new(state)
+        ui::input(state, cx)
             .small()
             .text_align(TextAlign::Center)
             .aria_label(label),

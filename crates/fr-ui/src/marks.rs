@@ -153,7 +153,7 @@ impl Part {
     pub fn color(self, high: bool, cx: &App) -> Hsla {
         let theme = cx.theme();
         match self {
-            _ if high => theme.warning,
+            _ if high => ui::tones(cx).wait_dot,
             Part::Cpu => theme.blue,
             Part::Mem => theme.magenta,
             Part::Disk => theme.cyan,
@@ -278,7 +278,7 @@ pub fn rings(size: f32, width: f32, arcs: &[Option<Arc>], cx: &App) -> Div {
     el
 }
 
-/// 用了 `used`% 的颜色：到 75 琥珀，用完红，没到的用 `calm`。
+/// 用了 `used`% 的字的颜色：到 75 琥珀，用完红，没到的用 `calm`。
 pub fn used_color(used: u8, calm: Hsla, cx: &App) -> Hsla {
     match used {
         100.. => cx.theme().danger,
@@ -296,7 +296,12 @@ pub fn inner(color: Hsla) -> Hsla {
 pub fn quota_arcs(account: &fr_core::quota::Account, color: Hsla, cx: &App) -> [Option<Arc>; 2] {
     let one = |long: bool, calm: Hsla| {
         let used = fr_core::quota::span_used(account, long)?;
-        Some((used, used_color(used, calm, cx)))
+        // 圈比字亮一档
+        let color = match used {
+            fr_core::quota::HIGH..100 => ui::tones(cx).wait_dot,
+            _ => used_color(used, calm, cx),
+        };
+        Some((used, color))
     };
     [one(false, color), one(true, inner(color))]
 }

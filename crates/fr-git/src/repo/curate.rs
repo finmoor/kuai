@@ -22,7 +22,7 @@ use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::TextareaState;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::{Notification, NotificationType};
 use gpui_kit::component::{
@@ -936,7 +936,7 @@ impl RepoView {
         let theme = cx.theme();
         let look = Look::of(cx);
         let (muted, danger, warning, accent) =
-            (look.muted, look.danger, theme.warning, ui::tones(cx).fresh);
+            (look.muted, look.danger, theme.warning, theme.primary);
         let count = curate.rows.len();
         let content_width = f32::from(self.content_viewport().width);
         let stacked = lay::stacked(content_width);
@@ -961,8 +961,7 @@ impl RepoView {
                 };
                 let files = curate.counts.get(&id).copied();
                 // 选怎么处理。不加悬停提示：提示出现在按钮下面，会盖住弹出的菜单
-                let pick = Button::new(("curate-kind", ix))
-                    .secondary()
+                let pick = ui::field_button(Button::new(("curate-kind", ix)), cx)
                     .small()
                     .flex_none()
                     .w(px(124.))
@@ -1041,6 +1040,7 @@ impl RepoView {
                                     row.commit.subject().to_string(),
                                 )
                                 .text_size(ui::text_px(13.5))
+                                .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
                                 .when(dropped, |d| d.line_through().text_color(look.dim))
                                 .when(kind.melds(), |d| d.text_color(muted)),
                             )
@@ -1072,7 +1072,7 @@ impl RepoView {
                             // 在输入框里按下鼠标是要打字、选字：别让外面这一行当成点了这一行（会把
                             // 焦点抢回清单）或者拖起整行
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(Textarea::new(state).h(px(72.)))
+                            .child(ui::textarea(state, cx).h(px(72.)))
                     });
                 let select = id.clone();
                 v_flex()

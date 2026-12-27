@@ -78,6 +78,7 @@ pub fn tier_section(
     };
     let theme = cx.theme();
     let (fg, muted) = (theme.foreground, theme.muted_foreground);
+    let (primary, on_primary) = (theme.primary, theme.primary_foreground);
     let segs = choices.iter().map(|(tier, usable)| {
         let (id, pick) = (tier.id.clone(), on_pick.clone());
         let detail = match usable {
@@ -94,8 +95,8 @@ pub fn tier_section(
             .px(px(10.))
             .rounded(px(6.))
             .text_size(fonts::chat_px(12.5))
-            .text_color(if on { fg } else { muted })
-            .when(on, |el| el.bg(ui::tones(cx).lift))
+            .text_color(if on { on_primary } else { muted })
+            .when(on, |el| el.bg(primary))
             .when(!usable, |el| el.opacity(0.42))
             .child(label)
             .when(!detail.is_empty(), |el| {
@@ -139,7 +140,7 @@ pub fn tier_mark(tier: &str, cx: &App) -> Option<Icon> {
     })
 }
 
-/// 输入框底下点开弹层的按钮：字和图标由外面给，悬停、点开时有底色。
+/// 输入框底下点开弹层的按钮：字和图标由外面给，悬停有底色，点开着是主色的淡底和字。
 #[derive(IntoElement)]
 pub struct Trigger {
     id: ElementId,
@@ -204,6 +205,7 @@ impl RenderOnce for Trigger {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
+        let (active, act) = (theme.list_active, theme.link);
         h_flex()
             .id(self.id)
             .test_support()
@@ -223,10 +225,12 @@ impl RenderOnce for Trigger {
             .rounded(px(13.))
             .whitespace_nowrap()
             .text_size(fonts::chat_px(12.5))
-            .text_color(if self.muted && !self.open { muted } else { fg })
-            .when(self.open, |el| el.bg(hover))
-            .when(!self.off, |el| {
-                el.cursor_pointer().hover(|s| s.bg(hover).text_color(fg))
+            .text_color(if self.muted { muted } else { fg })
+            .when(!self.off, |el| el.cursor_pointer())
+            .map(|el| match (self.open, self.off) {
+                (true, _) => el.bg(active).text_color(act),
+                (false, true) => el,
+                (false, false) => el.hover(|s| s.bg(hover).text_color(fg)),
             })
             .child(self.content)
     }

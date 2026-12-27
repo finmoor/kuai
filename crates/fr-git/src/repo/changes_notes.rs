@@ -781,7 +781,12 @@ impl Selectable for NotesChip {
 
 impl RenderOnce for NotesChip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let primary = cx.theme().primary;
+        let theme = cx.theme();
+        let (press, act) = (theme.secondary_hover, theme.link);
+        let (ground, ink) = match self.open {
+            true => (theme.list_active, act),
+            false => (theme.secondary, theme.foreground),
+        };
         h_flex()
             .id("repo-notes-chip")
             .test_support()
@@ -790,11 +795,9 @@ impl RenderOnce for NotesChip {
             .px(px(10.))
             .gap(px(6.))
             .rounded(px(13.))
-            .border_1()
-            .border_color(primary)
-            .text_color(primary)
-            .bg(primary.opacity(if self.open { 0.2 } else { 0.12 }))
-            .hover(|s| s.bg(primary.opacity(0.2)))
+            .text_color(ink)
+            .bg(ground)
+            .when(!self.open, |chip| chip.hover(|s| s.bg(press)))
             .cursor_pointer()
             .whitespace_nowrap()
             .text_size(ui::text_px(13.))
@@ -818,8 +821,7 @@ fn notes_tray(
     let this = view.read(cx);
     let target = this.note_target(&sessions);
     let c = colors(cx);
-    let theme = cx.theme();
-    let (border, active) = (theme.border, theme.list_active);
+    let (border, active) = (cx.theme().border, ui::tones(cx).select_pop);
     // 文件在本地修改里是什么状态（行首的小方块）
     let kind = |path: &str| {
         let entries = this

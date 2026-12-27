@@ -109,7 +109,7 @@ impl SshPage {
             .py(px(8.))
             .rounded(px(10.))
             .border_1()
-            .border_color(ui::tones(cx).fresh)
+            .border_color(theme.primary)
             .bg(theme.popover)
             .shadow_md()
             .text_size(ui::text_px(13.))
@@ -118,7 +118,7 @@ impl SshPage {
                 Icon::new(IconName::Upload)
                     .size(px(15.))
                     .flex_none()
-                    .text_color(ui::tones(cx).fresh),
+                    .text_color(theme.muted_foreground),
             )
             .child(
                 div()

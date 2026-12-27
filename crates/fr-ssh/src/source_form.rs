@@ -15,7 +15,7 @@ use fr_ui::plugin_form::{self, Changed, Layout, PluginForm, Source};
 use fr_ui::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -231,13 +231,14 @@ impl Render for SourceDialog {
                     })
                     .ok();
                 },
+                cx,
             );
             v_flex()
                 .gap(px(10.))
                 .child(plugin_form::row(
                     tr("默认用户名"),
                     false,
-                    Input::new(&self.user),
+                    ui::input(&self.user, cx),
                     cx,
                 ))
                 .child(plugin_form::row(

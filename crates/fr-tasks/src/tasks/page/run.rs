@@ -17,6 +17,7 @@ use fr_term::term_board::TermId;
 use fr_term::terminal::FRAME;
 use fr_ui::lay::{self, Look as Tint};
 use fr_ui::machines::own_entry;
+use fr_ui::ui::Faces as _;
 use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ObservedElement, SelectableText, TextSelectionHandle};
@@ -481,6 +482,7 @@ impl TaskPage {
                 .when(!said.is_empty(), |words| {
                     words.child(
                         ui::clamped(("task-step-said", ix), said, 2)
+                            .font_weight(FontWeight::NORMAL)
                             .text_size(ui::text_px(12.))
                             .line_height(px(17.))
                             .text_color(match step.state.as_str() {
@@ -507,7 +509,7 @@ impl TaskPage {
                 .items_start()
                 .min_h(px(34.))
                 .rounded(px(10.))
-                .when(on, |row| row.bg(picked))
+                .when(on, |row| row.bg(picked).font_weight(FontWeight::MEDIUM))
                 .when(can, |row| {
                     row.cursor_pointer()
                         .when(!on, |row| row.hover(|s| s.bg(hover)))
@@ -660,7 +662,7 @@ impl TaskPage {
             Some((shown, Some(Ok(got)))) => (shown, got),
             Some((_, Some(Err(err)))) => return centered(danger, err.clone()),
             Some((shown, None)) if shown.again => {
-                return unplugged(muted, tf!("{host} 未连接。", host = host.to_string()));
+                return unplugged(muted, tf!("{host} 未连接。", host = host.to_string()), cx);
             }
             _ => return centered(muted, tr("正在读取…").to_string()),
         };
@@ -707,7 +709,7 @@ impl TaskPage {
                     .min_h_0()
                     .w_full()
                     .rounded(px(12.))
-                    .bg(ui::tones(cx).sheet)
+                    .sheet_face(cx)
                     .overflow_hidden()
                     .child(
                         div()
@@ -758,7 +760,7 @@ impl TaskPage {
         if run.enterable(state) || ended && self.raw_session(run, machine, cx).is_some() {
             let Some(peek) = &self.peek else {
                 return match !live || state == RunState::Unknown {
-                    true => unplugged(muted, tf!("{host} 未连接，终端状态未知。", host)),
+                    true => unplugged(muted, tf!("{host} 未连接，终端状态未知。", host), cx),
                     false => centered(muted, tr("正在连接终端…").to_string()),
                 };
             };
@@ -797,7 +799,7 @@ impl TaskPage {
             Some(Some(Ok(view))) => screen(view.clone()).into_any_element(),
             Some(Some(Err(err))) => centered(danger, err.clone()),
             Some(None) => centered(muted, tr("正在读取…").to_string()),
-            None => unplugged(muted, tf!("{host} 未连接。", host)),
+            None => unplugged(muted, tf!("{host} 未连接。", host), cx),
         }
     }
 
@@ -922,7 +924,7 @@ fn sign(id: impl Into<ElementId>, step: &RunStep, cx: &App) -> AnyElement {
             .mx(px(4.))
             .size(px(7.))
             .rounded_full()
-            .bg(tint.warning)
+            .bg(ui::tones(cx).wait_dot)
             .into_any_element(),
         _ => stroke(IconName::Circle, tint.dim),
     };
@@ -1025,11 +1027,12 @@ fn centered(color: Hsla, text: String) -> AnyElement {
 }
 
 /// 主机没连着。
-fn unplugged(color: Hsla, text: String) -> AnyElement {
-    centered_with(Some(IconName::Unplug), color, text)
+fn unplugged(color: Hsla, text: String, cx: &App) -> AnyElement {
+    let mark = ui::empty_mark(Icon::new(IconName::Unplug).size(px(28.)), cx);
+    centered_with(Some(mark), color, text)
 }
 
-fn centered_with(icon: Option<IconName>, color: Hsla, text: String) -> AnyElement {
+fn centered_with(mark: Option<Div>, color: Hsla, text: String) -> AnyElement {
     v_flex()
         .id("task-run-said")
         .test_support()
@@ -1043,7 +1046,7 @@ fn centered_with(icon: Option<IconName>, color: Hsla, text: String) -> AnyElemen
         .px(px(24.))
         .text_color(color)
         .text_size(ui::text_px(13.))
-        .children(icon.map(|icon| Icon::new(icon).size(px(28.))))
+        .children(mark)
         .child(
             div()
                 .max_w(px(560.))

@@ -10,6 +10,7 @@ use fr_core::i18n::tr;
 use fr_core::protocol::{CAP_TERM_WAKE, SleepReason, TermSlept};
 use fr_core::tf;
 use fr_ui::kinds::Lacks;
+use fr_ui::ui::Faces as _;
 use fr_ui::{runner, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -220,7 +221,7 @@ impl TerminalView {
                                 .max_h(px(160.))
                                 .overflow_y_scroll()
                                 .rounded(px(12.))
-                                .bg(ui::tones(cx).sheet)
+                                .sheet_face(cx)
                                 .font_family(fr_ui::fonts::mono())
                                 .text_size(ui::text_px(12.5))
                                 .text_color(fg)

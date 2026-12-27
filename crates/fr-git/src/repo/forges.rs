@@ -360,15 +360,18 @@ impl RepoView {
         let branch = (self.status.as_ref()).and_then(|s| s.branch.clone());
         let (chip, on) = self.mark_at("forge-head", mark, &branch.unwrap_or_default(), cx);
         let theme = cx.theme();
-        let (rest, hover) = (theme.list_hover, theme.list_active);
+        let (rest, hover) = (theme.list_hover, theme.secondary);
+        let (active, act) = (theme.list_active, theme.link);
         let chip = chip
             .h(px(26.))
             .ml(px(4.))
             .px(px(9.))
             .gap(px(6.))
             .rounded(px(13.))
-            .bg(if on { hover } else { rest })
-            .hover(|s| s.bg(hover))
+            .map(|chip| match on {
+                true => chip.bg(active).text_color(act),
+                false => chip.bg(rest).hover(|s| s.bg(hover)),
+            })
             .whitespace_nowrap()
             .text_size(ui::text_px(12.5));
         let chip = match &mark.request {
@@ -507,7 +510,7 @@ impl RepoView {
         let home = self.forge_spot().cloned();
         let called = home.as_ref().map_or("", |home| home.request.as_str());
         let theme = cx.theme();
-        let (muted, fg, sel) = (theme.muted_foreground, theme.foreground, theme.list_active);
+        let (muted, fg, quiet) = (theme.muted_foreground, theme.foreground, theme.secondary);
         let mono = fr_ui::fonts::mono();
         let title = match (&request, &here) {
             (Some(request), _) => request.title.clone(),
@@ -555,7 +558,7 @@ impl RepoView {
                         .text_size(ui::text_px(12.)),
                 )
                 .child(match request.kind {
-                    RequestKind::Draft => tag(&request.state, 18., 11.5, sel, muted),
+                    RequestKind::Draft => tag(&request.state, 18., 11.5, quiet, muted),
                     RequestKind::Open => review(&request.review, &request.review_tone, cx),
                     _ => review(&request.state, "", cx),
                 })
@@ -988,13 +991,16 @@ fn moved(was: Bounds<Pixels>, now: Bounds<Pixels>) -> bool {
 
 /// 只有图标的小牌（左栏、提交行）。
 fn small(chip: Stateful<Div>, on: bool, cx: &App) -> Stateful<Div> {
-    let active = cx.theme().list_active;
+    let theme = cx.theme();
+    let (active, act, hover) = (theme.list_active, theme.link, theme.secondary);
     chip.h(px(20.))
         .px(px(3.))
         .gap(px(4.))
         .rounded(px(5.))
-        .when(on, |chip| chip.bg(active))
-        .hover(|s| s.bg(active))
+        .map(|chip| match on {
+            true => chip.bg(active).text_color(act),
+            false => chip.hover(|s| s.bg(hover)),
+        })
 }
 
 /// 名字后面的小标签（「草稿」「当前分支」）。

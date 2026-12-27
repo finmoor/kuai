@@ -7,8 +7,8 @@
 use fr_core::i18n::tr;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex};
+use gpui_kit::component::button::Button;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -19,19 +19,24 @@ pub(super) const FILE_LEAD: f32 = 12.;
 
 pub(super) use fr_core::file_tree::{Row, matches, rows, split_name};
 
-/// 改动的种类：行尾一个字母，不上色；有冲突的写「冲突」。
+/// 改动的种类：行尾一个字母，新增的绿，删除的红，别的带一点主色；有冲突的写「冲突」。
 pub(super) fn kind_mark(letter: impl Into<SharedString>, conflict: bool, cx: &App) -> Div {
-    let theme = cx.theme();
+    let (letter, tones): (SharedString, _) = (letter.into(), ui::tones(cx));
+    let color = match letter.as_ref() {
+        "A" | "U" => tones.add_fg,
+        "D" => tones.del_fg,
+        _ => tones.icon_mark,
+    };
     let cell = div()
         .flex_none()
         .min_w(px(12.))
         .text_right()
         .text_size(ui::text_px(12.));
     match conflict {
-        true => cell.text_color(theme.warning).child(tr("冲突")),
+        true => cell.text_color(cx.theme().warning).child(tr("冲突")),
         false => (cell.font_family(fr_ui::fonts::mono()))
-            .text_color(theme.muted_foreground)
-            .child(letter.into()),
+            .text_color(color)
+            .child(letter),
     }
 }
 
@@ -98,7 +103,7 @@ pub(super) fn dir_cells(
             IconName::Folder
         })
         .flex_none()
-        .text_color(cx.theme().muted_foreground)
+        .text_color(ui::tones(cx).icon_file)
         .into_any_element(),
         ui::clipped_with_tip(id, label.to_string(), path.to_string())
             .flex_1()
@@ -114,30 +119,27 @@ pub(super) fn dir_cells(
 }
 
 /// 清单标题行右边的两个按钮：树形、平铺。`pick` 收到的是「要不要树形」。
-pub(super) fn mode_toggle(
+pub(super) fn mode_toggle<F: Fn(bool, &mut Window, &mut App) + Clone + 'static>(
     id: &'static str,
     tree: bool,
-    pick: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
-) -> impl IntoElement {
+    cx: &App,
+    pick: F,
+) -> impl IntoElement + use<F> {
     let (to_tree, to_flat) = (pick.clone(), pick);
     h_flex()
         .flex_none()
         .gap(px(2.))
         .child(
-            Button::new((id, 0usize))
+            ui::toggle_button(Button::new((id, 0usize)), tree, cx)
                 .xsmall()
-                .ghost()
                 .icon(ui::icon(IconName::ListTree))
-                .selected(tree)
                 .tooltip(tr("按目录显示"))
                 .on_click(move |_, window, cx| to_tree(true, window, cx)),
         )
         .child(
-            Button::new((id, 1usize))
+            ui::toggle_button(Button::new((id, 1usize)), !tree, cx)
                 .xsmall()
-                .ghost()
                 .icon(ui::icon(IconName::List))
-                .selected(!tree)
                 .tooltip(tr("平铺显示"))
                 .on_click(move |_, window, cx| to_flat(false, window, cx)),
         )

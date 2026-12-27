@@ -11,12 +11,13 @@ use fr_core::store::Op;
 use fr_core::tf;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::app_state::AppState;
+use crate::ui;
 
 /// 没填时输入框里的淡字
 const EXAMPLE: &str = "http://127.0.0.1:7890";
@@ -254,11 +255,10 @@ impl Render for ProxyField {
                 h_flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(div().w(px(260.)).child(Input::new(&self.input).small()))
+                    .child(div().w(px(260.)).child(ui::input(&self.input, cx).small()))
                     .child(save)
                     .children(
-                        status
-                            .map(|status| div().text_size(crate::ui::text_px(12.5)).child(status)),
+                        status.map(|status| div().text_size(ui::text_px(12.5)).child(status)),
                     ),
             )
             // 没设代理时这一项没有意义

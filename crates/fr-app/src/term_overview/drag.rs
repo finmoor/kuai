@@ -257,7 +257,7 @@ impl TermOverview {
             .aim
             .as_ref()
             .filter(|aim| aim.moves && aim.spot == spot && aim.target == *slot)?;
-        let line = div().absolute().bg(ui::tones(cx).fresh).rounded_full();
+        let line = div().absolute().bg(cx.theme().primary).rounded_full();
         let line = line.left(px(10.)).right(px(10.)).h(px(2.));
         Some(match aim.after {
             true => line.bottom(px(-1.)),

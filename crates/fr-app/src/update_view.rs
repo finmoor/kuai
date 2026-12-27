@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::text::human_size;
+use fr_ui::ui::Faces as _;
 use fr_ui::{marks, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,7 +29,7 @@ pub fn title_pill(updater: &Entity<Updater>, window: &Window, cx: &App) -> Optio
         return None;
     }
     let theme = cx.theme();
-    let (fg, plain, danger) = (theme.foreground, ui::tones(cx).card, theme.danger);
+    let (fg, plain, danger) = (theme.foreground, theme.list_hover, theme.danger);
     let (ready, ready_fg) = (theme.button_primary, theme.button_primary_foreground);
     let icon = |name: IconName| ui::icon(name).into_any_element();
     let (mark, text, bg, color) = match &this.stage {
@@ -111,9 +112,9 @@ fn popover_body(
 ) -> AnyElement {
     let this = updater.read(cx);
     let theme = cx.theme();
-    let (muted, primary, danger, success) = (
+    let (muted, accent, danger, success) = (
         theme.muted_foreground,
-        theme.primary,
+        theme.link,
         theme.danger,
         theme.foreground,
     );
@@ -125,7 +126,7 @@ fn popover_body(
         Stage::Available(release) => body
             .child(header(
                 IconName::CircleArrowUp,
-                primary,
+                accent,
                 format!("Kuai {}", release.version),
                 Some(release_meta(release)),
                 cx,
@@ -164,7 +165,7 @@ fn popover_body(
             let got = got.load(Ordering::Relaxed);
             body.child(header(
                 IconName::Download,
-                primary,
+                accent,
                 tf!("正在下载 {version}", version = release.version),
                 Some("github.com".into()),
                 cx,
@@ -299,7 +300,7 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
                     div()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent_text(cx))
+                        .text_color(theme.link)
                         .child(text),
                 )
                 .child(download_button(updater))
@@ -357,7 +358,7 @@ pub fn about_version(updater: &Entity<Updater>, cx: &App) -> AnyElement {
             .px(px(16.))
             .py(px(12.))
             .rounded(px(14.))
-            .bg(theme.list_hover)
+            .card_face(cx)
             .child(
                 h_flex()
                     .gap_3()
@@ -592,13 +593,13 @@ fn problem_hint(problem: &Problem, muted: Hsla) -> Option<Div> {
 
 /// 进度条。
 fn bar(fraction: f32, width: Pixels, cx: &App) -> Div {
-    let primary = cx.theme().primary;
+    let (primary, track) = (cx.theme().primary, cx.theme().secondary);
     div()
         .flex_none()
         .w(width)
         .h(px(5.))
         .rounded(px(3.))
-        .bg(primary.opacity(0.2))
+        .bg(track)
         .child(
             div()
                 .h_full()
@@ -606,18 +607,6 @@ fn bar(fraction: f32, width: Pixels, cx: &App) -> Div {
                 .w(width * fraction)
                 .bg(primary),
         )
-}
-
-/// 写字用的主题色：比按钮的主题色深（浅色主题）或亮（深色主题）一档，在淡底上才看得清。
-fn accent_text(cx: &App) -> Hsla {
-    let theme = cx.theme();
-    let primary = theme.primary;
-    let l = if theme.is_dark() {
-        (primary.l + 0.12).min(0.85)
-    } else {
-        (primary.l - 0.08).max(0.25)
-    };
-    Hsla { l, ..primary }
 }
 
 fn fraction(got: u64, total: u64) -> f32 {

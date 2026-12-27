@@ -77,7 +77,9 @@ pub(in crate::repo) fn line(id: impl Into<ElementId>, on: bool, look: Look) -> S
         .rounded(px(10.))
         .text_size(ui::text_px(13.5))
         .cursor_pointer()
-        .when(on, |row| row.bg(look.selected))
+        .when(on, |row| {
+            row.bg(look.selected).font_weight(FontWeight::MEDIUM)
+        })
         .when(!on, |row| row.hover(|s| s.bg(look.hover)))
 }
 
@@ -643,6 +645,7 @@ impl RepoView {
             Vec::new()
         };
         let now = chrono::Utc::now().timestamp();
+        let tones = ui::tones(cx);
         let rows: Vec<AnyElement> = range
             .clone()
             .filter_map(|ix| {
@@ -695,13 +698,22 @@ impl RepoView {
                 let budget =
                     badge_budget - forged.map_or(0., crate::repo::forges::commit_mark_width);
                 let forged = forged.and_then(|_| self.commit_mark(&commit.id, cx));
+                // 牌子的底是它那条分支的颜色，不透明：选中的行上也干净
+                let lane = match trunk.is_on(ix) {
+                    true => tones.stick_dark,
+                    false => graph_paint::lane_color(data.graph.rows[ix].color, &tones.lanes),
+                };
+                let own = Look {
+                    chip: tones.card.blend(lane.opacity(0.15)),
+                    ..look
+                };
                 let badges = ref_badges(
                     &commit.refs,
                     &is_remote,
                     &hidden,
                     budget,
                     ix,
-                    look,
+                    own,
                     &mut |label, badge| self.wire_badge(label, badge, cx),
                 );
                 let time = commit.time;
@@ -1362,6 +1374,7 @@ impl RepoView {
                     .child(file_tree::mode_toggle(
                         "details-list-mode",
                         tree,
+                        cx,
                         move |tree, _, cx| {
                             app.update(cx, |app, cx| {
                                 app.update_settings(cx, |s| s.file_tree = tree)

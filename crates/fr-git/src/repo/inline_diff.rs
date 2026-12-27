@@ -166,6 +166,15 @@ pub(super) fn merge(
     out
 }
 
+/// 底色是 `background` 的几段，字换成 `color`。
+pub(super) fn ink(styles: &mut [(Range<usize>, HighlightStyle)], background: Hsla, color: Hsla) {
+    for (_, style) in styles {
+        if style.background_color == Some(background) {
+            style.color = Some(color);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

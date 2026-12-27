@@ -1428,8 +1428,7 @@ impl RepoView {
             Side::Base => "compare-base",
             Side::Other => "compare-other",
         };
-        Button::new(id)
-            .secondary()
+        ui::field_button(Button::new(id), cx)
             .small()
             .rounded(px(8.))
             .flex_shrink(1.)
@@ -1567,6 +1566,7 @@ impl RepoView {
             .child(file_tree::mode_toggle(
                 "compare-list-mode",
                 tree,
+                cx,
                 move |tree, _, cx| {
                     app.update(cx, |app, cx| {
                         app.update_settings(cx, |s| s.file_tree = tree)

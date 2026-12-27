@@ -12,7 +12,7 @@ use fr_ui::app_state::AppState;
 use fr_ui::presets::{self, Start};
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex};
 use gpui_kit::prelude::*;
@@ -162,9 +162,8 @@ impl ProgramsPage {
         div()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                Button::new(id)
+                ui::field_button(Button::new(id), cx)
                     .small()
-                    .secondary()
                     .label(choice.label().to_string())
                     .dropdown_caret(true)
                     .disabled(busy)

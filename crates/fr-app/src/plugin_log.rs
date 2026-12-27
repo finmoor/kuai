@@ -11,7 +11,7 @@ use fr_core::protocol::ApiError;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::text::human_size;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -305,7 +305,7 @@ impl Render for PluginLog {
                     .flex_1()
                     .min_h_0()
                     .rounded(px(8.))
-                    .bg(cx.theme().list_hover)
+                    .card_face(cx)
                     .overflow_hidden()
                     .py(px(6.))
                     .font_family(fr_ui::fonts::mono())

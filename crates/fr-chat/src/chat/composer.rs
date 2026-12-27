@@ -14,6 +14,7 @@ use fr_core::agent::{AskKind, Body, Choice, ChoiceKind, Model, Set};
 use fr_core::agent_view::{PickShape, dismisses, pick_label, pick_shape};
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
+use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -137,11 +138,11 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted, warning, primary, on_primary) = (
-            theme.border,
+        let (muted, warning, primary, primary_hover, on_primary) = (
             theme.muted_foreground,
             theme.warning,
             theme.primary,
+            theme.primary_hover,
             theme.primary_foreground,
         );
         let tones = ui::tones(cx);
@@ -196,7 +197,7 @@ impl ChatView {
                 .pt(px(15.))
                 .pb(px(13.))
                 .rounded(px(16.))
-                .bg(tones.card)
+                .wait_face(cx)
                 .child(body)
                 .when(!left.is_empty() || !right.is_empty(), |card| {
                     card.child(
@@ -239,9 +240,7 @@ impl ChatView {
                 .justify_center()
                 .bg(if on { primary } else { tones.send })
                 .text_color(if on { on_primary } else { tones.dim })
-                .when(on, |el| {
-                    el.cursor_pointer().hover(|s| s.bg(primary.opacity(0.88)))
-                })
+                .when(on, |el| el.cursor_pointer().hover(|s| s.bg(primary_hover)))
         };
         let send = match stop {
             true => round("chat-stop", true)
@@ -335,9 +334,12 @@ impl ChatView {
                             .flex_none()
                             .w_full()
                             .rounded(px(18.))
-                            .border_1()
-                            .border_color(if focused { tones.line_strong } else { border })
-                            .bg(tones.card)
+                            // 边画在里面
+                            .p(px(1.))
+                            .map(|el| match focused {
+                                true => el.field_face_on(cx),
+                                false => el.field_face(cx),
+                            })
                             .children(menu)
                             .child(
                                 v_flex()
@@ -414,7 +416,7 @@ impl ChatView {
                 let theme = cx.theme();
                 let (muted, warning, primary, track) = (
                     theme.muted_foreground,
-                    theme.warning,
+                    ui::tones(cx).wait_dot,
                     theme.primary,
                     theme.border,
                 );
@@ -500,11 +502,10 @@ impl ChatView {
         let percent = (context.used as f64 * 100. / context.max as f64)
             .round()
             .min(100.) as u8;
-        let theme = cx.theme();
         // 平时是这一家的颜色
         let logo = self.state.info.agent.spec().logo.unwrap_or_default();
         let color = match percent >= USAGE_WARN {
-            true => theme.warning,
+            true => ui::tones(cx).wait_dot,
             false => presets::color(logo, None, cx),
         };
         let compact = self
@@ -687,8 +688,8 @@ impl ChatView {
     /// 确认、计划、提问的卡片里按钮上面的部分。
     fn render_ask(&mut self, ask: &fr_core::agent::Ask, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (warning, muted, list_hover) =
-            (theme.warning, theme.muted_foreground, theme.list_hover);
+        let (muted, list_hover) = (theme.muted_foreground, theme.list_hover);
+        let waiting = ui::tones(cx).wait_dot;
         // 卡片里的字（标题、说明、计划、题目）里的路径也能点，同回复
         let key = |part: &str| format!("ask-{}-{part}", ask.id);
         // 标题；程序在等的前面一个琥珀色的点
@@ -707,7 +708,7 @@ impl ChatView {
                             .mt(px(7.))
                             .size(px(8.))
                             .rounded_full()
-                            .bg(warning),
+                            .bg(waiting),
                     )
                 })
                 .child(div().flex_1().min_w_0().child(text))
@@ -1083,7 +1084,7 @@ impl ChatView {
     ) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover) = (theme.muted_foreground, theme.foreground, theme.list_hover);
-        let lift = ui::tones(cx).lift;
+        let (primary, on_primary) = (theme.primary, theme.primary_foreground);
         let answering = self.answering.as_deref() == Some(ask_id);
         let options: Vec<Choice> =
             (choices.iter().filter(|one| !dismisses(one)).cloned()).collect();
@@ -1108,8 +1109,8 @@ impl ChatView {
                         .justify_center()
                         .rounded(px(6.))
                         .text_size(fonts::chat_px(12.5))
-                        .text_color(if on { fg } else { muted })
-                        .when(on, |el| el.bg(lift))
+                        .text_color(if on { on_primary } else { muted })
+                        .when(on, |el| el.bg(primary))
                         .when(!answering, |el| {
                             el.cursor_pointer()
                                 .when(!on, |el| el.hover(|s| s.bg(hover).text_color(fg)))

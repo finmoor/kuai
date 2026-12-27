@@ -20,6 +20,7 @@ use fr_core::diff_find::{MAX_HITS, occurrences};
 use fr_core::i18n::tr;
 use fr_core::preview::{Format, Preview, Refusal};
 use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
+use fr_ui::ui;
 use fr_webview::WebView;
 use gpui_kit::base::actions::{
     SelectDown, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
@@ -27,7 +28,7 @@ use gpui_kit::base::actions::{
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState, SelectAll};
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::text::{RangeHighlight, RenderedText, TextView, TextViewState};
-use gpui_kit::component::{ActiveTheme as _, FocusableExt as _, Sizable as _, Size, v_flex};
+use gpui_kit::component::{FocusableExt as _, Sizable as _, Size, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -391,7 +392,7 @@ impl Shown {
 
     /// 标出匹配的地方；`reveal`：停着的那一处滚到看得见。
     fn mark(&mut self, reveal: bool, cx: &mut Context<Self>) {
-        let warning = cx.theme().warning;
+        let (weak, strong) = (ui::found(false, cx), ui::found(true, cx));
         let pos = self.find.pos;
         match (&self.view, &self.find.hits) {
             (View::Sheets { table, .. }, Hits::Cells(cells)) => {
@@ -411,9 +412,8 @@ impl Shown {
                         return state.clear_range_highlights(cx);
                     }
                     let marks = ranges.iter().map(|range| {
-                        let strong = current.as_ref() == Some(range);
-                        let strength = if strong { 0.45 } else { 0.2 };
-                        RangeHighlight::new(range.clone(), warning.opacity(strength))
+                        let now = current.as_ref() == Some(range);
+                        RangeHighlight::new(range.clone(), if now { strong } else { weak })
                     });
                     if let Err(err) = state.set_range_highlights(marks, cx) {
                         log::warn!("预览里标不出匹配的字：{err:?}");

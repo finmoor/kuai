@@ -30,7 +30,7 @@ use gpui_kit::*;
 use crate::app_state::{AppState, ConnStatus, Fault};
 use crate::machines::{LOCAL, split_relay};
 use crate::settings::{Auth, Server};
-use crate::ui;
+use crate::ui::{self, Faces as _};
 
 // ---------- 最近的错误 ----------
 
@@ -1352,7 +1352,7 @@ fn steps_box(steps: &[Step], cx: &App) -> Div {
     v_flex()
         .rounded(px(12.))
         .py(px(4.))
-        .bg(theme.list_hover)
+        .card_face(cx)
         .children(steps.iter().map(|step| {
             let icon: AnyElement = match step.state {
                 State::Wait => crate::marks::sticks(14.).into_any_element(),
@@ -1429,14 +1429,13 @@ fn steps_box(steps: &[Step], cx: &App) -> Div {
 
 /// 要复制的内容：等宽字，太长的滚动。
 fn report_box(text: String, cx: &App) -> AnyElement {
-    let theme = cx.theme();
     div()
         .id("diagnose-report")
         .max_h(px(440.))
         .overflow_y_scroll()
         .p_2()
         .rounded(px(10.))
-        .bg(theme.list_hover)
+        .sheet_face(cx)
         .text_xs()
         .font_family(crate::fonts::mono())
         .whitespace_normal()

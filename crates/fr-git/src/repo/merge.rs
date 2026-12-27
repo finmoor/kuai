@@ -25,7 +25,7 @@ use std::rc::Rc;
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_core::write::{self, Write, WriteAsk};
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::DiffFile;
@@ -36,8 +36,7 @@ use gpui_kit::component::input::{
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -620,7 +619,7 @@ impl RepoView {
             return;
         };
         let theme = cx.theme();
-        let (warning, primary) = (theme.warning, theme.primary);
+        let (warning, primary) = (ui::tones(cx).wait_dot, theme.primary);
         let mut marks = Vec::new();
         for ix in 0..view.blocks.len() {
             let range = view.regions[ix].clone();
@@ -631,8 +630,8 @@ impl RepoView {
             // 文字的宽度走，右边参差不齐，看着粗糙
             let focused = ix == view.focus;
             let color = match (view.unresolved(ix, cx), focused) {
-                (true, true) => Some(warning.opacity(0.24)),
-                (true, false) => Some(warning.opacity(0.13)),
+                (true, true) => Some(warning.opacity(0.28)),
+                (true, false) => Some(warning.opacity(0.16)),
                 (false, true) => Some(primary.opacity(0.12)),
                 (false, false) => None,
             };
@@ -981,8 +980,10 @@ impl RepoView {
                 .px(px(10.))
                 .rounded(px(13.))
                 .text_size(ui::text_px(12.5))
-                .text_color(if on { look.fg } else { look.muted })
-                .bg(if on { look.selected } else { look.hover })
+                .map(|chip| match on {
+                    true => chip.picked_face(cx).text_color(look.act),
+                    false => chip.field_face(cx).text_color(look.muted),
+                })
                 .child(tr("共同祖先"))
                 .tooltip(move |window, cx| ui::tip(base_tip.clone(), window, cx))
                 .map(|chip| match has_base {
@@ -1250,14 +1251,15 @@ impl RepoView {
                                     )
                                     .child(div().flex_1())
                                     .child(
-                                        Button::new(("merge-take-ours", block))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(tr("采纳当前"))
-                                            .selected(
-                                                choice == Some(Choice::Current) && !unresolved,
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        ui::option_button(
+                                            Button::new(("merge-take-ours", block)),
+                                            choice == Some(Choice::Current) && !unresolved,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .label(tr("采纳当前"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.merge_choose(
                                                     block,
@@ -1265,7 +1267,8 @@ impl RepoView {
                                                     window,
                                                     cx,
                                                 )
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .into_any_element(),
                                 Side::Base => base
@@ -1283,14 +1286,15 @@ impl RepoView {
                                     )
                                     .child(div().flex_1())
                                     .child(
-                                        Button::new(("merge-take-theirs", block))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(tr("采纳传入"))
-                                            .selected(
-                                                choice == Some(Choice::Incoming) && !unresolved,
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        ui::option_button(
+                                            Button::new(("merge-take-theirs", block)),
+                                            choice == Some(Choice::Incoming) && !unresolved,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .label(tr("采纳传入"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.merge_choose(
                                                     block,
@@ -1298,16 +1302,20 @@ impl RepoView {
                                                     window,
                                                     cx,
                                                 )
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        Button::new(("merge-take-both", block))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(tr("采纳两者"))
-                                            .tooltip(tr("先当前、后传入"))
-                                            .selected(choice == Some(Choice::Both) && !unresolved)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        ui::option_button(
+                                            Button::new(("merge-take-both", block)),
+                                            choice == Some(Choice::Both) && !unresolved,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .label(tr("采纳两者"))
+                                        .tooltip(tr("先当前、后传入"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.merge_choose(
                                                     block,
@@ -1315,7 +1323,8 @@ impl RepoView {
                                                     window,
                                                     cx,
                                                 )
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .when(resettable, |row| {
                                         row.child(
@@ -1363,15 +1372,16 @@ impl RepoView {
                                             .child(state.0.clone()),
                                     )
                                     .child(
-                                        Button::new(("merge-take-ours", block))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(tr("当前"))
-                                            .tooltip(tr("采纳当前"))
-                                            .selected(
-                                                choice == Some(Choice::Current) && !unresolved,
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        ui::option_button(
+                                            Button::new(("merge-take-ours", block)),
+                                            choice == Some(Choice::Current) && !unresolved,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .label(tr("当前"))
+                                        .tooltip(tr("采纳当前"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.merge_choose(
                                                     block,
@@ -1379,18 +1389,20 @@ impl RepoView {
                                                     window,
                                                     cx,
                                                 )
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        Button::new(("merge-take-theirs", block))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(tr("传入"))
-                                            .tooltip(tr("采纳传入"))
-                                            .selected(
-                                                choice == Some(Choice::Incoming) && !unresolved,
-                                            )
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        ui::option_button(
+                                            Button::new(("merge-take-theirs", block)),
+                                            choice == Some(Choice::Incoming) && !unresolved,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .label(tr("传入"))
+                                        .tooltip(tr("采纳传入"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.merge_choose(
                                                     block,
@@ -1398,16 +1410,20 @@ impl RepoView {
                                                     window,
                                                     cx,
                                                 )
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .child(
-                                        Button::new(("merge-take-both", block))
-                                            .secondary()
-                                            .xsmall()
-                                            .label(tr("两者"))
-                                            .tooltip(tr("采纳两者：先当前、后传入"))
-                                            .selected(choice == Some(Choice::Both) && !unresolved)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                        ui::option_button(
+                                            Button::new(("merge-take-both", block)),
+                                            choice == Some(Choice::Both) && !unresolved,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .label(tr("两者"))
+                                        .tooltip(tr("采纳两者：先当前、后传入"))
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
                                                 this.merge_choose(
                                                     block,
@@ -1415,7 +1431,8 @@ impl RepoView {
                                                     window,
                                                     cx,
                                                 )
-                                            })),
+                                            }),
+                                        ),
                                     )
                                     .when(resettable, |row| {
                                         row.child(

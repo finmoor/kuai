@@ -118,7 +118,7 @@ fn hero(icon: Icon, title: String, text: String, buttons: Vec<Button>, cx: &App)
         .gap(px(12.))
         .p(px(20.))
         .text_color(muted)
-        .child(icon.size(px(28.)).text_color(muted))
+        .child(ui::empty_mark(icon.size(px(28.)), cx))
         .child(
             div()
                 .text_center()

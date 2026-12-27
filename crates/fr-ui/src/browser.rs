@@ -23,7 +23,7 @@ use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
@@ -631,7 +631,7 @@ impl Render for RemoteBrowser {
                                     cx.notify();
                                 }
                             }))
-                            .child(Input::new(input).small()),
+                            .child(ui::input(input, cx).small()),
                     )
                     .into_any_element(),
             );
@@ -775,7 +775,7 @@ impl Render for RemoteBrowser {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.input)))
+                    .child(div().flex_1().child(ui::input(&self.input, cx)))
                     .child(
                         Button::new("go")
                             .secondary()

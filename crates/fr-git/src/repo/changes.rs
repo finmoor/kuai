@@ -374,7 +374,7 @@ fn colors(cx: &App) -> Colors {
         hover: t.list_hover,
         added: tones.add,
         removed: tones.del,
-        picked: tones.fresh.opacity(0.28),
+        picked: t.primary.opacity(0.26),
         added_mark: tones.add_mark,
         removed_mark: tones.del_mark,
         warning: t.warning,
@@ -2301,11 +2301,7 @@ impl RepoView {
             .gap(px(12.))
             .text_size(ui::text_px(13.5))
             .text_color(muted)
-            .child(
-                Icon::new(IconName::Check)
-                    .size(px(26.))
-                    .text_color(ui::tones(cx).dim),
-            )
+            .child(ui::empty_mark(Icon::new(IconName::Check).size(px(26.)), cx))
             // 新仓库也落在这里（还没有提交）
             .child(match unborn {
                 true => tr("暂无提交"),
@@ -2991,7 +2987,7 @@ impl RepoView {
                         .gap_2()
                         .child(
                             div().flex_1().min_w_0().child(
-                                Textarea::new(&self.changes.message)
+                                ui::textarea(&self.changes.message, cx)
                                     .aria_label(tr("提交说明"))
                                     .readonly(writing)
                                     .h(px(32.)),
@@ -3036,7 +3032,6 @@ impl RepoView {
                     cx.notify();
                 }))
         });
-        let card = ui::tones(cx).card;
         // 正在修改上次提交：框里最上面一行写着，点 × 取消
         let amending = amend.then(|| {
             h_flex()
@@ -3163,10 +3158,11 @@ impl RepoView {
             .children(detached_note)
             .child(
                 v_flex()
+                    .relative()
                     .rounded(px(14.))
-                    .border_1()
-                    .border_color(c.border)
-                    .bg(card)
+                    // 边画在里面，见最后的 `FieldLine`
+                    .p(px(1.))
+                    .bg(ui::tones(cx).card)
                     .children(
                         amending.map(|row| div().pt(px(6.)).pl(px(14.)).pr(px(8.)).child(row)),
                     )
@@ -3199,7 +3195,11 @@ impl RepoView {
                             .child(div().flex_1())
                             .children(length)
                             .child(commit_button),
-                    ),
+                    )
+                    .child(ui::FieldLine::new(
+                        self.changes.message.focus_handle(cx),
+                        14.,
+                    )),
             )
             .children(status_line)
             .children(pushed_note)
@@ -3573,8 +3573,7 @@ impl RepoView {
         let editable = diff.editable();
         let area = diff.area;
         // 搜索到的字的底色，现在停着的那一处深一些
-        let warning = cx.theme().warning;
-        let (found_bg, current_bg) = (warning.opacity(0.35), warning.opacity(0.8));
+        let (found_bg, current_bg) = (ui::found(false, cx), ui::tones(cx).wait_dot);
         let search = self.diff_search.at(Where::Changes);
         let size = fr_ui::zoom::code_size(cx);
         let row_height = diff_row_height(size);
@@ -3587,7 +3586,7 @@ impl RepoView {
             let slid = -f32::from(state.base_handle.offset().x);
             (slid.max(0.), (seen > 0.).then_some(seen))
         };
-        let tones = ui::tones(cx);
+        let (tones, press) = (ui::tones(cx), cx.theme().secondary_hover);
         let first = range.start;
         range
             .filter_map(|shown| {
@@ -3717,6 +3716,7 @@ impl RepoView {
                         }
                         if let Some(current) = current {
                             styles = super::inline_diff::merge(&styles, &[current], current_bg);
+                            super::inline_diff::ink(&mut styles, current_bg, fr_ui::ui::FOUND_INK);
                         }
                         let bg = if diff.selected[ix] {
                             Some(c.picked)
@@ -3757,7 +3757,7 @@ impl RepoView {
                                         .items_center()
                                         .justify_center()
                                         .rounded(px(5.))
-                                        .bg(tones.lift)
+                                        .bg(press)
                                         .text_color(c.muted)
                                         .cursor_pointer()
                                         .invisible()
@@ -3894,7 +3894,7 @@ fn file_row(id: impl Into<ElementId>, depth: usize, tint: Tint, c: Colors) -> St
         .map(|row| match tint {
             Tint::Plain => row.hover(|s| s.bg(c.hover)),
             Tint::Picked => row.bg(c.selected.opacity(0.55)),
-            Tint::Current => row.bg(c.selected),
+            Tint::Current => row.bg(c.selected).font_weight(FontWeight::MEDIUM),
         })
 }
 

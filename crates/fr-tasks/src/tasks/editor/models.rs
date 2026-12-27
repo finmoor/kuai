@@ -8,7 +8,6 @@ use fr_core::tf;
 use fr_ui::ui::{self, SEARCH_FROM};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -320,7 +319,7 @@ impl TaskEditor {
                     .relative()
                     .when(self.custom, |d| d.opacity(0.5))
                     .child(
-                        Input::new(&self.model)
+                        ui::input(&self.model, cx)
                             .small()
                             .disabled(program.is_none() || self.custom)
                             .when(listed, |input| {
@@ -579,7 +578,7 @@ impl TaskEditor {
                 col.child(
                     div()
                         .p(px(6.))
-                        .child(Input::new(&this.model_query).small().cleanable(true)),
+                        .child(ui::input(&this.model_query, cx).small().cleanable(true)),
                 )
             })
             .child(

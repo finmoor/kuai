@@ -46,7 +46,7 @@ pub fn apply_theme(settings: &Settings, window: &mut Window, cx: &mut App) {
     highlight.editor_foreground = color(palette.fg);
     highlight.editor_line_number = color(&palette.subtle());
     highlight.editor_active_line_number = color(palette.muted);
-    highlight.editor_active_line = color(&palette.shades().hover);
+    highlight.editor_active_line = color(&palette.active_line());
     highlight.editor_gutter_background = color(palette.bg);
     config.highlight = Some(highlight);
     let config = Rc::new(config);
@@ -61,6 +61,8 @@ pub fn apply_theme(settings: &Settings, window: &mut Window, cx: &mut App) {
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
         theme.mode = mode;
+        // 焦点只把边换成主色，外面不再加一圈
+        theme.focus_ring = false;
         // 通知放右下角：默认的右上角会盖住工具栏和「继续 / 中止」的横幅
         theme.notification.placement = Anchor::BottomRight;
         // 窗口缩到最小宽度（900）时，通知的左边不能压到提交按钮（右边缘在 570 处）
