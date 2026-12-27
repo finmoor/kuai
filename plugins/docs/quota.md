@@ -102,7 +102,7 @@ serve({
 ```json
 {"jsonrpc": "2.0", "id": 3, "method": "quota", "params": {
   "ctx": {
-    "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi",
+    "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi",
     "argv": [], "command": "PI_CODING_AGENT_DIR=~/.pi-work pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"},
     "user": {"root": false}
   }

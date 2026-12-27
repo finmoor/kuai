@@ -46,7 +46,7 @@ Git 部分的界面和操作方式接近 Fork。
      结束 AI 程序以释放内存，在对话中发送消息或在终端中点击「继续」时接着原来的对话；
      休眠的终端可往回翻；休眠、归档的 AI 会话同样可在对话和终端之间切换，全屏的 AI 程序（如全屏的 Claude Code）只存下最后一屏，先显示对话；
      会话上右键可「休眠」（马上释放内存）或设「不自动休眠」。
-     「AI 程序」列出主机上 Claude Code、Codex、OpenCode、Antigravity CLI 的版本、新版和登录状态，
+     「AI 程序」列出主机上 Claude Code、Codex、OpenCode、Antigravity CLI、pi 的版本、新版和登录状态，
      「安装」「更新」「登录…」在新终端中运行各程序的官方命令；「提供方」一列是做这家程序的插件，
      点开可分别选择会话、画面和操作、额度、路径和网址各由哪个插件提供。
      「插件」分「已安装」和「插件库」。插件库列出各插件源中的插件，可按种类、名称查找，查看介绍和更新记录，
@@ -165,7 +165,7 @@ Git 部分的界面和操作方式接近 Fork。
      按仓库的工作树设置拷文件、运行准备命令）或已有的工作树。新工作树的会话结束时按设置处理，有未提交改动的不删，
      删除时分支保留；归档「继续」时按分支重新建回。
      选择「不选仓库」时，Kuai 在该主机的 ~/.kuai/sessions/ 下新建以日期和时间命名的临时目录。
-     Claude Code、Codex、Antigravity CLI 如需信任临时目录，由 Kuai 代为信任。
+     Claude Code、Codex、Antigravity CLI、pi 如需信任临时目录，由 Kuai 代为信任。
    - 从「会话」切到「Git」或「文件」会打开当前会话所在的仓库，再点「会话」回到刚才查看的会话。
      在「Git」「文件」页中，打开顶栏右侧的详情面板可查看该仓库的会话或新建会话。
      Ctrl+` 查看当前仓库的会话，已在「会话」页时回到之前的页面；Ctrl+Shift+` 在当前仓库新建会话。
@@ -174,8 +174,8 @@ Git 部分的界面和操作方式接近 Fork。
      右上角「⋯」与右键菜单相同，作用于当前会话。
      结束或重启时，如终端中仍有程序在运行（包括画面暂无变化的后台任务），会先确认并列出程序名。
      退出时如有 AI 助手正在运行，确认框中会列出；退出后不再提醒，需要提醒时请最小化窗口。
-   - 新建时选择预设（内置 Claude Code、Codex、OpenCode、Antigravity CLI、Qwen Code、CodeBuddy Code、Kimi Code CLI、
-     GitHub Copilot CLI）可直接运行程序：
+   - 新建时选择预设（内置 Claude Code、Codex、OpenCode、Antigravity CLI、pi；CodeBuddy、Qwen Code、
+     Kimi Code CLI、GitHub Copilot CLI 在插件库中安装）可直接运行程序：
      先打开 shell，等提示符出现再输入命令；程序退出后终端留在 shell 中。「在新终端继续上次对话」
      新开一个终端，运行各工具接着上次对话的命令；「运行命令…」可临时输入一条命令（可同时存为预设）。
      内置的 Codex 使用不占满整个屏幕的界面（codex --no-alt-screen），输出保留在可回看的记录中。

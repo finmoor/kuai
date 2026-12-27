@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
-use std::sync::{LazyLock, RwLock};
+use std::sync::RwLock;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -34,8 +34,10 @@ pub struct Spec {
     pub short: &'static str,
     /// 进程名、命令名（小写，不带 `.exe`；Linux 上的 `comm` 最长 15 个字符）
     pub bins: &'static [&'static str],
-    /// 标志：`assets/logos/<名字>.svg`；None 的画通用的 AI 图标
+    /// 标志：`assets/logos/<名字>.svg`，插件带来的照 [`logo_svg`]；None 的画通用的 AI 图标
     pub logo: Option<&'static str>,
+    /// 插件带来的标志的 SVG；表里的是空的
+    pub svg: &'static str,
     /// 标志的颜色；None 是文字的颜色（黑白的标志）
     pub hue: Option<u32>,
     /// 静默几分钟算待查看，设置里单列一项；None 归「其他 AI 程序」（[`OTHER_WAIT`]）
@@ -71,16 +73,14 @@ pub struct Spec {
 pub const OTHER_WAIT: u32 = 2;
 
 /// 各家干活时屏幕底部的字（[`Term::busy`]）：屏幕上分不出是哪家时都认。
-pub fn busy_hints() -> &'static [&'static str] {
-    static HINTS: LazyLock<Vec<&'static str>> = LazyLock::new(|| {
-        let mut hints: Vec<_> = (SPECS.iter())
-            .flat_map(|spec| spec.term.busy.iter().copied())
-            .collect();
-        hints.sort_unstable();
-        hints.dedup();
-        hints
-    });
-    &HINTS
+pub fn busy_hints() -> Vec<&'static str> {
+    let extra = registry().extra.clone();
+    let mut hints: Vec<_> = (SPECS.iter().chain(extra))
+        .flat_map(|spec| spec.term.busy.iter().copied())
+        .collect();
+    hints.sort_unstable();
+    hints.dedup();
+    hints
 }
 
 /// 终端答不了程序问的「认不认」时，要设的环境变量（[`Term::tell`]）。
@@ -90,7 +90,11 @@ pub fn tells() -> impl Iterator<Item = (&'static str, &'static str)> {
 
 /// 这一行是 AI 程序的回答、调用的工具：以某家的 [`Term::reply`] 开头。
 pub fn is_reply(text: &str) -> bool {
-    (text.chars().next()).is_some_and(|c| SPECS.iter().any(|spec| spec.term.reply == Some(c)))
+    let Some(first) = text.chars().next() else {
+        return false;
+    };
+    let opens = |spec: &Spec| spec.term.reply == Some(first);
+    SPECS.iter().any(opens) || registry().extra.iter().any(|spec| opens(spec))
 }
 
 /// 安装、更新、登录。
@@ -148,6 +152,8 @@ pub enum Status {
     OpenCode,
     /// `agy usage --json` 成不成
     Agy,
+    /// `pi --list-models` 列不列得出
+    Pi,
 }
 
 /// 内置预设。
@@ -179,6 +185,9 @@ pub struct Term {
     pub title_range: Option<(char, char)>,
     /// 标题前面表示是哪个程序的（OpenCode 的「OC | 会话名」）
     pub title_tag: Option<&'static str>,
+    /// 标题里会话名前面写着的程序名，和后面接着目录名的分隔（没写目录名的是空的）：`Antigravity CLI · 会话名`，
+    /// `π - 会话名 - 目录名`。后一种没起名的只有目录名
+    pub title_frame: Option<(&'static str, &'static str)>,
     /// 命令参数的写法（定时任务、新建会话选模型）
     pub args: Option<Args>,
     /// 用代理时要连自己起的服务（OpenCode 的 `--standalone`）
@@ -324,8 +333,6 @@ pub enum Models {
     Agy,
     /// 问做这家的插件（`caps`）
     Plugin,
-    /// `~/.qwen/settings.json` 里配的（`modelProviders`）
-    QwenSettings,
 }
 
 impl Models {
@@ -377,6 +384,8 @@ pub enum Trust {
     Codex,
     /// `~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces`
     Agy,
+    /// `~/.pi/agent/trust.json`：`{"<路径>": true}`
+    Pi,
 }
 
 /// 读技能的目录。
@@ -401,6 +410,8 @@ impl Program {
     pub const OPENCODE: Program = Program(&SPECS[2]);
     /// Antigravity CLI
     pub const AGY: Program = Program(&SPECS[3]);
+    /// pi
+    pub const PI: Program = Program(&SPECS[4]);
     /// 表里没有的程序（更新的 kuaid 报来的、不认得的编号读成它）
     pub const OTHER: Program = Program(&SPECS[SPECS.len() - 1]);
 
@@ -443,8 +454,14 @@ impl Program {
         self.quota.is_some() || quotas.get(host).is_some_and(|ids| ids.contains(self.id))
     }
 
+    /// 在程序表里，不是插件带来的。
+    pub fn in_table(id: &str) -> bool {
+        SPECS.iter().any(|spec| spec.id == id)
+    }
+
     /// 编号是 `id` 的：带来它的插件停用、卸掉了也认得，会话、归档里还写着它的名字。
     pub fn by_id(id: &str) -> Option<Program> {
+        let id = moved(id);
         let named = |spec: &&'static Spec| spec.id == id;
         (SPECS.iter().find(named))
             .or_else(|| registry().extra.iter().copied().find(named))
@@ -576,6 +593,21 @@ impl Serialize for Program {
     }
 }
 
+/// 换过地方的编号：插件带来的进了程序表，表里的改由插件带来。存着的照新的认。
+const MOVED: [(&str, &str); 5] = [
+    ("pi-agent/pi", "pi"),
+    ("codebuddy", "codebuddy-agent/codebuddy"),
+    ("qwen", "qwen-agent/qwen"),
+    ("kimi", "kimi-agent/kimi"),
+    ("copilot", "copilot-agent/copilot"),
+];
+
+/// 编号 `id` 现在叫什么。
+pub fn moved(id: &str) -> &str {
+    let found = MOVED.iter().find(|(old, _)| *old == id);
+    found.map_or(id, |(_, now)| now)
+}
+
 // ---------- 主机上另有的 ----------
 
 /// 插件带来的一家程序（程序表里没有的）。
@@ -587,6 +619,12 @@ pub struct Defined {
     /// 进程名、命令名
     #[serde(default)]
     pub bins: Vec<String>,
+    /// 标志的 SVG，单色
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    /// 标志的颜色（`#6950ef`）；没写的用文字的颜色
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
     /// 静默几分钟算待查看
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<u32>,
@@ -602,6 +640,12 @@ pub struct Defined {
     /// 配置目录；没写的只有一套配置，预设里不能填「配置目录」
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigDef>,
+    /// 见 [`Term::busy`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub busy: Vec<String>,
+    /// 见 [`Term::reply`]：一个字
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reply: String,
     /// 见 [`Term::newline`]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub newline: String,
@@ -691,6 +735,9 @@ pub struct ArgsDef {
     pub auto: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub skip_all: String,
+    /// 决定确认方式的别的参数，见 [`Args::confirm_more`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop: Vec<String>,
 }
 
 impl ArgsDef {
@@ -700,7 +747,11 @@ impl ArgsDef {
             return Err(tr("args 的 model 应为指定模型的参数，如 --model").to_string());
         }
         plain("args", &[&self.model, &self.effort, &self.prompt])?;
-        plain("args", &self.confirm())
+        plain("args", &self.confirm())?;
+        plain(
+            "args",
+            &self.drop.iter().map(|one| &**one).collect::<Vec<_>>(),
+        )
     }
 
     /// 四种「需要确认时」的参数，照 [`crate::task::Confirm::CHOICES`] 的次序。
@@ -721,9 +772,12 @@ pub struct SetupDef {
     /// npm 上的包：查最新的版本；没写 `install`、`update` 的照它装、更新
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub npm: String,
-    /// 安装的命令（各系统一样）
+    /// 安装的命令
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub install: String,
+    /// Windows 上的；不写和 `install` 一样
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub install_windows: String,
     /// 更新的命令
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub update: String,
@@ -733,25 +787,33 @@ pub struct SetupDef {
 }
 
 impl SetupDef {
-    /// 安装、更新的命令（没写的照 npm 的包名）、npm 的包名、登录的命令；没有的是 None。
-    fn commands(&self) -> [Option<String>; 4] {
-        let given = |text: &str| Some(text.trim().to_string()).filter(|text| !text.is_empty());
+    /// 写进程序表的样子：没写安装、更新的命令的照 npm 的包名。
+    fn kept(&self) -> Setup {
+        let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
+        let given = |text: &str| Some(text.trim()).filter(|text| !text.is_empty()).map(keep);
         let npm = given(&self.npm);
-        let by_npm = |tail: &str| {
-            npm.as_ref()
-                .map(|npm| format!("npm install -g {npm}{tail}"))
-        };
-        [
-            given(&self.install).or_else(|| by_npm("")),
-            given(&self.update).or_else(|| by_npm("@latest")),
+        let by_npm = |tail: &str| npm.map(|npm| keep(&format!("npm install -g {npm}{tail}")));
+        let unix = given(&self.install).or_else(|| by_npm(""));
+        let windows = given(&self.install_windows).or(unix);
+        Setup {
+            install: unix
+                .or(windows)
+                .zip(windows)
+                .map(|(unix, windows)| Install {
+                    unix,
+                    windows,
+                    node: unix.starts_with("npm "),
+                }),
             npm,
-            given(&self.login),
-        ]
+            update: given(&self.update).or_else(|| by_npm("@latest")),
+            login: given(&self.login),
+            ..NO_SETUP
+        }
     }
 }
 
 /// 插件带来的程序怎么按会话号继续（清单 `[program]` 的 `resume`，同程序表的 [`Resume`]）。`flag`、
-/// `subcommand` 写一个。
+/// `subcommand` 写一个；都不写、只写 `last` 的，只能接着上一次的，不能指定会话。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumeDef {
     /// 命令后面加 `<flag> <会话号>`
@@ -766,16 +828,21 @@ pub struct ResumeDef {
     /// 带一个值的（`--session <会话号>`）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drop_valued: Vec<String>,
+    /// 值可以不写的（`--resume [会话号]`）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_optional: Vec<String>,
     /// 继续上一次对话的参数（内置预设的「继续上次」）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last: String,
 }
 
 impl ResumeDef {
-    /// 写得对不对：`flag`、`subcommand` 有且只有一个，都是平常的参数。
+    /// 写得对不对：`flag`、`subcommand` 至多一个，都没有的要有 `last`，都是平常的参数。
     pub fn check(&self) -> Result<(), String> {
-        if self.flag.trim().is_empty() == self.subcommand.trim().is_empty() {
-            return Err(tr("resume 的 flag、subcommand 必须且只能写一个").to_string());
+        let written = |text: &str| !text.trim().is_empty();
+        let ways = [&self.flag, &self.subcommand].map(|text| written(text));
+        if ways == [true; 2] || (ways == [false; 2] && !written(&self.last)) {
+            return Err(tr("resume 的 flag、subcommand 只能写一个，都不写时须有 last").to_string());
         }
         plain("resume", &[&self.flag, &self.subcommand, &self.last])
     }
@@ -831,6 +898,8 @@ pub struct Hosted {
 }
 
 struct Registry {
+    /// 建过的各条，和照哪份定义建的
+    made: Vec<(Defined, &'static Spec)>,
     /// 直接连着的那台的标识，见 [`hosted_here`]
     here: Option<String>,
     /// 各台主机上一次报的，一样的不再算
@@ -870,6 +939,7 @@ impl Registry {
 
 const fn empty_registry() -> RwLock<Registry> {
     RwLock::new(Registry {
+        made: Vec::new(),
         here: None,
         told: BTreeMap::new(),
         turn: 0,
@@ -954,117 +1024,19 @@ fn note(registry: &mut Registry, host: &str, hosted: &Hosted) {
             .map(|bin| bin.trim().to_ascii_lowercase())
             .filter(|bin| bin_ok(bin) && taken.insert(bin.clone()))
             .collect();
-        let at = registry.extra.iter().position(|spec| spec.id == def.id);
-        let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
-        let args = def.args.as_ref().filter(|args| args.check().is_ok());
-        let config = def.config.as_ref().filter(|one| one.check().is_ok());
-        let newline = Some(def.newline.trim()).filter(|key| crate::keys::bytes(key, false).is_ok());
-        let [install, update, npm, login] = def.setup.clone().unwrap_or_default().commands();
-        let same = |old: &Spec| {
-            let had = |text: Option<&str>| text.map(str::to_string);
-            old.id == def.id
-                && old.name == def.name
-                && old.wait == def.wait
-                && old.bins == bins
-                && resume_def(old) == resume.cloned()
-                && args_def(old) == args.map(ArgsDef::trimmed)
-                && config_def(old) == config.cloned()
-                && old.term.newline == newline
-                && old.term.attach == def.attach
-                && had(old.setup.install.as_ref().map(|install| install.unix)) == install
-                && had(old.setup.update) == update
-                && had(old.setup.npm) == npm
-                && had(old.setup.login) == login
-        };
         // 没变的、别的主机报过一样的：用原来那份
-        let kept = (registry.defined.values().flatten().chain(&registry.extra))
-            .copied()
-            .find(|old| same(old));
-        if let Some(kept) = kept {
-            defined.push(kept);
-            match at {
-                Some(at) => registry.extra[at] = kept,
-                None => registry.extra.push(kept),
-            }
-            continue;
-        }
-        let keep = |text: &str| -> &'static str { Box::leak(text.to_string().into_boxed_str()) };
-        let keep_all = |list: &[String]| -> &'static [&'static str] {
-            Box::leak(list.iter().map(|one| keep(one)).collect())
+        let def = Defined {
+            bins,
+            ..def.clone()
         };
-        let bins: Vec<&'static str> = bins.iter().map(|bin| keep(bin)).collect();
-        let command = bins.first().copied();
-        let mut spec = Spec {
-            wait: def.wait,
-            // 内置预设：命令就是它的命令名
-            preset: command.map(|command| Builtin {
-                command,
-                resume: resume.map_or("", |resume| keep(resume.last.trim())),
-            }),
-            config_env: config.map(|config| keep(&config.env)),
-            config_dir: config.map(|config| keep(&config.dir)),
-            config_files: config.map_or(&[], |config| keep_all(&config.files)),
-            config_also: config.map_or(&[], |config| keep_all(&config.also)),
-            ..only(
-                keep(&def.id),
-                keep(&def.name),
-                Box::leak(bins.into_boxed_slice()),
-            )
-        };
-        spec.term.resume = resume.map(|resume| Resume {
-            place: match resume.flag.trim() {
-                "" => Place::Subcommand(keep(resume.subcommand.trim())),
-                flag => Place::Flag(keep(flag)),
-            },
-            flags: keep_all(&resume.drop),
-            valued: keep_all(&resume.drop_valued),
-            optional: &[],
-            subcommands: match resume.subcommand.trim() {
-                "" => &[],
-                sub => keep_all(&[sub.to_string()]),
-            },
+        let made = (registry.made.iter()).find_map(|(one, spec)| (*one == def).then_some(*spec));
+        let spec = made.unwrap_or_else(|| {
+            let spec = spec_of(&def);
+            registry.made.push((def.clone(), spec));
+            spec
         });
-        spec.term.args = args.map(|args| Args {
-            confirm: args
-                .confirm()
-                .map(|text| (!text.is_empty()).then(|| keep(text))),
-            confirm_notes: [None; 4],
-            confirm_more: &[],
-            confirm_modes: CONFIRM_MODES,
-            no_root_skip: false,
-            model: ModelArg::Flags {
-                model: keep(args.model.trim()),
-                effort: EffortArg::Flag(keep(args.effort.trim())),
-            },
-            effort_in_name: false,
-            prompt: match args.prompt.trim() {
-                "" => PromptArg::Dashes,
-                flag => match flag.strip_suffix('=') {
-                    Some(flag) => PromptArg::Equals(keep(flag)),
-                    None => PromptArg::Flag(keep(flag)),
-                },
-            },
-            many: &[],
-            typed: "",
-            models: Models::Plugin,
-            common: &[],
-        });
-        spec.term.newline = newline.map(keep);
-        spec.term.attach = def.attach;
-        spec.setup = Setup {
-            install: install.as_deref().map(|command| Install {
-                unix: keep(command),
-                windows: keep(command),
-                node: command.starts_with("npm "),
-            }),
-            npm: npm.as_deref().map(keep),
-            update: update.as_deref().map(keep),
-            login: login.as_deref().map(keep),
-            ..NO_SETUP
-        };
-        let spec: &'static Spec = Box::leak(Box::new(spec));
         defined.push(spec);
-        match at {
+        match registry.extra.iter().position(|spec| spec.id == def.id) {
             Some(at) => registry.extra[at] = spec,
             None => registry.extra.push(spec),
         }
@@ -1130,80 +1102,101 @@ pub(crate) fn forges(host: &str) -> BTreeMap<String, String> {
     registry().forges.get(host).cloned().unwrap_or_default()
 }
 
-/// 运行时记下的一条是照哪份 [`ResumeDef`] 建的（比有没有变用）。
-fn resume_def(spec: &Spec) -> Option<ResumeDef> {
-    let resume = spec.term.resume.as_ref()?;
-    let list = |list: &[&str]| list.iter().map(|one| one.to_string()).collect();
-    let (flag, subcommand) = match resume.place {
-        Place::Flag(flag) => (flag.to_string(), String::new()),
-        Place::Subcommand(sub) => (String::new(), sub.to_string()),
+/// 照插件带来的定义建一条。写得不对的那几样当没写：是别的主机报来的。
+fn spec_of(def: &Defined) -> &'static Spec {
+    let keep = |text: &str| -> &'static str { Box::leak(text.trim().to_string().into_boxed_str()) };
+    let keep_all = |list: &[String]| -> &'static [&'static str] {
+        Box::leak(list.iter().map(|one| keep(one)).collect())
     };
-    Some(ResumeDef {
-        flag,
-        subcommand,
-        drop: list(resume.flags),
-        drop_valued: list(resume.valued),
-        last: spec
-            .preset
-            .as_ref()
-            .map_or("", |preset| preset.resume)
-            .to_string(),
-    })
-}
-
-impl ArgsDef {
-    /// 各项去掉两头的空白（比有没有变用）。
-    fn trimmed(&self) -> ArgsDef {
-        let [read_only, accept_edits, auto, skip_all] = self.confirm().map(str::to_string);
-        ArgsDef {
-            model: self.model.trim().to_string(),
-            effort: self.effort.trim().to_string(),
-            prompt: self.prompt.trim().to_string(),
-            read_only,
-            accept_edits,
-            auto,
-            skip_all,
-        }
-    }
-}
-
-/// 运行时记下的一条是照哪份 [`ConfigDef`] 建的（比有没有变用）。
-fn config_def(spec: &Spec) -> Option<ConfigDef> {
-    Some(ConfigDef {
-        env: spec.config_env?.to_string(),
-        dir: spec.config_dir?.to_string(),
-        files: (spec.config_files.iter())
-            .map(|one| one.to_string())
-            .collect(),
-        also: spec.config_also.iter().map(|one| one.to_string()).collect(),
-    })
-}
-
-/// 运行时记下的一条是照哪份 [`ArgsDef`] 建的（比有没有变用）。
-fn args_def(spec: &Spec) -> Option<ArgsDef> {
-    let args = spec.term.args.as_ref()?;
-    let ModelArg::Flags {
-        model,
-        effort: EffortArg::Flag(effort),
-    } = args.model
-    else {
-        return None;
+    let given = |text: &str| (!text.trim().is_empty()).then(|| keep(text));
+    let resume = def.resume.as_ref().filter(|resume| resume.check().is_ok());
+    let args = def.args.as_ref().filter(|args| args.check().is_ok());
+    let config = def.config.as_ref().filter(|one| one.check().is_ok());
+    let newline = Some(def.newline.trim()).filter(|key| crate::keys::bytes(key, false).is_ok());
+    let bins = keep_all(&def.bins);
+    let mut spec = Spec {
+        wait: def.wait,
+        svg: keep(&def.icon),
+        hue: hue_of(&def.color),
+        // 内置预设：命令就是它的命令名
+        preset: bins.first().map(|command| Builtin {
+            command,
+            resume: match resume.map_or("", |resume| resume.last.trim()) {
+                "" => "",
+                last => keep(&format!("{command} {last}")),
+            },
+        }),
+        config_env: config.map(|config| keep(&config.env)),
+        config_dir: config.map(|config| keep(&config.dir)),
+        config_files: config.map_or(&[], |config| keep_all(&config.files)),
+        config_also: config.map_or(&[], |config| keep_all(&config.also)),
+        ..only(keep(&def.id), keep(&def.name), bins)
     };
-    let [read_only, accept_edits, auto, skip_all] =
-        args.confirm.map(|text| text.unwrap_or("").to_string());
-    Some(ArgsDef {
-        model: model.to_string(),
-        effort: effort.to_string(),
-        prompt: match args.prompt {
-            PromptArg::Dashes => String::new(),
-            PromptArg::Equals(flag) => format!("{flag}="),
-            PromptArg::Flag(flag) => flag.to_string(),
-        },
-        read_only,
-        accept_edits,
-        auto,
-        skip_all,
-    })
+    // 标志照编号取（[`logo_svg`]）
+    spec.logo = (!spec.svg.is_empty()).then_some(spec.id);
+    spec.setup = def.setup.clone().unwrap_or_default().kept();
+    spec.term = Term {
+        resume: resume.and_then(|resume| {
+            let place = match (resume.flag.trim(), resume.subcommand.trim()) {
+                ("", "") => return None,
+                ("", sub) => Place::Subcommand(keep(sub)),
+                (flag, _) => Place::Flag(keep(flag)),
+            };
+            Some(Resume {
+                place,
+                flags: keep_all(&resume.drop),
+                valued: keep_all(&resume.drop_valued),
+                optional: keep_all(&resume.drop_optional),
+                subcommands: match place {
+                    Place::Subcommand(sub) => Box::leak(Box::new([sub])),
+                    Place::Flag(_) => &[],
+                },
+            })
+        }),
+        args: args.map(|args| Args {
+            confirm: args.confirm().map(given),
+            confirm_notes: [None; 4],
+            confirm_more: keep_all(&args.drop),
+            confirm_modes: CONFIRM_MODES,
+            no_root_skip: false,
+            model: ModelArg::Flags {
+                model: keep(&args.model),
+                effort: EffortArg::Flag(keep(&args.effort)),
+            },
+            effort_in_name: false,
+            prompt: match args.prompt.trim() {
+                "" => PromptArg::Dashes,
+                flag => match flag.strip_suffix('=') {
+                    Some(flag) => PromptArg::Equals(keep(flag)),
+                    None => PromptArg::Flag(keep(flag)),
+                },
+            },
+            many: &[],
+            typed: "",
+            models: Models::Plugin,
+            common: &[],
+        }),
+        busy: keep_all(&def.busy),
+        reply: def.reply.trim().chars().next(),
+        newline: newline.map(keep),
+        attach: def.attach,
+        ..NO_TERM
+    };
+    Box::leak(Box::new(spec))
+}
+
+/// `#6950ef` → 0x6950EF；不是这样写的是 None。
+pub fn hue_of(color: &str) -> Option<u32> {
+    let hex = color.trim().strip_prefix('#')?;
+    let whole = hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    whole.then(|| u32::from_str_radix(hex, 16).ok()).flatten()
+}
+
+/// 插件带来的程序的标志 `logo`（[`Spec::logo`]）的 SVG；程序表里的、没有主机报过的是 None。
+pub fn logo_svg(logo: &str) -> Option<&'static str> {
+    let registry = registry();
+    let spec = (registry.extra.iter()).find(|spec| spec.logo == Some(logo))?;
+    Some(spec.svg)
 }
 
 /// 不认得的编号（更新的 kuaid 表里加的）读成 [`Program::OTHER`]。
@@ -1222,6 +1215,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
         bins,
         logo: None,
         hue: None,
+        svg: "",
         wait: None,
         setup: Setup {
             install: None,
@@ -1244,6 +1238,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             title_marks: &[],
             title_range: None,
             title_tag: None,
+            title_frame: None,
             args: None,
             server: None,
             service: &[],
@@ -1286,6 +1281,7 @@ const NO_TERM: Term = Term {
     title_marks: &[],
     title_range: None,
     title_tag: None,
+    title_frame: None,
     args: None,
     server: None,
     service: &[],
@@ -1300,27 +1296,8 @@ const HIDDEN: &str = "\u{200b}";
 /// Claude Code 的输入框去掉看不见的字，这样的话回车也不交；开头是空格的不当命令。
 const SPACE: &str = " ";
 
-/// 有内置预设的程序（对话由另装的插件做，或只在终端里用）。
-const fn cli(
-    id: &'static str,
-    name: &'static str,
-    logo: Option<&'static str>,
-    hue: Option<u32>,
-    resume: &'static str,
-) -> Spec {
-    Spec {
-        logo,
-        hue,
-        preset: Some(Builtin {
-            command: id,
-            resume,
-        }),
-        ..only(id, name, &[])
-    }
-}
-
-/// 程序表。前四条是 [`Program`] 的常量，最后一条是 [`Program::OTHER`]；内置预设按这个先后。
-static SPECS: [Spec; 17] = [
+/// 程序表。前五条是 [`Program`] 的常量，最后一条是 [`Program::OTHER`]；内置预设按这个先后。
+static SPECS: [Spec; 14] = [
     Spec {
         id: "claude",
         name: "Claude Code",
@@ -1328,6 +1305,7 @@ static SPECS: [Spec; 17] = [
         bins: &["claude"],
         logo: Some("claude-code"),
         hue: Some(0xD97757),
+        svg: "",
         wait: Some(3),
         setup: Setup {
             // 官方安装脚本：不要 Node.js，普通用户就能装（新开的 VPS 上常没有 npm，系统源的 Node.js
@@ -1367,6 +1345,7 @@ static SPECS: [Spec; 17] = [
             title_marks: &['\u{25D0}', '\u{25D1}', '\u{2733}'],
             title_range: None,
             title_tag: None,
+            title_frame: None,
             args: Some(Args {
                 confirm: [
                     Some("--permission-mode plan"),
@@ -1436,6 +1415,7 @@ static SPECS: [Spec; 17] = [
         bins: &["codex"],
         logo: Some("openai"),
         hue: None,
+        svg: "",
         wait: Some(3),
         setup: Setup {
             install: Some(Install {
@@ -1475,6 +1455,7 @@ static SPECS: [Spec; 17] = [
             // 0.172：干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写
             title_range: Some(('\u{2800}', '\u{28FF}')),
             title_tag: None,
+            title_frame: None,
             args: Some(Args {
                 confirm: [
                     Some("-s read-only"),
@@ -1550,6 +1531,7 @@ static SPECS: [Spec; 17] = [
         bins: &["opencode"],
         logo: Some("opencode"),
         hue: None,
+        svg: "",
         wait: Some(2),
         setup: Setup {
             // OpenCode 2 在 `@opencode/cli` 上（`opencode-ai` 还停在 1.x）
@@ -1588,6 +1570,7 @@ static SPECS: [Spec; 17] = [
             title_range: None,
             // 2.3.2
             title_tag: Some("OC | "),
+            title_frame: None,
             args: Some(Args {
                 confirm: [None, None, Some("--auto"), None],
                 confirm_notes: [None; 4],
@@ -1660,6 +1643,7 @@ static SPECS: [Spec; 17] = [
         bins: &["agy"],
         logo: Some("antigravity"),
         hue: Some(0x3186FF),
+        svg: "",
         wait: None,
         setup: Setup {
             // 不在 npm 上，照它官网的说明装
@@ -1702,6 +1686,7 @@ static SPECS: [Spec; 17] = [
             title_marks: &[],
             title_range: None,
             title_tag: None,
+            title_frame: Some(("Antigravity CLI · ", "")),
             args: Some(Args {
                 confirm: [
                     Some("--mode plan"),
@@ -1745,103 +1730,54 @@ static SPECS: [Spec; 17] = [
         worktrees: None,
     },
     Spec {
-        bins: &["qwen"],
+        id: "pi",
+        name: "pi",
+        short: "pi",
+        bins: &["pi"],
+        logo: Some("pi"),
+        hue: Some(0x4D9ABF),
+        svg: "",
+        wait: None,
         setup: Setup {
             install: Some(Install {
-                unix: "npm install -g @qwen-code/qwen-code",
-                windows: "npm install -g @qwen-code/qwen-code",
+                unix: "npm install -g @earendil-works/pi-coding-agent",
+                windows: "npm install -g @earendil-works/pi-coding-agent",
                 node: true,
             }),
-            npm: Some("@qwen-code/qwen-code"),
-            update: Some("qwen update"),
-            ..NO_SETUP
+            npm: Some("@earendil-works/pi-coding-agent"),
+            update: Some("pi update self"),
+            // `pi auth login` 要写明哪一家；进去以后 `/login` 列出能登录的让人选
+            login: Some("pi"),
+            status: Some(Status::Pi),
+            no_log: None,
+            bare: None,
+            user_bin: None,
         },
+        preset: Some(Builtin {
+            command: "pi",
+            resume: "pi -c",
+        }),
         term: Term {
+            // 在这个目录里找这个会话，没有就新建：说第一句话之前它不写记录
             resume: Some(Resume {
-                place: Place::Flag("--resume"),
-                flags: &["-c", "--continue", "--fork-session"],
-                valued: &["--session-id"],
-                optional: &["-r", "--resume"],
+                place: Place::Flag("--session-id"),
+                flags: &["-c", "--continue", "-r", "--resume", "--no-session"],
+                valued: &["--session", "--session-id", "--fork"],
+                optional: &[],
                 subcommands: &[],
             }),
-            // 干活时转圈那一行写着 `(esc to cancel, 3s)`
-            busy: &["esc to cancel"],
-            reply: Some('✦'),
+            // 1.12.0
+            title_frame: Some(("π - ", " - ")),
             args: Some(Args {
-                confirm: [
-                    Some("--approval-mode plan"),
-                    Some("--approval-mode auto-edit"),
-                    Some("--approval-mode auto"),
-                    Some("--approval-mode yolo"),
-                ],
+                // 没有权限模式：做什么都不问
+                confirm: [None; 4],
                 confirm_notes: [None; 4],
-                confirm_more: &["-y", "--yolo"],
-                confirm_modes: CONFIRM_MODES,
-                no_root_skip: false,
-                // 没有指定思考深度的参数
-                model: ModelArg::Flags {
-                    model: "--model",
-                    effort: EffortArg::Flag(""),
-                },
-                effort_in_name: false,
-                // 交互运行第一条消息、之后留在会话里
-                prompt: PromptArg::Flag("-i"),
-                many: &[],
-                typed: "",
-                models: Models::QwenSettings,
-                common: &[],
-            }),
-            ..NO_TERM
-        },
-        config_dir: Some(".qwen"),
-        config_files: &["settings.json", "oauth_creds.json"],
-        config_also: &[],
-        ..cli(
-            "qwen",
-            "Qwen Code",
-            Some("qwen"),
-            Some(0x6950EF),
-            "qwen --continue",
-        )
-    },
-    Spec {
-        bins: &["codebuddy", "cbc"],
-        setup: Setup {
-            install: Some(Install {
-                unix: "npm install -g @tencent-ai/codebuddy-code",
-                windows: "npm install -g @tencent-ai/codebuddy-code",
-                node: true,
-            }),
-            npm: Some("@tencent-ai/codebuddy-code"),
-            update: Some("codebuddy update"),
-            ..NO_SETUP
-        },
-        term: Term {
-            resume: Some(Resume {
-                place: Place::Flag("--resume"),
-                flags: &["-c", "--continue"],
-                valued: &["--session-id"],
-                optional: &["-r", "--resume"],
-                subcommands: &[],
-            }),
-            reply: Some('●'),
-            // 2.191.3：干活时盲文点阵转圈，闲着是 ✳
-            title_marks: &['\u{2733}'],
-            title_range: Some(('\u{2800}', '\u{28FF}')),
-            args: Some(Args {
-                confirm: [
-                    Some("--permission-mode plan"),
-                    Some("--permission-mode acceptEdits"),
-                    Some("--permission-mode auto"),
-                    Some("--dangerously-skip-permissions"),
-                ],
-                confirm_notes: [None; 4],
-                confirm_more: &["-y"],
-                confirm_modes: CONFIRM_MODES,
+                confirm_more: &[],
+                confirm_modes: [None; 4],
                 no_root_skip: false,
                 model: ModelArg::Flags {
                     model: "--model",
-                    effort: EffortArg::Flag("--effort"),
+                    effort: EffortArg::Flag("--thinking"),
                 },
                 effort_in_name: false,
                 prompt: PromptArg::Dashes,
@@ -1852,47 +1788,16 @@ static SPECS: [Spec; 17] = [
             }),
             ..NO_TERM
         },
-        config_env: Some("CODEBUDDY_CONFIG_DIR"),
-        config_dir: Some(".codebuddy"),
-        config_files: &["settings.json", "user-state.json"],
-        config_also: &[],
-        ..cli("codebuddy", "CodeBuddy", None, None, "codebuddy --continue")
-    },
-    Spec {
-        bins: &["kimi"],
-        setup: Setup {
-            install: Some(Install {
-                unix: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
-                windows: r#"powershell -NoProfile -Command "irm https://code.kimi.com/kimi-code/install.ps1 | iex""#,
-                node: false,
-            }),
-            ..NO_SETUP
-        },
-        ..cli(
-            "kimi",
-            "Kimi Code CLI",
-            Some("kimi"),
-            None,
-            "kimi --continue",
-        )
-    },
-    Spec {
-        bins: &["copilot"],
-        setup: Setup {
-            install: Some(Install {
-                unix: "curl -fsSL https://gh.io/copilot-install | bash",
-                windows: "winget install GitHub.Copilot",
-                node: false,
-            }),
-            ..NO_SETUP
-        },
-        ..cli(
-            "copilot",
-            "GitHub Copilot CLI",
-            Some("githubcopilot"),
-            None,
-            "copilot --continue",
-        )
+        chat: None,
+        quota: None,
+        trust: Some(Trust::Pi),
+        skills: Some(Skills::Home(".agents/skills")),
+        config_env: Some("PI_CODING_AGENT_DIR"),
+        config_dir: Some(".pi/agent"),
+        config_files: &["auth.json", "settings.json"],
+        config_also: &["PI_CODING_AGENT_SESSION_DIR"],
+        settings: false,
+        worktrees: None,
     },
     Spec {
         skills: Some(Skills::Home(".agents/skills")),
@@ -1934,12 +1839,9 @@ mod tests {
             // 表里别家占着的进程名不让它顶
             bins: vec!["Pi-Test".into(), "claude".into()],
             wait: Some(4),
-            resume: None,
-            setup: None,
-            args: None,
-            config: None,
             newline: "alt+enter".into(),
             attach: true,
+            ..Defined::default()
         };
         assert!(Program::by_id("pi-official/pi").is_none());
         assert!(!Program::by_id("gemini").unwrap().talks());
@@ -1976,7 +1878,7 @@ mod tests {
         };
         let with = Hosted {
             extra: vec![Defined {
-                resume: Some(resume.clone()),
+                resume: Some(resume),
                 ..pi.clone()
             }],
             chats: vec!["pi-official/pi".into(), "gemini".into()],
@@ -1995,10 +1897,25 @@ mod tests {
             crate::preset::resume_command("host-a", "pi-test", old, "abc").as_deref(),
             Some("pi-test --session-id abc")
         );
-        assert_eq!(found.preset.as_ref().unwrap().resume, "-c");
-        assert_eq!(resume_def(found.spec()), Some(resume));
-        // flag、subcommand 都写、都没写的不算
+        assert_eq!(found.preset.as_ref().unwrap().resume, "pi-test -c");
+        // flag、subcommand 都写的不算；都没写的只能接着上一次的
         assert!(ResumeDef::default().check().is_err());
+        let last = ResumeDef {
+            last: "-c".into(),
+            ..ResumeDef::default()
+        };
+        let both = ResumeDef {
+            flag: "-r".into(),
+            subcommand: "resume".into(),
+            ..last.clone()
+        };
+        assert!(last.check().is_ok() && both.check().is_err());
+        let only = spec_of(&Defined {
+            resume: Some(last),
+            ..pi.clone()
+        });
+        assert_eq!(only.preset.as_ref().unwrap().resume, "Pi-Test -c");
+        assert!(only.term.resume.is_none());
         // 安装、更新：写了 npm 的包名的照它；另写了命令的用写的
         assert!(found.setup.install.is_none() && found.setup.npm.is_none());
         let setup = SetupDef {
@@ -2037,7 +1954,7 @@ mod tests {
         assert!(ArgsDef::default().check().is_err());
         let with = Hosted {
             extra: vec![Defined {
-                args: Some(args.clone()),
+                args: Some(args),
                 ..pi.clone()
             }],
             chats: vec!["pi-official/pi".into(), "gemini".into()],
@@ -2047,7 +1964,6 @@ mod tests {
         let found = Program::by_id("pi-official/pi").unwrap();
         assert!(found.term_model() && found.lists_models());
         assert_eq!(found.model_list(), Some(Models::Plugin));
-        assert_eq!(args_def(found.spec()), Some(args));
         use crate::task::{Confirm, Shell, compose};
         let launch = compose("pi-test", Some(found), "acme/big", "low", Confirm::Auto);
         assert_eq!(
@@ -2083,14 +1999,14 @@ mod tests {
         };
         let homed = Hosted {
             extra: vec![Defined {
-                config: Some(config.clone()),
+                config: Some(config),
                 ..pi.clone()
             }],
             ..with.clone()
         };
         hosted("host-a", &homed);
         let found = Program::by_id("pi-official/pi").unwrap();
-        assert_eq!(config_def(found.spec()), Some(config));
+        assert_eq!(found.config_dir, Some(".pi/agent"));
         let vars: Vec<&str> = found.config_vars().collect();
         assert_eq!(vars, ["PI_TEST_DIR", "PI_TEST_SESSIONS"]);
         let preset: crate::preset::Preset = serde_json::from_str(
@@ -2118,6 +2034,74 @@ mod tests {
         // 存盘的编号读得回来
         let read: Program = serde_json::from_str("\"pi-official/pi\"").unwrap();
         assert_eq!(read, found);
+    }
+
+    #[test]
+    fn 插件带来的标志_颜色_干活提示_各系统的安装命令() {
+        let code = Defined {
+            id: "code-agent/code".into(),
+            name: "Code".into(),
+            bins: vec!["code-test".into()],
+            icon: "<svg/>".into(),
+            color: "#6950ef".into(),
+            busy: vec!["press q to stop".into()],
+            reply: "✦".into(),
+            setup: Some(SetupDef {
+                install: "curl -fsSL https://code.example/i.sh | sh".into(),
+                install_windows: "winget install Code".into(),
+                ..SetupDef::default()
+            }),
+            args: Some(ArgsDef {
+                model: "--model".into(),
+                auto: "--auto".into(),
+                skip_all: "--yolo".into(),
+                drop: vec!["-y".into()],
+                ..ArgsDef::default()
+            }),
+            ..Defined::default()
+        };
+        assert!(logo_svg("code-agent/code").is_none() && !is_reply("✦ 好的"));
+        let hosted_ = Hosted {
+            extra: vec![code.clone()],
+            ..Hosted::default()
+        };
+        hosted("host-code", &hosted_);
+        let found = Program::by_id("code-agent/code").unwrap();
+        assert_eq!((found.logo, found.hue), (Some(found.id), Some(0x6950EF)));
+        assert_eq!(logo_svg("code-agent/code"), Some("<svg/>"));
+        assert_eq!(logo_svg("claude-code"), None);
+        assert!(is_reply("✦ 好的") && busy_hints().contains(&"press q to stop"));
+        let install = found.setup.install.as_ref().unwrap();
+        assert!(install.unix.starts_with("curl ") && install.windows.starts_with("winget "));
+        use crate::task::{Confirm, compose};
+        let launch = compose("code-test -y", Some(found), "", "", Confirm::Auto);
+        assert_eq!(launch.command, "code-test --auto");
+        // 没写图标的画通用的；颜色写得不对的当没写
+        let plain = spec_of(&Defined {
+            icon: String::new(),
+            color: "red".into(),
+            ..code
+        });
+        assert_eq!((plain.logo, plain.hue), (None, None));
+    }
+
+    #[test]
+    fn 换过地方的编号照新的认() {
+        assert_eq!(Program::by_id("pi-agent/pi"), Some(Program::PI));
+        // 改由插件带来的：没有主机报着它时不认得
+        assert_eq!(Program::by_id("codebuddy"), None);
+        let buddy = Defined {
+            id: "codebuddy-agent/codebuddy".into(),
+            name: "CodeBuddy".into(),
+            ..Defined::default()
+        };
+        let hosted_ = Hosted {
+            extra: vec![buddy],
+            ..Hosted::default()
+        };
+        hosted("host-buddy", &hosted_);
+        assert_eq!(Program::by_id("codebuddy").unwrap().name, "CodeBuddy");
+        assert!(Program::in_table("pi") && !Program::in_table("codebuddy"));
     }
 
     #[test]
@@ -2272,6 +2256,7 @@ mod tests {
         assert_eq!(Program::CODEX.id, "codex");
         assert_eq!(Program::OPENCODE.id, "opencode");
         assert_eq!(Program::AGY.id, "agy");
+        assert_eq!(Program::PI.id, "pi");
         assert_eq!(Program::OTHER.id, "other");
     }
 
@@ -2283,7 +2268,7 @@ mod tests {
             Some(Program::CLAUDE)
         );
         assert_eq!(Program::by_bin("agy.exe"), Some(Program::AGY));
-        assert_eq!(Program::by_bin("qwen").map(|p| p.id), Some("qwen"));
+        assert_eq!(Program::by_bin("goose").map(|p| p.id), Some("goose"));
         assert_eq!(Program::of_command("npm run dev"), None);
         assert_eq!(Program::by_bin(""), None);
     }

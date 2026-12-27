@@ -2419,7 +2419,6 @@ impl Pi {
         let (default, code) = (dir("pi-home"), dir("code"));
         std::fs::create_dir_all(&code).unwrap();
         home.env.push(("PI_CODING_AGENT_DIR".into(), default));
-        home.add("pi-agent");
         Pi {
             home,
             command,
@@ -2435,7 +2434,8 @@ impl Pi {
 
     /// 新建对话，回会话的编号。`more` 盖在上面。
     fn open(&self, key: &str, more: Value) -> String {
-        let mut ask = json!({ "agent": "pi-agent/pi", "command": self.command, "cwd": self.code, "key": key });
+        let mut ask =
+            json!({ "agent": "pi", "command": self.command, "cwd": self.code, "key": key });
         for (name, value) in more.as_object().unwrap() {
             ask[name] = value.clone();
         }
@@ -2502,12 +2502,9 @@ fn 自带程序_会话_画面_pi_和导出_export_html() {
     // 终端里起它：认出是哪家程序、连上对话、停在输入框上
     let term = home.kuai(&["session", "new", "--cwd", code, "-q", "--", command]);
     let session = home.talking(&term, "idle");
-    assert_eq!(session["talk"]["agent"], "pi-agent/pi", "{session}");
+    assert_eq!(session["talk"]["agent"], "pi", "{session}");
     // 能选的模型是它问替身问来的
-    assert_eq!(
-        home.kuai(&["models", "pi-agent/pi", "-q"]),
-        "acme/big\nacme/small"
-    );
+    assert_eq!(home.kuai(&["models", "pi", "-q"]), "acme/big\nacme/small");
     // 对话里说一句：kuaid 照插件认的画面写进输入框、核对、回车，回答从记录里读出来
     let said = home.kuai(&[
         "session",
@@ -2833,7 +2830,7 @@ version = "0.1.0"
 run = ["node", "main.js"]
 
 [agent]
-for = "pi-agent/pi"
+for = "pi"
 
 [[agent.group]]
 id = "screen"
@@ -2863,21 +2860,14 @@ fn 选由谁做_记样本_更新_停用_卸载() {
         });
         let list = home.json(&["plugin", "programs"]);
         let found = list["programs"].as_array().unwrap().iter();
-        let mut found = found.filter(|one| one["program"] == "pi-agent/pi");
+        let mut found = found.filter(|one| one["program"] == "pi");
         let groups = found.next().unwrap()["groups"].as_array().unwrap().clone();
         let by: Vec<&str> = (groups.iter().map(|one| one["by"].as_str().unwrap_or(""))).collect();
         assert_eq!(by, ["pi-agent", plugin], "会话、画面");
     };
     // 先装的在前；指定了才换，只换指定的那一组
     seen_by("pi-agent");
-    let screen = [
-        "plugin",
-        "use",
-        "pi-agent/pi",
-        "pi-view",
-        "--group",
-        "screen",
-    ];
+    let screen = ["plugin", "use", "pi", "pi-view", "--group", "screen"];
     home.kuai(&screen);
     seen_by("pi-view");
 
@@ -3343,7 +3333,7 @@ fn 插件自己做的动作() {
 }
 
 #[test]
-fn 自带程序_codebuddy() {
+fn 带程序定义的_codebuddy() {
     let Some(mut home) = Home::new() else { return };
     home.env = vec![(
         "CODEBUDDY_CONFIG_DIR".into(),
@@ -3372,7 +3362,7 @@ fn 自带程序_codebuddy() {
     home.write(&file, &(lines.join("\n") + "\n"));
     let listed = home.api(
         "conversations.list",
-        json!({ "program": "codebuddy", "cwd": code }),
+        json!({ "program": "codebuddy-agent/codebuddy", "cwd": code }),
     );
     assert_eq!(listed["sessions"][0]["title"], "看一下构建", "{listed}");
     let read = home.api("chat.read", json!({ "ref": listed["sessions"][0]["ref"] }));

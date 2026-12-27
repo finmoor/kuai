@@ -17,6 +17,7 @@ fn main() {
         plugin_triggers::PLUGINS,
         plugin_git::PLUGINS,
         agent_agy::PLUGINS,
+        agent_pi::PLUGINS,
         plugin_wsl::PLUGINS,
         plugin_prompts::PLUGINS,
     ];

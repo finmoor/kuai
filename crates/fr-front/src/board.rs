@@ -1377,7 +1377,7 @@ pub fn icon_color(icon: &str, hue: Option<usize>) -> String {
     }
 }
 
-/// 程序名 `program`（`qwen`、`Kimi.exe`）是程序表里的哪家。
+/// 程序名 `program`（`pi`、`Gemini.exe`）是程序表里的哪家。
 pub fn tool_named(program: &str) -> Option<Tool> {
     Program::by_bin(program.trim())
         .filter(|program| *program != Program::OTHER)
@@ -2059,15 +2059,15 @@ mod tests {
     #[test]
     fn 程序表里的程序按_id_画图标() {
         let tool = |id: &str| Tool::Program { id: id.into() };
-        assert_eq!(tool_named("qwen"), Some(tool("qwen")));
-        assert_eq!(tool_named("Kimi.exe"), Some(tool("kimi")));
+        assert_eq!(tool_named("pi"), Some(tool("pi")));
+        assert_eq!(tool_named("Gemini.exe"), Some(tool("gemini")));
         assert_eq!(tool_named("npm"), None);
         // 归档：表里的程序画它的，别的画命令
         let archived = |program: &str| Archived {
             program: program.into(),
             ..Default::default()
         };
-        assert_eq!(archived_row("", &archived("qwen"), &[]).tool, tool("qwen"));
+        assert_eq!(archived_row("", &archived("pi"), &[]).tool, tool("pi"));
         assert_eq!(archived_row("", &archived("mine"), &[]).tool, Tool::Command);
     }
 }

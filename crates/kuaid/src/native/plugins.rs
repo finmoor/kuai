@@ -52,6 +52,7 @@ const BUILTIN: &[&[Builtin]] = &[
     plugin_triggers::PLUGINS,
     plugin_git::PLUGINS,
     agent_agy::PLUGINS,
+    agent_pi::PLUGINS,
     plugin_wsl::PLUGINS,
     plugin_prompts::PLUGINS,
 ];
@@ -190,11 +191,14 @@ fn program_id(plugin: &str, program: &str) -> String {
 /// 清单里带来的各样功能点。图标读进来（`dir` 是插件的目录，还没确认的不读它的文件；读不了、不是 SVG 的
 /// 当没有）。
 fn offers_of(manifest: &Manifest, dir: Option<&Path>) -> Vec<Offer> {
-    manifest.offers(|icon| {
-        dir.and_then(|dir| super::tree::read(dir, icon, ICON).ok())
-            .filter(|text| text.contains("<svg"))
-            .unwrap_or_default()
-    })
+    manifest.offers(|icon| dir.map_or(String::new(), |dir| icon_in(dir, icon)))
+}
+
+/// 插件目录 `dir` 里的图标 `file`；读不了、不是 SVG 的是空的。
+fn icon_in(dir: &Path, file: &str) -> String {
+    (super::tree::read(dir, file, ICON).ok())
+        .filter(|text| text.contains("<svg"))
+        .unwrap_or_default()
 }
 
 /// 编进来的一个；`Known` 的 `usable` 照没停用的写。
@@ -222,6 +226,7 @@ fn built_in(builtin: &Builtin) -> Option<Arc<Known>> {
                 ..offer
             })
             .collect(),
+        icon: String::new(),
         manifest: Arc::new(manifest),
         origin: Origin::Builtin {
             agent: builtin.agent,
@@ -240,8 +245,10 @@ fn left_out(name: &str) -> bool {
                 .is_ok_and(|names| names.split(',').any(|one| one == "*" || one == name))
 }
 
-/// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。
+/// 清单里带着程序定义（`[program]`）、`for` 写的就是这家的：换成完整的编号。程序表里已经有这家的照表里的，它的定义
+/// 不要。
 fn own_program(mut manifest: Manifest) -> Manifest {
+    (manifest.program).take_if(|def| fr_core::program::Program::in_table(&def.id));
     if let (Some(def), Some(agent)) = (&manifest.program, &mut manifest.agent)
         && agent.program == def.id
     {
@@ -257,15 +264,14 @@ fn own_program(mut manifest: Manifest) -> Manifest {
 
 /// 清单里带来的，给人看的两栏：做哪家程序（或哪一类）、提供什么（[`api::Plugin::shown`]）。
 pub fn provides(manifest: &Manifest) -> (String, String) {
-    let agent = manifest.agent.as_ref();
     let shown = api::Plugin {
-        program: agent.map_or(String::new(), |agent| agent.program.clone()),
+        program: manifest.program().unwrap_or_default().to_string(),
         // 自己带定义的程序写它的名字
         program_name: (manifest.program.as_ref())
-            .filter(|def| agent.is_some_and(|agent| agent.program == def.id))
+            .filter(|def| manifest.program() == Some(&def.id))
             .map(|def| def.name.clone())
             .unwrap_or_default(),
-        groups: (agent.iter().flat_map(|agent| &agent.groups))
+        groups: (manifest.agent.iter().flat_map(|agent| &agent.groups))
             .map(|def| def.id.id().to_string())
             .collect(),
         offers: offers_of(manifest, None),
@@ -282,6 +288,8 @@ struct Known {
     shelf: bool,
     owner: Owner,
     offers: Vec<Offer>,
+    /// 它带来的程序的标志（SVG）
+    icon: String,
     /// 能起：编进来的，或确认过、启用着的。不能起的也留着：指定了它的组不落到别家
     usable: bool,
 }
@@ -298,7 +306,7 @@ impl Known {
 
     /// 这种系统上有东西可提供：`wsl-reach` 只在 Windows 上有，别处不列出来。
     fn has_any(&self) -> bool {
-        self.manifest.agent.is_some() || !self.offers.is_empty()
+        self.manifest.program().is_some() || !self.offers.is_empty()
     }
 
     /// 随 Kuai 提供的现在是什么样。
@@ -319,6 +327,15 @@ impl Known {
             (agent.groups.iter())
                 .any(|def| def.id == group && (def.os.is_empty() || def.os.contains(&Os::here())))
         })
+    }
+
+    /// 能开成对话：读得了记录的。会话组里只报能选什么（`caps`）的不算。
+    fn talks(&self) -> bool {
+        let mut groups = self.manifest.agent.iter().flat_map(|agent| &agent.groups);
+        let reads = groups.any(|def| {
+            def.id == Group::Session && def.features.iter().any(|one| one.id == "records")
+        });
+        reads && self.declares(Group::Session)
     }
 }
 
@@ -711,6 +728,9 @@ impl Plugins {
             known.push(Arc::new(Known {
                 owner: found.owner,
                 offers: offers_of(&manifest, usable.then_some(&*found.dir)),
+                icon: (manifest.program.as_ref())
+                    .filter(|def| usable && !def.icon.is_empty())
+                    .map_or(String::new(), |def| icon_in(&found.dir, &def.icon)),
                 manifest: Arc::new(own_program(manifest)),
                 origin: Origin::Installed {
                     dir: found.dir,
@@ -779,18 +799,22 @@ impl Plugins {
                     id: program_id(&one.manifest.name, &def.id),
                     name: def.name.clone(),
                     bins: def.bins.clone(),
+                    icon: one.icon.clone(),
+                    color: def.color.clone(),
                     wait: def.wait,
                     resume: def.resume.clone(),
                     setup: def.setup.clone(),
                     args: def.args.clone(),
                     config: def.config.clone(),
+                    busy: def.busy.clone(),
+                    reply: def.reply.clone(),
                     newline: def.newline.clone(),
                     attach: def.attach,
                 })
             })
             .collect();
         let mut chats: Vec<String> = usable()
-            .filter(|one| one.declares(Group::Session))
+            .filter(|one| one.talks())
             .filter_map(|one| Some(one.manifest.agent.as_ref()?.program.clone()))
             .collect();
         chats.sort();
@@ -1274,8 +1298,10 @@ impl Plugins {
                 .map(|def| def.id.id().to_string())
                 .collect()
         };
-        let program = |manifest: &Manifest| {
-            (manifest.agent.as_ref()).map_or(String::new(), |agent| agent.program.clone())
+        let program = |manifest: &Manifest| match (&manifest.agent, &manifest.program) {
+            (Some(agent), _) => agent.program.clone(),
+            (None, Some(def)) => program_id(&manifest.name, &def.id),
+            (None, None) => String::new(),
         };
         let mut plugins: Vec<api::Plugin> = (known.iter().filter(|one| one.builtin()))
             .map(|one| api::Plugin {
@@ -2437,18 +2463,18 @@ name_en = "Append to file"
         std::fs::create_dir_all(&source).unwrap();
         let text = r#"
 protocol = 4
-name = "pi-agent"
+name = "aide-agent"
 version = "1.0.0"
 run = ["node", "main.js"]
 
 [program]
-id = "pi"
-name = "Pi"
-bins = ["pi"]
+id = "aide"
+name = "Aide"
+bins = ["aide"]
 wait = 4
 
 [agent]
-for = "pi"
+for = "aide"
 
 [[agent.group]]
 id = "session"
@@ -2462,38 +2488,57 @@ features = [{ id = "launch" }, { id = "records" }]
         let before = plugins.hosted();
         assert_eq!(before.turn, 1);
         assert!(before.extra.is_empty());
-        assert_eq!(before.chats, ["agy", "claude", "codex", "opencode"]);
+        assert_eq!(before.chats, ["agy", "claude", "codex", "opencode", "pi"]);
         let listed = plugins.list();
-        let one = listed.plugins.iter().find(|one| one.name == "pi-agent");
+        let one = listed.plugins.iter().find(|one| one.name == "aide-agent");
         let one = one.unwrap();
-        assert_eq!(one.program, "pi-agent/pi");
+        assert_eq!(one.program, "aide-agent/aide");
         // 没启用时各端的程序表里还没有它：名字随列表带上
-        assert_eq!(one.program_name, "Pi");
+        assert_eq!(one.program_name, "Aide");
         assert!(
             listed.plugins[0].program_name.is_empty(),
             "做表里的程序的不带"
         );
-        plugins.enable("pi-agent", &one.digest).unwrap();
+        plugins.enable("aide-agent", &one.digest).unwrap();
         let hosted = plugins.hosted();
         assert_eq!(hosted.turn, 2, "读列表不算");
         assert_eq!(hosted.extra.len(), 1);
-        let pi = &hosted.extra[0];
-        assert_eq!((pi.id.as_str(), pi.name.as_str()), ("pi-agent/pi", "Pi"));
+        let own = &hosted.extra[0];
         assert_eq!(
-            (pi.bins.as_slice(), pi.wait),
-            (&["pi".to_string()][..], Some(4))
+            (own.id.as_str(), own.name.as_str()),
+            ("aide-agent/aide", "Aide")
         );
-        assert!(hosted.chats.contains(&"pi-agent/pi".to_string()));
-        let by = plugins.pick("pi-agent/pi", Group::Session, None).unwrap();
-        assert_eq!(by.name, "pi-agent");
-        assert!(plugins.knows("pi-agent/pi") && !plugins.knows("pi"));
+        assert_eq!(
+            (own.bins.as_slice(), own.wait),
+            (&["aide".to_string()][..], Some(4))
+        );
+        assert!(hosted.chats.contains(&"aide-agent/aide".to_string()));
+        let by = plugins.pick("aide-agent/aide", Group::Session, None);
+        assert_eq!(by.unwrap().name, "aide-agent");
+        assert!(plugins.knows("aide-agent/aide") && !plugins.knows("aide"));
         let listed = plugins.list();
         assert!(
             listed
                 .programs
                 .iter()
-                .any(|one| one.program == "pi-agent/pi")
+                .any(|one| one.program == "aide-agent/aide")
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn 自己定义的程序后来进了程序表_照表里的() {
+        let own = |id: &str| {
+            let text = format!(
+                "protocol = 4\nname = \"x-agent\"\nversion = \"1.0.0\"\nrun = [\"node\", \"main.js\"]\n\
+                 [program]\nid = \"{id}\"\nname = \"X\"\nbins = [\"{id}\"]\n[agent]\nfor = \"{id}\"\n\
+                 [[agent.group]]\nid = \"session\"\nfeatures = [{{ id = \"caps\" }}]\n"
+            );
+            let manifest = own_program(Manifest::parse(&text).unwrap());
+            let agent = manifest.agent.unwrap().program;
+            (agent, manifest.program.is_some())
+        };
+        assert_eq!(own("aide"), ("x-agent/aide".to_string(), true));
+        assert_eq!(own("pi"), ("pi".to_string(), false));
     }
 }

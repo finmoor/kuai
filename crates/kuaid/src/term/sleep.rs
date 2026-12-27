@@ -867,7 +867,9 @@ fn idle_for(state: &mut State, after: Duration) -> bool {
         && long(state.viewed)
         && !state.draft()
         && !hooked
-        && !state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
+        && !state
+            .screen
+            .shows_near_end(SPINNER_ROWS, &interrupt_hints())
 }
 
 /// 把客户端 `clients` 搬到另一个会话（它的状态 `state`）上：先重置再还原它现在的画面（同 `catch_up`）。

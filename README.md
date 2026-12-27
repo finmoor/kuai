@@ -76,10 +76,10 @@ Kuai 在主机上安装一个常驻的程序 `kuaid`（单个文件，无需 roo
 - **停下来就提醒**：「会话」页汇总这台主机上各仓库的会话（一个窗口显示一台主机，要看别的主机就开另一个窗口），等待处理、有新回复的列在最上面；Kuai 不在前台时发送系统通知
 - **同时运行几个任务**：一个仓库可以打开多个终端，可改名，可将 2～4 个并排查看
 - **截图直接发给它**：复制截图后粘贴，或将图片、文件拖进终端，自动上传到主机
-- **对话和终端随时切换**：Claude Code、Codex、OpenCode、Antigravity CLI 运行的是终端里的原生程序，同一个会话可显示为对话，也可切回终端
+- **对话和终端随时切换**：Claude Code、Codex、OpenCode、Antigravity CLI、pi 运行的是终端里的原生程序，同一个会话可显示为对话，也可切回终端
 - **看清再批准**：批准卡片写出完整的命令、改动和运行目录；提问、计划、换模型都在对话中点击作答
 - **以前的对话也找得到**：搜索主机上全部对话，选中即可接着继续
-- **一键开 Claude Code**：新建终端时直接运行 Claude Code、Codex、OpenCode、Antigravity CLI、Qwen Code、Kimi Code CLI、GitHub Copilot CLI 或自己添加的命令，也可接着上次的对话
+- **一键开 Claude Code**：新建终端时直接运行 Claude Code、Codex、OpenCode、Antigravity CLI、pi 或自己添加的命令，也可接着上次的对话
 - **到点自动开工**：定时任务按时在主机上打开终端，用选定的模型和思考深度运行 Claude Code、Codex 等并发出提示词，比如每天早上评审前一天的提交；由主机执行，Kuai 关着也照常运行，还可以每次在新的工作树中进行
 - **长对话也好找**：往回翻时输入区固定在底部；左侧的刻度是发出过的消息，鼠标停留预览，单击跳转
 - 本机仓库的终端同样在退出 Kuai 后继续运行
@@ -166,7 +166,7 @@ ssh -N -L 5824:127.0.0.1:5824 user@host       # 在电脑上把端口转发过�
 
 在「管理此主机 › 插件」中查找、安装，装在主机上，电脑、网页、手机共用：
 
-- **接入更多**：CodeBuddy Code、pi 的对话，Docker 容器，Telnet、FTP、VNC，Tailscale 中的主机，KeePassXC、1Password 中的密码
+- **接入更多**：CodeBuddy Code 的对话，Qwen Code、Kimi Code CLI、GitHub Copilot CLI，Docker 容器，Telnet、FTP、VNC，Tailscale 中的主机，KeePassXC、1Password 中的密码
 - **扩展界面**：标题栏的页面、会话详情的面板、菜单和「/」中的命令、文件预览、通知渠道、定时任务的步骤和触发器
 - **自己写**：用任何语言，经标准输入输出对话；任何 git 仓库都可以添加为插件源。开发文档见 [plugins/README.md](plugins/README.md)，开发包采用 MIT 许可
 
@@ -394,7 +394,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `crates/fr-term` | 内置终端：画面、按键和输入法、链接、粘贴附件；各窗口共用的终端情况、分屏 |
 | `crates/fr-git` | Git 页：历史、本地修改、文件、分支和子仓库、合并和整理；仓库列表、克隆 |
 | `crates/fr-chat` | 对话视图：把终端里的 AI 程序显示成对话 |
-| `crates/fr-plugin`、`plugins/` | 插件：`fr-plugin` 是 kuaid 和插件之间的协议（标准输入输出上的 JSON-RPC）；`plugins/builtin/` 编进 kuaid（Claude Code、Codex、OpenCode、Antigravity CLI，GitHub、GitLab，及文件预览、通知、触发器等），`plugins/official` 是[官方插件源](https://github.com/finmoor/kuai-plugins-official)（子模块，pi、CodeBuddy Code，和各功能点一个），写法见 `plugins/README.md` |
+| `crates/fr-plugin`、`plugins/` | 插件：`fr-plugin` 是 kuaid 和插件之间的协议（标准输入输出上的 JSON-RPC）；`plugins/builtin/` 编进 kuaid（Claude Code、Codex、OpenCode、Antigravity CLI、pi，GitHub、GitLab，及文件预览、通知、触发器等），`plugins/official` 是[官方插件源](https://github.com/finmoor/kuai-plugins-official)（子模块，CodeBuddy Code 等 AI 程序，和各功能点一个），写法见 `plugins/README.md` |
 | `crates/fr-tasks` | 定时任务的界面 |
 | `crates/fr-ssh` | 远程页 |
 | `crates/fr-app` | 客户端程序：窗口和工作区、会话页、主机页、设置、升级，把上面几个包组装起来 |

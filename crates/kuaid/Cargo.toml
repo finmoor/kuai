@@ -20,6 +20,7 @@ plugin-notify.workspace = true
 plugin-triggers.workspace = true
 plugin-git.workspace = true
 agent-agy.workspace = true
+agent-pi.workspace = true
 plugin-wsl.workspace = true
 plugin-prompts.workspace = true
 anyhow.workspace = true

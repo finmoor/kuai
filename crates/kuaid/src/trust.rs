@@ -1,6 +1,6 @@
 //! 替定时任务运行的程序信任目录（`task_trust`，每次运行前）。
 //!
-//! Claude Code、Codex、Antigravity CLI 第一次在一个目录里运行时问信任不信任它，没人在场就停在那里。
+//! Claude Code、Codex、Antigravity CLI、pi 第一次在一个目录里运行时问信任不信任它，没人在场就停在那里。
 //! 信任就是写进程序自己记信任的地方，和在它的确认框上选「信任」一样（Claude Code 报缺信任时给的
 //! 办法也是这个）。各家记在哪、怎么认（见
 //! `docs/design/scheduled-tasks/product-facts.md`）：
@@ -13,14 +13,17 @@
 //!   工作树还看主仓库。不在 git 仓库里的目录它不问。
 //! - Antigravity CLI：`~/.gemini/antigravity-cli/settings.json` 的 `trustedWorkspaces`（路径的数组）。
 //!   上级目录信任了不算（记录里上级、下级可以各有一条）。
+//! - pi：`~/.pi/agent/trust.json`（设了 `PI_CODING_AGENT_DIR` 的在那里），`{"<路径>": true}`，路径解开符号链接；
+//!   从当前目录往上，最近的一条算数。只在目录里有它要加载的东西（`.pi/`、`.agents/skills`）时才问，不看有没有：
+//!   多写一条不碍事。
 //!
 //! 用三家的真程序试过（`tests/windows.rs` 的 `真程序_替它信任以后不再问`）：新目录、git 工作树
 //! 在信任前都问，写进去以后都不问。
 //!
 //! 认的时候宁可少算：Claude Code 在工作树里不看主仓库，Codex、Antigravity CLI 的路径不按上级算。
 //! 多写一条不碍事，少写一条运行就停在确认上。配置文件还没有的看不出来（程序没在这台主机上运行过，第一次
-//! 运行先要登录），也不写；Codex 的配置目录在、`config.toml` 还没有时新建（它没改过设置、没信任过
-//! 目录时就没有这个文件）。写之前把原来的存一份到 `~/.kuai/backups/`，先写临时文件再换上去（跟着
+//! 运行先要登录），也不写；Codex、pi 的配置目录在、记信任的文件还没有时新建（没信任过目录时就没有这个
+//! 文件）。写之前把原来的存一份到 `~/.kuai/backups/`，先写临时文件再换上去（跟着
 //! 符号链接写到真的文件上），写完读回来核对。同一进程里的读改写用一把锁串起来；换上去之前发现文件
 //! 被别的程序改过（程序自己正在更新它）就重读重改，几次都不行就报错，不覆盖。
 
@@ -33,6 +36,7 @@ use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
 use fr_core::program::{Program, Trust};
 use fr_core::tf;
+use fr_core::worktree::same_path;
 use serde_json::{Map, Value, json};
 
 use crate::launch_env::Env;
@@ -244,6 +248,9 @@ impl Store {
                 .join(".gemini")
                 .join("antigravity-cli")
                 .join("settings.json"),
+            Trust::Pi => dir
+                .unwrap_or_else(|| env.home().join(".pi").join("agent"))
+                .join("trust.json"),
         };
         Ok(Some(Store {
             kind,
@@ -252,13 +259,17 @@ impl Store {
         }))
     }
 
-    /// 文件没有时能不能新建：只有 Codex，而且它的配置目录在（见模块说明）。
+    /// 文件没有时能不能新建：只有 Codex、pi，而且配置目录在（见模块说明）。
     fn creatable(&self) -> bool {
-        self.kind == Trust::Codex && self.path.parent().is_some_and(Path::is_dir)
+        matches!(self.kind, Trust::Codex | Trust::Pi)
+            && self.path.parent().is_some_and(Path::is_dir)
     }
 
     fn empty(&self) -> Config {
-        Config::Toml(toml_edit::DocumentMut::new())
+        match self.kind {
+            Trust::Pi => Config::Pi(Map::new()),
+            _ => Config::Toml(toml_edit::DocumentMut::new()),
+        }
     }
 
     /// 读出来；文件没有是 None，读不了、格式不对报错（不写，免得弄坏）。
@@ -276,6 +287,7 @@ impl Store {
             Trust::Codex => Config::Toml(text.parse().with_context(bad)?),
             Trust::Claude => Config::Claude(serde_json::from_str(&text).with_context(bad)?),
             Trust::Agy => Config::Agy(serde_json::from_str(&text).with_context(bad)?),
+            Trust::Pi => Config::Pi(serde_json::from_str(&text).with_context(bad)?),
         };
         Ok(Some(config))
     }
@@ -285,6 +297,7 @@ impl Store {
         let text = match config {
             Config::Toml(doc) => doc.to_string(),
             Config::Claude(value) | Config::Agy(value) => serde_json::to_string_pretty(value)?,
+            Config::Pi(map) => serde_json::to_string_pretty(map)?,
         };
         replace_file(&self.path, &text, self.backup.as_deref(), Some(stamp))
     }
@@ -298,6 +311,8 @@ enum Config {
     Toml(toml_edit::DocumentMut),
     /// Antigravity CLI 的 `settings.json`
     Agy(Value),
+    /// pi 的 `trust.json`
+    Pi(Map<String, Value>),
 }
 
 impl Config {
@@ -330,6 +345,14 @@ impl Config {
                 .get("trustedWorkspaces")
                 .and_then(Value::as_array)
                 .is_some_and(|list| list.iter().any(|entry| entry.as_str() == Some(dir))),
+            // 最近的一条算数：写着不信任的也是一条
+            Config::Pi(map) => (Path::new(&pi_key(dir)).ancestors())
+                .find_map(|dir| {
+                    let dir = dir.to_string_lossy();
+                    let mut entries = map.iter().filter(|(key, _)| same_path(key, &dir));
+                    entries.find_map(|(_, value)| value.as_bool())
+                })
+                .unwrap_or(false),
         }
     }
 
@@ -391,6 +414,11 @@ impl Config {
                 if let Some(list) = list.as_array_mut() {
                     list.push(Value::String(dir.to_string()));
                 }
+            }
+            Config::Pi(map) => {
+                let key = pi_key(dir);
+                map.retain(|other, _| !same_path(other, &key));
+                map.insert(key, Value::Bool(true));
             }
         }
     }
@@ -454,8 +482,19 @@ impl Config {
                 list.retain(|entry| entry.as_str() != Some(dir));
                 list.len() != before
             }
+            Config::Pi(map) => {
+                let (key, before) = (pi_key(dir), map.len());
+                map.retain(|other, _| !same_path(other, &key));
+                map.len() != before
+            }
         }
     }
+}
+
+/// pi 记信任用的路径：解开符号链接的。目录已经删了的照原样。
+fn pi_key(dir: &str) -> String {
+    let real = std::fs::canonicalize(dir);
+    real.map_or(dir.to_string(), |real| native(&real))
 }
 
 /// Claude Code 自己建的一项的样子（它别处要这几个数组、对象）。
@@ -606,6 +645,7 @@ fn backup_path(kind: Trust) -> PathBuf {
         Trust::Claude => "claude.json",
         Trust::Codex => "codex-config.toml",
         Trust::Agy => "antigravity-settings.json",
+        Trust::Pi => "pi-trust.json",
     };
     crate::dirs::kuai_root().join("backups").join(name)
 }
@@ -769,6 +809,36 @@ mod tests {
             unreachable!()
         };
         assert_eq!(value["trustedWorkspaces"], json!([path(&["work"])]));
+    }
+
+    #[test]
+    fn pi_最近的一条算数_没有文件的新建() {
+        let (work, app) = (path(&["work"]), path(&["work", "app"]));
+        let mut config = Config::Pi(Map::from_iter([(work, Value::Bool(true))]));
+        assert!(config.trusted(&app), "上级信任了就算");
+        let Config::Pi(map) = &mut config else {
+            unreachable!()
+        };
+        map.insert(app.clone(), Value::Bool(false));
+        assert!(!config.trusted(&app));
+        config.add(&app);
+        assert!(config.trusted(&app));
+        assert!(config.remove(&app) && !config.remove(&app));
+
+        let (temp, _) = temp_store("pi", "{}");
+        let store = Store {
+            kind: Trust::Pi,
+            path: temp.join("trust.json"),
+            backup: None,
+        };
+        assert_eq!(grant_in(&store, &temp).unwrap(), Granted::Added);
+        assert_eq!(grant_in(&store, &temp).unwrap(), Granted::Already);
+        let text = std::fs::read_to_string(&store.path).unwrap();
+        let read: Map<String, Value> = serde_json::from_str(&text).unwrap();
+        assert_eq!(read[&native(&std::fs::canonicalize(&temp).unwrap())], true);
+        revoke_in(&store, &temp).unwrap();
+        assert_eq!(std::fs::read_to_string(&store.path).unwrap().trim(), "{}");
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

@@ -1,0 +1,47 @@
+# pi（https://pi.dev）的 agent 实现（官方的，编进 kuaid，没有 run）。程序在程序表里。
+protocol = 4
+name = "pi-agent"
+version = "1.1.0"
+about = "在对话中使用 pi"
+about_en = "Use pi in chats"
+
+[uses]
+run = ["pi"]
+files = ["~/.pi/agent"]
+env = ["PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR"]
+
+[agent]
+for = "pi"
+
+# 记录的写法、启动参数在 1.2.0～1.12.0 上核对过
+[[agent.group]]
+id = "session"
+ranges = [{ since = "1.0.0" }]
+features = [
+  { id = "launch" },
+  { id = "resume" },
+  { id = "locate" },
+  { id = "records" },
+  { id = "records.image" },
+  { id = "sessions.list" },
+  { id = "sessions.search" },
+  { id = "oneshot" },
+  { id = "handoff.path" },
+  # 能选的模型、思考深度：pi --list-models
+  { id = "caps" },
+]
+
+# 画面在 1.2.0～1.12.0 上核对过（全屏模式，默认的）
+[[agent.group]]
+id = "screen"
+ranges = [{ since = "1.0.0" }]
+features = [
+  { id = "view" },
+  # 这几样用默认做法：kuaid 照 view 的判断写键。Ctrl+K、Ctrl+U 清掉光标右边、左边，到了头再按是接上隔壁一行
+  { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
+  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.answer", by = "default" },
+  # 换模型：/model 的面板里挪到那一项、回车；思考深度：Shift+Tab 轮着换，看状态行
+  { id = "option:model", by = "default", open = "/model" },
+  { id = "option:effort", by = "default", cycle = "shift+tab" },
+]

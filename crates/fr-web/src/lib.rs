@@ -608,6 +608,14 @@ pub fn file_icon(path: &str) -> String {
     fr_core::textfile::file_icon(path).to_string()
 }
 
+/// 插件带来的程序的标志 `logo` 的 SVG；网页自己有的、不认得的是空的。
+#[wasm_bindgen]
+pub fn logo_svg(logo: &str) -> String {
+    fr_core::program::logo_svg(logo)
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// 图标用它自己的颜色画时的颜色（见 [`fr_front::board::icon_color`]）：`#rrggbb`，空的用文字的颜色，`mute` 是灰。
 #[wasm_bindgen]
 pub fn icon_color(icon: &str) -> String {

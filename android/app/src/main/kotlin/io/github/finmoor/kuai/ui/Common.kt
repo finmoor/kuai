@@ -24,6 +24,7 @@ import androidx.core.view.WindowCompat
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.CoreException
 import io.github.finmoor.kuai.core.toolColor
+import io.github.finmoor.kuai.core.toolLogo
 import io.github.finmoor.kuai.front.Tool
 
 /** 线条图标（Lucide，见 tools/make-android-icons.py）。 */
@@ -46,7 +47,7 @@ internal fun toolTint(tool: Tool): Color {
     val own = remember(tool) { toolColor(tool) }
     return when {
         own != null -> Color(0xFF000000 or own.toLong())
-        tool is Tool.Program && tool.id in logos -> kuai.fg
+        tool is Tool.Program && (tool.id in logos || toolSvg(tool) != null) -> kuai.fg
         else -> kuai.mute
     }
 }
@@ -54,9 +55,15 @@ internal fun toolTint(tool: Tool): Color {
 /** 程序的图标。`faint`：现在选不了的，淡一些。 */
 @Composable
 internal fun ToolIco(tool: Tool, size: Dp, faint: Boolean = false) {
-    val tint = toolTint(tool)
-    Ico(toolIcon(tool), if (faint) tint.copy(alpha = 0.45f) else tint, size)
+    val own = toolTint(tool)
+    val tint = if (faint) own.copy(alpha = 0.45f) else own
+    val svg = toolSvg(tool)
+    if (svg != null) PluginIcon(svg, "agent", tint, size) else Ico(toolIcon(tool), tint, size)
 }
+
+/** 插件带来的程序的标志；自己有图的是空的。 */
+@Composable
+private fun toolSvg(tool: Tool): String? = remember(tool) { toolLogo(tool) }
 
 /** 程序表里有标志的程序（按 id）；别的画 AI 程序。 */
 private val logos = mapOf(
@@ -64,9 +71,7 @@ private val logos = mapOf(
     "codex" to R.drawable.logo_codex,
     "opencode" to R.drawable.logo_opencode,
     "agy" to R.drawable.logo_agy,
-    "qwen" to R.drawable.logo_qwen,
-    "kimi" to R.drawable.logo_kimi,
-    "copilot" to R.drawable.logo_copilot,
+    "pi" to R.drawable.logo_pi,
 )
 
 /** 权限模式的图标（同电脑版）。 */

@@ -3650,7 +3650,7 @@
   "时长格式无效：{text}": "Invalid duration: {text}",
   "程序在此主机上可用的模型和权限模式": "Models and permission modes available to a program on this host",
   "给 AI 程序的 kuai 技能": "kuai skill for AI programs",
-  "程序（claude、codex、qwen 等）或预设的名称": "A program (claude, codex, qwen, …) or a preset name",
+  "程序（claude、codex、pi 等）或预设的名称": "A program (claude, codex, pi, …) or a preset name",
   "等待结束后输出：对话为本轮的回复，终端为命令运行完后新增的内容": "Wait, then print the reply to this turn (chats) or the new output after the command finishes (terminals)",
   "最多等待多久，如 30s、10m；超时输出已有内容，退出码 1": "Maximum wait, such as 30s or 10m. On timeout, prints the output so far and exits with code 1",
   "时长|参数名": "duration",
@@ -4963,7 +4963,9 @@
   "链接 {id} 的 url 中有无法识别的 {hole}：可用 {0}、{1} 等捕获组、{web}、设置的编号（密码除外）": "Unknown {hole} in the url of link {id}. Use capture groups such as {0} and {1}, {web}, or the ID of a setting (not a secret)",
   "链接 {id} 的 url 只能是 http、https 网址": "The url of link {id} must be an http or https URL",
   "[[{kind}]] 的编号只能包含小写字母、数字、-、_，且不能重复：{id}": "IDs in [[{kind}]] may only contain lowercase letters, digits, - and _, and must be unique: {id}",
-  "[[{kind}]] 的图标（icon）只能是插件目录中的 .svg 文件：{icon}": "The icon in [[{kind}]] must be an .svg file in the plugin's directory: {icon}",
+  "可在终端中使用 {program}；安装、更新、继续会话时运行插件写明的命令。": "Adds {program} to your terminals. Installing, updating and resuming run the commands the plugin declares.",
+  "颜色（color）的写法应为 #6950ef：{color}": "color must be written like #6950ef: {color}",
+  "{at} 的图标（icon）只能是插件目录中的 .svg 文件：{icon}": "The icon in {at} must be an .svg file in the plugin's directory: {icon}",
   "插件名称（name）只能包含小写字母、数字、-、_": "The plugin name may only contain lowercase letters, digits, - and _",
   "程序的编号（id）只能包含小写字母、数字、-、_": "The program ID may only contain lowercase letters, digits, - and _",
   "接入方式的字段不能为 secret：{id}": "Fields of an access method cannot be secrets: {id}",
@@ -4995,7 +4997,7 @@
   "config 的 {key} 应为环境变量名：{text}": "{key} in config must be the name of an environment variable: {text}",
   "config 的 dir 应为主目录下的目录，如 .pi/agent：{dir}": "dir in config must be a directory in the home directory, such as .pi/agent: {dir}",
   "args 的 model 应为指定模型的参数，如 --model": "model in args must be the option that selects a model, such as --model",
-  "resume 的 flag、subcommand 必须且只能写一个": "resume must have either flag or subcommand, not both",
+  "resume 的 flag、subcommand 只能写一个，都不写时须有 last": "resume takes only one of flag and subcommand; without either, last is required",
   "插件「{name}」对 {method} 的回答格式错误：{err}": "Plugin \"{name}\" returned a malformed answer to {method}: {err}",
   "{method} 的回答：{wrong}": "Answer to {method}: {wrong}",
   "无法识别的方法": "Unknown method",
@@ -6225,5 +6227,6 @@
   "{hosts} 上的也将删除。": "Also deleted from {hosts}.",
   "其他 {n} 台主机": "{n} other {n|host|hosts}",
   "删除预设「{name}」？": "Delete preset \"{name}\"?",
-  "暂无": "None"
+  "暂无": "None",
+  "Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装": "Install Qwen Code, CodeBuddy and other AI programs in Plugins"
 }

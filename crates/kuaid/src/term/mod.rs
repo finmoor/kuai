@@ -107,7 +107,7 @@ const COMPACTING: &str = "Compacting conversation";
 /// 一两秒）。压缩对话时 Claude Code 的底栏也写着，靠 [`COMPACTING`] 排除。别的程序的对话框里也常写
 /// 「Esc to cancel」，AI 程序里冒出这样的框多半是在等人确认，算上了正好提醒；别的程序不看干活（见
 /// [`Activity::work`]）
-pub(crate) fn interrupt_hints() -> &'static [&'static str] {
+pub(crate) fn interrupt_hints() -> Vec<&'static str> {
     fr_core::program::busy_hints()
 }
 /// 在最后一行有字的往上这么多行里找 [`COMPACTING`]、[`interrupt_hints`]：转圈、Codex 的状态行在输入框
@@ -166,7 +166,7 @@ impl Activity {
             last_change: None,
             work: None,
             burst: None,
-            hint: screen.shows_near_end(SPINNER_ROWS, interrupt_hints()),
+            hint: screen.shows_near_end(SPINNER_ROWS, &interrupt_hints()),
             digest: screen.digest(),
             checked: None,
             pending: None,
@@ -191,7 +191,7 @@ impl Activity {
         let differs = digest != self.digest;
         if differs {
             // 改大小以后的重画也跟着记下有没有，免得过后被当成冒出来
-            let hint = screen.shows_near_end(SPINNER_ROWS, interrupt_hints());
+            let hint = screen.shows_near_end(SPINNER_ROWS, &interrupt_hints());
             let appeared = hint && !self.hint;
             self.hint = hint;
             let resizing = self
@@ -238,7 +238,7 @@ impl Activity {
     /// 改了大小（仿真器已经按新的大小折好了行）：折行带来的变化不算。
     fn resized(&mut self, screen: &Screen, now: Moment) {
         self.digest = screen.digest();
-        self.hint = screen.shows_near_end(SPINNER_ROWS, interrupt_hints());
+        self.hint = screen.shows_near_end(SPINNER_ROWS, &interrupt_hints());
         self.resized = Some(now);
     }
 }
@@ -1646,7 +1646,9 @@ impl Session {
     /// 最后几行里有 AI 程序干活时、弹出确认框时写的提示（见 [`interrupt_hints`]）。
     pub(crate) fn shows_busy(&self) -> bool {
         let state = self.state.locked();
-        state.screen.shows_near_end(SPINNER_ROWS, interrupt_hints())
+        state
+            .screen
+            .shows_near_end(SPINNER_ROWS, &interrupt_hints())
     }
 
     /// 最底下 `rows` 行里写着 `texts` 里的哪一句。

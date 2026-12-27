@@ -20,6 +20,7 @@
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 
 use fr_core::i18n::tr;
@@ -237,7 +238,7 @@ pub fn start_named(machine: &str, programs: &[String], cx: &App) -> Option<Start
 // ---------- 图标 ----------
 
 /// 各家的图标文件（程序表的 `logo`）。出处见 `assets/logos/README.md`。
-const LOGOS: [(&str, &[u8]); 7] = [
+const LOGOS: [(&str, &[u8]); 5] = [
     (
         "claude-code",
         include_bytes!("../../fr-app/assets/logos/claude-code.svg"),
@@ -254,12 +255,7 @@ const LOGOS: [(&str, &[u8]); 7] = [
         "antigravity",
         include_bytes!("../../fr-app/assets/logos/antigravity.svg"),
     ),
-    ("qwen", include_bytes!("../../fr-app/assets/logos/qwen.svg")),
-    ("kimi", include_bytes!("../../fr-app/assets/logos/kimi.svg")),
-    (
-        "githubcopilot",
-        include_bytes!("../../fr-app/assets/logos/githubcopilot.svg"),
-    ),
+    ("pi", include_bytes!("../../fr-app/assets/logos/pi.svg")),
 ];
 
 /// 资源里的路径前缀（[`Assets`]）。
@@ -283,16 +279,23 @@ fn glyph(name: &str) -> Option<IconName> {
     })
 }
 
+/// 标志的 SVG：自带的，插件带来的（[`fr_core::program::logo_svg`]）。
 fn logo(name: &str) -> Option<&'static [u8]> {
     (LOGOS.iter())
         .find(|(logo, _)| *logo == name)
         .map(|(_, bytes)| *bytes)
+        .or_else(|| fr_core::program::logo_svg(name).map(str::as_bytes))
 }
 
 /// 预设的图标（没设颜色、大小）。认不出的名字画成三角。
 pub fn icon(name: &str) -> Icon {
     match logo(name) {
-        Some(_) => Icon::empty().path(format!("{LOGO_DIR}{name}.svg")),
+        // 画过的照路径存着：路径里带上内容的摘要，插件换了标志跟着换
+        Some(svg) => {
+            let mut hash = std::hash::DefaultHasher::new();
+            svg.hash(&mut hash);
+            Icon::empty().path(format!("{LOGO_DIR}{name}@{:x}.svg", hash.finish()))
+        }
         None => Icon::new(glyph(name).unwrap_or(IconName::Play)),
     }
 }
@@ -339,7 +342,8 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<Cow<'static, [u8]>>> {
         let wanted = path
             .strip_prefix(LOGO_DIR)
-            .and_then(|file| file.strip_suffix(".svg"));
+            .and_then(|file| file.strip_suffix(".svg"))
+            .map(|file| file.rsplit_once('@').map_or(file, |(name, _)| name));
         if let Some(bytes) = wanted.and_then(logo) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -1542,12 +1546,19 @@ mod tests {
                 preset.id
             );
         }
-        // 程序表里写了图标的都有文件
+        // 程序表里写了图标的都有文件，画的时候读得出
         for program in fr_core::program::Program::all() {
             if let Some(name) = program.spec().logo {
                 assert!(logo(name).is_some(), "{}", program.id);
             }
         }
+        use gpui_kit::AssetSource as _;
+        assert!(
+            super::Assets
+                .load("kuai/logos/pi@1f.svg")
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

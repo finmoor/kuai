@@ -227,16 +227,15 @@ mod tests {
         assert!(claude.contains("install.sh") && !npm, "不要 Node.js");
         let (claude, npm) = install_for("Claude.exe", true).unwrap();
         assert!(claude.starts_with("powershell") && claude.contains("install.ps1") && !npm);
-        for program in [Program::CODEX, Program::OPENCODE] {
+        for program in [Program::CODEX, Program::OPENCODE, Program::PI] {
             let (command, npm) = install_for(program.bin(), false).unwrap();
             assert!(npm);
             assert!(command.ends_with(program.setup.npm.unwrap()), "{command}");
         }
         assert_eq!(install_for("agy", false), None);
         assert_eq!(install_for("vim", false), None);
-        assert!(install_for("kimi", true).unwrap().0.contains("install.ps1"));
         let listed: Vec<_> = listed().map(|program| program.id).collect();
-        assert_eq!(listed, ["claude", "codex", "opencode", "agy"]);
+        assert_eq!(listed, ["claude", "codex", "opencode", "agy", "pi"]);
     }
 
     #[test]

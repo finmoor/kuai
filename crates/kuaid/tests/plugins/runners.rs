@@ -130,7 +130,7 @@ fn 运行环境_会话_预设_休眠_归档后继续() {
     let term = new(&[&picked[..], &inner[..]].concat()).1;
     let shown = home.talking(&term, "idle");
     let conversation = shown["talk"]["session"].as_str().unwrap().to_string();
-    assert_eq!(shown["talk"]["agent"], "pi-agent/pi", "{shown}");
+    assert_eq!(shown["talk"]["agent"], "pi", "{shown}");
     assert_eq!(shown["start"]["runner"]["label"], "one", "{shown}");
     let wrap = &asked(home, "wrap")[0];
     assert_eq!(

@@ -69,6 +69,9 @@ pub struct Brief {
     /// 程序那边的会话号（归档、接着对话用）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
+    /// 对话的名字：程序起的，没有的是头一句话。窗口标题里没有的照它写
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
     /// 实际在改的工作树的目录：同一个仓库的另一个工作树（程序自己开的、用户叫它去的）。就在 `cwd`
     /// 那个工作树里时空着
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -277,6 +280,7 @@ impl Info {
             status: self.status,
             model: self.model.clone(),
             session: self.session.clone(),
+            title: self.title.clone(),
             work: self.work.clone(),
             home: None,
             blank: false,

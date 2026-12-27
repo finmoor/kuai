@@ -1,4 +1,4 @@
-//! 在各家存着的全部对话里找字（`kuai session search`）：自带的三家照它们存的样子写几份，`pi`、`codebuddy`
+//! 在各家存着的全部对话里找字（`kuai session search`）：自带的几家照它们存的样子写几份，`codebuddy`
 //! 是装上的插件。
 
 use super::*;
@@ -258,15 +258,12 @@ fn 搜对话() {
     assert_eq!(
         all,
         [
-            own("pi-agent/pi", "user:归档的重试|assistant:收到：归档的重试"),
-            own(
-                "pi-agent/pi",
-                "user:开着的也要重试|assistant:收到：开着的也要重试"
-            ),
+            own("pi", "user:归档的重试|assistant:收到：归档的重试"),
+            own("pi", "user:开着的也要重试|assistant:收到：开着的也要重试"),
             own("codex", "assistant:日志里一直在重试"),
             own("claude", "user:登录失败要重试"),
             own("claude", "user:支付也重试"),
-            own("codebuddy", "user:重试按钮放哪"),
+            own("codebuddy-agent/codebuddy", "user:重试按钮放哪"),
             own("opencode", "user:下单失败要重试吗"),
         ],
         "{found}"

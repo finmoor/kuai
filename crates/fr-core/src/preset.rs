@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::i18n::{tr, trc};
 use crate::ledger::Fields;
-use crate::program::{Place as ResumePlace, Program, PromptArg};
+use crate::program::{Place as ResumePlace, Program, PromptArg, moved};
 use crate::runners::{self, Knot};
 use crate::shell::Quote;
 use crate::task::{PROGRAM_ENV, PROGRAM_NONE, Shell};
@@ -202,11 +202,13 @@ fn builtin_preset(program: Program) -> Option<Preset> {
 
 /// 编号是 `id` 的内置预设；哪台主机上都不是内置的是 None。
 pub fn builtin_of(id: &str) -> Option<Preset> {
+    let id = moved(id);
     (Program::all().find(|program| program.id == id)).and_then(builtin_preset)
 }
 
 /// 同 [`builtin_of`]，只算主机 `host` 上的。
 pub fn builtin_on(host: &str, id: &str) -> Option<Preset> {
+    let id = moved(id);
     (Program::all_on(host).find(|program| program.id == id)).and_then(builtin_preset)
 }
 
@@ -245,6 +247,9 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
             list.push(preset.clone());
             continue;
         };
+        if list.iter().any(|one| one.id == builtin.id) {
+            continue;
+        }
         builtin.shown = preset.shown;
         let edited = old
             && !preset.command.is_empty()
@@ -1108,10 +1113,9 @@ mod tests {
             Some(Program::CODEX)
         );
         // 只在终端里用的内置程序留空也有「继续」
-        let qwen = builtin_of("qwen").unwrap();
         assert_eq!(
-            default_resume(qwen.program().unwrap(), "qwen-x -y").unwrap(),
-            "qwen-x -y --continue"
+            default_resume(Program::PI, "pi-x --model a").unwrap(),
+            "pi-x --model a -c"
         );
     }
 
@@ -1141,7 +1145,7 @@ mod tests {
     #[test]
     fn 内置预设始终都在_存的只有显示和位置() {
         let all = builtins("");
-        assert!(all.iter().all(Preset::builtin) && all.len() >= 7);
+        assert!(all.iter().all(Preset::builtin) && all.len() == 5);
         assert_eq!(arrange("", None), all);
         let stored = |list: &[Preset]| stored("", list, &[]);
         let arrange = |saved: Option<&[Preset]>| arrange("", saved);
@@ -1178,6 +1182,10 @@ mod tests {
             id: "pi-official/pi".into(),
             name: "pi".into(),
             bins: vec!["pi-preset".into()],
+            resume: Some(crate::program::ResumeDef {
+                last: "-c".into(),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let tell = |extra: &[crate::program::Defined]| {
@@ -1193,6 +1201,8 @@ mod tests {
         tell(std::slice::from_ref(&pi));
         let mut list = builtins();
         let at = list.iter().position(|p| p.id == pi.id).unwrap();
+        let resume = list[at].run_resume("host-preset");
+        assert_eq!(resume.as_deref(), Some("pi-preset -c"));
         let mut moved = list.remove(at);
         moved.shown = false;
         list.insert(1, moved);
@@ -1416,7 +1426,7 @@ mod tests {
             assert_eq!(preset.chat_program("").map(|program| program.id), Some(id));
             assert_eq!(preset.chat_command(), preset.run());
         }
-        for id in ["agy", "qwen", "kimi", "copilot"] {
+        for id in ["agy", "pi"] {
             let preset = all.iter().find(|p| p.id == id).unwrap();
             assert_eq!(preset.chat_program(""), None, "{id}");
             assert!(preset.program().is_some(), "{id}");

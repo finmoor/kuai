@@ -114,6 +114,17 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
         .next()
         .unwrap_or(path);
     let title = title.map(|title| without_folder(title, folder));
+    // 程序没把会话名写进窗口标题的（pi 没起名的会话）：照对话的名字
+    let named = title.map(without_status);
+    let title = match &info.talk {
+        Some(talk)
+            if !talk.title.is_empty()
+                && named.is_none_or(|one| one.is_empty() || shell_title(one)) =>
+        {
+            Some(talk.title.as_str())
+        }
+        _ => title,
+    };
     // 不是从预设开的：里面跑着认得出的 AI 程序时叫它的预设名，不叫 shell 的名字（它不设标题的话）
     let program = match &info.start {
         Some(_) => None,
@@ -233,13 +244,29 @@ fn program_tags() -> impl Iterator<Item = &'static str> {
     crate::program::Program::all().filter_map(|program| program.term.title_tag)
 }
 
-/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）和程序标记（[`program_tags`]）；
-/// 都没有的原样。
+/// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）、程序标记（[`program_tags`]）和会话名前后另写着的
+/// （[`crate::program::Term::title_frame`]）；都没有的原样，去掉以后没有会话名的是空的。
 pub fn without_status(title: &str) -> &str {
     let rest = without_mark(title);
-    program_tags()
-        .find_map(|tag| rest.strip_prefix(tag))
-        .map_or(rest, str::trim_start)
+    // Antigravity CLI 等人确认时写在最前面：`⚑ 1 needs you · `
+    let waiting = rest
+        .strip_prefix('⚑')
+        .and_then(|rest| rest.split_once(" · "));
+    let rest = waiting.map_or(rest, |(_, rest)| rest);
+    if let Some(name) = program_tags().find_map(|tag| rest.strip_prefix(tag)) {
+        return name.trim_start();
+    }
+    let frames = crate::program::Program::all().filter_map(|program| program.term.title_frame);
+    for (lead, folder) in frames {
+        let Some(name) = rest.strip_prefix(lead) else {
+            continue;
+        };
+        return match folder {
+            "" => name.trim(),
+            folder => name.rsplit_once(folder).map_or("", |(name, _)| name.trim()),
+        };
+    }
+    rest
 }
 
 /// 去掉标题前面的状态符（[`status_mark`]，后面跟着空格的才算）；没有的原样。
@@ -587,6 +614,17 @@ mod tests {
         );
         assert_eq!(name(Some("OC | 数到 15")).as_deref(), Some("数到 15"));
         assert_eq!(name(Some("OpenCode")).as_deref(), Some("OpenCode"));
+        // Antigravity CLI 前面写着自己的名字，等人确认时还有一段；pi 后面还有目录名，没起名的只有目录名
+        for (title, want) in [
+            ("Antigravity CLI · 数到 15", "数到 15"),
+            ("⚑ 1 needs you · Antigravity CLI · 数到 15", "数到 15"),
+            ("Antigravity CLI", "Antigravity CLI"),
+            ("π - 数到 - 15 - demo", "数到 - 15"),
+            ("π - demo", "codex"),
+            ("⚑ 记号", "⚑ 记号"),
+        ] {
+            assert_eq!(name(Some(title)).as_deref(), Some(want), "{title}");
+        }
         // 只有状态符：当作没有标题
         assert_eq!(name(Some("✳ ")).as_deref(), Some("codex"));
         assert_eq!(display_name(Some("\u{25D1}"), None), None);

@@ -53,7 +53,7 @@ fn 会话的状态_变了各来一条_起来先给一遍现有的() {
     assert!(idle.get("first").is_none(), "{idle}");
     pi.send(&term, "慢慢来");
     let running = until(&term, "running");
-    assert_eq!(running["session"]["program"], "pi-agent/pi", "{running}");
+    assert_eq!(running["session"]["program"], "pi", "{running}");
     assert_eq!(running["session"]["cwd"], json!(pi.code), "{running}");
     home.api("chat.cancel", json!({ "id": term }));
     until(&term, "idle");

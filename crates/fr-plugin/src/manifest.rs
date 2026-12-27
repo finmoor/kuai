@@ -300,6 +300,12 @@ pub struct ProgramDef {
     /// 进程名、命令名
     #[serde(default)]
     pub bins: Vec<String>,
+    /// 标志：插件目录里的一个 SVG 文件，单色
+    #[serde(default)]
+    pub icon: String,
+    /// 标志的颜色，如 `#6950ef`
+    #[serde(default)]
+    pub color: String,
     /// 静默几分钟算待查看
     #[serde(default)]
     pub wait: Option<u32>,
@@ -315,6 +321,12 @@ pub struct ProgramDef {
     /// 配置目录（几套配置、几个账号各用各的）：预设里能填，请求的 `ctx.env` 里带着
     #[serde(default)]
     pub config: Option<fr_core::program::ConfigDef>,
+    /// 干活时屏幕底部的字，没有插件认画面时照它认在不在干活
+    #[serde(default)]
+    pub busy: Vec<String>,
+    /// 回答那一段开头的符号，一个字
+    #[serde(default)]
+    pub reply: String,
     /// Windows 上收不到粘贴标记、照按键来得快不快认粘贴的程序：几行的话，行与行之间按哪个键（只换行、不发送
     /// 的，如 `alt+enter`）。见 [`fr_core::program::Term::newline`]
     #[serde(default)]
@@ -796,17 +808,23 @@ fn check_heads(heads: &[Head]) -> Result<(), String> {
                 id
             ));
         }
-        // 空的一段：写成了完整的路径，或者 `\\服务器\共享` 这样的
-        let inside = (icon.split(['/', '\\']))
-            .all(|part| !["", ".."].contains(&part) && !part.contains(':'));
-        if !icon.is_empty() && !(icon.ends_with(".svg") && inside) {
-            return Err(tf!(
-                "[[{kind}]] 的图标（icon）只能是插件目录中的 .svg 文件：{icon}",
-                kind,
-                icon
-            ));
-        }
+        check_icon(&format!("[[{kind}]]"), icon)?;
         seen.push((kind, id));
+    }
+    Ok(())
+}
+
+/// 图标是插件目录里的一个 SVG 文件；没写的不算错。
+fn check_icon(at: &str, icon: &str) -> Result<(), String> {
+    // 空的一段：写成了完整的路径，或者 `\\服务器\共享` 这样的
+    let inside =
+        (icon.split(['/', '\\'])).all(|part| !["", ".."].contains(&part) && !part.contains(':'));
+    if !icon.is_empty() && !(icon.ends_with(".svg") && inside) {
+        return Err(tf!(
+            "{at} 的图标（icon）只能是插件目录中的 .svg 文件：{icon}",
+            at,
+            icon
+        ));
     }
     Ok(())
 }
@@ -883,6 +901,13 @@ impl Manifest {
                 .map_or(Ok(()), |resume| resume.check())?;
             def.args.as_ref().map_or(Ok(()), |args| args.check())?;
             def.config.as_ref().map_or(Ok(()), |one| one.check())?;
+            check_icon("[program]", &def.icon)?;
+            if !def.color.is_empty() && fr_core::program::hue_of(&def.color).is_none() {
+                return Err(tf!(
+                    "颜色（color）的写法应为 #6950ef：{color}",
+                    color = def.color
+                ));
+            }
             if !def.newline.trim().is_empty() {
                 fr_core::keys::bytes(&def.newline, false).map_err(|err| err.to_string())?;
             }
@@ -1047,8 +1072,14 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// 写明了怎么运行，或者用不着运行：只写了 shell、带网址的链接、只能打开网页的托管平台的，都是 kuaid 和
-    /// 各端照清单做的。
+    /// 做哪家程序；只写了定义、没有代码的（`[program]`）是它定义的那家。编号照清单里写的。
+    pub fn program(&self) -> Option<&str> {
+        let agent = self.agent.as_ref().map(|agent| agent.program.as_str());
+        agent.or(self.program.as_ref().map(|def| def.id.as_str()))
+    }
+
+    /// 写明了怎么运行，或者用不着运行：只写了 AI 程序的定义、shell、带网址的链接、只能打开网页的托管平台的，都是
+    /// kuaid 和各端照清单做的。
     pub fn runnable(&self) -> bool {
         let links = self.link.iter().filter(|link| !link.url.is_empty());
         let forges = self.forge.iter().filter(|one| one.rule.features.is_empty());
@@ -1057,6 +1088,7 @@ impl Manifest {
             link: links.cloned().collect(),
             forge: forges.cloned().collect(),
             settings: self.settings.clone(),
+            program: self.program.clone().filter(|_| self.agent.is_none()),
             unknown: self.unknown.clone(),
             protocol: self.protocol,
             name: self.name.clone(),
@@ -1068,7 +1100,8 @@ impl Manifest {
             uses: self.uses.clone(),
             ..Manifest::default()
         };
-        let some = !(self.shell.is_empty() && self.link.is_empty() && self.forge.is_empty());
+        let some = !(self.shell.is_empty() && self.link.is_empty() && self.forge.is_empty())
+            || self.program.is_some();
         !self.run.is_empty() || (some && *self == declared)
     }
 
@@ -1110,10 +1143,10 @@ impl Manifest {
     /// 插件库里写的那几样：不照这台主机的系统筛，不认得的种类也列。
     pub fn listed(&self) -> Item {
         let every = self.every(|_| String::new());
-        let program = self.agent.as_ref().map(|agent| {
-            let own = (self.program.as_ref()).filter(|def| def.id == agent.program);
+        let program = self.program().map(|id| {
+            let own = self.program.as_ref().filter(|def| def.id == id);
             let name = own.map_or_else(
-                || fr_core::plugins::program_name(&agent.program),
+                || fr_core::plugins::program_name(id),
                 |def| def.name.clone(),
             );
             Given {
@@ -1539,8 +1572,11 @@ features = [
             r#"config = { env = "PI_DIR", dir = "~/.pi" }"#,
             r#"config = { env = "PI_DIR", dir = ".pi", files = ["../x"] }"#,
             r#"config = { env = "PI_DIR" }"#,
-            r#"resume = { last = "-c" }"#,
+            r#"resume = { drop = ["-c"] }"#,
             r#"args = { model = "" }"#,
+            r#"icon = "../pi.svg""#,
+            r#"icon = "pi.png""#,
+            r#"color = "blue""#,
             r#"bins = ["pi", "bin/pi"]"#,
             r#"bins = ["pi;x"]"#,
         ] {
@@ -1593,6 +1629,22 @@ features = [
             Manifest::unread(&with("[uses]\nnets = [\"a.b\"]")),
             ["uses.nets"]
         );
+    }
+
+    #[test]
+    fn 只写了程序定义的_不用写怎么运行() {
+        let text = |more: &str| {
+            format!(
+                "protocol = 4\nname = \"aide-agent\"\nversion = \"0.1.0\"\n[program]\nid = \"aide\"\n\
+                 name = \"Aide\"\nbins = [\"aide\"]\nicon = \"icon.svg\"\ncolor = \"#6950ef\"\n{more}"
+            )
+        };
+        let only = Manifest::parse(&text("resume = { last = \"-c\" }\n")).unwrap();
+        assert!(only.runnable(), "{only:?}");
+        assert_eq!(only.program(), Some("aide"));
+        // 做一组的要有代码
+        let group = "[agent]\nfor = \"aide\"\n[[agent.group]]\nid = \"session\"\nfeatures = [{ id = \"caps\" }]\n";
+        assert!(!Manifest::parse(&text(group)).unwrap().runnable());
     }
 
     #[test]

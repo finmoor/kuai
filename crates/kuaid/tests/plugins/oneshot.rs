@@ -328,11 +328,7 @@ fn 一次性问答_各家() {
     assert!(said.starts_with("OpenCode 已达到用量上限"), "{said}");
     assert_eq!(why, "limit");
 
-    // 装上的插件也能做；没有这一样的不行
-    assert!(
-        home.fails(&["oneshot", "set", "pi-agent/pi"])
-            .contains("不支持一次性问答")
-    );
+    // 没有这一样的不行
     assert!(
         home.fails(&["oneshot", "set", "agy"])
             .contains("不支持一次性问答")
@@ -342,16 +338,15 @@ fn 一次性问答_各家() {
 }
 
 #[test]
-fn 一次性问答_插件带的程序() {
+fn 一次性问答_pi() {
     let Some(mut home) = Home::new() else { return };
     let command = fake_program(&mut home, "pi", PI);
-    home.add("pi-agent");
     home.kuai(&["preset", "add", "--name", "work", "--command", &command]);
     home.write("app/a.txt", "一\n");
     let root = home.dir.join("app");
     git(&root, &["init", "-q", "-b", "main"]);
     git(&root, &["add", "."]);
-    home.kuai(&["oneshot", "set", "pi-agent/pi", "--model", "openai/m"]);
+    home.kuai(&["oneshot", "set", "pi", "--model", "openai/m"]);
     assert_eq!(
         home.kuai(&["repo", "message", &root.to_string_lossy()]),
         "pi 写的"

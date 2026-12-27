@@ -12,31 +12,31 @@
 
 做了 `session` 的才能开成对话，别的只在终端里用。
 
-外挂插件：[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)（Kuai 不认得的程序：自己带定义）、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)（程序表里有的：只写做哪家）。
+外挂插件：[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)（自己带定义，三组都做）、[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)（程序表里有的）、[`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent)（定义加能选的模型，只在终端里用）、[`kimi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/kimi-agent)、[`copilot-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/copilot-agent)（只有定义，没有代码）。
 
 ## 清单
 
-Kuai 认得的程序，写它的编号就行：`claude`、`codex`、`opencode`、`agy`、`qwen`、`codebuddy`、`kimi`、`copilot`、`gemini`、`aider`、`cursor-agent`、`amp`、`goose`、`crush`、`droid`、`auggie`。
+Kuai 认得的程序，写它的编号就行：`claude`、`codex`、`opencode`、`agy`、`pi`、`gemini`、`aider`、`cursor-agent`、`amp`、`goose`、`crush`、`droid`、`auggie`。
 
 ```toml
 [agent]
-for = "codebuddy"
+for = "pi"
 
 [[agent.group]]
 id = "session"
-ranges = [{ since = "2.180.0", until = "3.0.0" }, { since = "3.1.0" }]
+ranges = [{ since = "1.0.0", until = "2.0.0" }, { since = "2.1.0" }]
 os = ["linux", "macos", "windows"]
 features = [
   { id = "locate" },
   { id = "records" },
-  { id = "caps", ranges = [{ since = "2.191.0" }] },
+  { id = "caps", ranges = [{ since = "1.2.0" }] },
 ]
 
 [[agent.group]]
 id = "screen"
 features = [
   { id = "view" },
-  { id = "act.send", by = "default", clear = "ctrl+k backspace ctrl+u backspace delete" },
+  { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
   { id = "act.interrupt", by = "none" },
 ]
 ```
@@ -52,51 +52,61 @@ Kuai 不认得的程序，另写 `[program]`，`for` 写它的 `id`：
 
 ```toml
 [program]
-id = "pi"                      # 小写字母、数字、-、_。全名是 <插件名>/<id>：pi-agent/pi
-name = "pi"                    # 给人看的
-bins = ["pi"]                  # 进程名、命令名：照它认出终端里跑着这家程序。别家已经用着的名字不算
+id = "codebuddy"               # 小写字母、数字、-、_。全名是 <插件名>/<id>：codebuddy-agent/codebuddy
+name = "CodeBuddy"             # 给人看的
+bins = ["codebuddy", "cbc"]    # 进程名、命令名：照它认出终端里跑着这家程序。别家已经用着的名字不算
+icon = "icon.svg"              # 标志：插件目录里的一个 SVG 文件，单色。不写画通用的
+color = "#6950ef"              # 标志的颜色；不写用文字的颜色
 wait = 3                       # 静默几分钟算待查看；不写照默认
 newline = "alt+enter"          # 只给 Windows 上收不到粘贴标记、一个键一个键读字的程序写（用 ReadConsoleInput 读的，
                                # 如 Codex）：几行的话贴进去时，行与行之间改按这个键。平常的程序不写
 attach = true                  # 单独贴进去的一个图片路径，它换成附件。不写的，对话里附的图把路径接在话后面
+busy = ["esc to cancel"]       # 干活时屏幕底部的字、回答开头的符号：没有做 screen 组时，照它们认在不在干活、
+reply = "●"                    # 哪一行是最后的回答
 
 # 怎么按会话号继续：休眠后恢复、归档的「继续」。不写的不能休眠、归档以后不能继续
 [program.resume]
-flag = "--session-id"          # 命令后面加 <flag> <会话号>
+flag = "--resume"              # 命令后面加 <flag> <会话号>
 drop = ["-c", "--continue"]    # 平时的命令里要先去掉的「继续」参数：不带值的
-drop_valued = ["--session"]    # 带一个值的
-last = "-c"                    # 继续上一次对话的参数
+drop_valued = ["--session-id"] # 带一个值的
+drop_optional = ["-r", "--resume"]    # 值可以不写的
+last = "--continue"            # 继续上一次对话的参数。只写它的：能接着上一次的，不能指定会话
 
 # 「管理此主机」的「AI 程序」页怎么安装、更新、登录：在终端里运行的命令
 [program.setup]
-npm = "@earendil-works/pi-coding-agent"   # npm 上的包名：查最新的版本；没写 install、update 的照它安装、更新
-update = "pi update self"
-login = "pi login"
+npm = "@tencent-ai/codebuddy-code"    # npm 上的包名：查最新的版本；没写 install、update 的照它安装、更新
+update = "codebuddy update"
+login = "codebuddy login"
 
 # 命令参数的写法：开成终端时选模型、用在定时任务里。不写的两样都没有。有哪些模型问 caps
 [program.args]
 model = "--model"
-effort = "--thinking"
+effort = "--effort"
+auto = "--permission-mode auto"       # 定时任务「需要确认时」四种各加什么参数，程序没有的不写。另三种是 `read_only`、
+skip_all = "--dangerously-skip-permissions"    # `accept_edits`、`skip_all`
+drop = ["-y"]                         # 决定要不要确认的别的参数：预设的命令里写着的，换一种时一起去掉
 
 # 配置目录：写了的，预设里能填「配置目录」（另一套设置、另一个账号），额度也照它分账号。插件从 ctx.env 拿到它，
 # 要做 config.resolve（见 session.md）
 [program.config]
-env = "PI_CODING_AGENT_DIR"    # 指定它的环境变量
-dir = ".pi/agent"              # 没设时用哪个，主目录下的
-files = ["settings.json", "auth.json"]    # 它里面的文件。写了的，预设里还列出名字相近、有其中一个的目录（~/.pi-work）
-also = ["PI_CODING_AGENT_SESSION_DIR"]    # 另几个说东西放在哪的变量：预设里设了的，一样在 ctx.env 里
+env = "CODEBUDDY_CONFIG_DIR"   # 指定它的环境变量
+dir = ".codebuddy"             # 没设时用哪个，主目录下的
+files = ["settings.json"]      # 它里面的文件。写了的，预设里还列出名字相近、有其中一个的目录（~/.codebuddy-work）
+also = ["CODEBUDDY_LOG_DIR"]   # 另几个说东西放在哪的变量：预设里设了的，一样在 ctx.env 里
 
 [agent]
-for = "pi"
+for = "codebuddy"
 
 [[agent.group]]
 id = "session"
 features = [{ id = "locate" }, { id = "records" }]
 ```
 
+只在终端里用的，写 `[program]` 就行：没有代码，不用写 `run`、`[agent]`。能列出模型的，`session` 组里只写 `caps`。
+
 `bins` 只能包含字母、数字和 `-`、`_`、`.`、`+`；`resume`、`args` 里的参数只能包含字母、数字、空格和 `- _ = . : / , @ +`：它们原样写进命令行，不加引号。有别的字的清单装不上。
 
-恢复是子命令的写 `subcommand`，安装的命令和包名不一样的写 `install`，定时任务「需要确认时」四种各加什么参数也写在 `args` 里：
+恢复是子命令的写 `subcommand`，不在 npm 上的写 `install`，Windows 上的命令不一样的另写 `install_windows`：
 
 ```toml
 [program]
@@ -104,22 +114,20 @@ id = "aide"
 name = "Aide"
 bins = ["aide"]
 resume = { subcommand = "resume" }           # aide resume <会话号>
-setup = { install = "curl -fsSL https://aide.example.com/install.sh | sh" }
+setup = { install = "curl -fsSL https://aide.example.com/install.sh | sh", install_windows = "winget install Aide" }
 
 [program.args]
 model = "--model"
 prompt = "--prompt="                         # 第一条消息前面的参数。不写：跟在 -- 后面；以等号结尾的连着写
-read_only = "--mode plan"                    # 四种都是程序没有的不写
-accept_edits = "--mode edits"
-auto = "--mode auto"
-skip_all = "--yes"
 ```
 
 ## 消息
 
 `[program]` 只是定义，kuaid 照着用，不发消息。各组收到什么见各自的一篇。
 
-这几条要请求里的 `ctx.program` 分得清：全名是 `<插件名>/<id>`，程序表里的是编号本身。一个插件只做一家程序。
+请求里的 `ctx.program`：自己带定义的是全名 `<插件名>/<id>`，程序表里的是编号本身。一个插件只做一家程序。
+
+自己定义的程序后来进了程序表的，照表里的：编号变成 `id` 本身，清单里的 `[program]` 不再看。
 
 ## 时限和出错
 

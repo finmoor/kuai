@@ -76,10 +76,10 @@ Sessions run on the host: inside a repository, or without one, in a scratch dire
 - **Told when it stops**: the Sessions page gathers the sessions of every repository on this host (one host per window; open another window for another host) and lists the ones that wait for you or have a new reply first, with a system notification when Kuai is in the background
 - **Several tasks at once**: a repository can have several terminals; rename them, or view 2 to 4 side by side
 - **Hand it a screenshot**: copy a screenshot and paste, or drop images and files on the terminal; they are uploaded to the host
-- **Chat or terminal, switch any time**: Claude Code, Codex, OpenCode and Antigravity CLI run as the native programs in a terminal; the same session can be shown as a chat or as the terminal
+- **Chat or terminal, switch any time**: Claude Code, Codex, OpenCode, Antigravity CLI and pi run as the native programs in a terminal; the same session can be shown as a chat or as the terminal
 - **Read it before you approve it**: approval cards spell out the full command, the changes and the working directory; questions, plans and model changes are answered in the chat too
 - **Find an earlier conversation**: search every conversation on the host and pick up where it left off
-- **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI, Qwen Code, Kimi Code CLI, GitHub Copilot CLI or a command of your own, or continue the last conversation
+- **Claude Code in one click**: a new terminal can start Claude Code, Codex, OpenCode, Antigravity CLI, pi or a command of your own, or continue the last conversation
 - **Work that starts on time**: scheduled tasks open a terminal on the host at the set time and start Claude Code, Codex and others with the model, reasoning effort and prompt you chose, say to review yesterday's commits every morning. The host runs them, so Kuai can stay closed, and each run can get a fresh worktree
 - **Find your way in a long conversation**: the input area stays pinned at the bottom while you scroll back; the marks on the left are the messages you sent, with a preview on hover and a jump on click
 - Terminals of local repositories also keep running after Kuai quits
@@ -166,7 +166,7 @@ Open `http://localhost:5824` and sign in with the password of your account on th
 
 Find and install plugins under "Manage this host › Plugins". They live on the host, so the desktop app, the web page and the phone share them:
 
-- **Connect more**: chats with CodeBuddy Code and pi, Docker containers, Telnet, FTP and VNC, the hosts in your Tailscale network, passwords in KeePassXC and 1Password
+- **Connect more**: chats with CodeBuddy Code, terminals with Qwen Code, Kimi Code CLI and GitHub Copilot CLI, Docker containers, Telnet, FTP and VNC, the hosts in your Tailscale network, passwords in KeePassXC and 1Password
 - **Extend the UI**: pages in the title bar, panels in the session details, commands in menus and under "/", file previews, notification channels, steps and triggers for scheduled tasks
 - **Write your own**: in any language, over standard input and output; any git repository can be added as a plugin source. The docs are in [plugins/README.md](plugins/README.md), and the SDK is MIT licensed
 
@@ -405,7 +405,7 @@ The Linux client is built on Linux after installing the GPUI development package
 | `crates/fr-term` | The built-in terminal |
 | `crates/fr-git` | The Git page: history, changes, files, branches and submodules, merge and rebase; the repository list, clone |
 | `crates/fr-chat` | The chat view: shows an AI program running in a terminal as a chat |
-| `crates/fr-plugin`, `plugins/` | Plugins: `fr-plugin` is the protocol between `kuaid` and a plugin (JSON-RPC over standard input and output); `plugins/builtin/` is compiled into `kuaid` (Claude Code, Codex, OpenCode, Antigravity CLI, GitHub, GitLab, file preview, notifications, triggers and more), `plugins/official` is the [official plugin source](https://github.com/finmoor/kuai-plugins-official) (a submodule: pi, CodeBuddy Code, and one for each extension point). See `plugins/README.md` |
+| `crates/fr-plugin`, `plugins/` | Plugins: `fr-plugin` is the protocol between `kuaid` and a plugin (JSON-RPC over standard input and output); `plugins/builtin/` is compiled into `kuaid` (Claude Code, Codex, OpenCode, Antigravity CLI, pi, GitHub, GitLab, file preview, notifications, triggers and more), `plugins/official` is the [official plugin source](https://github.com/finmoor/kuai-plugins-official) (a submodule: CodeBuddy Code and other AI programs, and one for each extension point). See `plugins/README.md` |
 | `crates/fr-tasks` | Scheduled tasks |
 | `crates/fr-ssh` | The Remote page |
 | `crates/fr-app` | The client program: windows and workspaces, the sessions page, host management, settings, updates; puts the crates above together |

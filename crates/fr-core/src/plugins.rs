@@ -890,7 +890,11 @@ impl Plugin {
         };
         let groups = (self.groups.iter().map(|id| group_label(id)))
             .chain((kinds.iter()).map(|kind| crate::offers::label(kind).to_string()));
-        let groups: Vec<String> = groups.collect();
+        let mut groups: Vec<String> = groups.collect();
+        // 只写了程序定义的
+        if groups.is_empty() {
+            groups.push(tr("预设").to_string());
+        }
         (program, groups.join(tr("、")))
     }
 
@@ -1118,6 +1122,12 @@ impl Grants<'_> {
         let shells = self.shells.iter().flat_map(|shell| shell.grants());
         // 只声明的（shell、带网址的链接）没有代码要运行
         if self.declared {
+            if !self.program.is_empty() {
+                points.push(crate::tf!(
+                    "可在终端中使用 {program}；安装、更新、继续会话时运行插件写明的命令。",
+                    program = self.program
+                ));
+            }
             points.extend(crate::offers::points(&self.offers));
             points.extend(shells);
             points.extend(self.unsupported);

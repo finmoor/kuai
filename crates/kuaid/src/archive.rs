@@ -2439,7 +2439,7 @@ mod tests {
     fn ai_程序的进程名() {
         assert_eq!(agent_of("Claude.exe"), Some(Program::CLAUDE));
         assert_eq!(agent_of("codex"), Some(Program::CODEX));
-        assert_eq!(agent_of("qwen").map(|p| p.id), Some("qwen"));
+        assert_eq!(agent_of("pi"), Some(Program::PI));
         assert_eq!(agent_of("node"), None);
     }
 }

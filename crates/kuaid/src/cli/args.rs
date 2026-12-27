@@ -788,7 +788,7 @@ pub struct SystemArgs {
 
 #[derive(Args)]
 pub struct ModelsArgs {
-    #[arg(value_name = trc("参数名", "程序"), help = tr("程序（claude、codex、qwen 等）或预设的名称"))]
+    #[arg(value_name = trc("参数名", "程序"), help = tr("程序（claude、codex、pi 等）或预设的名称"))]
     pub program: String,
     #[arg(long, help = tr("重新读取，不使用缓存"))]
     pub refresh: bool,

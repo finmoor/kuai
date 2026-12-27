@@ -65,7 +65,7 @@ bins = ["pi"]
     "os": "linux",
     "home": "/home/me",
     "cwd": "/home/me/app",
-    "program": "pi-agent/pi",
+    "program": "pi",
     "argv": ["pi", "--thinking", "low"],
     "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"},
     "user": {"root": false}
@@ -88,7 +88,7 @@ bins = ["pi"]
 {"jsonrpc": "2.0", "id": 24, "method": "session.open", "params": {
   "at": {"session": "t14", "run": 1, "bind": 1, "serve": 1},
   "group": "session",
-  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": ["pi"], "user": {"root": false}},
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi", "argv": ["pi"], "user": {"root": false}},
   "started": 1797870100000,
   "argv": ["pi", "--session-id", "afb561dc-d9ef-4424-a1a5-924cf671e2e7"],
   "title": "",
@@ -248,7 +248,7 @@ bins = ["pi"]
 }}
 {"jsonrpc": "2.0", "id": 10, "method": "records.read", "params": {
   "ref": {
-    "program": "pi-agent/pi",
+    "program": "pi",
     "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
     "origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"},
     "records": {"file": "/home/me/.pi-work/sessions/app/afb561dc.jsonl"}
@@ -311,7 +311,7 @@ bins = ["pi"]
 
 ```json
 {"jsonrpc": "2.0", "id": 12, "method": "launch", "params": {
-  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "command": "pi", "user": {"root": false}},
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi", "argv": [], "command": "pi", "user": {"root": false}},
   "options": {"model": "acme/big", "effort": "high", "mode": "plan"}
 }}
 {"jsonrpc": "2.0", "id": 12, "result": {
@@ -338,7 +338,7 @@ bins = ["pi"]
 
 ```json
 {"jsonrpc": "2.0", "id": 25, "method": "launch", "params": {
-  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": ["pi"], "user": {"root": false}},
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi", "argv": ["pi"], "user": {"root": false}},
   "options": {},
   "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
   "runner": {"key": "k3f0c9d2a1b77", "cwd": "/home/me/app"}
@@ -356,10 +356,10 @@ bins = ["pi"]
 
 ```json
 {"jsonrpc": "2.0", "id": 13, "method": "resume", "params": {
-  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi", "argv": [], "user": {"root": false}},
   "options": {},
   "ref": {
-    "program": "pi-agent/pi",
+    "program": "pi",
     "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
     "origin": {"config_dir": "/home/me/.pi/agent", "cwd": "/home/me/app"}
   }
@@ -376,7 +376,7 @@ bins = ["pi"]
 ```json
 {"jsonrpc": "2.0", "id": 14, "method": "caps", "params": {
   "ctx": {
-    "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi",
+    "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi",
     "argv": [], "command": "PI_CODING_AGENT_DIR=~/.pi-work pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"},
     "user": {"root": false}
   }
@@ -411,7 +411,7 @@ bins = ["pi"]
 
 ```json
 {"jsonrpc": "2.0", "id": 15, "method": "sessions.list", "params": {
-  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi", "argv": [], "user": {"root": false}},
   "limit": 50,
   "after": "50"
 }}
@@ -419,7 +419,7 @@ bins = ["pi"]
   "sessions": [
     {
       "ref": {
-        "program": "pi-agent/pi",
+        "program": "pi",
         "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
         "origin": {"cwd": "/home/me/app"},
         "records": {"file": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}
@@ -441,9 +441,9 @@ bins = ["pi"]
 ```json
 {"jsonrpc": "2.0", "id": 18, "method": "sessions.search", "params": {
   "ctxs": [
-    {"os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi", "argv": [], "user": {"root": false}},
+    {"os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi", "argv": [], "user": {"root": false}},
     {
-      "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi-agent/pi",
+      "os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "pi",
       "argv": ["pi"], "command": "pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
     }
   ],
@@ -456,7 +456,7 @@ bins = ["pi"]
   "sessions": [
     {
       "ref": {
-        "program": "pi-agent/pi",
+        "program": "pi",
         "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
         "origin": {"config_dir": "/home/me/.pi-work", "cwd": "/home/me/app"},
         "records": {"file": "/home/me/.pi-work/sessions/app/afb561dc.jsonl"}
@@ -487,7 +487,7 @@ bins = ["pi"]
 ```json
 {"jsonrpc": "2.0", "id": 19, "method": "oneshot", "params": {
   "ctx": {
-    "os": "linux", "home": "/home/me", "cwd": "/home/me/.kuai/run/ask", "program": "pi-agent/pi",
+    "os": "linux", "home": "/home/me", "cwd": "/home/me/.kuai/run/ask", "program": "pi",
     "argv": ["pi"], "command": "pi", "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
   },
   "prompt": "Write the commit message for the changes below. …",
@@ -509,7 +509,7 @@ bins = ["pi"]
 ```json
 {"jsonrpc": "2.0", "id": 16, "method": "handoff.path", "params": {
   "ref": {
-    "program": "pi-agent/pi",
+    "program": "pi",
     "conversation": "afb561dc-d9ef-4424-a1a5-924cf671e2e7",
     "origin": {"cwd": "/home/me/app"},
     "records": {"file": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}
@@ -527,7 +527,7 @@ bins = ["pi"]
 ```json
 {"jsonrpc": "2.0", "id": 17, "method": "config.resolve", "params": {
   "ctx": {
-    "os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi-agent/pi",
+    "os": "linux", "home": "/home/me", "cwd": "/home/me/app", "program": "pi",
     "argv": ["pi", "--session-dir", "talks"], "env": {"PI_CODING_AGENT_DIR": "/home/me/.pi-work"}, "user": {"root": false}
   }
 }}
@@ -740,10 +740,10 @@ kuai session new -- pi                          # 开个终端起这家程序
 kuai plugin log pi-agent -f                     # 问了什么、回了什么
 kuai api talk.inspect '{}'                      # 各个终端认成了什么：连着哪个对话、读到几条、谁在做
 kuai session capture t12                        # 对话读出来是什么样
-kuai models pi-agent/pi                         # caps
-kuai session new --chat pi-agent/pi 跑一下测试     # launch
-kuai api conversations.list '{"program": "pi-agent/pi", "cwd": "/home/me/app"}'
-kuai session search retry --program pi-agent/pi --json
+kuai models pi                         # caps
+kuai session new --chat pi 跑一下测试     # launch
+kuai api conversations.list '{"program": "pi", "cwd": "/home/me/app"}'
+kuai session search retry --program pi --json
 kuai plugin call . oneshot '{"ctx": {"os": "linux", "home": "/home/me", "cwd": "/tmp"}, "prompt": "只回答 OK"}'
-kuai repo message --program pi-agent/pi         # 在有暂存改动的仓库里
+kuai repo message --program pi         # 在有暂存改动的仓库里
 ```

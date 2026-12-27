@@ -370,7 +370,7 @@ pub(crate) fn account(program: Program, dir: Option<&Path>, refresh: bool) -> Ac
 
 /// 问登录了没有（程序表的 [`Check`]）：Claude Code `auth status`（带账号、订阅）、Codex `login status`
 /// （账号、订阅读它存的登录凭据里的声明）、OpenCode `auth list`、Antigravity CLI 问一次额度（没有单独
-/// 的命令）。
+/// 的命令）、pi 列一次模型（登录过、配了密钥的那几家才有）。
 fn ask_account(program: Program, dir: Option<&Path>) -> Account {
     let Some(check) = program.setup.status else {
         return Account::default();
@@ -381,6 +381,7 @@ fn ask_account(program: Program, dir: Option<&Path>) -> Account {
         // 不经常驻的服务（没开着的话会替用户拉起一个），用自己的
         Check::OpenCode => "auth list --standalone",
         Check::Agy => "usage --json",
+        Check::Pi => "--list-models",
     };
     // 配置目录写在命令前面：和预设运行时一样（`crate::launch_env`）
     let command = match (dir, program.config_env) {
@@ -435,6 +436,7 @@ fn ask_account(program: Program, dir: Option<&Path>) -> Account {
             login: agy_login(out.code, &text),
             ..Account::default()
         },
+        Check::Pi => pi_account(&text),
     }
 }
 
@@ -521,6 +523,28 @@ fn opencode_login(text: &str) -> Login {
     match stored {
         true => Login::Yes,
         false => Login::No,
+    }
+}
+
+/// `pi --list-models`：一张表，头一列是提供方；一家都没登录的是一段说明。账号那里写登录了哪几家。
+fn pi_account(text: &str) -> Account {
+    let mut rows = text.lines().map(|line| line.split_whitespace());
+    let table = rows.any(|mut row| row.next() == Some("provider") && row.next() == Some("model"));
+    if !table {
+        return Account {
+            login: match text.contains("No models available") {
+                true => Login::No,
+                false => Login::Unknown,
+            },
+            ..Account::default()
+        };
+    }
+    let mut providers: Vec<&str> = rows.filter_map(|mut row| row.next()).collect();
+    providers.dedup();
+    Account {
+        login: Login::Yes,
+        account: providers.join(fr_core::i18n::tr("、")),
+        ..Account::default()
     }
 }
 
@@ -876,6 +900,15 @@ mod tests {
         assert_eq!(agy_login(Some(0), "{}"), Login::Yes);
         assert_eq!(agy_login(Some(1), "Please sign in first"), Login::No);
         assert_eq!(agy_login(Some(1), "dial tcp: i/o timeout"), Login::Unknown);
+        let pi = |text: &str| {
+            let found = pi_account(text);
+            (found.login, found.account)
+        };
+        let table =
+            "provider  model    context\nopenai    gpt-4.1  1.0M\nopenai    o3       200K\n";
+        assert_eq!(pi(table), (Login::Yes, "openai".into()));
+        assert_eq!(pi("No models available. Use /login").0, Login::No);
+        assert_eq!(pi("Error: boom").0, Login::Unknown);
     }
 
     #[test]
@@ -955,9 +988,9 @@ mod tests {
             std::fs::write(path, "{}").unwrap();
         };
         for path in [
-            ".codebuddy/settings.json",
-            ".codebuddy-work/settings.json",
-            ".codebuddy-cache/index.db",
+            ".pi/settings.json",
+            ".pi-work/settings.json",
+            ".pi-cache/index.db",
             ".codex-team/auth.json",
         ] {
             put(path);
@@ -968,19 +1001,15 @@ mod tests {
                 .map(|dir| dir.to_string_lossy().replace('\\', "/"))
                 .collect()
         };
-        let program = |id: &str| Program::all().find(|one| one.id == id).unwrap();
-        assert_eq!(
-            near(program("codebuddy"), ".codebuddy"),
-            [".codebuddy-work"]
-        );
+        assert_eq!(near(Program::PI, ".pi"), [".pi-work"]);
         assert_eq!(near(Program::CODEX, ".codex"), [".codex-team"]);
         // 默认的在下一层的（`.pi/agent`）：两层都看
         for path in ["agent", "agent-work"] {
-            put(&format!(".codebuddy/{path}/settings.json"));
+            put(&format!(".pi/{path}/settings.json"));
         }
         assert_eq!(
-            near(program("codebuddy"), ".codebuddy/agent"),
-            [".codebuddy/agent-work", ".codebuddy-work"]
+            near(Program::PI, ".pi/agent"),
+            [".pi/agent-work", ".pi-work"]
         );
     }
 

@@ -165,7 +165,7 @@ fn 命令的位置_对着的对象照给的补齐() {
         let mut all = target(&["--session", &term]);
         assert_eq!(
             (&all["kind"], &all["session"], &all["program"]),
-            (&json!("session"), &json!(term), &json!("pi-agent/pi"))
+            (&json!("session"), &json!(term), &json!("pi"))
         );
         assert_eq!(all["path"], json!(pi.code));
         for (key, value) in more.as_object().unwrap() {

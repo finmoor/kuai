@@ -31,9 +31,7 @@ LOGOS = {
     "codex": "openai.svg",
     "opencode": "opencode.svg",
     "agy": "antigravity.svg",
-    "qwen": "qwen.svg",
-    "kimi": "kimi.svg",
-    "copilot": "githubcopilot.svg",
+    "pi": "pi.svg",
 }
 
 ROOT = Path(__file__).resolve().parent.parent

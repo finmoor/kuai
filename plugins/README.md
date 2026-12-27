@@ -10,7 +10,7 @@
 
 | | 文档 | 外挂插件 |
 |---|---|---|
-| 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`antigravity-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/antigravity-agent) |
+| 让 Kuai 认得一家 AI 程序 | [AI 程序](docs/program.md) | [`codebuddy-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/codebuddy-agent)、[`pi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/pi-agent)、[`antigravity-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/antigravity-agent)；只在终端里用的 [`qwen-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/qwen-agent)、[`kimi-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/kimi-agent)、[`copilot-agent`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/copilot-agent) |
 | 启动、恢复、认会话，读和搜索对话的记录，问一句答一句 | [会话](docs/session.md) | 同上 |
 | 认画面，在对话里发话、打断、回答、换模型 | [画面和操作](docs/screen.md) | 同上 |
 | 额度用了多少 | [额度](docs/quota.md) | [`opencode-budget`](https://github.com/finmoor/kuai-plugins-official/tree/main/plugins/opencode-budget)：OpenCode 本月花费占预算的百分之几 |
@@ -50,7 +50,7 @@
 | `notify` | 通知渠道 Webhook、Telegram |
 | `triggers` | 触发器「文件有改动」「远程仓库有新提交」 |
 | `git` | `github`、`gitlab`、`mention-git`、`issue-links`、`permalink`、`git-publish` |
-| `agy` | `antigravity-agent`：Antigravity CLI |
+| `agy`、`pi` | `antigravity-agent`：Antigravity CLI；`pi-agent`：pi |
 | `prompts` | 提示词 |
 | `wsl` | `wsl-reach`：WSL 发行版作为主机 |
 
