@@ -456,6 +456,18 @@ fn unsure(text: &str) -> anyhow::Error {
     Unsure(text.to_string()).into()
 }
 
+/// 字写进去了，框里没看到这一句。没按回车，清掉可以再写一次。
+#[derive(Debug)]
+struct Missed;
+
+impl std::fmt::Display for Missed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(tr("未能确认内容已输入，请到终端查看"))
+    }
+}
+
+impl std::error::Error for Missed {}
+
 /// 轮换里没有要换的那种权限模式。
 #[derive(Debug)]
 struct Absent;
@@ -489,6 +501,7 @@ fn started_as(now: &str, want: &str) -> String {
 /// 这个错怪做「画面和操作」组的插件。
 pub fn blamed(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unsure>().is_some()
+        || err.downcast_ref::<Missed>().is_some()
         || (err.downcast_ref::<NotReady>()).is_some_and(|err| err.unseen)
 }
 
@@ -872,17 +885,58 @@ impl Talk {
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting(&session);
-        let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
-        let view = self.at_input(&session, &plugin, view)?;
-        let view = self.clear(&session, &plugin, view, feature.clear)?;
-
         // 贴进去，等框里就是这一句，再回车
-        match self.program.spec().term.attach {
-            true => self.enter(&session, &plugin, &view, &words, true, &images)?,
-            false => self.enter(&session, &plugin, &view, text, true, &[])?,
-        }
+        let give = || -> Result<()> {
+            let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+            let view = self.at_input(&session, &plugin, view)?;
+            let view = self.clear(&session, &plugin, view, feature.clear.clone())?;
+            match self.program.spec().term.attach {
+                true => self.enter(&session, &plugin, &view, &words, true, &images),
+                false => self.enter(&session, &plugin, &view, text, true, &[]),
+            }
+        };
+        // 没看到打进去的，清掉再打一次
+        give().or_else(|err| match err.is::<Missed>() {
+            true => give(),
+            false => Err(err),
+        })?;
         self.nudge();
         Ok(())
+    }
+
+    /// 记一笔：框里没看到写进去的字时是什么样。只记字数、认成什么，不记内容。
+    fn log_missed(&self, session: &Session, want: &Filled, waited: Duration) {
+        let core = self.core();
+        let shown = match &core.view {
+            None => "没认出界面".to_string(),
+            Some(view) => {
+                let (got, want) = (plain(&view.draft.text), plain(&want.text));
+                let same = (got.chars().zip(want.chars()))
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                format!(
+                    "界面 {:?}，框里 {:?} {} 字、{} 张图，前 {same} 字一样",
+                    view.screen,
+                    view.draft.state,
+                    got.chars().count(),
+                    view.draft.images,
+                )
+            }
+        };
+        let fresh = core.standing().is_some();
+        crate::daemon::log(&format!(
+            "{}（{}）没看到写进去的话：该有 {} 字、{} 张图；{shown}{}；等了 {:.1} 秒",
+            session.id,
+            self.program.id,
+            plain(&want.text).chars().count(),
+            want.images,
+            if fresh {
+                ""
+            } else {
+                "（不是最新一屏）"
+            },
+            waited.as_secs_f32(),
+        ));
     }
 
     /// 输入框里有没发的字：清掉。按一次 `key`（几个键的用空格隔开，依次按）清一行，照行数按，看结果，
@@ -954,7 +1008,7 @@ impl Talk {
         let other = |view: &View| matches!(view.screen, ScreenKind::Ask | ScreenKind::Terminal);
         // 写一段，等框里是 `wants` 里的一个，返回是哪个。字还在框里、没有回车，就弹出了别的：不算交出去了
         let put = |piece: &str, wants: &[&Filled]| -> Result<usize> {
-            let from = self.core().tracker.rev;
+            let (from, start) = (self.core().tracker.rev, Instant::now());
             session.send(piece, paste, false);
             let more = session.intake(piece);
             let patience = (SLOW + more, SHOWN + more);
@@ -963,8 +1017,10 @@ impl Talk {
                 other(view) || view.screen == ScreenKind::Input && which(view).is_some()
             });
             typed.as_ref().map_or(Ok(()), on_input)?;
-            (typed.as_ref().and_then(which))
-                .ok_or_else(|| unsure(tr("未能确认内容已输入，请到终端查看")))
+            (typed.as_ref().and_then(which)).ok_or_else(|| {
+                self.log_missed(session, wants[0], start.elapsed());
+                Missed.into()
+            })
         };
         let mut want = Filled {
             text: text.to_string(),

@@ -1122,8 +1122,8 @@ struct Mock {
     lag: Option<(&'static str, Duration)>,
     /// 吞掉回车（装作程序没收下）
     deaf: bool,
-    /// 贴进来的字丢掉最后一个（装作没贴全）
-    lossy: bool,
+    /// 接下来几次贴进来的字丢掉最后一个（装作没贴全）
+    lossy: usize,
     /// 权限模式转到第几个（Shift+Tab 换下一个）
     mode: usize,
     /// 开着的菜单、面板（`export`、`model`、`effort`）和指着第几项
@@ -1366,9 +1366,10 @@ impl Mock {
                 let (pasted, tail) = after.split_once("\x1b[201~").unwrap();
                 let cut = pasted.char_indices().last().map_or(0, |(at, _)| at);
                 let pasted = match self.lossy {
-                    true => &pasted[..cut],
-                    false => pasted,
+                    0 => pasted,
+                    _ => &pasted[..cut],
                 };
+                self.lossy = self.lossy.saturating_sub(1);
                 let mut lines = pasted.split(['\r', '\n']).map(str::to_string);
                 match self.draft.last_mut() {
                     Some(last) => last.push_str(&lines.next().unwrap()),
@@ -1814,15 +1815,21 @@ fn 发话_打断_回答_照屏幕上的判断往终端里写() {
     assert_eq!(program.sent[3], "晚一点才收下");
     program.busy = false;
 
-    // 贴进去的和交的不一样：不按回车
-    program.lossy = true;
+    // 贴进去的和交的不一样：清掉再贴一次，还不一样就不按回车
+    program.lossy = 1;
+    stage
+        .act(&mut program, |talk| talk.send("头一次没贴全"))
+        .unwrap();
+    assert_eq!(program.sent.pop().unwrap(), "头一次没贴全");
+    program.busy = false;
+    stage.show(&mut program);
+    program.lossy = 2;
     let garbled = stage.act(&mut program, |talk| talk.send("没贴全的"));
     assert!(garbled.is_err());
     assert_eq!(
         (program.sent.len(), program.draft.join("")),
         (4, "没贴全".into())
     );
-    program.lossy = false;
     program.draft.clear();
 
     // 权限模式：按轮换的键，按到是要的那个为止；转一圈没有的不再按
