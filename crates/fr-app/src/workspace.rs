@@ -586,6 +586,9 @@ impl Workspace {
                         this.tasks_page
                             .update(cx, |page, cx| page.select(&machine, &id, cx));
                     }
+                    Go::Quota => {
+                        this.open_host_section(crate::manager::Section::Programs, window, cx)
+                    }
                     Go::Tasks => {
                         this.tasks_page
                             .update(cx, |page, cx| page.show_list(window, cx));

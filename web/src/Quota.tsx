@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { inner, Rings, tint, usedTone } from "./marks";
-import { call, core, generation, groups, link, route, tick } from "./state";
+import { call, can, core, generation, go, groups, link, quotaOff, route, tick } from "./state";
 import { confirm, fail, Popup } from "./ui";
 
 interface QuotaRow {
@@ -86,7 +86,7 @@ function load(refresh: boolean): void {
   const host = core();
   const ask = host?.quota_ask(refresh);
   const round = generation.value;
-  if (!host || !ask || asking()) return;
+  if (!host || !ask || quotaOff.value || asking()) return;
   book.value = { ...(book.value.host === host ? book.value : EMPTY), host, round, asking: true };
   call("quota.get", JSON.parse(ask) as object).then(
     (got) => {
@@ -187,8 +187,8 @@ function useLooks(): Look[] {
       window.clearTimeout(early);
       window.clearInterval(timer);
     };
-  }, [round, !!ask]);
-  if (!host || !ask || link.value.phase !== "live") return [];
+  }, [round, !!ask, quotaOff.value]);
+  if (!host || !ask || quotaOff.value || link.value.phase !== "live") return [];
   // 重连的还是那台：读到新的以前写着上次的
   const fresh = now.host === host;
   const rows = fresh ? now.rows : null;
@@ -255,6 +255,18 @@ function QuotaList(props: { looks: Look[]; onClose: () => void }) {
         <button class="ib" title={t("刷新")} disabled={busy} onClick={() => load(true)}>
           <Icon name="rotate" />
         </button>
+        {can("quota_set") && (
+          <button
+            class="ib"
+            title={t("额度设置")}
+            onClick={() => {
+              props.onClose();
+              go("/manage/programs");
+            }}
+          >
+            <Icon name="settings" />
+          </button>
+        )}
       </p>
     </>
   );

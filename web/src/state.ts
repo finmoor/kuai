@@ -938,13 +938,16 @@ export function otherHosts(): { chain: string; name: string }[] {
 }
 
 /** 看着的这台主机存的（名单、名称）。 */
-const stored = computed<{ servers?: Server[]; called?: string; label?: string }>(() => {
+const stored = computed<{ servers?: Server[]; called?: string; label?: string; quota_off?: boolean }>(() => {
   void tick.value;
   return host ? JSON.parse(host.store()) : {};
 });
 
 /** 这台主机名单里的主机，停用的也在。 */
 export const allServers = computed<Server[]>(() => stored.value.servers ?? []);
+
+/** 这台主机上关了查询额度。 */
+export const quotaOff = computed(() => stored.value.quota_off === true);
 
 /** 给这台主机起的名称；没起是空的。 */
 export const hostLabel = computed(() => stored.value.label ?? "");

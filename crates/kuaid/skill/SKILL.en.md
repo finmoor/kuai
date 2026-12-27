@@ -275,6 +275,7 @@ To write one: `kuai plugin new <dir>` creates a working plugin, `plugin check <d
 ```sh
 kuai proxy status | set <address> | clear | opencode yes|no  # HTTP proxy for new sessions, programs, and git on this host; change only at the user's request
 kuai quota [--provider claude|codex|agy] [--refresh] --json   # Subscription quota: check what remains before delegating tasks
+kuai quota status | enable [--every <minutes>] | disable       # Whether and how often usage is checked; change only at the user's request
 kuai quota reset <program-or-preset>                           # Use one limit reset; it cannot be undone. Only when the user explicitly asks
 kuai models <program-or-preset> [--refresh] --json            # Available models, reasoning effort, speed tiers, and permission modes
 kuai programs [--refresh] --json                               # Versions, updates, and sign-in status of the AI programs

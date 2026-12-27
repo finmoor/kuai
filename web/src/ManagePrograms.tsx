@@ -8,9 +8,9 @@ import { Icon } from "./icons";
 import { t } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { loadPlugins, Pick, plugins, pointed } from "./plugins";
-import { Btn, List, ListRow, Nothing, PrefPage, RefreshButton, Words } from "./prefs";
-import { call, can, core, generation, go, handshake, link, listed, listedKeys, open, see, termSize, type Call } from "./state";
-import { fail, reason } from "./ui";
+import { Btn, Card, Drop, Line, List, ListRow, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
+import { call, can, core, generation, go, handshake, link, listed, listedKeys, open, see, termSize, tick, type Call } from "./state";
+import { attempt, fail, reason, Switch } from "./ui";
 
 interface LoginView {
   kind: "" | "yes" | "no";
@@ -112,6 +112,25 @@ function Button(props: { program: string; action?: Action; text: string }) {
   );
 }
 
+/** 「额度」：开关、间隔，存在这台主机上（旧的常驻进程没有这个设置）。 */
+function QuotaLine() {
+  void tick.value;
+  const host = core();
+  if (!host || !can("quota_set") || link.value.phase !== "live") return null;
+  const now = JSON.parse(host.quota_setting()) as { on: boolean; every: number; text: string; choices: [number, string][] };
+  const set = (on: boolean, every: number) => void attempt(() => call("state.apply", { ops: JSON.parse(host.set_quota(on, every)) as unknown[] }));
+  return (
+    <Section title={t("额度")}>
+      <Card>
+        <Line title={t("定时查询用量")} note={t("Claude Code、Codex、Antigravity CLI 的订阅；查询不消耗额度，关闭后不显示额度。")}>
+          <Drop text={now.text} disabled={!now.on} items={() => now.choices.map(([minutes, text]) => ({ text, on: minutes === now.every, run: () => set(true, minutes) }))} />
+          <Switch small on={now.on} label={t("定时查询用量")} onChange={(on) => set(on, 0)} />
+        </Line>
+      </Card>
+    </Section>
+  );
+}
+
 export function ProgramsSection() {
   const live = link.value.phase === "live";
   // 回到这一页、重连上：再问一遍（第一次看用主机存着的）
@@ -186,6 +205,7 @@ export function ProgramsSection() {
         })}
       </List>
       <p class="pf-lead after">{t("Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装")}</p>
+      <QuotaLine />
     </PrefPage>
   );
 }

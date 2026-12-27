@@ -66,6 +66,7 @@ pub const API: u32 = 1;
 /// - `runners`：运行环境（`runner.kinds`，预设、`term.open`、`chat.open`、任务的 `runner`，见 [`crate::runners`]）
 /// - `forges`：托管平台、合并请求和检查（`plugin.forge.*`，见 [`crate::forge`]）
 /// - `search`：搜对话（`session.search`、`chat.find`、`chat.read`，见 [`crate::talk_search`]）
+/// - `quota_set`：查订阅额度的开关和间隔（[`crate::store::Op::SetQuota`]）
 /// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
@@ -77,6 +78,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_AWAKE,
     CAP_TASK_CHECK,
     CAP_SLEEP,
+    CAP_QUOTA_SET,
     CAP_HANDOFF,
     CAP_WORKTREE,
     CAP_PROGRAMS,
@@ -160,6 +162,7 @@ pub const CAP_TASK_CHECK: &str = "task_check";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SLEEP: &str = "sleep";
+pub const CAP_QUOTA_SET: &str = "quota_set";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_HANDOFF: &str = "handoff";

@@ -143,6 +143,8 @@ pub enum Go {
     Compose(String),
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
     Provider { program: String },
+    /// 到「管理此主机 → AI 程序」改额度的查询
+    Quota,
 }
 
 /// 右边的画面。
@@ -499,7 +501,10 @@ impl TermOverview {
             this.search_turned(cx);
             cx.notify();
         });
-        let quota = cx.new(|cx| quota::QuotaPanel::new(board.clone(), host.clone(), cx));
+        let quota =
+            cx.new(|cx| quota::QuotaPanel::new(app.clone(), board.clone(), host.clone(), cx));
+        cx.subscribe(&quota, |_, _, go: &Go, cx| cx.emit(go.clone()))
+            .detach();
         let panels = cx.new(|_| crate::plugin_panels::PluginPanels::new(&app));
         let lacks = cx.new(|_| Lacks::new(app.clone()));
         let mended = cx.observe(&lacks, |_, _, cx| cx.notify());

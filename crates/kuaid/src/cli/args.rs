@@ -771,6 +771,20 @@ pub struct QuotaArgs {
 
 #[derive(Subcommand)]
 pub enum QuotaCmd {
+    #[command(about = tr("开关和查询间隔"))]
+    Status,
+    #[command(about = tr("开启：定时查询各订阅的用量"))]
+    Enable {
+        #[arg(
+            long,
+            value_name = trc("参数名", "分钟"),
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(fr_core::store::QUOTA_EVERY_MAX)),
+            help = tr("隔多少分钟查询一次")
+        )]
+        every: Option<u32>,
+    },
+    #[command(about = tr("关闭：不再查询，界面上也不显示"))]
+    Disable,
     #[command(about = tr("使用一张重置卡，额度立即重置"))]
     Reset {
         #[arg(value_name = trc("参数名", "程序或预设"))]

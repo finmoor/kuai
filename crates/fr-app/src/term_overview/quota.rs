@@ -167,6 +167,7 @@ impl Look<'_> {
 
 /// 会话页左栏底部的额度（一个窗口一个，数据在 [`Book`] 里共用）。
 pub(super) struct QuotaPanel {
+    app: Entity<AppState>,
     board: Entity<TermBoard>,
     /// 窗口那台主机（主机的键，本机是空串）
     host: String,
@@ -183,11 +184,18 @@ pub(super) struct QuotaPanel {
     at: Rc<Cell<Bounds<Pixels>>>,
     focus: FocusHandle,
     _tick: Task<()>,
-    _watch: [Subscription; 2],
+    _watch: [Subscription; 3],
 }
 
+impl EventEmitter<Go> for QuotaPanel {}
+
 impl QuotaPanel {
-    pub(super) fn new(board: Entity<TermBoard>, host: String, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        app: Entity<AppState>,
+        board: Entity<TermBoard>,
+        host: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 if this.update(cx, |this, cx| this.poll(cx)).is_err() {
@@ -200,8 +208,20 @@ impl QuotaPanel {
             cx.observe_global::<Book>(|_, cx| cx.notify()),
             // 连上了、换了连接：不用等下一次
             cx.observe(&board, |this, _, cx| this.poll(cx)),
+            // 主机上开、关了查询
+            cx.observe(&app, {
+                let mut was = false;
+                move |this: &mut Self, _, cx| {
+                    let off = this.off(cx);
+                    if std::mem::replace(&mut was, off) != off {
+                        this.poll(cx);
+                        cx.notify();
+                    }
+                }
+            }),
         ];
         Self {
+            app,
             board,
             host,
             using: None,
@@ -252,8 +272,16 @@ impl QuotaPanel {
         q::sources(&self.machine(cx), &presets::all(&self.host, cx))
     }
 
+    /// 主机上关了查询额度：不问，也不画。
+    fn off(&self, cx: &App) -> bool {
+        (self.app.read(cx).machine(&self.host)).is_some_and(|loaded| loaded.store.quota_off)
+    }
+
     /// 该问了就去问：还没问过、预设变了、上次问过 [`POLL`]（失败的 [`RETRY`]）了。
     fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.off(cx) {
+            return;
+        }
         let Some(conn) = self.conn(cx) else {
             return;
         };
@@ -301,6 +329,9 @@ impl QuotaPanel {
     /// 这一块画成什么样；不画（主机没连着、kuaid 太旧、没有这几个程序的预设、都没装没登录）是 None。
     fn view(&self, cx: &App) -> Option<View> {
         self.conn(cx)?;
+        if self.off(cx) {
+            return None;
+        }
         let sources = self.sources(cx);
         if sources.is_empty() {
             return None;
@@ -702,6 +733,17 @@ impl QuotaPanel {
                 el.on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
             })
             .tooltip(|window, cx| ui::tip(tr("刷新"), window, cx));
+        // 旧的常驻进程没有这个设置
+        let can = (self.conn(cx)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_QUOTA_SET));
+        let settings = can.then(|| {
+            ui::head_button("quota-settings", IconName::Settings, false, cx)
+                .test_support()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close(window, cx);
+                    cx.emit(Go::Quota);
+                }))
+                .tooltip(|window, cx| ui::tip(tr("额度设置"), window, cx))
+        });
         let card = v_flex()
             .id("quota-pop")
             .track_focus(&self.focus)
@@ -740,7 +782,13 @@ impl QuotaPanel {
                     .text_color(muted)
                     .children(every)
                     .child(div().flex_1().min_w_0().text_right().child(when))
-                    .child(refresh),
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(2.))
+                            .child(refresh)
+                            .children(settings),
+                    ),
             );
         let at = self.at.get();
         deferred(

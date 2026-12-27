@@ -275,6 +275,7 @@ kuai plugin log <插件> -n 50                         # 收发的消息、标�
 ```sh
 kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
+kuai quota status | enable [--every <分钟>] | disable        # 定时查询用量的开关和间隔；用户要求才改
 kuai quota reset <程序或预设>                                # 使用一张重置卡，用掉不能退；用户点名才执行
 kuai models <程序或预设> [--refresh] --json                 # 可用的模型、思考深度、速度档、权限模式
 kuai programs [--refresh] --json                            # 各 AI 程序的版本、新版、登录状态

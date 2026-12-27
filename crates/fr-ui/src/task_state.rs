@@ -744,6 +744,12 @@ impl AppState {
         self.apply(key, vec![fr_core::store::Op::SetSleep { on, after }], cx);
     }
 
+    /// 主机 `key` 上查不查订阅额度、隔多少分钟查一次（0 不改），存到那台主机上。
+    pub fn set_quota(&mut self, key: &str, on: bool, every: u32, cx: &mut Context<Self>) {
+        log::info!("查询额度（{key}）：{on} {every}");
+        self.apply(key, vec![fr_core::store::Op::SetQuota { on, every }], cx);
+    }
+
     /// 重启主机 `key` 的常驻进程：叫它退出，断开以后照常重连，转接程序拉起新的。
     pub fn restart_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {

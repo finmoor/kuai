@@ -1922,6 +1922,16 @@ impl Host {
         json(&self.board.set_sleep(on, after))
     }
 
+    /// 查询额度的开关、间隔和能选的。
+    pub fn quota_setting(&self) -> String {
+        json(&self.board.quota_setting())
+    }
+
+    /// 额度的开关和间隔（`every` 是 0 时只切开关）。
+    pub fn set_quota(&self, on: bool, every: u32) -> String {
+        json(&self.board.set_quota(on, every))
+    }
+
     pub fn set_opencode_standalone(&self, on: bool) -> String {
         json(&self.board.set_opencode_standalone(on))
     }

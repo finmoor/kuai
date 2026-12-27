@@ -2,7 +2,8 @@
 //!
 //! 客户端给的预设按运行时的环境分成登录（[`Login`]：程序加配置目录），每个登录问一次：这家程序的
 //! agent 实现查（[`crate::native::Native::quota`]；Claude Code、Codex 各起一次程序问），没有实现的
-//! Antigravity CLI 运行 `agy usage --json`。读到的存 [`KEPT`] 秒（读失败的 [`RETRY`] 秒后再试）；
+//! Antigravity CLI 运行 `agy usage --json`。隔多久查一次、查不查由主机上的设置定
+//! （[`fr_core::store::Store::quota_minutes`]），期间用存着的；读失败的 [`RETRY`] 秒后再试，接连失败的越等越久；
 //! 同一个订阅的几个登录（Claude Code 按组织、Codex 按账号认）合成一项。
 //! 读失败时留着上次读到的，带上原因；从没读到过的（没装、没登录）另放在 [`Quota::missed`]。
 
@@ -19,9 +20,7 @@ use serde_json::Value;
 
 use crate::native::Native;
 
-/// 读到的存多久（秒）
-const KEPT: u64 = 300;
-/// 读失败的过多久再试（秒）
+/// 读失败的过多久再试（秒）：接连失败的每次翻倍，不超过设的间隔
 const RETRY: u64 = 60;
 /// 同一家程序同时最多问几个登录：问一个起一次程序，一起问会占满这家的插件
 const AT_ONCE: usize = 2;
@@ -118,7 +117,7 @@ pub(crate) fn limits(login: &Login) -> Vec<fr_core::agent::Limit> {
 
 /// 去读一次这个登录的额度：用满的几项都重置是什么时候（见 [`latest`]），可能已经过了；读不到的是 None。
 pub(crate) fn resets(native: &Native, login: &Login, command: &str) -> Option<u64> {
-    refresh(native, login, command, true);
+    refresh(native, login, command, None);
     let cache = lock(cache());
     let entry = cache.get(login).filter(|entry| entry.error.is_empty())?;
     let (_, read) = entry.read.as_ref()?;
@@ -154,6 +153,19 @@ struct Entry {
     error: String,
     /// 最近一次去读的时刻（秒）
     tried: u64,
+    /// 接连失败了几次
+    fails: u32,
+}
+
+impl Entry {
+    /// 离上次去读该隔多久（秒）。`every` 是设的间隔（分钟）。
+    fn wait(&self, every: u32) -> u64 {
+        let every = u64::from(every) * 60;
+        match self.fails {
+            0 => every,
+            fails => (RETRY << (fails - 1).min(12)).min(every.max(RETRY)),
+        }
+    }
 }
 
 fn cache() -> &'static Mutex<HashMap<Login, Entry>> {
@@ -184,16 +196,9 @@ fn now() -> u64 {
 }
 
 /// 该不该再去读一次。
-fn due(login: &Login, now: u64) -> bool {
-    let cache = lock(cache());
-    let Some(entry) = cache.get(login) else {
-        return true;
-    };
-    let wait = match entry.read.is_some() && entry.error.is_empty() {
-        true => KEPT,
-        false => RETRY,
-    };
-    now.saturating_sub(entry.tried) >= wait
+fn due(login: &Login, now: u64, every: u32) -> bool {
+    (lock(cache()).get(login))
+        .is_none_or(|entry| now.saturating_sub(entry.tried) >= entry.wait(every))
 }
 
 /// 插件换了、设置改了：存着的不算新的了，下次要时重读。
@@ -203,8 +208,15 @@ pub(crate) fn recheck() {
     }
 }
 
-/// `quota.get`。
-pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
+/// `quota.get`。`every` 是隔多少分钟查一次，关了的是 None：不查，也不回存着的（人点名要重新读的除外）。
+pub(crate) fn get(native: &Native, ask: &QuotaAsk, every: Option<u32>) -> Quota {
+    if every.is_none() && !ask.refresh {
+        return Quota {
+            now: now(),
+            ..Quota::default()
+        };
+    }
+    let every = every.unwrap_or(fr_core::store::QUOTA_EVERY);
     // 按登录分组，照预设的先后
     let mut logins: Vec<(Login, String, Vec<String>)> = Vec::new();
     for source in &ask.sources {
@@ -222,12 +234,12 @@ pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
     let force = ask.refresh;
     let mut waiting: HashMap<Program, Vec<(&Login, &str)>> = HashMap::new();
     for (login, command, _) in &logins {
-        if force || due(login, now) {
+        if force || due(login, now, every) {
             (waiting.entry(login.program).or_default()).push((login, command));
         }
     }
     each(waiting.into_values(), AT_ONCE, |(login, command)| {
-        refresh(native, login, command, force)
+        refresh(native, login, command, (!force).then_some(every))
     });
     let mut quota = merged(&logins, &lock(cache()));
     for account in &mut quota.accounts {
@@ -251,7 +263,7 @@ pub(crate) fn reset(native: &Native, ask: &ResetAsk) -> Result<Reset> {
         bail!("{}", tf!("代理 {proxy} 尚未就绪", proxy = proxy.as_str()));
     }
     let count = || {
-        refresh(native, &login, &source.command, true);
+        refresh(native, &login, &source.command, None);
         let cache = lock(cache());
         match cache.get(&login) {
             Some(Entry { read, error, .. }) if error.is_empty() => {
@@ -368,11 +380,11 @@ fn unsure() -> anyhow::Error {
     ))
 }
 
-/// 去读一个登录的额度，记下来。别的请求刚读过的（等锁时）不再读，`force` 时照读。
-fn refresh(native: &Native, login: &Login, command: &str, force: bool) {
+/// 去读一个登录的额度，记下来。别的请求刚读过的（等锁时，照间隔 `every` 算）不再读；None 是一定读。
+fn refresh(native: &Native, login: &Login, command: &str, every: Option<u32>) {
     let guard = probe_lock(login);
     let _held = lock(&guard);
-    if !force && !due(login, now()) {
+    if every.is_some_and(|every| !due(login, now(), every)) {
         return;
     }
     let result = match login.home.starts_with(UNSURE) {
@@ -387,9 +399,11 @@ fn refresh(native: &Native, login: &Login, command: &str, force: bool) {
         Ok(read) => {
             entry.read = Some((now, read));
             entry.error.clear();
+            entry.fails = 0;
         }
         Err(err) => {
             let reason = format!("{err:#}");
+            entry.fails = entry.fails.saturating_add(1);
             // 原因变了才记：没装的程序每次问都失败，日志会越积越多
             if entry.error != reason {
                 let who = match login.home.is_empty() {

@@ -699,7 +699,11 @@ pub(super) fn agent_request(
                         .and_then(|reset| Ok(serde_json::to_value(reset)?)),
                     _ => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
                         .map_err(bad)
-                        .map(|ask| crate::quota::get(&shared.native, &ask))
+                        .map(|ask| {
+                            let store = shared.workspaces.get();
+                            let every = (!store.quota_off).then(|| store.quota_minutes());
+                            crate::quota::get(&shared.native, &ask, every)
+                        })
                         .and_then(|quota| Ok(serde_json::to_value(quota)?)),
                 };
                 conn.reply(id, result);

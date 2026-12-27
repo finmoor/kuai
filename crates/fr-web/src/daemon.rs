@@ -5,7 +5,7 @@
 use fr_core::i18n::tr;
 use fr_core::protocol::{DaemonStatus, LogonState};
 use fr_core::proxy::Proxy;
-use fr_core::store::{Op, sleep_text};
+use fr_core::store::{Op, QUOTA_CHOICES, every_text, sleep_text};
 use fr_core::tf;
 use serde::Serialize;
 
@@ -200,9 +200,36 @@ impl Board {
         vec![Op::SetSleep { on, after }]
     }
 
+    /// 查询额度：开关、间隔和能选的（「AI 程序」页那一行）。
+    pub fn quota_setting(&self) -> QuotaSetting {
+        let store = self.store();
+        QuotaSetting {
+            on: !store.quota_off,
+            every: store.quota_minutes(),
+            text: every_text(store.quota_minutes()),
+            choices: (QUOTA_CHOICES.into_iter())
+                .map(|minutes| (minutes, every_text(minutes)))
+                .collect(),
+        }
+    }
+
+    /// 额度的开关和间隔；`every` 是 0 时只切开关。
+    pub fn set_quota(&self, on: bool, every: u32) -> Vec<Op> {
+        vec![Op::SetQuota { on, every }]
+    }
+
     pub fn set_opencode_standalone(&self, on: bool) -> Vec<Op> {
         vec![Op::SetOpencodeStandalone { on }]
     }
+}
+
+/// 见 [`Board::quota_setting`]。
+#[derive(Debug, Serialize)]
+pub struct QuotaSetting {
+    pub on: bool,
+    pub every: u32,
+    pub text: String,
+    pub choices: Vec<(u32, String)>,
 }
 
 /// 代理地址填的：存的样子（补上 `http://`、去掉末尾的 `/`）；空的是不用代理。写法不对报错。

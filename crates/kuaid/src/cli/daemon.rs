@@ -12,6 +12,7 @@ use fr_core::protocol::{
     DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, method as m,
 };
 use fr_core::quota::{Account, Quota, QuotaAsk, Reset};
+use fr_core::store::Op;
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -575,9 +576,41 @@ fn quota_reset(ctx: &Ctx, target: &str) -> Result<()> {
     }
 }
 
+/// `kuai quota status|enable|disable`（和桌面端「AI 程序」页的是同一项）。
+fn quota_setting(ctx: &Ctx, set: Option<(bool, u32)>) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_QUOTA_SET)?;
+    let store = match set {
+        None => client.store()?,
+        Some((on, every)) => client.apply(vec![Op::SetQuota { on, every }])?,
+    };
+    let (on, every) = (!store.quota_off, store.quota_minutes());
+    if ctx.json {
+        return out::json(&json!({ "on": on, "every": every }));
+    }
+    if ctx.quiet {
+        return Ok(());
+    }
+    let line = match on {
+        true => tf!(
+            "定时查询用量：已开启 · {every}",
+            every = fr_core::store::every_text(every)
+        ),
+        false => tr("定时查询用量：已关闭").to_string(),
+    };
+    outln!("{line}");
+    Ok(())
+}
+
 pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
-    if let Some(QuotaCmd::Reset { target }) = &args.cmd {
-        return quota_reset(ctx, target);
+    match &args.cmd {
+        Some(QuotaCmd::Reset { target }) => return quota_reset(ctx, target),
+        Some(QuotaCmd::Status) => return quota_setting(ctx, None),
+        Some(QuotaCmd::Enable { every }) => {
+            return quota_setting(ctx, Some((true, every.unwrap_or(0))));
+        }
+        Some(QuotaCmd::Disable) => return quota_setting(ctx, Some((false, 0))),
+        None => {}
     }
     let mut client = Client::connect(true)?;
     let store = client.store()?;
@@ -603,7 +636,8 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     }
     let ask = QuotaAsk {
         sources,
-        refresh: args.refresh,
+        // 定时查询关着：人要看就现查
+        refresh: args.refresh || store.quota_off,
     };
     let quota: Quota = client.call_as(m::QUOTA_GET, json!(ask))?;
     // 要了刷新、有的没读成：退出码不为 0（显示的是之前读到的）

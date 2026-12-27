@@ -116,6 +116,12 @@ pub struct Store {
     /// AI 会话闲置多少分钟后休眠；0 是默认的 [`SLEEP_AFTER`]（见 [`Store::sleep_minutes`]）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sleep_after: u32,
+    /// 不查订阅额度（「AI 程序」里的开关关了）：界面上也不显示。默认查，见 kuaid 的 `quota`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_off: bool,
+    /// 隔多少分钟查一次订阅额度；0 是默认的 [`QUOTA_EVERY`]（见 [`Store::quota_minutes`]）
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub quota_every: u32,
     /// 这台电脑上 Kuai 的界面设置，按 [`crate::look::Part::id`]：电脑版改了就写过来，在各台之间同步
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub look: BTreeMap<String, crate::ledger::Fields>,
@@ -181,6 +187,18 @@ fn is_ask(after: &AfterEnd) -> bool {
 pub const SLEEP_AFTER: u32 = 6 * 60;
 /// 闲置时长最多设多少分钟（一天）
 pub const SLEEP_AFTER_MAX: u32 = 24 * 60;
+
+/// 默认隔多少分钟查一次订阅额度
+pub const QUOTA_EVERY: u32 = 5;
+/// 最多隔多少分钟（一天）
+pub const QUOTA_EVERY_MAX: u32 = 24 * 60;
+/// 界面上列的间隔（分钟）
+pub const QUOTA_CHOICES: [u32; 6] = [5, 10, 15, 30, 60, 120];
+
+/// 间隔写成字：「每 5 分钟」。
+pub fn every_text(minutes: u32) -> String {
+    tf!("每 {span}", span = sleep_text(minutes))
+}
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -859,6 +877,12 @@ pub enum Op {
         #[serde(default)]
         after: u32,
     },
+    /// 查不查订阅额度（[`Store::quota_off`] 的反面）；`every` 是隔多少分钟查一次，0 不改
+    SetQuota {
+        on: bool,
+        #[serde(default)]
+        every: u32,
+    },
     /// 仓库的工作树设置（[`Store::worktrees`]）；设成默认的就去掉
     SetWorktree {
         path: String,
@@ -1325,6 +1349,18 @@ impl Store {
             }
             Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
             Op::SetAwake { on } => self.awake_off = !*on,
+            Op::SetQuota { on, every } => {
+                if *every > QUOTA_EVERY_MAX {
+                    bail!(
+                        "{}",
+                        tf!("查询间隔须为 1～{max} 分钟", max = QUOTA_EVERY_MAX)
+                    );
+                }
+                self.quota_off = !*on;
+                if *every > 0 {
+                    self.quota_every = *every;
+                }
+            }
             Op::SetSleep { on, after } => {
                 if *after > SLEEP_AFTER_MAX {
                     bail!(
@@ -1365,6 +1401,14 @@ impl Store {
         match self.sleep_after {
             0 => SLEEP_AFTER,
             minutes => minutes.min(SLEEP_AFTER_MAX),
+        }
+    }
+
+    /// 隔多少分钟查一次订阅额度（没设是 [`QUOTA_EVERY`]）。
+    pub fn quota_minutes(&self) -> u32 {
+        match self.quota_every {
+            0 => QUOTA_EVERY,
+            minutes => minutes.min(QUOTA_EVERY_MAX),
         }
     }
 
@@ -2344,6 +2388,27 @@ mod tests {
         assert!(json(&store).contains("\"awake_off\":true"));
         store.apply(&[Op::SetAwake { on: true }], false).unwrap();
         assert!(!store.awake_off);
+    }
+
+    #[test]
+    fn 额度的开关和间隔_没设的是默认() {
+        let mut store = Store::default();
+        assert!(!store.quota_off);
+        assert_eq!(store.quota_minutes(), QUOTA_EVERY);
+        let set = |on, every| Op::SetQuota { on, every };
+        store.apply(&[set(true, 30)], false).unwrap();
+        assert_eq!(store.quota_minutes(), 30);
+        // 只切开关的不动间隔
+        store.apply(&[set(false, 0)], false).unwrap();
+        assert!(store.quota_off);
+        assert_eq!(store.quota_minutes(), 30);
+        assert!(
+            store
+                .apply(&[set(true, QUOTA_EVERY_MAX + 1)], false)
+                .is_err()
+        );
+        assert_eq!(every_text(5), "每 5 分钟");
+        assert_eq!(every_text(60), "每 1 小时");
     }
 
     #[test]

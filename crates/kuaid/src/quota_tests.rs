@@ -68,6 +68,7 @@ fn entry(identity: &str, used: u8, error: &str) -> Entry {
         )),
         error: error.to_string(),
         tried: 100,
+        ..Default::default()
     }
 }
 
@@ -110,6 +111,7 @@ fn 同一个订阅合成一项() {
             read: None,
             error: "x".into(),
             tried: 1,
+            ..Default::default()
         },
     );
     let quota = merged(&logins, &cache);
@@ -251,7 +253,7 @@ fn 相对路径的_settings_算不出登录_各自一组不去读() {
     // 写在命令里的 JSON 照读
     let inline = r#"claude --settings '{"env":{"CLAUDE_CONFIG_DIR":"/opt/c"}}'"#;
     assert_eq!(Login::of(Program::CLAUDE, inline).home, "/opt/c");
-    refresh(&Native::default(), &a, relative, true);
+    refresh(&Native::default(), &a, relative, None);
     let cache = lock(cache());
     let entry = &cache[&a];
     assert!(entry.read.is_none());
@@ -286,6 +288,7 @@ fn 对话里的各项用量照存着的额度_过了重置时刻的不算() {
             )),
             error: String::new(),
             tried: now(),
+            ..Default::default()
         },
     );
     let got: Vec<(String, u8, Option<u64>)> = (limits(&who).into_iter())
@@ -350,4 +353,32 @@ fn 额度用完时等到哪一刻() {
     );
     assert_eq!(latest(&[window("", 100, None)], 5), None);
     assert_eq!(latest(&[], 5), None);
+}
+
+#[test]
+fn 隔多久再查_失败的越等越久_不超过设的间隔() {
+    let entry = |fails| Entry {
+        fails,
+        ..Entry::default()
+    };
+    assert_eq!(entry(0).wait(5), 300);
+    assert_eq!(entry(0).wait(30), 1800);
+    let waits: Vec<u64> = (1..=6).map(|fails| entry(fails).wait(15)).collect();
+    assert_eq!(waits, [60, 120, 240, 480, 900, 900]);
+    assert_eq!(entry(u32::MAX).wait(15), 900);
+}
+
+#[test]
+fn 关了的不查_也不回存着的() {
+    let ask = QuotaAsk {
+        sources: vec![Source {
+            name: "Claude Code".into(),
+            program: Program::CLAUDE,
+            command: "claude".into(),
+        }],
+        refresh: false,
+    };
+    let quota = get(&Native::default(), &ask, None);
+    assert!(quota.accounts.is_empty() && quota.missed.is_empty());
+    assert!(quota.now > 0);
 }
