@@ -202,12 +202,12 @@ fn files(dir: &Path, cwd: &str) -> Vec<Session> {
         .collect()
 }
 
-/// 最近改的在前，带着什么时候改的。
+/// 最近改的在前，带着什么时候改的；同一毫秒改的，后建的在前。
 fn latest(sessions: impl IntoIterator<Item = Session>) -> Vec<(u64, Session)> {
     let mut all: Vec<_> = (sessions.into_iter())
         .map(|one| (updated(&one.file), one))
         .collect();
-    all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    all.sort_by_key(|(at, one)| std::cmp::Reverse((*at, one.head.created)));
     all
 }
 
