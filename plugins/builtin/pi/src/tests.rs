@@ -763,3 +763,30 @@ pub fn ran(code: i32, stdout: &str, stderr: &str) -> Output {
         stderr: stderr.into(),
     }
 }
+
+#[test]
+fn 没登录的当成要到终端里办的框_登录了照常收话() {
+    let seen = |last: &str| {
+        let mut shot = screen("idle-fresh");
+        let foot = shot
+            .lines
+            .iter_mut()
+            .rfind(|line| !line.text.trim().is_empty());
+        foot.unwrap().text = last.into();
+        crate::view::view(&shot)
+    };
+    let out = seen("0.0%/0 (auto)                                      unknown");
+    assert_eq!(out.screen, ScreenKind::Terminal);
+    assert!(!out.can_send && out.ask.kind == "dialog" && out.ask.choices.is_empty());
+    assert!(out.ask.title.starts_with("No models available. Use /login"));
+    // 关了自动压缩的不写「(auto)」
+    assert_eq!(seen("0.0%/0     unknown").screen, ScreenKind::Terminal);
+    for fine in [
+        "0.0%/272k (auto)     gpt-6.1-sol • low",
+        "0.0%/8.0k (auto)     unknown",
+    ] {
+        let view = seen(fine);
+        assert_eq!(view.screen, ScreenKind::Input, "{fine}");
+        assert!(view.can_send);
+    }
+}

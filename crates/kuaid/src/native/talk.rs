@@ -1961,8 +1961,11 @@ impl Talk {
                     at: now_ms(),
                     sure: ask.opened,
                 });
+                // 第一句话还在等、又没有键能关掉的：是程序拦着（没登录），人按过键也不算人打开的
+                let barred = ask.choices.is_empty()
+                    && (core.held.as_ref()).is_some_and(|held| matches!(held.at, HeldAt::Waiting));
                 core.own = (fresh.or(before))
-                    .filter(|_| menu && view.leave.is_empty())
+                    .filter(|_| menu && !barred && view.leave.is_empty())
                     .map(|own| Own {
                         ask: core.ask_id.clone(),
                         ..own

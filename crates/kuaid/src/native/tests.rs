@@ -4030,6 +4030,44 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
 }
 
 #[test]
+fn 第一句话等着时_关不掉的框是程序拦着_有人按过键也算在等人() {
+    let box_of = |foot: &str| {
+        let lines = [
+            "",
+            RULE,
+            "  Sign in",
+            "",
+            "  ❯ First",
+            "  ❯ Second",
+            "",
+            foot,
+        ];
+        lines.map(String::from)
+    };
+    let shown = |held: bool, foot: &str| {
+        let stage = Stage::new("barred");
+        stage.register(FIRST);
+        if held {
+            stage.talk.hold("跑一下测试".into());
+        }
+        stage.step();
+        stage.session.fingers(b"\x1b[B");
+        stage.draw(&box_of(foot).each_ref().map(String::as_str));
+        let state = stage.step();
+        assert_eq!(state.asks.len(), 1, "{foot}");
+        state.info.status
+    };
+    // 没有键能关掉
+    assert_eq!(shown(true, "  enter to confirm"), Status::Waiting);
+    // 能按 Esc 关的、没有话等着的：人自己打开的面板
+    assert_eq!(
+        shown(true, "  enter to select · esc to cancel"),
+        Status::Starting
+    );
+    assert_eq!(shown(false, "  enter to confirm"), Status::Idle);
+}
+
+#[test]
 fn 程序启动好以前报正在启动_报闲着时对话已经读全() {
     let idle = [
         "",

@@ -41,6 +41,32 @@ fn effort(row: &str) -> Option<String> {
     Some(found[1].into())
 }
 
+/// 没登录、没选模型时，状态行上的模型是它的占位：`0.0%/0 (auto)  …  unknown`
+fn modelless(row: &str) -> bool {
+    re!(r"%/0(?: \(auto\))?\s+unknown$").is_match(row)
+}
+
+/// 没登录：发的话只换来屏幕上一行报错，记录里什么都没有。当成一个要到终端里办的框，话先不发，登录好了接着发。
+/// 标题是它自己的话（报错滚出去了也一样）
+fn login(bottom: usize, status: Status) -> View {
+    let title = "No models available. Use /login to log into a provider via OAuth or API key.";
+    View {
+        noise: vec![[0, bottom as u16]],
+        screen: ScreenKind::Terminal,
+        busy: Tri::No,
+        ask: AskView {
+            state: Presence::Present,
+            mark: mark(&["dialog", title]),
+            kind: "dialog".into(),
+            title: title.into(),
+            complete: true,
+            ..AskView::default()
+        },
+        status,
+        ..View::default()
+    }
+}
+
 /// 在程序里新开了对话（`/new`）：清屏以后只有这一行
 fn fresh(row: &str) -> bool {
     re!(r"^ ✓ New session started$").is_match(row)
@@ -316,6 +342,9 @@ pub fn view(screen: &Screen) -> View {
     };
 
     let working = working(rows[top]);
+    if working.is_none() && modelless(footer[footer.len() - 1]) {
+        return login(bottom, status);
+    }
     let draft = draft(
         &rows[top + 1..bottom],
         clipped(rows[top]) || clipped(rows[bottom]),
