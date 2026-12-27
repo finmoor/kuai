@@ -69,6 +69,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LinearGradientShader
 import androidx.compose.ui.graphics.Path
@@ -79,10 +80,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -1204,40 +1208,48 @@ internal fun Sticks(size: Dp = 22.dp, modifier: Modifier = Modifier) {
     }
 }
 
-/** Kuai 的标志：一条分支，中间的节点上搭着两根筷子。出现时筷子合两下。 */
+/** 标志的三笔（`tools/make-icon.py`，1024 见方）：竖笔、上面那根筷子、下面那根。 */
+private const val STEM = "M254.0 248.0A76 76 0 1 1 406.0 248.0L406.0 776.0A76 76 0 0 1 254.0 776.0Z"
+private const val UPPER = "M695.0 189.9A76 76 0 1 1 784.8 312.1L358.6 583.4A42 42 0 0 1 308.9 515.9Z"
+private const val LOWER = "M794.1 718.8A76 76 0 1 1 685.5 824.6L411.7 494.8A42 42 0 0 1 471.7 436.4Z"
+
+/** Kuai 的标志：竖笔加两根筷子叠成一个 K，交叠的地方颜色更深。出现时筷子合两下。 */
 @Composable
 internal fun Mark(size: Dp) {
-    val p = kuai
-    val turn = remember { Animatable(33f) }
+    val turn = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay(500)
         repeat(2) {
-            turn.animateTo(9f, tween(500, easing = STICK))
-            turn.animateTo(33f, tween(460, delayMillis = 140, easing = STICK))
+            turn.animateTo(24f, tween(500, easing = STICK))
+            turn.animateTo(0f, tween(460, delayMillis = 140, easing = STICK))
         }
     }
-    val stick = remember {
-        Path().apply {
-            moveTo(15f, 22.8f)
-            lineTo(41.6f, 21.5f)
-            arcTo(Rect(Offset(41.6f, 24f), 2.5f), -90f, 180f, false)
-            lineTo(15f, 25.2f)
-            close()
-        }
+    val (stem, upper, lower) = remember { listOf(STEM, UPPER, LOWER).map { PathParser().parsePathString(it).toPath() } }
+    fun fade(from: Long, to: Long, a: Offset, b: Offset) = Brush.linearGradient(listOf(Color(from), Color(to)), a, b)
+    val inks = remember {
+        listOf(
+            fade(0xFF7B5DF0, 0xFF5836CC, Offset(0f, 172f), Offset(0f, 852f)),
+            fade(0xFFFFA62B, 0xFFFFC766, Offset(402f, 426f), Offset(820f, 852f)),
+            fade(0xFFC0AFFF, 0xFF9478FB, Offset(820f, 172f), Offset(294f, 590f)),
+            fade(0xFF8A55DD, 0xFF6F41CF, Offset(0f, 426f), Offset(0f, 852f)),
+            fade(0xFF5A37CF, 0xFF39209A, Offset(820f, 172f), Offset(294f, 590f)),
+        )
     }
     Canvas(Modifier.size(size)) {
-        val unit = this.size.minDimension / 48f
-        scale(unit, Offset.Zero) {
-            val root = Offset(15f, 24f)
-            drawLine(p.dim, Offset(15f, 12f), Offset(15f, 36f), 3.2f)
-            rotate(turn.value, root) { drawPath(stick, p.sb) }
-            rotate(-turn.value, root) { drawPath(stick, p.sa) }
-            for (y in listOf(8f, 40f)) {
-                drawCircle(p.bg, 4.2f, Offset(15f, y))
-                drawCircle(p.mute, 4.2f, Offset(15f, y), style = Stroke(3.2f))
+        // 图案占中间六成多，这里画满
+        val unit = this.size.minDimension / 720f
+        withTransform({
+            scale(unit, unit, Offset.Zero)
+            translate(-177f, -152f)
+        }) {
+            val root = Offset(400f, 508f)
+            drawPath(stem, inks[0])
+            rotate(-turn.value, root) { drawPath(lower, inks[1]) }
+            rotate(turn.value, root) {
+                drawPath(upper, inks[2])
+                clipPath(upper) { rotate(-2 * turn.value, root) { drawPath(lower, inks[3]) } }
             }
-            drawCircle(p.bg, 4.4f, root)
-            drawCircle(p.fg, 4.4f, root, style = Stroke(3.4f))
+            clipPath(stem) { rotate(turn.value, root) { drawPath(upper, inks[4]) } }
         }
     }
 }

@@ -408,7 +408,7 @@ Kuai 不自建连接和认证，全部交给 SSH。思路与 VS Code 的 Remote 
 | `tools/installer/` | 安装程序的脚本（Inno Setup 6，`kuai.iss`）和简体中文的界面文字 |
 | `tools/release-notes.ps1`、`CHANGELOG.md` | 发版时的发布说明：取 `CHANGELOG.md` 里这个版本的那一节 |
 | `.github/workflows/` | 推代码时在 Windows、Linux 上各跑一遍全部测试（`ci.yml`）；推 `v*` 标签时打包发版（`release.yml`：等这个提交的 CI 通过；kuaid 先编一份，Windows、Linux 两个包同时打，都打好了再建 Release） |
-| `tools/make-icon.py` | 画应用图标，输出 `crates/fr-app/assets/icon.ico` |
+| `tools/make-icon.py` | 画标志：应用图标、网页的图标、安卓的启动图标 |
 
 界面的几个包自下而上：`fr-ui` ← `fr-term` ← `fr-git`、`fr-chat`、`fr-tasks`、`fr-ssh`（四个互不依赖）← `fr-app`。下层要上层做的事（如打开主机页）经 `fr_ui::hooks` 交给 `fr-app`。
 

@@ -1,4 +1,4 @@
-"""画安装向导最后一页左边的竖条图：和应用图标同一个底色，中间是图标和「Kuai」。
+"""画安装向导最后一页左边的竖条图：和应用图标同一个色调，中间是图标和「Kuai」。
 
 Inno Setup 现代样式的这张图按 100% 缩放是 164×314，向导默认放大到 120%；
 按几种屏幕缩放各出一张，Inno 挑最接近的用（kuai.iss 的 WizardImageFile）。
@@ -14,9 +14,9 @@ ICON = HERE.parent.parent / 'crates' / 'fr-app' / 'assets' / 'icon.png'
 FONT = pathlib.Path('C:/Windows/Fonts/seguisb.ttf')
 BASE = (164, 314)
 SCALES = (125, 150, 200, 250, 300)
-TOP = (30, 39, 58)      # 比图标底色 #182030 稍亮，往下渐暗到图标底色
-BOTTOM = (24, 32, 48)
-TEXT = (232, 235, 241)
+TOP = (251, 250, 255)   # 和图标的底一样，白往下带一点紫，深一点好衬出图标
+BOTTOM = (221, 211, 250)
+TEXT = (43, 33, 71)
 
 
 def draw(scale):
