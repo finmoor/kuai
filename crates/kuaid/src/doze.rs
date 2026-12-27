@@ -262,6 +262,8 @@ struct Agent {
     dir: Option<String>,
     /// 用着哪几个目录（哪个账号）；查不到是 None
     used: Option<Used>,
+    /// 对话的标题
+    title: String,
 }
 
 /// 终端里认出的 AI 程序：接得上的才有（见 [`resumes`]）。用着哪个账号照它的进程，进程没了的照上一轮记的。
@@ -279,6 +281,7 @@ fn resumable(shared: &Shared, session: &Session, procs: &Procs) -> Option<Agent>
     Some(Agent {
         dir: shared.archive.agent_dir(session),
         used: now().or_else(|| shared.archive.agent_used(session)),
+        title: shared.archive.talk_title(session),
         program,
         resume,
     })
@@ -421,6 +424,7 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
         dump,
         work,
         mode,
+        title,
     } = recovered;
     if !resumes(&program) || !fr_core::claude_code::valid_session(&resume) {
         return false;
@@ -437,6 +441,7 @@ pub fn recovered(shared: &Shared, recovered: Recovered) -> bool {
             resume,
             dir,
             used,
+            title,
         },
         (mode.as_deref()).or_else(|| unified_mode(crate::term::dump_claude_mode(&dump, size)?)),
         SleepReason::Restart,
@@ -481,6 +486,7 @@ fn plan_for(
         resume,
         dir,
         used,
+        title,
     } = agent;
     let own = shared.terms.names().start(id.0, id.1);
     let base = crate::homes::start_of(own, &program, used.as_ref(), &shared.presets())
@@ -494,6 +500,7 @@ fn plan_for(
         mode: mode.unwrap_or_default().to_string(),
         cwd: dir,
         used,
+        title,
         linked: shared.native.term_resume(id.0).is_some(),
         reason,
         freed,
@@ -1007,6 +1014,7 @@ mod tests {
             mode: "auto".into(),
             cwd: None,
             used: None,
+            title: String::new(),
             linked: false,
             reason: fr_core::protocol::SleepReason::Idle,
             freed: None,

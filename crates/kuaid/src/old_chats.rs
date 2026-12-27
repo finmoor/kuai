@@ -101,6 +101,7 @@ pub fn adopt(shared: &Shared, dir: &Path) {
             dump: crate::archive::EMPTY_FULL_SCREEN.to_vec(),
             work: None,
             mode,
+            title: String::new(),
         };
         match crate::doze::recovered(shared, recovered) {
             true => asleep += 1,

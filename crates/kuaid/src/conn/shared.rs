@@ -233,6 +233,7 @@ impl Shared {
             program,
             conversation,
             mode: self.native.mode(term),
+            title: self.native.title(term),
         })
     }
 

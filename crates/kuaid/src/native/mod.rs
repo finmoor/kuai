@@ -1089,6 +1089,12 @@ impl Native {
         self.0.talk(term)?.mode()
     }
 
+    /// 终端 `term` 连着的对话的标题；没连着、还没有的是空的。
+    pub fn title(&self, term: &str) -> String {
+        let brief = self.0.talk(term).and_then(|talk| talk.brief());
+        brief.map(|brief| brief.title).unwrap_or_default()
+    }
+
     /// 替人往终端里交话以前：权限比 `want` 宽松、也换不过去的是真（见 [`talk::Talk::astray`]）。`want` 等对话连上了
     /// 再问：等的这一会儿人自己换过的是 None，不用看。
     pub fn too_loose(

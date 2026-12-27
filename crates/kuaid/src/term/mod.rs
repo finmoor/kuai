@@ -33,6 +33,7 @@ pub use shells::{default_shell, installed_shells};
 use crate::sync::{CondvarExt as _, LockExt as _};
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
+use fr_core::session_name::titled;
 use fr_core::tf;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -2290,12 +2291,20 @@ impl Registry {
             None => crate::names::Context::default(),
         };
         let created: Vec<u64> = all.iter().map(|session| session.created).collect();
-        (self.0.names).apply(&mut list, &created, &context, now_secs());
         if let Some(talks) = self.0.talks.locked().as_ref() {
             for info in &mut list {
                 info.talk = talks(&info.term);
             }
         }
+        // 起名字照窗口标题：里面没有会话名的照对话的
+        for (info, session) in list.iter_mut().zip(&all) {
+            let talk = info.talk.as_ref().map(|talk| talk.title.as_str());
+            let asleep = session.asleep().map(|asleep| asleep.plan.title.as_str());
+            let title = info.title.as_deref().unwrap_or_default();
+            let title = titled(title, talk.or(asleep).unwrap_or_default());
+            info.title = (!title.is_empty()).then(|| title.to_string());
+        }
+        (self.0.names).apply(&mut list, &created, &context, now_secs());
         list
     }
 

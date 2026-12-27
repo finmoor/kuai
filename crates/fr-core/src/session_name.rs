@@ -114,17 +114,6 @@ fn base(item: &Item, path: &str, presets: &[Preset]) -> Option<String> {
         .next()
         .unwrap_or(path);
     let title = title.map(|title| without_folder(title, folder));
-    // 程序没把会话名写进窗口标题的（pi 没起名的会话）：照对话的名字
-    let named = title.map(without_status);
-    let title = match &info.talk {
-        Some(talk)
-            if !talk.title.is_empty()
-                && named.is_none_or(|one| one.is_empty() || shell_title(one)) =>
-        {
-            Some(talk.title.as_str())
-        }
-        _ => title,
-    };
     // 不是从预设开的：里面跑着认得出的 AI 程序时叫它的预设名，不叫 shell 的名字（它不设标题的话）
     let program = match &info.start {
         Some(_) => None,
@@ -303,6 +292,15 @@ pub fn without_folder<'a>(title: &'a str, folder: &str) -> &'a str {
             head.trim_end()
         }
         _ => title,
+    }
+}
+
+/// 窗口标题 `title` 里没有会话名的（pi 没起名的只写目录名）换成对话的标题 `talk`；有的、不知道对话标题的原样。
+pub fn titled<'a>(title: &'a str, talk: &'a str) -> &'a str {
+    let named = without_status(title);
+    match !talk.is_empty() && (named.is_empty() || shell_title(named)) {
+        true => talk,
+        false => title,
     }
 }
 
@@ -625,6 +623,17 @@ mod tests {
         ] {
             assert_eq!(name(Some(title)).as_deref(), Some(want), "{title}");
         }
+        // 窗口标题里没有会话名的照对话的
+        for (title, want) in [
+            ("π - demo", "修登录"),
+            ("", "修登录"),
+            ("C:\\Windows\\system32\\cmd.exe", "修登录"),
+            ("π - 起了名 - demo", "π - 起了名 - demo"),
+            ("✳ 改设置页", "✳ 改设置页"),
+        ] {
+            assert_eq!(titled(title, "修登录"), want, "{title}");
+        }
+        assert_eq!(titled("π - demo", ""), "π - demo");
         // 只有状态符：当作没有标题
         assert_eq!(name(Some("✳ ")).as_deref(), Some("codex"));
         assert_eq!(display_name(Some("\u{25D1}"), None), None);

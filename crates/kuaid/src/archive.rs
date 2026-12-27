@@ -12,6 +12,7 @@ use crate::sync::LockExt as _;
 use fr_core::i18n::tr;
 use fr_core::program::{Finder, Program};
 use fr_core::protocol::ApiError;
+use fr_core::session_name::titled;
 use fr_core::tf;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -70,6 +71,8 @@ pub struct Recovered {
     pub work: Option<Moment>,
     /// 当时的权限模式（统一的编号），恢复的命令带上；不知道的是 None
     pub mode: Option<String>,
+    /// 对话的标题（见 `Live::talk`）
+    pub title: String,
 }
 
 /// 终端里现在连着的对话。
@@ -79,6 +82,8 @@ pub struct Linked {
     pub conversation: String,
     /// 状态行上的权限模式（统一的编号）；看不到的是 None
     pub mode: Option<String>,
+    /// 对话的标题；还没有的是空的
+    pub title: String,
 }
 
 /// 补归档时照会话编号、开出来的时刻查到的（见 [`Archive::recover`]）。
@@ -188,6 +193,9 @@ struct Live {
     /// 最近一次看到的权限模式（见 [`Archived::mode`]）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     mode: String,
+    /// 连着的对话的标题：窗口标题里没有会话名的照它起名（见 [`titled`]）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    talk: String,
     /// AI 程序是哪个进程：换了才重读上面那项
     #[serde(skip)]
     pid: Option<u32>,
@@ -245,6 +253,7 @@ impl Live {
         self.dir = None;
         self.used = None;
         self.mode = String::new();
+        self.talk = String::new();
         self.pid = None;
         self.since = None;
         self.agy = Default::default();
@@ -469,6 +478,7 @@ impl Archive {
         live.switch(talk.program);
         live.resume = Some(talk.conversation);
         live.mode = talk.mode.unwrap_or(std::mem::take(&mut live.mode));
+        live.talk = talk.title;
         // 连着对话就是在跑
         live.running = true;
     }
@@ -501,6 +511,7 @@ impl Archive {
             live.program = asleep.plan.program.clone();
             live.resume = Some(asleep.plan.resume.clone());
             live.used = asleep.plan.used.clone();
+            live.talk = asleep.plan.title.clone();
         }
         if let Some(asleep) = session.asleep() {
             live.mode = asleep.plan.mode.clone();
@@ -526,7 +537,7 @@ impl Archive {
                 "" => session.given_name(),
                 name => name.to_string(),
             },
-            title: view.title,
+            title: titled(&view.title, &live.talk).to_string(),
             program: live.program,
             resume: live.resume,
             created: session.created_at(),
@@ -886,6 +897,7 @@ impl Archive {
                         .or(Some(Moment::from_unix_ms(changed.as_millis() as u64)))
                         .filter(|at| at.unix_ms() > 0),
                     mode: Some(live.mode.clone()).filter(|mode| !mode.is_empty()),
+                    title: live.talk.clone(),
                 };
                 if asleep(recovered) {
                     // 接着记：休眠的会话就是它
@@ -905,7 +917,7 @@ impl Archive {
                 key: live.key,
                 cwd: live.cwd,
                 name,
-                title: live.title,
+                title: titled(&live.title, &live.talk).to_string(),
                 program: live.program,
                 resume: live.resume,
                 created: live.created,
@@ -1106,6 +1118,7 @@ impl Archive {
             if let Some(told) = told {
                 live.resume = Some(told.conversation);
                 live.mode = told.mode.unwrap_or(std::mem::take(&mut live.mode));
+                live.talk = told.title;
             }
             let changed = session.changed_at();
             let identity = live.identity();
@@ -1174,6 +1187,14 @@ impl Archive {
         (state.live.get(&session.id))
             .filter(|live| live.created == session.created_at())
             .and_then(|live| live.used.clone())
+    }
+
+    /// 会话连着的对话的标题；没有的是空的。
+    pub fn talk_title(&self, session: &Session) -> String {
+        let state = self.state.locked();
+        (state.live.get(&session.id))
+            .filter(|live| live.created == session.created_at())
+            .map_or_else(String::new, |live| live.talk.clone())
     }
 
     /// 上一轮看的时候会话里的 AI 程序还在跑，和 Claude Code 登记的状态（别的程序是 None）。
@@ -1950,6 +1971,7 @@ mod tests {
             mode: String::new(),
             cwd: None,
             used: serde_json::from_str(r#"{"dirs":{"CLAUDE_CONFIG_DIR":"~/.claude-b"}}"#).unwrap(),
+            title: String::new(),
             linked: false,
             reason: fr_core::protocol::SleepReason::Restart,
             freed: None,
@@ -1985,6 +2007,7 @@ mod tests {
                 program,
                 conversation: id.into(),
                 mode: mode.map(str::to_string),
+                title: format!("{id} 的标题"),
             })
         };
         let mode = |archive: &Archive| archive.state.locked().live[&session.id].mode.clone();
@@ -2021,6 +2044,7 @@ mod tests {
             ),
             ("codex", Some("s3"), "plan")
         );
+        assert_eq!(info.title, "s3 的标题", "窗口标题里没有会话名");
     }
 
     #[test]
