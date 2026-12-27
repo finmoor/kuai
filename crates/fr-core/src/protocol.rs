@@ -431,6 +431,8 @@ pub mod method {
     pub const CHAT_CAPS: &str = "chat.caps";
     pub const CHAT_FILES: &str = "chat.files";
     pub const QUOTA_GET: &str = "quota.get";
+    /// 用一张重置卡（参数 [`crate::quota::Source`]，回 [`crate::quota::Reset`]）
+    pub const QUOTA_RESET: &str = "quota.reset";
 
     /// 为会话新建的工作树现在怎样（参数 [`crate::worktree::Made`]，回 [`crate::worktree::Status`]）
     pub const WORKTREE_STATUS: &str = "worktree.status";

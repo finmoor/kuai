@@ -9,6 +9,7 @@ import type {
   ChatRow,
   ChatSettings,
   ChoiceView,
+  SubRow,
 } from "./chat-types";
 import { ChatFind } from "./ChatFind";
 import { Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
@@ -36,14 +37,16 @@ import { showTerminal } from "./termPrefs";
 import { call, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
-/** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。 */
-export type ChatSource =
+/** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。
+ *  `sub`：看的是它派出去的哪个子会话（只看，开着的会话的边做边更新）。 */
+export type ChatSource = { sub?: string } & (
   | { kind: "live"; id: string; cwd: string; root?: string; inside?: string }
   /** 休眠的、归档的（`archive:` 加编号）终端里程序自己存的对话（`term.transcript`）：盖在存下的画面上，
    * 读到了才画。`agent` 是 `transcript_agent` 给的程序 */
   | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
   /** 没在 Kuai 里开着、也没归档的（「搜索对话」搜到的）：`talk` 是「程序/会话号」，`ref` 指它（`chat.read`） */
-  | { kind: "outside"; talk: string; ref: unknown; agent: string; cwd: string };
+  | { kind: "outside"; talk: string; ref: unknown; agent: string; cwd: string }
+);
 
 /** 对话页的「切换到终端」：给会话编号。任务的运行页另记（`TaskRun.tsx`）。 */
 export const ToTerminal = createContext<(id: string) => void>(showTerminal);
@@ -56,18 +59,19 @@ export interface Found {
 
 /** 更早的对话怎么读：哪个方法、指哪个对话（`chat.find`、取附图也带它）。 */
 function pages(source: ChatSource): { method: string; of: object } {
+  const sub = source.sub ? { sub: source.sub } : {};
   switch (source.kind) {
     case "live":
-      return { method: "chat.history", of: { id: source.id } };
+      return { method: "chat.history", of: { id: source.id, ...sub } };
     case "transcript":
-      return { method: "term.transcript", of: { id: source.id } };
+      return { method: "term.transcript", of: { id: source.id, ...sub } };
     case "outside":
-      return { method: "chat.read", of: { ref: source.ref } };
+      return { method: "chat.read", of: { ref: source.ref, ...sub } };
   }
 }
 
 const keyOf = (source: ChatSource): string =>
-  `${source.kind}:${source.kind === "outside" ? source.talk : source.id}`;
+  `${source.kind}:${source.kind === "outside" ? source.talk : source.id}${source.sub ? `#${source.sub}` : ""}`;
 
 /** 核心里的一个对话，加上「变了」的通知。 */
 /** `raising`：会话还没连上对话，先不取。 */
@@ -78,6 +82,7 @@ function useChat(source: ChatSource, raising: boolean) {
     const made = new Chat(source.cwd);
     made.set_links("root" in source ? (source.root ?? "") : "", handshake()?.home ?? "", machine());
     made.set_archived(source.kind !== "live");
+    made.set_side(!!source.sub);
     if (source.kind === "live") made.set_inside(source.inside ?? "");
     return made;
   }, [key]);
@@ -133,7 +138,7 @@ function useChat(source: ChatSource, raising: boolean) {
       };
     }
     let gone = false;
-    const stream = conn.stream("chat.watch", { id: source.id }, (head) => {
+    const stream = conn.stream("chat.watch", source.sub ? { id: source.id, sub: source.sub } : { id: source.id }, (head) => {
       // 页面撤了（会话归档、结束）以后才到的一份：对话已经释放
       if (gone) return;
       try {
@@ -175,12 +180,97 @@ export function SleptTalk(props: { id: string; chat: boolean; found?: Found; onF
   );
 }
 
-/** 一个对话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
-export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: () => void; raising?: boolean }) {
+/** 一个对话，看着它派出去的子会话时盖在上面。参数见 [`Pane`]。 */
+export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
+  const [side, setSide] = useState<{ id: string; name: string; title: string } | null>(null);
+  const of = keyOf(props.source);
+  useEffect(() => setSide(null), [of]);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => box.current?.focus(), [side?.id]);
+  const back = () => {
+    setSide(null);
+    if (props.source.kind === "live") composerFocus.get(props.source.id)?.();
+  };
+  return (
+    <>
+      <Pane {...props} onSub={(id, name, title = "") => setSide({ id, name, title })} />
+      {side && (
+        <div
+          class="csub"
+          tabIndex={-1}
+          ref={box}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape" || event.defaultPrevented) return;
+            event.preventDefault();
+            back();
+          }}
+        >
+          <div class="csubh">
+            <button class="btn sm ghost" onClick={back}>
+              <Icon name="arrowL" />
+              {t("返回")}
+            </button>
+            <span class="nm" title={side.name}>
+              {side.name}
+            </span>
+            {side.title && (
+              <span class="ti" title={side.title}>
+                {side.title}
+              </span>
+            )}
+          </div>
+          <Pane key={side.id} source={{ ...props.source, sub: side.id }} onSub={(id, name, title = "") => setSide({ id, name, title })} />
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 输入框上面列着的几个还在跑的子会话，点了看它的对话（同电脑版 `render_subs`）。 */
+function Subs(props: { rows: SubRow[]; onSub: OnSub }) {
+  const { rows } = props;
+  const [all, setAll] = useState(false);
+  if (rows.length === 0) return null;
+  const shown = all || rows.length <= SUBS_FIRST + 1 ? rows : rows.slice(0, SUBS_FIRST);
+  return (
+    <div class="stasks">
+      {shown.map((row) => (
+        <button key={row.id} onClick={() => props.onSub(row.id, row.name, row.title)}>
+          <i class="spin sm" />
+          <span class={row.title ? "nm" : "nm only"} title={row.name}>
+            {row.name}
+          </span>
+          {row.title && (
+            <span class="ti" title={row.title}>
+              {row.title}
+            </span>
+          )}
+          <small>{row.note}</small>
+          <Icon name="right" />
+        </button>
+      ))}
+      {shown.length < rows.length && (
+        <button class="rest" onClick={() => setAll(true)}>
+          {tf("其余 {n} 个子任务", { n: rows.length - shown.length })}
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 先列几个，多的点开再列（同电脑版 `FIRST`） */
+const SUBS_FIRST = 3;
+
+type OnSub = (id: string, name: string, title?: string) => void;
+
+/** 一个对话。`onSub`：看它派出去的子会话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
+function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?: () => void; raising?: boolean }) {
   const { source, raising = false } = props;
   const { chat, version, bump, loaded, lost, alive } = useChat(source, raising);
-  const live = source.kind === "live";
-  const id = source.kind === "live" || source.kind === "transcript" ? source.id : null;
+  const watched = source.kind === "live";
+  /** 能说话的；子会话只看，不占会话的输入框、查找这些 */
+  const live = watched && !source.sub;
+  const id = source.kind !== "outside" && !source.sub ? source.id : null;
   const paged = pages(source);
   const info = useMemo(() => JSON.parse(chat.info()) as ChatInfo, [chat, version]);
   const read = useMemo(() => chat.rows(), [chat, version]);
@@ -189,8 +279,8 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   const drawn = held?.rows ?? read;
   const rows = useMemo(() => JSON.parse(drawn) as ChatRow[], [drawn]);
   useEffect(() => {
-    if (source.kind === "transcript" && loaded) keepTalk({ id: source.id, rows: read, of: paged.of });
-    if (live && loaded && !held) dropTalk(source.id);
+    if (source.kind === "transcript" && id && loaded) keepTalk({ id, rows: read, of: paged.of });
+    if (live && loaded && !held) dropTalk(id!);
   }, [read, loaded, !held]);
   // 回复里没问过的路径：问主机在不在，在的变成链接
   const round = generation.value;
@@ -198,7 +288,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
     if (connection()) askLinks(chat, alive, bump);
   }, [chat, version, round]);
   // 插件的命令对得着的会话：只看的记录（归档、任务的运行）没有
-  const at = live || (source.kind === "transcript" && !/^(archive|run):/.test(source.id)) ? id! : undefined;
+  const at = source.kind === "live" || (source.kind === "transcript" && !/^(archive|run):/.test(source.id)) ? source.id : undefined;
   const web = useLinkWeb(at ?? "", at ? "" : ((source as { root?: string }).root ?? ""));
   useEffect(() => {
     chat.set_web(web);
@@ -233,12 +323,13 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
     chatFill.value = null;
   }, [filling, id]);
 
-  // 干活时每秒重取一次（「正在处理 · 12 秒」）
+  // 干活时、有子会话在跑时每秒重取一次（「正在处理 · 12 秒」）
+  const ticks = info.activity != null || info.subs.length > 0;
   useEffect(() => {
-    if (!info.activity) return;
+    if (!ticks) return;
     const timer = window.setInterval(bump, 1000);
     return () => window.clearInterval(timer);
-  }, [info.activity != null]);
+  }, [ticks]);
 
   // 停在最下面的跟着往下走；往上翻着的不动
   const scroller = useRef<HTMLDivElement>(null);
@@ -325,6 +416,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
         .finally(() => setPushing(false));
     },
     pushing,
+    sub: props.onSub,
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 
@@ -397,11 +489,11 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
             </button>
           )}
           {rows.map((row) => line(held ? `~${row.key}` : row.key, row.kind, row.kind === "step" && row.step.kind !== "line", <Row row={row} actions={actions} />))}
-          {live && loaded && info.activity && line("~working", "working", false, <ActivityLine session={id!} activity={info.activity} />)}
+          {watched && loaded && info.activity && line("~working", "working", false, <ActivityLine session={source.kind === "live" ? source.id : ""} activity={info.activity} />)}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
           {!loaded && !lost && !held && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
           {empty && line("~banner", "banner", false, <Banner icon="messageSquare" text={t("暂无消息")} />)}
-          {lost && line("~banner", "banner", false, <Banner icon="alert" text={lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost} />)}
+          {lost && !(source.sub && rows.length > 0) && line("~banner", "banner", false, <Banner icon="alert" text={lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost} />)}
         </div>
       </div>
       {raising && (
@@ -421,6 +513,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
           info={info}
           ask={ask}
           draft={draft}
+          onSub={props.onSub}
           onZoom={setZoom}
           onDraftTaken={() => setDraft(null)}
           noted={noted.current?.ids.length ?? 0}
@@ -808,6 +901,7 @@ function Composer(props: {
   info: ChatInfo;
   ask: AskView | null;
   draft: { text: string; images: Draft[] } | null;
+  onSub: OnSub;
   onZoom: (url: string) => void;
   onDraftTaken: () => void;
   onSent: (text: string) => void;
@@ -1096,6 +1190,7 @@ function Composer(props: {
   const compact = info.commands.some((command) => command.name === "compact" && !command.skill);
   return (
     <div class="cdock" ref={dock}>
+      <Subs rows={info.subs} onSub={props.onSub} />
       <UsageBanner info={info} session={session} />
       {uploading && (
         <div class="csay up">

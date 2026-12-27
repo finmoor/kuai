@@ -327,7 +327,7 @@ export function Graph(props: { rows: S.GraphRow[] }) {
   return (
     <div class="sgraph">
       {props.rows.map((row, index) => (
-        <div key={index} class="grow">
+        <div key={index} class="wrow">
           {row.label && <span class={`gl ${row.dim ? "gl-dim" : ""}`}>{row.label}</span>}
           <span class="gline">
             {row.stops.map((stop, at) => {

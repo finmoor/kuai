@@ -416,6 +416,34 @@ fn named(paths: Vec<PathBuf>, id: &str) -> Option<PathBuf> {
     })
 }
 
+/// 记录 `path` 所在的 Codex 目录（`<目录>/sessions/年/月/日/rollout-*.jsonl`）。
+pub fn home_of(path: &Path) -> Option<PathBuf> {
+    let sessions = path.ancestors().nth(4)?;
+    (sessions.file_name()? == "sessions").then_some(sessions.parent()?.to_path_buf())
+}
+
+/// 会话号 `id` 的记录：会话号里写着是什么时候开的，只看那前后的目录；没写的照 `at`，再没有的全找。
+pub fn record_near(home: &Path, id: &str, at: u64) -> Option<PathBuf> {
+    if !valid_session(id) {
+        return None;
+    }
+    match born(id).or((at > 0).then_some(at)) {
+        Some(at) => named(around(home, at), id),
+        None => named(rollouts(home, None), id),
+    }
+}
+
+/// 记录 `path` 属于哪个主对话：开头写的 `session_id`（子代理的是派它的那个主对话的）。
+pub fn root_of(path: &Path) -> Option<String> {
+    let mut line = Vec::new();
+    let file = std::fs::File::open(path).ok()?;
+    BufReader::new(file).read_until(b'\n', &mut line).ok()?;
+    let value: Value = serde_json::from_slice(&line).ok()?;
+    let meta = &value["payload"];
+    let id = (meta["session_id"].as_str()).or_else(|| meta["id"].as_str())?;
+    Some(id.to_string())
+}
+
 /// 会话号是按时刻编的（UUID 第 7 版，开头 48 位是毫秒）时，那是什么时候。
 fn born(id: &str) -> Option<u64> {
     let digits: String = id.chars().filter(|c| *c != '-').take(13).collect();

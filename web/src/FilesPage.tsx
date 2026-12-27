@@ -936,7 +936,7 @@ function DocHead(props: { doc?: Doc; repo: string }) {
         </span>
       )}
       {shown && (
-        <button class="fact" onClick={() => void download(doc.path)}>
+        <button class="fbtn" onClick={() => void download(doc.path)}>
           <Icon name="download" />
           {t("下载…")}
         </button>

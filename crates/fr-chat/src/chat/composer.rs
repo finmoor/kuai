@@ -288,6 +288,7 @@ impl ChatView {
                 )
         });
         let usage = self.usage_banner(cx);
+        let subs = self.render_subs(cx);
         let menu = super::menu::render(self, super::menu::Side::Above, cx);
         let foot = h_flex()
             .flex_none()
@@ -324,6 +325,7 @@ impl ChatView {
                     .min_h_0()
                     .max_w(px(COLUMN))
                     .child(fr_ui::plugin_work::floor())
+                    .children(subs)
                     .children(usage)
                     .children(notice)
                     .children(card)
@@ -1281,6 +1283,23 @@ fn limit_label(name: &str) -> String {
             Some(model) => tf!("本周（{model}）", model),
             None => other.to_string(),
         },
+    }
+}
+
+/// 有几张重置卡，最早的那张哪天到期（Unix 秒）：「2 张 · 12 月 30 日到期」。
+pub fn cards_label(count: u32, until: Option<u64>) -> String {
+    use chrono::{Datelike as _, Local, TimeZone as _};
+    let when = until
+        .filter(|_| count > 0)
+        .and_then(|at| Local.timestamp_opt(at as i64, 0).single());
+    match when {
+        None => tf!("{n} 张", n = count),
+        Some(when) => tf!(
+            "{n} 张 · {month} 月 {day} 日到期",
+            n = count,
+            month = when.month().to_string(),
+            day = when.day().to_string()
+        ),
     }
 }
 

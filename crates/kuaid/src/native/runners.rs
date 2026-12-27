@@ -453,7 +453,7 @@ fn recorded(program: Option<Program>, env: &[(String, String)], argv: &[String])
 }
 
 /// 随机的 UUID（第 4 版）：Claude Code 的 `--session-id` 只收它。
-fn uuid() -> Result<String> {
+pub(super) fn uuid() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("{err}"))?;
     bytes[6] = bytes[6] & 0x0f | 0x40;

@@ -18,13 +18,15 @@
 //! `transcript.jsonl` 里长的内容截断了，调用的参数是再编码一次的 JSON；`transcript_full.jsonl` 是全的，参数是原样的。
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use fr_core::agent::{
-    Body, EditOp, Fail, FileEdit, Hunk, Image, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
+    Body, EditOp, Fail, FileEdit, Hunk, Image, Item, ItemStatus, Sub, SubTalk, Todo, TodoState,
+    ToolClass,
 };
 use fr_core::quota::parse_time_ms;
-use fr_plugin::proto::{ContextUse, ImageData, RecInfo, RecItem, Stop};
+use fr_plugin::proto::{ContextUse, ImageData, RecInfo, RecItem, RecSub, Stop};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 use serde_json::{Map, Value};
@@ -45,6 +47,8 @@ const TOLD_MAX: usize = 2000;
 /// 子代理的记录看开头这么多字节，取最后这么多步
 const SUB_PEEK: u64 = 512 * 1024;
 const SUB_STEPS: usize = 20;
+/// 列出子代理时，派它做什么最多写这么多字
+const TITLE_MAX: usize = 120;
 /// 模型说一次最多这么久（毫秒）：文件修改的时刻比它晚得多的，是拷过、动过，不是说完的时候
 const SPEAK_MAX: u64 = 10 * 60 * 1000;
 /// 对话里的一张图最大多少字节
@@ -406,7 +410,7 @@ fn spawned(text: &str) -> Vec<(String, String)> {
 }
 
 /// 子代理做的几步，从它自己的记录里取。
-fn steps(log: &str, turn: u32) -> Option<Sub> {
+fn steps(id: &str, log: &str, turn: u32) -> Option<Sub> {
     let file = log.starts_with("file:").then(|| sessions::local(log))?;
     let entries = peek(&file, SUB_PEEK, false);
     let mut calls = Vec::new();
@@ -438,6 +442,7 @@ fn steps(log: &str, turn: u32) -> Option<Sub> {
     }
     let total = calls.len();
     (total > 0).then(|| Sub {
+        id: id.to_string(),
         total: total as u32,
         steps: calls.split_off(total.saturating_sub(SUB_STEPS)),
     })
@@ -595,6 +600,8 @@ struct Agent {
     item: String,
     /// 记录在哪
     log: String,
+    /// 上次看它的记录：什么时候写的、做了几步
+    seen: Option<(SystemTime, u32)>,
 }
 
 /// 照先后一步步读，往 [`Items`] 里放。
@@ -666,6 +673,40 @@ impl Reader {
             _ => {}
         }
         true
+    }
+
+    /// 还在跑的子代理。它的记录变了的重新数一遍做了几步。
+    fn going(&mut self, items: &Items) -> Vec<RecSub> {
+        let turn = self.turn;
+        let listed = |agent: &mut Agent| {
+            let item = items.get(&agent.item)?;
+            let Body::Tool { target, input, .. } = &item.body else {
+                return None;
+            };
+            let log = agent.log.starts_with("file:");
+            let meta = (log.then(|| sessions::local(&agent.log))).map(std::fs::metadata);
+            let wrote = meta.and_then(|meta| meta.ok()?.modified().ok());
+            if let Some(wrote) = wrote
+                && agent.seen.is_none_or(|(seen, _)| seen != wrote)
+            {
+                let made = steps(&agent.id, &agent.log, turn).map_or(0, |sub| sub.total);
+                agent.seen = Some((wrote, made));
+            }
+            let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).ok();
+            let last = wrote.and_then(since).map_or(0, |at| at.as_millis() as u64);
+            let asked = input.lines().next().unwrap_or_default().trim();
+            Some(RecSub {
+                talk: SubTalk {
+                    id: agent.id.clone(),
+                    name: target.clone(),
+                    title: asked.chars().take(TITLE_MAX).collect(),
+                    at: item.at,
+                    steps: agent.seen.map_or(0, |(_, steps)| steps),
+                },
+                last: last.max(item.at),
+            })
+        };
+        self.agents.iter_mut().filter_map(listed).collect()
     }
 
     fn put(&self, items: &mut Items, id: String, at: u64, body: Body) {
@@ -910,7 +951,12 @@ impl Reader {
                 for (id, log) in born {
                     self.agents.retain(|agent| agent.id != id);
                     let item = item.id.clone();
-                    self.agents.push(Agent { id, item, log });
+                    self.agents.push(Agent {
+                        id,
+                        item,
+                        log,
+                        seen: None,
+                    });
                 }
             }
             _ => {}
@@ -937,7 +983,7 @@ impl Reader {
         });
         if let Some((agent, reply)) = from {
             let more = self.agents.iter().any(|one| one.item == agent.item);
-            let made = steps(&agent.log, self.turn);
+            let made = steps(&agent.id, &agent.log, self.turn);
             let shots = drawn(&agent);
             items.change(&agent.item, |item| {
                 if let Body::Tool {
@@ -1042,16 +1088,17 @@ fn notice(text: String, text_en: String) -> Body {
     }
 }
 
+/// 子代理 `id` 自己的记录，`file` 是派它的那个对话的：都在 `brain/<会话号>/.system_generated/logs/` 里。
+pub fn sub_record(file: &Path, id: &str) -> Option<PathBuf> {
+    sessions::logged(file.ancestors().nth(4)?, id)
+}
+
 /// 对话里的一张图：编号是第几步的第几张，子代理生成的前面写着是哪个子代理；图在哪写在记录里。
 pub fn image(file: Option<&Path>, id: &str) -> Reply<ImageData> {
     let missing = || RpcError::new(RpcError::MISSING, "未找到图片").en("Image not found");
     let found = id.split_once('#').and_then(|(step, nth)| {
         let (file, step) = match step.split_once('/') {
-            // `brain/<会话号>/.system_generated/logs/<记录>`
-            Some((agent, step)) => {
-                let brain = file?.ancestors().nth(4)?;
-                (sessions::logged(brain, agent)?, step)
-            }
+            Some((agent, step)) => (sub_record(file?, agent)?, step),
             None => (file?.to_path_buf(), step),
         };
         let media = book::media(&file, step.parse().ok()?)?;

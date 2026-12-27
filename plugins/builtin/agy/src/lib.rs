@@ -337,12 +337,19 @@ impl Agent for Agy {
 
     fn records_read(&self, ask: RecordsAsk) -> Reply<Records> {
         let file = self.file(ask.at.as_ref(), ask.reference.as_ref())?;
+        if !ask.sub.is_empty() {
+            let file = file.and_then(|file| records::sub_record(&file, &ask.sub));
+            let file =
+                file.ok_or_else(|| RpcError::bad_params("没有这个子会话").en("No such subagent"))?;
+            return self.books.read(Some(&file), &ask);
+        }
         let Some(at) = &ask.at else {
             return self.books.read(file.as_deref(), &ask);
         };
         let seen = self.running(at, |run| run.halts.seen())?;
         // 先盯上再读：读的时候又写了的也收得到
-        let watched = (file.as_ref()).is_some_and(|file| self.watches.watch(at, file, &[]));
+        let watched = (file.as_ref())
+            .is_some_and(|file| self.watches.watch(at, file, &self.books.outside(file)));
         let answer = Records {
             watched,
             ..self.books.read(file.as_deref(), &ask)?
@@ -352,7 +359,10 @@ impl Agent for Agy {
     }
 
     fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
-        let file = self.file(ask.at.as_ref(), ask.reference.as_ref())?;
+        let mut file = self.file(ask.at.as_ref(), ask.reference.as_ref())?;
+        if !ask.sub.is_empty() {
+            file = file.and_then(|file| records::sub_record(&file, &ask.sub));
+        }
         records::image(file.as_deref(), &ask.id)
     }
 

@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use fr_core::agent::{Caps, Command, Mode, Model, Tier};
-use fr_core::quota::{Window, parse_time};
+use fr_core::quota::{More, Window, money, parse_time};
 use fr_plugin::proto::{Ctx, QuotaRead};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::run::{Launch, Lines};
@@ -251,6 +251,59 @@ fn plan_name(raw: &str) -> String {
     }
 }
 
+/// 额外用量（金额以分计）、重置卡（`cedar_ember`：没有的是 null，旧版没有这一项）。有卡时的样子没有
+/// 真实样本：只认数量、到期时间，认不出就不写。卡只能在会话里发 `/limit-reset` 用。
+fn more(limits: &Value) -> More {
+    let extra = &limits["extra_usage"];
+    let decimals = extra["decimal_places"].as_u64().unwrap_or(2).min(4) as u32;
+    let currency = extra["currency"].as_str().unwrap_or_default();
+    let amount = |key: &str| {
+        let cents = extra[key].as_f64()?;
+        Some(money(
+            cents / 10f64.powi(decimals as i32),
+            currency,
+            decimals,
+        ))
+    };
+    let cards = limits.get("cedar_ember");
+    let grants = || {
+        (cards.into_iter())
+            .flat_map(|cards| [&cards["persistent_grants"], &cards["grants"]])
+            .filter_map(Value::as_array)
+            .flatten()
+    };
+    let count = |value: &Value| {
+        (["resets_left_total", "resets_left"].iter()).find_map(|key| value[key].as_u64())
+    };
+    let left = cards.and_then(|cards| match cards {
+        Value::Null => Some(0),
+        cards => count(cards).or_else(|| {
+            let each: Vec<u64> = grants().map(|grant| count(grant).unwrap_or(1)).collect();
+            (!each.is_empty()).then(|| each.iter().sum())
+        }),
+    });
+    More {
+        extra_usage: extra["is_enabled"].as_bool(),
+        extra_left: String::new(),
+        extra_spent: match (amount("used_credits"), amount("monthly_limit")) {
+            (Some(used), Some(limit)) => format!("{used} / {limit}"),
+            (Some(used), None) => used,
+            (None, _) => String::new(),
+        },
+        resets_left: left.and_then(|n| u32::try_from(n).ok()),
+        resets_until: grants()
+            .filter_map(|grant| {
+                (["expires_at", "ends_at"].iter())
+                    .find_map(|key| grant[key].as_str().and_then(parse_time))
+            })
+            .min(),
+        resets_command: match left {
+            Some(1..) => "/limit-reset".to_string(),
+            _ => String::new(),
+        },
+    }
+}
+
 /// `initialize`、`get_usage` 的回答 → 额度。新的 `rate_limits.limits` 里有各档（只算某个模型的那档带
 /// 模型名）；没有它时看 `five_hour`、`seven_day`。
 fn read_of(init: &Value, usage: &Value) -> Reply<QuotaRead> {
@@ -308,14 +361,36 @@ fn read_of(init: &Value, usage: &Value) -> Reply<QuotaRead> {
         identity: text(&init["stored_login_organization_uuid"]),
         plan: plan_name(plan),
         windows,
-        extra_usage: limits["extra_usage"]["is_enabled"].as_bool(),
-        resets_left: None,
+        more: more(limits),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 额外用量的金额_重置卡() {
+        let on = more(&json!({"extra_usage": {
+            "is_enabled": true, "monthly_limit": 50000, "used_credits": 27140, "currency": "USD"},
+            "cedar_ember": null}));
+        assert_eq!(on.extra_spent, "$271.40 / $500.00");
+        assert_eq!((on.resets_left, on.resets_command.as_str()), (Some(0), ""));
+        // 没设上限
+        let free = json!({"extra_usage": {"is_enabled": true, "monthly_limit": null,
+            "used_credits": 320, "currency": "EUR", "decimal_places": 2}});
+        assert_eq!(more(&free).extra_spent, "€3.20");
+        let cards = |value: Value| more(&json!({ "cedar_ember": value }));
+        let some = cards(json!({"persistent_grants": [
+            {"id": "a", "resets_left": 2, "ends_at": "2026-12-31T00:00:00Z"},
+            {"id": "b", "ends_at": "2026-12-30T00:00:00Z"}]}));
+        assert_eq!(some.resets_left, Some(3));
+        assert_eq!(some.resets_until, parse_time("2026-12-30T00:00:00Z"));
+        assert_eq!(some.resets_command, "/limit-reset");
+        assert_eq!(cards(json!({"resets_left_total": 1})).resets_left, Some(1));
+        // 认不出的不写
+        assert_eq!(cards(json!({"other": true})).resets_left, None);
+    }
 
     #[test]
     fn 空的_mcp_配置被改过的重新写_写不了的只关掉_mcp() {
@@ -397,7 +472,9 @@ mod tests {
             (read.windows[1].scope.as_str(), read.windows[1].used),
             ("Fable", 100)
         );
-        assert_eq!(read.extra_usage, Some(true));
+        assert_eq!(read.more.extra_usage, Some(true));
+        // 旧版没有重置卡这一项
+        assert_eq!(read.more.resets_left, None);
         let old = json!({"subscription_type": "pro", "rate_limits": {
             "five_hour": {"utilization": 3.0},
             "seven_day_opus": {"utilization": 50.0}}});
@@ -435,7 +512,10 @@ mod tests {
             },
         });
         let read = read_of(&init, &usage).unwrap();
-        assert_eq!((read.plan.as_str(), read.extra_usage), ("Max", Some(false)));
+        assert_eq!(
+            (read.plan.as_str(), read.more.extra_usage),
+            ("Max", Some(false))
+        );
         let spans: Vec<(&str, &str, u8, u32)> = (read.windows.iter())
             .map(|w| (w.span.as_str(), w.scope.as_str(), w.used, w.minutes))
             .collect();

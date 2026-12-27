@@ -1106,8 +1106,8 @@ impl Ctx<'_> {
                 };
                 // 子任务：右边写做了几步（起在后台的，调用本身一下就回来了，用时没意义）
                 let note = match sub {
-                    Some(sub) => tf!("{n} 步", n = sub.total.to_string()),
-                    None => String::new(),
+                    Some(sub) if sub.total > 0 => tf!("{n} 步", n = sub.total.to_string()),
+                    _ => String::new(),
                 };
                 Line {
                     mono: false,

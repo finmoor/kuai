@@ -191,27 +191,27 @@
 .termwrap:has(> .slost) .term { opacity: .55; }
 /* 连接图（同电脑版 route.rs `graph`）：一条路径一行，标签 76、结果 150 */
 .sgraph { width: 100%; display: flex; flex-direction: column; gap: 4px; }
-.grow { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 14px; }
-.grow .gl { width: 76px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--k)); color: var(--fg); }
-.grow .gl-dim { color: var(--dim); }
-.grow .gline { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
-.grow .nd { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 170px; height: 26px; padding: 0 9px; border-radius: 8px; font-size: calc(12.5px * var(--k)); white-space: nowrap; }
-.grow .nd > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.grow .nd svg { width: 13px; height: 13px; flex: none; }
-.grow .nd.org, .grow .nd.got { background: var(--cur); color: var(--fg); }
-.grow .nd:not(.ahead) svg { color: var(--mute); }
-.grow .nd.ahead { background: var(--hov); color: var(--dim); }
+.wrow { width: 100%; min-height: 40px; display: flex; align-items: center; gap: 14px; }
+.wrow .gl { width: 76px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(13px * var(--k)); color: var(--fg); }
+.wrow .gl-dim { color: var(--dim); }
+.wrow .gline { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
+.wrow .nd { flex: none; display: inline-flex; align-items: center; gap: 5px; max-width: 170px; height: 26px; padding: 0 9px; border-radius: 8px; font-size: calc(12.5px * var(--k)); white-space: nowrap; }
+.wrow .nd > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wrow .nd svg { width: 13px; height: 13px; flex: none; }
+.wrow .nd.org, .wrow .nd.got { background: var(--cur); color: var(--fg); }
+.wrow .nd:not(.ahead) svg { color: var(--mute); }
+.wrow .nd.ahead { background: var(--hov); color: var(--dim); }
 /* 连线：没试是灰的虚线，正在连是走动的虚线，连通是实线，断了是淡红虚线加叉 */
-.grow .wire { position: relative; flex: 1; min-width: 24px; height: 18px; margin: 0 5px; }
-.grow .wire::before { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px); }
-.grow .wire.run::before { background: repeating-linear-gradient(90deg, var(--sa) 0 4px, transparent 4px 8px); animation: wire-run .45s linear infinite; }
-.grow .wire.ok::before { background: var(--mute); }
-.grow .wire.bad::before { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--bad) 60%, transparent) 0 4px, transparent 4px 8px); }
-.grow .wire b { position: absolute; left: 50%; top: 0; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; color: var(--bad); }
-.grow .wire b svg { width: 11px; height: 11px; }
+.wrow .wire { position: relative; flex: 1; min-width: 24px; height: 18px; margin: 0 5px; }
+.wrow .wire::before { content: ""; position: absolute; left: 0; right: 0; top: 8px; height: 2px; background: repeating-linear-gradient(90deg, var(--edge) 0 4px, transparent 4px 8px); }
+.wrow .wire.run::before { background: repeating-linear-gradient(90deg, var(--sa) 0 4px, transparent 4px 8px); animation: wire-run .45s linear infinite; }
+.wrow .wire.ok::before { background: var(--mute); }
+.wrow .wire.bad::before { background: repeating-linear-gradient(90deg, color-mix(in srgb, var(--bad) 60%, transparent) 0 4px, transparent 4px 8px); }
+.wrow .wire b { position: absolute; left: 50%; top: 0; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--bg); display: grid; place-items: center; color: var(--bad); }
+.wrow .wire b svg { width: 11px; height: 11px; }
 @keyframes wire-run { from { background-position: 0 0; } to { background-position: 8px 0; } }
-.grow .gr { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
-.grow .gr.bad { color: var(--bad); }
+.wrow .gr { width: 150px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.wrow .gr.bad { color: var(--bad); }
 
 /* 两栏文件（同电脑版 files.rs）：两栏之间一条细线，一栏顶上是在哪、几个操作，下面一条是路径 */
 .sfiles { flex: 1; min-height: 0; display: flex; flex-direction: column; }
@@ -300,9 +300,9 @@
   .sfq-n { max-width: 120px; }
   .pg { padding: 14px 12px; }
   /* 窄屏：标签、结果各占一行，链在中间 */
-  .grow { flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; }
-  .grow .gl { width: 100%; }
-  .grow .gr { width: 100%; }
+  .wrow { flex-wrap: wrap; gap: 6px 14px; padding: 4px 0; }
+  .wrow .gl { width: 100%; }
+  .wrow .gr { width: 100%; }
 }
 
 /* 终端、网页右边的详情（同电脑版 `render_term_detail`） */

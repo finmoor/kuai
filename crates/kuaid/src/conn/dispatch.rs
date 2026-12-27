@@ -876,7 +876,7 @@ pub(super) fn handle(
                 false => job(),
             }
         }
-        method if method.starts_with("chat.") || method == m::QUOTA_GET => {
+        method if method.starts_with("chat.") || method.starts_with("quota.") => {
             let method = method.to_string();
             agent_request(shared, conn, request, &method);
         }

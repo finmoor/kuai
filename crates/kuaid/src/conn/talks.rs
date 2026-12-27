@@ -39,12 +39,14 @@ pub(super) fn find(shared: &Shared, ask: &FindAsk) -> Result<Finds> {
     };
     let history = HistoryAsk {
         id: ask.id.clone(),
+        sub: ask.sub.clone(),
         before: ask.before,
         limit: FIND_PAGE,
     };
     let page = match &ask.reference {
         Some(reference) => shared.native.read(&ReadAsk {
             reference: reference.clone(),
+            sub: ask.sub.clone(),
             before: ask.before,
             limit: FIND_PAGE,
         })?,

@@ -154,11 +154,13 @@ pub enum StepDetail {
     Markdown {
         md: String,
     },
-    /// 子任务：做的各步（每步一行）、前面没给的步数怎么说（都给了是空的）、最后答的
+    /// 子任务：做的各步（每步一行）、前面没给的步数怎么说（都给了是空的）、最后答的；`sub`：它自己那个对话的编号
+    /// （`chat.watch`、`chat.history` 带着看整段），看不了的是空的
     Agent {
         lines: Vec<LineView>,
         note: String,
         md: String,
+        sub: String,
     },
     Diff {
         files: Vec<FileView>,
@@ -435,6 +437,8 @@ pub struct ChatInfo {
     /// 干活时说的话插进这一轮（不是排队到本轮结束后）
     pub steer: bool,
     pub activity: Option<Activity>,
+    /// 派出去、还在跑的子会话，列在输入框上面
+    pub subs: Vec<SubRow>,
     /// 要回答的事，最前面的是现在要答的
     pub asks: Vec<AskView>,
     /// 前面还有更早的对话；`loading_older`：正在读
@@ -737,6 +741,8 @@ pub struct ChatState {
     pub older: bool,
     /// 看的是归档
     pub archived: bool,
+    /// 看的是派出去的子会话：只读，边做边更新
+    pub side: bool,
     /// 在哪种运行环境里（[`crate::runner::RunnerMark::name`]）；在主机上的是空的
     pub inside: String,
     /// 回复里的路径
@@ -752,6 +758,7 @@ impl ChatState {
             pending: None,
             older: false,
             archived: false,
+            side: false,
             inside: String::new(),
             links: Links::default(),
         }
@@ -1203,13 +1210,14 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                         true => String::new(),
                         false => linker.md(&format!("{}~report", item.id), output),
                     };
-                    line(
-                        (!lines.is_empty() || !md.is_empty()).then_some(StepDetail::Agent {
-                            lines,
-                            note,
-                            md,
-                        }),
-                    )
+                    let sub = sub.as_ref().map_or(String::new(), |sub| sub.id.clone());
+                    let some = !lines.is_empty() || !md.is_empty() || !sub.is_empty();
+                    line(some.then_some(StepDetail::Agent {
+                        lines,
+                        note,
+                        md,
+                        sub,
+                    }))
                 }
                 _ => line(tool_detail(item, true)),
             }
@@ -1422,6 +1430,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         busy: live(state) && info.status != Status::Starting,
         steer: chat.caps.steer,
         activity: activity(state, &ctx),
+        subs: sub_rows(&state.chat, host_now(state)),
         asks: match state.archived {
             true => Vec::new(),
             false => (chat.asks.iter())
@@ -1580,8 +1589,49 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
     if state.archived {
         return None;
     }
-    let now = (now_ms() as i64 + state.skew).max(0) as u64;
-    activity_of(&state.chat, now, &state.inside, ctx)
+    let mut now = activity_of(&state.chat, host_now(state), &state.inside, ctx)?;
+    now.stop &= !state.side;
+    Some(now)
+}
+
+/// 主机上现在的时刻（Unix 毫秒）。
+fn host_now(state: &ChatState) -> u64 {
+    (now_ms() as i64 + state.skew).max(0) as u64
+}
+
+/// 输入框上面列着的一个还在跑的子会话。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SubRow {
+    pub id: String,
+    /// 起的名字；没起的写派它做什么
+    pub name: String,
+    /// 派它做什么；已经写在名字里的是空的
+    pub title: String,
+    /// 做了几步、多久了：`23 步 · 1 分 42 秒`
+    pub note: String,
+}
+
+/// 派出去、还在跑的子会话。`host_now`：主机现在的时刻（Unix 毫秒）。
+pub fn sub_rows(chat: &agent::State, host_now: u64) -> Vec<SubRow> {
+    let row = |sub: &agent::SubTalk| {
+        let time = fr_core::task_text::duration(host_now.saturating_sub(sub.at) / 1000);
+        let (name, title) = match sub.name.is_empty() {
+            false => (sub.name.clone(), sub.title.clone()),
+            true if sub.title.is_empty() => (tr("子任务").to_string(), String::new()),
+            true => (sub.title.clone(), String::new()),
+        };
+        SubRow {
+            id: sub.id.clone(),
+            name,
+            title,
+            note: match sub.steps {
+                0 => time,
+                n => format!("{} · {time}", tf!("{n} 步", n = n.to_string())),
+            },
+        }
+    };
+    chat.info.subs.iter().map(row).collect()
 }
 
 /// 同 [`activity`]，给自己排行的电脑版用（归档的它不画）。`host_now`：主机现在的时刻（Unix 毫秒）；

@@ -183,6 +183,9 @@ pub trait Agent: Send + Sync + 'static {
     fn quota(&self, ask: QuotaQuery) -> Reply<QuotaRead> {
         Err(RpcError::unsupported())
     }
+    fn quota_reset(&self, ask: QuotaResetAsk) -> Reply<fr_core::quota::Reset> {
+        Err(RpcError::unsupported())
+    }
 
     // 画面和操作组
     fn view(&self, ask: ViewAsk) -> Reply<View> {
@@ -376,6 +379,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
         "oneshot" => rpc::result(agent.oneshot(rpc::params(params)?)?),
         "quota" => rpc::result(agent.quota(rpc::params(params)?)?),
+        "quota.reset" => rpc::result(agent.quota_reset(rpc::params(params)?)?),
         "view" => rpc::result(agent.view(rpc::params(params)?)?),
         "act.send" => done(agent.act_send(rpc::params(params)?)),
         "act.interrupt" => done(agent.act_interrupt(rpc::params(params)?)),

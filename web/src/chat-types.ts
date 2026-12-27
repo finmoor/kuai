@@ -58,7 +58,8 @@ export interface TodoView {
 export type StepDetail =
   | { kind: "output"; command: string; output: string; note: string; images: ImageRef[] }
   | { kind: "markdown"; md: string }
-  | { kind: "agent"; lines: LineView[]; note: string; md: string }
+  /** `sub`：它自己那个对话的编号，看不了的是空的 */
+  | { kind: "agent"; lines: LineView[]; note: string; md: string; sub: string }
   | { kind: "diff"; files: FileView[] }
   | { kind: "lines"; lines: LineView[] }
   | { kind: "todos"; todos: TodoView[] };
@@ -180,6 +181,8 @@ export interface ChatInfo {
   busy: boolean;
   steer: boolean;
   activity: Activity | null;
+  /** 派出去、还在跑的子会话，列在输入框上面 */
+  subs: SubRow[];
   asks: AskView[];
   older: boolean;
   loading_older: boolean;
@@ -188,6 +191,14 @@ export interface ChatInfo {
   commands: CommandView[];
   /** 会话报的各项用量（输入框上方 75% 起的提示） */
   limits: LimitView[];
+}
+
+export interface SubRow {
+  id: string;
+  name: string;
+  title: string;
+  /** 做了几步、多久了 */
+  note: string;
 }
 
 export interface LimitView {

@@ -187,6 +187,25 @@ impl TermOverview {
         )
     }
 
+    /// 能收起的一段，`key` 记在设置里。收起了的（第二个是假）只有标题。
+    fn folding(
+        &self,
+        key: &'static str,
+        title: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> (Div, bool) {
+        let shut = &self.app.read(cx).settings.term_hub.shut_panels;
+        let open = !shut.iter().any(|one| one == key);
+        let id = ElementId::Name(format!("details-fold-{key}").into());
+        let head = crate::plugin_panels::fold_head(id, title, open, cx)
+            .test_support()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                crate::plugin_panels::fold(&this.app, key, cx);
+                cx.notify();
+            }));
+        (v_flex().mt(px(14.)).child(head), open)
+    }
+
     /// 能点的一行：悬停时底色比字宽出一点。
     fn line(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         let hover = cx.theme().list_hover;
@@ -244,21 +263,21 @@ impl TermOverview {
             let entry = entry.clone();
             cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(Go::Repo(entry.clone())))
         };
-        let title = match total {
-            0 => tr("改动").to_string(),
-            n => format!("{} {n}", tr("改动")),
-        };
-        let part = Self::part(title, None, cx);
         if total == 0 {
             return Some(
-                part.child(
-                    div()
-                        .text_size(ui::text_px(13.))
-                        .text_color(muted)
-                        .child(tr("暂无改动")),
-                )
-                .into_any_element(),
+                Self::part(tr("改动"), None, cx)
+                    .child(
+                        div()
+                            .text_size(ui::text_px(13.))
+                            .text_color(muted)
+                            .child(tr("暂无改动")),
+                    )
+                    .into_any_element(),
             );
+        }
+        let (part, open) = self.folding("files", format!("{} {total}", tr("改动")), cx);
+        if !open {
+            return Some(part.into_any_element());
         }
         let rows =
             files.iter().take(FILES_MAX).enumerate().map(|(at, file)| {
@@ -493,6 +512,10 @@ impl TermOverview {
         if by.is_empty() {
             return None;
         }
+        let (part, open) = self.folding("providers", tr("提供方"), cx);
+        if !open {
+            return Some(part.into_any_element());
+        }
         let muted = cx.theme().muted_foreground;
         let rows = by
             .into_iter()
@@ -520,8 +543,7 @@ impl TermOverview {
                     )
             });
         let rows: Vec<_> = rows.collect();
-        let part = Self::part(tr("提供方"), None, cx).children(rows);
-        Some(part.into_any_element())
+        Some(part.children(rows).into_any_element())
     }
 
     /// 此仓库的会话（临时会话各在各的目录里，没有「此仓库」）：连正在看的这个一起、照左栏的先后列，切换
@@ -548,14 +570,14 @@ impl TermOverview {
             return None;
         }
         let selected = cx.theme().sidebar_accent;
-        let mut part = Self::part(
-            match git {
-                true => tr("此仓库的会话"),
-                false => tr("此目录的会话"),
-            },
-            None,
-            cx,
-        );
+        let title = match git {
+            true => tr("此仓库的会话"),
+            false => tr("此目录的会话"),
+        };
+        let (mut part, open) = self.folding("sessions", title, cx);
+        if !open {
+            return Some(part.into_any_element());
+        }
         for (at, row) in rows.iter().enumerate() {
             let (slot, on) = (row.slot(), looking(row));
             part = part.child(

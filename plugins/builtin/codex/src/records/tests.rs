@@ -671,3 +671,183 @@ fn 终端里敲的命令_写出敲的那句和输出() {
     );
     assert_ne!(records.items[0].item.id, records.items[1].item.id);
 }
+
+#[test]
+fn 派出去的子代理_列在会话信息里_做的几步挂在派它的那一步上() {
+    use fr_plugin::proto::ReadMode;
+    let home = std::env::temp_dir().join(format!("agent-codex-subs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let day = home.join("sessions/2026/12/20");
+    std::fs::create_dir_all(&day).unwrap();
+    // 会话号里的时刻是 2026-12-20
+    let (root, helper) = (
+        "01a292ad-e680-7000-8000-000000000001",
+        "01a292ad-e680-7000-8000-000000000002",
+    );
+    let file = |id: &str| day.join(format!("rollout-2026-12-20T09-00-00-{id}.jsonl"));
+    let write = |id: &str, second: u32, kind: &str, payload: Value| {
+        use std::io::Write as _;
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(file(id))
+            .unwrap();
+        // 字段的先后照真的写：读的时候只看一行的开头认是哪一类
+        let rest = payload.to_string();
+        let kind_of = payload["type"].as_str().unwrap_or_default();
+        let head = match payload["name"].as_str() {
+            Some(name) => format!("\"type\":\"{kind_of}\",\"name\":\"{name}\","),
+            None => format!("\"type\":\"{kind_of}\","),
+        };
+        writeln!(
+            file,
+            "{{\"timestamp\":\"2026-12-20T09:00:{second:02}.000Z\",\"type\":\"{kind}\",\"payload\":{{{head}{}}}",
+            &rest[1..]
+        )
+        .unwrap();
+    };
+    let item = |id: &str, second: u32, item: Value| {
+        write(
+            id,
+            second,
+            "event_msg",
+            json!({"type": "item_completed", "item": item}),
+        );
+    };
+    write(
+        root,
+        1,
+        "session_meta",
+        json!({"id": root, "session_id": root, "cwd": "/repo", "thread_source": "user"}),
+    );
+    write(root, 2, "event_msg", json!({"type": "task_started"}));
+    item(
+        root,
+        2,
+        json!({"type": "UserMessage", "id": "u1", "content": [{"type": "text", "text": "派一个"}]}),
+    );
+    write(
+        root,
+        3,
+        "response_item",
+        json!({"type": "function_call", "name": "spawn_agent", "call_id": "c1",
+               "arguments": "{\"task_name\":\"helper\",\"message\":\"看看改了什么\\n细节\"}"}),
+    );
+    let activity = |second: u32, id: &str, kind: &str| {
+        item(
+            root,
+            second,
+            json!({"type": "SubAgentActivity", "id": id, "kind": kind,
+                   "agent_thread_id": helper, "agent_path": "/root/helper"}),
+        );
+    };
+    activity(3, "c1", "started");
+    write(root, 4, "event_msg", json!({"type": "task_complete"}));
+
+    // 带着前文派的：开头照抄着主对话的
+    write(
+        helper,
+        3,
+        "session_meta",
+        json!({"id": helper, "session_id": root, "cwd": "/repo", "thread_source": "subagent",
+               "agent_path": "/root/helper"}),
+    );
+    write(
+        helper,
+        3,
+        "session_meta",
+        json!({"id": root, "session_id": root}),
+    );
+    write(helper, 3, "event_msg", json!({"type": "task_started"}));
+    write(helper, 3, "event_msg", json!({"type": "turn_aborted"}));
+    write(helper, 3, "event_msg", json!({"type": "task_started"}));
+    let message = |payload: &str| {
+        json!({"type": "agent_message", "id": "m1", "author": "/root", "recipient": "/root/helper",
+               "content": [
+                   {"type": "input_text", "text": "Message Type: NEW_TASK\nSender: /root\nPayload:\n"},
+                   {"type": "encrypted_content", "encrypted_content": payload}]})
+    };
+    write(helper, 4, "response_item", message("看看改了什么\n细节"));
+    item(
+        helper,
+        5,
+        json!({"type": "CommandExecution", "id": "x1", "command": ["git", "status"],
+               "status": "completed", "exit_code": 0, "aggregated_output": "很长的输出"}),
+    );
+
+    let books = Books::default();
+    let path = file(root);
+    let open = books.read(Some(&path), &RecordsAsk::default());
+    let info = open.info.clone().unwrap();
+    let going = info.subs.unwrap();
+    assert_eq!(going.len(), 1);
+    let talk = &going[0].talk;
+    assert_eq!(
+        (
+            talk.id.as_str(),
+            talk.name.as_str(),
+            talk.title.as_str(),
+            talk.steps
+        ),
+        (helper, "helper", "看看改了什么", 1)
+    );
+    assert_eq!(books.outside(&path), std::slice::from_ref(&day));
+    let spawn = |records: &Records| -> (Sub, String) {
+        let found = records.items.iter().find_map(|rec| match &rec.item.body {
+            Body::Tool { sub, output, .. } => Some((sub.clone().unwrap(), output.clone())),
+            _ => None,
+        });
+        found.expect("派它的那一步")
+    };
+    let (sub, output) = spawn(&open);
+    assert_eq!(
+        (sub.id.as_str(), sub.total, output.as_str()),
+        (helper, 1, "")
+    );
+    assert!(matches!(&sub.steps[0].body, Body::Command { output, .. } if output.is_empty()));
+
+    // 它自己的对话：照抄的前文不要，派它的话当成用户说的
+    let own = subs::record_of(&path, helper).unwrap();
+    let side = books.read(Some(&own), &RecordsAsk::default());
+    let kinds: Vec<&Body> = side.items.iter().map(|rec| &rec.item.body).collect();
+    assert!(matches!(kinds[0], Body::User { text, .. } if text == "看看改了什么\n细节"));
+    assert!(matches!(kinds[1], Body::Command { .. }));
+    assert_eq!(kinds.len(), 2);
+    assert!(side.open_turn);
+
+    // 做完了：不再列，最后的回答写到那一步上
+    item(
+        helper,
+        6,
+        json!({"type": "AgentMessage", "id": "a1", "content": [{"type": "Text", "text": "改了两处"}]}),
+    );
+    write(helper, 7, "event_msg", json!({"type": "task_complete"}));
+    activity(7, "done-1", "completed");
+    let ask = RecordsAsk {
+        mode: ReadMode::Tail,
+        r#gen: Some(open.r#gen.clone()),
+        tail: Some(open.tail.clone()),
+        ..RecordsAsk::default()
+    };
+    let tail = books.read(Some(&path), &ask);
+    assert_eq!(tail.info.clone().unwrap().subs, Some(Vec::new()));
+    assert_eq!(spawn(&tail).1, "改了两处");
+    assert!(books.outside(&path).is_empty());
+
+    // 又给它发了话：接着干，又列出来
+    activity(8, "c2", "interacted");
+    write(helper, 8, "event_msg", json!({"type": "task_started"}));
+    let again = books.read(Some(&path), &RecordsAsk::default());
+    assert_eq!(again.info.unwrap().subs.unwrap().len(), 1);
+
+    // 加密的话读不出；别的对话的不给看
+    let sealed = "gAAAAABq".repeat(12);
+    assert_eq!(subs::said(&message(&sealed)), None);
+    let other = "01a292ad-e680-7000-8000-000000000003";
+    write(
+        other,
+        9,
+        "session_meta",
+        json!({"id": other, "session_id": other}),
+    );
+    assert_eq!(subs::record_of(&path, other), None);
+    let _ = std::fs::remove_dir_all(&home);
+}

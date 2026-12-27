@@ -140,6 +140,7 @@
       "secs": 4,
       "why": "work"
     },
+    "push": "ctrl+x ctrl+s",
     "screen": "input",
     "status": {
       "mode": "supervised"

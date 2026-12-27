@@ -225,8 +225,8 @@ fn main() -> Result<()> {
                 account.plan,
                 account.also,
                 account.read,
-                account.extra_usage,
-                account.resets_left,
+                account.more.extra_usage,
+                account.more.resets_left,
                 match account.error.is_empty() {
                     true => String::new(),
                     false => format!(" 错误 {}", account.error),
@@ -916,7 +916,7 @@ fn agent_session(
         opened.id,
         started.elapsed().as_millis()
     );
-    let mut stream = conn.agent_watch(&opened.id);
+    let mut stream = conn.agent_watch(&opened.id, "");
     let deadline = Instant::now() + secs;
     let mut state = fr_core::agent::State::default();
     while Instant::now() < deadline {

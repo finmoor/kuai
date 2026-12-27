@@ -64,7 +64,7 @@ impl Group {
                 "option:effort",
                 "option:mode",
             ],
-            Group::Quota => &["quota"],
+            Group::Quota => &["quota", "quota.reset"],
         }
     }
 }

@@ -13,14 +13,16 @@
 //!   `ImageView`、`UserMessage` 里只有路径（文件多半已经删了、又被别的图盖掉），图本身在原文里。看了几张，
 //!   接着的工具输出里就照先后带几张；用户发的在他那句话前面的原文里。记下是哪一行的第几张，要时再取。
 //!
+//! 派出去的子代理见 [`subs`]。
+//!
 //! 文件能很大（一张生成的图就几 MB）：记住读到哪，只读新增的行。
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, ToolClass};
+use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, Sub, ToolClass};
 use fr_core::i18n::{tr, tr_key};
 use fr_core::term_text::strip_images;
 use fr_plugin::proto::{
@@ -31,6 +33,8 @@ use serde_json::Value;
 
 use crate::launch::unified_mode;
 use crate::marks;
+
+pub mod subs;
 
 /// 一次最多给这么多条
 const PAGE: usize = 200;
@@ -63,6 +67,12 @@ impl Books {
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         book.refresh();
         book.answer(&mark, ask)
+    }
+
+    /// 除了记录自己，还要盯哪几个目录（还在做的子代理的记录在里面）。
+    pub fn outside(&self, path: &Path) -> Vec<PathBuf> {
+        let (_, book) = self.0.get(path, || Book::new(path));
+        book.lock().unwrap_or_else(|e| e.into_inner()).outside()
     }
 }
 
@@ -104,8 +114,13 @@ impl Book {
         }
     }
 
-    /// 读新增的行。
+    /// 读新增的行，再看派出去的子代理做到哪了。
     fn refresh(&mut self) {
+        self.feed();
+        self.look_subs();
+    }
+
+    fn feed(&mut self) {
         let Ok(mut file) = File::open(&self.path) else {
             self.gone = self.existed;
             return;
@@ -249,6 +264,14 @@ struct Reader {
     views: VecDeque<usize>,
     /// 用户最近发的图：原文写在他那句话前面
     sent: Vec<Image>,
+    /// 派出去的子代理
+    spawns: Vec<subs::Spawn>,
+    /// 派它们的话（读得出的）：调用的编号 → 原文
+    asked: HashMap<String, String>,
+    /// 这份记录就是一个子代理的：它是谁（`/root/helper`）；主对话的是空的
+    agent: String,
+    /// 正在读照抄的前文（见 [`subs`]）：读到派给它的话为止都不要
+    copied: bool,
 }
 
 /// 出的错归类：先照 `codex_error_info`（一个名字，或者 `{名字: {http_status_code}}`），没有的（旧版）照
@@ -374,6 +397,15 @@ impl Reader {
         const IMAGE: &str = "\"type\":\"input_image\"";
         let head = &line[..line.len().min(400)];
         let has = |text: &[u8]| head.windows(text.len()).any(|part| part == text);
+        if !self.agent.is_empty() && has(b"\"type\":\"agent_message\"") {
+            return self.told(line);
+        }
+        if self.copied {
+            return;
+        }
+        if has(b"\"name\":\"spawn_agent\"") {
+            return self.asks(line);
+        }
         let output = !self.views.is_empty() && has(b"_call_output\"");
         let user = has(b"\"role\":\"user\"");
         if !(output || user) || !std::str::from_utf8(line).is_ok_and(|text| text.contains(IMAGE)) {
@@ -402,6 +434,97 @@ impl Reader {
         }
     }
 
+    /// 派子代理的那次调用：记下派它的话。
+    fn asks(&mut self, line: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let call = &value["payload"];
+        let input: Option<Value> =
+            (call["arguments"].as_str()).and_then(|text| serde_json::from_str(text).ok());
+        let asked = input.and_then(|input| input["message"].as_str().map(str::to_string));
+        if let (Some(id), Some(asked)) = (call["call_id"].as_str(), asked)
+            && !subs::sealed(&asked)
+        {
+            self.asked.insert(id.to_string(), asked);
+        }
+    }
+
+    /// 子代理的记录里，别的代理给它的话：当成用户说的。头一句就是派它的，前面照抄的前文到此为止。
+    fn told(&mut self, line: &[u8]) {
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            return;
+        };
+        let message = &value["payload"];
+        if message["recipient"] != self.agent.as_str() {
+            return;
+        }
+        let at = (value["timestamp"].as_str())
+            .and_then(fr_core::quota::parse_time_ms)
+            .unwrap_or(self.last);
+        self.copied = false;
+        self.last = self.last.max(at);
+        if !self.open {
+            self.begin_turn(at);
+        }
+        let Some(text) = subs::said(message) else {
+            return;
+        };
+        let body = Body::User {
+            text,
+            images: Vec::new(),
+        };
+        let id = message["id"].as_str().map(str::to_string);
+        self.push(id, at, at, ItemStatus::Done, body);
+    }
+
+    /// 派出去的子代理有动静：派了一个、又给它发了话、它做完了。
+    fn spawned(&mut self, item: &Value, at: u64) {
+        let Some(id) = item["agent_thread_id"].as_str() else {
+            return;
+        };
+        let known = self.spawns.iter_mut().rfind(|spawn| spawn.id == id);
+        match (item["kind"].as_str(), known) {
+            (Some("started"), None) => {
+                let call = item["id"].as_str().unwrap_or_default();
+                let asked = self.asked.remove(call).unwrap_or_default();
+                let path = item["agent_path"].as_str().unwrap_or_default();
+                let name = path.rsplit('/').next().unwrap_or(path);
+                if !self.open {
+                    self.begin_turn(at);
+                }
+                let spawn = subs::Spawn::new(id, self.items.len(), name, &asked, at);
+                self.spawns.push(spawn);
+                let body = Body::Tool {
+                    class: ToolClass::Agent,
+                    name: "spawn_agent".to_string(),
+                    target: name.to_string(),
+                    detail: String::new(),
+                    input: asked,
+                    output: String::new(),
+                    images: Vec::new(),
+                    sub: Some(Sub {
+                        id: id.to_string(),
+                        ..Sub::default()
+                    }),
+                };
+                self.push(Some(call.to_string()), at, at, ItemStatus::Done, body);
+            }
+            (Some("interacted"), Some(spawn)) => (spawn.done, spawn.settled) = (false, false),
+            (Some("completed" | "interrupted"), Some(spawn)) => {
+                spawn.done = true;
+                if item["kind"] == "interrupted"
+                    && let Some(entry) = self.items.get_mut(spawn.item)
+                {
+                    entry.rec.item.status = ItemStatus::Stopped;
+                    entry.rec.rev += 1;
+                    entry.changed = self.epoch;
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn line(&mut self, line: &[u8]) {
         if kind(line) == Some("response_item") {
             return self.raw(line);
@@ -419,6 +542,11 @@ impl Reader {
         let payload = &value["payload"];
         match value["type"].as_str() {
             Some("session_meta") => {
+                match payload["thread_source"] == "subagent" && self.agent.is_empty() {
+                    true => self.agent = payload["agent_path"].as_str().unwrap_or("/").to_string(),
+                    // 又一条开头：带着主对话的前文派的，后面照抄着
+                    false => self.copied = !self.agent.is_empty(),
+                }
                 self.note(|info| &mut info.cwd, payload["cwd"].as_str());
             }
             Some("turn_context") => {
@@ -432,6 +560,7 @@ impl Reader {
                     self.info_changed = self.epoch;
                 }
             }
+            _ if self.copied => return,
             Some("compacted") => {
                 let note = || fr_core::agent_view::compacted_note(None, None);
                 self.push(None, at, at, ItemStatus::Done, Body::note(note, false));
@@ -509,6 +638,9 @@ impl Reader {
         let item = &payload["item"];
         let started = payload["started_at_ms"].as_u64().unwrap_or(at);
         let ended = payload["completed_at_ms"].as_u64().unwrap_or(at);
+        if item["type"] == "SubAgentActivity" {
+            return self.spawned(item, started);
+        }
         let sent = match item["type"] == "UserMessage" {
             true => std::mem::take(&mut self.sent),
             false => Vec::new(),

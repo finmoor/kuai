@@ -202,6 +202,9 @@ pub struct Info {
     /// 干活时发的、还没交给程序的话
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<Queued>,
+    /// 派出去、还在跑的子会话，先派的在前
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subs: Vec<SubTalk>,
     /// 排着的能马上交给程序（`chat.push`），不等手上的干完
     #[serde(default, skip_serializing_if = "is_false")]
     pub push: bool,
@@ -379,6 +382,24 @@ impl Queued {
     pub fn is_first(&self) -> bool {
         self.id == "first"
     }
+}
+
+/// 派出去的一个子会话。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubTalk {
+    pub id: String,
+    /// 给它起的名字；没起的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// 派它做什么
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// 什么时候派的（Unix 毫秒）
+    #[serde(default)]
+    pub at: u64,
+    /// 做了几步
+    #[serde(default)]
+    pub steps: u32,
 }
 
 /// 程序能用的模型、模式、命令：不常变，单独发。
@@ -634,6 +655,9 @@ pub enum ItemStatus {
 /// 子任务里做的事。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sub {
+    /// 它自己的那个对话（子会话）的编号：带着它看整段（[`HistoryAsk::sub`]）。看不了的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     /// 一共调了几次工具
     #[serde(default)]
     pub total: u32,
@@ -1343,6 +1367,9 @@ pub struct Set {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryAsk {
     pub id: String,
+    /// 看它派出去的哪个子会话的；空着是它自己的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
     pub before: usize,
     pub limit: usize,
 }

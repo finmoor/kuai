@@ -22,7 +22,12 @@ kind = "number"
 required = true
 ```
 
-只有一个功能点 `quota`。同一家程序的几个组可以由不同的插件做；已经有插件做的，用 `kuai plugin use opencode opencode-budget --group quota` 指定。
+| 功能点 | 做什么 |
+|---|---|
+| `quota` | 查额度 |
+| `quota.reset` | 用掉一张重置卡。没有这回事的、只能在程序里用的不写 |
+
+同一家程序的几个组可以由不同的插件做；已经有插件做的，用 `kuai plugin use opencode opencode-budget --group quota` 指定。
 
 ## 代码
 
@@ -110,8 +115,10 @@ serve({
     {"span": "7d", "used": 63, "resets": 1798300800, "minutes": 10080},
     {"span": "7d", "scope": "Big", "used": 12, "resets": 1798300800, "minutes": 10080}
   ],
-  "extra_usage": false,
-  "resets_left": 2
+  "extra_usage": true,
+  "extra_spent": "$3.20 / $50.00",
+  "resets_left": 2,
+  "resets_until": 1798732800
 }}
 ```
 
@@ -125,12 +132,30 @@ serve({
 | `scope` | 只算某个模型的，写它的名字 |
 | `plan` | 订阅的名字，写在程序后面 |
 | `identity` | 认同一个订阅用的（组织、账号的编号）：几个登录写的一样，合成一项。不发给客户端 |
-| `extra_usage` | 用完以后开没开按量付费；不知道不写 |
-| `resets_left` | 还能重置几次；没有这回事不写 |
+| `extra_usage` | 用完以后能不能接着用、另外计费；不知道不写。关着的不显示用了多少 |
+| `extra_left` | 额外用量还剩多少，写成给人看的（`15,765`、`$12.30`） |
+| `extra_spent` | 额外用量用了多少，有上限的带上限。和 `extra_left` 写一个 |
+| `resets_left` | 有几张重置卡（用掉一张，各档马上重置）；没有这回事不写，有这回事、没有卡写 0 |
+| `resets_until` | 最早到期的那张什么时候到期（**秒**数） |
+| `resets_command` | 重置卡只能在会话里用的，发什么命令（`/limit-reset`）。能做 `quota.reset` 的不写 |
+
+### `quota.reset`
+
+用户点了「使用」、确认以后才来。`id` 是这一次的编号：没等到回答再问一次时是同一个，服务端认得的照原样交上去，不会用掉两张。做完 kuaid 重新问一次 `quota`。
+
+```json
+{"jsonrpc": "2.0", "id": 5, "method": "quota.reset", "params": {
+  "ctx": {"os": "linux", "home": "/home/me", "cwd": "/home/me", "program": "acme", "argv": [], "command": "acme", "user": {"root": false}},
+  "id": "7357197f-e2fe-4e0c-bb3f-774f3bc43cbb"
+}}
+{"jsonrpc": "2.0", "id": 5, "result": {"done": true}}
+```
+
+没用成、卡还在的回 `done: false`，`note` 写原因（各档还没用过、没有卡了），界面上照着显示。不知道用没用成的按出错回。
 
 ## 时限和出错
 
-- 100 秒。起程序去问的，收到取消要把它结束（见 [protocol.md](protocol.md#取消)）。
+- 都是 100 秒。起程序去问的，收到取消要把它结束（见 [protocol.md](protocol.md#取消)）。
 - 没登录回 `-32004`；回答不是预期的样子回 `-32002`；别的原因写在 `message` 里，界面上照着显示。
 
 ```json

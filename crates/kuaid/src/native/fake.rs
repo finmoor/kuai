@@ -4,7 +4,8 @@
 //!
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
-//! 文件。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
+//! 文件；有 `spawn <名字>` 的派一个子任务到后台，它的记录是会话目录下的 `subagents/agent-<名字>.jsonl`，写了派它的那句，
+//! 之后的由测试接着写。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
 //! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
 //! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字；有 `snow` 的，还没说过话时框上面
 //! 一直下雪（节日的开场动画）。
@@ -656,11 +657,45 @@ impl Fake {
                 {"type": "tool_result", "tool_use_id": id, "content": "ok"}]}}),
             );
         }
+        let spawned = (text.split_once("spawn "))
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .map(str::to_string);
+        if let Some(name) = spawned {
+            self.spawn(&name);
+        }
         let long = match text.contains("slow") {
             true => Duration::from_secs(8),
             false => self.work,
         };
         self.working = Some((text, Instant::now(), Instant::now() + long));
+    }
+
+    /// 派一个起了名字的子任务到后台。
+    fn spawn(&mut self, name: &str) {
+        let id = format!("toolu_{}", self.lines);
+        self.record(json!({"type": "assistant", "message": {"role": "assistant",
+            "model": "claude-fake", "content": [
+                {"type": "tool_use", "id": id, "name": "Agent", "input": {
+                    "name": name, "description": "Fake errand", "prompt": "Go"}}]}}));
+        self.record(json!({"type": "user",
+            "toolUseResult": {"status": "teammate_spawned", "agent_id": name, "name": name},
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": id, "content": "Spawned successfully."}]}}));
+        let dir = (records_dir(&self.dir, &self.cwd).join(&self.session)).join("subagents");
+        let _ = std::fs::create_dir_all(&dir);
+        let first = json!({"type": "user", "uuid": format!("{name}-0"), "isSidechain": true,
+            "agentId": name, "timestamp": stamp(), "cwd": self.cwd,
+            "message": {"role": "user", "content": "Go"}});
+        let _ = std::fs::write(
+            dir.join(format!("agent-{name}.jsonl")),
+            format!("{first}\n"),
+        );
+        let meta =
+            json!({"agentType": "general-purpose", "name": name, "description": "Fake errand"});
+        let _ = std::fs::write(
+            dir.join(format!("agent-{name}.meta.json")),
+            meta.to_string(),
+        );
     }
 
     /// 交给模型的：话，附了图的后面跟着图；是哪几张。

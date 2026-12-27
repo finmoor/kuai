@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::program::{Program, Quota as Kind};
-use fr_core::quota::{Account, Quota, QuotaAsk, Window, parse_time};
+use fr_core::quota::{Account, Quota, QuotaAsk, Reset, Source, Window, parse_time};
 use fr_core::tf;
 use serde_json::Value;
 
@@ -229,12 +229,28 @@ pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
     each(waiting.into_values(), AT_ONCE, |(login, command)| {
         refresh(native, login, command, force)
     });
-    let cache = lock(cache());
-    Quota {
-        // 问完以后的（上面的 `now` 是开始问的时候）
-        now: now_ms() / 1000,
-        ..merged(&logins, &cache)
+    let mut quota = merged(&logins, &lock(cache()));
+    for account in &mut quota.accounts {
+        account.resets_usable =
+            account.more.resets_left.unwrap_or(0) > 0 && native.quota_resets_by(account.program);
     }
+    // 问完以后的（上面的 `now` 是开始问的时候）
+    quota.now = now_ms() / 1000;
+    quota
+}
+
+/// `quota.reset`：用掉 `source` 这个登录的一张重置卡，再读一次额度。
+pub(crate) fn reset(native: &Native, source: &Source) -> Result<Reset> {
+    let login = Login::of(source.program, &source.command);
+    if login.home.starts_with(UNSURE) {
+        return Err(unsure());
+    }
+    if let Some(proxy) = crate::proxy::blocked() {
+        bail!("{}", tf!("代理 {proxy} 尚未就绪", proxy = proxy.as_str()));
+    }
+    let reset = native.quota_reset(source.program, &source.command)?;
+    refresh(native, &login, &source.command, true);
+    Ok(reset)
 }
 
 /// 每一队里的都做一遍：各队一起做，一队里同时最多做 `most` 个。
@@ -262,6 +278,12 @@ fn each<T: Send>(
     });
 }
 
+fn unsure() -> anyhow::Error {
+    anyhow!(tr(
+        "无法读取预设的 --settings（相对路径请改为绝对路径），无法确定 Claude Code 的配置目录"
+    ))
+}
+
 /// 去读一个登录的额度，记下来。别的请求刚读过的（等锁时）不再读，`force` 时照读。
 fn refresh(native: &Native, login: &Login, command: &str, force: bool) {
     let guard = probe_lock(login);
@@ -270,9 +292,7 @@ fn refresh(native: &Native, login: &Login, command: &str, force: bool) {
         return;
     }
     let result = match login.home.starts_with(UNSURE) {
-        true => Err(anyhow!(tr(
-            "无法读取预设的 --settings（相对路径请改为绝对路径），无法确定 Claude Code 的配置目录"
-        ))),
+        true => Err(unsure()),
         false => probe(native, login.program, command),
     };
     let now = now();
@@ -374,8 +394,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
             if *at > account.read {
                 account.plan = read.plan.clone();
                 account.windows = windows;
-                account.extra_usage = read.extra_usage;
-                account.resets_left = read.resets_left;
+                account.more = read.more.clone();
                 account.read = *at;
                 account.error = entry.error.clone();
             }
@@ -393,8 +412,8 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 homes: vec![login.home.clone()],
                 plan: read.plan.clone(),
                 windows,
-                extra_usage: read.extra_usage,
-                resets_left: read.resets_left,
+                more: read.more.clone(),
+                resets_usable: false,
                 read: *at,
                 error: entry.error.clone(),
             },
@@ -473,8 +492,7 @@ pub(crate) fn agy_read(output: &Value) -> Result<Read> {
             false => groups.first().map(|group| short(group)).unwrap_or_default(),
         },
         windows,
-        extra_usage: None,
-        resets_left: None,
+        ..Read::default()
     })
 }
 

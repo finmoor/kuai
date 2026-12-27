@@ -306,7 +306,8 @@ fn localize(cmd: Command) -> Command {
         "{{before-help}}{{about-with-newline}}\n{}{{usage}}\n\n{{all-args}}{{after-help}}",
         tr("用法：")
     );
-    let has_subcommands = cmd.has_subcommands();
+    // 自己也能运行的（`quota`、`quota reset`）不要求给子命令
+    let only_groups = cmd.has_subcommands() && !cmd.is_args_conflicts_with_subcommands_set();
     // 放进自己的标题下以后参数按名字排：按定义的先后排回来
     let mut order = 0;
     let cmd = cmd
@@ -334,7 +335,7 @@ fn localize(cmd: Command) -> Command {
                 false => arg.help_heading(tr("选项")),
             }
         });
-    let cmd = match has_subcommands {
+    let cmd = match only_groups {
         true => cmd.subcommand_required(true).arg_required_else_help(true),
         false => cmd,
     };

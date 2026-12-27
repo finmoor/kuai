@@ -476,8 +476,59 @@ impl QuotaPanel {
             .into_any_element()
     }
 
+    /// 点了「使用」：确认后用掉 `account` 的一张重置卡，再读一次额度。
+    fn use_reset(&mut self, account: &q::Account, window: &mut Window, cx: &mut Context<Self>) {
+        let sources = self.sources(cx);
+        let (Some(conn), Some(body)) = (self.conn(cx), account.reset_ask()) else {
+            return;
+        };
+        let Some(source) = account.source(&sources).cloned() else {
+            return;
+        };
+        self.close(window, cx);
+        let host = self.host.clone();
+        let title = tr("使用重置卡").to_string();
+        ui::confirm_in(
+            title,
+            body,
+            tr("使用"),
+            false,
+            window,
+            cx,
+            move |window, cx| {
+                let call = conn.quota_reset(&source);
+                let (conn, host, sources) = (conn.clone(), host.clone(), sources.clone());
+                let window = window.window_handle();
+                cx.spawn(async move |cx| {
+                    let result = call.await;
+                    let _ = window.update(cx, |_, window, cx| {
+                        match result {
+                            Ok(reset) if reset.done => {}
+                            Ok(reset) => {
+                                window.push_notification(Notification::warning(reset.note), cx);
+                            }
+                            Err(err) => {
+                                let text = format!("{err:#}");
+                                window.push_notification(fr_ui::failure::from_text(&text), cx);
+                            }
+                        }
+                        // kuaid 用完已经重新读过
+                        load(conn, host, sources, false, cx);
+                    });
+                })
+                .detach();
+            },
+        );
+    }
+
     /// 弹层里的一个订阅。
-    fn render_account(&self, index: usize, look: &Look, now: u64, cx: &App) -> AnyElement {
+    fn render_account(
+        &self,
+        index: usize,
+        look: &Look,
+        now: u64,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (fg, muted, warning) = (theme.foreground, theme.muted_foreground, theme.warning);
         let note = |label: String, value: String| {
@@ -496,16 +547,24 @@ impl QuotaPanel {
                     let names = account.also.join("、");
                     note(tf!("与 {names} 是同一订阅", names), String::new())
                 });
-                let extra = account.extra_usage.map(|on| {
-                    let value = match on {
-                        true => tr("已开启"),
-                        false => tr("未开启"),
-                    };
-                    note(tr("额外用量").into(), value.into())
+                let extra = (account.more.extra()).map(|value| note(tr("额外用量").into(), value));
+                let left = account.more.resets_left.map(|n| {
+                    let using = account.reset_ask().is_some().then(|| {
+                        let account = (*account).clone();
+                        ui::link_text(("quota-use", index), tr("使用"), cx)
+                            .test_support()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.use_reset(&account, window, cx);
+                            }))
+                    });
+                    note(
+                        tr("重置卡").into(),
+                        fr_chat::chat::cards_label(n, account.more.resets_until),
+                    )
+                    .children(using)
                 });
-                let left = (account.resets_left)
-                    .map(|n| note(tr("剩余重置次数").into(), tf!("{n} 次", n)));
-                [also, extra, left]
+                let hint = (account.more.resets_hint()).map(|text| note(text, String::new()));
+                [also, extra, left, hint]
             })
             .flatten()
             .collect();

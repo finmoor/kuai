@@ -2572,6 +2572,11 @@ impl Chat {
         self.state.archived = archived;
     }
 
+    /// 看的是派出去的子会话：只读，边做边更新。
+    pub fn set_side(&mut self, side: bool) {
+        self.state.side = side;
+    }
+
     /// 在哪种运行环境里（它的名字）；在主机上的是空的。
     pub fn set_inside(&mut self, inside: &str) {
         self.state.inside = inside.to_string();

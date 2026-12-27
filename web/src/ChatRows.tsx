@@ -27,6 +27,8 @@ export interface RowActions {
   /** 排着队的马上交给程序；`pushing`：点过了，还没回来 */
   push?: () => void;
   pushing?: boolean;
+  /** 看子任务的完整对话 */
+  sub: (id: string, name: string) => void;
   /** 对着一条回复的插件命令，一条都没有的不给 */
   more?: (item: string) => MenuEntry[];
 }
@@ -133,7 +135,8 @@ function FileRow(props: { file: FileView; id: string; actions: RowActions }) {
   );
 }
 
-function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) {
+/** `name`：那一行写的是什么（子任务：派它做什么）。 */
+function Detail(props: { detail: StepDetail; id: string; name: string; actions: RowActions }) {
   const { detail } = props;
   switch (detail.kind) {
     case "output":
@@ -179,6 +182,13 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) 
           {detail.lines.map((line, index) => (
             <Line key={index} line={line} />
           ))}
+          {detail.sub && (
+            <div class="whole">
+              <button class="lnk" onClick={() => props.actions.sub(detail.sub, props.name)}>
+                {t("查看完整对话")}
+              </button>
+            </div>
+          )}
           {detail.md && <Markdown text={detail.md} class="sm" />}
         </div>
       );
@@ -225,7 +235,7 @@ function Step(props: { step: StepView; actions: RowActions }) {
       return (
         <>
           <Line line={step.line} open={open} onClick={step.detail ? () => actions.toggle(step.key) : undefined} />
-          {open && step.detail && <Detail detail={step.detail} id={step.key} actions={actions} />}
+          {open && step.detail && <Detail detail={step.detail} id={step.key} name={step.line.target} actions={actions} />}
         </>
       );
     }

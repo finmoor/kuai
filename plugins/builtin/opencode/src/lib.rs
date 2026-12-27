@@ -317,23 +317,40 @@ impl OpenCode {
     }
 
     /// 读哪个对话、问哪个服务：运行中的会话的（还没认出是哪个对话的是 None），或者说好的那个。
-    fn kept(&self, at: Option<&At>, reference: Option<&Ref>) -> Reply<Option<(Served, String)>> {
-        match (at, reference) {
+    fn kept(
+        &self,
+        at: Option<&At>,
+        reference: Option<&Ref>,
+        sub: &str,
+    ) -> Reply<Option<(Served, String)>> {
+        let (ctx, id, served) = match (at, reference) {
             (Some(at), _) => {
                 let open = self.open(at)?;
                 let Some(id) = open.conversation else {
                     return Ok(None);
                 };
-                Ok(Some((self.served_kept(&open.open.ctx)?, id)))
+                let served = self.served_kept(&open.open.ctx)?;
+                (open.open.ctx, id, served)
             }
             // 没在跑的对话也要服务在：没起就起
-            (None, Some(reference)) => Ok(Some((
-                self.served(&service::place(reference), true)?,
-                reference.conversation.clone(),
-            ))),
-            (None, None) => {
-                Err(RpcError::bad_params("没说读哪个对话").en("No conversation to read was given"))
+            (None, Some(reference)) => {
+                let ctx = service::place(reference);
+                let served = self.served(&ctx, true)?;
+                (ctx, reference.conversation.clone(), served)
             }
+            (None, None) => {
+                return Err(
+                    RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
+                );
+            }
+        };
+        if sub.is_empty() {
+            return Ok(Some((served, id)));
+        }
+        let plain = sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        match plain && self.under(&ctx, sub, &id) {
+            true => Ok(Some((served, sub.to_string()))),
+            false => Err(RpcError::bad_params("没有这个子会话").en("No such subagent")),
         }
     }
 
@@ -889,7 +906,8 @@ impl Agent for OpenCode {
     }
 
     fn records_read(&self, ask: RecordsAsk) -> Reply<Records> {
-        let Some((served, id)) = self.kept(ask.at.as_ref(), ask.reference.as_ref())? else {
+        let kept = self.kept(ask.at.as_ref(), ask.reference.as_ref(), &ask.sub)?;
+        let Some((served, id)) = kept else {
             return Ok(Records::default());
         };
         let window = |model: &str| self.window(&served, model);
@@ -897,7 +915,7 @@ impl Agent for OpenCode {
     }
 
     fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
-        self.kept(ask.at.as_ref(), ask.reference.as_ref())?
+        self.kept(ask.at.as_ref(), ask.reference.as_ref(), &ask.sub)?
             .and_then(|(served, id)| records::image(&served.http, &id, &ask.id))
             .ok_or_else(|| RpcError::other("未找到图片").en("Image not found"))
     }

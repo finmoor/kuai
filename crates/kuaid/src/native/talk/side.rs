@@ -1,0 +1,241 @@
+//! 派出去的子会话（[`Info::subs`]）自己的那个对话：只看，边做边推（`chat.watch` 带着 `sub`）。记录由读主对话的
+//! 那个插件读（[`RecordsAsk::sub`]）。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use fr_core::agent::{
+    Body, Event, History, Info, Item, ItemStatus, SNAPSHOT_ITEMS, Snapshot, Status,
+};
+use fr_core::protocol::{ApiError, ErrorCode, Response};
+use fr_plugin::manifest::Group;
+use fr_plugin::proto::{ImageAsk, ImageData, ReadMode, RecInfo, Records, RecordsAsk, RecordsState};
+use fr_plugin::rpc::RpcError;
+use serde_json::json;
+
+use super::super::images;
+use super::{FAR, Talk, Watcher, events_chunk, listed_model, now_ms};
+use crate::out::Outbox;
+
+/// 隔这么久看一次有没有新的
+const EVERY: Duration = Duration::from_millis(700);
+
+/// 各个子会话往前翻的位置：这一代、第几条以前的从哪接着读。
+pub(super) type Pages = HashMap<String, (String, Vec<(usize, String)>)>;
+
+/// 一个看着的人看到哪了。
+#[derive(Default)]
+struct Side {
+    r#gen: Option<String>,
+    tail: String,
+    revs: HashMap<String, u64>,
+    rec: RecInfo,
+    info: Info,
+    /// 最近一次派话给它是什么时候
+    since: Option<u64>,
+}
+
+impl Talk {
+    /// `chat.watch` 带着 `sub`：先推整份，之后推改动；这次运行结束时流结束。
+    pub fn watch_side(self: &Arc<Self>, conn: u64, request: u64, sub: &str, out: &Outbox) {
+        self.core().sides.push(Watcher {
+            conn,
+            request,
+            out: out.clone(),
+        });
+        let (talk, sub, out) = (Arc::downgrade(self), sub.to_string(), out.clone());
+        std::thread::spawn(move || {
+            let mut side = Side::default();
+            let end = |error: Option<RpcError>| {
+                let error = error.map(|err| ApiError::new(ErrorCode::Failed, err.said()));
+                let done = Response {
+                    id: request,
+                    result: error.is_none().then(|| json!({})),
+                    error,
+                    ..Default::default()
+                };
+                out.push(&done, &[]);
+            };
+            loop {
+                let Some(talk) = talk.upgrade() else {
+                    return end(None);
+                };
+                if talk.stop.load(Ordering::Relaxed) {
+                    return end(None);
+                }
+                let watched = (talk.core().sides.iter())
+                    .any(|one| one.conn == conn && one.request == request);
+                if !watched || out.is_closed() {
+                    return;
+                }
+                match talk.side_read(&sub, &mut side) {
+                    Ok(events) if events.is_empty() => {}
+                    Ok(events) => drop(out.push(&events_chunk(request, &events), &[])),
+                    // 看着的时候读不出的，过一会儿再来
+                    Err(err) if side.r#gen.is_none() => {
+                        (talk.core().sides)
+                            .retain(|one| one.conn != conn || one.request != request);
+                        return end(Some(err));
+                    }
+                    Err(_) => {}
+                }
+                drop(talk);
+                std::thread::sleep(EVERY);
+            }
+        });
+    }
+
+    /// 读一次，给变了的。
+    fn side_read(&self, sub: &str, side: &mut Side) -> Result<Vec<Event>, RpcError> {
+        let ask = RecordsAsk {
+            at: Some(self.at(&self.core(), Group::Session)),
+            sub: sub.to_string(),
+            mode: match side.r#gen {
+                Some(_) => ReadMode::Tail,
+                None => ReadMode::Open,
+            },
+            r#gen: side.r#gen.clone(),
+            tail: side.r#gen.as_ref().map(|_| side.tail.clone()),
+            limit: SNAPSHOT_ITEMS,
+            ..RecordsAsk::default()
+        };
+        let records: Records = self.reader()?.call("records.read", &ask)?;
+        match records.state {
+            RecordsState::Ok => {}
+            RecordsState::Busy => return Ok(Vec::new()),
+            RecordsState::Cursor => {
+                *side = Side::default();
+                return Ok(Vec::new());
+            }
+            RecordsState::Gone => return Err(gone()),
+        }
+        let opening = side.r#gen.is_none();
+        // 换了一代：下一次整份重读
+        if !opening && side.r#gen.as_deref() != Some(records.r#gen.as_str()) {
+            *side = Side::default();
+            return Ok(Vec::new());
+        }
+        side.r#gen = Some(records.r#gen.clone());
+        side.tail = records.tail;
+        if let Some(rec) = records.info {
+            side.rec = rec;
+        }
+        let mut items = Vec::new();
+        for mut rec in records.items {
+            images::lift(&mut rec.item);
+            if matches!(rec.item.body, Body::User { .. }) {
+                side.since = Some(rec.item.at);
+            }
+            let known = side.revs.insert(rec.item.id.clone(), rec.rev);
+            if known.is_none_or(|known| known < rec.rev) {
+                items.push(rec.item);
+            }
+        }
+        let rec = side.rec.clone();
+        let mut core = self.core();
+        // 上次运行没做完就停了的，记录里也没写完
+        let live = core.state.info.subs.iter().any(|one| one.id == sub);
+        let running = records.open_turn && live;
+        if opening && !running {
+            for item in items.iter_mut().filter(|item| item.running()) {
+                item.status = ItemStatus::Stopped;
+            }
+        }
+        let info = Info {
+            agent: self.program,
+            status: match running {
+                true => Status::Running,
+                false => Status::Idle,
+            },
+            cwd: rec.cwd.unwrap_or_else(|| core.state.info.cwd.clone()),
+            model: listed_model(&core.state.caps, &rec.model.unwrap_or_default()),
+            effort: rec.effort.unwrap_or_default(),
+            turn: side.since.filter(|_| running),
+            ..Info::default()
+        };
+        let moved = info != side.info;
+        side.info = info.clone();
+        if opening {
+            let first = if records.more_before { FAR } else { 0 };
+            let pages = Vec::from_iter(records.more_before.then_some((FAR, records.head)));
+            (core.side_pages).insert(sub.to_string(), (records.r#gen, pages));
+            let snapshot = Snapshot {
+                info,
+                items,
+                first,
+                now: now_ms(),
+                ..Snapshot::default()
+            };
+            return Ok(vec![Event::Snapshot(Box::new(snapshot))]);
+        }
+        let mut events: Vec<Event> = (items.into_iter())
+            .map(|item| Event::Item(Box::new(item)))
+            .collect();
+        events.extend(moved.then(|| Event::Info(Box::new(info))));
+        Ok(events)
+    }
+
+    /// `chat.history` 带着 `sub`：更早的一页。
+    pub fn side_history(
+        &self,
+        sub: &str,
+        before: usize,
+        limit: usize,
+    ) -> Result<History, RpcError> {
+        let (r#gen, head) = {
+            let core = self.core();
+            let page = (core.side_pages.get(sub)).and_then(|(r#gen, pages)| {
+                let (_, head) = pages.iter().find(|(number, _)| *number == before)?;
+                Some((r#gen.clone(), head.clone()))
+            });
+            page.ok_or_else(stale)?
+        };
+        let ask = RecordsAsk {
+            at: Some(self.at(&self.core(), Group::Session)),
+            sub: sub.to_string(),
+            mode: ReadMode::Before,
+            r#gen: Some(r#gen.clone()),
+            head: Some(head),
+            limit: limit.clamp(1, 500),
+            ..RecordsAsk::default()
+        };
+        let records: Records = self.reader()?.call("records.read", &ask)?;
+        if records.state != RecordsState::Ok || records.r#gen != r#gen {
+            return Err(stale());
+        }
+        let mut items: Vec<Item> = records.items.into_iter().map(|rec| rec.item).collect();
+        items.iter_mut().for_each(images::lift);
+        let first = match records.more_before {
+            true => before.saturating_sub(items.len().max(1)),
+            false => 0,
+        };
+        let mut core = self.core();
+        if let Some((_, pages)) = (core.side_pages.get_mut(sub))
+            .filter(|(now, pages)| *now == r#gen && !pages.iter().any(|(at, _)| *at == first))
+        {
+            pages.push((first, records.head));
+        }
+        Ok(History { items, first })
+    }
+
+    /// 子会话里的一张图。
+    pub fn side_image(&self, sub: &str, id: &str) -> Result<ImageData, RpcError> {
+        let ask = ImageAsk {
+            at: Some(self.at(&self.core(), Group::Session)),
+            reference: None,
+            sub: sub.to_string(),
+            id: id.to_string(),
+        };
+        self.reader()?.call("records.image", &ask)
+    }
+}
+
+fn gone() -> RpcError {
+    RpcError::other("没有这个子会话的记录").en("This subagent has no record")
+}
+
+fn stale() -> RpcError {
+    RpcError::stale("对话已经变了，请重新打开").en("The conversation has changed. Open it again")
+}

@@ -19,11 +19,12 @@ use std::hash::{Hash as _, Hasher as _};
 use std::sync::Mutex;
 
 use fr_core::agent::{
-    Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, Sub, Todo, TodoState, ToolClass,
+    Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, Sub, SubTalk, Todo, TodoState, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_plugin::proto::{
-    ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
+    ContextUse, ImageData, ReadMode, RecInfo, RecItem, RecSub, Records, RecordsAsk, RecordsState,
+    Stop,
 };
 use serde_json::Value;
 
@@ -252,10 +253,16 @@ pub fn read(
     }
     let open_turn = !older && (busy || maker.open);
     let mut items = maker.items;
+    let mut subs: Vec<RecSub> = Vec::new();
     for (at, child, running) in maker.children {
         if let Some(rec) = items.get_mut(at) {
             let rounds = maker.returned.get(&child).copied().unwrap_or(0);
-            attach_sub(http, books, rec, (child, rounds), running);
+            let going = attach_sub(http, books, rec, (child, rounds), running);
+            if let Some(going) = going {
+                // 同一个接着派了活的：照后一次的
+                subs.retain(|sub| sub.talk.id != going.talk.id);
+                subs.push(going);
+            }
         }
     }
     if !older {
@@ -277,6 +284,7 @@ pub fn read(
             if let (Some(context), Some(model)) = (info.context.as_mut(), info.model.as_deref()) {
                 context.max = window(model);
             }
+            info.subs = Some(subs);
             info
         }),
         items,
@@ -285,23 +293,22 @@ pub fn read(
 }
 
 /// 把子任务做的各步挂到起它的那次调用上。`child` 是它的会话号、在后台做完过几轮（又做完一轮就重读）。
-/// 读不到的不挂，下次再读。
+/// 读不到的不挂，下次再读。还在做的给出列在会话信息里的样子。
 fn attach_sub(
     http: &Http,
     books: &Books,
     rec: &mut RecItem,
     child: (String, usize),
     running: bool,
-) {
+) -> Option<RecSub> {
     let kept = || books.subs.lock().unwrap_or_else(|e| e.into_inner());
     let known = kept().get(&child).filter(|_| !running).cloned();
+    let id = child.0.clone();
     let (steps, report, ended) = match known {
         Some((sub, report)) => (sub, report, true),
         None => {
-            let Ok((messages, ..)) = page(http, &child.0, None, PAGE_MAX, None) else {
-                return;
-            };
-            let (sub, report, ended) = sub_of(&messages);
+            let (messages, ..) = page(http, &id, None, PAGE_MAX, None).ok()?;
+            let (sub, report, ended) = sub_of(&id, &messages);
             if ended && !running {
                 let mut kept = kept();
                 if kept.len() >= SUBS_KEPT {
@@ -312,17 +319,40 @@ fn attach_sub(
             (sub, report, ended)
         }
     };
-    if let Body::Tool { sub, output, .. } = &mut rec.item.body {
-        // 起在后台的：调用的结果里没有报告
-        if output.is_empty() && ended && !running {
-            *output = tail(&report, OUTPUT_MAX);
-        }
-        *sub = Some(steps).filter(|sub| sub.total > 0);
+    let at = rec.item.at;
+    let Body::Tool {
+        sub,
+        output,
+        target,
+        ..
+    } = &mut rec.item.body
+    else {
+        return None;
+    };
+    // 起在后台的：调用的结果里没有报告
+    if output.is_empty() && ended && !running {
+        *output = tail(&report, OUTPUT_MAX);
     }
+    let last = steps
+        .steps
+        .last()
+        .map_or(0, |step| step.end.unwrap_or(step.at));
+    let going = (running || !ended).then(|| RecSub {
+        talk: SubTalk {
+            id,
+            name: String::new(),
+            title: target.clone(),
+            at,
+            steps: steps.total,
+        },
+        last: last.max(at),
+    });
+    *sub = Some(steps);
+    going
 }
 
 /// 子任务的消息 → 各步、最后说的一段话、做完没有。每步只留画一行要的，不带参数、对比和输出。
-fn sub_of(messages: &[Value]) -> (Sub, String, bool) {
+fn sub_of(id: &str, messages: &[Value]) -> (Sub, String, bool) {
     let (mut steps, mut report, mut ended): (Vec<Item>, String, bool) = Default::default();
     for message in messages {
         ended = match message["type"].as_str() {
@@ -378,6 +408,7 @@ fn sub_of(messages: &[Value]) -> (Sub, String, bool) {
         }
     }
     let sub = Sub {
+        id: id.to_string(),
         total: total as u32,
         steps,
     };

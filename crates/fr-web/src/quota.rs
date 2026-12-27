@@ -29,14 +29,26 @@ pub struct QuotaRow {
     pub week: u8,
     /// 各档：详情里列出
     pub windows: Vec<WindowRow>,
-    /// Claude Code 的额外用量开没开
-    pub extra_usage: Option<bool>,
-    /// Codex 可用的重置次数
+    /// 「额外用量」一行写什么
+    pub extra: Option<String>,
+    /// 有几张重置卡，最早的那张什么时候到期（1970 年以来的秒数）
     pub resets_left: Option<u32>,
+    pub resets_until: Option<u64>,
+    /// 重置卡要在会话里用的：怎么用
+    pub resets_hint: Option<String>,
+    /// 重置卡在这里能用
+    pub reset: Option<ResetRow>,
     /// 收到时这些数已经是多少秒以前读的（kuaid 的钟算的，两边的钟对不上也不差）
     pub age: u64,
     /// 最近一次没读到的原因；上面是之前读到的
     pub error: String,
+}
+
+/// 「使用」重置卡：确认时写的话、`quota.reset` 的参数。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ResetRow {
+    pub ask: String,
+    pub source: quota::Source,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -96,6 +108,7 @@ pub fn pending(board: &Board) -> Vec<QuotaPending> {
 
 pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
     let presets = board.presets();
+    let sources = quota::sources(board.machine(), &presets);
     (got.accounts.iter())
         .map(|account| QuotaRow {
             program: account.program.id.to_string(),
@@ -119,8 +132,14 @@ pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
                     },
                 })
                 .collect(),
-            extra_usage: account.extra_usage,
-            resets_left: account.resets_left,
+            extra: account.more.extra(),
+            resets_left: account.more.resets_left,
+            resets_until: account.more.resets_until,
+            resets_hint: account.more.resets_hint(),
+            reset: account.reset_ask().and_then(|ask| {
+                let source = account.source(&sources)?.clone();
+                Some(ResetRow { ask, source })
+            }),
             age: got.now.saturating_sub(account.read),
             error: account.error.clone(),
         })

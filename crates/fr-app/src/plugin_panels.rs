@@ -87,43 +87,16 @@ impl PluginPanels {
     }
 
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
-        self.app.update(cx, |app, cx| {
-            app.edit_term_hub(cx, |hub| {
-                match hub.shut_panels.iter().position(|one| one == key) {
-                    Some(at) => drop(hub.shut_panels.remove(at)),
-                    None => hub.shut_panels.push(key.to_string()),
-                }
-            })
-        });
+        fold(&self.app, key, cx);
         cx.notify();
     }
 
     fn render_panel(&self, index: usize, panel: &Panel, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let muted = cx.theme().muted_foreground;
         let key = panel.tab.key.clone();
-        let head = h_flex()
-            .id(("plugin-panel", index))
+        let (name, open) = (panel.tab.name.clone(), panel.view.is_some());
+        let head = fold_head(("plugin-panel", index), name, open, cx)
             .test_support()
-            .aria_label(panel.tab.name.clone())
-            .h(px(24.))
-            .mx(px(-8.))
-            .px(px(8.))
-            .gap(px(8.))
-            .rounded(px(7.))
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
-            .text_size(ui::text_px(12.))
-            .text_color(muted)
-            .child(ui::clipped(("plugin-panel-name", index), panel.tab.name.clone()).flex_1())
-            .child(
-                Icon::new(match panel.view.is_some() {
-                    true => IconName::ChevronDown,
-                    false => IconName::ChevronRight,
-                })
-                .size(px(12.))
-                .flex_none(),
-            )
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx)));
         let note = || {
             h_flex()
@@ -175,6 +148,50 @@ impl PluginPanels {
             .children(body)
             .into_any_element()
     }
+}
+
+/// 收起、展开详情面板里的一段，记在设置里。
+pub(crate) fn fold(app: &Entity<AppState>, key: &str, cx: &mut App) {
+    app.update(cx, |app, cx| {
+        app.edit_term_hub(cx, |hub| {
+            match hub.shut_panels.iter().position(|one| one == key) {
+                Some(at) => drop(hub.shut_panels.remove(at)),
+                None => hub.shut_panels.push(key.to_string()),
+            }
+        })
+    });
+}
+
+/// 详情面板里能收起的一段的标题：点整行收起、展开。
+pub(crate) fn fold_head(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    open: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (id, name, hover) = (id.into(), name.into(), theme.list_hover);
+    h_flex()
+        .id(id.clone())
+        .aria_label(name.clone())
+        .h(px(24.))
+        .mx(px(-8.))
+        .px(px(8.))
+        .gap(px(8.))
+        .rounded(px(7.))
+        .cursor_pointer()
+        .hover(|s| s.bg(hover))
+        .text_size(ui::text_px(12.))
+        .text_color(theme.muted_foreground)
+        .child(ui::clipped((id, "name"), name).flex_1())
+        .child(
+            Icon::new(match open {
+                true => IconName::ChevronDown,
+                false => IconName::ChevronRight,
+            })
+            .size(px(12.))
+            .flex_none(),
+        )
 }
 
 impl Render for PluginPanels {

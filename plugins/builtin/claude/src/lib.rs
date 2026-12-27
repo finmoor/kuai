@@ -89,6 +89,10 @@ impl Claude {
     }
 }
 
+fn no_sub() -> RpcError {
+    RpcError::bad_params("没有这个子会话").en("No such subagent")
+}
+
 impl Agent for Claude {
     fn initialize(&self, _init: Initialize, host: fr_plugin::serve::Host) -> Initialized {
         self.watches.start(host);
@@ -215,8 +219,16 @@ impl Agent for Claude {
                 );
             }
         };
+        let path = match ask.sub.is_empty() {
+            true => path,
+            false => match path.and_then(|path| records::sub_record(&path, &ask.sub)) {
+                Some(path) => Some(path),
+                None => return Err(no_sub()),
+            },
+        };
         // 运行中的：盯着记录文件和子任务的目录，变了告诉 kuaid
-        let watched = match (&ask.at, &path) {
+        let at = ask.at.as_ref().filter(|_| ask.sub.is_empty());
+        let watched = match (at, &path) {
             (Some(at), Some(path)) => {
                 let subs = path.with_extension("").join("subagents");
                 self.watches.watch(at, path, &[subs])
@@ -238,6 +250,10 @@ impl Agent for Claude {
                     RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
                 );
             }
+        };
+        let path = match ask.sub.is_empty() {
+            true => path,
+            false => path.and_then(|path| records::sub_record(&path, &ask.sub)),
         };
         path.and_then(|path| records::image(&path, &ask.id))
             .ok_or_else(|| RpcError::bad_params("没有这张图").en("Image not found"))

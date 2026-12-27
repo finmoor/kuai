@@ -178,6 +178,7 @@ html:not(.noside) .hist { margin-left: auto; }
 .ql > i.no { border-color: transparent; }
 .ql span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
 .ql b { font-weight: 400; }
+.ql .lk { margin-left: 8px; }
 .ql em { flex: 0 0 calc(40px * var(--k)); font-style: normal; text-align: right; }
 .ql em.wait { color: var(--wait); } .ql em.bad { color: var(--bad); }
 .ql small { flex: none; min-width: calc(106px * var(--k)); padding-left: 8px; text-align: right; white-space: nowrap; font-size: var(--s); color: var(--mute); }

@@ -759,11 +759,23 @@ pub struct ProgramsArgs {
 }
 
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct QuotaArgs {
+    #[command(subcommand)]
+    pub cmd: Option<QuotaCmd>,
     #[arg(long, value_name = trc("参数名", "程序"), help = tr("仅显示指定提供方"))]
     pub provider: Option<String>,
     #[arg(long, help = tr("重新读取，不使用缓存"))]
     pub refresh: bool,
+}
+
+#[derive(Subcommand)]
+pub enum QuotaCmd {
+    #[command(about = tr("使用一张重置卡，额度立即重置"))]
+    Reset {
+        #[arg(value_name = trc("参数名", "程序或预设"))]
+        target: String,
+    },
 }
 
 #[derive(Args)]

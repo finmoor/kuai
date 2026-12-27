@@ -247,18 +247,91 @@ pub struct Account {
     pub plan: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<Window>,
-    /// Claude Code 的额外用量开没开（快速模式要用）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra_usage: Option<bool>,
-    /// Codex 可用的重置次数
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_left: Option<u32>,
+    #[serde(flatten)]
+    pub more: More,
+    /// 重置卡在 Kuai 里能直接用（`quota.reset`）
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resets_usable: bool,
     /// 上面这些是什么时候读到的（1970 年以来的秒数）
     #[serde(default)]
     pub read: u64,
     /// 最近一次读失败的原因；上面还是之前读到的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+}
+
+/// 各档以外的：额外用量、重置卡。[`Account`] 和插件的回答里都平铺着写；不知道的不写。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct More {
+    /// 用完以后能不能接着用、另外计费（Claude Code 的快速模式也要开着它）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_usage: Option<bool>,
+    /// 额外用量还剩多少，写好的（`15,765`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra_left: String,
+    /// 额外用量用了多少，写好的，有上限的带上限（`$3.20 / $50.00`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra_spent: String,
+    /// 有几张重置卡（用掉一张，各档马上重置）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_left: Option<u32>,
+    /// 最早到期的那张什么时候到期（1970 年以来的秒数）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_until: Option<u64>,
+    /// 重置卡在会话里发什么命令用（`/limit-reset`）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resets_command: String,
+}
+
+impl More {
+    /// 「额外用量」一行写什么；没有这回事的是 None。
+    pub fn extra(&self) -> Option<String> {
+        match (self.extra_usage, &self.extra_left, &self.extra_spent) {
+            (Some(false), _, _) => Some(tr("未开启").to_string()),
+            (_, left, _) if !left.is_empty() => Some(crate::tf!("剩余 {n}", n = left)),
+            (_, _, spent) if !spent.is_empty() => Some(crate::tf!("已用 {n}", n = spent)),
+            (Some(true), _, _) => Some(tr("已开启").to_string()),
+            (None, _, _) => None,
+        }
+    }
+
+    /// 有重置卡、要在会话里用的：发什么命令。
+    pub fn resets_hint(&self) -> Option<String> {
+        (self.resets_left.unwrap_or(0) > 0 && !self.resets_command.is_empty()).then(|| {
+            crate::tf!(
+                "在会话中发送 {command} 使用",
+                command = &self.resets_command
+            )
+        })
+    }
+}
+
+impl Account {
+    /// 重置卡在 Kuai 里能用时，用之前确认的那段话。
+    pub fn reset_ask(&self) -> Option<String> {
+        let left = self.more.resets_left.filter(|left| *left > 0)?;
+        self.resets_usable.then(|| {
+            crate::tf!(
+                "{name} 的额度将立即重置，之后剩余 {n} 张。此操作无法撤销。",
+                name = &self.name,
+                n = left - 1
+            )
+        })
+    }
+
+    /// 问它的额度、用它的重置卡时交给 kuaid 的那个预设。
+    pub fn source<'a>(&self, sources: &'a [Source]) -> Option<&'a Source> {
+        (sources.iter()).find(|source| source.program == self.program && source.name == self.name)
+    }
+}
+
+/// `quota.reset` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reset {
+    /// 真的重置了；没有（各档还没用、没有卡了）时 [`Self::note`] 是原因
+    pub done: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
 }
 
 /// 一档额度（5 小时、每周……）。
@@ -289,6 +362,40 @@ impl Window {
         let total = u64::from(self.minutes) * 60;
         let left = resets.saturating_sub(now).min(total);
         Some(1. - left as f32 / total as f32)
+    }
+}
+
+/// 数按千分位写：`15765.79` → `15,765`。`decimals` 是留几位小数（舍去后面的，不进位）。
+pub fn grouped(value: f64, decimals: u32) -> String {
+    let scale = 10f64.powi(decimals as i32);
+    // 先往上一点点：1.15 * 100 存成 114.999…
+    let units = (value.abs() * scale + 1e-6).floor();
+    let text = format!("{:.*}", decimals as usize, units / scale);
+    let (whole, part) = match text.split_once('.') {
+        Some((whole, part)) => (whole, format!(".{part}")),
+        None => (text.as_str(), String::new()),
+    };
+    let mut out = String::new();
+    for (at, digit) in whole.chars().enumerate() {
+        if at > 0 && (whole.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    match value < 0. && units > 0. {
+        true => format!("-{out}{part}"),
+        false => out + &part,
+    }
+}
+
+/// 金额：`$3.20`、`€3.20`，别的货币写成 `3.20 SEK`。
+pub fn money(value: f64, currency: &str, decimals: u32) -> String {
+    let number = grouped(value, decimals);
+    match currency.to_ascii_uppercase().as_str() {
+        "" | "USD" => format!("${number}"),
+        "EUR" => format!("€{number}"),
+        "GBP" => format!("£{number}"),
+        other => format!("{number} {other}"),
     }
 }
 
@@ -361,6 +468,43 @@ mod tests {
 
     /// 一行写本周的；只算某个模型的（本周（Fable））不算。同类全是分模型的（Antigravity CLI 有几组
     /// 模型）才算它们；没有长的一档写短的。
+    #[test]
+    fn 额外用量_重置卡_怎么写() {
+        assert_eq!(grouped(15765.789713, 0), "15,765");
+        assert_eq!(grouped(999., 0), "999");
+        assert_eq!(grouped(1234567.891, 2), "1,234,567.89");
+        assert_eq!(grouped(1.15, 2), "1.15");
+        assert_eq!(money(3.2, "USD", 2), "$3.20");
+        assert_eq!(money(1200., "JPY", 0), "1,200 JPY");
+        let more = |usage: Option<bool>, left: &str, spent: &str| More {
+            extra_usage: usage,
+            extra_left: left.to_string(),
+            extra_spent: spent.to_string(),
+            ..More::default()
+        };
+        assert_eq!(more(None, "", "").extra(), None);
+        assert_eq!(more(None, "15,765", "").extra().unwrap(), "剩余 15,765");
+        assert_eq!(more(Some(true), "", "").extra().unwrap(), "已开启");
+        let spent = more(Some(true), "", "$3.20 / $50.00");
+        assert_eq!(spent.extra().unwrap(), "已用 $3.20 / $50.00");
+        // 关掉了的不写用了多少
+        assert_eq!(more(Some(false), "", "$3.20").extra().unwrap(), "未开启");
+        // 没有卡、能直接用的不写怎么用
+        let card = |left: u32, command: &str| More {
+            resets_left: Some(left),
+            resets_command: command.to_string(),
+            ..More::default()
+        };
+        assert_eq!(card(0, "/limit-reset").resets_hint(), None);
+        assert_eq!(card(1, "").resets_hint(), None);
+        assert!(
+            card(1, "/limit-reset")
+                .resets_hint()
+                .unwrap()
+                .contains("/limit-reset")
+        );
+    }
+
     #[test]
     fn 一行写本周的_不算分模型的档() {
         let window = |minutes: u32, scope: &str, used: u8| Window {

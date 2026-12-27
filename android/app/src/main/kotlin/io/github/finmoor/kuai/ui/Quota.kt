@@ -26,12 +26,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +59,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -66,7 +69,7 @@ private const val EVERY_MS = 5 * 60_000L
 
 /** 额度：一台主机上各个订阅的，或者一个会话用的那个的（`read` 是怎么读）。 */
 @Stable
-class QuotaHolder(private val read: (refresh: Boolean) -> QuotaBoard) {
+class QuotaHolder(private val useCard: (QuotaRow) -> String = { "" }, private val read: (refresh: Boolean) -> QuotaBoard) {
     var board by mutableStateOf<QuotaBoard?>(null)
         private set
 
@@ -81,6 +84,19 @@ class QuotaHolder(private val read: (refresh: Boolean) -> QuotaBoard) {
     /** [board] 是什么时刻读到的（开机以来的毫秒数，已减去主机说的「多久以前」） */
     var readAt by mutableLongStateOf(0L)
         private set
+
+    /** 重置卡没用成的原因 */
+    var cardFailed by mutableStateOf("")
+        private set
+
+    /** 用掉 [row] 的一张重置卡，再读一次 */
+    suspend fun use(row: QuotaRow) {
+        withContext(NonCancellable) {
+            cardFailed = ""
+            call { useCard(row) }.onSuccess { cardFailed = it }.onFailure { cardFailed = it.reason() }
+        }
+        load(refresh = false)
+    }
 
     /** 一次读一份，后来的等前一份回来 */
     private val turn = Mutex()
@@ -106,7 +122,7 @@ class QuotaHolder(private val read: (refresh: Boolean) -> QuotaBoard) {
 @Composable
 fun rememberQuota(core: Core?, host: String?, connected: Boolean, session: String = ""): QuotaHolder {
     val holder = remember(core, host, session) {
-        QuotaHolder { refresh ->
+        QuotaHolder(useCard = { row -> if (core == null || host == null) "" else core.useResetCard(host, row.tool, row.name) }) { refresh ->
             when {
                 core == null || host == null -> QuotaBoard(emptyList(), 0uL)
                 session.isEmpty() -> core.quotas(host, refresh)
@@ -131,8 +147,19 @@ fun rememberQuota(core: Core?, host: String?, connected: Boolean, session: Strin
 @Composable
 fun QuotaSheet(holder: QuotaHolder, onRefresh: () -> Unit, onDismiss: () -> Unit) {
     val p = kuai
+    val scope = rememberCoroutineScope()
+    var asking by remember { mutableStateOf<QuotaRow?>(null) }
+    asking?.let { row ->
+        Confirm(stringResource(R.string.reset_card_use), row.cardsAsk, stringResource(R.string.use), danger = false, onDismiss = { asking = null }) {
+            asking = null
+            scope.launch { holder.use(row) }
+        }
+    }
     Sheet(onDismiss, stringResource(R.string.quota)) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) { holder.board?.rows?.forEach { Account(it) } }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            holder.board?.rows?.forEach { row -> Account(row) { asking = row } }
+            if (holder.cardFailed.isNotEmpty()) SheetText(holder.cardFailed, p.wait)
+        }
         Row(
             Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = EDGE),
             verticalAlignment = Alignment.CenterVertically,
@@ -194,7 +221,7 @@ private fun readText(holder: QuotaHolder): String {
 }
 
 @Composable
-private fun Account(row: QuotaRow) {
+private fun Account(row: QuotaRow, onUse: () -> Unit) {
     val p = kuai
     Row(
         Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 12.dp, bottom = 16.dp),
@@ -215,6 +242,13 @@ private fun Account(row: QuotaRow) {
                 if (row.plan.isNotEmpty()) Text(row.plan, color = p.mute, fontSize = 13.5.sp, maxLines = 1)
             }
             Windows(row.windows, toolTint(row.tool))
+            if (row.extra.isNotEmpty()) Note(stringResource(R.string.extra_usage), row.extra)
+            row.cards?.let { n ->
+                Note(stringResource(R.string.reset_cards), cardsLabel(n.toInt(), row.cardsUntil)) {
+                    if (row.cardsAsk.isNotEmpty()) TextLink(stringResource(R.string.use), onClick = onUse)
+                }
+            }
+            if (row.cardsHint.isNotEmpty()) Note(row.cardsHint, "")
             if (row.error.isNotEmpty()) {
                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Ico(R.drawable.ic_triangle_alert, p.wait, 15.dp, Modifier.padding(top = 3.dp))
@@ -223,6 +257,26 @@ private fun Account(row: QuotaRow) {
             }
         }
     }
+}
+
+/** 各档下面的一行：额外用量、重置卡。和各档的名称对齐。 */
+@Composable
+private fun Note(label: String, value: String, after: @Composable () -> Unit = {}) {
+    val p = kuai
+    Row(Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(start = 23.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        if (value.isNotEmpty()) Text(value, color = p.fg, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.End)
+        after()
+    }
+}
+
+/** 有几张重置卡，最早的那张哪天到期（同电脑版 `cards_label`）。 */
+@Composable
+private fun cardsLabel(n: Int, until: ULong): String {
+    val count = pluralStringResource(R.plurals.cards, n, n)
+    if (n == 0 || until == 0uL) return count
+    val at = Instant.ofEpochSecond(until.toLong()).atZone(ZoneId.systemDefault())
+    return stringResource(R.string.cards_until, count, at.monthValue, at.dayOfMonth)
 }
 
 /** 各档一行：在哪一圈、名称、用了多少、什么时候重置。放不下（字号大、名称长）时重置时刻写在名称下面。 */

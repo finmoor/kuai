@@ -177,6 +177,16 @@ pub struct QuotaRow {
     pub inner: Option<u8>,
     /// 各档
     pub windows: Vec<QuotaSpan>,
+    /// 「额外用量」一行写什么；没有的是空的
+    pub extra: String,
+    /// 有几张重置卡；没有这回事的是 None
+    pub cards: Option<u32>,
+    /// 最早的那张什么时候到期（1970 年以来的秒数）；不知道是 0
+    pub cards_until: u64,
+    /// 重置卡要在会话里用的：怎么用；别的是空的
+    pub cards_hint: String,
+    /// 重置卡在这里能用（[`crate::app::Core::use_reset_card`]）时，用之前确认的话；不能用是空的
+    pub cards_ask: String,
     /// 最近一次没读到的原因；上面是之前读到的
     pub error: String,
 }
@@ -635,6 +645,29 @@ impl Core {
         Ok(quota_board(&runtime().block_on(conn.agent_quota(&ask))?))
     }
 
+    /// 用掉订阅 `name`（[`QuotaRow::name`]）的一张重置卡。没重置的回原因，重置了是空的。
+    pub fn use_reset_card(
+        &self,
+        host: String,
+        tool: Tool,
+        name: String,
+    ) -> Result<String, CoreError> {
+        let (conn, _) = self.target(&host, "")?;
+        let presets = self
+            .inner
+            .read_board(&host, |board| board.presets())
+            .unwrap_or_default();
+        let sources = quota::sources(&conn.hello.machine, &presets);
+        let source = (sources.iter())
+            .find(|source| source.name == name && Tool::of(source.program) == tool)
+            .ok_or_else(|| anyhow::anyhow!(tr("此程序的重置卡不能在 Kuai 中使用")))?;
+        let reset = runtime().block_on(conn.quota_reset(source))?;
+        Ok(match reset.done {
+            true => String::new(),
+            false => reset.note,
+        })
+    }
+
     /// 会话用的那个订阅的额度，只有这一行（同电脑版收起时的那一行）；没读到的写它自己的原因，不拿别的顶。不是 AI
     /// 程序的、查不了它的额度的没有行。
     pub fn session_quota(
@@ -995,6 +1028,11 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
                     ring: quota_ring(account, window),
                 })
                 .collect(),
+            extra: account.more.extra().unwrap_or_default(),
+            cards: account.more.resets_left,
+            cards_until: account.more.resets_until.unwrap_or(0),
+            cards_hint: account.more.resets_hint().unwrap_or_default(),
+            cards_ask: account.reset_ask().unwrap_or_default(),
             error: account.error.clone(),
         })
         .collect();

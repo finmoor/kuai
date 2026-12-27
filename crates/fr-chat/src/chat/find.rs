@@ -63,6 +63,10 @@ fn mark_color(now: bool, cx: &App) -> Hsla {
 impl ChatView {
     /// 打开查找条；开着的光标进去、选中里面的字。对话还没读到、读不出时不开，是 false。
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(side) = &self.side {
+            let view = side.view.clone();
+            return view.update(cx, |view, cx| view.open_find(window, cx));
+        }
         if !self.findable() {
             return false;
         }
@@ -232,6 +236,7 @@ impl ChatView {
                     None => self.id.term.clone(),
                 },
                 reference: self.talk.clone(),
+                sub: self.sub.clone(),
                 query: next.query,
                 before: next.before,
             };

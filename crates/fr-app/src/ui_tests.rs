@@ -44,6 +44,7 @@ mod secrets;
 mod seen;
 mod shots;
 mod starts;
+mod subs;
 mod sync;
 mod tasks;
 mod unwritable;
@@ -711,6 +712,47 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     wait(cx, "工作树删了", |_| !Path::new(&tree).exists()).await;
     let branches = git(&repo, &["branch", "--list", "kuai/ui-test"]);
     assert!(branches.contains("kuai/ui-test"), "分支留着：{branches}");
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 右侧栏的改动_点标题折叠_记在设置里(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "fold");
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let mut view = HostView::default();
+    view.form.preset = Some(String::new());
+    view.form.terminal = true;
+    settings.host_views.insert(LOCAL.to_string(), view);
+    settings.layout.details_shown = true;
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.terminal_in_active(window, cx))
+    });
+    new_terminal(&ui, handle, "overview-new-repo", cx).await;
+    let file = ("details-file", 0usize);
+    let shut = |cx: &mut TestAppContext| {
+        in_window(cx, handle, |_, cx| {
+            let settings = &cx.global::<crate::windows::Shared>().app.read(cx).settings;
+            settings.term_hub.shut_panels.clone()
+        })
+    };
+    cx.wait_for(handle, WAIT, move |window, _| shown(window, file))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("details-fold-files", cx)
+    });
+    cx.wait_for(handle, WAIT, move |window, _| !shown(window, file))
+        .await;
+    assert_eq!(shut(cx), ["files"]);
+    in_window(cx, handle, |window, cx| {
+        window.click("details-fold-files", cx)
+    });
+    cx.wait_for(handle, WAIT, move |window, _| shown(window, file))
+        .await;
+    assert!(shut(cx).is_empty());
     ui.finish(cx);
 }
 

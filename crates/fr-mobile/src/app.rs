@@ -652,11 +652,13 @@ impl Core {
         Arc::new(TermHandle { shared })
     }
 
-    /// 打开一个对话会话：排好的行和状态推给 `listener`。界面关掉时放下返回的对象（Kotlin 里 `close()`）。
+    /// 打开一个对话会话：排好的行和状态推给 `listener`。界面关掉时放下返回的对象（Kotlin 里 `close()`）。`sub`：看它
+    /// 派出去的哪个子会话（[`fr_front::chat::SubRow::id`]，只看），空着是它自己。
     pub fn open_chat(
         &self,
         host: String,
         session: String,
+        sub: String,
         listener: Arc<dyn ChatListener>,
     ) -> Arc<ChatHandle> {
         let shared = {
@@ -673,7 +675,7 @@ impl Core {
                             (info.cwd.clone(), root_of(&info.key), inside)
                         })
                         .unwrap_or_default();
-                    let shared = chat::Shared::new(&session, &cwd, listener);
+                    let shared = chat::Shared::new(&session, &sub, &cwd, listener);
                     shared.set_root(&root);
                     shared.set_inside(&inside.map(|mark| mark.name).unwrap_or_default());
                     run.open_chats();
@@ -684,7 +686,7 @@ impl Core {
                     shared
                 }
                 None => {
-                    let shared = chat::Shared::new(&session, "", listener.clone());
+                    let shared = chat::Shared::new(&session, &sub, "", listener.clone());
                     listener.phase_changed(TermPhase::Lost {
                         reason: String::new(),
                     });
@@ -700,11 +702,12 @@ impl Core {
     /// [`crate::term::TermSlept`]、[`crate::board::ArchivedRow`] 的 `transcript`、`talk_saved`，
     /// [`crate::tasks::RunView`] 的 `answer`；归档的 `term` 是 `archive:` 加归档的编号，运行的是 `run:` 加运行的编号）：
     /// kuaid 读出来（`term.transcript`），读到了推给 `listener`；读不到时推「连接中断」写原因，界面照旧
-    /// 显示存下的画面。
+    /// 显示存下的画面。`sub` 同 [`Self::open_chat`]。
     pub fn open_term_chat(
         &self,
         host: String,
         term: String,
+        sub: String,
         listener: Arc<dyn ChatListener>,
     ) -> Arc<ChatHandle> {
         let found = (self.inner)
@@ -724,7 +727,7 @@ impl Core {
             })
             .flatten();
         let cwd = found.as_ref().map_or("", |(cwd, _, _)| cwd.as_str());
-        let shared = chat::Shared::archived(&term, cwd, listener);
+        let shared = chat::Shared::archived(&term, &sub, cwd, listener);
         if let Some((_, root, _)) = &found {
             shared.set_root(root);
         }
@@ -836,7 +839,7 @@ impl Inner {
         let chat = run
             .open_chats()
             .into_iter()
-            .find(|chat| chat.id == session)?;
+            .find(|chat| chat.id == session && chat.sub.is_empty())?;
         drop(state);
         Some(chat.cwd_now())
     }

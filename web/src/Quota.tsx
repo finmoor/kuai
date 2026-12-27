@@ -7,7 +7,7 @@ import { t, tf } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { inner, Rings, tint, usedTone } from "./marks";
 import { call, core, generation, groups, link, route, tick } from "./state";
-import { Popup } from "./ui";
+import { confirm, fail, Popup } from "./ui";
 
 interface QuotaRow {
   program: string;
@@ -20,8 +20,14 @@ interface QuotaRow {
   week: number;
   /** `ring`：是外圈（`short`）还是内圈（`long`），都不是的是空的 */
   windows: { label: string; used: number; resets: number | null; minutes: number; ring: "" | "short" | "long" }[];
-  extra_usage: boolean | null;
+  /** 「额外用量」一行写什么 */
+  extra: string | null;
+  /** 有几张重置卡、最早的那张什么时候到期、要在会话里用的怎么用 */
   resets_left: number | null;
+  resets_until: number | null;
+  resets_hint: string | null;
+  /** 重置卡在这里能用：确认时写的话、`quota.reset` 的参数 */
+  reset: { ask: string; source: object } | null;
   /** 收到时已经是多少秒以前读的 */
   age: number;
   error: string;
@@ -101,6 +107,26 @@ export function resetLabel(at: number): string {
   const time = `${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
   if (when.toDateString() === new Date().toDateString()) return tf("{time} 重置", { time });
   return tf("{month} 月 {day} 日 {time} 重置", { month: when.getMonth() + 1, day: when.getDate(), time });
+}
+
+/** 有几张重置卡，最早的那张哪天到期（同电脑版 `cards_label`）。 */
+function cardsLabel(n: number, until: number | null): string {
+  if (n === 0 || until === null) return tf("{n} 张", { n });
+  const when = new Date(until * 1000);
+  return tf("{n} 张 · {month} 月 {day} 日到期", { n, month: when.getMonth() + 1, day: when.getDate() });
+}
+
+/** 点了「使用」：确认后用掉一张重置卡，再读一次额度。 */
+async function useReset(row: { ask: string; source: object }): Promise<void> {
+  if (!(await confirm({ title: t("使用重置卡"), body: row.ask, action: t("使用") }))) return;
+  try {
+    const got = (await call("quota.reset", row.source)) as { done: boolean; note?: string };
+    if (!got.done) fail(got.note ?? "");
+  } catch (err) {
+    fail(err instanceof Error ? err.message : String(err));
+  }
+  // 主机用完已经重新读过
+  load(false);
 }
 
 /** 「刚刚」「3 分钟前」（同 `task_text::ago`）。 */
@@ -195,20 +221,20 @@ export function Quota() {
         </button>
       )}
     >
-      {() => <QuotaList looks={looks} />}
+      {(close) => <QuotaList looks={looks} onClose={close} />}
     </Popup>
   );
 }
 
 /** 点开：全部订阅，最下面是什么时候更新的和刷新。 */
-function QuotaList(props: { looks: Look[] }) {
+function QuotaList(props: { looks: Look[]; onClose: () => void }) {
   const passed = Math.max(0, Math.floor((Date.now() - book.value.at) / 1000));
   const ages = props.looks.flatMap((look) => (look.full ? [look.full.age + passed] : []));
   const busy = asking();
   return (
     <>
       {props.looks.map((look) => (
-        <Account key={`${look.row.program}:${look.row.name}`} look={look} />
+        <Account key={`${look.row.program}:${look.row.name}`} look={look} onUse={props.onClose} />
       ))}
       <p class="upd">
         {busy ? t("正在更新…") : ages.length > 0 ? tf("{when}更新", { when: agoText(Math.min(...ages)) }) : ""}
@@ -220,7 +246,7 @@ function QuotaList(props: { looks: Look[] }) {
   );
 }
 
-function Account(props: { look: Look }) {
+function Account(props: { look: Look; onUse: () => void }) {
   const { look } = props;
   const { full } = look;
   const now = Date.now() / 1000;
@@ -252,8 +278,26 @@ function Account(props: { look: Look }) {
           );
         })}
         {full && full.also.length > 0 && note(tf("与 {names} 是同一订阅", { names: full.also.join("、") }))}
-        {full && full.extra_usage !== null && note(t("额外用量"), full.extra_usage ? t("已开启") : t("未开启"))}
-        {full && full.resets_left !== null && note(t("剩余重置次数"), tf("{n} 次", { n: full.resets_left }))}
+        {full && full.extra !== null && note(t("额外用量"), full.extra)}
+        {full && full.resets_left !== null && (
+          <div class="ql">
+            <i class="no" />
+            <span>{t("重置卡")}</span>
+            <b>{cardsLabel(full.resets_left, full.resets_until)}</b>
+            {full.reset && (
+              <button
+                class="lk"
+                onClick={() => {
+                  props.onUse();
+                  if (full.reset) void useReset(full.reset);
+                }}
+              >
+                {t("使用")}
+              </button>
+            )}
+          </div>
+        )}
+        {full && full.resets_hint !== null && note(full.resets_hint)}
         {look.failed && (
           <p class="qbad">
             <Icon name="triangleAlert" />

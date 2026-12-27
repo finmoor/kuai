@@ -53,7 +53,7 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 17] = [
+    pub const ACT: [&str; 18] = [
         "caps",
         "command.run",
         "connect.open",
@@ -63,6 +63,7 @@ impl Lanes {
         "forge.create",
         "oneshot",
         "quota",
+        "quota.reset",
         "reach.command",
         "runner.done",
         "runner.wrap",
@@ -297,12 +298,16 @@ pub struct QuotaRead {
     pub plan: String,
     #[serde(default)]
     pub windows: Vec<fr_core::quota::Window>,
-    /// 开没开额外用量（知道的话）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extra_usage: Option<bool>,
-    /// 还能重置几次（知道的话）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resets_left: Option<u32>,
+    #[serde(flatten)]
+    pub more: fr_core::quota::More,
+}
+
+/// `quota.reset`：用掉 `ctx` 这个登录的一张重置卡，回 [`fr_core::quota::Reset`]。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaResetAsk {
+    pub ctx: Ctx,
+    /// 这一次的编号（UUID）：没等到回答、再问一次时照原样给，不会用掉两张
+    pub id: String,
 }
 
 /// `records.image`：取记录里的一张图。`id` 是读记录时插件给那张图编的。
@@ -314,6 +319,9 @@ pub struct ImageAsk {
     /// 或者一个没在跑的对话
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<Ref>,
+    /// 同 [`RecordsAsk::sub`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
     pub id: String,
 }
 
@@ -1554,6 +1562,9 @@ pub struct RecordsAsk {
     /// 或者一个没在跑的对话
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<Ref>,
+    /// 读它派出去的哪个子会话（[`RecSub::id`]、[`fr_core::agent::Sub::id`]）；空着是它自己
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
     #[serde(default)]
     pub mode: ReadMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1737,6 +1748,18 @@ pub struct RecInfo {
     /// 排着队、还没交给模型的话，先排的在前。记录里看得出来的才写，没有在排的写空的；不写是看不出来
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queued: Option<Vec<RecQueued>>,
+    /// 派出去、还在跑的子会话，先派的在前。看得出来的才写，没有在跑的写空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subs: Option<Vec<RecSub>>,
+}
+
+/// 派出去、还在跑的一个子会话。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecSub {
+    #[serde(flatten)]
+    pub talk: fr_core::agent::SubTalk,
+    /// 它最近一次动是什么时候（Unix 毫秒）。程序启动以后没动过的不算：上次没做完就退出了
+    pub last: u64,
 }
 
 /// 排着队的一句话。

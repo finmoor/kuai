@@ -4,8 +4,9 @@
 use std::time::{Duration, Instant};
 
 use fr_core::agent::{Caps, Command, Mode, Model, TIER_STANDARD, Tier};
-use fr_core::quota::{Window, span_of};
-use fr_plugin::proto::{Ctx, QuotaRead};
+use fr_core::i18n::tr;
+use fr_core::quota::{More, Reset, Window, grouped, span_of};
+use fr_plugin::proto::{Ctx, QuotaRead, QuotaResetAsk};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::run::{Launch, Lines};
 use fr_plugin::serve::Reply;
@@ -106,6 +107,33 @@ pub fn quota(ctx: &Ctx) -> Reply<QuotaRead> {
     let account = server.call("account/read", json!({}))?;
     let limits = server.call("account/rateLimits/read", json!({}))?;
     read_of(&account, &limits)
+}
+
+/// `quota.reset`：用掉一张重置卡（先到期的那张由服务端挑）。
+pub fn quota_reset(ask: &QuotaResetAsk) -> Reply<Reset> {
+    let mut server = Server::start(&ask.ctx)?;
+    let used = server.call(
+        "account/rateLimitResetCredit/consume",
+        json!({ "idempotencyKey": ask.id }),
+    )?;
+    reset_of(&used)
+}
+
+fn reset_of(used: &Value) -> Reply<Reset> {
+    let not = |note: &str| Reset {
+        done: false,
+        note: note.to_string(),
+    };
+    Ok(match used["outcome"].as_str() {
+        // 同一次问了两遍的，头一遍已经用掉
+        Some("reset" | "alreadyRedeemed") => Reset {
+            done: true,
+            note: String::new(),
+        },
+        Some("nothingToReset") => not(tr("额度尚未使用，无需重置")),
+        Some("noCredit") => not(tr("没有可用的重置卡")),
+        _ => return Err(RpcError::new(RpcError::UNEXPECTED, "")),
+    })
 }
 
 fn text(value: &Value) -> String {
@@ -226,6 +254,39 @@ fn windows(rate: &Value) -> Vec<Window> {
         .collect()
 }
 
+/// 额外用量的余额（`credits`）、重置卡。
+fn more(limits: &Value) -> More {
+    let credits = &limits["rateLimits"]["credits"];
+    let unlimited = credits["unlimited"].as_bool() == Some(true);
+    let left = match credits["balance"].as_str() {
+        _ if unlimited => String::new(),
+        Some(balance) => match balance.trim().parse::<f64>() {
+            // 小数只在余额不多时有用
+            Ok(n) if n >= 100. || n.fract() == 0. => grouped(n, 0),
+            Ok(n) => grouped(n, 2),
+            Err(_) => balance.trim().to_string(),
+        },
+        None if credits["hasCredits"].as_bool() == Some(false) => "0".to_string(),
+        None => String::new(),
+    };
+    let cards = &limits["rateLimitResetCredits"];
+    More {
+        extra_usage: unlimited.then_some(true),
+        extra_left: left,
+        extra_spent: String::new(),
+        resets_left: (cards["availableCount"].as_u64()).and_then(|n| u32::try_from(n).ok()),
+        resets_until: (cards["credits"].as_array().into_iter().flatten())
+            .filter(|card| {
+                card["status"]
+                    .as_str()
+                    .is_none_or(|status| status == "available")
+            })
+            .filter_map(|card| card["expiresAt"].as_u64())
+            .min(),
+        resets_command: String::new(),
+    }
+}
+
 /// `account/read`、`account/rateLimits/read` 的回答 → 额度。
 fn read_of(account: &Value, limits: &Value) -> Reply<QuotaRead> {
     let who = &account["account"];
@@ -249,10 +310,7 @@ fn read_of(account: &Value, limits: &Value) -> Reply<QuotaRead> {
         identity: identity.to_string(),
         plan: plan_name(plan),
         windows,
-        extra_usage: None,
-        resets_left: limits["rateLimitResetCredits"]["availableCount"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok()),
+        more: more(limits),
     })
 }
 
@@ -304,7 +362,10 @@ mod tests {
         let limits = json!({"rateLimits": {
             "primary": {"usedPercent": 10.5, "windowDurationMins": 300, "resetsAt": 100},
             "secondary": {"usedPercent": 99.1}},
-            "rateLimitResetCredits": {"availableCount": 2}});
+            "rateLimitResetCredits": {"availableCount": 2, "credits": [
+                {"id": "a", "status": "available", "expiresAt": 300},
+                {"id": "b", "status": "available", "expiresAt": 200},
+                {"id": "c", "status": "redeemed", "expiresAt": 100}]}});
         let read = read_of(&account, &limits).unwrap();
         assert_eq!(
             (read.identity.as_str(), read.plan.as_str()),
@@ -318,7 +379,9 @@ mod tests {
             (read.windows[1].minutes, read.windows[1].used),
             (10_080, 100)
         );
-        assert_eq!(read.resets_left, Some(2));
+        assert_eq!(read.more.resets_left, Some(2));
+        assert_eq!(read.more.resets_until, Some(200));
+        assert_eq!(read.more.extra(), None);
         // 没登录、没给额度
         assert!(
             read_of(&json!({}), &limits)
@@ -327,5 +390,42 @@ mod tests {
         );
         let none = read_of(&account, &json!({})).unwrap_err();
         assert!(none.is(RpcError::UNEXPECTED));
+    }
+
+    #[test]
+    fn 额外用量的余额() {
+        let left = |credits: Value| more(&json!({"rateLimits": {"credits": credits}}));
+        let some =
+            left(json!({"hasCredits": true, "unlimited": false, "balance": "15765.7897130000"}));
+        assert_eq!(some.extra_left, "15,765");
+        assert_eq!(
+            left(json!({"hasCredits": true, "balance": "9.5"})).extra_left,
+            "9.50"
+        );
+        assert_eq!(
+            left(json!({"hasCredits": false, "balance": "0"})).extra_left,
+            "0"
+        );
+        assert_eq!(
+            left(json!({"hasCredits": false, "balance": null})).extra_left,
+            "0"
+        );
+        let unlimited = left(json!({"hasCredits": true, "unlimited": true, "balance": null}));
+        assert_eq!(
+            (unlimited.extra_usage, unlimited.extra_left.as_str()),
+            (Some(true), "")
+        );
+        assert_eq!(left(Value::Null), More::default());
+    }
+
+    #[test]
+    fn 用重置卡的结果() {
+        let of = |outcome: &str| reset_of(&json!({ "outcome": outcome }));
+        assert!(of("reset").unwrap().done);
+        assert!(of("alreadyRedeemed").unwrap().done);
+        let none = of("noCredit").unwrap();
+        assert!(!none.done && !none.note.is_empty());
+        assert!(!of("nothingToReset").unwrap().done);
+        assert!(of("other").unwrap_err().is(RpcError::UNEXPECTED));
     }
 }

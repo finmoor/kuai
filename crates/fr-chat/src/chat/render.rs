@@ -898,6 +898,20 @@ impl ChatView {
                             self.draw_line(id, line, None, cx).into_any_element()
                         })
                         .collect();
+                    let whole = (sub.as_ref().filter(|sub| !sub.id.is_empty())).map(|sub| {
+                        let (id, name) = (sub.id.clone(), line_target(&item));
+                        ui::link_text(
+                            SharedString::from(format!("chat-agent-{key}-whole")),
+                            tr("查看完整对话"),
+                            cx,
+                        )
+                        .test_support()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open_sub(id.clone(), name.clone(), "", window, cx)
+                            },
+                        ))
+                    });
                     let report = (!output.trim().is_empty()).then(|| {
                         self.linked_text(&format!("{key}~report"), output, cx)
                             .text_size(fonts::chat_px(13.5))
@@ -920,6 +934,12 @@ impl ChatView {
                             )
                         })
                         .children(rows)
+                        .children(whole.map(|whole| {
+                            h_flex()
+                                .min_h(px(26.))
+                                .text_size(fonts::chat_px(13.))
+                                .child(whole)
+                        }))
                         .children(report.map(|report| div().pt(px(4.)).child(report)))
                 });
                 v_flex()
@@ -1589,6 +1609,9 @@ impl ChatView {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(side) = self.render_side(cx) {
+            return side;
+        }
         self.sync_placeholder(window, cx);
         self.refresh_rules(cx);
         let bg = cx.theme().background;
@@ -1664,6 +1687,15 @@ impl Render for ChatView {
             .children(composer)
             .children(zoom)
             .children(self.render_link_menu())
+            .into_any_element()
+    }
+}
+
+/// 起子任务的那次调用：派它做什么。
+fn line_target(item: &Item) -> SharedString {
+    match &item.body {
+        Body::Tool { target, .. } if !target.trim().is_empty() => target.clone().into(),
+        _ => tr("子任务").into(),
     }
 }
 

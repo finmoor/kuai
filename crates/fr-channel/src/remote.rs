@@ -1457,8 +1457,8 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 订阅对话会话 `id`：先给整份，之后给改动。
-    pub fn agent_watch(&self, id: &str) -> AgentStream {
+    /// 订阅对话会话 `id`（`sub`：它派出去的那个子会话，空着是它自己）：先给整份，之后给改动。
+    pub fn agent_watch(&self, id: &str, sub: &str) -> AgentStream {
         let (tx, rx) = mpsc::unbounded();
         let request_id = self.inner.next_id();
         self.inner
@@ -1469,7 +1469,10 @@ impl Connection {
         let request = Request {
             id: request_id,
             method: m::CHAT_WATCH.into(),
-            params: json!({ "id": id }),
+            params: match sub {
+                "" => json!({ "id": id }),
+                sub => json!({ "id": id, "sub": sub }),
+            },
             bytes: 0,
         };
         if let Err(err) = self.inner.send(request, Vec::new()) {
@@ -1524,10 +1527,14 @@ impl Connection {
     pub fn agent_image(
         &self,
         id: &str,
+        sub: &str,
         image: &str,
         talk: Option<&Value>,
     ) -> BoxFuture<'static, Result<(String, Vec<u8>)>> {
         let mut ask = json!({ "id": id, "image": image });
+        if !sub.is_empty() {
+            ask["sub"] = json!(sub);
+        }
         if let Some(talk) = talk {
             ask["ref"] = talk.clone();
         }
@@ -1588,6 +1595,15 @@ impl Connection {
         ask: &fr_core::quota::QuotaAsk,
     ) -> BoxFuture<'static, Result<fr_core::quota::Quota>> {
         let call = self.call(m::QUOTA_GET, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 用掉一张重置卡。
+    pub fn quota_reset(
+        &self,
+        source: &fr_core::quota::Source,
+    ) -> BoxFuture<'static, Result<fr_core::quota::Reset>> {
+        let call = self.call(m::QUOTA_RESET, json!(source), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 

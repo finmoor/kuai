@@ -1672,6 +1672,7 @@ fn chat_history(
         id: info.term.clone(),
         before: before.unwrap_or(last),
         limit,
+        ..Default::default()
     };
     let history: agent::History = client.call_as(method, json!(ask))?;
     if ctx.json {

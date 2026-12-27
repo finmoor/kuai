@@ -237,7 +237,7 @@ pub(super) fn term_transcript(
 ) -> Result<fr_core::agent::History> {
     let source = term_source(shared, &ask.id)?;
     let reference = source.found(shared)?;
-    (shared.native).page(&ask.id, &reference, ask.before, ask.limit)
+    (shared.native).page(&ask.id, &reference, &ask.sub, ask.before, ask.limit)
 }
 
 /// `chat.export`：一个会话的整段对话写成 `format` 这种格式。开着的读连着的那份；休眠、归档的读程序存的
@@ -563,7 +563,12 @@ pub(super) fn agent_request(
     let target = text("id");
     match method {
         "chat.watch" => {
-            if let Err(err) = shared.native.watch(conn.id, id, &target, &conn.out) {
+            let (native, sub) = (&shared.native, text("sub"));
+            let watched = match sub.is_empty() {
+                true => native.watch(conn.id, id, &target, &conn.out),
+                false => native.watch_side(conn.id, id, &target, &sub, &conn.out),
+            };
+            if let Err(err) = watched {
                 conn.reply(id, Err(err));
             }
         }
@@ -580,6 +585,7 @@ pub(super) fn agent_request(
         }
         "chat.image" => {
             let (conn, shared, image) = (conn.clone(), shared.clone(), text("image"));
+            let sub = text("sub");
             let given = request.params.get("ref").cloned();
             spawn(move || {
                 // 休眠、归档的终端：照它存的那个对话去取；没有终端的（`chat.read` 看着的）带着引用
@@ -588,7 +594,7 @@ pub(super) fn agent_request(
                     None => (term_source(&shared, &target).ok())
                         .and_then(|source| source.reference(&shared)),
                 };
-                match shared.native.image(&target, &image, reference) {
+                match shared.native.image(&target, &sub, &image, reference) {
                     Ok((mime, bytes)) => {
                         let response = Response {
                             id,
@@ -645,7 +651,7 @@ pub(super) fn agent_request(
             });
         }
         // 要起程序、读文件的
-        "chat.open" | "chat.caps" | "chat.files" | "quota.get" => {
+        "chat.open" | "chat.caps" | "chat.files" | "quota.get" | "quota.reset" => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let method = method.to_string();
             let params = request.params;
@@ -686,6 +692,10 @@ pub(super) fn agent_request(
                         .map_err(bad)
                         .and_then(|ask| crate::chat_files::files(&ask))
                         .and_then(|files| Ok(serde_json::to_value(files)?)),
+                    "quota.reset" => serde_json::from_value::<fr_core::quota::Source>(params)
+                        .map_err(bad)
+                        .and_then(|source| crate::quota::reset(&shared.native, &source))
+                        .and_then(|reset| Ok(serde_json::to_value(reset)?)),
                     _ => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
                         .map_err(bad)
                         .map(|ask| crate::quota::get(&shared.native, &ask))

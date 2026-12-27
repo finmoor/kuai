@@ -843,7 +843,7 @@ pub struct TermHub {
     /// 会话页左栏收起了「临时会话」的主机（本机是空串）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collapsed_temp: Vec<String>,
-    /// 详情面板里收起的插件面板（`插件/编号`）
+    /// 详情面板里收起的几段：插件面板（`插件/编号`）、`files`、`providers`、`sessions`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shut_panels: Vec<String>,
 }

@@ -5,6 +5,7 @@
 
 mod act;
 mod queue;
+mod side;
 pub use act::{NotReady, blamed};
 
 use std::collections::{BTreeMap, HashMap};
@@ -697,6 +698,9 @@ struct Core {
 
     state: State,
     watchers: Vec<Watcher>,
+    /// 看着哪些子会话（[`side`]）
+    sides: Vec<Watcher>,
+    side_pages: side::Pages,
 }
 
 pub struct Talk {
@@ -1027,6 +1031,8 @@ impl Talk {
                     ..State::default()
                 },
                 watchers: Vec::new(),
+                sides: Vec::new(),
+                side_pages: Default::default(),
             }),
         })
     }
@@ -1367,6 +1373,7 @@ impl Talk {
             RecordsAsk {
                 at: Some(self.at(&core, Group::Session)),
                 reference: None,
+                sub: String::new(),
                 mode: match core.r#gen {
                     Some(_) => ReadMode::Tail,
                     None => ReadMode::Open,
@@ -1517,6 +1524,7 @@ impl Talk {
         let ask = fr_plugin::proto::ImageAsk {
             at: Some(self.at(&self.core(), Group::Session)),
             reference: None,
+            sub: String::new(),
             id: id.to_string(),
         };
         self.reader()?.call("records.image", &ask)
@@ -1551,6 +1559,7 @@ impl Talk {
             let ask = RecordsAsk {
                 at: Some(self.at(&core, Group::Session)),
                 reference: None,
+                sub: String::new(),
                 mode: ReadMode::Before,
                 r#gen: core.r#gen.clone(),
                 tail: None,
@@ -2172,6 +2181,10 @@ impl Talk {
             work: core.work.clone(),
             limits: crate::quota::limits(&self.login),
             queued,
+            subs: (core.info.subs.iter().flatten())
+                .filter(|sub| sub.last >= self.started)
+                .map(|sub| sub.talk.clone())
+                .collect(),
             push,
             compacting: match compacting {
                 true => core.state.info.compacting.or(Some(now_ms())),
@@ -2422,9 +2435,12 @@ impl Talk {
     }
 
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {
-        (self.core().watchers).retain(|watcher| {
+        let mut core = self.core();
+        let other = |watcher: &Watcher| {
             !(watcher.conn == conn && request.is_none_or(|id| id == watcher.request))
-        });
+        };
+        core.watchers.retain(other);
+        core.sides.retain(other);
     }
 
     /// 会话列表里带的一点。分不清是哪个对话的没有（只能看终端）。还认不出是哪个对话、界面已经认得的

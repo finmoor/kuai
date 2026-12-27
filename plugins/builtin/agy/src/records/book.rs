@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{Items, Reader};
+use crate::sessions;
 
 /// 不说要几条时一次几条、最多几条
 const PAGE: usize = 200;
@@ -66,6 +67,16 @@ impl Books {
         let mut book = book.lock().unwrap_or_else(|e| e.into_inner());
         (book.refresh()).map_err(|err| RpcError::other(format!("{}: {err}", file.display())))?;
         Ok(book.answer(&self.boot, ask))
+    }
+
+    /// 派出去、还在跑的几个子代理的记录在哪些目录。
+    pub fn outside(&self, file: &Path) -> Vec<PathBuf> {
+        let book = self.book(file);
+        let book = book.lock().unwrap_or_else(|e| e.into_inner());
+        (book.reader.iter().flat_map(|reader| &reader.agents))
+            .filter(|agent| agent.log.starts_with("file:"))
+            .filter_map(|agent| Some(sessions::local(&agent.log).parent()?.to_path_buf()))
+            .collect()
     }
 
     /// 这一轮里还没做完的几条；读不成的是空的。
@@ -290,6 +301,13 @@ impl Book {
             at: meta.modified().ok(),
         };
         if self.stamp == Some(stamp) {
+            // 主对话没动，派出去的可能又做了几步
+            let subs = self.reader.as_mut().map(|one| one.going(&self.items));
+            if self.items.info.subs != subs && subs.is_some() {
+                self.items.info.subs = subs;
+                self.items.epoch += 1;
+                self.info_changed = self.items.epoch;
+            }
             return Ok(());
         }
         let same = self.stamp.is_some_and(|old| old.id == stamp.id);
@@ -305,6 +323,9 @@ impl Book {
         let at = (stamp.at).and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
         if let (Some(reader), Some(at)) = (&self.reader, at) {
             reader.written(&mut self.items, at.as_millis() as u64);
+        }
+        if let Some(reader) = &mut self.reader {
+            self.items.info.subs = Some(reader.going(&self.items));
         }
         if self.items.info != info {
             self.info_changed = self.items.epoch;

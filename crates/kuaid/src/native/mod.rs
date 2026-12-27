@@ -813,6 +813,19 @@ impl Native {
         Ok(())
     }
 
+    /// `chat.watch` 带着 `sub`：看终端 `term` 里的对话派出去的那个子会话。
+    pub fn watch_side(
+        &self,
+        conn: u64,
+        request: u64,
+        term: &str,
+        sub: &str,
+        out: &Outbox,
+    ) -> Result<()> {
+        self.talk(term)?.watch_side(conn, request, sub, out);
+        Ok(())
+    }
+
     pub fn unwatch(&self, conn: u64, request: Option<u64>) {
         let talks = self.0.talks.lock().unwrap_or_else(|e| e.into_inner());
         for entry in talks.values() {
@@ -1224,6 +1237,7 @@ impl Native {
     pub fn image(
         &self,
         term: &str,
+        sub: &str,
         image: &str,
         reference: impl FnOnce() -> Option<Ref>,
     ) -> Result<(String, Vec<u8>)> {
@@ -1231,7 +1245,10 @@ impl Native {
             return found;
         }
         let gone = || ApiError::not_found(tr("未找到图片"));
-        let running = (self.0.talk(term)).and_then(|talk| talk.image(image).ok());
+        let running = (self.0.talk(term)).and_then(|talk| match sub.is_empty() {
+            true => talk.image(image).ok(),
+            false => talk.side_image(sub, image).ok(),
+        });
         let found: fr_plugin::proto::ImageData = match running {
             Some(found) => found,
             None => {
@@ -1240,6 +1257,7 @@ impl Native {
                 let ask = fr_plugin::proto::ImageAsk {
                     at: None,
                     reference: Some(reference),
+                    sub: sub.to_string(),
                     id: image.to_string(),
                 };
                 plugin.call("records.image", &ask).map_err(|_| gone())?
@@ -1328,8 +1346,12 @@ impl Native {
 
     /// `chat.history`（编号是终端的）。
     pub fn history(&self, ask: &HistoryAsk) -> Result<History> {
-        (self.talk(&ask.id)?.history(ask.before, ask.limit))
-            .map_err(|err| anyhow::anyhow!(err.said()))
+        let talk = self.talk(&ask.id)?;
+        let page = match ask.sub.is_empty() {
+            true => talk.history(ask.before, ask.limit),
+            false => talk.side_history(&ask.sub, ask.before, ask.limit),
+        };
+        page.map_err(|err| anyhow::anyhow!(err.said()))
     }
 
     /// `chat.formats`：对话能导出成哪些格式。Markdown 是自己写的，别的是插件带来的。
@@ -1483,6 +1505,30 @@ impl Native {
         Some(asked)
     }
 
+    /// `program` 的重置卡能不能在 Kuai 里用。
+    pub fn quota_resets_by(&self, program: Program) -> bool {
+        use fr_plugin::manifest::{By, Os};
+        (self.0.plugins.pick(program.id, Group::Quota, None)).is_some_and(|manifest| {
+            manifest.does(Group::Quota, "quota.reset", None, Os::here()) == By::Plugin
+        })
+    }
+
+    /// 用掉这个登录的一张重置卡（`command`：起它的预设命令）。
+    pub fn quota_reset(&self, program: Program, command: &str) -> Result<fr_core::quota::Reset> {
+        let plugins = &self.0.plugins;
+        let name = (plugins.pick(program.id, Group::Quota, None))
+            .filter(|_| self.quota_resets_by(program))
+            .map(|manifest| manifest.name.clone())
+            .ok_or_else(|| anyhow::anyhow!(tr("此程序的重置卡不能在 Kuai 中使用")))?;
+        let ask = fr_plugin::proto::QuotaResetAsk {
+            ctx: probe_ctx(program, command),
+            id: runners::uuid()?,
+        };
+        (plugins.get(&name))
+            .and_then(|plugin| plugin.call("quota.reset", &serde_json::json!(ask)))
+            .map_err(|err| probe_error(&err))
+    }
+
     /// 做 `program` 这家会话组的插件（照装着的算：认不出版本当最新）。
     fn session_plugin(&self, program: &str) -> Result<Arc<Running>> {
         let name = (self.0.plugins.pick(program, Group::Session, None))
@@ -1512,13 +1558,15 @@ impl Native {
         let reference: Ref = serde_json::from_value(ask.reference.clone())
             .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
         let key = format!("{}/{}", reference.program, reference.conversation);
-        self.page(&key, &reference, ask.before, page(ask.limit, 300))
+        let limit = page(ask.limit, 300);
+        self.page(&key, &reference, &ask.sub, ask.before, limit)
     }
 
-    /// 没在跑的对话的一段记录：不带 `from` 是最近的，带着（上一段回的 `gen`、`head`）是往前翻。
+    /// 没在跑的对话（`sub`：它派出去的那个子会话）的一段记录：不带 `from` 是最近的，带着（上一段回的 `gen`、`head`）是往前翻。
     fn records(
         &self,
         reference: &Ref,
+        sub: &str,
         limit: usize,
         from: Option<(String, String)>,
     ) -> Result<Records> {
@@ -1527,6 +1575,7 @@ impl Native {
         let ask = RecordsAsk {
             at: None,
             reference: Some(reference.clone()),
+            sub: sub.to_string(),
             mode: match head {
                 Some(_) => ReadMode::Before,
                 None => ReadMode::Open,
@@ -1599,7 +1648,7 @@ impl Native {
 
     /// 从后往前读一份存下的记录，到 `most` 条上下为止。
     fn saved(&self, reference: Ref, most: usize) -> Result<(Vec<fr_core::agent::Item>, String)> {
-        read_back(most, |from| self.records(&reference, 500, from))
+        read_back(most, |from| self.records(&reference, "", 500, from))
     }
 
     /// 终端 `term` 里在跑的那个对话的引用。没连着对话的是 None。
@@ -1665,10 +1714,22 @@ impl Native {
         })
     }
 
-    /// `term.transcript`、`chat.read`：没在跑的对话（`key`：休眠、归档的终端，或者程序和会话号）的一页，
+    /// `term.transcript`、`chat.read`：没在跑的对话（`key`：休眠、归档的终端，或者程序和会话号；`sub`：它的子会话）的一页，
     /// 沿用「第几条」翻页：`before` 为 0 是最后一页，回的 `first` 是下一次的 `before`，为 0 是到头了。条数
     /// 要读到头才知道，没到头时「第几条」从 [`FAR`] 往下数：几端各要各的条数，同一个数指的总是同一处。
-    pub fn page(&self, key: &str, reference: &Ref, before: usize, limit: usize) -> Result<History> {
+    pub fn page(
+        &self,
+        key: &str,
+        reference: &Ref,
+        sub: &str,
+        before: usize,
+        limit: usize,
+    ) -> Result<History> {
+        let key = match sub {
+            "" => key.to_string(),
+            sub => format!("{key}#{sub}"),
+        };
+        let key = key.as_str();
         let covers = || self.0.covers.lock().unwrap_or_else(|e| e.into_inner());
         let limit = limit.clamp(1, 500);
         let known = match before {
@@ -1682,7 +1743,7 @@ impl Native {
                 Some(found.ok_or_else(|| anyhow::anyhow!(tr("对话已更新，请重新打开")))?)
             }
         };
-        let records = self.records(reference, limit, known.clone())?;
+        let records = self.records(reference, sub, limit, known.clone())?;
         match records.state {
             RecordsState::Ok => {}
             RecordsState::Gone => return Err(ApiError::not_found(tr("未找到会话记录"))),

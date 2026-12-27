@@ -12,7 +12,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { openDir } from "./openPath";
 import { pluginRow } from "./PluginDialogs";
-import { PluginPanels } from "./PluginPage";
+import { FoldHead, PluginPanels, useFold } from "./PluginPage";
 import { loadPlugins } from "./plugins";
 import { AgentIcon, RowCell } from "./SideList";
 import { Counts, PathText } from "./ChatRows";
@@ -134,6 +134,17 @@ type Info = NonNullable<ReturnType<typeof sessionInfo>> & {
   start?: { name?: string };
 };
 
+/** 能收起的一段，`fold` 是记下来用的名字。 */
+function Folding(props: { fold: string; title: string; children: ComponentChildren }) {
+  const { open, toggle } = useFold(props.fold);
+  return (
+    <section class="pv-panel">
+      <FoldHead name={props.title} open={open} toggle={toggle} />
+      {open && props.children}
+    </section>
+  );
+}
+
 /** 面板里的一段：小标题，右边能放链接。 */
 function Part(props: { title: string; end?: ComponentChildren; children: ComponentChildren }) {
   return (
@@ -172,7 +183,7 @@ function Files(props: { dir: string; stat: Stat | undefined }) {
     );
   }
   return (
-    <Part title={`${t("改动")} ${total}`}>
+    <Folding fold="files" title={`${t("改动")} ${total}`}>
       {shown.map((file) => (
         <button
           key={file.path}
@@ -193,7 +204,7 @@ function Files(props: { dir: string; stat: Stat | undefined }) {
           </button>
         </div>
       )}
-    </Part>
+    </Folding>
   );
 }
 
@@ -259,7 +270,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
       </Part>
       <PluginPanels session={row.id} />
       {by.length > 0 && (
-        <Part title={t("提供方")}>
+        <Folding fold="providers" title={t("提供方")}>
           {by.map(([name, who, version]) => (
             <div key={name} class="by">
               <span>{name}</span>
@@ -269,10 +280,10 @@ function Card(props: { row: SessionRow; floating: boolean }) {
               {version && <small>{version}</small>}
             </div>
           ))}
-        </Part>
+        </Folding>
       )}
       {rows.some((one) => one.id !== row.id) && (
-        <Part title={git ? t("此仓库的会话") : t("此目录的会话")}>
+        <Folding fold="sessions" title={git ? t("此仓库的会话") : t("此目录的会话")}>
           {rows.map((one) => {
             const on = one.id === row.id;
             return (
@@ -293,7 +304,7 @@ function Card(props: { row: SessionRow; floating: boolean }) {
               </button>
             );
           })}
-        </Part>
+        </Folding>
       )}
     </div>
   );

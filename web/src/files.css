@@ -79,9 +79,9 @@
 .fsts { flex: none; display: flex; align-items: center; gap: 10px; margin-left: 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); white-space: nowrap; }
 .fsts .un { color: var(--fg); }
 .fsts .w { color: var(--wait); }
-.fact { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); white-space: nowrap; }
-.fact svg { width: 15px; height: 15px; }
-.fact:hover { background: var(--hov); color: var(--fg); }
+.fbtn { flex: none; display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 8px; border-radius: 8px; font-size: calc(13px * var(--k)); color: var(--mute); white-space: nowrap; }
+.fbtn svg { width: 15px; height: 15px; }
+.fbtn:hover { background: var(--hov); color: var(--fg); }
 .btn.fsave { height: 30px; margin-left: 4px; padding: 0 13px; }
 
 /* 横幅（电脑版 `render_file_banner`） */

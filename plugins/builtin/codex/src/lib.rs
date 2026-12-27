@@ -26,7 +26,7 @@ pub mod sessions;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use fr_plugin::manifest::Group;
@@ -98,6 +98,12 @@ impl Codex {
     fn scan(&self) -> std::sync::MutexGuard<'_, locate::Scan> {
         self.scan.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+/// 主对话（记录是 `main`）派出去的子代理 `id` 的记录。
+fn sub_of(main: Option<&Path>, id: &str) -> Reply<PathBuf> {
+    main.and_then(|main| records::subs::record_of(main, id))
+        .ok_or_else(|| RpcError::bad_params("没有这个子会话").en("No such subagent"))
 }
 
 impl Agent for Codex {
@@ -266,15 +272,17 @@ impl Agent for Codex {
                 );
             }
         };
-        // 运行中的：盯着记录文件，变了告诉 kuaid
+        if !ask.sub.is_empty() {
+            let path = sub_of(path.as_deref(), &ask.sub)?;
+            return Ok(self.books.read(Some(&path), &ask));
+        }
+        let read = self.books.read(path.as_deref(), &ask);
+        // 运行中的：盯着记录文件（和还在做的子代理的），变了告诉 kuaid
         let watched = match (&ask.at, &path) {
-            (Some(at), Some(path)) => self.watches.watch(at, path, &[]),
+            (Some(at), Some(path)) => self.watches.watch(at, path, &self.books.outside(path)),
             _ => false,
         };
-        Ok(Records {
-            watched,
-            ..self.books.read(path.as_deref(), &ask)
-        })
+        Ok(Records { watched, ..read })
     }
 
     fn records_image(&self, ask: ImageAsk) -> Reply<ImageData> {
@@ -292,6 +300,10 @@ impl Agent for Codex {
                     RpcError::bad_params("没说读哪个对话").en("No conversation to read was given")
                 );
             }
+        };
+        let path = match ask.sub.is_empty() {
+            true => path,
+            false => Some(sub_of(path.as_deref(), &ask.sub)?),
         };
         path.and_then(|path| records::image(&path, &ask.id))
             .ok_or_else(|| RpcError::bad_params("没有这张图").en("Image not found"))
@@ -326,6 +338,10 @@ impl Agent for Codex {
 
     fn quota(&self, ask: QuotaQuery) -> Reply<QuotaRead> {
         probe::quota(&ask.ctx)
+    }
+
+    fn quota_reset(&self, ask: QuotaResetAsk) -> Reply<fr_core::quota::Reset> {
+        probe::quota_reset(&ask)
     }
 
     fn view(&self, ask: ViewAsk) -> Reply<View> {

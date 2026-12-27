@@ -393,12 +393,14 @@ function Live(props: { run: RunView; id: string; lost: boolean; found?: Found; o
   if (chat) {
     return (
       <ToTerminal.Provider value={() => showTerminal(pick.id)}>
-        <ChatPane
-          source={{ kind: "live", id, cwd: info?.cwd ?? "", root: core()?.session_root(id), inside: run.runner?.name }}
-          raising={!run.live_talk}
-          found={found}
-          onFound={onFound}
-        />
+        <div class="chatcol">
+          <ChatPane
+            source={{ kind: "live", id, cwd: info?.cwd ?? "", root: core()?.session_root(id), inside: run.runner?.name }}
+            raising={!run.live_talk}
+            found={found}
+            onFound={onFound}
+          />
+        </div>
       </ToTerminal.Provider>
     );
   }

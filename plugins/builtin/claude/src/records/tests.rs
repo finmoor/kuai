@@ -829,6 +829,126 @@ fn 子任务做的事_挂在起它的那次调用上() {
 }
 
 #[test]
+fn 起了名字放到后台的子任务_列在会话信息里_自己的对话单独读() {
+    use std::io::Write as _;
+    let mut log = Log::new("side");
+    let dir = log.path.with_extension("").join("subagents");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // 起了名字的不写是哪次调用起的
+    let meta = json!({"agentType": "general-purpose", "name": "look", "description": "配色对比"});
+    std::fs::write(dir.join("agent-alook-f2.meta.json"), meta.to_string()).unwrap();
+    let sub = |value: Value| {
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(dir.join("agent-alook-f2.jsonl"))
+            .unwrap();
+        writeln!(file, "{value}").unwrap();
+    };
+    let listed = |records: &Records| records.info.clone().and_then(|info| info.subs);
+
+    log.user("u1", None, "派一个去做配色");
+    log.add(
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "version": "2.1.358",
+        "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+            {"type": "tool_use", "id": "toolu_1", "name": "Agent", "input": {
+                "name": "look", "description": "配色对比", "prompt": "出三套"}},
+        ]}}),
+    );
+    log.add(json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+        "toolUseResult": {"status": "teammate_spawned", "agent_id": "alook-f2", "name": "look"},
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [
+                {"type": "text", "text": "Spawned successfully."}]}]}}));
+    sub(
+        json!({"type": "user", "uuid": "s0", "isSidechain": true, "agentId": "alook-f2",
+        "timestamp": "2026-12-19T10:01:00.000Z", "message": {"role": "user", "content":
+            "<teammate-message teammate_id=\"main\" summary=\"配色\">\n出三套\n</teammate-message>"}}),
+    );
+    sub(
+        json!({"type": "assistant", "uuid": "s1", "parentUuid": "s0", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:01.000Z", "message": {"role": "assistant",
+            "model": "claude-opus-5-5", "stop_reason": "tool_use", "content": [
+            {"type": "text", "text": "先看现在的"},
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}),
+    );
+    let first = log.open();
+    let going = listed(&first).unwrap();
+    assert_eq!(going.len(), 1);
+    let one = &going[0];
+    assert_eq!(
+        (
+            one.talk.id.as_str(),
+            one.talk.name.as_str(),
+            one.talk.title.as_str()
+        ),
+        ("alook-f2", "look", "配色对比")
+    );
+    assert_eq!(one.talk.steps, 1);
+    assert!(one.talk.at > 0 && one.last == one.talk.at + 1000);
+    // 起它的那次调用上带着编号，点得进去
+    let Body::Tool {
+        sub: Some(hung), ..
+    } = &first.items[1].item.body
+    else {
+        panic!("{:?}", first.items[1]);
+    };
+    assert_eq!((hung.id.as_str(), hung.total), ("alook-f2", 1));
+
+    // 它自己的对话：派的话当用户说的，去掉外面那层
+    let file = sub_record(&log.path, "alook-f2").unwrap();
+    let side = log.books.read(Some(&file), &RecordsAsk::default());
+    assert!(side.open_turn);
+    assert_eq!(kinds(&side), ["user:出三套", "say:先看现在的", "run:ls="]);
+    // 主对话里不出它的条目
+    assert_eq!(first.items.len(), 2);
+
+    // 又做了一步：主对话没动，列着的跟着变
+    sub(
+        json!({"type": "user", "uuid": "s2", "parentUuid": "s1", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:02.000Z", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "a.txt"}]}}),
+    );
+    sub(
+        json!({"type": "assistant", "uuid": "s3", "parentUuid": "s2", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:03.000Z", "message": {"role": "assistant",
+            "stop_reason": "tool_use", "content": [
+            {"type": "tool_use", "id": "t2", "name": "SubagentHandback",
+             "input": {"message": "三套都好了"}}]}}),
+    );
+    let second = log.tail(&first);
+    assert_eq!(listed(&second), Some(Vec::new()));
+    let side = log.books.read(Some(&file), &RecordsAsk::default());
+    assert!(!side.open_turn);
+    assert_eq!(
+        kinds(&side),
+        [
+            "user:出三套",
+            "say:先看现在的",
+            "run:ls=a.txt",
+            "say:三套都好了"
+        ]
+    );
+
+    // 接着派活：又列出来
+    sub(
+        json!({"type": "user", "uuid": "s4", "parentUuid": "s3", "isSidechain": true,
+        "timestamp": "2026-12-19T10:01:05.000Z", "message": {"role": "user", "content": "再来一套"}}),
+    );
+    let third = log.tail(&second);
+    assert_eq!(listed(&third).map(|all| all.len()), Some(1));
+    // 被停下了（通知里写着是哪次调用的）：不再列
+    log.time = 70;
+    log.add(json!({"type": "user", "uuid": "n1", "parentUuid": "r1",
+        "origin": {"kind": "task-notification"}, "message": {"role": "user", "content":
+            "<task-notification>\n<tool-use-id>toolu_1</tool-use-id>\n<status>killed</status>\n<summary>停了</summary>\n</task-notification>"}}));
+    let _ = std::fs::remove_dir_all(log.path.with_extension(""));
+
+    // 编号不对的找不到
+    assert!(sub_record(&log.path, "../x").is_none());
+    assert!(sub_record(&log.path, "").is_none());
+}
+
+#[test]
 fn 终端里敲的命令_当成一轮_输出换回原文() {
     let mut log = Log::new("typed");
     log.user("u1", None, "先说一句");

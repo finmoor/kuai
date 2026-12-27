@@ -10,7 +10,8 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use fr_core::agent::{Item, ItemStatus, Sub};
+use fr_core::agent::{Item, ItemStatus, Sub, SubTalk};
+use fr_plugin::proto::RecSub;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -18,8 +19,12 @@ use crate::tools;
 
 /// 挂到调用上的最多这么多步（留最近的）
 const STEPS: usize = 50;
+/// 文件名是它加编号
+const STEM: &str = "agent-";
 /// 子任务交回报告的调用：不算一步
-const HANDBACK: &str = "SubagentHandback";
+pub const HANDBACK: &str = "SubagentHandback";
+/// 子任务的记录在会话目录下的哪个目录里
+pub const DIR: &str = "subagents";
 /// 记录这么久没动的子任务不再去看它的 `meta.json`
 const IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -34,8 +39,13 @@ pub struct Subs {
 /// 一个子任务读到的。
 #[derive(Default)]
 pub struct Task {
-    /// 主对话里起它的那次调用
-    pub call: String,
+    /// 主对话里起它的那次调用。起了名字的（能接着给它发消息的）不写，照调用的结果对（[`super::Reader::born`]）
+    pub call: Option<String>,
+    name: String,
+    title: String,
+    /// 头一行、最近一行的时刻
+    began: u64,
+    last: u64,
     /// `meta.json` 里写着做完了
     finished: bool,
     /// 最后一条回答说完了（没有再调工具）
@@ -54,6 +64,10 @@ struct Meta {
     call: Option<String>,
     #[serde(default)]
     finished: bool,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 /// 一行里先读的这几样（请求的存档这类很大的行不展开）。
@@ -68,7 +82,7 @@ impl Subs {
     /// `record` 是会话的记录文件（`<会话号>.jsonl`）。
     pub fn new(record: &Path) -> Subs {
         Subs {
-            dir: record.with_extension("").join("subagents"),
+            dir: record.with_extension("").join(DIR),
             subs: HashMap::new(),
         }
     }
@@ -101,29 +115,35 @@ impl Subs {
             let meta = std::fs::read(entry.path())
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Meta>(&bytes).ok());
-            let Some(Meta {
-                call: Some(call),
-                finished,
-            }) = meta
-            else {
+            let Some(meta) = meta else {
                 continue;
             };
             let task = self.subs.entry(stem.to_string()).or_default();
-            moved |= task.call != call || task.finished != finished;
-            task.call = call;
-            task.finished = finished;
+            moved |= task.call != meta.call || task.finished != meta.finished;
+            task.call = meta.call;
+            task.finished = meta.finished;
+            task.name = meta.name.unwrap_or_default();
+            task.title = meta.description.unwrap_or_default();
             moved |= task.feed(&record);
         }
         moved
     }
 
-    pub fn tasks(&self) -> impl Iterator<Item = &Task> {
-        self.subs.values()
+    /// 编号 → 读到的。
+    pub fn tasks(&self) -> impl Iterator<Item = (&str, &Task)> {
+        (self.subs.iter()).map(|(stem, task)| (stem.strip_prefix(STEM).unwrap_or(stem), task))
     }
 }
 
+/// 会话 `record` 派出去的子任务 `id` 的记录文件。编号不对的是 None。
+pub fn record_of(record: &Path, id: &str) -> Option<PathBuf> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    (!id.is_empty() && id.chars().all(plain))
+        .then(|| (record.with_extension("").join(DIR)).join(format!("{STEM}{id}.jsonl")))
+}
+
 impl Task {
-    fn done(&self) -> bool {
+    pub fn done(&self) -> bool {
         self.finished || self.ended
     }
 
@@ -136,7 +156,9 @@ impl Task {
         // 变短了：不是原来那一份，从头再读
         if len < self.offset {
             *self = Task {
-                call: std::mem::take(&mut self.call),
+                call: self.call.take(),
+                name: std::mem::take(&mut self.name),
+                title: std::mem::take(&mut self.title),
                 finished: self.finished,
                 ..Task::default()
             };
@@ -178,6 +200,10 @@ impl Task {
         let at = (value["timestamp"].as_str())
             .and_then(fr_core::quota::parse_time_ms)
             .unwrap_or_default();
+        if self.began == 0 {
+            self.began = at;
+        }
+        self.last = self.last.max(at);
         // 说完了：最后一条回答不再调工具，或者交回了报告；之后又来了话（接着派活）就不算
         let content = &value["message"]["content"];
         let mut ended = match kind {
@@ -239,8 +265,27 @@ impl Task {
         changed
     }
 
+    /// 最近一行的时刻。
+    pub fn last(&self) -> u64 {
+        self.last
+    }
+
+    /// 列在会话信息里的样子。
+    pub fn listed(&self, id: &str) -> RecSub {
+        RecSub {
+            talk: SubTalk {
+                id: id.to_string(),
+                name: self.name.clone(),
+                title: self.title.clone(),
+                at: self.began,
+                steps: self.steps.len() as u32,
+            },
+            last: self.last,
+        }
+    }
+
     /// 挂到调用上的：一共几步、最近的若干步。做完了还没结果的步（被打断的）算停了。
-    pub fn sub(&self) -> Sub {
+    pub fn sub(&self, id: &str) -> Sub {
         let from = self.steps.len().saturating_sub(STEPS);
         let mut steps = self.steps[from..].to_vec();
         if self.done() {
@@ -251,6 +296,7 @@ impl Task {
             }
         }
         Sub {
+            id: id.to_string(),
             total: self.steps.len() as u32,
             steps,
         }

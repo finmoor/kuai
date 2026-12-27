@@ -238,7 +238,9 @@ bins = ["pi"]
   "open_turn": true,
   "watched": true,
   "info": {"turn": 2, "model": "acme/big",
-           "queued": [{"id": "q1", "at": 1797870205000, "text": "顺便把说明改了", "images": 1}]},
+           "queued": [{"id": "q1", "at": 1797870205000, "text": "顺便把说明改了", "images": 1}],
+           "subs": [{"id": "helper-1", "name": "helper", "title": "查登录页的调用方", "at": 1797870202000,
+                     "steps": 3, "last": 1797870204000}]},
   "items": [
     {"id": "u2", "rev": 1, "turn": 2, "at": 1797870200000, "status": "done", "kind": "user", "text": "再跑一次"},
     {"id": "c2", "rev": 1, "turn": 2, "at": 1797870203000, "status": "running", "kind": "command", "command": "npm test"}
@@ -273,6 +275,8 @@ bins = ["pi"]
 - `open_turn`：最后一轮还没写完。
 - `state`：`ok`；`busy` 暂时读不了（库锁着），过会再来；`cursor` 位置认不得了，会重新 `open`；`gone` 记录没了。
 - `info` 是对话的情况，知道几样写几样：到第几轮、模型、思考深度、权限模式、标题、工作目录、上下文用了多少（`max` 不知道写 0）。`queued` 是干活时说的、排着队还没交给模型的话，先排的在前；`at` 是排上的时刻，`images` 是附了几张图。记录里看得出来的才写，没有在排的写 `[]`；不写的，经对话发出去的由 kuaid 记着。交给模型以后从这里去掉，另出一条 `user`。
+- `info.subs` 是派出去、还在跑的子任务，先派的在前，列在输入框上面，点进去看它自己的对话。`id` 是自己定的编号；`name` 是给它起的名字，没有不写；`title` 是派它做什么；`at` 是什么时候派的；`steps` 做了几步；`last` 是它最近一次动的时刻：程序启动以后没动过的不列（上次没做完就退出了）。没有在跑的写 `[]`，看不出来的不写。
+- 请求里带 `sub` 的，读的是这个编号的子任务自己的对话，写法一样：派它的话当成 `user`。不要回 `watched`，看着的时候 kuaid 1 秒来问一次。不是这个对话派出去的回 `-32602`。`records.image` 也带着它。
 - `ref` 里的 `records` 不一定指着文件（休眠、归档了的，是 `config.resolve` 回的，没回就没有）：照会话号和 `origin` 去找，`cwd` 是开在哪个目录，`config_dir` 是 `config.resolve` 回的。找不到的 `state` 回 `gone`。
 
 每条是什么、各带什么见「[条目](#条目)」。
@@ -575,7 +579,7 @@ bins = ["pi"]
  "kind": "tool", "class": "read", "name": "Read", "target": "src/login.ts", "detail": "1-80", "output": "import …"}
 {"id": "s1", "rev": 5, "turn": 3, "at": 1797870313000, "status": "running",
  "kind": "tool", "class": "agent", "name": "Task", "target": "查登录页的调用方", "input": "{\"depth\": 2}", "output": "",
- "sub": {"total": 7, "steps": [
+ "sub": {"id": "helper-1", "total": 7, "steps": [
    {"id": "s1.7", "turn": 3, "at": 1797870320000, "status": "running", "kind": "tool", "class": "search", "name": "Grep", "target": "login("}
  ]}}
 {"id": "c3", "rev": 1, "turn": 3, "at": 1797870330000, "status": "running", "kind": "command",
@@ -592,7 +596,7 @@ bins = ["pi"]
 - 人自己在程序里运行的命令（`!npm test`）写两条：`user` 照敲的写，带感叹号；接着是 `command`。程序不接着答的，有了输出就写 `turn`。
 - `edit` 的 `op`：`add`、`update`、`delete`、`move`（改到哪写 `to`）。`hunks` 每行开头是 `+`、`-` 或空格；行号不知道写 0，几行对比给不出就空着。
 - `tool` 的 `class`：`read` 读文件、`list` 列目录、`search` 搜内容、`web` 搜网页、`fetch` 打开网页、`agent` 子任务、`mcp`、`other`。
-- `sub`：子任务一共用了几次工具，最近的若干步。每步是一条，只写画一行要的；它最后答的放 `output`。
+- `sub`：子任务一共用了几次工具，最近的若干步；`id` 是它的编号，带着它能看整段对话（`records.read` 的 `sub`），看不了的不写。每步是一条，只写画一行要的；它最后答的放 `output`。
 - `error` 的 `fail`：`overloaded` 服务器过载、`rate_limited` 请求太频繁、`server` 服务器出错、`network` 网络断了、`auth` 登录失效、`context_full` 上下文满了、`limit` 额度用完（另写是哪一项 `limit`、什么时候重置 `resets`，这一处是秒）、`compaction` 压缩失败、`refused` 被拒绝、`execution` 程序自己出错、`other`。程序重试过几次写 `retries`。各端照它写提示、给按钮。
 - `turn` 的 `stop`：`done`（不写就是它）、`interrupted` 用户打断、`limit` 额度用完、`auth` 没登录、`error`。后三样都显示「失败」，原因在前面另写一条 `error`。
 - 干活途中说给用户听的写 `assistant`，程序记在思考里的也是。

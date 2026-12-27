@@ -11,11 +11,13 @@ use fr_core::program::Program;
 use fr_core::protocol::{
     DaemonPath, DaemonStatus, LogAsk, LogLines, Logon, LogonReply, LogonState, method as m,
 };
-use fr_core::quota::{Quota, QuotaAsk};
+use fr_core::quota::{Account, Quota, QuotaAsk, Reset};
 use fr_core::tf;
 use serde_json::{Value, json};
 
-use super::args::{ApiArgs, AutostartCmd, DaemonCmd, KindArg, LogArgs, PasswordCmd, QuotaArgs};
+use super::args::{
+    ApiArgs, AutostartCmd, DaemonCmd, KindArg, LogArgs, PasswordCmd, QuotaArgs, QuotaCmd,
+};
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
 
@@ -520,7 +522,63 @@ fn split_stamp(line: &str) -> Option<(u64, &str)> {
     Some((stamp.parse().ok()?, rest))
 }
 
+/// 用掉 `target`（预设的名称，或者程序）的一张重置卡。
+fn quota_reset(ctx: &Ctx, target: &str) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    let store = client.store()?;
+    let machine = client.hello.machine.clone();
+    let sources = fr_core::quota::sources(&machine, &fr_core::preset::resolved(&machine, &store));
+    let ask = QuotaAsk {
+        sources: sources.clone(),
+        refresh: false,
+    };
+    let quota: Quota = client.call_as(m::QUOTA_GET, json!(ask))?;
+    let named =
+        |account: &&Account| account.name == target || account.also.iter().any(|n| n == target);
+    let mut found: Vec<&Account> = quota.accounts.iter().filter(named).collect();
+    if found.is_empty() {
+        found = (quota.accounts.iter())
+            .filter(|account| account.program.id == target)
+            .collect();
+    }
+    let account = match found[..] {
+        [] => return Err(out::failed(tf!("没有 {name} 的额度", name = target))),
+        [account] => account,
+        _ => {
+            let names: Vec<&str> = found.iter().map(|account| account.name.as_str()).collect();
+            let head = tf!("{name} 有多个订阅，请指定预设", name = target);
+            let rest = tf!("。可选：{values}", values = names.join(tr("、")));
+            return Err(out::usage(head + &rest));
+        }
+    };
+    let (Some(question), Some(source)) = (account.reset_ask(), account.source(&sources)) else {
+        return Err(out::failed(match account.more.resets_hint() {
+            Some(hint) => hint,
+            None => tr("没有可用的重置卡").to_string(),
+        }));
+    };
+    out::confirm(ctx, &[question], tr("使用重置卡？"))?;
+    let reset: Reset = client.call_as(m::QUOTA_RESET, json!(source))?;
+    if ctx.json {
+        out::json(&reset)?;
+    }
+    match reset.done {
+        true if ctx.json || ctx.quiet => Ok(()),
+        true => {
+            outln!(
+                "{}",
+                tf!("{name} 的额度已重置", name = account.name.as_str())
+            );
+            Ok(())
+        }
+        false => Err(out::failed(reset.note)),
+    }
+}
+
 pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
+    if let Some(QuotaCmd::Reset { target }) = &args.cmd {
+        return quota_reset(ctx, target);
+    }
     let mut client = Client::connect(true)?;
     let store = client.store()?;
     let machine = client.hello.machine.as_str();
@@ -564,7 +622,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
         let mut value = serde_json::to_value(&quota)?;
         if let Some(accounts) = value["accounts"].as_array_mut() {
             for account in accounts {
-                out::times(account, &["read"], &[]);
+                out::times(account, &["read", "resets_until"], &[]);
                 for window in account["windows"].as_array_mut().into_iter().flatten() {
                     out::times(window, &["resets"], &[]);
                 }
@@ -625,6 +683,32 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
         }
     }
     table.print()?;
+    // 各档以外的：额外用量、重置卡
+    for account in &quota.accounts {
+        let cards = account
+            .more
+            .resets_left
+            .map(|n| match account.more.resets_until {
+                Some(at) if n > 0 => tf!("{n} 张 · {at} 到期", n, at = out::local(at)),
+                _ => tf!("{n} 张", n),
+            });
+        for (label, value) in [
+            (tr("额外用量"), account.more.extra()),
+            (tr("重置卡"), cards),
+        ] {
+            if let Some(value) = value {
+                outln!(
+                    "{}",
+                    tf!(
+                        "{name} · {label}：{value}",
+                        name = account.name.as_str(),
+                        label,
+                        value
+                    )
+                );
+            }
+        }
+    }
     // 有旧读数、这次没读成的：表里是之前的，写明什么时候读的、为什么没更新
     for account in &quota.accounts {
         if !account.windows.is_empty() && !account.error.is_empty() {

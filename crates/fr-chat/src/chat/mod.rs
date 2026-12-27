@@ -16,7 +16,7 @@ pub mod attach;
 pub mod caps;
 mod composer;
 mod find;
-pub use composer::reset_label;
+pub use composer::{cards_label, reset_label};
 pub mod handoff;
 pub mod kept;
 mod links;
@@ -24,6 +24,7 @@ pub mod menu;
 mod model;
 pub mod picker;
 mod render;
+mod side;
 mod strip;
 
 use std::collections::{HashMap, HashSet};
@@ -68,6 +69,7 @@ const PENDING_MAX: Duration = Duration::from_secs(5);
 const ASK_SETTLE: Duration = Duration::from_millis(500);
 
 /// 对话页要外面（会话页）做的事。
+#[derive(Clone)]
 pub enum ChatEvent {
     /// 点了回复里的文件、目录：到文件页打开。`path` 相对仓库根；仓库外的是绝对路径
     OpenFile {
@@ -409,6 +411,10 @@ pub struct ChatView {
     transcript: Option<Program>,
     /// 看的是不在 Kuai 里开着、也没归档的对话（[`Self::outside`]）：指哪个对话
     talk: Option<Value>,
+    /// 看的是它派出去的哪个子会话；空着是它自己
+    sub: String,
+    /// 正看着的子会话：整页换成它
+    side: Option<side::Side>,
     /// 换过连接：主机重启过的不认「更早的」读到哪了，读不成时重读（[`Self::reread`]）
     renewed: bool,
     state: State,
@@ -490,10 +496,10 @@ enum Source {
 type Page = futures::future::BoxFuture<'static, anyhow::Result<History>>;
 
 /// 读第 `before` 条以前的 `limit` 条（0 是最后一页）：`talk` 指的外部对话；程序自己存的（`saved`）；不然是
-/// 接着的会话的。
+/// 接着的会话的。`sub`：它派出去的那个子会话的，空着是它自己的。
 fn read_page(
     conn: &Connection,
-    term: &str,
+    (term, sub): (&str, &str),
     talk: Option<&Value>,
     saved: bool,
     before: usize,
@@ -502,12 +508,14 @@ fn read_page(
     if let Some(talk) = talk {
         return conn.chat_read(&ReadAsk {
             reference: talk.clone(),
+            sub: sub.to_string(),
             before,
             limit,
         });
     }
     let ask = HistoryAsk {
         id: term.to_string(),
+        sub: sub.to_string(),
         before,
         limit,
     };
@@ -578,7 +586,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let source = Source::Session { archived };
-        Self::build(conn, id, entry, source, window, cx)
+        Self::build(conn, id, entry, source, String::new(), window, cx)
     }
 
     /// 只看的一段对话：休眠、归档的终端、定时任务的一次运行（`id`）里那个 AI 程序（`agent`）自己存的
@@ -593,7 +601,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let source = Source::Term(agent);
-        Self::build(conn, id, entry, source, window, cx)
+        Self::build(conn, id, entry, source, String::new(), window, cx)
     }
 
     /// 只看的一个外部对话：不是在 Kuai 中新建的、也没归档，`talk` 指它（`chat.read`）。
@@ -607,7 +615,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> Self {
         let source = Source::Talk(agent, talk);
-        Self::build(conn, id, entry, source, window, cx)
+        Self::build(conn, id, entry, source, String::new(), window, cx)
     }
 
     /// 接着哪个会话。
@@ -633,6 +641,7 @@ impl ChatView {
         id: TermId,
         entry: RepoEntry,
         source: Source,
+        sub: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -656,6 +665,10 @@ impl ChatView {
             cx.observe(&input, |this, _, cx| this.keep_draft(cx)),
             cx.observe(&drafts, |this, _, cx| this.keep_draft(cx)),
             cx.on_focus(&focus, window, |this, window, cx| {
+                if let Some(side) = &this.side {
+                    let focus = side.view.read(cx).focus.clone();
+                    return window.focus(&focus, cx);
+                }
                 // 只读的没有输入框：焦点留在这一页上，键盘才到得了外面
                 if !this.archived {
                     this.focus_input(window, cx)
@@ -693,10 +706,11 @@ impl ChatView {
         list.set_follow_mode(FollowMode::Tail);
         let watch = match transcript {
             Some(agent) => {
-                let page = read_page(&conn, &id.term, talk.as_ref(), true, 0, HISTORY_PAGE);
+                let at = (id.term.as_str(), sub.as_str());
+                let page = read_page(&conn, at, talk.as_ref(), true, 0, HISTORY_PAGE);
                 Self::load_transcript(page, agent, &entry.path, cx)
             }
-            None => Self::subscribe(&conn, &id.term, archived, cx),
+            None => Self::subscribe(&conn, &id.term, &sub, archived, cx),
         };
         let mut view = Self {
             id,
@@ -705,6 +719,8 @@ impl ChatView {
             archived,
             transcript,
             talk,
+            sub,
+            side: None,
             renewed: false,
             state: State::default(),
             loaded: false,
@@ -770,12 +786,20 @@ impl ChatView {
 
     /// 换过连接的重读最后一页，返回读不读；手上的留到读来。
     fn reread(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.follows() && self.renewed {
+            self.renewed = false;
+            self._watch = Self::subscribe(&self.conn, &self.id.term, &self.sub, true, cx);
+            return true;
+        }
         let Some(agent) = self.transcript.filter(|_| self.renewed) else {
             return false;
         };
         self.renewed = false;
-        let talk = self.talk.as_ref();
-        let page = read_page(&self.conn, &self.id.term, talk, true, 0, HISTORY_PAGE);
+        let (at, talk) = (
+            (self.id.term.as_str(), self.sub.as_str()),
+            self.talk.as_ref(),
+        );
+        let page = read_page(&self.conn, at, talk, true, 0, HISTORY_PAGE);
         self._watch = Self::load_transcript(page, agent, &self.entry.path, cx);
         true
     }
@@ -801,10 +825,11 @@ impl ChatView {
     fn subscribe(
         conn: &Connection,
         term: &str,
+        sub: &str,
         archived: bool,
         cx: &mut Context<Self>,
     ) -> Task<()> {
-        let mut stream = conn.agent_watch(term);
+        let mut stream = conn.agent_watch(term, sub);
         cx.spawn(async move |this, cx| {
             while let Some(events) = stream.next().await {
                 let alive = this.update(cx, |this, cx| match events {
@@ -913,7 +938,9 @@ impl ChatView {
 
     /// 干活时每秒重画（秒数）；闲下来就停。
     fn status_changed(&mut self, cx: &mut Context<Self>) {
-        let busy = self.live() && self.ended.is_none();
+        // 主会话说完了，派出去的还在跑：用时也要走
+        let going = !self.state.info.subs.is_empty();
+        let busy = (self.live() || going) && self.ended.is_none();
         match (busy, self.tick.is_some()) {
             (true, false) => {
                 self.tick = Some(cx.spawn(async move |this, cx| {
@@ -949,11 +976,15 @@ impl ChatView {
 
     /// 最下面那一行：在启动、没起来、干活、等回答（三端一样，见 [`fr_front::chat::Activity`]）。
     fn activity(&self, cx: &App) -> Option<fr_front::chat::Activity> {
-        if self.archived {
+        if self.archived && !self.follows() {
             return None;
         }
         let inside = self.inside(cx);
-        fr_front::chat::activity_of(&self.state, self.host_now(), &inside, &self.ctx())
+        let now = fr_front::chat::activity_of(&self.state, self.host_now(), &inside, &self.ctx());
+        now.map(|now| fr_front::chat::Activity {
+            stop: now.stop && !self.archived,
+            ..now
+        })
     }
 
     /// 会话在哪种运行环境里（名字）；在主机上的是空的。
@@ -1002,7 +1033,8 @@ impl ChatView {
         if self.state.first > 0 {
             out.rows.push(ListRow::Older);
         }
-        let live = self.live() && self.ended.is_none() && !self.archived;
+        let open = !self.archived || self.follows();
+        let live = self.live() && self.ended.is_none() && open;
         let asked_item = self.current_ask().map(|ask| ask.item.as_str());
         let asked = |step: &model::Step| {
             asked_item.is_some_and(|id| step.items().iter().any(|&at| items[at].id == id))
@@ -1098,7 +1130,7 @@ impl ChatView {
         // 只看的读不出来时写原因，读到了一些的不写
         if self.ended.is_some() && (!self.archived || items.is_empty()) {
             out.rows.push(ListRow::Banner(Banner::Ended));
-        } else if !self.archived && (live || self.state.info.status.stuck().is_some()) {
+        } else if open && (live || self.state.info.status.stuck().is_some()) {
             out.rows.push(ListRow::Working);
         } else if self.archived && items.is_empty() {
             out.rows.push(ListRow::Banner(Banner::Empty));
@@ -1312,7 +1344,7 @@ impl ChatView {
         let saved = self.transcript.is_some();
         let call = read_page(
             &self.conn,
-            &self.id.term,
+            (&self.id.term, &self.sub),
             self.talk.as_ref(),
             saved,
             first,
@@ -2057,7 +2089,8 @@ impl ChatView {
             return None;
         }
         self.pictures.insert(key.clone(), Picture::Loading);
-        let fetch = (self.conn).agent_image(&self.id.term, &image.id, self.talk.as_ref());
+        let fetch =
+            (self.conn).agent_image(&self.id.term, &self.sub, &image.id, self.talk.as_ref());
         cx.spawn(async move |this, cx| {
             let decoded = match fetch.await {
                 Ok((mime, bytes)) => {

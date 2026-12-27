@@ -61,7 +61,7 @@ pub fn limit(method: &str, params: &Value) -> Limit {
         // 可能等他在密码管理器里点一下
         "secret.get" | "secret.list" => 120,
         // 要起一次程序问
-        "caps" | "quota" => 100,
+        "caps" | "quota" | "quota.reset" => 100,
         "oneshot" => 300,
         "step.run" => 600,
         _ => 60,

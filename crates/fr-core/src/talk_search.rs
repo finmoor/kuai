@@ -92,6 +92,9 @@ pub struct ReadAsk {
     /// 指哪个对话：[`Talk::reference`]、`conversations.list` 给的，原样带回
     #[serde(rename = "ref")]
     pub reference: Value,
+    /// 同 [`crate::agent::HistoryAsk::sub`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
     /// 看第几条以前的：上一页回的 `first`；0 是最后一页
     #[serde(default)]
     pub before: usize,
@@ -108,6 +111,9 @@ pub struct FindAsk {
     /// 不在 Kuai 里开着、也没归档的：同 [`ReadAsk::reference`]
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub reference: Option<Value>,
+    /// 同 [`crate::agent::HistoryAsk::sub`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
     /// 同 [`Ask::query`]
     pub query: String,
     /// 手上的从第几条起

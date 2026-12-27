@@ -19,6 +19,7 @@ features = [
   { id = "view" },
   { id = "act.send", by = "default", clear = "ctrl+k backspace ctrl+u backspace delete" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.push", by = "none" },
   { id = "act.answer", by = "default" },
   { id = "option:model", by = "default", open = "/model", via = ["model-scope"] },
   { id = "option:effort", by = "default", open = "/model", via = ["model-scope"] },
@@ -31,13 +32,14 @@ features = [
 | `view` | 一屏字是哪种界面。别的几样都靠它 |
 | `act.send` | 发话 |
 | `act.interrupt` | 打断正在干的这一轮 |
+| `act.push` | 把排着队的话马上交给程序，不等手上的干完（「立即发送」）。程序本来就马上交的不写 |
 | `act.answer` | 回答提问、菜单 |
 | `option:model`、`option:effort`、`option:mode` | 运行中换模型、思考深度、权限模式 |
 
 除了 `view`，动作有两种做法，写在 `by` 里：
 
 - `default`：kuaid 照 `view` 的回答往终端里写键，每写一步重新看屏幕核对，对不上就停下。插件不用写代码，把 `view` 认全就行。怎么按见「[默认做法](#默认做法)」。
-- `plugin`（不写就是它）：插件自己做，比如交给程序的服务。收到的是 `act.send`、`act.interrupt`、`act.answer`、`option.set`。
+- `plugin`（不写就是它）：插件自己做，比如交给程序的服务。收到的是 `act.send`、`act.interrupt`、`act.push`、`act.answer`、`option.set`。
 
 默认做法另要写的：
 
@@ -45,6 +47,7 @@ features = [
 |---|---|---|
 | `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。光标可能停在哪一行的中间，上下左右都要清得到。不写的话框里有字就不发 |
 | `keys` | `act.interrupt` | 依次按哪几个键打断，停了就不再按。不写是 `["esc"]`；要连按两下才停的写 `["esc", "esc"]` |
+| `keys` | `act.push` | 按哪几个键。`view` 里写了 `push` 的照它 |
 | `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
 | `order` | `option:*` | `cycle` 照什么先后轮，写 `caps` 里的编号，不是每个会话都轮得到的也写上。权限模式里有「完全访问」的要写：干活时 kuaid 不替人途经它 |
 | `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
@@ -154,6 +157,7 @@ serve({
 | `folded` | 屏幕矮，提问没画全，往回翻也没有（收起了几项、框在里面自己滚、底下几行没画）：`ask` 写 `dialog`，kuaid 把终端临时改高再问一次 |
 | `stretch` | 主屏上的程序，改了大小会整个重画、往回翻的记录也重写的写 `true`：`above`、`folded` 时照样临时改高。不写时只改高备用屏上的：别的重画会在记录里留下重复的几段 |
 | `leave` | 只给人看的一屏（完整的对话记录、查找）盖着输入框，按哪个键退出来：发话、打断、换选项以前 kuaid 先按它。盖着几层的，一次写最上面那层的；`hint` 写是哪一层，各层要不一样 |
+| `push` | 有话排着队，屏幕上写着按什么键马上交出去（`ctrl+x ctrl+s`，几个键的用空格隔开）：`act.push` 按它 |
 | `ttl_ms` | 回答不是从屏幕上来的（问程序的服务）：屏幕没变，过这么多毫秒也再问一次 |
 | `hint` | `terminal` 时的原因，只在 `kuai api talk.inspect` 里看得到 |
 
@@ -273,12 +277,13 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 
 - **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数、字数；只看得见一截的比末尾），按回车，等 `draft` 变空。最后一个词带 `@`、`$` 的，末尾是反斜杠的，补一个空格：不补时程序的候选菜单还开着，回车选的是候选。写了 `newline` 的程序，开头是 `?` 的前面也补一个：空的框里按 `?` 常是看快捷键。附的图片：[`[program]`](program.md) 写了 `attach` 的，话贴好以后一张张单独贴路径，每贴一张等 `draft` 的 `images` 多一个；没写的把路径接在话后面。
 - **打断**：`busy` 是 `yes` 时依次按 `keys`，等它不是。按完还是 `yes` 的再来两遍，仍没停的报「程序未停止」。
+- **立即发送**：`busy` 是 `yes` 时按 `push`（没有的按 `keys`），等排着的几句都从 `info.queued` 里去掉（见 [session.md](session.md#recordsread)）。
 - **回答**：选项有 `key` 的按它；没有的照 `nav` 挪到 `selected` 是它，再按 `confirm`。多选的把 `checked` 对上再按 `submit` 那一项；自己写的挪到 `text` 那一项打进去。最后等 `mark` 变了。
 - **换选项**：`cycle` 的一下一下按，看 `status`，转了一圈没有就报没有这一项。途中会经过「完全访问」的（照 `order`），程序在干活时不换。`open` 的先清空输入框，输入那句、回车，等 `panel`（或 `panels` 里）出现要换的那个，挪到要的值，按 `apply`，等面板关掉；干活时不换。
 
 ### `act.send`
 
-往下四样只有写了由插件自己做的才会来。做完回 `{}`；报错的 `message` 给用户看。
+往下五样只有写了由插件自己做的才会来。做完回 `{}`；报错的 `message` 给用户看。
 
 ```json
 {"jsonrpc": "2.0", "id": 22, "method": "act.send", "params": {
@@ -298,6 +303,17 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
   "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1}
 }}
 {"jsonrpc": "2.0", "id": 23, "result": {}}
+```
+
+### `act.push`
+
+排着队的话都交出去了再回；手上的停下、转到后台都行，不要丢掉它做完的。
+
+```json
+{"jsonrpc": "2.0", "id": 26, "method": "act.push", "params": {
+  "at": {"session": "t12", "run": 1, "bind": 1, "serve": 1}
+}}
+{"jsonrpc": "2.0", "id": 26, "result": {}}
 ```
 
 ### `act.answer`

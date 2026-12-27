@@ -81,6 +81,9 @@
     <string name="no_messages">No messages</string>
     <string name="queued">Queued</string>
     <string name="send_now">Send now</string>
+    <string name="sub_task">Subtask</string>
+    <string name="whole_talk">View full conversation</string>
+    <plurals name="more_subs"><item quantity="one">%1$d more subtask</item><item quantity="other">%1$d more subtasks</item></plurals>
     <string name="not_delivered">Not delivered</string>
     <string name="plan">Plan</string>
     <string name="image">Image</string>
@@ -416,6 +419,15 @@
     <string name="quota_read_ago">Updated %1$d min ago</string>
     <string name="quota_reading">Updating…</string>
     <string name="quota_failed">Update failed: %1$s</string>
+    <string name="extra_usage">Extra usage</string>
+    <string name="reset_cards">Limit resets</string>
+    <string name="reset_card_use">Use a limit reset</string>
+    <string name="use">Use</string>
+    <plurals name="cards">
+        <item quantity="one">%1$d left</item>
+        <item quantity="other">%1$d left</item>
+    </plurals>
+    <string name="cards_until">%1$s · expires %2$d/%3$d</string>
     <!-- Files and links in a session -->
     <string name="files_and_links">Files and links</string>
     <string name="files_group">Files</string>

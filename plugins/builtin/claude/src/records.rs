@@ -35,10 +35,14 @@ use crate::tools;
 
 mod subs;
 
+pub use subs::record_of as sub_record;
+
 /// 一次最多给这么多条
 const PAGE: usize = 200;
 /// 人敲的命令在 [`Reader::tools`] 里的编号
 const TYPED: &str = "bash-input";
+/// 起子任务的调用，结果里写着这几种的是起在后台、起了名字的
+const BEHIND: [&str; 2] = ["async_launched", "teammate_spawned"];
 /// 拿文件开头这么多字节认「还是不是原来那一份」
 const HEAD: usize = 256;
 
@@ -164,6 +168,8 @@ struct Head {
 /// 一个记录文件。
 struct Book {
     path: PathBuf,
+    /// 是子任务的记录：各行都带 `isSidechain`
+    side: bool,
     /// 读到哪（只到最后一个完整的行）
     offset: u64,
     /// 文件开头的一小段
@@ -191,8 +197,10 @@ struct Book {
 
 impl Book {
     fn new(path: &Path) -> Book {
+        let side = (path.parent()).is_some_and(|dir| dir.ends_with(subs::DIR));
         Book {
             path: path.to_path_buf(),
+            side,
             offset: 0,
             head: Vec::new(),
             existed: false,
@@ -202,7 +210,10 @@ impl Book {
             results: HashMap::new(),
             chain: Vec::new(),
             tips: HashSet::new(),
-            reader: Reader::default(),
+            reader: Reader {
+                side,
+                ..Reader::default()
+            },
             generation: 1,
             epoch: 0,
             title: None,
@@ -230,16 +241,29 @@ impl Book {
             return;
         }
         let mut bumped = fed;
-        for task in self.subs.tasks() {
+        let mut going = Vec::new();
+        for (id, task) in self.subs.tasks() {
+            let call = task.call.as_ref().or_else(|| self.reader.born.get(id));
+            let Some(call) = call else {
+                continue;
+            };
             let entry =
-                (self.reader.agents.get(&task.call)).and_then(|&at| self.reader.items.get_mut(at));
+                (self.reader.agents.get(call)).and_then(|&at| self.reader.items.get_mut(at));
             let Some(entry) = entry else {
                 continue;
             };
+            // 起在后台的调用马上就有结果，做完、被停下另有一条通知；别的调用有了结果就是完了
+            let over = match self.reader.behind.get(call) {
+                Some(over) => *over >= task.last(),
+                None => entry.rec.item.status != ItemStatus::Running,
+            };
+            if !task.done() && !over {
+                going.push(task.listed(id));
+            }
             let Body::Tool { sub, output, .. } = &mut entry.rec.item.body else {
                 continue;
             };
-            let now = Some(task.sub()).filter(|sub| sub.total > 0);
+            let now = Some(task.sub(id));
             let report = task.report().filter(|_| output.is_empty());
             if *sub == now && report.is_none() {
                 continue;
@@ -255,6 +279,15 @@ impl Book {
             }
             entry.rec.rev += 1;
             entry.changed = self.epoch;
+        }
+        going.sort_by(|a, b| (a.talk.at, &a.talk.id).cmp(&(b.talk.at, &b.talk.id)));
+        if self.reader.info.subs.as_ref() != Some(&going) {
+            if !bumped {
+                self.epoch += 1;
+                self.reader.epoch = self.epoch;
+            }
+            self.reader.info.subs = Some(going);
+            self.reader.info_changed = self.epoch;
         }
     }
 
@@ -340,7 +373,7 @@ impl Book {
             }
             return None;
         };
-        if head.side {
+        if head.side != self.side {
             return None;
         }
         let index = self.nodes.len();
@@ -436,8 +469,10 @@ impl Book {
         let old = std::mem::take(&mut self.reader);
         let mut reader = Reader {
             epoch: self.epoch,
+            side: self.side,
             ..Reader::default()
         };
+        reader.info.subs = old.info.subs.clone();
         // 权限模式记在树外面的行里，读的时候已经收过了
         if let Some(mode) = &old.mode {
             reader.set_mode(mode);
@@ -507,7 +542,7 @@ impl Book {
         let generation = format!("{mark}-{}", self.generation);
         let mut out = Records {
             r#gen: generation.clone(),
-            open_turn: self.reader.open,
+            open_turn: self.reader.open && !self.reader.ended,
             ..Records::default()
         };
         if self.gone {
@@ -649,6 +684,13 @@ struct Reader {
     tools: HashMap<String, usize>,
     /// 起子任务的调用：编号 → 在 `items` 里的位置
     agents: HashMap<String, usize>,
+    /// 子任务的编号 → 起它的调用（调用的结果里写着）
+    born: HashMap<String, String>,
+    /// 起在后台的调用 → 最近一次说它做完、停下了是什么时候（没有是 0）
+    behind: HashMap<String, u64>,
+    /// 读的是子任务的记录；它说完了（没有「一轮结束」那一行）
+    side: bool,
+    ended: bool,
     turn: u32,
     /// 这一轮从什么时候开始、最近一行的时刻
     started: u64,
@@ -899,9 +941,18 @@ impl Reader {
             self.typed(id, command, at);
             return;
         }
+        // 派活的、别的子任务捎来的话
+        let text = match self.side {
+            true => {
+                self.ended = false;
+                handed(text)
+            }
+            false => text,
+        };
         // 后台任务有了结果：不是人说的，程序接着干
         if value["origin"]["kind"] == "task-notification" || text.starts_with("<task-notification>")
         {
+            self.notified(text, at);
             self.begin_turn(at);
             self.push(id, at, ItemStatus::Done, summary(text));
             return;
@@ -1014,6 +1065,7 @@ impl Reader {
             self.begin_turn(at);
         }
         self.replied = true;
+        self.ended = self.side && message["stop_reason"] == "end_turn";
         for (index, block) in (message["content"].as_array().into_iter().flatten()).enumerate() {
             let id = format!("{line}:{index}");
             if let Some(text) = spoken(value, block) {
@@ -1041,6 +1093,14 @@ impl Reader {
                 Some("tool_use") => {
                     let call = block["id"].as_str().map_or(id, str::to_string);
                     let name = block["name"].as_str().unwrap_or_default();
+                    // 子任务交回的报告：当它说的最后一段话
+                    if self.side && name == subs::HANDBACK {
+                        let text = block["input"]["message"].as_str().unwrap_or_default();
+                        let text = text.trim().to_string();
+                        self.push(Some(call), at, ItemStatus::Done, Body::Assistant { text });
+                        self.ended = true;
+                        continue;
+                    }
                     let body = tools::tool_body(name, &block["input"]);
                     let agent = matches!(
                         body,
@@ -1132,6 +1192,7 @@ impl Reader {
         let body = if attachment["origin"]["kind"] == "task-notification"
             || text.starts_with("<task-notification>")
         {
+            self.notified(text, at);
             summary(text)
         } else if text.starts_with('<') && text.contains("</") {
             return;
@@ -1158,6 +1219,16 @@ impl Reader {
         let Some(index) = self.tools.remove(id) else {
             return;
         };
+        if self.agents.contains_key(id) {
+            let agent = detail["agentId"].as_str().or(detail["agent_id"].as_str());
+            if let Some(agent) = agent {
+                self.born.insert(agent.to_string(), id.to_string());
+            }
+            // 结果只是一句「已启动」
+            if (detail["status"].as_str()).is_some_and(|status| BEHIND.contains(&status)) {
+                self.behind.insert(id.to_string(), 0);
+            }
+        }
         let epoch = self.epoch;
         let Some(entry) = self.items.get_mut(index) else {
             return;
@@ -1181,6 +1252,14 @@ impl Reader {
         entry.rec.item.end = Some(at);
         entry.rec.rev += 1;
         entry.changed = epoch;
+    }
+
+    /// 后台任务有了结果：是哪个子任务的，记下时刻。
+    fn notified(&mut self, text: &str, at: u64) {
+        let over = tag(text, "tool-use-id").and_then(|call| self.behind.get_mut(call));
+        if let Some(over) = over {
+            *over = at;
+        }
     }
 
     fn push(&mut self, id: Option<String>, at: u64, status: ItemStatus, body: Body) -> usize {
@@ -1246,6 +1325,14 @@ impl Reader {
         });
         self.open = false;
     }
+}
+
+/// 捎来的话去掉外面写着谁说的那一层：`<teammate-message teammate_id="…">…</teammate-message>`。
+fn handed(text: &str) -> &str {
+    let inner = (text.strip_prefix("<teammate-message"))
+        .and_then(|rest| rest.split_once('>'))
+        .and_then(|(_, rest)| rest.trim_end().strip_suffix("</teammate-message>"));
+    inner.map_or(text, str::trim)
 }
 
 /// 后台任务的结果那一行写什么：程序的一句总结。

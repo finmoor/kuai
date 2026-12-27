@@ -99,8 +99,8 @@ fn item(shared: &Shared, term: &str, id: &str) -> Result<Item> {
     }
     let mut ask = fr_core::agent::HistoryAsk {
         id: term.to_string(),
-        before: 0,
         limit: 500,
+        ..Default::default()
     };
     // 多半是最近的：从最后一页往回找
     loop {

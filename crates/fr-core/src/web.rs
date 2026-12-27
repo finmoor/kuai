@@ -207,6 +207,7 @@ pub fn method_allowed(method: &str) -> bool {
         "events.subscribe",
         "dir.list",
         "quota.get",
+        "quota.reset",
         "models.list",
         "state.get",
         "state.apply",

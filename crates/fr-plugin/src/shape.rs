@@ -147,6 +147,7 @@ pub const FROM_KUAID: &[Method] = methods! {
     "caps" CapsQuery => Caps;
     "oneshot" OneshotAsk => Oneshot;
     "quota" QuotaQuery => QuotaRead;
+    "quota.reset" QuotaResetAsk => fr_core::quota::Reset;
     "view" ViewAsk => View;
     "act.send" ActSend => Nothing;
     "act.interrupt" ActInterrupt => Nothing;

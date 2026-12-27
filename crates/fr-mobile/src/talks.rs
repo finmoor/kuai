@@ -232,16 +232,17 @@ impl Core {
             .unwrap_or(TalkOpen::Outside)
     }
 
-    /// 打开一个外部对话（只看）：读到了推给 `listener`，读不到时推「连接中断」写原因。
+    /// 打开一个外部对话（只看）：读到了推给 `listener`，读不到时推「连接中断」写原因。`sub` 同 [`Core::open_chat`]。
     pub fn open_outside_chat(
         &self,
         host: String,
         talk: String,
+        sub: String,
         listener: Arc<dyn ChatListener>,
     ) -> Arc<ChatHandle> {
         let found = outside_of(&talk).and_then(|talk| Some((Program::by_id(&talk.program)?, talk)));
         let cwd = found.as_ref().map_or("", |(_, talk)| talk.cwd.as_str());
-        let shared = chat::Shared::archived(&format!("{DIR}{cwd}"), cwd, listener);
+        let shared = chat::Shared::archived(&format!("{DIR}{cwd}"), &sub, cwd, listener);
         shared.set_root(cwd);
         let still = found.map(|(agent, talk)| chat::Still {
             agent,

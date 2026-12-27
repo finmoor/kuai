@@ -54,6 +54,8 @@ pub trait ChatListener: Send + Sync {
 /// 一个打开着的对话会话（界面拿着 [`ChatHandle`]，关掉时 `close()` 放下；核心记着弱引用：重连时找得到它）。
 pub(crate) struct Shared {
     pub(crate) id: String,
+    /// 看的是它派出去的哪个子会话，空着是它自己
+    pub(crate) sub: String,
     listener: Arc<dyn ChatListener>,
     state: Mutex<Open>,
     /// 算好、交给界面在这把锁里一起做：两次推送交到的先后和算的先后一致（行是按上次的接着改的）
@@ -143,8 +145,13 @@ impl Open {
 
 impl Shared {
     /// 只看的归档：kuaid 推一份存下的整的就结束；不在干活，没有排着的话、要回答的事。
-    pub(crate) fn archived(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
-        let shared = Shared::new(id, cwd, listener);
+    pub(crate) fn archived(
+        id: &str,
+        sub: &str,
+        cwd: &str,
+        listener: Arc<dyn ChatListener>,
+    ) -> Arc<Shared> {
+        let shared = Shared::new(id, sub, cwd, listener);
         shared.state.lock().unwrap().core.archived = true;
         shared
     }
@@ -168,7 +175,7 @@ impl Shared {
     /// 只看的对话：读最后一页（见 [`page_of`]），更早的往回翻时经 `conn` 再取。读不出的推「连接中断」写原因。
     pub(crate) fn read(self: &Arc<Self>, still: Still, conn: Arc<Connection>) {
         let Still { agent, reference } = still;
-        let page = page_of(&conn, reference, &self.id, 0, HISTORY_PAGE);
+        let page = page_of(&conn, reference, (&self.id, &self.sub), 0, HISTORY_PAGE);
         let (weak, id) = (Arc::downgrade(self), self.id.clone());
         runtime().spawn(async move {
             let page = page.await.map_err(|err| format!("{err:#}"));
@@ -229,12 +236,21 @@ impl Shared {
         self.apply(vec![Event::Snapshot(Box::new(snapshot))]);
     }
 
-    pub(crate) fn new(id: &str, cwd: &str, listener: Arc<dyn ChatListener>) -> Arc<Shared> {
+    /// `sub`：看的是它派出去的哪个子会话（只看），空着是它自己。
+    pub(crate) fn new(
+        id: &str,
+        sub: &str,
+        cwd: &str,
+        listener: Arc<dyn ChatListener>,
+    ) -> Arc<Shared> {
+        let mut core = ChatState::new(cwd);
+        core.side = !sub.is_empty();
         Arc::new(Shared {
             id: id.to_string(),
+            sub: sub.to_string(),
             listener,
             state: Mutex::new(Open {
-                core: ChatState::new(cwd),
+                core,
                 conn: None,
                 pump: None,
                 ticker: None,
@@ -383,7 +399,7 @@ impl Shared {
             state.again();
             match state.paused {
                 true => None,
-                false => Some((conn.agent_watch(&self.id), state.attached)),
+                false => Some((conn.agent_watch(&self.id, &self.sub), state.attached)),
             }
         };
         self.set_phase(TermPhase::Connecting);
@@ -548,6 +564,7 @@ impl Shared {
                 let ask = FindAsk {
                     id: self.id.clone(),
                     reference: still.as_ref().and_then(|still| still.reference.clone()),
+                    sub: self.sub.clone(),
                     query: next.query,
                     before: next.before,
                 };
@@ -599,9 +616,16 @@ impl Shared {
             }
             let before = state.core.chat.first;
             let call = match (&state.transcript, &state.conn) {
-                (Some(conn), _) => page_of(conn, state.reference(), &self.id, before, limit),
+                (Some(conn), _) => page_of(
+                    conn,
+                    state.reference(),
+                    (&self.id, &self.sub),
+                    before,
+                    limit,
+                ),
                 (None, Some(conn)) => conn.agent_history(&HistoryAsk {
                     id: self.id.clone(),
+                    sub: self.sub.clone(),
                     before,
                     limit,
                 }),
@@ -751,7 +775,8 @@ fn unlinked() -> anyhow::Error {
 
 /// 最下面那一行里的时间在走：在干活、在启动（等代理写着等了多久）。没起来的不走。
 fn ticks(info: &ChatInfo) -> bool {
-    (info.activity.as_ref()).is_some_and(|line| line.kind != ActivityKind::Fail)
+    let busy = (info.activity.as_ref()).is_some_and(|line| line.kind != ActivityKind::Fail);
+    busy || !info.subs.is_empty()
 }
 
 impl Shared {
@@ -804,9 +829,10 @@ async fn pump(
             }
         }
     }
-    // 流正常结束：会话结束了（归档的推完整份就结束，不算）
+    // 流正常结束：会话结束了（归档的推完整份就结束，不算；子会话看着的照旧）
     if let Some(shared) = weak.upgrade()
         && shared.current(round)
+        && shared.sub.is_empty()
         && !shared.state.lock().unwrap().core.archived
     {
         shared.set_phase(TermPhase::exited());
@@ -836,7 +862,7 @@ impl ChatHandle {
     pub fn image(&self, image: String) -> Result<Vec<u8>, CoreError> {
         let shot = self.shared.state.lock().unwrap().shot();
         let (conn, talk) = shot.ok_or_else(unlinked)?;
-        let call = conn.agent_image(&self.shared.id, &image, talk.as_ref());
+        let call = conn.agent_image(&self.shared.id, &self.shared.sub, &image, talk.as_ref());
         Ok(runtime().block_on(call)?.1)
     }
 
@@ -1015,22 +1041,25 @@ impl ChatHandle {
     }
 }
 
-/// 只看的对话的一页：外部对话照 `reference` 读，别的（休眠的、归档的、任务的一次运行）照编号 `id`。
+/// 只看的对话的一页：外部对话照 `reference` 读，别的（休眠的、归档的、任务的一次运行）照编号 `id`；`sub`：它派出去的
+/// 那个子会话的，空着是它自己的。
 fn page_of(
     conn: &Connection,
     reference: Option<serde_json::Value>,
-    id: &str,
+    (id, sub): (&str, &str),
     before: usize,
     limit: usize,
 ) -> BoxFuture<'static, anyhow::Result<agent::History>> {
     match reference {
         Some(reference) => conn.chat_read(&ReadAsk {
             reference,
+            sub: sub.to_string(),
             before,
             limit,
         }),
         None => conn.term_transcript(&HistoryAsk {
             id: id.to_string(),
+            sub: sub.to_string(),
             before,
             limit,
         }),
@@ -1090,7 +1119,7 @@ mod tests {
     #[test]
     fn 会话页关掉以后才没发成的_字照样退回() {
         let heard = Arc::new(Sends::default());
-        let shared = Shared::new("c1", "/w", heard.clone());
+        let shared = Shared::new("c1", "", "/w", heard.clone());
         let send = |turn: u32, sent: anyhow::Result<()>| {
             let call = std::future::ready(sent);
             deliver(
@@ -1122,19 +1151,20 @@ mod tests {
             ..Default::default()
         };
         let talk = serde_json::to_string(&talk).unwrap();
-        let handle = core.open_outside_chat("nas".into(), talk, Arc::new(Quiet));
+        let handle = core.open_outside_chat("nas".into(), talk, String::new(), Arc::new(Quiet));
         let unread = handle.shared.state.lock().unwrap().unread().unwrap();
         assert_eq!(unread.agent, Program::CLAUDE);
         assert_eq!(unread.reference.unwrap()["file"], "a.jsonl");
         // 认不出是哪个程序的：连上也读不了
-        let handle = core.open_outside_chat("nas".into(), "{}".into(), Arc::new(Quiet));
+        let handle =
+            core.open_outside_chat("nas".into(), "{}".into(), String::new(), Arc::new(Quiet));
         assert!(handle.shared.state.lock().unwrap().unread().is_none());
     }
 
     #[test]
     fn 没连着时发的退回_不悄悄丢() {
         let heard = Arc::new(Sends::default());
-        let shared = Shared::new("c1", "/w", heard.clone());
+        let shared = Shared::new("c1", "", "/w", heard.clone());
         let handle = ChatHandle { shared };
         handle.send(7, "改一下".into(), Vec::new());
         assert_eq!(
@@ -1169,7 +1199,7 @@ mod tests {
     #[test]
     fn 从搜索结果来的停在那一条_读到对话以后才数_改了字从视野里起() {
         let heard = Arc::new(Finds::default());
-        let shared = Shared::new("c1", "/w", heard.clone());
+        let shared = Shared::new("c1", "", "/w", heard.clone());
         let handle = ChatHandle {
             shared: shared.clone(),
         };
@@ -1251,7 +1281,7 @@ mod tests {
 
     #[test]
     fn 最下面一行的时间_干活_启动_等代理时在走_没起来_闲着的不走() {
-        let shared = Shared::new("c1", "/w", Arc::new(Quiet));
+        let shared = Shared::new("c1", "", "/w", Arc::new(Quiet));
         let ticking = |status: Status, wait: Option<fr_core::proxy::Wait>| {
             let snapshot = agent::Snapshot {
                 info: agent::Info {

@@ -542,22 +542,35 @@ export function PluginPanels(props: { session: string }) {
   );
 }
 
+/** 会话页详情面板里的一段收起了没有，`toggle` 收起、展开（记下来）。 */
+export function useFold(key: string) {
+  const open = !shutPanels.value.includes(key);
+  const toggle = () => {
+    shutPanels.value = open ? [...shutPanels.value, key] : shutPanels.value.filter((one) => one !== key);
+    localStorage.setItem(PANELS_SHUT, JSON.stringify(shutPanels.value));
+  };
+  return { open, toggle };
+}
+
+/** 能收起的一段的标题：点整行收起、展开。 */
+export function FoldHead(props: { name: string; open: boolean; toggle: () => void }) {
+  return (
+    <button class="ph" aria-expanded={props.open} onClick={props.toggle}>
+      <span title={props.name}>{props.name}</span>
+      <Icon name={props.open ? "down" : "right"} class="cv" />
+    </button>
+  );
+}
+
 function Panel(props: { tab: ViewTab; session: string }) {
   const { tab, session } = props;
-  const open = !shutPanels.value.includes(tab.key);
+  const { open, toggle } = useFold(tab.key);
   const view = useView(open ? { kind: "panel", key: tab.key, session } : null);
   const on = useActions(view);
   const { drawn } = view;
-  const toggle = () => {
-    shutPanels.value = open ? [...shutPanels.value, tab.key] : shutPanels.value.filter((one) => one !== tab.key);
-    localStorage.setItem(PANELS_SHUT, JSON.stringify(shutPanels.value));
-  };
   return (
     <section class="pv-panel">
-      <button class="ph" aria-expanded={open} onClick={toggle}>
-        <span title={tab.name}>{tab.name}</span>
-        <Icon name={open ? "down" : "right"} class="cv" />
-      </button>
+      <FoldHead name={tab.name} open={open} toggle={toggle} />
       {!open ? null : view.error ? (
         <div class="pv-msg">
           <span title={view.error}>{tf("读取失败：{err}", { err: view.error })}</span>

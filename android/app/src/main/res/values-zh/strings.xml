@@ -80,6 +80,9 @@
     <string name="no_messages">暂无消息</string>
     <string name="queued">排队中</string>
     <string name="send_now">立即发送</string>
+    <string name="sub_task">子任务</string>
+    <string name="whole_talk">查看完整对话</string>
+    <plurals name="more_subs"><item quantity="other">其余 %1$d 个子任务</item></plurals>
     <string name="not_delivered">未送达</string>
     <string name="plan">计划</string>
     <string name="image">图片</string>
@@ -415,6 +418,14 @@
     <string name="quota_read_ago">%1$d 分钟前更新</string>
     <string name="quota_reading">正在更新…</string>
     <string name="quota_failed">更新失败：%1$s</string>
+    <string name="extra_usage">额外用量</string>
+    <string name="reset_cards">重置卡</string>
+    <string name="reset_card_use">使用重置卡</string>
+    <string name="use">使用</string>
+    <plurals name="cards">
+        <item quantity="other">%1$d 张</item>
+    </plurals>
+    <string name="cards_until">%1$s · %2$d 月 %3$d 日到期</string>
     <!-- 会话中的文件和网址 -->
     <string name="files_and_links">文件和网址</string>
     <string name="files_group">文件</string>

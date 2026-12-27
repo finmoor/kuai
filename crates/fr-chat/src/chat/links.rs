@@ -112,7 +112,8 @@ impl ChatView {
     /// 插件管得到的会话的编号：归档、外部对话、只看的一次运行没有。
     pub(super) fn plugged_session(&self) -> Option<&str> {
         let id = self.id.term.as_str();
-        let live = (!self.archived || self.transcript.is_some()) && self.talk.is_none();
+        let live = !self.archived || self.transcript.is_some() || self.follows();
+        let live = live && self.talk.is_none();
         let kept = id.starts_with(ARCHIVE_TERM) || id.starts_with(RUN_TERM);
         (live && !kept).then_some(id)
     }

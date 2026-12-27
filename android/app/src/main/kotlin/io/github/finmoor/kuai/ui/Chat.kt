@@ -61,6 +61,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -133,6 +134,7 @@ import io.github.finmoor.kuai.front.LineView
 import io.github.finmoor.kuai.front.StepDetail
 import io.github.finmoor.kuai.front.StepIcon
 import io.github.finmoor.kuai.front.StepView
+import io.github.finmoor.kuai.front.SubRow
 import io.github.finmoor.kuai.front.TodoMark
 import io.github.finmoor.kuai.front.Tool
 import java.text.DateFormat
@@ -462,7 +464,8 @@ private enum class ChatSheet { MODEL, MODE, CONTEXT }
  * `run`：`id` 是定时任务的一次运行（`run:` 加编号），看的是它的对话，读不到的写原因；`asleep`：`id` 是休眠的、归档的终端，看的是里面
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）；`outside`：外部对话
  * （[io.github.finmoor.kuai.core.OutsideTalk.talk]），读不到的写原因。这三种只看，没有输入框。`onTerminal`：换成看终端（会话页里才有）。
- * `head`：这一页的顶栏，浮在对话上面；没给的是放在别的页里，顶栏归那一页。`foot`：只看的，底部浮着的按钮。 */
+ * `head`：这一页的顶栏，浮在对话上面；没给的是放在别的页里，顶栏归那一页。`foot`：只看的，底部浮着的按钮。`sub`：看的是它派出去的
+ * 哪个子会话（只看，开着的会话的边做边更新），空着是它自己。 */
 @Composable
 fun ChatBody(
     core: Core,
@@ -472,21 +475,22 @@ fun ChatBody(
     run: Boolean = false,
     asleep: Boolean = false,
     outside: String? = null,
+    sub: String = "",
     onTerminal: (() -> Unit)? = null,
     head: (@Composable () -> Unit)? = null,
     foot: (@Composable () -> Unit)? = null,
 ) {
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
-    val feed = remember(host, id) { ChatFeed(app, host, id) }
-    val handle = remember(host, id) {
+    val feed = remember(host, id, sub) { ChatFeed(app, host, id) }
+    val handle = remember(host, id, sub) {
         when {
-            outside != null -> core.openOutsideChat(host, outside, feed)
-            run || asleep -> core.openTermChat(host, id, feed)
-            else -> core.openChat(host, id, feed)
+            outside != null -> core.openOutsideChat(host, outside, sub, feed)
+            run || asleep -> core.openTermChat(host, id, sub, feed)
+            else -> core.openChat(host, id, sub, feed)
         }
     }
-    val still = run || asleep || outside != null
+    val still = run || asleep || outside != null || sub.isNotEmpty()
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
@@ -578,7 +582,7 @@ fun ChatBody(
     if (swapping) FullPage({ swapping = false }) { ProgramsScreen(core, host, point = info?.program) { swapping = false } }
 
     // 盖在终端画面上的：读到了才画
-    val hidden = asleep && (rows.isEmpty() || phase is TermPhase.Lost)
+    val hidden = asleep && sub.isEmpty() && (rows.isEmpty() || phase is TermPhase.Lost)
     // 在此对话中搜索
     val find = LocalChatFind.current
     val findable = rows.isNotEmpty() && !hidden
@@ -587,6 +591,15 @@ fun ChatBody(
         onDispose { find?.ready = false }
     }
     if (hidden) return
+    // 看着它派出去的子会话：整页换成它，返回以后这里照旧
+    var watching by remember(host, id) { mutableStateOf<Side?>(null) }
+    watching?.let {
+        BackHandler { watching = null }
+        CompositionLocalProvider(LocalChatFind provides null) {
+            ChatBody(core, host, id, tool, run, asleep, outside, sub = it.id, head = { TopBar(it.name, { watching = null }, sub = it.title.ifEmpty { null }) })
+        }
+        return
+    }
     val finds by feed.finds.collectAsState()
     val look = finds?.first?.takeIf { find?.open == true }
     val jump = remember(handle, find?.turn) { FindJump() }
@@ -665,12 +678,12 @@ fun ChatBody(
                     head?.invoke()
                 }
                 when (val now = phase) {
-                    is TermPhase.Connecting -> if (!asleep) Strip(null, stringResource(R.string.term_connecting), spin = true)
+                    is TermPhase.Connecting -> if (!asleep || sub.isNotEmpty()) Strip(null, stringResource(R.string.term_connecting), spin = true)
                     is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
                     // 读不出这次运行的、外部的对话：写原因
                     is TermPhase.Lost -> Strip(
                         R.drawable.ic_cloud_off,
-                        now.reason.takeIf { (run || outside != null) && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
+                        now.reason.takeIf { (run || outside != null || sub.isNotEmpty()) && it.isNotEmpty() } ?: stringResource(R.string.chat_lost),
                     )
                     is TermPhase.Live -> {}
                 }
@@ -691,6 +704,7 @@ fun ChatBody(
                     )
                 }
                 val now = info
+                if (live && ask == null && !WindowInsets.isImeVisible) now?.subs?.let { Subs(it) { one -> watching = Side(one.id, one.name, one.title) } }
                 if (ask != null && now != null) {
                     // 换了一件：确认框、点开的都不留给它
                     key(ask.id) { AskDock(ask, live, draft, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false)) { draft = "" } }
@@ -746,6 +760,7 @@ fun ChatBody(
                 LocalFinding provides finding,
                 LocalBringIntoViewSpec provides if (finding == null) spec else center,
                 LocalShots provides shots,
+                LocalSide provides { watching = it },
             ) { LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize(),
@@ -789,6 +804,57 @@ fun ChatBody(
     }
     said?.let { MessageSheet(core, host, session, it) { said = null } }
 }
+
+/** 看着的一个子会话。 */
+private data class Side(val id: String, val name: String, val title: String)
+
+/** 打开一个子会话。 */
+private val LocalSide = compositionLocalOf<(Side) -> Unit> { {} }
+
+/** 输入框上面列着的几个还在跑的子会话，点了看它的对话（同电脑版）。 */
+@Composable
+private fun Subs(rows: List<SubRow>, onOpen: (SubRow) -> Unit) {
+    if (rows.isEmpty()) return
+    val p = kuai
+    var all by remember { mutableStateOf(false) }
+    // 只多一个的直接列出来
+    val shown = if (all || rows.size <= SUBS_FIRST + 1) rows else rows.take(SUBS_FIRST)
+    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp).glass(RoundedCornerShape(22.dp)).padding(vertical = 4.dp)) {
+        shown.forEach { row ->
+            Row(
+                Modifier.fillMaxWidth().tap { onOpen(row) }.heightIn(min = 42.dp).padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Sticks(18.dp)
+                Text(
+                    listOf(row.name, row.title).filter { it.isNotEmpty() }.joinToString(" · "),
+                    color = p.fg,
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(row.note, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
+                Ico(R.drawable.ic_chevron_right, p.mute, size = 15.dp)
+            }
+        }
+        if (shown.size < rows.size) {
+            val rest = rows.size - shown.size
+            Text(
+                pluralStringResource(R.plurals.more_subs, rest, rest),
+                color = p.mute,
+                fontSize = 14.sp,
+                lineHeight = 20.sp,
+                modifier = Modifier.fillMaxWidth().tap { all = true }.padding(horizontal = 16.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+/** 先列几个，多的点开再列 */
+private const val SUBS_FIRST = 2
 
 /** 往回翻着时浮着的两个按钮：顶上到上一条自己说的话（`asked` 是它们在列表里的位置），底下回到最下面。 */
 @Composable
@@ -1165,7 +1231,7 @@ private fun StepItem(step: StepView, open: MutableMap<String, Boolean>) {
             val detail = step.detail
             val expanded = detail != null && open[step.key] == true
             LineRow(step.line, expandable = detail != null, expanded = expanded, onTarget = fileOpener(step.line)) { open[step.key] = !expanded }
-            if (expanded && detail != null) Detail(detail, step.key, open)
+            if (expanded && detail != null) Detail(detail, step.key, step.line.target, open)
         }
         is StepView.Run -> {
             val expanded = open[step.key] == true
@@ -1240,9 +1306,9 @@ private fun Chip(text: String) {
     )
 }
 
-/** 一步点开看的：命令和输出、计划、对比、每次读取、待办。 */
+/** 一步点开看的：命令和输出、计划、对比、每次读取、待办。`name`：那一行写的是什么（子任务：派它做什么）。 */
 @Composable
-private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boolean>) {
+private fun Detail(detail: StepDetail, key: String, name: String, open: MutableMap<String, Boolean>) {
     val p = kuai
     val inner = Modifier.fillMaxWidth().padding(start = 14.dp, bottom = 8.dp)
     when (detail) {
@@ -1255,6 +1321,11 @@ private fun Detail(detail: StepDetail, key: String, open: MutableMap<String, Boo
         is StepDetail.Agent -> Column(inner) {
             if (detail.note.isNotEmpty()) Text(detail.note, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
             detail.lines.forEach { LineRow(it, expandable = false, expanded = false) {} }
+            if (detail.sub.isNotEmpty()) {
+                val show = LocalSide.current
+                val title = name.ifEmpty { stringResource(R.string.sub_task) }
+                Box(Modifier.offset(x = (-10).dp)) { TextLink(stringResource(R.string.whole_talk)) { show(Side(detail.sub, title, "")) } }
+            }
             if (detail.md.isNotBlank()) Markdown(detail.md, size = 15.sp, modifier = Modifier.padding(top = 6.dp))
         }
         is StepDetail.Diff -> Column(Modifier.padding(start = if (detail.files.size > 1) 14.dp else 0.dp, bottom = 10.dp)) {

@@ -881,7 +881,7 @@ fn 休眠归档的_codex_对话_照起它的命令找到记录() {
         .reference("codex", &command, "/work/repo", id)
         .unwrap();
     assert_eq!(reference.origin.config_dir, home.to_string_lossy());
-    let page = native.page("t1", &reference, 0, 50).unwrap();
+    let page = native.page("t1", &reference, "", 0, 50).unwrap();
     assert_eq!(page.first, 0);
     assert!(matches!(&page.items[0].body, Body::User { text, .. } if text == "你好"));
     assert!(matches!(&page.items[1].body, Body::Assistant { text } if text == "你好。"));
@@ -891,7 +891,7 @@ fn 休眠归档的_codex_对话_照起它的命令找到记录() {
     let missing = native
         .reference("codex", &command, "/work/repo", other)
         .unwrap();
-    assert!(native.page("t2", &missing, 0, 50).is_err());
+    assert!(native.page("t2", &missing, "", 0, 50).is_err());
 
     // 整段读（定时任务的一次运行、会话里提到的文件）：长的分几页读完，顺序不乱
     let long = "01900000-cccc-7000-8000-000000000003";
@@ -1023,31 +1023,31 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
             })
             .collect()
     };
-    let last = native.page("t1", &reference, 0, 6).unwrap();
+    let last = native.page("t1", &reference, "", 0, 6).unwrap();
     assert_eq!(
         (last.items.len(), said(&last)),
         (6, vec!["第 3 句".to_string(), "第 4 句".into()])
     );
     assert!(last.first > 0);
-    let middle = native.page("t1", &reference, last.first, 6).unwrap();
+    let middle = native.page("t1", &reference, "", last.first, 6).unwrap();
     assert_eq!(said(&middle), vec!["第 1 句".to_string(), "第 2 句".into()]);
     assert!(middle.first > 0 && middle.first < last.first);
-    let head = native.page("t1", &reference, middle.first, 6).unwrap();
+    let head = native.page("t1", &reference, "", middle.first, 6).unwrap();
     assert_eq!(
         (head.items.len(), said(&head), head.first),
         (3, vec!["第 0 句".to_string()], 0)
     );
 
     // 一页装得下的：到头了
-    assert_eq!(native.page("t2", &reference, 0, 50).unwrap().first, 0);
+    assert_eq!(native.page("t2", &reference, "", 0, 50).unwrap().first, 0);
     // 别的终端的游标、没翻过的终端：不认
-    assert!(native.page("t2", &reference, last.first, 6).is_err());
+    assert!(native.page("t2", &reference, "", last.first, 6).is_err());
     // 几端各要各的条数：都接得上，谁也不影响谁
-    let other = native.page("t1", &reference, 0, 3).unwrap();
+    let other = native.page("t1", &reference, "", 0, 3).unwrap();
     assert_eq!(said(&other), ["第 4 句"]);
-    let before = native.page("t1", &reference, other.first, 9).unwrap();
+    let before = native.page("t1", &reference, "", other.first, 9).unwrap();
     assert_eq!(said(&before), ["第 1 句", "第 2 句", "第 3 句"]);
-    let again = native.page("t1", &reference, last.first, 6).unwrap();
+    let again = native.page("t1", &reference, "", last.first, 6).unwrap();
     assert_eq!((said(&again), again.first), (said(&middle), middle.first));
     // 后面又写了：重新打开以后，原来的游标作废
     let more = json!({"type": "user", "uuid": "u5", "parentUuid": parent,
@@ -1058,12 +1058,12 @@ fn 休眠归档的对话_一页一页往回翻_到头为零_认不得的游标�
         .unwrap();
     std::io::Write::write_all(&mut file, format!("{more}\n").as_bytes()).unwrap();
     drop(file);
-    let newer = native.page("t1", &reference, 0, 4).unwrap();
+    let newer = native.page("t1", &reference, "", 0, 4).unwrap();
     assert_eq!(said(&newer), ["第 4 句", "第 5 句"]);
-    assert!(native.page("t1", &reference, middle.first, 6).is_err());
+    assert!(native.page("t1", &reference, "", middle.first, 6).is_err());
     // 记录没了
     std::fs::remove_file(&path).unwrap();
-    assert!(native.page("t1", &reference, 0, 6).is_err());
+    assert!(native.page("t1", &reference, "", 0, 6).is_err());
 
     native.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
