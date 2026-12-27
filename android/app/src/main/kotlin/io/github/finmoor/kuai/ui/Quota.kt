@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
@@ -159,15 +160,15 @@ internal fun ToolQuota(tool: Tool, holder: QuotaHolder, onOpen: () -> Unit) {
     if (row == null) {
         // AI 程序的先留出双圈的位置，读到时标题不移动
         val wide = tool is Tool.Program || tool is Tool.Agent
-        Box(if (wide) Modifier.close().size(40.dp) else Modifier, contentAlignment = Alignment.Center) { Ico(toolIcon(tool), p.mute, 20.dp) }
+        Box(if (wide) Modifier.close().size(40.dp) else Modifier, contentAlignment = Alignment.Center) { ToolIco(tool, 20.dp) }
         return
     }
     val said = listOf(stringResource(R.string.quota)) + row.windows.map { "${it.label} ${it.used}%" }
     Box(Modifier.close().tap(said.joinToString(" "), onClick = onOpen).size(40.dp), contentAlignment = Alignment.Center) {
         if (row.outer == null && row.inner == null) {
-            Ico(toolIcon(tool), p.mute, 20.dp)
+            ToolIco(tool, 20.dp)
         } else {
-            Rings(row.outer?.toInt(), row.inner?.toInt(), 38.dp) { Ico(toolIcon(tool), p.mute, 15.dp) }
+            Rings(row.outer?.toInt(), row.inner?.toInt(), toolTint(tool), 38.dp) { ToolIco(tool, 15.dp) }
         }
         if (row.error.isNotEmpty()) {
             Box(Modifier.align(Alignment.BottomEnd).size(17.dp).background(p.bg, CircleShape), contentAlignment = Alignment.Center) {
@@ -199,7 +200,7 @@ private fun Account(row: QuotaRow) {
         Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 12.dp, bottom = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Rings(row.outer?.toInt(), row.inner?.toInt()) { Ico(toolIcon(row.tool), p.fg, 20.dp) }
+        Rings(row.outer?.toInt(), row.inner?.toInt(), toolTint(row.tool)) { ToolIco(row.tool, 20.dp) }
         Column(Modifier.weight(1f)) {
             Row(Modifier.heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text(
@@ -213,7 +214,7 @@ private fun Account(row: QuotaRow) {
                 )
                 if (row.plan.isNotEmpty()) Text(row.plan, color = p.mute, fontSize = 13.5.sp, maxLines = 1)
             }
-            Windows(row.windows)
+            Windows(row.windows, toolTint(row.tool))
             if (row.error.isNotEmpty()) {
                 Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Ico(R.drawable.ic_triangle_alert, p.wait, 15.dp, Modifier.padding(top = 3.dp))
@@ -226,7 +227,7 @@ private fun Account(row: QuotaRow) {
 
 /** 各档一行：在哪一圈、名称、用了多少、什么时候重置。放不下（字号大、名称长）时重置时刻写在名称下面。 */
 @Composable
-private fun Windows(windows: List<QuotaSpan>) = BoxWithConstraints {
+private fun Windows(windows: List<QuotaSpan>, tint: Color) = BoxWithConstraints {
     val p = kuai
     val digits = LocalTextStyle.current.copy(fontSize = 15.sp, lineHeight = 22.sp, fontFeatureSettings = "tnum")
     val small = digits.copy(fontSize = 13.sp)
@@ -247,8 +248,8 @@ private fun Windows(windows: List<QuotaSpan>) = BoxWithConstraints {
                 // 哪一圈：外圈大、内圈小，不在圈上的空着
                 Box(Modifier.padding(end = 10.dp).size(13.dp), contentAlignment = Alignment.Center) {
                     when (w.ring) {
-                        QuotaRing.OUTER -> Box(Modifier.size(13.dp).border(2.5.dp, p.fg, CircleShape))
-                        QuotaRing.INNER -> Box(Modifier.size(8.dp).border(2.5.dp, p.mute, CircleShape))
+                        QuotaRing.OUTER -> Box(Modifier.size(13.dp).border(2.5.dp, tint, CircleShape))
+                        QuotaRing.INNER -> Box(Modifier.size(8.dp).border(2.5.dp, innerTint(tint), CircleShape))
                         QuotaRing.OFF -> {}
                     }
                 }

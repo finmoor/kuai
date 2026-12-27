@@ -4,6 +4,7 @@
 //! - 用户的一句话带起一轮；干活时插的话也另起一轮，前一段按结束了的画。
 //! - 结束了的一轮：过程（工具、中间的话、思考）折成一行「用时 …」，下面是计划、最后的回答和这一轮
 //!   改了的文件。进行中的一轮：过程照常列出，连着的几次工具调用只露最新的一步。
+//! - 思考和中间的话一样，直接写出来。
 //! - 连着的几次读取、搜索合成一行，连着的几次改文件合成一行。
 //! - 一轮外的提示、出错单独一行。
 
@@ -296,6 +297,15 @@ pub fn live(items: &[Item], steps: &[Step]) -> Vec<Live> {
     }
     flush(&mut run, &mut out);
     out
+}
+
+/// 折起来的过程展开以后有哪几行：连着的几次工具调用照样合成一段。整个过程就是一段的摊开，不用再点一次。
+pub fn unfolded(items: &[Item], steps: &[Step]) -> Vec<Live> {
+    let lines = live(items, steps);
+    match lines.as_slice() {
+        [Live::Run(run)] => run.iter().map(|&at| Live::One(at)).collect(),
+        _ => lines,
+    }
 }
 
 /// 一轮里改了的一个文件：这一轮里改它的几次的对比连在一起。
@@ -645,7 +655,7 @@ pub struct Line {
     pub path: bool,
     pub added: u32,
     pub removed: u32,
-    /// 右边的小字：读了几行、用时、几步
+    /// 后面的小字：读了几行、子任务做了几步
     pub note: String,
     /// 拒绝了、出错了
     pub chip: Option<String>,
@@ -681,9 +691,8 @@ pub fn tool_name(name: &str) -> String {
     }
 }
 
-/// 一段思考露在那一行上的：开头的标题（整行加粗的），没有就是第一行；全是标题的连成一行。后一个是「还有
-/// 别的字，值得点开看」。
-pub fn gist(text: &str) -> (String, bool) {
+/// 子任务里的一段思考写成一行：开头的标题（整行加粗的），没有就是第一行；全是标题的连成一行。
+fn gist(text: &str) -> String {
     fn title(line: &str) -> Option<&str> {
         let bold = (line.strip_prefix("**")).and_then(|rest| rest.strip_suffix("**"));
         let title = bold.or_else(|| line.trim_start_matches('#').strip_prefix(' '))?;
@@ -693,21 +702,19 @@ pub fn gist(text: &str) -> (String, bool) {
         .filter(|line| !line.is_empty())
         .collect();
     if let Some(titles) = (lines.iter().map(|line| title(line))).collect::<Option<Vec<_>>>() {
-        return (titles.join(" · "), false);
+        return titles.join(" · ");
     }
     match title(lines[0]) {
-        Some(title) => (title.to_string(), true),
+        Some(title) => title.to_string(),
         None => {
             let first: String = lines[0].chars().take(GIST_MAX).collect();
-            let more = lines.len() > 1 || first.chars().count() > GIST_SHORT;
-            (first.replace("**", "").replace('`', ""), more)
+            first.replace("**", "").replace('`', "")
         }
     }
 }
 
-/// 露出来的最多这么多个字；不超过后一个数的一行放得下，不用点开
+/// 最多这么多个字
 const GIST_MAX: usize = 300;
-const GIST_SHORT: usize = 40;
 
 /// 读取、搜索这类工具：图标、做的事。
 pub fn read_verb(class: ToolClass, name: &str) -> (Glyph, &'static str) {
@@ -747,10 +754,10 @@ pub fn chip_of(item: &Item) -> Option<String> {
     }
 }
 
-/// 一次工具调用的用时（命令行尾）；一眨眼的不写。
+/// 一次工具调用的用时，写在点开的详情里；一眨眼的不写。
 pub fn took_note(item: &Item) -> String {
     match (item.status, item.took()) {
-        (ItemStatus::Done, Some(ms @ 100..)) => duration_label(ms),
+        (ItemStatus::Done, Some(ms @ 100..)) => tf!("用时 {time}", time = duration_label(ms)),
         _ => String::new(),
     }
 }
@@ -1027,7 +1034,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// 一条的那一行（命令、别的工具、待办、思考）：进行中的一段露出最新一步时也用它。
+    /// 一条的那一行（命令、别的工具、待办，子任务里的思考）：进行中的一段露出最新一步时也用它。
     pub fn item_line(&self, at: usize) -> Line {
         if self.waiting_in(&[at]).is_some() {
             return self.waiting_line(at);
@@ -1036,22 +1043,26 @@ impl Ctx<'_> {
         let busy = item.running();
         let chip = chip_of(item);
         match &item.body {
+            // 程序写了说明的写说明，命令点开看
             Body::Command {
                 command,
+                detail,
                 background,
                 ..
             } => {
-                let first = command.lines().next().unwrap_or_default();
+                let named = detail.trim().lines().next();
                 let verb = match (busy, background) {
                     (_, true) => tr("后台运行"),
                     (true, false) => tr("正在运行"),
+                    (false, false) if named.is_some() => "",
                     (false, false) => tr("运行"),
                 };
+                let target = named.or_else(|| command.lines().next());
                 Line {
                     busy,
-                    note: took_note(item),
                     chip,
-                    ..Line::new(Glyph::Terminal, verb, first)
+                    mono: named.is_none(),
+                    ..Line::new(Glyph::Terminal, verb, target.unwrap_or_default())
                 }
             }
             Body::Todo { todos } => {
@@ -1078,7 +1089,7 @@ impl Ctx<'_> {
                         true => tr("正在思考"),
                         false => tr("思考"),
                     },
-                    gist(text).0,
+                    gist(text),
                 )
             },
             Body::Tool {
@@ -1096,7 +1107,7 @@ impl Ctx<'_> {
                 // 子任务：右边写做了几步（起在后台的，调用本身一下就回来了，用时没意义）
                 let note = match sub {
                     Some(sub) => tf!("{n} 步", n = sub.total.to_string()),
-                    None => took_note(item),
+                    None => String::new(),
                 };
                 Line {
                     mono: false,
@@ -1121,30 +1132,24 @@ impl Ctx<'_> {
     }
 
     /// 进行中的一轮里连着的几次工具调用（`steps` 里的位置是 `run`）合成的一行：在等确认的写它；
-    /// 正在进行的（`active`）露出最新一步；做完了的写一句摘要。右边加「N 步」。
+    /// 最后一段（`active`）里正在做的露出那一步；都做完了的写一句摘要。
     pub fn run_line(&self, steps: &[Step], run: &[usize], active: bool) -> Line {
-        let picked: Vec<&Step> = run.iter().map(|&at| &steps[at]).collect();
-        let all: Vec<usize> = picked
-            .iter()
-            .flat_map(|step| step.items().to_vec())
+        let all: Vec<usize> = (run.iter())
+            .flat_map(|&at| steps[at].items().to_vec())
             .collect();
-        let mut line = match (self.waiting_in(&all), active, picked.last()) {
-            (Some(at), ..) => self.waiting_line(at),
-            (None, true, Some(step)) => self.step_line(step),
-            (None, ..) => {
-                let items: Vec<&Item> = all.iter().map(|&at| &self.items[at]).collect();
-                Line {
-                    mono: false,
-                    ..Line::new(Glyph::Search, "", run_summary(&items))
-                }
+        if let Some(at) = self.waiting_in(&all) {
+            return self.waiting_line(at);
+        }
+        let doing = (run.iter().rev().filter(|_| active))
+            .map(|&at| self.step_line(&steps[at]))
+            .find(|line| line.busy);
+        doing.unwrap_or_else(|| {
+            let items: Vec<&Item> = all.iter().map(|&at| &self.items[at]).collect();
+            Line {
+                mono: false,
+                ..Line::new(Glyph::Search, "", run_summary(&items))
             }
-        };
-        let count = tf!("{n} 步", n = all.len().to_string());
-        line.note = match line.note.is_empty() {
-            true => count,
-            false => format!("{} · {count}", line.note),
-        };
-        line
+        })
     }
 }
 
@@ -1498,23 +1503,18 @@ mod tests {
     use crate::agent::{FileEdit, Todo};
 
     #[test]
-    fn 思考露出开头_标题连成一行_有别的字才点得开() {
-        let gist = |text: &str| gist(text);
-        assert_eq!(gist("**Checking DHCP**"), ("Checking DHCP".into(), false));
+    fn 子任务里的思考写成一行_标题连着写() {
+        assert_eq!(gist("**Checking DHCP**"), "Checking DHCP");
         let titles = "**Defining extraction**\n\n**Verifying text**\n";
-        assert_eq!(
-            gist(titles),
-            ("Defining extraction · Verifying text".into(), false)
-        );
-        assert_eq!(gist("**先看配置**\n\n再改。"), ("先看配置".into(), true));
-        assert_eq!(gist("## 核对\n\n正文"), ("核对".into(), true));
-        assert_eq!(gist("想一想"), ("想一想".into(), false));
+        assert_eq!(gist(titles), "Defining extraction · Verifying text");
+        assert_eq!(gist("**先看配置**\n\n再改。"), "先看配置");
+        assert_eq!(gist("## 核对\n\n正文"), "核对");
         assert_eq!(
             gist("The `run` helper is **odd**; reading it again."),
-            ("The run helper is odd; reading it again.".into(), true)
+            "The run helper is odd; reading it again."
         );
-        assert_eq!(gist("**a** 和 **b**").0, "a 和 b");
-        assert_eq!(gist("  "), (String::new(), false));
+        assert_eq!(gist("**a** 和 **b**"), "a 和 b");
+        assert_eq!(gist("  "), "");
     }
 
     fn item(id: &str, body: Body) -> Item {
@@ -1636,6 +1636,90 @@ mod tests {
             outcome: TurnEnd::Stopped,
         };
         assert!(!spread(&[user("u1"), read("r1"), item("k1", stopped)]));
+    }
+
+    #[test]
+    fn 展开的过程里连着的几步也并成一行_整个过程就是一段的摊开() {
+        let run = |id: &str| {
+            let body = Body::Command {
+                command: "ls".into(),
+                cwd: String::new(),
+                output: String::new(),
+                exit: Some(0),
+                detail: String::new(),
+                background: false,
+            };
+            item(id, body)
+        };
+        let say = |id: &str| item(id, Body::Assistant { text: "好".into() });
+        let items = vec![say("a"), run("b"), run("c"), say("d"), run("e")];
+        let steps = |to: usize| (0..to).map(Step::One).collect::<Vec<_>>();
+        assert_eq!(
+            unfolded(&items, &steps(5)),
+            [
+                Live::One(0),
+                Live::Run(vec![1, 2]),
+                Live::One(3),
+                Live::One(4)
+            ]
+        );
+        assert_eq!(
+            unfolded(&items[1..3], &steps(2)),
+            [Live::One(0), Live::One(1)]
+        );
+    }
+
+    #[test]
+    fn 命令写说明_没有说明的写命令_一段里正在做的露出来() {
+        let run = |id: &str, detail: &str, status: ItemStatus| Item {
+            status,
+            ..item(
+                id,
+                Body::Command {
+                    command: "cargo test".into(),
+                    cwd: String::new(),
+                    detail: detail.into(),
+                    output: String::new(),
+                    exit: None,
+                    background: false,
+                },
+            )
+        };
+        let mut items = vec![
+            run("c1", "跑测试", ItemStatus::Done),
+            run("c2", "", ItemStatus::Done),
+            run("c3", "看结果", ItemStatus::Running),
+        ];
+        let steps = [Step::One(0), Step::One(1), Step::One(2)];
+        let look = |items: &[Item], run: Option<bool>, at: usize| {
+            let ctx = Ctx {
+                items,
+                cwd: "",
+                asked: "",
+            };
+            let line = match run {
+                Some(active) => ctx.run_line(&steps, &[0, 1, 2], active),
+                None => ctx.item_line(at),
+            };
+            (line.verb, line.target, line.mono)
+        };
+        let want = |verb: &str, target: &str, mono: bool| (verb.into(), target.into(), mono);
+        assert_eq!(look(&items, None, 0), want("", "跑测试", false));
+        assert_eq!(look(&items, None, 1), want("运行", "cargo test", true));
+        assert_eq!(
+            look(&items, Some(true), 0),
+            want("正在运行", "看结果", false)
+        );
+        // 不是最后一段的、都做完了的写摘要，不再写几步
+        assert_eq!(
+            look(&items, Some(false), 0),
+            want("", "运行 3 条命令", false)
+        );
+        items[2].status = ItemStatus::Done;
+        assert_eq!(
+            look(&items, Some(true), 0),
+            want("", "运行 3 条命令", false)
+        );
     }
 
     #[test]

@@ -610,7 +610,7 @@ pub(super) fn agent_request(
             conn.reply(id, asked.map(|()| json!({})));
         }
         // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
-        "chat.send" | "chat.cancel" | "chat.answer" | "chat.set" => {
+        "chat.send" | "chat.cancel" | "chat.push" | "chat.answer" | "chat.set" => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let (params, method) = (request.params, method.to_string());
             spawn(move || {
@@ -630,6 +630,7 @@ pub(super) fn agent_request(
                         .and_then(|send| native.send(&send.id, &send.text, &send.images))
                         .and_then(|sent| Ok(serde_json::to_value(sent)?)),
                     "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
+                    "chat.push" => native.push(&target).map(|()| json!({})),
                     "chat.set" => serde_json::from_value::<agent::Set>(params)
                         .map_err(bad)
                         .and_then(|set| native.set(&set))

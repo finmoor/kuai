@@ -1071,7 +1071,7 @@ impl NewSession {
                 }
                 let icon = presets::icon(&preset.icon)
                     .size(px(14.))
-                    .text_color(presets::color(preset.hue, cx));
+                    .text_color(presets::color(&preset.icon, preset.hue, cx));
                 let name = match self.model.is_empty() {
                     true => unset(),
                     false => self.model.clone(),

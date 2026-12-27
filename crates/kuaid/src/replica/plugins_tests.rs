@@ -631,6 +631,7 @@ fn 装不了的写明原因_不反复取() {
             secrets: &BTreeMap::new(),
             fresh: false,
             folded: &|_| None,
+            foreign: false,
         };
         match homes::apply(&server, &swap) {
             Err(homes::Held::Failed(why)) => why,
@@ -884,6 +885,7 @@ fn 源的登录跟着过去_换了的也用新的() {
             secrets: &secrets,
             fresh: false,
             folded: &|_| None,
+            foreign: false,
         };
         let done = homes::apply(&pc, &swap);
         assert!(done.is_ok_and(|now| now == step.to));

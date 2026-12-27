@@ -454,7 +454,7 @@ fn writer_pick(
     let (all, used) = (writer.programs(), writer.used());
     let link = cx.theme().link;
     let programs = all.into_iter().enumerate().map(|(ix, one)| {
-        let color = presets::color(None, cx);
+        let color = presets::color(&one.logo, None, cx);
         let (view, id) = (view.clone(), one.id.clone());
         let tip = (!one.installed).then(|| tr("未安装"));
         pick::program(

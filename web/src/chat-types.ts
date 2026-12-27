@@ -65,6 +65,7 @@ export type StepDetail =
 
 export type StepView =
   | { kind: "line"; key: string; line: LineView; detail: StepDetail | null }
+  | { kind: "run"; key: string; line: LineView; steps: StepView[] }
   | { kind: "say"; key: string; md: string }
   | { kind: "note"; key: string; text: string; warn: boolean; error: boolean };
 
@@ -75,7 +76,7 @@ export interface ImageRef {
 
 export type ChatRow =
   | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean }
-  | { kind: "fold"; key: string; label: string; failed: boolean; steps: StepView[] }
+  | { kind: "fold"; key: string; label: string; failed: boolean; count: number; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
   | { kind: "shots"; key: string; images: ImageRef[] }
@@ -86,7 +87,7 @@ export type ChatRow =
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }
   | { kind: "limit"; key: string; head: string; resets: number | null }
-  | { kind: "queued"; key: string; text: string; first: boolean }
+  | { kind: "queued"; key: string; text: string; first: boolean; push: boolean }
   | { kind: "pending"; key: string; text: string };
 
 export interface Activity {

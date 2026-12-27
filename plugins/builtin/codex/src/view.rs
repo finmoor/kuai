@@ -24,7 +24,7 @@
 use fr_core::agent::{EditOp, FileEdit};
 use fr_core::term_text::{cells, rejoin, strip_images, width};
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
+    AskChoice, AskView, Draft, DraftState, Fill, Line, Nav, Panel, PanelOption, Presence, Progress,
     Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
@@ -79,10 +79,10 @@ pub fn foot(screen: &Screen) -> String {
     let talk = beside(screen).map(|(talk, _)| talk);
     let screen = talk.as_ref().unwrap_or(screen);
     let end = used(&screen.lines);
-    let Some((_, bottom)) = input_box(&screen.lines, end, screen.cols) else {
+    let Some((_, bottom)) = input_box(screen, end) else {
         return String::new();
     };
-    let rows = &screen.lines[bottom + 1..end];
+    let rows = screen.lines.get(bottom + 1..end).unwrap_or_default();
     rows.iter()
         .map(|row| row.text.trim())
         .collect::<Vec<_>>()
@@ -155,7 +155,7 @@ fn single(screen: &Screen, end: usize) -> View {
         asked(&mut view, &found);
         return view;
     }
-    if let Some((top, bottom)) = input_box(rows, end, screen.cols) {
+    if let Some((top, bottom)) = input_box(screen, end) {
         view.screen = ScreenKind::Input;
         view.can_send = true;
         view.ask.state = Presence::None;
@@ -163,7 +163,7 @@ fn single(screen: &Screen, end: usize) -> View {
         let home = usize::from(screen.cursor.row) == top + 1 && screen.cursor.col == 2;
         view.draft = draft(&rows[top + 1..bottom], home);
         // 框占满了它能占的（30 行的窗口里 18 行），底下的状态行就没了；再长的在框里滚，只看得见末尾
-        let filled = bottom + 1 == end;
+        let filled = bottom + 1 >= end;
         if filled && view.draft.state == DraftState::Text {
             view.draft.state = DraftState::Partial;
         }
@@ -173,7 +173,7 @@ fn single(screen: &Screen, end: usize) -> View {
         let working = (top.saturating_sub(6)..top)
             .rev()
             .find(|at| rows[*at].text.contains(INTERRUPT));
-        let foot = &rows[bottom + 1..end];
+        let foot = rows.get(bottom + 1..end).unwrap_or_default();
         // 界面出来了、程序还没准备好：刚答完信任目录的写着正在启动；刚起来的头一两秒底下只有一行
         // 快捷键提示（还没有状态行），这时候可能马上换成信任目录的询问
         let fresh = working.is_none() && matches!(foot, [only] if only.text.trim() == FRESH);
@@ -209,7 +209,10 @@ fn single(screen: &Screen, end: usize) -> View {
     }
     let found = (choice_block(rows, end, screen.cols))
         .or_else(|| form(rows, end, screen.cols))
-        .or_else(|| overlay(rows, end, screen.cols));
+        .or_else(|| {
+            let last = &rows[end - 1].text;
+            overlay(rows, end, screen.cols, last.len() - last.trim_start().len())
+        });
     if let Some(found) = found {
         asked(&mut view, &found);
         view.panel = panel(&found);
@@ -338,8 +341,16 @@ fn part(row: &Line, from: usize, to: usize) -> Line {
         text: text.to_string(),
         wraps: cells(text) >= to - from,
         faint: count.min((before + count).saturating_sub(plain)),
-        style: String::new(),
+        fills: (row.fills.iter())
+            .filter(|fill| usize::from(fill.to) > from && usize::from(fill.from) < to)
+            .map(|fill| Fill {
+                from: fill.from.saturating_sub(from as u16),
+                to: fill.to.min(to as u16) - from as u16,
+                color: fill.color.clone(),
+            })
+            .collect(),
         at: row.at,
+        ..Line::default()
     }
 }
 
@@ -357,15 +368,19 @@ fn asked(view: &mut View, block: &Block) {
     }
 }
 
-/// 盖在中间的一块，底下还看得见输入框：提示行（`enter select · esc back`）缩进得很深。输入框上方的横幅
-/// 提示行只缩进两格，不算。
+/// 盖在中间的一块，底下还看得见输入框：提示行（`enter select · esc back`）从很里面写起，左右两边可能露着
+/// 底下的字。输入框上方的横幅提示行只缩进两格，不算。
 fn middle(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
-    let hint = (end.saturating_sub(BLOCK_ROWS)..end).rev().find(|&at| {
+    (end.saturating_sub(BLOCK_ROWS)..end).rev().find_map(|at| {
         let text = rows[at].text.as_str();
-        let indent = text.len() - text.trim_start().len();
-        indent >= 8 && text.contains("enter ") && text.trim_end().ends_with("esc back")
-    })?;
-    overlay(rows, hint + 1, cols)
+        let from = text.rfind("  enter ")? + 2;
+        let indent = cells(&text[..from]);
+        let right = usize::from(cols).checked_sub(indent.checked_sub(2)?)?;
+        let hint = slice(text, indent, right).trim_end();
+        (indent >= 8 && hint.ends_with("esc back"))
+            .then(|| overlay(rows, at + 1, cols, indent))
+            .flatten()
+    })
 }
 
 /// 占了整屏或下半屏的页面（`/status`、`/hooks`、`/resume`）：最后一行写着按 Esc 关。给它从第几行起、
@@ -443,18 +458,49 @@ fn rule(line: &Line, cols: u16) -> bool {
     count >= 20 && (cols == 0 || count == cols as usize) && text.chars().all(|c| c == '─')
 }
 
-/// 输入框上下两条线各在第几行。
-fn input_box(rows: &[Line], end: usize, cols: u16) -> Option<(usize, usize)> {
+/// 输入框的上边、下边各在第几行。
+fn input_box(screen: &Screen, end: usize) -> Option<(usize, usize)> {
+    let (rows, cols) = (&screen.lines, screen.cols);
+    ruled(rows, end, cols).or_else(|| {
+        let (top, bottom) = painted(rows, end, cols)?;
+        // 对话里发过的话也是这个样子（底下是菜单时离屏幕底也近）：光标在里面的才是，在翻看对话时没有光标
+        let typing = (top..=bottom).contains(&usize::from(screen.cursor.row));
+        let foot = rows.get(bottom + 1..end).unwrap_or_default();
+        (typing || browsing(foot).is_some()).then_some((top, bottom))
+    })
+}
+
+/// 铺着底色的一块，上下各空一行（也铺着）。`end` 以下没有字了，空着的那一行可能在它外面。
+fn painted(rows: &[Line], end: usize, cols: u16) -> Option<(usize, usize)> {
+    let color = |at: usize| {
+        let fill = rows.get(at)?.fills.first()?;
+        (fill.from == 0 && fill.to >= cols).then_some(&fill.color)
+    };
+    let bottom = (end.saturating_sub(FOOT_ROWS + 1)..=end)
+        .rev()
+        .find(|&at| color(at).is_some())?;
+    let top = (0..bottom)
+        .rev()
+        .take_while(|&at| color(at) == color(bottom))
+        .last()?;
+    let inside = rows.get(top + 1..bottom)?;
+    let edges = blank(&rows[top]) && blank(&rows[bottom]);
+    (edges && typed(inside)).then_some((top, bottom))
+}
+
+/// 输入框里的几行：头一行是提示符，后面的缩进两格。
+fn typed(inside: &[Line]) -> bool {
+    (inside.first()).is_some_and(|row| row.text.starts_with(PROMPTS))
+        && (inside[1..].iter()).all(|row| row.text.is_empty() || row.text.starts_with("  "))
+}
+
+/// 上下两条线夹着的输入框。
+fn ruled(rows: &[Line], end: usize, cols: u16) -> Option<(usize, usize)> {
     let bottom = (end.saturating_sub(FOOT_ROWS + 1)..end)
         .rev()
         .find(|&at| rule(&rows[at], cols))?;
     let top = (0..bottom).rev().find(|&at| rule(&rows[at], cols))?;
-    let inside = &rows[top + 1..bottom];
-    let shaped = inside
-        .first()
-        .is_some_and(|row| row.text.starts_with(PROMPTS))
-        && (inside[1..].iter()).all(|row| row.text.is_empty() || row.text.starts_with("  "));
-    shaped.then_some((top, bottom))
+    typed(&rows[top + 1..bottom]).then_some((top, bottom))
 }
 
 /// 输入框里的字。`home`：光标停在头一格。
@@ -1078,20 +1124,26 @@ fn pager(rows: &[Line], end: usize) -> Option<String> {
 
 /// 盖在屏幕中间的一块：提示行缩进着，左右两边是底下露出来的字。照它的左边（提示行往左两格）和对称
 /// 的右边切出来，再当平常的一块认。
-fn overlay(rows: &[Line], end: usize, cols: u16) -> Option<Block> {
-    let hint = &rows[end - 1].text;
-    let indent = hint.chars().take_while(|c| *c == ' ').count();
+fn overlay(rows: &[Line], end: usize, cols: u16, indent: usize) -> Option<Block> {
     let left = indent.checked_sub(2).filter(|left| *left >= 2)?;
     let width = (cols as usize)
         .checked_sub(left * 2)
         .filter(|width| *width >= 20)?;
     let from = end.saturating_sub(BLOCK_ROWS);
-    let cut: Vec<Line> = (rows[from..end].iter())
-        .map(|row| {
-            let text: String = row.text.chars().skip(left).take(width).collect();
-            let text = text.trim_end();
+    // 铺着底色的，这一块就到铺着的那几行（提示行在它下面，不铺）
+    let filled = |row: &Line| {
+        (row.fills.iter())
+            .any(|fill| usize::from(fill.from) == left && usize::from(fill.to) == left + width)
+    };
+    let painted = rows[from..end].iter().any(filled);
+    let last = (from..end).rfind(|&at| filled(&rows[at])).unwrap_or(from);
+    let cut: Vec<Line> = (from..end)
+        .map(|at| {
+            let row = &rows[at];
+            let text = slice(&row.text, left, left + width).trim_end();
             // 这一块里的字都缩进两格（选项的 `›` 顶着左边）；顶着左边写别的是底下露出来的，到此为止
             let inside = text.is_empty() || text.starts_with("  ") || text.starts_with("› ");
+            let inside = inside && (!painted || at > last || filled(row));
             Line {
                 text: match inside {
                     true => text.to_string(),
@@ -1359,6 +1411,61 @@ mod tests {
     use super::*;
 
     const RULE: &str = "────────────────────────────────────────";
+
+    /// 一屏字，`filled` 那几行铺着底色，光标在第 `row` 行。
+    fn painted_screen(lines: &[&str], filled: &[std::ops::Range<usize>], row: u16) -> Screen {
+        let mut screen = screen(&lines.iter().map(|text| (*text, 0)).collect::<Vec<_>>());
+        for (nth, rows) in filled.iter().enumerate() {
+            for line in &mut screen.lines[rows.clone()] {
+                line.fills = vec![Fill {
+                    from: 0,
+                    to: 40,
+                    color: format!("48;5;{}", 230 + nth),
+                }];
+            }
+        }
+        screen.cursor.row = row;
+        screen
+    }
+
+    #[test]
+    fn 铺着底色的输入框_发过的话不当成它() {
+        let foot = "  gpt-6.2-sol low · ~/app";
+        // 在最底下：下面空着的一行也铺着
+        let talk = [
+            "",
+            "› 你好",
+            "",
+            "",
+            "• 好",
+            "",
+            "",
+            "› 写到一半",
+            "  第二行",
+            "",
+            foot,
+        ];
+        let view = view(&painted_screen(&talk, &[0..3, 6..10], 7));
+        assert_eq!((view.screen, view.can_send), (ScreenKind::Input, true));
+        assert_eq!(view.draft.text, "写到一半\n第二行");
+        assert_eq!(view.status.model.as_deref(), Some("gpt-6.2-sol"));
+        // 字多得把底下的状态行挤没了
+        let long = ["• 好", "", "› 前面还有", "  末尾", ""];
+        let view = super::view(&painted_screen(&long, &[1..5], 3));
+        assert_eq!(view.draft.state, DraftState::Partial);
+        assert_eq!(view.draft.text, "前面还有\n末尾");
+        // 输入框换成了别的，剩下发过的话：光标不在那里
+        let asked = ["", "› 你好", "", "", "  没见过的一屏"];
+        let view = super::view(&painted_screen(&asked, &[0..3], 4));
+        assert_eq!((view.screen, view.can_send), (ScreenKind::Unknown, false));
+        // 在翻看对话时没有光标
+        let browse = ["", "› ", "", foot, "  Browsing · esc back"];
+        let view = super::view(&painted_screen(&browse, &[0..3], 4));
+        assert_eq!(
+            (view.screen, view.leave.as_str()),
+            (ScreenKind::Terminal, "esc")
+        );
+    }
 
     fn screen(lines: &[(&str, usize)]) -> Screen {
         Screen {

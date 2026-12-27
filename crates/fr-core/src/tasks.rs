@@ -813,6 +813,11 @@ impl RunState {
         matches!(self, RunState::Running | RunState::Proxy | RunState::Quota)
     }
 
+    /// 还没完：在跑，在等，等人确认。停下过又接着干的，记着的用时是上次停下时的，不作数。
+    pub fn unfinished(self) -> bool {
+        self.going() || self == RunState::Asking
+    }
+
     /// 没成。
     pub fn failed(self) -> bool {
         matches!(

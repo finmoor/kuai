@@ -31,7 +31,7 @@ use gpui_kit::*;
 use super::super::{host_now, text};
 use super::{
     TaskPage, TaskPageEvent, chat_status, gauge, kept_worktree, link_text, own_chat, place_name,
-    run_state, state_mark, talk_id,
+    run_state, session_of, state_mark, talk_id,
 };
 
 /// 窄于这么多，左边一栏改成顶上一排
@@ -272,9 +272,12 @@ impl TaskPage {
         let ended = run.ended.is_some();
         let chatting = ended && own_chat(run, machine).is_some_and(|id| board.row(&id).is_some());
         let open = chatting || run.enterable(state);
-        // 结束了的：存下的画面和对话能切换着看
-        let switch = (ended && !open && self.on_core() && run.switches())
-            .then(|| self.wants_talk(machine, run, cx));
+        // 终端（结束了的是存下的画面）和对话都有的能切换着看
+        let both = match open {
+            true => self.live_switches(run, machine, cx),
+            false => ended && run.switches(),
+        };
+        let switch = (both && self.on_core()).then(|| self.wants_talk(machine, run, cx));
         // 没选仓库的：会话页按仓库分组，放不进去，运行只在这里看
         let can_detach = open && !task.in_task_dir() && task_run::is_ai(task, run);
         let moves: SharedString = match (chatting, task.stays()) {
@@ -742,10 +745,8 @@ impl TaskPage {
         let host = self.app.read(cx).machine_name(machine).to_string();
         let live = (self.app.read(cx).task_book(machine)).is_some_and(|book| book.live);
         let ended = run.ended.is_some();
-        let chat = (self.chat.as_ref()).filter(|chat| match ended {
-            true => own_chat(run, machine).as_ref() == Some(&chat.id),
-            false => self.chat_live.as_ref() == Some(&chat.id),
-        });
+        let session = session_of(run, machine);
+        let chat = (self.chat.as_ref()).filter(|chat| session.as_ref() == Some(&chat.id));
         if let Some(chat) = chat {
             return div()
                 .flex_1()
@@ -754,7 +755,7 @@ impl TaskPage {
                 .child(chat.view.clone())
                 .into_any_element();
         }
-        if run.enterable(state) || self.raw_chat(run, machine, cx).is_some() {
+        if run.enterable(state) || ended && self.raw_session(run, machine, cx).is_some() {
             let Some(peek) = &self.peek else {
                 return match !live || state == RunState::Unknown {
                     true => unplugged(muted, tf!("{host} 未连接，终端状态未知。", host)),

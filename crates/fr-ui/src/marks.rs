@@ -139,13 +139,33 @@ fn beat(window: &Window, cx: &mut App) {
 
 // ---- 竖条 ----
 
-/// 一根竖条：用了多少填多高，太少的也看得见一点；`high` 快满了，换成琥珀。读不到的只有底。
-pub fn level(percent: Option<u32>, high: bool, height: f32, cx: &App) -> Div {
+/// 占用的是什么：各有各的颜色，标题栏、弹层、概览、负载里一样。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Cpu,
+    Mem,
+    Disk,
+    Gpu,
+}
+
+impl Part {
+    /// `high`：快满了，换成琥珀。
+    pub fn color(self, high: bool, cx: &App) -> Hsla {
+        let theme = cx.theme();
+        match self {
+            _ if high => theme.warning,
+            Part::Cpu => theme.blue,
+            Part::Mem => theme.magenta,
+            Part::Disk => theme.cyan,
+            Part::Gpu => theme.green,
+        }
+    }
+}
+
+/// 一根竖条：用了多少填多高，太少的也看得见一点。读不到的只有底。
+pub fn level(load: &Load, height: f32, cx: &App) -> Div {
     let theme = cx.theme();
-    let fill = match high {
-        true => theme.warning,
-        false => theme.foreground.opacity(0.74),
-    };
+    let (percent, fill) = (load.percent, load.part.color(load.high, cx));
     div()
         .relative()
         .flex_none()
@@ -174,24 +194,39 @@ pub fn gauge(info: Option<&fr_front::system::InfoView>, height: f32, cx: &App) -
         .flex_none()
         .items_center()
         .gap(px(3.))
-        .children((parts.into_iter()).map(|(_, percent, high)| level(percent, high, height, cx)))
+        .children((parts.iter()).map(|load| level(load, height, cx)))
 }
 
-/// CPU、内存、磁盘各用了百分之几、是不是快满了。
-pub fn loads(info: Option<&fr_front::system::InfoView>) -> [(&'static str, Option<u32>, bool); 3] {
+/// 一项占用：用了百分之几、是不是快满了。
+pub struct Load {
+    pub part: Part,
+    pub name: &'static str,
+    pub percent: Option<u32>,
+    pub high: bool,
+}
+
+/// CPU、内存、磁盘。
+pub fn loads(info: Option<&fr_front::system::InfoView>) -> [Load; 3] {
     let disk = info.and_then(|info| info.disk.as_ref());
     [
-        ("CPU", info.and_then(|info| info.cpu), false),
-        (
-            tr("内存"),
-            info.and_then(|info| info.mem.percent),
-            info.is_some_and(|info| info.mem.high),
-        ),
-        (
-            tr("磁盘"),
-            disk.and_then(|disk| disk.percent),
-            disk.is_some_and(|disk| disk.high),
-        ),
+        Load {
+            part: Part::Cpu,
+            name: "CPU",
+            percent: info.and_then(|info| info.cpu),
+            high: false,
+        },
+        Load {
+            part: Part::Mem,
+            name: tr("内存"),
+            percent: info.and_then(|info| info.mem.percent),
+            high: info.is_some_and(|info| info.mem.high),
+        },
+        Load {
+            part: Part::Disk,
+            name: tr("磁盘"),
+            percent: disk.and_then(|disk| disk.percent),
+            high: disk.is_some_and(|disk| disk.high),
+        },
     ]
 }
 
@@ -252,17 +287,18 @@ pub fn used_color(used: u8, calm: Hsla, cx: &App) -> Hsla {
     }
 }
 
-/// 一个账号的额度：外圈 5 小时，内圈本周；没有那一档的空着。
-pub fn quota_arcs(account: &fr_core::quota::Account, cx: &App) -> [Option<Arc>; 2] {
-    let theme = cx.theme();
+/// 内圈的颜色：外圈的淡一档。
+pub fn inner(color: Hsla) -> Hsla {
+    color.opacity(0.55)
+}
+
+/// 一个账号的额度：外圈 5 小时，内圈本周；没有那一档的空着。`color` 是这一家的颜色。
+pub fn quota_arcs(account: &fr_core::quota::Account, color: Hsla, cx: &App) -> [Option<Arc>; 2] {
     let one = |long: bool, calm: Hsla| {
         let used = fr_core::quota::span_used(account, long)?;
         Some((used, used_color(used, calm, cx)))
     };
-    [
-        one(false, theme.foreground),
-        one(true, theme.muted_foreground),
-    ]
+    [one(false, color), one(true, inner(color))]
 }
 
 #[cfg(test)]

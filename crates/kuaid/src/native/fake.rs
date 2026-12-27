@@ -992,6 +992,17 @@ impl Fake {
                     }
                 }
                 ('\x1b', _) if self.working.is_some() => self.finish(true),
+                // Ctrl+X Ctrl+S：排着的马上交，手上的转到后台
+                ('\x13', _) if self.working.is_some() && !self.queued.is_empty() => {
+                    self.working = None;
+                    let next = std::mem::take(&mut self.queued);
+                    for said in &next[..next.len() - 1] {
+                        let (content, ids) = self.content(said);
+                        self.record(json!({"type": "user", "imagePasteIds": ids,
+                            "message": {"role": "user", "content": content}}));
+                    }
+                    self.start(next.last().cloned().unwrap_or_default());
+                }
                 (other, _) if !other.is_control() => match self.draft.last_mut() {
                     Some(last) => last.push(other),
                     None => self.draft.push(other.to_string()),
@@ -1174,6 +1185,11 @@ impl Fake {
         } else {
             if let Some((_, since, _)) = &self.working {
                 let secs = since.elapsed().as_secs();
+                if let Some(last) = self.queued.last() {
+                    lines.push(format!("❯ {last}"));
+                    lines.push("  ⎿  Queued · ctrl+x ctrl+s to send now".into());
+                    lines.push(String::new());
+                }
                 lines.push(format!("✻ Working… ({secs}s · ↓ 10 tokens)"));
                 lines.push(String::new());
             }

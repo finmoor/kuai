@@ -270,7 +270,7 @@ impl TermOverview {
             .flatten();
         match icon {
             Some(icon) => {
-                let color = presets::color(None, cx);
+                let color = presets::color(&icon, None, cx);
                 slot.child(presets::icon(&icon).size(px(13.)).text_color(color))
             }
             None => slot.child(

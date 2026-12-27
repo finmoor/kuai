@@ -15,6 +15,7 @@ import {
   togglePinRepo,
   toggleShut,
 } from "./sessionMenu";
+import { tint } from "./marks";
 import { pair } from "./sessionSplit";
 import { archives, awayCount, clearAway, go, groups, hostName, link, narrow, reconnect, revealGroup, route, see, type Route, type SessionGroup, type SessionRow, type SideLook } from "./state";
 import { focusTerm, keepSide } from "./Term";
@@ -35,7 +36,7 @@ export function AgentIcon(props: { look: SideLook }) {
     );
   }
   return (
-    <span class={`agi ${look.tone} ${look.color.startsWith("hue") ? `p${look.color}` : ""}`}>
+    <span class={`agi ${look.tone}`} style={{ color: tint(look.color) }}>
       <Logo name={look.icon} />
     </span>
   );

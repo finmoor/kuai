@@ -254,7 +254,7 @@ impl ProgramsPage {
         let muted = look.muted;
         let label = state.program.spec().name;
         let icon = state.program.spec().logo.unwrap_or_default();
-        let color = presets::color(None, cx);
+        let color = presets::color(icon, None, cx);
         let version = match (state.version.is_empty(), state.outdated()) {
             (true, _) => tr("未安装").to_string(),
             (false, true) => format!("{} → {}", state.version, state.latest),

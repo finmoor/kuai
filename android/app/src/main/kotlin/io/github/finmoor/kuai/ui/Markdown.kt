@@ -21,15 +21,20 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -68,6 +73,9 @@ private val parsed = object : LinkedHashMap<String, List<MdBlock>>(64, 0.75f, tr
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MdBlock>>?) = size > 400
 }
 
+/** 正文的行高是字号的几倍 */
+private const val LEADING = 1.5f
+
 fun mdBlocks(md: String): List<MdBlock> = synchronized(parsed) { parsed.getOrPut(md) { parseMarkdown(md) } }
 
 /** 对话里给的 Markdown 原文（回答、计划、步骤里的说明）。 */
@@ -103,7 +111,7 @@ fun SelectableBlock(block: MdBlock, modifier: Modifier = Modifier, size: TextUni
 fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 16.5.sp) {
     val p = kuai
     when (block.kind) {
-        MdKind.PARAGRAPH -> SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.7f)
+        MdKind.PARAGRAPH -> SpanText(block.spans, color = color, fontSize = size, lineHeight = size * LEADING)
         MdKind.HEADING -> {
             val scale = when (block.level.toInt()) {
                 1 -> 1.3f
@@ -124,10 +132,10 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 16.5.sp
                 block.marker,
                 color = p.mute,
                 fontSize = size,
-                lineHeight = size * 1.7f,
+                lineHeight = size * LEADING,
                 modifier = Modifier.widthIn(min = 18.dp).padding(end = 6.dp),
             )
-            SpanText(block.spans, color = color, fontSize = size, lineHeight = size * 1.7f)
+            SpanText(block.spans, color = color, fontSize = size, lineHeight = size * LEADING)
         }
         // 左边的竖线画在文字底下，不用固有高度量两遍
         MdKind.QUOTE -> {
@@ -136,7 +144,7 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 16.5.sp
                 block.spans,
                 color = p.mute,
                 fontSize = size,
-                lineHeight = size * 1.7f,
+                lineHeight = size * LEADING,
                 modifier = Modifier
                     .drawBehind {
                         drawRoundRect(line, size = Size(3.dp.toPx(), this.size.height), cornerRadius = CornerRadius(2.dp.toPx()))
@@ -275,6 +283,40 @@ fun CodeBox(code: String, modifier: Modifier = Modifier) {
 /** 长按链接时做什么（会话里弹菜单）；没有的照选字。 */
 internal val LocalLinkHold = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
+/** 一段字里的行内代码垫的底：浅底、细边、圆角，照排好的字画，不占位置。 */
+private class CodeFaces(list: List<MdSpan>) {
+    /** 哪几段是代码：从第几个字到第几个字 */
+    val spans: List<IntRange> = buildList {
+        var at = 0
+        for (span in list) {
+            val end = at + span.text.length
+            val last = lastOrNull()
+            if (span.code && at < end) if (last != null && last.last == at - 1) set(lastIndex, last.first until end) else add(at until end)
+            at = end
+        }
+    }
+    var layout by mutableStateOf<TextLayoutResult?>(null)
+}
+
+private fun Modifier.codeFaces(faces: CodeFaces, ink: Color): Modifier = drawBehind {
+    val layout = faces.layout ?: return@drawBehind
+    val font = layout.layoutInput.style.fontSize.toPx()
+    val (side, round) = 3.dp.toPx() to CornerRadius(6.dp.toPx())
+    for (span in faces.spans) {
+        if (span.last >= layout.layoutInput.text.length) continue
+        for (line in layout.getLineForOffset(span.first)..layout.getLineForOffset(span.last)) {
+            val from = maxOf(span.first, layout.getLineStart(line))
+            val to = minOf(span.last, layout.getLineEnd(line, visibleEnd = true) - 1)
+            if (from > to) continue
+            val base = layout.getLineBaseline(line)
+            val left = (layout.getBoundingBox(from).left - side).coerceAtLeast(-side)
+            val face = Rect(left, base - font * 0.98f, layout.getBoundingBox(to).right + side, base + font * 0.34f)
+            drawRoundRect(ink.copy(alpha = 0.065f), face.topLeft, face.size, round)
+            drawRoundRect(ink.copy(alpha = 0.085f), face.topLeft, face.size, round, Stroke(1.dp.toPx()))
+        }
+    }
+}
+
 /** 一段 Markdown 的字，里面的链接能点、能长按。`piece`：是这一块里的第几段（[piecesOf]）。 */
 @Composable
 private fun SpanText(
@@ -292,6 +334,7 @@ private fun SpanText(
     val text = remember(list, p) { annotated(list, p) }
     val shown = marked(text, piece)
     val taps = remember(text) { if (text.hasLinkAnnotations(0, text.length)) LinkTaps(text) else null }
+    val faces = remember(list) { CodeFaces(list).takeIf { it.spans.isNotEmpty() } }
     val body = @Composable { at: Modifier ->
         Text(
             shown.text,
@@ -303,9 +346,10 @@ private fun SpanText(
             style = style,
             onTextLayout = {
                 taps?.layout = it
+                faces?.layout = it
                 shown.onLayout(it)
             },
-            modifier = at.then(shown.modifier),
+            modifier = at.then(shown.modifier).then(if (faces == null) Modifier else Modifier.codeFaces(faces, p.fg)),
         )
     }
     if (taps == null) return body(modifier)

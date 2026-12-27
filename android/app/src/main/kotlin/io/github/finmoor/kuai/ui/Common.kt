@@ -9,6 +9,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,6 +23,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import io.github.finmoor.kuai.R
 import io.github.finmoor.kuai.core.CoreException
+import io.github.finmoor.kuai.core.toolColor
 import io.github.finmoor.kuai.front.Tool
 
 /** 线条图标（Lucide，见 tools/make-android-icons.py）。 */
@@ -36,6 +38,24 @@ fun toolIcon(tool: Tool): Int = when (tool) {
     Tool.Agent -> R.drawable.ic_sparkles
     Tool.Command -> R.drawable.ic_play
     Tool.Shell -> R.drawable.ic_terminal
+}
+
+/** 程序图标的颜色：各家用自己的（程序表里的），标志是黑白的用文字的颜色，别的是次要文字的灰。 */
+@Composable
+internal fun toolTint(tool: Tool): Color {
+    val own = remember(tool) { toolColor(tool) }
+    return when {
+        own != null -> Color(0xFF000000 or own.toLong())
+        tool is Tool.Program && tool.id in logos -> kuai.fg
+        else -> kuai.mute
+    }
+}
+
+/** 程序的图标。`faint`：现在选不了的，淡一些。 */
+@Composable
+internal fun ToolIco(tool: Tool, size: Dp, faint: Boolean = false) {
+    val tint = toolTint(tool)
+    Ico(toolIcon(tool), if (faint) tint.copy(alpha = 0.45f) else tint, size)
 }
 
 /** 程序表里有标志的程序（按 id）；别的画 AI 程序。 */

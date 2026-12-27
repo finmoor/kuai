@@ -15,6 +15,12 @@ export function Mark(props: { size: number }) {
   );
 }
 
+/** 图标的颜色（核心的 `icon_color`）：`#rrggbb` 是各家自己的，`hue<n>` 是给预设挑的，`fg` 是黑白的标志；空的是次要文字的灰。 */
+export const tint = (color: string): string => (color.startsWith("#") ? color : color ? `var(--${color})` : "var(--mute)");
+
+/** 内圈的颜色：外圈的淡一档。 */
+export const inner = (color: string): string => `color-mix(in srgb, ${color} 55%, transparent)`;
+
 /** 已用多少的颜色：75% 起琥珀，用完红；不到的是空的。 */
 export function usedTone(used: number): "" | "wait" | "bad" {
   return used >= 100 ? "bad" : used >= 75 ? "wait" : "";
@@ -46,7 +52,10 @@ export function Rings(props: { arcs: ([used: number, color: string] | null)[]; c
   );
 }
 
+/** 占用的是什么：各有各的颜色（同电脑版 `marks::Part`）。 */
+export type Part = "cpu" | "mem" | "disk" | "gpu";
+
 /** 一根竖条：用了百分之几，读不到的是空的；`high` 是快满了。 */
-export function Bar(props: { percent: number | null; high?: boolean }) {
-  return <i class={`lvb ${props.high ? "hot" : ""}`} style={{ "--v": `${props.percent === null ? 0 : Math.max(props.percent, 8)}%` }} />;
+export function Bar(props: { part: Part; percent: number | null; high?: boolean }) {
+  return <i class={`lvb p-${props.part} ${props.high ? "hot" : ""}`} style={{ "--v": `${props.percent === null ? 0 : Math.max(props.percent, 8)}%` }} />;
 }

@@ -218,6 +218,12 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             client.call(m::CHAT_CANCEL, json!({ "id": info.term }))?;
             Ok(())
         }
+        SessionCmd::Push(target) => {
+            let mut client = Client::connect(true)?;
+            let info = find(&mut client, &target)?;
+            client.call(m::CHAT_PUSH, json!({ "id": info.term }))?;
+            Ok(())
+        }
         SessionCmd::Restart(target) => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;

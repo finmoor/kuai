@@ -2,7 +2,7 @@
 // 对话、结束后存下的画面，别的步骤是输出。没设步骤的没有左边一栏。
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { ChatPane, SleptTalk, type Found } from "./Chat";
+import { ChatPane, SleptTalk, ToTerminal, type Found } from "./Chat";
 import { human_size } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
@@ -14,7 +14,8 @@ import { MoreButton, Strip } from "./lay";
 import { StateMark } from "./Tasks";
 import { call, connection, core, generation, go, hostName, narrow, sessionInfo, tick, type AnswerView, type RunStep, type RunView, type TaskView } from "./state";
 import { StillTerm, TermView } from "./Term";
-import { dropPick, rawPicked, showsTalk, toggleTalk } from "./termPrefs";
+import { useRaising } from "./raise";
+import { showsTalk, showTalk, showTerminal, toggleTalk, useShown } from "./termPrefs";
 import { attempt, confirm, fail, Popup, reason, useWidth } from "./ui";
 
 /** 窄于这么多，左边一栏改成顶上一行 */
@@ -25,8 +26,15 @@ const SIGNS: Partial<Record<RunStep["state"], string>> = { ok: "check", fail: "x
 
 const web = (url: string) => void window.open(url, "_blank", "noopener");
 
-/** 结束了的运行看画面还是对话，记在哪（`run:` 同 RUN_TERM），同归档的。 */
-const picks = (run: RunView) => ({ id: `run:${run.id}`, chat_first: false });
+/** 结束了、接着聊的对话还在的，是那个对话。 */
+const chatOf = (run: RunView): string | null => (run.ended ? run.chat : null);
+
+/** 这次运行看终端（画面）还是对话，记在哪：`run:` 同 RUN_TERM，同归档的；开着时切过的，结束了照旧。接着聊的是
+ *  另一个会话，先看对话。 */
+const picks = (run: RunView) => {
+  const chat = chatOf(run);
+  return { id: chat ?? `run:${run.id}`, chat_first: chat != null };
+};
 
 /** 停下运行前后的步骤、等着的重试。 */
 export const stopRun = (run: RunView) => void attempt(() => call("task.cancel", { run: run.id }));
@@ -37,8 +45,10 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
   void tick.value;
   const live = connection() != null;
   // 结束了、接着聊的对话还在：和开着的终端一样，下面是它，顶上有转为普通会话、结束
-  const chat = run.ended ? run.chat : null;
+  const chat = chatOf(run);
   const open = chat != null || run.term != null;
+  // 对话和终端（画面）两样都有的能切换
+  const switches = open ? run.live_talk || run.live_saved : run.talk_saved;
   const repo = task.in_task_dir ? "" : task.short_place;
   // 没什么可看的回到记录（同电脑版）
   const seen = open || run.screen || run.answer;
@@ -46,8 +56,11 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
   useEffect(() => {
     if (nothing) go(back, true);
   }, [nothing]);
-  // 这一页没有切回对话的按钮：重新打开这次运行就回到对话
-  useEffect(() => () => void (chat && dropPick(chat)), [chat]);
+  // 从「搜索对话」来的：接着聊的对话切成过终端也换回来
+  const finding = !!props.found;
+  useEffect(() => {
+    if (finding && chat) showTalk(chat);
+  }, [finding, chat]);
 
   // 看着第几步。没挑过的跟着走，已经在看运行内容的不跳开；一打开什么都还没开始的不算
   const at = run.steps.findIndex((one) => one.part === "run");
@@ -125,7 +138,7 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
         <StateMark run={run} />
         {run.runner && <RunnerTag runner={run.runner} />}
         {run.answers.length > 0 && <Answers list={run.answers} />}
-        {!open && !side && run.talk_saved && (
+        {!side && switches && (
           <button class="ib" title={showsTalk(picks(run)) ? t("切换到终端") : t("切换到对话")} onClick={() => toggleTalk(picks(run))}>
             <Icon name={showsTalk(picks(run)) ? "term" : "chat"} />
           </button>
@@ -350,35 +363,52 @@ function Output(props: { run: string; step: RunStep }) {
 /** 运行内容：开着的是它的终端（或接着聊的对话），结束了的是存下的画面，还没轮到、没开起来的写一句。 */
 function Main(props: { run: RunView; chat: string | null; live: boolean; found?: Found; onFound: () => void }) {
   const { run, chat, live } = props;
-  const frame = (body: ComponentChildren) => <div class="tkr-view">{body}</div>;
-  const term = (id: string, talk?: boolean) => (
-    <TermView key={id} id={id} watch asleep={!!sessionInfo(id)?.slept} head={() => null}>
-      {talk != null && <SleptTalk id={id} chat={talk} found={props.found} onFound={props.onFound} />}
-    </TermView>
-  );
-  // 不能开成对话的、休眠了的、对话页里点了「切换到终端」的：看它的终端
-  const raw = !!chat && rawPicked(chat);
-  if (chat && (run.chat_term || raw)) return frame(term(chat, !raw));
-  if (chat) {
+  const id = chat ?? run.term;
+  if (id) return <Live key={id} run={run} id={id} lost={!chat && (!live || run.state === "unknown")} found={props.found} onFound={props.onFound} />;
+  if (run.screen || run.answer) {
     return (
-      <ChatPane
-        key={chat}
-        source={{ kind: "live", id: chat, cwd: sessionInfo(chat)?.cwd ?? "", root: core()?.session_root(chat), inside: run.runner?.name }}
-      />
+      <div class="tkr-view">
+        <RunScreen key={run.id} run={run} found={props.found} onFound={props.onFound} />
+      </div>
     );
   }
-  if (run.term) {
-    if (!live || run.state === "unknown") {
-      return <Center icon="unplug">{tf("{host} 未连接，终端状态未知。", { host: hostName() })}</Center>;
-    }
-    return frame(term(run.term));
-  }
-  if (run.screen || run.answer) return frame(<RunScreen key={run.id} run={run} found={props.found} onFound={props.onFound} />);
   const mine = run.steps.find((one) => one.part === "run");
   return (
     <Center bad={mine?.state === "fail"}>
       {mine?.state === "wait" ? t("运行前的步骤完成后开始。") : mine?.text || (run.ended ? t("未保存画面。") : mine?.label || run.label)}
     </Center>
+  );
+}
+
+/** 还开着的会话 `id`：接着聊的对话，或者这次运行自己的终端。连着对话的照选的看对话、看终端（同会话页的
+ *  `SessionPane`），别的是终端。`lost`：主机没连着，不知道终端怎么样了。 */
+function Live(props: { run: RunView; id: string; lost: boolean; found?: Found; onFound: () => void }) {
+  const { run, id, found, onFound } = props;
+  const info = sessionInfo(id);
+  const asleep = !!info?.slept;
+  const raising = useRaising(id, info && asleep);
+  const pick = picks(run);
+  const chat = (run.live_talk || raising) && showsTalk(pick);
+  useShown(pick.id, chat, asleep);
+  if (chat) {
+    return (
+      <ToTerminal.Provider value={() => showTerminal(pick.id)}>
+        <ChatPane
+          source={{ kind: "live", id, cwd: info?.cwd ?? "", root: core()?.session_root(id), inside: run.runner?.name }}
+          raising={!run.live_talk}
+          found={found}
+          onFound={onFound}
+        />
+      </ToTerminal.Provider>
+    );
+  }
+  if (props.lost) return <Center icon="unplug">{tf("{host} 未连接，终端状态未知。", { host: hostName() })}</Center>;
+  return (
+    <div class="tkr-view">
+      <TermView id={id} watch asleep={asleep} head={() => null}>
+        <SleptTalk id={id} chat={showsTalk(pick)} found={found} onFound={onFound} />
+      </TermView>
+    </div>
   );
 }
 

@@ -112,8 +112,8 @@ fn unix_now() -> u64 {
 
 use q::window_label;
 
-/// 圈中间的程序图标：用它的那个预设的图标，找不到用程序自己的。
-fn mark(host: &str, key: &Key, size: f32, cx: &App) -> Icon {
+/// 一个订阅的图标、颜色：用它的那个预设的，找不到用程序自己的。圈也是这个颜色。
+fn mark(host: &str, key: &Key, cx: &App) -> (String, Hsla) {
     let preset = presets::all(host, cx)
         .into_iter()
         .find(|preset| preset.name == key.1 && !preset.icon.is_empty());
@@ -121,11 +121,8 @@ fn mark(host: &str, key: &Key, size: f32, cx: &App) -> Icon {
         Some(preset) => (preset.icon, preset.hue),
         None => (key.0.spec().logo.unwrap_or("bot").to_string(), None),
     };
-    let color = match hue {
-        Some(_) => presets::color(hue, cx),
-        None => cx.theme().foreground,
-    };
-    presets::icon(&icon).size(px(size)).text_color(color)
+    let color = presets::color(&icon, hue, cx);
+    (icon, color)
 }
 
 /// 一个订阅画成什么样。
@@ -140,12 +137,14 @@ struct Look<'a> {
 impl Look<'_> {
     /// 双圈，中间是程序图标。
     fn rings(&self, host: &str, size: f32, glyph: f32, cx: &App) -> Div {
-        let empty = Some((0, cx.theme().foreground));
+        let (icon, color) = mark(host, &self.key, cx);
+        let empty = Some((0, color));
         let arcs = match self.account {
-            Some(account) => marks::quota_arcs(account, cx),
+            Some(account) => marks::quota_arcs(account, color, cx),
             None => [empty, empty],
         };
-        marks::rings(size, 3.6, &arcs, cx).child(mark(host, &self.key, glyph, cx))
+        let icon = presets::icon(&icon).size(px(glyph)).text_color(color);
+        marks::rings(size, 3.6, &arcs, cx).child(icon)
     }
 
     /// 一句话：名字、各档用了多少、没读到的原因。
@@ -409,7 +408,14 @@ impl QuotaPanel {
     }
 
     /// 弹层里的一档：前面的小圈说明它是哪一圈，再是名字、用了多少、什么时候重置。
-    fn render_window(id: (usize, usize), window: &q::Window, now: u64, cx: &App) -> AnyElement {
+    /// `color` 是这一家的颜色。
+    fn render_window(
+        id: (usize, usize),
+        window: &q::Window,
+        color: Hsla,
+        now: u64,
+        cx: &App,
+    ) -> AnyElement {
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let ring = |size: f32, color: Hsla| {
@@ -420,8 +426,8 @@ impl QuotaPanel {
                 .border_color(color)
         };
         let which = match (window.scope.is_empty(), window.minutes) {
-            (true, ..1440) => Some(ring(11., fg)),
-            (true, 10_080) => Some(ring(7., muted)),
+            (true, ..1440) => Some(ring(11., color)),
+            (true, 10_080) => Some(ring(7., marks::inner(color))),
             _ => None,
         };
         let passed = (window.elapsed(now)).map(|part| (part * 100.).round() as u32);
@@ -505,6 +511,7 @@ impl QuotaPanel {
             .collect();
         let plan = look.account.map_or("", |account| account.plan.as_str());
         let windows = look.account.map_or(&[][..], |account| &account.windows);
+        let color = mark(&self.host, &look.key, cx).1;
         h_flex()
             .id(("quota-account", index))
             .test_support()
@@ -532,10 +539,9 @@ impl QuotaPanel {
                                     .child(plan.to_string()),
                             ),
                     )
-                    .children(
-                        (windows.iter().enumerate())
-                            .map(|(at, window)| Self::render_window((index, at), window, now, cx)),
-                    )
+                    .children((windows.iter().enumerate()).map(|(at, window)| {
+                        Self::render_window((index, at), window, color, now, cx)
+                    }))
                     .children(more)
                     .children(look.failed.as_ref().map(|reason| {
                         h_flex()

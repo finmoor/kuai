@@ -445,6 +445,8 @@ pub struct ChatView {
     notice: Option<SharedString>,
     /// 上面那句是操作没做成、换个提供方可能就行：多一个「更换提供方」
     notice_swap: bool,
+    /// 点了「立即发送」，还没回来
+    pushing: bool,
     /// 模型弹层里的搜索框（模型多时才有）
     model_query: Entity<InputState>,
     /// 刚点了复制的那一轮（复制按钮的 key），和到时把它换回去的
@@ -724,6 +726,7 @@ impl ChatView {
             picks: HashMap::new(),
             notice,
             notice_swap,
+            pushing: false,
             model_query,
             copied: None,
             copy_task: None,
@@ -1032,19 +1035,12 @@ impl ChatView {
                             out.push_shots(items, &key, &[base + at]);
                         }
                         model::Live::Run(run) => {
-                            let run: Vec<usize> = run.into_iter().map(|at| base + at).collect();
-                            let r = out.runs.len();
                             if Some(index) == last {
-                                out.active_run = Some(r);
+                                out.active_run = Some(out.runs.len());
                             }
-                            out.rows.push(ListRow::Run(r));
-                            let key = self.run_key(&out.steps, &run);
-                            if self.is_open(&key, false) {
-                                out.rows
-                                    .extend(run.iter().map(|&at| ListRow::Step(at, Role::Inner)));
-                            }
-                            out.push_shots(items, &key, &run);
-                            out.runs.push(run);
+                            self.push_run(&mut out, run.into_iter().map(|at| base + at));
+                            let run = out.runs.last().cloned().unwrap_or_default();
+                            out.push_shots(items, &self.run_key(&out.steps, &run), &run);
                         }
                     }
                 }
@@ -1060,9 +1056,16 @@ impl ChatView {
                 }
                 let key = self.turn_key(&turn, "fold");
                 if has_steps && self.is_open(&key, false) {
-                    out.rows.extend(
-                        (base..base + turn.steps.len()).map(|at| ListRow::Step(at, Role::Inner)),
-                    );
+                    for line in model::unfolded(items, &turn.steps) {
+                        match line {
+                            model::Live::One(at) => {
+                                out.rows.push(ListRow::Step(base + at, Role::Inner));
+                            }
+                            model::Live::Run(run) => {
+                                self.push_run(&mut out, run.into_iter().map(|at| base + at));
+                            }
+                        }
+                    }
                 }
                 let steps: Vec<usize> = (base..base + turn.steps.len()).collect();
                 out.push_shots(items, &key, &steps);
@@ -1101,6 +1104,16 @@ impl ChatView {
             out.rows.push(ListRow::Banner(Banner::Empty));
         }
         out
+    }
+
+    /// 连着的几次工具调用（`run`：[`Layout::steps`] 里的位置）合成的一行，点开了的后面跟着各步。
+    fn push_run(&self, out: &mut Layout, run: impl Iterator<Item = usize>) {
+        let run: Vec<usize> = run.collect();
+        out.rows.push(ListRow::Run(out.runs.len()));
+        if self.is_open(&self.run_key(&out.steps, &run), false) {
+            (out.rows).extend(run.iter().map(|&at| ListRow::Step(at, Role::Inner)));
+        }
+        out.runs.push(run);
     }
 
     /// 现算的行（折叠行、复制、改动）的 key：它那一轮第一条的编号加上后缀。点开、收起也按它记。
@@ -1487,6 +1500,28 @@ impl ChatView {
             }
         })
         .detach();
+    }
+
+    /// 排着队的话马上交给程序。
+    fn push_queued(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.pushing, true) {
+            return;
+        }
+        log::info!("对话页：立即发送");
+        let call = self.conn.agent_push(&self.id.term);
+        cx.spawn(async move |this, cx| {
+            let done = call.await;
+            this.update(cx, |this, cx| {
+                this.pushing = false;
+                if let Err(err) = done {
+                    this.failed(tf!("发送失败：{err}", err = format!("{err:#}")), &err);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// 换模型、思考深度、模式、速度档（空着的不换）。

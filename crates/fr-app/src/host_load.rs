@@ -15,7 +15,8 @@ use fr_front::system::{self as front, InfoView};
 use fr_ssh::load::{self, Bar, By, OnScreen};
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
-use fr_ui::{marks, ui};
+use fr_ui::marks::{self, Part};
+use fr_ui::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
@@ -126,7 +127,7 @@ impl HostLoad {
 /// 一句话：「CPU 23%　内存 60%　磁盘 57%」。
 pub fn said(info: Option<&InfoView>) -> String {
     let parts = marks::loads(info);
-    let parts = parts.map(|(name, percent, _)| format!("{name} {}", load::percent(percent)));
+    let parts = parts.map(|one| format!("{} {}", one.name, load::percent(one.percent)));
     parts.join("　")
 }
 
@@ -141,16 +142,16 @@ impl Render for HostLoad {
         let theme = cx.theme();
         let (muted, warning) = (theme.muted_foreground, theme.warning);
         let parts = marks::loads(Some(&info));
-        let parts = parts.map(|(_, percent, high)| {
+        let parts = parts.map(|one| {
             h_flex()
                 .flex_none()
                 .gap(px(6.))
-                .child(marks::level(percent, high, 14., cx))
+                .child(marks::level(&one, 14., cx))
                 .when(!bare, |part| {
                     part.child(
                         div()
-                            .text_color(if high { warning } else { muted })
-                            .child(load::percent(percent)),
+                            .text_color(if one.high { warning } else { muted })
+                            .child(load::percent(one.percent)),
                     )
                 })
         });
@@ -264,19 +265,20 @@ impl Render for HostNow {
             .ok();
         });
         let mut bars = vec![
-            Bar::new("CPU", info.as_ref().and_then(|info| info.cpu)).value(
+            Bar::new(Part::Cpu, "CPU", info.as_ref().and_then(|info| info.cpu)).value(
                 info.as_ref()
                     .map_or(String::new(), |info| info.cores.clone()),
             ),
-            Bar::meter(tr("内存"), info.as_ref().map(|info| &info.mem)),
+            Bar::meter(Part::Mem, tr("内存"), info.as_ref().map(|info| &info.mem)),
             Bar::meter(
+                Part::Disk,
                 tr("磁盘"),
                 info.as_ref().and_then(|info| info.disk.as_ref()),
             )
             .tip(info.as_ref().map_or(String::new(), disks)),
         ];
         bars.extend((info.iter().flat_map(|info| &info.gpus)).map(|gpu| {
-            Bar::new(tr("显卡"), gpu.percent)
+            Bar::new(Part::Gpu, tr("显卡"), gpu.percent)
                 .value(gpu.mem.pair.clone())
                 .tip(gpu.name.clone())
         }));

@@ -417,6 +417,8 @@ pub mod method {
     pub const CHAT_ANSWER: &str = "chat.answer";
     pub const CHAT_SET: &str = "chat.set";
     pub const CHAT_CANCEL: &str = "chat.cancel";
+    /// 排着队的话马上交给程序，不等手上的干完（能不能看 [`crate::agent::Info::push`]）
+    pub const CHAT_PUSH: &str = "chat.push";
     /// 从「新建对话」开的没起来（[`crate::agent::Status::Failed`]）：再来一次；第一句话没交成
     /// （[`crate::agent::Status::Unsent`]）：再交一次
     pub const CHAT_RESTART: &str = "chat.restart";

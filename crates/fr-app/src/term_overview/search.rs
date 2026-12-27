@@ -917,7 +917,7 @@ impl TermOverview {
 
     /// 程序的图标。
     fn program_mark(icon: &str, size: f32, cx: &App) -> Icon {
-        let color = presets::color(None, cx);
+        let color = presets::color(icon, None, cx);
         presets::icon(icon)
             .size(px(size))
             .flex_none()

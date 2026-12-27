@@ -91,6 +91,42 @@ fn 电脑上加的预设_服务器上直接能用() {
     settled(&server);
 }
 
+/// 菜单里列着的自己加的预设。
+fn offered(shared: &Shared) -> Vec<String> {
+    (preset::resolved("", &shared.workspaces.get()).into_iter())
+        .filter(|preset| preset.id.starts_with(preset::CUSTOM) && preset.shown)
+        .map(|preset| preset.name)
+        .collect()
+}
+
+#[test]
+fn 别的主机加的预设不进这台的菜单_打开显示以后一直在() {
+    let dir = TempDir::new();
+    let (pc, server) = pair(&dir);
+    edit(&pc, |list| {
+        list.push(preset("custom-1", "甲", "claude --a"))
+    });
+    edit(&server, |list| {
+        list.push(preset("custom-2", "乙", "claude --b"))
+    });
+    sync(&pc, &server);
+    assert_eq!(presets(&pc).len(), 2);
+    assert_eq!(presets(&pc), presets(&server));
+    assert_eq!(
+        (offered(&pc), offered(&server)),
+        (vec!["甲".into()], vec!["乙".into()])
+    );
+    // 打开「显示」只归这台；那边再改也不关上
+    edit(&pc, |list| {
+        list.iter_mut().for_each(|preset| preset.shown = true)
+    });
+    command(&server, "custom-2", "claude --c");
+    sync(&pc, &server);
+    assert_eq!(presets(&pc)["乙"], "claude --c");
+    assert_eq!((offered(&pc).len(), offered(&server).len()), (2, 1));
+    settled(&pc);
+}
+
 /// 直接连过的，谁连谁都一样：那边改的这边直接用上。
 #[test]
 fn 服务器上自己改的_电脑上直接用上() {

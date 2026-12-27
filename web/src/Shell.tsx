@@ -31,6 +31,7 @@ import { gitUrl, nameOf, pathOf } from "./gitState";
 import { activeOf, filesUrl } from "./filesState";
 import { SettingsPage, SettingsSide } from "./Settings";
 import { ManagePage, ManageSide, manageListing } from "./Manage";
+import { tint } from "./marks";
 import { Quota } from "./Quota";
 import { SourceSettings } from "./RemoteSource";
 import { groupsHere, groupsHome, loadGroupsHome, type ServerGroup, type ServerItem } from "./ServerList";
@@ -684,10 +685,10 @@ export function toolIcon(tool: Tool): { name: string; class: string } {
   return { name: "prompt", class: "" };
 }
 
-/** 程序的图标：没有标志的画终端。只有自己给预设挑的颜色才上色。 */
+/** 程序的图标：没有标志的画终端。 */
 export function ProgramIcon(props: { icon: string; color: string }) {
   return (
-    <span class={`agi ${props.color.startsWith("hue") ? `p${props.color}` : ""}`}>
+    <span class="agi" style={{ color: tint(props.color) }}>
       <Logo name={props.icon || "terminal"} />
     </span>
   );

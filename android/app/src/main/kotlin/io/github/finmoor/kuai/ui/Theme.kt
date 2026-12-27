@@ -64,6 +64,11 @@ data class Palette(
     val e2: Color,
     val e3: Color,
     val sh: Color,
+    /** 主机占用：各项各有各的颜色（同电脑版 `marks::Part`） */
+    val cpu: Color,
+    val mem: Color,
+    val disk: Color,
+    val gpu: Color,
 )
 
 val DarkPalette = Palette(
@@ -101,6 +106,10 @@ val DarkPalette = Palette(
     e2 = Color.White.copy(alpha = 0.06f),
     e3 = Color.White.copy(alpha = 0.18f),
     sh = Color.Black.copy(alpha = 0.34f),
+    cpu = Color(0xFF6BA3F3),
+    mem = Color(0xFFC3A3D6),
+    disk = Color(0xFF8ABCC0),
+    gpu = Color(0xFF8FC18A),
 )
 
 val LightPalette = Palette(
@@ -138,6 +147,10 @@ val LightPalette = Palette(
     e2 = Color(30, 28, 24).copy(alpha = 0.10f),
     e3 = Color(30, 28, 24).copy(alpha = 0.14f),
     sh = Color(40, 34, 22).copy(alpha = 0.12f),
+    cpu = Color(0xFF245BBD),
+    mem = Color(0xFF7A4E96),
+    disk = Color(0xFF2F6F76),
+    gpu = Color(0xFF286A35),
 )
 
 /** 搜到的字垫的底，现在停着的那一处和它的字 */

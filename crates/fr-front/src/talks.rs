@@ -418,7 +418,7 @@ impl TalkFinder {
                 TalkProgram {
                     id: program.id.to_string(),
                     name: program.name.to_string(),
-                    icon_color: icon_color(&icon),
+                    icon_color: icon_color(&icon, None),
                     icon,
                     on: program.id == self.program,
                     blocked: match can(program) {
@@ -485,7 +485,7 @@ impl TalkFinder {
         let runner = runner.or(ran.and_then(|(_, run)| run.runner.as_ref()));
         TalkCard {
             key: key_of(talk),
-            icon_color: icon_color(&icon),
+            icon_color: icon_color(&icon, None),
             icon,
             program: named(&talk.program),
             title,

@@ -450,7 +450,7 @@ pub fn agent_icon(agent: Program, size: f32, cx: &App) -> Icon {
     let name = agent.spec().logo.unwrap_or("bot");
     presets::icon(name)
         .size(px(size))
-        .text_color(presets::color(None, cx))
+        .text_color(presets::color(name, None, cx))
 }
 
 /// 开对话会话时程序的图标：程序表里没有图标的（通用的 ACP 程序），画开它的预设的图标（`icon`、`hue`，
@@ -459,7 +459,7 @@ pub fn chat_icon(agent: Program, icon: &str, hue: Option<usize>, size: f32, cx: 
     match (agent.logo, icon.is_empty()) {
         (None, false) => presets::icon(icon)
             .size(px(size))
-            .text_color(presets::color(hue, cx)),
+            .text_color(presets::color(icon, hue, cx)),
         _ => agent_icon(agent, size, cx),
     }
 }

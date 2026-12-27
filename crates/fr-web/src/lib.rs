@@ -611,7 +611,7 @@ pub fn file_icon(path: &str) -> String {
 /// 图标用它自己的颜色画时的颜色（见 [`fr_front::board::icon_color`]）：`#rrggbb`，空的用文字的颜色，`mute` 是灰。
 #[wasm_bindgen]
 pub fn icon_color(icon: &str) -> String {
-    fr_front::board::icon_color(icon)
+    fr_front::board::icon_color(icon, None)
 }
 
 /// 标签放得下哪些（见 [`fr_core::repo_tabs::fit_tabs`]）：`active` 小于 0 是没有当前的。

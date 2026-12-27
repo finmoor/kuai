@@ -9,7 +9,7 @@
 .u { max-width: 82%; padding: 9px 15px; border-radius: 18px 18px 5px 18px; background: var(--f1); font-size: calc(14.5px * var(--k)); line-height: 1.52; white-space: pre-wrap; overflow-wrap: anywhere; }
 .u.qd { opacity: .65; }
 .urow.pend { opacity: .55; }
-.qtag { margin-top: -4px; font-size: var(--s); color: var(--mute); }
+.qtag { display: flex; gap: 10px; margin-top: -4px; font-size: var(--s); color: var(--mute); }
 .undel { font-size: var(--s); color: var(--bad); }
 .pics { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .pic { flex: none; display: block; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #fff; cursor: pointer; padding: 0; }
@@ -49,14 +49,15 @@
 .fold:not(:disabled):hover { background: var(--hov); }
 .fold:not(.bad, :disabled):hover { color: var(--fg); }
 :is(.fold, .ln, .chf) > .cv { width: 13px; height: 13px; color: var(--mute); }
-/* 一步：能点的整行悬停铺底，箭头跟在字后面；等着的整行警告色 */
+/* 一步：整行次要的颜色，能点的悬停铺底、字变亮，箭头跟在字后面；等着的整行警告色 */
 .ln { display: flex; align-items: center; gap: 10px; width: calc(100% + 16px); min-width: 0; min-height: 27px; margin: 0 -8px; padding: 0 8px; border-radius: 7px; font-size: calc(13px * var(--k)); line-height: 20px; color: var(--mute); text-align: left; }
 button.ln:hover { background: var(--hov); }
+button.ln:not(.wt):hover { color: var(--fg); }
 .ln .vb { flex: none; min-width: 26px; white-space: nowrap; }
-.ln .tg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+.ln .tg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ln .tg.mono { font-family: var(--mono); font-size: calc(12.5px * var(--k)); }
 .ln .tg.path { direction: rtl; text-align: left; }
-.ln.wt, .ln.wt .tg { color: var(--wait); }
+.ln.wt { color: var(--wait); }
 .ln .nt { flex: none; font-size: var(--s); white-space: nowrap; }
 .pmn { flex: none; display: inline-flex; gap: 6px; font: var(--s) var(--mono); }
 .chip { flex: none; padding: 0 6px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--bad) 50%, transparent); font-size: calc(11.5px * var(--k)); line-height: 17px; color: var(--bad); white-space: nowrap; }
@@ -66,7 +67,7 @@ button.ln:hover { background: var(--hov); }
 .sheet pre.cmd { padding: 8px 12px; }
 .sheet pre.out { padding: 10px 13px; }
 .sheet .nt { display: block; font: var(--s)/1.55 var(--ui); color: var(--mute); }
-.sheet > .nt { padding: 6px 12px; }
+.sheet > .nt { padding: 0 13px 8px; }
 .sheet > .pics { justify-content: flex-start; padding: 8px; }
 .sheet.todos { padding: 8px 12px; font-size: var(--t); }
 .todo { display: flex; align-items: center; gap: 10px; min-height: 27px; line-height: 1.5; }
@@ -82,9 +83,7 @@ button.ln:hover { background: var(--hov); }
 .sdt.sub > .md { padding: 4px 0 6px; }
 .sdt.sub .ln { width: 100%; margin: 0; }
 .sdt.reads .ln { min-height: 26px; padding: 0; }
-.sdt.reads .ln .vb { color: var(--fg); }
-.sdt.reads .ln .tg { flex: 1; color: var(--mute); }
-.sdt.think, .sdt.think .md { color: var(--mute); }
+.sdt.reads .ln .tg { flex: 1; }
 
 /* 对比：旧、新行号各 34 宽，符号 16 */
 .dbox { padding: 2px 0; font: calc(12.5px * var(--k))/19px var(--mono); overflow-x: auto; }
@@ -110,7 +109,7 @@ button.ln:hover { background: var(--hov); }
 .ptx .d { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--mute); }
 .ptx .f { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
-/* 回复里的 Markdown：代码块是一块面，行内的代码只换字体 */
+/* 回复里的 Markdown：代码块是一块面，行内的代码垫一小块浅底 */
 .md { font-size: calc(15px * var(--k)); line-height: 1.7; overflow-wrap: anywhere; }
 .md > :first-child { margin-top: 0; } .md > :last-child { margin-bottom: 0; }
 .md.sm { font-size: var(--t); line-height: 1.6; }
@@ -122,9 +121,9 @@ button.ln:hover { background: var(--hov); }
 .md li > p { margin: 0; }
 .md li:has(> [data-check]), .md li:has(> p:first-child > [data-check]) { list-style: none; margin-left: -20px; }
 .md [data-check] { display: inline-block; min-width: 16px; color: var(--mute); } .md [data-check=done] { color: var(--fg); }
-.md code { font: .92em var(--mono); }
+.md code { padding: .08em .3em; border-radius: 6px; background: color-mix(in srgb, var(--fg) 6%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 8%, transparent); font: .9em var(--mono); -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .md pre { margin: 0 0 12px; background: var(--code); border-radius: 10px; padding: 11px 14px; overflow-x: auto; }
-.md pre code { font-size: calc(12.5px * var(--k)); line-height: 1.6; white-space: pre; }
+.md pre code { padding: 0; background: none; box-shadow: none; font-size: calc(12.5px * var(--k)); line-height: 1.6; white-space: pre; }
 .md a { color: var(--new); text-decoration: none; }
 .md a:hover { text-decoration: underline; }
 .md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--line); color: var(--mute); }

@@ -1214,7 +1214,7 @@ private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit
             "run" -> Sticks(22.dp, Modifier.semantics { contentDescription = side.text })
             "new" -> Dot(p.new, stringResource(R.string.new_reply), modifier = Modifier.padding(horizontal = 5.5.dp))
             "moon" -> Glyph(R.drawable.ic_moon)
-            else -> Glyph(toolIcon(row.tool))
+            else -> Box(Modifier.padding(horizontal = 1.dp)) { ToolIco(row.tool, 20.dp) }
         }
     }
 }

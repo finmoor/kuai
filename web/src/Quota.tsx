@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
-import { Rings, usedTone } from "./marks";
+import { inner, Rings, tint, usedTone } from "./marks";
 import { call, core, generation, groups, link, route, tick } from "./state";
 import { Popup } from "./ui";
 
@@ -115,8 +115,9 @@ function agoText(seconds: number): string {
 function Ring(props: { look: Look }) {
   const { full, row } = props.look;
   const one = (used: number | null, color: string): [number, string] | null => (used === null ? null : [used, color]);
+  const color = tint(row.icon.color);
   return (
-    <Rings arcs={full ? [one(full.short, "var(--fg)"), one(full.long, "var(--mute)")] : [[0, ""], [0, ""]]}>
+    <Rings arcs={full ? [one(full.short, color), one(full.long, inner(color))] : [[0, ""], [0, ""]]}>
       <PresetIcon icon={row.icon} />
     </Rings>
   );
@@ -231,7 +232,7 @@ function Account(props: { look: Look }) {
     </div>
   );
   return (
-    <section>
+    <section style={{ "--ring": tint(look.row.icon.color) }}>
       <Ring look={look} />
       <div>
         <h4>

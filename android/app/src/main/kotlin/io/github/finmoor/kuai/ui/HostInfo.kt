@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -119,15 +120,15 @@ internal fun LoadCard(feed: LoadFeed, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        LoadCell("CPU", info?.cpu, false, Modifier.weight(1f))
-        LoadCell(stringResource(R.string.memory), info?.mem?.percent, info?.mem?.high == true, Modifier.weight(1f))
-        LoadCell(stringResource(R.string.disk), info?.disk?.percent, info?.disk?.high == true, Modifier.weight(1f))
+        LoadCell("CPU", info?.cpu, false, kuai.cpu, Modifier.weight(1f))
+        LoadCell(stringResource(R.string.memory), info?.mem?.percent, info?.mem?.high == true, kuai.mem, Modifier.weight(1f))
+        LoadCell(stringResource(R.string.disk), info?.disk?.percent, info?.disk?.high == true, kuai.disk, Modifier.weight(1f))
         Ico(R.drawable.ic_chevron_right, kuai.dim, size = 16.dp)
     }
 }
 
 @Composable
-private fun LoadCell(label: String, part: UInt?, high: Boolean, modifier: Modifier) {
+private fun LoadCell(label: String, part: UInt?, high: Boolean, color: Color, modifier: Modifier) {
     val p = kuai
     Column(modifier) {
         Text(label, color = p.mute, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -140,7 +141,7 @@ private fun LoadCell(label: String, part: UInt?, high: Boolean, modifier: Modifi
             style = TABULAR,
             modifier = Modifier.padding(bottom = 6.dp),
         )
-        UsedBar(part?.toInt(), if (high) p.wait else p.fg.copy(alpha = 0.74f))
+        UsedBar(part?.toInt(), if (high) p.wait else color)
     }
 }
 
@@ -193,12 +194,12 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
                 }
                 Cpu(info, past)
                 SectionLabel(stringResource(R.string.memory))
-                MeterRow(stringResource(R.string.used), info?.mem)
-                info?.swap?.let { MeterRow(it.name, it) }
+                MeterRow(stringResource(R.string.used), info?.mem, kuai.mem)
+                info?.swap?.let { MeterRow(it.name, it, kuai.mem) }
                 if (info == null || info.disks.isNotEmpty()) {
                     SectionLabel(stringResource(R.string.disk))
-                    if (info == null) MeterRow("", null)
-                    info?.disks?.forEach { MeterRow(it.name, it, mono = true) }
+                    if (info == null) MeterRow("", null, kuai.disk)
+                    info?.disks?.forEach { MeterRow(it.name, it, kuai.disk, mono = true) }
                 }
                 SectionLabel(stringResource(R.string.network))
                 Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = EDGE), verticalAlignment = Alignment.CenterVertically) {
@@ -207,8 +208,8 @@ internal fun LoadScreen(title: String, host: String, connected: Boolean, feed: L
                 }
                 info?.gpus?.forEach { gpu ->
                     SectionLabel(stringResource(R.string.gpu), listOf(gpu.name, gpu.temp).filter { it.isNotEmpty() }.joinToString(" · "))
-                    MeterRow(stringResource(R.string.gpu_busy), Meter("", gpu.percent, "", "", false))
-                    MeterRow(gpu.mem.name, gpu.mem)
+                    MeterRow(stringResource(R.string.gpu_busy), Meter("", gpu.percent, "", "", false), kuai.gpu)
+                    MeterRow(gpu.mem.name, gpu.mem, kuai.gpu)
                 }
                 Processes(info, byMemory) { byMemory = it }
             }
@@ -263,8 +264,8 @@ private fun Curve(past: List<CpuSample>) {
                 lineTo(run[0].x, size.height)
                 close()
             }
-            drawPath(area, p.fg.copy(alpha = 0.09f))
-            drawPath(line, p.fg.copy(alpha = 0.74f), style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            drawPath(area, p.cpu.copy(alpha = 0.13f))
+            drawPath(line, p.cpu, style = Stroke(1.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
         drawLine(p.line, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
     }
@@ -272,7 +273,7 @@ private fun Curve(past: List<CpuSample>) {
 
 /** 一行用量：名称、用了多少、百分比，下面一条横条。 */
 @Composable
-private fun MeterRow(name: String, meter: Meter?, mono: Boolean = false) {
+private fun MeterRow(name: String, meter: Meter?, color: Color, mono: Boolean = false) {
     val p = kuai
     val high = meter?.high == true
     Column(Modifier.padding(start = EDGE, end = EDGE, top = 8.dp, bottom = 11.dp)) {
@@ -302,7 +303,7 @@ private fun MeterRow(name: String, meter: Meter?, mono: Boolean = false) {
                 modifier = Modifier.widthIn(min = 40.dp).alignByBaseline(),
             )
         }
-        UsedBar(meter?.percent?.toInt(), if (high) p.wait else p.fg.copy(alpha = 0.74f))
+        UsedBar(meter?.percent?.toInt(), if (high) p.wait else color)
     }
 }
 

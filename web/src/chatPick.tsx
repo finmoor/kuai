@@ -5,7 +5,7 @@ import type { ChatSettings, ModeView } from "./chat-types";
 import { effort_name, mode_name } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
-import { Rings } from "./marks";
+import { Rings, tint } from "./marks";
 import { EffortSection, ModelList, ModesSection, PickHead, TIER_STANDARD, TierSection } from "./pick";
 import { ProgramIcon } from "./Shell";
 import { Popup } from "./ui";
@@ -90,7 +90,7 @@ export function typeMark(text: string, caret: number, mark: string): { text: str
 }
 
 /** 上下文用了多少（同电脑版 `context_chip`）：圆环（75 起警告色），点开看 token 数、压缩对话。 */
-export function ContextChip(props: { used: number; max: number; compact: boolean; onCompact: () => void }) {
+export function ContextChip(props: { used: number; max: number; color: string; compact: boolean; onCompact: () => void }) {
   if (props.max <= 0) return null;
   const percent = Math.min(100, Math.round((props.used * 100) / props.max));
   return (
@@ -100,7 +100,7 @@ export function ContextChip(props: { used: number; max: number; compact: boolean
       class="ctxpop"
       button={(open, toggle) => (
         <Trigger open={open} square title={tf("上下文 {n}%", { n: percent })} onClick={toggle}>
-          <Rings arcs={[[percent, "var(--mute)"]]} />
+          <Rings arcs={[[percent, tint(props.color)]]} />
         </Trigger>
       )}
     >

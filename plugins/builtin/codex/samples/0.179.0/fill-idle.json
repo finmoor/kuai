@@ -1,0 +1,240 @@
+{
+  "about": "终端答出了底色：输入框铺着底色、没有上下两条线，发过的话也铺着",
+  "screen": {
+    "alt": true,
+    "cols": 120,
+    "cursor": {
+      "col": 2,
+      "row": 28,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "faint": 11,
+        "text": "  >_ OpenAI Codex (v0.179.0)"
+      },
+      {
+        "at": 3,
+        "faint": 39,
+        "text": "     ~\\AppData\\Local\\Temp\\kuai-real\\cwd"
+      },
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "fills": [
+          {
+            "color": "48;2;51;51;51",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 7,
+        "fills": [
+          {
+            "color": "48;2;51;51;51",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": "› 你好"
+      },
+      {
+        "at": 7,
+        "fills": [
+          {
+            "color": "48;2;51;51;51",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 8,
+        "text": "• 好"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 8,
+        "faint": 24,
+        "text": "  Worked for <1s • 12:48"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "fills": [
+          {
+            "color": "48;2;51;51;51",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 11,
+        "fills": [
+          {
+            "color": "48;2;51;51;51",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": "› 再来一句"
+      },
+      {
+        "at": 11,
+        "fills": [
+          {
+            "color": "48;2;51;51;51",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "• 好"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 12,
+        "faint": 24,
+        "text": "  Worked for <1s • 12:48"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 12,
+        "text": ""
+      },
+      {
+        "at": 1,
+        "text": ""
+      },
+      {
+        "at": 4,
+        "fills": [
+          {
+            "color": "48;2;42;42;42",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 11,
+        "faint": 25,
+        "fills": [
+          {
+            "color": "48;2;42;42;42",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "at": 4,
+        "fills": [
+          {
+            "color": "48;2;42;42;42",
+            "from": 0,
+            "to": 120
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 8,
+        "text": "  GPT-6.2-Sol medium · ~\\AppData\\Local\\Temp\\kuai-real\\cwd · 你好"
+      },
+      {
+        "at": 11,
+        "text": "  ← for agents · ? for shortcuts                                                               ⚠ 1 warning · f2 to view"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 12,
+    "rows": 32,
+    "title": "你好 | cwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "noise": [
+      [
+        0,
+        26
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

@@ -1281,6 +1281,11 @@ impl Native {
         self.talk(term)?.interrupt()
     }
 
+    /// `chat.push`（编号是终端的）：排着队的话马上交给程序。
+    pub fn push(&self, term: &str) -> Result<()> {
+        self.talk(term)?.push()
+    }
+
     /// `chat.answer`（编号是终端的）：选屏幕上那个提问的一项。
     /// `message`：拒绝时附的话。各家的做法都是拒绝以后回到输入框等人说怎么办，所以答完接着把它当
     /// 下一句话发（程序回到输入框要一会儿，等它）。

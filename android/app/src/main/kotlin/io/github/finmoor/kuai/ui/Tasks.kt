@@ -258,11 +258,12 @@ private fun RunLine(run: RunView, onClick: (() -> Unit)?) {
 }
 
 /**
- * 一次运行。还在运行、等待确认的是它的终端（照常能输入，确认可以直接答）；跑完了的先看 AI 的回答（Claude Code、
- * Codex 自己存的对话），底下「终端画面」看电脑上的最后一屏，「继续对话」开对话会话接着说；读不到回答的
- * 看终端画面；启动失败的写原因。设了步骤的，各步在顶栏下面排成一排（[StepChips]），点一个看它的输出。
+ * 一次运行。还在运行、等待确认的是它的会话（照常能输入，确认可以直接答）：连着对话的和会话页一样按设置先看对话
+ * 或终端，顶栏上切换（[rememberTalkShow]）；跑完了的先看 AI 的回答（Claude Code、Codex 自己存的对话），底下
+ * 「终端画面」看电脑上的最后一屏，「继续对话」开对话会话接着说；读不到回答的看终端画面；启动失败的写原因。设了
+ * 步骤的，各步在顶栏下面排成一排（[StepChips]），点一个看它的输出。
  *
- * 「继续对话」开的对话会话算这次运行的：这一页原地换成它（带输入框），会话列表不列。在电脑上转成了普通
+ * 「继续对话」开的对话会话算这次运行的：这一页原地换成它（带输入框，也能切换），会话列表不列。在电脑上转成了普通
  * 会话的才在会话列表里，这里「打开对话」（[onChat]）去看它。[found]：从「搜索对话」来的，停在搜到的那一处。
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -315,13 +316,16 @@ fun RunScreen(
     val step = run.steps.getOrNull(at)?.takeIf { it.part != "run" }
     // 这一步的输出，给「复制」
     var text by remember(run.id, at) { mutableStateOf("") }
-    // 链接在哪个会话里：接着聊的、还开着的终端，别的是只看的这一次
-    val place = chat ?: run.term?.takeIf { live || !answer } ?: "run:${run.id}"
+    // 还开着的会话：接着聊的对话，没有就是这次运行自己的终端
+    val session = chat ?: run.term?.takeIf { live }
+    val show = rememberTalkShow(host.id, session ?: "", session != null, run.liveTalk, run.liveSaved, chat != null, found)
+    // 链接在哪个会话里：开着的，别的是只看的这一次
+    val place = session ?: run.term?.takeIf { !answer } ?: "run:${run.id}"
     val find = remember(place, found) { ChatFind(found) }
     var menu by remember(run.id) { mutableStateOf(false) }
-    val exports = chat != null && run.chatExport || run.answer
+    val exports = session != null && run.liveExport || run.answer
     // 下面是终端、对话：自己有输入框，停止放到顶栏上
-    val typing = step == null && (chat != null || live)
+    val typing = step == null && session != null
     val ends = run.cancel == "run" || run.cancel == "after"
     val endText = stringResource(if (run.cancel == "run") R.string.cancel_run else R.string.stop_steps)
     val head: @Composable () -> Unit = {
@@ -331,6 +335,7 @@ fun RunScreen(
             TopBar(task?.name ?: "", onBack, sub = run.at + " · " + stateText(run) + why, mark = run.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } }) {
                 if (step != null && step.url.isNotEmpty()) BarButton(R.drawable.ic_external_link, stringResource(R.string.open_in_browser)) { openUrl(context, step.url) }
                 if (text.isNotEmpty()) BarButton(R.drawable.ic_copy, stringResource(R.string.copy)) { copyText(clipboard, scope, text) }
+                if (typing && show.switches) TalkSwitch(show.wants) { show.pick(!show.wants) }
                 if (ends && typing) BarButton(R.drawable.ic_square, endText, busy = stopping, onClick = stop)
                 if (exports || find.ready) BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
             }
@@ -385,9 +390,9 @@ fun RunScreen(
             val term = run.term
             when {
                 step != null -> Page(head = head, foot = foot) { pad -> StepOutput(core, host.id, run.id, step, pad) { text = it.text } }
-                chat != null && run.chatTerm -> TermPage(head) { TerminalBody(core, host.id, chat, chat = true) }
-                chat != null -> ChatBody(core, host.id, chat, task?.tool, head = head)
-                live && term != null -> TermPage(head) { TerminalBody(core, host.id, term) }
+                session != null && run.liveTalk && show.wants ->
+                    ChatBody(core, host.id, session, task?.tool, onTerminal = { show.pick(false) }, head = head)
+                session != null -> TermPage(head) { TerminalBody(core, host.id, session, chat = show.wants) }
                 run.state == RunState.FAILED -> Page(head = head, foot = foot) { pad ->
                     val why = listOf(run.last, stringResource(R.string.run_failed_sub)).filter { it.isNotEmpty() }.joinToString("\n")
                     Rolling(pad) { Empty(R.drawable.ic_circle_x, stringResource(R.string.run_failed), why, bad = true) }
@@ -411,7 +416,7 @@ fun RunScreen(
             }
         }
     }
-    if (menu) RecordMenu(core, host.id, chat ?: "run:${run.id}", find, exports) { menu = false }
+    if (menu) RecordMenu(core, host.id, session?.takeIf { run.liveExport } ?: "run:${run.id}", find, exports) { menu = false }
 }
 
 /** 一次运行在电脑上的终端画面：会话还开着的是它的终端，结束了的是存下的最后一屏（照电脑的列数，可横着滑）。 */

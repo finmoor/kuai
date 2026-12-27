@@ -671,8 +671,10 @@ export interface RunView {
   no_continue: string;
   /** 「继续对话」开的对话，还算这次运行的：运行页原地是它 */
   chat: string | null;
-  /** 它现在是终端，不是对话页：不能开成对话的、休眠了的（盖上程序存的对话） */
-  chat_term: boolean;
+  /** 还开着的会话（`chat`，没有就是 `term`）连着对话：能看对话页，也能看终端 */
+  live_talk: boolean;
+  /** 它休眠了，存下的画面和对话能切换着看 */
+  live_saved: boolean;
   /** 那个对话转成了普通会话：在会话列表里 */
   moved_chat: string | null;
   // 以下见 fr-front `tasks::RunView`（运行记录表格、运行页）

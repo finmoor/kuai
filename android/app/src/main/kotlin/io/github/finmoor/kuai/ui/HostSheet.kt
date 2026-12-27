@@ -178,16 +178,16 @@ internal fun LoadLines(info: InfoView?) {
     val sizes = listOf(info?.cores.orEmpty(), info?.mem?.pair.orEmpty(), info?.disk?.pair.orEmpty())
     val last = widest(sizes, style.copy(fontSize = 13.5.sp, fontFeatureSettings = "tnum")).coerceIn(76.dp, 140.dp)
     Column {
-        LoadLine(names[0], info?.cpu, false, sizes[0], wide, last)
-        LoadLine(names[1], info?.mem?.percent, info?.mem?.high == true, sizes[1], wide, last)
-        LoadLine(names[2], info?.disk?.percent, info?.disk?.high == true, sizes[2], wide, last)
-        if (gpu != null) LoadLine(names[3], gpu.percent, false, gpu.temp, wide, last)
+        LoadLine(names[0], info?.cpu, false, kuai.cpu, sizes[0], wide, last)
+        LoadLine(names[1], info?.mem?.percent, info?.mem?.high == true, kuai.mem, sizes[1], wide, last)
+        LoadLine(names[2], info?.disk?.percent, info?.disk?.high == true, kuai.disk, sizes[2], wide, last)
+        if (gpu != null) LoadLine(names[3], gpu.percent, false, kuai.gpu, gpu.temp, wide, last)
     }
 }
 
 /** 一项占用：名称、横条、百分比、用了多少。 */
 @Composable
-private fun LoadLine(name: String, part: UInt?, high: Boolean, size: String, wide: Dp, last: Dp) {
+private fun LoadLine(name: String, part: UInt?, high: Boolean, color: Color, size: String, wide: Dp, last: Dp) {
     val p = kuai
     val digits = TextStyle(fontFeatureSettings = "tnum")
     Row(
@@ -196,7 +196,7 @@ private fun LoadLine(name: String, part: UInt?, high: Boolean, size: String, wid
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(name, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 1, modifier = Modifier.width(wide))
-        UsedBar(part?.toInt(), if (high) p.wait else p.fg.copy(alpha = 0.74f), Modifier.weight(1f))
+        UsedBar(part?.toInt(), if (high) p.wait else color, Modifier.weight(1f))
         Text(
             if (part == null) "—" else "$part%",
             color = if (high) p.wait else p.fg,

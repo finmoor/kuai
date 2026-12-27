@@ -14,8 +14,8 @@ use fr_core::term_text::strip_images;
 use fr_core::tf;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
-    ActAnswer, ActInterrupt, ActSend, AskChoice, At, Draft, DraftState, Nav, OptionSet, Panel,
-    PanelOption, Presence, ScreenKind, Tri, View,
+    ActAnswer, ActInterrupt, ActPush, ActSend, AskChoice, At, Draft, DraftState, Nav, OptionSet,
+    Panel, PanelOption, Presence, ScreenKind, Tri, View,
 };
 use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
@@ -479,6 +479,18 @@ impl Talk {
         .ok_or_else(|| unsure(tr("该程序暂不支持在对话中操作，请切换到终端")))
     }
 
+    /// 清单里有没有 `id` 这个动作（谁做都算）。`core` 正锁着时用。
+    pub(super) fn can(&self, core: &Core, id: &str) -> bool {
+        let version = core.version.as_deref().and_then(Version::parse);
+        (self
+            .plugins
+            .pick(self.program.id, Group::Screen, version.as_ref()))
+        .is_some_and(|manifest| {
+            (manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
+                .is_some_and(|feature| feature.by != By::None)
+        })
+    }
+
     /// 这个动作清单里写的是插件自己做（它自己往终端里写，或交给程序的服务）。
     pub(super) fn by_plugin(&self, id: &str) -> bool {
         let version = (self.core().version.as_deref()).and_then(Version::parse);
@@ -693,18 +705,21 @@ impl Talk {
         fits: impl Fn(&View) -> bool,
     ) -> Result<View> {
         let from = Instant::now();
+        let mut last = None;
         loop {
             std::thread::sleep(TYPED);
             let view = self.now(session, plugin).ok_or_else(not_seen)?;
-            if fits(&view) {
-                return Ok(view);
-            }
-            // 只看得见一截的，字有重复时没打完就对得上：接着等它打完
+            // 只看得见一截的，字有重复时没打完就对得上：这么久里没再变才算打完
             let typing =
                 view.screen == ScreenKind::Input && view.draft.state == DraftState::Partial;
+            let steady = !typing || last.as_ref() == Some(&view.draft);
+            if steady && fits(&view) {
+                return Ok(view);
+            }
             if !typing || from.elapsed() >= SLOW {
                 return Err(changed(&view, Some(&view)));
             }
+            last = Some(view.draft);
         }
     }
 
@@ -1020,6 +1035,49 @@ impl Talk {
             true => Ok(()),
             false => Err(unsure(tr("程序未停止，请到终端查看"))),
         }
+    }
+
+    /// 排着队的几句（编号）。没起来时留着的首条不算。
+    fn waiting(&self) -> Vec<String> {
+        (self.core().state.info.queued.iter())
+            .filter(|one| !one.is_first())
+            .map(|one| one.id.clone())
+            .collect()
+    }
+
+    /// `chat.push`：排着队的话马上交给程序，不等它干完手上的。都交出去了才算成。
+    pub fn push(&self) -> Result<()> {
+        let waiting = self.waiting();
+        if waiting.is_empty() {
+            bail!(tr("没有排队中的消息"));
+        }
+        if self.by_plugin("act.push") {
+            self.plugin_act("act.push", |at| ActPush { at })?;
+        } else {
+            let feature = self.default_act("act.push")?;
+            let (session, plugin) = self.hands()?;
+            let _acting = self.acting(&session);
+            let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+            let view = self.at_input(&session, &plugin, view)?;
+            // 正好停下了：接着就轮到它们
+            if view.busy == Tri::Yes {
+                let keys = match view.push.is_empty() {
+                    true => feature.keys,
+                    false => (view.push.split_whitespace().map(str::to_string)).collect(),
+                };
+                self.still(&session, &plugin, &view)?;
+                session.keys(&keys)?;
+            }
+            self.nudge();
+        }
+        let until = Instant::now() + SLOW;
+        while self.waiting().iter().any(|id| waiting.contains(id)) {
+            if Instant::now() >= until {
+                return Err(unsure(tr("未能确认已发送，请到终端查看")));
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok(())
     }
 
     /// `chat.answer`：选屏幕上那个提问的一项。`message` 是拒绝时附的话，`answers` 是提问的回答（选的

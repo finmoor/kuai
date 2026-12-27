@@ -87,7 +87,7 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
                     line.latest.isEmpty() -> line.version
                     else -> "${line.version} → ${line.latest}"
                 }
-                RowItem(line.name, lead = { Ico(toolIcon(Tool.Program(line.id)), p.fg, size = 20.dp) }) { Tail(version) }
+                RowItem(line.name, lead = { ToolIco(Tool.Program(line.id), 20.dp) }) { Tail(version) }
                 if (line.login.isNotEmpty()) {
                     val yes = line.login == "yes"
                     Field(

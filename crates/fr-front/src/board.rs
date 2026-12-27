@@ -905,11 +905,7 @@ impl Board {
         };
         let (icon, color) = match known {
             Some((icon, hue)) => {
-                let color = match (hue, Program::all().find(|p| p.logo == Some(icon.as_str()))) {
-                    (Some(hue), _) => format!("hue{}", hue % 6),
-                    (None, Some(p)) => p.hue.map_or("fg".to_string(), |hex| format!("#{hex:06x}")),
-                    (None, None) => String::new(),
-                };
+                let color = icon_color(&icon, hue);
                 (icon, color)
             }
             None => match program {
@@ -1150,7 +1146,7 @@ impl Board {
             if !info.program.is_empty() {
                 row.icon =
                     program_icon(&presets, std::slice::from_ref(&info.program)).unwrap_or_default();
-                row.icon_color = icon_color(&row.icon);
+                row.icon_color = icon_color(&row.icon, None);
             }
             row.runner =
                 self.runner_mark(info.start.as_ref().and_then(|start| start.runner.as_ref()));
@@ -1369,16 +1365,15 @@ pub fn program_icon(presets: &[fr_core::preset::Preset], programs: &[String]) ->
     })
 }
 
-/// 图标 `icon` 用它自己的颜色画时的颜色（同电脑版 `presets::color` 没挑颜色时）：程序的标志用程序表的颜色
-/// （`#rrggbb`，黑白的标志是空的、用文字的颜色），线条图标是 `mute`（次要文字的灰）。
-pub fn icon_color(icon: &str) -> String {
-    match Program::all().find(|program| program.logo == Some(icon)) {
-        Some(program) => program
-            .hue
-            .map(|hue| format!("#{hue:06x}"))
-            .unwrap_or_default(),
-        None if icon.is_empty() => String::new(),
-        None => "mute".to_string(),
+/// 图标的颜色（同电脑版 `presets::color`）：挑了颜色的是 `hue<n>`；没挑的，程序的标志用程序表的颜色
+/// （`#rrggbb`），黑白的标志是 `fg`（文字的颜色），线条图标是空的（次要文字的灰）。
+pub fn icon_color(icon: &str, hue: Option<usize>) -> String {
+    let program = Program::all().find(|program| program.logo == Some(icon));
+    match (hue, program.map(|program| program.hue)) {
+        (Some(hue), _) => format!("hue{}", hue % fr_core::chip::HUES),
+        (None, Some(Some(hex))) => format!("#{hex:06x}"),
+        (None, Some(None)) => "fg".to_string(),
+        (None, None) => String::new(),
     }
 }
 

@@ -55,7 +55,8 @@ pub fn state_text(row: &Row) -> SharedString {
 /// 星芒（AI 助手）、三角（别的命令）、提示符（只有 shell）。没报程序的画状态圆点。主机没连着、程序结束了、
 /// 休眠了的淡一些。
 pub fn agent_icon(row: &Row, cx: &App) -> Div {
-    let color = presets::color(known_icon(row, cx).and_then(|(_, hue)| hue), cx);
+    let known = known_icon(row, cx).unwrap_or_default();
+    let color = presets::color(&known.0, known.1, cx);
     let color = match (row.alive && row.online, row.dimmed()) {
         (true, false) => color,
         (true, true) => color.opacity(0.5),

@@ -3,15 +3,19 @@
 use gpui_kit::{App, Window};
 use serde_json::Value;
 
+use fr_ui::settings::SessionShow;
+
 use super::*;
 use crate::testkit::until;
 
 const WORD: &str = "kuai-run-talk";
 
-/// 开一个窗口，一个任务已经用替身运行过一次、答完了。`full`：替身用全屏的画法。返回任务、那次运行的终端。
+/// 开一个窗口，一个任务已经用替身运行过一次、答完了。`full`：替身用全屏的画法；`show`：会话先看终端还是对话。
+/// 返回任务、那次运行的终端。
 async fn ran(
     ui: &mut Ui,
     full: bool,
+    show: SessionShow,
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>, String, String) {
     ui.isolate_shell();
@@ -28,6 +32,7 @@ async fn ran(
     let preset = added["id"].as_str().unwrap().to_string();
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    settings.session_show = show;
     let (handle, ws) = open_changes(ui, settings, &repo, cx).await;
     let place = repo.to_string_lossy().into_owned();
     let args = ["task", "add", "--name", "每周检查", "-q", "--repo", &*place];
@@ -72,7 +77,7 @@ async fn 运行开着时从搜索结果看它的对话_结束以后换成对话_
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
-    let (handle, ws, _, term) = ran(&mut ui, false, cx).await;
+    let (handle, ws, _, term) = ran(&mut ui, false, SessionShow::Terminal, cx).await;
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
     });
@@ -209,12 +214,62 @@ async fn open_run(
     .await;
 }
 
+/// 能说话的对话页：输入框那里能选模式。
+fn talks(window: &mut Window, _: &mut App) -> bool {
+    shown(window, "chat-mode") && dump(window).contains("chat-said")
+}
+
+#[gpui_kit::test]
+async fn 开着的运行能在终端和对话之间切换_结束以后照旧(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws, task, term) = ran(&mut ui, false, SessionShow::Terminal, cx).await;
+    open_run(handle, &ws, &task, cx).await;
+    let to = |want: &'static str| {
+        move |window: &mut Window, _: &mut App| {
+            (window.try_find("task-run-talk"))
+                .is_some_and(|one| one.label().is_some_and(|label| *label == *want))
+        }
+    };
+    let switch = |window: &mut Window, cx: &mut App| window.click("task-run-talk", cx);
+    until(cx, handle, "先看终端", to("切换到对话")).await;
+    assert!(!in_window(cx, handle, talks));
+    in_window(cx, handle, switch);
+    until(cx, handle, "换成对话", talks).await;
+    until(cx, handle, "能换回去", to("切换到终端")).await;
+    in_window(cx, handle, switch);
+    until(cx, handle, "换回终端", |window, cx| {
+        !talks(window, cx) && shown(window, "task-run-end")
+    })
+    .await;
+    in_window(cx, handle, switch);
+    until(cx, handle, "又是对话", talks).await;
+    // 结束了：切过的照旧
+    ui.kuai(&["session", "close", &term, "-y"]);
+    until(cx, handle, "已结束", over).await;
+    until(cx, handle, "存下的对话", |window, _| {
+        dump(window).contains("chat-said") && !shown(window, "chat-mode")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 设置成先看对话的_开着的运行直接是对话(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws, task, _) = ran(&mut ui, false, SessionShow::Chat, cx).await;
+    open_run(handle, &ws, &task, cx).await;
+    until(cx, handle, "对话", talks).await;
+    ui.finish(cx);
+}
+
 #[gpui_kit::test]
 async fn 接着聊的对话休眠了_运行页盖着它的对话_继续以后换回对话页(
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
-    let (handle, ws, task, term) = ran(&mut ui, false, cx).await;
+    let (handle, ws, task, term) = ran(&mut ui, false, SessionShow::Terminal, cx).await;
     open_run(handle, &ws, &task, cx).await;
     ui.kuai(&["session", "close", &term, "-y"]);
     until(cx, handle, "已结束", over).await;
@@ -222,10 +277,6 @@ async fn 接着聊的对话休眠了_运行页盖着它的对话_继续以后换
     in_window(cx, handle, |window, cx| {
         window.click("task-run-continue", cx)
     });
-    // 能说话的对话页：输入框那里能选模式
-    let talks = |window: &mut Window, _: &mut App| {
-        shown(window, "chat-mode") && dump(window).contains("chat-said")
-    };
     until(cx, handle, "对话页", talks).await;
 
     let runs: Value = serde_json::from_str(&ui.kuai(&["task", "runs", &task, "--json"])).unwrap();
@@ -261,7 +312,7 @@ async fn 接着聊的对话休眠了_运行页盖着它的对话_继续以后换
 #[gpui_kit::test]
 async fn 全屏的运行结束后直接显示对话_不能换成画面(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
-    let (handle, ws, task, term) = ran(&mut ui, true, cx).await;
+    let (handle, ws, task, term) = ran(&mut ui, true, SessionShow::Terminal, cx).await;
     open_run(handle, &ws, &task, cx).await;
     ui.kuai(&["session", "close", &term, "-y"]);
     until(cx, handle, "已结束、能导出", over).await;

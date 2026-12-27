@@ -12,6 +12,7 @@ use gpui_kit::component::notification::NotificationType;
 use super::*;
 use crate::load::{self, Bar, Past};
 use fr_ui::lay;
+use fr_ui::marks::Part;
 
 /// 详情面板的宽度
 const WIDTH: f32 = 292.;
@@ -127,15 +128,23 @@ impl SshPage {
         let (fg, muted, hover) = (theme.foreground, theme.muted_foreground, theme.list_hover);
         let (dim, line) = (ui::tones(cx).dim, ui::tones(cx).line_strong);
         let cpu = info.and_then(|info| info.cpu);
-        let mut rows = vec![Bar::meter(tr("内存"), info.map(|info| &info.mem))];
+        let mut rows = vec![Bar::meter(
+            Part::Mem,
+            tr("内存"),
+            info.map(|info| &info.mem),
+        )];
         if let Some(info) = info {
-            rows.extend((info.swap.iter()).map(|swap| Bar::meter(swap.name.clone(), Some(swap))));
+            rows.extend(
+                (info.swap.iter()).map(|swap| Bar::meter(Part::Mem, swap.name.clone(), Some(swap))),
+            );
         }
         match info.map(|info| info.disks.as_slice()) {
             Some(disks @ [_, _, ..]) => rows.extend(
-                (disks.iter()).map(|disk| Bar::meter(disk.name.clone(), Some(disk)).path()),
+                (disks.iter())
+                    .map(|disk| Bar::meter(Part::Disk, disk.name.clone(), Some(disk)).path()),
             ),
             disks => rows.push(Bar::meter(
+                Part::Disk,
                 tr("磁盘"),
                 disks.and_then(|disks| disks.first()),
             )),
@@ -222,7 +231,7 @@ impl SshPage {
             v_flex()
                 .child(head)
                 .child(
-                    Bar::new("CPU", cpu)
+                    Bar::new(Part::Cpu, "CPU", cpu)
                         .value(load::percent(cpu))
                         .tip(info.map_or_else(String::new, |info| info.cpu_model.clone()))
                         .narrow(0, cx),

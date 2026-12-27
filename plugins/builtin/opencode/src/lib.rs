@@ -59,6 +59,8 @@ const MODELS_WAIT: Duration = Duration::from_secs(15);
 const VIEW_TTL_MS: u64 = 1000;
 /// 只能做一次的（批准、运行命令）最多等这么久：不能再来一遍，比 kuaid 的时限（1 分钟）早一点
 const ONCE_WAIT: Duration = Duration::from_secs(45);
+/// 命令转到后台以后，程序最多这么久去看收件箱
+const TAKEN: Duration = Duration::from_millis(1500);
 /// 子任务最多几层
 const DEPTH: usize = 8;
 /// 压缩对话的命令
@@ -1152,6 +1154,33 @@ impl Agent for OpenCode {
         for target in &targets {
             let request = ("POST", "/interrupt", Some(&json!({})));
             self.act(&act.at, Some(target), request, false)?;
+        }
+        Ok(())
+    }
+
+    /// 排着的在会话的收件箱里，下一次问模型以前交给它：卡在命令上的把命令转到后台，正往外写的停下、接着干。
+    fn act_push(&self, act: ActPush) -> Reply<()> {
+        let (open, id) = (self.open(&act.at)?, self.conversation(&act.at)?);
+        let inbox = format!("/api/session/{id}/inbox");
+        self.act(
+            &act.at,
+            None,
+            ("POST", "/background", Some(&json!({}))),
+            false,
+        )?;
+        let until = Instant::now() + TAKEN;
+        let left = || -> Reply<bool> {
+            let found = self.find(&open.open.ctx, &inbox)?.unwrap_or_default();
+            Ok(found["data"]
+                .as_array()
+                .is_some_and(|list| !list.is_empty()))
+        };
+        while left()? {
+            if Instant::now() >= until {
+                let stop = ("POST", "/interrupt?resume=true", Some(&json!({})));
+                return self.act(&act.at, None, stop, true);
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
     }

@@ -186,7 +186,7 @@ impl NewSession {
             let on = now.as_ref() == Some(&preset.id);
             let bound = self.bound(preset, cx);
             let name = program_name(preset, chat_on);
-            let color = presets::color(preset.hue, cx);
+            let color = presets::color(&preset.icon, preset.hue, cx);
             let inside = marks.mark(preset.runner.as_ref());
             // 悬停：命令放不进去的写原因，不然写运行的命令
             let tip: SharedString = (bound.clone()).unwrap_or_else(|| preset.run().into());

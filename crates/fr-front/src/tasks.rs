@@ -132,10 +132,13 @@ pub struct RunView {
     pub no_continue: String,
     /// 「继续对话」开的对话会话还在、算这次运行的：运行页原地是它，接着聊
     pub chat: Option<String>,
-    /// 它现在是终端，不是对话页：不能开成对话的、休眠了的（盖上程序存的对话）
-    pub chat_term: bool,
+    /// 还开着的会话（`chat`，没有就是 `term`）连着对话：能看对话页，也能看终端。不能开成对话的、休眠了的
+    /// 是终端
+    pub live_talk: bool,
+    /// 它休眠了，存下的画面和对话能切换着看
+    pub live_saved: bool,
     /// 它的对话能导出
-    pub chat_export: bool,
+    pub live_export: bool,
     /// 那个对话会话转成了普通会话、还在：「打开对话」到会话列表里看它
     pub moved_chat: Option<String>,
     /// 运行记录（同电脑版 `render_runs`）：实际开始的时刻（没记的是本该运行的）、「补运行」「手动」
@@ -373,7 +376,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 next,
                 attention: runs.iter().filter(|run| run.attention).count() as u32,
                 icon: task.preset.icon.clone(),
-                icon_color: icon_color(&task.preset.icon, task.preset.hue),
+                icon_color: crate::board::icon_color(&task.preset.icon, task.preset.hue),
                 event: task.on.is_some(),
                 manual: matches!(task.schedule, fr_core::schedule::Schedule::Manual),
                 zone: (file.clock.as_ref())
@@ -454,18 +457,6 @@ pub fn program_name(kit: &Kit, task: &Task) -> String {
         ("", Some(program)) => program.name.to_string(),
         ("", None) => task.program_command().trim().to_string(),
         (name, _) => name.to_string(),
-    }
-}
-
-/// 预设图标的颜色（同电脑版 `presets::color`、网页 `icon_view`）：挑了颜色的是 `hue<n>`，程序的标志用
-/// 程序表的颜色，黑白的标志是 `fg`，线条图标是空的。
-fn icon_color(icon: &str, hue: Option<usize>) -> String {
-    let program = fr_core::program::Program::all().find(|program| program.logo == Some(icon));
-    match (hue, program.and_then(|program| program.hue)) {
-        (Some(hue), _) => format!("hue{}", hue % 6),
-        (None, Some(hex)) => format!("#{hex:06x}"),
-        (None, None) if program.is_some() => "fg".to_string(),
-        (None, None) => String::new(),
     }
 }
 
@@ -611,7 +602,7 @@ pub fn last_line(
 /// 运行页顶上的用时：停下过就是记下的用时，还在干的写已经运行了多久；没运行起来的是空的。
 pub fn elapsed(task: &Task, run: &Run, state: tasks::RunState) -> String {
     // 运行内容结束了、后面的步骤还在做的，接着算
-    match run.seconds.filter(|_| state != tasks::RunState::Running) {
+    match run.seconds.filter(|_| !state.unfinished()) {
         Some(seconds) => {
             let took = tf!("用时 {took}", took = task_text::duration(seconds));
             // 没有步骤的命令，别处看不到退出码
@@ -701,7 +692,10 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         },
     };
     let interactive = interactive(task, run);
-    let chat_info = chat.as_ref().and_then(|chat| board.info(chat));
+    let shell = (run.term.clone()).filter(|_| run.enterable(state));
+    let live = (chat.as_ref().filter(|_| !run.chat_free))
+        .or(shell.as_ref())
+        .and_then(|id| board.info(id));
     let target = tasks::continue_target(run);
     let started = run.outcome == Outcome::Started && !run.detached;
     // 接着聊的对话还在、会话还开着的能打开；结束了、存了画面的能查看（同电脑版）
@@ -738,8 +732,8 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
             (Some(wait), _) => {
                 task_text::duration(crate::board::now_ms().saturating_sub(wait.since) / 1000)
             }
-            (None, Some(seconds)) => task_text::duration(seconds),
-            (None, None) => "—".to_string(),
+            (None, Some(seconds)) if !state.unfinished() => task_text::duration(seconds),
+            _ => "—".to_string(),
         },
         tone: tone_of(state).to_string(),
         hollow: hollow(state),
@@ -763,9 +757,16 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         label: state.label().to_string(),
         going: state.going(),
         attention: tasks::attention(file, run, state),
-        took: run.seconds.map(task_text::duration).unwrap_or_default(),
+        // 还没完的（停下过又接着干、在等人确认）：记下的是上次停下时的
+        took: (run.seconds.filter(|_| !state.unfinished()))
+            .map(task_text::duration)
+            .unwrap_or_default(),
         last,
-        term: (run.term.clone()).filter(|_| run.enterable(state)),
+        live_talk: live.is_some_and(|info| info.talking().is_some()),
+        live_saved: online
+            && live.is_some_and(|info| info.slept.as_ref().is_some_and(|slept| slept.switches())),
+        live_export: live.is_some_and(|info| info.talks()),
+        term: shell,
         screen: run.screen && run.ended.is_some(),
         answer: run.talk().is_some() && state.over(),
         talk_saved: run.switches() && state.over(),
@@ -775,8 +776,6 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
             _ => String::new(),
         },
         can_detach: !task.in_task_dir() && ran.1 && (run.enterable(state) || chatting),
-        chat_term: chat_info.is_some_and(|info| info.talking().is_none()),
-        chat_export: chat_info.is_some_and(|info| info.talks()),
         chat: chat.clone().filter(|_| !run.chat_free),
         moved_chat: chat.filter(|_| run.chat_free),
         ai: ran.1,
@@ -874,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn 接着聊的会话_连着对话的是对话页_别的是终端() {
+    fn 开着的会话_连着对话的能看对话页_别的是终端() {
         use fr_core::agent::Brief;
         use fr_core::protocol::{TermInfo, TermSlept};
         let run = Run {
@@ -906,12 +905,17 @@ mod tests {
             "schedule": { "kind": "manual" },
         }))
         .unwrap();
+        // 这次运行自己的终端还开着的一样
+        let open = Run {
+            term: Some("a1".into()),
+            ..started()
+        };
         // 休眠了的看存下的画面、程序存的对话；不能开成对话的没有对话可导出
         for (info, wanted) in [
-            (talking.clone(), (false, true)),
-            (slept("claude"), (true, true)),
-            (slept("agy"), (true, false)),
-            (plain, (true, false)),
+            (talking.clone(), (true, false, true)),
+            (slept("claude"), (false, true, true)),
+            (slept("agy"), (false, false, false)),
+            (plain, (false, false, false)),
         ] {
             let mut board = Board::new(false);
             board.set_sessions(vec![info]);
@@ -922,9 +926,58 @@ mod tests {
                 now: None,
                 online: true,
             };
+            let look = |view: &RunView| (view.live_talk, view.live_saved, view.live_export);
             let view = place.run_view(&task, &run, "claude");
             assert_eq!(view.chat.as_deref(), Some("a1"));
-            assert_eq!((view.chat_term, view.chat_export), wanted);
+            assert_eq!(look(&view), wanted);
+            let view = place.run_view(&task, &open, "claude");
+            assert_eq!(view.term.as_deref(), Some("a1"));
+            assert_eq!(look(&view), wanted);
+        }
+    }
+
+    #[test]
+    fn 停下过又接着干的_不写停下时记的用时() {
+        let mut run = started();
+        run.seconds = Some(60);
+        let task: Task = serde_json::from_value(serde_json::json!({
+            "id": "t1", "name": "补做", "prompt": "补做", "repo": "/srv/webapp",
+            "preset": { "id": "claude", "name": "Claude Code", "command": "claude" },
+            "launch": { "command": "claude", "prompt": "arg" },
+            "schedule": { "kind": "manual" },
+        }))
+        .unwrap();
+        for (status, wanted) in [
+            (fr_core::agent::Status::Running, true),
+            (fr_core::agent::Status::Waiting, true),
+            (fr_core::agent::Status::Idle, false),
+        ] {
+            let mut board = Board::new(false);
+            board.set_sessions(vec![fr_core::protocol::TermInfo {
+                term: "t7".into(),
+                alive: true,
+                talk: Some(fr_core::agent::Brief {
+                    status,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }]);
+            let place = Place {
+                board: &board,
+                file: &TaskFile::default(),
+                kit: &Kit::with(Vec::new()),
+                now: None,
+                online: true,
+            };
+            let view = place.run_view(&task, &run, "claude");
+            assert_eq!(view.took.is_empty(), wanted, "{:?}", view.state);
+            assert_eq!(view.took_cell == "—", wanted);
+            assert_eq!(
+                view.elapsed.starts_with("已运行"),
+                wanted,
+                "{}",
+                view.elapsed
+            );
         }
     }
 

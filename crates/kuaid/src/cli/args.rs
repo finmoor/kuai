@@ -885,6 +885,8 @@ pub enum SessionCmd {
     },
     #[command(about = tr("停止本轮对话"))]
     Cancel(SessionTarget),
+    #[command(about = tr("立即发送排队中的消息"))]
+    Push(SessionTarget),
     #[command(about = tr("重试启动失败的对话或未发送的首条消息"))]
     Restart(SessionTarget),
     #[command(about = tr("结束会话"))]

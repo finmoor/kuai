@@ -21,6 +21,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection};
 use fr_chat::chat::{ChatEvent, ChatView};
@@ -58,11 +59,13 @@ use super::{TrustKey, host_now, local_now, text};
 mod run;
 
 /// 隔这么久重画一遍：「21 小时后」「现在 12:14」要跟着走
-const TICK: std::time::Duration = std::time::Duration::from_secs(20);
+const TICK: Duration = Duration::from_secs(20);
 /// 有运行在等代理时隔这么久重画一遍（[`TaskPage::wait_tick`]）
-const WAIT_TICK: std::time::Duration = std::time::Duration::from_secs(1);
+const WAIT_TICK: Duration = Duration::from_secs(1);
 /// 运行记录窄于这么多时一次运行折成两行
 const RUNS_MIN: f32 = 480.;
+/// 当终端看着这么久的，连上对话也不自己换过去（同会话页）
+const STAY: Duration = Duration::from_secs(3);
 /// 旧版本存的画面没记大小：任务的终端开出来就是这么大（kuaid 的 `tasks::SIZE`）
 const OLD_SCREEN: (u16, u16) = (120, 36);
 
@@ -149,13 +152,13 @@ pub struct TaskPage {
     screen: Option<RunScreen>,
     /// 那次运行接着聊的对话会话的对话页；主机没连着、会话列表里还没有它时没有
     chat: Option<RunChat>,
-    /// 在接着聊的对话页里点了「切换到终端」：右边改看它的终端
-    chat_raw: Option<TermId>,
-    /// 从「搜索对话」来的：开着的终端显示成对话
-    chat_live: Option<TermId>,
+    /// 右边正当终端看着（记在 [`Self::show_key`] 上）、从什么时候起：看了一阵的，后来认出它连着对话也不换过去
+    plain: Option<(TermId, Instant)>,
+    /// 右边刚才是对话的：断线、常驻进程重启时一时认不出，认出来了照旧换回去
+    talked: Option<TermId>,
     /// 那次运行存下的对话；不换成对话、主机没连着时没有
     talk: Option<RunTalk>,
-    /// 结束了的运行切过看画面还是对话的，编号同 [`RunTalk::id`]；没切过的照设置
+    /// 切过看终端（存下的画面）还是对话的，编号见 [`Self::show_key`]；没切过的照设置
     talk_show: HashMap<TermId, bool>,
     /// 从「搜索对话」来的，对话还没读到：在里面找什么、停在哪一条
     find_next: Option<(String, String)>,
@@ -251,6 +254,27 @@ fn own_chat(run: &Run, machine: &str) -> Option<TermId> {
     })
 }
 
+/// 这次运行结束了，接着聊的对话会话。
+fn continued(run: &Run, machine: &str) -> Option<TermId> {
+    own_chat(run, machine).filter(|_| run.ended.is_some())
+}
+
+/// 还开着的会话：这次运行自己的终端，结束了的是接着聊的对话。在不在会话列表里另看。
+fn session_of(run: &Run, machine: &str) -> Option<TermId> {
+    match run.ended {
+        Some(_) => own_chat(run, machine),
+        None => run.term.clone().map(|term| TermId {
+            machine: machine.to_string(),
+            term,
+        }),
+    }
+}
+
+/// 这次运行切成看对话还是看终端记在哪：开着时切过的，结束了照旧，同 [`talk_id`]；接着聊的是另一个会话，记它的。
+fn show_key(run: &Run, machine: &str) -> TermId {
+    continued(run, machine).unwrap_or_else(|| talk_id(machine, run))
+}
+
 /// 结束了的运行存下的对话的编号，向主机读对话、记切换都用它。
 fn talk_id(machine: &str, run: &Run) -> TermId {
     TermId {
@@ -312,8 +336,8 @@ impl TaskPage {
             peek: None,
             screen: None,
             chat: None,
-            chat_raw: None,
-            chat_live: None,
+            plain: None,
+            talked: None,
             talk: None,
             talk_show: HashMap::new(),
             find_next: None,
@@ -433,7 +457,6 @@ impl TaskPage {
     ) {
         self.selected = Some((machine.to_string(), task.to_string()));
         self.open_run = Some((machine.to_string(), run.to_string()));
-        (self.chat_raw, self.chat_live) = (None, None);
         self.find_next = None;
         self.look = None;
         self.sync_run(window, cx);
@@ -452,7 +475,8 @@ impl TaskPage {
     ) {
         self.selected = Some((machine.to_string(), task.to_string()));
         self.open_run = Some((machine.to_string(), run.to_string()));
-        (self.chat_raw, self.chat_live) = (None, Some(term));
+        // 接着聊的记在它的编号上，这次运行自己的见 `sync_run`
+        self.talk_show.insert(term, true);
         self.find_next = Some((query, item));
         self.look = None;
         self.sync_run(window, cx);
@@ -528,6 +552,8 @@ impl TaskPage {
         self.find_next = None;
         self.look = None;
         self.step = None;
+        self.plain = None;
+        self.talked = None;
     }
 
     /// 主机 `machine` 上有哪些步骤、任务种类。
@@ -622,20 +648,28 @@ impl TaskPage {
             self.peek = None;
             return;
         }
-        let live = run.term.clone().filter(|_| run.ended.is_none());
-        let live = live.or_else(|| self.raw_chat(&run, &machine, cx).map(|id| id.term));
-        // 接着聊的对话还在、从「搜索对话」来的开着的终端：右边是它的对话页
-        let chat = match &live {
-            Some(term) => self.live_chat(&machine, term, cx),
-            None => own_chat(&run, &machine),
-        };
+        // 开着的会话连着对话、选的是看对话的：右边是它的对话页
+        let session = session_of(&run, &machine);
+        let chat = session.filter(|id| {
+            let talks = (self.board.read(cx).row(id)).is_some_and(|row| row.talk.is_some());
+            talks && self.wants_talk(&machine, &run, cx)
+        });
+        let live = self.raw_session(&run, &machine, cx);
+        let typing =
+            (self.peek.as_ref()).is_some_and(|peek| peek.view.focus_handle(cx).is_focused(window));
         if self.sync_chat(chat, window, cx) {
+            // 正往终端里打字时换成了对话：光标跟过去
+            if let Some(chat) = self.chat.as_ref().filter(|_| typing) {
+                chat.view.focus_handle(cx).focus(window, cx);
+            }
+            self.plain = None;
+            self.talked = Some(show_key(&run, &machine));
             self.peek = None;
             self.screen = None;
             self.talk = None;
             return self.find_opened(window, cx);
         }
-        let Some(term) = live else {
+        let Some(id) = live else {
             let talk = run.transcript(self.wants_talk(&machine, &run, cx));
             let bare = run.detached || !run.screen;
             if bare && talk.is_none() && steps.is_empty() {
@@ -655,25 +689,22 @@ impl TaskPage {
         };
         self.screen = None;
         self.talk = None;
-        let id = TermId {
-            machine: machine.clone(),
-            term,
-        };
         let found = {
             let board = self.board.read(cx);
             board
                 .row(&id)
                 .zip(board.conn(&machine))
-                .map(|(row, conn)| (row.cols, row.rows, conn))
+                .map(|(row, conn)| (row.cols, row.rows, row.slept.is_some(), conn))
         };
         let typing = self.typing(window, cx);
-        let Some((cols, rows, conn)) = found else {
+        let Some((cols, rows, asleep, conn)) = found else {
             if typing {
                 self.focus.focus(window, cx);
             }
             self.peek = None;
             return;
         };
+        self.mark_plain(show_key(&run, &machine), asleep);
         let current = self.peek.as_ref().is_some_and(|peek| {
             let view = peek.view.read(cx);
             peek.id == id
@@ -720,16 +751,40 @@ impl TaskPage {
         self.find_opened(window, cx);
     }
 
-    /// 接着聊的会话显示成终端：改看终端的（[`Self::chat_raw`]）、没连着对话的（不能开成对话的、休眠了的，见
-    /// [`Self::sync_cover`]）。它还在会话列表里时回它。
-    fn raw_chat(&self, run: &Run, machine: &str, cx: &App) -> Option<TermId> {
-        let id = own_chat(run, machine).filter(|_| run.ended.is_some())?;
+    /// 显示成终端的会话：这次运行自己的终端还开着的；接着聊的里，切换到终端的、没连着对话的（不能开成对话的、
+    /// 休眠了的，见 [`Self::sync_cover`]），还在会话列表里时才有。
+    fn raw_session(&self, run: &Run, machine: &str, cx: &App) -> Option<TermId> {
+        let id = session_of(run, machine)?;
+        if run.ended.is_none() {
+            return Some(id);
+        }
         let row = self.board.read(cx).row(&id)?;
-        (row.talk.is_none() || self.chat_raw.as_ref() == Some(&id)).then_some(id)
+        (row.talk.is_none() || !self.wants_talk(machine, run, cx)).then_some(id)
     }
 
-    /// 接着聊的会话休眠了：画面上盖上程序自己存的对话（点过「切换到终端」的不盖；全屏的程序只剩最后一屏，也
-    /// 盖）。恢复了揭掉。
+    /// 开着的会话能在对话和终端之间换：连着对话的，休眠着、存下的画面和对话都有的。
+    fn live_switches(&self, run: &Run, machine: &str, cx: &App) -> bool {
+        let row = session_of(run, machine).and_then(|id| self.board.read(cx).row(&id));
+        row.is_some_and(|row| {
+            let saved = row.slept.as_ref().is_some_and(|slept| slept.switches());
+            row.online && (row.talk.is_some() || saved)
+        })
+    }
+
+    /// 右边把会话显示成终端，记在 `key` 上。休眠着的盖着对话，恢复以后照旧是对话。
+    fn mark_plain(&mut self, key: TermId, asleep: bool) {
+        if (self.plain.as_ref()).is_some_and(|(id, _)| *id == key) {
+            return;
+        }
+        if asleep {
+            self.talked = Some(key.clone());
+        }
+        self.talked.take_if(|id| *id != key);
+        self.plain = (self.talked.is_none()).then(|| (key, Instant::now()));
+    }
+
+    /// 开着的会话休眠了、选的是看对话：画面上盖上程序自己存的对话（全屏的程序只剩最后一屏，没选也盖）。恢复了
+    /// 揭掉。
     fn sync_cover(
         &mut self,
         machine: &str,
@@ -738,13 +793,12 @@ impl TaskPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let chat = self.wants_talk(machine, run, cx);
         let Some(peek) = self.peek.as_mut() else {
             return;
         };
-        let (own, raw) = (own_chat(run, machine), self.chat_raw.as_ref());
-        let chat = |id: &TermId| own.as_ref() == Some(id) && raw != Some(id);
         let view = peek.view.read(cx);
-        let want = view.asleep_transcript(chat, cx).zip(view.conn());
+        let want = view.asleep_transcript(|_| chat, cx).zip(view.conn());
         let want = want.map(|((id, agent, at), conn)| ((id, at), agent, conn));
         let key = want.as_ref().map(|(key, ..)| key);
         if peek
@@ -783,29 +837,32 @@ impl TaskPage {
         }
     }
 
-    /// 从「搜索对话」来的、那次运行的终端 `term` 连着对话：显示成对话的那个会话。
-    fn live_chat(&self, machine: &str, term: &str, cx: &App) -> Option<TermId> {
-        let id = self.chat_live.as_ref()?;
-        let same = id.machine == machine && id.term == term;
-        let talks = same && (self.board.read(cx).row(id)).is_some_and(|row| row.talk.is_some());
-        talks.then(|| id.clone())
-    }
-
-    /// 结束了的那次运行选的是看对话：切过的照切的，别的照设置（同归档的）。
+    /// 这次运行选的是看对话（同会话页的 `wants_talk`）：切过的照切的；没切过的，接着聊的是对话，别的照设置，
+    /// 正当终端看着的不换。
     fn wants_talk(&self, machine: &str, run: &Run, cx: &App) -> bool {
+        let key = show_key(run, machine);
+        let first = continued(run, machine).is_some();
         let default = self.app.read(cx).settings.session_show;
-        (self.talk_show.get(&talk_id(machine, run)).copied())
-            .unwrap_or(default == fr_ui::settings::SessionShow::Chat)
+        self.talk_show.get(&key).copied().unwrap_or_else(|| {
+            let stays = (self.plain.as_ref())
+                .is_some_and(|(id, since)| *id == key && since.elapsed() >= STAY);
+            (first || default == fr_ui::settings::SessionShow::Chat) && !stays
+        })
     }
 
-    /// 顶上的切换：结束了的那次运行在存下的画面和对话之间换。
+    /// 顶上的切换：这次运行在终端（结束了的是存下的画面）和对话之间换。开着的换过去光标跟着。
     fn toggle_talk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((machine, _, run)) = self.opened(cx) else {
             return;
         };
         let chat = !self.wants_talk(&machine, &run, cx);
-        self.talk_show.insert(talk_id(&machine, &run), chat);
+        self.show_talk(show_key(&run, &machine), chat, window, cx);
+    }
+
+    fn show_talk(&mut self, key: TermId, chat: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.talk_show.insert(key, chat);
         self.sync_run(window, cx);
+        self.focus_run(window, cx);
         cx.notify();
     }
 
@@ -892,17 +949,14 @@ impl TaskPage {
             return true;
         }
         let view = cx.new(|cx| ChatView::new(conn, id.clone(), entry.clone(), false, window, cx));
-        let chat_id = id.clone();
         let events = cx.subscribe_in(
             &view,
             window,
             move |this, _, event: &ChatEvent, window, cx| match event {
                 ChatEvent::ShowTerminal => {
-                    this.chat_live = None;
-                    this.chat_raw = Some(chat_id.clone());
-                    this.sync_run(window, cx);
-                    this.focus_run(window, cx);
-                    cx.notify();
+                    if let Some((machine, _, run)) = this.opened(cx) {
+                        this.show_talk(show_key(&run, &machine), false, window, cx);
+                    }
                 }
                 ChatEvent::SwapProvider { program } => cx.emit(TaskPageEvent::SwapProvider {
                     program: program.clone(),
@@ -2108,8 +2162,9 @@ impl TaskPage {
             let tag = front::trigger_text(run);
             let took = match (&run.wait, run.seconds) {
                 (Some(wait), _) => fr_ui::proxy::waited(wait.since),
-                (None, Some(seconds)) => text::duration(seconds),
-                (None, None) => String::new(),
+                // 还没完的，记下的是上次停下时的
+                (None, Some(seconds)) if !state.unfinished() => text::duration(seconds),
+                _ => String::new(),
             };
             // 有网页可看的那步（合并请求），点了在浏览器里打开
             let link = (run.steps.iter()).rfind(|step| !step.url.is_empty());
@@ -2440,7 +2495,7 @@ fn job_icon(kit: &Kit, task: &TaskDef, size: f32, cx: &App) -> AnyElement {
     }
     let (icon, hue) = (&task.preset.icon, task.preset.hue);
     (fr_ui::presets::icon(icon).size(px(size)).flex_none())
-        .text_color(fr_ui::presets::color(hue, cx))
+        .text_color(fr_ui::presets::color(icon, hue, cx))
         .into_any_element()
 }
 

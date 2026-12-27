@@ -13,6 +13,7 @@ use fr_core::system::SystemInfo;
 use fr_front::system::{GpuView, InfoView};
 use fr_ssh::load::{self, Bar, By, OnScreen, Past};
 use fr_ui::app_state::AppState;
+use fr_ui::marks::Part;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -225,9 +226,9 @@ impl OverviewPage {
     }
 
     fn memory(info: Option<&InfoView>, cx: &App) -> Div {
-        let used = Bar::meter(tr("已用"), info.map(|info| &info.mem));
+        let used = Bar::meter(Part::Mem, tr("已用"), info.map(|info| &info.mem));
         let swap = (info.and_then(|info| info.swap.as_ref()))
-            .map(|swap| Bar::meter(swap.name.clone(), Some(swap)).wide(1, LABEL, cx));
+            .map(|swap| Bar::meter(Part::Mem, swap.name.clone(), Some(swap)).wide(1, LABEL, cx));
         tile(cx)
             .child(head(tr("内存"), cx))
             .child(used.wide(0, LABEL, cx))
@@ -251,12 +252,12 @@ impl OverviewPage {
         let bars: Vec<AnyElement> = match info {
             Some(info) => (info.disks.iter().enumerate())
                 .map(|(index, disk)| {
-                    Bar::meter(disk.name.clone(), Some(disk))
+                    Bar::meter(Part::Disk, disk.name.clone(), Some(disk))
                         .path()
                         .wide(index, label, cx)
                 })
                 .collect(),
-            None => vec![Bar::meter("", None).wide(0, label, cx)],
+            None => vec![Bar::meter(Part::Disk, "", None).wide(0, label, cx)],
         };
         tile(cx).child(head(tr("磁盘"), cx)).children(bars)
     }
@@ -282,8 +283,11 @@ impl OverviewPage {
             .child(
                 div()
                     .id(("overview-gpu-bars", index))
-                    .child(Bar::new(tr("占用"), gpu.percent).wide(0, LABEL, cx))
-                    .child(Bar::meter(gpu.mem.name.clone(), Some(&gpu.mem)).wide(1, LABEL, cx)),
+                    .child(Bar::new(Part::Gpu, tr("占用"), gpu.percent).wide(0, LABEL, cx))
+                    .child(
+                        Bar::meter(Part::Gpu, gpu.mem.name.clone(), Some(&gpu.mem))
+                            .wide(1, LABEL, cx),
+                    ),
             )
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -60,7 +61,7 @@ import kotlin.math.floor
 
 // 一页的骨架：顶栏和底部的控件浮在内容上面，内容滑到它们下面时渐隐。首页的顶栏、底部的标签也在这里。
 
-private enum class Part { HEAD, FOOT, BODY }
+private enum class Part { HEAD, FOOT, BODY, OVER }
 
 /** 内容在顶栏下面、底部控件上面再渐隐多长 */
 private val UNDER_HEAD = 26.dp
@@ -72,13 +73,15 @@ private val FOOT_CLEAR = 22.dp
 
 /**
  * 一页：`head` 是顶栏，`foot` 是底部的控件（让开导航栏、输入法），都浮着；`content` 占满整页，拿到的是给它们让出来的上下
- * 边距，自己滚动的把它放进内容里。底部的最高到顶栏下面：里面能滚的给 `weight`。
+ * 边距，自己滚动的把它放进内容里。底部的最高到顶栏下面：里面能滚的给 `weight`。`over`：另外浮在内容上的小按钮，不渐隐，拿到
+ * 的是顶栏、底部控件占的高。
  */
 @Composable
 internal fun Page(
     modifier: Modifier = Modifier,
     head: @Composable () -> Unit,
     foot: (@Composable () -> Unit)? = null,
+    over: (@Composable BoxScope.(PaddingValues) -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val color = kuai.bg
@@ -113,8 +116,12 @@ internal fun Page(
                 ),
             ) { content(PaddingValues(top = top.toDp() + 12.dp, bottom = bottom.toDp() + more)) }
         }.map { it.measure(constraints) }
+        val floats = subcompose(Part.OVER) {
+            if (over != null) Box(Modifier.fillMaxSize()) { over(PaddingValues(top = top.toDp(), bottom = bottom.toDp())) }
+        }.map { it.measure(constraints) }
         layout(constraints.maxWidth, constraints.maxHeight) {
             body.forEach { it.place(0, 0) }
+            floats.forEach { it.place(0, 0) }
             upper.forEach { it.place(0, 0) }
             lower.forEach { it.place(0, constraints.maxHeight - it.height) }
         }

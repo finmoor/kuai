@@ -331,13 +331,15 @@ impl Tracker {
             let style = (shot.styles.get(at)).filter(|_| colors);
             let style = style.map_or("", String::as_str);
             let same = line.text == row.text && line.wraps == row.wraps && line.faint == row.faint;
-            let same = same && line.style == style;
+            let fills = shot.fills.get(at).cloned().unwrap_or_default();
+            let same = same && line.style == style && line.fills == fills;
             if !same || line.at == 0 {
                 *line = Line {
                     text: row.text.clone(),
                     wraps: row.wraps,
                     faint: row.faint,
                     style: style.to_string(),
+                    fills,
                     at: rev,
                 };
                 changed = true;
@@ -1670,8 +1672,7 @@ impl Talk {
                     text: row.text,
                     wraps: row.wraps,
                     faint: row.faint,
-                    style: String::new(),
-                    at: 0,
+                    ..Line::default()
                 })
                 .collect();
             if !ask.screen.over.is_empty()
@@ -2126,6 +2127,9 @@ impl Talk {
             let (items, listed) = (&state.items, info.queued.as_deref());
             queued.extend(queue.now(busy, items, listed, self.started, Instant::now()));
         }
+        let push = status == Status::Running
+            && queued.iter().any(|one| !one.is_first())
+            && self.can(&core, "act.push");
         let info = Info {
             agent: self.program,
             status,
@@ -2168,6 +2172,7 @@ impl Talk {
             work: core.work.clone(),
             limits: crate::quota::limits(&self.login),
             queued,
+            push,
             compacting: match compacting {
                 true => core.state.info.compacting.or(Some(now_ms())),
                 false => None,

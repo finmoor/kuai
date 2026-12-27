@@ -8,7 +8,7 @@ import type { Conn, Stream } from "./conn";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
 import { can, connection, generation, go, hostName, link, quietOn, via } from "./state";
-import { Bar as LoadBar } from "./marks";
+import { Bar as LoadBar, type Part } from "./marks";
 import { Lead, PrefPage } from "./prefs";
 import { Popup } from "./ui";
 import "./host.css";
@@ -149,13 +149,13 @@ function useWatch(ask: Watch | null, got: (sample: string) => void, none?: () =>
 const per = (part: number | null | undefined) => (part == null ? "—" : `${part}%`);
 
 /** 一条：名称、横条、（百分比）、用了多少。`wide` 时单列一栏百分比，不然写在提示里。 */
-function Bar(props: { label: string; meter?: Meter | null; percent?: number | null; value?: string; wide?: boolean; mono?: boolean; tip?: string }) {
+function Bar(props: { part: Part; label: string; meter?: Meter | null; percent?: number | null; value?: string; wide?: boolean; mono?: boolean; tip?: string }) {
   const { label, meter, wide } = props;
   const part = props.percent ?? meter?.percent ?? null;
   const value = props.value ?? (meter?.size || (wide ? "" : "—"));
   const tip = props.tip ?? (!wide && part !== null ? tf("{name} 已用 {n}%", { name: label, n: part }) : undefined);
   return (
-    <div class={`ldr hi-bar ${meter?.high ? "warn" : ""}`} title={tip}>
+    <div class={`ldr hi-bar p-${props.part} ${meter?.high ? "warn" : ""}`} title={tip}>
       <span class={`ldl ${props.mono ? "mono" : ""}`} title={label}>
         {label}
       </span>
@@ -348,8 +348,8 @@ export function OverviewSection() {
             )}
           </Tile>
           <Tile class="mem" head={<b>{t("内存")}</b>}>
-            <Bar label={t("已用")} meter={info?.mem} wide />
-            {info?.swap && <Bar label={info.swap.name} meter={info.swap} wide />}
+            <Bar part="mem" label={t("已用")} meter={info?.mem} wide />
+            {info?.swap && <Bar part="mem" label={info.swap.name} meter={info.swap} wide />}
           </Tile>
           <Tile
             class="flow"
@@ -362,7 +362,7 @@ export function OverviewSection() {
           />
           <Tile class={`disk ${info?.gpus.length ? "" : "last"}`} head={<b>{t("磁盘")}</b>}>
             <div style={{ "--lab": `${label}px` }}>
-              {info ? info.disks.map((one) => <Bar key={one.name} label={one.name} meter={one} wide mono />) : <Bar label="" wide />}
+              {info ? info.disks.map((one) => <Bar part="disk" key={one.name} label={one.name} meter={one} wide mono />) : <Bar part="disk" label="" wide />}
             </div>
           </Tile>
           {info?.gpus.map((gpu, index) => (
@@ -377,8 +377,8 @@ export function OverviewSection() {
                 </>
               }
             >
-              <Bar label={t("占用")} percent={gpu.percent} wide />
-              <Bar label={gpu.mem.name} meter={gpu.mem} wide />
+              <Bar part="gpu" label={t("占用")} percent={gpu.percent} wide />
+              <Bar part="gpu" label={gpu.mem.name} meter={gpu.mem} wide />
             </Tile>
           ))}
           <Tile
@@ -427,14 +427,14 @@ export function HostLoad(props: { host: string }) {
         <span>{t("负载")}</span>
         <small title={info?.brief}>{info?.brief}</small>
       </h5>
-      <Bar label="CPU" percent={info?.cpu} value={per(info?.cpu)} tip={info?.cpu_model} />
+      <Bar part="cpu" label="CPU" percent={info?.cpu} value={per(info?.cpu)} tip={info?.cpu_model} />
       <Curve past={past} />
-      <Bar label={t("内存")} meter={info?.mem} />
-      {info?.swap && <Bar label={info.swap.name} meter={info.swap} />}
+      <Bar part="mem" label={t("内存")} meter={info?.mem} />
+      {info?.swap && <Bar part="mem" label={info.swap.name} meter={info.swap} />}
       {info && info.disks.length > 1 ? (
-        info.disks.map((one) => <Bar key={one.name} label={one.name} meter={one} mono />)
+        info.disks.map((one) => <Bar part="disk" key={one.name} label={one.name} meter={one} mono />)
       ) : (
-        <Bar label={t("磁盘")} meter={info?.disks[0]} />
+        <Bar part="disk" label={t("磁盘")} meter={info?.disks[0]} />
       )}
       <div class="ldr">
         <span class="ldl">{t("网络")}</span>
@@ -465,11 +465,11 @@ export const farHeavy = computed<string[]>(() => seen.value?.far ?? []);
 const known = (chain: string) => seen.value?.hosts.find((one) => one.host === chain);
 
 /** 三根竖条的内容：CPU 忽高忽低，不换颜色。 */
-function cells(info: InfoView): { name: string; percent: number | null; high: boolean }[] {
+function cells(info: InfoView): { part: Part; name: string; percent: number | null; high: boolean }[] {
   return [
-    { name: "CPU", percent: info.cpu, high: false },
-    { name: t("内存"), percent: info.mem.percent, high: info.mem.high },
-    { name: t("磁盘"), percent: info.disk?.percent ?? null, high: info.disk?.high ?? false },
+    { part: "cpu", name: "CPU", percent: info.cpu, high: false },
+    { part: "mem", name: t("内存"), percent: info.mem.percent, high: info.mem.high },
+    { part: "disk", name: t("磁盘"), percent: info.disk?.percent ?? null, high: info.disk?.high ?? false },
   ];
 }
 
@@ -486,7 +486,7 @@ export function HostGauge(props: { chain: string; state: "ok" | "bad" | "busy" |
     return (
       <span class="gau" title={loadText(one.info)}>
         {cells(one.info).map((cell) => (
-          <LoadBar key={cell.name} percent={cell.percent} high={cell.high} />
+          <LoadBar key={cell.name} part={cell.part} percent={cell.percent} high={cell.high} />
         ))}
       </span>
     );
@@ -526,7 +526,7 @@ export function HostLoadButton() {
         <button class={`load ${open ? "on" : ""}`} aria-label={`${hostName()}　${loadText(info)}`} title={open ? undefined : loadText(info)} onClick={toggle}>
           {cells(info).map((one) => (
             <span key={one.name} class={one.high ? "high" : ""}>
-              <LoadBar percent={one.percent} high={one.high} />
+              <LoadBar part={one.part} percent={one.percent} high={one.high} />
               <b>{per(one.percent)}</b>
             </span>
           ))}

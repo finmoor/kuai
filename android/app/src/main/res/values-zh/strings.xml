@@ -79,6 +79,7 @@
     <string name="chat_lost">会话已关闭</string>
     <string name="no_messages">暂无消息</string>
     <string name="queued">排队中</string>
+    <string name="send_now">立即发送</string>
     <string name="not_delivered">未送达</string>
     <string name="plan">计划</string>
     <string name="image">图片</string>
@@ -461,6 +462,8 @@
     <string name="search_chats">搜索对话</string>
     <string name="search_chat_content">搜索对话内容</string>
     <string name="find_in_chat">在此对话中搜索</string>
+    <string name="prev_message">上一条消息</string>
+    <string name="to_bottom">回到底部</string>
     <string name="find_prev">上一处</string>
     <string name="find_next">下一处</string>
     <plurals name="more_hits"><item quantity="other">另有 %d 处</item></plurals>

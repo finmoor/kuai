@@ -112,17 +112,6 @@ export function toggleTalk(row: { id: string; chat_first: boolean }): void {
   talkPicked.value = { ...talkPicked.value, [row.id]: !showsTalk(row) };
 }
 
-/** 在对话页里点过「切换到终端」。 */
-export function rawPicked(id: string): boolean {
-  return talkPicked.value[id] === false;
-}
-
-/** 忘掉这一个的切换，回到默认的展示。 */
-export function dropPick(id: string): void {
-  const { [id]: _, ...rest } = talkPicked.value;
-  talkPicked.value = rest;
-}
-
 /** 显示成对话（从「搜索对话」来的）。 */
 export function showTalk(id: string): void {
   talkPicked.value = { ...talkPicked.peek(), [id]: true };

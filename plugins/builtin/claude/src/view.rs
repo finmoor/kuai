@@ -208,6 +208,7 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
             if let Some(top) = term_text::claude_input_top(&rows) {
                 above(&mut view, top);
             }
+            view.push = push(&rows[..end]);
             view.draft = draft(text);
             // 框放不下：只看得见一截
             if view.draft.state == DraftState::Text && term_text::claude_input_clipped(&rows) {
@@ -1228,6 +1229,16 @@ fn above(view: &mut View, top: usize) {
     if top > 0 {
         view.noise.push([0, (top - 1) as u16]);
     }
+}
+
+/// 排着队的话底下写着按什么键马上交：`⎿  Queued · ctrl+x ctrl+s to send now`。
+fn push(rows: &[Row]) -> String {
+    let keys = |row: &Row| {
+        let text = row.text.trim().strip_prefix('⎿')?;
+        let keys = text.trim().strip_prefix("Queued · ")?;
+        Some(keys.strip_suffix(" to send now")?.to_string())
+    };
+    rows.iter().rev().find_map(keys).unwrap_or_default()
 }
 
 /// 接口出错、程序自己在重试：转圈那一行写着的原话，去掉一直在变的倒数。

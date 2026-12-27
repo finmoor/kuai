@@ -1818,9 +1818,25 @@ pub struct Line {
     /// `colors = true` 才带
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style: String,
+    /// 铺着底色的几段，从左到右，满 [`FILL_CELLS`] 格的才写（输入框、提问的底面）。行尾的空白也算
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fills: Vec<Fill>,
     /// 这一行最后一次变是在第几版
     #[serde(default)]
     pub at: u64,
+}
+
+/// 见 [`Line::fills`]
+pub const FILL_CELLS: u16 = 20;
+
+/// 一行里连着的一段，底色一样。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fill {
+    /// 从第几格到第几格（不含）
+    pub from: u16,
+    pub to: u16,
+    /// 转义序列（SGR）里的参数：`48;2;42;42;42`
+    pub color: String,
 }
 
 fn is_zero(value: &usize) -> bool {
@@ -1931,6 +1947,9 @@ pub struct View {
     /// 只给人看的一屏（完整的对话记录）盖着输入框：按这个键关掉。要发话、打断、换选项时 kuaid 先按它
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub leave: String,
+    /// 有话排着队，屏幕上写着按什么键马上交出去（`ctrl+x ctrl+s`，几个键的用空格隔开）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub push: String,
     /// 屏幕没变也过这么久（毫秒）再来问一次：判断不是从屏幕上来的（问程序的服务）。0 是屏幕变了才问
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttl_ms: u64,
@@ -2133,6 +2152,12 @@ pub struct ActSend {
 /// `act.interrupt`：停下正在干的这一轮。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActInterrupt {
+    pub at: At,
+}
+
+/// `act.push`：排着队的话马上交给模型，不等手上的干完。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActPush {
     pub at: At,
 }
 

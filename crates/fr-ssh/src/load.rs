@@ -8,6 +8,7 @@ use fr_channel::{Samples, Unsupported};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_front::system::{InfoView, Meter, ProcessView};
+use fr_ui::marks::Part;
 use fr_ui::ui;
 use futures::StreamExt as _;
 use gpui_kit::assets::IconName;
@@ -134,6 +135,7 @@ pub fn percent(part: Option<u32>) -> String {
 
 /// 一条用量：名称、横条、用了多少。
 pub struct Bar {
+    part: Part,
     label: SharedString,
     percent: Option<u32>,
     value: SharedString,
@@ -145,8 +147,9 @@ pub struct Bar {
 }
 
 impl Bar {
-    pub fn new(label: impl Into<SharedString>, percent: Option<u32>) -> Self {
+    pub fn new(part: Part, label: impl Into<SharedString>, percent: Option<u32>) -> Self {
         Self {
+            part,
             label: label.into(),
             percent,
             value: SharedString::default(),
@@ -158,8 +161,8 @@ impl Bar {
     }
 
     /// `meter` 是 None：还没读到。
-    pub fn meter(label: impl Into<SharedString>, meter: Option<&Meter>) -> Self {
-        let mut bar = Self::new(label, meter.and_then(|meter| meter.percent));
+    pub fn meter(part: Part, label: impl Into<SharedString>, meter: Option<&Meter>) -> Self {
+        let mut bar = Self::new(part, label, meter.and_then(|meter| meter.percent));
         if let Some(meter) = meter {
             bar.value = meter.size.clone().into();
             bar.pair = meter.pair.clone().into();
@@ -246,10 +249,7 @@ impl Bar {
     fn row(&self, index: usize, label: f32, cx: &App) -> Stateful<Div> {
         let theme = cx.theme();
         let filled = self.percent.unwrap_or(0).min(100) as f32 / 100.;
-        let color = match self.high {
-            true => theme.warning,
-            false => theme.muted_foreground,
-        };
+        let color = self.part.color(self.high, cx);
         h_flex()
             .id(("load-bar", index))
             .flex_none()
@@ -399,7 +399,7 @@ impl Past {
     /// 曲线和它下面的淡底，铺满所在的框。
     pub fn draw(&self, cx: &App) -> impl IntoElement + use<> {
         let runs = self.runs();
-        let color = cx.theme().primary;
+        let color = Part::Cpu.color(false, cx);
         canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {

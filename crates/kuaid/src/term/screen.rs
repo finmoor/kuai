@@ -21,6 +21,7 @@ use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor,
 use fr_core::protocol::CaptureArea;
 use fr_core::term_status::Report;
 use fr_core::term_text::{Row, Shade};
+use fr_plugin::proto::{FILL_CELLS, Fill};
 
 /// 往回翻的内容留多少行。客户端接上时全部还原，所以不能太多
 const HISTORY: usize = fr_core::protocol::TERM_HISTORY;
@@ -125,6 +126,8 @@ pub struct Shot {
     pub rows: Vec<Row>,
     /// 每一行头一个看得见的字的样子（SGR 的参数），没有特别样子的是空的
     pub styles: Vec<String>,
+    /// 每一行铺着底色的几段（见 [`fr_plugin::proto::Line::fills`]）
+    pub fills: Vec<Vec<Fill>>,
     /// 光标在第几行、第几格（从 0 起）
     pub cursor: (u16, u16),
     pub shown: bool,
@@ -627,6 +630,7 @@ impl Screen {
         Some(Shot {
             rows,
             styles: self.styles(),
+            fills: self.fills(),
             cursor: (at.line.0.max(0) as u16, at.column.0 as u16),
             shown,
             alt: mode.contains(TermMode::ALT_SCREEN),
@@ -648,6 +652,37 @@ impl Screen {
                     .map(|col| &row[Column(col)])
                     .find(|cell| !cell.c.is_whitespace());
                 first.map_or(String::new(), |cell| sgr(&Style::of(cell)))
+            })
+            .collect()
+    }
+
+    /// 屏幕上每一行铺着底色的几段。
+    fn fills(&self) -> Vec<Vec<Fill>> {
+        let grid = self.term.grid();
+        let cols = grid.columns();
+        let plain = Color::Named(NamedColor::Background);
+        (0..grid.screen_lines() as i32)
+            .map(|line| {
+                let row = &grid[Line(line)];
+                let mut fills = Vec::new();
+                let mut from = 0;
+                while from < cols {
+                    let bg = row[Column(from)].bg;
+                    let to = (from..cols)
+                        .find(|col| row[Column(*col)].bg != bg)
+                        .unwrap_or(cols);
+                    if bg != plain && to - from >= usize::from(FILL_CELLS) {
+                        let mut color = String::new();
+                        push_color(&mut color, bg, 40, 100, 48, NamedColor::Background);
+                        fills.push(Fill {
+                            from: from as u16,
+                            to: to as u16,
+                            color: color.trim_start_matches(';').to_string(),
+                        });
+                    }
+                    from = to;
+                }
+                fills
             })
             .collect()
     }
@@ -1430,6 +1465,27 @@ mod tests {
         assert_eq!(screen.last_text(), text);
         let (typed, at) = screen.cursor_line().unwrap();
         assert_eq!(typed.len(), at, "光标按格子里的字算");
+    }
+
+    #[test]
+    fn 认画面用的一屏_铺着底色的几段() {
+        let mut screen = Screen::new(Size::new(30, 4));
+        // 整行铺着的（字没写满）、铺到一半的、不满 20 格的、什么都没有的
+        screen.advance(b"\x1b[48;2;42;42;42m> hi\x1b[K\x1b[0m\r\n  \x1b[44m\x1b[22X\x1b[0m");
+        screen.advance(b"\r\n\x1b[41mshort\x1b[0m");
+        let shot = screen.shot().unwrap();
+        let fills: Vec<Vec<(u16, u16, &str)>> = (shot.fills.iter())
+            .map(|row| (row.iter().map(|one| (one.from, one.to, one.color.as_str()))).collect())
+            .collect();
+        assert_eq!(
+            fills,
+            [
+                vec![(0, 30, "48;2;42;42;42")],
+                vec![(2, 24, "44")],
+                vec![],
+                vec![]
+            ]
+        );
     }
 
     #[test]

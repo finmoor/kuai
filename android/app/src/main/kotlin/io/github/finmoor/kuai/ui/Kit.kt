@@ -1231,12 +1231,12 @@ internal fun usedColor(used: Int, calm: Color): Color = when {
     else -> calm
 }
 
-/** 一圈：上下文用了多少。 */
+/** 一圈：上下文用了多少。`calm` 是平时的颜色。 */
 @Composable
-internal fun Ring(used: Int, size: Dp = 18.dp) {
+internal fun Ring(used: Int, calm: Color, size: Dp = 18.dp) {
     val p = kuai
     val track = p.fg.copy(alpha = 0.14f)
-    val color = usedColor(used, p.mute)
+    val color = usedColor(used, calm)
     Canvas(Modifier.size(size)) {
         val width = 2.5.dp.toPx()
         val box = Size(this.size.width - width, this.size.height - width)
@@ -1246,11 +1246,14 @@ internal fun Ring(used: Int, size: Dp = 18.dp) {
     }
 }
 
-/** 双圈：外圈 5 小时，内圈本周，没有的那一圈空着；中间放程序的标志。 */
+/** 内圈的颜色：外圈的淡一档。 */
+internal fun innerTint(color: Color) = color.copy(alpha = 0.55f)
+
+/** 双圈：外圈 5 小时，内圈本周（淡一档），没有的那一圈空着；中间放程序的标志。`color` 是这一家的颜色。 */
 @Composable
-internal fun Rings(outer: Int?, inner: Int?, size: Dp = 56.dp, middle: @Composable () -> Unit) {
+internal fun Rings(outer: Int?, inner: Int?, color: Color, size: Dp = 56.dp, middle: @Composable () -> Unit) {
     val p = kuai
-    val colors = listOf(outer to usedColor(outer ?: 0, p.fg), inner to usedColor(inner ?: 0, p.mute))
+    val colors = listOf(outer to usedColor(outer ?: 0, color), inner to usedColor(inner ?: 0, innerTint(color)))
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {
             val unit = this.size.minDimension / 48f

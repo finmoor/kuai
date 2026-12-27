@@ -134,24 +134,30 @@ impl ChatView {
         let text = |row: ListRow| match row {
             ListRow::Step(at, _) => matches!(
                 &self.layout.steps[at],
-                Step::One(item) if matches!(items[*item].body, Body::Assistant { .. } | Body::Notice { .. } | Body::Plan { .. })
+                Step::One(item) if matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. })
             ),
             _ => false,
         };
         let after_fold = matches!(before, Some(ListRow::Fold(_)));
-        let after_steps = matches!(before, Some(ListRow::Step(_, Role::Inner)));
+        let after_steps = matches!(
+            before,
+            Some(ListRow::Step(_, Role::Inner) | ListRow::Run(_))
+        );
+        let after_text = before.is_some_and(text);
         let space: f32 = match row {
             ListRow::Older | ListRow::Banner(_) => 14.,
             ListRow::User(_) if matches!(before, None | Some(ListRow::Older)) => 6.,
             ListRow::User(_) => 20.,
             ListRow::Plain(_) => 18.,
             ListRow::Step(_, Role::Inner) if after_fold => 4.,
-            ListRow::Step(_, _) if text(row) => 8.,
-            ListRow::Step(_, Role::Step) => 0.,
-            ListRow::Step(_, Role::Inner) => 0.,
+            // 正文和步骤之间上下一样宽，步骤挨着步骤的紧
+            ListRow::Step(_, _) if text(row) || after_text => 12.,
+            ListRow::Step(_, _) => 0.,
             ListRow::Answer(_) if after_fold || after_steps => 12.,
             ListRow::Answer(_) => 8.,
             ListRow::Fold(_) => 18.,
+            ListRow::Run(_) if after_fold => 4.,
+            ListRow::Run(_) if after_text => 12.,
             ListRow::Run(_) => 0.,
             ListRow::Copy(_) => 2.,
             ListRow::Shots(_) if after_fold => 12.,
@@ -432,7 +438,7 @@ impl ChatView {
 
     fn with_links(&self, text: TextView, cx: &mut Context<Self>) -> TextView {
         let view = cx.entity().downgrade();
-        // 代码块是一块面；行内的代码只换字体，不垫底色
+        // 代码块是一块面；行内的代码垫一小块浅底
         let code_block = StyleRefinement::default()
             .rounded(px(10.))
             .bg(ui::tones(cx).sheet)
@@ -440,17 +446,20 @@ impl ChatView {
             .py(px(11.))
             .text_size(fonts::chat_px(12.5))
             .line_height(relative(1.6));
-        let inline_code = HighlightStyle {
-            background_color: Some(transparent_black()),
-            ..Default::default()
-        };
+        let theme = cx.theme();
+        let inline_code = StyleRefinement::default()
+            .rounded(px(6.))
+            .bg(theme.foreground.opacity(0.06))
+            .border_1()
+            .border_color(theme.foreground.opacity(0.08))
+            .px(px(4.));
         text.selectable(true)
             .w_full()
             .style(TextViewStyle {
                 code_block,
-                inline_code,
                 ..TextViewStyle::default()
             })
+            .inline_code_style(inline_code)
             .when(!self.links.menu_open(), |text| {
                 text.link_tooltip(fr_ui::plugin_links::tip)
             })
@@ -599,7 +608,7 @@ impl ChatView {
             cx,
         );
         let theme = cx.theme();
-        let (muted, fg, border) = (theme.muted_foreground, theme.foreground, theme.border);
+        let (muted, border) = (theme.muted_foreground, theme.border);
         let cwd = self.cwd().to_string();
         let sub = (open && !single).then(|| {
             v_flex()
@@ -636,7 +645,7 @@ impl ChatView {
                             .text_size(fonts::chat_px(13.))
                             .text_color(muted)
                             .child(ui::icon(glyph(icon)))
-                            .child(div().flex_none().text_color(fg).child(verb))
+                            .child(div().flex_none().child(verb))
                             .child(
                                 ui::clipped(
                                     SharedString::from(format!("chat-reads-{key}-{index}")),
@@ -787,7 +796,7 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 一条的那一行怎么写（命令、别的工具、待办、思考）：进行中的一段露出最新一步时也用它。
+    /// 一条的那一行怎么写（命令、别的工具、待办）：进行中的一段露出最新一步时也用它。
     fn item_line(&self, at: usize) -> Line {
         self.ctx().item_line(at)
     }
@@ -807,8 +816,9 @@ impl ChatView {
                 output,
                 ..
             } => {
-                let multi = command.lines().count() > 1;
-                let has_body = !output.trim().is_empty() || multi || !detail.is_empty();
+                // 那一行写的是说明、只写了头一行的：点开看命令
+                let whole = command.lines().count() > 1 || !detail.trim().is_empty();
+                let has_body = !output.trim().is_empty() || whole;
                 let open = has_body && self.is_open(key, false);
                 let line = self.item_line(at);
                 let head = self.draw_line(
@@ -817,23 +827,13 @@ impl ChatView {
                     has_body.then(|| (key.to_string(), open)),
                     cx,
                 );
-                let muted = cx.theme().muted_foreground;
                 let body = open.then(|| {
                     detail_box(cx)
-                        .when(multi, |el| el.child(code_block(command, cx)))
+                        .when(whole, |el| el.child(code_block(command, cx)))
                         .when(!output.trim().is_empty(), |el| {
                             el.child(output_block(output, cx))
                         })
-                        .when(!detail.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .text_size(fonts::chat_px(12.))
-                                    .text_color(muted)
-                                    .child(detail.clone()),
-                            )
-                        })
+                        .children(took_line(&item, cx))
                 });
                 v_flex()
                     .w_full()
@@ -863,31 +863,13 @@ impl ChatView {
                     .children(body)
                     .into_any_element()
             }
-            Body::Reasoning { text } => {
-                let has_body = fr_core::agent_view::gist(text).1;
-                let open = has_body && self.is_open(key, false);
-                let line = self.item_line(at);
-                let head = self.draw_line(
-                    SharedString::from(format!("chat-think-{key}")),
-                    line,
-                    has_body.then(|| (key.to_string(), open)),
-                    cx,
-                );
-                let muted = cx.theme().muted_foreground;
-                let body = open.then(|| {
-                    self.linked_text(&item.id, text.trim(), cx)
-                        .ml(px(22.))
-                        .mb(px(6.))
-                        .text_size(fonts::chat_px(13.5))
-                        .line_height(relative(1.6))
-                        .text_color(muted)
-                });
-                v_flex()
-                    .w_full()
-                    .child(head)
-                    .children(body)
-                    .into_any_element()
-            }
+            // 和回复一样直接写出来；插件对消息的命令不对着它
+            Body::Reasoning { text } => div()
+                .id(SharedString::from(format!("chat-think-{key}")))
+                .test_support()
+                .w_full()
+                .child(self.markdown(&item.id, text.clone(), cx))
+                .into_any_element(),
             Body::Tool {
                 class: ToolClass::Agent,
                 output,
@@ -974,6 +956,7 @@ impl ChatView {
                             el.child(output_block(output, cx))
                         })
                         .children(shots)
+                        .children(took_line(&item, cx))
                 });
                 v_flex()
                     .w_full()
@@ -985,7 +968,7 @@ impl ChatView {
         }
     }
 
-    /// 画一步的那一行。`toggle` 是点它展开、收起的 key 和现在开没开；None 的不能点。
+    /// 画一步的那一行：整行次要的颜色，不抢正文。`toggle` 是点它展开、收起的 key 和现在开没开；None 的不能点。
     pub(super) fn draw_line(
         &self,
         id: SharedString,
@@ -1004,7 +987,7 @@ impl ChatView {
         );
         let target = ui::clipped(SharedString::from(format!("{id}-t")), line.target)
             .flex_shrink(1.)
-            .text_color(if line.waiting { warning } else { fg })
+            .when(line.waiting, |el| el.text_color(warning))
             .when(line.mono, |el| {
                 el.font_family(fonts::mono())
                     .text_size(fonts::chat_px(12.5))
@@ -1048,7 +1031,7 @@ impl ChatView {
         match toggle {
             Some((key, open)) => row
                 .cursor_pointer()
-                .hover(|s| s.bg(hover))
+                .hover(|s| s.bg(hover).text_color(fg))
                 .child(fold_mark(open, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key, cx))),
             None => row,
@@ -1099,7 +1082,7 @@ impl ChatView {
         h_flex().w_full().child(line).into_any_element()
     }
 
-    /// 进行中的一轮里连着的几次工具调用：最后一段露出最新的一步（在等确认的就是它），之前的几段
+    /// 连着的几次工具调用合成的一行：进行中的一轮里，最后一段露出最新的一步（在等确认的就是它），之前的几段
     /// 写做了什么；点开列出这一段。
     fn render_run(&mut self, r: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(run) = self.layout.runs.get(r).cloned() else {
@@ -1283,16 +1266,25 @@ impl ChatView {
                 .child(bubble(StyledText::new(text), cx))
                 .into_any_element();
         }
+        // 排着几句的一起交，写在最后一句下面
+        let last = at + 1 == self.state.info.queued.len();
+        let push = (last && self.state.info.push && !self.pushing).then(|| {
+            ui::link_text("chat-push", tr("立即发送"), cx)
+                .test_support()
+                .on_click(cx.listener(|this, _, _, cx| this.push_queued(cx)))
+        });
         v_flex()
             .w_full()
             .items_end()
             .child(bubble(StyledText::new(text), cx).opacity(0.6))
             .child(
-                div()
+                h_flex()
                     .mt(px(2.))
+                    .gap(px(10.))
                     .text_size(fonts::chat_px(12.))
                     .text_color(muted)
-                    .child(tr("排队中")),
+                    .child(tr("排队中"))
+                    .children(push),
             )
             .into_any_element()
     }
@@ -1771,6 +1763,19 @@ pub(super) fn sheet(cx: &App) -> Div {
 /// 一步点开以后的细节（命令的输出、对比……）。
 fn detail_box(cx: &App) -> Div {
     sheet(cx).mt(px(2.)).mb(px(8.))
+}
+
+/// 点开的详情最下面：用了多久。
+fn took_line(item: &Item, cx: &App) -> Option<Div> {
+    let took = model::took_note(item);
+    (!took.is_empty()).then(|| {
+        div()
+            .px(px(13.))
+            .pb(px(8.))
+            .text_size(fonts::chat_px(12.))
+            .text_color(cx.theme().muted_foreground)
+            .child(took)
+    })
 }
 
 /// 能点开的一行上的箭头：收着朝右，点开朝下。

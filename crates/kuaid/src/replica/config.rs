@@ -473,6 +473,8 @@ impl Kept {
                         secrets: &secrets,
                         fresh: fresh.contains(&kind.class),
                         folded: &|key| file.ledger.folded(key),
+                        foreign: (file.ledger.rows.get(&step.key))
+                            .is_some_and(|row| row.meta.born().by != own.me),
                     },
                 ),
             };

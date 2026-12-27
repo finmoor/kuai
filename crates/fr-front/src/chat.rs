@@ -120,7 +120,13 @@ pub enum StepView {
         line: LineView,
         detail: Option<StepDetail>,
     },
-    /// 过程中间说的话
+    /// 折起来的过程里连着的几次工具调用，合成一行，点开是各步
+    Run {
+        key: String,
+        line: LineView,
+        steps: Vec<StepView>,
+    },
+    /// 过程中间说的话、思考
     Say { key: String, md: String },
     /// 过程里的提示、出错
     Note {
@@ -135,8 +141,8 @@ pub enum StepView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum StepDetail {
-    /// 命令（多行的才给）、输出的最后几行、说明；`cut`：输出前面没给的行数（`output` 开头那行「…」
-    /// 代替它们）；`images`：结果里的图，`chat.image` 用 `id` 取
+    /// 命令（一行里没写全的才给）、输出的最后几行、用时；`cut`：输出前面没给的行数（`output` 开头那行
+    /// 「…」代替它们）；`images`：结果里的图，`chat.image` 用 `id` 取
     Output {
         command: String,
         output: String,
@@ -144,7 +150,7 @@ pub enum StepDetail {
         cut: u32,
         images: Vec<ImageRef>,
     },
-    /// 思考、计划的内容
+    /// 计划的内容
     Markdown {
         md: String,
     },
@@ -267,11 +273,12 @@ pub enum ChatRow {
         /// 没交给程序（程序退出、启动失败、被拒收）：下面标「未送达」
         undelivered: bool,
     },
-    /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」，点开是 `steps`
+    /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」、一共几步，点开是 `steps`
     Fold {
         key: String,
         label: String,
         failed: bool,
+        count: u32,
         steps: Vec<StepView>,
     },
     /// 进行中的一轮里的一步
@@ -328,11 +335,13 @@ pub enum ChatRow {
         head: String,
         resets: Option<u64>,
     },
-    /// 排着队的话。`first`：新建对话的第一句，照发出去的画（最下面写着在启动、没起来）
+    /// 排着队的话。`first`：新建对话的第一句，照发出去的画（最下面写着在启动、没起来）；`push`：带着
+    /// 「立即发送」（排着几句的，最后一句带，一起交）
     Queued {
         key: String,
         text: String,
         first: bool,
+        push: bool,
     },
     /// 刚发出去、还没到的话
     Pending {
@@ -836,6 +845,11 @@ pub fn waited(chat: &agent::State) -> Option<&Ask> {
     (chat.asks.first()).filter(|_| chat.info.status == Status::Waiting)
 }
 
+/// 连着的几次工具调用合成的一行的键。
+fn run_key(items: &[Item], steps: &[Step], run: &[usize]) -> String {
+    format!("{}~run", items[steps[run[0]].first()].id)
+}
+
 fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     let chat = &state.chat;
     let items = &chat.items;
@@ -883,8 +897,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                     }
                     Live::Run(run) => {
                         let line = ctx.run_line(&turn.steps, &run, Some(index) == last);
-                        let first = &items[turn.steps[run[0]].first()].id;
-                        let key = format!("{first}~run");
+                        let key = run_key(items, &turn.steps, &run);
                         let shots = shots_row(items, &key, run.iter().map(|&at| &turn.steps[at]));
                         rows.push(ChatRow::Run {
                             key,
@@ -908,7 +921,6 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             || (has_body && matches!(turn.end, End::Done(_)))
             || matches!(turn.end, End::Stopped(_) | End::Failed(_));
         if fold {
-            // 同电脑版：只写用时，不写几步
             let label = view::fold_label(turn.end);
             let key = format!("{key}~fold");
             let shots = shots_row(items, &key, &turn.steps);
@@ -916,10 +928,18 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 key,
                 label,
                 failed: matches!(turn.end, End::Failed(_)),
-                steps: turn
-                    .steps
-                    .iter()
-                    .map(|step| step_view(&ctx, linker, step))
+                count: turn.steps.len() as u32,
+                steps: (view::unfolded(items, &turn.steps).into_iter())
+                    .map(|line| match line {
+                        Live::One(at) => step_view(&ctx, linker, &turn.steps[at]),
+                        Live::Run(run) => StepView::Run {
+                            key: run_key(items, &turn.steps, &run),
+                            line: ctx.run_line(&turn.steps, &run, false).into(),
+                            steps: (run.iter())
+                                .map(|&at| step_view(&ctx, linker, &turn.steps[at]))
+                                .collect(),
+                        },
+                    })
                     .collect(),
             });
             rows.extend(shots);
@@ -958,6 +978,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     if state.archived {
         return rows;
     }
+    let last = chat.info.queued.last().map(|queued| &queued.id);
     for queued in &chat.info.queued {
         let text = match queued.images {
             0 => queued.text.clone(),
@@ -971,6 +992,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             key: queued.id.clone(),
             text,
             first: queued.is_first(),
+            push: chat.info.push && last == Some(&queued.id),
         });
     }
     if let Some(Pending { text, .. }) = &state.pending {
@@ -1120,7 +1142,7 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
         Step::One(at) => {
             let item = &items[*at];
             match &item.body {
-                Body::Assistant { text } => StepView::Say {
+                Body::Assistant { text } | Body::Reasoning { text } => StepView::Say {
                     key,
                     md: linker.md(&item.id, text),
                 },
@@ -1147,11 +1169,6 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
                     warn: false,
                     error: true,
                 },
-                Body::Reasoning { text } => {
-                    line(view::gist(text).1.then(|| StepDetail::Markdown {
-                        md: linker.md(&item.id, text.trim()),
-                    }))
-                }
                 Body::Todo { todos } => line((!todos.is_empty()).then(|| {
                     StepDetail::Todos {
                         todos: todos
@@ -1200,39 +1217,40 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
     }
 }
 
-/// 命令、工具点开看的：命令（多行的）、参数（`args`，读取、搜索的不给）、输出的最后几行、结果里的图。
+/// 命令、工具点开看的：命令（那一行写的是说明、只写了头一行的）、参数（`args`，读取、搜索的不给）、输出的最后
+/// 几行、用时、结果里的图。
 fn tool_detail(item: &Item, args: bool) -> Option<StepDetail> {
     let images: Vec<ImageRef> = view::shots(item).iter().map(image_ref).collect();
-    let (command, output, note) = match &item.body {
+    let (command, output) = match &item.body {
         Body::Command {
             command,
             detail,
             output,
             ..
         } => {
-            let command = match command.lines().count() > 1 {
+            let command = match command.lines().count() > 1 || !detail.trim().is_empty() {
                 true => command.clone(),
                 false => String::new(),
             };
-            (command, output.as_str(), detail.clone())
+            (command, output.as_str())
         }
         Body::Tool { input, output, .. } => {
             let input = match args {
                 true => pretty_json(input),
                 false => String::new(),
             };
-            (input, output.as_str(), String::new())
+            (input, output.as_str())
         }
         _ => return None,
     };
     let (output, cut) = tail(output, OUTPUT_LINES);
-    if command.is_empty() && output.trim().is_empty() && note.is_empty() && images.is_empty() {
+    if command.is_empty() && output.trim().is_empty() && images.is_empty() {
         return None;
     }
     Some(StepDetail::Output {
         command,
         output,
-        note,
+        note: view::took_note(item),
         cut: cut as u32,
         images,
     })
@@ -1503,7 +1521,7 @@ fn settings_of(chat: &agent::State) -> ChatSettings {
         },
         tier_rows: tier_rows(&chat.caps.models, model),
         logo: chat.info.agent.spec().logo.unwrap_or("bot").to_string(),
-        logo_color: crate::board::icon_color(chat.info.agent.spec().logo.unwrap_or("bot")),
+        logo_color: crate::board::icon_color(chat.info.agent.spec().logo.unwrap_or("bot"), None),
     }
 }
 

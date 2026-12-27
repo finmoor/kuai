@@ -130,6 +130,8 @@ pub struct Swap<'a> {
     pub fresh: bool,
     /// 键 → 它并进了哪一条（编号）
     pub folded: &'a dyn Fn(&str) -> Option<String>,
+    /// 是别的主机加的
+    pub foreign: bool,
 }
 
 /// 没换成。
@@ -347,11 +349,15 @@ fn put_preset(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
             (Some(to), at) => {
                 let home = fr_core::dir::home();
                 let now = at.map(|at| &list[at]);
-                let made =
+                let mut made =
                     Preset::of_fields(id, to, now, &home, HERE_WINDOWS).map_err(Held::Failed)?;
                 match at {
                     Some(at) => list[at] = made,
-                    None => list.push(made),
+                    // 别的主机加的不进这台的菜单：配置目录、命令多半只在那台有。要用的在预设页打开「显示」
+                    None => {
+                        made.shown = !swap.foreign;
+                        list.push(made);
+                    }
                 }
             }
             (None, Some(at)) => {

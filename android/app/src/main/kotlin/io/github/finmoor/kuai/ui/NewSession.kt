@@ -71,6 +71,7 @@ import io.github.finmoor.kuai.core.QuotaView
 import io.github.finmoor.kuai.core.RunnerNow
 import io.github.finmoor.kuai.core.effortName
 import io.github.finmoor.kuai.core.settlePick
+import io.github.finmoor.kuai.front.Tool
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -257,9 +258,9 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
                         // 图标一样的有几个（同一家的几个预设、没有图标的程序）时写上名称
                         val alike = form.presets.count { it.chat && toolIcon(it.tool) == toolIcon(chosen.tool) } > 1
                         val name = listOf(if (alike) chosen.name else "", if (takesModel) model else "").filter { it.isNotEmpty() }.joinToString(" · ")
-                        OptChip({ Ico(toolIcon(chosen.tool), p.mute, 15.dp) }, name.ifEmpty { chosen.name }, busy = models is Models.Loading, bad = failed) { sheet = Pop.MODEL }
+                        OptChip({ ToolIco(chosen.tool, 15.dp) }, name.ifEmpty { chosen.name }, busy = models is Models.Loading, bad = failed) { sheet = Pop.MODEL }
                     } else {
-                        OptChip({ Ico(chosen?.let { toolIcon(it.tool) } ?: R.drawable.ic_terminal, p.mute, 15.dp) }, chosen?.name ?: stringResource(R.string.shell_only)) { sheet = Pop.PROGRAM }
+                        OptChip({ ToolIco(chosen?.tool ?: Tool.Shell, 15.dp) }, chosen?.name ?: stringResource(R.string.shell_only)) { sheet = Pop.PROGRAM }
                         if (takesModel) OptChip(null, model, busy = models is Models.Loading, bad = failed) { sheet = Pop.MODEL }
                     }
                     if (takesModel) look.mode?.let { mode ->
@@ -308,7 +309,7 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
                     on = preset == item.id,
                     sub = bound.ifEmpty { if (preset == item.id) quota?.let { quotaText(it) }?.text.orEmpty() else "" },
                     subLines = 2,
-                    icon = { Ico(toolIcon(item.tool), p.mute, size = 20.dp) },
+                    icon = { ToolIco(item.tool, 20.dp) },
                     trail = item.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } },
                     enabled = bound.isEmpty(),
                 ) {
@@ -440,7 +441,7 @@ private fun Programs(presets: List<PresetView>, current: String, inside: Boolean
             ) {
                 val color = if (!can) p.dim.copy(alpha = 0.5f) else if (on) p.fg else p.mute
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Ico(toolIcon(item.tool), color, 21.dp)
+                    ToolIco(item.tool, 21.dp, faint = !can)
                     item.runner?.let { RunnerIcon(it, color, 14.dp) }
                 }
                 Text(item.name, color = color, fontSize = 12.5.sp, lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

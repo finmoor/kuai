@@ -1,7 +1,7 @@
 // 对话会话：kuaid 推来的事件交给核心（WebAssembly）排成一行行，这里画出来；下面是输入框。
 // 几种来源：开着的会话（能说话）；归档的对话、定时任务一次运行的对话、外部对话（都只看）。
-import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { createContext, type ComponentChildren } from "preact";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type {
   Activity,
   AskView,
@@ -44,6 +44,9 @@ export type ChatSource =
   | { kind: "transcript"; id: string; agent: string; cwd: string; root?: string }
   /** 没在 Kuai 里开着、也没归档的（「搜索对话」搜到的）：`talk` 是「程序/会话号」，`ref` 指它（`chat.read`） */
   | { kind: "outside"; talk: string; ref: unknown; agent: string; cwd: string };
+
+/** 对话页的「切换到终端」：给会话编号。任务的运行页另记（`TaskRun.tsx`）。 */
+export const ToTerminal = createContext<(id: string) => void>(showTerminal);
 
 /** 从「搜索对话」来的：查找栏里先搜什么、停在哪一条。 */
 export interface Found {
@@ -215,6 +218,7 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
   };
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [zoom, setZoom] = useState<string | null>(null);
+  const [pushing, setPushing] = useState(false);
   const [gallery, setGallery] = useState<Shown | null>(null);
   const [draft, setDraft] = useState<{ text: string; images: Draft[] } | null>(null);
   // Git 页「批注」填进来的：放进输入框，发出去以后清掉那几条批注（同电脑版）
@@ -314,15 +318,23 @@ export function ChatPane(props: { source: ChatSource; found?: Found; onFound?: (
       setOpen(next);
     },
     zoom: (images, at) => setGallery({ of: held?.of ?? paged.of, images, at }),
+    push: () => {
+      setPushing(true);
+      void call("chat.push", { id })
+        .catch((err) => fail(tf("发送失败：{err}", { err: reason(err) })))
+        .finally(() => setPushing(false));
+    },
+    pushing,
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 
   const ask = live ? (info.asks[0] ?? null) : null;
   /** 列里的上一行：各行上面空多少照它算 */
   let above: RowKind | undefined = info.older ? "older" : undefined;
+  let aboveSaid = false;
   const line = (key: string, kind: RowKind, said: boolean, body: ComponentChildren) => {
-    const top = topSpace(kind, above, said);
-    above = kind;
+    const top = topSpace(kind, above, said, aboveSaid);
+    [above, aboveSaid] = [kind, said];
     return (
       <div key={key} style={{ paddingTop: `${top}px` }}>
         {body}
@@ -523,6 +535,7 @@ const ACTIVITY_ICON: Record<string, string> = {
 /** 最下面进行中的那一行（同电脑版 `render_working`）。在启动、没起来的下面还有小字和按钮。 */
 function ActivityLine(props: { session: string; activity: Activity }) {
   const { session: id, activity } = props;
+  const toTerminal = useContext(ToTerminal);
   const mark =
     activity.kind === "busy" || activity.kind === "proxy" ? <i class="spin" /> : <Icon name={ACTIVITY_ICON[activity.kind] ?? "info"} />;
   const tone = activity.kind === "fail" ? "err" : activity.kind === "busy" || activity.kind === "proxy" ? "" : "wait";
@@ -540,7 +553,7 @@ function ActivityLine(props: { session: string; activity: Activity }) {
               </button>
             )}
             {activity.terminal && (
-              <button class="btn sm" onClick={() => showTerminal(id)}>
+              <button class="btn sm" onClick={() => toTerminal(id)}>
                 {t("切换到终端")}
               </button>
             )}
@@ -805,6 +818,7 @@ function Composer(props: {
   /** 填进来的批注有几条（「来自 N 条批注」） */
   noted: number;
 }) {
+  const toTerminal = useContext(ToTerminal);
   const { session, info, ask } = props;
   // 草稿按会话留着（同电脑版）：切走再回来还在
   const [text, setTextNow] = useState(() => draftOf(session)?.text ?? "");
@@ -1116,7 +1130,7 @@ function Composer(props: {
           onPick={pick}
           onAnswer={(choice, message, answers, used) => void answer(choice, message, answers, used)}
           onSubmit={submitAnswers}
-          onTerminal={() => showTerminal(session)}
+          onTerminal={() => toTerminal(session)}
         />
       )}
       <div
@@ -1196,7 +1210,7 @@ function Composer(props: {
           />
           <ModelChip settings={settings} name={info.model} busy={live} off={ask !== null} onPick={change} />
           <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={ask !== null} onPick={(id) => change({ mode: id })} />
-          <ContextChip used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
+          <ContextChip color={settings.logo_color} used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
           {props.noted > 0 && (
             <span class="noted" title={t("发送后删除这些批注")}>
               <Icon name="msgSquare" />
@@ -1226,6 +1240,7 @@ function swappable(err: unknown): boolean {
 
 /** 对话页顶上一条（同电脑版 `render_unseen`）：程序的界面认不出了，对话里操作不了。 */
 function Unseen(props: { info: ChatInfo; session: string }) {
+  const toTerminal = useContext(ToTerminal);
   return (
     <div class="unseen">
       <div>
@@ -1236,7 +1251,7 @@ function Unseen(props: { info: ChatInfo; session: string }) {
             {t("更换提供方")}
           </button>
         )}
-        <button class="btn xs" onClick={() => showTerminal(props.session)}>
+        <button class="btn xs" onClick={() => toTerminal(props.session)}>
           {t("切换到终端")}
         </button>
       </div>

@@ -58,6 +58,7 @@ impl Group {
                 "view",
                 "act.send",
                 "act.interrupt",
+                "act.push",
                 "act.answer",
                 "option:model",
                 "option:effort",
@@ -82,7 +83,7 @@ pub enum By {
 }
 
 /// 有默认做法的功能点。
-pub const DEFAULTS: [&str; 3] = ["act.send", "act.interrupt", "act.answer"];
+pub const DEFAULTS: [&str; 4] = ["act.send", "act.interrupt", "act.push", "act.answer"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

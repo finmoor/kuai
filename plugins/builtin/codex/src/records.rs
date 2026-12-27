@@ -30,6 +30,7 @@ use fr_plugin::recent::Recent;
 use serde_json::Value;
 
 use crate::launch::unified_mode;
+use crate::marks;
 
 /// 一次最多给这么多条
 const PAGE: usize = 200;
@@ -694,6 +695,7 @@ fn item_body(item: &Value) -> Option<(Body, ItemStatus)> {
         }
         "AgentMessage" => {
             let text = texts(&item["content"], "\n");
+            let text = marks::readable(&text).into_owned();
             if text.trim().is_empty() {
                 return None;
             }

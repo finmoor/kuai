@@ -915,6 +915,14 @@ impl ChatHandle {
         }
     }
 
+    /// 排着队的话马上交给程序。
+    pub fn push(&self) {
+        if let Some(conn) = self.shared.conn() {
+            let call = conn.agent_push(&self.shared.id);
+            (self.shared).call_as(call, |err| tf!("发送失败：{err}", err));
+        }
+    }
+
     /// 没起来的再来一次。
     pub fn restart(&self) {
         if let Some(conn) = self.shared.conn() {

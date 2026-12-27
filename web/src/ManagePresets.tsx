@@ -1,6 +1,7 @@
 // 管理此主机 → 预设（同电脑版 fr-ui/src/presets.rs、preset_form.rs，技能卡同 fr-app/src/skill.rs）：列表、默认运行、
 // 显示开关、拖动排序、添加和编辑、复制为新预设、添加示例、从其他主机复制、kuai 技能。数据和规则在核心（fr-web 的 presets.rs）。
 import { Fragment, type ComponentChildren } from "preact";
+import { tint } from "./marks";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { preset_home_choices, preset_home_ok, preset_lift, preset_suggest, skill_rows } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
@@ -75,7 +76,7 @@ interface FormView {
 export function PresetIcon(props: { icon: IconView; class?: string }) {
   const { color } = props.icon;
   return (
-    <span class={`picon ${color ? `p${color}` : "pmut"} ${props.class ?? ""}`}>
+    <span class={`picon ${props.class ?? ""}`} style={{ color: tint(color) }}>
       <Logo name={props.icon.name} />
     </span>
   );

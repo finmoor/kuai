@@ -86,12 +86,6 @@ internal fun MarkIcon(mark: KindMark, kind: String, tint: Color, size: Dp) {
     if (own != null) Ico(own, tint, size) else PluginIcon(mark.svg, kind, tint, size)
 }
 
-/** 任务运行什么就画什么：AI 程序的标志，命令、插件的种类。 */
-@Composable
-internal fun TaskIcon(task: TaskView, tint: Color, size: Dp) {
-    if (task.job.isEmpty()) Ico(toolIcon(task.tool), tint, size) else MarkIcon(task.mark, "job", tint, size)
-}
-
 /** 任务用着的插件停用、卸载了：写缺什么，右边去启用、去安装。 */
 @Composable
 internal fun TaskLacks(core: Core, host: String, task: TaskView) {

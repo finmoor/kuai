@@ -80,6 +80,7 @@
     <string name="chat_lost">Session closed</string>
     <string name="no_messages">No messages</string>
     <string name="queued">Queued</string>
+    <string name="send_now">Send now</string>
     <string name="not_delivered">Not delivered</string>
     <string name="plan">Plan</string>
     <string name="image">Image</string>
@@ -462,6 +463,8 @@
     <string name="search_chats">Search chats</string>
     <string name="search_chat_content">Search chat content</string>
     <string name="find_in_chat">Search this chat</string>
+    <string name="prev_message">Previous message</string>
+    <string name="to_bottom">Back to bottom</string>
     <string name="find_prev">Previous match</string>
     <string name="find_next">Next match</string>
     <plurals name="more_hits"><item quantity="one">%d more match</item><item quantity="other">%d more matches</item></plurals>

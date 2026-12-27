@@ -202,6 +202,9 @@ pub struct Info {
     /// 干活时发的、还没交给程序的话
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued: Vec<Queued>,
+    /// 排着的能马上交给程序（`chat.push`），不等手上的干完
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub push: bool,
     /// 正在进行的这一轮从什么时候开始（1970 年以来的毫秒数）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,

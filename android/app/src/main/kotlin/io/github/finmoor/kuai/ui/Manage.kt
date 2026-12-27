@@ -171,7 +171,7 @@ private fun HandoffSheet(core: Core, host: String, id: String, onDismiss: () -> 
     Sheet(onDismiss, stringResource(R.string.handoff_title)) {
         Lead(stringResource(R.string.handoff_note))
         choices.forEach { choice ->
-            MenuRow(toolIcon(choice.tool), choice.name, trail = choice.used, busy = busy == choice.id) {
+            MenuRow(0, choice.name, lead = { ToolIco(choice.tool, 20.dp) }, trail = choice.used, busy = busy == choice.id) {
                 if (busy != null) return@MenuRow
                 busy = choice.id
                 error = null

@@ -24,6 +24,9 @@ export interface RowActions {
   toggle(key: string): void;
   /** 看大图：这几张里从第几张看起 */
   zoom: (images: ImageRef[], at: number) => void;
+  /** 排着队的马上交给程序；`pushing`：点过了，还没回来 */
+  push?: () => void;
+  pushing?: boolean;
   /** 对着一条回复的插件命令，一条都没有的不给 */
   more?: (item: string) => MenuEntry[];
 }
@@ -54,7 +57,8 @@ export function PathText(props: { path: string }) {
   );
 }
 
-/** 一步的那一行（同电脑版 `draw_line`）：做什么、对着什么、加减几行，没有图标；能点开的最后一个箭头。 */
+/** 一步的那一行（同电脑版 `draw_line`）：做什么、对着什么、加减几行，没有图标，整行次要的颜色；能点开的最后一个
+ *  箭头。 */
 function Line(props: { line: LineView; open?: boolean; onClick?: () => void }) {
   const { line } = props;
   const body = (
@@ -129,20 +133,14 @@ function FileRow(props: { file: FileView; id: string; actions: RowActions }) {
   );
 }
 
-function Detail(props: { detail: StepDetail; id: string; actions: RowActions; quiet?: boolean }) {
+function Detail(props: { detail: StepDetail; id: string; actions: RowActions }) {
   const { detail } = props;
   switch (detail.kind) {
     case "output":
       return (
         <div class="sheet">
           {detail.command && <pre class="cmd">{detail.command}</pre>}
-          {detail.output && (
-            <pre class="out">
-              {detail.note && <span class="nt">{detail.note}</span>}
-              {detail.output}
-            </pre>
-          )}
-          {!detail.output && detail.note && <div class="nt">{detail.note}</div>}
+          {detail.output && <pre class="out">{detail.output}</pre>}
           {detail.images.length > 0 && (
             <div class="pics">
               {detail.images.map((image, at) => (
@@ -150,11 +148,12 @@ function Detail(props: { detail: StepDetail; id: string; actions: RowActions; qu
               ))}
             </div>
           )}
+          {detail.note && <div class="nt">{detail.note}</div>}
         </div>
       );
     case "markdown":
       return (
-        <div class={`sdt ${props.quiet ? "think" : ""}`}>
+        <div class="sdt">
           <Markdown text={detail.md} class="sm" />
         </div>
       );
@@ -212,24 +211,36 @@ function Step(props: { step: StepView; actions: RowActions }) {
       return <Markdown text={step.md} item={step.key} />;
     case "note":
       return <Note text={step.text} warn={step.warn} error={step.error} />;
+    case "run": {
+      const open = actions.open.has(step.key);
+      return (
+        <>
+          <Line line={step.line} open={open} onClick={() => actions.toggle(step.key)} />
+          {open && <Steps steps={step.steps} first={0} actions={actions} />}
+        </>
+      );
+    }
     case "line": {
       const open = actions.open.has(step.key);
       return (
         <>
           <Line line={step.line} open={open} onClick={step.detail ? () => actions.toggle(step.key) : undefined} />
-          {open && step.detail && <Detail detail={step.detail} id={step.key} actions={actions} quiet={step.line.icon === "brain"} />}
+          {open && step.detail && <Detail detail={step.detail} id={step.key} actions={actions} />}
         </>
       );
     }
   }
 }
 
-/** 点开的过程：和外面的行一样靠左；中间说的话上面空开。`first`：头一行上面空多少。 */
+/** 一步、连着的几步合成的一行：互相挨着，和上下的正文隔开。 */
+const tool = (step: StepView) => step.kind === "line" || step.kind === "run";
+
+/** 点开的过程：和外面的行一样靠左；中间说的话上下空开。`first`：头一行上面空多少。 */
 function Steps(props: { steps: StepView[]; first: number; actions: RowActions }) {
   return (
     <>
       {props.steps.map((step, at) => (
-        <div key={step.key} style={{ paddingTop: `${at === 0 && props.first > 0 ? props.first : step.kind === "line" ? 0 : 8}px` }}>
+        <div key={step.key} style={{ paddingTop: `${at === 0 ? props.first : tool(step) && tool(props.steps[at - 1]) ? 0 : 12}px` }}>
           <Step step={step} actions={props.actions} />
         </div>
       ))}
@@ -261,16 +272,16 @@ function Note(props: { text: string; title?: string; warn?: boolean; error?: boo
 /** 对话里能排成一行的：核心给的各种行，加上「显示更早的对话」、列里的提示、进行中的那一行。 */
 export type RowKind = ChatRow["kind"] | "older" | "banner" | "working";
 
-/** 一行上面空多少（同电脑版 `top_space`）：一轮和一轮之间宽，一轮里面的过程紧。`before` 是上一行；`said`：
- *  这一步是一段话。 */
-export function topSpace(kind: RowKind, before: RowKind | undefined, said = false): number {
+/** 一行上面空多少（同电脑版 `top_space`）：一轮和一轮之间宽，一轮里面的过程紧，正文和步骤之间上下一样宽。`before`
+ *  是上一行；`said`、`after`：这一步、上一步是一段话。 */
+export function topSpace(kind: RowKind, before: RowKind | undefined, said = false, after = false): number {
   const space: Record<RowKind, number> = {
     older: 14,
     banner: 14,
     user: before === undefined || before === "older" ? 6 : 20,
     notice: 18,
-    step: said ? 8 : 0,
-    run: 0,
+    step: said || after ? 12 : 0,
+    run: after ? 12 : 0,
     answer: before === "fold" ? 12 : 8,
     plan: before === "fold" ? 12 : 8,
     error: before === "fold" ? 12 : 8,
@@ -421,7 +432,7 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
         <>
           <button class={`fold ${row.failed ? "bad" : ""}`} disabled={!can} aria-expanded={open} onClick={() => actions.toggle(row.key)}>
             {row.label}
-            {can && <small>{tf("{n} 步", { n: row.steps.length })}</small>}
+            {can && <small>{tf("{n} 步", { n: row.count })}</small>}
             {can && <Icon name={open ? "down" : "right"} class="cv" />}
           </button>
           {open && <Steps steps={row.steps} first={4} actions={actions} />}
@@ -515,7 +526,14 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       ) : (
         <div class="urow">
           <div class="u qd">{row.text}</div>
-          <div class="qtag">{t("排队中")}</div>
+          <div class="qtag">
+            {t("排队中")}
+            {row.push && !actions.pushing && (
+              <button class="lnk" onClick={actions.push}>
+                {t("立即发送")}
+              </button>
+            )}
+          </div>
         </div>
       );
     case "pending":

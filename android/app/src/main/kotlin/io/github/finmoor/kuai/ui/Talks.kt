@@ -237,7 +237,7 @@ private fun Programs(programs: List<TalkProgram>, picked: String, onPick: (TalkP
                 one.name,
                 one.id == picked,
                 Modifier.alpha(if (one.blocked.isEmpty()) 1f else 0.5f),
-                if (one.id.isEmpty()) null else ({ Ico(toolIcon(Tool.Program(one.id)), if (one.id == picked) p.fg else p.mute, 15.dp) }),
+                if (one.id.isEmpty()) null else ({ ToolIco(Tool.Program(one.id), 15.dp) }),
             ) { onPick(one) }
         }
     }
@@ -259,7 +259,7 @@ private fun TalkFound(card: TalkCard, hits: List<TalkHit>, onOpen: (String) -> U
                 .padding(start = EDGE, end = EDGE, top = 10.dp, bottom = 4.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Ico(toolIcon(Tool.Program(card.key.substringBefore('/'))), p.mute, 15.dp)
+                ToolIco(Tool.Program(card.key.substringBefore('/')), 15.dp)
                 Row(Modifier.weight(1f).padding(start = UNDER_TITLE - 15.dp, end = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                     Text(card.title, color = p.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     card.runner?.let { RunnerIcon(it, p.dim, 15.dp) }
@@ -326,7 +326,7 @@ fun OutsideScreen(core: Core, host: HostView, talk: OutsideTalk, found: Found?, 
     LinkHost(rememberFileNav(core, host, "dir:" + talk.cwd)) {
         val head = @Composable {
             val sub = listOf(stringResource(R.string.outside_chat), talk.program, talk.dir).joinToString(" · ")
-            TopBar(talk.title, onBack, sub = sub, lead = { Ico(toolIcon(Tool.Program(talk.agent)), p.mute, 20.dp) }) {
+            TopBar(talk.title, onBack, sub = sub, lead = { ToolIco(Tool.Program(talk.agent), 20.dp) }) {
                 if (find.ready) BarButton(R.drawable.ic_search, stringResource(R.string.find_in_chat)) { find.show() }
             }
         }

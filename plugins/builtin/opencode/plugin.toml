@@ -42,6 +42,7 @@ features = [
   { id = "view" },
   { id = "act.send" },
   { id = "act.interrupt" },
+  { id = "act.push" },
   { id = "act.answer" },
   { id = "option:model" },
   { id = "option:effort" },

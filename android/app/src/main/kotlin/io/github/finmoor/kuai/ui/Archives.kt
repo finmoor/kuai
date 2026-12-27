@@ -62,7 +62,7 @@ fun ArchiveGroupScreen(group: ArchiveGroup, onBack: () -> Unit, onRow: (Archived
                     RowItem(
                         row.title,
                         sub = row.reason,
-                        icon = toolIcon(row.tool),
+                        lead = { ToolIco(row.tool, 20.dp) },
                         beside = row.runner?.let { { Box(Modifier.padding(start = 8.dp)) { RunnerIcon(it, p.dim, 15.dp) } } },
                         onClick = { onRow(row) },
                     ) { Tail(whenText(row.ended)) }
@@ -111,7 +111,7 @@ fun ArchiveScreen(
                     row.title,
                     onBack,
                     sub = listOf(group.name, host.name).joinToString(" · "),
-                    lead = { Ico(toolIcon(row.tool), p.mute, 20.dp) },
+                    lead = { ToolIco(row.tool, 20.dp) },
                     mark = row.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } },
                 ) {
                     // 存下的画面和对话能切换时

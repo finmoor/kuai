@@ -504,7 +504,7 @@ impl PresetForm {
                             .flex_1()
                             .min_w_0()
                             .gap(px(7.))
-                            .child(icon(&logo).small().text_color(color(None, cx)))
+                            .child(icon(&logo).small().text_color(color(&logo, None, cx)))
                             .child(div().min_w_0().truncate().child(name)),
                     )
                     .dropdown_caret(true)
@@ -825,7 +825,11 @@ impl Render for PresetForm {
                 .rounded(px(ui::RADIUS))
                 .when(on, |el| el.bg(cx.theme().list_active))
                 .cursor_pointer()
-                .child(icon(choice).size_4().text_color(color(chosen_hue, cx)))
+                .child(
+                    icon(choice)
+                        .size_4()
+                        .text_color(color(choice, chosen_hue, cx)),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.icon = choice.to_string();
                     this.icon_set = true;
@@ -838,7 +842,7 @@ impl Render for PresetForm {
                 let on = hue == chosen_hue;
                 let swatch = match hue {
                     Some(hue) => ui::hue(hue, cx),
-                    None => color(None, cx),
+                    None => color(&chosen_icon, None, cx),
                 };
                 div()
                     .id(("preset-hue", hue.map_or(0, |hue| hue + 1)))

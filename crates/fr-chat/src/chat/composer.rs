@@ -14,7 +14,7 @@ use fr_core::agent::{AskKind, Body, Choice, ChoiceKind, Model, Set};
 use fr_core::agent_view::{PickShape, dismisses, pick_label, pick_shape};
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
-use fr_ui::{fonts, ui};
+use fr_ui::{fonts, presets, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter as InputEnter, Textarea};
@@ -499,9 +499,11 @@ impl ChatView {
             .round()
             .min(100.) as u8;
         let theme = cx.theme();
+        // 平时是这一家的颜色
+        let logo = self.state.info.agent.spec().logo.unwrap_or_default();
         let color = match percent >= USAGE_WARN {
             true => theme.warning,
-            false => theme.muted_foreground,
+            false => presets::color(logo, None, cx),
         };
         let compact = self
             .state

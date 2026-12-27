@@ -36,7 +36,7 @@ pub fn icon_view(icon: &str, hue: Option<usize>) -> IconView {
     IconView {
         name: icon.to_string(),
         logo: Program::all().any(|program| program.logo == Some(icon)),
-        color: hue.map_or_else(String::new, |hue| format!("hue{}", hue % 6)),
+        color: fr_front::board::icon_color(icon, hue),
     }
 }
 

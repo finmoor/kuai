@@ -217,7 +217,7 @@ pub fn programs(setting: &Setting) -> Vec<WriterProgram> {
                 id: one.program.clone(),
                 name: name_of(&one.program).to_string(),
                 logo: logo.to_string(),
-                color: crate::board::icon_color(logo),
+                color: crate::board::icon_color(logo, None),
                 installed: one.installed,
                 command: one.command.clone(),
                 on: using.is_some(),

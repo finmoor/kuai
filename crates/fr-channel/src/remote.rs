@@ -1508,6 +1508,12 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// 排着队的话马上交给程序。
+    pub fn agent_push(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_PUSH, json!({ "id": id }), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 新建的对话没起来：再来一次，留着的第一句话接着交给它。
     pub fn agent_restart(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(m::CHAT_RESTART, json!({ "id": id }), Vec::new());

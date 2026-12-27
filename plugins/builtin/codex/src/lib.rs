@@ -2,6 +2,7 @@
 //!
 //! - [`config`]：这次运行用的是哪个目录（`CODEX_HOME`）
 //! - [`locate`]：认会话（按目录、建的时刻找它写的那份记录）
+//! - `marks`：回答里夹着的标记换成链接这些
 //! - [`records`]：读它存的记录（`sessions/年/月/日/rollout-*.jsonl`），出对话的条目
 //! - [`sessions`]：列出一个目录下有过的对话
 //! - [`search`]：在存着的全部对话里搜字
@@ -15,6 +16,7 @@
 pub mod config;
 pub mod launch;
 pub mod locate;
+mod marks;
 pub mod oneshot;
 mod original;
 pub mod probe;
