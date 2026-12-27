@@ -1731,8 +1731,15 @@ impl Host {
 
     /// 预设能选的模型从哪来：`{kind: "ready", choices}`，或者 `{kind: "ask", call}` 要界面去问，问到的
     /// 交给 [`Host::models_from`]。
-    pub fn models(&self, preset: &str, chat: bool, refresh: bool) -> Result<String, JsError> {
-        (start::models(&self.board, preset, chat, refresh).map(|source| json(&source))).map_err(bad)
+    pub fn models(
+        &self,
+        preset: &str,
+        chat: bool,
+        refresh: bool,
+        wait: bool,
+    ) -> Result<String, JsError> {
+        let source = start::models(&self.board, preset, chat, refresh, wait);
+        source.map(|source| json(&source)).map_err(bad)
     }
 
     pub fn models_from(&self, preset: &str, chat: bool, result: &str) -> Result<String, JsError> {

@@ -682,9 +682,10 @@ pub(super) fn agent_request(
                             if ask.command.contains("fake-claude") {
                                 let mut caps = crate::native::fake::caps();
                                 caps.settle_mode(ask.agent, &ask.command);
-                                return Ok(caps);
+                                return Ok(agent::CapsReply { caps, stale: false });
                             }
-                            (shared.native.caps(ask.agent, &ask.command, ask.refresh))
+                            let want = crate::kept::Want::of(ask.refresh, ask.wait);
+                            (shared.native.caps(ask.agent, &ask.command, want))
                                 .unwrap_or_else(|| Err(unable()))
                         })
                         .and_then(|caps| Ok(serde_json::to_value(caps)?)),

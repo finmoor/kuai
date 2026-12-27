@@ -7,6 +7,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +23,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
@@ -178,10 +181,12 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
         models = null
         if (!takesModel) return@LaunchedEffect
         models = Models.Loading
-        models = withContext(Dispatchers.IO) {
-            runCatching { core.models(host.id, preset, asChat) }
-                .fold({ Models.Ready(it) }, { Models.Failed(it.reason()) })
-        }
+        suspend fun ask(wait: Boolean) =
+            withContext(Dispatchers.IO) { runCatching { core.models(host.id, preset, asChat, wait) } }
+        val first = ask(false)
+        models = first.fold({ Models.Ready(it) }, { Models.Failed(it.reason()) })
+        // 主机给的是存着的：等它重问完换上，没问成照旧
+        if (first.getOrNull()?.stale == true) ask(true).onSuccess { models = Models.Ready(it) }
     }
     var quota by remember { mutableStateOf<QuotaView?>(null) }
     LaunchedEffect(preset) {
@@ -538,26 +543,28 @@ private fun ModelList(models: Models?, current: String, modifier: Modifier, onRe
 private fun RepoSheet(form: NewForm, current: String, onDismiss: () -> Unit, onOther: () -> Unit, onPick: (String) -> Unit) {
     val p = kuai
     var query by remember { mutableStateOf("") }
-    // 空字符串是全部，"~" 是未加入
-    var group by remember { mutableStateOf("") }
-    val all = stringResource(R.string.all)
-    val unbound = stringResource(R.string.unbound)
+    // 先列选着的仓库所在的那一组；没选仓库的是全部（空字符串）
+    var group by remember { mutableStateOf(form.repos.firstOrNull { it.path == current }?.spaces?.firstOrNull() ?: "") }
     PickSheet(stringResource(R.string.repo_or_dir), onDismiss, scroll = false) {
         SearchField(query, stringResource(R.string.search_repos)) { query = it }
-        if (form.workspaces.isNotEmpty()) {
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 6.dp),
+        if (form.spaces.isNotEmpty()) {
+            // 工作区多了左右滑；选着的那个露着
+            val row = rememberLazyListState(maxOf(0, form.spaces.indexOfFirst { it.key == group }))
+            LazyRow(
+                Modifier.padding(bottom = 6.dp),
+                state = row,
+                contentPadding = PaddingValues(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                (listOf("" to all) + form.workspaces.map { it to it } + listOf("~" to unbound)).forEach { (key, label) ->
-                    Tag(label, group == key) { group = key }
+                items(form.spaces, key = { it.key }) { one ->
+                    Tag(one.name, group == one.key, Modifier.widthIn(max = 200.dp), trail = { Text(one.count.toString(), color = p.dim, fontSize = 13.sp) }) { group = one.key }
                 }
             }
         }
         val q = query.trim().lowercase()
-        val plain = q.isEmpty() && group.isEmpty()
+        val plain = q.isEmpty()
         val shown = form.repos.filter { r ->
-            (group.isEmpty() || (group == "~" && r.workspace.isEmpty()) || r.workspace == group) &&
+            (group.isEmpty() || group in r.spaces) &&
                 (q.isEmpty() || r.name.lowercase().contains(q) || r.path.lowercase().contains(q))
         }
         val other = current.isNotEmpty() && form.repos.none { it.path == current }

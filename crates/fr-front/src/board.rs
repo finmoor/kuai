@@ -22,7 +22,7 @@ use fr_core::session_name::{shown, split_key};
 use fr_core::session_state::{
     self, Kind, Look, Slept, TermState, chat_state, hook_state, kind_of_info, state_of,
 };
-use fr_core::store::Store;
+use fr_core::store::{Store, Workspace};
 use fr_core::tasks::{Run, TaskFile};
 use fr_core::term_status;
 use fr_core::tf;
@@ -290,10 +290,46 @@ impl Listed {
 pub struct RepoView {
     pub path: String,
     pub name: String,
-    /// 在哪个工作区里（在几个里的写第一个）；空的是未加入
-    pub workspace: String,
+    /// 在哪几组里（[`SpaceView::key`]，「全部」不写）；别的目录是空的
+    pub spaces: Vec<String>,
     /// 在主机的仓库列表里（登记的、工作区里的）；假的是开过会话的别的目录
     pub listed: bool,
+}
+
+/// 新建会话选仓库时的一组：全部、一个工作区、未加入工作区。
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SpaceView {
+    /// 空的是全部，`-` 是未加入工作区，别的是工作区的 id
+    pub key: String,
+    pub name: String,
+    pub count: u32,
+}
+
+/// [`SpaceView::key`]：未加入工作区
+const LOOSE: &str = "-";
+
+/// 列哪几组：空着的工作区不列，没有未加入的也不列；一个能列的工作区都没有时不分组，是空的。
+pub fn spaces_of(store: &Store, repos: &[RepoView]) -> Vec<SpaceView> {
+    let listed: Vec<&RepoView> = repos.iter().filter(|repo| repo.listed).collect();
+    let space = |key: &str, name: &str| SpaceView {
+        key: key.to_string(),
+        name: name.to_string(),
+        count: (listed.iter())
+            .filter(|repo| key.is_empty() || repo.spaces.iter().any(|one| one == key))
+            .count() as u32,
+    };
+    let mine: Vec<SpaceView> = (store.workspaces.iter())
+        .map(|ws| space(&ws.id, &ws.name))
+        .filter(|space| space.count > 0)
+        .collect();
+    if mine.is_empty() {
+        return mine;
+    }
+    let loose = space(LOOSE, tr("未加入工作区"));
+    (std::iter::once(space("", tr("全部"))).chain(mine))
+        .chain((loose.count > 0).then_some(loose))
+        .collect()
 }
 
 #[derive(Default)]
@@ -1205,7 +1241,10 @@ impl Board {
         (paths.into_iter().enumerate())
             .map(|(ix, path)| RepoView {
                 name: self.name_of(GroupKind::Repo, &path),
-                workspace: self.workspace_of(&path),
+                spaces: match ix < listed {
+                    true => self.spaces_with(&path),
+                    false => Vec::new(),
+                },
                 path,
                 listed: ix < listed,
             })
@@ -1242,17 +1281,24 @@ impl Board {
         path.rsplit('/').next().unwrap_or(path).to_string()
     }
 
+    fn workspaces_with(&self, repo: &str) -> impl Iterator<Item = &Workspace> {
+        self.store.workspaces.iter().filter(move |ws| {
+            (ws.repos.iter()).any(|r| r.server.is_none() && self.same(&r.path, repo))
+        })
+    }
+
     fn workspace_of(&self, repo: &str) -> String {
-        self.store
-            .workspaces
-            .iter()
-            .find(|ws| {
-                ws.repos
-                    .iter()
-                    .any(|r| r.server.is_none() && self.same(&r.path, repo))
-            })
-            .map(|ws| ws.name.clone())
-            .unwrap_or_default()
+        let first = self.workspaces_with(repo).next();
+        first.map(|ws| ws.name.clone()).unwrap_or_default()
+    }
+
+    /// 仓库在哪几组里（[`RepoView::spaces`]）。
+    fn spaces_with(&self, repo: &str) -> Vec<String> {
+        let mine: Vec<String> = self.workspaces_with(repo).map(|ws| ws.id.clone()).collect();
+        match mine.is_empty() {
+            true => vec![LOOSE.to_string()],
+            false => mine,
+        }
     }
 }
 
@@ -1443,6 +1489,51 @@ mod tests {
             repos: list.iter().map(|repo| repo.to_string()).collect(),
             ..Store::default()
         }
+    }
+
+    /// 选仓库时的分组：空着的工作区、没有的「未加入」都不列；一个工作区都没用上就不分组。
+    #[test]
+    fn 选仓库的分组_空着的不列() {
+        use fr_core::store::{RepoRef, Workspace};
+        let space = |id: &str, name: &str, repos: &[(&str, Option<&str>)]| Workspace {
+            id: id.into(),
+            name: name.into(),
+            repos: (repos.iter())
+                .map(|(path, server)| RepoRef {
+                    server: server.map(str::to_string),
+                    path: path.to_string(),
+                })
+                .collect(),
+        };
+        let shown = |store: &Store| -> Vec<(String, u32)> {
+            let mut board = Board::new(false);
+            board.set_store(store.clone());
+            let groups = spaces_of(store, &board.repo_views());
+            (groups.into_iter())
+                .map(|one| (one.key, one.count))
+                .collect()
+        };
+        let mut store = repos(&["/a", "/b", "/c"]);
+        assert_eq!(shown(&store), []);
+        // 别的主机上的仓库不在这里选：只有它们的工作区也算空着
+        store.workspaces = vec![
+            space("w1", "默认", &[]),
+            space("w2", "别处", &[("/x", Some("s1"))]),
+        ];
+        assert_eq!(shown(&store), []);
+        store
+            .workspaces
+            .push(space("w3", "产品", &[("/a", None), ("/b", None)]));
+        store.workspaces.push(space("w4", "工具", &[("/b", None)]));
+        let group = |key: &str, count: u32| (key.to_string(), count);
+        let used = [group("", 3), group("w3", 2), group("w4", 1)];
+        assert_eq!(shown(&store), [&used[..], &[group("-", 1)]].concat());
+        store.workspaces[3].repos.push(RepoRef {
+            server: None,
+            path: "/c".into(),
+        });
+        let used = [group("", 3), group("w3", 2), group("w4", 2)];
+        assert_eq!(shown(&store), used);
     }
 
     /// 没有钩子的程序（插件接进来的），对话在等确认：任务也标「等待确认」。

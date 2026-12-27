@@ -307,9 +307,7 @@ pub(super) fn handle(
             let conn = conn.clone();
             let shared = shared.clone();
             spawn(move || {
-                let caps =
-                    |program, command: &str, refresh| shared.native.caps(program, command, refresh);
-                let list = asked.and_then(|ask| crate::models::list(&ask, caps));
+                let list = asked.and_then(|ask| crate::models::list(&ask, &shared.native));
                 conn.reply(id, list.and_then(|list| Ok(serde_json::to_value(list)?)));
             });
         }

@@ -1009,7 +1009,7 @@ impl Agent for OpenCode {
 
     fn caps(&self, ask: CapsQuery) -> Reply<fr_core::agent::Caps> {
         use fr_core::agent::{Caps, Command, Mode, Model};
-        let http = self.served(&ask.ctx, true)?.http;
+        let http = self.served(&ask.ctx, !ask.quiet)?.http;
         let found = models(&http)?;
         let default =
             (http.call("GET", "/api/model/default", None, CALL_WAIT).ok()).and_then(|value| {

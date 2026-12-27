@@ -1491,7 +1491,7 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
             let ask = agent::CapsAsk {
                 agent,
                 command: command.clone(),
-                refresh: false,
+                ..Default::default()
             };
             Some(client.call_as(m::CHAT_CAPS, json!(ask))?)
         }
@@ -1608,6 +1608,7 @@ pub fn models(ctx: &Ctx, args: ModelsArgs) -> Result<()> {
         agent,
         command,
         refresh: args.refresh,
+        wait: true,
     };
     let caps: agent::Caps = client.call_as(m::CHAT_CAPS, json!(ask))?;
     if ctx.json {

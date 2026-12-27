@@ -4,6 +4,7 @@
 //! 文件必须有仓库。「这台主机的仓库」是登记在它上面的，加上它的工作区里放着的（可以是经它连的
 //! 别的主机上的）。
 
+use fr_core::i18n::tr;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::{WorkspaceKey, machine_of, split_relay};
 use fr_ui::settings::{RepoEntry, WsPick};
@@ -76,6 +77,54 @@ pub(crate) fn in_group(app: &AppState, host: &str, entry: &RepoEntry, pick: &WsP
             .iter()
             .any(|(key, _)| inside(app, key, entry)),
     }
+}
+
+/// 新建会话页照哪一组列仓库：选着的仓库 `repo` 不在 `pick` 里的换成它在的那一组，不在这台主机仓库里的目录是全部。
+/// 没选过的、选的工作区删了的也是全部。
+pub(crate) fn space_for(
+    app: &AppState,
+    host: &str,
+    repo: Option<&RepoEntry>,
+    pick: &WsPick,
+) -> WsPick {
+    let there = |id: &str| groups(app, host).iter().any(|(key, _)| key.id == id);
+    let pick = match pick {
+        WsPick::Workspace(id) if !there(id) => WsPick::All,
+        WsPick::Auto => WsPick::All,
+        pick => pick.clone(),
+    };
+    match repo {
+        Some(repo) if !in_group(app, host, repo, &pick) => match candidates(app, host)
+            .iter()
+            .any(|one| one.same_repo(repo) || one.contains(repo))
+        {
+            true => group_of(app, host, repo),
+            false => WsPick::All,
+        },
+        _ => pick,
+    }
+}
+
+/// 新建会话页上列的几组和各有几个仓库：全部、各个工作区（空着的不列）、未加入工作区（没有就不列）。一个工作区都
+/// 没有（或都空着）时不分组，是空的。
+pub(crate) fn spaces(app: &AppState, host: &str) -> Vec<(WsPick, String, usize)> {
+    let mut list: Vec<(WsPick, String, usize)> = (groups(app, host).into_iter())
+        .map(|(key, name)| {
+            let count = app.members(&key).len();
+            (WsPick::Workspace(key.id), name, count)
+        })
+        .filter(|(_, _, count)| *count > 0)
+        .collect();
+    if list.is_empty() {
+        return list;
+    }
+    let all = candidates(app, host).len();
+    list.insert(0, (WsPick::All, tr("全部").to_string(), all));
+    let loose = unbound(app, host).len();
+    if loose > 0 {
+        list.push((WsPick::Unbound, tr("未加入工作区").to_string(), loose));
+    }
+    list
 }
 
 /// 选的那一组现在是哪一组：还没选过、选的工作区已经删了，就是第一个工作区；一个工作区都没有是

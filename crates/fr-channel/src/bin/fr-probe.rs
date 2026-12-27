@@ -254,7 +254,8 @@ fn main() -> Result<()> {
                 agent,
                 command,
                 ..Default::default()
-            }))?;
+            }))?
+            .caps;
             for model in &caps.models {
                 let tiers: Vec<&str> = model.tiers.iter().map(|t| t.id.as_str()).collect();
                 println!(

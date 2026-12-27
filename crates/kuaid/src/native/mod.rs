@@ -72,6 +72,7 @@ use talk::Talk;
 pub use talk::plain_screen;
 pub use talk::{Limited as Hit, Pending as Asked, Picks, Wanted};
 
+use crate::kept::{Kept, Want};
 use crate::out::Outbox;
 use crate::term::{Procs, Registry, Session};
 
@@ -92,8 +93,6 @@ const START_WAIT: Duration = match cfg!(test) {
     true => Duration::from_secs(3),
     false => Duration::from_secs(120),
 };
-/// 问到的「能选什么」留这么久
-const CAPS_KEPT: Duration = Duration::from_secs(600);
 /// 整段读一个对话时最多读这么多条
 const WHOLE_ITEMS: usize = 5000;
 /// 整段对话最多往回读多少页（一页 500 条）：插件写错了不会一直读下去
@@ -271,8 +270,8 @@ struct Inner {
     runs: Mutex<HashMap<String, u64>>,
     /// 休眠、归档的终端各翻到了哪（[`Native::page`]）
     covers: Mutex<HashMap<String, Cover>>,
-    /// agent 实现答过的（程序、起它的命令 → 什么时候问的、答的）
-    caps_kept: Mutex<HashMap<(String, String), (Instant, fr_core::agent::Caps)>>,
+    /// agent 实现答过的能选什么（[`caps_key`]）
+    caps_kept: Arc<Kept<fr_core::agent::Caps>>,
     stop: AtomicBool,
 }
 
@@ -608,7 +607,7 @@ impl Native {
 
     /// 换了人做、改了设置：问过的「能选什么」、额度不算数了。
     pub fn plugins_changed(&self) {
-        (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
+        self.0.caps_kept.expire();
         crate::quota::recheck();
     }
 
@@ -775,7 +774,7 @@ impl Native {
             .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
         (self.0.plugins.import(&pack, bytes))
             .map_err(|err| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err)))?;
-        (self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner())).clear();
+        self.0.caps_kept.expire();
         Ok(serde_json::to_value(self.0.plugins.list())?)
     }
 
@@ -1458,38 +1457,57 @@ impl Native {
         Ok(done)
     }
 
-    /// `chat.caps`：这家程序能选什么。问它的 agent 实现（存 [`CAPS_KEPT`]，`refresh` 时重问）；不给的是
-    /// None。`command`：起它的预设命令（前面设的配置目录）。
+    /// `chat.caps`：这家程序能选什么。问它的 agent 实现，问到的存着（见 [`Kept`]）；不给的是 None。
+    /// `command`：起它的预设命令（前面设的配置目录）。
     pub fn caps(
         &self,
         program: Program,
         command: &str,
-        refresh: bool,
-    ) -> Option<Result<fr_core::agent::Caps>> {
+        want: Want,
+    ) -> Option<Result<fr_core::agent::CapsReply>> {
+        self.ask_caps(program, command, want, false)
+    }
+
+    fn ask_caps(
+        &self,
+        program: Program,
+        command: &str,
+        want: Want,
+        quiet: bool,
+    ) -> Option<Result<fr_core::agent::CapsReply>> {
         if !gives_caps(&self.0.plugins, program) {
             return None;
         }
-        let key = (program.id.to_string(), command.to_string());
-        let kept = || self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner());
-        if !refresh
-            && let Some((at, caps)) = kept().get(&key)
-            && at.elapsed() < CAPS_KEPT
-        {
-            return Some(Ok(caps.clone()));
-        }
-        let asked = plugin_caps(&self.0.plugins, program, probe_ctx(program, command));
-        if let Ok(caps) = &asked {
-            kept().insert(key, (Instant::now(), caps.clone()));
-        }
-        Some(asked)
+        let (plugins, ctx) = (self.0.plugins.clone(), probe_ctx(program, command));
+        let ask = move || plugin_caps(&plugins, program, ctx, quiet);
+        let got = (self.0.caps_kept).get(&caps_key(program, command), want, ask);
+        Some(got.map(|(caps, stale)| fr_core::agent::CapsReply { caps, stale }))
+    }
+
+    /// 上次存的能选什么在 `path`。
+    pub fn load_caps(&self, path: std::path::PathBuf) {
+        self.0.caps_kept.load(path);
+    }
+
+    /// 能选什么问到多久了；没问过是 None。
+    pub fn caps_age(&self, program: Program, command: &str) -> Option<Duration> {
+        self.0.caps_kept.age(&caps_key(program, command))
+    }
+
+    /// 提前问好能选什么（[`crate::warm`]），不为它起常驻的服务。回问成了没有。
+    pub fn warm(&self, program: Program, command: &str) -> bool {
+        matches!(
+            self.ask_caps(program, command, Want::Fresh, true),
+            Some(Ok(_))
+        )
     }
 
     /// 没选权限模式的新对话用哪种（`command` 是预设的命令）：这家能选什么问过的照问到的。
     pub fn unpicked(&self, program: Program, command: &str) -> fr_core::agent::Unpicked {
-        let key = (program.id.to_string(), command.to_string());
-        let kept = self.0.caps_kept.lock().unwrap_or_else(|e| e.into_inner());
-        let modes = (kept.get(&key)).map_or(&[][..], |(_, caps)| caps.modes.as_slice());
-        fr_core::agent::unpicked(program, command, modes, talk::is_root())
+        let kept = &self.0.caps_kept;
+        let modes =
+            (kept.peek(&caps_key(program, command), |caps| caps.modes.clone())).unwrap_or_default();
+        fr_core::agent::unpicked(program, command, &modes, talk::is_root())
     }
 
     /// 查一次这个登录的订阅额度（`command`：起它的预设命令）。这家的 agent 实现不查的是 None。
@@ -2140,8 +2158,18 @@ fn gives_caps(plugins: &Plugins, program: Program) -> bool {
     })
 }
 
-/// 问 agent 实现这家程序能选什么。`ctx`：见 [`probe_ctx`]。
-fn plugin_caps(plugins: &Plugins, program: Program, ctx: Ctx) -> Result<fr_core::agent::Caps> {
+/// 能选什么照哪家程序、起它的哪条命令存。
+fn caps_key(program: Program, command: &str) -> String {
+    format!("{}\n{}", program.id, command.trim())
+}
+
+/// 问 agent 实现这家程序能选什么。`ctx`：见 [`probe_ctx`]；`quiet`：见 [`fr_plugin::proto::CapsQuery`]。
+fn plugin_caps(
+    plugins: &Plugins,
+    program: Program,
+    ctx: Ctx,
+    quiet: bool,
+) -> Result<fr_core::agent::Caps> {
     let name = (plugins.pick(program.id, Group::Session, None))
         .map(|manifest| manifest.name.clone())
         .ok_or_else(|| anyhow::anyhow!(tr("无法读取该程序的对话")))?;
@@ -2149,7 +2177,7 @@ fn plugin_caps(plugins: &Plugins, program: Program, ctx: Ctx) -> Result<fr_core:
         .get(&name)
         .map_err(|err| anyhow::anyhow!(err.said()))?;
     let command = ctx.command.clone();
-    let ask = fr_plugin::proto::CapsQuery { ctx };
+    let ask = fr_plugin::proto::CapsQuery { ctx, quiet };
     let mut caps: fr_core::agent::Caps =
         (plugin.call("caps", &ask)).map_err(|err| probe_error(&err))?;
     caps.settle_mode(program, &command);
@@ -2161,7 +2189,7 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
     if !talk.wants_caps() {
         return;
     }
-    let plugins = inner.plugins.clone();
+    let (plugins, kept) = (inner.plugins.clone(), inner.caps_kept.clone());
     let asked = std::thread::Builder::new()
         .name("talk-caps".into())
         .spawn(move || {
@@ -2173,7 +2201,12 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
             if !gives_caps(&plugins, talk.program) {
                 return;
             }
-            match plugin_caps(&plugins, talk.program, talk.probed()) {
+            let ctx = talk.probed();
+            // 先照存着的列出来：问它要几秒，这个会话的目录里另有的命令、技能问到了再换
+            if let Some(caps) = kept.peek(&caps_key(talk.program, &ctx.command), Clone::clone) {
+                talk.set_caps(caps);
+            }
+            match plugin_caps(&plugins, talk.program, ctx, false) {
                 Ok(caps) => talk.set_caps(caps),
                 Err(err) => {
                     crate::daemon::log(&format!("读不到 {} 能选的模型：{err:#}", talk.program.id))

@@ -1414,6 +1414,19 @@ pub struct CapsAsk {
     /// 不用存着的，重新读
     #[serde(default, skip_serializing_if = "is_false")]
     pub refresh: bool,
+    /// 上次回的是旧的（[`CapsReply::stale`]）：等重问的问完
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub wait: bool,
+}
+
+/// `chat.caps` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapsReply {
+    #[serde(flatten)]
+    pub caps: Caps,
+    /// 存了一阵的，正在重问：先照这个列，再带 `wait` 问一次换成新的
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stale: bool,
 }
 
 /// `chat.files` 的参数：`@` 菜单找文件。

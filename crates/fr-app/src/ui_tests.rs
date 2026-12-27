@@ -24,6 +24,7 @@ mod file_plugins;
 mod host_info;
 mod html;
 mod links;
+mod new_spaces;
 mod notify;
 mod outside;
 mod plugin_places;

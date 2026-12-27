@@ -391,6 +391,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     shared.start_askpass(&paths.run);
     crate::replica::start(&shared);
     crate::sources::start(&shared);
+    crate::warm::start(&shared);
     // 存着「开着」的端口转发起来（要密码的用存着的，不问人）
     shared.sync_forwards(None);
     crate::web::Web::apply(&shared);

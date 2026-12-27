@@ -13,6 +13,7 @@ pub mod enlarge;
 pub mod ext_tools;
 pub mod failure;
 pub mod find_bar;
+pub mod fit_row;
 pub mod floating;
 pub mod fonts;
 pub mod forge_site;

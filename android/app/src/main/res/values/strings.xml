@@ -132,8 +132,6 @@
     <string name="other_dir_hint">e.g. /data/project</string>
     <string name="ok">OK</string>
     <string name="start">Start</string>
-    <string name="all">All</string>
-    <string name="unbound">Not in a workspace</string>
     <string name="search_repos">Search repositories</string>
     <string name="search_models">Search models</string>
     <string name="no_match_repos">No matching repositories</string>

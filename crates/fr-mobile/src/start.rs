@@ -34,7 +34,7 @@ use futures::StreamExt as _;
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Core, CoreError};
-use crate::board::{RepoView, Tool, tool_named};
+use crate::board::{RepoView, SpaceView, Tool, spaces_of, tool_named};
 use crate::chat::{CommandView, ModeView, ModelView, command_view, model_view};
 use crate::ssh::runtime;
 
@@ -49,8 +49,8 @@ pub struct NewForm {
     /// 主机上的预设，按排的先后（隐藏了的不列）
     pub presets: Vec<PresetView>,
     pub repos: Vec<RepoView>,
-    /// 主机上的工作区（筛仓库用）
-    pub workspaces: Vec<String>,
+    /// 仓库分成哪几组
+    pub spaces: Vec<SpaceView>,
     /// 上次开成对话（没开过是对话）
     pub chat: bool,
     /// 上次选的预设；空着是只开 shell
@@ -122,6 +122,8 @@ pub struct ModelChoices {
     pub mode: String,
     /// 程序自己的命令、技能（对话）：第一句里打 `/`、`$` 列的
     pub commands: Vec<CommandView>,
+    /// 主机存了一阵的，正在重问：先照这个列，再带 `wait` 问一次
+    pub stale: bool,
 }
 
 /// 新建页选着的，照读到的列表画什么、发什么。
@@ -464,7 +466,7 @@ impl Core {
             };
             NewForm {
                 presets: views,
-                workspaces: store.workspaces.iter().map(|ws| ws.name.clone()).collect(),
+                spaces: spaces_of(store, &repos),
                 repos,
                 chat: form.chat,
                 preset,
@@ -491,12 +493,14 @@ impl Core {
         self.inner.read_board(&host, look).unwrap_or_default()
     }
 
-    /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。
+    /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。`wait`：上次回的是
+    /// 旧的（[`ModelChoices::stale`]），等主机重问完。
     pub fn models(
         &self,
         host: String,
         preset: String,
         chat: bool,
+        wait: bool,
     ) -> Result<ModelChoices, CoreError> {
         let (conn, preset) = self.target(&host, &preset)?;
         let preset = preset.ok_or_else(|| failed(tr("未选择程序")))?;
@@ -509,8 +513,9 @@ impl Core {
                 agent,
                 command: preset.chat_command(),
                 refresh: false,
+                wait,
             };
-            let caps = runtime().block_on(conn.agent_caps(&ask))?;
+            let agent::CapsReply { caps, stale } = runtime().block_on(conn.agent_caps(&ask))?;
             let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
             let efforts = models
                 .iter()
@@ -532,6 +537,7 @@ impl Core {
                 modes,
                 mode,
                 commands: caps.commands.iter().map(command_view).collect(),
+                stale,
             });
         }
         let Some(program) = program.filter(|program| program.term_model()) else {
@@ -541,6 +547,7 @@ impl Core {
                 modes: Vec::new(),
                 mode: String::new(),
                 commands: Vec::new(),
+                stale: false,
             });
         };
         let efforts = term_efforts(program, "");
@@ -561,11 +568,13 @@ impl Core {
                 modes: Vec::new(),
                 mode: String::new(),
                 commands: Vec::new(),
+                stale: false,
             });
         }
         let ask = ModelAsk {
             command: preset.run(),
             refresh: false,
+            wait,
         };
         let list = runtime().block_on(conn.task_models(&ask))?;
         let models = list
@@ -588,6 +597,7 @@ impl Core {
             modes: Vec::new(),
             mode: String::new(),
             commands: Vec::new(),
+            stale: list.stale,
         })
     }
 

@@ -1468,6 +1468,9 @@ pub struct ModelAsk {
     /// 不用存着的，重新读
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub refresh: bool,
+    /// 上次回的是旧的（[`ModelList::stale`]）：等重读的读完
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wait: bool,
 }
 
 /// `models.list` 的回答：一个程序在主机上能用的模型，按程序列的先后。
@@ -1477,6 +1480,9 @@ pub struct ModelList {
     /// 什么时候读的（1970 年以来的秒数）：Codex 是它自己记下模型的时候
     #[serde(default)]
     pub fetched: u64,
+    /// 存了一阵的，正在重读：先照这个列，再带 `wait` 问一次换成新的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 
 /// 一个模型。

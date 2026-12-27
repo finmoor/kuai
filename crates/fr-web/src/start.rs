@@ -25,7 +25,7 @@ use fr_front::task_edit::Filling;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::board::{Board, RepoView, Tool, tool_named};
+use crate::board::{Board, RepoView, SpaceView, Tool, spaces_of, tool_named};
 use crate::chat::{CommandView, ModeView, ModelView, TierRow, mode_view, model_view, tier_rows};
 use crate::presets::{IconView, icon_view};
 
@@ -35,8 +35,8 @@ pub struct NewForm {
     /// 主机上的预设，按排的先后（隐藏了的不列）
     pub presets: Vec<PresetView>,
     pub repos: Vec<RepoView>,
-    /// 主机上的工作区（筛仓库用）
-    pub workspaces: Vec<String>,
+    /// 仓库分成哪几组
+    pub spaces: Vec<SpaceView>,
     /// 主机的「默认运行」：这个浏览器没选过时先选它（列出来的预设里没有它是空的）
     pub default: String,
 }
@@ -81,6 +81,8 @@ pub struct ModelChoices {
     pub tier: String,
     /// `/` 命令和 `$` 技能（开对话时）
     pub commands: Vec<CommandView>,
+    /// 主机存了一阵的，正在重问：先照这个列，再带 `wait` 问一次
+    pub stale: bool,
 }
 
 /// 「开始」。
@@ -168,11 +170,12 @@ pub fn new_form(board: &Board) -> NewForm {
         true => store.preset_default.clone(),
         false => String::new(),
     };
+    let repos = board.repo_views();
     NewForm {
         presets,
         default,
-        workspaces: store.workspaces.iter().map(|ws| ws.name.clone()).collect(),
-        repos: board.repo_views(),
+        spaces: spaces_of(store, &repos),
+        repos,
     }
 }
 
@@ -190,7 +193,14 @@ pub fn new_runner(
 }
 
 /// 预设能选的模型：开对话列程序报的，开终端列主机上读到的（Claude Code 是内置的别名）。
-pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<ModelSource> {
+/// `wait`：上次回的是旧的（[`ModelChoices::stale`]），等主机重问完。
+pub fn models(
+    board: &Board,
+    preset: &str,
+    chat: bool,
+    refresh: bool,
+    wait: bool,
+) -> Result<ModelSource> {
     let preset = preset_of(board, preset)?.ok_or_else(|| anyhow!(tr("未选择程序").to_string()))?;
     if chat {
         let agent = (preset.chat_program(board.machine()))
@@ -199,6 +209,7 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
             agent,
             command: preset.chat_command(),
             refresh,
+            wait,
         };
         return Ok(ModelSource::Ask {
             call: Call {
@@ -236,6 +247,7 @@ pub fn models(board: &Board, preset: &str, chat: bool, refresh: bool) -> Result<
     let ask = ModelAsk {
         command: preset.run(),
         refresh,
+        wait,
     };
     Ok(ModelSource::Ask {
         call: Call {
@@ -251,7 +263,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
     if chat {
         let agent = (preset.chat_program(board.machine()))
             .ok_or_else(|| anyhow!(tr("此程序只能在终端中运行").to_string()))?;
-        let caps: agent::Caps = serde_json::from_value(result)?;
+        let agent::CapsReply { caps, stale } = serde_json::from_value(result)?;
         let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
         let tier_rows = (caps.models.iter())
             .map(|model| (model.id.clone(), tier_rows(&caps.models, Some(model))))
@@ -287,6 +299,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
             tier: caps.tier,
             commands,
             effort_note: String::new(),
+            stale,
         });
     }
     let program = Program::with_args_on(board.machine(), &preset.run())
@@ -308,6 +321,7 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
         models,
         efforts: term_efforts(program, ""),
         effort_note: no_effort_note(program),
+        stale: list.stale,
         ..ModelChoices::default()
     })
 }

@@ -30,7 +30,7 @@ use fr_ui::plugin_form::Layout;
 use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
 use fr_ui::runner::RunnerField;
-use fr_ui::settings::RepoEntry;
+use fr_ui::settings::{RepoEntry, WsPick};
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -55,7 +55,7 @@ pub use place::Place;
 use place::Spot;
 
 /// 最近用过的仓库记几个。
-const RECENT: usize = 4;
+const RECENT: usize = 40;
 /// 内容最宽
 const COLUMN: f32 = 720.;
 /// 顶栏的高度，同会话页的
@@ -203,8 +203,8 @@ pub struct NewSession {
     model_query: Entity<InputState>,
     /// 弹层里换了程序、模型列表还没读到：读到后有搜索框就把焦点给它（弹层关了作罢）
     search_focus: bool,
-    /// 这一页打开后重读过的读失败的模型列表（程序、命令），见 [`Self::sync_caps`]
-    caps_retried: Vec<(Program, String)>,
+    /// 这一页打开后问过能力的（主机、程序、命令），见 [`Self::sync_caps`]
+    caps_asked: Vec<(String, Program, String)>,
     /// 上次去读模型列表时问的是哪个程序的（变了才再读）
     looked: Option<(Program, String)>,
     placeholder: Option<SharedString>,
@@ -213,6 +213,8 @@ pub struct NewSession {
     look_of: Option<LookOf>,
     /// 在「其他…」里选的仓库、目录：换选别的以后卡片还摆着
     picked: Option<RepoEntry>,
+    /// 照哪一组列仓库
+    space: WsPick,
     /// 在哪里工作（见 `session_place.rs`）
     spot: Spot,
     /// 新工作树的分支名、没填时用的默认名、从哪个提交开
@@ -356,6 +358,7 @@ impl NewSession {
                     this.focus_input(window, cx)
                 }),
             ];
+        let space = scope::space_for(app.read(cx), &host, repo.as_ref(), &form.space);
         let mut this = Self {
             me: cx.entity_id(),
             app,
@@ -374,12 +377,13 @@ impl NewSession {
             chat_mode,
             model_query,
             search_focus: false,
-            caps_retried: Vec::new(),
+            caps_asked: Vec::new(),
             looked: None,
             placeholder: None,
             menu: TokenMenu::default(),
             look_of: None,
             picked: None,
+            space,
             spot: Spot::Here,
             branch,
             branch_default,
@@ -440,6 +444,30 @@ impl NewSession {
     pub fn set_repo(&mut self, entry: RepoEntry, cx: &mut Context<Self>) {
         self.picked = (!entry.path.is_empty()).then(|| entry.clone());
         self.choose_repo(entry, cx);
+        let app = self.app.read(cx);
+        self.space = scope::space_for(app, &self.host, self.repo.as_ref(), &self.space);
+    }
+
+    /// 换一组仓库列：选着的不在里面的换成其中第一个（最近用过的），临时会话照旧。
+    fn choose_space(&mut self, space: WsPick, cx: &mut Context<Self>) {
+        self.space = space.clone();
+        self.picked = None;
+        let app = self.app.read(cx);
+        let kept =
+            (self.repo.as_ref()).is_none_or(|repo| scope::in_group(app, &self.host, repo, &space));
+        if !kept {
+            let first = self.listed(cx).into_iter().next();
+            let none = RepoEntry {
+                server: None,
+                path: String::new(),
+            };
+            self.choose_repo(first.unwrap_or(none), cx);
+        }
+        let host = self.host.clone();
+        self.app.update(cx, |app, cx| {
+            app.edit_host_view(&host, cx, |view| view.form.space = space)
+        });
+        cx.notify();
     }
 
     /// 换成这个仓库、目录；空路径是临时会话。
@@ -595,17 +623,12 @@ impl NewSession {
         chat_caps::get(&self.target(), agent, &command, cx)
     }
 
-    /// 开成对话时，主机上还没问过这个程序的能力就去问（连着才问，连上后重画再来）。读失败记在全局：
-    /// 这一页打开后再重读一次，不然关了再开也一直是失败（只重读一次，不在每次重画时反复读）。
+    /// 开成对话时，去主机上问这个程序的能力（连着才问，连上后重画再来）。读到过的、读失败的记在全局：这一页打开后
+    /// 再问一次，不在每次重画时反复问。
     fn sync_caps(&mut self, cx: &mut Context<Self>) {
         if !self.chat_on(cx) {
             return;
         }
-        let failed = match self.caps(cx) {
-            None => false,
-            Some(CapsState::Failed(_)) => true,
-            Some(_) => return,
-        };
         let (Some(agent), Some(preset)) = (self.agent(cx), self.chosen(cx)) else {
             return;
         };
@@ -614,12 +637,13 @@ impl NewSession {
             return;
         };
         let command = preset.chat_command();
-        if failed {
-            let tried = (agent, command.clone());
-            if self.caps_retried.contains(&tried) {
+        let asked = (target.clone(), agent, command.clone());
+        if self.caps_asked.contains(&asked) {
+            if self.caps(cx).is_some() {
                 return;
             }
-            self.caps_retried.push(tried);
+        } else {
+            self.caps_asked.push(asked);
         }
         cx.defer(move |cx| chat_caps::load(conn, &target, agent, &command, false, cx));
     }
@@ -1387,18 +1411,21 @@ impl Render for NewSession {
                     .child(tr("新建会话")),
             )
             .child(self.render_mode(cx));
-        let part = |title: &'static str, body: AnyElement, cx: &App| {
+        let under = |head: AnyElement, body: AnyElement| {
             v_flex()
                 .flex_none()
                 .w_full()
                 .max_w(px(COLUMN + 48.))
                 .px(px(24.))
-                .child(parts::head(title, cx))
+                .child(head)
                 .child(body)
+        };
+        let part = |title: &'static str, body: AnyElement, cx: &App| {
+            under(parts::head(title, cx).into_any_element(), body)
         };
         let mut list = vec![
             (None, part(tr("预设"), self.render_presets(cx), cx)),
-            (None, part(tr("仓库或目录"), self.render_repos(cx), cx)),
+            (None, under(self.repos_head(cx), self.render_repos(cx))),
         ];
         if let Some(places) = self.render_places(cx) {
             list.push((None, part(tr("位置"), places, cx)));

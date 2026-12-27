@@ -282,12 +282,13 @@ impl RepoView {
             agent,
             command: used.command,
             refresh: again,
+            wait: false,
         });
         self.writer.models_task = Some(cx.spawn_in(window, async move |this, cx| {
             let got = read.await;
             this.update_in(cx, |this, window, cx| {
                 this.writer.models = match got {
-                    Ok(caps) => Models::Ready(Box::new(caps)),
+                    Ok(reply) => Models::Ready(Box::new(reply.caps)),
                     Err(err) => Models::Failed(format!("{err:#}")),
                 };
                 // 有搜索框的：直接能打字

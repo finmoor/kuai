@@ -152,7 +152,8 @@ pub fn ask_models(command: &str) -> Reply<Output> {
     };
     let mut cmd = Command::new(kuai);
     cmd.args(["api", "models.list"])
-        .arg(json!({ "command": command }).to_string())
+        // 存着的由问的那边管，来问就是要新的
+        .arg(json!({ "command": command, "refresh": true }).to_string())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

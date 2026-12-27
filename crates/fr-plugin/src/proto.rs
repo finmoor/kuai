@@ -279,6 +279,9 @@ pub struct ConfigAsk {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapsQuery {
     pub ctx: Ctx,
+    /// 提前问的，没有人在等：要靠常驻的服务才答得出、它又没在跑的，不起它，回错误
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// `quota`：查一次 `ctx` 这个登录的订阅额度。

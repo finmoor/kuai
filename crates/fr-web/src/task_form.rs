@@ -1217,6 +1217,7 @@ pub fn models_view(
                 params: json!(tasks::ModelAsk {
                     command: command.clone(),
                     refresh: false,
+                    wait: false,
                 }),
             });
             let source = program.model_list();

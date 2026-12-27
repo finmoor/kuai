@@ -9,11 +9,10 @@
 //! - Claude Code 没有列模型的命令，客户端列它内置的别名，不来问。
 //! - pi、插件带来的程序：问做它的插件（`caps`）。
 //!
-//! 命令照定时任务的终端里那样运行（见 [`crate::launch_env`]）。读到的存 10 分钟，`refresh` 时重新读。
+//! 命令照定时任务的终端里那样运行（见 [`crate::launch_env`]）。读到的存着（见 [`crate::kept`]）。
 
-use std::collections::HashMap;
-use std::sync::Mutex;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
@@ -23,23 +22,22 @@ use fr_core::tasks::{ModelAsk, ModelInfo, ModelList};
 use fr_core::tf;
 use serde_json::Value;
 
+use crate::kept::{Kept, Want};
 use crate::launch_env::Env;
+use crate::native::Native;
 
-/// 读到的存多久
-const KEPT: Duration = Duration::from_secs(600);
 /// 运行 `models` 最多等多久（agy 要去服务器上取，本机 7 秒）
 const WAIT: Duration = Duration::from_secs(45);
 
-type Key = (Program, String);
+static KEPT: LazyLock<Arc<Kept<ModelList>>> = LazyLock::new(Arc::default);
 
-static CACHE: Mutex<Option<HashMap<Key, (Instant, ModelList)>>> = Mutex::new(None);
+/// 上次读到的存在 `path`。
+pub fn load(path: std::path::PathBuf) {
+    KEPT.load(path);
+}
 
-/// 所选程序在这台主机上能用的模型（程序表的 [`Models`]）。`plugin`：问这家的插件能选什么
-/// （[`crate::native::Native::caps`]），没有插件做的是 None。
-pub fn list(
-    ask: &ModelAsk,
-    plugin: impl Fn(Program, &str, bool) -> Option<Result<fr_core::agent::Caps>>,
-) -> Result<ModelList> {
+/// 所选程序在这台主机上能用的模型（程序表的 [`Models`]）。
+pub fn list(ask: &ModelAsk, native: &Native) -> Result<ModelList> {
     let prefix = task::program_prefix(&ask.command)
         .context(tr("预设命令为空"))?
         .to_string();
@@ -53,24 +51,39 @@ pub fn list(
             _ => String::new(),
         },
     };
-    let key = (program, format!("{prefix}{server}"));
-    if !ask.refresh
-        && let Some(list) = cached(&key)
-    {
-        return Ok(list);
-    }
-    let list = match source {
-        Some(Models::CodexCache) => codex(&ask.command)?,
+    let want = Want::of(ask.refresh, ask.wait);
+    // 问插件的：重读时要新的
+    let inner = match want {
+        Want::Fresh => Want::Fresh,
+        _ => Want::Settled,
+    };
+    let key = format!("{}\n{prefix}{server}", program.id);
+    let (command, native) = (ask.command.clone(), native.clone());
+    let read = move || read(program, source, &command, &server, &native, inner);
+    let (list, stale) = KEPT.get(&key, want, read)?;
+    Ok(ModelList { stale, ..list })
+}
+
+fn read(
+    program: Program,
+    source: Option<Models>,
+    command: &str,
+    server: &str,
+    native: &Native,
+    want: Want,
+) -> Result<ModelList> {
+    match source {
+        Some(Models::CodexCache) => codex(command),
         Some(Models::OpenCode) => {
             let args = format!("models{server}");
-            run_models(program, &ask.command, &args, parse_opencode)?
+            run_models(program, command, &args, parse_opencode)
         }
-        Some(Models::Agy) => run_models(program, &ask.command, "models", parse_agy)?,
+        Some(Models::Agy) => run_models(program, command, "models", parse_agy),
         Some(Models::Plugin) => {
-            let caps = plugin(program, &ask.command, ask.refresh)
+            let reply = (native.caps(program, command, want))
                 .with_context(|| tf!("{program} 不支持列出模型", program = program.name))??;
-            ModelList {
-                models: (caps.models.iter())
+            Ok(ModelList {
+                models: (reply.caps.models.iter())
                     .map(|model| ModelInfo {
                         id: model.id.clone(),
                         name: match model.name == model.id {
@@ -80,7 +93,8 @@ pub fn list(
                     })
                     .collect(),
                 fetched: now_secs(),
-            }
+                stale: false,
+            })
         }
         Some(Models::ClaudeAliases) | None => {
             bail!(
@@ -88,18 +102,7 @@ pub fn list(
                 tf!("{program} 不支持列出模型", program = program.name)
             )
         }
-    };
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    cache
-        .get_or_insert_default()
-        .insert(key, (Instant::now(), list.clone()));
-    Ok(list)
-}
-
-fn cached(key: &Key) -> Option<ModelList> {
-    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, list) = cache.as_ref()?.get(key)?;
-    (at.elapsed() < KEPT).then(|| list.clone())
+    }
 }
 
 fn now_secs() -> u64 {
@@ -133,7 +136,11 @@ fn codex(command: &str) -> Result<ModelList> {
     if models.is_empty() {
         bail!(tr("未找到模型"));
     }
-    Ok(ModelList { models, fetched })
+    Ok(ModelList {
+        models,
+        fetched,
+        stale: false,
+    })
 }
 
 fn parse_codex(text: &str) -> Result<Vec<ModelInfo>> {
@@ -207,6 +214,7 @@ fn run_models(
     Ok(ModelList {
         models,
         fetched: now_secs(),
+        stale: false,
     })
 }
 

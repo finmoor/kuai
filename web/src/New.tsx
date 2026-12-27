@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
 import type { CommandView, ModelView, ModeView } from "./chat-types";
 import { AddButton, ModeChip, ModeKept, Trigger, typeMark } from "./chatPick";
-import { effort_name } from "./core/fr_web";
+import { effort_name, fit_tabs } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
 import { Back } from "./Head";
 import { loadStatuses, recognizeDir, statusOf } from "./gitState";
@@ -44,15 +44,23 @@ interface PresetView {
 interface RepoView {
   path: string;
   name: string;
-  workspace: string;
+  /** 在哪几组里（`SpaceView.key`） */
+  spaces: string[];
   /** 在仓库列表里；假的是开过会话的别的目录 */
   listed: boolean;
+}
+
+/** 仓库的一组。`key` 空的是全部，`-` 是未加入工作区，别的是工作区的 id */
+interface SpaceView {
+  key: string;
+  name: string;
+  count: number;
 }
 
 interface NewForm {
   presets: PresetView[];
   repos: RepoView[];
-  workspaces: string[];
+  spaces: SpaceView[];
   /** 主机的「默认运行」 */
   default: string;
 }
@@ -76,6 +84,8 @@ export interface ModelChoices {
   /** 程序设置里的速度档 */
   tier: string;
   commands: CommandView[];
+  /** 主机存了一阵的，正在重问：先照这个列，再带 `wait` 问一次 */
+  stale: boolean;
 }
 
 export interface Pick {
@@ -102,8 +112,14 @@ const KEY = keyed("kuai.new");
 /** 选仓库的框上次按哪个工作区筛 */
 const WS_KEY = keyed("kuai.new.ws");
 const NO_PICK: Pick = { model: "", effort: "", mode: "", tier: "" };
-/** 仓库摆几个，记几个用过的 */
-const RECENT = 4;
+/** 仓库照哪一组列 */
+const SPACE_KEY = keyed("kuai.new.space");
+/** 全部仓库里先摆几个，一组里的先摆几个；记几个用过的 */
+const FIRST = 4;
+const FIRST_INSIDE = 8;
+const RECENT = 40;
+/** 「+3」占多宽 */
+const SPACE_MORE = 46;
 /** 现有的工作树摆几个，多的在菜单里 */
 const TREES = 4;
 
@@ -143,15 +159,21 @@ export function useModels(preset: string, chat: boolean, wanted: boolean, reload
     }
     let gone = false;
     setModels({ state: "loading" });
-    (async () => {
-      const source = JSON.parse(host.models(preset, chat, reload > 0)) as
+    const ask = async (refresh: boolean, wait: boolean): Promise<ModelChoices> => {
+      const source = JSON.parse(host.models(preset, chat, refresh, wait)) as
         | { kind: "ready"; choices: ModelChoices }
         | { kind: "ask"; call: Call };
       if (source.kind === "ready") return source.choices;
       const result = await call(source.call.method, source.call.params);
       return JSON.parse(host.models_from(preset, chat, JSON.stringify(result))) as ModelChoices;
-    })().then(
-      (choices) => !gone && setModels({ state: "ready", choices }),
+    };
+    const show = (choices: ModelChoices) => !gone && setModels({ state: "ready", choices });
+    ask(reload > 0, false).then(
+      (choices) => {
+        show(choices);
+        // 主机给的是存着的：等它重问完换上，没问成照旧
+        if (choices.stale && !gone) ask(false, true).then(show, () => {});
+      },
       (err) => !gone && setModels({ state: "failed", why: reason(err) }),
     );
     return () => {
@@ -252,6 +274,18 @@ export function NewPage(props: { dir?: string }) {
   const chooseDir = (path: string) => {
     setDir(path);
     area.current?.focus();
+  };
+  // 照哪一组列仓库；换一组时选着的不在里面的换成其中第一个（最近用过的），临时会话照旧
+  const [kept, setKept] = useState(() => localStorage.getItem(SPACE_KEY) ?? "");
+  const space = form ? spaceFor(form, dir, kept) : "";
+  const chooseSpace = (key: string) => {
+    if (!form) return;
+    localStorage.setItem(SPACE_KEY, key);
+    setKept(key);
+    setExtra("");
+    const stays = !dir || form.repos.some((one) => one.path === dir && inSpace(one, key));
+    if (stays) area.current?.focus();
+    else chooseDir(cardsOf(form.repos, saved.recent, key)[0] ?? "");
   };
   const place = spot.kind === "tree" ? spot.path : dir;
   const env = useMemo(
@@ -416,10 +450,13 @@ export function NewPage(props: { dir?: string }) {
       </div>
       <div class="ns-page">
         {part(t("预设"), <PresetChips presets={presets} preset={preset} chat={asChat} inside={inside} onPick={(id) => id !== preset && choosePreset(id)} />)}
-        {part(
-          t("仓库或目录"),
-          <RepoCards repos={form.repos} recent={saved.recent} extra={extra} dir={dir} onPick={chooseDir} onOther={() => setDialog("repo")} />,
-        )}
+        <section class="ns-part">
+          <div class="ns-lab">
+            <h4>{t("仓库或目录")}</h4>
+            {form.spaces.length > 0 && <SpaceTabs spaces={form.spaces} now={space} onPick={chooseSpace} />}
+          </div>
+          <RepoCards repos={form.repos} recent={saved.recent} space={space} extra={extra} dir={dir} onPick={chooseDir} onOther={() => setDialog("repo")} />
+        </section>
         {repo &&
           can("worktree") &&
           part(
@@ -625,12 +662,80 @@ function PresetChips(props: { presets: PresetView[]; preset: string; chat: boole
   );
 }
 
-/** 仓库或目录：最近用过的，不够的拿列表里的补；选着的、在「其他…」里选过的总在里面。然后是临时会话、「其他…」。 */
-function RepoCards(props: { repos: RepoView[]; recent: string[]; extra: string; dir: string; onPick: (dir: string) => void; onOther: () => void }) {
+const inSpace = (repo: RepoView, key: string): boolean => key === "" || repo.spaces.includes(key);
+
+/** 照哪一组列（同电脑版 `scope::space_for`）：选着的仓库不在 `kept` 里的换成它在的那一组，别的目录是全部。 */
+function spaceFor(form: NewForm, dir: string, kept: string): string {
+  const key = form.spaces.some((one) => one.key === kept) ? kept : "";
+  const repo = form.repos.find((one) => one.path === dir);
+  if (!dir || (repo ? inSpace(repo, key) : key === "")) return key;
+  return repo?.spaces[0] ?? "";
+}
+
+/** 这一组仓库里先摆出来的几个：最近用过的，不够的拿列表里的补。 */
+function cardsOf(repos: RepoView[], recent: string[], space: string): string[] {
+  const used = recent.filter((path) => repos.some((one) => one.path === path && inSpace(one, space)));
+  const rest = repos.filter((one) => one.listed && inSpace(one, space)).map((one) => one.path);
+  return [...new Set([...used, ...rest])].slice(0, space ? FIRST_INSIDE : FIRST);
+}
+
+/** 各组仓库，和小标题一行、靠右；放不下的收进末尾的「+3」（同电脑版 `fit_row`）。 */
+function SpaceTabs(props: { spaces: SpaceView[]; now: string; onPick: (key: string) => void }) {
+  const { spaces, now } = props;
+  const row = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [shown, setShown] = useState<number[] | null>(null);
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const widths = [...el.querySelectorAll<HTMLElement>("[data-key]")].map((tab) => tab.getBoundingClientRect().width);
+    const on = spaces.findIndex((one) => one.key === now);
+    const fits = Array.from(fit_tabs(new Float32Array(widths), on, el.clientWidth, SPACE_MORE, 2));
+    const next = fits.length < spaces.length ? fits : null;
+    if (JSON.stringify(next) !== JSON.stringify(shown)) setShown(next);
+  }, [JSON.stringify(spaces), now, width]);
+  useEffect(() => {
+    const watch = new ResizeObserver(() => setWidth(row.current?.clientWidth ?? 0));
+    watch.observe(row.current!);
+    return () => watch.disconnect();
+  }, []);
+  const folded = spaces.filter((_, at) => shown !== null && !shown.includes(at));
+  return (
+    <div class="ns-spaces" ref={row}>
+      {spaces.map((one) => (
+        <button
+          key={one.key}
+          data-key={one.key}
+          class={`${one.key === now ? "on" : ""} ${folded.includes(one) ? "folded" : ""}`}
+          aria-pressed={one.key === now}
+          tabIndex={folded.includes(one) ? -1 : 0}
+          onClick={() => props.onPick(one.key)}
+        >
+          <span>{one.name}</span>
+          <i>{one.count}</i>
+        </button>
+      ))}
+      {folded.length > 0 && (
+        <button
+          class="more"
+          title={t("更多工作区")}
+          onClick={(event) =>
+            popMenu(event.currentTarget, folded.map((one) => ({ text: one.name, trail: `${one.count}`, run: () => props.onPick(one.key) })), { end: true, min: 200 })
+          }
+        >
+          +{folded.length}
+          <Icon name="down" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** 仓库或目录：这一组里先摆的几个；选着的、在「其他…」里选过的总在里面。然后是临时会话、「其他…」。 */
+function RepoCards(props: { repos: RepoView[]; recent: string[]; space: string; extra: string; dir: string; onPick: (dir: string) => void; onOther: () => void }) {
   const { repos, dir } = props;
   const all = repos.filter((one) => one.listed);
-  const known = (path: string) => repos.some((one) => one.path === path);
-  const paths = [...new Set([...props.recent.filter(known), ...all.map((one) => one.path)])].slice(0, RECENT);
+  const paths = cardsOf(repos, props.recent, props.space);
   for (const path of [props.extra, dir]) if (path && !paths.includes(path)) paths.push(path);
   const card = (key: string, name: string, small: string, on: boolean, run: () => void, tip?: string) => (
     <button key={key} class={on ? "on" : ""} aria-pressed={on} title={tip} onClick={run}>

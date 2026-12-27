@@ -693,6 +693,12 @@ pub enum WsPick {
     All,
 }
 
+impl WsPick {
+    fn is_auto(&self) -> bool {
+        *self == WsPick::Auto
+    }
+}
+
 /// 一台主机的窗口在这台电脑上记的东西。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostView {
@@ -793,6 +799,9 @@ pub struct SessionForm {
     /// 开过会话的、不是仓库的目录（「其他目录…」选的）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dirs: Vec<String>,
+    /// 仓库照哪个工作区列；没选过的是全部
+    #[serde(default, skip_serializing_if = "WsPick::is_auto")]
+    pub space: WsPick,
     /// 上次选的是终端（默认对话）
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal: bool,

@@ -1556,11 +1556,12 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 程序能用的模型、模式、命令（新建会话页用）。要启动程序问，第一次要几秒。
+    /// 程序能用的模型、模式、命令（新建会话页用）。没问过的要启动程序问，几秒；问过的马上回，旧的写明
+    /// `stale`。
     pub fn agent_caps(
         &self,
         ask: &fr_core::agent::CapsAsk,
-    ) -> BoxFuture<'static, Result<fr_core::agent::Caps>> {
+    ) -> BoxFuture<'static, Result<fr_core::agent::CapsReply>> {
         let call = self.call(m::CHAT_CAPS, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }

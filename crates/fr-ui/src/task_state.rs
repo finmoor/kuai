@@ -439,7 +439,12 @@ impl AppState {
         let Some(conn) = self.live_conn(machine) else {
             return;
         };
-        let read = conn.task_models(&ModelAsk { command, refresh });
+        let ask = ModelAsk {
+            command,
+            refresh,
+            wait: false,
+        };
+        let read = conn.task_models(&ask);
         let reading = match self.tasks.models.remove(&key) {
             Some(Models::Ready(list)) => Models::Refreshing(list),
             _ => Models::Loading,
@@ -453,6 +458,8 @@ impl AppState {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = read.await;
+            // 主机给的是存着的：先列着，等它重读完换上，没读成照旧
+            let stale = matches!(&result, Ok(list) if list.stale);
             this.update(cx, |this, cx| {
                 let models = match (result, previous) {
                     (Ok(list), _) => Models::Ready(list),
@@ -466,8 +473,19 @@ impl AppState {
                         Models::Failed(format!("{err:#}"))
                     }
                 };
-                this.tasks.models.insert(key, models);
+                this.tasks.models.insert(key.clone(), models);
                 cx.notify();
+            })
+            .ok();
+            if !stale {
+                return;
+            }
+            let settled = conn.task_models(&ModelAsk { wait: true, ..ask }).await;
+            this.update(cx, |this, cx| {
+                if let (Ok(list), Some(Models::Ready(_))) = (settled, this.tasks.models.get(&key)) {
+                    this.tasks.models.insert(key, Models::Ready(list));
+                    cx.notify();
+                }
             })
             .ok();
         })

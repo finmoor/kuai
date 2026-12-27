@@ -47,6 +47,7 @@ mod homes;
 mod hooks;
 mod inspect;
 mod junction;
+mod kept;
 mod keyring;
 mod launch_env;
 mod logfile;
@@ -81,6 +82,7 @@ mod system;
 mod tasks;
 mod term;
 mod trust;
+mod warm;
 mod web;
 #[cfg(windows)]
 mod win;
