@@ -1077,6 +1077,7 @@ mod tests {
             modes: modes.iter().map(|id| mode_named(id)).collect(),
             mode: mode.into(),
             commands: Vec::new(),
+            stale: false,
         }
     }
 

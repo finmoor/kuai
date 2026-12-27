@@ -322,7 +322,7 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
                 }
             }
         }
-        Pop.MODEL -> PickSheet(stringResource(R.string.model), onDismiss = { sheet = null }, scroll = false) {
+        Pop.MODEL -> PickSheet(stringResource(R.string.model), onDismiss = { sheet = null }, scroll = false, steady = true) {
             if (asChat) Programs(form.presets.filter { it.chat }, preset, inside) { choose(it) }
             quota?.let { quotaText(it) }?.let {
                 Text(it, color = p.mute, fontSize = 14.sp, lineHeight = 21.sp, modifier = Modifier.padding(start = EDGE, end = EDGE, top = 2.dp, bottom = 10.dp))
@@ -568,7 +568,9 @@ private fun RepoSheet(form: NewForm, current: String, onDismiss: () -> Unit, onO
                 (q.isEmpty() || r.name.lowercase().contains(q) || r.path.lowercase().contains(q))
         }
         val other = current.isNotEmpty() && form.repos.none { it.path == current }
-        LazyColumn(Modifier.heightIn(max = 480.dp)) {
+        // 换工作区、搜索时高度不变（按全部仓库的估）：不然标签跟着跳走
+        val tall = if (form.spaces.isEmpty()) 0 else minOf(480, 62 * (form.repos.size + 2))
+        LazyColumn(Modifier.heightIn(min = tall.dp, max = 480.dp)) {
             if (plain) {
                 item(key = "~none") {
                     PickLine(

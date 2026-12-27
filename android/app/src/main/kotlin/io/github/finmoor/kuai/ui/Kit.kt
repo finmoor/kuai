@@ -1033,7 +1033,7 @@ internal fun Face(modifier: Modifier = Modifier, radius: Dp = 20.dp, content: @C
 
 /**
  * 弹层只有这一种：底部面板，四边都圆、不贴边，上面有把手，往下拖或点外面收起。`title` 写在把手下面；`scroll`：内容多了
- * 整个滚（里面有自己滚的列表、底下固定着按钮的不给）。
+ * 整个滚（里面有自己滚的列表、底下固定着按钮的不给）；`steady`：内容换了变短也不缩，上面用来切换的那行不跟着跳走。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1042,9 +1042,11 @@ internal fun Sheet(
     title: String = "",
     scroll: Boolean = false,
     trail: (@Composable () -> Unit)? = null,
+    steady: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = kuai
+    val tall = remember { intArrayOf(0) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1061,7 +1063,9 @@ internal fun Sheet(
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
                     .layout { inner, constraints ->
-                        val got = inner.measure(constraints.copy(maxHeight = (constraints.maxHeight * 0.86f).toInt()))
+                        val max = (constraints.maxHeight * 0.86f).toInt()
+                        val got = inner.measure(constraints.copy(minHeight = if (steady) minOf(tall[0], max) else 0, maxHeight = max))
+                        tall[0] = maxOf(tall[0], got.height)
                         layout(got.width, got.height) { got.place(0, 0) }
                     }
                     .fillMaxWidth()
@@ -1100,8 +1104,8 @@ internal fun Sheet(
 
 /** 选一项的弹层：各行是 [PickLine]。里面有自己滚的列表的给 `scroll = false`。 */
 @Composable
-internal fun PickSheet(title: String, onDismiss: () -> Unit, scroll: Boolean = true, content: @Composable ColumnScope.() -> Unit) =
-    Sheet(onDismiss, title, scroll, content = content)
+internal fun PickSheet(title: String, onDismiss: () -> Unit, scroll: Boolean = true, steady: Boolean = false, content: @Composable ColumnScope.() -> Unit) =
+    Sheet(onDismiss, title, scroll, steady = steady, content = content)
 
 /** 确认：标题、正文、取消和动作（[danger] 时是红的）。 */
 @Composable
