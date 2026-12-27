@@ -1555,13 +1555,15 @@ impl RepoView {
             .justify_center()
             .gap(px(12.))
             .p(px(24.))
-            .children(big)
             .child(
                 div()
                     .id("file-image")
                     .test_support()
                     .cursor_pointer()
-                    .tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                    // 大图盖在上面时不再出提示
+                    .when(big.is_none(), |image| {
+                        image.tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.files.enlarged = Some(id);
                         cx.notify();
@@ -1581,6 +1583,7 @@ impl RepoView {
                     ),
             )
             .child(div().flex_none().text_xs().text_color(muted).child(info))
+            .children(big)
             .into_any_element()
     }
 

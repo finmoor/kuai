@@ -221,8 +221,8 @@ fn absent(host: &str, preset: &Preset) -> bool {
 /// 主机 `host` 上存的预设 `saved`（没改过是 None）加上内置的，就是界面上列的。
 ///
 /// 内置预设始终都在：内容照程序表（存的只有 id 和「显示」，命令那些空着），位置、「显示」照存的；
-/// 程序表里新增的插在表里它前面那个内置预设后面，默认显示。各台主机因此一样，不会因为存得早而少几个；
-/// 插件带来的只列在装着它的那台上。
+/// 程序表里新增的插在表里它前面那个内置预设后面，默认显示；程序表里的内置预设全关着的（只用自己加的），新增的也
+/// 关着。各台主机因此一样，不会因为存得早而少几个；插件带来的只列在装着它的那台上，装上就显示。
 ///
 /// 2.18 以前内置预设能改、能删，存的是整条（命令不空）。那样的一份：改过的变成自己加的预设（id 是
 /// `custom-` 加原来的 id，内容不变），内置的那个关掉「显示」，免得出现两个同名的；删掉的加回来，关着。
@@ -273,11 +273,13 @@ fn complete(host: &str, saved: &[Preset], old: bool) -> Vec<Preset> {
         list.push(builtin);
     }
     let all = builtins(host);
+    let own = |preset: &&Preset| Program::in_table(&preset.id);
+    let closed = list.iter().any(|one| own(&one)) && !list.iter().filter(own).any(|one| one.shown);
     for (order, mut builtin) in all.iter().cloned().enumerate() {
         if list.iter().any(|preset| preset.id == builtin.id) {
             continue;
         }
-        builtin.shown = !old;
+        builtin.shown = !old && !(closed && Program::in_table(&builtin.id));
         // 插在表里它前面那个内置预设后面；前面的一个都不在就放最前
         let at = all[..order]
             .iter()
@@ -1173,6 +1175,14 @@ mod tests {
         assert_eq!(at(&all[3].id), at(&all[2].id) + 1);
         assert_eq!(at(&all[all.len() - 1].id), at(&all[all.len() - 2].id) + 1);
         assert!(back[at(&all[3].id)].shown);
+        // 内置的全关着：新增的也关着
+        fewer
+            .iter_mut()
+            .filter(|p| p.builtin())
+            .for_each(|p| p.shown = false);
+        let back = arrange(Some(&fewer));
+        assert!(back.iter().all(|p| p.shown != p.builtin()));
+        assert_eq!(back.iter().filter(|p| p.builtin()).count(), all.len());
         // 只剩自己加的也算新的一份吗？不算：一个内置的都没存是以前的写法，见下一条
     }
 
@@ -1232,9 +1242,18 @@ mod tests {
         assert_eq!(settled(&fewer, &fewer[1..], &fewer[0].id, &fewer[0].id), "");
         assert_eq!(settled(&fewer, &fewer, &pi.id, "claude"), "claude");
         assert_eq!(settled(&fewer, &fewer, "claude", &pi.id), "");
-        tell(&[pi]);
+        tell(std::slice::from_ref(&pi));
         list[0].shown = false;
         assert_eq!(arrange(Some(&after)), list);
+        // 内置的全关着以后才装的：照常显示
+        let mut closed = super::builtins("");
+        closed.iter_mut().for_each(|p| p.shown = false);
+        let shown: Vec<Preset> = arrange(Some(&super::stored("", &closed, &[]).unwrap()))
+            .into_iter()
+            .filter(|p| p.shown)
+            .collect();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, pi.id);
     }
 
     #[test]

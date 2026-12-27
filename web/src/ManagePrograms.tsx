@@ -8,7 +8,7 @@ import { Icon } from "./icons";
 import { t } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { loadPlugins, Pick, plugins, pointed } from "./plugins";
-import { Btn, Lead, List, ListRow, Nothing, PrefPage, RefreshButton, Words } from "./prefs";
+import { Btn, List, ListRow, Nothing, PrefPage, RefreshButton, Words } from "./prefs";
 import { call, can, core, generation, go, handshake, link, listed, listedKeys, open, see, termSize, type Call } from "./state";
 import { fail, reason } from "./ui";
 
@@ -185,7 +185,7 @@ export function ProgramsSection() {
           );
         })}
       </List>
-      <Lead>{t("Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装")}</Lead>
+      <p class="pf-lead after">{t("Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装")}</p>
     </PrefPage>
   );
 }

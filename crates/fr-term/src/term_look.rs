@@ -93,7 +93,7 @@ fn mark(row: &Row, color: Hsla, cx: &App) -> Div {
 }
 
 /// 会话那一行的右边，只有一格（和 [`fr_front::board::SideLook::cell`] 同一套）：要人处理的写原因（等着的
-/// 琥珀，停下了的红色），正在运行是筷子，有新回复是蓝点，休眠是月亮，其余画程序图标。左栏、详情面板都用它。
+/// 琥珀，停下了的红色），正在运行是筷子，有新回复是蓝点，休眠是月亮，其余是 [`agent_icon`]。左栏、详情面板都用它。
 pub fn row_cell(row: &Row, cx: &App) -> Div {
     let theme = cx.theme();
     let dim = ui::tones(cx).dim;
@@ -106,7 +106,7 @@ pub fn row_cell(row: &Row, cx: &App) -> Div {
         .text_color(theme.muted_foreground);
     let waking = row.slept.as_ref().map(|slept| slept.waking);
     match () {
-        _ if !row.online => cell.child(mark(row, dim, cx)),
+        _ if !row.online => cell.child(agent_icon(row, cx)),
         _ if !row.alive => cell.child(tr("已退出")),
         // 要运行的命令、对话会话的程序在等主机的代理就绪
         _ if row.wait.is_some() => cell.text_color(theme.warning).child(tr("等待代理")),
@@ -118,7 +118,7 @@ pub fn row_cell(row: &Row, cx: &App) -> Div {
         _ if waking == Some(false) => {
             cell.child(Icon::new(IconName::Moon).size(px(14.)).text_color(dim))
         }
-        _ => cell.child(mark(row, dim, cx)),
+        _ => cell.child(agent_icon(row, cx)),
     }
 }
 

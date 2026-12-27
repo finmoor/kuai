@@ -521,7 +521,7 @@ impl Render for ProgramsPage {
         }
         let list = prefs::list(rows, cx).into_any_element();
         let more = tr("Qwen Code、CodeBuddy 等其他 AI 程序在「插件」中安装");
-        let more = prefs::lead(more, cx).into_any_element();
+        let more = prefs::lead(more, cx).mt(px(8.)).into_any_element();
         prefs::page("host-programs", head, prefs::WIDE, None, [list, more])
     }
 }
