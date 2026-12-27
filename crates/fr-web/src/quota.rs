@@ -48,18 +48,20 @@ pub struct QuotaRow {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResetRow {
     pub ask: String,
-    pub source: quota::Source,
+    pub params: quota::ResetAsk,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WindowRow {
+    /// 前面的小标题：从这一行起是只算哪组模型的；没有的是空的
+    pub head: String,
     pub label: String,
     pub used: u8,
     /// 什么时候重置（1970 年以来的秒数）；不知道是 None
     pub resets: Option<u64>,
     /// 一个周期多少分钟（算本周期已过多少）
     pub minutes: u32,
-    /// 是双圈里的哪一圈：外圈 `short`（不到一天的），内圈 `long`（每周的），都不是的是空的
+    /// 是双圈里的哪一圈：外圈 `short`，内圈 `long`，都不是的是空的
     pub ring: &'static str,
 }
 
@@ -108,7 +110,6 @@ pub fn pending(board: &Board) -> Vec<QuotaPending> {
 
 pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
     let presets = board.presets();
-    let sources = quota::sources(board.machine(), &presets);
     (got.accounts.iter())
         .map(|account| QuotaRow {
             program: account.program.id.to_string(),
@@ -119,16 +120,17 @@ pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
             short: quota::span_used(account, false),
             long: quota::span_used(account, true),
             week: quota::headline(account),
-            windows: (account.windows.iter())
-                .map(|window| WindowRow {
-                    label: quota::window_label(window),
-                    used: window.used,
-                    resets: window.resets,
-                    minutes: window.minutes,
-                    ring: match (window.scope.is_empty(), window.minutes) {
-                        (true, ..1440) => "short",
-                        (true, 10_080) => "long",
-                        _ => "",
+            windows: (quota::rows(account).into_iter())
+                .map(|row| WindowRow {
+                    head: row.head.to_string(),
+                    label: row.label,
+                    used: row.window.used,
+                    resets: row.window.resets,
+                    minutes: row.window.minutes,
+                    ring: match row.ring {
+                        Some(quota::Ring::Outer) => "short",
+                        Some(quota::Ring::Inner) => "long",
+                        None => "",
                     },
                 })
                 .collect(),
@@ -136,10 +138,8 @@ pub fn rows(board: &Board, got: &Quota) -> Vec<QuotaRow> {
             resets_left: account.more.resets_left,
             resets_until: account.more.resets_until,
             resets_hint: account.more.resets_hint(),
-            reset: account.reset_ask().and_then(|ask| {
-                let source = account.source(&sources)?.clone();
-                Some(ResetRow { ask, source })
-            }),
+            reset: (account.reset_ask().zip(account.reset()))
+                .map(|(ask, params)| ResetRow { ask, params }),
             age: got.now.saturating_sub(account.read),
             error: account.error.clone(),
         })

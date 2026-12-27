@@ -2138,7 +2138,7 @@ impl Talk {
         }
         let push = status == Status::Running
             && queued.iter().any(|one| !one.is_first())
-            && self.can(&core, "act.push");
+            && self.can_push(&core, view.as_ref());
         let info = Info {
             agent: self.program,
             status,

@@ -64,21 +64,33 @@ impl Queue {
             }
             false => {}
         }
-        // 对话里有了的去掉。一样的话说了几遍的，一条对一条
-        let mut from = 0;
-        self.handed.retain(|one| {
+        // 对话里有了的去掉。一样的话说了几遍的，一条对一条；挨着的几句也可能并成一条（Antigravity）
+        let (mut from, mut at) = (0, 0);
+        while let Some(one) = self.handed.get(at) {
             let last = items.iter().rposition(|item| item.id == one.after);
             let start = from.max(last.map_or(0, |at| at + 1));
-            let said = (items.iter().enumerate().skip(start)).find(|(_, item)| {
-                matches!(&item.body, Body::User { text, images }
-                    if same_words(text, &one.text)
-                        && (!text.trim().is_empty() || images.len() == one.images))
+            let rest = &self.handed[at..];
+            let said = (items.iter().enumerate().skip(start)).find_map(|(nth, item)| {
+                let Body::User { text, images } = &item.body else {
+                    return None;
+                };
+                let count = (1..=rest.len()).find(|&count| {
+                    let some = &rest[..count];
+                    let texts: Vec<&str> = some.iter().map(|one| &*one.text).collect();
+                    let shots: usize = some.iter().map(|one| one.images).sum();
+                    same_words(text, &texts.join("\n"))
+                        && (!text.trim().is_empty() || images.len() == shots)
+                })?;
+                Some((nth, count))
             });
-            if let Some((at, _)) = said {
-                from = at + 1;
+            match said {
+                Some((nth, count)) => {
+                    self.handed.drain(at..at + count);
+                    from = nth + 1;
+                }
+                None => at += 1,
             }
-            said.is_none()
-        });
+        }
         if listed.is_some() {
             self.handed.retain(|one| since(one.at) < SETTLED);
         }
@@ -147,6 +159,18 @@ mod tests {
         items.push(said("u3", "继续"));
         items.push(said("u4", "看这张"));
         assert!(queue.now(true, &items, None, 0, later).is_empty());
+    }
+
+    #[test]
+    fn 几句并成一条交出去的_都不再排着() {
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        let mut items = vec![said("u1", "做慢的")];
+        for text in ["甲", "乙", "丙\n丁", "戊"] {
+            queue.hand(text, 0, "u1".into());
+        }
+        items.push(said("u2", "甲\n乙\n丙\n丁"));
+        assert_eq!(texts(&queue.now(true, &items, None, 0, now)), ["戊"]);
     }
 
     #[test]

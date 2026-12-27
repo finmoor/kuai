@@ -33,17 +33,86 @@ pub fn sources(host: &str, presets: &[crate::preset::Preset]) -> Vec<Source> {
 
 /// 一档叫什么：「5 小时」「本周」「本月」「本周（Fable）」。
 pub fn window_label(window: &Window) -> String {
-    let span = match window.span.as_str() {
+    let span = span_label(window);
+    match window.scope.is_empty() {
+        true => span,
+        false => crate::tf!("{span}（{scope}）", span, scope = &window.scope),
+    }
+}
+
+/// 同 [`window_label`]，不写是哪些模型的。
+fn span_label(window: &Window) -> String {
+    match window.span.as_str() {
         "5h" => crate::i18n::tr("5 小时").to_string(),
         "7d" => crate::i18n::tr("本周").to_string(),
         "30d" => crate::i18n::tr("本月").to_string(),
         "1d" => crate::i18n::tr("今天").to_string(),
         other => other.to_string(),
-    };
-    match window.scope.is_empty() {
-        true => span,
-        false => crate::tf!("{span}（{scope}）", span, scope = &window.scope),
     }
+}
+
+/// 一档画在双圈的哪一圈。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ring {
+    /// 不到一天的
+    Outer,
+    /// 每周的
+    Inner,
+}
+
+/// 明细里的一行：一档。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row<'a> {
+    /// 前面先写一行小标题：从这一行起是只算哪组模型的；没有的是空的
+    pub head: &'a str,
+    pub label: String,
+    /// 不在圈里的是 None：每天、每月的，另有不分模型的一档时只算某个模型的
+    pub ring: Option<Ring>,
+    pub window: &'a Window,
+}
+
+/// 明细里各档怎么排，各端一样：只算某组模型的有几档时（Antigravity CLI）放在一起、上面写组名，每行还是「5 小时」
+/// 「本周」；只有一档的写在名称里（「本周（Fable）」）。
+pub fn rows(account: &Account) -> Vec<Row<'_>> {
+    let windows = &account.windows;
+    let of = |scope: &str| windows.iter().filter(|one| one.scope == scope).count();
+    let grouped = |window: &Window| !window.scope.is_empty() && of(&window.scope) > 1;
+    let mut out: Vec<Row> = (windows.iter())
+        .filter(|window| !grouped(window))
+        .map(|window| Row {
+            head: "",
+            label: window_label(window),
+            ring: ring_of(account, window),
+            window,
+        })
+        .collect();
+    let mut seen: Vec<&str> = Vec::new();
+    for first in windows.iter().filter(|window| grouped(window)) {
+        if seen.contains(&first.scope.as_str()) {
+            continue;
+        }
+        seen.push(&first.scope);
+        let own = windows.iter().filter(|window| window.scope == first.scope);
+        out.extend(own.enumerate().map(|(nth, window)| Row {
+            head: if nth == 0 { &first.scope } else { "" },
+            label: span_label(window),
+            ring: ring_of(account, window),
+            window,
+        }));
+    }
+    out
+}
+
+/// 一档画在哪一圈：和 [`span_used`] 算进去的是同一批。
+fn ring_of(account: &Account, window: &Window) -> Option<Ring> {
+    let ring = |window: &Window| match window.minutes {
+        WEEK => Some(Ring::Inner),
+        ..1440 => Some(Ring::Outer),
+        _ => None,
+    };
+    let own = ring(window)?;
+    let plain = |other: &Window| other.scope.is_empty() && ring(other) == Some(own);
+    (window.scope.is_empty() || !account.windows.iter().any(plain)).then_some(own)
 }
 
 /// 每周一档的长度（分钟）。
@@ -249,9 +318,9 @@ pub struct Account {
     pub windows: Vec<Window>,
     #[serde(flatten)]
     pub more: More,
-    /// 重置卡在 Kuai 里能直接用（`quota.reset`）
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub resets_usable: bool,
+    /// 重置卡在 Kuai 里能直接用时：[`Self::more`] 是照哪个预设的登录读的，用的就是它的卡
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_from: Option<Source>,
     /// 上面这些是什么时候读到的（1970 年以来的秒数）
     #[serde(default)]
     pub read: u64,
@@ -309,20 +378,29 @@ impl More {
 impl Account {
     /// 重置卡在 Kuai 里能用时，用之前确认的那段话。
     pub fn reset_ask(&self) -> Option<String> {
-        let left = self.more.resets_left.filter(|left| *left > 0)?;
-        self.resets_usable.then(|| {
-            crate::tf!(
-                "{name} 的额度将立即重置，之后剩余 {n} 张。此操作无法撤销。",
-                name = &self.name,
-                n = left - 1
-            )
-        })
+        let left = self.reset()?.left;
+        Some(crate::tf!(
+            "{name} 的额度将立即重置，之后剩余 {n} 张。此操作无法撤销。",
+            name = &self.name,
+            n = left - 1
+        ))
     }
 
-    /// 问它的额度、用它的重置卡时交给 kuaid 的那个预设。
-    pub fn source<'a>(&self, sources: &'a [Source]) -> Option<&'a Source> {
-        (sources.iter()).find(|source| source.program == self.program && source.name == self.name)
+    /// 用一张重置卡时交给 kuaid 的；没有卡、不能在 Kuai 里用的是 None。
+    pub fn reset(&self) -> Option<ResetAsk> {
+        let left = self.more.resets_left.filter(|left| *left > 0)?;
+        let source = self.resets_from.clone()?;
+        Some(ResetAsk { source, left })
     }
+}
+
+/// `quota.reset` 的参数：用掉 `source` 这个登录的一张重置卡。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetAsk {
+    #[serde(flatten)]
+    pub source: Source,
+    /// 确认时看到的还有几张。和现在的对不上（别处刚用过、点了两遍）就不用
+    pub left: u32,
 }
 
 /// `quota.reset` 的回答。
@@ -466,8 +544,53 @@ pub fn parse_time_ms(text: &str) -> Option<u64> {
 mod tests {
     use super::*;
 
-    /// 一行写本周的；只算某个模型的（本周（Fable））不算。同类全是分模型的（Antigravity CLI 有几组
-    /// 模型）才算它们；没有长的一档写短的。
+    #[test]
+    fn 只算某组模型的几档放在一起_每行写得和别家一样() {
+        let window = |span: &str, scope: &str, minutes: u32| Window {
+            span: span.into(),
+            scope: scope.into(),
+            minutes,
+            ..Window::default()
+        };
+        let shown = |windows: Vec<Window>| -> Vec<(String, String, Option<Ring>)> {
+            let account = Account {
+                windows,
+                ..Account::default()
+            };
+            (rows(&account).into_iter())
+                .map(|row| (row.head.to_string(), row.label, row.ring))
+                .collect()
+        };
+        let row = |head: &str, label: &str, ring| (head.to_string(), label.to_string(), ring);
+        let agy = shown(vec![
+            window("5h", "Gemini", 300),
+            window("5h", "Claude", 300),
+            window("7d", "Gemini", WEEK),
+            window("7d", "Claude", WEEK),
+        ]);
+        let want = [
+            row("Gemini", "5 小时", Some(Ring::Outer)),
+            row("", "本周", Some(Ring::Inner)),
+            row("Claude", "5 小时", Some(Ring::Outer)),
+            row("", "本周", Some(Ring::Inner)),
+        ];
+        assert_eq!(agy, want);
+        // 只有一档的写在名称里；每月的不在圈里
+        let claude = shown(vec![
+            window("5h", "", 300),
+            window("7d", "Fable", WEEK),
+            window("7d", "", WEEK),
+            window("30d", "", 43_200),
+        ]);
+        let want = [
+            row("", "5 小时", Some(Ring::Outer)),
+            row("", "本周（Fable）", None),
+            row("", "本周", Some(Ring::Inner)),
+            row("", "本月", None),
+        ];
+        assert_eq!(claude, want);
+    }
+
     #[test]
     fn 额外用量_重置卡_怎么写() {
         assert_eq!(grouped(15765.789713, 0), "15,765");

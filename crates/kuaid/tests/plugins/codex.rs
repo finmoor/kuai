@@ -119,6 +119,24 @@ impl Desk {
     }
 }
 
+/// 电脑忙时 Codex 会把回车当成内容里的换行：看到多出空行就再按，只发出去一遍；一直这样的写明没发成。
+#[test]
+fn 回车被当成换行的再按一次_只发一遍() {
+    let Some(desk) = Desk::new(false) else { return };
+    let term = desk.open("忙");
+    let breaks = desk.home.dir.join("codex-home/breaks");
+    std::fs::write(&breaks, "2").unwrap();
+    desk.say(&term, "看看改了什么");
+    assert_eq!(std::fs::read_to_string(&breaks).unwrap(), "0");
+    let said = desk.home.kuai(&["session", "capture", &term, "-n", "20"]);
+    assert_eq!(said.matches("收到：").count(), 1, "{said}");
+
+    std::fs::write(&breaks, "9").unwrap();
+    let told = desk.home.fails(&["session", "send", &term, "再看看"]);
+    assert!(told.contains("未能确认已发送"), "{told}");
+    assert_eq!(std::fs::read_to_string(&breaks).unwrap(), "5");
+}
+
 #[test]
 fn 同一个目录里的几个_codex_各认各的对话() {
     let Some(desk) = Desk::new(false) else { return };

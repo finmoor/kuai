@@ -442,10 +442,12 @@ impl ChatView {
         );
     }
 
-    /// 有没有插件对一条消息的命令。
+    /// 有没有插件对一条消息的命令。子任务的对话没有：条目的编号是它自己的，主机照编号只在主对话里找。
     pub(super) fn message_commands(&self) -> bool {
         let host = &self.conn.hello.machine;
-        self.plugged_session().is_some() && !fr_core::offers::commands(host, "message").is_empty()
+        self.sub.is_empty()
+            && self.plugged_session().is_some()
+            && !fr_core::offers::commands(host, "message").is_empty()
     }
 
     /// 往菜单里加插件对消息 `item`（条目编号）的命令。先取好再建菜单：建的时候这一页正在改，读不了。

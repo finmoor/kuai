@@ -296,7 +296,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
   }, [chat, web]);
   const onLink = (event: MouseEvent) => linkEvent(chat, event, at, alive, bump);
   // 一条话、一条回复上右键：有插件的命令才出我们的菜单，选着字、没有命令时照浏览器的
-  const plugged = !!at && commandsAt("message").length > 0;
+  const plugged = !!at && !source.sub && commandsAt("message").length > 0;
   const messageMenu = (item: string): MenuEntry[] => {
     const said = plugged ? chat.said(item) : undefined;
     return said === undefined ? [] : messageItems(at!, item, said);
@@ -984,7 +984,8 @@ function Composer(props: {
       if (now && now !== document.body && (now.closest("input,textarea,select,[contenteditable],.term,.dim,.pop") || !now.closest(".chat"))) return;
       // 停在按钮上按空格是按它
       if (event.key === " " && now?.closest("button,a,[role=button],[role=checkbox]")) return;
-      if (document.querySelector(".dim")) return;
+      // 子任务的对话盖着时，字不进底下的输入框
+      if (document.querySelector(".dim") || area.current?.closest(".chat")?.parentElement?.querySelector(":scope > .csub")) return;
       area.current?.focus();
     };
     window.addEventListener("keydown", key, true);

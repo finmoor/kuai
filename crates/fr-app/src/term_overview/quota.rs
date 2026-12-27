@@ -1,6 +1,6 @@
 //! 会话页左栏底部的额度（原型 `docs/design/visual-refresh/`）：看着的会话用的那个订阅画成双圈，外圈 5 小时、
 //! 内圈本周，中间是哪家程序；看着的会话没有额度（shell、别的程序）时留着上一个。没读到、更新失败的右下角带
-//! 感叹号。点开列出主机上登录的全部订阅，正在用的在最前。
+//! 感叹号。点开是这个订阅的明细，再点「全部账号」列出主机上登录的全部订阅，正在用的在最前。
 //!
 //! 由主机的 kuaid 去问各程序（[`fr_core::quota`]）。问到的按主机记在全局（[`Book`]），同一台
 //! 主机的几个窗口共用；窗口开着时每 [`POLL`] 问一次（kuaid 那边也存 5 分钟），点刷新立即重读。
@@ -22,7 +22,7 @@ const RETRY: Duration = Duration::from_secs(60);
 /// 多久看一次该不该问
 const TICK: Duration = Duration::from_secs(30);
 /// 弹层的宽度、圆角
-const POP_WIDTH: f32 = 320.;
+const POP_WIDTH: f32 = 400.;
 const POP_RADIUS: f32 = 13.;
 
 /// 界面上认一个订阅用的：程序加名字（kuaid 合并以后第一个预设的名字）。
@@ -173,6 +173,10 @@ pub(super) struct QuotaPanel {
     /// 看着的会话用的哪个登录
     using: Option<q::Using>,
     open: bool,
+    /// 弹层里列出全部订阅
+    all: bool,
+    /// 正在用哪个登录的重置卡
+    resetting: Option<q::Source>,
     /// 打开弹层前拿着焦点的（关上时还给它）
     back: Option<FocusHandle>,
     /// 双圈上一次画在哪：弹层在它上面
@@ -202,6 +206,8 @@ impl QuotaPanel {
             host,
             using: None,
             open: false,
+            all: false,
+            resetting: None,
             back: None,
             at: Rc::new(Cell::new(Bounds::default())),
             focus: cx.focus_handle(),
@@ -337,6 +343,7 @@ impl QuotaPanel {
         }
         self.back = window.focused(cx);
         self.open = true;
+        self.all = false;
         // 拿到焦点才收得到 Esc
         self.focus.focus(window, cx);
         cx.notify();
@@ -407,11 +414,11 @@ impl QuotaPanel {
         }
     }
 
-    /// 弹层里的一档：前面的小圈说明它是哪一圈，再是名字、用了多少、什么时候重置。
+    /// 弹层里的一档：前面的小圈说明它是哪一圈，再是名字、用了多少、什么时候重置。只算某组模型的几档上面写组名。
     /// `color` 是这一家的颜色。
     fn render_window(
         id: (usize, usize),
-        window: &q::Window,
+        row: &q::Row,
         color: Hsla,
         now: u64,
         cx: &App,
@@ -425,14 +432,22 @@ impl QuotaPanel {
                 .border_2()
                 .border_color(color)
         };
-        let which = match (window.scope.is_empty(), window.minutes) {
-            (true, ..1440) => Some(ring(11., color)),
-            (true, 10_080) => Some(ring(7., marks::inner(color))),
-            _ => None,
-        };
+        let which = row.ring.map(|on| match on {
+            q::Ring::Outer => ring(11., color),
+            q::Ring::Inner => ring(7., marks::inner(color)),
+        });
+        let window = row.window;
         let passed = (window.elapsed(now)).map(|part| (part * 100.).round() as u32);
-        h_flex()
-            .id(("quota-window", id.0 * 100 + id.1))
+        let head = (!row.head.is_empty()).then(|| {
+            div()
+                .pt(px(5.))
+                .pb(px(1.))
+                .pl(px(19.))
+                .truncate()
+                .text_size(ui::text_px(12.5))
+                .child(row.head.to_string())
+        });
+        let line = h_flex()
             .min_h(px(23.))
             .text_size(ui::text_px(12.5))
             .child(
@@ -449,7 +464,7 @@ impl QuotaPanel {
                     .min_w_0()
                     .truncate()
                     .text_color(muted)
-                    .child(window_label(window)),
+                    .child(row.label.clone()),
             )
             .child(
                 div()
@@ -459,17 +474,21 @@ impl QuotaPanel {
                     .text_color(marks::used_color(window.used, fg, cx))
                     .child(format!("{}%", window.used)),
             )
-            .children(window.resets.map(|at| {
+            .child(
                 div()
                     .flex_none()
-                    .min_w(ui::text_px(106.))
+                    .min_w(ui::text_px(138.))
                     .pl(px(8.))
                     .text_right()
                     .whitespace_nowrap()
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
-                    .child(fr_chat::chat::reset_label(at))
-            }))
+                    .children(window.resets.map(fr_chat::chat::reset_label)),
+            );
+        v_flex()
+            .id(("quota-window", id.0 * 100 + id.1))
+            .children(head)
+            .child(line)
             .when_some(passed, |row, n| {
                 row.tooltip(move |window, cx| ui::tip(tf!("本周期已过 {n}%", n), window, cx))
             })
@@ -479,14 +498,13 @@ impl QuotaPanel {
     /// 点了「使用」：确认后用掉 `account` 的一张重置卡，再读一次额度。
     fn use_reset(&mut self, account: &q::Account, window: &mut Window, cx: &mut Context<Self>) {
         let sources = self.sources(cx);
-        let (Some(conn), Some(body)) = (self.conn(cx), account.reset_ask()) else {
-            return;
-        };
-        let Some(source) = account.source(&sources).cloned() else {
+        let (Some(conn), Some(body), Some(ask)) =
+            (self.conn(cx), account.reset_ask(), account.reset())
+        else {
             return;
         };
         self.close(window, cx);
-        let host = self.host.clone();
+        let (host, this) = (self.host.clone(), cx.weak_entity());
         let title = tr("使用重置卡").to_string();
         ui::confirm_in(
             title,
@@ -496,11 +514,19 @@ impl QuotaPanel {
             window,
             cx,
             move |window, cx| {
-                let call = conn.quota_reset(&source);
+                let call = conn.quota_reset(&ask);
                 let (conn, host, sources) = (conn.clone(), host.clone(), sources.clone());
-                let window = window.window_handle();
+                let (window, this) = (window.window_handle(), this.clone());
+                let going = |using: Option<q::Source>| {
+                    move |panel: &mut Self, cx: &mut Context<Self>| {
+                        panel.resetting = using;
+                        cx.notify();
+                    }
+                };
+                let _ = this.update(cx, going(Some(ask.source.clone())));
                 cx.spawn(async move |cx| {
                     let result = call.await;
+                    let _ = this.update(cx, going(None));
                     let _ = window.update(cx, |_, window, cx| {
                         match result {
                             Ok(reset) if reset.done => {}
@@ -550,12 +576,16 @@ impl QuotaPanel {
                 let extra = (account.more.extra()).map(|value| note(tr("额外用量").into(), value));
                 let left = account.more.resets_left.map(|n| {
                     let using = account.reset_ask().is_some().then(|| {
+                        if self.resetting.is_some() && self.resetting == account.resets_from {
+                            return div().child(tr("正在使用…")).into_any_element();
+                        }
                         let account = (*account).clone();
                         ui::link_text(("quota-use", index), tr("使用"), cx)
                             .test_support()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.use_reset(&account, window, cx);
                             }))
+                            .into_any_element()
                     });
                     note(
                         tr("重置卡").into(),
@@ -569,7 +599,7 @@ impl QuotaPanel {
             .flatten()
             .collect();
         let plan = look.account.map_or("", |account| account.plan.as_str());
-        let windows = look.account.map_or(&[][..], |account| &account.windows);
+        let windows = look.account.map(q::rows).unwrap_or_default();
         let color = mark(&self.host, &look.key, cx).1;
         h_flex()
             .id(("quota-account", index))
@@ -598,9 +628,10 @@ impl QuotaPanel {
                                     .child(plan.to_string()),
                             ),
                     )
-                    .children((windows.iter().enumerate()).map(|(at, window)| {
-                        Self::render_window((index, at), window, color, now, cx)
-                    }))
+                    .children(
+                        (windows.iter().enumerate())
+                            .map(|(at, row)| Self::render_window((index, at), row, color, now, cx)),
+                    )
                     .children(more)
                     .children(look.failed.as_ref().map(|reason| {
                         h_flex()
@@ -625,26 +656,42 @@ impl QuotaPanel {
             .into_any_element()
     }
 
-    /// 全部订阅，底下是什么时候更新的和刷新。
+    /// 正在用的那个订阅，点了「全部账号」是全部的；底下是什么时候更新的和刷新。
     fn render_pop(&self, view: &View, looks: &[Look], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (fg, muted, popover) = (theme.foreground, theme.muted_foreground, theme.popover);
         let line = ui::tones(cx).line_strong;
         let now = unix_now();
-        let sections: Vec<AnyElement> = (looks.iter().enumerate())
+        let shown = match self.all {
+            true => looks,
+            false => &looks[..1],
+        };
+        let every = (looks.len() > 1).then(|| {
+            let label = match self.all {
+                true => tr("收起").to_string(),
+                false => tf!("全部账号（{n}）", n = looks.len()),
+            };
+            ui::link_text("quota-all", label, cx)
+                .test_support()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.all = !this.all;
+                    cx.notify();
+                }))
+        });
+        let sections: Vec<AnyElement> = (shown.iter().enumerate())
             .map(|(index, look)| self.render_account(index, look, now, cx))
             .collect();
         let asking = self.asking(cx);
         let when: SharedString = match view {
             _ if asking => tr("正在更新…").into(),
             View::Ready(ready) => {
-                let newest = ready
-                    .accounts
-                    .iter()
+                let newest = (shown.iter())
+                    .filter_map(|look| look.account)
                     .map(|account| ready.age(account))
                     .min();
-                let age = newest.unwrap_or_default();
-                tf!("{when}更新", when = fr_core::task_text::ago(0, age)).into()
+                newest.map_or(SharedString::default(), |age| {
+                    tf!("{when}更新", when = fr_core::task_text::ago(0, age)).into()
+                })
             }
             _ => SharedString::default(),
         };
@@ -688,9 +735,11 @@ impl QuotaPanel {
             .child(
                 h_flex()
                     .mr(px(-6.))
+                    .gap(px(6.))
                     .text_size(ui::text_px(12.))
                     .text_color(muted)
-                    .child(div().flex_1().min_w_0().child(when))
+                    .children(every)
+                    .child(div().flex_1().min_w_0().text_right().child(when))
                     .child(refresh),
             );
         let at = self.at.get();

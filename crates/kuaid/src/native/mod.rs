@@ -1513,8 +1513,13 @@ impl Native {
         })
     }
 
-    /// 用掉这个登录的一张重置卡（`command`：起它的预设命令）。
-    pub fn quota_reset(&self, program: Program, command: &str) -> Result<fr_core::quota::Reset> {
+    /// 用掉这个登录的一张重置卡（`command`：起它的预设命令；`id`：这一次的编号，同一个编号只用掉一张）。
+    pub fn quota_reset(
+        &self,
+        program: Program,
+        command: &str,
+        id: &str,
+    ) -> Result<fr_core::quota::Reset> {
         let plugins = &self.0.plugins;
         let name = (plugins.pick(program.id, Group::Quota, None))
             .filter(|_| self.quota_resets_by(program))
@@ -1522,7 +1527,7 @@ impl Native {
             .ok_or_else(|| anyhow::anyhow!(tr("此程序的重置卡不能在 Kuai 中使用")))?;
         let ask = fr_plugin::proto::QuotaResetAsk {
             ctx: probe_ctx(program, command),
-            id: runners::uuid()?,
+            id: id.to_string(),
         };
         (plugins.get(&name))
             .and_then(|plugin| plugin.call("quota.reset", &serde_json::json!(ask)))

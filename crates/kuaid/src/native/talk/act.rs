@@ -46,6 +46,8 @@ const STOP_ROUNDS: usize = 3;
 /// 字打完、屏幕上看到了，再等这么久才按回车。Windows 上的 Codex 收不到「这是粘贴」的记号，靠字来得快认：最后
 /// 一个字以后 120 毫秒里的回车当成内容里的换行，话就留在框里发不出去
 const TYPED: Duration = Duration::from_millis(200);
+/// 电脑忙时等了 [`TYPED`] 也可能当成换行：看到框里多出空行再按，最多按几次
+const ENTERS: usize = 4;
 /// 关对话框最多按几次；屏幕动过、又这么久没再动还开着的，再按一次
 const CLOSES: usize = 3;
 const CLOSED: Duration = Duration::from_millis(1200);
@@ -233,6 +235,29 @@ fn same(draft: &Draft, text: &str) -> bool {
     }
 }
 
+/// 停着，原来空着的框里放回了排着的那几句（`waiting`）：依次都在。会走样的字不比；放不下、折起来了的，有字就算。
+fn held(view: &View, waiting: &[String]) -> bool {
+    if view.screen != ScreenKind::Input || view.busy == Tri::Yes {
+        return false;
+    }
+    match view.draft.state {
+        DraftState::Text => {
+            let shown = plain(&view.draft.text);
+            let mut rest = shown.as_str();
+            (waiting.iter().filter(|text| !tangled(text))).all(|text| {
+                let text = plain(text);
+                let Some(at) = rest.find(&text) else {
+                    return false;
+                };
+                rest = &rest[at + text.len()..];
+                true
+            })
+        }
+        DraftState::Partial | DraftState::Folded => true,
+        _ => false,
+    }
+}
+
 /// 输入框里该有的：这句话，附着几张图。
 struct Filled {
     text: String,
@@ -265,6 +290,18 @@ impl Filled {
                     || count(self.images) && plain(quoted) == plain(self.text.trim()))
         };
         count(marks + self.images) && words(&bare) || path()
+    }
+
+    /// 是一字不差地对上的。只看得见一截的、会走样的字，没打完也可能对得上（见 [`same`]）。
+    fn sure(&self, draft: &Draft) -> bool {
+        match draft.state {
+            DraftState::Partial => false,
+            DraftState::Text => {
+                let bare = |text: &str| plain(&strip_images(text).0);
+                !tangled(&self.text) || bare(&draft.text) == bare(&self.text)
+            }
+            _ => true,
+        }
     }
 }
 
@@ -455,6 +492,16 @@ pub fn blamed(err: &anyhow::Error) -> bool {
         || (err.downcast_ref::<NotReady>()).is_some_and(|err| err.unseen)
 }
 
+/// 按了回车，框里还是这句、末尾多出空行：程序当成内容里的换行了（见 [`TYPED`]）。`before` 是按之前的样子。
+fn broke(now: &View, before: &View, want: &Filled) -> bool {
+    let blank = |view: &View| {
+        let text = &view.draft.text;
+        text.len() - text.trim_end_matches('\n').len()
+    };
+    let shown = matches!(now.draft.state, DraftState::Text | DraftState::Partial);
+    now.screen == ScreenKind::Input && shown && want.is(&now.draft) && blank(now) > blank(before)
+}
+
 /// 屏幕上是输入框、没在问。
 fn on_input(view: &View) -> Result<()> {
     match (view.screen, view.ask.state) {
@@ -468,39 +515,32 @@ fn on_input(view: &View) -> Result<()> {
 impl Talk {
     /// 这个动作用默认做法的话给它的声明；没声明、要插件自己做的（还没接）都不做。
     fn default_act(&self, id: &str) -> Result<Feature> {
-        let version = (self.core().version.as_deref()).and_then(Version::parse);
+        (self.feature(&self.core(), id))
+            .filter(|feature| feature.by == By::Default)
+            .ok_or_else(|| unsure(tr("该程序暂不支持在对话中操作，请切换到终端")))
+    }
+
+    /// 能不能「立即发送」：清单里写着的，或者 `view` 说了现在按什么键。写了不做的不算。
+    pub(super) fn can_push(&self, core: &Core, view: Option<&View>) -> bool {
+        match self.feature(core, "act.push") {
+            Some(feature) => feature.by != By::None,
+            None => view.is_some_and(|view| !view.push.is_empty()),
+        }
+    }
+
+    fn feature(&self, core: &Core, id: &str) -> Option<Feature> {
+        let version = core.version.as_deref().and_then(Version::parse);
         (self
             .plugins
             .pick(self.program.id, Group::Screen, version.as_ref()))
         .and_then(|manifest| {
             (manifest.feature(Group::Screen, id, version.as_ref(), Os::here())).cloned()
         })
-        .filter(|feature| feature.by == By::Default)
-        .ok_or_else(|| unsure(tr("该程序暂不支持在对话中操作，请切换到终端")))
-    }
-
-    /// 清单里有没有 `id` 这个动作（谁做都算）。`core` 正锁着时用。
-    pub(super) fn can(&self, core: &Core, id: &str) -> bool {
-        let version = core.version.as_deref().and_then(Version::parse);
-        (self
-            .plugins
-            .pick(self.program.id, Group::Screen, version.as_ref()))
-        .is_some_and(|manifest| {
-            (manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
-                .is_some_and(|feature| feature.by != By::None)
-        })
     }
 
     /// 这个动作清单里写的是插件自己做（它自己往终端里写，或交给程序的服务）。
     pub(super) fn by_plugin(&self, id: &str) -> bool {
-        let version = (self.core().version.as_deref()).and_then(Version::parse);
-        (self
-            .plugins
-            .pick(self.program.id, Group::Screen, version.as_ref()))
-        .is_some_and(|manifest| {
-            (manifest.feature(Group::Screen, id, version.as_ref(), Os::here()))
-                .is_some_and(|feature| feature.by == By::Plugin)
-        })
+        (self.feature(&self.core(), id)).is_some_and(|feature| feature.by == By::Plugin)
     }
 
     /// 交给插件做一个动作（`ask` 照现在这次运行的 `at` 写参数）。做完马上重新问状态、追读记录。
@@ -697,11 +737,13 @@ impl Talk {
     }
 
     /// 打的字屏幕上看到了：再等 [`TYPED`]，给那时的样子，字还得是 `fits` 说的。不照看到字的那一屏：这一会儿里
-    /// 状态行上的字可能变了（Codex 给对话起好了名字）。
+    /// 状态行上的字可能变了（Codex 给对话起好了名字）。`sure` 说这一屏看不看得准：没打完也可能对得上的，这么久里
+    /// 没再变才算打完。
     fn typed(
         &self,
         session: &Session,
         plugin: &Arc<Running>,
+        sure: impl Fn(&View) -> bool,
         fits: impl Fn(&View) -> bool,
     ) -> Result<View> {
         let from = Instant::now();
@@ -709,14 +751,13 @@ impl Talk {
         loop {
             std::thread::sleep(TYPED);
             let view = self.now(session, plugin).ok_or_else(not_seen)?;
-            // 只看得见一截的，字有重复时没打完就对得上：这么久里没再变才算打完
-            let typing =
-                view.screen == ScreenKind::Input && view.draft.state == DraftState::Partial;
-            let steady = !typing || last.as_ref() == Some(&view.draft);
+            let steady = view.screen != ScreenKind::Input
+                || sure(&view)
+                || last.as_ref() == Some(&view.draft);
             if steady && fits(&view) {
                 return Ok(view);
             }
-            if !typing || from.elapsed() >= SLOW {
+            if steady || from.elapsed() >= SLOW {
                 return Err(changed(&view, Some(&view)));
             }
             last = Some(view.draft);
@@ -961,16 +1002,33 @@ impl Talk {
                 false => (image, ""),
             };
         }
-        let typed = self.typed(session, plugin, |view| other(view) || want.is(&view.draft))?;
-        on_input(&typed)?;
-        let (idle, said) = (typed.busy != Tri::Yes, self.last_said());
-        let gone = self.press(session, plugin, &typed, &["enter".to_string()], |view| {
-            view.screen != ScreenKind::Input
-                || view.draft.state == DraftState::Empty
-                // 程序和终端算的宽度不一样的字（泰文这些），框里会留着擦不掉的：开始干活了就是交出去了
-                || idle && view.busy == Tri::Yes
-        })?;
-        if gone.is_none() && self.last_said() == said {
+        let said = self.last_said();
+        let mut presses = 0;
+        let sent = loop {
+            let typed = self.typed(
+                session,
+                plugin,
+                |view| want.sure(&view.draft),
+                |view| other(view) || want.is(&view.draft),
+            )?;
+            on_input(&typed)?;
+            let idle = typed.busy != Tri::Yes;
+            let gone = self.press(session, plugin, &typed, &["enter".to_string()], |view| {
+                view.screen != ScreenKind::Input
+                    || view.draft.state == DraftState::Empty
+                    // 程序和终端算的宽度不一样的字（泰文这些），框里会留着擦不掉的：开始干活了就是交出去了
+                    || idle && view.busy == Tri::Yes
+                    || broke(view, &typed, &want)
+            })?;
+            presses += 1;
+            match gone {
+                Some(view) if !broke(&view, &typed, &want) => break true,
+                // 当成换行了：没交出去，再按一次
+                Some(_) if presses < ENTERS => {}
+                _ => break false,
+            }
+        };
+        if !sent && self.last_said() == said {
             return Err(unsure(tr("未能确认已发送，请到终端查看")));
         }
         Ok(())
@@ -988,6 +1046,7 @@ impl Talk {
         };
         let (session, plugin) = self.hands()?;
         let _acting = self.acting(&session);
+        let waiting = self.waiting();
         let turn = {
             let core = self.core();
             core.open_turn.then_some(core.info.turn)
@@ -1003,7 +1062,7 @@ impl Talk {
             std::thread::sleep(PRESS_GAP);
             (self.judge(&session, &plugin, JUDGE, |_| true)).is_some_and(|view| idle(&view))
         };
-        let mut stopped = false;
+        let (mut stopped, mut blank) = (false, false);
         for (at, key) in (keys.iter().cycle().enumerate()).take(keys.len() * STOP_ROUNDS) {
             let view = (self.now(&session, &plugin))
                 .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
@@ -1019,6 +1078,7 @@ impl Talk {
             if view.only_subtasks {
                 bail!(tr("仅子任务在运行，请切换到终端停止"));
             }
+            blank = view.draft.state == DraftState::Empty;
             self.still(&session, &plugin, &view)?;
             session.keys(std::slice::from_ref(key))?;
             let wait = match (at + 1).is_multiple_of(keys.len()) {
@@ -1030,6 +1090,10 @@ impl Talk {
                 break;
             }
         }
+        // 别的程序停下以后接着交排队的话，放回了输入框的替它交
+        if stopped && blank && !waiting.is_empty() {
+            self.give_back(&session, &plugin, &waiting)?;
+        }
         self.nudge();
         match stopped {
             true => Ok(()),
@@ -1037,11 +1101,30 @@ impl Talk {
         }
     }
 
-    /// 排着队的几句（编号）。没起来时留着的首条不算。
+    /// 有的程序（pi）停下来时把排着的话 `waiting` 放回原来空着的输入框：框里是它们就替人按回车。返回框里是不是。
+    fn give_back(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        waiting: &[String],
+    ) -> Result<bool> {
+        let given = |view: &View| held(view, waiting);
+        if !self.now(session, plugin).is_some_and(|view| given(&view)) {
+            return Ok(false);
+        }
+        let view = self.typed(session, plugin, |_| false, given)?;
+        let gone = self.press(session, plugin, &view, &["enter".to_string()], |view| {
+            view.draft.state == DraftState::Empty || view.busy == Tri::Yes
+        })?;
+        gone.map(|_| true)
+            .ok_or_else(|| unsure(tr("未能确认已发送，请到终端查看")))
+    }
+
+    /// 排着队的几句。没起来时留着的首条不算。照字认：刚发的那句读到记录以后编号会换。
     fn waiting(&self) -> Vec<String> {
         (self.core().state.info.queued.iter())
             .filter(|one| !one.is_first())
-            .map(|one| one.id.clone())
+            .map(|one| one.text.clone())
             .collect()
     }
 
@@ -1054,27 +1137,58 @@ impl Talk {
         if self.by_plugin("act.push") {
             self.plugin_act("act.push", |at| ActPush { at })?;
         } else {
-            let feature = self.default_act("act.push")?;
+            let feature = self.feature(&self.core(), "act.push");
             let (session, plugin) = self.hands()?;
             let _acting = self.acting(&session);
-            let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
-            let view = self.at_input(&session, &plugin, view)?;
-            // 正好停下了：接着就轮到它们
-            if view.busy == Tri::Yes {
-                let keys = match view.push.is_empty() {
-                    true => feature.keys,
-                    false => (view.push.split_whitespace().map(str::to_string)).collect(),
-                };
+            let mut view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+            view = self.at_input(&session, &plugin, view)?;
+            let keys: Vec<String> = match view.push.is_empty() {
+                true => feature.map(|feature| feature.keys).unwrap_or_default(),
+                false => (view.push.split_whitespace().map(str::to_string)).collect(),
+            };
+            let blank = view.draft.state == DraftState::Empty;
+            for (at, key) in keys.iter().enumerate() {
+                // 几个键的一下一下按：挨着写过去，两个 Esc 会当成别的键
+                if at > 0 {
+                    std::thread::sleep(PRESS_GAP);
+                    view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+                }
+                // 正好停下了：接着就轮到它们
+                if view.screen != ScreenKind::Input || view.busy != Tri::Yes {
+                    break;
+                }
                 self.still(&session, &plugin, &view)?;
-                session.keys(&keys)?;
+                session.keys(std::slice::from_ref(key))?;
+            }
+            if keys.is_empty() && view.busy == Tri::Yes {
+                return Err(not_ready(tr("暂时无法立即发送，请稍后重试")));
             }
             self.nudge();
+            self.pushed(&waiting, || {
+                blank && self.give_back(&session, &plugin, &waiting).unwrap_or(false)
+            })?;
+            // 停下一阵就不算排着了：还在框里的没交出去
+            let left = blank
+                && self
+                    .now(&session, &plugin)
+                    .is_some_and(|view| held(&view, &waiting));
+            return match left {
+                true => Err(unsure(tr("未能确认已发送，请到终端查看"))),
+                false => Ok(()),
+            };
         }
+        self.pushed(&waiting, || true)
+    }
+
+    /// 等 `waiting` 都不排着了。`given`：放回输入框的替它交了没有，交了以后不再问。
+    fn pushed(&self, waiting: &[String], given: impl Fn() -> bool) -> Result<()> {
         let until = Instant::now() + SLOW;
-        while self.waiting().iter().any(|id| waiting.contains(id)) {
+        let mut done = false;
+        while self.waiting().iter().any(|text| waiting.contains(text)) {
             if Instant::now() >= until {
                 return Err(unsure(tr("未能确认已发送，请到终端查看")));
             }
+            done = done || given();
             std::thread::sleep(POLL);
         }
         Ok(())
@@ -1333,9 +1447,8 @@ impl Talk {
         let from = self.core().tracker.rev;
         session.send(&line.join(" "), false, false);
         until(from, bare(text))?;
-        self.typed(session, plugin, |view| {
-            view.ask.mark == mark && written(view) == Some(bare(text))
-        })
+        let fits = |view: &View| view.ask.mark == mark && written(view) == Some(bare(text));
+        self.typed(session, plugin, |_| true, fits)
     }
 
     /// 按确认，等这个提问消失，给之后的那一屏。

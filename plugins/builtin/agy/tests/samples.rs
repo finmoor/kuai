@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use agent_agy::models::Models;
 use agent_agy::view::{Document, recorded, stopped, view};
 use fr_core::agent::{Body, EditOp, FileEdit, Hunk, Item, ItemStatus};
-use fr_plugin::proto::{Line, Screen, ScreenKind, View};
+use fr_plugin::proto::{Line, Screen, ScreenKind, Tri, View};
 use serde_json::{Value, json};
 
 fn samples() -> PathBuf {
@@ -212,6 +212,34 @@ fn 要人过目的计划_读得到全文的出成批准计划_读不到的只能
         json!([["allow", "y"], ["deny", "n"], ["cancel", "esc"]])
     );
     assert_eq!(json!(seen(&screen).ask)["kind"], "dialog");
+}
+
+/// 排着好几句时，转圈的那行离输入框很远：还是在干活。马上交出去的键照最后一句后面写的，窄了折行也认得。
+#[test]
+fn 排着好几句_还在干活_认得马上交出去的键() {
+    let (mut screen, _) = sample("busy-queued");
+    let row = |text: &str| Line {
+        text: text.into(),
+        ..Line::default()
+    };
+    let at = (screen.lines.iter())
+        .position(|line| line.text.starts_with("▸ "))
+        .unwrap();
+    let more = (1..8).map(|n| row(&format!("▸ 第 {n} 句")));
+    screen.lines.splice(at..at, more);
+    let found = seen(&screen);
+    assert_eq!((found.busy, &found.push[..]), (Tri::Yes, "alt+m"));
+
+    let at = (screen.lines.iter())
+        .position(|line| line.text.contains("(alt+m"))
+        .unwrap();
+    let wrapped = ["▸ 最后一句 (alt+m to send", "  immediately)"].map(row);
+    screen.lines.splice(at..=at, wrapped);
+    assert_eq!(seen(&screen).push, "alt+m");
+    // 按下去了，正在交
+    screen.lines[at + 1] = row("  ⎿  Sending to agent...");
+    let found = seen(&screen);
+    assert_eq!((found.busy, &found.push[..]), (Tri::Yes, ""));
 }
 
 #[test]

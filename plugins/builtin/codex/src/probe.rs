@@ -302,12 +302,13 @@ fn read_of(account: &Value, limits: &Value) -> Reply<QuotaRead> {
         .as_str()
         .or_else(|| who["planType"].as_str())
         .unwrap_or_default();
-    let identity = who["email"]
-        .as_str()
-        .or_else(|| limits["accountId"].as_str())
-        .unwrap_or_default();
+    // 同一个邮箱的个人版、团队版是两个订阅
+    let identity: Vec<&str> = [&who["email"], &limits["accountId"]]
+        .into_iter()
+        .filter_map(Value::as_str)
+        .collect();
     Ok(QuotaRead {
-        identity: identity.to_string(),
+        identity: identity.join("/"),
         plan: plan_name(plan),
         windows,
         more: more(limits),

@@ -1,6 +1,7 @@
 // 左栏底部的额度（同电脑版 term_overview/quota.rs）：双圈是正在用的那个订阅，外圈不到一天的一档，内圈本周；点开
-// 列出全部订阅。
+// 是它的明细，再点「全部账号」列出全部订阅。
 import { signal } from "@preact/signals";
+import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -18,8 +19,8 @@ interface QuotaRow {
   short: number | null;
   long: number | null;
   week: number;
-  /** `ring`：是外圈（`short`）还是内圈（`long`），都不是的是空的 */
-  windows: { label: string; used: number; resets: number | null; minutes: number; ring: "" | "short" | "long" }[];
+  /** `head`：前面的小标题（只算哪组模型的）；`ring`：是外圈（`short`）还是内圈（`long`），都不是的是空的 */
+  windows: { head: string; label: string; used: number; resets: number | null; minutes: number; ring: "" | "short" | "long" }[];
   /** 「额外用量」一行写什么 */
   extra: string | null;
   /** 有几张重置卡、最早的那张什么时候到期、要在会话里用的怎么用 */
@@ -27,7 +28,7 @@ interface QuotaRow {
   resets_until: number | null;
   resets_hint: string | null;
   /** 重置卡在这里能用：确认时写的话、`quota.reset` 的参数 */
-  reset: { ask: string; source: object } | null;
+  reset: { ask: string; params: object } | null;
   /** 收到时已经是多少秒以前读的 */
   age: number;
   error: string;
@@ -116,15 +117,20 @@ function cardsLabel(n: number, until: number | null): string {
   return tf("{n} 张 · {month} 月 {day} 日到期", { n, month: when.getMonth() + 1, day: when.getDate() });
 }
 
+/** 正在用哪个预设的重置卡 */
+const resetting = signal("");
+
 /** 点了「使用」：确认后用掉一张重置卡，再读一次额度。 */
-async function useReset(row: { ask: string; source: object }): Promise<void> {
+async function useReset(name: string, row: { ask: string; params: object }): Promise<void> {
   if (!(await confirm({ title: t("使用重置卡"), body: row.ask, action: t("使用") }))) return;
+  resetting.value = name;
   try {
-    const got = (await call("quota.reset", row.source)) as { done: boolean; note?: string };
+    const got = (await call("quota.reset", row.params)) as { done: boolean; note?: string };
     if (!got.done) fail(got.note ?? "");
   } catch (err) {
     fail(err instanceof Error ? err.message : String(err));
   }
+  resetting.value = "";
   // 主机用完已经重新读过
   load(false);
 }
@@ -226,18 +232,26 @@ export function Quota() {
   );
 }
 
-/** 点开：全部订阅，最下面是什么时候更新的和刷新。 */
+/** 点开：正在用的那个订阅，点了「全部账号」是全部的；最下面是什么时候更新的和刷新。 */
 function QuotaList(props: { looks: Look[]; onClose: () => void }) {
+  const [all, setAll] = useState(false);
+  const count = props.looks.length;
+  const shown = all ? props.looks : props.looks.slice(0, 1);
   const passed = Math.max(0, Math.floor((Date.now() - book.value.at) / 1000));
-  const ages = props.looks.flatMap((look) => (look.full ? [look.full.age + passed] : []));
+  const ages = shown.flatMap((look) => (look.full ? [look.full.age + passed] : []));
   const busy = asking();
   return (
     <>
-      {props.looks.map((look) => (
+      {shown.map((look) => (
         <Account key={`${look.row.program}:${look.row.name}`} look={look} onUse={props.onClose} />
       ))}
       <p class="upd">
-        {busy ? t("正在更新…") : ages.length > 0 ? tf("{when}更新", { when: agoText(Math.min(...ages)) }) : ""}
+        {count > 1 && (
+          <button class="lk" onClick={() => setAll(!all)}>
+            {all ? t("收起") : tf("全部账号（{n}）", { n: count })}
+          </button>
+        )}
+        <span>{busy ? t("正在更新…") : ages.length > 0 ? tf("{when}更新", { when: agoText(Math.min(...ages)) }) : ""}</span>
         <button class="ib" title={t("刷新")} disabled={busy} onClick={() => load(true)}>
           <Icon name="rotate" />
         </button>
@@ -269,12 +283,15 @@ function Account(props: { look: Look; onUse: () => void }) {
           const total = one.minutes * 60;
           const part = one.resets && total > 0 ? 1 - Math.min(Math.max(one.resets - now, 0), total) / total : null;
           return (
-            <div key={index} class={`ql ${one.ring === "long" ? "in" : ""}`} title={part === null ? undefined : tf("本周期已过 {n}%", { n: Math.round(part * 100) })}>
-              <i class={one.ring ? "" : "no"} />
-              <span>{one.label}</span>
-              <em class={usedTone(one.used)}>{one.used}%</em>
-              <small>{one.resets ? resetLabel(one.resets) : ""}</small>
-            </div>
+            <Fragment key={index}>
+              {one.head && <h5>{one.head}</h5>}
+              <div class={`ql ${one.ring === "long" ? "in" : ""}`} title={part === null ? undefined : tf("本周期已过 {n}%", { n: Math.round(part * 100) })}>
+                <i class={one.ring ? "" : "no"} />
+                <span>{one.label}</span>
+                <em class={usedTone(one.used)}>{one.used}%</em>
+                <small>{one.resets ? resetLabel(one.resets) : ""}</small>
+              </div>
+            </Fragment>
           );
         })}
         {full && full.also.length > 0 && note(tf("与 {names} 是同一订阅", { names: full.also.join("、") }))}
@@ -287,12 +304,13 @@ function Account(props: { look: Look; onUse: () => void }) {
             {full.reset && (
               <button
                 class="lk"
+                disabled={resetting.value !== ""}
                 onClick={() => {
                   props.onUse();
-                  if (full.reset) void useReset(full.reset);
+                  if (full.reset) void useReset(full.name, full.reset);
                 }}
               >
-                {t("使用")}
+                {resetting.value === full.name ? t("正在使用…") : t("使用")}
               </button>
             )}
           </div>

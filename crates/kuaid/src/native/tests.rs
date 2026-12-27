@@ -1112,6 +1112,8 @@ struct Mock {
     interrupted: u32,
     /// 干活时按 Esc，头这么多下不停
     stubborn: u32,
+    /// 停下时把这些字放回输入框（装作排着的话退了回来）
+    back: Option<&'static str>,
     /// 每画一次变一下，装作用户的 mod 画的那一行
     ticks: u32,
     /// 下一次写进来的过这么久才收（装作电脑忙）
@@ -1502,6 +1504,11 @@ impl Mock {
                     self.interrupted += 1;
                     self.busy = self.stubborn > 0;
                     self.stubborn = self.stubborn.saturating_sub(1);
+                    if !self.busy
+                        && let Some(back) = self.back.take()
+                    {
+                        self.draft.extend(back.lines().map(str::to_string));
+                    }
                 }
                 '1'..='9' if self.asking => {
                     self.answered.push(key);
@@ -3918,6 +3925,35 @@ fn 换成新程序以后_里面的程序没了_不再报_先来的订阅结束()
     drop(pending);
     native.0.settle(&running);
     assert_eq!(native.0.brief("t8"), None);
+}
+
+#[test]
+fn 停下时排着的话退回输入框的_替人交出去() {
+    let stage = Stage::new("back");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    program.busy = true;
+    stage.show(&mut program);
+    assert_eq!(stage.step().info.status, Status::Running);
+    for text in ["第二句", "第三句 😀"] {
+        stage.act(&mut program, |talk| talk.say(text)).unwrap();
+    }
+    let queued = stage.step().info.queued;
+    assert_eq!(queued.len(), 2, "{queued:?}");
+    program.sent.clear();
+    program.back = Some("第二句\n\n第三句 😀");
+    stage.act(&mut program, |talk| talk.interrupt()).unwrap();
+    assert_eq!(program.sent, ["第二句\n\n第三句 😀"]);
+    assert_eq!((program.interrupted, program.draft.len()), (1, 0));
+    // 框里原来有人敲了一半的字：和退回来的混在一起，不替人交
+    program.busy = true;
+    program.draft = vec!["敲了一半".into()];
+    program.back = Some("第二句\n第三句 😀");
+    program.sent.clear();
+    stage.show(&mut program);
+    stage.act(&mut program, |talk| talk.interrupt()).unwrap();
+    assert!(program.sent.is_empty(), "{:?}", program.sent);
+    assert_eq!(program.draft, ["敲了一半", "第二句", "第三句 😀"]);
 }
 
 #[test]

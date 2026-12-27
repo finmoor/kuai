@@ -1601,9 +1601,9 @@ impl Connection {
     /// 用掉一张重置卡。
     pub fn quota_reset(
         &self,
-        source: &fr_core::quota::Source,
+        ask: &fr_core::quota::ResetAsk,
     ) -> BoxFuture<'static, Result<fr_core::quota::Reset>> {
-        let call = self.call(m::QUOTA_RESET, json!(source), Vec::new());
+        let call = self.call(m::QUOTA_RESET, json!(ask), Vec::new());
         async move { parsed(call.await?.0) }.boxed()
     }
 

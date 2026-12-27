@@ -15,7 +15,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -99,7 +98,6 @@ fun SessionScreen(
     val quota = rememberQuota(core, host.id, host.status is HostStatus.Connected && at != null, id)
     // 打开着的插件面板
     var panel by remember(host.id, id) { mutableStateOf<ViewTab?>(null) }
-    val scope = rememberCoroutineScope()
     val app = LocalContext.current.applicationContext as Kuai
     val places by app.board.places.collectAsState()
     val panels = places[host.id]?.panels.orEmpty()
@@ -153,7 +151,7 @@ fun SessionScreen(
         }
     }
     if (files) FilesSheet(nav, id) { files = false }
-    if (usage) QuotaSheet(quota, onRefresh = { scope.launch { quota.load(refresh = true) } }) { usage = false }
+    if (usage) QuotaSheet(quota, onDismiss = { usage = false }) { rememberQuota(core, host.id, host.status is HostStatus.Connected) }
     // 停用了那个插件的收起来
     panel?.takeIf { open -> panels.any { it.key == open.key } }?.let { open ->
         if (desk != null) PluginPanelSheet(core, host.id, id, open, desk) { panel = null }

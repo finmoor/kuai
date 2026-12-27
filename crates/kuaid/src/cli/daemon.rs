@@ -529,7 +529,7 @@ fn quota_reset(ctx: &Ctx, target: &str) -> Result<()> {
     let machine = client.hello.machine.clone();
     let sources = fr_core::quota::sources(&machine, &fr_core::preset::resolved(&machine, &store));
     let ask = QuotaAsk {
-        sources: sources.clone(),
+        sources,
         refresh: false,
     };
     let quota: Quota = client.call_as(m::QUOTA_GET, json!(ask))?;
@@ -551,14 +551,14 @@ fn quota_reset(ctx: &Ctx, target: &str) -> Result<()> {
             return Err(out::usage(head + &rest));
         }
     };
-    let (Some(question), Some(source)) = (account.reset_ask(), account.source(&sources)) else {
+    let (Some(question), Some(ask)) = (account.reset_ask(), account.reset()) else {
         return Err(out::failed(match account.more.resets_hint() {
             Some(hint) => hint,
             None => tr("没有可用的重置卡").to_string(),
         }));
     };
     out::confirm(ctx, &[question], tr("使用重置卡？"))?;
-    let reset: Reset = client.call_as(m::QUOTA_RESET, json!(source))?;
+    let reset: Reset = client.call_as(m::QUOTA_RESET, json!(ask))?;
     if ctx.json {
         out::json(&reset)?;
     }

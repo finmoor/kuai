@@ -79,6 +79,8 @@ struct Book {
     revs: HashMap<String, (u64, u64)>,
     /// 最近一段给到的各条消息，旧的在前
     last: Vec<Given>,
+    /// 还在跑的子任务。派它的那条可能已经不在读的这一段里了
+    going: Vec<RecSub>,
 }
 
 /// 一条消息，和读它以前到了哪：第几轮、什么时候开始的、完了没有。
@@ -137,6 +139,7 @@ impl Books {
         book.last = now;
         if gone {
             book.epoch = epoch;
+            book.going.clear();
         }
     }
 
@@ -256,6 +259,9 @@ pub fn read(
     let open_turn = !older && (busy || maker.open);
     let mut items = maker.items;
     let mut subs: Vec<RecSub> = Vec::new();
+    let children: Vec<String> = (maker.children.iter())
+        .map(|(_, child, _)| child.clone())
+        .collect();
     for (at, child, running) in maker.children {
         if let Some(rec) = items.get_mut(at) {
             let rounds = maker.returned.get(&child).copied().unwrap_or(0);
@@ -268,6 +274,13 @@ pub fn read(
         }
     }
     if !older {
+        // 派它的那条不在这一段里了：问它自己做完没有
+        let seen = |id: &String| children.contains(id) || maker.returned.contains_key(id);
+        let far = books.seen().book(session).going.clone();
+        let far = far.into_iter().filter(|sub| !seen(&sub.talk.id));
+        let far: Vec<RecSub> = far.filter_map(|sub| still_going(http, sub)).collect();
+        subs.splice(0..0, far);
+        books.seen().book(session).going = subs.clone();
         books.stamp(session, &mut items);
     }
     Records {
@@ -292,6 +305,18 @@ pub fn read(
         items,
         ..Records::default()
     }
+}
+
+/// 以前列着的子任务还在不在跑：做完了的是 None，这次没问到的照旧。
+fn still_going(http: &Http, mut sub: RecSub) -> Option<RecSub> {
+    let Ok((messages, ..)) = page(http, &sub.talk.id, None, PAGE_MAX, None) else {
+        return Some(sub);
+    };
+    let (steps, _, ended) = sub_of(&sub.talk.id, &messages);
+    sub.talk.steps = steps.total;
+    let last = steps.steps.last();
+    sub.last = last.map_or(sub.last, |step| step.end.unwrap_or(step.at).max(sub.last));
+    (!ended).then_some(sub)
 }
 
 /// 把子任务做的各步挂到起它的那次调用上。`child` 是它的会话号、在后台做完过几轮（又做完一轮就重读）。
@@ -736,6 +761,10 @@ impl Maker {
                 }
                 let state = message["metadata"]["state"].as_str();
                 let warn = matches!(state, Some("error" | "failed"));
+                // 做了什么、答了什么都在派它的那一条上
+                if !warn && self.children.iter().any(|(_, known, _)| known == child) {
+                    return;
+                }
                 let body = match message["description"].as_str() {
                     Some(text) if !text.trim().is_empty() => Body::notice(text, warn),
                     _ => Body::note(|| tr("后台任务有了结果").to_string(), warn),
@@ -1464,11 +1493,8 @@ mod tests {
             maker.message(&started);
             maker.message(&idle);
             (0..rounds).for_each(|_| maker.message(&back));
-            let notice = maker.items[2].item.clone();
-            assert!(
-                matches!(&notice.body, Body::Notice { text, warn: false, .. } if text == "查调用方")
-            );
-            assert!(notice.turn > maker.items[0].item.turn, "另起一轮");
+            assert_eq!(maker.items.len(), 2, "都在派它的那一条上，不另写一行");
+            assert!(maker.turn > maker.items[0].item.turn, "另起一轮");
             assert!(matches!(&maker.items[0].item.body,
                 Body::Tool { class: ToolClass::Agent, target, detail, .. }
                     if target == "查调用方" && detail == "explore"));
@@ -1577,6 +1603,55 @@ mod tests {
             RecordsState::Cursor
         );
         assert!(users(&look(&fake, &books, ReadMode::Open, &next)).is_empty());
+    }
+
+    /// 派出去的子任务还在跑，主对话接着往下走了很多：一直列着，它做完了才不列。
+    #[test]
+    fn 后台的子任务_派它的那条读不到了还列着_做完不列() {
+        let fake = Fake::new();
+        let books = Books::new(1);
+        fake.data("/api/session/ses_1", json!({"id": "ses_1", "time": {}}));
+        let child = |done: bool| {
+            let mut all = vec![
+                json!({"id": "c1", "type": "user", "text": "看看", "time": {"created": 1_020_000}}),
+                json!({"id": "c2", "type": "assistant", "time": {"created": 1_020_100}, "content": [
+                    {"type": "tool", "id": "t1", "name": "shell", "time": {"created": 1_020_200},
+                     "state": {"status": "running", "input": {"command": "sleep 9"}}}]}),
+            ];
+            all.extend(done.then(|| json!({"id": "c3", "type": "idle", "outcome": "succeeded", "time": {"created": 1_900_000}})));
+            fake.data("/api/session/ses_kid/message", json!(all));
+        };
+        child(false);
+        let mut all: Vec<Value> = said(1).to_vec();
+        all[1]["content"] = json!([{"type": "tool", "id": "call", "name": "subagent", "time": {"created": 1_010_100},
+            "state": {"status": "completed", "input": {"description": "看改动", "prompt": "看看"},
+                "content": [{"type": "text", "text": "running"}],
+                "metadata": {"sessionID": "ses_kid", "background": true}}}]);
+        let listed = |found: &Records| -> Vec<(String, u32)> {
+            let subs = found.info.clone().unwrap().subs.unwrap();
+            subs.iter()
+                .map(|sub| (sub.talk.id.clone(), sub.talk.steps))
+                .collect()
+        };
+        let kid = vec![("ses_kid".to_string(), 1)];
+        fake.data(MESSAGES, json!(all));
+        let mut last = look(&fake, &books, ReadMode::Open, &Records::default());
+        assert_eq!(listed(&last), kid);
+        // 每次多说一点，中间不断开；到最后派它的那条早就不在这一段里了
+        for n in 2..=TAIL_MESSAGES * 3 / 2 {
+            all.extend(said(n));
+            fake.data(MESSAGES, json!(all));
+            last = look(&fake, &books, ReadMode::Tail, &last);
+            assert_eq!(
+                (last.state, listed(&last)),
+                (RecordsState::Ok, kid.clone()),
+                "{n}"
+            );
+        }
+        assert!(!users(&last).contains(&"第 1 句"));
+        child(true);
+        last = look(&fake, &books, ReadMode::Tail, &last);
+        assert_eq!(listed(&last), []);
     }
 
     /// 同一个对话两个终端开着：后开的那个重新读，不动先开的手上的。

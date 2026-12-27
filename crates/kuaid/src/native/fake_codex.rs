@@ -3,6 +3,7 @@
 //!
 //! 在它里面：`/new` 换成新开的，`/resume <会话号>` 换成以前的，`/more` 另开一个、原来的还开着（在「命令中心」里
 //! 新建的那样），`/show <会话号>` 换到开着的另一个，`/quit` 退出；别的都是一句话，回答 `收到：<话>`。
+//! 配置目录的 `breaks` 里写着几，接下来就有几个回车被当成内容里的换行：Windows 上的真的在电脑忙时会这样。
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -167,6 +168,17 @@ impl Fake {
         named["thread_name"].as_str().map(str::to_string)
     }
 
+    /// 这个回车当成换行。
+    fn breaks(&self) -> bool {
+        let file = self.home.join("breaks");
+        let left = std::fs::read_to_string(&file).ok();
+        let left = left.and_then(|left| left.trim().parse::<u32>().ok());
+        let Some(rest) = left.and_then(|left| left.checked_sub(1)) else {
+            return false;
+        };
+        !self.draft.is_empty() && std::fs::write(file, rest.to_string()).is_ok()
+    }
+
     /// 发出去一句。要退出是 false。
     fn enter(&mut self) -> bool {
         let text = std::mem::take(&mut self.draft).trim().to_string();
@@ -207,18 +219,19 @@ impl Fake {
             screen += &format!("› {text}\r\n\r\n• 收到：{text}\r\n\r\n");
         }
         let hint = "\x1b[2mAsk Codex to do anything\x1b[0m";
-        let draft = if self.draft.is_empty() {
-            hint
-        } else {
-            &self.draft
+        let draft = match self.draft.is_empty() {
+            true => hint.to_string(),
+            false => self.draft.replace('\n', "\r\n  "),
         };
         screen += &format!("{rule}\r\n\x1b7› {draft}\r\n{rule}\r\n");
         screen += &format!(
             "  GPT-6.2-Sol medium · {}{name}\r\n  ? for shortcuts",
             self.cwd
         );
-        let typed = 2 + unicode_width::UnicodeWidthStr::width(self.draft.as_str());
-        print!("{screen}\x1b8\x1b[{typed}C");
+        let last = self.draft.rsplit('\n').next().unwrap_or_default();
+        let typed = 2 + unicode_width::UnicodeWidthStr::width(last);
+        let down = "\x1b[B".repeat(self.draft.matches('\n').count());
+        print!("{screen}\x1b8{down}\x1b[{typed}C");
         let _ = std::io::stdout().flush();
     }
 }
@@ -255,6 +268,7 @@ pub fn run(args: &[&str]) {
             .replace("\x1b\r", " ");
         for c in text.chars() {
             match c {
+                '\r' if fake.breaks() => fake.draft.push('\n'),
                 '\r' if !fake.enter() => break 'all,
                 '\r' => {}
                 '\x15' => fake.draft.clear(),

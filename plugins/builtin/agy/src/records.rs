@@ -626,6 +626,8 @@ struct Reader {
     fresh: String,
     /// 这是子代理的对话：派它的那个对话的会话号
     parent: String,
+    /// 刚读到的是命令转到了后台
+    parked: bool,
 }
 
 impl Reader {
@@ -643,6 +645,7 @@ impl Reader {
             latest: 0,
             fresh: String::new(),
             parent: String::new(),
+            parked: false,
         }
     }
 
@@ -658,7 +661,9 @@ impl Reader {
         self.skipped = step > self.last + 1;
         self.last = step;
         let at = entry["created_at"].as_str().map_or(0, time);
-        match entry["type"].as_str().unwrap_or_default() {
+        let kind = entry["type"].as_str().unwrap_or_default();
+        self.parked &= kind == "USER_INPUT";
+        match kind {
             "USER_INPUT" => self.asked(items, entry, step, at),
             "PLANNER_RESPONSE" => self.answered(items, entry, step, at),
             "GENERIC" => self.returned(items, entry, step),
@@ -791,6 +796,8 @@ impl Reader {
         }
         let stop = match self.skipped {
             true => Stop::Error,
+            // 排着的话马上交了出去：在跑的命令转到后台接着跑，不是停了
+            false if self.parked => Stop::Done,
             false => Stop::Interrupted,
         };
         self.close(items, self.latest, stop);
@@ -912,6 +919,7 @@ impl Reader {
                     (Some(task), _) => {
                         self.tasks.insert(task, item.id.clone());
                         *background = true;
+                        self.parked = true;
                     }
                     (None, Some(code)) => {
                         *exit = Some(code);
@@ -1063,30 +1071,17 @@ impl Reader {
             return self.put(items, step.to_string(), at, note);
         };
         let sent = found.map_or(0, |found| time(&found[1]));
-        let mut ended = String::new();
         items.change(&id, |item| {
             item.end = Some(if sent > 0 { sent } else { at });
             item.status = match done.exit {
                 Some(0) => ItemStatus::Done,
                 _ => ItemStatus::Failed,
             };
-            if let Body::Command {
-                command,
-                exit,
-                output,
-                ..
-            } = &mut item.body
-            {
-                ended = command.clone();
+            if let Body::Command { exit, output, .. } = &mut item.body {
                 *exit = done.exit.or(*exit);
                 *output = done.output;
             }
         });
-        let note = notice(
-            format!("后台命令已结束：{ended}"),
-            format!("Background command finished: {ended}"),
-        );
-        self.put(items, step.to_string(), at, note);
     }
 
     /// 出错了：重试以后模型接着说的，另算一轮。

@@ -270,6 +270,8 @@ struct Reader {
     asked: HashMap<String, String>,
     /// 这份记录就是一个子代理的：它是谁（`/root/helper`）；主对话的是空的
     agent: String,
+    /// 它自己的会话号
+    own: String,
     /// 正在读照抄的前文（见 [`subs`]）：读到派给它的话为止都不要
     copied: bool,
 }
@@ -542,10 +544,13 @@ impl Reader {
         let payload = &value["payload"];
         match value["type"].as_str() {
             Some("session_meta") => {
-                match payload["thread_source"] == "subagent" && self.agent.is_empty() {
-                    true => self.agent = payload["agent_path"].as_str().unwrap_or("/").to_string(),
-                    // 又一条开头：带着主对话的前文派的，后面照抄着
-                    false => self.copied = !self.agent.is_empty(),
+                let id = payload["id"].as_str().unwrap_or_default();
+                if payload["thread_source"] == "subagent" && self.agent.is_empty() {
+                    self.agent = payload["agent_path"].as_str().unwrap_or("/").to_string();
+                    self.own = id.to_string();
+                } else {
+                    // 又一条开头，写的是主对话：带着它的前文派的，后面照抄着
+                    self.copied = !self.agent.is_empty() && id != self.own;
                 }
                 self.note(|info| &mut info.cwd, payload["cwd"].as_str());
             }

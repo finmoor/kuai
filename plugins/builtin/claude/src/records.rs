@@ -39,6 +39,8 @@ pub use subs::record_of as sub_record;
 
 /// 一次最多给这么多条
 const PAGE: usize = 200;
+/// 后台任务的总结最多写这么多字
+const SUMMARY_MAX: usize = 120;
 /// 人敲的命令在 [`Reader::tools`] 里的编号
 const TYPED: &str = "bash-input";
 /// 起子任务的调用，结果里写着这几种的是起在后台、起了名字的
@@ -952,9 +954,11 @@ impl Reader {
         // 后台任务有了结果：不是人说的，程序接着干
         if value["origin"]["kind"] == "task-notification" || text.starts_with("<task-notification>")
         {
-            self.notified(text, at);
+            let known = self.notified(text, at);
             self.begin_turn(at);
-            self.push(id, at, ItemStatus::Done, summary(text));
+            if !known {
+                self.push(id, at, ItemStatus::Done, summary(text));
+            }
             return;
         }
         // `/model opus` 这类命令：记的是 `<command-name>…`，写成人敲的样子
@@ -1192,7 +1196,9 @@ impl Reader {
         let body = if attachment["origin"]["kind"] == "task-notification"
             || text.starts_with("<task-notification>")
         {
-            self.notified(text, at);
+            if self.notified(text, at) {
+                return;
+            }
             summary(text)
         } else if text.starts_with('<') && text.contains("</") {
             return;
@@ -1254,12 +1260,35 @@ impl Reader {
         entry.changed = epoch;
     }
 
-    /// 后台任务有了结果：是哪个子任务的，记下时刻。
-    fn notified(&mut self, text: &str, at: u64) {
-        let over = tag(text, "tool-use-id").and_then(|call| self.behind.get_mut(call));
-        if let Some(over) = over {
+    /// 后台任务有了结果，写回起它的那一步（子任务另记下时刻）；对话里有那一步的是真，不用另写一行。
+    fn notified(&mut self, text: &str, at: u64) -> bool {
+        let Some(call) = tag(text, "tool-use-id") else {
+            return false;
+        };
+        if let Some(over) = self.behind.get_mut(call) {
             *over = at;
         }
+        let epoch = self.epoch;
+        let started = |entry: &&mut Entry| entry.rec.item.id == call;
+        let Some(entry) = self.items.iter_mut().rev().find(started) else {
+            return false;
+        };
+        let item = &mut entry.rec.item;
+        if let Body::Command { exit, .. } = &mut item.body {
+            let told = tag(text, "summary").and_then(|told| told.rsplit_once("exit code "));
+            let code = told.and_then(|(_, code)| code.trim_end_matches(')').parse().ok());
+            *exit = code.or(*exit);
+            item.status = match (tag(text, "status"), *exit) {
+                (Some("killed" | "stopped"), _) => ItemStatus::Stopped,
+                (Some("failed"), _) => ItemStatus::Failed,
+                (_, Some(code)) if code != 0 => ItemStatus::Failed,
+                _ => ItemStatus::Done,
+            };
+            item.end = Some(at);
+            entry.rec.rev += 1;
+            entry.changed = epoch;
+        }
+        true
     }
 
     fn push(&mut self, id: Option<String>, at: u64, status: ItemStatus, body: Body) -> usize {
@@ -1329,16 +1358,30 @@ impl Reader {
 
 /// 捎来的话去掉外面写着谁说的那一层：`<teammate-message teammate_id="…">…</teammate-message>`。
 fn handed(text: &str) -> &str {
-    let inner = (text.strip_prefix("<teammate-message"))
-        .and_then(|rest| rest.split_once('>'))
-        .and_then(|(_, rest)| rest.trim_end().strip_suffix("</teammate-message>"));
+    let inner = text.strip_prefix("<teammate-message").and_then(|rest| {
+        // 引号里的 `>` 是别人起的摘要里的
+        let mut quoted = false;
+        let end = rest.find(|c| {
+            quoted ^= c == '"';
+            c == '>' && !quoted
+        })?;
+        rest[end + 1..]
+            .trim_end()
+            .strip_suffix("</teammate-message>")
+    });
     inner.map_or(text, str::trim)
 }
 
-/// 后台任务的结果那一行写什么：程序的一句总结。
+/// 不知道是哪一步起的后台任务，它的结果写什么：程序的一句总结，只要开头一行。
 fn summary(text: &str) -> Body {
     match tag(text, "summary") {
-        Some(text) => Body::notice(text, false),
+        Some(text) => {
+            let text = unescape(text);
+            let line = text.lines().next().unwrap_or_default();
+            let cut: String = line.chars().take(SUMMARY_MAX).collect();
+            let more = cut.len() < text.len();
+            Body::notice(cut + if more { "…" } else { "" }, false)
+        }
         None => Body::note(|| tr("后台任务有了结果").to_string(), false),
     }
 }

@@ -1233,6 +1233,22 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
     }
 }
 
+/// 排着的话列在输入框上面（`▸ …`），从第几行起；没有的是 `top`（输入框上面那条横线）。
+fn queued(rows: &[&str], top: usize) -> usize {
+    (rows[..top].iter().enumerate().rev())
+        .take_while(|(_, row)| !row.is_empty())
+        .filter(|(_, row)| row.starts_with("▸ ") && !row.starts_with("▸ 📎"))
+        .last()
+        .map_or(top, |(at, _)| at)
+}
+
+/// 排着的话按什么键马上交出去，最后一句后面写着：`▸ … (alt+m to send immediately)`，窄了会折行。
+fn push(rows: &[&str]) -> String {
+    let said: String = rows.iter().flat_map(|row| row.split_whitespace()).collect();
+    (re!(r"\(([a-z0-9+]+?)tosendimmediately\)$").captures(&said))
+        .map_or_else(String::new, |found| found[1].to_string())
+}
+
 /// 看得到输入框的一屏。`top`、`bottom` 是输入框的两条横线，`last` 是状态行上面最后有字的那一行。
 fn typing(
     screen: &Screen,
@@ -1289,7 +1305,8 @@ fn typing(
         waits.noise.extend(below);
         return waits;
     }
-    let spinning = (rows[top.saturating_sub(6)..top].iter().rev())
+    let queue = queued(rows, top);
+    let spinning = (rows[queue.saturating_sub(6)..queue].iter().rev())
         .find_map(|row| {
             let (first, text) = row.split_once(' ')?;
             let mut first = first.chars();
@@ -1317,6 +1334,7 @@ fn typing(
         // 干活时也收：排着，这一步做完交给模型
         can_send: true,
         draft: draft_of(&screen.lines, rows, top, bottom),
+        push: push(&rows[queue..top]),
         progress: busy.then(|| Progress {
             secs,
             why: if compact { "compact" } else { "work" }.into(),

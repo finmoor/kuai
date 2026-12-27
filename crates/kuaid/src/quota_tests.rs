@@ -135,6 +135,75 @@ fn 同一个订阅合成一项() {
     assert_eq!(missed, [("Antigravity CLI", "x")]);
 }
 
+/// 用掉不能退：张数对不上、正在用的不交；没等到结果的看少没少，看不出的下次照同一个编号再交。
+#[test]
+fn 重置卡_点两遍不多用_没等到结果的沿用编号() {
+    use std::cell::RefCell;
+    let login = login(Program::CODEX, "~/.codex-cards");
+    let (left, sent) = (RefCell::new(2u32), RefCell::new(Vec::<String>::new()));
+    let count = || Ok(*left.borrow());
+    let done = |note: &str| Reset {
+        done: note.is_empty(),
+        note: note.into(),
+    };
+    let take = |id: &str| {
+        sent.borrow_mut().push(id.to_string());
+        *left.borrow_mut() -= 1;
+    };
+
+    // 用掉一张；照旧的张数再点一遍不交
+    let used = spend(&login, 2, count, |id| {
+        take(id);
+        let twice = spend(&login, 1, count, |_| panic!("正在用的又交了一次"));
+        assert!(twice.unwrap_err().to_string().contains("正在使用重置卡"));
+        Ok(done(""))
+    });
+    assert_eq!(used.unwrap(), done(""));
+    let stale = spend(&login, 2, count, |_| panic!("张数对不上还交")).unwrap();
+    assert!(
+        !stale.done && stale.note.contains("数量已变化"),
+        "{stale:?}"
+    );
+
+    // 出错了，可是少了一张：用掉了
+    *left.borrow_mut() = 5;
+    let lost = |id: &str| {
+        take(id);
+        Err(anyhow!("超时"))
+    };
+    assert_eq!(spend(&login, 5, count, lost).unwrap(), done(""));
+
+    // 出错了，张数没变：说不确定，下次照同一个编号交；有了结果，再下次是新的编号
+    sent.borrow_mut().clear();
+    let mute = |id: &str| {
+        sent.borrow_mut().push(id.to_string());
+        Err(anyhow!("超时"))
+    };
+    let err = spend(&login, 4, count, mute).unwrap_err().to_string();
+    assert!(err.contains("无法确认") && err.contains("超时"), "{err}");
+    let ends = |id: &str| {
+        sent.borrow_mut().push(id.to_string());
+        Ok(done("额度尚未使用，无需重置"))
+    };
+    assert!(!spend(&login, 4, count, ends).unwrap().done);
+    assert!(!spend(&login, 4, count, ends).unwrap().done);
+    let ids = sent.borrow().clone();
+    assert!(ids[0] == ids[1] && ids[1] != ids[2], "{ids:?}");
+
+    // 没等到结果的那次后来生效了（张数少了）：再用是新的一次
+    sent.borrow_mut().clear();
+    spend(&login, 4, count, mute).unwrap_err();
+    *left.borrow_mut() = 3;
+    spend(&login, 3, count, ends).unwrap();
+    let ids = sent.borrow().clone();
+    assert_ne!(ids[0], ids[1]);
+
+    // 额度读不出：不交
+    let blind = || bail!("未登录");
+    let err = spend(&login, 3, blind, |_| panic!("没读到张数还交")).unwrap_err();
+    assert_eq!(err.to_string(), "未登录");
+}
+
 #[test]
 fn 短的档在前() {
     let window = |span: &str, scope: &str, minutes: u32| Window {

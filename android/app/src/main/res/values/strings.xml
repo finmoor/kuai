@@ -419,10 +419,12 @@
     <string name="quota_read_ago">Updated %1$d min ago</string>
     <string name="quota_reading">Updating…</string>
     <string name="quota_failed">Update failed: %1$s</string>
+    <string name="all_accounts">All accounts (%1$d)</string>
     <string name="extra_usage">Extra usage</string>
     <string name="reset_cards">Limit resets</string>
     <string name="reset_card_use">Use a limit reset</string>
     <string name="use">Use</string>
+    <string name="using_card">Using…</string>
     <plurals name="cards">
         <item quantity="one">%1$d left</item>
         <item quantity="other">%1$d left</item>

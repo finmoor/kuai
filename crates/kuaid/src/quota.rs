@@ -13,7 +13,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::program::{Program, Quota as Kind};
-use fr_core::quota::{Account, Quota, QuotaAsk, Reset, Source, Window, parse_time};
+use fr_core::quota::{Account, Quota, QuotaAsk, Reset, ResetAsk, Source, Window, parse_time};
 use fr_core::tf;
 use serde_json::Value;
 
@@ -231,16 +231,18 @@ pub(crate) fn get(native: &Native, ask: &QuotaAsk) -> Quota {
     });
     let mut quota = merged(&logins, &lock(cache()));
     for account in &mut quota.accounts {
-        account.resets_usable =
-            account.more.resets_left.unwrap_or(0) > 0 && native.quota_resets_by(account.program);
+        if account.more.resets_left.unwrap_or(0) == 0 || !native.quota_resets_by(account.program) {
+            account.resets_from = None;
+        }
     }
     // 问完以后的（上面的 `now` 是开始问的时候）
     quota.now = now_ms() / 1000;
     quota
 }
 
-/// `quota.reset`：用掉 `source` 这个登录的一张重置卡，再读一次额度。
-pub(crate) fn reset(native: &Native, source: &Source) -> Result<Reset> {
+/// `quota.reset`：用掉 `ask` 那个登录的一张重置卡，再读一次额度。
+pub(crate) fn reset(native: &Native, ask: &ResetAsk) -> Result<Reset> {
+    let source = &ask.source;
     let login = Login::of(source.program, &source.command);
     if login.home.starts_with(UNSURE) {
         return Err(unsure());
@@ -248,9 +250,91 @@ pub(crate) fn reset(native: &Native, source: &Source) -> Result<Reset> {
     if let Some(proxy) = crate::proxy::blocked() {
         bail!("{}", tf!("代理 {proxy} 尚未就绪", proxy = proxy.as_str()));
     }
-    let reset = native.quota_reset(source.program, &source.command)?;
-    refresh(native, &login, &source.command, true);
-    Ok(reset)
+    let count = || {
+        refresh(native, &login, &source.command, true);
+        let cache = lock(cache());
+        match cache.get(&login) {
+            Some(Entry { read, error, .. }) if error.is_empty() => {
+                Ok((read.as_ref()).map_or(0, |(_, read)| read.more.resets_left.unwrap_or(0)))
+            }
+            entry => bail!("{}", entry.map_or("", |entry| &entry.error)),
+        }
+    };
+    let consume = |id: &str| native.quota_reset(source.program, &source.command, id);
+    spend(&login, ask.left, count, consume)
+}
+
+/// 一次没等到结果的使用：可能已经用掉了。
+struct Loose {
+    /// 交上去的编号：再用时照原样给，不会用掉两张
+    id: String,
+    /// 那时还有几张
+    left: u32,
+}
+
+/// 各登录的重置卡：正在用的、没等到结果的。
+#[derive(Default)]
+struct Cards {
+    going: Vec<Login>,
+    loose: HashMap<Login, Loose>,
+}
+
+fn cards() -> &'static Mutex<Cards> {
+    static CARDS: OnceLock<Mutex<Cards>> = OnceLock::new();
+    CARDS.get_or_init(Mutex::default)
+}
+
+/// 用掉一张。用掉了不能退，所以：同一个登录同时只用一次；先用 `count` 现读还有几张，和人确认时看到的 `left` 对不上
+/// 就不用；`consume` 没等到结果的，再读一遍看少没少，看不出的说不确定，下次照原来的编号再交。
+fn spend(
+    login: &Login,
+    left: u32,
+    count: impl Fn() -> Result<u32>,
+    consume: impl Fn(&str) -> Result<Reset>,
+) -> Result<Reset> {
+    struct Going<'a>(&'a Login);
+    impl Drop for Going<'_> {
+        fn drop(&mut self) {
+            lock(cards()).going.retain(|login| login != self.0);
+        }
+    }
+    {
+        let mut cards = lock(cards());
+        if cards.going.contains(login) {
+            bail!("{}", tr("正在使用重置卡，请稍候"));
+        }
+        cards.going.push(login.clone());
+    }
+    let _going = Going(login);
+    if count()? != left {
+        return Ok(Reset {
+            done: false,
+            note: tr("重置卡的数量已变化，请核对后重试").to_string(),
+        });
+    }
+    let kept = lock(cards()).loose.remove(login);
+    // 比那时少了：那一次用掉了，这是新的一次
+    let id = match kept.filter(|kept| kept.left == left) {
+        Some(kept) => kept.id,
+        None => crate::native::runners::uuid()?,
+    };
+    let done = consume(&id);
+    let now = count();
+    let err = match done {
+        Ok(reset) => return Ok(reset),
+        Err(err) => err,
+    };
+    if now.is_ok_and(|now| now < left) {
+        return Ok(Reset {
+            done: true,
+            note: String::new(),
+        });
+    }
+    (lock(cards()).loose).insert(login.clone(), Loose { id, left });
+    bail!(
+        "{}",
+        tf!("无法确认重置卡是否已使用：{err}", err = format!("{err:#}"))
+    )
 }
 
 /// 每一队里的都做一遍：各队一起做，一队里同时最多做 `most` 个。
@@ -357,7 +441,7 @@ fn probe(native: &Native, program: Program, command: &str) -> Result<Read> {
 fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>) -> Quota {
     let mut accounts: Vec<(String, Account)> = Vec::new();
     let mut missed: Vec<Account> = Vec::new();
-    for (login, _, names) in logins {
+    for (login, command, names) in logins {
         let Some(entry) = cache.get(login) else {
             continue;
         };
@@ -378,6 +462,11 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
             true => format!("{:?}/{}", login.program, login.home),
             false => format!("{:?}#{}", login.program, read.identity),
         };
+        let from = names.first().map(|name| Source {
+            name: name.clone(),
+            program: login.program,
+            command: command.clone(),
+        });
         // 短的档在前（5 小时、每天、每周），同样长的不分模型的在前
         let mut windows = read.windows.clone();
         windows.sort_by_key(|window| (window.minutes, !window.scope.is_empty()));
@@ -395,6 +484,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 account.plan = read.plan.clone();
                 account.windows = windows;
                 account.more = read.more.clone();
+                account.resets_from = from;
                 account.read = *at;
                 account.error = entry.error.clone();
             }
@@ -413,7 +503,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 plan: read.plan.clone(),
                 windows,
                 more: read.more.clone(),
-                resets_usable: false,
+                resets_from: from,
                 read: *at,
                 error: entry.error.clone(),
             },

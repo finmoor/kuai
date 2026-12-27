@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -87,15 +88,21 @@ class QuotaHolder(private val useCard: (QuotaRow) -> String = { "" }, private va
 
     /** 重置卡没用成的原因 */
     var cardFailed by mutableStateOf("")
+
+    /** 正在用哪一行的重置卡（[QuotaRow.cardsFrom]） */
+    var using by mutableStateOf("")
         private set
 
     /** 用掉 [row] 的一张重置卡，再读一次 */
     suspend fun use(row: QuotaRow) {
+        if (using.isNotEmpty()) return
         withContext(NonCancellable) {
             cardFailed = ""
+            using = row.cardsFrom
             call { useCard(row) }.onSuccess { cardFailed = it }.onFailure { cardFailed = it.reason() }
         }
         load(refresh = false)
+        using = ""
     }
 
     /** 一次读一份，后来的等前一份回来 */
@@ -122,9 +129,9 @@ class QuotaHolder(private val useCard: (QuotaRow) -> String = { "" }, private va
 @Composable
 fun rememberQuota(core: Core?, host: String?, connected: Boolean, session: String = ""): QuotaHolder {
     val holder = remember(core, host, session) {
-        QuotaHolder(useCard = { row -> if (core == null || host == null) "" else core.useResetCard(host, row.tool, row.name) }) { refresh ->
+        QuotaHolder(useCard = { row -> if (core == null || host == null) "" else core.useResetCard(host, row.cardsFrom) }) { refresh ->
             when {
-                core == null || host == null -> QuotaBoard(emptyList(), 0uL)
+                core == null || host == null -> QuotaBoard(emptyList(), 0uL, 0u)
                 session.isEmpty() -> core.quotas(host, refresh)
                 else -> core.sessionQuota(host, session, refresh)
             }
@@ -143,12 +150,23 @@ fun rememberQuota(core: Core?, host: String?, connected: Boolean, session: Strin
     return holder
 }
 
-/** 额度：每个账号一块，左边双圈（外圈 5 小时，内圈本周），右边各档用了多少、什么时候重置；最下面是什么时候读的。 */
+/** 额度：每个账号一块，左边双圈（外圈 5 小时，内圈本周），右边各档用了多少、什么时候重置；最下面是什么时候读的。[own]
+ * 只有一个会话的账号时，点「全部账号」换成 [every] 读的。 */
 @Composable
-fun QuotaSheet(holder: QuotaHolder, onRefresh: () -> Unit, onDismiss: () -> Unit) {
+fun QuotaSheet(own: QuotaHolder, onDismiss: () -> Unit, every: (@Composable () -> QuotaHolder)? = null) {
     val p = kuai
     val scope = rememberCoroutineScope()
+    var all by remember { mutableStateOf(false) }
+    val whole = if (all && every != null) every() else own
+    // 全部的还没读到时留着这一个
+    val holder = if (whole.board == null && whole.error == null) own else whole
+    val total = own.board?.total?.toInt() ?: 0
+    // 正在用的在最前
+    val first = own.board?.rows?.firstOrNull()?.name
+    val rows = holder.board?.rows.orEmpty().sortedBy { every != null && it.name != first }
     var asking by remember { mutableStateOf<QuotaRow?>(null) }
+    // 上回没用成的原因，再打开时不留着
+    DisposableEffect(holder) { onDispose { holder.cardFailed = "" } }
     asking?.let { row ->
         Confirm(stringResource(R.string.reset_card_use), row.cardsAsk, stringResource(R.string.use), danger = false, onDismiss = { asking = null }) {
             asking = null
@@ -157,7 +175,7 @@ fun QuotaSheet(holder: QuotaHolder, onRefresh: () -> Unit, onDismiss: () -> Unit
     }
     Sheet(onDismiss, stringResource(R.string.quota)) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-            holder.board?.rows?.forEach { row -> Account(row) { asking = row } }
+            rows.forEach { row -> Account(row, holder.using) { asking = row } }
             if (holder.cardFailed.isNotEmpty()) SheetText(holder.cardFailed, p.wait)
         }
         Row(
@@ -166,14 +184,21 @@ fun QuotaSheet(holder: QuotaHolder, onRefresh: () -> Unit, onDismiss: () -> Unit
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val error = holder.error
+            if (every != null && total > 1) {
+                val label = if (all) stringResource(R.string.collapse) else stringResource(R.string.all_accounts, total)
+                Box(Modifier.offset(x = (-10).dp)) { TextLink(label) { all = !all } }
+            }
             Text(
                 if (error != null) stringResource(R.string.quota_failed, error) else readText(holder),
                 color = if (error != null) p.wait else p.mute,
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
+                textAlign = if (every != null) TextAlign.End else TextAlign.Start,
                 modifier = Modifier.weight(1f),
             )
-            RoundButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), Modifier.offset(x = 9.dp), Round.BARE, 36.dp, 18.dp, busy = holder.loading, onClick = onRefresh)
+            RoundButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), Modifier.offset(x = 9.dp), Round.BARE, 36.dp, 18.dp, busy = whole.loading) {
+                scope.launch { whole.load(refresh = true) }
+            }
         }
     }
 }
@@ -221,7 +246,7 @@ private fun readText(holder: QuotaHolder): String {
 }
 
 @Composable
-private fun Account(row: QuotaRow, onUse: () -> Unit) {
+private fun Account(row: QuotaRow, using: String, onUse: () -> Unit) {
     val p = kuai
     Row(
         Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 12.dp, bottom = 16.dp),
@@ -246,7 +271,10 @@ private fun Account(row: QuotaRow, onUse: () -> Unit) {
             row.cards?.let { n ->
                 Note(stringResource(R.string.reset_cards), pluralStringResource(R.plurals.cards, n.toInt(), n.toInt()), cardsUntil(n.toInt(), row.cardsUntil)) {
                     // 文字和上面几行右边对齐
-                    if (row.cardsAsk.isNotEmpty()) Box(Modifier.offset(x = 10.dp)) { TextLink(stringResource(R.string.use), onClick = onUse) }
+                    if (row.cardsAsk.isNotEmpty()) {
+                        val text = stringResource(if (using == row.cardsFrom) R.string.using_card else R.string.use)
+                        Box(Modifier.offset(x = 10.dp)) { TextLink(text, enabled = using.isEmpty(), onClick = onUse) }
+                    }
                 }
             }
             if (row.cardsHint.isNotEmpty()) Note(row.cardsHint, "")
@@ -298,6 +326,8 @@ private fun Windows(windows: List<QuotaSpan>, tint: Color) = BoxWithConstraints 
     Column {
         windows.forEachIndexed { i, w ->
             val used = w.used.toInt()
+            // 从这一行起只算哪组模型的
+            if (w.head.isNotEmpty()) Text(w.head, color = p.fg, style = digits, modifier = Modifier.padding(start = 23.dp, top = 6.dp, bottom = 1.dp))
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(vertical = if (row) 0.dp else 3.dp),
                 verticalAlignment = Alignment.CenterVertically,

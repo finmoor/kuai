@@ -162,6 +162,8 @@ pub struct QuotaBoard {
     pub rows: Vec<QuotaRow>,
     /// 多久以前读的（秒）：各行里最久的；刚读的是 0。这次没读到的行不算（它自己写着原因），都没读到时才算
     pub age: u64,
+    /// 主机上一共有几个订阅：只问一个会话的时，比 `rows` 多
+    pub total: u32,
 }
 
 /// 一个订阅。
@@ -187,6 +189,8 @@ pub struct QuotaRow {
     pub cards_hint: String,
     /// 重置卡在这里能用（[`crate::app::Core::use_reset_card`]）时，用之前确认的话；不能用是空的
     pub cards_ask: String,
+    /// 用一张时交给它的
+    pub cards_from: String,
     /// 最近一次没读到的原因；上面是之前读到的
     pub error: String,
 }
@@ -194,6 +198,8 @@ pub struct QuotaRow {
 /// 一档。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct QuotaSpan {
+    /// 前面的小标题：从这一行起是只算哪组模型的；没有的是空的
+    pub head: String,
     /// 「5 小时」「本周」「本周（Fable）」
     pub label: String,
     pub used: u8,
@@ -645,23 +651,11 @@ impl Core {
         Ok(quota_board(&runtime().block_on(conn.agent_quota(&ask))?))
     }
 
-    /// 用掉订阅 `name`（[`QuotaRow::name`]）的一张重置卡。没重置的回原因，重置了是空的。
-    pub fn use_reset_card(
-        &self,
-        host: String,
-        tool: Tool,
-        name: String,
-    ) -> Result<String, CoreError> {
+    /// 用掉一张重置卡，`from` 是 [`QuotaRow::cards_from`]。没重置的回原因，重置了是空的。
+    pub fn use_reset_card(&self, host: String, from: String) -> Result<String, CoreError> {
         let (conn, _) = self.target(&host, "")?;
-        let presets = self
-            .inner
-            .read_board(&host, |board| board.presets())
-            .unwrap_or_default();
-        let sources = quota::sources(&conn.hello.machine, &presets);
-        let source = (sources.iter())
-            .find(|source| source.name == name && Tool::of(source.program) == tool)
-            .ok_or_else(|| anyhow::anyhow!(tr("此程序的重置卡不能在 Kuai 中使用")))?;
-        let reset = runtime().block_on(conn.quota_reset(source))?;
+        let ask = serde_json::from_str(&from).map_err(anyhow::Error::from)?;
+        let reset = runtime().block_on(conn.quota_reset(&ask))?;
         Ok(match reset.done {
             true => String::new(),
             false => reset.note,
@@ -695,7 +689,12 @@ impl Core {
                 runtime().block_on(conn.agent_quota(&ask))?
             }
         };
-        Ok(quota_board(&own_quota(got, &using)))
+        let total = got.accounts.len() as u32;
+        let own = quota_board(&own_quota(got, &using));
+        Ok(QuotaBoard {
+            total: total.max(own.total),
+            ..own
+        })
     }
 
     /// 开始：开好会话、等它出现在列表里，返回它的编号。记住这次选的。
@@ -1020,12 +1019,17 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
             plan: account.plan.clone(),
             outer: quota::span_used(account, false),
             inner: quota::span_used(account, true),
-            windows: (account.windows.iter())
-                .map(|window| QuotaSpan {
-                    label: quota::window_label(window),
-                    used: window.used,
-                    resets: window.resets.unwrap_or(0),
-                    ring: quota_ring(account, window),
+            windows: (quota::rows(account).into_iter())
+                .map(|row| QuotaSpan {
+                    head: row.head.to_string(),
+                    label: row.label,
+                    used: row.window.used,
+                    resets: row.window.resets.unwrap_or(0),
+                    ring: match row.ring {
+                        Some(quota::Ring::Outer) => QuotaRing::Outer,
+                        Some(quota::Ring::Inner) => QuotaRing::Inner,
+                        None => QuotaRing::Off,
+                    },
                 })
                 .collect(),
             extra: account.more.extra().unwrap_or_default(),
@@ -1033,6 +1037,9 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
             cards_until: account.more.resets_until.unwrap_or(0),
             cards_hint: account.more.resets_hint().unwrap_or_default(),
             cards_ask: account.reset_ask().unwrap_or_default(),
+            cards_from: (account.reset())
+                .and_then(|ask| serde_json::to_string(&ask).ok())
+                .unwrap_or_default(),
             error: account.error.clone(),
         })
         .collect();
@@ -1044,23 +1051,8 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
     };
     QuotaBoard {
         age: age(true).or_else(|| age(false)).unwrap_or(0),
+        total: rows.len() as u32,
         rows,
-    }
-}
-
-/// 一档画在哪一圈：和 [`quota::span_used`] 算进去的是同一批。
-fn quota_ring(account: &quota::Account, window: &quota::Window) -> QuotaRing {
-    const WEEK: u32 = 7 * 1440;
-    let ring = |window: &quota::Window| match window.minutes {
-        WEEK => QuotaRing::Inner,
-        minutes if minutes < 1440 => QuotaRing::Outer,
-        _ => QuotaRing::Off,
-    };
-    let own = ring(window);
-    let plain = |other: &quota::Window| other.scope.is_empty() && ring(other) == own;
-    match window.scope.is_empty() || !account.windows.iter().any(plain) {
-        true => own,
-        false => QuotaRing::Off,
     }
 }
 

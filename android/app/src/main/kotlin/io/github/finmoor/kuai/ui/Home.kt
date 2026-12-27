@@ -718,11 +718,7 @@ fun App(app: Kuai) {
         }
         if (updating) UpdateSheet(app.updater) { updating = false }
         if (quotaOpen && core != null && host != null) {
-            QuotaSheet(
-                quota,
-                onRefresh = { scope.launch { quota.load(refresh = true) } },
-                onDismiss = { quotaOpen = false },
-            )
+            QuotaSheet(quota, onDismiss = { quotaOpen = false })
         }
     } }
 }

@@ -692,9 +692,9 @@ pub(super) fn agent_request(
                         .map_err(bad)
                         .and_then(|ask| crate::chat_files::files(&ask))
                         .and_then(|files| Ok(serde_json::to_value(files)?)),
-                    "quota.reset" => serde_json::from_value::<fr_core::quota::Source>(params)
+                    "quota.reset" => serde_json::from_value::<fr_core::quota::ResetAsk>(params)
                         .map_err(bad)
-                        .and_then(|source| crate::quota::reset(&shared.native, &source))
+                        .and_then(|ask| crate::quota::reset(&shared.native, &ask))
                         .and_then(|reset| Ok(serde_json::to_value(reset)?)),
                     _ => serde_json::from_value::<fr_core::quota::QuotaAsk>(params)
                         .map_err(bad)

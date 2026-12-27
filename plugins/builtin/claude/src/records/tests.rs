@@ -128,6 +128,82 @@ fn 自己写的提示两种语言都带着() {
     assert_eq!(said(Lang::En), "A background task has a result");
 }
 
+/// 后台命令跑完的通知不另写一行：结果写回起它的那一步。找不到那一步的只写总结的头一行。
+#[test]
+fn 后台命令跑完_写回那一步_不另写一行() {
+    let mut log = Log::new("behind");
+    log.user("u1", None, "跑一下测试");
+    let call = json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"role": "assistant",
+        "content": [{"type": "tool_use", "id": "toolu_9", "name": "Bash",
+            "input": {"command": "npm test", "run_in_background": true}}]}});
+    log.add(call);
+    log.add(json!({"type": "user", "uuid": "r1", "parentUuid": "a1", "message": {"role": "user",
+        "content": [{"type": "tool_result", "tool_use_id": "toolu_9", "content": "Command running in background with ID: b1"}]}}));
+    log.say("a2", "r1", "在跑了");
+    let first = log.open();
+    assert_eq!(kinds(&first).len(), 3, "{:?}", kinds(&first));
+
+    let told = |call: &str, status: &str, summary: &str| {
+        format!(
+            "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>{call}</tool-use-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>"
+        )
+    };
+    // 干活时来的
+    let text = told(
+        "toolu_9",
+        "failed",
+        "Background command \"npm test\" failed with exit code 3",
+    );
+    log.add(json!({"type": "attachment", "uuid": "n1", "parentUuid": "a2",
+        "attachment": {"type": "queued_command", "prompt": text, "origin": {"kind": "task-notification"}}}));
+    let second = log.tail(&first);
+    let [RecItem { item, .. }] = &second.items[..] else {
+        panic!("{:?}", second.items)
+    };
+    let Body::Command { exit, .. } = &item.body else {
+        panic!("{item:?}")
+    };
+    assert_eq!(
+        (&item.id[..], item.status, *exit),
+        ("toolu_9", ItemStatus::Failed, Some(3))
+    );
+
+    // 停着的时候来的：另起一轮，也不写
+    log.done("d1", "n1", 100);
+    let third = log.tail(&second);
+    log.user(
+        "n2",
+        Some("d1"),
+        &told(
+            "toolu_9",
+            "completed",
+            "Background command \"npm test\" completed (exit code 0)",
+        ),
+    );
+    log.say("a3", "n2", "过了");
+    let fourth = log.tail(&third);
+    assert_eq!(
+        kinds(&fourth),
+        [
+            "run:npm test=Command running in background with ID: b1",
+            "say:过了"
+        ]
+    );
+    assert_eq!(fourth.items[0].item.status, ItemStatus::Done);
+
+    // 对话里没有那一步
+    let long = format!(
+        "Background command \"a 2&gt;&amp;1\nb{}\" completed",
+        "x".repeat(300)
+    );
+    log.user("n3", Some("a3"), &told("toolu_0", "completed", &long));
+    let last = log.tail(&fourth);
+    assert_eq!(
+        kinds(&last).last().unwrap(),
+        "note:Background command \"a 2>&1…"
+    );
+}
+
 #[test]
 fn 跟着记录一步步出条目_一轮结束认专门的那一行() {
     let mut log = Log::new("steps");
@@ -862,7 +938,7 @@ fn 起了名字放到后台的子任务_列在会话信息里_自己的对话单
     sub(
         json!({"type": "user", "uuid": "s0", "isSidechain": true, "agentId": "alook-f2",
         "timestamp": "2026-12-19T10:01:00.000Z", "message": {"role": "user", "content":
-            "<teammate-message teammate_id=\"main\" summary=\"配色\">\n出三套\n</teammate-message>"}}),
+            "<teammate-message teammate_id=\"main\" summary=\"配色 -> 紫\">\n出三套\n</teammate-message>"}}),
     );
     sub(
         json!({"type": "assistant", "uuid": "s1", "parentUuid": "s0", "isSidechain": true,

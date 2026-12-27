@@ -35,6 +35,25 @@ struct Side {
     info: Info,
     /// 最近一次派话给它是什么时候
     since: Option<u64>,
+    /// 给出去时还在做的几条
+    going: Vec<Item>,
+}
+
+impl Side {
+    /// 会话停了：还在做的都停下。
+    fn halt(&mut self) -> Vec<Event> {
+        let mut events: Vec<Event> = (self.going.drain(..))
+            .map(|mut item| {
+                item.status = ItemStatus::Stopped;
+                Event::Item(Box::new(item))
+            })
+            .collect();
+        if self.info.status == Status::Running {
+            (self.info.status, self.info.turn) = (Status::Idle, None);
+            events.push(Event::Info(Box::new(self.info.clone())));
+        }
+        events
+    }
 }
 
 impl Talk {
@@ -59,12 +78,14 @@ impl Talk {
                 out.push(&done, &[]);
             };
             loop {
-                let Some(talk) = talk.upgrade() else {
+                let talk = talk.upgrade();
+                let Some(talk) = talk.filter(|talk| !talk.stop.load(Ordering::Relaxed)) else {
+                    let events = side.halt();
+                    if !events.is_empty() {
+                        out.push(&events_chunk(request, &events), &[]);
+                    }
                     return end(None);
                 };
-                if talk.stop.load(Ordering::Relaxed) {
-                    return end(None);
-                }
                 let watched = (talk.core().sides.iter())
                     .any(|one| one.conn == conn && one.request == request);
                 if !watched || out.is_closed() {
@@ -141,6 +162,12 @@ impl Talk {
         if opening && !running {
             for item in items.iter_mut().filter(|item| item.running()) {
                 item.status = ItemStatus::Stopped;
+            }
+        }
+        for item in &items {
+            side.going.retain(|one| one.id != item.id);
+            if item.running() {
+                side.going.push(item.clone());
             }
         }
         let info = Info {

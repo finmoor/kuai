@@ -385,6 +385,36 @@ fn 没写完就说了下一句_空着步号的是出错了_没空的是打断了
     );
 }
 
+/// 排着的话马上交出去：在跑的命令转到后台，前一轮是做完，不是停了。
+#[test]
+fn 命令转到后台就轮到下一句_前一轮不算停下() {
+    let mut back = result(
+        2,
+        3,
+        13,
+        "Tool is running as a background task with task id: c1/task-2\n",
+    );
+    back["status"] = "RUNNING".into();
+    let read = load(
+        "parked",
+        &[
+            user(0, "跑", 1),
+            reply(1, 2, json!({ "tool_calls": command("npm test") })),
+            back,
+            user(3, "甲\n乙", 14),
+        ],
+    );
+    assert_eq!(
+        fields(&read, &["kind", "stop"]),
+        json!([
+            ["user", null],
+            ["command", null],
+            ["turn", "done"],
+            ["user", null]
+        ])
+    );
+}
+
 #[test]
 fn 转到后台的命令_结果写回原来那一条() {
     let going = "Tool is running as a background task with task id: c1/task-2\nTask logs are available at: x\nLog output:\nhalf\n";
@@ -409,7 +439,6 @@ fn 转到后台的命令_结果写回原来那一条() {
             ["command", 1],
             ["assistant", 1],
             ["turn", 1],
-            ["notice", 2],
             ["assistant", 2],
             ["turn", 2]
         ])
@@ -420,8 +449,6 @@ fn 转到后台的命令_结果写回原来那一条() {
         json!([ran["background"], ran["output"], ran["exit"], ran["end"]]),
         json!([true, "all", 0, ms(20)])
     );
-    assert_eq!(items[4]["text"], "后台命令已结束：npm test");
-    assert_eq!(items[4]["text_en"], "Background command finished: npm test");
 }
 
 #[test]

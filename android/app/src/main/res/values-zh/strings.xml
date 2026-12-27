@@ -418,10 +418,12 @@
     <string name="quota_read_ago">%1$d 分钟前更新</string>
     <string name="quota_reading">正在更新…</string>
     <string name="quota_failed">更新失败：%1$s</string>
+    <string name="all_accounts">全部账号（%1$d）</string>
     <string name="extra_usage">额外用量</string>
     <string name="reset_cards">重置卡</string>
     <string name="reset_card_use">使用重置卡</string>
     <string name="use">使用</string>
+    <string name="using_card">正在使用…</string>
     <plurals name="cards">
         <item quantity="other">%1$d 张</item>
     </plurals>

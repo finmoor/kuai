@@ -165,7 +165,7 @@ html:not(.noside) .hist { margin-left: auto; }
 .ringb:hover, .ringb.on { background: var(--hov); }
 .ringb .bdg { position: absolute; right: -4px; bottom: -3px; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; background: var(--bg); color: var(--wait); }
 .ringb .bdg svg { width: 14px; height: 14px; }
-.pop.p-quota { z-index: 16; width: 320px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 110px); padding: 14px 16px; display: grid; gap: 16px; }
+.pop.p-quota { z-index: 16; width: 400px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 110px); padding: 14px 16px; display: grid; gap: 16px; }
 .p-quota section { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 14px; }
 .p-quota .rings { width: 44px; height: 44px; margin-top: 2px; }
 .p-quota .rings > :not(.arc), .p-quota .rings > .picon svg { width: 16px; height: 16px; }
@@ -181,10 +181,13 @@ html:not(.noside) .hist { margin-left: auto; }
 .ql .lk { margin-left: 8px; }
 .ql em { flex: 0 0 calc(40px * var(--k)); font-style: normal; text-align: right; }
 .ql em.wait { color: var(--wait); } .ql em.bad { color: var(--bad); }
-.ql small { flex: none; min-width: calc(106px * var(--k)); padding-left: 8px; text-align: right; white-space: nowrap; font-size: var(--s); color: var(--mute); }
+.ql small { flex: none; min-width: calc(138px * var(--k)); padding-left: 8px; text-align: right; white-space: nowrap; font-size: var(--s); color: var(--mute); }
 .qbad { margin: 2px 0 0; display: flex; align-items: flex-start; gap: 6px; font-size: var(--s); line-height: calc(18px * var(--k)); color: var(--wait); overflow-wrap: anywhere; }
 .qbad svg { width: 14px; height: 14px; margin-top: 2px; }
-.p-quota .upd { margin: -8px -6px -6px 0; min-height: 28px; display: flex; align-items: center; justify-content: space-between; font-size: var(--s); color: var(--mute); }
+/* 只算哪组模型的：下面各行和不分模型的一样 */
+.p-quota h5 { margin: 0; padding: 5px 0 1px 19px; font-size: calc(12.5px * var(--k)); line-height: 18px; font-weight: 400; color: var(--fg); }
+.p-quota .upd { margin: -8px -6px -6px 0; min-height: 28px; display: flex; align-items: center; font-size: var(--s); color: var(--mute); }
+.p-quota .upd span { flex: 1; min-width: 0; padding: 0 6px; text-align: right; }
 .p-quota .upd .ib svg { width: 14px; height: 14px; }
 
 /* 标志 */
