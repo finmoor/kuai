@@ -493,10 +493,10 @@ private fun Ways(ways: List<RemoteWay>, now: String, onPick: (String) -> Unit) {
     val p = kuai
     Spacer(Modifier.height(10.dp))
     FieldName(stringResource(R.string.connect_kind))
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         ways.forEach { one ->
             val on = one.id == now
-            Tag(one.name, on, lead = { WayIcon(one.id, one.icon, if (on) p.fg else p.mute, 16.dp) }) { if (!on) onPick(one.id) }
+            Tag(one.name, on, boxed = true, lead = { WayIcon(one.id, one.icon, if (on) p.act else p.mute, 16.dp) }) { if (!on) onPick(one.id) }
         }
     }
 }

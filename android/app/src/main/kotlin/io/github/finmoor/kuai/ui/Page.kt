@@ -261,10 +261,10 @@ internal fun Dock(items: List<DockItem>, at: Int, onPick: (Int) -> Unit, add: (@
                         .selectable(on, remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onPick(i) }
                         .semantics { contentDescription = if (item.note.isEmpty()) item.name else item.name + " · " + item.note }
                         .size(cell, 46.dp)
-                        .background(if (on) p.fg.copy(alpha = 0.12f) else Color.Transparent, CircleShape),
+                        .background(if (on) p.sel else Color.Transparent, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Ico(item.icon, if (on) p.fg else p.mute, 22.dp)
+                    Ico(item.icon, if (on) p.act else p.mute, 22.dp)
                     if (item.dot != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 14.dp).size(8.dp).background(item.dot, CircleShape))
                 }
             }

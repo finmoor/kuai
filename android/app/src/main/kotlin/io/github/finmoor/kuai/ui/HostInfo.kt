@@ -141,7 +141,7 @@ private fun LoadCell(label: String, part: UInt?, high: Boolean, color: Color, mo
             style = TABULAR,
             modifier = Modifier.padding(bottom = 6.dp),
         )
-        UsedBar(part?.toInt(), if (high) p.wait else color)
+        UsedBar(part?.toInt(), if (high) p.wdot else color)
     }
 }
 
@@ -303,7 +303,7 @@ private fun MeterRow(name: String, meter: Meter?, color: Color, mono: Boolean = 
                 modifier = Modifier.widthIn(min = 40.dp).alignByBaseline(),
             )
         }
-        UsedBar(meter?.percent?.toInt(), if (high) p.wait else color)
+        UsedBar(meter?.percent?.toInt(), if (high) p.wdot else color)
     }
 }
 

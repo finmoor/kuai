@@ -27,7 +27,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -261,8 +260,7 @@ fun CodeBox(code: String, modifier: Modifier = Modifier) {
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(p.code)
+            .sheetFace(RoundedCornerShape(16.dp))
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 12.dp),
     ) {
@@ -426,7 +424,7 @@ private fun annotated(list: List<MdSpan>, p: Palette): AnnotatedString = buildAn
             textDecoration = if (span.strike) TextDecoration.LineThrough else null,
         )
         if (span.link.isNotEmpty()) {
-            withLink(LinkAnnotation.Url(span.link, TextLinkStyles(SpanStyle(color = p.new, textDecoration = TextDecoration.Underline)))) {
+            withLink(LinkAnnotation.Url(span.link, TextLinkStyles(SpanStyle(color = p.act, textDecoration = TextDecoration.Underline)))) {
                 withStyle(style) { append(span.text) }
             }
         } else {

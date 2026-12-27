@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -502,7 +501,7 @@ private fun DisplaySection(app: Kuai) {
 /** 加减字号的按钮。 */
 @Composable
 private fun StepButton(icon: Int, label: String, enabled: Boolean, onClick: () -> Unit) {
-    Box(Modifier.tap(label, enabled, onClick = onClick).size(40.dp).background(well, CircleShape), contentAlignment = Alignment.Center) {
+    Box(Modifier.tap(label, enabled, onClick = onClick).size(40.dp).well(CircleShape), contentAlignment = Alignment.Center) {
         Ico(icon, if (enabled) kuai.fg else kuai.dim.copy(alpha = 0.5f), 16.dp)
     }
 }

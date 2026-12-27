@@ -211,9 +211,9 @@ private fun NotifyForm(core: Core, host: String, draft: NotifyDraft, onBack: () 
     ) { pad ->
         FormBody(pad) {
             FieldName(stringResource(R.string.type_label))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 draft.channels.forEach { one ->
-                    Tag(one.name, one.key == channel) {
+                    Tag(one.name, one.key == channel, boxed = true) {
                         channel = one.key
                         touched()
                     }

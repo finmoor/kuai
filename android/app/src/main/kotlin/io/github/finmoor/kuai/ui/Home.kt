@@ -884,7 +884,7 @@ private fun Home(
                 HomeTab.TASKS to DockItem(
                     R.drawable.ic_clock,
                     stringResource(R.string.tab_tasks),
-                    dot = if (attention == 0) null else if (failed) p.bad else p.wait,
+                    dot = if (attention == 0) null else if (failed) p.bad else p.wdot,
                     note = if (attention == 0) "" else stringResource(R.string.waiting_count, attention),
                 ),
                 HomeTab.REMOTE to DockItem(R.drawable.ic_server, stringResource(R.string.tab_remote)),
@@ -995,8 +995,8 @@ private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Bool
             Ico(R.drawable.ic_chevron_down, p.mute, 19.dp, Modifier.padding(top = 3.dp))
         }
         when {
-            others.any { it.waiting > 0u } -> Dot(p.wait, stringResource(R.string.others_waiting), modifier = Modifier.padding(top = 3.dp))
-            others.any { it.unread > 0u } -> Dot(p.new, stringResource(R.string.others_new), modifier = Modifier.padding(top = 3.dp))
+            others.any { it.waiting > 0u } -> Dot(p.wdot, stringResource(R.string.others_waiting), modifier = Modifier.padding(top = 3.dp))
+            others.any { it.unread > 0u } -> Dot(p.ndot, stringResource(R.string.others_new), modifier = Modifier.padding(top = 3.dp))
         }
     }
 }
@@ -1208,7 +1208,7 @@ private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit
                 },
             )
             "run" -> Sticks(22.dp, Modifier.semantics { contentDescription = side.text })
-            "new" -> Dot(p.new, stringResource(R.string.new_reply), modifier = Modifier.padding(horizontal = 5.5.dp))
+            "new" -> Dot(p.ndot, stringResource(R.string.new_reply), modifier = Modifier.padding(horizontal = 5.5.dp))
             "moon" -> Glyph(R.drawable.ic_moon)
             else -> Box(Modifier.padding(horizontal = 1.dp)) { ToolIco(row.tool, 20.dp) }
         }

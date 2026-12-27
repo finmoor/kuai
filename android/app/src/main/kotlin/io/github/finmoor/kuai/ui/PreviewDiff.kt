@@ -247,7 +247,7 @@ private fun CellSheet(cell: CellChange, onDismiss: () -> Unit) {
                         .fillMaxWidth()
                         .padding(bottom = 8.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (text.isEmpty()) well else tint.second)
+                        .background(if (text.isEmpty()) p.hov else tint.second)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                 )
             }

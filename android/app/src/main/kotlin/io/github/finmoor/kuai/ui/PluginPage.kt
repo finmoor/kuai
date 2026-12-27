@@ -91,7 +91,7 @@ internal fun PluginsTab(pages: List<ViewTab>, state: LazyListState, pad: Padding
     BoxWithConstraints(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state, pad.wideIn(maxWidth)) {
             items(pages, key = { it.key }) { page ->
-                RowItem(page.name, sub = page.by, lead = { PluginIcon(page.icon, "page", p.mute, 20.dp) }, onClick = { onOpen(page.key) })
+                RowItem(page.name, sub = page.by, lead = { PluginIcon(page.icon, "page", p.ico, 20.dp) }, onClick = { onOpen(page.key) })
             }
         }
     }
@@ -173,7 +173,7 @@ internal fun ViewNotes(icon: Int, title: String, text: String, actions: List<Pai
         Modifier.fillMaxWidth().padding(start = 30.dp, end = 30.dp, top = 62.dp, bottom = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Ico(icon, p.mute, size = 30.dp)
+        EmptyMark(icon)
         Text(
             title,
             color = p.fg,
@@ -186,7 +186,7 @@ internal fun ViewNotes(icon: Int, title: String, text: String, actions: List<Pai
         if (text.isNotEmpty()) Text(text, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
         Spacer(Modifier.height(22.dp))
         actions.forEachIndexed { index, (label, run) ->
-            if (index == 0) Btn(label, kind = Kind.SOFT, onClick = run) else TextLink(label, p.mute, onClick = run)
+            if (index == 0) Btn(label, kind = Kind.SOFT, onClick = run) else TextLink(label, onClick = run)
         }
     }
 }
@@ -392,7 +392,7 @@ private fun SideRow(line: SideLine, live: Boolean, shut: Boolean, onToggle: () -
         Modifier.padding(start = INDENT * line.depth.coerceAtMost(6)),
         lines = 2,
         lead = when {
-            item.icon.isNotEmpty() -> ({ Ico(PLUGIN_ICONS[item.icon] ?: R.drawable.ic_package, p.mute, size = 20.dp) })
+            item.icon.isNotEmpty() -> ({ Ico(PLUGIN_ICONS[item.icon] ?: R.drawable.ic_package, p.ico, size = 20.dp) })
             item.status.isNotEmpty() -> ({ StatusDot(item.status, item.state) })
             else -> null
         },

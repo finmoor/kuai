@@ -142,7 +142,7 @@ private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: M
         modifier
             .then(size)
             .clip(RoundedCornerShape(12.dp))
-            .background(well)
+            .background(p.hov)
             .border(1.dp, p.line, RoundedCornerShape(12.dp))
             .clickable(enabled = failed || shown != null) {
                 if (shown == null) {

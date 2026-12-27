@@ -396,7 +396,7 @@ internal fun ProgressLine(progress: ViewProgress) {
         }
         progress.percent?.let { percent ->
             Spacer(Modifier.height(8.dp))
-            UsedBar(percent.toInt(), p.fg.copy(alpha = 0.74f))
+            UsedBar(percent.toInt(), p.pri)
         }
     }
 }

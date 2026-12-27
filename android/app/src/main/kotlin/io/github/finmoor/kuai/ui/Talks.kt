@@ -272,7 +272,7 @@ private fun TalkFound(card: TalkCard, hits: List<TalkHit>, onOpen: (String) -> U
             }
         }
         hits.forEach { hit ->
-            val text = remember(hit) {
+            val text = remember(hit, p) {
                 buildAnnotatedString {
                     hit.parts.forEach { part -> if (part.hit) withStyle(SpanStyle(background = p.findBack)) { append(part.text) } else append(part.text) }
                 }

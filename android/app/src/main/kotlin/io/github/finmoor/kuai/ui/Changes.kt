@@ -196,7 +196,7 @@ private fun FileLine(file: ChangedView, onLong: () -> Unit, onClick: () -> Unit)
         baseName(file.path),
         sub = parentOf(file.path).ifEmpty { stringResource(R.string.root_dir) },
         size = 16.sp,
-        lead = { Ico(kindIcon(file.kind), if (file.kind == ChangeKind.CONFLICTED) p.wait else p.mute, 20.dp) },
+        lead = { Ico(kindIcon(file.kind), if (file.kind == ChangeKind.CONFLICTED) p.wait else p.icom, 20.dp) },
         onLong = onLong,
         onClick = onClick,
     ) {

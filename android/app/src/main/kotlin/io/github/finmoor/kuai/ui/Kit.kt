@@ -77,6 +77,7 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
@@ -117,12 +118,47 @@ import kotlinx.coroutines.delay
 /** 页面两边留的宽度 */
 val EDGE = 24.dp
 
-/** 在弹层里：底色是 `f1`，按下的行、输入框要高一档 */
+/** 在弹层里：底色是 `pop`，深色的比页面亮，选中的淡一点 */
 internal val LocalRaised = staticCompositionLocalOf { false }
 
-/** 输入框、按下的行、浅底按钮的底色：页面上是 `f1`，弹层里是 `f2`。 */
-internal val well: Color
-    @Composable get() = if (LocalRaised.current) kuai.f2 else kuai.f1
+/** 选中的底。 */
+internal val picked: Color
+    @Composable get() = if (LocalRaised.current) kuai.selPop else kuai.sel
+
+// ---------------- 面 ----------------
+
+// 边都画在里面，不占地方。浅色里面和页面都是白的，靠边分开；深色的面没有边。
+
+/** 输入框、药丸、点开来选的按钮：底色和一圈细线；`focused`：正在输入，一圈主色。 */
+@Composable
+internal fun Modifier.well(shape: Shape, focused: Boolean = false): Modifier =
+    clip(shape).background(kuai.field).border(if (focused) 1.5.dp else 1.dp, if (focused) kuai.focus else kuai.hair, shape)
+
+/** 卡片、提示条。 */
+@Composable
+internal fun Modifier.face(shape: Shape): Modifier = clip(shape).background(kuai.field).border(1.dp, kuai.face, shape)
+
+/** 看内容的面：代码、命令的输出、对比。 */
+@Composable
+internal fun Modifier.sheetFace(shape: Shape): Modifier = clip(shape).background(kuai.code).border(1.dp, kuai.face, shape)
+
+/** 「选一个」里选中的药丸、卡片：淡底和一圈主色。 */
+@Composable
+internal fun Modifier.pickedFace(shape: Shape): Modifier = background(picked, shape).border(1.5.dp, kuai.pri, shape)
+
+/** 一整块面分成几段画时的一段：头一段、末一段收圆角，边接得上。 */
+@Composable
+internal fun Modifier.slab(first: Boolean, last: Boolean, radius: Dp, color: Color = kuai.field): Modifier {
+    val line = kuai.face
+    val (top, bottom) = (if (first) radius else 0.dp) to (if (last) radius else 0.dp)
+    return clip(RoundedCornerShape(top, top, bottom, bottom)).background(color).drawBehind {
+        // 没收圆角的一头画到外面去，被裁掉；线一半在外面，剩下 1 宽
+        val round = radius.toPx()
+        val from = if (first) 0f else -round * 2
+        val to = if (last) size.height else size.height + round * 2
+        drawRoundRect(line, Offset(0f, from), Size(size.width, to - from), CornerRadius(round), style = Stroke(2.dp.toPx()))
+    }
+}
 
 // ---------------- 按下的样子 ----------------
 
@@ -141,7 +177,7 @@ internal fun Modifier.tap(
     val focused by source.collectIsFocusedAsState()
     val size by animateFloatAsState(if (pressed) 0.95f else 1f, tween(180), label = "tap")
     return graphicsLayer { scaleX = size; scaleY = size }
-        .then(if (focused) Modifier.border(2.dp, kuai.new, shape) else Modifier)
+        .then(if (focused) Modifier.border(2.dp, kuai.act, shape) else Modifier)
         .combinedClickable(source, indication = null, enabled = enabled, role = role, onLongClick = onLong, onClick = onClick)
         .then(if (label != null) Modifier.semantics { contentDescription = label } else Modifier)
 }
@@ -149,7 +185,7 @@ internal fun Modifier.tap(
 /** 能点开的一段字（文件名）下面淡淡的一道线。 */
 @Composable
 internal fun Modifier.underlined(): Modifier {
-    val color = kuai.fg.copy(alpha = 0.24f)
+    val color = kuai.ul
     return drawBehind { drawRect(color, Offset(0f, size.height - 2.dp.toPx()), Size(size.width, 1.dp.toPx())) }
 }
 
@@ -170,26 +206,36 @@ private fun Modifier.pressed(source: MutableInteractionSource): Modifier {
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
     val shown by animateFloatAsState(if (pressed || focused) 1f else 0f, tween(150), label = "row")
-    val color = well
-    return drawBehind {
-        if (shown == 0f) return@drawBehind
-        val side = 10.dp.toPx()
-        val top = 1.dp.toPx()
-        drawRoundRect(color, Offset(side, top), Size(size.width - side * 2, size.height - top * 2), CornerRadius(15.dp.toPx()), alpha = shown)
-    }
+    val color = kuai.hov
+    return drawBehind { if (shown > 0f) rowFace(color, shown) }
+}
+
+/** 选中的一行：主色的淡底，形状同按下的。 */
+@Composable
+private fun Modifier.pickedRow(): Modifier {
+    val color = picked
+    return drawBehind { rowFace(color) }
+}
+
+/** 一行下面垫的圆角底，两边比行窄 10。 */
+private fun DrawScope.rowFace(color: Color, alpha: Float = 1f) {
+    val side = 10.dp.toPx()
+    val top = 1.dp.toPx()
+    drawRoundRect(color, Offset(side, top), Size(size.width - side * 2, size.height - top * 2), CornerRadius(15.dp.toPx()), alpha = alpha)
 }
 
 // ---------------- 浮着的控件 ----------------
 
-/** 浮着的控件的底：半透明的底色，从左上亮到右下的描边，影子。 */
+/** 浮着的控件的底：半透明的底色，从左上亮到右下的描边，影子。`waits`：等人回答的，琥珀的淡底和边。 */
 @Composable
-internal fun Modifier.glass(shape: Shape): Modifier {
+internal fun Modifier.glass(shape: Shape, waits: Boolean = false): Modifier {
     val p = kuai
     val edge = remember(p) { edgeOf(p) }
-    return dropShadow(shape, Shadow(radius = 26.dp, color = p.sh, offset = DpOffset(0.dp, 8.dp)))
-        .clip(shape)
-        .background(p.gl.compositeOver(p.bg))
-        .border(1.dp, edge, shape)
+    val base = dropShadow(shape, Shadow(radius = 26.dp, color = p.sh, offset = DpOffset(0.dp, 8.dp))).clip(shape)
+    return when (waits) {
+        true -> base.background(p.wbg).border(1.dp, p.wface, shape)
+        false -> base.background(p.gl.compositeOver(p.bg)).border(1.dp, edge, shape)
+    }
 }
 
 /** 描边：158 度的渐变，两头亮、中间暗。 */
@@ -274,7 +320,7 @@ internal fun BarButton(icon: Int, label: String, dot: Boolean = false, busy: Boo
         contentAlignment = Alignment.Center,
     ) {
         if (busy) Sticks(20.dp) else Ico(icon, p.fg, 20.dp)
-        if (dot) Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 9.dp).size(8.dp).background(p.new, CircleShape))
+        if (dot) Box(Modifier.align(Alignment.TopEnd).padding(top = 11.dp, end = 9.dp).size(8.dp).background(p.ndot, CircleShape))
     }
 }
 
@@ -361,8 +407,8 @@ internal fun Modifier.atMost(share: Float) = layout { inner, constraints ->
 }
 
 /**
- * 一行：图标（`icon`，或者 `lead` 自己画）、标题、下面一句（`subLines` 行），右边一格。`off`：淡一档；`onLong`：长按；
- * `beside`：标题后面跟着的小标记。
+ * 一行：图标（`icon`，或者 `lead` 自己画）、标题、下面一句（`subLines` 行），右边一格。图标在页面上带一点主色（`tint` 换成
+ * 别的），弹层里是灰的。`on`：选中的，垫一块淡底；`off`：淡一档；`onLong`：长按；`beside`：标题后面跟着的小标记。
  */
 @Composable
 internal fun RowItem(
@@ -374,7 +420,9 @@ internal fun RowItem(
     lines: Int = 1,
     size: TextUnit = TextUnit.Unspecified,
     icon: Int = 0,
+    tint: Color? = null,
     lead: (@Composable () -> Unit)? = null,
+    on: Boolean = false,
     off: Boolean = false,
     danger: Boolean = false,
     enabled: Boolean = true,
@@ -387,6 +435,7 @@ internal fun RowItem(
     Row(
         modifier
             .fillMaxWidth()
+            .then(if (on) Modifier.pickedRow() else Modifier)
             .then(if (onClick != null) Modifier.rowTap(enabled, onLong = onLong, onClick = onClick) else Modifier)
             .heightIn(min = if (sub.isEmpty()) 48.dp else 62.dp)
             .padding(horizontal = EDGE, vertical = if (sub.isEmpty()) 4.dp else 8.dp),
@@ -397,7 +446,7 @@ internal fun RowItem(
         when {
             lead != null -> Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) { lead() }
             icon != 0 -> Box(Modifier.widthIn(min = 22.dp), contentAlignment = Alignment.Center) {
-                Ico(icon, if (danger) p.bad else if (off || !enabled) p.dim else p.mute, 20.dp)
+                Ico(icon, if (danger) p.bad else if (off || !enabled) p.dim else tint ?: if (LocalRaised.current) p.mute else p.ico, 20.dp)
             }
         }
         Column(Modifier.weight(1f)) {
@@ -464,7 +513,7 @@ internal fun Glyph(icon: Int, tint: Color = kuai.dim) {
     Box(Modifier.widthIn(min = 20.dp), contentAlignment = Alignment.Center) { Ico(icon, tint, 16.dp) }
 }
 
-/** 小圆点：新回复是蓝的，等待处理是琥珀的。`label` 是读屏念的。 */
+/** 小圆点：新回复是蓝的（`ndot`），等待处理是琥珀的（`wdot`）。`label` 是读屏念的。 */
 @Composable
 internal fun Dot(color: Color, label: String? = null, size: Dp = 9.dp, modifier: Modifier = Modifier) {
     Box(
@@ -491,11 +540,11 @@ internal fun MenuRow(
     RowItem(text, icon = icon, lead = lead, danger = danger, lines = 2, onLong = onLong, onClick = onClick) {
         Tail(trail)
         if (busy) Sticks(20.dp)
-        if (checked) Ico(R.drawable.ic_check, kuai.fg, 20.dp)
+        if (checked) Ico(R.drawable.ic_check, kuai.act, 20.dp)
     }
 }
 
-/** 弹层里的一项：图标、名称（`lines` 行）、下面一句（`subLines` 行，多了截断），右边的小图标，选中的打勾。选不了的（`enabled`
+/** 弹层里的一项：图标、名称（`lines` 行）、下面一句（`subLines` 行，多了截断），右边的小图标，选中的垫淡底、打勾。选不了的（`enabled`
  * 是假的）灰着。 */
 @Composable
 internal fun PickLine(
@@ -509,9 +558,9 @@ internal fun PickLine(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    RowItem(title, sub = sub, subLines = subLines, lines = lines, lead = icon, enabled = enabled, onClick = onClick) {
+    RowItem(title, sub = sub, subLines = subLines, lines = lines, lead = icon, on = on, enabled = enabled, onClick = onClick) {
         trail?.invoke()
-        if (on) Ico(R.drawable.ic_check, kuai.fg, 20.dp)
+        if (on) Ico(R.drawable.ic_check, kuai.act, 20.dp)
     }
 }
 
@@ -631,8 +680,7 @@ internal fun SwitchRow(
 @Composable
 internal fun Toggle(on: Boolean, label: String, enabled: Boolean = true, onChange: ((Boolean) -> Unit)?) {
     val p = kuai
-    val off = if (LocalRaised.current) p.fg.copy(alpha = 0.16f) else p.f2
-    val track by animateColorAsState(if (on) p.pri else off, tween(200), label = "track")
+    val track by animateColorAsState(if (on) p.pri else p.fg.copy(alpha = 0.20f), tween(200), label = "track")
     val thumb by animateColorAsState(if (on) p.on else p.mute, tween(200), label = "thumb")
     val at by animateDpAsState(if (on) 22.dp else 3.dp, tween(220), label = "at")
     Box(
@@ -675,14 +723,15 @@ internal fun Btn(
     val p = kuai
     val fill = when {
         !enabled -> Modifier.background(p.f2, CircleShape)
-        kind == Kind.MAIN -> Modifier.background(p.pw, CircleShape)
+        kind == Kind.MAIN -> Modifier.background(p.pri, CircleShape)
         kind == Kind.BAD -> Modifier.background(p.bad, CircleShape)
-        kind == Kind.SOFT -> Modifier.background(well, CircleShape)
+        // 实底：页底的按钮下面有内容滚过
+        kind == Kind.SOFT -> Modifier.background(p.cur.compositeOver(if (LocalRaised.current) p.pop else p.bg), CircleShape)
         else -> Modifier.border(1.dp, p.fg.copy(alpha = 0.17f), CircleShape)
     }
     val color = when {
         !enabled -> p.dim
-        kind == Kind.MAIN -> p.pwo
+        kind == Kind.MAIN -> p.on
         kind == Kind.BAD -> p.bg
         else -> p.fg
     }
@@ -725,7 +774,7 @@ internal fun Btns(modifier: Modifier = Modifier, content: @Composable RowScope.(
 
 /** 文字按钮：放在一行字里、行的末尾。 */
 @Composable
-internal fun TextLink(text: String, color: Color = kuai.fg, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun TextLink(text: String, color: Color = kuai.act, enabled: Boolean = true, onClick: () -> Unit) {
     Text(
         text,
         color = if (enabled) color else kuai.dim,
@@ -739,7 +788,7 @@ internal fun TextLink(text: String, color: Color = kuai.fg, enabled: Boolean = t
     )
 }
 
-/** 几段里选一段，平分一行。`small`：分组标题右边的小号，照字的宽度；`glass`：浮在顶上的，照字的宽度。 */
+/** 几段里选一段，平分一行，选中的是主色。`small`：分组标题右边的小号，照字的宽度；`glass`：浮在顶上的，照字的宽度。 */
 @Composable
 internal fun Segments(
     labels: List<String>,
@@ -751,9 +800,7 @@ internal fun Segments(
     onPick: (Int) -> Unit,
 ) {
     val p = kuai
-    val raised = LocalRaised.current
-    val track = if (raised) p.bg.copy(alpha = 0.55f).compositeOver(p.f1) else p.f1
-    val fill = if (glass) Modifier.glass(CircleShape).padding(5.dp) else Modifier.background(track, CircleShape).padding(if (small) 3.dp else 4.dp)
+    val fill = if (glass) Modifier.glass(CircleShape).padding(5.dp) else Modifier.background(p.hov, CircleShape).padding(if (small) 3.dp else 4.dp)
     Row(modifier.then(fill), horizontalArrangement = Arrangement.spacedBy(if (small || glass) 0.dp else 4.dp)) {
         labels.forEachIndexed { i, label ->
             val on = i == at
@@ -762,14 +809,14 @@ internal fun Segments(
                 Modifier
                     .then(if (small || glass) Modifier else Modifier.weight(1f))
                     .heightIn(min = if (small) 30.dp else if (glass) 38.dp else 40.dp)
-                    .background(if (!on) Color.Transparent else if (glass) p.fg.copy(alpha = 0.13f) else p.f2, CircleShape)
+                    .background(if (on) p.pri else Color.Transparent, CircleShape)
                     .selectable(on, remember { MutableInteractionSource() }, indication = null, enabled = can, role = Role.Tab) { onPick(i) }
                     .padding(horizontal = if (small) 14.dp else if (glass) 20.dp else 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
-                    color = if (on) p.fg else if (can) p.mute else p.dim.copy(alpha = 0.5f),
+                    color = if (on) p.on else if (can) p.mute else p.dim.copy(alpha = 0.5f),
                     fontSize = if (small) 13.5.sp else 15.sp,
                     lineHeight = 20.sp,
                     maxLines = 1,
@@ -791,14 +838,14 @@ internal fun Levels(items: List<Pair<String, String>>, current: String, onPick: 
         Segments(items.map { it.second }, items.indexOfFirst { it.first == current }, Modifier.padding(horizontal = EDGE, vertical = 4.dp).fillMaxWidth()) { onPick(items[it].first) }
     } else {
         FlowRow(
-            Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) { items.forEach { (id, label) -> Tag(label, id == current) { onPick(id) } } }
+            Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) { items.forEach { (id, label) -> Tag(label, id == current, boxed = true) { onPick(id) } } }
     }
 }
 
-/** 横着一排里选一个的小牌（工作区、种类、工作表）。 */
+/** 横着一排里选一个的小牌（工作区、种类、工作表）。`boxed`：表单里的，没选中的也有底和细线。 */
 @Composable
 internal fun Tag(
     text: String,
@@ -806,6 +853,7 @@ internal fun Tag(
     modifier: Modifier = Modifier,
     lead: (@Composable () -> Unit)? = null,
     trail: (@Composable () -> Unit)? = null,
+    boxed: Boolean = false,
     onClick: () -> Unit,
 ) {
     val p = kuai
@@ -813,13 +861,13 @@ internal fun Tag(
         modifier
             .selectable(on, remember { MutableInteractionSource() }, indication = null, role = Role.Tab, onClick = onClick)
             .heightIn(min = 36.dp)
-            .background(if (on) p.f2 else Color.Transparent, CircleShape)
+            .then(if (on) Modifier.pickedFace(CircleShape) else if (boxed) Modifier.well(CircleShape) else Modifier)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         lead?.invoke()
-        Text(text, color = if (on) p.fg else p.mute, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, color = if (on) p.act else p.mute, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         trail?.invoke()
     }
 }
@@ -837,13 +885,16 @@ internal fun SearchField(
     onChange: (String) -> Unit,
 ) {
     val p = kuai
-    val fill = if (glass) Modifier.glass(CircleShape) else Modifier.background(well, CircleShape)
+    val source = remember { MutableInteractionSource() }
+    val focused by source.collectIsFocusedAsState()
+    val fill = if (glass) Modifier.focusLine(focused, CircleShape).glass(CircleShape) else Modifier.well(CircleShape, focused)
     BasicTextField(
         value = value,
         onValueChange = onChange,
         singleLine = true,
         textStyle = TextStyle(color = p.fg, fontSize = 17.sp, lineHeight = 24.sp),
         cursorBrush = SolidColor(p.fg),
+        interactionSource = source,
         keyboardOptions = if (onDone == null) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { onDone?.invoke() }),
         modifier = modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
@@ -863,6 +914,10 @@ internal fun SearchField(
         },
     )
 }
+
+/** 浮着的输入框正在输入：里面一圈主色。写在 [glass] 前面，盖住它的描边。 */
+@Composable
+private fun Modifier.focusLine(focused: Boolean, shape: Shape): Modifier = if (focused) border(1.5.dp, kuai.focus, shape) else this
 
 /** 底下的输入框：浮着的一块，两头是圆按钮。`above`：打字那一行上面的（附的图、模型和模式）；`small`：横屏和按键排一行时矮
  * 一些；`focus`、`touch` 给外面要用光标的。 */
@@ -892,7 +947,9 @@ internal fun WriteBox(
         lineHeight = if (small) 20.sp else 24.sp,
         fontFamily = if (mono) FontFamily.Monospace else null,
     )
-    Column(modifier.fillMaxWidth().glass(RoundedCornerShape(30.dp)).padding(if (small) 4.dp else 6.dp)) {
+    val shape = RoundedCornerShape(30.dp)
+    val focused by touch.collectIsFocusedAsState()
+    Column(modifier.fillMaxWidth().focusLine(focused, shape).glass(shape).padding(if (small) 4.dp else 6.dp)) {
         above()
         Row(verticalAlignment = Alignment.Bottom) {
             lead?.invoke()
@@ -929,7 +986,7 @@ internal fun WriteBox(
 internal fun PlusButton(label: String, enabled: Boolean, small: Boolean = false, onClick: () -> Unit) {
     val p = kuai
     Box(
-        Modifier.tap(label, enabled, onClick = onClick).size(if (small) 36.dp else 46.dp).background(p.fg.copy(alpha = 0.08f), CircleShape),
+        Modifier.tap(label, enabled, onClick = onClick).size(if (small) 36.dp else 46.dp).background(p.hov, CircleShape),
         contentAlignment = Alignment.Center,
     ) { Ico(R.drawable.ic_plus, if (enabled) p.fg else p.dim, size = if (small) 18.dp else 20.dp) }
 }
@@ -949,14 +1006,9 @@ internal fun SendButton(label: String, enabled: Boolean, busy: Boolean = false, 
     }
 }
 
-/** 表单里输入框、选择框的底：圆角的一块，写着时描边。 */
+/** 表单里输入框、选择框的底：圆角的一块，写着时一圈主色。 */
 @Composable
-internal fun Modifier.field(focused: Boolean = false): Modifier {
-    val shape = RoundedCornerShape(17.dp)
-    return clip(shape)
-        .background(well)
-        .then(if (focused) Modifier.border(1.5.dp, kuai.fg.copy(alpha = 0.34f), shape) else Modifier)
-}
+internal fun Modifier.field(focused: Boolean = false): Modifier = well(RoundedCornerShape(17.dp), focused)
 
 /** 表单里一格的名称，后面可有一句小字。 */
 @Composable
@@ -970,7 +1022,7 @@ internal fun FieldName(text: String, note: String = "") {
 /** 一块圆角的面：看内容的、要人处理的放在里面。 */
 @Composable
 internal fun Face(modifier: Modifier = Modifier, radius: Dp = 20.dp, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(radius)).background(well), content = content)
+    Column(modifier.fillMaxWidth().face(RoundedCornerShape(radius)), content = content)
 }
 
 // ---------------- 弹层 ----------------
@@ -1010,7 +1062,7 @@ internal fun Sheet(
                     }
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(32.dp))
-                    .background(p.f1),
+                    .background(p.pop),
             ) {
                 Box(
                     Modifier
@@ -1067,6 +1119,13 @@ internal fun SheetText(text: String, color: Color = kuai.mute) {
 
 // ---------------- 空的、连不上的 ----------------
 
+/** 空着的、打不开的图标：在一个圆里，主色；`bad` 是红的。 */
+@Composable
+internal fun EmptyMark(icon: Int, bad: Boolean = false) {
+    val p = kuai
+    Box(Modifier.background(if (bad) p.del else p.sel, CircleShape).padding(14.dp)) { Ico(icon, if (bad) p.bad else p.act, 28.dp) }
+}
+
 /** 列表空着：图标和一句。 */
 @Composable
 internal fun Blank(icon: Int, text: String) {
@@ -1075,7 +1134,7 @@ internal fun Blank(icon: Int, text: String) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (icon != 0) Ico(icon, kuai.dim, 28.dp)
+        if (icon != 0) EmptyMark(icon)
         Text(text, color = kuai.mute, textAlign = TextAlign.Center)
     }
 }
@@ -1097,7 +1156,7 @@ fun Empty(
         Modifier.fillMaxWidth().padding(start = 30.dp, end = 30.dp, top = 62.dp, bottom = 30.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (icon == 0) Sticks(34.dp) else Ico(icon, if (bad) p.bad else p.mute, 30.dp)
+        if (icon == 0) Sticks(34.dp) else EmptyMark(icon, bad)
         Text(
             title,
             color = p.fg,
@@ -1109,7 +1168,7 @@ fun Empty(
         )
         if (!body.isNullOrEmpty()) Text(body, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, textAlign = TextAlign.Center)
         if (action != null) Btn(action, Modifier.padding(top = 22.dp), Kind.SOFT, onClick = onAction)
-        if (more != null) Box(Modifier.padding(top = 6.dp)) { TextLink(more, p.mute, onClick = onMore) }
+        if (more != null) Box(Modifier.padding(top = 6.dp)) { TextLink(more, onClick = onMore) }
     }
 }
 
@@ -1195,17 +1254,17 @@ private fun stick(y: Float) = Path().apply {
 
 // ---------------- 占用（竖条）、额度（圆环） ----------------
 
-/** 一台主机的占用：三根竖条依次是 CPU、内存、磁盘；内存、磁盘快满时变琥珀。 */
+/** 一台主机的占用：三根竖条依次是 CPU、内存、磁盘，各有各的颜色；内存、磁盘快满时变琥珀。 */
 @Composable
 internal fun LoadBars(cpu: Int?, mem: Int?, disk: Int?, hotMem: Boolean, hotDisk: Boolean) {
     val p = kuai
     Row(horizontalArrangement = Arrangement.spacedBy(3.5.dp)) {
-        listOf(cpu to false, mem to hotMem, disk to hotDisk).forEach { (part, hot) ->
+        listOf(Triple(cpu, false, p.cpu), Triple(mem, hotMem, p.mem), Triple(disk, hotDisk, p.disk)).forEach { (part, hot, color) ->
             Canvas(Modifier.size(5.dp, 19.dp).clip(CircleShape)) {
                 drawRect(p.fg.copy(alpha = 0.17f))
                 val height = size.height * (max(part ?: 0, 8).coerceAtMost(100) / 100f)
                 val round = CornerRadius(size.width / 2)
-                drawRoundRect(if (hot) p.wait else p.fg.copy(alpha = 0.74f), Offset(0f, size.height - height), Size(size.width, height), round)
+                drawRoundRect(if (hot) p.wdot else color, Offset(0f, size.height - height), Size(size.width, height), round)
             }
         }
     }
@@ -1214,7 +1273,7 @@ internal fun LoadBars(cpu: Int?, mem: Int?, disk: Int?, hotMem: Boolean, hotDisk
 /** 一条横条：用了百分之几。 */
 @Composable
 internal fun UsedBar(part: Int?, color: Color, modifier: Modifier = Modifier) {
-    val track = kuai.fg.copy(alpha = 0.14f)
+    val track = kuai.rail
     Canvas(modifier.fillMaxWidth().height(5.dp)) {
         val round = CornerRadius(size.height / 2)
         drawRoundRect(track, cornerRadius = round)
@@ -1223,7 +1282,7 @@ internal fun UsedBar(part: Int?, color: Color, modifier: Modifier = Modifier) {
     }
 }
 
-/** AI 的用量到多少换什么颜色：75 起琥珀，用完红，不到是 `calm`。 */
+/** AI 的用量到多少，字换什么颜色：75 起琥珀，用完红，不到是 `calm`。 */
 @Composable
 internal fun usedColor(used: Int, calm: Color): Color = when {
     used >= 100 -> kuai.bad
@@ -1231,12 +1290,16 @@ internal fun usedColor(used: Int, calm: Color): Color = when {
     else -> calm
 }
 
+/** 同上，圈和条的：琥珀比字亮一档。 */
+@Composable
+internal fun usedMark(used: Int, calm: Color): Color = if (used in 75..99) kuai.wdot else usedColor(used, calm)
+
 /** 一圈：上下文用了多少。`calm` 是平时的颜色。 */
 @Composable
 internal fun Ring(used: Int, calm: Color, size: Dp = 18.dp) {
     val p = kuai
-    val track = p.fg.copy(alpha = 0.14f)
-    val color = usedColor(used, calm)
+    val track = p.rail
+    val color = usedMark(used, calm)
     Canvas(Modifier.size(size)) {
         val width = 2.5.dp.toPx()
         val box = Size(this.size.width - width, this.size.height - width)
@@ -1253,7 +1316,7 @@ internal fun innerTint(color: Color) = color.copy(alpha = 0.55f)
 @Composable
 internal fun Rings(outer: Int?, inner: Int?, color: Color, size: Dp = 56.dp, middle: @Composable () -> Unit) {
     val p = kuai
-    val colors = listOf(outer to usedColor(outer ?: 0, color), inner to usedColor(inner ?: 0, innerTint(color)))
+    val colors = listOf(outer to usedMark(outer ?: 0, color), inner to usedMark(inner ?: 0, innerTint(color)))
     Box(Modifier.size(size), contentAlignment = Alignment.Center) {
         Canvas(Modifier.matchParentSize()) {
             val unit = this.size.minDimension / 48f

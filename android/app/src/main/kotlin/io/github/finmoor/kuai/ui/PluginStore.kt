@@ -208,7 +208,7 @@ private fun StoreTags(view: StoreView, now: String, onTag: (String) -> Unit, onS
     val p = kuai
     var picking by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         view.sources.firstOrNull { it.id == view.source }?.let { from ->

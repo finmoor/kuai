@@ -112,7 +112,7 @@ fun ProgramsScreen(core: Core, host: String, point: String? = null, onBack: () -
                         Modifier
                             .bringIntoViewRequester(view)
                             .padding(horizontal = 10.dp)
-                            .background(if (marked) p.f1 else Color.Transparent, RoundedCornerShape(15.dp))
+                            .background(if (marked) p.sel else Color.Transparent, RoundedCornerShape(15.dp))
                             .outdent(10.dp),
                     ) { Field(group.label, group.by.ifEmpty { group.missing }, color = if (group.by.isEmpty()) p.wait else null) }
                 }

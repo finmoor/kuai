@@ -1,6 +1,5 @@
 package io.github.finmoor.kuai.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
@@ -193,7 +192,7 @@ internal fun SheetTable(sheet: SheetView, below: Dp) {
                             Box(
                                 size
                                     .then(lines)
-                                    .then(if (on) Modifier.background(p.f2, RoundedCornerShape(8.dp)) else Modifier)
+                                    .then(if (on) Modifier.pickedFace(RoundedCornerShape(8.dp)) else Modifier)
                                     .clickable(remember { MutableInteractionSource() }, indication = null) { picked = if (on) null else row to col }
                                     .padding(horizontal = pad),
                                 contentAlignment = if (number) Alignment.CenterEnd else Alignment.CenterStart,

@@ -43,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -409,7 +408,7 @@ private fun Chips(content: @Composable RowScope.() -> Unit) {
 private fun OptChip(icon: (@Composable () -> Unit)?, text: String, busy: Boolean = false, bad: Boolean = false, onClick: () -> Unit) {
     val p = kuai
     Row(
-        Modifier.tap(onClick = onClick).heightIn(min = 38.dp).background(p.f1, CircleShape).padding(horizontal = 13.dp),
+        Modifier.tap(onClick = onClick).heightIn(min = 38.dp).well(CircleShape).padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
@@ -434,12 +433,12 @@ private fun Programs(presets: List<PresetView>, current: String, inside: Boolean
                     .selectable(on, remember { MutableInteractionSource() }, indication = null, enabled = can, role = Role.RadioButton) { onPick(item.id) }
                     .widthIn(min = 86.dp, max = 132.dp)
                     .heightIn(min = 70.dp)
-                    .background(if (on) p.f2 else Color.Transparent, RoundedCornerShape(20.dp))
+                    .then(if (on) Modifier.pickedFace(RoundedCornerShape(20.dp)) else Modifier)
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterVertically),
             ) {
-                val color = if (!can) p.dim.copy(alpha = 0.5f) else if (on) p.fg else p.mute
+                val color = if (!can) p.dim.copy(alpha = 0.5f) else if (on) p.act else p.mute
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     ToolIco(item.tool, 21.dp, faint = !can)
                     item.runner?.let { RunnerIcon(it, color, 14.dp) }

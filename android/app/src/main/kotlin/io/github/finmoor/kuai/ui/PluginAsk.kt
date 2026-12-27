@@ -81,7 +81,7 @@ internal fun PluginAskSheet(core: Core, form: FormView) {
                     .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                     .padding(8.dp)
                     .clip(RoundedCornerShape(32.dp))
-                    .background(p.f1)
+                    .background(p.pop)
                     .padding(top = 22.dp, bottom = 20.dp),
             ) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {

@@ -196,7 +196,7 @@ private fun LoadLine(name: String, part: UInt?, high: Boolean, color: Color, siz
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(name, color = p.mute, fontSize = 15.sp, lineHeight = 22.sp, maxLines = 1, modifier = Modifier.width(wide))
-        UsedBar(part?.toInt(), if (high) p.wait else color, Modifier.weight(1f))
+        UsedBar(part?.toInt(), if (high) p.wdot else color, Modifier.weight(1f))
         Text(
             if (part == null) "—" else "$part%",
             color = if (high) p.wait else p.fg,
@@ -308,9 +308,9 @@ private fun HostLine(host: HostView, hub: HostView?, load: InfoView?, onInfo: ()
         onLong = onInfo,
         onClick = onClick,
         beside = when {
-            host.waiting > 0u -> ({ Dot(p.wait, stringResource(R.string.waiting_count, host.waiting.toInt()), modifier = Modifier.padding(start = 10.dp)) })
+            host.waiting > 0u -> ({ Dot(p.wdot, stringResource(R.string.waiting_count, host.waiting.toInt()), modifier = Modifier.padding(start = 10.dp)) })
             host.unread > 0u -> ({
-                Dot(p.new, pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt()), modifier = Modifier.padding(start = 10.dp))
+                Dot(p.ndot, pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt()), modifier = Modifier.padding(start = 10.dp))
             })
             else -> null
         },

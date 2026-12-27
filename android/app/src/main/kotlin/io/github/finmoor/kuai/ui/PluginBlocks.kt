@@ -202,7 +202,7 @@ private fun MutableList<Piece>.addBlocks(blocks: List<ViewBlock>, ui: ViewUi, li
             is ViewShape.Code -> one("code") {
                 Box {
                     CodeBox(shape.text)
-                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(well, CircleShape)) { CopyButton(shape.text) }
+                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(kuai.field, CircleShape)) { CopyButton(shape.text) }
                 }
             }
             is ViewShape.Diff -> shape.files.forEachIndexed { index, file -> addDiff("$key/$index", file) }
@@ -243,13 +243,10 @@ private fun MutableList<Piece>.addDiff(key: String, file: FileView) {
     parts.forEachIndexed { index, lines ->
         add(
             Piece("$key/$index", "diff", if (index == 0) 6.dp else 0.dp) {
-                val round = 17.dp
-                val (top, bottom) = (if (index == 0) round else 0.dp) to (if (index == parts.lastIndex) round else 0.dp)
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(top, top, bottom, bottom))
-                        .background(well)
+                        .slab(first = index == 0, last = index == parts.lastIndex, radius = 17.dp, color = kuai.code)
                         .padding(top = if (index == 0) 6.dp else 0.dp, bottom = if (index == parts.lastIndex) 6.dp else 0.dp),
                 ) { lines.forEach { DiffRow(it, digits, size = 12.sp) } }
             },
@@ -313,7 +310,7 @@ internal fun StatusDot(status: String, label: String) {
     val color = when (status) {
         "ok" -> p.fg
         "busy" -> return Sticks(18.dp, Modifier.semantics { contentDescription = label })
-        "warn" -> p.wait
+        "warn" -> p.wdot
         "error" -> p.bad
         else -> return
     }
@@ -394,7 +391,7 @@ private fun HostImage(ui: ViewUi, path: String, alt: String) {
                     .clickable { ui.desk.nav.push(FilePage.View(file)) },
             )
             why != null -> Text(stringResource(R.string.read_failed, why), color = p.mute, fontSize = 13.5.sp)
-            else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(17.dp)).background(well), contentAlignment = Alignment.Center) {
+            else -> Box(Modifier.fillMaxWidth().height(120.dp).background(p.hov, RoundedCornerShape(17.dp)), contentAlignment = Alignment.Center) {
                 Sticks(20.dp)
             }
         }

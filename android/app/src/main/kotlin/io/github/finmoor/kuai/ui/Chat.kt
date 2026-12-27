@@ -80,7 +80,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -950,7 +949,7 @@ private fun ContextSheet(info: ChatInfo?, onCompact: () -> Unit, onDismiss: () -
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            UsedBar(used, usedColor(used, p.fg.copy(alpha = 0.74f)), Modifier.weight(1f))
+            UsedBar(used, usedMark(used, p.pri), Modifier.weight(1f))
             Text("$used%", color = usedColor(used, p.fg), fontSize = 15.sp, lineHeight = 22.sp)
         }
         Text(
@@ -1160,7 +1159,7 @@ private fun Bubble(
                 Modifier
                     .clip(shape)
                     .then(if (onLong == null) Modifier else Modifier.combinedClickable(touch, indication = null, onLongClick = onLong) {})
-                    .then(if (waits) Modifier.border(1.dp, p.fg.copy(alpha = 0.17f), shape) else Modifier.background(p.f1))
+                    .then(if (waits) Modifier.border(1.dp, p.fg.copy(alpha = 0.17f), shape) else Modifier.background(p.bub))
                     .padding(horizontal = 17.dp, vertical = 11.dp),
             ) {
                 if (text.isNotEmpty()) {
@@ -1191,8 +1190,7 @@ private fun PlanHead(onMore: (() -> Unit)?) {
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp))
-            .background(well)
+            .slab(first = true, last = false, radius = 26.dp)
             .padding(start = 18.dp, end = if (onMore == null) 18.dp else 8.dp, top = if (onMore == null) 16.dp else 8.dp, bottom = if (onMore == null) 8.dp else 0.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1204,13 +1202,11 @@ private fun PlanHead(onMore: (() -> Unit)?) {
 /** 计划里的一块：接着头的底色，末一块收下圆角。 */
 @Composable
 private fun PlanBlock(entry: BlockEntry) {
-    val shape = if (entry.last) RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp) else RectangleShape
     SelectableBlock(
         entry.block,
         Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(well)
+            .slab(first = false, last = entry.last, radius = 26.dp)
             .padding(start = 18.dp, end = 18.dp, bottom = if (entry.last) 18.dp else 8.dp),
         size = 15.5.sp,
     )
@@ -1272,7 +1268,7 @@ private fun LineRow(line: LineView, expandable: Boolean, expanded: Boolean, onTa
         Box(Modifier.weight(1f, fill = false)) {
             Text(
                 line.target,
-                color = color,
+                color = if (onTarget != null && !line.waiting) p.act else color,
                 fontSize = if (line.mono) 13.sp else 14.5.sp,
                 lineHeight = 22.sp,
                 fontFamily = if (line.mono) FontFamily.Monospace else null,
@@ -1363,7 +1359,7 @@ private fun OutputBox(command: String, output: String) {
     val style = TextStyle(fontSize = 12.5.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
     if (command.isBlank() && output.isBlank()) return
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.code).padding(vertical = 12.dp),
+        Modifier.fillMaxWidth().sheetFace(RoundedCornerShape(16.dp)).padding(vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (command.isNotBlank()) SelectionContainer { Text(command.trimEnd(), color = p.fg, style = style, modifier = Modifier.padding(horizontal = 14.dp)) }
@@ -1399,7 +1395,7 @@ private fun FileDiff(file: FileView, header: Boolean, key: String, open: Mutable
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     name,
-                    color = p.fg,
+                    color = if (opens) p.act else p.fg,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
                     maxLines = 1,
@@ -1416,7 +1412,7 @@ private fun FileDiff(file: FileView, header: Boolean, key: String, open: Mutable
     if (!expanded || file.lines.isEmpty()) return
     val digits = remember(file.lines) { digitsOf(file.lines) }
     Column(Modifier.padding(bottom = if (header) 8.dp else 0.dp)) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.code).padding(vertical = 8.dp)) {
+        Column(Modifier.fillMaxWidth().sheetFace(RoundedCornerShape(16.dp)).padding(vertical = 8.dp)) {
             for (line in file.lines) DiffRow(line, digits, size = 12.sp)
         }
         if (file.more > 0u) {
@@ -1452,7 +1448,7 @@ private fun ChangesList(row: ChatRow.Changes, open: MutableMap<String, Boolean>)
         if (shown.size < files.size) {
             val rest = files.size - shown.size
             Box(Modifier.offset(x = (-10).dp)) {
-                TextLink(pluralStringResource(R.plurals.files_rest, rest, rest), p.mute) { open[row.key] = true }
+                TextLink(pluralStringResource(R.plurals.files_rest, rest, rest)) { open[row.key] = true }
             }
         }
     }
@@ -1612,7 +1608,8 @@ private fun AskDock(
             .padding(bottom = 10.dp)
             .fillMaxWidth()
             .heightIn(max = 460.dp)
-            .glass(RoundedCornerShape(30.dp))
+            // 人自己打开的面板：不是程序在等
+            .glass(RoundedCornerShape(30.dp), waits = !ask.own)
             .padding(top = 18.dp, bottom = 14.dp),
     ) {
         // 内容高了自己滚，按钮一直看得见
@@ -1626,7 +1623,6 @@ private fun AskDock(
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
                 body {
-                    // 人自己打开的面板：不是程序在等
                     AskHead(kind.title, waits = !ask.own)
                     if (kind.what.isNotEmpty()) if (kind.shell) Command(kind.what) else CodeBox(kind.what)
                     kind.files.forEachIndexed { index, file ->
@@ -1723,7 +1719,7 @@ private fun AskHead(title: String, note: String = "", waits: Boolean = true) {
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (waits) Box(Modifier.height(with(LocalDensity.current) { 25.sp.toDp() }), contentAlignment = Alignment.Center) { Dot(p.wait) }
+        if (waits) Box(Modifier.height(with(LocalDensity.current) { 25.sp.toDp() }), contentAlignment = Alignment.Center) { Dot(p.wdot) }
         Text(text, color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
     }
 }
@@ -1787,7 +1783,7 @@ private fun PickRow(choice: ChoiceView, enabled: Boolean, onClick: () -> Unit) {
             Text(choice.label, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp)
             if (choice.detail.isNotEmpty()) Text(choice.detail, color = p.mute, fontSize = 13.5.sp, lineHeight = 19.sp)
         }
-        if (choice.current) Ico(R.drawable.ic_check, p.fg, size = 20.dp)
+        if (choice.current) Ico(R.drawable.ic_check, p.act, size = 20.dp)
     }
 }
 
@@ -1797,7 +1793,7 @@ private fun LevelRow(levels: List<ChoiceView>, enabled: Boolean, onPick: (Choice
     val p = kuai
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
-            Modifier.fillMaxWidth().background(p.bg.copy(alpha = 0.55f), CircleShape).padding(4.dp),
+            Modifier.fillMaxWidth().background(p.hov, CircleShape).padding(4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             levels.forEach { level ->
@@ -1806,13 +1802,13 @@ private fun LevelRow(levels: List<ChoiceView>, enabled: Boolean, onPick: (Choice
                         .weight(1f)
                         .height(40.dp)
                         .clip(CircleShape)
-                        .background(if (level.current) p.f2 else Color.Transparent)
+                        .background(if (level.current) p.pri else Color.Transparent)
                         .clickable(enabled = enabled) { onPick(level) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         level.label,
-                        color = if (level.current) p.fg else p.mute,
+                        color = if (level.current) p.on else p.mute,
                         fontSize = 14.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

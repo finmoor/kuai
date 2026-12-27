@@ -251,9 +251,9 @@ private fun Progress(done: Long, total: Long) {
             .fillMaxWidth()
             .height(5.dp)
             .clip(CircleShape)
-            .background(p.fg.copy(alpha = 0.14f)),
+            .background(p.rail),
     ) {
-        Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(p.fg, CircleShape))
+        Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(p.pri, CircleShape))
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = EDGE)) {
         Text("${megabytes(done)} / ${megabytes(total)}", color = p.mute, fontSize = 14.sp, modifier = Modifier.weight(1f))

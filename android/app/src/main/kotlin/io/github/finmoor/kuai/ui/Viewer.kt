@@ -515,7 +515,7 @@ private fun OtherBody(nav: FileNav, file: FileRef, other: Content.Other, onRetry
         Modifier.fillMaxWidth().padding(horizontal = 36.dp, vertical = 64.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Ico(R.drawable.ic_file, p.mute, size = 30.dp)
+        EmptyMark(R.drawable.ic_file)
         Spacer(Modifier.height(16.dp))
         Text(other.why.ifEmpty { stringResource(R.string.file_unpreviewable) }, color = p.fg, fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
         Spacer(Modifier.height(4.dp))
@@ -782,7 +782,7 @@ private fun MdImage(nav: FileNav, file: FileRef, dir: String, block: MdBlock) {
             )
         }
         failed -> ImageLink(block)
-        else -> Box(Modifier.fillMaxWidth().height(120.dp).clip(RoundedCornerShape(10.dp)).background(well), contentAlignment = Alignment.Center) {
+        else -> Box(Modifier.fillMaxWidth().height(120.dp).background(p.hov, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
             Sticks(20.dp)
         }
     }
@@ -800,7 +800,7 @@ internal fun ImageLink(block: MdBlock) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Ico(R.drawable.ic_image, p.mute, size = 18.dp)
-        Text(alt, color = p.new, fontSize = 16.sp, textDecoration = TextDecoration.Underline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(alt, color = p.act, fontSize = 16.sp, textDecoration = TextDecoration.Underline, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

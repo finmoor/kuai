@@ -526,7 +526,7 @@ internal fun Strip(
             .padding(horizontal = side, vertical = 4.dp)
             .fillMaxWidth()
             .heightIn(min = 44.dp)
-            .background(well, RoundedCornerShape(16.dp))
+            .face(RoundedCornerShape(16.dp))
             .padding(start = 14.dp, end = if (action != null) 4.dp else 14.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

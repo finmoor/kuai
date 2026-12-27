@@ -1,6 +1,5 @@
 package io.github.finmoor.kuai.ui
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -195,7 +194,7 @@ private fun StepChip(text: String, on: Boolean, modifier: Modifier = Modifier, c
         modifier
             .selectable(on, remember { MutableInteractionSource() }, indication = null, role = Role.Tab, onClick = onClick)
             .heightIn(min = 34.dp)
-            .background(if (on) p.f2 else p.f1, CircleShape)
+            .then(if (on) Modifier.pickedFace(CircleShape) else Modifier.well(CircleShape))
             .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -203,7 +202,7 @@ private fun StepChip(text: String, on: Boolean, modifier: Modifier = Modifier, c
         sign()
         Text(
             text,
-            color = if (on) p.fg else p.mute,
+            color = if (on) p.act else p.mute,
             fontSize = if (code) 13.sp else 13.5.sp,
             lineHeight = 19.sp,
             fontFamily = if (code) FontFamily.Monospace else null,

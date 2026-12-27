@@ -282,7 +282,7 @@ private val CODE_EXTS = setOf(
 /** 一行文件、目录：右边是 `note`，忽略的（`dimmed`）淡一档。 */
 @Composable
 private fun FileLine(name: String, sub: String, dir: Boolean, note: String = "", dimmed: Boolean = false, onLong: (() -> Unit)? = null, onClick: () -> Unit) {
-    RowItem(name, sub = sub, size = 16.sp, icon = if (dir) R.drawable.ic_folder else fileIcon(name), off = dimmed, onLong = onLong, onClick = onClick) { Tail(note) }
+    RowItem(name, sub = sub, size = 16.sp, icon = if (dir) R.drawable.ic_folder else fileIcon(name), tint = kuai.icof, off = dimmed, onLong = onLong, onClick = onClick) { Tail(note) }
 }
 
 // ---------------- 文件和网址 ----------------
