@@ -23,12 +23,16 @@ const SPARE: f32 = 40.;
 pub(super) struct BarFit {
     /// 标题栏放东西的那一块
     pub(super) bar: Gauge,
+    /// 各页的标签，连同插件的、能关的
+    pub(super) pages: Gauge,
     /// 插件的这一组
     pub(super) group: Gauge,
     /// 能关的标签（设置、管理主机）
     pub(super) admin: Gauge,
     /// 右边的（更新小牌、设置）
     pub(super) tail: Gauge,
+    /// 右边里头更新小牌占的，连同它的空隙；没有是 0
+    pub(super) pill: Cell<f32>,
 }
 
 /// 量到的左边和宽。
@@ -195,6 +199,22 @@ impl Workspace {
             false => 0.,
         };
         bar + whole - left - admin - tail - SPARE
+    }
+
+    /// 更新小牌（带字的宽 `full`）放不放得下字：插件的页面都收进「…」还放不下的只留图标。
+    pub(super) fn pill_fits(&self, full: f32) -> bool {
+        let fit = &self.bar_fit;
+        let ((bar, whole), (left, pages), (_, tail)) =
+            (fit.bar.get(), fit.pages.get(), fit.tail.get());
+        if whole == 0. || left == 0. {
+            return true;
+        }
+        let spare = match self.plugin_tabs.1.is_empty() {
+            true => 0.,
+            false => (fit.group.get().1 - MORE).max(0.),
+        };
+        let used = left - bar + pages - spare + tail - fit.pill.get();
+        used + full + SPARE <= whole
     }
 
     fn render_plugin_tab(

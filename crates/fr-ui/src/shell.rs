@@ -394,6 +394,21 @@ fn launch_file(path: String, window: &mut Window, cx: &mut App) {
         .detach();
 }
 
+/// 请资源管理器重新读图标。它按路径记着各程序的图标，换了程序文件也不重读：更新后任务栏、开始菜单上还是旧标志。
+/// 任务栏按钮的图标是开窗口时定的，要在那以前调。只有「文件关联改了」这种通知管用（只说哪个文件变了的不管）；
+/// 等它处理完，一般几十毫秒，资源管理器没反应时不多等。
+#[cfg(windows)]
+pub fn refresh_icons() {
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_FLUSH, SHChangeNotify};
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // SAFETY: 这种通知不带内容，两个指针都是空的（SHCNF_IDLIST 是 0）
+        unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_FLUSH, None, None) };
+        let _ = done.send(());
+    });
+    let _ = wait.recv_timeout(std::time::Duration::from_secs(1));
+}
+
 /// 用默认程序打开文件（在 [`open_file`] 另起的线程上）。
 #[cfg(windows)]
 fn system_open(path: &str) -> Result<(), String> {

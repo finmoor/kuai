@@ -67,6 +67,8 @@ LanguageDetectionMethod=uilanguage
 ; Kuai 开着时先关掉它；装完由下面的 [Run] 打开，不用安装程序自己重开
 CloseApplications=force
 RestartApplications=no
+; 装完请资源管理器重新读图标（它按路径记着，换了程序文件也不重读）
+ChangesAssociations=yes
 OutputDir={#OutputDir}
 OutputBaseFilename=kuai-{#AppVersion}-windows-x64-setup
 Compression=lzma2/max

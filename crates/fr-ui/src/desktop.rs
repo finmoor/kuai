@@ -8,6 +8,8 @@
 use std::path::{Path, PathBuf};
 
 const ICON: &[u8] = include_bytes!("../../fr-app/assets/icon.png");
+/// 以前发布过的图标的 SHA-256（3.0.0 及以前用的）。换图标时把换下来的加上
+const OLD_ICONS: &[&str] = &["e72d949a8cc92fa3f7f02ec45cfe857633462fcc707c5efb17cd9779ecfefa36"];
 
 /// 启动时调一次（在后台线程上，不耽误开窗口）。
 pub fn integrate() {
@@ -34,40 +36,68 @@ fn write_files() -> std::io::Result<()> {
     let Some(data) = data_home() else {
         return Ok(());
     };
-    let entry = data.join("applications").join("kuai.desktop");
-    // .deb 装的：系统里有应用菜单项和图标了。以前用解压版时写的那份会盖住系统的，删掉
+    // .deb 装的：系统里有应用菜单项和图标了
     if crate::packaging::deb() {
-        let ours = std::fs::read_to_string(&entry)
-            .is_ok_and(|text| text.contains("\nStartupWMClass=kuai\n"));
-        if ours {
-            std::fs::remove_file(&entry)?;
-        }
-        return Ok(());
+        return remove_ours(&data);
     }
     // AppImage 写那个 .AppImage 文件
     let exe = crate::packaging::launcher()?;
     let Some(exe) = exe.to_str() else {
         return Ok(());
     };
-    let icon = data
-        .join("icons")
-        .join("hicolor")
-        .join("256x256")
-        .join("apps")
-        .join("kuai.png");
-    write_if_changed(&icon, ICON)?;
+    write_ours(&data, exe)
+}
+
+fn entry_file(data: &Path) -> PathBuf {
+    data.join("applications").join("kuai.desktop")
+}
+
+fn icon_file(data: &Path) -> PathBuf {
+    data.join("icons/hicolor/256x256/apps/kuai.png")
+}
+
+/// 以前用解压版、AppImage 时写在用户目录里的会盖住系统的：删掉。不是 Kuai 写的不动。
+fn remove_ours(data: &Path) -> std::io::Result<()> {
+    let entry = entry_file(data);
+    if std::fs::read_to_string(&entry).is_ok_and(|text| text.contains("\nStartupWMClass=kuai\n")) {
+        std::fs::remove_file(&entry)?;
+    }
+    let icon = icon_file(data);
+    if std::fs::read(&icon).is_ok_and(|bytes| our_icon(&bytes)) {
+        std::fs::remove_file(&icon)?;
+        icons_changed(data);
+    }
+    Ok(())
+}
+
+fn our_icon(bytes: &[u8]) -> bool {
+    use sha2::{Digest as _, Sha256};
+    bytes == ICON || OLD_ICONS.contains(&format!("{:x}", Sha256::digest(bytes)).as_str())
+}
+
+/// 桌面看图标目录（`hicolor`）的修改时间知道要不要重读，里面的子目录改了不算：碰一下它。
+fn icons_changed(data: &Path) {
+    if let Ok(dir) = std::fs::File::open(data.join("icons/hicolor")) {
+        let _ = dir.set_modified(std::time::SystemTime::now());
+    }
+}
+
+fn write_ours(data: &Path, exe: &str) -> std::io::Result<()> {
+    if write_if_changed(&icon_file(data), ICON)? {
+        icons_changed(data);
+    }
     // 程序路径里有写不进桌面入口的字符（见 `autostart::exec_quote`）：不写，应用菜单里就没有这一项
     let Some(text) = desktop_entry(exe) else {
         return Ok(());
     };
-    write_if_changed(&entry, text.as_bytes())?;
+    write_if_changed(&entry_file(data), text.as_bytes())?;
     Ok(())
 }
 
-/// 内容不一样才写：先写到旁边再改名，桌面不会读到写了一半的。
-fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// 内容不一样才写：先写到旁边再改名，桌面不会读到写了一半的。返回写了没有。
+fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     if std::fs::read(path).is_ok_and(|old| old == bytes) {
-        return Ok(());
+        return Ok(false);
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -76,7 +106,8 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::write(&partial, bytes)?;
     std::fs::rename(&partial, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&partial);
-    })
+    })?;
+    Ok(true)
 }
 
 /// 应用菜单里那一项。程序路径的写法和开机自启的一样（`autostart::exec_quote`），写不进去是 None。
@@ -107,6 +138,21 @@ mod tests {
         assert!(text.contains("\nExec=\"/opt/Kuai 1/kuai\"\n"), "{text}");
         assert!(text.contains("\nStartupWMClass=kuai\n"));
         assert!(text.contains("\nIcon=kuai\n"));
+    }
+
+    #[test]
+    fn 换成_deb_后_删掉以前写的_别人的不动() {
+        let data = std::env::temp_dir().join(format!("kuai-desktop-deb-{}", std::process::id()));
+        write_ours(&data, "/home/me/Kuai/kuai").unwrap();
+        assert!(entry_file(&data).is_file() && icon_file(&data).is_file());
+        remove_ours(&data).unwrap();
+        assert!(!entry_file(&data).exists() && !icon_file(&data).exists());
+
+        std::fs::write(icon_file(&data), b"mine").unwrap();
+        std::fs::write(entry_file(&data), "[Desktop Entry]\nName=Kuai\n").unwrap();
+        remove_ours(&data).unwrap();
+        assert!(entry_file(&data).is_file() && icon_file(&data).is_file());
+        std::fs::remove_dir_all(&data).unwrap();
     }
 
     #[test]

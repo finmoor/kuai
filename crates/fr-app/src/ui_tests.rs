@@ -48,6 +48,7 @@ mod starts;
 mod subs;
 mod sync;
 mod tasks;
+mod title_pill;
 mod unwritable;
 mod woken;
 mod writer;

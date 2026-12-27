@@ -13,6 +13,10 @@ use gpui_kit::component::menu::PopupMenu;
 use super::plugin_tabs::gauge;
 use super::*;
 use crate::host_load::{HostLoad, said};
+use crate::update_view::PILL_BARE;
+
+/// 标题栏右边几样之间的空隙
+const TAIL_GAP: f32 = 4.;
 
 /// 标题栏上三个并排的页面。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -520,15 +524,25 @@ impl Workspace {
             ui::tip(text, window, cx)
         });
         let plugins = self.render_plugin_tabs(narrow, window, cx);
-        let (bar_gauge, tail_gauge, admin_gauge) = {
+        let (bar_gauge, tail_gauge, admin_gauge, pages_gauge) = {
             let this = cx.entity().downgrade();
             let fit = &self.bar_fit;
             (
                 gauge(&fit.bar, this.clone()),
                 gauge(&fit.tail, this.clone()),
-                gauge(&fit.admin, this),
+                gauge(&fit.admin, this.clone()),
+                gauge(&fit.pages, this),
             )
         };
+        // 有新版本、正在下、下好了：点开看说明、升级。放不下字的只留图标
+        let pill = crate::update_view::pill_width(&self.updater, window, cx).map(|full| {
+            let bare = !self.pill_fits(full + TAIL_GAP);
+            let wide = if bare { PILL_BARE } else { full };
+            (bare, wide + TAIL_GAP)
+        });
+        self.bar_fit.pill.set(pill.map_or(0., |(_, wide)| wide));
+        let pill =
+            pill.and_then(|(bare, _)| crate::update_view::title_pill(&self.updater, bare, cx));
         let admin = (self.render_admin_tab(cx)).map(|tab| tab.relative().child(admin_gauge));
         let find = tool("open-quick", IconName::Search, false, cx)
             .tooltip(|window, cx| {
@@ -584,11 +598,13 @@ impl Workspace {
                     .when(!welcome, |bar| {
                         bar.child(left).child(
                             h_flex()
+                                .relative()
                                 // 空隙也接住鼠标，不当拖窗口的地方。不能用「挡鼠标但放过滚轮」的那种：系统问
                                 // 这一点是不是标题栏时，gpui 把被它挡住的拖动区也算上，真实鼠标点了就成了拖窗口
                                 .occlude()
                                 .flex_none()
                                 .gap(px(2.))
+                                .child(pages_gauge)
                                 .child(sessions)
                                 .child(git)
                                 .child(files)
@@ -604,11 +620,10 @@ impl Workspace {
                             .relative()
                             .occlude()
                             .flex_none()
-                            .gap(px(4.))
+                            .gap(px(TAIL_GAP))
                             .child(tail_gauge)
                             .when(!welcome, |tail| tail.child(self.load.clone()))
-                            // 有新版本、正在下、下好了：点开看说明、升级
-                            .children(crate::update_view::title_pill(&self.updater, window, cx))
+                            .children(pill)
                             .when(!welcome, |tail| tail.child(find))
                             .child(settings.mr(px(4.))),
                     ),

@@ -19,11 +19,26 @@ use gpui_kit::*;
 
 use crate::update::{self, Problem, Release, Stage, Updater};
 
-/// 窗口窄于这么多时小牌只留图标
-const PILL_BARE_BELOW: f32 = 1040.;
+/// 小牌只留图标时多宽
+pub const PILL_BARE: f32 = 28.;
+/// 小牌里字的大小
+const PILL_TEXT: f32 = 12.5;
 
-/// 标题栏上的小牌：有新版本（没跳过）、正在下、下好了、出了错时才有。
-pub fn title_pill(updater: &Entity<Updater>, window: &Window, cx: &App) -> Option<AnyElement> {
+/// 小牌带字时多宽；没有小牌的是 None。比画出来的略宽，不会比它窄。
+pub fn pill_width(updater: &Entity<Updater>, window: &Window, cx: &App) -> Option<f32> {
+    let (_, text, ..) = pill_face(updater, cx)?;
+    let run = TextRun {
+        len: text.len(),
+        ..window.text_style().to_run(text.len())
+    };
+    let size = ui::text_px(PILL_TEXT).to_pixels(window.rem_size());
+    let line = (window.text_system()).shape_line(text.into(), size, &[run], None);
+    // 图标 16、空隙 6、两边 8 和 10
+    Some(f32::from(line.width).ceil() + 16. + 6. + 18. + 2.)
+}
+
+/// 小牌的图标、字、底色、字的颜色。
+fn pill_face(updater: &Entity<Updater>, cx: &App) -> Option<(AnyElement, String, Hsla, Hsla)> {
     let this = updater.read(cx);
     if !this.needs_attention(cx) {
         return None;
@@ -32,7 +47,7 @@ pub fn title_pill(updater: &Entity<Updater>, window: &Window, cx: &App) -> Optio
     let (fg, plain, danger) = (theme.foreground, theme.list_hover, theme.danger);
     let (ready, ready_fg) = (theme.button_primary, theme.button_primary_foreground);
     let icon = |name: IconName| ui::icon(name).into_any_element();
-    let (mark, text, bg, color) = match &this.stage {
+    Some(match &this.stage {
         Stage::Available(release) => (
             icon(IconName::CircleArrowUp),
             tf!("新版本 {version}", version = release.version),
@@ -68,8 +83,12 @@ pub fn title_pill(updater: &Entity<Updater>, window: &Window, cx: &App) -> Optio
             danger,
         ),
         Stage::Idle => return None,
-    };
-    let bare = window.viewport_size().width < px(PILL_BARE_BELOW);
+    })
+}
+
+/// 标题栏上的小牌：有新版本（没跳过）、正在下、下好了、出了错时才有。`bare`：放不下，只留图标。
+pub fn title_pill(updater: &Entity<Updater>, bare: bool, cx: &App) -> Option<AnyElement> {
+    let (mark, text, bg, color) = pill_face(updater, cx)?;
     let button = Button::new("update-pill")
         .ghost()
         .small()
@@ -78,13 +97,13 @@ pub fn title_pill(updater: &Entity<Updater>, window: &Window, cx: &App) -> Optio
         .bg(bg)
         .accessibility_label(text.clone())
         .map(|button| match bare {
-            true => button.w(px(28.)).px(px(0.)).tooltip(text.clone()),
+            true => (button.w(px(PILL_BARE)).px(px(0.))).tooltip(text.clone()),
             false => button.pl(px(8.)).pr(px(10.)),
         })
         .child(
             h_flex()
                 .gap(px(6.))
-                .text_size(ui::text_px(12.5))
+                .text_size(ui::text_px(PILL_TEXT))
                 .text_color(color)
                 .child(mark)
                 .when(!bare, |pill| pill.child(text)),

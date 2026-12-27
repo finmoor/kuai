@@ -298,6 +298,8 @@ impl Updater {
             other => other,
         };
         if updated_from.is_some() {
+            #[cfg(windows)]
+            fr_ui::shell::refresh_icons();
             clean_old_downloads();
             remove_obsolete_files();
         }
