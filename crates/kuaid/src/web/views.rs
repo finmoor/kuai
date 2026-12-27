@@ -298,7 +298,7 @@ pub fn serve(
         Err(err) => return refuse(&mut out, 502, &format!("{err:#}")),
     };
     let ctl = pipes.ctl.clone();
-    let Ok(closer) = out.try_clone() else {
+    let Ok(closer) = fr_core::socket::twin(&out) else {
         return ctl.kill();
     };
     let hangup: Hangup = {

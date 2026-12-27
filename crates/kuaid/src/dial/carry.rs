@@ -109,7 +109,8 @@ impl Port {
     /// 一条连接，到两头都关了为止。
     fn carry(&self, stream: TcpStream, link: &Arc<Link>, to: (&str, u16)) -> Result<()> {
         stream.set_nodelay(true)?;
-        let (reader, writer) = (stream.try_clone()?, stream.try_clone()?);
+        use fr_core::socket::twin;
+        let (reader, writer) = (twin(&stream)?, twin(&stream)?);
         let Pipes {
             stdin,
             stdout,

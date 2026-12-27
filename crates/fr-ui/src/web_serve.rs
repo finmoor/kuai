@@ -521,7 +521,7 @@ struct Request {
 
 /// 读请求头：最长 [`HEAD_MAX`]，要在 [`HEAD_TIME`] 里读完，不然 None（连接直接关掉）。
 fn read_head(stream: &TcpStream) -> Option<(Request, BufReader<std::io::Take<TcpStream>>)> {
-    let reading = stream.try_clone().ok()?;
+    let reading = fr_core::socket::twin(stream).ok()?;
     // 先限住总长再按行读：一行很长、一直没有换行也只读这么多
     let mut reader = BufReader::new(reading.take(HEAD_MAX as u64));
     let deadline = Instant::now() + HEAD_TIME;

@@ -82,6 +82,7 @@ pub mod session_state;
 pub mod shell;
 pub mod show;
 pub mod skill;
+pub mod socket;
 pub mod ssh;
 pub mod ssh_export;
 pub mod ssh_import;

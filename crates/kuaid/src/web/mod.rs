@@ -610,7 +610,12 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener, stop: &AtomicBool) 
         let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("kuaid-web-conn".into())
-            .spawn(move || serve_conn(&shared, stream));
+            .spawn(move || {
+                let closer = fr_core::socket::twin(&stream);
+                serve_conn(&shared, stream);
+                // 别处还拿着一份的（没送完的订阅）也断开：不断的话对方以为还连着
+                let _ = closer.map(|closer| closer.shutdown(Shutdown::Both));
+            });
         if let Err(err) = spawned {
             crate::daemon::log(&format!("无法创建线程：{err}"));
         }
@@ -629,7 +634,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(HTTP_IDLE));
     let _ = stream.set_write_timeout(Some(HTTP_IDLE));
-    let Ok(read_half) = stream.try_clone() else {
+    let Ok(read_half) = fr_core::socket::twin(&stream) else {
         return;
     };
     let mut input = BufReader::new(read_half);
@@ -670,7 +675,7 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
                 // 之后不限时：没人说话的会话可以一直连着；写不动由出站队列管（积太多就断开）
                 unlimited(input.get_ref());
                 unlimited(&out);
-                let Ok(closer) = out.try_clone() else {
+                let Ok(closer) = fr_core::socket::twin(&out) else {
                     return;
                 };
                 let hangup: Hangup = Arc::new(move || drop(closer.shutdown(Shutdown::Both)));
