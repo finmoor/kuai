@@ -102,6 +102,8 @@ const PAGES: usize = 2000;
 const AFTER_ANSWER: Duration = Duration::from_secs(8);
 /// 程序连着这么多次没找到才算退出了（进程表偶尔读不全）
 const MISSES: u32 = 2;
+/// 程序启动后多久以内读不到命令行，算是还没读到（见 [`loading`]）
+const LOADING: Duration = Duration::from_secs(10);
 /// 换成新程序前连着的对话，最多等这么久认回来
 const RECALL: Duration = Duration::from_secs(20);
 /// 往回翻时「第几条」从这里往下数：记录一共多少条要读到头才知道
@@ -2206,12 +2208,22 @@ fn detect(inner: &Inner, session: &Session, procs: &Procs) -> Option<Found> {
         return None;
     }
     let pid = crate::term::find_program(procs, shell, program)?;
+    let argv = crate::term::process_args(pid);
+    if argv.is_empty() && loading(crate::term::process_started(pid), fr_core::store::now_ms()) {
+        return None;
+    }
     Some(Found {
         program,
         pid,
-        argv: crate::term::process_args(pid),
+        argv,
         wrapped: None,
     })
+}
+
+/// 读不到命令行的程序是不是才启动（`started`，毫秒）：Linux 上刚换成它的那一下，名字已经是它的，命令行还是空的，
+/// 过一会儿再看。一直读不到的（没有权限）照样认。
+fn loading(started: Option<u64>, now: u64) -> bool {
+    started.is_some_and(|started| now.saturating_sub(started) < LOADING.as_millis() as u64)
 }
 
 /// 终端里在跑的程序（[`detect`]）。

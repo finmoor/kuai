@@ -4030,6 +4030,15 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
 }
 
 #[test]
+fn 刚启动的读不到命令行_过一会儿再认_一直读不到的照样认() {
+    let now = 1_000_000;
+    assert!(loading(Some(now - 200), now));
+    assert!(loading(Some(now + 300), now), "两处的钟差一点");
+    assert!(!loading(Some(now - 60_000), now));
+    assert!(!loading(None, now));
+}
+
+#[test]
 fn 第一句话写在命令里_程序画出界面以前不算起来了() {
     let stage = Stage::new("inside");
     // 会话号启动时就定了，程序还没画界面就认得出是哪个对话
