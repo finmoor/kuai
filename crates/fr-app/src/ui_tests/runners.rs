@@ -7,7 +7,7 @@ use gpui_kit::{App, ElementId, TestAppContext, Window};
 use serde_json::Value;
 
 use super::*;
-use crate::testkit::{click_top, until};
+use crate::testkit::{click_top, uncovered, until};
 
 const BOX: (&str, &str) = (
     r#"
@@ -201,6 +201,7 @@ async fn 新会话开在运行环境里_没填的先说_各处标出来_插件�
         !shown(window, mend) && ready(window, "asleep-continue") && closed(window, cx)
     })
     .await;
+    until(cx, handle, "「继续」没被盖住", uncovered("asleep-continue")).await;
     in_window(cx, handle, |window, cx| window.click("asleep-continue", cx));
     wait(cx, "接回来了", |cx| !asleep(&id, cx)).await;
     until(cx, handle, "横幅收了", |window, _| {

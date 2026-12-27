@@ -490,6 +490,18 @@ pub fn settled(id: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
     }
 }
 
+/// 同 [`settled`]，也没有提示盖在上面：靠底边的按钮刚出来时，右下角的提示要过一两帧才让到它上面，这时点的是提示。
+pub fn uncovered(id: &'static str) -> impl FnMut(&mut Window, &mut App) -> bool {
+    let mut still = settled(id);
+    move |window, cx| {
+        still(window, cx)
+            && window.try_find(id).is_some_and(|button| {
+                let notes = window.find_all("notification");
+                (notes.iter()).all(|note| !note.bounds().intersects(&button.bounds()))
+            })
+    }
+}
+
 /// 对话框收完了：收起有动画，这时开下一个，两个「确定」同时在就分不清点哪个。给 `cx.wait_for` 用。
 pub fn closed(window: &mut Window, _: &mut App) -> bool {
     window.find_all("ok").is_empty()

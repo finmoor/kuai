@@ -89,16 +89,9 @@ impl TerminalView {
     /// 「继续」「重试」：请 kuaid 接回原来的会话。没有 `term.wake` 的旧版 kuaid 照它的规矩输入：
     /// 空的粘贴开始恢复，没接上的按回车重试。
     fn wake(&mut self, retry: bool, cx: &mut Context<Self>) {
-        // 横幅照列表画，画面还没接上就有了：编号、连接也照列表的，不然点了没反应
-        let Some(id) = self.board_id() else {
+        let (Some(conn), Some(term)) = (self.conn(), self.term_id()) else {
             return;
         };
-        let listed = cx.try_global::<crate::term_board::BoardHandle>();
-        let listed = listed.and_then(|board| board.0.read(cx).conn(&id.machine));
-        let Some(conn) = self.conn().or(listed) else {
-            return;
-        };
-        let term = id.term;
         // 敲了字时提示的「点击继续」不用再留着
         self.flash = None;
         if !conn.can(CAP_TERM_WAKE) {

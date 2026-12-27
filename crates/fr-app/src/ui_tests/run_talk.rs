@@ -6,7 +6,7 @@ use serde_json::Value;
 use fr_ui::settings::SessionShow;
 
 use super::*;
-use crate::testkit::until;
+use crate::testkit::{uncovered, until};
 
 const WORD: &str = "kuai-run-talk";
 
@@ -298,6 +298,7 @@ async fn 接着聊的对话休眠了_运行页盖着它的对话_继续以后换
         window,
         "task-run-end"
     )));
+    until(cx, handle, "「继续」没被盖住", uncovered("asleep-continue")).await;
     in_window(cx, handle, |window, cx| window.click("asleep-continue", cx));
     until(
         cx,
