@@ -355,6 +355,21 @@ impl ChatView {
             },
             _ => Want::Open,
         };
+        self.link_want(url, want, window, cx);
+    }
+
+    /// 发来的文件的卡片上右键：同一个菜单。
+    pub(super) fn link_right(
+        &mut self,
+        url: &str,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.link_want(url, Want::Menu(position), window, cx);
+    }
+
+    fn link_want(&mut self, url: &str, want: Want, window: &mut Window, cx: &mut Context<Self>) {
         let Some((shown, target)) = clicked(url) else {
             // 别的协议（`mailto:`）：交给系统
             if matches!(want, Want::Open) {

@@ -2256,6 +2256,14 @@ impl Printer {
                 outln!("{}", tf!("已修改 {files}", files = names.join(tr("、"))));
             }
             Body::Tool { name, target, .. } => outln!("· {name} {target}"),
+            Body::Sent { text, files } => {
+                if !text.is_empty() {
+                    outln!("{text}");
+                }
+                for file in files {
+                    outln!("· {}", file.path);
+                }
+            }
             Body::Error { .. } => {
                 outln!("{}", tf!("出错：{text}", text = item.body.said().trim()));
             }

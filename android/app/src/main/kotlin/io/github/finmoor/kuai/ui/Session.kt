@@ -104,7 +104,7 @@ fun SessionScreen(
     val desk = LocalDesk.current
     val find = remember(host.id, id, found) { ChatFind(found) }
     val nav = rememberFileNav(core, host, id)
-    // 主机的 kuaid 列得出会话中的文件时才有顶栏「文件」；列表刷新时再看一次（连上以后）
+    // 主机的 kuaid 列得出会话中的文件时「⋯」里才有「文件和网址」；列表刷新时再看一次（连上以后）
     val canFiles = remember(groups) { core.canViewFiles(host.id) }
     LinkHost(nav) {
         Box(Modifier.fillMaxSize().background(kuai.bg)) {
@@ -128,7 +128,6 @@ fun SessionScreen(
                     mark = row?.runner?.let { { RunnerIcon(it, kuai.mute, 16.dp) } },
                 ) {
                     if (show.switches) TalkSwitch(wants) { show.pick(!wants) }
-                    if (canFiles) BarButton(R.drawable.ic_files, stringResource(R.string.files_and_links)) { files = true }
                     BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
                 }
             }
@@ -173,6 +172,14 @@ fun SessionScreen(
             onChanges = { dir ->
                 menu = false
                 onChanges(dir, at?.group?.name ?: dir.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\'))
+            },
+            onFiles = if (canFiles) {
+                {
+                    menu = false
+                    files = true
+                }
+            } else {
+                null
             },
             onBrowse = {
                 menu = false

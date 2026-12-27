@@ -1105,7 +1105,12 @@ impl Reader {
                         self.ended = true;
                         continue;
                     }
-                    let body = tools::tool_body(name, &block["input"]);
+                    let mut body = tools::tool_body(name, &block["input"]);
+                    if let Body::Sent { files, .. } = &mut body {
+                        let cwd = value["cwd"].as_str().unwrap_or_default();
+                        let attach = block["input"]["display"] == "attach";
+                        tools::settle_sent(files, &call, cwd, attach);
+                    }
                     let agent = matches!(
                         body,
                         Body::Tool {
@@ -1445,9 +1450,16 @@ fn shot_types(result: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// 取记录里的一张图：`id` 是「行号:第几张」。记录里存的是 base64，照原样给。
+/// 取对话里的一张图：`id` 是「行号:第几张」，记录里存的是 base64，照原样给；「调用编号/第几个文件」的是发来的
+/// 文件（[`tools::sent_image`]）。
 pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::ImageData> {
     use std::io::BufRead as _;
+    if let Some((call, _)) = id.rsplit_once('/') {
+        let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+        return (file.lines().map_while(Result::ok))
+            .filter(|row| row.contains(call) && row.contains(tools::SEND))
+            .find_map(|row| tools::sent_image(&serde_json::from_str(&row).ok()?, id));
+    }
     let (line, nth) = id.rsplit_once(':')?;
     let nth: usize = nth.parse().ok()?;
     let safe = !line.is_empty() && line.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');

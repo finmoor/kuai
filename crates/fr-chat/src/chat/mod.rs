@@ -333,7 +333,7 @@ enum ListRow {
     User(usize),
     /// 过程里的一行（[`Layout::steps`] 里的位置）
     Step(usize, Role),
-    /// 计划、最后的回答（条目的位置）
+    /// 计划、发来的文件、最后的回答（条目的位置）
     Answer(usize),
     /// 结束了的一轮折起来的过程（[`Layout::turns`] 里的位置）
     Fold(usize),
@@ -1079,7 +1079,7 @@ impl ChatView {
             } else {
                 // 结束了：过程折成一行，计划和回答照常显示
                 let has_steps = !turn.steps.is_empty();
-                let has_body = !turn.plans.is_empty() || !turn.answer.is_empty();
+                let has_body = !turn.kept.is_empty() || !turn.answer.is_empty();
                 let fold = has_steps
                     || (has_body && matches!(turn.end, model::End::Done(_)))
                     || matches!(turn.end, model::End::Stopped(_) | model::End::Failed(_));
@@ -1102,7 +1102,7 @@ impl ChatView {
                 let steps: Vec<usize> = (base..base + turn.steps.len()).collect();
                 out.push_shots(items, &key, &steps);
                 out.rows.extend(
-                    turn.plans
+                    turn.kept
                         .iter()
                         .chain(&turn.answer)
                         .map(|&at| ListRow::Answer(at)),

@@ -562,6 +562,7 @@ bins = ["pi"]
 | `tool` | 用别的工具 | `class`、工具名 `name`、对什么做 `target`、`output`；次要的参数 `detail`、参数原文 `input`、结果里的图 `images`、子任务做的事 `sub` |
 | `todo` | 待办清单 | `todos`：`text` 和 `state`（`pending`、`active`、`done`） |
 | `plan` | 提出的计划，Markdown | `text` |
+| `sent` | 发给用户的文件 | `files`：绝对路径 `path`、字节数 `size`，直接显示的图片写 `image`（同 `images` 的一项）；说明 `text` |
 | `notice` | 提示：换了模型、压缩了对话 | `text`；要人留意的 `warn`；自己写的提示另给一份英文 `text_en` |
 | `error` | 出错 | `text` 是程序的原话；归得了类的写 `fail`；自己写的另给一份英文 `text_en` |
 | `turn` | 一轮结束 | `ms` 用了多久（毫秒，不知道写 0），`stop` 怎么停的 |

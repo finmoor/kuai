@@ -1,13 +1,18 @@
 //! Claude Code 的工具调用和结果 → 对话里的一条。读记录（[`crate::records`]）用；kuaid 现有的对话会话
 //! （直接驱动，`kuaid/src/agent/claude.rs`）在删掉之前也用这一份。
 
-use fr_core::agent::{Body, EditOp, FileEdit, Hunk, Todo, TodoState, ToolClass};
+use std::path::Path;
+
+use fr_core::agent::{Body, EditOp, FileEdit, Hunk, SentFile, Todo, TodoState, ToolClass};
 use serde_json::Value;
 
 /// 命令的输出、工具的结果最多留这么多字节（留后面的）
 pub const OUTPUT_MAX: usize = 64 * 1024;
 /// 列目录、搜索的结果最多留这么多字节（留前面的）
 pub const LISTING_MAX: usize = 8 * 1024;
+
+/// 把文件发给人的工具
+pub const SEND: &str = "SendUserFile";
 
 /// 一组字符串。
 pub fn strings(value: &Value) -> Vec<String> {
@@ -136,6 +141,16 @@ pub fn tool_body(name: &str, input: &Value) -> Body {
                 .collect(),
         },
         "ExitPlanMode" => Body::Plan { text: arg("plan") },
+        SEND => Body::Sent {
+            text: arg("caption"),
+            files: (strings(&input["files"]).into_iter())
+                .map(|path| SentFile {
+                    path,
+                    ..SentFile::default()
+                })
+                .collect(),
+        },
+        "ReportFindings" => findings(input),
         _ => {
             let class = match name.starts_with("mcp__") {
                 true => ToolClass::Mcp,
@@ -165,6 +180,78 @@ pub fn tool_body(name: &str, input: &Value) -> Body {
                 sub: None,
             }
         }
+    }
+}
+
+/// 直接摆出来的图最大多少字节，再大的列成卡片
+const PICTURE_MAX: u64 = 20 << 20;
+
+/// 发来的文件 `files`：相对的路径照 `cwd` 补全，写上多大；是图的（`call` 那次调用的第几个文件）摆出来，说了
+/// 当附件的（`attach`）不摆。
+pub fn settle_sent(files: &mut [SentFile], call: &str, cwd: &str, attach: bool) {
+    for (nth, file) in files.iter_mut().enumerate() {
+        let path = Path::new(cwd).join(&file.path);
+        file.path = path.to_string_lossy().into_owned();
+        let meta = std::fs::metadata(&path).ok().filter(|meta| meta.is_file());
+        file.size = meta.map_or(0, |meta| meta.len());
+        let shown = !attach && (1..=PICTURE_MAX).contains(&file.size);
+        file.image = (picture(&path).filter(|_| shown)).map(|mime| fr_core::agent::Image {
+            id: format!("{call}/{nth}"),
+            mime: mime.to_string(),
+            name: (path.file_name()).map_or(String::new(), |name| name.to_string_lossy().into()),
+        });
+    }
+}
+
+/// 图片的类型；不是图片、各端画不了的是 None。
+fn picture(path: &Path) -> Option<&'static str> {
+    let kind = path.extension()?.to_string_lossy().to_lowercase();
+    Some(match kind.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        _ => return None,
+    })
+}
+
+/// 发来的一张图：`row` 是写着那次调用的那一行，`id` 是 [`settle_sent`] 编的。
+pub fn sent_image(row: &Value, id: &str) -> Option<fr_plugin::proto::ImageData> {
+    let (call, nth) = id.rsplit_once('/')?;
+    let block = (row["message"]["content"].as_array()?.iter())
+        .find(|block| block["id"] == call && block["name"] == SEND)?;
+    let path = strings(&block["input"]["files"])
+        .into_iter()
+        .nth(nth.parse().ok()?)?;
+    let path = Path::new(row["cwd"].as_str().unwrap_or_default()).join(path);
+    let mime = picture(&path)?;
+    let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= PICTURE_MAX);
+    Some(fr_plugin::proto::ImageData {
+        mime: mime.to_string(),
+        data: fr_core::b64::encode(&std::fs::read(&path).ok().filter(|_| small)?),
+    })
+}
+
+/// 代码审查的结论：程序只交给界面，不再另说一遍。写成一段回复。
+fn findings(input: &Value) -> Body {
+    let mut text = String::new();
+    for (nth, one) in (input["findings"].as_array().into_iter().flatten()).enumerate() {
+        let of = |key: &str| one[key].as_str().unwrap_or_default().trim().to_string();
+        let place = match one["line"].as_u64() {
+            Some(line) => format!("{}:{line}", of("file")),
+            None => of("file"),
+        };
+        let more = of("failure_scenario").replace('\n', "\n   ");
+        text.push_str(&format!(
+            "{}. **{}**  \n   `{place}`  \n   {more}\n",
+            nth + 1,
+            of("summary").replace('\n', " "),
+        ));
+    }
+    match text.is_empty() {
+        true => Body::note(|| fr_core::i18n::tr("未发现问题").to_string(), false),
+        false => Body::Assistant { text },
     }
 }
 
@@ -259,6 +346,21 @@ pub fn apply_result(body: &mut Body, text: &str, detail: &Value, error: bool) {
                 Some("update") => file.op = EditOp::Update,
                 _ => {}
             }
+        }
+        // 没发成（文件不在）：照别的工具写出错的话
+        Body::Sent { files, .. } if error => {
+            *body = Body::Tool {
+                class: ToolClass::Other,
+                name: SEND.to_string(),
+                target: files
+                    .first()
+                    .map_or(String::new(), |file| file.path.clone()),
+                detail: String::new(),
+                input: String::new(),
+                output: tail(text, OUTPUT_MAX),
+                images: Vec::new(),
+                sub: None,
+            };
         }
         Body::Tool { class, output, .. } => {
             *output = match (class, error) {

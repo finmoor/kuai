@@ -35,24 +35,6 @@ const OPEN_MAX_SHARE: f32 = 0.3;
 /// 没打开文件时列出改动的文件，最多这么多个
 const EMPTY_MAX: usize = 12;
 
-/// 文件名前面的图标：分类在核心（[`fr_core::textfile::file_icon`]），网页同一套。
-fn file_icon(path: &str) -> IconName {
-    match fr_core::textfile::file_icon(path) {
-        "image" => IconName::FileImage,
-        "text" => IconName::FileText,
-        "sheet" => IconName::FileSpreadsheet,
-        "slides" => IconName::Presentation,
-        "video" => IconName::FilePlay,
-        "audio" => IconName::FileHeadphone,
-        "archive" => IconName::FileArchive,
-        "font" => IconName::FileType,
-        "binary" => IconName::Binary,
-        "braces" => IconName::Braces,
-        "script" => IconName::FileTerminal,
-        _ => IconName::FileCode,
-    }
-}
-
 /// 顶栏只有图标的按钮（同 [`ui::head_button`]），停用时变淡、不响应。
 fn icon_button(id: &'static str, icon: IconName, enabled: bool, cx: &App) -> Stateful<Div> {
     let theme = cx.theme();
@@ -477,7 +459,7 @@ impl RepoView {
                     .when(on, |row| row.bg(active).font_weight(FontWeight::MEDIUM))
                     .when(!on, |row| row.hover(|s| s.bg(hover)))
                     .child(
-                        Icon::new(file_icon(&tab.path))
+                        Icon::new(ui::file_icon(&tab.path))
                             .size(px(15.))
                             .flex_none()
                             .text_color(if on { act } else { icon }),
@@ -678,7 +660,7 @@ impl RepoView {
                     (true, false) if row.repo => Some(IconName::FolderGit2),
                     (true, false) => None,
                     (false, true) => Some(IconName::FileSymlink),
-                    (false, false) => Some(file_icon(&row.path)),
+                    (false, false) => Some(ui::file_icon(&row.path)),
                 };
                 let tip = row.path.clone();
                 let inner = h_flex()
@@ -1794,7 +1776,9 @@ impl RepoView {
                                     .items_center()
                                     .justify_center()
                                     .child(
-                                        Icon::new(file_icon(&tab.path)).size_5().text_color(act),
+                                        Icon::new(ui::file_icon(&tab.path))
+                                            .size_5()
+                                            .text_color(act),
                                     ),
                             )
                             .child(

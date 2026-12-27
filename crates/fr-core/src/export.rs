@@ -343,6 +343,11 @@ pub fn markdown(items: &[Item], meta: &Meta) -> String {
                 push(&mut out, false, &lines.join("\n"), false);
             }
             Body::Plan { text } => push(&mut out, false, text, false),
+            Body::Sent { text, files } => {
+                let list = files.iter().map(|file| format!("- {}", code(&file.path)));
+                let list = list.collect::<Vec<_>>().join("\n");
+                push(&mut out, false, format!("{text}\n\n{list}").trim(), false);
+            }
             Body::Notice { .. } if !item.body.said().trim().is_empty() => {
                 let text = item.body.said().trim().replace('\n', "\n> ");
                 push(&mut out, false, &format!("> {text}"), false);

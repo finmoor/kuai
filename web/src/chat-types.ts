@@ -75,6 +75,13 @@ export interface ImageRef {
   name: string;
 }
 
+/** 发来的一个文件，列成卡片。`note`：`HTML · 12 KB`；`link` 同回复里的链接 */
+export interface SentView {
+  name: string;
+  note: string;
+  link: string;
+}
+
 export type ChatRow =
   | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean }
   | { kind: "fold"; key: string; label: string; failed: boolean; count: number; steps: StepView[] }
@@ -83,6 +90,7 @@ export type ChatRow =
   | { kind: "shots"; key: string; images: ImageRef[] }
   | { kind: "answer"; key: string; md: string }
   | { kind: "plan"; key: string; md: string }
+  | { kind: "sent"; key: string; md: string; images: ImageRef[]; files: SentView[] }
   | { kind: "copy"; key: string; text: string; item: string }
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }

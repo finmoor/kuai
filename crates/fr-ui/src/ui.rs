@@ -40,6 +40,24 @@ pub fn text_px(size: f32) -> Rems {
     rems(size / crate::fonts::BASE_REM)
 }
 
+/// 文件名前面的图标：分类在核心（[`fr_core::textfile::file_icon`]），网页同一套。
+pub fn file_icon(path: &str) -> IconName {
+    match fr_core::textfile::file_icon(path) {
+        "image" => IconName::FileImage,
+        "text" => IconName::FileText,
+        "sheet" => IconName::FileSpreadsheet,
+        "slides" => IconName::Presentation,
+        "video" => IconName::FilePlay,
+        "audio" => IconName::FileHeadphone,
+        "archive" => IconName::FileArchive,
+        "font" => IconName::FileType,
+        "binary" => IconName::Binary,
+        "braces" => IconName::Braces,
+        "script" => IconName::FileTerminal,
+        _ => IconName::FileCode,
+    }
+}
+
 /// 组件库的主题里没有的几层颜色（卡片、气泡、最弱的字……，见 [`crate::palette::Tones`]）。
 pub fn tones(cx: &App) -> crate::palette::Tones {
     match cx.try_global::<crate::palette::Tones>() {

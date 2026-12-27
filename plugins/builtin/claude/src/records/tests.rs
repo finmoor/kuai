@@ -790,6 +790,82 @@ fn 工具结果里的图_记在那次调用上_照编号取得回来() {
 }
 
 #[test]
+fn 发给人的文件_图摆出来_别的列着_没发成的写原因() {
+    let mut log = Log::new("sent");
+    let dir = log.path.with_extension("files");
+    std::fs::create_dir_all(dir.join("shots")).unwrap();
+    std::fs::write(dir.join("shots/a.png"), "ABC").unwrap();
+    std::fs::write(dir.join("page.html"), "<p>hi</p>").unwrap();
+    let page = dir.join("page.html").to_string_lossy().into_owned();
+    log.user("u1", None, "发给我看看");
+    let send = |id: &str, files: Value, more: &str| {
+        json!({"type": "tool_use", "id": id, "name": "SendUserFile",
+            "input": {"files": files, "caption": "原型", "status": "normal", "display": more}})
+    };
+    log.add(
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "version": "2.1.358", "cwd": dir,
+        "message": {"role": "assistant", "model": "claude-fable-5-2", "content": [
+            send("c1", json!([page, "shots/a.png"]), "render"),
+            send("c2", json!(["shots/a.png"]), "attach"),
+            send("c3", json!(["none.png"]), "render"),
+        ]}}),
+    );
+    log.add(json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+        "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "c1", "content": "2 files delivered to user."},
+            {"type": "tool_result", "tool_use_id": "c3", "is_error": true, "content": "File not found: none.png"},
+        ]}}));
+    let records = log.open();
+    let sent = |at: usize| match &records.items[at].item.body {
+        Body::Sent { text, files } => (text.clone(), files.clone()),
+        other => panic!("{other:?}"),
+    };
+    let (text, files) = sent(1);
+    assert_eq!(text, "原型");
+    assert_eq!((files[0].path.as_str(), files[0].size), (page.as_str(), 9));
+    assert!(files[0].image.is_none());
+    // 相对的路径照工作目录补全
+    assert!(std::path::Path::new(&files[1].path).is_absolute());
+    let shown = files[1].image.clone().unwrap();
+    assert_eq!(
+        (shown.id.as_str(), shown.mime.as_str()),
+        ("c1/1", "image/png")
+    );
+    let got = image(&log.path, "c1/1").unwrap();
+    assert_eq!(
+        (got.mime.as_str(), got.data.as_str()),
+        ("image/png", "QUJD")
+    );
+    assert!(image(&log.path, "c1/0").is_none(), "不是图");
+    assert!(image(&log.path, "c9/0").is_none());
+    // 当附件发的不摆出来
+    assert!(sent(2).1[0].image.is_none());
+    let Body::Tool { name, output, .. } = &records.items[3].item.body else {
+        panic!("{:?}", records.items[3].item.body)
+    };
+    assert_eq!(
+        (name.as_str(), output.as_str()),
+        ("SendUserFile", "File not found: none.png")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn 代码审查的结论_写成一段回复() {
+    let one = json!({"findings": [{"file": "src/a.rs", "line": 7, "summary": "会丢最后一行",
+        "failure_scenario": "文件末尾没有换行时"}]});
+    let Body::Assistant { text } = tools::tool_body("ReportFindings", &one) else {
+        panic!()
+    };
+    assert_eq!(
+        text,
+        "1. **会丢最后一行**  \n   `src/a.rs:7`  \n   文件末尾没有换行时\n"
+    );
+    let none = tools::tool_body("ReportFindings", &json!({"findings": []}));
+    assert_eq!(none.said(), "未发现问题");
+}
+
+#[test]
 fn 子任务做的事_挂在起它的那次调用上() {
     use std::io::Write as _;
     let mut log = Log::new("subs");

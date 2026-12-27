@@ -18,7 +18,15 @@
 .pic.ld { width: 140px; height: 90px; display: grid; place-items: center; background: none; cursor: default; font-size: var(--s); color: var(--mute); }
 .pic.ld:hover { border-color: var(--line); }
 /* 折起来的过程下面的图：一张的摆大，几张的排成一行左右滑；两头的箭头悬停才出现 */
-.pics.one { justify-content: flex-start; }
+.pics.one, .pics.sent { justify-content: flex-start; }
+.sent { display: grid; gap: 8px; }
+.sentfiles { display: flex; flex-wrap: wrap; gap: 6px; }
+.sentfile { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 320px; padding: 8px 12px; border-radius: 10px; background: var(--field); color: var(--fg); text-decoration: none; }
+.sentfile:hover { background: var(--hov); }
+.sentfile > svg { flex: none; width: 18px; height: 18px; color: var(--mute); }
+.sentfile > span { display: grid; min-width: 0; }
+.sentfile b { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sentfile small { font-size: var(--s); color: var(--mute); }
 .pics.one .pic img { max-width: min(480px, 100%); max-height: 260px; }
 .shots { position: relative; }
 .strip { display: flex; flex-direction: row-reverse; align-items: center; gap: 6px; border-radius: 8px; overflow: auto hidden; overscroll-behavior-x: contain; scrollbar-width: none; }

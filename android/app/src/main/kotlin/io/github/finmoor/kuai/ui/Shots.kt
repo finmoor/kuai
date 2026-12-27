@@ -116,6 +116,13 @@ internal fun ShotStrip(images: List<ImageRef>) {
     }
 }
 
+/** 发来的图：只有一张的占满一行，几张的缩略图折行排。 */
+@Composable
+internal fun SentShots(images: List<ImageRef>) {
+    val shots = LocalShots.current ?: return
+    if (images.size == 1) ShotThumb(shots, images, 0, whole = true) else ShotRow(images)
+}
+
 /** [images] 里的第 [at] 张，点开能滑到别的几张。[whole]：不裁，占满一行。 */
 @Composable
 private fun ShotThumb(shots: Shots, images: List<ImageRef>, at: Int, modifier: Modifier = Modifier, whole: Boolean = false) {

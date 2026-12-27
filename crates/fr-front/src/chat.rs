@@ -262,6 +262,17 @@ pub struct ImageRef {
     pub name: String,
 }
 
+/// 发来的一个文件，列成卡片。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct SentView {
+    pub name: String,
+    /// `HTML · 12 KB`
+    pub note: String,
+    /// 点了打开它：同回复里的链接
+    pub link: String,
+}
+
 /// 对话里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -306,6 +317,13 @@ pub enum ChatRow {
     Plan {
         key: String,
         md: String,
+    },
+    /// 发来的文件：一句说明，图直接摆出来，别的列成卡片
+    Sent {
+        key: String,
+        md: String,
+        images: Vec<ImageRef>,
+        files: Vec<SentView>,
     },
     /// 回答下面的复制
     Copy {
@@ -815,7 +833,10 @@ impl ChatState {
     pub fn said(&self, item: &str) -> Option<&str> {
         let item = self.chat.items.iter().rev().find(|one| one.id == item)?;
         match &item.body {
-            Body::User { text, .. } | Body::Assistant { text } | Body::Plan { text } => Some(text),
+            Body::User { text, .. }
+            | Body::Assistant { text }
+            | Body::Plan { text }
+            | Body::Sent { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -895,6 +916,9 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
                 match live {
                     // 在等确认的那一步不另列一行：最下面「等待确认 · …」说了
                     Live::One(at) if ctx.waiting_in(turn.steps[at].items()).is_some() => {}
+                    Live::One(at) if sent(items, &turn.steps[at]) => {
+                        rows.extend(plain_row(state, turn.steps[at].first(), linker));
+                    }
                     Live::One(at) => {
                         let step = step_view(&ctx, linker, &turn.steps[at]);
                         let key = step_key(items, &turn.steps[at]);
@@ -923,7 +947,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
         }
         // 结束了：过程折成一行，计划和回答照常显示
         let has_steps = !turn.steps.is_empty();
-        let has_body = !turn.plans.is_empty() || !turn.answer.is_empty();
+        let has_body = !turn.kept.is_empty() || !turn.answer.is_empty();
         let fold = has_steps
             || (has_body && matches!(turn.end, End::Done(_)))
             || matches!(turn.end, End::Stopped(_) | End::Failed(_));
@@ -951,14 +975,7 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             });
             rows.extend(shots);
         }
-        for &at in turn.plans.iter() {
-            if let Body::Plan { text } = &items[at].body {
-                rows.push(ChatRow::Plan {
-                    key: items[at].id.clone(),
-                    md: linker.md(&items[at].id, text),
-                });
-            }
-        }
+        rows.extend((turn.kept.iter()).filter_map(|&at| plain_row(state, at, linker)));
         let (mut answers, mut last) = (Vec::new(), None);
         for &at in turn.answer.iter() {
             match &items[at].body {
@@ -1033,7 +1050,7 @@ fn changes_row(ctx: &view::Ctx, key: &str, turn: &view::Turn) -> Option<ChatRow>
     })
 }
 
-/// 一轮外的提示、出错，一轮最后的出错。出错先写原因。
+/// 自己成一行的一条：提示、出错（先写原因）、回答、计划、发来的文件。
 fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
     let items = &state.chat.items;
     let item = &items[at];
@@ -1073,8 +1090,29 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
             key: item.id.clone(),
             md: linker.md(&item.id, text),
         }),
+        Body::Plan { text } => Some(ChatRow::Plan {
+            key: item.id.clone(),
+            md: linker.md(&item.id, text),
+        }),
+        Body::Sent { text, files } => Some(ChatRow::Sent {
+            key: item.id.clone(),
+            md: linker.md(&item.id, text),
+            images: view::sent_images(files).iter().map(image_ref).collect(),
+            files: (view::sent_cards(files).into_iter())
+                .map(|card| SentView {
+                    name: card.name,
+                    note: card.note,
+                    link: card.link,
+                })
+                .collect(),
+        }),
         _ => None,
     }
+}
+
+/// 发来的文件：进行中的一轮里也整个摆出来，不写成一步。
+fn sent(items: &[Item], step: &Step) -> bool {
+    matches!(items[step.first()].body, Body::Sent { .. })
 }
 
 fn step_key(items: &[Item], step: &Step) -> String {

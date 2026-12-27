@@ -11,8 +11,8 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::agent::{
-    Ask, AskKind, Body, Choice, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, Sub,
-    TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
+    Ask, AskKind, Body, Choice, ChoiceKind, EditOp, Fail, Hunk, Item, ItemStatus, Model, SentFile,
+    Sub, TIER_STANDARD, Tier, TodoState, ToolClass, TurnEnd,
 };
 use crate::i18n::{tr, tr_key, trc};
 use crate::program::Program;
@@ -80,8 +80,8 @@ pub struct Turn {
     /// 带起它的那句话
     pub head: Option<usize>,
     pub steps: Vec<Step>,
-    /// 结束了的一轮里提出的计划：不折起来
-    pub plans: Vec<usize>,
+    /// 结束了的一轮里不折起来的：提出的计划、发给人的文件
+    pub kept: Vec<usize>,
     /// 最后的回答、出错（结束了的一轮才分）
     pub answer: Vec<usize>,
     /// 改了文件的条目，列在末尾的「改动」里。中途插过话的，前几段改的都算在最后一段上；进行中的没有
@@ -93,7 +93,7 @@ impl Turn {
     /// 过程一条条画出来，不折成一行：[`End::spread`] 的，和做完了却没有回答的（人自己跑的一条命令：
     /// 折起来就什么都看不到了）。
     pub fn spread(&self) -> bool {
-        let bare = self.answer.is_empty() && self.plans.is_empty() && !self.steps.is_empty();
+        let bare = self.answer.is_empty() && self.kept.is_empty() && !self.steps.is_empty();
         self.end.spread() || (bare && matches!(self.end, End::Done(_)))
     }
 
@@ -101,7 +101,7 @@ impl Turn {
     pub fn first(&self) -> Option<usize> {
         self.head
             .or_else(|| self.steps.first().map(Step::first))
-            .or_else(|| self.plans.first().copied())
+            .or_else(|| self.kept.first().copied())
             .or_else(|| self.answer.first().copied())
     }
 }
@@ -140,6 +140,47 @@ pub fn shots(item: &Item) -> &[crate::agent::Image] {
     }
 }
 
+/// 发来的文件里直接摆出来的图。
+pub fn sent_images(files: &[SentFile]) -> Vec<crate::agent::Image> {
+    files.iter().filter_map(|file| file.image.clone()).collect()
+}
+
+/// 发来的文件里列成卡片的一个。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentCard {
+    pub name: String,
+    /// `HTML · 12 KB`
+    pub note: String,
+    /// 点了打开它的链接（同回复里的，见 [`crate::md_link::dest`]）
+    pub link: String,
+}
+
+fn name_of(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or_default()
+}
+
+/// 发来的文件里要列成卡片的。
+pub fn sent_cards(files: &[SentFile]) -> Vec<SentCard> {
+    (files.iter().filter(|file| file.image.is_none()))
+        .map(|file| {
+            let name = name_of(&file.path);
+            let kind = (name.rsplit_once('.'))
+                .filter(|(stem, kind)| !stem.is_empty() && (1..=8).contains(&kind.len()))
+                .map(|(_, kind)| kind.to_uppercase());
+            let size = (file.size > 0).then(|| crate::files::human_size(file.size));
+            SentCard {
+                name: name.to_string(),
+                note: (kind.into_iter().chain(size).collect::<Vec<_>>()).join(" · "),
+                link: crate::md_link::dest(&crate::term_link::Target::Path {
+                    path: file.path.clone(),
+                    line: None,
+                    col: None,
+                }),
+            }
+        })
+        .collect()
+}
+
 /// 这几步的结果里的图，照先后。
 pub fn step_shots<'a>(
     items: &[Item],
@@ -156,7 +197,10 @@ fn is_edit(item: &Item) -> bool {
 
 /// 结束了的一轮里，排在最后的这些算回答。
 fn answer_like(item: &Item) -> bool {
-    matches!(item.body, Body::Assistant { .. } | Body::Error { .. })
+    matches!(
+        item.body,
+        Body::Assistant { .. } | Body::Sent { .. } | Body::Error { .. }
+    )
 }
 
 /// 不画的：还没有字的回复、思考（逐字输出刚开始，或者程序不给思考的内容），不认得的。
@@ -186,7 +230,7 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
             out.push(Block::Turn(Turn {
                 head: open.head,
                 steps: group(items, &open.body),
-                plans: Vec::new(),
+                kept: Vec::new(),
                 answer: Vec::new(),
                 edits,
                 end,
@@ -199,13 +243,13 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
             .rposition(|&at| !answer_like(&items[at]))
             .map_or(0, |at| at + 1);
         let (process, answer) = open.body.split_at(split);
-        let (plans, process): (Vec<usize>, Vec<usize>) = process
+        let (kept, process): (Vec<usize>, Vec<usize>) = process
             .iter()
-            .partition(|&&at| matches!(items[at].body, Body::Plan { .. }));
+            .partition(|&&at| matches!(items[at].body, Body::Plan { .. } | Body::Sent { .. }));
         out.push(Block::Turn(Turn {
             head: open.head,
             steps: group(items, &process),
-            plans,
+            kept,
             answer: answer.to_vec(),
             edits,
             end,
@@ -392,6 +436,12 @@ pub fn sig(item: &Item) -> u64 {
             }
         }
         Body::Plan { text } => (6u8, text.len()).hash(&mut h),
+        Body::Sent { text, files } => {
+            (12u8, text.len()).hash(&mut h);
+            for file in files {
+                (&file.path, file.size, file.image.is_some()).hash(&mut h);
+            }
+        }
         Body::Error {
             text,
             text_en,
@@ -1118,6 +1168,11 @@ impl Ctx<'_> {
                 }
             }
             Body::Edit { .. } => self.edits_line(&[at]),
+            Body::Sent { files, .. } => {
+                let names = files.iter().map(|file| name_of(&file.path));
+                let names = names.collect::<Vec<_>>().join(tr("、"));
+                Line::new(Glyph::FileText, tr("发送文件"), names)
+            }
             _ => Line::new(Glyph::Circle, "", ""),
         }
     }
@@ -1501,6 +1556,69 @@ pub fn tier_in(model: &Model, wanted: &str, fallback: &str) -> String {
 mod tests {
     use super::*;
     use crate::agent::{FileEdit, Todo};
+
+    #[test]
+    fn 发来的文件_不收进过程_在最后的算回答() {
+        let file = |path: &str, size: u64, image: bool| SentFile {
+            path: path.into(),
+            size,
+            image: image.then(crate::agent::Image::default),
+        };
+        let sent = |id: &str| {
+            let files = vec![file("/w/a.html", 12_288, false), file("/w/b.png", 9, true)];
+            item(
+                id,
+                Body::Sent {
+                    text: "看".into(),
+                    files,
+                },
+            )
+        };
+        let say = |id: &str| item(id, Body::Assistant { text: "好".into() });
+        let user = item(
+            "u",
+            Body::User {
+                text: "做".into(),
+                images: Vec::new(),
+            },
+        );
+        let end = item(
+            "t",
+            Body::Turn {
+                ms: 1,
+                outcome: TurnEnd::Done,
+            },
+        );
+        let run = item(
+            "c",
+            Body::Command {
+                command: "ls".into(),
+                cwd: String::new(),
+                detail: String::new(),
+                output: String::new(),
+                exit: Some(0),
+                background: false,
+            },
+        );
+        let turn = |items: &[Item]| match &blocks(items, false)[0] {
+            Block::Turn(turn) => (turn.steps.len(), turn.kept.clone(), turn.answer.clone()),
+            other => panic!("{other:?}"),
+        };
+        let items = [user.clone(), sent("s"), run.clone(), say("a"), end.clone()];
+        assert_eq!(turn(&items), (1, vec![1], vec![3]));
+        let items = [user, run, say("a"), sent("s"), end];
+        assert_eq!(turn(&items), (1, vec![], vec![2, 3]));
+        let Body::Sent { files, .. } = &items[3].body else {
+            panic!()
+        };
+        let cards = sent_cards(files);
+        assert_eq!((cards.len(), sent_images(files).len()), (1, 1));
+        assert_eq!(
+            (&*cards[0].name, &*cards[0].note),
+            ("a.html", "HTML · 12 KB")
+        );
+        assert_eq!(cards[0].link, "kuai:p:0:0:/w/a.html");
+    }
 
     #[test]
     fn 子任务里的思考写成一行_标题连着写() {

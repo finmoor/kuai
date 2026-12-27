@@ -66,7 +66,7 @@ import kotlinx.coroutines.withContext
 /** 在后台线程调核心，出错交给 `onError`。 */
 internal suspend fun <T> call(block: () -> T): Result<T> = withContext(Dispatchers.IO) { runCatching(block) }
 
-/** 会话的「⋯」：在此对话中搜索（看着对话时），浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），转交（连着对话的），导出对话（长按选
+/** 会话的「⋯」：在此对话中搜索（看着对话时），文件和网址（给了 `onFiles` 时），浏览文件（给了 `onBrowse` 时），查看改动（在仓库、目录里的），转交（连着对话的），导出对话（长按选
  * 格式），主机（`hostRow`，看着会话时有），插件的面板（点了交给 `onPanel`）和命令，休眠或继续、不自动休眠（AI 会话）、归档、结束并删除。做完关掉
  * 会话页（`onGone`）；「查看改动」把会话所在的目录交给 `onChanges`，转交开的新会话交给 `onOpen`。 */
 @Composable
@@ -81,6 +81,7 @@ fun SessionMenu(
     onDismiss: () -> Unit,
     onPanel: (ViewTab) -> Unit,
     onChanges: (String) -> Unit,
+    onFiles: (() -> Unit)? = null,
     onBrowse: (() -> Unit)? = null,
     hostRow: (@Composable () -> Unit)? = null,
     onOpen: (String) -> Unit,
@@ -117,6 +118,7 @@ fun SessionMenu(
         val a = actions
         if (runner != null) RunnerLine(core, host, runner)
         FindRow(find, onDismiss)
+        if (onFiles != null) MenuRow(R.drawable.ic_files, stringResource(R.string.files_and_links), onClick = onFiles)
         if (onBrowse != null && a != null && a.dir.isNotEmpty()) {
             MenuRow(R.drawable.ic_folder, stringResource(R.string.browse_files), onClick = onBrowse)
         }
@@ -135,7 +137,7 @@ fun SessionMenu(
             }
             CommandRows(commands, sep = false, onDismiss = onDismiss) { CommandOn.Session(id) }
         }
-        if (panels.isNotEmpty() || commands.isNotEmpty() || hostRow != null || (a != null && (a.dir.isNotEmpty() || a.exports || a.handoff))) MenuSep()
+        if (panels.isNotEmpty() || commands.isNotEmpty() || onFiles != null || hostRow != null || (a != null && (a.dir.isNotEmpty() || a.exports || a.handoff))) MenuSep()
         // 休眠那一组（同电脑版右键）：休眠或继续、不自动休眠
         if (a?.sleep == true) {
             MenuRow(R.drawable.ic_moon, stringResource(R.string.sleep_now)) { run({ core.sleepSession(host, id) }, gone = false) }

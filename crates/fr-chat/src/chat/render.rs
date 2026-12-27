@@ -4,7 +4,7 @@
 //! （对比的配色和 Git 页一样）。输入框见 [`super::composer`]。
 
 use fr_core::agent::{
-    Body, EditOp, Fail, Hunk, Image as AgentImage, Item, ItemStatus, TodoState, ToolClass,
+    Body, EditOp, Fail, Hunk, Image as AgentImage, Item, ItemStatus, SentFile, TodoState, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -136,7 +136,7 @@ impl ChatView {
         let text = |row: ListRow| match row {
             ListRow::Step(at, _) => matches!(
                 &self.layout.steps[at],
-                Step::One(item) if matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. })
+                Step::One(item) if matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. })
             ),
             _ => false,
         };
@@ -343,6 +343,7 @@ impl ChatView {
         match &item.body {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
+            Body::Sent { text, files } => self.render_sent(&item.id, text, files, cx),
             _ => self.render_note(at, cx),
         }
     }
@@ -353,6 +354,99 @@ impl ChatView {
             .w_full()
             .child(self.markdown(id, text.to_string(), cx));
         self.plugged(body, id, text, cx).into_any_element()
+    }
+
+    /// 发来的文件：一句说明，图直接摆出来（一张的摆大），别的列成卡片，点了同回复里的链接。
+    fn render_sent(
+        &mut self,
+        id: &str,
+        text: &str,
+        files: &[SentFile],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let images = model::sent_images(files);
+        let max = if images.len() == 1 {
+            SHOT_ONE
+        } else {
+            (THUMB_WIDE, THUMB_HIGH)
+        };
+        let shown: Vec<AnyElement> = (0..images.len())
+            .map(|at| {
+                let name = SharedString::from(format!("chat-sent-{id}-{at}"));
+                self.render_image(name, &images, at, max, cx)
+            })
+            .collect();
+        let cards: Vec<AnyElement> = (model::sent_cards(files).into_iter().enumerate())
+            .map(|(at, card)| self.sent_card(id, at, card, cx))
+            .collect();
+        let said = (!text.trim().is_empty()).then(|| self.render_said(id, text, cx));
+        let row = || h_flex().w_full().gap(px(6.)).flex_wrap();
+        v_flex()
+            .w_full()
+            .gap(px(8.))
+            .children(said)
+            .when(!shown.is_empty(), |el| el.child(row().children(shown)))
+            .when(!cards.is_empty(), |el| el.child(row().children(cards)))
+            .into_any_element()
+    }
+
+    fn sent_card(
+        &self,
+        id: &str,
+        at: usize,
+        card: model::SentCard,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let (link, other) = (card.link.clone(), card.link);
+        h_flex()
+            .id(SharedString::from(format!("chat-file-{id}-{at}")))
+            .test_support()
+            .max_w(px(320.))
+            .min_w_0()
+            .gap(px(10.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .sheet_face(cx)
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .child(
+                Icon::new(ui::file_icon(&card.name))
+                    .size(px(18.))
+                    .flex_none()
+                    .text_color(muted),
+            )
+            .child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(fonts::chat_px(14.))
+                            .child(card.name.clone()),
+                    )
+                    .when(!card.note.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .text_size(fonts::chat_px(12.))
+                                .text_color(muted)
+                                .child(card.note.clone()),
+                        )
+                    }),
+            )
+            .tooltip(move |window, cx| ui::tip(card.name.clone(), window, cx))
+            .on_click(cx.listener(move |this, event, window, cx| {
+                this.link_clicked(&link, event, window, cx)
+            }))
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseUpEvent, window, cx| {
+                    this.link_right(&other, event.position, window, cx)
+                }),
+            )
+            .into_any_element()
     }
 
     /// 一条消息的那块字 `body`：右键出插件对它的命令（[`ChatView::message_menu`]）。`id` 是条目的编号。
@@ -809,6 +903,7 @@ impl ChatView {
         match &item.body {
             Body::Assistant { text } => self.render_said(&item.id, text, cx),
             Body::Plan { text } => self.render_plan(&item.id, text, cx),
+            Body::Sent { text, files } => self.render_sent(&item.id, text, files, cx),
             Body::Notice { .. } | Body::Error { .. } => self.render_note(at, cx),
             Body::User { .. } => self.render_user(at, &mut None, cx),
             Body::Edit { .. } => self.render_edits(key, &[at], cx),

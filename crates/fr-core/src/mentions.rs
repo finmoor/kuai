@@ -130,6 +130,14 @@ pub fn from_items(items: &[Item]) -> Vec<Raw> {
                 }
             }
             Body::Assistant { text } | Body::Plan { text } => from_markdown(text, at, &mut out),
+            Body::Sent { text, files } => {
+                from_markdown(text, at, &mut out);
+                out.extend(
+                    files
+                        .iter()
+                        .map(|file| path_raw(&file.path, Act::Mention, at)),
+                );
+            }
             _ => {}
         }
     }

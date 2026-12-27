@@ -127,7 +127,7 @@ function opening(chat: Chat, href: string): LinkOpen | null {
 
 /** 回复里的链接上单击、中键、右键；返回是不是点在链接上。`alive`：对话还开着；`done`：问到了新的路径，重画。 */
 export function linkEvent(chat: Chat, event: MouseEvent, session: string | undefined, alive: () => boolean, done: () => void): boolean {
-  const anchor = (event.target as Element | null)?.closest?.(".md a[href]");
+  const anchor = (event.target as Element | null)?.closest?.(".md a[href], a.sentfile");
   if (!anchor) return false;
   const href = anchor.getAttribute("href") ?? "";
   const open = opening(chat, href);

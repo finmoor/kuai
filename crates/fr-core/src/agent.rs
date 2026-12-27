@@ -741,6 +741,12 @@ pub enum Body {
     Todo { todos: Vec<Todo> },
     /// 提出的计划（Markdown）
     Plan { text: String },
+    /// 发给人的文件（Claude Code 的 SendUserFile）：带一句说明（Markdown）
+    Sent {
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        text: String,
+        files: Vec<SentFile>,
+    },
     /// 提示：换了模型、压缩了对话
     Notice {
         text: String,
@@ -939,6 +945,19 @@ pub struct Image {
     pub mime: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+}
+
+/// 发给人的一个文件。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SentFile {
+    /// 主机上的绝对路径
+    pub path: String,
+    /// 多少字节；不知道是 0
+    #[serde(default, skip_serializing_if = "is_zero64")]
+    pub size: u64,
+    /// 直接摆出来的图；没有的列成卡片
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<Image>,
 }
 
 /// 待办里的一项。
@@ -1600,6 +1619,10 @@ fn is_zero(n: &usize) -> bool {
 }
 
 fn is_zero32(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero64(n: &u64) -> bool {
     *n == 0
 }
 

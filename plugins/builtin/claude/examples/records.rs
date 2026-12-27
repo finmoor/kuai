@@ -32,6 +32,7 @@ fn main() {
                 Body::Tool { .. } => "tool",
                 Body::Todo { .. } => "todo",
                 Body::Plan { .. } => "plan",
+                Body::Sent { .. } => "sent",
                 Body::Notice { .. } => "notice",
                 Body::Error { .. } => "error",
                 Body::Turn { .. } => "turn",

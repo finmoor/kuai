@@ -3,7 +3,7 @@ import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { ChatRow, DiffLine, FileView, ImageRef, LineView, StepDetail, StepIcon, StepView } from "./chat-types";
 import { fetchImage } from "./attach";
-import { Icon } from "./icons";
+import { fileIconOf, Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { markdown } from "./md";
 import { generation } from "./state";
@@ -294,6 +294,7 @@ export function topSpace(kind: RowKind, before: RowKind | undefined, said = fals
     run: after ? 12 : 0,
     answer: before === "fold" ? 12 : 8,
     plan: before === "fold" ? 12 : 8,
+    sent: before === "fold" || before === "run" || before === "step" ? 12 : 8,
     error: before === "fold" ? 12 : 8,
     limit: before === "fold" ? 12 : 8,
     fold: 18,
@@ -470,6 +471,32 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       );
     case "answer":
       return <Markdown text={row.md} item={row.key} />;
+    case "sent":
+      return (
+        <div class="sent">
+          {row.md && <Markdown text={row.md} item={row.key} />}
+          {row.images.length > 0 && (
+            <div class={`pics ${row.images.length === 1 ? "one" : "sent"}`}>
+              {row.images.map((image, at) => (
+                <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, at)} />
+              ))}
+            </div>
+          )}
+          {row.files.length > 0 && (
+            <div class="sentfiles">
+              {row.files.map((file, at) => (
+                <a key={at} class="sentfile" href={file.link} title={file.name}>
+                  <Icon name={fileIconOf(file.name)} />
+                  <span>
+                    <b>{file.name}</b>
+                    {file.note && <small>{file.note}</small>}
+                  </span>
+                </a>
+              ))}
+            </div>
+          )}
+        </div>
+      );
     case "plan": {
       const shut = actions.open.has(`${row.key}:shut`);
       return (

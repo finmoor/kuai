@@ -53,6 +53,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
@@ -73,6 +74,7 @@ import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.recorded
 import io.github.finmoor.kuai.core.rootLabel
 import io.github.finmoor.kuai.front.ImageRef
+import io.github.finmoor.kuai.front.SentView
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -285,6 +287,24 @@ private fun FileLine(name: String, sub: String, dir: Boolean, note: String = "",
     RowItem(name, sub = sub, size = 16.sp, icon = if (dir) R.drawable.ic_folder else fileIcon(name), tint = kuai.icof, off = dimmed, onLong = onLong, onClick = onClick) { Tail(note) }
 }
 
+/** 对话里发来的一个文件，点开看。 */
+@Composable
+internal fun SentCard(file: SentView) {
+    val p = kuai
+    val links = LocalUriHandler.current
+    Row(
+        Modifier.fillMaxWidth().face(RoundedCornerShape(18.dp)).clickable { links.openUri(file.link) }.padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Ico(fileIcon(file.name), p.icof, size = 22.dp)
+        Column(Modifier.weight(1f)) {
+            Text(file.name, color = p.fg, fontSize = 16.sp, lineHeight = 23.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (file.note.isNotEmpty()) Text(file.note, color = p.mute, fontSize = 13.sp, lineHeight = 19.sp)
+        }
+    }
+}
+
 // ---------------- 文件和网址 ----------------
 
 private fun actText(act: MentionAct): Int = when (act) {
@@ -293,7 +313,7 @@ private fun actText(act: MentionAct): Int = when (act) {
     MentionAct.MENTION -> R.string.act_mention
 }
 
-/** 顶栏「文件」：此会话写入、修改、提到的文件和网址（主机上确实在的，新的在前），底下是「浏览文件」。 */
+/** 「⋯」里的「文件和网址」：此会话写入、修改、提到的文件和网址（主机上确实在的，新的在前），底下是「浏览文件」。 */
 @Composable
 internal fun FilesSheet(nav: FileNav, session: String, onDismiss: () -> Unit) {
     val p = kuai
