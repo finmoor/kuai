@@ -178,10 +178,10 @@ async fn 头一次对界面设置_和同步来的不一样_先用自己的_在�
     settings.tab_width = 2;
     let (_, _, app) = ui.workspace(settings, cx);
     ui.local_ready(&app, cx).await;
-    let state = app.clone();
-    wait(cx, "本机的存进去了", move |cx| {
-        let theme = store(&state, cx, |store| store.look["theme"].clone());
-        theme.is_some_and(|theme| json!(theme) == json!({ "tab_width": 2 }))
+    // 界面上的那份是先改的，存成没有问常驻进程：没存进去就改别的，会被它盖掉
+    wait(cx, "本机的存进去了", |_| {
+        let said: Value = serde_json::from_str(&ui.kuai(&["api", "state.get", "{}"])).unwrap();
+        said["look"]["theme"] == json!({ "tab_width": 2 })
     })
     .await;
     cx.update(|cx| {

@@ -2035,9 +2035,9 @@ impl Talk {
             || (view.is_none() && core.registered == "busy")
             || started;
         // 画面上刚不转圈的那一下不算停（两次工具调用之间有空档）；记录里这一轮已经写完整了的不用等，
-        // 钩子报了做完、等确认的也不用等
+        // 钩子报了做完、等确认的也不用等。程序还没起来的不算：第一句话写在启动命令里的，那时才交出去
         let stopped = hooked(HookState::Done) || hooked(HookState::Asking);
-        let recently = !stopped && core.busy_at.is_some_and(|at| at.elapsed() < QUIET);
+        let recently = core.up && !stopped && core.busy_at.is_some_and(|at| at.elapsed() < QUIET);
         // 第一句话刚交出去：记录里还没有这一轮，画面也还没转起来
         let handed = core.handed.map(|at| at.elapsed());
         let unfinished =

@@ -1010,6 +1010,8 @@ impl Typist<'_> {
             }
             match self.native.expected(term) {
                 Some(true) => {}
+                // 正好在这时点的
+                Some(false) if self.native.again(term) => return Next::Again,
                 Some(false) => return Next::Begun,
                 None => return Next::Over,
             }

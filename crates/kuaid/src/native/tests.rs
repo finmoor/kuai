@@ -4030,6 +4030,28 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
 }
 
 #[test]
+fn 第一句话写在命令里_程序画出界面以前不算起来了() {
+    let stage = Stage::new("inside");
+    // 会话号启动时就定了，程序还没画界面就认得出是哪个对话
+    stage.register(FIRST);
+    stage.talk.hold("跑一下测试".into());
+    stage.talk.held_sent();
+    stage.talk.step(&stage.session);
+    assert_eq!(stage.talk.brief().unwrap().status, Status::Starting);
+    assert!(!stage.talk.begun(), "这时退出的要报启动失败");
+    // 停在输入框上，它开始做这句话
+    stage.draw(&[
+        "",
+        RULE,
+        "❯ ",
+        RULE,
+        "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ]);
+    assert_eq!(stage.step().info.status, Status::Running);
+    assert!(stage.talk.begun());
+}
+
+#[test]
 fn 第一句话等着时_关不掉的框是程序拦着_有人按过键也算在等人() {
     let box_of = |foot: &str| {
         let lines = [
