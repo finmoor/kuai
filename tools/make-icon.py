@@ -2,7 +2,7 @@
 
 - crates/fr-app/assets/icon.ico、icon.png（程序图标、README、安装向导）
 - web/public/icon.svg（网页的标签页）
-- 安卓的自适应图标（android/app/src/main/res 下的前景层、单色层、底色）
+- 安卓的自适应图标（android/app/src/main/res 下的前景层、单色层、底色）、通知用的单色图标（drawable/ic_kuai.xml）
 
 一个 K：两根筷子从右上斜到左下，竖笔叠在上面那根下面，斜腿从下面那根后面伸出来；产品叫 Kuai（筷子）。
 改了图案重新运行：python tools/make-icon.py（要装 Pillow），再运行 tools/installer/make-wizard-image.py。
@@ -240,6 +240,20 @@ def android(root: Path) -> None:
         '<?xml version="1.0" encoding="utf-8"?>\n<!-- tools/make-icon.py 生成 -->\n'
         '<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n'
         f'    <gradient android:angle="270" android:startColor="{start}" android:endColor="{end}" />\n</shape>\n',
+        encoding="utf-8",
+    )
+    # 状态栏、通知上的：系统只看形状，自己上色
+    paths = "".join(
+        f'    <path android:pathData="{path}" android:fillColor="#FF000000" />\n'
+        for path in (STEM, LEG, UPPER.path(), LOWER.path())
+    )
+    (res / "drawable" / "ic_kuai.xml").write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n<!-- tools/make-icon.py 生成 -->\n'
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+        '    android:width="24dp"\n    android:height="24dp"\n'
+        '    android:viewportWidth="96"\n    android:viewportHeight="96">\n'
+        '    <group android:translateX="-16" android:translateY="-14">\n'
+        f'{paths}    </group>\n</vector>\n',
         encoding="utf-8",
     )
     print(f"写好了：{res}")

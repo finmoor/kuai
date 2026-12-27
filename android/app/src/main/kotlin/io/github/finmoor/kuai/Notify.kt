@@ -299,7 +299,7 @@ class Notifier(private val app: Kuai) {
         // 展开时多行的命令整段放第二行
         val big = if (note == null && what.isNotEmpty() && !text.contains(what)) row.text.substringBefore(" · ") + "\n" + what else text
         val builder = NotificationCompat.Builder(app, if (need) CH_NEED else CH_OTHER)
-            .setSmallIcon(R.drawable.ic_bell)
+            .setSmallIcon(R.drawable.ic_kuai)
             .setContentTitle(row.title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(big))
@@ -434,7 +434,7 @@ class KeepService : Service() {
             else -> getString(R.string.unreachable_title, hub.name)
         }
         val notification = NotificationCompat.Builder(this, Notifier.CH_KEEP)
-            .setSmallIcon(R.drawable.ic_monitor)
+            .setSmallIcon(R.drawable.ic_kuai)
             .setContentTitle(text)
             .setOngoing(true)
             .setShowWhen(false)
