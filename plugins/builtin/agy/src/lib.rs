@@ -81,7 +81,7 @@ struct Run {
     title: Title,
 }
 
-/// 程序给对话起的标题在它的列表里，隔一会儿看一次；变了的写进会话信息。
+/// 程序给对话起的标题在它的列表里，隔一会儿看一次；变了的写进会话信息。还没起的先用第一句话。
 #[derive(Default)]
 struct Title {
     now: String,
@@ -184,9 +184,25 @@ impl Agy {
                 run.title.info = info.clone();
             }
             let due = (run.title.looked).is_none_or(|looked| looked.elapsed() >= TITLED);
-            due.then(|| (run.config.clone(), run.conversation.clone()))
+            due.then(|| {
+                // 起过标题的读不到了照旧，不换回第一句话
+                let file = run.file.clone().filter(|_| run.title.now.is_empty());
+                (run.config.clone(), run.conversation.clone(), file)
+            })
         })?;
-        let named = due.map(|(config, id)| (sessions::named(&config, &id), id));
+        let named = due.map(|(config, id, file)| {
+            let named = sessions::named(&config, &id);
+            let said = || {
+                file.and_then(|file| records::first(&file))
+                    .unwrap_or_default()
+            };
+            (
+                Some(named)
+                    .filter(|named| !named.is_empty())
+                    .unwrap_or_else(said),
+                id,
+            )
+        });
         self.running(at, |run| {
             // 看的时候换了对话的不算
             if let Some((named, id)) = named.filter(|(_, id)| *id == run.conversation) {

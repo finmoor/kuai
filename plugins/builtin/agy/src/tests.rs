@@ -360,6 +360,12 @@ fn 标题_目录照程序的列表() {
             ("b", &[user(0, "乙", 20)], 20),
         ],
     );
+    // 还没起标题：先用第一句话
+    let early = home.open(1, &[]);
+    home.locate(&early, Some("a"));
+    let one = home.read(&early, None).unwrap();
+    assert_eq!(one.info.unwrap().title.as_deref(), Some("甲"));
+
     let uris = json!([url(Path::new(CWD))]).to_string();
     let make = home.config.join("make.py");
     let code = format!(
@@ -396,7 +402,7 @@ db.commit()
     ));
 
     // 读记录时把标题带进会话信息；程序后来又改了名的，再读一次没有新的一条也说
-    let at = home.open(1, &[]);
+    let at = home.open(2, &[]);
     home.locate(&at, Some("a"));
     let one = home.read(&at, None).unwrap();
     assert_eq!(one.info.unwrap().title.as_deref(), Some("Do A"));
