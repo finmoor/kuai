@@ -18,6 +18,10 @@
     <string name="unreachable_title">无法连接 %1$s</string>
     <string name="last_connected">上次连接 %1$s</string>
     <string name="reconnect">重新连接</string>
+    <string name="daemon_off">常驻进程已关闭</string>
+    <string name="daemon_off_title">%1$s 的常驻进程已关闭</string>
+    <string name="daemon_off_body">会话、定时任务、端口转发和网页访问均已停止。</string>
+    <string name="start_daemon">启动</string>
     <string name="back_to_host">返回 %1$s</string>
     <string name="key_changed_title">%1$s 的主机密钥已变化</string>
     <string name="key_changed_body">与添加时记录的不一致，已停止连接。如主机重装过系统，请在电脑上重新生成二维码。</string>

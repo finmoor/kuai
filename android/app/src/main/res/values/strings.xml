@@ -19,6 +19,10 @@
     <string name="unreachable_title">Cannot connect to %1$s</string>
     <string name="last_connected">Last connected %1$s</string>
     <string name="reconnect">Reconnect</string>
+    <string name="daemon_off">Daemon is shut down</string>
+    <string name="daemon_off_title">The daemon on %1$s is shut down</string>
+    <string name="daemon_off_body">Sessions, scheduled tasks, port forwarding, and web access are stopped.</string>
+    <string name="start_daemon">Start</string>
     <string name="back_to_host">Back to %1$s</string>
     <string name="key_changed_title">The host key of %1$s has changed</string>
     <string name="key_changed_body">It doesn\'t match the key recorded when the host was added, so the connection was stopped. If the host was reinstalled, generate a new QR code on your computer.</string>

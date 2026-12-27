@@ -48,6 +48,8 @@ pub enum Cmd {
     Web(WebCmd),
     #[command(subcommand, about = tr("AI 工作时阻止此主机睡眠"))]
     Awake(AwakeCmd),
+    #[command(subcommand, about = tr("在 Windows 通知区显示图标"))]
+    Tray(TrayCmd),
     #[command(subcommand, about = tr("休眠闲置的 AI 会话"))]
     Sleep(SleepCmd),
     #[command(subcommand, about = tr("新建会话开的工作树：仓库的设置、列出、删除"))]
@@ -616,7 +618,7 @@ pub enum OriginCmd {
 pub enum DaemonCmd {
     #[command(about = tr("启动常驻进程"))]
     Start,
-    #[command(about = tr("停止常驻进程，结束全部会话"))]
+    #[command(about = tr("关闭常驻进程，结束全部会话；再次启动前一直关闭"))]
     Stop,
     #[command(about = tr("重启常驻进程，保留会话"))]
     Restart,
@@ -662,6 +664,16 @@ pub enum AwakeCmd {
     #[command(about = tr("开启：有会话正在工作时阻止此主机睡眠"))]
     Enable,
     #[command(about = tr("关闭：不再阻止睡眠"))]
+    Disable,
+}
+
+#[derive(Subcommand)]
+pub enum TrayCmd {
+    #[command(about = tr("是否显示"))]
+    Status,
+    #[command(about = tr("显示图标：查看运行情况，重启、关闭常驻进程"))]
+    Enable,
+    #[command(about = tr("不显示图标"))]
     Disable,
 }
 

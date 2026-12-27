@@ -67,6 +67,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     # kuaid：cmd.exe 的报错按 OEM 代码页解码
     "Win32_Globalization",
+    # kuaid：通知区的图标、菜单（tray）：自己画，照屏幕的缩放；菜单的圆角
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Security",
@@ -99,7 +102,10 @@ windows-sys = { version = "0.59", features = [
     "Win32_System_Threading",
     # alacritty_terminal 打开的；写在这里，界面的包单独编时也一样（见 fr-ui 的 Cargo.toml）
     "Win32_System_WindowsProgramming",
-    # kuaid：保存 Windows 密码时以管理员身份运行自己（会弹 UAC，见 `logon`）
+    # kuaid：同 Win32_Graphics_Gdi
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    # kuaid：保存 Windows 密码时以管理员身份运行自己（会弹 UAC，见 `logon`）；通知区的图标
     "Win32_UI_Shell",
     # fr-core：改完 PATH 通知各程序
     "Win32_UI_WindowsAndMessaging",

@@ -292,6 +292,7 @@ kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai web status | enable [--port <port>] | disable | login | revoke <browser>   # Use Kuai on this host from a browser; login prints a one-time sign-in code
 kuai awake status | enable | disable                         # Prevent this host from sleeping while AI works; change only at the user's request
+kuai tray status | enable | disable                          # Show an icon in the Windows notification area; change only at the user's request
 kuai sleep status | enable [--after <minutes>] | disable     # Put idle AI sessions to sleep (terminals running an AI program; typing resumes the conversation); change only at the user's request
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear         # Windows hosts: the Windows password the daemon uses when nobody is signed in; change only at the user's request

@@ -70,6 +70,12 @@ pub fn windows_attach_script() -> String {
     cmd_script(profile::current(), ("bin", "kuai.exe"), "--attach")
 }
 
+/// 启动转接程序的脚本（`--connect` 的那几条）改成明确要启动的：常驻进程被关闭了（见
+/// [`crate::protocol::ApiError::closed`]）也拉起来。
+pub fn starting(script: &str) -> String {
+    script.replacen(" --connect", " --connect --start", 1)
+}
+
 /// `program`（`~/.kuai` 下的路径）在就启动它的转接程序，不在就报告系统和架构，后面跟着 `gzip`＝主机上
 /// 有它，装的时候能传压过的。包一层 `sh -c`，用户的登录 shell 是 fish 之类时也能跑。
 pub fn launch_script(profile: &Profile, program: &str) -> String {

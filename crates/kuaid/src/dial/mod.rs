@@ -249,6 +249,8 @@ pub struct Front<'a> {
     pub quiet: bool,
     /// 只连：不装、不升级、不启动主机上的 kuaid（见 [`Hosts::attach`]）
     pub attach: bool,
+    /// 主机的常驻进程被关闭了也拉起来（见 [`HelloAsk::start`]）
+    pub start: bool,
     /// 它随带的安装包
     pub bundle: Option<&'a Bundle>,
     /// 它的环境变量：它那条连接转发过来的 ssh-agent
@@ -272,6 +274,7 @@ impl<'a> Front<'a> {
             request: 0,
             quiet: true,
             attach: false,
+            start: false,
             bundle: None,
             env: Vec::new(),
             abort,
@@ -769,8 +772,11 @@ impl Hosts {
                 Some(Ok(link)) if theirs.way == *way => return Ok((link, true)),
                 // 照别的设置拨的（名单刚改过）：不用它的，回头再看
                 Some(Ok(_)) => {}
-                // 发起的走了，或者它不许问人而我可以：自己拨
-                Some(Err(failed)) if failed.aborted || (theirs.quiet && !front.quiet) => {}
+                // 发起的走了，或者它不许问人而我可以、它不启动被关闭了的而我要启动：自己拨
+                Some(Err(failed))
+                    if failed.aborted
+                        || (theirs.quiet && !front.quiet)
+                        || (front.start && failed.error.is_closed()) => {}
                 Some(Err(failed)) => return Err(failed.error.into()),
                 // 自己被取消了
                 None => {}
@@ -1072,6 +1078,10 @@ impl Hosts {
                 (false, false) => boot::bootstrap_script(&kit.build),
                 (true, true) => boot::windows_entry_script(),
                 (false, true) => boot::entry_script(),
+            };
+            let script = match front.start {
+                true => boot::starting(&script),
+                false => script,
             };
             // 启动 kuaid 的这一次才转发 ssh-agent（经转接的由转接的那台照它的名单定）
             let agent = matches!(&plan.hop, Hop::Ssh { target, .. } if target.forward_agent);

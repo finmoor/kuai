@@ -1375,8 +1375,11 @@ impl AppState {
 
     /// 断开了、连不上的这台要不要在后台接着连：本机总要；服务器要还在设置里（经别的电脑连的，要那台
     /// 的配置里还有它）。删掉了、改了地址的不连（改了地址的按新设置连，见 `forget_target`）。
+    ///
+    /// 常驻进程被人关闭了的也不连：每连一次都要登录一遍，等点「启动」。本机的不用登录，接着看，在别处启动了
+    /// 就跟着连上。
     fn keep_trying(&self, key: &str) -> bool {
-        key == LOCAL || self.knows_server(key)
+        key == LOCAL || (self.knows_server(key) && !self.daemon_closed(key))
     }
 
     /// 连这台刚失败了：值不值得过一会儿再试。连不上、超时、名字解析不了（多半是断网、电脑刚醒）值得，

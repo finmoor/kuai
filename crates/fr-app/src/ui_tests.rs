@@ -507,6 +507,74 @@ async fn 常驻进程里关掉_ai_工作时不睡眠_主机上跟着关(cx: &mut
 }
 
 #[gpui_kit::test]
+async fn 常驻进程里关闭_一直关着_点启动才起来(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.open_host_section(crate::manager::Section::Daemon, window, cx)
+        })
+    });
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "daemon-close"))
+        .await;
+    // 重启：会话留着，断开一下自己接上
+    in_window(cx, handle, |window, cx| window.click("daemon-restart", cx));
+    let state = app.clone();
+    wait(cx, "重启完", move |cx| {
+        let app = state.read(cx);
+        app.daemon_turn(LOCAL).is_none() && matches!(app.status(LOCAL), ConnStatus::Ready(_))
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "daemon-close"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("daemon-close", cx));
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "ok"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    // 这一栏只剩「启动」；标题栏下面也有一条
+    cx.wait_for(handle, WAIT, |window, _| {
+        ready(window, "daemon-start") && ready(window, "conn-start")
+    })
+    .await;
+    let state = app.clone();
+    cx.read(|cx| assert!(state.read(cx).daemon_closed(LOCAL)));
+    let off = ui.dir.join("kuaid-home/.kuai/run/closed");
+    assert!(off.is_file());
+    in_window(cx, handle, |window, cx| window.click("daemon-start", cx));
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "daemon-close"))
+        .await;
+    assert!(!off.exists());
+    cx.read(|cx| assert!(!app.read(cx).daemon_closed(LOCAL)));
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 在别处关闭常驻进程_很快写明已关闭_在别处启动_跟着连上(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (handle, _ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let started = std::time::Instant::now();
+    ui.kuai(&["daemon", "stop", "--yes"]);
+    log::info!("关闭用了 {:?}", started.elapsed());
+    cx.wait_for(handle, WAIT, |window, _| ready(window, "conn-start"))
+        .await;
+    log::info!("写明已关闭，从头算 {:?}", started.elapsed());
+    ui.kuai(&["daemon", "start"]);
+    let state = app.clone();
+    wait(cx, "连上", move |cx| {
+        matches!(state.read(cx).status(LOCAL), ConnStatus::Ready(_))
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |window, _| !ready(window, "conn-start"))
+        .await;
+    cx.read(|cx| assert!(!app.read(cx).daemon_closed(LOCAL)));
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
 async fn 常驻进程里改休眠的闲置时长_关掉开关_主机上跟着改(
     cx: &mut TestAppContext,
 ) {

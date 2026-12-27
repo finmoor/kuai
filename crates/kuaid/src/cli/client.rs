@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow};
 use fr_core::i18n::{lang, tr};
 use fr_core::protocol::{
-    self, Ask, AskKind, Hello, HelloAsk, HostEvent, Request, Response, method as m,
+    self, ApiError, Ask, AskKind, Hello, HelloAsk, HostEvent, Request, Response, method as m,
 };
 use fr_core::tf;
 use serde::de::DeserializeOwned;
@@ -26,6 +26,8 @@ const LEGACY_WAIT: Duration = Duration::from_secs(15);
 
 /// `--host` 给的主机。
 static TARGET: OnceLock<Option<String>> = OnceLock::new();
+/// 这次运行的命令是启动常驻进程：经 `--host` 连的那台被关闭了也拉起来（见 [`Client::start`]）。
+static START: OnceLock<()> = OnceLock::new();
 /// 经 `--host` 连上的那台主机。
 static REMOTE: OnceLock<Remote> = OnceLock::new();
 
@@ -105,7 +107,7 @@ impl Client {
     /// 通到那台主机。
     pub fn connect(start: bool) -> Result<Client> {
         let stream = match start {
-            true => crate::bridge::open(),
+            true => crate::bridge::open().map_err(closed_here),
             false => Client::existing(),
         };
         let mut client = match stream.and_then(Client::over) {
@@ -118,9 +120,20 @@ impl Client {
         Ok(client)
     }
 
+    /// 明确启动（`daemon start`、`daemon restart`）：被关闭了的也拉起来，带 `--host` 的是那台主机的。
+    pub fn start() -> Result<Client> {
+        if target().is_none() {
+            crate::closed::clear();
+        }
+        let _ = START.set(());
+        Client::connect(true)
+    }
+
     /// 另开一条连接，就到这台电脑的常驻进程为止，不管 `--host`。
     pub fn here() -> Result<Client> {
-        crate::bridge::open().and_then(Client::over)
+        crate::bridge::open()
+            .map_err(closed_here)
+            .and_then(Client::over)
     }
 
     /// 通到了哪台主机：它在这台电脑名单里的键。
@@ -261,11 +274,12 @@ impl Client {
             client: fr_core::offers::Client::hello(),
             lang: lang().code().into(),
             host: key.to_string(),
+            start: START.get().is_some(),
             ..HelloAsk::default()
         };
         let id = self.send(m::HELLO, serde_json::to_value(&ask)?, &[])?;
         let (mut hello, mut said) = (Value::Null, false);
-        self.follow(id, &mut |chunk| {
+        let followed = self.follow(id, &mut |chunk| {
             let result = chunk.result.unwrap_or_default();
             if chunk.last {
                 hello = result;
@@ -279,7 +293,17 @@ impl Client {
                 errln!("{}", tf!("正在 {host} 上安装 kuaid…", host = name));
             }
             Ok(true)
-        })?;
+        });
+        if followed.as_ref().is_err_and(ApiError::closed_in) {
+            anyhow::bail!(
+                "{}",
+                tf!(
+                    "{host} 的常驻进程已关闭。请运行 kuai --host {host} daemon start。",
+                    host = name
+                )
+            );
+        }
+        followed?;
         self.hello = serde_json::from_value(hello).context(tr("常驻进程返回的结果格式错误"))?;
         fr_core::program::hosted(&self.hello.machine, &self.hello.programs);
         self.joined = Some(key.to_string());
@@ -425,6 +449,18 @@ impl Client {
                 version = self.hello.version.as_str()
             )
         )
+    }
+}
+
+/// 这台电脑的常驻进程被人关闭了（见 [`crate::closed`]）：不替人拉起来，说怎么启动。
+fn closed_here(err: anyhow::Error) -> anyhow::Error {
+    match ApiError::closed_in(&err) {
+        true => super::out::Fail {
+            code: super::out::FAILED,
+            message: tr("常驻进程已关闭。请运行 kuai daemon start。").into(),
+        }
+        .into(),
+        false => err,
     }
 }
 

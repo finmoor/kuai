@@ -292,6 +292,7 @@ kuai log [-f] [-n 100] [--since 10m]
 kuai autostart status | enable | disable
 kuai web status | enable [--port <端口>] | disable | login | revoke <浏览器>   # 在浏览器中使用此主机的 Kuai；login 生成一次性登录码
 kuai awake status | enable | disable                         # AI 工作时阻止此主机睡眠；用户要求才改
+kuai tray status | enable | disable                          # 在 Windows 通知区显示图标；用户要求才改
 kuai sleep status | enable [--after <分钟>] | disable        # 休眠闲置的 AI 会话（跑着 AI 程序的终端；输入时接着原来的会话）；用户要求才改
 kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改

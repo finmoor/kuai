@@ -447,14 +447,9 @@ impl TermOverview {
                         .size_full()
                         .child(peek.view.clone())
                         .into_any_element(),
-                    (None, Some(row)) if !row.online => term_split::placeholder(
-                        tf!(
-                            "{host} 未连接，终端仍在主机上运行。",
-                            host = app.machine_name(&row.id.machine)
-                        )
-                        .into(),
-                        cx,
-                    ),
+                    (None, Some(row)) if !row.online => {
+                        term_split::placeholder(app.terms_off(&row.id.machine).into(), cx)
+                    }
                     _ => term_split::placeholder(tr("正在连接…").into(), cx),
                 };
                 term_split::cell(

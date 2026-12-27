@@ -1045,6 +1045,40 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// 主机 `closed` 的常驻进程被关闭了（窗口的主机自己，或者连它要经过的）：一条说明和「启动」。
+    fn render_closed(&self, closed: &str, cx: &App) -> AnyElement {
+        use fr_ui::task_state::Turn;
+        let app = self.app.read(cx);
+        let name = app.machine_name(closed);
+        let starting = app.daemon_turn(closed) == Some(Turn::Starting);
+        let mark = match starting {
+            true => marks::sticks(17.).into_any_element(),
+            false => Icon::new(IconName::CirclePower)
+                .size(px(16.))
+                .flex_none()
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element(),
+        };
+        let text = match starting {
+            true => tf!("正在启动 {name} 的常驻进程…", name),
+            false => tf!("{name} 的常驻进程已关闭", name),
+        };
+        let (app, closed) = (self.app.clone(), closed.to_string());
+        conn_strip(mark, text, cx)
+            .when(!starting, |bar| {
+                bar.child(
+                    Button::new("conn-start")
+                        .primary()
+                        .small()
+                        .label(trc("常驻进程", "启动"))
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |app, cx| app.start_daemon(&closed, cx));
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
     /// 窗口的主机正在连、没连上：标题栏下面一条，每一页都有。管理主机、设置里不画，那里自己写着。
     pub(super) fn render_conn(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use fr_ui::app_state::ConnStatus;
@@ -1052,6 +1086,11 @@ impl Workspace {
         let id = self.host.clone();
         let live = app.machine(&id).is_some_and(|loaded| loaded.live);
         let failed = matches!(app.status(&id), ConnStatus::Failed(_));
+        // 常驻进程被关闭了：哪一页都写，管理主机里也是
+        let closed = app.closed_for(&id).filter(|_| !app.server_disabled(&id));
+        if let Some(closed) = closed.filter(|_| !self.showing_settings) {
+            return Some(self.render_closed(&closed, cx));
+        }
         // 本机的常驻进程一会儿就起来，没起来才写
         let quiet = id == LOCAL && !failed;
         if quiet || live || self.showing_settings || self.page == Page::Servers {
@@ -1067,6 +1106,7 @@ impl Workspace {
         };
         let theme = cx.theme();
         let (danger, muted) = (theme.danger, theme.muted_foreground);
+        let look = self.app.clone();
         let mark = match connecting {
             true => marks::sticks(17.).into_any_element(),
             false => Icon::new(IconName::CloudOff)
@@ -1076,25 +1116,8 @@ impl Workspace {
                 .into_any_element(),
         };
         let (app, again) = (self.app.clone(), id.clone());
-        let look = self.app.clone();
         Some(
-            h_flex()
-                .id("conn")
-                .test_support()
-                .flex_none()
-                .min_h(px(38.))
-                .ml(px(8.))
-                .mr(px(14.))
-                .mb(px(8.))
-                .pl(px(12.))
-                .pr(px(6.))
-                .py(px(4.))
-                .gap(px(9.))
-                .rounded(px(12.))
-                .card_face(cx)
-                .text_size(ui::text_px(13.))
-                .child(mark)
-                .child(ui::clipped("conn-text", text).flex_1())
+            conn_strip(mark, text, cx)
                 .when(failed, |bar| {
                     bar.child(
                         Button::new("conn-diagnose")
@@ -1124,6 +1147,27 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// 标题栏下面那一条：图标、一句话，按钮接在后面。
+fn conn_strip(mark: AnyElement, text: String, cx: &App) -> impl ParentElement + IntoElement {
+    h_flex()
+        .id("conn")
+        .test_support()
+        .flex_none()
+        .min_h(px(38.))
+        .ml(px(8.))
+        .mr(px(14.))
+        .mb(px(8.))
+        .pl(px(12.))
+        .pr(px(6.))
+        .py(px(4.))
+        .gap(px(9.))
+        .rounded(px(12.))
+        .card_face(cx)
+        .text_size(ui::text_px(13.))
+        .child(mark)
+        .child(ui::clipped("conn-text", text).flex_1())
 }
 
 /// 主机菜单大约多高：主机和来源的名字一样一行，下面三行加三条分隔线。

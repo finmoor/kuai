@@ -101,6 +101,8 @@ impl Started {
                 "{}",
                 tf!("主机上的 kuaid 已启动，握手未完成：{said}", said)
             )),
+            // 主机上的被人关闭了：前端按它给出「启动」
+            Started::Rejected(err) if err.is_closed() => Some(err.into()),
             Started::Rejected(err) => Some(anyhow!("{}", tf!("常驻进程握手失败：{err}", err))),
             _ => None,
         }

@@ -30,6 +30,7 @@ mod chat_files;
 mod claude_code;
 mod cli;
 mod clock;
+mod closed;
 mod conn;
 #[cfg(unix)]
 mod daemon;
@@ -81,6 +82,8 @@ mod sync;
 mod system;
 mod tasks;
 mod term;
+#[cfg(windows)]
+mod tray;
 mod trust;
 mod warm;
 mod web;
@@ -163,7 +166,9 @@ fn main() {
         [sshx::route::VIA_FLAG, host, to_host, to_port] => {
             std::process::exit(sshx::route::helper(host, to_host, to_port))
         }
-        ["--connect"] => bridge::connect(),
+        ["--connect"] => bridge::connect(false),
+        // 人明确说启动的：被关闭了的也拉起来（见 `closed`）
+        ["--connect", "--start"] => bridge::connect(true),
         // 只连在跑的常驻进程：别的主机来问主机信息（见 `system::hosts`）
         ["--attach"] => bridge::attach(),
         // 手机扫码后用临时密钥登录，sshd 只许运行这个（见 `pair`）
@@ -182,6 +187,9 @@ fn main() {
         }
         #[cfg(windows)]
         ["--pty-host", launch] => term::host::run(launch),
+        // 通知区的图标，由常驻进程启动
+        #[cfg(windows)]
+        [tray::FLAG] => tray::run(),
         // 终端持有进程，一个终端一个，由常驻进程启动（见 `term::keep`）
         #[cfg(target_os = "linux")]
         [term::keep::FLAG, base, fd] => term::keep::run(base, fd),

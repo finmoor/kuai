@@ -123,8 +123,10 @@ pub(crate) struct TaskState {
     daemons: HashMap<String, Daemon>,
     /// 正在问 `daemon.status` 的
     asking: HashSet<String>,
-    /// 正在重启常驻进程的（等它断开、重连上）
-    restarting: HashSet<String>,
+    /// 正在重启、关闭、启动常驻进程的
+    turns: HashMap<String, Turn>,
+    /// 常驻进程被人关闭了的：不自己拉起来，等点「启动」
+    closed: HashSet<String>,
     /// 读到的模型列表，这次运行里一直留着，「重新读取」时再读
     models: HashMap<ModelKey, Models>,
     /// 读模型列表失败的时刻：过了 [`MODELS_RETRY`] 再开编辑器就重新读，不一直守着失败的缓存
@@ -139,7 +141,8 @@ impl TaskState {
         self.watches.retain(|key, _| !gone(key));
         self.daemons.retain(|key, _| !gone(key));
         self.asking.retain(|key| !gone(key));
-        self.restarting.retain(|key| !gone(key));
+        self.turns.retain(|key, _| !gone(key));
+        self.closed.retain(|key| !gone(key));
         self.models.retain(|(key, ..), _| !gone(key));
         self.models_failed.retain(|(key, ..), _| !gone(key));
         self.trust.retain(|key, _| !gone(&key.machine));
@@ -187,7 +190,11 @@ impl AppState {
     pub(crate) fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
         let key = key.to_string();
         let windows = conn.hello.os == "windows";
-        self.tasks.restarting.remove(&key);
+        self.tasks.turns.remove(&key);
+        // 本机的又在运行了：经它连的别的主机不等下一轮
+        if self.tasks.closed.remove(&key) && key == crate::machines::LOCAL {
+            self.retry_now(cx);
+        }
         let task = cx.spawn({
             let key = key.clone();
             async move |this, cx| {
@@ -229,6 +236,9 @@ impl AppState {
             book.live = false;
         }
         self.tasks.daemons.remove(key);
+        if self.daemon_turn(key) == Some(Turn::Closing) {
+            self.tasks.turns.remove(key);
+        }
     }
 
     /// 这几台不要了。
@@ -605,9 +615,34 @@ impl AppState {
         self.tasks.daemons.get(key)
     }
 
-    /// 正在重启这台的常驻进程。
-    pub fn daemon_restarting(&self, key: &str) -> bool {
-        self.tasks.restarting.contains(key)
+    /// 正在重启、关闭、启动这台的常驻进程。
+    pub fn daemon_turn(&self, key: &str) -> Option<Turn> {
+        self.tasks.turns.get(key).copied()
+    }
+
+    /// 这台的常驻进程被人关闭了（在这里、在托盘、在命令行），还没启动。
+    pub fn daemon_closed(&self, key: &str) -> bool {
+        self.tasks.closed.contains(key)
+    }
+
+    /// 主机 `key` 用不了，是因为哪台的常驻进程被关闭了：本机的（别的主机都由它去连）、转接的那台的，或者它
+    /// 自己的。启动要发给它（[`Self::start_daemon`]）。
+    pub fn closed_for(&self, key: &str) -> Option<String> {
+        let via = crate::machines::split_relay(key).map(|(via, _)| via);
+        [Some(crate::machines::LOCAL), via, Some(key)]
+            .into_iter()
+            .flatten()
+            .find(|key| self.daemon_closed(key))
+            .map(str::to_string)
+    }
+
+    /// 没连着的主机 `key` 上的终端怎么样了：断线的还在那台上跑，常驻进程被关闭了的跟着结束了。
+    pub fn terms_off(&self, key: &str) -> String {
+        let host = self.machine_name(key);
+        match self.daemon_closed(key) {
+            true => tf!("{host} 的常驻进程已关闭，终端已结束。", host),
+            false => tf!("{host} 未连接，终端仍在主机上运行。", host),
+        }
     }
 
     /// 再问一遍常驻进程的情况（主机页显示着、改了开机时启动、任务个数变了时）。
@@ -738,6 +773,11 @@ impl AppState {
         .detach();
     }
 
+    /// 主机 `key` 的常驻进程在不在通知区显示图标（Windows）。
+    pub fn set_tray(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        self.apply(key, vec![fr_core::store::Op::SetTray { on }], cx);
+    }
+
     /// 主机 `key` 的「休眠闲置的 AI 会话」：开关、闲置多少分钟（0 不改），存到那台主机上。
     pub fn set_sleep(&mut self, key: &str, on: bool, after: u32, cx: &mut Context<Self>) {
         log::info!("休眠闲置的 AI 会话（{key}）：{on} {after}");
@@ -750,30 +790,65 @@ impl AppState {
         self.apply(key, vec![fr_core::store::Op::SetQuota { on, every }], cx);
     }
 
-    /// 重启主机 `key` 的常驻进程：叫它退出，断开以后照常重连，转接程序拉起新的。
+    /// 重启主机 `key` 的常驻进程，会话留着：断开以后照常重连。
     pub fn restart_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {
             return;
         };
-        log::info!(
-            "重启 {} 的常驻进程",
-            if key == crate::machines::LOCAL {
-                "本机"
-            } else {
-                key
+        self.turn_daemon(key, Turn::Restarting, conn.restart(), cx);
+    }
+
+    /// 关闭主机 `key` 的常驻进程：全部会话结束，点「启动」（[`Self::start_daemon`]）之前一直关着。
+    pub fn close_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(conn) = self.task_conn(key, cx) else {
+            return;
+        };
+        self.turn_daemon(key, Turn::Closing, conn.shutdown(), cx);
+    }
+
+    /// 启动主机 `key` 被关闭了的常驻进程，连上它。
+    pub fn start_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
+        log::info!("启动 {key} 的常驻进程");
+        self.tasks.turns.insert(key.to_string(), Turn::Starting);
+        match key == crate::machines::LOCAL {
+            true => {
+                fr_channel::Connection::start_local();
+                drop(self.connect_local(cx));
             }
-        );
-        self.tasks.restarting.insert(key.to_string());
+            false => drop(self.connect_starting(key, cx)),
+        }
+        cx.notify();
+    }
+
+    fn turn_daemon(
+        &mut self,
+        key: &str,
+        turn: Turn,
+        done: futures::future::BoxFuture<'static, anyhow::Result<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        log::info!("{turn:?} {key} 的常驻进程");
+        self.tasks.turns.insert(key.to_string(), turn);
         cx.notify();
         let key = key.to_string();
-        let stop = conn.shutdown();
         cx.spawn(async move |this, cx| {
-            let result = stop.await;
+            let result = done.await;
             this.update(cx, |this, cx| {
-                if let Err(err) = result {
-                    this.tasks.restarting.remove(&key);
-                    let text = tf!("无法重启常驻进程：{err}", err = format!("{err:#}"));
-                    cx.emit(Notice::Error(text.into()));
+                match result {
+                    // 它收下了：连接一断就是关了，不用再连一次去问
+                    Ok(()) if turn == Turn::Closing => {
+                        this.tasks.closed.insert(key);
+                    }
+                    Ok(()) => {}
+                    Err(err) => {
+                        this.tasks.turns.remove(&key);
+                        let err = format!("{err:#}");
+                        let text = match turn {
+                            Turn::Closing => tf!("无法关闭常驻进程：{err}", err),
+                            _ => tf!("无法重启常驻进程：{err}", err),
+                        };
+                        cx.emit(Notice::Error(text.into()));
+                    }
                 }
                 cx.notify();
             })
@@ -781,6 +856,42 @@ impl AppState {
         })
         .detach();
     }
+
+    /// 连 `key` 没连上：是它的常驻进程被人关闭了就记下，返回 true。
+    pub(crate) fn daemon_unready(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let closed = matches!(self.last_fault(key), crate::app_state::Fault::Closed);
+        let starting = self.daemon_turn(key) == Some(Turn::Starting);
+        let changed = match closed {
+            true => self.tasks.closed.insert(key.to_string()),
+            false => self.tasks.closed.remove(key),
+        };
+        if changed || starting {
+            cx.notify();
+        }
+        // 点「启动」时正好有一次重连在路上，它没带着启动：再连一次
+        let again = closed
+            && starting
+            && key == crate::machines::LOCAL
+            && fr_channel::Connection::local_starting();
+        match again {
+            true => drop(self.connect_local(cx)),
+            // 正在重启的接着等重连
+            false if starting || closed => drop(self.tasks.turns.remove(key)),
+            false => {}
+        }
+        closed
+    }
+}
+
+/// 常驻进程正在做的一件事：做完以前「常驻进程」一栏留着，写着在做什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Turn {
+    /// 等它断开、重连上
+    Restarting,
+    /// 等它把会话收拾完、断开
+    Closing,
+    /// 等连上
+    Starting,
 }
 
 /// 读模型列表时交给主机的命令，也是缓存的键：程序前缀加连的服务（不同服务的模型不一样）。

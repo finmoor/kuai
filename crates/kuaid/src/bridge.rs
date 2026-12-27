@@ -79,10 +79,14 @@ const LOG_LIMIT: u64 = 1 << 20;
 /// 转接程序自己发的请求用的编号：和客户端的编号不相干（响应在开始搬字节前就收完了）
 const OWN_ID: u64 = u64::MAX;
 
-/// `kuaid --connect`。
-pub fn connect() -> Result<()> {
+/// `kuaid --connect`。`start`（`--start`）：被关闭了的也拉起来（见 [`crate::closed`]）；没有它就替常驻
+/// 进程回答握手，说它关闭了。
+pub fn connect(start: bool) -> Result<()> {
     let paths = Paths::new()?;
     paths.create()?;
+    if start {
+        crate::closed::clear();
+    }
     // Windows 上被进程占着的目录删不掉：不占着启动时所在的版本目录
     #[cfg(windows)]
     let _ = std::env::set_current_dir(crate::dirs::home_dir());
@@ -92,7 +96,10 @@ pub fn connect() -> Result<()> {
     let mut started: Option<Child> = None;
     let mut asked_upgrade = false;
     let stream = loop {
-        let mut stream = connect_or_start(&paths, &mut started, deadline)?;
+        let mut stream = match connect_or_start(&paths, &mut started, deadline) {
+            Err(err) if ApiError::closed_in(&err) => return refuse(ApiError::closed()),
+            opened => opened?,
+        };
         // 常驻进程刚好在退出、或者正在换程序时，问不到：重来。1.x 的常驻进程不认 v1 的名字，
         // 用它的名字问（过渡用，只留一版）
         let asked = call(&mut stream, m::DAEMON_INFO, json!({}))
@@ -160,8 +167,13 @@ pub fn attach() -> Result<()> {
         let _ = stream.set_read_timeout(None);
         return pump(stream);
     }
+    refuse(ApiError::new(ErrorCode::NotFound, tr("常驻进程未运行")))
+}
+
+/// 替没在跑的常驻进程回答握手：接不上，因为 `error`。
+fn refuse(error: ApiError) -> Result<()> {
     let response = Response {
-        error: Some(ApiError::new(ErrorCode::NotFound, tr("常驻进程未运行"))),
+        error: Some(error),
         ..Default::default()
     };
     let mut stdout = std::io::stdout().lock();
@@ -170,7 +182,7 @@ pub fn attach() -> Result<()> {
 }
 
 /// 命令行连常驻进程：没在跑就拉起来（和 `--connect` 一样，只是不换版本：换版本是
-/// `kuai daemon upgrade`）。
+/// `kuai daemon upgrade`）。被关闭了的不拉，错误是 [`ApiError::closed`]。
 pub fn open() -> Result<Stream> {
     let paths = Paths::new()?;
     paths.create()?;
@@ -195,6 +207,7 @@ pub fn boot() -> Result<()> {
     }
     let paths = Paths::new()?;
     paths.create()?;
+    crate::closed::clear();
     #[cfg(windows)]
     let _ = std::env::set_current_dir(crate::dirs::home_dir());
     let mut started = None;
@@ -251,7 +264,7 @@ fn ensure_time(deadline: Instant, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// 连上常驻进程；连不上就拉起常驻进程再连。
+/// 连上常驻进程；连不上就拉起常驻进程再连。被人关闭了的不拉（见 [`crate::closed`]）。
 fn connect_or_start(
     paths: &Paths,
     started: &mut Option<Child>,
@@ -267,6 +280,9 @@ fn connect_or_start(
     loop {
         if let Ok(stream) = dial(paths) {
             return Ok(stream);
+        }
+        if crate::closed::is_set() {
+            bail!(ApiError::closed());
         }
         #[cfg(windows)]
         if !legacy_checked {

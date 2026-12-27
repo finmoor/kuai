@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 use super::args::{
     AwakeCmd, HostCmd, HostSecretCmd, PresetCmd, PresetFields, ProxyCmd, RepoCmd, SecretFrom,
-    ServerSettings, SleepCmd, Toggle, WebCmd, WorkspaceCmd,
+    ServerSettings, SleepCmd, Toggle, TrayCmd, WebCmd, WorkspaceCmd,
 };
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
@@ -898,6 +898,35 @@ fn preset_once(ctx: &Ctx, cmd: PresetCmd) -> Result<()> {
                     Ok(())
                 }
             }
+        }
+    }
+}
+
+/// `kuai tray`：在不在 Windows 的通知区显示图标（存在状态文件里，和「常驻进程」页的是同一项）。
+pub fn tray(ctx: &Ctx, cmd: TrayCmd) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_TRAY)?;
+    if !client.windows() {
+        bail!("{}", tr("仅 Windows 主机可用"));
+    }
+    match cmd {
+        TrayCmd::Status => {}
+        TrayCmd::Enable => drop(client.apply(vec![Op::SetTray { on: true }])?),
+        TrayCmd::Disable => drop(client.apply(vec![Op::SetTray { on: false }])?),
+    }
+    let on = !client.store()?.tray_off;
+    match (ctx.json, ctx.quiet) {
+        (true, _) => out::json(&json!({ "on": on })),
+        (_, true) => Ok(()),
+        _ => {
+            outln!(
+                "{}",
+                match on {
+                    true => tr("通知区图标：显示"),
+                    false => tr("通知区图标：不显示"),
+                }
+            );
+            Ok(())
         }
     }
 }

@@ -323,6 +323,7 @@ impl Control for Daemon {
                 shared.native.stop_plugins();
                 // 结束是另起线程做的：不等它们做完就退出，程序会留下来接着跑
                 fr_core::exec::wait_kills(KILL_WAIT);
+                crate::tray::stop();
                 // 新程序在等我们放开锁；连着的客户端跟着断开，自己重连
                 log("已启动新程序，退出");
                 std::process::exit(0);
@@ -342,6 +343,7 @@ impl Control for Daemon {
 
     fn shutdown(&self, shared: &Shared) -> ! {
         log("收到退出请求");
+        crate::tray::stop();
         shared.terms.names().freeze();
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
@@ -414,6 +416,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         }
     };
     let _ = std::fs::remove_file(paths.taken());
+    crate::closed::clear();
     // 上一个常驻进程意外退出了：终端还在跑，照说明接
     let cards = card::collect(&card::dir());
     // 1.x 听端口时留下的（过渡用，只留一版）
@@ -483,6 +486,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     // 存着「开着」的端口转发起来（要密码的用存着的，不问人）
     shared.sync_forwards(None);
     crate::web::Web::apply(&shared);
+    crate::tray::start(&shared);
 
     let for_idle = shared.clone();
     let idle_paths = Paths::new()?;

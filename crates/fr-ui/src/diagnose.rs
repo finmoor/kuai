@@ -384,8 +384,8 @@ fn fill_failure(
             }
             layout.login()
         }
-        // 登录上以后出的错：启动不了 kuaid、握手不成……
-        Fault::After => {
+        // 登录上以后出的错：启动不了 kuaid、握手不成，常驻进程被关闭了……
+        Fault::Closed | Fault::After => {
             ok_jump(steps, layout.jumps);
             if target.via.is_none() {
                 steps[layout.login()].set(State::Ok, target.entered(), target.auth_text());
@@ -414,6 +414,7 @@ fn fill_failure(
     let why = match (fault, bad_at) {
         (Fault::Local, _) => tr("本机 kuaid 无法使用"),
         (Fault::Refused, _) => tr("未连接"),
+        (Fault::Closed, _) => tr("常驻进程已关闭"),
         (_, at) if at == layout.kuaid() => tr("kuaid 未启动"),
         (_, at) if at >= layout.login() && target.reach.is_some() => tr("连接失败"),
         (_, at) if at >= layout.login() => tr("登录失败"),

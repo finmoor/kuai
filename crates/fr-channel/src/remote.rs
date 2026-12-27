@@ -344,6 +344,8 @@ pub struct HostOptions {
     /// 不用本机 kuaid 现成的那条 ssh：断开重拨（共用它的别的前端跟着断开，各自再连）。人点「重新
     /// 连接」时用
     pub redial: bool,
+    /// 主机的常驻进程被关闭了也拉起来：人点了「启动」
+    pub start: bool,
 }
 
 /// 测试连接时目标主机的密码、口令用哪个（见 [`Connection::host_test`]）。
@@ -362,6 +364,10 @@ pub enum TestSecret {
 /// [`local_trouble`]）。
 #[derive(Debug)]
 pub struct LocalTrouble(String);
+
+/// 本机的常驻进程被关闭了，下一次连它时说不说「启动」（见 [`Connection::start_local`]）。这个进程头一次连
+/// 的说：打开 Kuai 就是要用它。
+static START_LOCAL: AtomicBool = AtomicBool::new(true);
 
 impl LocalTrouble {
     /// 本机的 kuaid 用不了（找不到、装不上、起不来）。
@@ -393,15 +399,46 @@ pub fn bundle() -> Option<Bundle> {
     Binaries::find().ok().map(|binaries| binaries.bundle())
 }
 
-type Shared<T> = future::Shared<BoxFuture<'static, Result<T, String>>>;
+type Shared<T> = future::Shared<BoxFuture<'static, Result<T, Unready>>>;
 type Connecting = Shared<Arc<Connection>>;
+
+/// 共用的那条没连上的原因，各个来要的都拿一份。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unready {
+    text: String,
+    /// 本机的常驻进程被关闭了（[`ApiError::closed`]）
+    closed: bool,
+}
+
+impl Unready {
+    fn new(text: impl Into<String>) -> Unready {
+        Unready {
+            text: text.into(),
+            closed: false,
+        }
+    }
+
+    fn of(err: &anyhow::Error) -> Unready {
+        Unready {
+            text: format!("{err:#}"),
+            closed: ApiError::closed_in(err),
+        }
+    }
+
+    fn into_error(self) -> anyhow::Error {
+        match self.closed {
+            true => ApiError::closed().into(),
+            false => anyhow!(self.text),
+        }
+    }
+}
 
 /// 共用的那条本机连接（[`Connection::shared_local`]）：正在连、连上了的
 static SHARED_LOCAL: Mutex<Option<Connecting>> = Mutex::new(None);
 
 /// 连出了什么结果，还在连的是 None。不用 `peek`：它只认得有人等到过的。来要的取消了、没等到，连接的线程
 /// 做完了 `peek` 也当成还在连，下一个来要的就拿到那次早就失败的结果。
-fn settled<T: Clone>(connecting: &Shared<T>) -> Option<Result<T, String>> {
+fn settled<T: Clone>(connecting: &Shared<T>) -> Option<Result<T, Unready>> {
     connecting.clone().now_or_never()
 }
 
@@ -460,6 +497,16 @@ impl Connection {
         Self::local(&Binaries::find()?)
     }
 
+    /// 本机的常驻进程被关闭了：下一次连它（[`Self::shared_local`]、[`Self::connect_local`]）时拉起来。
+    pub fn start_local() {
+        START_LOCAL.store(true, Ordering::Release);
+    }
+
+    /// [`Self::start_local`] 说过、还没连过。
+    pub fn local_starting() -> bool {
+        START_LOCAL.load(Ordering::Acquire)
+    }
+
     /// 这个进程共用的一条到本机 kuaid 的连接：本机仓库的读（`repo.*`）经它，Kuai 的本机终端、
     /// 仓库列表也用它。头一次要时连（[`Self::connect_local`]，在自己的线程里），断了、没连上的下次要
     /// 时重连；正在连的沿用。
@@ -477,14 +524,14 @@ impl Connection {
                     let (tx, rx) = oneshot::channel();
                     let connect = move || {
                         let conn = Connection::connect_local();
-                        let _ = tx.send(conn.map(Arc::new).map_err(|err| format!("{err:#}")));
+                        let _ = tx.send(conn.map(Arc::new).map_err(|err| Unready::of(&err)));
                     };
                     let spawned = std::thread::Builder::new()
                         .name("kuai-local".into())
                         .spawn(connect);
                     let connecting = async move {
-                        spawned.map_err(|err| err.to_string())?;
-                        (rx.await).unwrap_or_else(|_| Err(tr("主机连接已断开").to_string()))
+                        spawned.map_err(|err| Unready::new(err.to_string()))?;
+                        (rx.await).unwrap_or_else(|_| Err(Unready::new(tr("主机连接已断开"))))
                     }
                     .boxed()
                     .shared();
@@ -493,7 +540,7 @@ impl Connection {
                 }
             }
         };
-        async move { connecting.await.map_err(|err| anyhow!(err)) }.boxed()
+        async move { connecting.await.map_err(Unready::into_error) }.boxed()
     }
 
     /// 共用的那条本机连接（[`Self::shared_local`]）：已经连上、还连着的；没有是 None（不去连）。
@@ -511,6 +558,9 @@ impl Connection {
         let (exe, installed) = install_local(binaries)?;
         let mut cmd = Command::new(&exe);
         cmd.arg("--connect");
+        if START_LOCAL.swap(false, Ordering::AcqRel) {
+            cmd.arg("--start");
+        }
         let mut conn = Self::spawn_stdio(cmd)?;
         conn.installed = installed;
         conn.connect_time = started.elapsed();
@@ -554,6 +604,7 @@ impl Connection {
             host: host.to_string(),
             quiet: options.quiet,
             redial: options.redial,
+            start: options.start,
             bundle: options.bundle.clone(),
             ..Default::default()
         };
@@ -1179,11 +1230,23 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
-    /// 让常驻进程结束所有终端会话并退出（重启常驻进程的前一半；之后重连时转接程序拉起新的）。
-    /// 它回了话就算办成，连接随后断开。
+    /// 关闭常驻进程：结束全部会话、退出，明确说启动之前一直关着。它回了话就算办成，连接随后断开。
     pub fn shutdown(&self) -> BoxFuture<'static, Result<()>> {
-        let call = self.call(m::DAEMON_SHUTDOWN, json!({}), Vec::new());
+        let call = self.call(m::DAEMON_SHUTDOWN, json!({ "stay": true }), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 重启常驻进程：用它自己这一版重新起一遍，会话留着。办成了它不回答，连接直接断。
+    pub fn restart(&self) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::DAEMON_MOVE, json!({}), Vec::new());
+        async move {
+            match call.await {
+                Ok(_) => bail!(tr("常驻进程未切换到新程序")),
+                Err(err) if ApiError::code_of(&err).is_some() => Err(err),
+                Err(_) => Ok(()),
+            }
+        }
+        .boxed()
     }
 
     pub fn ping(&self) -> BoxFuture<'static, Result<()>> {
@@ -3352,8 +3415,10 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
         Ok(None) | Err(_) => return Err(failed(&deadline)),
     };
     drop(deadline);
-    if let Some(err) = response.error {
-        bail!("{}", tf!("常驻进程握手失败：{err}", err));
+    match response.error {
+        Some(err) if err.is_closed() => bail!(err),
+        Some(err) => bail!("{}", tf!("常驻进程握手失败：{err}", err)),
+        None => {}
     }
     let hello: Hello = serde_json::from_value(response.result.unwrap_or_default())
         .context(tr("常驻进程握手响应格式错误"))?;
@@ -3560,11 +3625,11 @@ mod tests {
     /// 来要的取消了、没等到结果，连接的线程后来失败了：下一个来要的该重新连。
     #[test]
     fn 没人等到的那次连接_有了结果就不算还在连() {
-        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        let (tx, rx) = oneshot::channel::<Result<(), Unready>>();
         let connecting = async move { rx.await.unwrap() }.boxed().shared();
         assert!(settled(&connecting).is_none());
-        tx.send(Err("连不上".into())).unwrap();
-        assert_eq!(settled(&connecting), Some(Err("连不上".into())));
+        tx.send(Err(Unready::new("连不上"))).unwrap();
+        assert_eq!(settled(&connecting), Some(Err(Unready::new("连不上"))));
     }
 
     #[test]

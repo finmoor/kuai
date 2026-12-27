@@ -48,7 +48,7 @@ mod form;
 mod library;
 mod notify;
 mod oneshot;
-mod out;
+pub mod out;
 mod page;
 mod path;
 mod pick;
@@ -244,7 +244,7 @@ fn flagged(matches: &clap::ArgMatches, id: &str) -> bool {
 }
 
 /// 语言：`KUAI_LANG`，没设跟系统。
-fn set_lang() {
+pub fn set_lang() {
     let lang = std::env::var("KUAI_LANG")
         .ok()
         .and_then(|code| Lang::parse(&code))
@@ -260,6 +260,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Proxy(cmd) => data::proxy(ctx, cmd),
         Cmd::Web(cmd) => data::web(ctx, cmd),
         Cmd::Awake(cmd) => data::awake(ctx, cmd),
+        Cmd::Tray(cmd) => data::tray(ctx, cmd),
         Cmd::Sleep(cmd) => data::sleep(ctx, cmd),
         Cmd::Worktree(cmd) => worktree::run(ctx, cmd),
         Cmd::Paths => daemon::paths(ctx),

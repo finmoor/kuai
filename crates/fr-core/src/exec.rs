@@ -152,11 +152,10 @@ impl Tree {
         if self.killed.load(Ordering::SeqCst) {
             return false;
         }
-        let mut proc = self.proc();
         #[cfg(unix)]
-        return gone(proc.child.id());
+        return gone(self.proc().child.id());
         #[cfg(not(unix))]
-        !matches!(proc.child.try_wait(), Ok(None))
+        !matches!(self.proc().child.try_wait(), Ok(None))
     }
 
     fn proc(&self) -> MutexGuard<'_, Proc> {

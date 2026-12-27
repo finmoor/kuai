@@ -350,6 +350,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
             None => return Ok(()),
         },
     };
+    crate::closed::clear();
     let build = crate::build();
     let _ = std::fs::write(paths.current(), &build);
     #[cfg(target_os = "linux")]

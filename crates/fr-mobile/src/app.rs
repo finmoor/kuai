@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use fr_channel::{Connection, HostOptions};
 use fr_core::offers::Offer;
+use fr_core::protocol::ApiError;
 use fr_core::store::Server;
 use fr_front::servers::ServerWay;
 use fr_front::view::ViewTab;
@@ -87,6 +88,8 @@ pub enum HostStatus {
     Failed {
         reason: String,
     },
+    /// 它的常驻进程被人关闭了：不再自己连，等人点「启动」（[`Core::reconnect`]）
+    Closed,
     /// 电脑或跳板机的密钥和添加时记的不一样：不再重试
     KeyChanged {
         reason: String,
@@ -590,7 +593,7 @@ impl Core {
         self.inner.reroute(HUB, false);
     }
 
-    /// 马上重连这一台（「连接」「重新连接」）。经电脑连接的主机因电脑连不上而不可用时重连电脑。
+    /// 马上重连这一台（「连接」「重新连接」「启动」）。经电脑连接的主机因电脑连不上而不可用时重连电脑。
     pub fn reconnect(&self, host: String) {
         let (idle, away) = {
             let state = self.inner.state.lock().unwrap();
@@ -600,7 +603,7 @@ impl Core {
             (idle, away)
         };
         match (away, idle) {
-            (true, _) => self.inner.reroute(HUB, false),
+            (true, _) => self.inner.reroute(HUB, true),
             (_, true) => self.inner.open_listed(&host, true),
             _ => self.inner.reroute(&host, true),
         }
@@ -891,7 +894,7 @@ impl Inner {
                         false => HostStatus::Unavailable,
                     };
                 }
-                HostStatus::Failed { .. } => run.reroute = true,
+                HostStatus::Failed { .. } | HostStatus::Closed => run.reroute = true,
                 _ => return,
             }
             run.ask |= ask;
@@ -1597,8 +1600,8 @@ pub(crate) fn root_of(key: &str) -> String {
     fr_core::session_name::split_key(key).0.to_string()
 }
 
-/// 登录电脑、接上它的常驻进程：添加了电脑才连。
-fn dial_hub(inner: &Arc<Inner>) -> Option<anyhow::Result<(Arc<Session>, Connection)>> {
+/// 登录电脑、接上它的常驻进程：添加了电脑才连。`start` 见 [`Session::connect`]。
+fn dial_hub(inner: &Arc<Inner>, start: bool) -> Option<anyhow::Result<(Arc<Session>, Connection)>> {
     let (route, keys) = {
         let state = inner.state.lock().unwrap();
         (state.config.route()?, state.keys.clone())
@@ -1609,7 +1612,7 @@ fn dial_hub(inner: &Arc<Inner>) -> Option<anyhow::Result<(Arc<Session>, Connecti
             anyhow::bail!("{}", fr_core::i18n::tr("此手机尚无密钥"));
         }
         let session = Session::open(&route, &keys, Via::Auto)?;
-        let (conn, timings) = session.connect()?;
+        let (conn, timings) = session.connect(start)?;
         log::info!(
             "电脑：已连接，{:?}，{} ms（登录 {} ms，握手 {} ms）",
             timings.line,
@@ -1622,8 +1625,11 @@ fn dial_hub(inner: &Arc<Inner>) -> Option<anyhow::Result<(Arc<Session>, Connecti
     Some(result)
 }
 
-/// 连电脑没成：主机密钥变了、此手机的公钥被移除的不再自己重试。
+/// 连电脑没成：主机密钥变了、此手机的公钥被移除、常驻进程被关闭了的不再自己重试。
 fn hub_failed(err: &anyhow::Error) -> (HostStatus, bool) {
+    if ApiError::closed_in(err) {
+        return (HostStatus::Closed, false);
+    }
     let reason = format!("{err:#}");
     if err.downcast_ref::<KeyChanged>().is_some() {
         return (HostStatus::KeyChanged { reason }, false);
@@ -1643,6 +1649,8 @@ fn run_hub(inner: Arc<Inner>, mut wake: u64, generation: u64) {
     let mut failures = 0usize;
     let mut session: Option<Arc<Session>> = None;
     let mut live: Option<Live> = None;
+    // 上一次没连上是因为常驻进程被关闭了：人再点就是要启动它
+    let mut closed = false;
     loop {
         if !inner.owns(HUB, generation) {
             return;
@@ -1651,12 +1659,15 @@ fn run_hub(inner: Arc<Inner>, mut wake: u64, generation: u64) {
             inner.set_status(HUB, HostStatus::Connecting);
             // 从头连：之前点的「重新连接」用不着了
             inner.take_reroute(HUB);
+            let start = inner.take_ask(HUB) && closed;
             // 会话还在（只是常驻进程那条断了）的接着用
             let reused = session.clone().filter(|session| session.is_alive());
             let dialed = match reused {
-                Some(session) => Some(session.connect().map(|(conn, _)| (session, conn))),
-                None => dial_hub(&inner),
+                Some(session) => Some(session.connect(start).map(|(conn, _)| (session, conn))),
+                None => dial_hub(&inner, start),
             };
+            closed = (dialed.as_ref())
+                .is_some_and(|dialed| dialed.as_ref().is_err_and(ApiError::closed_in));
             // 连的时候重新开始了（重新添加、移除）：交给新线程
             if !inner.owns(HUB, generation) {
                 return;
@@ -1707,7 +1718,7 @@ fn run_hub(inner: Arc<Inner>, mut wake: u64, generation: u64) {
             continue;
         }
         // 还连着（换了网络、点了重新连接）：先登录一个新会话，连上了再换下旧的
-        let dialed = dial_hub(&inner);
+        let dialed = dial_hub(&inner, false);
         if !inner.owns(HUB, generation) {
             return;
         }
@@ -1759,9 +1770,10 @@ fn dial_host(
         (server.name.clone(), jumps)
     };
     let result = (|| {
-        let (conn, _) = session.connect()?;
+        let (conn, _) = session.connect(false)?;
         let options = HostOptions {
             quiet: !ask,
+            start: ask,
             name: Some(name),
             jumps,
             ..Default::default()
@@ -1817,12 +1829,18 @@ fn run_host(inner: Arc<Inner>, id: String, mut wake: u64, generation: u64) {
                 Some(Err(err)) => {
                     let reason = format!("{err:#}");
                     log::warn!("{id}：{reason}");
-                    // 登录被拒绝、主机密钥变了：要在电脑上处理，自己再试也一样
-                    let needs_user =
-                        fr_channel::login_failure(&err).is_some_and(|failure| failure.needs_user());
+                    // 登录被拒绝、主机密钥变了：要在电脑上处理，自己再试也一样；被关闭了的等人点「启动」
+                    let closed = ApiError::closed_in(&err);
+                    let needs_user = closed
+                        || fr_channel::login_failure(&err)
+                            .is_some_and(|failure| failure.needs_user());
                     if !live.as_ref().is_some_and(|(live, _)| live.conn.is_alive()) {
                         live = None;
-                        inner.set_status(&id, HostStatus::Failed { reason });
+                        let status = match closed {
+                            true => HostStatus::Closed,
+                            false => HostStatus::Failed { reason },
+                        };
+                        inner.set_status(&id, status);
                     }
                     // 自动列出的可能已经关了：试几次就停，等人点
                     let tired = failures >= RETRY.len() && inner.state.lock().unwrap().listed(&id);

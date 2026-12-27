@@ -278,6 +278,8 @@ fn 握手和未知方法() {
         protocol::CAP_TASK_CHECK,
         protocol::CAP_SLEEP,
         protocol::CAP_QUOTA_SET,
+        protocol::CAP_CLOSE,
+        protocol::CAP_TRAY,
         protocol::CAP_HANDOFF,
         protocol::CAP_WORKTREE,
         protocol::CAP_PROGRAMS,

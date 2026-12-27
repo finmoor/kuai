@@ -1205,6 +1205,10 @@ pub(super) fn handle(
         }
         m::DAEMON_SHUTDOWN => match &shared.control {
             Some(control) => {
+                // 先记下再回话：对方收到时已经作数
+                if request.params["stay"] == true {
+                    crate::closed::set();
+                }
                 conn.reply(id, Ok(json!({})));
                 conn.out.drain(Duration::from_secs(2));
                 control.shutdown(shared);

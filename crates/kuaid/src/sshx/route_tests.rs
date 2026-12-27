@@ -140,21 +140,56 @@ fn 固定的只试那一条_分组固定的沿用_固定经自己就是直连() 
     );
 }
 
+/// 听着的一个端口：连上来的先写一句（同 sshd），`said` 是空的只收不说。
+fn listening(said: &'static [u8]) -> std::net::SocketAddr {
+    use std::io::Write as _;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut open = Vec::new();
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.write_all(said);
+            open.push(stream);
+        }
+    });
+    addr
+}
+
+/// 连上了却不说话的不算通（代理软件的虚拟网卡替到不了的地址答应了）：接着试下一个；只有它时说明白。
+#[test]
+fn 连上了不开口的不算通() {
+    let (mute, good) = (listening(b""), listening(b"SSH-2.0-x\r\n"));
+    let start = Instant::now();
+    let stream = first_of(vec![mute, good], Duration::from_secs(5), true).unwrap();
+    assert_eq!(stream.peer_addr().unwrap(), good);
+    assert!(start.elapsed() < Duration::from_secs(3));
+    // 它写的那句还在，一个字节没少
+    let mut said = [0; 11];
+    std::io::Read::read_exact(&mut { stream }, &mut said).unwrap();
+    assert_eq!(&said, b"SSH-2.0-x\r\n");
+    // 别的服务（端口转发到的）不一定先开口：连上就算
+    assert!(first_of(vec![mute], Duration::from_secs(5), false).is_ok());
+    let err = first_of(vec![mute], Duration::from_millis(300), true).unwrap_err();
+    assert_eq!(
+        said_of(&err).as_deref(),
+        Some(tr("已连接，但 SSH 服务未响应"))
+    );
+}
+
 /// 几个地址里头一个不回应：不等它用完时限，后面能通的照样连上。
 #[test]
 fn 头一个地址不回应的接着试下一个() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let good = listener.local_addr().unwrap();
+    let good = listening(b"SSH-2.0-x\r\n");
     // 文档专用的地址，没有人回
     let hole: std::net::SocketAddr = "192.0.2.1:22".parse().unwrap();
     let wait = Duration::from_secs(5);
     let start = Instant::now();
-    let stream = first_of(vec![hole, hole, good], wait).unwrap();
+    let stream = first_of(vec![hole, hole, good], wait, true).unwrap();
     assert_eq!(stream.peer_addr().unwrap(), good);
     assert!(start.elapsed() < Duration::from_secs(3));
-    // 都不回应：到时间说超时；一个也没有的不等
+    // 都不回应：到时间说没连上
     let short = Duration::from_millis(400);
-    assert!(first_of(vec![hole], short).is_err());
+    assert!(first_of(vec![hole], short, true).is_err());
     assert!(start.elapsed() < Duration::from_secs(4));
 }
 
@@ -178,7 +213,6 @@ fn 连不上的说得清楚() {
         })
         .expect("五个放掉的端口都有人在听");
     assert!(format!("{err:#}").contains(tr("连接被拒绝")), "{err:#}");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let port = listening(b"SSH-2.0-x\r\n").port();
     assert!(connect("127.0.0.1", port, 2000).is_ok());
 }

@@ -122,6 +122,9 @@ pub struct Store {
     /// 隔多少分钟查一次订阅额度；0 是默认的 [`QUOTA_EVERY`]（见 [`Store::quota_minutes`]）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub quota_every: u32,
+    /// 不在通知区显示图标（「常驻进程」里的开关关了）。默认显示，只有 Windows 上有，见 kuaid 的 `tray`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tray_off: bool,
     /// 这台电脑上 Kuai 的界面设置，按 [`crate::look::Part::id`]：电脑版改了就写过来，在各台之间同步
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub look: BTreeMap<String, crate::ledger::Fields>,
@@ -883,6 +886,10 @@ pub enum Op {
         #[serde(default)]
         every: u32,
     },
+    /// 在不在通知区显示图标（[`Store::tray_off`] 的反面）
+    SetTray {
+        on: bool,
+    },
     /// 仓库的工作树设置（[`Store::worktrees`]）；设成默认的就去掉
     SetWorktree {
         path: String,
@@ -1349,6 +1356,7 @@ impl Store {
             }
             Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
             Op::SetAwake { on } => self.awake_off = !*on,
+            Op::SetTray { on } => self.tray_off = !*on,
             Op::SetQuota { on, every } => {
                 if *every > QUOTA_EVERY_MAX {
                     bail!(

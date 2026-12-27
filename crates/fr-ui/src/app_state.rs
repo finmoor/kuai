@@ -46,6 +46,8 @@ pub(crate) enum Fault {
     Local,
     /// 没去连：名单里没有这台，它或者它要经过的哪台停用着
     Refused,
+    /// 主机的常驻进程被关闭了，没人说启动
+    Closed,
     /// 登录上以后：装不上、启动不了 kuaid，握手不成，git 太旧……还没出结果时也是它
     #[default]
     After,
@@ -60,6 +62,9 @@ impl Fault {
         }
         if fr_channel::local_trouble(err) {
             return Fault::Local;
+        }
+        if ApiError::closed_in(err) {
+            return Fault::Closed;
         }
         // 本机的 kuaid 没受理（拨号以前它就回了这几种错误码）
         match ApiError::code_of(err) {
@@ -88,12 +93,23 @@ impl Fault {
         match self {
             Fault::Login(failure) => !failure.needs_user(),
             Fault::Local => true,
-            Fault::Refused | Fault::After => false,
+            Fault::Refused | Fault::Closed | Fault::After => false,
         }
     }
 }
 
 type FailureSlot = Arc<std::sync::Mutex<Fault>>;
+
+/// 这一次怎么连（见 [`AppState::connect_with`]、[`AppState::reconnect_server`]）。
+#[derive(Clone, Copy, Default)]
+struct How {
+    /// 要密码、口令、确认主机密钥时不弹窗
+    no_prompt: bool,
+    /// 本机的 kuaid 到这台主机现成的那条 ssh 不用，断开重拨
+    redial: bool,
+    /// 主机的常驻进程被关闭了也拉起来
+    start: bool,
+}
 
 /// 直接连的服务器 ssh 连不上（超时、连接被拒绝、对方断开，多半是网络抖了一下、电脑刚醒）时，同一次
 /// 连接里再试几次，都不行才算连不上。登录被拒绝、主机密钥不对的不再试（见 [`Fault::brief`]）。
@@ -462,11 +478,15 @@ impl AppState {
                 _ => {}
             }
         }
+        let slot = FailureSlot::default();
+        self.faults.insert(LOCAL.to_string(), slot.clone());
         let connecting = cx
             .background_executor()
             .spawn(async move {
-                (Connection::shared_local().await)
-                    .map_err(|err| SharedString::from(format!("{err:#}")))
+                (Connection::shared_local().await).map_err(|err| {
+                    *slot.lock().unwrap() = Fault::of(&err);
+                    SharedString::from(format!("{err:#}"))
+                })
             })
             .shared();
         self.conns.insert(LOCAL.to_string(), connecting.clone());
@@ -490,6 +510,7 @@ impl AppState {
                 }
                 Err(_) => {
                     this.local_unavailable(cx);
+                    this.daemon_unready(LOCAL, cx);
                     // 多半是常驻进程正在换新版：不等人点「重试」，过一会儿自己再连
                     this.schedule_reconnect(LOCAL, cx);
                 }
@@ -523,18 +544,27 @@ impl AppState {
         no_prompt: bool,
         cx: &mut Context<Self>,
     ) -> Connecting {
-        self.dial(id, no_prompt, false, cx)
+        let how = How {
+            no_prompt,
+            ..How::default()
+        };
+        self.dial(id, how, cx)
     }
 
-    /// [`Self::connect_with`]。`redial`：本机的 kuaid 到这台主机现成的那条 ssh 不用，断开重拨（见
-    /// [`Self::reconnect_server`]）。
-    fn dial(
-        &mut self,
-        id: &str,
-        no_prompt: bool,
-        redial: bool,
-        cx: &mut Context<Self>,
-    ) -> Connecting {
+    /// 连主机，它的常驻进程被关闭了就启动（人点了「启动」）。
+    pub(crate) fn connect_starting(&mut self, id: &str, cx: &mut Context<Self>) -> Connecting {
+        let how = How {
+            start: true,
+            ..How::default()
+        };
+        self.dial(id, how, cx)
+    }
+
+    /// [`Self::connect_with`]，怎么连见 [`How`]。
+    fn dial(&mut self, id: &str, how: How, cx: &mut Context<Self>) -> Connecting {
+        if id == LOCAL {
+            return self.connect_local(cx);
+        }
         // 停用着的不连（经它连的那几台也是）：不记成一次失败，状态还是「已停用」
         if self.server_disabled(id) {
             let refused = Arc::new(std::sync::Mutex::new(Fault::Refused));
@@ -604,7 +634,7 @@ impl AppState {
         // 那台转接：先把那台连上（自己在重连、不许问人的，那台也照这样连），怎么连、密码都照那台的
         let relay = split_relay(id).map(|(via, server)| {
             let name = self.machine_name(via).to_string();
-            let connecting = self.connect_with(via, no_prompt, cx);
+            let connecting = self.connect_with(via, how.no_prompt, cx);
             (via.to_string(), server.to_string(), name, connecting)
         });
         let synced = self.local_synced();
@@ -638,12 +668,13 @@ impl AppState {
                 };
                 synced.await;
                 let mut options = HostOptions {
-                    quiet: no_prompt,
+                    quiet: how.no_prompt,
                     on_stage: (!jumps.is_empty()).then_some(on_stage),
                     name,
                     jumps,
                     bundle: None,
-                    redial,
+                    redial: how.redial,
+                    start: how.start,
                 };
                 let mut retry = 0;
                 loop {
@@ -698,9 +729,13 @@ impl AppState {
             this.update(cx, |this, cx| {
                 // 最近的错误里记一条（诊断用）
                 if let Some(Err(err)) = this.conns.get(&id).and_then(|c| c.peek()) {
-                    this.last_failures.insert(id.clone(), err.clone());
-                    let name = this.machine_name(&id).to_string();
-                    crate::diagnose::record_error(&name, err);
+                    let err = err.clone();
+                    // 被关闭了不是出错
+                    if !this.daemon_unready(&id, cx) {
+                        let name = this.machine_name(&id).to_string();
+                        crate::diagnose::record_error(&name, &err);
+                        this.last_failures.insert(id.clone(), err);
+                    }
                     // 连不上（断网、电脑刚醒、启动时还没网）：过一会儿自己再连，连上以后打开着的仓库、
                     // 终端跟着接上。登录被拒绝这类要人来处理的不再试
                     if this.worth_retrying(&id) {
@@ -1003,7 +1038,11 @@ impl AppState {
         let relayed = format!("{id}>");
         let gone = |key: &String| key == id || key.starts_with(&relayed);
         self.drop_conns(gone, cx);
-        drop(self.dial(id, false, true, cx));
+        let how = How {
+            redial: true,
+            ..How::default()
+        };
+        drop(self.dial(id, how, cx));
         cx.notify();
     }
 

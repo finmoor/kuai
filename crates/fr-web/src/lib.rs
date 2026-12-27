@@ -1917,6 +1917,11 @@ impl Host {
         json(&self.board.set_awake(on))
     }
 
+    /// 在不在通知区显示图标。
+    pub fn set_tray(&self, on: bool) -> String {
+        json(&self.board.set_tray(on))
+    }
+
     /// 休眠开关和时长（`after` 是 0 时只切开关）。
     pub fn set_sleep(&self, on: bool, after: u32) -> String {
         json(&self.board.set_sleep(on, after))

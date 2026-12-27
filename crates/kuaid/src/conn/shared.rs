@@ -269,6 +269,7 @@ impl Shared {
             || self.hosts.busy()
             // 开着网页访问：退出了浏览器就打不开了
             || self.web.enabled()
+            || tray_shown()
         {
             *last_busy = Instant::now();
             return Duration::ZERO;
@@ -352,6 +353,32 @@ impl Shared {
             #[cfg(not(windows))]
             logon: None,
             awake: Some(self.awake.status(!self.workspaces.get().awake_off)),
+        }
+    }
+
+    /// 从什么时候运行的（1970 年以来的秒）。
+    #[cfg(windows)]
+    pub fn since(&self) -> u64 {
+        let started = std::time::SystemTime::now() - self.started.elapsed();
+        (started.duration_since(std::time::UNIX_EPOCH)).map_or(0, |since| since.as_secs())
+    }
+
+    /// 用自己这一版重新起一遍，会话留着。办成了不返回。
+    #[cfg(windows)]
+    pub fn restart(&self) -> anyhow::Error {
+        match (&self.control, super::own_exe()) {
+            (Some(control), Ok(exe)) => control.upgrade(self, &exe.to_string_lossy()),
+            (Some(_), Err(err)) => err,
+            (None, _) => super::not_resident(),
+        }
+    }
+
+    /// 关闭：全部会话结束，明确说启动之前一直关着（见 [`crate::closed`]）。
+    #[cfg(windows)]
+    pub fn close(&self) {
+        if let Some(control) = &self.control {
+            crate::closed::set();
+            control.shutdown(self);
         }
     }
 
@@ -568,4 +595,12 @@ impl Shared {
         }
         taken
     }
+}
+
+/// 通知区里挂着图标：闲着也不退出，不然图标自己没了（见 `tray`）。
+fn tray_shown() -> bool {
+    #[cfg(windows)]
+    return crate::tray::shown();
+    #[cfg(not(windows))]
+    false
 }

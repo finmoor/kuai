@@ -96,7 +96,7 @@ impl Home {
     fn connect_by(&self, exe: &Path, how: &str) -> Client {
         let mut child = self
             .command(exe)
-            .arg(how)
+            .args(how.split(' '))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -920,8 +920,63 @@ fn 命令行_逐条() {
 
     // 停止：要确认
     assert_eq!(run(&["daemon", "stop"]).0, 2);
-    assert!(ok(&["daemon", "stop", "--yes"]).contains("常驻进程已停止"));
+    assert!(ok(&["daemon", "stop", "--yes"]).contains("常驻进程已关闭"));
     assert_eq!(run(&["status"]).0, 1);
+}
+
+/// 人关闭的（`stay`）留着关：重连的、别的命令都不把它拉起来，明确说启动才起；`--stop` 停下的谁连谁拉起。
+#[test]
+fn 关闭了的不自己拉起来_明确启动才起() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-closed");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let (stream, opened) = client.open("repo#1", &home.dir);
+    client.line(&opened.term, r#"echo "ONE-$(1+1)""#);
+    client.output_until(stream, "ONE-2");
+    client.call("daemon.shutdown", json!({ "stay": true }));
+    client.wait_closed();
+    let mark = home.run_dir().join("closed");
+    assert!(mark.is_file());
+
+    // 再连：转接程序替它回答「已关闭」，不拉起来
+    let refused = |home: &Home| {
+        let mut client = home.connect(&exe);
+        let id = client.send("hello", json!({ "api": 1 }), &[]);
+        let (response, _) = client.take("握手的回答", |r| r.id == id || r.id == 0);
+        response.error.expect("应该接不上")
+    };
+    let error = refused(&home);
+    assert!(error.is_closed(), "{error:?}");
+    let (code, _, err) = cli(&home, &exe, &["session", "list"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("kuai daemon start"), "{err}");
+    assert_eq!(cli(&home, &exe, &["status"]).0, 1);
+    assert!(mark.is_file(), "问了几回还是关着");
+
+    // 明确启动：记号去掉了，关闭时开着的终端在归档里
+    let (code, out, err) = cli(&home, &exe, &["daemon", "start"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("已启动"), "{out}");
+    assert!(!mark.exists());
+    let mut client = home.connect(&exe);
+    client.hello();
+    assert_eq!(client.archives().len(), 1);
+
+    // 命令行关闭的一样留着关；Kuai 打开时连它（`--start`）就起
+    assert_eq!(cli(&home, &exe, &["daemon", "stop", "--yes"]).0, 0);
+    client.wait_closed();
+    assert!(refused(&home).is_closed());
+    let mut client = home.connect_by(&exe, "--connect --start");
+    client.hello();
+    assert!(!mark.exists());
+
+    // 停下的（卸载、升级时用）不算关闭
+    let (ok, text) = home.run(&exe, &["--stop"]);
+    assert!(ok, "{text}");
+    client.wait_closed();
+    assert!(!mark.exists());
+    home.connect(&exe).hello();
 }
 
 /// 刚开、shell 起得慢的终端（这里晚 2 秒才有提示符）：`send --wait` 等它起来再送，等得到输出。

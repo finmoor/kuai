@@ -981,6 +981,7 @@ impl Workspace {
             // 之后写的话（提示、出错原因）也换
             if before.is_some() {
                 fr_channel::relang(lang.code());
+                fr_ui::instance::introduce();
                 let views: Vec<_> = self.tabs.iter().map(|tab| tab.view.clone()).collect();
                 for view in views {
                     view.update(cx, |view, cx| view.language_changed(window, cx));
@@ -3788,6 +3789,9 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
     let theme = cx.theme();
     if state.server_disabled(machine) {
         return (tr("已停用").into(), theme.muted_foreground);
+    }
+    if state.closed_for(machine).as_deref() == Some(machine) {
+        return (trc("常驻进程", "已关闭").into(), theme.muted_foreground);
     }
     match state.machine(machine) {
         Some(loaded) if loaded.live => (tr("已连接").into(), theme.foreground),

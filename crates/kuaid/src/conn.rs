@@ -583,6 +583,7 @@ impl Conn {
             request,
             quiet: false,
             attach: false,
+            start: false,
             bundle: None,
             env: self.env(),
             abort,

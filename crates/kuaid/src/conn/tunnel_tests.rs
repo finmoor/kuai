@@ -165,6 +165,8 @@ struct FakeHost {
     old: AtomicBool,
     /// 装了 kuaid，常驻进程没在跑（只连的才看它）
     stopped: AtomicBool,
+    /// 它的常驻进程被人关闭了：带 `--start` 的脚本才启动
+    closed: AtomicBool,
     /// `uname` 报的系统和架构
     platform: Mutex<String>,
     /// 是 Windows 主机：cmd 报的架构（`AMD64`）。None 是 Linux，cmd 的写法它跑不了
@@ -414,6 +416,17 @@ impl FakeHost {
             let _ = protocol::write_message(&mut stdout, &response, &[]);
             return 0;
         }
+        if script.contains("--connect --start") {
+            self.closed.store(false, Ordering::SeqCst);
+        }
+        if self.closed.load(Ordering::SeqCst) {
+            let response = protocol::Response {
+                error: Some(protocol::ApiError::closed()),
+                ..Default::default()
+            };
+            let _ = protocol::write_message(&mut stdout, &response, &[]);
+            return 0;
+        }
         if by_entry && self.old.load(Ordering::SeqCst) {
             return Self::old_kuaid(stdin, stdout, process);
         }
@@ -563,6 +576,7 @@ fn fake_host(remote: Arc<Shared>) -> Arc<FakeHost> {
         entry: AtomicBool::new(false),
         old: AtomicBool::new(false),
         stopped: AtomicBool::new(false),
+        closed: AtomicBool::new(false),
         platform: Mutex::new("Linux x86_64".into()),
         windows: Mutex::default(),
         sh: AtomicBool::new(true),
@@ -923,6 +937,40 @@ fn 要重拨的_现成的链路断开_上面的前端被挂断_再来的共用�
     let (mut d, _) = world.front();
     assert_eq!(joined(&mut d, redial)["build"], "9.9.9-remote");
     assert_eq!(world.host.runs().len(), 3);
+}
+
+#[test]
+fn 主机的常驻进程被关闭了_前端认得出_说启动才拉起来() {
+    let world = world(false);
+    world.host.install();
+    world.host.closed.store(true, Ordering::SeqCst);
+    let (mut a, _) = world.front();
+    let error = refused(&mut a, world.hello(json!({})));
+    assert!(error.is_closed(), "{error:?}");
+    assert_eq!(error.message, "常驻进程已关闭");
+    // 还是关着：没说启动的再来多少次都一样
+    let (mut b, _) = world.front();
+    assert!(refused(&mut b, world.hello(json!({ "quiet": true }))).is_closed());
+    // 后台的正拨着，人点了「启动」：不跟着用它那次的结果，自己拨
+    world.host.hold(true);
+    let (mut c, _) = world.front();
+    let background = c.send("hello", world.hello(json!({})), &[]);
+    wait_until("后台的在拨", || world.host.runs().len() == 3);
+    let (mut d, _) = world.front();
+    let started = d.send("hello", world.hello(json!({ "start": true })), &[]);
+    std::thread::sleep(Duration::from_millis(200));
+    world.host.hold(false);
+    let (response, _) = c.next();
+    assert_eq!(response.id, background);
+    assert!(response.error.unwrap().is_closed());
+    let (response, _) = d.next();
+    assert_eq!((response.id, response.error), (started, None));
+    // 起来了：之后的照常
+    let (mut e, _) = world.front();
+    assert_eq!(
+        joined(&mut e, world.hello(json!({})))["build"],
+        "9.9.9-remote"
+    );
 }
 
 #[test]

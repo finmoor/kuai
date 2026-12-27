@@ -3,6 +3,8 @@
 //! 生成 `$OUT_DIR/web_assets.rs`：`ASSETS` 是（相对路径，内容）的表。没有 `web/dist`（没装 Node、
 //! 没打包过）时表是空的，网关回一页「此版本未包含网页」，别的照常。发布包由 CI 先打包网页再编。
 //!
+//! Windows 上嵌进图标和名称：通知区的图标（见 `tray`）、任务管理器和「其他系统托盘图标」里的名字用它们。
+//!
 //! 另外把 Windows 上主线程的栈加到 8 MB（和 Linux、macOS 一样）。默认的 1 MB 不够调试版解析命令行：
 //! 子命令多，一层层的都在栈上。
 
@@ -11,6 +13,19 @@ use std::path::{Path, PathBuf};
 fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let icon = "../fr-app/assets/icon.ico";
+        println!("cargo:rerun-if-changed={icon}");
+        let mut resource = winresource::WindowsResource::new();
+        resource
+            .set_icon(icon)
+            .set("ProductName", "Kuai")
+            .set("FileDescription", "Kuai 常驻进程");
+        if let Err(err) = resource.compile() {
+            // 没装 Windows SDK 时嵌不了，程序照样能用，只是没有通知区的图标
+            println!("cargo:warning=没有嵌入图标：{err}");
+        }
     }
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let dist = manifest.join("../../web/dist");

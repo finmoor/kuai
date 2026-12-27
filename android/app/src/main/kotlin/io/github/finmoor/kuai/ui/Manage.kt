@@ -267,9 +267,11 @@ fun HostScreen(
     val fix = if (lacking(host, hub) && hub != null) rememberFix(core, hub.id, host) else null
     val again = stringResource(if (status is HostStatus.Idle || host.off) R.string.connect else R.string.reconnect)
     val scan = stringResource(R.string.scan_qr)
+    val start = stringResource(R.string.start_daemon)
     val next: Pair<String, () -> Unit>? = when {
         status is HostStatus.Revoked || status is HostStatus.KeyChanged -> scan to onScan
         fix != null -> if (fix.button.isEmpty()) null else fix.button to fix.act
+        status is HostStatus.Closed -> start to { core.reconnect(host.id) }
         status is HostStatus.Failed || status is HostStatus.Idle -> again to { core.reconnect(host.id) }
         else -> null
     }
@@ -290,11 +292,13 @@ fun HostScreen(
             if (!connected) {
                 val why = when (status) {
                     is HostStatus.Failed -> if (fix != null) fix.error else listOfNotNull(status.reason, lastConnected(host.connectedAt)).joinToString(" · ")
+                    is HostStatus.Closed -> stringResource(R.string.daemon_off_body)
                     is HostStatus.KeyChanged -> stringResource(R.string.key_changed_body)
                     is HostStatus.Revoked -> stringResource(R.string.revoked_body)
                     is HostStatus.Unavailable -> hub?.let { h ->
                         when (h.status) {
                             is HostStatus.Revoked -> stringResource(R.string.revoked_title, h.name)
+                            is HostStatus.Closed -> stringResource(R.string.daemon_off_title, h.name)
                             is HostStatus.Failed, is HostStatus.KeyChanged -> stringResource(R.string.unreachable_title, h.name)
                             else -> stringResource(R.string.connecting_to, h.name)
                         }
@@ -306,7 +310,7 @@ fun HostScreen(
                     status is HostStatus.Connecting -> 0
                     status is HostStatus.KeyChanged -> R.drawable.ic_shield_alert
                     status is HostStatus.Revoked -> R.drawable.ic_circle_x
-                    status is HostStatus.Disabled || status is HostStatus.Idle || host.off -> R.drawable.ic_power
+                    status is HostStatus.Disabled || status is HostStatus.Idle || status is HostStatus.Closed || host.off -> R.drawable.ic_power
                     else -> R.drawable.ic_cloud_off
                 }
                 Empty(icon, fix?.text ?: said, body = why, bad = status is HostStatus.KeyChanged || status is HostStatus.Revoked)

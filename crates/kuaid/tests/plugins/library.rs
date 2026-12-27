@@ -278,6 +278,7 @@ fn 插件源_添加_同名的_更新_移除_重启还在() {
     publish(&acme);
     assert_eq!(outdated(&home), "hello");
     home.kuai(&["daemon", "stop", "--yes"]);
+    home.kuai(&["daemon", "start"]);
     assert_eq!(sources(&home).lines().count(), 2);
     home.kuai(&["plugin", "update", "hello"]);
     home.kuai(&["plugin", "enable", "hello", "--yes"]);

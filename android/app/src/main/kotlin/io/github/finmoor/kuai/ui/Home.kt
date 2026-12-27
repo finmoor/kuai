@@ -701,7 +701,7 @@ fun App(app: Kuai) {
         if (sheet && core != null) {
             HostSheet(
                 core,
-                hosts = hosts,
+                all = hosts,
                 sources = sources,
                 current = host?.id,
                 onPick = {
@@ -803,9 +803,20 @@ private fun HubDown(hub: HostView, onReconnect: (String) -> Unit, onScan: () -> 
             action = stringResource(R.string.reconnect),
             onAction = { onReconnect(hub.id) },
         )
+        is HostStatus.Closed -> DaemonOff(hub, onReconnect)
         else -> Connecting(hub.name)
     }
 }
+
+/** `host` 的常驻进程被关闭了：点「启动」。 */
+@Composable
+private fun DaemonOff(host: HostView, onReconnect: (String) -> Unit) = Empty(
+    icon = R.drawable.ic_power,
+    title = stringResource(R.string.daemon_off_title, host.name),
+    body = stringResource(R.string.daemon_off_body),
+    action = stringResource(R.string.start_daemon),
+    onAction = { onReconnect(host.id) },
+)
 
 /** 首页：四个标签（会话、任务、远程、插件）共用底部的一排，各有各的顶栏。没连上时哪个标签下都写为什么。 */
 @Composable
@@ -1033,6 +1044,7 @@ private fun Offline(
             action = stringResource(R.string.host_info),
             onAction = onHostInfo,
         )
+        status is HostStatus.Closed -> DaemonOff(host, onReconnect)
         status is HostStatus.Idle || (status is HostStatus.Failed && host.off) -> Empty(
             icon = R.drawable.ic_power,
             title = stringResource(if (host.off) R.string.host_off_title else R.string.host_idle_title, host.name),

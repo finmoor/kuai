@@ -119,11 +119,12 @@ fn version_text(version: &str, build: &str) -> String {
 pub fn daemon(ctx: &Ctx, cmd: DaemonCmd) -> Result<()> {
     match cmd {
         DaemonCmd::Start => {
-            if Client::running()?.is_some() {
+            // 经 `--host` 的：连上就是启动了，被关闭了的不报错
+            if client::target().is_none() && Client::running()?.is_some() {
                 say(ctx, tr("常驻进程已在运行"));
                 return Ok(());
             }
-            Client::connect(true)?;
+            Client::start()?;
             say(ctx, tr("常驻进程已启动"));
             Ok(())
         }
@@ -138,16 +139,21 @@ pub fn daemon(ctx: &Ctx, cmd: DaemonCmd) -> Result<()> {
                 0 => Vec::new(),
                 n => vec![tf!("将结束 {n} 个会话。", n = n)],
             };
-            out::confirm(ctx, &impact, tr("停止常驻进程？"))?;
-            client.call(m::DAEMON_SHUTDOWN, json!({}))?;
+            out::confirm(ctx, &impact, tr("关闭常驻进程？"))?;
+            // 留着关：之后别的命令、Kuai 重连都不再拉起它，`daemon start` 才起
+            client.call(m::DAEMON_SHUTDOWN, json!({ "stay": true }))?;
             // 等它真的退出：连接被关掉
             while client.next().is_ok() {}
-            say(ctx, tr("常驻进程已停止"));
+            say(ctx, tr("常驻进程已关闭"));
             Ok(())
         }
         DaemonCmd::Restart => {
-            let Some(mut client) = Client::running()? else {
-                Client::connect(true)?;
+            let running = match client::target() {
+                None => Client::running()?,
+                Some(_) => Some(Client::start()?),
+            };
+            let Some(mut client) = running else {
+                Client::start()?;
                 say(ctx, tr("常驻进程已启动"));
                 return Ok(());
             };

@@ -244,6 +244,7 @@ fun hostState(host: HostView): Pair<String, Boolean> {
     return when (status) {
         is HostStatus.Connected -> stringResource(R.string.host_connected) to false
         is HostStatus.Failed -> stringResource(R.string.host_unreachable) to true
+        is HostStatus.Closed -> stringResource(R.string.daemon_off) to false
         is HostStatus.KeyChanged -> stringResource(R.string.host_key_changed) to true
         is HostStatus.Revoked -> stringResource(R.string.host_revoked) to true
         is HostStatus.Disabled -> stringResource(R.string.host_disabled) to false

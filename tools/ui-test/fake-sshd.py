@@ -142,8 +142,11 @@ def bridge(channel, command):
         return
     # kuaid 把这个目录当主目录，它自己的东西（~/.kuai）也放在这下面，不碰真的
     env = dict(os.environ, USERPROFILE=HOME, HOME=HOME, FR_KUAID_HOME=HOME)
-    mode = '--connect' if ARGS.daemon else '--stdio'
-    proc = subprocess.Popen([KUAID, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    mode = ['--connect'] if ARGS.daemon else ['--stdio']
+    # 点了「启动」的
+    if ARGS.daemon and '--connect --start' in text:
+        mode.append('--start')
+    proc = subprocess.Popen([KUAID, *mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, env=env, cwd=HOME)
     channel.sendall(b'KUAID-START\n')
 

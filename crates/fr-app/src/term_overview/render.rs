@@ -534,10 +534,12 @@ impl TermOverview {
                 )
                 .children(fr_term::terminal::sleep_banner(&peek.view, cx))
                 .into_any_element(),
-            // 主机断开了：终端还在那台上跑，这边接不上
+            // 主机断开了：终端还在那台上跑，这边接不上。常驻进程被关闭了的，「启动」在标题栏下面那一条里
             (None, Some(slot), _) if row_in(hub, slot).is_some_and(|row| !row.online) => {
                 let machine = machine_of(&slot.entry).to_string();
-                let host = self.app.read(cx).machine_name(&machine);
+                let app = self.app.read(cx);
+                let closed = app.closed_for(&machine).is_some();
+                let text = app.terms_off(&machine);
                 centered()
                     .px(px(24.))
                     .text_color(muted)
@@ -545,17 +547,8 @@ impl TermOverview {
                         Icon::new(IconName::Unplug).size(px(28.)),
                         cx,
                     ))
-                    .child(
-                        div()
-                            .text_size(ui::text_px(14.))
-                            .child(tf!("{host} 未连接，终端状态未知。", host)),
-                    )
-                    .child(
-                        div()
-                            .text_size(ui::text_px(13.))
-                            .child(tr("终端仍在主机上运行。")),
-                    )
-                    .child(
+                    .child(div().text_size(ui::text_px(14.)).child(text))
+                    .children((!closed).then(|| {
                         Button::new("hub-reconnect-main")
                             .small()
                             .primary()
@@ -563,8 +556,8 @@ impl TermOverview {
                             .label(tr("重新连接"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.reconnect(&machine, cx)),
-                            ),
-                    )
+                            )
+                    }))
                     .into_any_element()
             }
             // 重启：原来那个正在结束

@@ -102,12 +102,16 @@ impl Home {
 
     /// `agent`：这条 ssh 连接转发过来的 ssh-agent 的套接字。
     fn connect_with(&self, exe: &Path, agent: Option<&str>) -> Client {
+        self.connect_by(exe, &["--connect"], agent)
+    }
+
+    fn connect_by(&self, exe: &Path, how: &[&str], agent: Option<&str>) -> Client {
         let mut cmd = self.command(exe);
         if let Some(agent) = agent {
             cmd.env("SSH_AUTH_SOCK", agent);
         }
         let mut child = cmd
-            .arg("--connect")
+            .args(how)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -598,6 +602,61 @@ fn 归档_手动归档_结束不留_叫停时归档() {
     let stopped = list.iter().find(|a| a.key == "repo#3").unwrap();
     assert_eq!(stopped.reason, ArchiveReason::Stopped);
     assert!(client.archive_screen(&stopped.id).contains("THREE-2"));
+}
+
+/// 人关闭的（`stay`）留着关：重连的、别的命令都不把它拉起来，明确说启动才起；`--stop` 停下的谁连谁拉起。
+#[test]
+fn 关闭了的不自己拉起来_明确启动才起() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-closed");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let (stream, opened) = client.open("repo#1", &home.dir);
+    client.input(&opened.term, "echo ONE-$((1+1))\r");
+    client.output_until(stream, "ONE-2");
+    client.call("daemon.shutdown", json!({ "stay": true }));
+    client.wait_closed();
+    let mark = home.dir.join(".kuai").join("run").join("closed");
+    assert!(mark.is_file());
+
+    // 再连：转接程序替它回答「已关闭」，不拉起来
+    let refused = |home: &Home| {
+        let mut client = home.connect(&exe);
+        let id = client.send("hello", json!({ "api": 1 }), &[]);
+        let (response, _) = client.take("握手的回答", |r| r.id == id || r.id == 0);
+        response.error.expect("应该接不上")
+    };
+    let error = refused(&home);
+    assert!(error.is_closed(), "{error:?}");
+    let (code, _, err) = cli(&home, &exe, &["session", "list"]);
+    assert_eq!(code, 1);
+    assert!(err.contains("kuai daemon start"), "{err}");
+    assert_eq!(cli(&home, &exe, &["status"]).0, 1);
+    assert!(mark.is_file(), "问了几回还是关着");
+
+    // 明确启动：记号去掉了，关闭时开着的终端在归档里
+    let (code, out, err) = cli(&home, &exe, &["daemon", "start"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(out.contains("已启动"), "{out}");
+    assert!(!mark.exists());
+    let mut client = home.connect(&exe);
+    client.hello();
+    assert_eq!(client.archives().len(), 1);
+
+    // 命令行关闭的一样留着关；Kuai 打开时连它（`--start`）就起
+    assert_eq!(cli(&home, &exe, &["daemon", "stop", "--yes"]).0, 0);
+    client.wait_closed();
+    assert!(refused(&home).is_closed());
+    let mut client = home.connect_by(&exe, &["--connect", "--start"], None);
+    client.hello();
+    assert!(!mark.exists());
+
+    // 停下的（卸载、升级时用）不算关闭
+    let (ok, text) = home.run(&exe, &["--stop"]);
+    assert!(ok, "{text}");
+    client.wait_closed();
+    assert!(!mark.exists());
+    home.connect(&exe).hello();
 }
 
 #[test]

@@ -380,7 +380,11 @@ mod tests {
                 continue;
             };
             let port = listener.local_addr().unwrap().port();
-            let _client = std::net::TcpStream::connect((host, port)).unwrap();
+            // 代理软件的虚拟网卡可能不让连 ::1
+            let Ok(_client) = std::net::TcpStream::connect((host, port)) else {
+                assert_eq!(host, "::1");
+                continue;
+            };
             let _server = listener.accept().unwrap();
             let mine: Vec<Socket> = (connections().into_iter())
                 .filter(|s| s.pid == std::process::id())

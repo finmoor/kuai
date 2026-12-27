@@ -23,6 +23,7 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
         };
         let front = Front {
             quiet: ask.quiet,
+            start: ask.start,
             bundle: ask.bundle.as_ref(),
             ..conn.front(id, &abort)
         };

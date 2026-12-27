@@ -6,7 +6,7 @@ import { proxy_typed } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { call, core, generation, handshake, hostName, link, tick } from "./state";
 import { Btn, Card, Drop, Lead, Line, PrefPage } from "./prefs";
-import { attempt, Check, confirm, fail, reason, Switch } from "./ui";
+import { attempt, Check, fail, reason, Switch } from "./ui";
 import { Disconnected } from "./conn";
 import { Icon } from "./icons";
 
@@ -25,6 +25,7 @@ interface View {
   autostart_warn?: string;
   logon?: Said;
   logon_warn?: string;
+  tray?: boolean;
   awake?: boolean;
   awake_state?: Said;
   sleep?: boolean;
@@ -58,18 +59,12 @@ export function DaemonSection() {
   void tick.value;
   const host = core();
   const live = link.value.phase === "live";
-  // 重启：叫常驻进程用自己这一版重起一遍（同 `kuai daemon restart`），会话照留。页面跟着断开，自己重连。
-  // 电脑版是结束它、由转接程序再拉起；网页没有转接程序，结束了就没人拉起
+  // 重启：叫常驻进程用自己这一版重起一遍（同电脑版、`kuai daemon restart`），会话照留。页面跟着断开，自己重连。
+  // 网页就跑在它上面，关闭了就没法从这里再启动：不给「关闭…」
   const [restarting, setRestarting] = useState(false);
   // 重连上了（新的那个常驻进程）：不再写「正在重启…」
   useEffect(() => setRestarting(false), [generation.value]);
   const restart = async () => {
-    const ok = await confirm({
-      title: tf("重启 {host} 上的常驻进程？", { host: hostName() }),
-      body: t("终端和对话会话保留，页面断开片刻后重连。"),
-      action: t("重启"),
-    });
-    if (!ok) return;
     setRestarting(true);
     // 办成了不回答、连接直接断（Disconnected）；回答了就是没办成
     try {
@@ -166,8 +161,8 @@ export function DaemonSection() {
             !restarting && <WarnNote text={t("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")} />
           }
         >
-          <Btn disabled={busy} onClick={() => void restart()}>
-            {t("重启…")}
+          <Btn disabled={busy} title={t("保留会话")} onClick={() => void restart()}>
+            {t("重启")}
           </Btn>
         </Line>
         <Line
@@ -194,6 +189,11 @@ export function DaemonSection() {
             }
           />
         </Line>
+        {view.tray !== undefined && (
+          <Line title={t("在通知区显示图标")} note={t("查看运行情况，重启或关闭常驻进程。")}>
+            <Switch small on={view.tray} label={t("在通知区显示图标")} disabled={busy} onChange={(on) => void apply(JSON.parse(host.set_tray(on)))} />
+          </Line>
+        )}
         {view.logon && (
           <Line
             title={t("Windows 密码")}

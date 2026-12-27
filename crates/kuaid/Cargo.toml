@@ -8,6 +8,10 @@ repository.workspace = true
 
 # 服务器上的常驻程序：在服务器上执行 git、托管终端会话，经 ssh 的 stdin/stdout 和客户端通信。
 # 只能依赖纯 Rust 的库，才能从 Windows 直接交叉编译出 Linux 静态程序。
+[build-dependencies]
+# Windows 上把图标和名称嵌进 exe（用 Windows SDK 里的 rc.exe）
+winresource = "0.1"
+
 [dependencies]
 fr-core.workspace = true
 # 插件协议和编进来的各家 agent 实现（见 `native`）

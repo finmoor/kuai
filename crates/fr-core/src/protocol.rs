@@ -79,6 +79,8 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_TASK_CHECK,
     CAP_SLEEP,
     CAP_QUOTA_SET,
+    CAP_CLOSE,
+    CAP_TRAY,
     CAP_HANDOFF,
     CAP_WORKTREE,
     CAP_PROGRAMS,
@@ -162,7 +164,15 @@ pub const CAP_TASK_CHECK: &str = "task_check";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SLEEP: &str = "sleep";
+
+/// 见 [`CAPABILITIES`]。
 pub const CAP_QUOTA_SET: &str = "quota_set";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_CLOSE: &str = "close";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_TRAY: &str = "tray";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_HANDOFF: &str = "handoff";
@@ -230,7 +240,11 @@ pub mod method {
     pub const DAEMON_PATHS: &str = "daemon.paths";
     pub const DAEMON_LOG: &str = "daemon.log";
     pub const DAEMON_UPGRADE: &str = "daemon.upgrade";
+    /// 用自己这一版重新起一遍，会话留着
     pub const DAEMON_MOVE: &str = "daemon.move";
+    /// 结束全部会话、退出：`{stay}`，有它就留着关，明确说启动才再起（见 [`ApiError::closed`]）
+    ///
+    /// [`ApiError::closed`]: super::ApiError::closed
     pub const DAEMON_SHUTDOWN: &str = "daemon.shutdown";
     pub const AUTOSTART_SET: &str = "autostart.set";
     pub const BRIDGE_AGENT: &str = "bridge.agent";
@@ -637,6 +651,25 @@ impl ApiError {
         self
     }
 
+    /// 主机的常驻进程被人关闭了（`daemon.shutdown` 带 `stay`），不自己拉起来：转接程序替它回这个。要明确
+    /// 说启动（[`HelloAsk::start`]、`kuaid --connect --start`、`kuai daemon start`）才起。
+    pub fn closed() -> ApiError {
+        ApiError::new(ErrorCode::NotFound, crate::i18n::tr("常驻进程已关闭"))
+            .with_details(serde_json::json!({ "daemon": "closed" }))
+    }
+
+    /// 是不是 [`Self::closed`]。
+    pub fn is_closed(&self) -> bool {
+        self.details["daemon"] == "closed"
+    }
+
+    /// 这个错误的起因是不是 [`Self::closed`]。
+    pub fn closed_in(err: &anyhow::Error) -> bool {
+        err.chain()
+            .find_map(|cause| cause.downcast_ref::<ApiError>())
+            .is_some_and(ApiError::is_closed)
+    }
+
     /// `not_found` 的错误：要的东西不在了（会话已结束、归档已删）。
     pub fn not_found(message: impl Into<String>) -> anyhow::Error {
         ApiError::new(ErrorCode::NotFound, message).into()
@@ -801,6 +834,9 @@ pub struct HelloAsk {
     /// 「重新连接」用
     #[serde(default, skip_serializing_if = "is_false")]
     pub redial: bool,
+    /// 连 `host` 时它的常驻进程被关闭了（[`ApiError::closed`]）也拉起来：人点了「启动」
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub start: bool,
     /// 连 `host` 时主机上没有 kuaid、要装：客户端随带的安装包在哪。没给的话 kuaid 只装得了和自己
     /// 同系统同架构的主机（用它自己这份）
     #[serde(default, skip_serializing_if = "Option::is_none")]

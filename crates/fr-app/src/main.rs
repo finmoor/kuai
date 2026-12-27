@@ -539,6 +539,7 @@ fn main() {
     }
     // 语言在画任何界面之前就定下来
     fr_core::i18n::set_lang(settings.language.resolve());
+    fr_ui::instance::introduce();
 
     // git、ssh 要密码时交给界面弹窗
     let prompts = prompt::init();

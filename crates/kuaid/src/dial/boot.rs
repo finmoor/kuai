@@ -4,7 +4,7 @@
 //! [`fr_core::boot`]，手机自带的 SSH 连主机时也用。
 
 pub(super) use fr_core::boot::{
-    MISSING_MARKER, START_MARKER, attach_script, entry_script, windows_attach_script,
+    MISSING_MARKER, START_MARKER, attach_script, entry_script, starting, windows_attach_script,
     windows_entry_script,
 };
 use std::io::Write as _;

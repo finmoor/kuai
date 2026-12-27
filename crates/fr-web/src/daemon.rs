@@ -41,6 +41,8 @@ pub struct DaemonView {
     /// 阻止睡眠：主机认得才有；开着、在挡的时候带一行状态
     pub awake: Option<bool>,
     pub awake_state: Option<Line>,
+    /// 在通知区显示图标：Windows 主机、常驻进程在桌面上才有
+    pub tray: Option<bool>,
     /// 休眠：主机认得才有
     pub sleep: Option<bool>,
     pub sleep_after: u32,
@@ -154,6 +156,9 @@ impl Board {
                     }),
                     (true, false, _) => None,
                 }),
+            tray: (can(fr_core::protocol::CAP_TRAY)
+                && status.is_some_and(|status| status.info.session.unwrap_or(0) != 0))
+            .then_some(!store.tray_off),
             sleep: can(fr_core::protocol::CAP_SLEEP).then_some(!store.sleep_off),
             sleep_after: store.sleep_minutes(),
             sleep_text: tf!("闲置 {span}", span = sleep_text(store.sleep_minutes())),
@@ -193,6 +198,10 @@ impl Board {
 
     pub fn set_awake(&self, on: bool) -> Vec<Op> {
         vec![Op::SetAwake { on }]
+    }
+
+    pub fn set_tray(&self, on: bool) -> Vec<Op> {
+        vec![Op::SetTray { on }]
     }
 
     /// 休眠开关和时长；`after` 是 0 时只切开关、时长照旧。

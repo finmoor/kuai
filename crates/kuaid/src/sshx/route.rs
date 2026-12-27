@@ -394,6 +394,11 @@ pub fn report(shared: &Shared, report: &RouteReport) {
 
 /// 连 `host:port`，最多等 `wait` 毫秒（解析出几个地址的挨个试）。
 pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
+    connect_to(host, port, wait, false)
+}
+
+/// 同 [`connect`]。`ssh`：对面是 ssh 服务，连上了还要等它开口（见 [`speaks`]）。
+fn connect_to(host: &str, port: u16, wait: u64, ssh: bool) -> Result<TcpStream> {
     let mut addrs: Vec<_> = (host, port)
         .to_socket_addrs()
         .with_context(|| tf!("无法解析 {host}", host))?
@@ -406,7 +411,7 @@ pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
         bail!(tf!("无法解析 {host}", host));
     }
     // 解析花的时间不算在里面
-    first_of(addrs, Duration::from_millis(wait.max(1))).map_err(|err| match said_of(&err) {
+    first_of(addrs, Duration::from_millis(wait.max(1)), ssh).map_err(|err| match said_of(&err) {
         Some(said) => anyhow!(said),
         None => anyhow!(tf!("超时（{n} 秒）", n = wait.div_ceil(1000))),
     })
@@ -415,19 +420,45 @@ pub fn connect(host: &str, port: u16, wait: u64) -> Result<TcpStream> {
 /// 隔这么久还没通，就接着试下一个地址
 const STAGGER: Duration = Duration::from_millis(250);
 
-/// 几个地址错开 [`STAGGER`] 挨个开始试，先通的用：头一个不回应的（到不了的 IPv6）不耽误后面的。
-fn first_of(addrs: Vec<std::net::SocketAddr>, wait: Duration) -> std::io::Result<TcpStream> {
-    let deadline = Instant::now() + wait;
+/// 连上的那一头要先开口（sshd 一连上就写版本），最多等 `wait`。本机开着代理软件的虚拟网卡时，连哪个地址都
+/// 马上「连上」，其实到不了：只看连没连上，就不会再试后面的地址、改经别的主机。
+fn speaks(stream: TcpStream, wait: Duration) -> std::io::Result<TcpStream> {
+    use std::io::ErrorKind as K;
+    stream.set_read_timeout(Some(wait))?;
+    match stream.peek(&mut [0]) {
+        Ok(0) => return Err(K::ConnectionReset.into()),
+        Ok(_) => {}
+        Err(err) if matches!(err.kind(), K::TimedOut | K::WouldBlock) => {
+            return Err(std::io::Error::other(tr("已连接，但 SSH 服务未响应")));
+        }
+        Err(err) => return Err(err),
+    }
+    stream.set_read_timeout(None)?;
+    Ok(stream)
+}
+
+/// 几个地址错开 [`STAGGER`] 挨个开始试，先通的用：头一个不回应的（到不了的 IPv6）不耽误后面的。连、等 ssh
+/// 服务（`ssh`）开口各最多 `wait`。
+fn first_of(
+    addrs: Vec<std::net::SocketAddr>,
+    wait: Duration,
+    ssh: bool,
+) -> std::io::Result<TcpStream> {
+    let deadline = Instant::now() + wait * 2;
     let left = || deadline.saturating_duration_since(Instant::now());
     let (tell, told) = std::sync::mpsc::channel();
     let mut addrs = addrs.into_iter();
     let (mut trying, mut last) = (0, None);
     while !left().is_zero() {
         if let Some(addr) = addrs.next() {
-            let (tell, wait) = (tell.clone(), left());
+            let tell = tell.clone();
             trying += 1;
             std::thread::spawn(move || {
-                let _ = tell.send(TcpStream::connect_timeout(&addr, wait));
+                let connected = TcpStream::connect_timeout(&addr, wait);
+                let _ = tell.send(match ssh {
+                    true => connected.and_then(|stream| speaks(stream, wait)),
+                    false => connected,
+                });
             });
         } else if trying == 0 {
             break;
@@ -458,6 +489,7 @@ fn said_of(err: &std::io::Error) -> Option<String> {
     Some(match err.kind() {
         K::TimedOut | K::WouldBlock => return None,
         K::ConnectionRefused => tr("连接被拒绝").to_string(),
+        K::ConnectionReset | K::ConnectionAborted => tr("连接已断开").to_string(),
         K::NetworkUnreachable | K::HostUnreachable => tr("网络不可达").to_string(),
         _ => err.to_string(),
     })
@@ -494,7 +526,7 @@ fn run_helper(host: &str, to_host: &str, to_port: &str) -> Result<i32> {
     for (step, route) in plan.steps.iter().enumerate() {
         if route.via.is_empty() {
             let started = Instant::now();
-            let connected = connect(to_host, port, route.wait);
+            let connected = connect_to(to_host, port, route.wait, true);
             let report = RouteReport {
                 run: plan.run,
                 step,

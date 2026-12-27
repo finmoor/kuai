@@ -56,10 +56,7 @@ impl TermOverview {
         }
         let agent = matches!(row.kind, fr_term::term_board::Kind::Agent(_));
         if !row.online {
-            lines.push(tf!(
-                "{host} 未连接，终端仍在主机上运行。",
-                host = app.machine_name(&row.id.machine)
-            ));
+            lines.push(app.terms_off(&row.id.machine));
         } else if row.away {
             lines.push(tr("选中终端即清除标记。").to_string());
         } else if slept.is_some() {

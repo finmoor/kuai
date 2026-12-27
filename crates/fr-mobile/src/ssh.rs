@@ -531,14 +531,19 @@ impl Session {
     /// 主机是 Linux 还是 Windows 事先不知道（同电脑上 kuaid 的拨号）：先按 Linux 的写法启动（连上过、
     /// 是 Windows 的先按 Windows），启动脚本没接上就换另一种再开一条。都不行报头一次的错；其中一次说的
     /// 是没装 kuaid 就报那一句（另一种写法在那台上本来就跑不了）。
-    pub fn connect(self: &Arc<Self>) -> Result<(Connection, Timings)> {
+    ///
+    /// `start`：常驻进程被人关闭了也启动。上一次说了被关闭了才带，更早的 kuaid 不认这个参数。
+    pub fn connect(self: &Arc<Self>, start: bool) -> Result<(Connection, Timings)> {
         let windows = windows_hosts().lock().unwrap().contains(&self.name);
-        let first = match self.connect_once(windows) {
+        let first = match self.connect_once(windows, start) {
             Ok(done) => return Ok(done),
             Err((false, err)) => return Err(err),
             Err((true, err)) => err,
         };
-        match self.connect_once(!windows) {
+        if fr_core::protocol::ApiError::closed_in(&first) {
+            return Err(first);
+        }
+        match self.connect_once(!windows, start) {
             Ok(done) => {
                 let mut known = windows_hosts().lock().unwrap();
                 match !windows {
@@ -556,6 +561,7 @@ impl Session {
     fn connect_once(
         self: &Arc<Self>,
         windows: bool,
+        start: bool,
     ) -> std::result::Result<(Connection, Timings), (bool, anyhow::Error)> {
         let started = Instant::now();
         let mut timings = self.timings.clone();
@@ -565,6 +571,10 @@ impl Session {
         let script = match windows {
             true => fr_core::boot::windows_entry_script_for(&release),
             false => fr_core::boot::entry_script_for(&release),
+        };
+        let script = match start {
+            true => fr_core::boot::starting(&script),
+            false => script,
         };
         let connected = Connection::connect_external(&self.name, &script, |script| {
             let pipes = runtime().block_on(self.exec(script, &mut timings))?;
@@ -801,7 +811,7 @@ fn windows_hosts() -> &'static Mutex<std::collections::HashSet<String>> {
 pub fn connect(route: &Route, key: &Keys, via: Via) -> Result<(Connection, Timings)> {
     let started = Instant::now();
     let session = Session::open(route, key, via)?;
-    let (connection, mut timings) = session.connect()?;
+    let (connection, mut timings) = session.connect(false)?;
     timings.total = started.elapsed();
     Ok((connection, timings))
 }

@@ -1295,9 +1295,21 @@ impl ManagerView {
         });
     }
 
+    /// 「连接」；常驻进程被关闭了的是「启动」。
     fn connect(&mut self, key: &str, cx: &mut Context<Self>) {
         let key = key.to_string();
-        self.app.update(cx, |app, cx| drop(app.connect(&key, cx)));
+        self.app.update(cx, |app, cx| match app.closed_for(&key) {
+            Some(closed) => app.start_daemon(&closed, cx),
+            None => drop(app.connect(&key, cx)),
+        });
+    }
+
+    /// [`Self::connect`] 那个按钮上的字。
+    fn connect_label(&self, key: &str, cx: &App) -> &'static str {
+        match self.app.read(cx).closed_for(key) {
+            Some(_) => trc("常驻进程", "启动"),
+            None => tr("连接"),
+        }
     }
 
     /// 从列表中移除仓库（先问一下）。服务器上的列表保存在那台上，别的电脑上也跟着没了；关掉的
@@ -1436,6 +1448,16 @@ impl ManagerView {
         let look = Look::of(cx);
         if app.server_disabled(key) {
             return (None, tr("已停用").into(), false, None);
+        }
+        // 正在启动的照下面写「正在连接…」
+        if let Some(closed) = app.closed_for(key)
+            && app.daemon_turn(&closed).is_none()
+        {
+            let text = match closed == key {
+                true => tr("常驻进程已关闭").into(),
+                false => tf!("{name} 的常驻进程已关闭", name = app.machine_name(&closed)).into(),
+            };
+            return (None, text, true, None);
         }
         match app.status(key) {
             ConnStatus::Idle => (None, tr("未连接").into(), true, None),
@@ -1737,7 +1759,7 @@ impl ManagerView {
             Button::new("server-connect")
                 .small()
                 .primary()
-                .label(tr("连接"))
+                .label(self.connect_label(key, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx)))
         });
         let head = lay::page_head(name, notes, h_flex().flex_none().children(connect), cx);
@@ -1834,7 +1856,7 @@ impl ManagerView {
                     Button::new("server-connect")
                         .small()
                         .primary()
-                        .label(tr("连接"))
+                        .label(self.connect_label(key, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.connect(&id, cx)))
                         .into_any_element(),
                 );
@@ -2291,7 +2313,7 @@ impl ManagerView {
                 ui::busy(
                     Button::new("server-connect-blank"),
                     IconName::Plug,
-                    tr("连接"),
+                    self.connect_label(key, cx),
                     connecting,
                 )
                 .small()

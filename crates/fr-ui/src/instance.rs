@@ -99,6 +99,24 @@ fn announce(name: String) -> Option<(PathBuf, String)> {
     Some((file, name))
 }
 
+/// 告诉 kuaid 这台电脑上的 Kuai 在哪、界面用什么语言（`~/.kuai/run/kuai.json`）：它在通知区的图标从这里打开
+/// Kuai、照这个语言写字。启动时、换了语言时写，退出了也留着。
+pub fn introduce() {
+    if !cfg!(windows) {
+        return;
+    }
+    let run = fr_channel::local_kuai_root().join("run");
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let told = serde_json::json!({ "exe": exe, "lang": fr_core::i18n::lang().code() });
+    let written = std::fs::create_dir_all(&run)
+        .and_then(|()| std::fs::write(run.join("kuai.json"), told.to_string()));
+    if let Err(err) = written {
+        log::warn!("无法告诉 kuaid Kuai 在哪：{err}");
+    }
+}
+
 /// 替 kuaid 的转接程序拉起常驻进程，办成了返回 true。只认装在 `~/.kuai/<版本>/` 下的 `kuaid.exe`
 /// 和 `~/.kuai/run/handoff` 这一个交接文件：管道本人和管理员都能写，不能叫我们启动别的程序。
 ///
