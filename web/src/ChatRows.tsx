@@ -473,10 +473,10 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
       return <Markdown text={row.md} item={row.key} />;
     case "sent":
       return (
-        <div class="sent">
+        <div class="sentall">
           {row.md && <Markdown text={row.md} item={row.key} />}
           {row.images.length > 0 && (
-            <div class={`pics ${row.images.length === 1 ? "one" : "sent"}`}>
+            <div class={`pics ${row.images.length === 1 ? "one" : "fore"}`}>
               {row.images.map((image, at) => (
                 <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, at)} />
               ))}

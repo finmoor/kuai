@@ -18,8 +18,8 @@
 .pic.ld { width: 140px; height: 90px; display: grid; place-items: center; background: none; cursor: default; font-size: var(--s); color: var(--mute); }
 .pic.ld:hover { border-color: var(--line); }
 /* 折起来的过程下面的图：一张的摆大，几张的排成一行左右滑；两头的箭头悬停才出现 */
-.pics.one, .pics.sent { justify-content: flex-start; }
-.sent { display: grid; gap: 8px; }
+.pics.one, .pics.fore { justify-content: flex-start; }
+.sentall { display: grid; gap: 8px; }
 .sentfiles { display: flex; flex-wrap: wrap; gap: 6px; }
 .sentfile { display: flex; align-items: center; gap: 10px; min-width: 0; max-width: 320px; padding: 8px 12px; border-radius: 10px; background: var(--field); color: var(--fg); text-decoration: none; }
 .sentfile:hover { background: var(--hov); }

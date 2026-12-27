@@ -151,11 +151,11 @@ impl Finds {
     }
 }
 
-/// 一条里能搜的字：用户说的、程序回答的。别的（工具的输出、想的过程）不搜。
+/// 一条里能搜的字：用户说的、程序回答的、发来的文件带的话。别的（工具的输出、想的过程）不搜。
 pub fn said(item: &Item) -> Option<(Role, &str)> {
     match &item.body {
         Body::User { text, .. } => Some((Role::User, text)),
-        Body::Assistant { text } => Some((Role::Assistant, text)),
+        Body::Assistant { text } | Body::Sent { text, .. } => Some((Role::Assistant, text)),
         _ => None,
     }
 }
