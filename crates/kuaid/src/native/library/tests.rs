@@ -246,6 +246,26 @@ fn 写得很大的_介绍只取开头_清单和更新记录不往盘上写() {
 }
 
 #[test]
+fn 预览版看官方源的_next_分支_没有这个分支的看默认的() {
+    let dir = scratch("next");
+    let hub = Hub::new(dir.0.join("hub"));
+    hub.release("1.0.0");
+    assert_eq!((branch("3.1.0"), branch("3.1.0-preview.1")), ("", NEXT));
+    let at = |home: &str, on: &'static str| {
+        let library = Library::default();
+        library.load_on(&dir.0.join(home), &hub.url(), on, &|_| String::new());
+        version(&library, "hello", true)
+    };
+    assert_eq!(at("early", NEXT), "1.0.0", "还没有这个分支");
+    // 下一版才能用的先放在那里：正式版看不到
+    hub.git(&["checkout", "--quiet", "-b", NEXT]);
+    hub.release("1.1.0");
+    hub.git(&["checkout", "--quiet", "trunk"]);
+    assert_eq!(at("early", NEXT), "1.1.0");
+    assert_eq!(at("stable", ""), "1.0.0");
+}
+
+#[test]
 fn 读不到的用上次的并说明_重启接着用_换了地方的不用() {
     let dir = scratch("offline");
     let home = dir.0.join("home");

@@ -57,6 +57,8 @@ pub const CHANGES: &str = "CHANGELOG.md";
 const ATTRIBUTES: &str = "* -text -filter -ident !working-tree-encoding\n";
 /// 取来的提交记在这个分支上
 const BRANCH: &str = "refs/heads/main";
+/// 官方的源里，要下一版 Kuai 才能用的插件先放在这个分支，发正式版时并进默认分支：预览版看它
+const NEXT: &str = "next";
 
 /// 取来的一份。
 pub struct Shelf {
@@ -184,14 +186,20 @@ impl Repo<'_> {
             .map(drop)
     }
 
-    /// 取默认分支现在的提交。空的仓库是 None。
-    fn fetch(&self) -> Result<Option<String>, String> {
+    /// 取分支 `branch` 现在的提交；空的、没有这个分支的取默认分支。空的仓库是 None。
+    fn fetch(&self, branch: &str) -> Result<Option<String>, String> {
         self.git(READ, &["remote", "add", "origin", self.url])?;
-        match self.pull(&format!("+HEAD:{BRANCH}")) {
-            Err(err) if err.contains("find remote ref HEAD") => return Ok(None),
-            done => done?,
-        };
-        Ok(Some(line(self.git(READ, &["rev-parse", BRANCH])?)))
+        let named = Some(format!("refs/heads/{branch}")).filter(|_| !branch.is_empty());
+        for from in named.into_iter().chain(["HEAD".to_string()]) {
+            match self.pull(&format!("+{from}:{BRANCH}")) {
+                Err(err) if err.contains(&format!("find remote ref {from}")) => {}
+                done => {
+                    done?;
+                    return Ok(Some(line(self.git(READ, &["rev-parse", BRANCH])?)));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// 找到 `code` 那一份，回它在 git 里的编号。那次提交取不到了的（仓库改写过历史），默认分支上现在的还是
@@ -359,9 +367,17 @@ fn version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// `version` 这一版的 Kuai 看官方源的哪个分支，空的是默认分支。
+fn branch(version: &str) -> &'static str {
+    match version.contains('-') {
+        true => NEXT,
+        false => "",
+    }
+}
+
 impl Shelf {
-    /// 取 `url` 现在的一份，放在 `dir` 里。
-    fn fetch(dir: &Path, url: &str, login: &Login) -> Result<Shelf, String> {
+    /// 取 `url` 的分支 `branch` 现在的一份（见 [`Repo::fetch`]），放在 `dir` 里。
+    fn fetch(dir: &Path, url: &str, branch: &str, login: &Login) -> Result<Shelf, String> {
         std::fs::create_dir_all(dir).map_err(io)?;
         let staged = Staged::new(dir);
         let repo = staged.dir().join("git");
@@ -372,7 +388,7 @@ impl Shelf {
             login: &kept,
         };
         repo.init()?;
-        let commit = repo.fetch()?.unwrap_or_default();
+        let commit = repo.fetch(branch)?.unwrap_or_default();
         let plugins = match commit.is_empty() {
             true => Vec::new(),
             false => {
@@ -536,6 +552,8 @@ pub type Now = (Option<Arc<Shelf>>, String);
 pub struct Source {
     url: String,
     official: bool,
+    /// 看哪个分支（[`branch`]）；空的是默认分支
+    branch: &'static str,
     /// 它的各份放在哪
     dir: PathBuf,
     login: Login,
@@ -548,7 +566,8 @@ pub struct Source {
 
 impl Source {
     /// 接着用上次取的，别的（换下来没删完的、取到一半的）删掉。
-    fn open(root: &Path, url: &str, official: bool, login: String) -> Source {
+    /// `official`：是官方的，看它的这个分支。
+    fn open(root: &Path, url: &str, official: Option<&'static str>, login: String) -> Source {
         let dir = root.join(place(url));
         let login = Arc::new(Mutex::new(login));
         let mut newest: Option<Shelf> = None;
@@ -569,7 +588,8 @@ impl Source {
         }
         Source {
             url: url.to_string(),
-            official,
+            official: official.is_some(),
+            branch: official.unwrap_or_default(),
             dir,
             login,
             now: Mutex::new(newest.map(Arc::new)),
@@ -615,7 +635,7 @@ impl Source {
             return now;
         }
         let started = Instant::now();
-        let err = match Shelf::fetch(&self.dir, &self.url, &self.login) {
+        let err = match Shelf::fetch(&self.dir, &self.url, self.branch, &self.login) {
             Ok(shelf) => {
                 self.put(shelf);
                 String::new()
@@ -636,7 +656,8 @@ impl Source {
     fn relogin(&self, login: &str) -> Result<(), String> {
         let _reading = self.reading.locked();
         let started = Instant::now();
-        let mut shelf = Shelf::fetch(&self.dir, &self.url, &Login::new(login.to_string().into()))?;
+        let login_now = Login::new(login.to_string().into());
+        let mut shelf = Shelf::fetch(&self.dir, &self.url, self.branch, &login_now)?;
         shelf.login = self.login.clone();
         self.put(shelf);
         *self.login.locked() = login.to_string();
@@ -708,13 +729,24 @@ impl Library {
     }
 
     pub fn load_from(&self, kuai: &Path, official: &str, login: &dyn Fn(&str) -> String) {
+        self.load_on(kuai, official, branch(&version()), login);
+    }
+
+    /// 官方的在 `official`，看它的分支 `on`。
+    fn load_on(
+        &self,
+        kuai: &Path,
+        official: &str,
+        on: &'static str,
+        login: &dyn Fn(&str) -> String,
+    ) {
         let root = kuai.join("plugin-library");
         let mut file = Stored::<File>::open(kuai.join(FILE));
         let ours = library::key(official);
         let added = (file.get().sources.iter())
             .filter(|one| library::key(&one.url) != ours)
-            .map(|one| (one.url.clone(), false));
-        let all = [(official.to_string(), true)].into_iter().chain(added);
+            .map(|one| (one.url.clone(), None));
+        let all = [(official.to_string(), Some(on))].into_iter().chain(added);
         let sources: Vec<Arc<Source>> = all
             .map(|(url, official)| {
                 let login = login(&url);
@@ -802,7 +834,7 @@ impl Library {
             }
         });
         noted.map_err(|err| format!("{err:#}"))?;
-        let source = Arc::new(Source::open(&root, url, false, login.to_string()));
+        let source = Arc::new(Source::open(&root, url, None, login.to_string()));
         let mut sources = self.sources.locked();
         match sources.iter().position(|one| library::key(&one.url) == key) {
             Some(at) => sources[at] = source,
@@ -971,7 +1003,7 @@ impl Library {
         }
         let root =
             (self.root.locked().clone()).ok_or_else(|| tr("此主机无法安装插件").to_string())?;
-        let source = Source::open(&root, &url, false, login.to_string());
+        let source = Source::open(&root, &url, None, login.to_string());
         let now = source.read(true);
         let origin = source.origin(&now);
         // 没有人拿着了，没加成的才删得干净
