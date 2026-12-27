@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use fr_core::claude_code::Registered;
+use fr_core::claude_code::{Registered, registered};
 
 /// Claude Code 的目录。
 pub(crate) fn claude_dir() -> PathBuf {
@@ -15,12 +15,6 @@ pub(crate) fn claude_dir() -> PathBuf {
         Some(dir) => PathBuf::from(dir),
         None => PathBuf::from(fr_core::dir::home()).join(".claude"),
     }
-}
-
-/// 读登记文件 `sessions/<pid>.json`。没有、读不了是 None。
-fn read_registered(dir: &Path, pid: u32) -> Option<Registered> {
-    let text = std::fs::read_to_string(dir.join("sessions").join(format!("{pid}.json"))).ok()?;
-    Registered::parse(&text)
 }
 
 /// 找这个终端里在跑的 Claude Code，返回它的目录、进程号和登记：先找默认目录 `default` 里登记了的，
@@ -34,16 +28,16 @@ pub(crate) fn find(
 ) -> Option<(PathBuf, u32, Registered)> {
     let procs = crate::term::Procs::take();
     for dir in std::iter::once(default).chain(lifted) {
-        if let Some((pid, registered)) = find_in(dir, &procs, shell) {
-            return Some((dir.to_path_buf(), pid, registered));
+        if let Some((pid, found)) = find_in(dir, &procs, shell) {
+            return Some((dir.to_path_buf(), pid, found));
         }
     }
     crate::term::descendants(&procs, shell)
         .into_iter()
         .filter_map(|pid| {
             let dir = own_dir(pid).filter(|dir| dir != default)?;
-            let registered = read_registered(&dir, pid)?;
-            Some((dir, pid, registered))
+            let found = registered(&dir, pid)?;
+            Some((dir, pid, found))
         })
         .max_by_key(|(_, pid, _)| *pid)
 }
@@ -59,7 +53,7 @@ fn find_in(dir: &Path, procs: &crate::term::Procs, shell: u32) -> Option<(u32, R
             name.to_str()?.strip_suffix(".json")?.parse().ok()
         })
         .filter(|pid| crate::term::descends(procs, *pid, shell))
-        .filter_map(|pid| Some((pid, read_registered(dir, pid)?)))
+        .filter_map(|pid| Some((pid, registered(dir, pid)?)))
         .max_by_key(|(pid, _)| *pid)
 }
 

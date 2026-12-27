@@ -4,15 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use fr_core::claude_code::{Registered, valid_session};
+use fr_core::claude_code::{registered, valid_session};
 use fr_plugin::proto::{LocateState, Located, SessionOpen};
 use serde_json::{Value, json};
-
-/// 读登记文件。没有、读不了、会话号不像样是 None。
-fn registered(dir: &Path, pid: u32) -> Option<Registered> {
-    let text = std::fs::read_to_string(dir.join("sessions").join(format!("{pid}.json"))).ok()?;
-    Registered::parse(&text).filter(|found| valid_session(&found.session))
-}
 
 /// 认这次运行连着哪个对话。
 ///
@@ -23,7 +17,7 @@ pub fn locate(dir: &Path, open: &SessionOpen) -> Located {
     let Some(pid) = open.pid else {
         return inside(dir, open);
     };
-    let Some(found) = registered(dir, pid) else {
+    let Some(found) = registered(dir, pid).filter(|found| valid_session(&found.session)) else {
         return Located::default();
     };
     let cwd = match found.cwd.is_empty() {
