@@ -4181,7 +4181,7 @@ fn 新程序起不来_不换_终端留着() {
     let (stream, opened) = client.open("repo", &home.dir);
     let shell_pid = pid_of_shell(&mut client, stream, &opened.term);
     client.line(&opened.term, TICKS);
-    client.output_until(stream, "tick-3.");
+    let mut seen = client.output_until(stream, "tick-3.");
     for _ in 0..2 {
         let id = client.send("daemon.upgrade", json!({ "exe": bad }), &[]);
         let (response, _) = client.reply(id, "没换成的回答");
@@ -4192,7 +4192,7 @@ fn 新程序起不来_不换_终端留着() {
     assert_eq!(client.info().pid, pid);
     assert!(!home.run_dir().join("handoff").exists());
     client.send("term.input", json!({ "term": opened.term }), b"\x03");
-    let mut seen = client.output_until(stream, ">");
+    seen.push_str(&client.output_until(stream, ">"));
     client.line(&opened.term, r#"echo "end-$(1+1)""#);
     seen.push_str(&client.output_until(stream, "end-2"));
     no_gap(&seen);
