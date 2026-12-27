@@ -1060,6 +1060,10 @@ impl Reader {
             self.tasks.clear();
             return;
         }
+        // 没写是谁发来的：插件的钩子、程序自己说给模型听的
+        if found.is_none() {
+            return;
+        }
         if !items.open {
             self.start(items, at);
         }

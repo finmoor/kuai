@@ -452,6 +452,19 @@ fn 转到后台的命令_结果写回原来那一条() {
 }
 
 #[test]
+fn 插件的钩子说给模型听的_不显示() {
+    let mut told = system(1, 2, "x", "");
+    told["source"] = "SYSTEM_SDK".into();
+    told["content"] = "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\nThe following system message was injected by a SessionStart hook:\nDo this right away.\n\n</SYSTEM_MESSAGE>".into();
+    let done = reply(2, 5, json!({ "content": "好了" }));
+    let records = load("hook", &[user(0, "跑一下", 1), told, done]);
+    assert_eq!(
+        fields(&records, &["kind"]),
+        json!([["user"], ["assistant"], ["turn"]])
+    );
+}
+
+#[test]
 fn 子代理的回话写进派出去的那一条_带上它做的几步() {
     let log = temp("sub").join("transcript.jsonl");
     let send = json!([{ "name": "send_message", "args": { "Message": "好" } }]);
