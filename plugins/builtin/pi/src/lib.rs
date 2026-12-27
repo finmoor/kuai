@@ -195,18 +195,23 @@ impl Runs {
             .filter(|(session, run)| **session != at.session && run.conversation.is_empty());
         let rivals: Vec<Trace> = rivals.map(|(_, run)| run.trace.clone()).collect();
         let run = self.running(at)?;
-        let found = run.trace.locate(&others, &rivals);
+        let held = Some(&*run.conversation).filter(|held| !held.is_empty());
+        let found = run.trace.locate(&others, &rivals, held);
         let id = found
             .as_ref()
             .map_or(String::new(), |found| found.id.clone());
-        run.conversation = id.clone();
+        let was = std::mem::replace(&mut run.conversation, id.clone());
         if let Some(found) = &found {
             // 认过一次就定下来，别的对话后来被写了也不换
             if matches!(run.trace.moved, Moved::Switched(_)) {
                 run.trace.guess = found.file.clone();
             }
             run.file = found.file.clone();
-            self.owners.insert(id, at.session.clone());
+            // 换过去又换回来的：那个是别的终端的，还给它
+            let back = self.owners.insert(id.clone(), at.session.clone());
+            if was != id && back.as_ref() == Some(&at.session) {
+                self.owners.remove(&was);
+            }
         }
         Ok(found)
     }

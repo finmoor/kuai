@@ -356,7 +356,7 @@ fn 会话存在哪_这次运行连着哪个() {
         moved,
         ..Trace::default()
     };
-    let found = |trace: &Trace| trace.locate(&Default::default(), &[]);
+    let found = |trace: &Trace| trace.locate(&Default::default(), &[], None);
     let is = |file: Option<&PathBuf>, id: &str| {
         Some(Found {
             file: file.cloned(),
@@ -453,6 +453,32 @@ fn 同一个目录里开着几个_各认各的对话() {
     touch(&old, t + 210_000);
     assert_eq!(now("己", 1), None);
     assert_eq!(now("庚", 1).as_deref(), Some("fff-old"));
+}
+
+#[test]
+fn 另一个刚起来就写了记录_先起来的不抢_认错了的还回去() {
+    let home = temp("early");
+    let dir = sessions::session_dir(&ctx(&home, CWD, &[]));
+    let pi = Pi::new();
+    let now = |session: &str| located(&pi, &here(session, 1)).unwrap_or_default();
+    let start = |session: &str, at: u64| {
+        open(&pi, &here(session, 1), &ctx(&home, CWD, &[]), at, None);
+    };
+    let t = super::now() - 60_000;
+    start("甲", t);
+    write(&dir, "aaa", CWD, t + 1000, &[]);
+    assert_eq!(now("甲"), "aaa");
+    // 乙起来就写了记录，kuaid 还没告诉这里
+    let early = super::now();
+    write(&dir, "bbb", CWD, early, &[]);
+    assert_eq!(now("甲"), "aaa");
+    start("乙", early - 500);
+    assert_eq!([now("甲"), now("乙")], ["aaa", "bbb"]);
+    // 晚得多才告诉的：甲先认错，之后还回去
+    write(&dir, "ccc", CWD, t + 30_000, &[]);
+    assert_eq!(now("甲"), "ccc");
+    start("丙", t + 29_000);
+    assert_eq!([now("甲"), now("丙")], ["aaa", "ccc"]);
 }
 
 #[test]
@@ -653,7 +679,7 @@ fn 在程序里换到别的对话_照屏幕上重画的那几句认是哪个() {
         guess: guess.cloned(),
         ..Trace::default()
     };
-    let found = |trace: &Trace| trace.locate(&Default::default(), &[]);
+    let found = |trace: &Trace| trace.locate(&Default::default(), &[], None);
     let is = |file: &PathBuf, id: &str, sure: bool| {
         let (file, id) = (Some(file.clone()), id.into());
         Some(Found { file, id, sure })

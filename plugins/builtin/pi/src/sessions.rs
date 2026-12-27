@@ -33,6 +33,9 @@ const HEAD: u64 = 1 << 20;
 const BORN: u64 = 10_000;
 /// 两边的钟差这么多（毫秒）也算
 const SLACK: u64 = 2000;
+/// 已经连着对话的，别的记录建了这么久（毫秒）才当成在程序里换过去的：另一个终端刚起来的，kuaid 要过一会儿才告诉
+/// 这里
+const ODD: u64 = 5000;
 
 /// 参数表里头一个 `names` 后面的那个值；没有是空的。`--` 后面的是话。
 pub fn flag<'a>(argv: &'a [String], names: &[&str]) -> &'a str {
@@ -323,8 +326,14 @@ impl Trace {
         }
     }
 
-    /// 这次运行连着哪个会话文件。`others` 是别的终端连着的、连过的会话号，`rivals` 是别的还没认出来的运行。
-    pub fn locate(&self, others: &HashSet<String>, rivals: &[Trace]) -> Option<Found> {
+    /// 这次运行连着哪个会话文件。`others` 是别的终端连着的、连过的会话号，`rivals` 是别的还没认出来的运行，`held` 是
+    /// 现在连着的会话号。
+    pub fn locate(
+        &self,
+        others: &HashSet<String>,
+        rivals: &[Trace],
+        held: Option<&str>,
+    ) -> Option<Found> {
         let guessed =
             |one: &Session| (self.guess.as_ref()).is_some_and(|guess| same_file(&one.file, guess));
         // 同一个目录里别的终端的不算；自己指定的、屏幕上认出来的照样是它
@@ -359,9 +368,13 @@ impl Trace {
             Moved::Never => {}
         }
         // 进程起来以后建的：在程序里新开过对话（/new）就换到新的那个
+        let settled = |one: &&Session| {
+            let age = crate::now().saturating_sub(one.head.created);
+            held.is_none_or(|held| one.head.id == held) || age >= ODD
+        };
         let born: Vec<(u64, Session)> = match self.started {
             0 => Vec::new(),
-            started => latest(made(started).cloned()),
+            started => latest(made(started).filter(settled).cloned()),
         };
         let wanted = self.wanted();
         if !wanted.is_empty() {
