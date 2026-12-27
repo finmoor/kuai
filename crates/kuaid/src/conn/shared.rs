@@ -119,6 +119,12 @@ impl Shared {
             (shared.native.notices()).set_tasks(Box::new(move |term| {
                 weak.upgrade().and_then(|shared| shared.tasks.task_of(term))
             }));
+            let weak = Arc::downgrade(&shared);
+            (shared.native.notices()).set_host(Box::new(move || {
+                weak.upgrade()
+                    .map(|shared| shared.workspaces.called())
+                    .unwrap_or_default()
+            }));
             // 定时任务挂着的触发器：要盯哪些、插件说该运行了叫谁
             let weak = Arc::downgrade(&shared);
             (shared.native.triggers()).set_source(Box::new(move || {

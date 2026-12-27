@@ -937,12 +937,23 @@ export function otherHosts(): { chain: string; name: string }[] {
   return via ? [{ chain: "", name: login }, ...listed] : listed;
 }
 
-/** 这台主机名单里的主机，停用的也在。 */
-export const allServers = computed<Server[]>(() => {
+/** 看着的这台主机存的（名单、名称）。 */
+const stored = computed<{ servers?: Server[]; called?: string; label?: string }>(() => {
   void tick.value;
-  if (!host) return [];
-  const store = JSON.parse(host.store()) as { servers?: Server[] };
-  return store.servers ?? [];
+  return host ? JSON.parse(host.store()) : {};
+});
+
+/** 这台主机名单里的主机，停用的也在。 */
+export const allServers = computed<Server[]>(() => stored.value.servers ?? []);
+
+/** 给这台主机起的名称；没起是空的。 */
+export const hostLabel = computed(() => stored.value.label ?? "");
+
+// 登录的这台改了名称：标题栏、标签页跟着换
+effect(() => {
+  const called = via ? "" : stored.value.called;
+  const now = account.peek();
+  if (called && now.phase === "in" && now.me.host !== called) account.value = { ...now, me: { ...now.me, host: called } };
 });
 
 /** 经这台能连的主机（名单里没停用的）。 */

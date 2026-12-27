@@ -972,7 +972,7 @@ private fun AddButton(icon: Int, label: Int, onClick: () -> Unit) {
 private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Boolean, onClick: () -> Unit) {
     val p = kuai
     val small = LocalConfiguration.current.screenWidthDp <= 380
-    val others = hosts.filter { it.id != host.id }
+    val others = hosts.filter { it.id != host.id && it.status !is HostStatus.Disabled }
     Row(
         Modifier.weight(1f, fill = false).tap(shape = RoundedCornerShape(12.dp), onClick = onClick).padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

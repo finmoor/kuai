@@ -85,6 +85,7 @@ pub mod skill;
 pub mod socket;
 pub mod ssh;
 pub mod ssh_export;
+pub mod ssh_hello;
 pub mod ssh_import;
 pub mod stash;
 pub mod state;

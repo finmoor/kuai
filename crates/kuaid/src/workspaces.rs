@@ -88,7 +88,15 @@ impl Workspaces {
     fn laid(&self, mut store: Store) -> Store {
         store.found = self.found.locked().clone();
         store.sync = self.sync.load(Ordering::SeqCst);
+        // 机器标识还没取的不为它新建文件：名字先不看名单
+        let machine = self.machine.get().map(String::as_str);
+        store.called = store.name_on(machine, fr_core::pair::computer_name());
         store
+    }
+
+    /// 这台电脑叫什么（[`Store::name_on`]）。
+    pub fn called(&self) -> String {
+        self.get().called
     }
 
     /// 换掉插件列出来的主机，推给订阅的。回换之前、换之后的名单。

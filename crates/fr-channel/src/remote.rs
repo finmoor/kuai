@@ -905,12 +905,12 @@ impl Connection {
     }
 
     /// 从这台试连 `主机:端口` 的 SSH（`pair.probe`，跳板机用）。
-    pub fn pair_probe(&self, address: &str) -> BoxFuture<'static, Result<()>> {
+    pub fn pair_probe(&self, address: &str) -> BoxFuture<'static, Result<fr_core::pair::Probed>> {
         let probe = fr_core::pair::Probe {
             address: address.to_string(),
         };
         let call = self.call(m::PAIR_PROBE, json!(probe), Vec::new());
-        async move { call.await.map(|_| ()) }.boxed()
+        async move { parsed(call.await?.0) }.boxed()
     }
 
     /// 这台上登记的手机（`phone.list`）。
@@ -1001,13 +1001,17 @@ impl Connection {
     }
 
     /// 经 SSH 主机 `host` 试连 `主机:端口` 的 SSH（`ssh.pair.probe`）。
-    pub fn ssh_pair_probe(&self, host: &str, address: &str) -> BoxFuture<'static, Result<()>> {
+    pub fn ssh_pair_probe(
+        &self,
+        host: &str,
+        address: &str,
+    ) -> BoxFuture<'static, Result<fr_core::pair::Probed>> {
         let ask = fr_core::pair::SshJump {
             address: address.to_string(),
             ..jump_ask(host)
         };
         let call = self.ssh_jump(m::SSH_PAIR_PROBE, ask);
-        async move { call.await.map(|_| ()) }.boxed()
+        async move { parsed(call.await?) }.boxed()
     }
 
     /// SSH 主机 `host` 上登记的手机（`ssh.phone.list`，不问密码）。

@@ -93,6 +93,12 @@ pub struct Store {
     /// 经的那台的机器标识。在各台之间同步
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routes: BTreeMap<String, BTreeMap<String, RouteTry>>,
+    /// 这台电脑起的名字：手机、网页、通知和别的主机上看到的。空着用计算机名
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    /// 这台电脑叫什么（[`Store::name_on`]）：kuaid 叠上去的，文件里没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub called: String,
     /// 这台电脑的代理（规整过的 `http://主机:端口`，见 [`crate::proxy`]）：Kuai 在这台电脑上启动的
     /// 终端、对话会话和 git 经它访问网络。空着不设
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -829,6 +835,11 @@ pub enum Op {
         via: String,
         tried: RouteTry,
     },
+    /// 给这台电脑起名字（[`Store::label`]）；空的是不要起的名字了
+    SetLabel {
+        #[serde(default)]
+        label: String,
+    },
     /// 设代理（写法见 [`crate::proxy::Proxy::parse`]，存规整过的）；空的是不设
     SetProxy {
         #[serde(default)]
@@ -853,6 +864,24 @@ pub enum Op {
         path: String,
         setup: WorktreeSetup,
     },
+}
+
+/// 名字最多多少个字：手机的标题只有一行
+const LABEL_MAX: usize = 60;
+
+impl Store {
+    /// 这台电脑（机器标识是 `machine`）叫什么：起的名字；没起的看名单里有没有指着自己的那条，用它的；都没有是
+    /// `computer`（计算机名）。
+    pub fn name_on(&self, machine: Option<&str>, computer: String) -> String {
+        if !self.label.is_empty() {
+            return self.label.clone();
+        }
+        let mine = (self.servers.iter())
+            .find(|server| server.machine.is_some() && server.machine.as_deref() == machine);
+        mine.map(|server| server.name.clone())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(computer)
+    }
 }
 
 impl Op {
@@ -1284,6 +1313,9 @@ impl Store {
                     let tries = self.routes.entry(route_key(host, origin)).or_default();
                     tries.insert(via.clone(), tried.clone());
                 }
+            }
+            Op::SetLabel { label } => {
+                self.label = label.trim().chars().take(LABEL_MAX).collect();
             }
             Op::SetProxy { proxy } => {
                 self.proxy = match proxy.trim() {
@@ -2312,6 +2344,31 @@ mod tests {
         assert!(json(&store).contains("\"awake_off\":true"));
         store.apply(&[Op::SetAwake { on: true }], false).unwrap();
         assert!(!store.awake_off);
+    }
+
+    #[test]
+    fn 这台电脑叫什么_起的名字_名单里自己那条_计算机名() {
+        let mut store = Store::default();
+        let name = |store: &Store| store.name_on(Some("m1"), "PC-1".into());
+        assert_eq!(name(&store), "PC-1");
+        store.servers = vec![Server {
+            id: "s1".into(),
+            name: "工作站".into(),
+            machine: Some("m1".into()),
+            ..Server::default()
+        }];
+        assert_eq!(name(&store), "工作站");
+        // 标识还不知道的不乱认
+        assert_eq!(store.name_on(None, "PC-1".into()), "PC-1");
+        let label = |label: &str| Op::SetLabel {
+            label: label.into(),
+        };
+        store.apply(&[label("  书房  ")], false).unwrap();
+        assert_eq!(name(&store), "书房");
+        store.apply(&[label(&"长".repeat(100))], false).unwrap();
+        assert_eq!(store.label.chars().count(), LABEL_MAX);
+        store.apply(&[label(" ")], false).unwrap();
+        assert_eq!(name(&store), "工作站");
     }
 
     #[test]

@@ -52,17 +52,18 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** 主机：最上面是当前这台的占用，点开看全部；别的一行一台，点了切换，点右边的占用图标、按住都是看那台。插件自动列出的
- * 一个来源（[sources]）一段。主机在电脑版中添加、移除。 */
+ * 一个来源（[sources]）一段。主机在电脑版中添加、移除、停用：停用了的不列（当前这台除外）。 */
 @Composable
 fun HostSheet(
     core: Core,
-    hosts: List<HostView>,
+    all: List<HostView>,
     sources: List<HostSource>,
     current: String?,
     onPick: (String) -> Unit,
     onInfo: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val hosts = all.filter { it.id == current || it.status !is HostStatus.Disabled }
     val hub = hosts.firstOrNull { it.hub }
     val me = hosts.firstOrNull { it.id == current }
     val others = hosts.filter { it != me && it.way.sourceId.isEmpty() }

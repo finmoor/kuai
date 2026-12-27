@@ -426,6 +426,22 @@ pub struct Probe {
     pub address: String,
 }
 
+/// `pair.probe`、`ssh.pair.probe` 的回答：连上了。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Probed {
+    /// 那里的 SSH 服务的主机密钥（[`crate::ssh_hello`]），没问到的不写。跳板机那边可能有另一台电脑
+    /// 用着同一个内网地址（Docker 的网桥、别家的局域网），拿它和主机自己的比（[`Probed::elsewhere`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+impl Probed {
+    /// 连到的不是 `own`（主机自己的主机密钥）那台：两把都知道、不一样。
+    pub fn elsewhere(&self, own: Option<&str>) -> bool {
+        matches!((self.key.as_deref(), own), (Some(seen), Some(own)) if seen != own)
+    }
+}
+
 // ---------- 地址（手机连主机用的，`pair.addresses`） ----------
 
 /// 一台主机的地址（手机连它用的）。
@@ -510,8 +526,58 @@ pub fn reachable(address: &str) -> bool {
     })
 }
 
+/// `address`（`主机:端口`）的 SSH 服务的主机密钥，最多等 3 秒；连不上、问不出的是 None。会阻塞。
+#[cfg(any(unix, windows))]
+pub fn host_key(address: &str) -> Option<String> {
+    use std::net::ToSocketAddrs as _;
+    let address = address.to_socket_addrs().ok()?.next()?;
+    crate::ssh_hello::ask(&address, std::time::Duration::from_secs(3)).ok()?
+}
+
+/// 网卡是哪种，数小的在前：0 是网线、无线网卡，1 是认不出的（隧道多半在这），2 是虚拟机、容器、代理软件的。
+#[cfg(any(unix, windows))]
+fn interface_rank(name: &str) -> u8 {
+    const REAL: [&str; 9] = [
+        "以太网",
+        "本地连接",
+        "无线",
+        "ethernet",
+        "wlan",
+        "wi-fi",
+        "eth",
+        "en",
+        "wl",
+    ];
+    const VIRTUAL: [&str; 14] = [
+        "vethernet",
+        "docker",
+        "veth",
+        "virbr",
+        "br-",
+        "vmnet",
+        "vmware",
+        "vboxnet",
+        "virtualbox",
+        "wsl",
+        "tun",
+        "tap",
+        "sing-box",
+        "clash",
+    ];
+    let name = name.to_lowercase();
+    match (
+        VIRTUAL.iter().any(|one| name.contains(one)),
+        REAL.iter().any(|one| name.starts_with(one)),
+    ) {
+        (true, _) => 2,
+        (false, true) => 0,
+        (false, false) => 1,
+    }
+}
+
 /// 本机给手机连的地址和网卡名，好的在前：出网那块网卡的（UDP 套接字指向外面时系统选的源地址，不
-/// 发包），再是别的启用着的网卡的内网地址（隧道、别的局域网）。别的网卡的公网地址不要：经跳板机
+/// 发包；开着代理软件时是它的虚拟网卡，不算），再是别的启用着的网卡的内网地址（隧道、别的局域网），虚拟机、
+/// 容器的在最后。别的网卡的公网地址不要：经跳板机
 /// 试连它就是去连别人的电脑。只要 IPv4；回环、链路本地、代理软件虚拟网卡的（198.18.0.0/15）不要。
 /// 端口是 sshd 的。会阻塞（读 `sshd_config`、列网卡）。
 #[cfg(any(unix, windows))]
@@ -543,7 +609,7 @@ pub fn local_addresses() -> Vec<(Address, String)> {
         }
     }
     let port = local_sshd_port();
-    ips.into_iter()
+    let mut listed: Vec<(Address, String)> = (ips.into_iter())
         .map(|ip| {
             let name = (interfaces.iter())
                 .find(|interface| interface.ip() == IpAddr::V4(ip))
@@ -555,7 +621,18 @@ pub fn local_addresses() -> Vec<(Address, String)> {
             };
             (address, name)
         })
-        .collect()
+        .collect();
+    let outbound = outbound.map(|ip| ip.to_string());
+    listed.sort_by_key(|(address, name)| {
+        match (
+            interface_rank(name),
+            outbound.as_ref() == Some(&address.host),
+        ) {
+            (0 | 1, true) => 0,
+            (rank, _) => rank + 1,
+        }
+    });
+    listed
 }
 
 #[cfg(any(unix, windows))]
@@ -622,11 +699,48 @@ pub struct AddressesReply {
     /// [`Addresses::check`] 那个地址这台电脑自己连得上
     #[serde(default)]
     pub open: bool,
+    /// 这台电脑的 SSH 服务的主机密钥（和 [`Probed::key`] 比）；没问、问不出的不写
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 试连到另一台电脑_两把主机密钥都知道才算() {
+        let probed = |key: Option<&str>| Probed {
+            key: key.map(str::to_string),
+        };
+        assert!(probed(Some("a")).elsewhere(Some("b")));
+        assert!(!probed(Some("a")).elsewhere(Some("a")));
+        // 旧版的常驻进程不回主机密钥：照连上了算
+        let old: Probed = serde_json::from_str("{}").unwrap();
+        assert!(!old.elsewhere(Some("b")));
+        assert!(!probed(Some("a")).elsewhere(None));
+    }
+
+    #[test]
+    fn 真网卡排在隧道前_虚拟机和代理的最后() {
+        for (name, rank) in [
+            ("以太网", 0),
+            ("以太网 2", 0),
+            ("WLAN", 0),
+            ("Ethernet 3", 0),
+            ("enp5s0", 0),
+            ("wlp2s0", 0),
+            ("wg0", 1),
+            ("aliyun", 1),
+            ("vEthernet (Default Switch)", 2),
+            ("singbox_tun", 2),
+            ("docker0", 2),
+            ("br-3f2a", 2),
+            ("VMware Network Adapter VMnet8", 2),
+        ] {
+            assert_eq!(interface_rank(name), rank, "{name}");
+        }
+    }
 
     #[test]
     fn 本机地址不取回环_链路本地_代理网卡() {

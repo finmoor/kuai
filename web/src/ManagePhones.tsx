@@ -35,8 +35,8 @@ import {
 } from "./phones";
 import { Acts, Btn, Card, Lead, Line, Nothing, PrefPage, Section, Words } from "./prefs";
 import { closePeers, wire } from "./sshWire";
-import { allServers, call, generation, go, handshake, hostName, link, tick } from "./state";
-import { confirm, Dialog, fail, reason } from "./ui";
+import { call, generation, go, handshake, hostLabel, hostName, link, servers, tick, via } from "./state";
+import { confirm, Dialog, fail, input, reason } from "./ui";
 
 /** 一部手机：登记在哪几台（这台、跳板机）。 */
 interface PhoneRow {
@@ -120,6 +120,16 @@ export function PhonesSection() {
     setRound((n) => n + 1);
   };
 
+  const rename = async () => {
+    const label = await input({ title: t("此主机名称"), placeholder: t("留空时使用计算机名"), value: hostLabel.value, action: t("保存"), width: 420 });
+    if (label === null) return;
+    try {
+      await call("state.apply", { ops: [{ op: "set_label", label }] });
+    } catch (err) {
+      fail(reason(err));
+    }
+  };
+
   const configured = savedAddress();
   const title = home.address ? accountText(home) : configured || t("自动选择");
   const passed = passedText(home, jumper?.name ?? null);
@@ -155,6 +165,17 @@ export function PhonesSection() {
           {t("添加手机…")}
         </Btn>
       </Acts>
+      {!via && (
+        <Section>
+          <Card>
+            <Line title={`${t("此主机名称")} · ${me}`} note={t("显示在手机、网页、通知和其他主机上")}>
+              <Btn disabled={!live} onClick={() => void rename()}>
+                {t("更改…")}
+              </Btn>
+            </Line>
+          </Card>
+        </Section>
+      )}
       <Section title={t("手机连接此主机的地址")}>
         <Card>
           <Line
@@ -471,9 +492,9 @@ async function tempKey(): Promise<{ k: string; public: string }> {
 function AddPhone(props: { onClose: () => void }) {
   void tick.value;
   const me = hostName();
-  // 名单里指向这台自己的不算
+  // 名单里指向这台自己的不算；停用了的手机上也不列
   const self = handshake()?.machine;
-  const others = allServers.value.filter((server) => !self || server.machine !== self);
+  const others = servers.value.filter((server) => !self || server.machine !== self);
   const jumpSetting = savedJump();
   const jumper = jumperOf(jumpSetting);
   const [home, setHome] = useState<HomeCheck>(RUNNING);
@@ -638,7 +659,8 @@ function AddPhone(props: { onClose: () => void }) {
         void wire(one.via)
           .then((conn) => conn.call("pair.answer", { id: one.id, allow }))
           .catch(() => undefined);
-      } else if (stageRef.current.kind !== "confirm") {
+      } else if (stageRef.current.kind === "qr") {
+        // 点了「允许」以后还没答完（先往跳板机写公钥）：不再问一遍
         phone.current = state.name ?? "";
         const next: Stage = { kind: "confirm", name: state.name ?? "", key: state.key ?? "", code: state.code ?? "" };
         stageRef.current = next;
@@ -703,8 +725,8 @@ function AddPhone(props: { onClose: () => void }) {
         <span class="ph-main">
           <span class="ph-line">
             <b>{me}</b>
-            <small class="ph-acct" title={accountText(home)}>
-              {accountText(home)}
+            <small class="ph-acct" title={accountText(home) || savedAddress()}>
+              {accountText(home) || savedAddress()}
             </small>
             {home.address && <small class="ph-tag">{route}</small>}
           </span>
@@ -723,11 +745,16 @@ function AddPhone(props: { onClose: () => void }) {
               </small>
             ))}
         </span>
-        {status && home.state === "bad" && (
-          <button class="btn" onClick={() => (home.addressTrouble ? setSub("address") : setRound((n) => n + 1))}>
-            {home.addressTrouble ? t("更改地址…") : t("重新检查")}
-          </button>
-        )}
+        {status &&
+          (home.state === "bad" && !home.addressTrouble ? (
+            <button class="btn" onClick={() => setRound((n) => n + 1)}>
+              {t("重新检查")}
+            </button>
+          ) : (
+            <button class="btn" onClick={() => setSub("address")}>
+              {t("更改地址…")}
+            </button>
+          ))}
       </div>
       {others.map((server) => (
         <div key={server.id} class="ph-row sub">
@@ -736,7 +763,6 @@ function AddPhone(props: { onClose: () => void }) {
             <b>{server.name || server.destination}</b>
             <small>{server.destination}</small>
           </span>
-          {server.disabled && <small class="ph-tag">{t("已停用")}</small>}
         </div>
       ))}
     </div>

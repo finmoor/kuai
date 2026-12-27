@@ -7,16 +7,16 @@
 //! 临时密钥那一行只许转发、注释带过期的时刻（`kuai-pair:<编号>.<秒数>`），以后每次改都顺手删掉过期的：
 //! 电脑没来得及删也不会一直留着。手机的公钥那一行和装常驻进程的跳板机上的一样（见 [`crate::pair`]）。
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::exec::Tree;
 use fr_core::i18n::tr;
-use fr_core::pair::{self, Check, PAIR_MARK, PHONE_MARK, Phone, SshJump, TTL, Ticket};
+use fr_core::pair::{self, Check, PAIR_MARK, PHONE_MARK, Phone, Probed, SshJump, TTL, Ticket};
 use fr_core::protocol::method as m;
-use fr_core::{ssh, tf};
+use fr_core::{ssh, ssh_hello, tf};
 
 use super::answers;
 use super::sftp::Dial;
@@ -43,8 +43,11 @@ const SCRIPT: &str = concat!(
 
 /// 登录、读、写合起来最多等多久（要密码时人还得输入）
 const LIMIT: Duration = Duration::from_secs(120);
-/// 试连主机的 SSH 端口最多等多久
-const PROBE: Duration = Duration::from_secs(30);
+/// 试连主机的 SSH 端口最多等多久：登录跳板机最多 10 秒（ssh 的 `ConnectTimeout`），路不通的跳板机那边要
+/// 等上两分钟，不等它
+const PROBE: Duration = Duration::from_secs(12);
+/// 连上以后问主机密钥最多再等多久
+const KEY: Duration = Duration::from_secs(5);
 
 fn now() -> u64 {
     SystemTime::now()
@@ -264,10 +267,7 @@ pub fn request(dial: &Dial, method: &str, ask: SshJump) -> Result<serde_json::Va
             Ok(Some(remote.drop_temp(&ask.id, now())))
         })
         .map(done)?,
-        m::SSH_PAIR_PROBE => {
-            probe(dial, host, &ask.address)?;
-            serde_json::json!({})
-        }
+        m::SSH_PAIR_PROBE => serde_json::to_value(probe(dial, host, &ask.address)?)?,
         // 设置页打开时读：不问密码
         m::SSH_PHONE_LIST => {
             serde_json::to_value(session(dial, host, true, |_| Ok(None))?.phones())?
@@ -387,18 +387,22 @@ fn run(
 
 /// `ssh.pair.probe`：经 `host` 连 `address` 的 SSH 端口（`ssh -W`），读到 `SSH-` 开头的问候才算通：
 /// 同时也看出这个账户能不能端口转发。
-fn probe(dial: &Dial, host: &str, address: &str) -> Result<()> {
+fn probe(dial: &Dial, host: &str, address: &str) -> Result<Probed> {
     let (cmd, tags) = super::stdio_forward(dial, host, address)?;
     let result = probe_with(cmd, &dial.run, address);
     match &result {
-        Ok(()) => answers::confirm(&tags),
+        Ok(_) => answers::confirm(&tags),
         Err(_) => answers::reject(&tags),
     }
     tags.iter().for_each(|tag| answers::forget(tag));
     result
 }
 
-fn probe_with(mut cmd: std::process::Command, run: &std::path::Path, address: &str) -> Result<()> {
+fn probe_with(
+    mut cmd: std::process::Command,
+    run: &std::path::Path,
+    address: &str,
+) -> Result<Probed> {
     let log = super::log_path(run)?;
     let result = (|| {
         let file = super::open_log(&log, false)
@@ -411,35 +415,38 @@ fn probe_with(mut cmd: std::process::Command, run: &std::path::Path, address: &s
             std::io::ErrorKind::NotFound => anyhow!(ssh::missing()),
             _ => anyhow!(err).context(tr("无法启动 ssh")),
         })?;
-        let (sender, banner) = std::sync::mpsc::channel::<Vec<u8>>();
-        if let Some(mut stdout) = pipes.stdout {
+        // 问候（不是 SSH 的说一声），再是主机密钥
+        let (greeted, greeting) = std::sync::mpsc::channel::<std::io::Result<()>>();
+        let (told, key) = std::sync::mpsc::channel::<Option<String>>();
+        if let (Some(mut stdout), Some(mut stdin)) = (pipes.stdout, pipes.stdin) {
             std::thread::spawn(move || {
-                let mut got = Vec::new();
-                let mut buffer = [0u8; 64];
-                while got.len() < 4 {
-                    match stdout.read(&mut buffer) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => got.extend_from_slice(&buffer[..n]),
-                    }
+                let hello = ssh_hello::greeting(&mut stdout);
+                let fine = hello.is_ok();
+                let _ = greeted.send(hello);
+                if fine {
+                    let _ = told.send(ssh_hello::host_key(&mut stdout, &mut stdin).unwrap_or(None));
                 }
-                let _ = sender.send(got);
             });
         }
-        let got = banner.recv_timeout(PROBE).unwrap_or_default();
+        let got = greeting.recv_timeout(PROBE);
+        let key = match got {
+            Ok(Ok(())) => key.recv_timeout(KEY).unwrap_or(None),
+            _ => None,
+        };
         // 读到了就不用再连着；没读到的也结束它，原因看日志
-        drop(pipes.stdin);
         tree.killer().kill();
         let _ = tree.wait();
-        if got.starts_with(b"SSH-") {
-            return Ok(());
+        if matches!(got, Ok(Ok(()))) {
+            return Ok(Probed { key });
         }
+        let other = matches!(&got, Ok(Err(err)) if err.kind() == std::io::ErrorKind::InvalidData);
         let text = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).to_string();
         if text.contains("administratively prohibited") {
             bail!("{}", tr("跳板机不允许端口转发"));
         }
-        match (got.is_empty(), ssh::failure(&text)) {
-            (false, _) => bail!("{}", tf!("{address} 不是 SSH 服务", address = address)),
-            (true, Some(reason)) => bail!(
+        match (other, ssh::failure(&text)) {
+            (true, _) => bail!("{}", tf!("{address} 不是 SSH 服务", address = address)),
+            (false, Some(reason)) => bail!(
                 "{}",
                 tf!(
                     "跳板机无法连接 {address}：{err}",
@@ -447,7 +454,7 @@ fn probe_with(mut cmd: std::process::Command, run: &std::path::Path, address: &s
                     err = reason
                 )
             ),
-            (true, None) => bail!("{}", tf!("跳板机无法连接 {address}", address = address)),
+            (false, None) => bail!("{}", tf!("跳板机无法连接 {address}", address = address)),
         }
     })();
     let _ = std::fs::remove_file(&log);

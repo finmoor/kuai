@@ -654,10 +654,7 @@ pub fn request(
             cancel(&id()?, origin, stopped)?;
             serde_json::json!({})
         }
-        m::PAIR_PROBE => {
-            probe(&serde_json::from_value::<Probe>(params)?)?;
-            serde_json::json!({})
-        }
+        m::PAIR_PROBE => serde_json::to_value(probe(&serde_json::from_value::<Probe>(params)?)?)?,
         m::PAIR_ADDRESSES => serde_json::to_value(addresses(&serde_json::from_value(params)?))?,
         m::PHONE_LIST => serde_json::to_value(phones(origin, stopped)?)?,
         m::PHONE_REMOVE => {
@@ -709,8 +706,11 @@ pub fn addresses(ask: &pair::Addresses) -> pair::AddressesReply {
             Some(Ok((checked, open))) => (Some(checked), open),
             _ => (None, false),
         };
+        let local = local.and_then(|job| job.join().ok()).unwrap_or_default();
+        let listening = (local.iter().find(|spot| spot.open)).map(|spot| &spot.address);
         pair::AddressesReply {
-            local: local.and_then(|job| job.join().ok()).unwrap_or_default(),
+            key: listening.and_then(|address| pair::host_key(&address.with_port())),
+            local,
             resolved: (lookups.into_iter())
                 .map(|job| job.join().ok().flatten())
                 .collect(),
@@ -882,7 +882,7 @@ pub fn cancel(id: &str, origin: Origin, stopped: &dyn Fn() -> bool) -> Result<()
 }
 
 /// `pair.probe`：跳板机试连主机的 SSH 端口（看得到 `SSH-` 开头的问候才算通）。
-pub fn probe(probe: &Probe) -> Result<()> {
+pub fn probe(probe: &Probe) -> Result<pair::Probed> {
     use std::net::ToSocketAddrs as _;
     let address = probe
         .address
@@ -890,24 +890,15 @@ pub fn probe(probe: &Probe) -> Result<()> {
         .with_context(|| tf!("无法解析 {address}", address = probe.address))?
         .next()
         .with_context(|| tf!("无法解析 {address}", address = probe.address))?;
-    let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5))
-        .with_context(|| tf!("无法连接 {address}", address = probe.address))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut banner = [0u8; 8];
-    let mut got = 0;
-    while got < 4 {
-        match std::io::Read::read(&mut stream, &mut banner[got..]) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => got += n,
-        }
-    }
-    if !banner.starts_with(b"SSH-") {
-        bail!(
+    match fr_core::ssh_hello::ask(&address, Duration::from_secs(5)) {
+        Ok(key) => Ok(pair::Probed { key }),
+        // 连上了，说的不是 SSH
+        Err(err) if err.kind() == std::io::ErrorKind::InvalidData => bail!(
             "{}",
             tf!("{address} 不是 SSH 服务", address = probe.address)
-        );
+        ),
+        Err(err) => Err(err).with_context(|| tf!("无法连接 {address}", address = probe.address)),
     }
-    Ok(())
 }
 
 /// `phone.list`：`authorized_keys` 里手机的公钥。要提权代办、自己又读不了的交给转接程序读。

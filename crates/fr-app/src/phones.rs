@@ -12,8 +12,11 @@ use std::time::{Duration, Instant};
 
 use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
-use fr_core::pair::{Address, Phase, Qr, QrHost, Start, TTL, local_addresses, reachable, resolve};
+use fr_core::pair::{
+    Address, Phase, Qr, QrHost, Start, TTL, host_key, local_addresses, reachable, resolve,
+};
 use fr_core::protocol::{CAP_PAIR, CAP_SSH_PAIR};
+use fr_core::store::Op;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
 use fr_ui::machines::LOCAL;
@@ -103,15 +106,22 @@ fn by_ssh(app: &AppState) -> impl Iterator<Item = &fr_ui::settings::Server> {
     (app.settings.servers().iter()).filter(|server| server.reach.is_none())
 }
 
-/// 本机（手机登录的那台）。名单里认出就是本机的那条用它的名字和地址。
+/// 本机（手机登录的那台）。名单里认出就是本机的那条用它的地址。
 fn local_home(app: &AppState) -> Home {
     let mine = by_ssh(app).find(|server| app.is_this_machine(&server.id));
     Home {
         id: LOCAL.to_string(),
         label: tr("本机").to_string(),
-        name: mine.map_or_else(fr_core::pair::computer_name, |server| server.name.clone()),
+        name: local_name(app),
         destination: mine.map(|server| server.destination.clone()),
     }
+}
+
+/// 本机叫什么：手机、网页、通知里的（常驻进程说的；还没连上是计算机名）。
+fn local_name(app: &AppState) -> String {
+    (app.machine(LOCAL).map(|loaded| loaded.store.called.clone()))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(fr_core::pair::computer_name)
 }
 
 /// 可能登记着手机的各台：本机在前，名单里的主机在后（认出就是本机的那条并进本机，不重复列）。
@@ -156,6 +166,35 @@ async fn pick_local(
             (candidates.into_iter().next(), Some(Err(why)))
         }
     }
+}
+
+/// 经跳板机试连设好的 `address`，连不上的给原因。同时试本机别的地址（`others`，好的在前）：有连得上的写在
+/// 原因里，照着改就行。
+async fn probe_set(
+    address: &Address,
+    others: Vec<Address>,
+    probe: impl Fn(&str) -> BoxFuture<'static, anyhow::Result<()>>,
+) -> Result<(), String> {
+    use futures::future::{Either, select};
+    let main = probe(&address.with_port());
+    let others = pick_local(others, Some(&probe)).boxed_local();
+    // 连不上的各自要等到超时，不能一个接一个
+    let (err, other) = match select(main, others).await {
+        Either::Left((Ok(()), _)) => return Ok(()),
+        Either::Left((Err(err), others)) => (err, others.await),
+        Either::Right((other, main)) => match main.await {
+            Ok(()) => return Ok(()),
+            Err(err) => (err, other),
+        },
+    };
+    Err(match other {
+        (Some(other), Some(Ok(()))) => tf!(
+            "跳板机无法连接 {address}，可连接 {other}",
+            address = address.with_port(),
+            other = other.with_port()
+        ),
+        _ => format!("{err:#}"),
+    })
 }
 
 fn pair_conn(app: &AppState, id: &str) -> Result<Arc<Connection>, String> {
@@ -248,12 +287,34 @@ impl Jumper {
         }
     }
 
-    /// 经它试连 `主机:端口` 的 SSH。
-    fn probe(&self, address: &str) -> BoxFuture<'static, anyhow::Result<()>> {
-        match &self.ssh {
-            None => self.conn.pair_probe(address),
-            Some(host) => self.conn.ssh_pair_probe(host, address),
+    /// 经它试连本机的 `address`（`主机:端口`）。`own` 是本机的主机密钥：连到的是另一台电脑（跳板机那边也有
+    /// 用这个内网地址的）不算连上。
+    fn probe(&self, address: &str, own: Option<String>) -> BoxFuture<'static, anyhow::Result<()>> {
+        let (call, full) = match &self.ssh {
+            None => (self.conn.pair_probe(address), false),
+            // 原因里已经写了「跳板机无法连接 …」
+            Some(host) => (self.conn.ssh_pair_probe(host, address), true),
+        };
+        let address = address.to_string();
+        async move {
+            match call.await {
+                Ok(probed) if probed.elsewhere(own.as_deref()) => Err(anyhow::anyhow!(
+                    "{}",
+                    tf!("跳板机上的 {address} 是另一台电脑", address = address)
+                )),
+                Ok(_) => Ok(()),
+                Err(err) if full => Err(err),
+                Err(err) => Err(anyhow::anyhow!(
+                    "{}",
+                    tf!(
+                        "跳板机无法连接 {address}：{err}",
+                        address = address,
+                        err = format!("{err:#}")
+                    )
+                )),
+            }
         }
+        .boxed()
     }
 
     fn start(&self, start: &Start) -> BoxFuture<'static, anyhow::Result<fr_core::pair::Ticket>> {
@@ -407,7 +468,7 @@ impl PhonesPage {
             read_from: Vec::new(),
             reading: false,
             removing: HashSet::new(),
-            local: LocalCheck::running(),
+            local: LocalCheck::running(None),
             local_jump: None,
             checked: None,
             checks: 0,
@@ -435,7 +496,7 @@ impl PhonesPage {
         });
         self.checks += 1;
         let round = self.checks;
-        self.local = LocalCheck::running();
+        self.local = LocalCheck::running(None);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let (jumper, name) = match jump {
@@ -675,6 +736,43 @@ impl PhonesPage {
         .into_any_element()
     }
 
+    /// 本机的名称；「更改…」留空恢复成计算机名。
+    fn name_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.app.read(cx);
+        let live = state.machine(LOCAL).is_some_and(|loaded| loaded.live);
+        prefs::line(
+            format!("{} · {}", tr("本机名称"), local_name(state)),
+            Some(tr("显示在手机、网页、通知和其他主机上").into()),
+            prefs::button("phone-name", tr("更改…"))
+                .disabled(!live)
+                .on_click(cx.listener(|this, _, window, cx| this.change_name(window, cx))),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn change_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let label = (self.app.read(cx).machine(LOCAL))
+            .map(|loaded| loaded.store.label.clone())
+            .unwrap_or_default();
+        let app = self.app.clone();
+        fr_ui::ui::ask_name(
+            tr("本机名称"),
+            tr("留空时使用计算机名"),
+            label,
+            tr("保存"),
+            true,
+            None,
+            window,
+            cx,
+            move |label, _, cx| {
+                app.update(cx, |app, cx| {
+                    app.apply(LOCAL, vec![Op::SetLabel { label }], cx)
+                });
+            },
+        );
+    }
+
     fn jump_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let (title, hint, button) = match jump_line(self.app.read(cx)) {
             Some((name, hint)) => (name, hint, tr("更改…")),
@@ -772,6 +870,7 @@ impl Render for PhonesPage {
                 cx,
             ));
         }
+        let name = vec![self.name_row(cx)];
         let ways = vec![self.local_row(cx), self.jump_row(cx)];
         v_flex()
             .w_full()
@@ -790,6 +889,7 @@ impl Render for PhonesPage {
                         .on_click(cx.listener(|this, _, window, cx| this.add_phone(window, cx))),
                 ),
             )
+            .child(prefs::section(None, prefs::card(name, cx), cx))
             .child(prefs::section(
                 Some(tr("手机连接本机的地址").into()),
                 prefs::card(ways, cx),
@@ -1234,9 +1334,10 @@ struct LocalCheck {
 }
 
 impl LocalCheck {
-    fn running() -> LocalCheck {
+    /// 还在查：`address` 是设好的地址，没设的是 None
+    fn running(address: Option<Address>) -> LocalCheck {
         LocalCheck {
-            address: None,
+            address,
             user: String::new(),
             private: false,
             check: Check::Running,
@@ -1280,6 +1381,29 @@ async fn check_jump(jumper: &Result<Jumper, String>) -> Check {
     }
 }
 
+/// 本机给手机连的地址。
+struct Here {
+    /// 出网那块网卡的在最前（[`local_addresses`]）
+    all: Vec<Address>,
+    /// SSH 服务在听的
+    open: Vec<Address>,
+    /// 本机 SSH 服务的主机密钥；问不出的是 None
+    own: Option<String>,
+}
+
+/// 列本机的地址，`look` 时再各自连一下。会阻塞。
+fn here(look: bool) -> Here {
+    let all: Vec<Address> = (local_addresses().into_iter())
+        .map(|(address, _)| address)
+        .collect();
+    let open: Vec<Address> = (all.iter())
+        .filter(|address| look && reachable(&address.with_port()))
+        .cloned()
+        .collect();
+    let own = (open.first()).and_then(|address| host_key(&address.with_port()));
+    Here { all, open, own }
+}
+
 /// 检查本机：常驻进程能写 `authorized_keys`；手机连本机的地址是设置里填的（`configured`），没填的用
 /// 名单里配的（`destination`），都没有就在本机 sshd 在听的地址里挑（[`pick_local`]）；内网地址经跳板机
 /// （`jump`，检查过能用的）试连。
@@ -1309,31 +1433,14 @@ async fn check_local(
             (address, None, false)
         }
         (None, None) => {
-            let candidates: Vec<Address> = executor
-                .spawn(async { local_addresses() })
-                .await
-                .into_iter()
-                .map(|(address, _)| address)
-                .collect();
-            let open: Vec<Address> = match fine {
-                true => {
-                    let candidates = candidates.clone();
-                    executor
-                        .spawn(async move {
-                            (candidates.into_iter())
-                                .filter(|address| reachable(&address.with_port()))
-                                .collect()
-                        })
-                        .await
-                }
-                false => Vec::new(),
-            };
-            match open.is_empty() {
-                true => (candidates.into_iter().next(), None, fine),
+            let here = executor.spawn(async move { here(fine) }).await;
+            match here.open.is_empty() {
+                true => (here.all.into_iter().next(), None, fine),
                 false => {
-                    let probe =
-                        (jump.as_ref()).map(|jump| move |address: &str| jump.probe(address));
-                    let (address, reached) = pick_local(open, probe).await;
+                    let own = here.own;
+                    let probe = (jump.as_ref())
+                        .map(|jump| move |address: &str| jump.probe(address, own.clone()));
+                    let (address, reached) = pick_local(here.open, probe).await;
                     (address, reached, false)
                 }
             }
@@ -1370,16 +1477,18 @@ async fn check_local(
         )),
         (None, Some(address)) => match (private, &jump, reached) {
             (true, Some(_), Some(reached)) => reached.map(|()| true).map_err(|why| (why, true)),
-            (true, Some(jump), None) => (jump.probe(&address.with_port()).await)
+            (true, Some(jump), None) => {
+                let here = executor.spawn(async { here(true) }).await;
+                let others = (here.open.into_iter())
+                    .filter(|other| other != address)
+                    .collect();
+                probe_set(address, others, |address| {
+                    jump.probe(address, here.own.clone())
+                })
+                .await
                 .map(|()| true)
-                .map_err(|err| {
-                    let why = tf!(
-                        "跳板机无法连接 {address}：{err}",
-                        address = address.with_port(),
-                        err = format!("{err:#}")
-                    );
-                    (why, true)
-                }),
+                .map_err(|why| (why, true))
+            }
             _ => Ok(false),
         },
     };
@@ -1619,7 +1728,6 @@ impl JumpState {
 struct Other {
     name: String,
     destination: String,
-    disabled: bool,
 }
 
 /// 发在远程页的主机（跳板机）上的临时密钥：它不装常驻进程，进度这边记。`Allowed` 是正在写手机的公钥。
@@ -1717,19 +1825,19 @@ impl AddPhone {
     fn new(app: Entity<AppState>, page: WeakEntity<PhonesPage>, cx: &mut Context<Self>) -> Self {
         let state = app.read(cx);
         let home = local_home(state);
+        // 停用了的手机上也不列
         let others = by_ssh(state)
-            .filter(|server| !state.is_this_machine(&server.id))
+            .filter(|server| !server.disabled && !state.is_this_machine(&server.id))
             .map(|server| Other {
                 name: server.name.clone(),
                 destination: server.destination.clone(),
-                disabled: server.disabled,
             })
             .collect();
         let mut this = Self {
             app,
             page,
             home,
-            local: LocalCheck::running(),
+            local: LocalCheck::running(None),
             others,
             jump: None,
             checks: 0,
@@ -1753,6 +1861,7 @@ impl AddPhone {
         let conn = pair_conn(app, LOCAL);
         let destination = self.home.destination.clone();
         let configured = Address::parse(&app.settings.phone_address);
+        self.local = LocalCheck::running(configured.clone());
         self.jump = JumpState::of(app);
         let jump = self.jump.as_ref().map(|jump| {
             let destination = jump_info(app, &jump.setting)
@@ -1766,7 +1875,6 @@ impl AddPhone {
         });
         self.checks += 1;
         let round = self.checks;
-        self.local = LocalCheck::running();
         self.error = None;
         cx.notify();
         let executor = cx.background_executor().clone();
@@ -2090,7 +2198,8 @@ impl AddPhone {
                         answers.push((issued.conn.clone(), issued.id.clone(), allowed == key))
                     }
                     None => {
-                        if !matches!(self.stage, Stage::Confirm { .. }) {
+                        // 点了「允许」以后还没答完（先往跳板机写公钥）：不再问一遍
+                        if self.stage == Stage::Qr {
                             self.phone = name.clone();
                             self.stage = Stage::Confirm {
                                 name: name.clone(),
@@ -2190,7 +2299,8 @@ impl AddPhone {
         cx.notify();
     }
 
-    /// 本机一行：账户、线路；`status` 时第二行是检查结果，右边是「更改地址…」「重新检查」。下面挂着经
+    /// 本机一行：账户、线路；`status` 时第二行是检查结果，右边是「更改地址…」（还在查、查过了都能改），毛病不在
+    /// 地址上的是「重新检查」。下面挂着经
     /// 它连接的主机时，图标下面引一条竖线。
     fn self_row(&self, status: bool, cx: &mut Context<Self>) -> AnyElement {
         let (muted, border) = (cx.theme().muted_foreground, cx.theme().border);
@@ -2221,23 +2331,18 @@ impl AddPhone {
                     .into_any_element(),
             ),
         };
-        let button = match (status, &local.check) {
-            (true, Check::Bad(_)) if local.address_trouble => Some(
-                Button::new("add-address")
-                    .small()
-                    .secondary()
-                    .label(tr("更改地址…"))
-                    .on_click(cx.listener(|this, _, window, cx| this.change_address(window, cx))),
-            ),
-            (true, Check::Bad(_)) => Some(
-                Button::new("add-recheck")
-                    .small()
-                    .secondary()
-                    .label(tr("重新检查"))
-                    .on_click(cx.listener(|this, _, _, cx| this.check_all(cx))),
-            ),
-            _ => None,
+        let button = match &local.check {
+            Check::Bad(_) if !local.address_trouble => Button::new("add-recheck")
+                .label(tr("重新检查"))
+                .on_click(cx.listener(|this, _, _, cx| this.check_all(cx))),
+            _ => Button::new("add-address")
+                .label(tr("更改地址…"))
+                .on_click(cx.listener(|this, _, window, cx| this.change_address(window, cx))),
         };
+        let button = status.then(|| button.small().secondary());
+        // 内网、公网查完才知道
+        let route =
+            (local.address.is_some() && !matches!(local.check, Check::Running)).then_some(route);
         h_flex()
             .relative()
             .w_full()
@@ -2275,18 +2380,16 @@ impl AddPhone {
                                     .text_xs()
                                     .text_color(muted),
                             )
-                            .when(local.address.is_some(), |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .px_1p5()
-                                        .rounded_sm()
-                                        .bg(cx.theme().secondary)
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .child(route),
-                                )
-                            }),
+                            .children(route.map(|route| {
+                                div()
+                                    .flex_none()
+                                    .px_1p5()
+                                    .rounded_sm()
+                                    .bg(cx.theme().secondary)
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(route)
+                            })),
                     )
                     .children(line),
             )
@@ -2349,15 +2452,6 @@ impl AddPhone {
                             .text_xs()
                             .text_color(muted),
                     )
-                    .when(other.disabled, |row| {
-                        row.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(tr("已停用")),
-                        )
-                    })
                     .into_any_element()
             })
             .collect();
@@ -2709,11 +2803,12 @@ impl Render for AddPhone {
 
 #[cfg(test)]
 mod tests {
-    use super::{Address, pick_local};
+    use super::{Address, pick_local, probe_set};
     use futures::FutureExt as _;
     use futures::future::BoxFuture;
 
     type Probe = fn(&str) -> BoxFuture<'static, anyhow::Result<()>>;
+    type Jump = Box<dyn Fn(&str) -> BoxFuture<'static, anyhow::Result<()>>>;
 
     fn at(host: &str) -> Address {
         Address {
@@ -2756,6 +2851,30 @@ mod tests {
         assert_eq!(address, Some(at("192.168.1.20")));
         let why = reached.unwrap().unwrap_err();
         assert!(why.contains("192.168.1.20:22、172.17.0.1:22"), "{why}");
+    }
+
+    #[test]
+    fn 设好的地址连不上_说哪个连得上() {
+        let set = |others: Vec<Address>, probe| {
+            futures::executor::block_on(probe_set(&at("192.168.1.20"), others, probe))
+        };
+        let others = || vec![at("172.18.0.1"), at("10.8.0.2")];
+        // 连得上的不等别的
+        let fine = set(
+            others(),
+            Box::new(jump(&["192.168.1.20"], &["172.18.0.1", "10.8.0.2"])) as Jump,
+        );
+        assert_eq!(fine, Ok(()));
+        let why = set(others(), Box::new(jump(&["10.8.0.2"], &["172.18.0.1"]))).unwrap_err();
+        assert!(
+            why.contains("192.168.1.20:22") && why.contains("10.8.0.2:22"),
+            "{why}"
+        );
+        // 都连不上：照跳板机给的原因
+        let why = set(others(), Box::new(jump(&[], &[]))).unwrap_err();
+        assert_eq!(why, "192.168.1.20 连不上");
+        let why = set(Vec::new(), Box::new(jump(&[], &[]))).unwrap_err();
+        assert_eq!(why, "192.168.1.20 连不上");
     }
 
     #[test]

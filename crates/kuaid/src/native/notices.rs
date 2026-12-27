@@ -140,7 +140,8 @@ struct Told {
 
 impl Sessions {
     /// 看了一遍，现在有这些会话。变了的编号接着 `seq`，回有没有变。
-    fn look(&mut self, list: &[TermInfo], seq: &mut u64) -> bool {
+    /// `host` 是这台电脑叫什么。
+    fn look(&mut self, list: &[TermInfo], host: &str, seq: &mut u64) -> bool {
         let before = *seq;
         let mut stamp = || {
             *seq += 1;
@@ -175,7 +176,7 @@ impl Sessions {
                 seq,
                 kind: SESSION.to_string(),
                 at,
-                host: fr_core::pair::computer_name(),
+                host: host.to_string(),
                 session: Some(session),
                 state: Some(state),
                 ..Notice::default()
@@ -312,6 +313,9 @@ impl Drop for Sending {
     }
 }
 
+/// 这台电脑叫什么。
+pub type HostName = Box<dyn Fn() -> String + Send + Sync>;
+
 /// 按终端找它是哪个定时任务的哪次运行；`true`：答完了不用在这里报，后面还有步骤，做完由定时任务报
 /// （[`Notices::task_ended`]）。
 pub type TaskOf = Box<dyn Fn(&str) -> Option<(TaskRef, crate::tasks::Quiet)> + Send + Sync>;
@@ -346,6 +350,7 @@ struct Inner {
     seen: Mutex<HashMap<String, Seen>>,
     wake: Condvar,
     tasks: Mutex<Option<TaskOf>>,
+    host: Mutex<Option<HostName>>,
     /// 插件的各类事上一次报的时刻
     plugin_last: Mutex<HashMap<String, Instant>>,
     started: Instant,
@@ -363,6 +368,7 @@ impl Default for Notices {
             seen: Mutex::default(),
             wake: Condvar::new(),
             tasks: Mutex::default(),
+            host: Mutex::default(),
             plugin_last: Mutex::default(),
             started: Instant::now(),
             stop: AtomicBool::new(false),
@@ -415,6 +421,17 @@ impl Notices {
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::SeqCst);
         self.0.wake.notify_all();
+    }
+
+    pub fn set_host(&self, host: HostName) {
+        *self.0.host.lock().unwrap_or_else(|e| e.into_inner()) = Some(host);
+    }
+
+    /// 这台电脑叫什么：没给怎么问的（单元测试）是计算机名。
+    fn host(&self) -> String {
+        let host = self.0.host.lock().unwrap_or_else(|e| e.into_inner());
+        host.as_ref()
+            .map_or_else(fr_core::pair::computer_name, |name| name())
     }
 
     pub fn set_tasks(&self, tasks: TaskOf) {
@@ -601,7 +618,7 @@ impl Notices {
                 tr("通知渠道可用。").to_string(),
             )
         };
-        let job = job(Kind::Ask.id(), None, None, &words);
+        let job = job(&self.host(), Kind::Ask.id(), (None, None), &words);
         send(plugins, destination, &job)
     }
 
@@ -630,7 +647,7 @@ impl Notices {
         task: Option<TaskRef>,
         words: &dyn Fn() -> (String, String),
     ) {
-        let mut job = job(kind, session, task, words);
+        let mut job = job(&self.host(), kind, (session, task), words);
         let subscribers = plugins.subscribers(kind);
         let mut state = self.state();
         state.file.apply(|kept| {
@@ -839,7 +856,7 @@ impl Notices {
             self.state().sessions = Sessions::default();
             return;
         }
-        let list = list();
+        let (list, host) = (list(), self.host());
         let up: Vec<(String, Option<u64>)> = (subscribers.into_iter())
             .map(|name| {
                 let instance = plugins.instance(&name);
@@ -855,7 +872,7 @@ impl Notices {
         } = &mut *state;
         (sessions.told).retain(|name, _| up.iter().any(|(one, _)| one == name));
         let mut seq = file.get().seq;
-        let mut changed = sessions.look(&list, &mut seq);
+        let mut changed = sessions.look(&list, &host, &mut seq);
         if changed {
             file.apply(|kept| kept.seq = seq);
         }
@@ -1107,9 +1124,9 @@ impl Notices {
 }
 
 fn job(
+    host: &str,
     kind: &str,
-    session: Option<SessionRef>,
-    task: Option<TaskRef>,
+    (session, task): (Option<SessionRef>, Option<TaskRef>),
     words: &dyn Fn() -> (String, String),
 ) -> Job {
     let said = |lang| {
@@ -1121,7 +1138,7 @@ fn job(
         seq: 0,
         kind: kind.to_string(),
         at: now_ms(),
-        host: fr_core::pair::computer_name(),
+        host: host.to_string(),
         session,
         task,
         title,
@@ -1256,19 +1273,27 @@ mod tests {
         let mut gone = term("t3", "claude", None);
         gone.alive = false;
         let shell = term("t1", "bash", None);
-        assert!(all.look(&[shell.clone(), gone], &mut seq));
-        assert!(!all.look(&[shell.clone()], &mut seq), "没变");
+        assert!(all.look(&[shell.clone(), gone], "PC", &mut seq));
+        assert!(!all.look(&[shell.clone()], "PC", &mut seq), "没变");
         assert_eq!(owed(&all, true), [is(8, "t1 ", Doing::Idle, true)]);
         assert_eq!(owed(&all, false), [is(8, "t1 ", Doing::Idle, false)]);
         // 里面起了程序；连着变了几次，没给的只有最后一次
         all.told.get_mut("log").unwrap().seq = 8;
-        assert!(all.look(&[term("t1", "claude", Some(Status::Idle))], &mut seq));
-        assert!(all.look(&[term("t1", "claude", Some(Status::Running))], &mut seq));
-        assert!(all.look(&[term("t1", "claude", Some(Status::Waiting))], &mut seq));
+        assert!(all.look(&[term("t1", "claude", Some(Status::Idle))], "PC", &mut seq));
+        assert!(all.look(
+            &[term("t1", "claude", Some(Status::Running))],
+            "PC",
+            &mut seq
+        ));
+        assert!(all.look(
+            &[term("t1", "claude", Some(Status::Waiting))],
+            "PC",
+            &mut seq
+        ));
         let waiting = is(11, "t1 claude", Doing::Waiting, false);
         assert_eq!(owed(&all, false), [waiting]);
         // 没了的：没给过的留着，给过了清掉；刚起来的不用知道
-        assert!(all.look(&[], &mut seq) && !all.look(&[], &mut seq));
+        assert!(all.look(&[], "PC", &mut seq) && !all.look(&[], "PC", &mut seq));
         all.tidy();
         assert_eq!(
             owed(&all, false),
@@ -1281,7 +1306,11 @@ mod tests {
         // 有一家一直不收：只留最近的
         all.told.get_mut("log").unwrap().seq = 0;
         for at in 0..PENDING + 5 {
-            all.look(&[term(&format!("t{}", at + 10), "bash", None)], &mut seq);
+            all.look(
+                &[term(&format!("t{}", at + 10), "bash", None)],
+                "PC",
+                &mut seq,
+            );
         }
         all.tidy();
         assert_eq!(all.now.len(), PENDING + 1);

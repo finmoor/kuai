@@ -352,7 +352,9 @@ impl Web {
 
     /// 登录页和网页启动时问的：登录着就回主机和浏览器的情况，没有就 401。
     fn me(&self, request: &Request) -> Response {
-        let host = fr_core::pair::computer_name();
+        let machine = fr_core::store::machine_id(&self.store).ok();
+        let host = fr_core::store::load(&self.store)
+            .name_on(machine.as_deref(), fr_core::pair::computer_name());
         let user = crate::pair::user_name();
         let browser = self
             .browser_of(request)

@@ -450,7 +450,7 @@ fn touch_me(shared: &Shared) -> Result<()> {
     let key = shared.replica.config.lock(shared).public(shared);
     let digests = digests_of(shared);
     let now = Member {
-        name: fr_core::pair::computer_name(),
+        name: shared.workspaces.called(),
         key,
         digests,
         ..Member::default()

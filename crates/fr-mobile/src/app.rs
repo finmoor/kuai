@@ -1028,6 +1028,25 @@ impl Inner {
         self.changed.notify_all();
     }
 
+    /// 电脑改了名字：跟着换，存下来（没连上时也写新的）。
+    fn rename_hub(&self) {
+        let config = {
+            let mut state = self.state.lock().unwrap();
+            let called = (state.runs.get(HUB))
+                .map(|run| run.board.store().called.clone())
+                .unwrap_or_default();
+            match &mut state.config.hub {
+                Some(hub) if !called.is_empty() && hub.name != called => hub.name = called,
+                _ => return,
+            }
+            state.config.clone()
+        };
+        if let Err(err) = config.save(&self.dir) {
+            log::warn!("电脑的名称没存下：{err:#}");
+        }
+        self.publish_hosts();
+    }
+
     /// 电脑的名单来了：去掉电脑自己那条（`hub_machine` 是它的标识），新加的开线程连（自动列出的等人点）、
     /// 删了的去掉，停用、启用了的重来。
     fn sync_servers(self: &Arc<Self>, hub_machine: &str) {
@@ -1536,7 +1555,10 @@ fn subscribe(
         Some(machine) => watch!(
             conn.state_watch(),
             |board: &mut Board, store| board.set_store(store),
-            move |inner: &Arc<Inner>, _: &str| inner.sync_servers(&machine)
+            move |inner: &Arc<Inner>, _: &str| {
+                inner.rename_hub();
+                inner.sync_servers(&machine)
+            }
         ),
         None => watch!(conn.state_watch(), |board: &mut Board, store| board
             .set_store(store)),
@@ -1882,6 +1904,43 @@ pub(crate) mod tests {
             error: error.into(),
             ..Found::default()
         }]
+    }
+
+    #[test]
+    fn 电脑改了名字手机跟着换_旧版不说的照原来的() {
+        let seen = Arc::new(Seen::default());
+        let dir = std::env::temp_dir().join(format!("kuai-hub-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let core = Core::new(dir.display().to_string(), "zh".into(), seen.clone());
+        let inner = &core.inner;
+        {
+            let mut state = inner.state.lock().unwrap();
+            state.config.hub = Some(hosts::HubConfig {
+                name: "PC-1".into(),
+                hop: hosts::HopConfig {
+                    address: "10.0.0.2".into(),
+                    port: 22,
+                    user: "dev".into(),
+                    host_key: String::new(),
+                },
+            });
+            let hub = HostRun::new(Board::new(false), 1, HostStatus::Connecting);
+            state.runs.insert(HUB.into(), hub);
+        }
+        let named = |called: &str| {
+            let store = Store {
+                called: called.into(),
+                ..Store::default()
+            };
+            inner.with_board(HUB, |board| board.set_store(store));
+            inner.rename_hub();
+            core.hosts()[0].name.clone()
+        };
+        assert_eq!(named(""), "PC-1");
+        assert_eq!(named("书房"), "书房");
+        let saved = hosts::Config::load(&dir).unwrap();
+        assert_eq!(saved.hub.unwrap().name, "书房");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

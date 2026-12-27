@@ -284,7 +284,7 @@ pub(super) fn export_chat(
             .unwrap_or_default(),
         model,
         cwd,
-        host: fr_core::pair::computer_name(),
+        host: shared.workspaces.called(),
         when: format!(
             "{:04}-{:02}-{:02} {:02}:{:02}",
             now.year, now.month, now.day, now.hour, now.minute

@@ -26,7 +26,10 @@ async fn 更新小牌放不下时只留图标_关闭按钮不被挤出去(cx: &m
         let updater = cx.global::<crate::windows::Shared>().updater.clone();
         updater.update(cx, |updater, cx| {
             updater.stage = Stage::Available(Release {
-                version: semver::Version::parse("3.10.0-preview.10+20261227.build.7.with.a.long.name").unwrap(),
+                version: semver::Version::parse(
+                    "3.10.0-preview.10+20261227.build.7.with.a.long.name",
+                )
+                .unwrap(),
                 date: None,
                 notes: Vec::new(),
                 asset: Asset {

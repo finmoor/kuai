@@ -43,6 +43,8 @@ interface AddressesReply {
   resolved: (Resolved | null)[];
   checked?: Resolved;
   open: boolean;
+  /** 这台主机的 SSH 服务的主机密钥 */
+  key?: string;
 }
 
 export interface Ticket {
@@ -187,8 +189,18 @@ function adminOnly(): Error {
 export const jumpCall = {
   check: (jumper: Jumper) =>
     jumper.ssh ? on<{ problem?: string; user: string }>(jumper, "ssh.pair.check", { host: jumper.ssh }) : on<{ problem?: string; user: string }>(jumper, "pair.check", {}),
-  probe: (jumper: Jumper, address: string) =>
-    jumper.ssh ? on(jumper, "ssh.pair.probe", { host: jumper.ssh, address }) : on(jumper, "pair.probe", { address }),
+  /** 经它试连这台的 `address`。`own` 是这台的主机密钥：连到的是另一台电脑（跳板机那边也有用这个内网地址的）不算连上。 */
+  probe: async (jumper: Jumper, address: string, own?: string): Promise<void> => {
+    let probed: { key?: string };
+    try {
+      probed = await (jumper.ssh ? on<{ key?: string }>(jumper, "ssh.pair.probe", { host: jumper.ssh, address }) : on<{ key?: string }>(jumper, "pair.probe", { address }));
+    } catch (err) {
+      // SSH 主机给的原因里已经写了「跳板机无法连接 …」
+      if (jumper.ssh) throw err;
+      throw new Error(tf("跳板机无法连接 {address}：{err}", { address, err: reason(err) }));
+    }
+    if (own && probed.key && probed.key !== own) throw new Error(tf("跳板机上的 {address} 是另一台电脑", { address }));
+  },
   start: async (jumper: Jumper, start: object): Promise<Ticket> => {
     if (jumper.ssh) return on<Ticket>(jumper, "ssh.pair.start", { host: jumper.ssh, start });
     return startPair(await wire(jumper.via), start);
@@ -260,10 +272,10 @@ export interface HomeCheck {
 export const RUNNING: HomeCheck = { address: null, user: "", private: false, state: "running", why: "", viaJump: false, addressTrouble: false };
 
 /** 在 `candidates` 里挑：设了跳板机的经它一起试连，用先连上的；没设的用第一个（出网那块网卡的）。 */
-async function pickLocal(candidates: Spot[], jump: Jumper | null): Promise<{ spot: Spot | null; reached?: { ok: true } | { ok: false; why: string } }> {
+async function pickLocal(candidates: Spot[], jump: Jumper | null, own?: string): Promise<{ spot: Spot | null; reached?: { ok: true } | { ok: false; why: string } }> {
   if (!jump || candidates.length === 0) return { spot: candidates[0] ?? null };
   const tries = candidates.map((spot, index) =>
-    jumpCall.probe(jump, addressOf(spot.host, spot.port).with_port).then(() => index),
+    jumpCall.probe(jump, addressOf(spot.host, spot.port).with_port, own).then(() => index),
   );
   try {
     const index = await Promise.any(tries);
@@ -294,9 +306,14 @@ export async function checkHome(jump: Jumper | null): Promise<HomeCheck> {
   let isPrivate = false;
   let reached: { ok: true } | { ok: false; why: string } | undefined;
   let silent = false;
+  let own: string | undefined;
+  // 填的地址以外还能用的
+  let spare: Spot[] = [];
   try {
     if (configured) {
-      const reply = await call<AddressesReply>("pair.addresses", { check: configured });
+      const reply = await call<AddressesReply>("pair.addresses", { check: configured, local: Boolean(jump) });
+      own = reply.key;
+      spare = reply.local.filter((spot) => spot.open && addressOf(spot.host, spot.port).with_port !== configured);
       if (reply.checked) {
         address = addressOf(reply.checked.host, reply.checked.port);
         isPrivate = reply.checked.private;
@@ -305,6 +322,7 @@ export async function checkHome(jump: Jumper | null): Promise<HomeCheck> {
       }
     } else {
       const reply = await call<AddressesReply>("pair.addresses", { local: true });
+      own = reply.key;
       const open = reply.local.filter((spot) => spot.open);
       if (open.length === 0) {
         const first = reply.local[0];
@@ -314,7 +332,7 @@ export async function checkHome(jump: Jumper | null): Promise<HomeCheck> {
         }
         silent = fine;
       } else {
-        const picked = await pickLocal(fine ? open : [], fine ? jump : null);
+        const picked = await pickLocal(fine ? open : [], fine ? jump : null, own);
         const spot = picked.spot ?? open[0];
         address = addressOf(spot.host, spot.port);
         isPrivate = spot.private;
@@ -338,11 +356,15 @@ export async function checkHome(jump: Jumper | null): Promise<HomeCheck> {
   if (silent) return done("bad", tf("无法连接此主机的 SSH 服务（{address}）", { address: address.with_port }), false, Boolean(configured));
   if (isPrivate && jump) {
     if (reached) return reached.ok ? done("ok", "", true) : done("bad", reached.why, false, true);
+    // 连不上的各自要等到超时，不能一个接一个；有连得上的写在原因里，照着改就行
+    const others = pickLocal(spare, jump, own);
     try {
-      await jumpCall.probe(jump, address.with_port);
+      await jumpCall.probe(jump, address.with_port, own);
       return done("ok", "", true);
     } catch (err) {
-      return done("bad", tf("跳板机无法连接 {address}：{err}", { address: address.with_port, err: reason(err) }), false, true);
+      const { spot, reached: found } = await others;
+      const why = spot && found?.ok ? tf("跳板机无法连接 {address}，可连接 {other}", { address: address.with_port, other: addressOf(spot.host, spot.port).with_port }) : reason(err);
+      return done("bad", why, false, true);
     }
   }
   return done("ok");

@@ -66,7 +66,7 @@ pub fn watch(
     let (tx, rx) = mpsc::channel::<Told>();
     let mut next = 1;
     let own = HostInfo {
-        name: fr_core::pair::computer_name(),
+        name: shared.workspaces.called(),
         ..Default::default()
     };
     let mut rows = vec![Row {
