@@ -1208,48 +1208,54 @@ internal fun Sticks(size: Dp = 22.dp, modifier: Modifier = Modifier) {
     }
 }
 
-/** 标志的三笔（`tools/make-icon.py`，1024 见方）：竖笔、上面那根筷子、下面那根。 */
-private const val STEM = "M254.0 248.0A76 76 0 1 1 406.0 248.0L406.0 776.0A76 76 0 0 1 254.0 776.0Z"
-private const val UPPER = "M695.0 189.9A76 76 0 1 1 784.8 312.1L358.6 583.4A42 42 0 0 1 308.9 515.9Z"
-private const val LOWER = "M794.1 718.8A76 76 0 1 1 685.5 824.6L411.7 494.8A42 42 0 0 1 471.7 436.4Z"
+/** 标志的几笔（`python tools/make-icon.py paths`，128 见方）：竖笔、斜腿、两根筷子和它们粗的一头。 */
+private const val STEM = "M24.2 65V38C24.2 26 30 20 41.4 20H42.2C45.7 20 46.8 21.5 46.8 25.2V60Z"
+private const val LEG = "M54 74L70 62L101.5 97.5C105.6 102 104.4 106 99.4 106H89C81.5 106 77.6 104 72.8 98.6Z"
+private const val UPPER = "M26.67 60.55L75.65 18.86Q77.63 17.18 79.23 19.23L87.57 29.97Q89.17 32.02 87.04 33.53L34.53 70.65A6.4 6.4 0 0 1 26.67 60.55Z"
+private const val LOWER = "M26.81 92.84L92.80 40.83Q94.84 39.22 96.38 41.32L104.42 52.28Q105.96 54.38 103.81 55.84L34.39 103.16A6.4 6.4 0 0 1 26.81 92.84Z"
+private const val UPPER_CAP = "M68.87 24.64L75.65 18.86Q77.63 17.18 79.23 19.23L87.57 29.97Q89.17 32.02 87.04 33.53L79.77 38.67Z"
+private const val LOWER_CAP = "M85.80 46.34L92.80 40.83Q94.84 39.22 96.38 41.32L104.42 52.28Q105.96 54.38 103.81 55.84L96.45 60.86Z"
 
-/** Kuai 的标志：竖笔加两根筷子叠成一个 K，交叠的地方颜色更深。出现时筷子合两下。 */
+/** Kuai 的标志：两根筷子和竖笔、斜腿拼成一个 K。出现时上面那根合两下（下面那根不动，和真拿筷子一样）。 */
 @Composable
 internal fun Mark(size: Dp) {
     val turn = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         delay(500)
         repeat(2) {
-            turn.animateTo(24f, tween(500, easing = STICK))
+            turn.animateTo(16f, tween(500, easing = STICK))
             turn.animateTo(0f, tween(460, delayMillis = 140, easing = STICK))
         }
     }
-    val (stem, upper, lower) = remember { listOf(STEM, UPPER, LOWER).map { PathParser().parsePathString(it).toPath() } }
+    val shapes = remember { listOf(STEM, LEG, UPPER, UPPER_CAP, LOWER, LOWER_CAP).map { PathParser().parsePathString(it).toPath() } }
     fun fade(from: Long, to: Long, a: Offset, b: Offset) = Brush.linearGradient(listOf(Color(from), Color(to)), a, b)
     val inks = remember {
         listOf(
-            fade(0xFF7B5DF0, 0xFF5836CC, Offset(0f, 172f), Offset(0f, 852f)),
-            fade(0xFFFFA62B, 0xFFFFC766, Offset(402f, 426f), Offset(820f, 852f)),
-            fade(0xFFC0AFFF, 0xFF9478FB, Offset(820f, 172f), Offset(294f, 590f)),
-            fade(0xFF8A55DD, 0xFF6F41CF, Offset(0f, 426f), Offset(0f, 852f)),
-            fade(0xFF5A37CF, 0xFF39209A, Offset(820f, 172f), Offset(294f, 590f)),
+            fade(0xFFB3A5F0, 0xFF8A75E2, Offset(34f, 20f), Offset(34f, 66f)),
+            fade(0xFF3B2793, 0xFF6648D4, Offset(60f, 72f), Offset(96f, 106f)),
+            fade(0xFF4A31B4, 0xFF7A60DE, Offset(28f, 70f), Offset(82f, 26f)),
+            fade(0xFFDDD4FC, 0xFFC6B8FC, Offset(70f, 18f), Offset(86f, 40f)),
+            fade(0xFF4A31B4, 0xFF7A60DE, Offset(28f, 102f), Offset(99f, 48f)),
+            fade(0xFFDDD4FC, 0xFFC6B8FC, Offset(88f, 40f), Offset(104f, 62f)),
         )
     }
     Canvas(Modifier.size(size)) {
-        // 图案占中间六成多，这里画满
-        val unit = this.size.minDimension / 720f
+        // 图案占中间七成，这里画满
+        val unit = this.size.minDimension / 90f
         withTransform({
             scale(unit, unit, Offset.Zero)
-            translate(-177f, -152f)
+            translate(-19.4f, -16.7f)
         }) {
-            val root = Offset(400f, 508f)
+            val (stem, leg, upper, cap) = shapes
+            val root = Offset(83.4f, 24.6f)
             drawPath(stem, inks[0])
-            rotate(-turn.value, root) { drawPath(lower, inks[1]) }
-            rotate(turn.value, root) {
-                drawPath(upper, inks[2])
-                clipPath(upper) { rotate(-2 * turn.value, root) { drawPath(lower, inks[3]) } }
-            }
-            clipPath(stem) { rotate(turn.value, root) { drawPath(upper, inks[4]) } }
+            drawPath(leg, inks[1])
+            rotate(turn.value, root) { drawPath(upper, inks[2]) }
+            // 交叠的地方颜色更深
+            clipPath(stem) { rotate(turn.value, root) { drawPath(upper, Color(0x802F1D86)) } }
+            rotate(turn.value, root) { drawPath(cap, inks[3]) }
+            drawPath(shapes[4], inks[4])
+            drawPath(shapes[5], inks[5])
         }
     }
 }
