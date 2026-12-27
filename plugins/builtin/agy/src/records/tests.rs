@@ -575,3 +575,41 @@ fn 太长的输出留末尾_读文件的留开头() {
         ("一二".into(), String::new())
     );
 }
+
+#[test]
+fn 子代理自己的对话_派的活当人说的_回派它的话当回答() {
+    let mut works = reply(1, 2, json!({}));
+    works["tool_calls"] = command("echo hi");
+    let mut tells = reply(3, 6, json!({}));
+    tells["tool_calls"] = json!([
+        { "name": "send_message", "args": { "Message": "改了两处", "Recipient": "up" } },
+        { "name": "send_message", "args": { "Message": "你也看看", "Recipient": "peer" } },
+    ]);
+    let read = load(
+        "sub_talk",
+        &[
+            system(0, 1, "up", "看看改了什么\n第二行"),
+            works,
+            result(2, 3, 5, "hi"),
+            tells,
+            result(4, 6, 6, "Message sent to \"up\"."),
+            result(5, 6, 6, "Message sent to \"peer\"."),
+            system(6, 7, "up", "再看一眼"),
+            system(7, 8, "peer", "看过了"),
+            reply(8, 9, json!({ "content": "好" })),
+        ],
+    );
+    assert_eq!(
+        fields(&read, &["kind", "text", "name", "status"]),
+        json!([
+            ["user", "看看改了什么\n第二行", null, "done"],
+            ["command", null, null, "done"],
+            ["assistant", "改了两处", null, "done"],
+            ["tool", null, "send_message", "done"],
+            ["user", "再看一眼", null, "done"],
+            ["notice", "看过了", null, "done"],
+            ["assistant", "好", null, "done"],
+            ["turn", null, null, "done"]
+        ])
+    );
+}

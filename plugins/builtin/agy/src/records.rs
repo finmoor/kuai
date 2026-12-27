@@ -624,6 +624,8 @@ struct Reader {
     latest: u64,
     /// 这一轮头一句话，模型还没说过什么
     fresh: String,
+    /// 这是子代理的对话：派它的那个对话的会话号
+    parent: String,
 }
 
 impl Reader {
@@ -640,6 +642,7 @@ impl Reader {
             began: 0,
             latest: 0,
             fresh: String::new(),
+            parent: String::new(),
         }
     }
 
@@ -837,6 +840,10 @@ impl Reader {
             let id = format!("{step}.{made}");
             made += 1;
             let name = call["name"].as_str().unwrap_or_default();
+            if let Some(text) = self.replied(name, &args_of(call, whole)) {
+                self.put(items, id, at, Body::Assistant { text });
+                continue;
+            }
             items.put(Item {
                 id: id.clone(),
                 turn: self.turn,
@@ -858,6 +865,15 @@ impl Reader {
             }
             _ => {}
         }
+    }
+
+    /// 子代理用 `send_message` 回派它的那个对话的话，就是它的回答。
+    fn replied(&self, name: &str, args: &Map<String, Value>) -> Option<String> {
+        let back = !self.parent.is_empty()
+            && name == "send_message"
+            && args.get("Recipient").and_then(Value::as_str) == Some(&self.parent);
+        let text = args.get("Message").filter(|_| back)?.as_str()?;
+        Some(text.to_string())
     }
 
     /// `GENERIC`
@@ -1014,6 +1030,18 @@ impl Reader {
         };
         let said = said.replace("\r\n", "\n");
         let said = said.trim();
+        // 开头就是别的对话发来的：这是它派出来的子代理，它发来的都是派的活
+        if let Some(found) = &found
+            && (step == 0 || found[2] == self.parent)
+        {
+            self.parent = found[2].to_string();
+            if !items.open {
+                self.start(items, at);
+            }
+            let images = Vec::new();
+            let text = said.to_string();
+            return self.put(items, step.to_string(), at, Body::User { text, images });
+        }
         // 恢复对话时程序告诉模型的：原来在跑的子代理、后台命令都停了
         if said.starts_with("[Notice]") {
             for agent in self.agents.drain(..) {
