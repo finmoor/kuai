@@ -12,7 +12,7 @@ import { edited, ftick, moved, named, save, split, type Doc } from "./filesState
 import { lang, t } from "./i18n";
 
 const colors = HighlightStyle.define([
-  { tag: [tags.keyword, tags.modifier, tags.operatorKeyword, tags.typeName, tags.className, tags.namespace, tags.bool, tags.null, tags.atom, tags.self, tags.meta, tags.processingInstruction], color: "var(--sb)" },
+  { tag: [tags.keyword, tags.modifier, tags.operatorKeyword, tags.typeName, tags.className, tags.namespace, tags.bool, tags.null, tags.atom, tags.self, tags.meta, tags.processingInstruction], color: "var(--trk)" },
   { tag: [tags.string, tags.regexp, tags.character, tags.special(tags.string), tags.inserted], color: "var(--str)" },
   { tag: [tags.comment, tags.quote], color: "var(--cmt)" },
   { tag: tags.heading, fontWeight: "600" },

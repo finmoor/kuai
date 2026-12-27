@@ -88,9 +88,11 @@ pub(crate) struct Shades<T> {
     pub(crate) del_mark: T,
     pub(crate) add_fg: T,
     pub(crate) del_fg: T,
-    /// 两根筷子（运行中）；第二根的颜色也是代码里的关键字
+    /// 两根筷子（运行中）：标志的一浅一深
     pub(crate) stick: T,
     pub(crate) stick_dark: T,
+    /// 提交图上当前分支的主干，代码里的关键字
+    pub(crate) trunk: T,
     /// 代码里的字符串、注释
     pub(crate) string: T,
     pub(crate) comment: T,
@@ -127,6 +129,7 @@ impl<T> Shades<T> {
             del_fg: f(self.del_fg),
             stick: f(self.stick),
             stick_dark: f(self.stick_dark),
+            trunk: f(self.trunk),
             string: f(self.string),
             comment: f(self.comment),
         }
@@ -190,8 +193,9 @@ pub const PALETTES: &[Palette] = &[
             del_mark: "#c8322833",
             add_fg: "#286a35",
             del_fg: "#ab332b",
-            stick: "#c9a36a",
-            stick_dark: "#8a5a26",
+            stick: "#9a86ea",
+            stick_dark: "#5535bd",
+            trunk: "#8a5a26",
             string: "#4d6b36",
             comment: "#626059",
         }),
@@ -242,8 +246,9 @@ pub const PALETTES: &[Palette] = &[
             del_mark: "#f0746b47",
             add_fg: "#8fc18a",
             del_fg: "#ee8d85",
-            stick: "#ece3cf",
-            stick_dark: "#cfa36b",
+            stick: "#ddd4fc",
+            stick_dark: "#9a86ea",
+            trunk: "#cfa36b",
             string: "#a9bf98",
             comment: "#9d9b93",
         }),
@@ -596,8 +601,9 @@ impl Palette {
             del_mark: faint(p.red, 0.30),
             add_fg: p.green.to_string(),
             del_fg: p.red.to_string(),
-            stick: p.fg.to_string(),
-            stick_dark: p.yellow.to_string(),
+            stick: mix(p.accent, "#ffffff", by(0.62, 0.3)),
+            stick_dark: readable(p.accent, p.fg, &[p.bg.to_string()], 3.),
+            trunk: p.yellow.to_string(),
             string: p.green.to_string(),
             comment: p.muted.to_string(),
         }
@@ -607,7 +613,7 @@ impl Palette {
     pub(crate) fn syntax(&self) -> Option<Value> {
         let own = self.own?;
         let color = |hex: &str| json!({ "color": hex });
-        let keyword = color(own.stick_dark);
+        let keyword = color(own.trunk);
         let string = color(own.string);
         let comment = color(own.comment);
         Some(json!({
@@ -812,6 +818,7 @@ impl Palette {
             del_fg: s.del_fg,
             stick: s.stick,
             stick_dark: s.stick_dark,
+            trunk: s.trunk,
         }
     }
 }
@@ -864,6 +871,8 @@ pub struct Tones {
     /// 运行中的两根筷子
     pub stick: Hsla,
     pub stick_dark: Hsla,
+    /// 提交图上当前分支的主干
+    pub trunk: Hsla,
 }
 
 impl gpui_kit::Global for Tones {}
@@ -990,7 +999,7 @@ mod tests {
         }
     }
 
-    /// 提交图的五种颜色看得清，两两分得开，和当前分支的筷子色也分得开。
+    /// 提交图的五种颜色看得清，两两分得开，和当前分支的主干也分得开。
     #[test]
     fn 提交图的颜色分得开() {
         for p in PALETTES {
@@ -1001,8 +1010,34 @@ mod tests {
                 for other in &s.lanes[ix + 1..] {
                     assert!(gap(lane, other) >= 20, "{} {lane} / {other}", p.id);
                 }
-                assert!(gap(lane, &s.stick_dark) >= 20, "{} {lane}", p.id);
+                assert!(gap(lane, &s.trunk) >= 20, "{} {lane}", p.id);
             }
+        }
+    }
+
+    /// 两根筷子一浅一深：在各层底上都看得出，两根也分得开。
+    #[test]
+    fn 两根筷子看得出也分得开() {
+        for p in PALETTES {
+            let s = p.shades();
+            for base in [p.bg, p.panel, p.raised, &s.card] {
+                let (light, dark) = (contrast(&s.stick, base), contrast(&s.stick_dark, base));
+                assert!(light >= 2., "{} 浅的 {} / {base} {light}", p.id, s.stick);
+                assert!(
+                    dark >= 2.4,
+                    "{} 深的 {} / {base} {dark}",
+                    p.id,
+                    s.stick_dark
+                );
+            }
+            let ratio = contrast(&s.stick, &s.stick_dark);
+            assert!(
+                ratio >= 1.5,
+                "{} {} / {} {ratio}",
+                p.id,
+                s.stick,
+                s.stick_dark
+            );
         }
     }
 
@@ -1023,7 +1058,7 @@ mod tests {
                 ("加", s.add_fg.clone()),
                 ("删", s.del_fg.clone()),
                 ("最弱", s.dim.clone()),
-                ("关键字", s.stick_dark.clone()),
+                ("关键字", s.trunk.clone()),
                 ("字符串", s.string.clone()),
                 ("注释", s.comment.clone()),
             ];

@@ -196,13 +196,7 @@ html:not(.noside) .hist { margin-left: auto; }
 .p-quota .upd .ib svg { width: 14px; height: 14px; }
 
 /* 标志 */
-.mark { display: block; width: auto; height: auto; overflow: visible; stroke: none; }
-.mark .ln { stroke: var(--dim); stroke-width: 3.2; }
-.mark .nd { stroke: var(--mute); fill: var(--bg); stroke-width: 3.2; }
-.mark .md { stroke: var(--fg); fill: var(--bg); stroke-width: 3.4; }
-.mark .x, .mark .y { transform-origin: 15px 24px; }
-.mark .x { fill: var(--sa); transform: rotate(-33deg); }
-.mark .y { fill: var(--sb); transform: rotate(33deg); }
+.mark { display: block; }
 
 /* ---------- 窗口窄了：占用先收成一个图标，更新小牌再收，四页最后收 ---------- */
 @media (max-width: 1060px) {

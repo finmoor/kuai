@@ -1737,7 +1737,7 @@ private fun Command(command: String) {
     val p = kuai
     val text = remember(command, p) {
         buildAnnotatedString {
-            withStyle(SpanStyle(color = p.sb)) { append("$ ") }
+            withStyle(SpanStyle(color = p.dim)) { append("$ ") }
             append(command.trimEnd())
         }
     }

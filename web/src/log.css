@@ -32,10 +32,10 @@
 .lg-g { fill: none; stroke: var(--dim); stroke-width: 1.6; stroke-linecap: butt; }
 /* 一条分支一个颜色，当前分支是筷子色 */
 .lg-g .c0 { stroke: var(--g0); } .lg-g .c1 { stroke: var(--g1); } .lg-g .c2 { stroke: var(--g2); } .lg-g .c3 { stroke: var(--g3); } .lg-g .c4 { stroke: var(--g4); }
-.lg-g .t { stroke: var(--sb); }
+.lg-g .t { stroke: var(--trk); }
 .lg-g .n { fill: var(--dim); stroke-width: 1.8; }
 .lg-g .n.c0 { fill: var(--g0); } .lg-g .n.c1 { fill: var(--g1); } .lg-g .n.c2 { fill: var(--g2); } .lg-g .n.c3 { fill: var(--g3); } .lg-g .n.c4 { fill: var(--g4); }
-.lg-g .n.t { fill: var(--sb); }
+.lg-g .n.t { fill: var(--trk); }
 .lg-g .n.o { fill: var(--bg); }
 .lg-g .more { fill: var(--dim); stroke: none; }
 /* 引用小牌 */
@@ -43,8 +43,8 @@
 /* 底是它那条分支的颜色，不透明：选中的行上也干净 */
 .rchip.c0 { background: color-mix(in srgb, var(--g0) 15%, var(--field)); } .rchip.c1 { background: color-mix(in srgb, var(--g1) 15%, var(--field)); }
 .rchip.c2 { background: color-mix(in srgb, var(--g2) 15%, var(--field)); } .rchip.c3 { background: color-mix(in srgb, var(--g3) 15%, var(--field)); }
-.rchip.c4 { background: color-mix(in srgb, var(--g4) 17%, var(--field)); } .rchip.t { background: color-mix(in srgb, var(--sb) 15%, var(--field)); }
-.rchip.current { background: color-mix(in srgb, var(--sb) 26%, var(--field)); color: var(--fg); font-weight: 500; }
+.rchip.c4 { background: color-mix(in srgb, var(--g4) 17%, var(--field)); } .rchip.t { background: color-mix(in srgb, var(--trk) 15%, var(--field)); }
+.rchip.current { background: color-mix(in srgb, var(--trk) 26%, var(--field)); color: var(--fg); font-weight: 500; }
 .rchip.head { color: var(--wait); }
 .rchip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rchip svg { width: 11px; height: 11px; }

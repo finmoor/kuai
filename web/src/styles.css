@@ -17,15 +17,15 @@
  * --ga --gd 改动的行；提交图一条分支一个颜色（--g0～--g4）。其余灰阶。
  * 底：--bg 窗口、左栏，--code 看内容的面，--field 输入框、卡片、提示条，--f2 空着的圈，--pop 弹层，--gst 远程页的分组栏。
  * --hov 悬停，--cur 次要按钮、标签的底，--sel 选中。--pri 主按钮、开关、勾，--on 上面的字；--act 主色的字和图标；--bub 自己说的话。
- * --wdot --ndot 等待、新回复的点和条（比字亮一档），--wbg 要人答的卡片。--sa --sb 两根筷子。
- * --str --cmt 代码里的字符串、注释（关键字用 --sb）；--add --del 改动行，--add2 --del2 行里改动的字，--ga --gd 改动的字色。
+ * --wdot --ndot 等待、新回复的点和条（比字亮一档），--wbg 要人答的卡片。--sa --sb 两根筷子（标志的一浅一深）。
+ * --str --cmt 代码里的字符串、注释，--trk 关键字、提交图的主干；--add --del 改动行，--add2 --del2 行里改动的字，--ga --gd 改动的字色。
  * 边都是往里的影子：--hair 输入框、药丸，--face 卡片、看内容的面，--wface 要人答的卡片。
  */
 :root {
   --bg: #171716; --fg: #ecebe7; --mute: #b0aea7; --dim: #9d9b93; --field: #232321; --f2: #3b3936; --pop: #2e2d2a; --code: #20201e;
   --pri: #7c62dd; --on: #ffffff; --act: #c6b8fc; --sel: rgba(165, 140, 255, .20); --bub: #332c50;
   --new: #6ba3f3; --ndot: #6ba3f3; --wait: #e6ad4d; --wdot: #e6ad4d; --wbg: #382f21; --bad: #f68e87;
-  --sa: #ece3cf; --sb: #cfa36b; --str: #a9bf98; --cmt: #9d9b93;
+  --sa: #ddd4fc; --sb: #9a86ea; --trk: #cfa36b; --str: #a9bf98; --cmt: #9d9b93;
   --line: rgba(255, 250, 240, .12); --hov: rgba(255, 250, 240, .075); --cur: rgba(255, 250, 240, .145);
   --hair: inset 0 0 0 1px rgba(255, 250, 240, .15); --face: none; --wface: inset 0 0 0 1px rgba(230, 173, 77, .34);
   --add: rgba(126, 190, 120, .11); --del: rgba(240, 116, 107, .11); --add2: rgba(126, 190, 120, .27); --del2: rgba(240, 116, 107, .28); --ga: #8fc18a; --gd: #ee8d85;
@@ -40,7 +40,7 @@
   --bg: #fbfaf8; --fg: #1c1b19; --mute: #54524c; --dim: #626059; --field: #ffffff; --f2: #dbd8d1; --pop: #ffffff; --code: #ffffff;
   --pri: #6648d4; --on: #ffffff; --act: #5535bd; --sel: rgba(116, 82, 255, .18); --bub: #ebe5fd;
   --new: #245bbd; --ndot: #1f7ae8; --wait: #845300; --wdot: #cf7f00; --wbg: #fef6e7; --bad: #b52f27;
-  --sa: #c9a36a; --sb: #8a5a26; --str: #4d6b36; --cmt: #626059;
+  --sa: #9a86ea; --sb: #5535bd; --trk: #8a5a26; --str: #4d6b36; --cmt: #626059;
   --line: rgba(40, 34, 22, .15); --hov: rgba(40, 34, 22, .065); --cur: rgba(40, 34, 22, .135);
   --hair: inset 0 0 0 1px rgba(40, 34, 22, .17); --face: inset 0 0 0 1px rgba(40, 34, 22, .13); --wface: inset 0 0 0 1px rgba(200, 125, 0, .36);
   --add: rgba(40, 130, 60, .09); --del: rgba(200, 50, 40, .08); --add2: rgba(40, 130, 60, .22); --del2: rgba(200, 50, 40, .20); --ga: #286a35; --gd: #ab332b;

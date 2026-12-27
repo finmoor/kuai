@@ -228,7 +228,7 @@
 .l.rm { background: var(--del); } .l.rm .s { color: var(--gd); }
 .l.ad mark { background: var(--add2); color: inherit; border-radius: 2px; }
 .l.rm mark { background: var(--del2); color: inherit; border-radius: 2px; }
-.k-keyword, .k-built_in, .k-type, .k-literal, .k-selector-tag, .k-doctag, .k-meta { color: var(--sb); }
+.k-keyword, .k-built_in, .k-type, .k-literal, .k-selector-tag, .k-doctag, .k-meta { color: var(--trk); }
 .k-string, .k-regexp, .k-char, .k-addition { color: var(--str); }
 .k-comment, .k-quote { color: var(--cmt); }
 .l.can { cursor: default; }

@@ -700,7 +700,7 @@ impl RepoView {
                 let forged = forged.and_then(|_| self.commit_mark(&commit.id, cx));
                 // 牌子的底是它那条分支的颜色，不透明：选中的行上也干净
                 let lane = match trunk.is_on(ix) {
-                    true => tones.stick_dark,
+                    true => tones.trunk,
                     false => graph_paint::lane_color(data.graph.rows[ix].color, &tones.lanes),
                 };
                 let own = Look {

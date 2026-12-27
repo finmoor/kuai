@@ -129,7 +129,7 @@ impl Cell {
         let tones = crate::ui::tones(cx);
         let ink = Ink {
             lanes: tones.lanes,
-            trunk: tones.stick_dark,
+            trunk: tones.trunk,
             mark: tones.dim,
             face: cx.theme().background,
         };

@@ -1,18 +1,9 @@
 // 自己画的几种图形：标志、一个套一个的圈（只表示 AI 用量）、竖条（只表示主机占用）。筷子是样式里的 `.spin`。
 import type { ComponentChildren } from "preact";
 
-/** 标志：分支线上夹着一双筷子。 */
+/** 标志：和标签页的图标是同一个文件。 */
 export function Mark(props: { size: number }) {
-  return (
-    <svg class="mark" width={props.size} height={props.size} viewBox="0 0 48 48" aria-hidden="true">
-      <path class="ln" d="M15 12V36" />
-      <path class="y" d="M15 22.8 41.6 21.5a2.5 2.5 0 0 1 0 5L15 25.2Z" />
-      <path class="x" d="M15 22.8 41.6 21.5a2.5 2.5 0 0 1 0 5L15 25.2Z" />
-      <circle class="nd" cx="15" cy="8" r="4.2" />
-      <circle class="nd" cx="15" cy="40" r="4.2" />
-      <circle class="md" cx="15" cy="24" r="4.4" />
-    </svg>
-  );
+  return <img class="mark" src="/icon.svg" width={props.size} height={props.size} alt="" />;
 }
 
 /** 图标的颜色（核心的 `icon_color`）：`#rrggbb` 是各家自己的，`hue<n>` 是给预设挑的，`fg` 是黑白的标志；空的是次要文字的灰。 */

@@ -53,7 +53,7 @@ data class Palette(
     val wdot: Color,
     val ndot: Color,
     val wbg: Color,
-    /** 两根筷子；第二根的颜色也是代码里的关键字 */
+    /** 两根筷子：标志的一浅一深 */
     val sa: Color,
     val sb: Color,
     /** 代码里的字符串、注释 */
@@ -109,8 +109,8 @@ val DarkPalette = Palette(
     wdot = Color(0xFFE6AD4D),
     ndot = Color(0xFF6BA3F3),
     wbg = Color(0xFF382F21),
-    sa = Color(0xFFECE3CF),
-    sb = Color(0xFFCFA36B),
+    sa = Color(0xFFDDD4FC),
+    sb = Color(0xFF9A86EA),
     str = Color(0xFFA9BF98),
     cmt = Color(0xFF9D9B93),
     line = Color(255, 250, 240).copy(alpha = 0.12f),
@@ -158,8 +158,8 @@ val LightPalette = Palette(
     wdot = Color(0xFFCF7F00),
     ndot = Color(0xFF1F7AE8),
     wbg = Color(0xFFFEF6E7),
-    sa = Color(0xFFC9A36A),
-    sb = Color(0xFF8A5A26),
+    sa = Color(0xFF9A86EA),
+    sb = Color(0xFF5535BD),
     str = Color(0xFF4D6B36),
     cmt = Color(0xFF626059),
     line = Color(40, 34, 22).copy(alpha = 0.15f),

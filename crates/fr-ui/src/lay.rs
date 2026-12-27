@@ -41,7 +41,7 @@ impl Look {
             warning: theme.warning,
             // 选中的行上也看得出：不用选中的那个底色
             chip: theme.foreground.opacity(0.09),
-            trunk: tones.card.blend(tones.stick_dark.opacity(0.26)),
+            trunk: tones.card.blend(tones.trunk.opacity(0.26)),
         }
     }
 }
