@@ -1261,7 +1261,6 @@ impl Inner {
         }
     }
 
-    /// 主机列表变了就交给界面。
     /// 量到了 `id` 的系统：换了的交给界面。
     pub(crate) fn learn_os(&self, id: &str, os: &str) {
         let changed = (self.state.lock().unwrap())
@@ -1272,6 +1271,7 @@ impl Inner {
         }
     }
 
+    /// 主机列表变了就交给界面。
     fn publish_hosts(&self) {
         let _out = self.out.lock().unwrap();
         let views = self.host_views();
