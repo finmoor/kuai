@@ -11,7 +11,7 @@ import { t, tf } from "./i18n";
 import { Note } from "./lay";
 import { FaceBar, PreviewDiff, useFace, type Face } from "./PreviewDiff";
 import { connection, generation } from "./state";
-import { reason } from "./ui";
+import { Into, reason } from "./ui";
 
 /** 改了的一个文件（`repo.diff.files` 的一项）。 */
 export interface Changed {
@@ -75,6 +75,10 @@ export function FileDiffCard(props: {
   asPreview?: boolean;
   back?: { title: string; run: () => void };
   onMenu?: (event: MouseEvent) => void;
+  /** 工具画到哪里去；没给就在标题右边 */
+  host?: HTMLElement | null;
+  /** 别处的 Ctrl+F 也交给这里 */
+  finder?: { current: ((event: KeyboardEvent) => void) | null };
 }) {
   const { repo, ends, file } = props;
   const [wanted, toggleSplit] = useSplit();
@@ -117,8 +121,18 @@ export function FileDiffCard(props: {
   const plain = useWsNote(repo, ends, file, !image && !viewed && diffWs.value);
   // 看文字的补丁：普通的，或转出来的文字比的
   const lines = !image && (!viewed || !!viewed.text);
+  const keys = image ? undefined : (event: KeyboardEvent) => cardKeys(event, viewed, find);
+  if (props.finder) props.finder.current = keys ?? null;
+  const tools = lines && (
+    <>
+      <ChangeNav />
+      <FindToggle find={find} />
+      {!viewed && <DiffOptions />}
+      <SplitToggle split={wanted} toggle={toggleSplit} />
+    </>
+  );
   return (
-    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={image ? undefined : (event) => cardKeys(event, viewed, find)}>
+    <div class="dcard" ref={fit} tabIndex={-1} onKeyDown={keys}>
       <div class="ly-bar">
         <div class="ly-barn" onContextMenu={props.onMenu}>
           {props.back && (
@@ -130,14 +144,7 @@ export function FileDiffCard(props: {
           <PlusMinus added={viewed ? viewed.text?.added : file.added} removed={viewed ? viewed.text?.removed : file.removed} />
           <KindMark letter={statusLetter(file.status)} />
         </div>
-        {lines && (
-          <div class="ly-bart">
-            <ChangeNav />
-            <FindToggle find={find} />
-            {!viewed && <DiffOptions />}
-            <SplitToggle split={wanted} toggle={toggleSplit} />
-          </div>
-        )}
+        {props.host === undefined ? tools && <div class="ly-bart">{tools}</div> : <Into host={props.host}>{tools}</Into>}
       </div>
       {!viewed && face && <FaceBar face={face} />}
       {!image && !viewed && (

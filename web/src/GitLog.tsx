@@ -1,8 +1,8 @@
-// 所有提交、文件历史（同电脑版 history/view.rs）：左边提交图和列表（只画看得见的那几行），右边一块面是选中的提交；
-// 不够宽时上下排。
+// 所有提交、文件历史（同电脑版 history/view.rs）：上面提交图和列表（只画看得见的那几行），下面一块面是选中的提交。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { BareDetail, CommitDetail } from "./CommitDetail";
 import { CommitPane, type CommitActs, type PaneRow } from "./CommitPane";
 import { squash_base } from "./core/fr_web";
 import { openInFiles } from "./filesState";
@@ -26,7 +26,7 @@ import { useKey } from "./keys";
 import { FilterField, Note } from "./lay";
 import { badgeBudget, RefBadges, StashBadge } from "./LogBadges";
 import { Graph, graphWidth, lanesIn, laneTone, trunkOf, type GraphCell } from "./LogGraph";
-import { LogPage, PaneToggle, useLogLayout } from "./LogLayout";
+import { LogPage, useLogLayout } from "./LogLayout";
 import { commandItems } from "./pluginCommands";
 import { connection, generation, go, keyed, narrow } from "./state";
 import { confirm, copyText, fail, menu, menuAt, type MenuEntry, reason } from "./ui";
@@ -297,15 +297,15 @@ function multiItems(path: string, picked: LogRow[], clear: () => void): MenuEntr
   return items;
 }
 
-/** 多选着提交时，右边那块面换成这个：选了哪些、能做什么。 */
+/** 多选着提交时，详情换成这个：选了哪些、能做什么。 */
 function MultiPanel(props: { path: string; picked: LogRow[]; clear: () => void }) {
   const { path, picked, clear } = props;
   const count = picked.length;
   const working = !!busy.value;
   const squash = squashOf(picked);
   const more = Math.max(0, count - 12);
-  return (
-    <section class="ly-sheet mpane">
+  const body = (
+    <>
       <div class="mp-hd">
         <b>{tf("已选 {count} 个提交", { count })}</b>
         <span>{t("Ctrl+点击增减，Shift+点击连选，Esc 取消多选")}</span>
@@ -343,7 +343,13 @@ function MultiPanel(props: { path: string; picked: LogRow[]; clear: () => void }
         ))}
         {more > 0 && <div class="mu">{tf("另有 {more} 个", { more })}</div>}
       </div>
-    </section>
+    </>
+  );
+  if (narrow.value) return <section class="ly-sheet mpane">{body}</section>;
+  return (
+    <BareDetail>
+      <div class="mpane">{body}</div>
+    </BareDetail>
   );
 }
 
@@ -401,13 +407,13 @@ function actsOf(row: PaneRow, mine: boolean, listed: boolean): CommitActs {
 
 // ---------- 整页 ----------
 
-/** 列表这么宽时，一行里写哪几样（同电脑版 `Columns`）。`alone`：旁边没有详情，写得下哈希；`marks`：标着待推送、待拉取。 */
-function columnsOf(width: number, lanes: number, alone: boolean, marks: boolean) {
+/** 列表这么宽时，一行里写哪几样（同电脑版 `Columns`）。`marks`：标着待推送、待拉取。 */
+function columnsOf(width: number, lanes: number, marks: boolean) {
   const tight = width < 480;
   const inner = width - 32;
   const drawn = lanesIn(lanes, inner * (tight ? 0.25 : 0.36));
-  const [author, sha] = [!tight, alone && width >= 700];
-  const subject = inner - graphWidth(drawn) - 20 - 92 - (author ? 82 : 0) - (sha ? 72 : 0) - (marks ? 24 : 0);
+  const [author, sha] = [tight ? 0 : width >= 900 ? 110 : 72, width >= 700];
+  const subject = inner - graphWidth(drawn) - 20 - 92 - (author ? author + 10 : 0) - (sha ? 72 : 0) - (marks ? 24 : 0);
   return { lanes: drawn, author, sha, budget: badgeBudget(subject) };
 }
 
@@ -428,7 +434,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   // Ctrl+F 到搜索框（焦点在改动里时归改动里的查找）
   const searchBox = useRef<HTMLInputElement>(null);
   useKey("git.find", () => {
-    if (document.activeElement?.closest(".dcard") || !searchBox.current) return false;
+    if (document.activeElement?.closest(".dcard, .cdet.finds") || !searchBox.current) return false;
     searchBox.current.focus();
     searchBox.current.select();
   });
@@ -590,6 +596,10 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   useEffect(() => {
     if (selected >= 0) reveal(selected);
   }, [selected, props.commit]);
+  // 用按键、「下一个提交」走到快读完的地方（列表可能没露着，滚不动）：接着读
+  useEffect(() => {
+    if (selected >= rows.length - 60 && !loading && cursor.current) void load(false);
+  }, [selected]);
 
   const pick = (row: LogRow) => go(urlOf(row.id), !!props.commit);
   const jump = async (index: number) => {
@@ -741,7 +751,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
   const pend = pendingCommits.value;
   const marks = pend.ahead.size + pend.behind.size > 0;
   const trunk = useMemo(() => trunkOf(rows, now?.head ?? undefined), [rows, now?.head]);
-  const cols = columnsOf(at.list, lanes, at.alone, marks);
+  const cols = columnsOf(at.main, lanes, marks);
   /** 藏起来的引用：只在列全部分支时不画它们的小牌 */
   const hidden = !(onlyRef.value?.repo === path) && look.scope === "all" ? hiddenRefs(path) : [];
   const searching = textSearch && !!needle.trim() && !!matches;
@@ -791,11 +801,15 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
             <Icon name={way[0]} />
           </span>
         )}
-        {cols.author && <span class="au">{one.author}</span>}
+        {cols.author > 0 && (
+          <span class="au" style={{ width: `${cols.author}px` }}>
+            {one.author}
+          </span>
+        )}
+        {cols.sha && <span class="id">{one.id.slice(0, 8)}</span>}
         <span class="tm" title={stamp(one.time)}>
           {when(one.time)}
         </span>
-        {cols.sha && <span class="id">{one.id.slice(0, 8)}</span>}
       </div>
     );
   };
@@ -910,34 +924,67 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
             <ScopeChip path={path} />
           </>
         )}
-        <PaneToggle at={at} />
       </div>
       {info && <Strip text={info} />}
     </>
   );
+  const older = !!file && (selected + 1 < rows.length || more);
+  const detail = (one: PaneRow) => ({
+    path,
+    row: one,
+    busy: !!busy.value,
+    acts: actsOf(one, !!row && trunk.mine[selected], !!row),
+    focus: file,
+    older,
+    parent: {
+      subject: (id: string) => rows.find((other) => other.id === id)?.subject,
+      open: (id: string) => go(urlOf(id), true),
+    },
+  });
   const pane =
     picked.length >= 2 ? (
       <MultiPanel path={path} picked={picked} clear={() => setMulti([])} />
     ) : shown ? (
-      <CommitPane
-        path={path}
-        row={shown}
-        compact={at.compact}
-        busy={!!busy.value}
-        acts={actsOf(shown, !!row && trunk.mine[selected], !!row)}
-        focus={file}
-        older={!!file && (selected + 1 < rows.length || more)}
-        parent={{
-          subject: (id) => rows.find((one) => one.id === id)?.subject,
-          open: (id) => go(urlOf(id), true),
-        }}
-      />
+      phone ? (
+        <CommitPane {...detail(shown)} compact={window.innerHeight < 620} />
+      ) : (
+        <CommitDetail {...detail(shown)} />
+      )
     ) : (
-      <section class="ly-sheet">
+      <BareDetail>
         <Note text={rows.length === 0 ? "" : t("选择提交以查看改动")} />
-      </section>
+      </BareDetail>
     );
-  return <LogPage at={at} bar={bar} list={list} pane={pane} picked={!!shown || picked.length >= 2} />;
+  const step = (by: -1 | 1) => {
+    const next = rows[selected + by] as LogRow | undefined;
+    if (!next || (selected < 0 && by < 0)) return null;
+    return () => {
+      setMulti([]);
+      pick(next);
+    };
+  };
+  return (
+    <LogPage
+      at={at}
+      bar={bar}
+      list={list}
+      pane={pane}
+      picked={!!shown || picked.length >= 2}
+      brief={{
+        repo: path,
+        row: picked.length >= 2 ? undefined : shown,
+        text: picked.length >= 2 ? tf("已选 {count} 个提交", { count: picked.length }) : rows.length === 0 ? "" : t("选择提交以查看改动"),
+        focus: file,
+        older,
+      }}
+      step={step}
+      keys={keys}
+      reveal={() => {
+        if (selected >= 0) reveal(selected);
+        if (box.current) setTop(box.current.scrollTop);
+      }}
+    />
+  );
 }
 
 /** 搜路径、内容、次数时列表上面的一句：按回车、找到几个。 */

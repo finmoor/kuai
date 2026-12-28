@@ -24,6 +24,8 @@ export interface FindMarks {
   pos: number | null;
   /** 每跳一次加一：同一处再跳也滚过去 */
   turn: number;
+  /** 已经滚到过的那一处：正文滚出去、滚回来重新挂上时不再跳 */
+  landed: { current: { hits: Hit[]; at: string } | null };
 }
 
 export interface Find<H = Hit> {
@@ -55,6 +57,7 @@ export function useFind(file: FileView | FileView[] | null | undefined, scope = 
   const [pos, setPos] = useState<number | null>(null);
   const [turn, setTurn] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const landed = useRef<{ hits: Hit[]; at: string } | null>(null);
   const hits = useMemo(() => {
     if (!open || !needle || !file) return [];
     const lines = ([] as FileView[]).concat(file).flatMap((one) => one.hunks.flatMap((hunk) => hunk.lines.map((line) => line.t)));
@@ -67,6 +70,7 @@ export function useFind(file: FileView | FileView[] | null | undefined, scope = 
   useEffect(() => {
     setPos((old) => (hits.length === 0 ? null : old === null ? null : Math.min(old, hits.length - 1)));
   }, [hits]);
+  const marks = useMemo(() => (open && hits.length > 0 ? { hits, pos, turn, landed } : undefined), [open, hits, pos, turn]);
   const jump = (next: number | null) => {
     setPos(next);
     setTurn((old) => old + 1);
@@ -89,7 +93,7 @@ export function useFind(file: FileView | FileView[] | null | undefined, scope = 
     matchCase,
     hits,
     pos,
-    marks: open && hits.length > 0 ? { hits, pos, turn } : undefined,
+    marks,
     input,
     show,
     close,
@@ -184,15 +188,20 @@ export const canHighlight = typeof CSS !== "undefined" && "highlights" in CSS;
 
 /**
  * 把匹配的字标出来，停的那一处滚到中间。`view` 是改动正文的外框，行上有 `data-i`（第几行）。
- * 正文画完再标：`shown` 变了（显示其余行、并排）重新标。
+ * 正文画完再标：`shown` 变了（显示其余行、着了色）重新标；`split` 变了（并排）再滚一次。
  */
-export function useFindMarks(view: RefObject<HTMLElement | null>, marks: FindMarks | undefined, shown: unknown) {
+export function useFindMarks(view: RefObject<HTMLElement | null>, marks: FindMarks | undefined, shown: unknown, split: boolean) {
   const me = useRef({});
   useEffect(() => {
     const box = view.current;
     if (!box || !marks) return;
     const cur = marks.pos !== null ? marks.hits[marks.pos] : undefined;
-    if (cur) box.querySelector<HTMLElement>(`[data-i="${cur.row}"]`)?.scrollIntoView({ block: "center" });
+    const spot = `${marks.turn}|${split}`;
+    const row = cur && (marks.landed.current?.hits !== marks.hits || marks.landed.current.at !== spot) ? box.querySelector<HTMLElement>(`[data-i="${cur.row}"]`) : null;
+    if (row) {
+      marks.landed.current = { hits: marks.hits, at: spot };
+      row.scrollIntoView({ block: "center" });
+    }
     if (!canHighlight) return;
     const all: Range[] = [];
     const now: Range[] = [];
@@ -219,7 +228,7 @@ export function useFindMarks(view: RefObject<HTMLElement | null>, marks: FindMar
       parts.delete(key);
       publish();
     };
-  }, [marks, shown]);
+  }, [marks, shown, split]);
 }
 
 /** 别处（文件预览）标的范围；`now` 是停着的那一处，都空着是不标了。 */

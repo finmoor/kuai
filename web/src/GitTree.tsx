@@ -1,7 +1,7 @@
 // 改动的文件清单（平铺或按目录），和一个提交时的全部文件（同电脑版 commit_tree.rs）：按目录排、目录先收着，过滤时全
 // 展开；点一个文件换成它那时的内容（只读），可以另存到这台电脑。树的排法在核心（fr_core::file_tree），电脑版共用。
 
-import { signal } from "@preact/signals";
+import { type Signal, signal, useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { file_tree_rows } from "./core/fr_web";
@@ -13,18 +13,18 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { FilterField, Note } from "./lay";
 import { languageOf, paint, type Token } from "./paint";
+import { Rows } from "./rows";
 import { sink } from "./save";
-import { connection } from "./state";
+import { connection, narrow } from "./state";
 import { menu, reason, say } from "./ui";
 
-/** 最多列这么多行：再多用过滤框找 */
-const MAX_ROWS = 1500;
 /** 预览最多读这么大 */
 const MAX_PREVIEW = 4 * 1024 * 1024;
 /** 另存时最多取这么大 */
 const SAVE_MAX = 512 * 1024 * 1024;
 
-type TreeRow =
+/** 核心 `file_tree::rows` 排好的一行。 */
+export type TreeRow =
   | {
       kind: "dir";
       path: string;
@@ -109,84 +109,112 @@ export function FileList<T extends { path: string }>(props: {
   );
 }
 
-/** 一个提交时的全部文件。 */
-export function CommitTree(props: { repo: string; commit: string; onPick: (path: string) => void }) {
-  const { repo, commit } = props;
+/** 一个提交时的全部文件，和看到了哪：换个标签再回来接着看。 */
+export interface TreeState {
+  paths: string[] | null;
+  error: string | null;
+  open: string[];
+  setOpen: (open: string[]) => void;
+  /** 过滤框里的字 */
+  needle: Signal<string>;
+  top: { current: number };
+}
+
+/** `on` 以后才去读；`needle`：和改动的清单共用一个过滤框时给。 */
+export function useCommitTree(repo: string, commit: string, on: boolean, needle?: Signal<string>): TreeState {
   const [paths, setPaths] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<string[]>([]);
-  const [needle, setNeedle] = useState("");
+  const own = useSignal("");
+  const top = useRef(0);
+  const asked = useRef("");
   useEffect(() => {
+    const key = `${repo}|${commit}`;
     const live = connection();
-    if (!live) return;
-    let gone = false;
+    if (!on || !live || asked.current === key) return;
+    asked.current = key;
     setPaths(null);
     setError(null);
     setOpen([]);
     live.call<{ items: string[] }>("repo.tree.list", { repo, rev: commit }).then(
-      (got) => !gone && setPaths(got.items),
-      (err) => !gone && setError(reason(err)),
+      (got) => asked.current === key && setPaths(got.items),
+      (err) => {
+        if (asked.current !== key) return;
+        asked.current = "";
+        setError(reason(err));
+      },
     );
-    return () => {
-      gone = true;
-    };
-  }, [repo, commit]);
+  }, [repo, commit, on]);
+  return { paths, error, open, setOpen, needle: needle ?? own, top };
+}
+
+/** 一个提交时的全部文件；`picked` 是点开着的。 */
+export function CommitTree(props: { repo: string; commit: string; state: TreeState; picked?: string | null; onPick: (path: string) => void }) {
+  const { repo, commit, picked } = props;
+  const { paths, error, open, setOpen, top } = props.state;
+  const needle = props.state.needle.value;
   const lower = needle.trim().toLowerCase();
   const shown = useMemo(() => (paths ?? []).filter((path) => !lower || path.toLowerCase().includes(lower)), [paths, lower]);
   // 过滤时全展开
   const rows = useMemo(() => JSON.parse(file_tree_rows(shown, true, lower ? [] : open, !lower)) as TreeRow[], [shown, open, lower]);
-  const toggle = (dir: string) => setOpen((old) => (old.includes(dir) ? old.filter((one) => one !== dir) : [...old, dir]));
+  const toggle = (dir: string) => setOpen(open.includes(dir) ? open.filter((one) => one !== dir) : [...open, dir]);
   const said = (text: string, bad = false) => <div class={`ftnote ${bad ? "bad" : ""}`}>{text}</div>;
+  const row = (index: number) => {
+    const row = rows[index];
+    if (row.kind === "dir") {
+      return (
+        <div
+          key={`d:${row.path}`}
+          class={`ftrow dir ${picked && !row.open && picked.startsWith(`${row.path}/`) ? "on" : ""}`}
+          style={{ paddingLeft: `${12 + row.depth * 14}px` }}
+          title={row.path}
+          onClick={() => toggle(row.path)}
+        >
+          <Icon name={row.open ? "down" : "right"} class="cv" />
+          <Icon name={row.open ? "folderOpen" : "folder"} class="fo" />
+          <span class="nm">{row.label}</span>
+          <span class="n">{row.files}</span>
+        </div>
+      );
+    }
+    const path = shown[row.index];
+    return (
+      <div
+        key={`f:${path}`}
+        class={`ftrow ${picked === path ? "on" : ""}`}
+        style={{ paddingLeft: `${32 + row.depth * 14}px` }}
+        title={path}
+        onClick={() => props.onPick(path)}
+        onContextMenu={(event) =>
+          menu(event, [
+            ...trackedFileMenu(repo, path, { rev: commit, restore: commit }),
+            { sep: true },
+            { text: t("另存此版本…"), run: () => void saveTreeFile(repo, commit, path) },
+          ])
+        }
+      >
+        <Icon name="file" class="fi" />
+        <span class="nm">{path.slice(path.lastIndexOf("/") + 1)}</span>
+      </div>
+    );
+  };
   return (
     <>
       <div class="ctf">
-        <FilterField value={needle} placeholder={t("过滤文件…")} onInput={setNeedle} />
+        <FilterField
+          value={needle}
+          placeholder={t("过滤文件…")}
+          onInput={(text) => {
+            top.current = 0;
+            props.state.needle.value = text;
+          }}
+        />
       </div>
-      <div class="ctree">
-        {error ? (
-          said(tf("读取文件清单失败：{err}", { err: error }), true)
-        ) : !paths ? (
-          said(t("正在读取文件清单…"))
-        ) : rows.length === 0 ? (
-          said(t("没有匹配的文件"))
-        ) : (
-          <>
-            {rows.slice(0, MAX_ROWS).map((row) => {
-              if (row.kind === "dir") {
-                return (
-                  <div key={`d:${row.path}`} class="ftrow dir" style={{ paddingLeft: `${12 + row.depth * 14}px` }} title={row.path} onClick={() => toggle(row.path)}>
-                    <Icon name={row.open ? "down" : "right"} class="cv" />
-                    <Icon name={row.open ? "folderOpen" : "folder"} class="fo" />
-                    <span class="nm">{row.label}</span>
-                    <span class="n">{row.files}</span>
-                  </div>
-                );
-              }
-              const path = shown[row.index];
-              return (
-                <div
-                  key={`f:${path}`}
-                  class="ftrow"
-                  style={{ paddingLeft: `${32 + row.depth * 14}px` }}
-                  title={path}
-                  onClick={() => props.onPick(path)}
-                  onContextMenu={(event) =>
-                    menu(event, [
-                      ...trackedFileMenu(repo, path, { rev: commit, restore: commit }),
-                      { sep: true },
-                      { text: t("另存此版本…"), run: () => void saveTreeFile(repo, commit, path) },
-                    ])
-                  }
-                >
-                  <Icon name="file" class="fi" />
-                  <span class="nm">{path.slice(path.lastIndexOf("/") + 1)}</span>
-                </div>
-              );
-            })}
-            {rows.length > MAX_ROWS && said(tf("另有 {n} 项未显示", { n: rows.length - MAX_ROWS }))}
-          </>
-        )}
-      </div>
+      {error || !paths || rows.length === 0 ? (
+        <div class="ctree">{error ? said(tf("读取文件清单失败：{err}", { err: error }), true) : said(paths ? t("没有匹配的文件") : t("正在读取文件清单…"))}</div>
+      ) : (
+        <Rows key={lower} class="ctree" count={rows.length} high={narrow.value ? 40 : 28} place={top} draw={row} />
+      )}
     </>
   );
 }
@@ -223,8 +251,8 @@ interface Shown {
 const ROW = 20;
 const decoder = new TextDecoder("utf-8");
 
-/** 提交里的一个文件（只读）：上面一行返回、文件名、另存，下面是内容。 */
-export function TreePreview(props: { repo: string; commit: string; path: string; onClose: () => void }) {
+/** 提交里的一个文件（只读）：上面一行返回（给了 `onClose`）、文件名、另存，下面是内容。 */
+export function TreePreview(props: { repo: string; commit: string; path: string; onClose?: () => void }) {
   const { repo, commit, path } = props;
   const key = `${repo}|${commit}|${path}`;
   const [shown, setShown] = useState<Shown | null>(null);
@@ -275,9 +303,11 @@ export function TreePreview(props: { repo: string; commit: string; path: string;
   return (
     <>
       <div class="tprev">
-        <button class="ib" title={t("返回全部文件")} onClick={props.onClose}>
-          <Icon name="arrowL" />
-        </button>
+        {props.onClose && (
+          <button class="ib" title={t("返回全部文件")} onClick={props.onClose}>
+            <Icon name="arrowL" />
+          </button>
+        )}
         <FileName path={path} />
         <button class="ib" title={t("另存为…")} onClick={() => void saveTreeFile(repo, commit, path)}>
           <Icon name="dl" />
