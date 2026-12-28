@@ -135,6 +135,7 @@
     <string name="chat_hint_steer">输入消息，加入这一轮</string>
     <string name="chat_hint_queue">输入消息，排队发送</string>
     <string name="chat_hint_side">给子任务发消息 · @ 文件</string>
+    <string name="side_over">子任务已结束</string>
     <string name="context">上下文</string>
     <string name="context_used">已使用 %1$d%%</string>
     <string name="compact">压缩对话</string>

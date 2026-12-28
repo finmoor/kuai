@@ -707,8 +707,10 @@ fun ChatBody(
         }
         jump.ready = look.turn.toInt()
     }
-    // 有输入框：能发话，或者有要回答的事。光标在查找栏里、输入法弹着时收起，留给对话
-    val writes = !still && (main || info?.say == true || ask != null)
+    // 写到一半、发的时候子任务结束了：字、附件留在输入框里，能复制，发不了
+    val stranded = !still && !main && info?.say == false && ask == null && (upload != null || draft.isNotBlank() || picked.isNotEmpty())
+    // 有输入框：能发话，有要回答的事，或者里面留着没发的。光标在查找栏里、输入法弹着时收起，留给对话
+    val writes = !still && (main || info?.say == true || ask != null || stranded)
     val dock = writes && !(find?.typing == true && WindowInsets.isImeVisible)
     // 恢复会话的命令（/resume）由 Kuai 接着，不发给程序；附着图片、文件的照常发
     val takeResume = { text: String ->
@@ -802,6 +804,9 @@ fun ChatBody(
         } else ({
             Column(Modifier.fillMaxWidth().then(calm.watch)) {
                 error?.let { FailureStrip(it) { swapping = true } }
+                if (stranded && error == null) {
+                    Strip(R.drawable.ic_triangle_alert, info?.mute.orEmpty().ifEmpty { stringResource(R.string.side_over) }, side = 0.dp)
+                }
                 upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val now = info
                 if (live && ask == null && !WindowInsets.isImeVisible) now?.subs?.let { Subs(it) { one -> watching = Side(one.id, one.name, one.title) } }
