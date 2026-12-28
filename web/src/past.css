@@ -19,7 +19,7 @@
 .pst-r .br { display: flex; align-items: center; gap: 3px; font-size: var(--s); color: var(--mute); white-space: nowrap; }
 .pst-r .br > svg { flex: none; width: 12px; height: 12px; }
 .pst-r .br > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.pst-r > .ti > .br { flex: 0 9 auto; min-width: 40px; }
+.pst-r > .ti > .br { flex: 0 9 auto; min-width: 64px; }
 .pst-r > time { flex: none; min-width: 40px; text-align: right; font-size: var(--s); color: var(--mute); }
 .pst-r small { display: flex; align-items: center; gap: 10px; font-size: var(--s); line-height: 18px; color: var(--mute); white-space: nowrap; }
 .pst-r small > span { flex: none; }
