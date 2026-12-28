@@ -1,6 +1,7 @@
 //! 派出去的子任务：列在输入框上面，点进去看它自己的那个对话，边做边更新。
 
 use fr_term::term_board::TermId;
+use gpui_kit::SharedString;
 
 use super::*;
 use crate::testkit::until;
@@ -164,6 +165,15 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
     in_window(cx, handle, |window, cx| window.click(SUB, cx));
     until(cx, handle, "没写完的还在", |window, cx| {
         shown(window, "chat-send") && ws.read(cx).typed(cx) == "还没写完"
+    })
+    .await;
+    // 派它的那句、刚说给它的都在
+    let text = std::fs::read_to_string(&record).unwrap_or_default();
+    let line = text.lines().find(|line| line.contains("看看 b.txt"));
+    let line: serde_json::Value = serde_json::from_str(line.unwrap()).unwrap();
+    let mine = SharedString::from(format!("chat-said-{}", line["uuid"].as_str().unwrap()));
+    until(cx, handle, "两句都在", |window, _| {
+        shown(window, "chat-said-kuaihelper-0") && shown(window, mine.clone())
     })
     .await;
 

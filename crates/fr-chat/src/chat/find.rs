@@ -150,9 +150,9 @@ impl ChatView {
     /// 关掉：标的颜色去掉，焦点还给输入框。
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
-        match self.archived {
-            true => self.focus.focus(window, cx),
-            false => self.focus_input(window, cx),
+        match self.writes(cx) {
+            true => self.focus_input(window, cx),
+            false => self.focus.focus(window, cx),
         }
         cx.notify();
     }
