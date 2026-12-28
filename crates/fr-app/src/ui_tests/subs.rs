@@ -91,6 +91,8 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
     let (command, config) = fake_claude(&ui);
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    // 测试的窗口不在前台：主对话说完时右下角会提示有新回复，盖住发送按钮
+    settings.notify_terminal_stopped = false;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
     let cwd = repo.to_string_lossy().into_owned();
