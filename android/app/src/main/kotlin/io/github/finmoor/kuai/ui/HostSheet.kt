@@ -1,5 +1,10 @@
 package io.github.finmoor.kuai.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,28 +16,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,8 +65,8 @@ import io.github.finmoor.kuai.front.RemoteLack
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 
-/** 主机：最上面是当前这台的占用，点开看全部；别的一行一台，点了切换，点右边的占用图标、按住都是看那台。插件自动列出的
- * 一个来源（[sources]）一段。主机在电脑版中添加、移除、停用：停用了的不列（当前这台除外）。 */
+/** 切换主机：一台一张，点了切换；当前这台打勾、写着占用，点了看全部。点右边的占用图标、按住都是看那台。插件自动列出的一个
+ * 来源（[sources]）一段。主机在电脑版中添加、移除、停用：停用了的不列（当前这台除外）。 */
 @Composable
 fun HostSheet(
     core: Core,
@@ -65,27 +79,19 @@ fun HostSheet(
 ) {
     val hosts = all.filter { it.id == current || it.status !is HostStatus.Disabled }
     val hub = hosts.firstOrNull { it.hub }
-    val me = hosts.firstOrNull { it.id == current }
-    val others = hosts.filter { it != me && it.way.sourceId.isEmpty() }
     val loads = rememberLoads(core, on = hub?.status is HostStatus.Connected && hosts.size > 1)
     var setting by remember { mutableStateOf<HostSource?>(null) }
-    val line = @Composable { host: HostView -> HostLine(host, hub, loads[host.id], onInfo = { onInfo(host.id) }) { onPick(host.id) } }
-    Sheet(onDismiss, stringResource(R.string.hosts), scroll = true) {
-        if (me != null) Current(core, me) { onInfo(me.id) }
-        if (me != null && hosts.size > 1) MenuSep()
-        others.forEach { line(it) }
+    val card = @Composable { host: HostView ->
+        when (host.id) {
+            current -> Current(core, host) { onInfo(host.id) }
+            else -> Other(host, hub, loads[host.id], onInfo = { onInfo(host.id) }) { onPick(host.id) }
+        }
+    }
+    Sheet(onDismiss, stringResource(R.string.hosts), scroll = true, ground = kuai.ground) {
+        hosts.filter { it.way.sourceId.isEmpty() }.forEach { key(it.id) { card(it) } }
         sources.forEach { source ->
             SourceHead(source, on = hub?.status is HostStatus.Connected) { setting = source }
-            hosts.filter { it != me && it.way.sourceId == source.id }.forEach { line(it) }
-        }
-        if (hub != null) {
-            Text(
-                stringResource(R.string.hosts_synced, hub.name),
-                color = kuai.mute,
-                fontSize = 14.sp,
-                lineHeight = 20.sp,
-                modifier = Modifier.padding(start = EDGE, end = EDGE, top = 14.dp),
-            )
+            hosts.filter { it.way.sourceId == source.id }.forEach { key(it.id) { card(it) } }
         }
     }
     // 来源、插件都在电脑上
@@ -135,34 +141,83 @@ private fun hasLoad(core: Core, host: HostView): Boolean {
     return can
 }
 
-/** 当前这台：名称、系统，各项占用一项一行；点了看全部。没连着的写状态。 */
+/** 一台主机：前面是系统标志，名称下面一行小字，右边是勾或占用。当前这台（[on]）淡紫底。 */
+@Composable
+private fun HostRow(host: HostView, on: Boolean, off: Boolean, sub: AnnotatedString, onLong: (() -> Unit)? = null, onClick: () -> Unit, trail: @Composable () -> Unit) {
+    val p = kuai
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(if (on) p.here else p.card)
+            .then(if (pressed || focused) Modifier.background(p.hov) else Modifier)
+            .combinedClickable(source, indication = null, role = Role.Button, onLongClick = onLong, onClick = onClick)
+            .semantics { selected = on }
+            .heightIn(min = 68.dp)
+            .padding(start = 12.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        HostMark(host, 44.dp, off = off)
+        Column(Modifier.weight(1f)) {
+            Text(
+                host.name,
+                color = if (off) p.dim else p.fg,
+                fontSize = 17.sp,
+                lineHeight = 23.sp,
+                fontWeight = if (off) FontWeight.Medium else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (sub.isNotEmpty()) {
+                Text(
+                    sub,
+                    color = p.mute,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(fontFeatureSettings = "tnum"),
+                )
+            }
+        }
+        trail()
+    }
+}
+
+/** 弹层的底、一台的底、当前这台的底：系统标志有自己的颜色，底要分得开又不抢。 */
+private val Palette.ground get() = if (dark) Color(0xFF242422) else Color(0xFFF1EFEA)
+private val Palette.card get() = if (dark) Color(0xFF30302D) else Color.White
+private val Palette.here get() = if (dark) Color(0xFF38334A) else Color(0xFFECE7FC)
+
+/** 当前这台：下面写占用，点了看全部。没连着的写状态。 */
 @Composable
 private fun Current(core: Core, host: HostView, onClick: () -> Unit) {
     val p = kuai
-    val connected = host.status is HostStatus.Connected
-    val system = hasLoad(core, host)
-    val feed = rememberLoad(host.id, on = system) { core.watchHost(host.id, host.name, it) }
+    val feed = rememberLoad(host.id, on = hasLoad(core, host)) { core.watchHost(host.id, host.name, it) }
     val info by feed.info.collectAsState()
-    val (said, bad) = hostState(host)
-    Column(Modifier.fillMaxWidth().rowTap(onClick = onClick).padding(start = EDGE, end = EDGE, top = 6.dp, bottom = 12.dp)) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 34.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(host.name, color = p.fg, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text(
-                if (connected) info?.brief.orEmpty() else said,
-                color = if (bad) p.bad else p.mute,
-                fontSize = 13.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.atMost(0.62f),
-            )
-            Ico(R.drawable.ic_chevron_right, p.dim, 16.dp)
+    val connected = host.status is HostStatus.Connected
+    val (words, bad) = hostState(host)
+    val names = listOf("CPU", stringResource(R.string.memory), stringResource(R.string.disk))
+    val load = info?.takeIf { connected && it.cpu != null }
+    val sub = buildAnnotatedString {
+        if (load != null) {
+            val parts = listOf(load.cpu to false, load.mem.percent to load.mem.high, load.disk?.percent to (load.disk?.high == true))
+            names.zip(parts).filter { it.second.first != null }.forEachIndexed { i, (name, part) ->
+                append((if (i > 0) " · " else "") + name + " ")
+                if (part.second) withStyle(SpanStyle(color = p.wait)) { append("${part.first}%") } else append("${part.first}%")
+            }
+        } else if (connected) {
+            append(host.os.name)
+        } else {
+            withStyle(SpanStyle(color = if (bad) p.bad else p.mute)) { append(words) }
         }
-        if (system) LoadLines(info)
     }
+    HostRow(host, on = true, off = false, sub, onClick = onClick) { Ico(R.drawable.ic_check, p.act, 24.dp) }
 }
 
 /** 各项占用一项一行；还没读到的先占着地方，不然下面的会跳一下。 */
@@ -296,36 +351,27 @@ internal fun HostIcon(host: HostView, tint: Color, size: Dp) {
     }
 }
 
-/** 一行主机：名称、后面一个点（要处理的琥珀，有新回复的蓝），右边是它的占用；没连着的画为什么。`hub` 是电脑。 */
+/** 别的一台：下面写要处理的、有新回复的、没连着的原因，都没有时写系统；右边是它的占用。`hub` 是电脑。 */
 @Composable
-private fun HostLine(host: HostView, hub: HostView?, load: InfoView?, onInfo: () -> Unit, onClick: () -> Unit) {
+private fun Other(host: HostView, hub: HostView?, load: InfoView?, onInfo: () -> Unit, onClick: () -> Unit) {
     val p = kuai
     val status = host.status
     val (words, bad) = hostState(host)
     val live = status is HostStatus.Connected || status is HostStatus.Connecting
-    val cut = !host.hub && hub != null && !live
-    RowItem(
-        host.name,
-        off = cut || bad,
-        onLong = onInfo,
-        onClick = onClick,
-        beside = when {
-            host.waiting > 0u -> ({ Dot(p.wdot, stringResource(R.string.waiting_count, host.waiting.toInt()), modifier = Modifier.padding(start = 10.dp)) })
-            host.unread > 0u -> ({
-                Dot(p.ndot, pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt()), modifier = Modifier.padding(start = 10.dp))
-            })
-            else -> null
-        },
-    ) {
-        // 连不上、停用的只看图标；要人处理的（缺插件、主机密钥变了）写出来
-        if (bad && (status !is HostStatus.Failed || host.way.missing.isNotEmpty())) Tail(words, p.bad)
-        val label = stringResource(R.string.host_info) + " · " + words
+    val off = bad || !host.hub && hub != null && !live
+    val (text, color) = when {
+        host.waiting > 0u -> stringResource(R.string.waiting_count, host.waiting.toInt()) to p.wait
+        host.unread > 0u -> pluralStringResource(R.plurals.new_replies, host.unread.toInt(), host.unread.toInt()) to p.new
+        bad -> words to p.bad
+        status is HostStatus.Connected && host.os.name.isNotEmpty() -> host.os.name to p.mute
+        else -> words to p.mute
+    }
+    HostRow(host, on = false, off, AnnotatedString(text, SpanStyle(color = color)), onLong = onInfo, onClick = onClick) {
+        val label = stringResource(R.string.host_info) + " · " + host.name
         Box(Modifier.offset(x = 9.dp).tap(label, onClick = onInfo).size(36.dp, 44.dp), contentAlignment = Alignment.Center) {
             when {
                 status is HostStatus.Connecting && host.way.missing.isEmpty() -> Sticks(20.dp)
                 load != null && live -> LoadBars(load.cpu?.toInt(), load.mem.percent?.toInt(), load.disk?.percent?.toInt(), load.mem.high, load.disk?.high == true)
-                bad -> Ico(R.drawable.ic_cloud_off, p.bad, 18.dp)
-                !live -> Ico(R.drawable.ic_power, p.dim, 18.dp)
                 else -> Ico(R.drawable.ic_info, p.dim, 18.dp)
             }
         }

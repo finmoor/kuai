@@ -24,8 +24,9 @@ use std::time::Duration;
 
 use fr_channel::{Connection, HostOptions};
 use fr_core::offers::Offer;
-use fr_core::protocol::ApiError;
+use fr_core::protocol::{ApiError, CAP_SYSTEM};
 use fr_core::store::Server;
+use fr_front::os::OsView;
 use fr_front::servers::ServerWay;
 use fr_front::view::ViewTab;
 use futures::StreamExt as _;
@@ -36,6 +37,7 @@ use crate::chat::{self, ChatHandle, ChatListener, Still};
 use crate::forge::RepoForge;
 use crate::hosts::{self, Config, KEY_FILE};
 use crate::keys::{Identity, KeySigner, Keys};
+use crate::looks::Systems;
 use crate::prompts::PromptView;
 use crate::remote::Webs;
 use crate::servers::{self, HostSource};
@@ -76,6 +78,8 @@ pub struct HostView {
     pub way: ServerWay,
     /// 来源说它现在没开着
     pub off: bool,
+    /// 是什么系统；没连上过的是空的
+    pub os: OsView,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Enum)]
@@ -293,6 +297,8 @@ struct State {
     shown: Option<(Vec<HostView>, Vec<HostSource>)>,
     /// 上次交给界面的待查看
     shown_waiting: Option<Vec<WaitingRow>>,
+    /// 各台主机是什么系统
+    systems: Systems,
 }
 
 impl State {
@@ -362,9 +368,11 @@ impl Core {
             fr_core::i18n::set_lang(lang);
         }
         crate::prompts::install(listener.clone());
+        let dir = PathBuf::from(dir);
+        let systems = Systems::load(&dir);
         let core = Arc::new(Core {
             inner: Arc::new(Inner {
-                dir: PathBuf::from(dir),
+                dir,
                 listener,
                 state: Mutex::new(State {
                     config: Config::default(),
@@ -378,6 +386,7 @@ impl Core {
                     keep: false,
                     shown: None,
                     shown_waiting: None,
+                    systems,
                 }),
                 changed: Condvar::new(),
                 out: Mutex::new(()),
@@ -450,6 +459,8 @@ impl Core {
                 let board = Board::new(false);
                 let run = HostRun::new(board, generation, HostStatus::Connecting);
                 state.runs.insert(HUB.to_string(), run);
+            } else {
+                state.systems.clear(&self.inner.dir);
             }
             state.config = config.clone();
             state.keys = keys;
@@ -1185,6 +1196,7 @@ impl Inner {
                 listed: run.board.arrived(),
                 way: ServerWay::default(),
                 off: false,
+                os: state.systems.view(id),
             })
         };
         let (items, sources) = servers::table(board.store(), board.machine());
@@ -1250,6 +1262,16 @@ impl Inner {
     }
 
     /// 主机列表变了就交给界面。
+    /// 量到了 `id` 的系统：换了的交给界面。
+    pub(crate) fn learn_os(&self, id: &str, os: &str) {
+        let changed = (self.state.lock().unwrap())
+            .systems
+            .learn(id, os, &self.dir);
+        if changed {
+            self.publish_hosts();
+        }
+    }
+
     fn publish_hosts(&self) {
         let _out = self.out.lock().unwrap();
         let views = self.host_views();
@@ -1492,6 +1514,24 @@ fn subscribe(
         board.set_home(hello.home.clone());
     });
     let mut tasks = Vec::new();
+    // 是什么系统：先照 kuaid 说的哪种，再问一次具体的
+    let (met, ask) = {
+        let mut state = inner.state.lock().unwrap();
+        let met = state.systems.meet(id, &hello.os, &inner.dir);
+        let ask = conn.can(CAP_SYSTEM) && state.systems.first(&hello.machine);
+        (met, ask)
+    };
+    if met {
+        inner.publish_hosts();
+    }
+    if ask {
+        let (inner, id, conn) = (inner.clone(), id.to_string(), conn.clone());
+        tasks.push(runtime().spawn(async move {
+            if let Some(Ok(info)) = conn.system_brief().next().await {
+                inner.learn_os(&id, &info.os);
+            }
+        }));
+    }
     let down = {
         let (inner, id) = (inner.clone(), id.to_string());
         move || {

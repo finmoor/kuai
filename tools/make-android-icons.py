@@ -3,6 +3,8 @@
 - 界面图标：Lucide（和电脑版同一份，取自 cargo 依赖 gpui-kit-assets，ISC 许可证），`ic_<名字>.xml`，
   描边，颜色由界面着色。
 - 程序图标：crates/fr-app/assets/logos 里的单色形状，`logo_<名字>.xml`，填充。
+- 系统标志：assets/os 里的单色形状（取自 Simple Icons，CC0；Windows 的四个方块是自己画的），`os_<名字>.xml`，名字是
+  crates/fr-front/src/os.rs 认出来的。
 - 插件在左栏、列表里能用的图标：名单在 crates/fr-core/src/view.rs 的 `ICONS`，照它写
   PluginIcons.kt（名字 → 资源）和 web/src/pluginIcons.ts（名字 → SVG 的内容）。
 
@@ -102,6 +104,23 @@ def element_path(tag: str, a: dict) -> str:
     raise SystemExit(f"不认识的元素：{tag}")
 
 
+def spaced(d: str) -> str:
+    """压缩过的 pathData 把圆弧的两个开关和后面的数连着写（`0 01.5`），安卓不认：每个数都隔开。"""
+    out = []
+    for cmd, rest in re.findall(r"([MmZzLlHhVvCcSsQqTtAa])([^MmZzLlHhVvCcSsQqTtAa]*)", d):
+        numbers, at = [], 0
+        while at < len(rest):
+            if rest[at] in " ,\n\t":
+                at += 1
+                continue
+            flag = cmd in "Aa" and len(numbers) % 7 in (3, 4)
+            found = re.compile(r"[01]" if flag else r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?").match(rest, at)
+            numbers.append(found.group())
+            at = found.end()
+        out.append(cmd + " ".join(numbers))
+    return "".join(out)
+
+
 def shapes(svg: Path) -> tuple[list[str], list[float]]:
     root = ET.parse(svg).getroot()
     box = points(root.get("viewBox", "0 0 24 24"))
@@ -186,7 +205,15 @@ def main() -> None:
             for d in paths
         )
         (OUT / f"logo_{name}.xml").write_text(vector(box, body), encoding="utf-8")
-    print(f"写好了：{OUT}（{len({*ICONS, *names})} 个图标、{len(LOGOS)} 个程序图标）")
+    systems = sorted((ROOT / "assets" / "os").glob("*.svg"))
+    for file in systems:
+        paths, box = shapes(file)
+        body = "".join(
+            f'    <path\n        android:pathData="{spaced(d)}"\n        android:fillColor="#FF000000" />\n'
+            for d in paths
+        )
+        (OUT / f"os_{file.stem}.xml").write_text(vector(box, body), encoding="utf-8")
+    print(f"写好了：{OUT}（{len({*ICONS, *names})} 个图标、{len(LOGOS)} 个程序图标、{len(systems)} 个系统标志）")
 
 
 if __name__ == "__main__":
