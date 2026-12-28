@@ -77,8 +77,6 @@ export interface TextFile {
   revert: () => void;
   /** 照主机上的重读 */
   reload: () => void;
-  /** 留着这边的：保存时和主机上现在的比 */
-  keep: () => void;
   /** `force`：不管主机上变没变。存成了是真 */
   save: (force?: boolean) => Promise<boolean>;
 }
@@ -91,6 +89,8 @@ interface Read {
   as: Pick<Decoded, "encoding" | "bom" | "crlf">;
 }
 
+/** 再大的不在弹窗里编辑（同电脑版 `READ_MAX`） */
+const MOST = 4 << 20;
 const FRESH: Read["as"] = { encoding: "utf8", bom: false, crlf: false };
 
 /** 目录 `dir` 里的文件 `name`（空的不读）。 */
@@ -113,10 +113,11 @@ export function useTextFile(dir: string, name: string): TextFile {
     try {
       const got = await fetchText(dir, name);
       if (mine !== turn.current) return;
+      if (typeof got === "string") return setError(got);
       setRead(got);
       setText(got.saved);
     } catch (err) {
-      if (mine === turn.current) setError(reason(err));
+      if (mine === turn.current) setError(tf("读取失败：{err}", { err: reason(err) }));
     }
   };
   useEffect(() => {
@@ -157,14 +158,6 @@ export function useTextFile(dir: string, name: string): TextFile {
       setSaving(false);
     }
   };
-  const keep = async () => {
-    const mine = turn.current;
-    const live = connection();
-    setConflict("");
-    if (!live || !read) return;
-    const stat = await live.call<FsStat>("fs.stat", { repo: dir, path: name }).catch(() => null);
-    if (stat && mine === turn.current) setRead({ ...read, exists: stat.exists, stat });
-  };
   return {
     state: error ? "error" : read ? "ready" : "loading",
     error,
@@ -181,7 +174,6 @@ export function useTextFile(dir: string, name: string): TextFile {
       setConflict("");
     },
     reload: () => void load(),
-    keep: () => void keep(),
     save,
   };
 }
@@ -193,12 +185,16 @@ async function exists(dir: string, name: string): Promise<boolean> {
   return stat?.exists ?? false;
 }
 
-async function fetchText(dir: string, name: string): Promise<Read> {
+/** 还没有的当空的（`fs.read` 读它是出错，先问有没有）；打不开的给出原因。 */
+async function fetchText(dir: string, name: string): Promise<Read | string> {
   const live = connection();
   if (!live) throw new Error(t("主机未连接"));
   const stat = await live.call<FsStat>("fs.stat", { repo: dir, path: name });
   if (!stat.exists) return { exists: false, saved: "", readonly: "", as: FRESH };
+  if (stat.dir) return t("无法打开目录");
+  const unfit = t("无法读取：不是文本文件，或文件过大。");
+  if (stat.size > MOST) return unfit;
   const got = JSON.parse(file_decode(await readAll(dir, name, stat.size))) as Decoded;
-  if (got.binary) throw new Error(t("二进制文件"));
-  return { exists: true, saved: got.text, readonly: got.readonly ?? (stat.readonly ? t("只读") : ""), stat, as: got };
+  if (got.binary) return unfit;
+  return { exists: true, saved: got.text, readonly: stat.readonly ? t("文件只读。") : (got.readonly ?? ""), stat, as: got };
 }

@@ -279,7 +279,7 @@ function Details(props: { row: SessionRow }) {
     ]);
   return (
     <>
-      <Part title={t("环境|标题")}>
+      <Part title={t("环境")}>
         <Line icon="laptop" note={row.runner ? `${row.runner.name} ${row.runner.label}`.trim() : undefined} title={row.runner?.tip}>
           {hostName()}
         </Line>

@@ -5535,7 +5535,6 @@
   "此运行环境不支持传入提示词": "This environment cannot take a prompt",
   "运行环境|字段": "Environment",
   "运行环境|标题": "Environment",
-  "环境|标题": "Environment",
   "提交|表单": "Submit",
   "第 {n} 次尝试": "Attempt {n}",
   "进行中": "In progress",

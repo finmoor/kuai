@@ -38,22 +38,19 @@ export function SideDialogs() {
 const letGo = (file: TextFile): Promise<boolean> =>
   file.dirty ? confirm({ title: t("放弃修改？"), body: t("未保存的修改将丢失。"), action: t("放弃修改"), danger: true }) : Promise.resolve(true);
 
-/** 别的程序改了、删了正编辑着的文件（同文件页的横幅）。 */
-function Conflict(props: { file: TextFile; onForce: () => void }) {
+/** 编辑框上面的一行：别的程序改了、删了正编辑着的文件；只读的写原因。 */
+function Notes(props: { file: TextFile; onForce: () => void }) {
   const { file } = props;
-  if (!file.conflict) return null;
+  if (!file.conflict) return file.readonly ? <p class="sdn">{file.readonly}</p> : null;
   const gone = file.conflict === "gone";
   return (
     <div class="fban">
       <Icon name="warn" />
       <span class="why">{gone ? t("磁盘文件已删除，仍有未保存的修改。") : t("其他程序已修改磁盘文件，与未保存的修改冲突。")}</span>
       <button class="btn sm" disabled={gone} onClick={file.reload}>
-        {t("使用磁盘版本")}
+        {t("重新载入")}
       </button>
-      <button class="btn sm" title={t("保存时将覆盖磁盘文件")} onClick={file.keep}>
-        {t("保留我的修改")}
-      </button>
-      <button class="btn sm pri" onClick={props.onForce}>
+      <button class="btn sm" onClick={props.onForce}>
         {t("覆盖保存")}
       </button>
     </div>
@@ -66,7 +63,7 @@ function Editing(props: { file: TextFile; onSave: () => void }) {
   if (file.state !== "ready") {
     return (
       <div class="sde none">
-        {file.state === "loading" ? <i class="spin" /> : <span>{tf("读取失败：{err}", { err: file.error })}</span>}
+        {file.state === "loading" ? <i class="spin" /> : <span>{file.error}</span>}
       </div>
     );
   }
@@ -135,7 +132,7 @@ function RulesDialog(props: { id: string; onClose: () => void }) {
         <span>{rule.note}</span>
         <code title={path}>{homely(path)}</code>
       </p>
-      <Conflict file={file} onForce={() => void save(true)} />
+      <Notes file={file} onForce={() => void save(true)} />
       <Editing file={file} onSave={() => void save()} />
       <div class="dbtns">
         <button class="btn" disabled={!file.exists} onClick={() => void show()}>
@@ -259,7 +256,7 @@ function MemoryDialog(props: { id: string; onClose: () => void }) {
       <code class="sdp" title={fullPath(page!.dir, row.file)}>
         {homely(fullPath(page!.dir, row.file))}
       </code>
-      <Conflict file={file} onForce={() => void save(true)} />
+      <Notes file={file} onForce={() => void save(true)} />
       {editing || file.state !== "ready" ? (
         <Editing file={file} onSave={() => void save()} />
       ) : (
@@ -323,7 +320,7 @@ function ServerDialog(props: { id: string; name: string; onClose: () => void }) 
         </div>
       )}
       <div class="sdf">
-        <span>{t("来源")}</span>
+        <span>{t("来源|字段")}</span>
         <span>{server.from}</span>
       </div>
     </Dialog>
