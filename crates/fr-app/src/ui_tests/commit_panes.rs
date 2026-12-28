@@ -185,6 +185,30 @@ async fn 提交详情_清单和改动互相跟着_提交页点文件跳过去(
             && shown(window, ("tree-file", 1usize))
     })
     .await;
+    // 打开目录里的一个，再把目录收起：点亮目录
+    let dir = ("tree-dir", 0usize);
+    let on = |window: &Window, id: (&'static str, usize)| {
+        (window.elements().iter()).any(|one| {
+            one.path().last() == Some(&ElementId::from(id)) && one.selected() == Some(true)
+        })
+    };
+    in_window(cx, handle, |window, cx| window.click(dir, cx));
+    until(cx, handle, "打开目录", |window, _| {
+        shown(window, ("tree-file", 1usize)) && !on(window, ("tree-file", 1usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("tree-file", 1usize), cx)
+    });
+    until(cx, handle, "点亮文件", |window, _| {
+        on(window, ("tree-file", 1usize)) && !on(window, dir)
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click(dir, cx));
+    until(cx, handle, "目录收起后点亮", |window, _| {
+        on(window, dir)
+    })
+    .await;
     // 换一个提交，标签照旧
     in_window(cx, handle, |window, cx| click_label(window, "头一个", cx));
     until(cx, handle, "换了提交", |window, _| {

@@ -151,9 +151,15 @@ pub fn split_name(path: &str) -> (&str, &str) {
     }
 }
 
+/// 路径在不在这个目录里面。
+pub fn within(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Row, Sum, matches, rows, split_name, sums};
+    use super::{Row, Sum, matches, rows, split_name, sums, within};
 
     /// 把清单画成缩进的文字，好比对。
     fn draw(paths: &[&str], tree: bool, folded: &[&str]) -> Vec<String> {
@@ -189,6 +195,13 @@ mod tests {
         "docs/架构.md",
         "README.md",
     ];
+
+    #[test]
+    fn 名字开头一样的目录不算在里面() {
+        assert!(within("src/repo/mod.rs", "src/repo"));
+        assert!(!within("src/repo2/mod.rs", "src/repo"));
+        assert!(!within("src/repo", "src/repo"));
+    }
 
     #[test]
     fn 按目录排成树_只有一个子目录的并成一行() {
