@@ -38,6 +38,7 @@ fn exact(shape: &Shape, value: &Value) -> Result<(), String> {
 const PIECES: &[(&str, Shape)] = &[
     ("RecItem", Shape::of::<RecItem>()),
     ("AskView", Shape::of::<AskView>()),
+    ("View", Shape::of::<fr_plugin::proto::View>()),
     ("Panel", Shape::of::<Panel>()),
     ("Preview", Shape::of::<Preview>()),
     ("Block", Shape::BLOCK),
