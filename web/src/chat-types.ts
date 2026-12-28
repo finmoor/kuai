@@ -205,6 +205,12 @@ export interface ChatInfo {
   panes: PaneTab[];
   /** 点上下文百分比有明细看（`chat.context`） */
   parts: boolean;
+  /** 能发话：开着的会话，程序让发的子任务 */
+  say: boolean;
+  /** 能停下正在干的 */
+  stop: boolean;
+  /** 程序不让给这个子任务发话的原因；没有的是空的 */
+  mute: string;
 }
 
 // 以下几个见 fr-front `mods`
