@@ -238,7 +238,8 @@ export function CommitDiff(props: {
     mark(box.scrollTop);
     redraw(0);
   };
-  const stepping = useRef<boolean | null>(null);
+  /** 滚到旁边的文件、画出来以后接着走；`round`：到头了绕回来 */
+  const stepping = useRef<{ forward: boolean; round: boolean } | null>(null);
   /** 藏着（详情拖到收起还没松手、窄时换成了清单）：那时候量不到、也滚不了，露出来再摆回原处 */
   const hidden = useRef(false);
   // 每次画完：上面的文件高变了就把滚动条补上，看着的不动
@@ -270,9 +271,9 @@ export function CommitDiff(props: {
     const [low, high] = range();
     if (low !== drawn.current[0] || high !== drawn.current[1]) return redraw(0);
     if (stepping.current === null) return;
-    const forward = stepping.current;
+    const { forward, round } = stepping.current;
     stepping.current = null;
-    if (stepChange(box, forward)) mark(box.scrollTop);
+    if (stepChange(box, forward, round)) mark(box.scrollTop);
   });
   useEffect(() => {
     const box = view.current;
@@ -331,9 +332,17 @@ export function CommitDiff(props: {
     // 挂着的里面没有了：到旁边有改动的文件去找
     const has = (index: number) => !shutAt(index) && files[index].hunks.length > 0;
     let next = forward ? drawn.current[1] : drawn.current[0] - 1;
-    while (next >= 0 && next < files.length && !has(next)) next += forward ? 1 : -1;
-    if (next < 0 || next >= files.length) return;
-    stepping.current = forward;
+    const seek = () => {
+      while (next >= 0 && next < files.length && !has(next)) next += forward ? 1 : -1;
+      return next >= 0 && next < files.length;
+    };
+    let round = false;
+    if (!seek()) {
+      round = true;
+      next = forward ? 0 : files.length - 1;
+      if (!seek()) return;
+    }
+    stepping.current = { forward, round };
     goto(forward ? tops[next] - 1 : tops[next + 1]);
   };
   const act = useRef<SectionActs>(null!);

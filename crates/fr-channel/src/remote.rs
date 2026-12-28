@@ -1999,6 +1999,15 @@ impl Connection {
         self.samples(m::SYSTEM_WATCH, json!(SystemAsk::default()))
     }
 
+    /// 同上，只有系统、CPU、内存、磁盘。
+    pub fn system_brief(&self) -> crate::Samples<SystemInfo> {
+        let ask = SystemAsk {
+            brief: true,
+            hosts: None,
+        };
+        self.samples(m::SYSTEM_WATCH, json!(ask))
+    }
+
     /// 这台主机和它名单里的各台：CPU、内存、磁盘，哪台变了来一份新的。`hosts` 是没连着的连不连。
     pub fn system_hosts(&self, hosts: AskHosts) -> crate::Samples<HostsInfo> {
         let ask = SystemAsk {

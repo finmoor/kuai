@@ -1100,9 +1100,9 @@ impl RepoView {
         match row {
             ListRow::File { index, .. } => *index == at,
             ListRow::Dir { open: true, .. } => false,
-            ListRow::Dir { path, .. } => (self.history.files.get(at))
-                .and_then(|file| file.path.strip_prefix(path.as_str()))
-                .is_some_and(|rest| rest.starts_with('/')),
+            ListRow::Dir { path, .. } => {
+                (self.history.files.get(at)).is_some_and(|file| file_tree::within(&file.path, path))
+            }
         }
     }
 

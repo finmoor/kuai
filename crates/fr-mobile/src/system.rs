@@ -79,6 +79,11 @@ impl Core {
                 if let Some(conn) = conn.filter(|conn| conn.can(CAP_SYSTEM)) {
                     let mut samples = conn.system_hosts(AskHosts::All);
                     while let Some(Ok(all)) = samples.next().await {
+                        if let Some(inner) = inner.upgrade() {
+                            for (id, _, info) in measured(&all) {
+                                inner.learn_os(id, &info.os);
+                            }
+                        }
                         listener.changed(loads(&all));
                     }
                 }
@@ -131,19 +136,22 @@ impl Core {
     }
 }
 
-/// 各台量到的：答的那台是电脑自己。
+/// 量到了的各台：编号、名称、占用。答的那台是电脑自己。
+fn measured(all: &HostsInfo) -> impl Iterator<Item = (&str, &str, &SystemInfo)> {
+    all.hosts.iter().filter_map(|one| {
+        let id = match one.host.is_empty() {
+            true => HUB,
+            false => &one.host,
+        };
+        Some((id, one.name.as_str(), one.info.as_ref()?))
+    })
+}
+
 fn loads(all: &HostsInfo) -> Vec<HostLoad> {
-    (all.hosts.iter())
-        .filter_map(|one| {
-            let info = one.info.as_ref()?;
-            let id = match one.host.is_empty() {
-                true => HUB.to_string(),
-                false => one.host.clone(),
-            };
-            Some(HostLoad {
-                id,
-                info: view(info, &one.name),
-            })
+    measured(all)
+        .map(|(id, name, info)| HostLoad {
+            id: id.to_string(),
+            info: view(info, name),
         })
         .collect()
 }

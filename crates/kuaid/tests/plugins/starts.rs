@@ -31,7 +31,7 @@ pub(super) struct Starts {
     pub(super) home: Home,
     /// 启动它的命令
     pub(super) command: String,
-    code: String,
+    pub(super) code: String,
 }
 
 impl Starts {

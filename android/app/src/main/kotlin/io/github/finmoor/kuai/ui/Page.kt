@@ -214,11 +214,11 @@ private fun Modifier.fade(color: Color, top: Float, bottom: Float) = drawWithCon
     }
 }
 
-/** 首页的顶栏：左边是标题，右边是合成一块的几个 [BarButton]。`middle` 在它们中间。 */
+/** 首页的顶栏：左边是标题，右边是合成一块的几个 [BarButton]。`middle` 在它们中间；`floats`：标题也浮着，两边一样宽。 */
 @Composable
-internal fun HomeBar(title: @Composable RowScope.() -> Unit, middle: @Composable () -> Unit = {}, trail: (@Composable RowScope.() -> Unit)? = null) {
+internal fun HomeBar(title: @Composable RowScope.() -> Unit, floats: Boolean = false, middle: @Composable () -> Unit = {}, trail: (@Composable RowScope.() -> Unit)? = null) {
     Row(
-        Modifier.wide().fillMaxWidth().heightIn(min = 56.dp).padding(start = 24.dp, end = 20.dp),
+        Modifier.wide().fillMaxWidth().heightIn(min = 56.dp).padding(start = if (floats) 20.dp else 24.dp, end = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {

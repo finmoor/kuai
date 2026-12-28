@@ -720,6 +720,7 @@ private fun InputBar(
     // 外面只记着字，光标在哪这里记
     var field by remember { mutableStateOf(TextFieldValue(value)) }
     if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+    val button = if (compact) BUTTON_SMALL else BUTTON
     WriteBox(
         field,
         {
@@ -735,6 +736,6 @@ private fun InputBar(
         focus = focus,
         keyboard = KeyboardOptions(imeAction = ImeAction.Send, autoCorrectEnabled = false),
         actions = KeyboardActions(onSend = { onSend() }),
-        lead = onAttach?.let { { PlusButton(stringResource(R.string.term_attach), attachable, compact, it) } },
-    ) { SendButton(stringResource(R.string.send), enabled, small = compact, onClick = onSend) }
+        lead = onAttach?.let { { PlusButton(stringResource(R.string.term_attach), attachable, button, it) } },
+    ) { SendButton(stringResource(R.string.send), enabled, size = button, onClick = onSend) }
 }

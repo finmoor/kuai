@@ -33,7 +33,6 @@
     <string name="host_idle_title">%1$s 未连接</string>
     <string name="host_off_title">%1$s 离线</string>
     <string name="host_revoked">公钥已被移除</string>
-    <string name="hosts_synced">主机列表与 %1$s 同步</string>
     <string name="revoked_title">无法登录 %1$s</string>
     <string name="revoked_body">此手机的公钥已被移除。</string>
     <string name="all_via_hub">所有主机均经它连接。</string>
@@ -135,7 +134,7 @@
     <plurals name="tucked_asks">
         <item quantity="other">%d 个提问待回答</item>
     </plurals>
-    <string name="chat_hint">输入消息</string>
+    <string name="chat_hint">输入消息 · @ 文件 · / 命令</string>
     <string name="chat_hint_deny">输入原因并发送，即拒绝</string>
     <string name="chat_hint_answer">补充说明或输入答案</string>
     <string name="chat_hint_steer">输入消息，加入这一轮</string>

@@ -193,8 +193,15 @@ impl RepoView {
                 open,
             } => {
                 let key = path.clone();
-                small_row(("tree-dir", row_ix), *depth, false, look)
+                // 收着、打开的文件在里面
+                let on = !open
+                    && (self.history.preview.as_ref())
+                        .is_some_and(|shown| file_tree::within(&shown.path, path));
+                small_row(("tree-dir", row_ix), *depth, on, look)
                     .w_full()
+                    .aria_label(path.clone())
+                    .aria_selected(on)
+                    .test_support()
                     .children(file_tree::dir_cells(
                         ("tree-dir-name", row_ix),
                         label,

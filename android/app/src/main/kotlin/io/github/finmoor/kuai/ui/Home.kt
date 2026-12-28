@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -30,7 +31,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -49,7 +50,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -894,7 +894,7 @@ private fun Home(
     Page(
         head = {
             when (at) {
-                HomeTab.SESSIONS -> HomeBar(title = { HostTitle(host, hosts, busy = again, onHosts) }) {
+                HomeTab.SESSIONS -> HomeBar(title = { HostTitle(host, hosts, busy = again, onHosts) }, floats = true) {
                     if (onSearch != null) BarButton(R.drawable.ic_search, stringResource(R.string.search_chats), onClick = onSearch)
                     // 读到了、一个能查额度的账号都没有的不画
                     if (connected && quota.board?.rows?.isEmpty() != true) BarButton(R.drawable.ic_circle_gauge, stringResource(R.string.quota), onClick = onQuota)
@@ -1000,18 +1000,23 @@ private fun AddButton(icon: Int, label: Int, onClick: () -> Unit) {
 @Composable
 private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Boolean, onClick: () -> Unit) {
     val p = kuai
-    val small = LocalConfiguration.current.screenWidthDp <= 380
     val others = hosts.filter { it.id != host.id && it.status !is HostStatus.Disabled }
     Row(
-        Modifier.weight(1f, fill = false).tap(shape = RoundedCornerShape(12.dp), onClick = onClick).padding(vertical = 6.dp),
+        Modifier
+            .weight(1f, fill = false)
+            .tap(onClick = onClick)
+            .glass(CircleShape)
+            .heightIn(min = if (isLandscape()) 42.dp else 48.dp)
+            .padding(start = 11.dp, end = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (small) 6.dp else 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (narrow()) 6.dp else 8.dp),
     ) {
+        HostMark(host, 27.dp)
         Text(
             host.name,
             color = p.fg,
-            fontSize = if (small) 21.sp else 27.sp,
-            lineHeight = if (small) 30.sp else 36.sp,
+            fontSize = 18.sp,
+            lineHeight = 26.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1019,13 +1024,13 @@ private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Bool
         )
         if (busy) {
             val said = stringResource(R.string.connecting_to, host.name)
-            Sticks(20.dp, Modifier.padding(top = 3.dp).semantics { contentDescription = said })
+            Sticks(20.dp, Modifier.semantics { contentDescription = said })
         } else {
-            Ico(R.drawable.ic_chevron_down, p.mute, 19.dp, Modifier.padding(top = 3.dp))
+            Ico(R.drawable.ic_chevron_down, p.mute, 18.dp)
         }
         when {
-            others.any { it.waiting > 0u } -> Dot(p.wdot, stringResource(R.string.others_waiting), modifier = Modifier.padding(top = 3.dp))
-            others.any { it.unread > 0u } -> Dot(p.ndot, stringResource(R.string.others_new), modifier = Modifier.padding(top = 3.dp))
+            others.any { it.waiting > 0u } -> Dot(p.wdot, stringResource(R.string.others_waiting))
+            others.any { it.unread > 0u } -> Dot(p.ndot, stringResource(R.string.others_new))
         }
     }
 }

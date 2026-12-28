@@ -1533,6 +1533,11 @@ impl Talk {
         if let Some(view) = core.view.clone() {
             core.reask(&view);
         }
+        // 那个工作树删掉了：退回终端开在的目录
+        if moved.is_none() && !core.work.is_empty() && !Path::new(&core.work).is_dir() {
+            core.work.clear();
+            core.last_dir = PathBuf::new();
+        }
         drop(core);
         if let Some(dir) = moved {
             self.follow(&dir);
@@ -1809,7 +1814,9 @@ impl Talk {
         }
         // 人在终端里看着一个子任务：在不在工作、什么模式说的都是它
         let away = view.away();
-        if view.busy == Tri::Yes && !away {
+        // 画面不变就不重新认：原来一直在干活、现在换成别的，也算到这一刻为止
+        let busy = |view: &View| view.busy == Tri::Yes && !view.away();
+        if busy(&view) || core.view.as_ref().is_some_and(busy) {
             core.busy_at = Some(Instant::now());
         }
         self.asking(&mut core, &view, hands);

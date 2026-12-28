@@ -34,7 +34,6 @@
     <string name="host_idle_title">%1$s is not connected</string>
     <string name="host_off_title">%1$s is offline</string>
     <string name="host_revoked">Key removed</string>
-    <string name="hosts_synced">The host list follows %1$s</string>
     <string name="revoked_title">Cannot sign in to %1$s</string>
     <string name="revoked_body">This phone\'s key was removed.</string>
     <string name="all_via_hub">All hosts are reached through it.</string>
@@ -137,7 +136,7 @@
         <item quantity="one">%d question waiting for your answer</item>
         <item quantity="other">%d questions waiting for your answer</item>
     </plurals>
-    <string name="chat_hint">Message</string>
+    <string name="chat_hint">Message · @ files · / commands</string>
     <string name="chat_hint_deny">Type a reason and send to reject</string>
     <string name="chat_hint_answer">Add a note or type an answer</string>
     <string name="chat_hint_steer">Message to join this turn</string>

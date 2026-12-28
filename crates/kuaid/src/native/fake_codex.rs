@@ -210,12 +210,16 @@ impl Fake {
         }
         let said = json!([{ "type": "text", "text": "/think" }]);
         item(json!({ "type": "UserMessage", "content": said }));
-        ["Checking the disk", "Refining the numbers"].map(think);
+        for title in ["Checking the disk", "Refining the numbers"] {
+            think(title);
+        }
         item(
             json!({ "type": "CommandExecution", "command": ["bash", "-lc", "df -h"],
             "status": "completed", "exit_code": 0, "aggregated_output": "/ 120G 98G 22G" }),
         );
-        ["Comparing the options", "Planning the summary"].map(think);
+        for title in ["Comparing the options", "Planning the summary"] {
+            think(title);
+        }
         if self.turn.is_some() {
             return;
         }

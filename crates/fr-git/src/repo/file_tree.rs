@@ -17,7 +17,7 @@ pub(super) const INDENT: f32 = 14.;
 /// 树形里文件那一行最前面空出来的宽度：和目录那一行的箭头一样宽（见 [`dir_cells`]）。
 pub(super) const FILE_LEAD: f32 = 12.;
 
-pub(super) use fr_core::file_tree::{Row, Sum, matches, rows, split_name, sums};
+pub(super) use fr_core::file_tree::{Row, Sum, matches, rows, split_name, sums, within};
 
 /// 改动的种类：行尾一个字母，新增的绿，删除的红，别的带一点主色；有冲突的写「冲突」。
 pub(super) fn kind_mark(letter: impl Into<SharedString>, conflict: bool, cx: &App) -> Div {
