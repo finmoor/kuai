@@ -102,9 +102,11 @@
     <plurals name="rules_count"><item quantity="one">%d file</item><item quantity="other">%d files</item></plurals>
     <string name="memories">Memory</string>
     <string name="no_memories">No memories</string>
-    <string name="delete_memory_title">Delete this memory?</string>
-    <string name="note_missing">Not created yet. Saving creates it.</string>
+    <string name="delete_memory_title">Delete memory?</string>
+    <string name="delete_memory_body">\"%1$s\" will be deleted. This cannot be undone.</string>
+    <string name="note_missing">Not created yet; saving creates it</string>
     <string name="note_clash">The file on the host has changed and conflicts with unsaved edits.</string>
+    <string name="note_reload">Reload</string>
     <string name="overwrite">Overwrite</string>
     <string name="discard_title">Discard unsaved changes?</string>
     <string name="discard">Discard</string>
@@ -115,7 +117,7 @@
     <string name="repo_sessions">Sessions in this repository</string>
     <string name="resume_session">Resume session</string>
     <string name="resume">Resume</string>
-    <string name="resume_search">Search title, folder, or branch</string>
+    <string name="resume_search">Search titles, directories, branches</string>
     <string name="export_chat">Export chat</string>
     <string name="copy">Copy</string>
     <string name="stop">Stop</string>
@@ -133,7 +135,7 @@
     <string name="chat_hint_steer">Message to join this turn</string>
     <string name="chat_hint_queue">Message to queue</string>
     <string name="context">Context</string>
-    <string name="context_used">Context %1$d%%</string>
+    <string name="context_used">%1$d%% used</string>
     <string name="compact">Compact conversation</string>
     <string name="file_added">New</string>
     <string name="file_deleted">Deleted</string>

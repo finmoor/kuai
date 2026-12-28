@@ -78,10 +78,11 @@ impl Stamp {
 fn note(stat: &FsStat, bytes: &[u8]) -> NoteText {
     let decoded = textfile::decode(bytes);
     let readonly = match &decoded {
-        _ if stat.size > bytes.len() as u64 => tr("文件过大"),
-        None => tr("二进制文件"),
-        _ if stat.readonly => tr("只读"),
-        Some(decoded) => decoded.readonly.unwrap_or_default(),
+        Some(decoded) if stat.size <= bytes.len() as u64 => match stat.readonly {
+            true => tr("文件只读。"),
+            false => decoded.readonly.unwrap_or_default(),
+        },
+        _ => tr("无法读取：不是文本文件，或文件过大。"),
     };
     NoteText {
         exists: stat.exists,

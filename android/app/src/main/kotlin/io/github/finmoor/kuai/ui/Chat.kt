@@ -759,6 +759,9 @@ fun ChatBody(
                     busy = working,
                     // 等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝：有候选的先让给候选
                     set = if (live && ask == null && now != null && !(menu != null && headerHidden())) ({ SetRow(now, tool) { sheet = it } }) else null,
+                    context = if (live && ask == null) now?.let(::contextUsed) else null,
+                    tool = tool,
+                    onContext = { sheet = ChatSheet.CONTEXT },
                     onSend = send,
                     onStop = { calm.take { handle.stop() } },
                 )
@@ -930,33 +933,34 @@ private fun BoxScope.Jumps(list: LazyListState, asked: List<Int>, pad: PaddingVa
 
 // ---------- 模型、思考深度、速度、模式（同电脑版对话输入框旁的） ----------
 
-/** 输入框里、打字的那一行上面：模型和思考深度，模式（程序能切两种以上时），最右边是上下文用了多少。点了换、点开看。 */
+/** 输入框里、打字的那一行上面：模型和思考深度，模式（程序能切两种以上时）。点了换。 */
 @Composable
 private fun SetRow(info: ChatInfo, tool: Tool?, onOpen: (ChatSheet) -> Unit) {
     val effort = if (info.effort.isEmpty()) "" else effortName(info.effort)
     val model = listOf(info.model, effort, info.tier).filter { it.isNotEmpty() }.joinToString(" · ")
     BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 4.dp, end = 5.dp, bottom = 4.dp)) {
         val wide = maxWidth
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
-                SetChip(tool?.let { toolIcon(it) }, model, tool?.let { toolTint(it) } ?: kuai.mute, Modifier.weight(1f, fill = false)) { onOpen(ChatSheet.MODEL) }
-                info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, kuai.mute, Modifier.widthIn(max = wide * 0.45f)) { onOpen(ChatSheet.MODE) } }
-            }
-            contextUsed(info)?.let { used ->
-                Row(
-                    Modifier.tap(stringResource(R.string.context_used, used)) { onOpen(ChatSheet.CONTEXT) }.heightIn(min = 36.dp).padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    // 字放得很大时先让给模型的名字，圆环上看得出多少
-                    if (wide / LocalDensity.current.fontScale > 240.dp) {
-                        Text("$used%", color = kuai.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
-                    }
-                    Ring(used, tool?.let { toolTint(it) } ?: kuai.mute)
-                }
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
+            SetChip(tool?.let { toolIcon(it) }, model, tool?.let { toolTint(it) } ?: kuai.mute, Modifier.weight(1f, fill = false)) { onOpen(ChatSheet.MODEL) }
+            info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, kuai.mute, Modifier.widthIn(max = wide * 0.45f)) { onOpen(ChatSheet.MODE) } }
         }
+    }
+}
+
+/** 发送按钮左边：上下文用了多少，点开看明细。`brief`：写着字、正在干活时只留圆环，地方让给字。 */
+@Composable
+private fun ContextChip(used: Int, tool: Tool?, brief: Boolean, onOpen: () -> Unit) {
+    Row(
+        Modifier.tap(stringResource(R.string.context_used, used), onClick = onOpen).height(46.dp).padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        // 系统字号很大时也只留圆环
+        if (!brief && LocalDensity.current.fontScale < 1.5f) {
+            Text("$used%", color = kuai.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+        }
+        Ring(used, tool?.let { toolTint(it) } ?: kuai.mute)
     }
 }
 
@@ -1857,19 +1861,23 @@ private fun Composer(
     images: MutableList<Picked>,
     // 插件的命令正在做：发送那儿画筷子
     busy: Boolean,
-    // 打字的那一行上面的一排（模型、模式、上下文）：写着字、光标在里面时才有
+    // 打字的那一行上面的一排（模型、模式）：写着字、光标在里面时才有
     set: (@Composable () -> Unit)?,
+    // 上下文用了百分之几；不画的是空的
+    context: Int?,
+    tool: Tool?,
+    onContext: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
 ) {
     val p = kuai
     val draft = field.text
-    val context = LocalContext.current
+    val app = LocalContext.current
     val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         scope.launch {
             for (uri in uris) {
-                val picked = withContext(Dispatchers.IO) { load(context, uri) }
+                val picked = withContext(Dispatchers.IO) { load(app, uri) }
                 if (picked != null) images.add(picked)
             }
         }
@@ -1903,6 +1911,7 @@ private fun Composer(
             }
         },
     ) {
+        if (context != null) ContextChip(context, tool, brief = running || !empty, onOpen = onContext)
         when {
             approve?.deny != null && draft.isNotBlank() -> Btn(stringResource(R.string.deny_and_send), kind = Kind.MAIN, enabled = enabled, onClick = onSend)
             running && empty && approve == null && !busy -> SendButton(stringResource(R.string.stop), enabled, stop = true, onClick = onStop)

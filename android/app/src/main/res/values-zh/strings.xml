@@ -101,9 +101,11 @@
     <plurals name="rules_count"><item quantity="other">%d 份</item></plurals>
     <string name="memories">记忆</string>
     <string name="no_memories">暂无记忆</string>
-    <string name="delete_memory_title">删除此记忆？</string>
+    <string name="delete_memory_title">删除记忆？</string>
+    <string name="delete_memory_body">将删除「%1$s」，此操作无法撤销。</string>
     <string name="note_missing">尚未创建，保存后新建</string>
     <string name="note_clash">主机上的文件已被修改，与未保存的修改冲突。</string>
+    <string name="note_reload">重新载入</string>
     <string name="overwrite">覆盖保存</string>
     <string name="discard_title">放弃未保存的修改？</string>
     <string name="discard">放弃</string>
@@ -132,7 +134,7 @@
     <string name="chat_hint_steer">输入消息，加入这一轮</string>
     <string name="chat_hint_queue">输入消息，排队发送</string>
     <string name="context">上下文</string>
-    <string name="context_used">上下文 %1$d%%</string>
+    <string name="context_used">已使用 %1$d%%</string>
     <string name="compact">压缩对话</string>
     <string name="file_added">新建</string>
     <string name="file_deleted">删除</string>

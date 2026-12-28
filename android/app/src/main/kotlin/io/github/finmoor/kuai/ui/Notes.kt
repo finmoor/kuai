@@ -123,7 +123,7 @@ private fun ColumnScope.NoteEditor(core: Core, host: String, note: Note, onSaved
     if (note.clash) {
         Notice(R.drawable.ic_triangle_alert, stringResource(R.string.note_clash))
         Btns(Modifier.padding(bottom = 10.dp)) {
-            Btn(stringResource(R.string.reload), Modifier.weight(1f)) { scope.launch { note.load(core, host) } }
+            Btn(stringResource(R.string.note_reload), Modifier.weight(1f)) { scope.launch { note.load(core, host) } }
             Btn(stringResource(R.string.overwrite), Modifier.weight(1f), busy = note.saving) { scope.launch { if (note.save(core, host, force = true)) onSaved() } }
         }
     }
@@ -322,7 +322,7 @@ private fun MemoryScreen(core: Core, host: String, id: String, dir: String, row:
         }
     }
     if (deleting) {
-        Confirm(stringResource(R.string.delete_memory_title), stringResource(R.string.delete_archive_body), stringResource(R.string.delete), onDismiss = { deleting = false }) {
+        Confirm(stringResource(R.string.delete_memory_title), stringResource(R.string.delete_memory_body, row.name), stringResource(R.string.delete), onDismiss = { deleting = false }) {
             deleting = false
             busy = true
             scope.launch {
