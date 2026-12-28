@@ -589,7 +589,7 @@ pub struct Detail {
 impl Part {
     /// 界面上写的名字；不认识的照程序写的。
     pub fn label(&self) -> String {
-        use crate::i18n::tr;
+        use crate::i18n::{tr, trc};
         match self.id.as_str() {
             "system_prompt" => tr("系统提示词"),
             "system_tools" => tr("系统工具"),
@@ -598,7 +598,7 @@ impl Part {
             "custom_agents" => tr("自定义子 agent"),
             "memory_files" => tr("记忆文件"),
             "skills" => tr("技能"),
-            "messages" => tr("消息"),
+            "messages" => trc("上下文", "消息"),
             "autocompact_buffer" | "compact_buffer" => tr("压缩预留"),
             "free_space" => tr("可用空间"),
             "mcp_tools_deferred" => tr("MCP 工具（用到才加载）"),

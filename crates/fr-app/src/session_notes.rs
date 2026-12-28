@@ -11,7 +11,7 @@ use fr_core::textfile::{Encoding, decode, encode};
 use fr_core::tf;
 use fr_front::mods::{MemoryPage, MemoryRow, RuleRow};
 use fr_ui::leave::{self, Filling, Leave};
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -104,8 +104,16 @@ impl Sheet {
         let call = self
             .channel
             .fs_read(&self.dir, &self.name, 0, most, Some(most));
+        let look = (self.channel.clone(), self.dir.clone(), self.name.clone());
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
-            let got = call.await;
+            let got = match call.await {
+                Ok(got) => Ok(got),
+                // 还没有的读不了：当空的，存的时候新建
+                Err(err) => match look.0.fs_stat(&look.1, &look.2).await {
+                    Ok(stat) if !stat.exists => Ok((stat, Vec::new())),
+                    _ => Err(err),
+                },
+            };
             this.update_in(cx, |this, window, cx| {
                 match got {
                     Ok((stat, bytes)) if !stat.exists || !stat.dir => {
@@ -250,17 +258,27 @@ impl Sheet {
         };
         let line = line.map(|line| line.flex_none().text_size(ui::text_px(12.5)));
         let tones = ui::tones(cx);
+        let ready = matches!(self.phase, Phase::Ready);
         v_flex()
             .gap(px(8.))
             .children(line)
             .child(
-                Textarea::new(&self.input)
-                    .h(high)
-                    .bg(tones.card)
-                    .border_color(tones.field_line)
-                    .font_family(fr_ui::fonts::mono())
-                    .text_size(ui::text_px(13.))
-                    .disabled(!matches!(self.phase, Phase::Ready) || self.readonly.is_some()),
+                // 读好了才点得进去
+                div()
+                    .id(match ready {
+                        true => "sheet-text",
+                        false => "sheet-wait",
+                    })
+                    .test_support()
+                    .child(
+                        Textarea::new(&self.input)
+                            .h(high)
+                            .bg(tones.card)
+                            .border_color(tones.field_line)
+                            .font_family(fr_ui::fonts::mono())
+                            .text_size(ui::text_px(13.))
+                            .disabled(!ready || self.readonly.is_some()),
+                    ),
             )
             .into_any_element()
     }
@@ -625,6 +643,9 @@ impl Memories {
                         line.child(
                             div()
                                 .flex_none()
+                                .px(px(7.))
+                                .rounded(px(6.))
+                                .bg(hover)
                                 .text_size(ui::text_px(12.))
                                 .text_color(muted)
                                 .child(row.kind.clone()),
@@ -765,6 +786,10 @@ impl Memories {
                 .id(SharedString::from(format!("memory-body-{file}")))
                 .flex_1()
                 .min_h_0()
+                .px(px(14.))
+                .py(px(12.))
+                .rounded(px(12.))
+                .sheet_face(cx)
                 .overflow_y_scroll()
                 .child(
                     TextView::markdown("memory-text", text.clone())
