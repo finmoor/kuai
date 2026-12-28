@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -319,6 +320,8 @@ fun RunScreen(
     // 还开着的会话：接着聊的对话，没有就是这次运行自己的终端
     val session = chat ?: run.term?.takeIf { live }
     val show = rememberTalkShow(host.id, session ?: "", session != null, run.liveTalk, run.liveSaved, chat != null, found)
+    // 对话和终端换着看，两边没发的字都留着
+    val kept = rememberSaveableStateHolder()
     // 链接在哪个会话里：开着的，别的是只看的这一次
     val place = session ?: run.term?.takeIf { !answer } ?: "run:${run.id}"
     val find = remember(place, found) { ChatFind(found) }
@@ -390,9 +393,12 @@ fun RunScreen(
             val term = run.term
             when {
                 step != null -> Page(head = head, foot = foot) { pad -> StepOutput(core, host.id, run.id, step, pad) { text = it.text } }
-                session != null && run.liveTalk && show.wants ->
+                session != null && run.liveTalk && show.wants -> kept.SaveableStateProvider("talk/$session") {
                     ChatBody(core, host.id, session, task?.tool, onTerminal = { show.pick(false) }, head = head)
-                session != null -> TermPage(head) { TerminalBody(core, host.id, session, chat = show.wants) }
+                }
+                session != null -> TermPage(head) {
+                    kept.SaveableStateProvider("term/$session") { TerminalBody(core, host.id, session, chat = show.wants) }
+                }
                 run.state == RunState.FAILED -> Page(head = head, foot = foot) { pad ->
                     val why = listOf(run.last, stringResource(R.string.run_failed_sub)).filter { it.isNotEmpty() }.joinToString("\n")
                     Rolling(pad) { Empty(R.drawable.ic_circle_x, stringResource(R.string.run_failed), why, bad = true) }

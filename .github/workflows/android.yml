@@ -68,7 +68,7 @@ jobs:
           KUAI_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon -Pkuai.abis=arm64-v8a -Pkuai.version=${{ steps.ver.outputs.version }} assembleRelease
+          ./gradlew --no-daemon -Pkuai.abis=arm64-v8a -Pkuai.version=${{ steps.ver.outputs.version }} :app:assembleRelease
           mkdir -p ../dist
           cp app/build/outputs/apk/release/app-release*.apk ../dist/kuai-android-${{ steps.ver.outputs.version }}.apk
 

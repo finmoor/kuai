@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 叫电脑那边做事：明文 HTTP，只在模拟器和它的宿主机之间 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 找得到要测的应用，才拉得起它 -->
+    <queries>
+        <package android:name="io.github.finmoor.kuai" />
+    </queries>
+    <application android:usesCleartextTraffic="true" />
+</manifest>

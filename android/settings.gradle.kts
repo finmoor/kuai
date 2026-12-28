@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Kuai"
 include(":app")
+include(":e2e")
