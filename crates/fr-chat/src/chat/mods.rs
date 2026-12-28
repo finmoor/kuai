@@ -160,6 +160,8 @@ fn node(tree: &ModTree, at: u32, scale: Scale, cx: &App) -> Option<AnyElement> {
                 .text_size(scale.text)
                 .line_height(scale.line)
                 .when(*cut, |el| el.truncate())
+                // 全是方块、框线的：各行要对齐
+                .when(text.chars().all(shape), |el| el.font_family(fonts::mono()))
                 .child(StyledText::new(text).with_highlights(marks))
                 .into_any_element()
         }
@@ -206,6 +208,11 @@ fn node(tree: &ModTree, at: u32, scale: Scale, cx: &App) -> Option<AnyElement> {
                 .into_any_element()
         }
     })
+}
+
+/// 方块、框线、点阵和空格。
+fn shape(glyph: char) -> bool {
+    glyph.is_whitespace() || matches!(glyph, '\u{2500}'..='\u{25ff}' | '\u{2800}'..='\u{28ff}')
 }
 
 fn look(span: &ModSpan, cx: &App) -> HighlightStyle {

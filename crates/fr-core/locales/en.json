@@ -6345,5 +6345,6 @@
   "恢复|会话": "Resume",
   "恢复会话|对话": "Resume session",
   "搜索标题、目录、分支": "Search titles, directories, branches",
-  "已使用 {n}%": "{n}% used"
+  "已使用 {n}%": "{n}% used",
+  "消息|上下文": "Messages"
 }

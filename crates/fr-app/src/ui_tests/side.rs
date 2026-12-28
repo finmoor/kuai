@@ -190,11 +190,11 @@ async fn 右侧栏的指令_记忆_mcp_服务(cx: &mut TestAppContext) {
         shown(window, ("rule-tab", 0usize)) && !ready(window, "rule-save")
     })
     .await;
-    cx.executor().timer(Duration::from_millis(400)).await;
-    in_window(cx, handle, |window, cx| {
-        window.press("tab", cx);
-    });
-    click_text(cx, handle);
+    until(cx, handle, "读好了", |window, _| {
+        shown(window, "sheet-text")
+    })
+    .await;
+    click(cx, handle, "sheet-text");
     in_window(cx, handle, |window, cx| window.input("新的\n", cx));
     until(cx, handle, "能保存", |window, _| {
         ready(window, "rule-save")
@@ -210,6 +210,36 @@ async fn 右侧栏的指令_记忆_mcp_服务(cx: &mut TestAppContext) {
         saved.contains("新的\r\n") && saved.contains("# 旧的\r\n"),
         "{saved:?}"
     );
+
+    // 还没有的那份：保存时新建
+    click(cx, handle, "details-rules");
+    until(cx, handle, "再打开", |window, _| {
+        shown(window, ("rule-tab", 1usize))
+    })
+    .await;
+    click(cx, handle, ("rule-tab", 1usize));
+    until(cx, handle, "换到「仅自己」", |window, _| {
+        let tab = window.try_find(("rule-tab", 1usize));
+        tab.is_some_and(|tab| tab.selected() == Some(true)) && !shown(window, "sheet-note")
+    })
+    .await;
+    until(cx, handle, "读好了", |window, _| {
+        shown(window, "sheet-text")
+    })
+    .await;
+    click(cx, handle, "sheet-text");
+    in_window(cx, handle, |window, cx| window.input("只给自己\n", cx));
+    until(cx, handle, "能保存", |window, _| {
+        ready(window, "rule-save")
+    })
+    .await;
+    click(cx, handle, "rule-save");
+    let own = repo.join("CLAUDE.local.md");
+    wait(cx, "新建了", |_| read(&own) == "只给自己\n").await;
+    until(cx, handle, "弹窗关了", |window, _| {
+        window.try_find("rule-save").is_none()
+    })
+    .await;
 
     // 记忆：索引在最后；删一条，索引里那一行一起没了
     click(cx, handle, "details-memory");
@@ -229,15 +259,6 @@ async fn 右侧栏的指令_记忆_mcp_服务(cx: &mut TestAppContext) {
     assert!(!read(&memory.join("MEMORY.md")).contains("load.md"));
     ui.kuai(&["session", "close", &id, "-y"]);
     ui.finish(cx);
-}
-
-/// 点编辑框中间：光标进去。
-fn click_text(cx: &mut TestAppContext, handle: AnyWindowHandle) {
-    in_window(cx, handle, |window, cx| {
-        let tab = window.try_find(("rule-tab", 0usize)).unwrap().bounds();
-        let at = tab.origin + gpui_kit::point(px(40.), px(110.));
-        crate::testkit::press(window, at, gpui_kit::MouseButton::Left, cx);
-    });
 }
 
 /// 一个不是在 Kuai 里开的对话。
