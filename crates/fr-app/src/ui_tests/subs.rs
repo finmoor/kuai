@@ -1,5 +1,8 @@
 //! 派出去的子任务：列在输入框上面，点进去看它自己的那个对话，边做边更新。
 
+use fr_term::term_board::TermId;
+use gpui_kit::SharedString;
+
 use super::*;
 use crate::testkit::until;
 
@@ -164,6 +167,15 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
         shown(window, "chat-send") && ws.read(cx).typed(cx) == "还没写完"
     })
     .await;
+    // 派它的那句、刚说给它的都在
+    let text = std::fs::read_to_string(&record).unwrap_or_default();
+    let line = text.lines().find(|line| line.contains("看看 b.txt"));
+    let line: serde_json::Value = serde_json::from_str(line.unwrap()).unwrap();
+    let mine = SharedString::from(format!("chat-said-{}", line["uuid"].as_str().unwrap()));
+    until(cx, handle, "两句都在", |window, _| {
+        shown(window, "chat-said-kuaihelper-0") && shown(window, mine.clone())
+    })
+    .await;
 
     // 主对话的终端换回来了：主对话的话还是给主对话的
     let reply = ui.kuai(&["session", "send", &id, "给主对话说一句", "--wait"]);
@@ -185,11 +197,30 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
         shown(window, "chat-stop")
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("chat-stop", cx));
+    in_window(cx, handle, |window, cx| {
+        window.click("chat-stop", cx);
+    });
     until(cx, handle, "停下了，只能看", |window, _| {
         said("[Request interrupted") && !shown(window, "chat-stop") && !shown(window, "chat-send")
     })
     .await;
+    // 没发的字不跟着输入框消失：留着给人看、复制，回车也不发
+    in_window(cx, handle, |window, cx| {
+        let sub = TermId {
+            machine: LOCAL.to_string(),
+            term: format!("{id}/kuaihelper"),
+        };
+        fr_chat::chat::append(&sub, "来不及发的", window, cx)
+    });
+    until(cx, handle, "字还看得到", |window, cx| {
+        shown(window, "chat-send") && ws.read(cx).typed(cx) == "来不及发的"
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    assert_eq!(
+        in_window(cx, handle, |_, cx| ws.read(cx).typed(cx)),
+        "来不及发的"
+    );
     in_window(cx, handle, |window, cx| window.press("escape", cx));
     until(cx, handle, "不再列", |window, cx| {
         !shown(window, SUB) && ws.read(cx).typed(cx) == "给主对话的"

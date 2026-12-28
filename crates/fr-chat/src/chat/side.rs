@@ -45,9 +45,14 @@ impl ChatView {
         !self.archived || (self.state.info.side.as_ref()).is_some_and(|can| can.stop)
     }
 
-    /// 有输入框：能发话，或者有要回答的事。
-    pub(super) fn writes(&self) -> bool {
-        self.says() || self.current_ask().is_some()
+    /// 有输入框：能发话，有要回答的事，或者里面留着没发的。
+    pub(super) fn writes(&self, cx: &App) -> bool {
+        self.says() || self.current_ask().is_some() || self.stranded(cx)
+    }
+
+    /// 写到一半、发的时候子任务结束了：字留在输入框里，看得到、能复制，发不了。
+    pub(super) fn stranded(&self, cx: &App) -> bool {
+        self.follows() && self.loaded && !self.says() && self.has_draft(cx)
     }
 
     /// 没发出去的留着。
@@ -58,7 +63,7 @@ impl ChatView {
     /// 输入框出来了、收走了：键盘跟着到该到的地方。
     pub(super) fn follow_focus(&self, window: &Window, cx: &mut Context<Self>) {
         let typing = self.input.focus_handle(cx).is_focused(window);
-        let to = match self.writes() {
+        let to = match self.writes(cx) {
             true if self.focus.is_focused(window) => self.input.focus_handle(cx),
             false if typing => self.focus.clone(),
             _ => return,
@@ -118,7 +123,7 @@ impl ChatView {
         if self.side.take().is_none() {
             return false;
         }
-        match self.writes() {
+        match self.writes(cx) {
             true => self.focus_input(window, cx),
             false => self.focus.focus(window, cx),
         }
