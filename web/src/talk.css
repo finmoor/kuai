@@ -238,6 +238,12 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .ubl .ubbar { width: 100%; }
 
 /* ---------- 确认、计划、提问的卡片 ---------- */
+/* 收起来的提问：输入框上面一行 */
+.cktuck { display: flex; align-items: center; gap: 10px; width: 100%; height: 40px; margin-bottom: 8px; padding: 0 15px; border-radius: 14px; background: var(--field); box-shadow: var(--face); font-size: calc(13px * var(--k)); text-align: left; color: var(--fg); }
+.cktuck:hover { background: var(--hov); }
+.cktuck i { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--wdot); }
+.cktuck span { flex: 1; }
+.cktuck svg { flex: none; width: 13px; height: 13px; color: var(--mute); }
 .akc { min-height: 0; display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; padding: 15px 16px 13px; border-radius: 16px; background: var(--wbg); box-shadow: var(--wface); }
 .akh { display: flex; align-items: flex-start; gap: 9px; font-size: calc(14px * var(--k)); line-height: 22px; }
 .akh > i { flex: none; width: 8px; height: 8px; margin-top: 7px; border-radius: 50%; background: var(--wdot); }

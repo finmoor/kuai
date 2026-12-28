@@ -721,6 +721,8 @@ function AskCard(props: {
   onPick: (question: number, option: string | null, multi: boolean) => void;
   onAnswer: (choice: ChoiceView | null, message: string, answers: string[][], used: string) => void;
   onSubmit: () => void;
+  /** 程序没停下来等的：先收起来 */
+  onLater?: () => void;
   onTerminal: () => void;
 }) {
   const { ask, answering } = props;
@@ -873,9 +875,14 @@ function AskCard(props: {
           })}
         </div>
       );
+      left = props.onLater && (
+        <button class="btn sm ghost" title={t("收起，不影响正在进行的工作")} onClick={props.onLater}>
+          {t("稍后")}
+        </button>
+      );
       right = (
         <>
-          {plain("skip", t("跳过"), () => props.onAnswer(null, typed, [], typed))}
+          {plain("skip", t("跳过"), () => (props.onLater ? props.onAnswer(null, "", [], "") : props.onAnswer(null, typed, [], typed)))}
           {main(t("提交|回答"), props.onSubmit)}
         </>
       );
@@ -919,6 +926,9 @@ function typedAnswers(typed: string, n: number): string[] | null {
 
 // ---------- 输入框 ----------
 
+/** 各输入框里收起来的提问（题目的编号）、见过哪几题：切走再回来还收着。 */
+const tucks = new Map<string, { away: Set<string>; seen: Set<string> }>();
+
 /** 各输入框（[`boxOf`]）的「拿焦点」（点对话空白处、在对话里开始打字时用）。 */
 const composerFocus = new Map<string, () => void>();
 
@@ -946,7 +956,7 @@ function Composer(props: {
   noted: number;
 }) {
   const toTerminal = useContext(ToTerminal);
-  const { session, sub, info, ask } = props;
+  const { session, sub, info } = props;
   const box = boxOf(session, sub);
   const commands = sub ? [] : info.commands;
   // 草稿按会话、子任务留着（同电脑版）：切走再回来还在
@@ -966,6 +976,24 @@ function Composer(props: {
     });
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+
+  // 程序没停下来等的提问能先收起来（同电脑版 `tucked`），记着是哪几题；正写着话时来的先收着
+  const [, setTucks] = useState(0);
+  const later = props.ask?.later ?? [];
+  const memo = tucks.get(box) ?? { away: new Set<string>(), seen: new Set<string>() };
+  if (later.some((id) => !memo.away.has(id) && !memo.seen.has(id)) && (text.trim() !== "" || images.length > 0)) later.forEach((id) => memo.away.add(id));
+  memo.seen = new Set(later);
+  tucks.set(box, memo);
+  const tucked = later.length > 0 && later.every((id) => memo.away.has(id));
+  const ask = tucked ? null : props.ask;
+  /** 程序停下来等着回答 */
+  const waits = ask !== null && ask.later.length === 0;
+  const tuck = (away: boolean) => {
+    memo.away = new Set(away ? later : []);
+    setNotice("");
+    setTucks((n) => n + 1);
+    area.current?.focus();
+  };
 
   // 没发成的、撤回的那句放回来
   const putBack = (back: string, files: Draft[]) => {
@@ -1040,16 +1068,20 @@ function Composer(props: {
     };
   }, [box]);
 
+  const [picks, setPicks] = useState<{ ask: string; list: (string | null)[][] }>({ ask: "", list: [] });
   // 确认、计划在等回答时，写的字是拒绝的原因
   const denies =
     ask != null &&
     ((ask.kind.kind === "approve" && !ask.kind.custom && ask.kind.deny != null) ||
       (ask.kind.kind === "plan" && ask.kind.deny != null));
+  /** 输入框里的字是给提问的（同电脑版 `answers_typed`）：程序没停下来等的，要有哪题得自己写才是 */
+  const typing = () =>
+    ask?.kind.kind === "question" && (waits || (picks.ask === ask.id && picks.list.some((list) => list?.includes(null))) || ask.kind.questions.some((one) => one.options.length === 0));
   // 占位字跟着状态换（同电脑版 `sync_placeholder`）
   const live = info.busy || info.status === "waiting" || info.asks.length > 0;
   const hint = (() => {
     if (denies) return t("输入原因并发送，即拒绝");
-    if (ask?.kind.kind === "question") {
+    if (ask?.kind.kind === "question" && typing()) {
       const open = ask.kind.questions.filter((question) => question.options.length === 0).length;
       return open > 1 ? t("每行写一个答案，按问题顺序") : t("补充说明或输入答案");
     }
@@ -1089,7 +1121,6 @@ function Composer(props: {
 
   // 确认、提问：回答中不再点（同电脑版 `answering`）；用掉的字回答失败放回去
   const [answering, setAnswering] = useState(false);
-  const [picks, setPicks] = useState<{ ask: string; list: (string | null)[][] }>({ ask: "", list: [] });
   const picked = picks.ask === ask?.id ? picks.list : [];
   const pick = (question: number, option: string | null, multi: boolean) => {
     const list = picked.slice();
@@ -1121,7 +1152,10 @@ function Composer(props: {
     if (ask?.kind.kind !== "question" || early()) return;
     const questions = ask.kind.questions;
     const typed = text.trim();
-    const wants = questions.map((question, index) => (question.options.length === 0 || (picked[index] ?? []).includes(null) ? index : -1)).filter((index) => index >= 0);
+    // 没停下来等的能只答几题
+    const wants = questions
+      .map((question, index) => ((question.options.length === 0 && (waits || typed !== "")) || (picked[index] ?? []).includes(null) ? index : -1))
+      .filter((index) => index >= 0);
     const texts = typedAnswers(typed, wants.length);
     if (!texts) return setNotice(tf("请每行填写一个答案，共 {n} 行", { n: wants.length }));
     const answers: string[][] = [];
@@ -1129,9 +1163,10 @@ function Composer(props: {
       const mine = texts[wants.indexOf(index)];
       const list = (picked[index] ?? []).filter((one): one is string => one !== null);
       if (mine) list.push(mine);
-      if (list.length === 0) return setNotice(t("请先回答全部问题。"));
+      if (list.length === 0 && waits) return setNotice(t("请先回答全部问题。"));
       answers.push(list);
     }
+    if (answers.every((list) => list.length === 0)) return setNotice(t("请至少回答一个问题。"));
     void answer(null, "", answers, wants.length > 0 ? typed : "");
   };
 
@@ -1143,7 +1178,7 @@ function Composer(props: {
   const send = () => {
     const said = text.trim();
     if (ask && early()) return;
-    if (ask?.kind.kind === "question") return submitAnswers();
+    if (typing()) return submitAnswers();
     if (!said && images.length === 0) return;
     if (denies && ask) {
       const deny = (ask.kind as { deny: ChoiceView }).deny;
@@ -1249,7 +1284,7 @@ function Composer(props: {
 
   const settings = JSON.parse(props.chat.settings()) as ChatSettings;
   const has = text.trim() !== "" || images.length > 0;
-  const stopping = info.busy && !has && !ask && info.stop;
+  const stopping = info.busy && !has && !waits && info.stop;
   /** 写到一半、发的时候子任务结束了：字留着给人看、复制，发不了（同电脑版 `stranded`） */
   const stranded = !info.say && !ask && has;
   const compact = commands.some((command) => command.name === "compact" && !command.skill);
@@ -1282,6 +1317,13 @@ function Composer(props: {
           )}
         </div>
       )}
+      {tucked && (
+        <button class="cktuck" onClick={() => tuck(false)}>
+          <i />
+          <span>{tf("{n} 个提问待回答", { n: later.length })}</span>
+          <Icon name="chevUp" />
+        </button>
+      )}
       {ask && (
         <AskCard
           key={ask.id}
@@ -1292,10 +1334,11 @@ function Composer(props: {
           onPick={pick}
           onAnswer={(choice, message, answers, used) => void answer(choice, message, answers, used)}
           onSubmit={submitAnswers}
+          onLater={waits ? undefined : () => tuck(true)}
           onTerminal={() => toTerminal(session)}
         />
       )}
-      {!ask && <ModBand tree={info.band} />}
+      {!waits && <ModBand tree={info.band} />}
       <div
         class="comp"
         onDragOver={(event) => event.preventDefault()}
@@ -1373,8 +1416,8 @@ function Composer(props: {
           />
           {!sub && (
             <>
-              <ModelChip settings={settings} name={info.model} busy={live} off={ask !== null} onPick={change} />
-              <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={ask !== null} onPick={(id) => change({ mode: id })} />
+              <ModelChip settings={settings} name={info.model} busy={live} off={waits} onPick={change} />
+              <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={waits} onPick={(id) => change({ mode: id })} />
             </>
           )}
           {props.noted > 0 && (
@@ -1399,7 +1442,7 @@ function Composer(props: {
               <i />
             </button>
           ) : (
-            <button class="csend" title={info.busy && !ask ? t("发送（Enter），加入这一轮") : t("发送（Enter）")} disabled={!has || stranded} onClick={send}>
+            <button class="csend" title={info.busy && !waits ? t("发送（Enter），加入这一轮") : t("发送（Enter）")} disabled={!has || stranded} onClick={send}>
               <Icon name="up" />
             </button>
           )}

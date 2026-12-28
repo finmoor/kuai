@@ -609,7 +609,46 @@ fun ChatBody(
         }
     }
     val live = phase is TermPhase.Live
-    val ask = info?.asks?.firstOrNull()
+    val first = info?.asks?.firstOrNull()
+    // 程序没停下来等的提问能先收起来（记着是哪几题），输入框照常发消息；正写着话时来的先收着
+    val later = first?.later.orEmpty()
+    var away by rememberSaveable(host, id) { mutableStateOf(emptyList<String>()) }
+    var met by remember(host, id) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(later) {
+        if (later.any { it !in met && it !in away } && (draft.isNotBlank() || picked.isNotEmpty())) away = later
+        met = later
+    }
+    val tucked = later.isNotEmpty() && away.containsAll(later)
+    val ask = first?.takeUnless { tucked }
+    // 提问选了的：第几题 → 选项（null 是「其他」，用输入框里的字）
+    val picks = remember(ask?.id) { mutableStateMapOf<Int, List<String?>>() }
+    // 输入框里的字是给提问的：程序没停下来等的，要有哪题得自己写才是
+    val replies = (ask?.kind as? AskViewKind.Question)?.let { kind ->
+        later.isEmpty() || picks.values.any { null in it } || kind.questions.any { it.options.isEmpty() }
+    } == true
+    val (needAll, needOne) = stringResource(R.string.answer_all) to stringResource(R.string.answer_one)
+    val submit = submit@{
+        val kind = ask?.kind as? AskViewKind.Question ?: return@submit
+        val words = draft.trim()
+        val answers = kind.questions.indices.map { q ->
+            val chosen = picks[q].orEmpty()
+            when {
+                chosen.isNotEmpty() -> chosen.map { it ?: words }.filter { it.isNotEmpty() }
+                // 没有选项、只能自己写的题：输入框里的字
+                kind.questions[q].options.isEmpty() && words.isNotEmpty() -> listOf(words)
+                else -> emptyList()
+            }
+        }
+        // 没停下来等的能只答几题
+        when {
+            later.isEmpty() && answers.any { it.isEmpty() } -> feed.note(needAll)
+            answers.all { it.isEmpty() } -> feed.note(needOne)
+            else -> {
+                feed.answer(handle, ask.id, answers, if (answers.any { words in it }) words else "")
+                if (answers.any { words in it }) draft = ""
+            }
+        }
+    }
     val calm = remember(host, id) { Calm() }
     calm.see(ask?.id)
     var sheet by remember(host, id) { mutableStateOf<ChatSheet?>(null) }
@@ -713,6 +752,7 @@ fun ChatBody(
     }
     val send = { calm.take(send@{
         val said = draft.trim()
+        if (replies) return@send submit()
         if (takeResume(said)) return@send
         // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
         val typed = if (main && ask == null && desk != null && said.startsWith("/")) {
@@ -804,8 +844,11 @@ fun ChatBody(
                 if (live && ask == null && now != null && !headerHidden()) ModBand(now.band)
                 if (ask != null && now != null) {
                     // 换了一件：确认框、点开的都不留给它
-                    key(ask.id) { AskDock(ask, live, draft, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false)) { draft = "" } }
+                    key(ask.id) {
+                        AskDock(ask, live, picks, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false), submit) { away = later }
+                    }
                 }
+                if (tucked && live) Tucked(later.size) { calm.take { away = emptyList() } }
                 val menu = typing?.menu?.collectAsState()?.value
                 if (menu != null && live) {
                     BackHandler { typing.dismiss() }
@@ -817,6 +860,7 @@ fun ChatBody(
                     info = info,
                     main = main,
                     ask = ask,
+                    replies = replies,
                     enabled = live,
                     field = typing?.value(draft) ?: TextFieldValue(draft),
                     onField = {
@@ -1687,17 +1731,17 @@ private fun StartLine(activity: Activity, handle: ChatHandle, onTerminal: (() ->
 private fun AskDock(
     ask: AskView,
     enabled: Boolean,
-    draft: String,
+    picks: MutableMap<Int, List<String?>>,
     feed: ChatFeed,
     handle: ChatHandle,
     calm: Calm,
     onTerminal: (() -> Unit)?,
     modifier: Modifier,
-    onAnswered: () -> Unit,
+    onSubmit: () -> Unit,
+    // 程序没停下来等的：先收起来
+    onLater: () -> Unit,
 ) {
     val p = kuai
-    // 提问选了的：第几题 → 选项（null 是「其他」，用输入框里的字）
-    val picks = remember(ask.id) { mutableStateMapOf<Int, List<String?>>() }
     val fileOpen = remember(ask.id) { mutableStateMapOf<String, Boolean>() }
     val answer = { choice: ChoiceView -> calm.take { feed.answer(handle, ask.id, choice.id, "") } }
     // 人自己打开的面板：不是程序在等
@@ -1774,29 +1818,37 @@ private fun AskDock(
                     }
                 }
                 AskButtons {
+                    if (ask.later.isNotEmpty()) Btn(stringResource(R.string.later), Modifier.weight(1f), onClick = onLater)
                     Btn(stringResource(R.string.skip), Modifier.weight(1f), enabled = enabled) {
                         calm.take { feed.answer(handle, ask.id, kind.questions.map { emptyList() }, "") }
                     }
                     Btn(stringResource(R.string.submit), Modifier.weight(1f), Kind.MAIN, enabled = enabled) {
-                        calm.take {
-                            val said = draft.trim()
-                            val answers = kind.questions.indices.map { q ->
-                                val picked = picks[q].orEmpty()
-                                when {
-                                    picked.isNotEmpty() -> picked.map { it ?: said }
-                                    // 没有选项、只能自己写的题：输入框里的字
-                                    kind.questions[q].options.isEmpty() && said.isNotEmpty() -> listOf(said)
-                                    else -> emptyList()
-                                }
-                            }
-                            val used = answers.any { list -> said in list }
-                            feed.answer(handle, ask.id, answers, if (used) said else "")
-                            if (used) onAnswered()
-                        }
+                        calm.take(onSubmit)
                     }
                 }
             }
         }
+    }
+}
+
+/** 收起来的 `count` 个提问：输入框上面一行，点开再答。 */
+@Composable
+private fun Tucked(count: Int, onOpen: () -> Unit) {
+    val p = kuai
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 8.dp).glass(RoundedCornerShape(22.dp)).tap(onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Dot(p.wdot)
+        Text(
+            pluralStringResource(R.plurals.tucked_asks, count, count),
+            color = p.fg,
+            fontSize = 14.5.sp,
+            lineHeight = 20.sp,
+            modifier = Modifier.weight(1f),
+        )
+        Ico(R.drawable.ic_chevron_up, p.mute, size = 15.dp)
     }
 }
 
@@ -1950,6 +2002,8 @@ private fun Composer(
     // 不是的话是给子任务的
     main: Boolean,
     ask: AskView?,
+    // 写的字是给提问的
+    replies: Boolean,
     enabled: Boolean,
     field: TextFieldValue,
     onField: (TextFieldValue) -> Unit,
@@ -1976,7 +2030,7 @@ private fun Composer(
     val hint = stringResource(
         when {
             approve?.deny != null -> R.string.chat_hint_deny
-            ask?.kind is AskViewKind.Question -> R.string.chat_hint_answer
+            replies -> R.string.chat_hint_answer
             !main -> R.string.chat_hint_side
             running -> if (info.steer) R.string.chat_hint_steer else R.string.chat_hint_queue
             else -> R.string.chat_hint

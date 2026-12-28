@@ -159,6 +159,7 @@ serve({
 | `leave` | 只给人看的一屏（完整的对话记录、查找）盖着输入框，按哪个键退出来：发话、打断、换选项以前 kuaid 先按它。盖着几层的，一次写最上面那层的；`hint` 写是哪一层，各层要不一样 |
 | `push` | 有话排着队，现在按什么键能马上交出去（`ctrl+x ctrl+s`，几个键的用空格隔开）：写了就有「立即发送」，照它一下一下按 |
 | `mates` | 屏幕上列着主对话和派出去的子任务，选一个就看它的、跟它说话，见「[子任务](#子任务)」 |
+| `later` | 程序问了、没停下来等的几题：屏幕上写着还剩几题，或者开着一题，见「[问了不等的提问](#问了不等的提问)」 |
 | `ttl_ms` | 回答不是从屏幕上来的（问程序的服务）：屏幕没变，过这么多毫秒也再问一次 |
 | `hint` | `terminal` 时的原因，只在 `kuai api talk.inspect` 里看得到 |
 
@@ -272,6 +273,54 @@ serve({
 ```
 
 几题分几页的，一页一个提问；最后问交不交的那一页写 `menu`，都答了的「交」的 `kind` 写 `submit`，kuaid 替人按。
+
+### 问了不等的提问
+
+有的程序问完不停下来，接着干活，题目收在输入框旁边，什么时候答都行。这种不写 `ask`：题目写进 [`records.read`](session.md#recordsread) 的 `info.later`，屏幕上的样子写进 `later`。停在输入框上时写还剩几题、按什么打开：
+
+```json View
+{
+  "noise": [[0, 9]],
+  "screen": "input",
+  "busy": "yes",
+  "can_send": true,
+  "draft": {"state": "empty"},
+  "ask": {"state": "none"},
+  "later": {"left": 2, "next": "shift+left"}
+}
+```
+
+开着一题时打的字是给它的，`screen` 写 `terminal`，`leave` 写退回去的键：
+
+```json View
+{
+  "noise": [[0, 9]],
+  "screen": "terminal",
+  "busy": "unknown",
+  "can_send": false,
+  "draft": {"state": "unknown"},
+  "ask": {"state": "none"},
+  "leave": "shift+right",
+  "later": {
+    "left": 2,
+    "next": "shift+left",
+    "page": {
+      "title": "每天几点备份？",
+      "at": 1,
+      "nav": {"prev": "up", "next": "down", "confirm": "enter"},
+      "skip": "ctrl+]"
+    }
+  }
+}
+```
+
+- `next`：停在输入框上时按它打开，开着一题时按它看下一题；没有下一题的不写。
+- `title` 是题目，折行接回去，要和 `info.later` 里的 `text` 一样（空白不比）：照它找是哪一题。
+- `at`：指着第几项，从 0 数，自己写的那一项排在选项后面。只能自己写的不写。
+- `typed`：指着自己写的那一项时里面的字，写法同 `draft`。
+- `skip`：按它跳过这一题。
+
+kuaid 照它一题题打开、答，答完退回输入框。屏幕上已经没有的几题，把题目和回答当一句话发。
 
 ### 面板
 

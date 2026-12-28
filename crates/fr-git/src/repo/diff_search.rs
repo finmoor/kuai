@@ -363,6 +363,9 @@ impl RepoView {
         else {
             return;
         };
+        if at == Where::History {
+            self.follow_hit(hit.file, &position);
+        }
         state.update(cx, |state, cx| state.scroll_to_line(position, cx));
     }
 

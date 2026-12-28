@@ -1978,6 +1978,7 @@ mod tests {
             id: "q1".into(),
             item: "c1".into(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),
@@ -2077,6 +2078,7 @@ mod tests {
             id,
             kind: AskViewKind::Approve { allow, deny, .. },
             own: false,
+            later: _,
         }) = &rows[0].ask
         else {
             panic!("对话的确认带上选项");

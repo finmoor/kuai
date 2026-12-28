@@ -18,11 +18,13 @@ use crate::testkit::{
 use crate::workspace::Workspace;
 
 mod branches;
+mod commit_panes;
 mod drafts;
 mod export;
 mod file_plugins;
 mod host_info;
 mod html;
+mod later;
 mod links;
 mod new_spaces;
 mod notify;
@@ -1340,6 +1342,18 @@ async fn 休眠的主屏_claude_code_照选的展示_顶栏能切换(cx: &mut Te
     ui.finish(cx);
 }
 
+/// 测试用的 kuaid：拷成别的名字当替身。
+fn own_kuaid(ui: &Ui) -> PathBuf {
+    (std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten())
+        .map(|triple| {
+            triple
+                .path()
+                .join(if cfg!(windows) { "kuaid.exe" } else { "kuaid" })
+        })
+        .find(|path| path.is_file())
+        .expect("测试的 kuaid")
+}
+
 /// 假的 Claude Code：kuaid 的调试版拷成 `claude`，运行 `claude fake-claude`（见 kuaid 的
 /// `native::fake`）。配置目录指到测试目录里。返回启动它的命令行和它的配置目录。
 fn fake_claude(ui: &Ui) -> (String, PathBuf) {
@@ -1351,15 +1365,7 @@ fn fake_claude(ui: &Ui) -> (String, PathBuf) {
     } else {
         "claude"
     });
-    let kuaid = (std::fs::read_dir(ui.dir.join("bin")).unwrap().flatten())
-        .map(|triple| {
-            triple
-                .path()
-                .join(if cfg!(windows) { "kuaid.exe" } else { "kuaid" })
-        })
-        .find(|path| path.is_file())
-        .expect("测试的 kuaid");
-    std::fs::copy(kuaid, &exe).unwrap();
+    std::fs::copy(own_kuaid(ui), &exe).unwrap();
     let settings = dir.join("settings.json");
     let text = serde_json::json!({"env": {"CLAUDE_CONFIG_DIR": config}});
     std::fs::write(&settings, text.to_string()).unwrap();

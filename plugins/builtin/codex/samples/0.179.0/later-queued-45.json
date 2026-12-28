@@ -1,0 +1,156 @@
+{
+  "about": "干活时底下写着有 3 题没答，45 列 24 行",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 2,
+      "row": 19,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 52,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 45
+          }
+        ],
+        "text": "› 再问我-45"
+      },
+      {
+        "at": 51,
+        "text": ""
+      },
+      {
+        "at": 52,
+        "text": "  • 另一块磁盘（推荐）"
+      },
+      {
+        "at": 52,
+        "text": "  • 网络硬盘"
+      },
+      {
+        "at": 52,
+        "text": "  • 云存储"
+      },
+      {
+        "at": 52,
+        "text": ""
+      },
+      {
+        "at": 52,
+        "text": "? 每天几点备份？"
+      },
+      {
+        "at": 52,
+        "text": ""
+      },
+      {
+        "at": 52,
+        "text": "  • 凌晨 3 点"
+      },
+      {
+        "at": 52,
+        "text": "  • 中午"
+      },
+      {
+        "at": 52,
+        "text": ""
+      },
+      {
+        "at": 52,
+        "text": "? 保留几天？"
+      },
+      {
+        "at": 52,
+        "text": ""
+      },
+      {
+        "at": 53,
+        "text": "• 接着干活接着"
+      },
+      {
+        "at": 52,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 52,
+        "text": "  ? 3 questions"
+      },
+      {
+        "at": 52,
+        "faint": 10,
+        "text": "    shift+← to answer"
+      },
+      {
+        "at": 46,
+        "text": ""
+      },
+      {
+        "at": 46,
+        "text": "─────────────────────────────────────────────"
+      },
+      {
+        "at": 50,
+        "faint": 25,
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "at": 46,
+        "text": "─────────────────────────────────────────────"
+      },
+      {
+        "at": 46,
+        "text": "  GPT-6.2-Sol medium ·"
+      },
+      {
+        "at": 46,
+        "text": "  ~\\app · 开始"
+      },
+      {
+        "at": 52,
+        "text": "  ← for agents · esc to interrupt"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 53,
+    "rows": 24,
+    "title": "[ ! ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "yes",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "later": {
+      "left": 3,
+      "next": "shift+left"
+    },
+    "noise": [
+      [
+        0,
+        17
+      ]
+    ],
+    "progress": {
+      "why": "work"
+    },
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol"
+    }
+  }
+}

@@ -1758,6 +1758,18 @@ pub struct RecInfo {
     /// 派出去、还在跑的子会话，先派的在前。看得出来的才写，没有在跑的写空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subs: Option<Vec<RecSub>>,
+    /// 程序问了、没停下来等，还没答的几题，先问的在前。看得出来的才写，没有的写空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<Vec<RecLater>>,
+}
+
+/// 程序问了、没停下来等的一题（[`fr_core::agent::Ask::later`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecLater {
+    #[serde(flatten)]
+    pub question: fr_core::agent::Question,
+    /// 什么时候问的（Unix 毫秒）
+    pub at: u64,
 }
 
 /// 派出去、还在跑的一个子会话。
@@ -1983,6 +1995,9 @@ pub struct View {
     /// 输入框底下列着主对话和派出去的子任务，选一个就看它的、直接跟它说话。清单里写了 `subs = true` 的默认做法照它挪
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mates: Option<Mates>,
+    /// 问了、没停下来等的几题（[`RecInfo::later`]）：屏幕上写着还剩几题。`act.answer` 的默认做法照它一题题打开、答
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<Later>,
     /// 屏幕没变也过这么久（毫秒）再来问一次：判断不是从屏幕上来的（问程序的服务）。0 是屏幕变了才问
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttl_ms: u64,
@@ -1993,6 +2008,37 @@ impl View {
     pub fn away(&self) -> bool {
         (self.mates.iter().flat_map(|mates| &mates.rows)).any(|mate| mate.shown && !mate.main)
     }
+}
+
+/// 问了、没停下来等的几题在屏幕上的样子。开着一题时（`page`）打的字是给它的：`screen` 写 `terminal`，[`View::leave`]
+/// 写退回去的键，一次退一题，退到输入框为止。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Later {
+    /// 还剩几题
+    pub left: usize,
+    /// 停在输入框上时按它打开，开着一题时按它看下一题；没有下一题的不写
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub next: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<LaterPage>,
+}
+
+/// 开着的一题。选项不用都读出来（窗口矮时要滚）：照记录里的，看指着第几项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaterPage {
+    /// 题目，折行接回去
+    pub title: String,
+    /// 指着第几项，从 0 数，自己写的那一项排在选项后面；只能自己写的不写
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<usize>,
+    /// 指着自己写的那一项时，里面的字（写法同 [`View::draft`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<Draft>,
+    /// 挪、交
+    pub nav: Nav,
+    /// 按它跳过这一题
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub skip: String,
 }
 
 /// 主对话和派出去的子任务的列表：按 `nav` 的键挪（头一下进到列表里），按 `confirm` 看指着的那个。

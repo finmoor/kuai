@@ -227,7 +227,7 @@ function Cell(props: { id: string; focused: boolean; zoomed: boolean; onFocus: (
         <span class="sp" />
         <button
           class="ib"
-          title={props.zoomed ? t("还原") : t("放大")}
+          title={props.zoomed ? t("还原|格子") : t("放大")}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={props.onZoom}
         >

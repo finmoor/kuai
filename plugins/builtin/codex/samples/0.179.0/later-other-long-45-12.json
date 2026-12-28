@@ -1,0 +1,106 @@
+{
+  "about": "「Other」写了几行，45 列 12 行",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 29,
+      "row": 6,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 103,
+        "text": ""
+      },
+      {
+        "at": 103,
+        "faint": 8,
+        "text": "  1 of 2"
+      },
+      {
+        "at": 103,
+        "text": "  旧的备份有 4 份，最早的一份是半年前的，占"
+      },
+      {
+        "at": 103,
+        "text": "  了一半的空间。清理的时候只留最近两份，还"
+      },
+      {
+        "at": 103,
+        "text": "  是全都留着，另外找地方存？"
+      },
+      {
+        "at": 103,
+        "text": ""
+      },
+      {
+        "at": 113,
+        "text": "  › 3. 去，搬的时候核对一遍文"
+      },
+      {
+        "at": 103,
+        "text": ""
+      },
+      {
+        "at": 105,
+        "faint": 13,
+        "text": "  enter submit   ctrl+] skip   option 3/3"
+      },
+      {
+        "at": 103,
+        "text": "  shift+→ main prompt"
+      },
+      {
+        "at": 103,
+        "text": "  shift+← next question"
+      },
+      {
+        "at": 103,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 113,
+    "rows": 12,
+    "title": "[ . ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：旧的备份有 4 份，最早的一份是半年前的，占了一半的空间。清理的时候只留最近两份，还是全都留着，另外找地方存？",
+    "later": {
+      "left": 2,
+      "next": "shift+left",
+      "page": {
+        "at": 2,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "旧的备份有 4 份，最早的一份是半年前的，占了一半的空间。清理的时候只留最近两份，还是全都留着，另外找地方存？",
+        "typed": {
+          "state": "partial",
+          "text": "去，搬的时候核对一遍文"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

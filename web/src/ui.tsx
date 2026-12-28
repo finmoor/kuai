@@ -1,6 +1,6 @@
 // 到处用的小件：对话框（确认、输入）、出错时的一条提示、点外面就收起的菜单。
 import { effect, signal } from "@preact/signals";
-import { type ComponentChildren, createContext } from "preact";
+import { type ComponentChildren, createContext, render } from "preact";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
@@ -305,6 +305,16 @@ export function useWidth(): [number, (el: HTMLElement | null) => void] {
   }, []);
   useEffect(() => () => watch.current?.disconnect(), []);
   return [width, ref];
+}
+
+/** 把 `children` 画到别处的 `host` 里（各块自己的工具排在共用的表头里）；`host` 还没有时先不画，不给就画在原地。 */
+export function Into(props: { host?: HTMLElement | null; children: ComponentChildren }) {
+  const { host, children } = props;
+  useLayoutEffect(() => {
+    if (host) render(<>{children}</>, host);
+  });
+  useLayoutEffect(() => (host ? () => render(null, host) : undefined), [host]);
+  return host === undefined ? <>{children}</> : null;
 }
 
 /** 记在这个浏览器里的一个尺寸（像素）；没调过是 `def`。 */

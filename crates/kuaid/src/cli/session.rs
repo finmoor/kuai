@@ -1783,7 +1783,7 @@ impl Follow {
             ChatEvent::Info(info) => self.status(info.status, &info.error),
             ChatEvent::Item(item) if !json => printer.item(item),
             ChatEvent::Append { id, text } if !json => printer.append(id, text),
-            ChatEvent::Ask(_) if !json && !self.asked => {
+            ChatEvent::Ask(ask) if !json && !self.asked && !ask.later => {
                 self.asked = true;
                 printer.finish();
                 errln!("{}", tr("程序正在等待确认。请在 Kuai 中处理。"));
@@ -1906,7 +1906,7 @@ impl Wait {
                 if self.end.is_some() {
                     return Ok(false);
                 }
-                if self.turn.is_some() && !snapshot.asks.is_empty() {
+                if self.turn.is_some() && snapshot.asks.iter().any(|ask| !ask.later) {
                     self.needs_answer = true;
                     return Ok(false);
                 }
@@ -1927,7 +1927,7 @@ impl Wait {
                 Ok(true)
             }
             // 这一轮里程序等人确认：停下，留给人。还没轮到这句话时的确认是前面那一轮的
-            ChatEvent::Ask(_) if self.turn.is_some() => {
+            ChatEvent::Ask(ask) if self.turn.is_some() && !ask.later => {
                 self.needs_answer = true;
                 Ok(false)
             }
@@ -2518,6 +2518,7 @@ mod tests {
             id: "q1".into(),
             item: String::new(),
             what: None,
+            later: false,
             kind,
         }))
     }

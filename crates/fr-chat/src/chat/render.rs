@@ -136,7 +136,7 @@ impl ChatView {
         let text = |row: ListRow| match row {
             ListRow::Step(at, _) => matches!(
                 &self.layout.steps[at],
-                Step::One(item) if matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. })
+                Step::One(item) if !model::titled(&items[*item]) && matches!(items[*item].body, Body::Assistant { .. } | Body::Reasoning { .. } | Body::Notice { .. } | Body::Plan { .. } | Body::Sent { .. })
             ),
             _ => false,
         };
@@ -959,6 +959,16 @@ impl ChatView {
                     .child(head)
                     .children(body)
                     .into_any_element()
+            }
+            Body::Reasoning { .. } if model::titled(&item) => {
+                let line = self.item_line(at);
+                self.draw_line(
+                    SharedString::from(format!("chat-think-{key}")),
+                    line,
+                    None,
+                    cx,
+                )
+                .into_any_element()
             }
             // 和回复一样直接写出来；插件对消息的命令不对着它
             Body::Reasoning { text } => div()

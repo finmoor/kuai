@@ -3,7 +3,7 @@
 //! 树形里一串只有一个子目录、自己没有文件的目录并成一行（`crates/fr-app/src/repo`），
 //! 目录行右边是里面的文件数；同一层里目录在前、文件在后，都不分大小写按名字排。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// 清单里的一行。
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -107,6 +107,37 @@ pub fn rows(files: &[(&str, usize)], tree: bool, folded: &dyn Fn(&str) -> bool) 
     out
 }
 
+/// 一个目录里（含子目录）的改动合起来。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sum {
+    pub added: usize,
+    pub removed: usize,
+    /// 都是同一种改动时是它的字母
+    pub kind: Option<char>,
+}
+
+/// 每个目录的改动合起来，按目录的完整路径（和 [`Row::Dir`] 的 `path` 一样写法）记。`files` 是
+/// （路径，增加几行，删除几行，改动的字母）。
+pub fn sums<'a>(
+    files: impl IntoIterator<Item = (&'a str, usize, usize, char)>,
+) -> HashMap<&'a str, Sum> {
+    let mut out: HashMap<&str, Sum> = HashMap::new();
+    for (path, added, removed, kind) in files {
+        for (at, _) in path.match_indices('/') {
+            let sum = out.entry(&path[..at]).or_insert(Sum {
+                kind: Some(kind),
+                ..Sum::default()
+            });
+            sum.added += added;
+            sum.removed += removed;
+            if sum.kind != Some(kind) {
+                sum.kind = None;
+            }
+        }
+    }
+    out
+}
+
 /// 路径里有没有过滤框里的字（不分大小写；`needle` 要先转成小写）。
 pub fn matches(path: &str, needle: &str) -> bool {
     needle.is_empty() || path.to_lowercase().contains(needle)
@@ -122,7 +153,7 @@ pub fn split_name(path: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Row, matches, rows, split_name};
+    use super::{Row, Sum, matches, rows, split_name, sums};
 
     /// 把清单画成缩进的文字，好比对。
     fn draw(paths: &[&str], tree: bool, folded: &[&str]) -> Vec<String> {
@@ -184,6 +215,24 @@ mod tests {
         // 只有一条路的：从最上面一层就并起来
         assert_eq!(draw(&["a/b/c/x.rs"], true, &[]), ["v a/b/c/ (1)", "  x.rs"]);
         assert!(draw(&[], true, &[]).is_empty());
+    }
+
+    #[test]
+    fn 目录里的改动合起来_都是同一种时有字母() {
+        let got = sums([
+            ("a/b/x.rs", 0, 10, 'D'),
+            ("a/b/y.rs", 0, 5, 'D'),
+            ("a/z.rs", 3, 1, 'M'),
+            ("README.md", 1, 0, 'M'),
+        ]);
+        let sum = |added, removed, kind| Sum {
+            added,
+            removed,
+            kind,
+        };
+        assert_eq!(got.len(), 2);
+        assert_eq!(got["a/b"], sum(0, 15, Some('D')));
+        assert_eq!(got["a"], sum(3, 16, None));
     }
 
     #[test]

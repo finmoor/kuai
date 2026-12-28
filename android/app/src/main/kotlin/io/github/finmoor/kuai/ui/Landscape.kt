@@ -21,6 +21,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 @Composable
 fun isLandscape(): Boolean = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
+/** 竖着拿的窄手机：顶栏的边距、图标收紧一些，地方留给标题（三个图标的会话页上标题只剩两个字）。 */
+@Composable
+fun narrow() = !isLandscape() && LocalConfiguration.current.screenWidthDp < 400
+
 /** 横屏、输入法弹出着：顶栏收起，留给终端、对话。 */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

@@ -38,10 +38,10 @@ impl Step {
         self.items()[0]
     }
 
-    /// 是工具调用：进行中的一轮里连着的几行合成一段。
+    /// 是工具调用，或者只有小标题的思考：进行中的一轮里连着的几行合成一段。
     pub fn is_tool(&self, items: &[Item]) -> bool {
         match self {
-            Step::One(at) => is_tool(&items[*at]),
+            Step::One(at) => is_tool(&items[*at]) || titled(&items[*at]),
             Step::Reads(_) | Step::Edits(_) => true,
         }
     }
@@ -119,6 +119,22 @@ pub fn is_tool(item: &Item) -> bool {
         item.body,
         Body::Command { .. } | Body::Edit { .. } | Body::Tool { .. } | Body::Todo { .. }
     )
+}
+
+/// 只有小标题、没有正文的思考（Codex 给的都是这样，一轮里能有几十条）：写成一行小字，和工具调用合在一起。
+pub fn titled(item: &Item) -> bool {
+    let Body::Reasoning { text } = &item.body else {
+        return false;
+    };
+    let mut lines = (text.lines().map(str::trim)).filter(|line| !line.is_empty());
+    !text.trim().is_empty() && lines.all(|line| title(line).is_some())
+}
+
+/// 思考里的一行小标题：整行加粗的，或者 `#` 开头的。
+fn title(line: &str) -> Option<&str> {
+    let bold = (line.strip_prefix("**")).and_then(|rest| rest.strip_suffix("**"));
+    let title = bold.or_else(|| line.trim_start_matches('#').strip_prefix(' '))?;
+    (!title.contains("**")).then(|| title.trim())
 }
 
 /// 读取、搜索这类：连着的合成一行。
@@ -741,13 +757,8 @@ pub fn tool_name(name: &str) -> String {
     }
 }
 
-/// 子任务里的一段思考写成一行：开头的标题（整行加粗的），没有就是第一行；全是标题的连成一行。
+/// 一段思考写成一行：开头的标题（整行加粗的），没有就是第一行；全是标题的连成一行。
 fn gist(text: &str) -> String {
-    fn title(line: &str) -> Option<&str> {
-        let bold = (line.strip_prefix("**")).and_then(|rest| rest.strip_suffix("**"));
-        let title = bold.or_else(|| line.trim_start_matches('#').strip_prefix(' '))?;
-        (!title.contains("**")).then(|| title.trim())
-    }
     let lines: Vec<&str> = (text.lines().map(str::trim))
         .filter(|line| !line.is_empty())
         .collect();
@@ -1084,7 +1095,7 @@ impl Ctx<'_> {
         }
     }
 
-    /// 一条的那一行（命令、别的工具、待办，子任务里的思考）：进行中的一段露出最新一步时也用它。
+    /// 一条的那一行（命令、别的工具、待办，子任务里的、只有小标题的思考）：进行中的一段露出最新一步时也用它。
     pub fn item_line(&self, at: usize) -> Line {
         if self.waiting_in(&[at]).is_some() {
             return self.waiting_line(at);
@@ -1187,7 +1198,8 @@ impl Ctx<'_> {
     }
 
     /// 进行中的一轮里连着的几次工具调用（`steps` 里的位置是 `run`）合成的一行：在等确认的写它；
-    /// 最后一段（`active`）里正在做的露出那一步；都做完了的写一句摘要。
+    /// 最后一段（`active`）里正在做的、刚想到的露出那一步；都做完了的写一句摘要，只有一步的照写那一步，只有思考的
+    /// 写各个小标题。
     pub fn run_line(&self, steps: &[Step], run: &[usize], active: bool) -> Line {
         let all: Vec<usize> = (run.iter())
             .flat_map(|&at| steps[at].items().to_vec())
@@ -1198,13 +1210,31 @@ impl Ctx<'_> {
         let doing = (run.iter().rev().filter(|_| active))
             .map(|&at| self.step_line(&steps[at]))
             .find(|line| line.busy);
-        doing.unwrap_or_else(|| {
-            let items: Vec<&Item> = all.iter().map(|&at| &self.items[at]).collect();
-            Line {
-                mono: false,
-                ..Line::new(Glyph::Search, "", run_summary(&items))
+        let latest = (all.last()).filter(|&&at| active && titled(&self.items[at]));
+        if let Some(line) = doing.or_else(|| latest.map(|&at| self.item_line(at))) {
+            return line;
+        }
+        let did: Vec<usize> = (run.iter().copied())
+            .filter(|&at| !titled(&self.items[steps[at].first()]))
+            .collect();
+        match did.as_slice() {
+            [] => Line {
+                target: (all.iter().map(|&at| self.item_line(at).target))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                ..self.item_line(all[0])
+            },
+            [only] => self.step_line(&steps[*only]),
+            _ => {
+                let items: Vec<&Item> = (did.iter().flat_map(|&at| steps[at].items()))
+                    .map(|&at| &self.items[at])
+                    .collect();
+                Line {
+                    mono: false,
+                    ..Line::new(Glyph::Search, "", run_summary(&items))
+                }
             }
-        })
+        }
     }
 }
 
@@ -1621,7 +1651,60 @@ mod tests {
     }
 
     #[test]
-    fn 子任务里的思考写成一行_标题连着写() {
+    fn 只有小标题的思考_和连着的工具合成一行() {
+        let think = |id: &str, text: &str| item(id, Body::Reasoning { text: text.into() });
+        let run = |id: &str, command: &str| {
+            item(
+                id,
+                Body::Command {
+                    command: command.into(),
+                    cwd: String::new(),
+                    detail: String::new(),
+                    output: String::new(),
+                    exit: Some(0),
+                    background: false,
+                },
+            )
+        };
+        let said = |items: &[Item], active: bool| -> Vec<(String, String)> {
+            let body: Vec<usize> = (0..items.len()).collect();
+            let steps = group(items, &body);
+            let ctx = Ctx {
+                items,
+                cwd: "",
+                asked: "",
+            };
+            let lines = live(items, &steps);
+            let last = lines.len() - 1;
+            (lines.iter().enumerate())
+                .map(|(at, line)| match line {
+                    Live::One(at) => ctx.step_line(&steps[*at]),
+                    Live::Run(run) => ctx.run_line(&steps, run, active && at == last),
+                })
+                .map(|line| (line.verb, line.target))
+                .collect()
+        };
+        let pair = |verb: &str, target: &str| (verb.to_string(), target.to_string());
+        let (a, b) = (think("a", "**先看配置**"), think("b", "**再改端口**"));
+        // 只有思考的：正在想的写最新的一句，过去了的连着写
+        let items = [a.clone(), b.clone()];
+        assert_eq!(said(&items, true), [pair("思考", "再改端口")]);
+        assert_eq!(said(&items, false), [pair("思考", "先看配置 · 再改端口")]);
+        // 夹着一次工具调用的写它；几次的写摘要，思考不算进去
+        let items = [a.clone(), run("c", "npm test"), b.clone()];
+        assert_eq!(said(&items, true), [pair("思考", "再改端口")]);
+        assert_eq!(said(&items, false), [pair("运行", "npm test")]);
+        let items = [run("c", "npm test"), b.clone(), run("d", "npm run build")];
+        assert_eq!(said(&items, false), [pair("", "运行 2 条命令")]);
+        // 有正文的思考照样自己一段
+        let whole = think("e", "**先看配置**\n\n端口写在两处。");
+        assert!(titled(&a) && !titled(&whole) && !titled(&run("c", "ls")));
+        let items = [run("c", "npm test"), whole, run("d", "ls")];
+        assert_eq!(said(&items, false).len(), 3);
+    }
+
+    #[test]
+    fn 思考写成一行_标题连着写() {
         assert_eq!(gist("**Checking DHCP**"), "Checking DHCP");
         let titles = "**Defining extraction**\n\n**Verifying text**\n";
         assert_eq!(gist(titles), "Defining extraction · Verifying text");
@@ -2030,6 +2113,7 @@ mod tests {
             id: "a1".into(),
             item: "c1".into(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: "commandExecution".into(),
                 detail: "cat README.md".into(),
@@ -2076,6 +2160,7 @@ mod tests {
             id: "login-1".into(),
             item: String::new(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: "Qwen Code 需要登录".into(),
                 detail: String::new(),
@@ -2100,6 +2185,7 @@ mod tests {
             id: "a1".into(),
             item: String::new(),
             what: what.map(Box::new),
+            later: false,
             kind: AskKind::Approve {
                 title: title.into(),
                 detail: "npm publish".into(),

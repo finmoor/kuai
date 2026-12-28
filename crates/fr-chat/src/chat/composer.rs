@@ -44,7 +44,10 @@ type Pick = Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>;
 impl ChatView {
     /// 输入框的占位字跟着状态换：等确认、等回答、干活、休眠、闲着。
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = self.current_ask().map(|ask| &ask.kind);
+        // 没停下来等的，不用自己写的：输入框照常发消息
+        let ask = (self.current_ask())
+            .filter(|ask| !ask.later || self.answers_typed(ask))
+            .map(|ask| &ask.kind);
         let text: SharedString = match ask {
             Some(AskKind::Approve { custom: false, .. } | AskKind::Plan { .. }) => {
                 tr("输入原因并发送，即拒绝").into()
@@ -150,7 +153,9 @@ impl ChatView {
         let ended = self.ended.is_some();
         let has = self.has_draft(cx);
         let ask = self.current_ask().cloned();
-        let busy = self.running() && ask.is_none() && !ended;
+        // 没停下来等的提问：停下、换模型这些照常
+        let waits = ask.as_ref().is_some_and(|ask| !ask.later);
+        let busy = self.running() && !waits && !ended;
         let focused = self.input.focus_handle(cx).is_focused(window);
         let view = cx.entity().downgrade();
         let drafts = {
@@ -264,7 +269,9 @@ impl ChatView {
                 .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
         };
         // 有确认、提问开着时程序换不了模型和模式：只写着
-        let off = ask.is_some();
+        let off = waits;
+        let carded = ask.is_some();
+        let tucked = self.render_tucked(cx);
         let swap = (self.notice.is_some() && self.notice_swap)
             .then(|| self.swap_button("chat-notice-swap", cx));
         let failed = self.notice.is_some();
@@ -323,8 +330,8 @@ impl ChatView {
         v_flex()
             .w_full()
             .items_center()
-            .when(!off, |el| el.flex_none())
-            .when(off, |el| el.min_h_0())
+            .when(!carded, |el| el.flex_none())
+            .when(carded, |el| el.min_h_0())
             .px(px(24.))
             .pt(px(4.))
             .pb(px(14.))
@@ -338,6 +345,7 @@ impl ChatView {
                     .children(subs)
                     .children(usage)
                     .children(notice)
+                    .children(tucked)
                     .children(card)
                     .children(band)
                     .child(
@@ -750,11 +758,11 @@ impl ChatView {
                         let on = picked.contains(&Some(label.clone()));
                         let id = SharedString::from(format!("chat-q-{q}-{o}"));
                         options = options.child(
-                            option_row(id, on, label.clone(), option.detail.clone()).on_click(
-                                cx.listener(move |this, _, window, cx| {
+                            option_row(id, on, label.clone(), option.detail.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     this.pick_option(q, Some(label.clone()), multi, window, cx)
-                                }),
-                            ),
+                                }))
+                                .test_support(),
                         );
                     }
                     if question.other && !question.options.is_empty() {
@@ -767,11 +775,10 @@ impl ChatView {
                                 tr("其他").into(),
                                 tr("用输入框中的文字回答").into(),
                             )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    this.pick_option(q, None, multi, window, cx)
-                                },
-                            )),
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.pick_option(q, None, multi, window, cx)
+                            }))
+                            .test_support(),
                         );
                     }
                     let text = self.plain_text(&key(&format!("q{q}")), &question.text, cx);
@@ -829,7 +836,54 @@ impl ChatView {
             | AskKind::Plan { choices, .. } => return self.approve_buttons(ask, choices, cx),
             _ => self.other_buttons(ask, cx),
         };
-        (Vec::new(), right)
+        let later = ask.later.then(|| {
+            Button::new("chat-q-later")
+                .ghost()
+                .small()
+                .label(tr("稍后"))
+                .tooltip(tr("收起，不影响正在进行的工作"))
+                .on_click(cx.listener(|this, _, window, cx| this.tuck(true, window, cx)))
+                .into_any_element()
+        });
+        (later.into_iter().collect(), right)
+    }
+
+    /// 收起来的提问：输入框上面一行，点开再答。
+    fn render_tucked(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let count = self.tucked_ask()?.later_ids().count();
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let dot = ui::tones(cx).wait_dot;
+        Some(
+            h_flex()
+                .id("chat-tucked")
+                .test_support()
+                .flex_none()
+                .w_full()
+                .h(px(40.))
+                .mb(px(8.))
+                .px(px(15.))
+                .gap(px(10.))
+                .rounded(px(14.))
+                .card_face(cx)
+                .text_size(fonts::chat_px(13.))
+                .cursor_pointer()
+                .hover(|s| s.bg(hover))
+                .child(div().flex_none().size(px(8.)).rounded_full().bg(dot))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(tf!("{n} 个提问待回答", n = count.to_string())),
+                )
+                .child(
+                    Icon::new(IconName::ChevronUp)
+                        .size(px(13.))
+                        .flex_none()
+                        .text_color(muted),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.tuck(false, window, cx)))
+                .into_any_element(),
+        )
     }
 
     fn other_buttons(
@@ -852,7 +906,7 @@ impl ChatView {
                     .small()
                     .label(trc("回答", "提交"))
                     .loading(answering)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_picked(window, cx)))
                     .into_any_element(),
             ],
             AskKind::Approve {

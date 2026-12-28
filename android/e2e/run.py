@@ -2,7 +2,7 @@
 
     python android/e2e/run.py [过滤词…] [选项]
 
-电脑这边全是隔离的：一个临时主目录里的 kuaid（调试版，自带替身 Claude Code，不联网、不花额度）、一个只听
+电脑这边全是隔离的：一个临时主目录里的 kuaid（调试版，自带替身 Claude Code、Codex，不联网、不花额度）、一个只听
 127.0.0.1 的假 sshd。手机这边是 `src/androidTest` 里的测试（UiAutomator，从应用外面按看得见的字和无障碍名字找
 元素），所以调试版、混淆过的发布版都能测。测试要电脑做的事（新建会话、断网、读记录）经一个小的 HTTP 口子叫过来，
 见 [`ACTIONS`]。
@@ -216,6 +216,12 @@ def start_host():
     if said['code']:
         sys.exit(f'kuaid 没起来：{said}')
     preset = kuai('preset', 'add', '--name', '替身', '--program', 'claude', '--command', f'{claude} fake-claude --settings {FAKE / "settings.json"}')
+    if preset['code']:
+        sys.exit(f'加不了预设：{preset}')
+    codex = FAKE / f'codex{EXE}'
+    shutil.copy(ARGS.kuaid, codex)
+    (FAKE / 'codex-home').mkdir()
+    preset = kuai('preset', 'add', '--name', '替身 Codex', '--program', 'codex', '--home', str(FAKE / 'codex-home'), '--command', f'{codex} fake-threads')
     if preset['code']:
         sys.exit(f'加不了预设：{preset}')
     # 手机上新建会话默认用列着的头一个：别的都不列

@@ -14,11 +14,14 @@ use fr_core::term_text::strip_images;
 use fr_core::tf;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
-    ActAnswer, ActInterrupt, ActPush, ActSend, AskChoice, At, Draft, DraftState, Mate, Mates, Nav,
-    OptionSet, Panel, PanelOption, Presence, ScreenKind, Tri, View,
+    ActAnswer, ActInterrupt, ActPush, ActSend, AskChoice, At, Draft, DraftState, LaterPage, Mate,
+    Mates, Nav, OptionSet, Panel, PanelOption, Presence, ScreenKind, Tri, View,
 };
 use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
+
+mod later;
+pub(super) use later::Listed;
 
 use super::super::images::{is_path, split};
 use super::{Core, Talk, now_ms};
@@ -417,6 +420,11 @@ fn changed(was: &View, now: Option<&View>) -> anyhow::Error {
     })
 }
 
+/// 开着的那一题（[`later`]）。
+fn page(view: &View) -> Option<&LaterPage> {
+    view.later.as_ref()?.page.as_ref()
+}
+
 /// 两次判断说的是不是同一个样子，照着 `a` 按的键在 `b` 上按意思一样：哪种界面、哪个提问、指着勾着哪几项、框里的
 /// 字、开着的面板、状态行上写的。在不在干活、干了多久这些一直在变的不比。
 fn alike(a: &View, b: &View) -> bool {
@@ -437,6 +445,7 @@ fn alike(a: &View, b: &View) -> bool {
         && a.draft == b.draft
         && a.panel == b.panel
         && a.leave == b.leave
+        && page(a) == page(b)
         && a.status == b.status
         && a.away() == b.away()
 }
@@ -1519,6 +1528,9 @@ impl Talk {
         message: &str,
         answers: &[Vec<String>],
     ) -> Result<bool> {
+        if let Some(done) = self.answer_later(ask, answers) {
+            return done.map(|()| true);
+        }
         if self.by_plugin("act.answer") {
             // 提问的记号是插件给的，照它回给插件
             let mark = {

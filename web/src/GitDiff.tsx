@@ -171,13 +171,20 @@ export function DiffBody(props: {
   notes?: boolean;
   /** 现在不能按块、按行操作的原因 */
   blocked?: string;
+  /** 已经点过「显示其余」；`onAll`：点了 */
+  all?: boolean;
+  onAll?: () => void;
 }) {
   const { file, area, actions, find } = props;
   // 忽略空白时按钮照样在，灰着写原因
   const whole = file.binary || file.combined || file.submodule || file.hunks.length === 0;
   const editable = !!area && !!actions && (file.editable || (!!props.blocked && !whole));
   const [picked, setPicked] = useState<Set<LineKey>>(new Set());
-  const [all, setAll] = useState(false);
+  const [all, setWhole] = useState(!!props.all);
+  const showAll = () => {
+    setWhole(true);
+    props.onAll?.();
+  };
   const painted = usePaint(file);
   const noteOn = !!props.notes && !props.split;
   const fileNotes = useFileNotes(file, noteOn);
@@ -263,7 +270,7 @@ export function DiffBody(props: {
   const base = props.base ?? 0;
   const hitRow = find && find.pos !== null ? find.hits[find.pos]?.row : undefined;
   useEffect(() => {
-    if (hitRow !== undefined && hitRow - base >= MAX_ROWS && hitRow - base < flat.length) setAll(true);
+    if (hitRow !== undefined && hitRow - base >= MAX_ROWS && hitRow - base < flat.length) showAll();
   }, [hitRow]);
   const box = useRef<HTMLDivElement>(null);
   // 看得见多宽（不算滚动条）：块标题左右滚着看时按它贴住
@@ -275,7 +282,7 @@ export function DiffBody(props: {
     watch.observe(view);
     return () => watch.disconnect();
   }, [file.omitted]);
-  useFindMarks(box, find, `${all}|${props.split}|${painted ? 1 : 0}`);
+  useFindMarks(box, find, `${all}|${painted ? 1 : 0}`, !!props.split);
   // 不支持自定义高亮的浏览器：标出有匹配的行
   const hitRows = useMemo(() => (find && !canHighlight ? new Set(find.hits.map((hit) => hit.row)) : undefined), [find]);
 
@@ -334,7 +341,7 @@ export function DiffBody(props: {
       )}
       {hunks}
       {shown < total && (
-        <button class="dmore" onClick={() => setAll(true)}>
+        <button class="dmore" onClick={showAll}>
           {tf("显示其余 {n} 行", { n: total - shown })}
         </button>
       )}
@@ -557,9 +564,13 @@ function changeStarts(view: HTMLElement): HTMLElement[] {
   const out: HTMLElement[] = [];
   const rows = Array.from(view.querySelectorAll<HTMLElement>(".l, .pair"));
   let inside = false;
+  let hunk: Element | null = null;
   for (const row of rows) {
     // 并排的一行（.pair）里的 .l 不单算
     if (row.classList.contains("l") && row.parentElement?.classList.contains("pair")) continue;
+    // 不跨块、不跨文件连成一处
+    if (row.parentElement !== hunk) inside = false;
+    hunk = row.parentElement;
     const changed = row.classList.contains("pair") ? !!row.querySelector(".l.ad, .l.rm") : row.classList.contains("ad") || row.classList.contains("rm");
     if (changed && !inside) out.push(row);
     inside = changed;
@@ -567,17 +578,23 @@ function changeStarts(view: HTMLElement): HTMLElement[] {
   return out;
 }
 
-/** 上一处、下一处改动（同电脑版提交详情、比较的改动工具条）：滚到上一块、下一块改动的开头。 */
-export function ChangeNav() {
+/** 滚到上一块、下一块改动的开头；画出来的里面没有了是 false。 */
+export function stepChange(view: HTMLElement, forward: boolean): boolean {
+  const starts = changeStarts(view);
+  const top = view.getBoundingClientRect().top;
+  // 现在看到的第一行下面一点：比它靠下的第一块是「下一处」，比它靠上的最后一块是「上一处」
+  const at = (el: HTMLElement) => el.getBoundingClientRect().top - top;
+  const target = forward ? starts.find((el) => at(el) > 4) : [...starts].reverse().find((el) => at(el) < -4);
+  target?.scrollIntoView({ block: "start" });
+  return !!target;
+}
+
+/** 上一处、下一处改动（同电脑版提交详情、比较的改动工具条）。`step`：自己走（只画看得见的几个文件时）。 */
+export function ChangeNav(props: { step?: (forward: boolean) => void }) {
   const go = (forward: boolean, event: MouseEvent) => {
-    const view = (event.currentTarget as HTMLElement).closest(".dcard")?.querySelector<HTMLElement>(".dview");
-    if (!view) return;
-    const starts = changeStarts(view);
-    const top = view.getBoundingClientRect().top;
-    // 现在看到的第一行下面一点：比它靠下的第一块是「下一处」，比它靠上的最后一块是「上一处」
-    const at = (el: HTMLElement) => el.getBoundingClientRect().top - top;
-    const target = forward ? starts.find((el) => at(el) > 4) : [...starts].reverse().find((el) => at(el) < -4);
-    target?.scrollIntoView({ block: "start" });
+    if (props.step) return props.step(forward);
+    const view = (event.currentTarget as HTMLElement).closest(".dcard, .cdet")?.querySelector<HTMLElement>(".dview");
+    if (view) stepChange(view, forward);
   };
   return (
     <>

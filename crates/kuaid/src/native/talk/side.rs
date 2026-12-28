@@ -224,7 +224,11 @@ impl Talk {
         let moved = info != side.info;
         side.info = info.clone();
         let asks = match live {
-            true => core.state.asks.clone(),
+            // 问了没停下来等的是主对话的
+            true => (core.state.asks.iter())
+                .filter(|ask| !ask.later)
+                .cloned()
+                .collect(),
             false => Vec::new(),
         };
         let before = std::mem::replace(&mut side.asks, asks.clone());

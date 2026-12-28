@@ -477,6 +477,10 @@ pub struct ChatView {
     typed_answer: Option<String>,
     /// 提问里选了的（按问题）：选项的字；`Some(None)` 是选了「其他」，用输入框里的字
     picks: HashMap<String, Vec<Vec<Option<String>>>>,
+    /// 程序没停下来等的提问（[`Ask::later`]）里收起来的几题，记题目的编号：输入框照常发话，上面留一行点开
+    tucked: HashSet<String>,
+    /// 这种提问现在有哪几题
+    asked_later: HashSet<String>,
     /// 输入框上面的一句话：发不出去、回答失败
     notice: Option<SharedString>,
     /// 上面那句是操作没做成、换个提供方可能就行：多一个「更换提供方」
@@ -813,6 +817,8 @@ impl ChatView {
             asked: Default::default(),
             typed_answer: None,
             picks: HashMap::new(),
+            tucked: HashSet::new(),
+            asked_later: HashSet::new(),
             notice,
             notice_swap,
             pushing: false,
@@ -1006,6 +1012,16 @@ impl ChatView {
         // 回答过的事不在了：选了的一起忘掉
         let asks: HashSet<&str> = self.state.asks.iter().map(|ask| ask.id.as_str()).collect();
         self.picks.retain(|id, _| asks.contains(id.as_str()));
+        // 正写着话时来的先收着：回车本来是发这句话的
+        let known = |id: &str| self.tucked.contains(id) || self.asked_later.contains(id);
+        let later: Vec<String> = (self.state.asks.iter().flat_map(Ask::later_ids))
+            .map(str::to_string)
+            .collect();
+        if !later.iter().all(|id| known(id)) && self.has_draft(cx) {
+            self.tucked.extend(later.iter().cloned());
+        }
+        self.tucked.retain(|id| later.contains(id));
+        self.asked_later = later.into_iter().collect();
         let now = self.current_ask().map_or("", |ask| ask.id.as_str());
         if self.asked.0 != now {
             self.asked = (now.to_string(), Some(Instant::now()));
@@ -1499,7 +1515,33 @@ impl ChatView {
         if (self.archived && !self.follows()) || self.ended.is_some() {
             return None;
         }
-        self.state.asks.first()
+        (self.state.asks.first()).filter(|ask| !self.is_tucked(ask))
+    }
+
+    /// 收起来了的那件（[`Self::tucked`]）。
+    pub(super) fn tucked_ask(&self) -> Option<&Ask> {
+        if (self.archived && !self.follows()) || self.ended.is_some() {
+            return None;
+        }
+        (self.state.asks.iter()).find(|ask| self.is_tucked(ask))
+    }
+
+    fn is_tucked(&self, ask: &Ask) -> bool {
+        ask.later && ask.later_ids().all(|id| self.tucked.contains(id))
+    }
+
+    /// 收起程序没停下来等的提问，或者再打开。
+    pub(super) fn tuck(&mut self, away: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.tucked = match away {
+            true => self.asked_later.clone(),
+            false => HashSet::new(),
+        };
+        let now = self.current_ask().map_or("", |ask| ask.id.as_str());
+        self.asked = (now.to_string(), None);
+        self.notice = None;
+        self.sync_placeholder(window, cx);
+        self.focus_input(window, cx);
+        cx.notify();
     }
 
     /// 确认刚出现、刚收起：这时的点击、回车本来是给原来在那里的「发送」「停止」「批准」的，不算。
@@ -1716,7 +1758,11 @@ impl ChatView {
                 return;
             }
             match &ask.kind {
-                AskKind::Question { .. } => return self.submit_answers(&ask, window, cx),
+                AskKind::Question { .. } if self.answers_typed(&ask) => {
+                    return self.submit_answers(&ask, window, cx);
+                }
+                // 没停下来等的，写的字又不是回答：照常发消息
+                AskKind::Question { .. } => {}
                 // 让人选一样的（登录、打开链接）：输入框照常发消息
                 AskKind::Approve { custom: true, .. } => {}
                 AskKind::Approve { choices, .. } | AskKind::Plan { choices, .. } => {
@@ -1943,6 +1989,22 @@ impl ChatView {
             .is_some_and(|sending| sending.0.contains(&self.draft))
     }
 
+    /// 输入框里的字是给提问 `ask` 的。程序没停下来等的，要有哪题得自己写才是。
+    pub(super) fn answers_typed(&self, ask: &Ask) -> bool {
+        let AskKind::Question { questions } = &ask.kind else {
+            return false;
+        };
+        let other = (self.picks.get(&ask.id).into_iter().flatten().flatten()).any(Option::is_none);
+        !ask.later || other || questions.iter().any(|one| one.options.is_empty())
+    }
+
+    /// 点了提问卡片里的「提交」。
+    pub(super) fn submit_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ask) = self.current_ask().cloned() {
+            self.submit_answers(&ask, window, cx);
+        }
+    }
+
     /// 提交提问的答案：每个问题选了的；选了「其他」的、没有选项的用输入框里的字。要自己写的不止一题
     /// 时每行一个答案，按问题的先后对应（[`typed_answers`]）。
     fn submit_answers(&mut self, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
@@ -1954,7 +2016,7 @@ impl ChatView {
         // 要用输入框里的字的题：选了「其他」的，没有选项的
         let wants: Vec<usize> = (questions.iter().enumerate())
             .filter(|(index, question)| {
-                question.options.is_empty()
+                question.options.is_empty() && !(ask.later && typed.is_empty())
                     || (picks.get(*index)).is_some_and(|picked| picked.iter().any(Option::is_none))
             })
             .map(|(index, _)| index)
@@ -1975,12 +2037,18 @@ impl ChatView {
             if let Some(text) = mine {
                 answer.push(text.clone());
             }
-            if answer.is_empty() {
+            // 没停下来等的能只答几题
+            if answer.is_empty() && !ask.later {
                 self.notice = Some(tr("请先回答全部问题。").into());
                 cx.notify();
                 return;
             }
             answers.push(answer);
+        }
+        if ask.later && answers.iter().all(Vec::is_empty) {
+            self.notice = Some(tr("请至少回答一个问题。").into());
+            cx.notify();
+            return;
         }
         if !wants.is_empty() {
             self.typed_answer = Some(typed);
@@ -1994,7 +2062,11 @@ impl ChatView {
         let Some(ask) = self.current_ask().cloned() else {
             return;
         };
-        let message = self.input.read(cx).value().trim().to_string();
+        // 没停下来等的，跳过不带话：输入框里的留着
+        let message = match ask.later {
+            true => String::new(),
+            false => self.input.read(cx).value().trim().to_string(),
+        };
         self.answer(&ask.id, "", message, Vec::new(), window, cx);
     }
 

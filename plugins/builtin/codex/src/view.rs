@@ -13,6 +13,7 @@
 //!   选项（`›` 指着一个，有的后面括号里写着快捷键，长的会折到下一行），最后一行是按键的提示。
 //!   选项也有没编号的：`›` 指着一个，挪过去再回车。
 //! - **盖在中间的一块**（开完全访问前的确认）：样子同上，但画在屏幕中间，左右两边露着底下的输入框。
+//! - **问了、接着干活的**：输入框上面写着还有几题没答，打开了一题换下输入框（见 [`later`]）。
 //! - **MCP 工具**：批准调用的列着名字、说明、头三个参数；要填的表单一次一格；要打开的网址单独一块。
 //! - **整屏一页**（`Ctrl+A` 看命令、改动的全文，`/status` 这类）：盖着整屏，`q` 或 Esc 退出来。
 //! - **分成两栏**：`/diff` 的改动停在右边，代理列表停在左边，中间一道竖线；窗口窄的盖住整屏。只看对话那一栏。
@@ -28,6 +29,8 @@ use fr_plugin::proto::{
     Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
+
+use crate::later;
 
 /// 干活时那一行写的（能打断）
 const INTERRUPT: &str = "esc to interrupt";
@@ -169,6 +172,7 @@ fn single(screen: &Screen, end: usize) -> View {
         }
         // 线以上：对话、干活的那一行（计时一直在变）、斜杠命令的提示。判断只依据输入框和它底下的
         above(&mut view, top);
+        view.later = later::queued(rows, top);
         // 在干活：线上面有计时的那一行；正往外写回答时那一行没了，提示行上写着能打断
         let working = (top.saturating_sub(6)..top)
             .rev()
@@ -205,6 +209,25 @@ fn single(screen: &Screen, end: usize) -> View {
             }
             behind(&mut view, hint, leave);
         }
+        return view;
+    }
+    // 问了、没停下来等的，打开了一题：打的字、回车都是给它的。退回去就是输入框
+    if let Some((top, asked, leave)) = later::page(screen, end) {
+        let working =
+            (rows[..top].iter().rev().take(FOOT_ROWS)).find(|row| row.text.contains(INTERRUPT));
+        if let Some(row) = working {
+            view.busy = Tri::Yes;
+            view.progress = Some(Progress {
+                secs: elapsed(&row.text),
+                why: "work".into(),
+                ..Progress::default()
+            });
+        }
+        above(&mut view, top);
+        // 一题一个样：退了一题看得出来
+        let title = asked.page.as_ref().map_or("", |page| page.title.as_str());
+        behind(&mut view, &format!("终端里开着提问：{title}"), &leave);
+        view.later = Some(asked);
         return view;
     }
     let found = (choice_block(rows, end, screen.cols))
@@ -552,7 +575,7 @@ fn draft(inside: &[Line], home: bool) -> Draft {
 }
 
 /// 贴进去的很长、折成了 `[Pasted Content 3401 chars]` 的（分几次收到的有几个）：一共几个字，连框里另外写着的。
-fn folded(text: &str) -> Option<u64> {
+pub fn folded(text: &str) -> Option<u64> {
     const HEAD: &str = "[Pasted Content ";
     let mut parts = text.split(HEAD);
     let mut count = parts.next()?.chars().count() as u64;

@@ -141,6 +141,7 @@ async fn 提交和分支的菜单里有插件的命令_提交说明里的工单�
         let at = find_label(window, "KUI-12 改了两行").unwrap();
         press(window, at, MouseButton::Left, cx);
     });
+    in_window(cx, handle, |window, cx| window.click("details-said", cx));
     until(cx, handle, "提交说明", |window, _| {
         shown(window, "linked-text")
     })

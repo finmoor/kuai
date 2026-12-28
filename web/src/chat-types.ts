@@ -162,6 +162,8 @@ export interface AskView {
   kind: AskKind;
   /** 人自己打开的面板：不是程序在等 */
   own: boolean;
+  /** 程序没停下来等：能先收起来，能只答几题，停下、换模型、发话照常。各题的编号，别的是空的 */
+  later: string[];
 }
 
 export interface CommandView {

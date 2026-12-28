@@ -183,6 +183,8 @@ pub struct Term {
     pub title_marks: &'static [char],
     /// 同上，一段范围（Codex 转圈的盲文点阵）
     pub title_range: Option<(char, char)>,
+    /// 标题前面表示在等人的一段（Codex 的一闪一闪，两种写法）
+    pub title_alerts: &'static [&'static str],
     /// 标题前面表示是哪个程序的（OpenCode 的「OC | 会话名」）
     pub title_tag: Option<&'static str>,
     /// 标题里会话名前面写着的程序名，和后面接着目录名的分隔（没写目录名的是空的）：`Antigravity CLI · 会话名`，
@@ -1237,6 +1239,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             reply: None,
             title_marks: &[],
             title_range: None,
+            title_alerts: &[],
             title_tag: None,
             title_frame: None,
             args: None,
@@ -1280,6 +1283,7 @@ const NO_TERM: Term = Term {
     reply: None,
     title_marks: &[],
     title_range: None,
+    title_alerts: &[],
     title_tag: None,
     title_frame: None,
     args: None,
@@ -1344,6 +1348,7 @@ static SPECS: [Spec; 14] = [
             // 2.1.332：干活时 ◐、◑ 每秒轮换，闲着是 ✳
             title_marks: &['\u{25D0}', '\u{25D1}', '\u{2733}'],
             title_range: None,
+            title_alerts: &[],
             title_tag: None,
             title_frame: None,
             args: Some(Args {
@@ -1454,6 +1459,8 @@ static SPECS: [Spec; 14] = [
             title_marks: &[],
             // 0.172：干活时是转圈的盲文点阵（⠋⠙⠹……），闲着不写
             title_range: Some(('\u{2800}', '\u{28FF}')),
+            // 0.179：等批准、问了没答的
+            title_alerts: &["[ ! ] Action Required | ", "[ . ] Action Required | "],
             title_tag: None,
             title_frame: None,
             args: Some(Args {
@@ -1569,6 +1576,7 @@ static SPECS: [Spec; 14] = [
             title_marks: &[],
             title_range: None,
             // 2.3.2
+            title_alerts: &[],
             title_tag: Some("OC | "),
             title_frame: None,
             args: Some(Args {
@@ -1685,6 +1693,7 @@ static SPECS: [Spec; 14] = [
             reply: None,
             title_marks: &[],
             title_range: None,
+            title_alerts: &[],
             title_tag: None,
             title_frame: Some(("Antigravity CLI · ", "")),
             args: Some(Args {

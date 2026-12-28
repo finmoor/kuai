@@ -49,8 +49,8 @@ pub(super) struct ReadPatch {
     pub(crate) patch: Vec<u8>,
     /// 忽略空白时另取的不忽略的那份：说清少显示了多少行
     pub(crate) plain: Option<Vec<u8>>,
-    /// 补丁太大没给的文件有几个
-    pub(crate) omitted: usize,
+    /// 补丁太大没给的文件
+    pub(crate) omitted: Vec<fr_core::diff::File>,
     /// kuaid 回的这份补丁的散列（按块、按行操作时交回去核对）
     pub(crate) rev: String,
 }
@@ -82,7 +82,9 @@ pub(super) async fn read_patch(
     Ok(ReadPatch {
         patch,
         plain,
-        omitted: result.files.iter().filter(|file| file.omitted).count(),
+        omitted: (result.files.into_iter())
+            .filter(|file| file.omitted)
+            .collect(),
         rev: result.rev,
     })
 }
@@ -237,13 +239,12 @@ impl RepoView {
         f32::from(self.viewport.width) - sizes.sidebar - sizes.details_width - super::SHEET_GAP
     }
 
-    /// 提交详情多宽：列表右边的，上下排时是整个右边。
-    pub(super) fn commit_pane_width(&self, cx: &App) -> f32 {
+    /// 提交详情里改动那一栏多宽：左边是文件清单，放不下两栏时占满。
+    pub(super) fn commit_diff_width(&self, cx: &App) -> f32 {
         let sizes = self.sizes(cx);
-        let main = f32::from(self.viewport.width) - sizes.sidebar;
-        match super::layout::log_stacks(main) {
-            true => main - super::SHEET_GAP * 2.,
-            false => main - sizes.log_list - super::SHEET_GAP,
+        match self.commit_narrow(cx) {
+            true => sizes.commit_pane,
+            false => sizes.commit_pane - sizes.commit_files,
         }
     }
 

@@ -1,6 +1,6 @@
-// 选中的提交（同电脑版 history/view.rs 的 render_commit_pane）：一块圆角的面，从上到下是说明、谁什么时候、能做的、
-// 改动。所有提交、找回提交、整理提交共用。
-import { signal } from "@preact/signals";
+// 选中的提交排成一栏：一块圆角的面，从上到下是说明、谁什么时候、能做的、改动。手机宽、整理提交用；宽屏的所有提交、
+// 找回提交是上下两半（CommitDetail.tsx）。
+import { signal, useSignal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { image_mime } from "./core/fr_web";
@@ -10,7 +10,7 @@ import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFil
 import { trackedFileMenu } from "./gitHistory";
 import { gitUrl } from "./gitState";
 import { stamp } from "./gitTime";
-import { CommitTree, FileList, TreePreview, TreeToggle } from "./GitTree";
+import { CommitTree, FileList, TreePreview, TreeToggle, useCommitTree } from "./GitTree";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { FilterField, Note } from "./lay";
@@ -30,7 +30,7 @@ export interface PaneRow {
   refs?: RefLabel[];
 }
 
-interface Commit {
+export interface Commit {
   id: string;
   parents: string[];
   author: string;
@@ -49,7 +49,7 @@ export interface CommitActs {
 }
 
 /** 图片、先看预览的对比的：单独看，不在叠着的里面看。 */
-const alone = (file: Changed) => !!image_mime(file.path) || opensPreview(file.path, file.old_path, file.added === undefined);
+export const alone = (file: Changed) => !!image_mime(file.path) || opensPreview(file.path, file.old_path, file.added === undefined);
 
 /** 改的文件超过这么多个，文件清单上面才有过滤框 */
 const FILTER_FROM = 8;
@@ -64,6 +64,51 @@ export function splitMessage(message: string): [string, string] {
   const end = lines.findIndex((line) => !line.trim());
   const title = (end < 0 ? lines : lines.slice(0, end)).map((line) => line.trim()).join(" ");
   return [title, end < 0 ? "" : lines.slice(end + 1).join("\n").replace(/^\n+|\n+$/g, "")];
+}
+
+/** 读一个提交的说明、作者；没读到是 null。 */
+export function useCommit(path: string, id: string | undefined): Commit | null {
+  const [read, setRead] = useState<Commit | null>(null);
+  useEffect(() => {
+    const live = connection();
+    if (!live || !id) return;
+    let gone = false;
+    live.call<{ items: Commit[] }>("repo.commit.get", { repo: path, ids: [id] }).then(
+      (got) => !gone && setRead(got.items[0] ?? null),
+      () => undefined,
+    );
+    return () => {
+      gone = true;
+    };
+  }, [path, id]);
+  return read?.id === id ? read : null;
+}
+
+/** 复制哈希的按钮上写什么：刚复制了写「已复制」。 */
+export function useCopied(id: string): [string, () => Promise<void>] {
+  const [copied, setCopied] = useState<string | null>(null);
+  const copy = async () => {
+    if (!(await copyText(id))) return;
+    setCopied(id);
+    window.setTimeout(() => setCopied((now) => (now === id ? null : now)), 1600);
+  };
+  return [copied === id ? t("已复制") : id.slice(0, 8), copy];
+}
+
+/** 「⋯」：能做的全部。 */
+export function MoreActs(props: { acts: CommitActs }) {
+  return (
+    <button
+      class="ib"
+      title={t("更多")}
+      onClick={(event) => {
+        const at = event.currentTarget;
+        void Promise.resolve(props.acts.menu()).then((items) => menu(at, items, { end: true }));
+      }}
+    >
+      <Icon name="more" />
+    </button>
+  );
 }
 
 export function CommitPane(props: {
@@ -82,35 +127,11 @@ export function CommitPane(props: {
   parent?: { subject: (id: string) => string | undefined; open: (id: string) => void };
 }) {
   const { path, row, compact, acts } = props;
-  const [read, setRead] = useState<Commit | null>(null);
-  useEffect(() => {
-    const live = connection();
-    if (!live) return;
-    let gone = false;
-    live.call<{ items: Commit[] }>("repo.commit.get", { repo: path, ids: [row.id] }).then(
-      (got) => !gone && setRead(got.items[0] ?? null),
-      () => undefined,
-    );
-    return () => {
-      gone = true;
-    };
-  }, [path, row.id]);
-  const commit = read?.id === row.id ? read : null;
+  const commit = useCommit(path, row.id);
   const [title, said] = splitMessage(commit?.message ?? row.subject);
   // 地方小时只露两行：空行不占
   const body = compact ? said.split("\n").filter((line) => line.trim()).join("\n") : said;
-  const more = acts && (
-    <button
-      class="ib"
-      title={t("更多")}
-      onClick={(event) => {
-        const at = event.currentTarget;
-        void Promise.resolve(acts.menu()).then((items) => menu(at, items, { end: true }));
-      }}
-    >
-      <Icon name="more" />
-    </button>
-  );
+  const more = acts && <MoreActs acts={acts} />;
   return (
     <section class="ly-sheet cpane">
       {props.lead}
@@ -146,12 +167,7 @@ export function CommitPane(props: {
 /** 谁、什么时候、哪个提交，它的父提交、引用。 */
 function Meta(props: { path: string; row: PaneRow; commit: Commit | null; parent?: { subject: (id: string) => string | undefined; open: (id: string) => void } }) {
   const { row, commit } = props;
-  const [copied, setCopied] = useState<string | null>(null);
-  const copy = async () => {
-    if (!(await copyText(row.id))) return;
-    setCopied(row.id);
-    window.setTimeout(() => setCopied((now) => (now === row.id ? null : now)), 1600);
-  };
+  const [short, copy] = useCopied(row.id);
   // 提交者和作者不同（改写过历史、别人代提交）时写出来
   const committer = commit && (commit.committer !== commit.author || commit.committer_time !== commit.author_time);
   return (
@@ -160,7 +176,7 @@ function Meta(props: { path: string; row: PaneRow; commit: Commit | null; parent
       <span>{stamp(commit?.author_time ?? row.time)}</span>
       {committer && <span title={commit.committer_email}>{tf("提交者 {name} · {time}", { name: commit.committer, time: stamp(commit.committer_time) })}</span>}
       <button class="cp-id" title={t("复制哈希")} onClick={() => void copy()}>
-        {copied === row.id ? t("已复制") : row.id.slice(0, 8)}
+        {short}
       </button>
       {(commit?.parents ?? row.parents).map((id) => {
         const subject = props.parent?.subject(id);
@@ -188,6 +204,9 @@ function Body(props: { path: string; id: string; parent?: string; focus?: string
   const [single, setSingle] = useState<{ path: string; ask?: boolean } | null>(null);
   /** 全部文件里点开的 */
   const [preview, setPreview] = useState<string | null>(null);
+  const tree = useCommitTree(path, id, allFiles.value);
+  /** 看到哪个文件了：单独看了一个再回来还在那里 */
+  const at = useSignal<string | null>(null);
   const files = (changes?.files ?? []).map(changedOf);
   // 文件历史里看的是图片、预览的对比：直接单独看
   useEffect(() => {
@@ -207,7 +226,7 @@ function Body(props: { path: string; id: string; parent?: string; focus?: string
         {preview ? (
           <TreePreview repo={path} commit={id} path={preview} onClose={() => setPreview(null)} />
         ) : (
-          <CommitTree repo={path} commit={id} onPick={setPreview} />
+          <CommitTree repo={path} commit={id} state={tree} onPick={setPreview} />
         )}
       </div>
     );
@@ -247,6 +266,7 @@ function Body(props: { path: string; id: string; parent?: string; focus?: string
     <CommitDiff
       changes={changes}
       reveal={reveal}
+      at={at}
       lead={tabs}
       tool={
         files.length > 1 && (
