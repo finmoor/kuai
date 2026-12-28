@@ -43,6 +43,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -322,7 +323,7 @@ fun App(app: Kuai) {
             val session = start.id
             if (session != null) {
                 app.starts.update { it - at }
-                drafts.removeState("new/$at")
+                drafts.drop("new/$at")
                 pickedOf("new/$at").clear()
                 if (newOn == at) newOn = null
                 if (onNew == at) {
@@ -383,7 +384,7 @@ fun App(app: Kuai) {
                     val at = "changes/${host.id}/$dir"
                     drafts.SaveableStateProvider(at) {
                         ChangesScreen(core, host.id, dir, changesName, onBack = {
-                            drafts.removeState(at)
+                            drafts.drop(at)
                             changesDir = null
                         }) { diffFile = it }
                     }
@@ -500,7 +501,7 @@ fun App(app: Kuai) {
                 // 添加的写到一半离开了留着，存下了才清；编辑的每次照主机上的
                 if (sshEdit.isEmpty()) {
                     val at = "sshadd/${host.id}/$sshPrefill"
-                    drafts.SaveableStateProvider(at) { form { drafts.removeState(at) } }
+                    drafts.SaveableStateProvider(at) { form { drafts.drop(at) } }
                 } else {
                     form {}
                 }
@@ -537,7 +538,7 @@ fun App(app: Kuai) {
                 val page = pluginPage!!
                 drafts.SaveableStateProvider("plugin/${host.id}/$page") {
                     PluginPageScreen(core, host, page, places[host.id], desk) {
-                        drafts.removeState("plugin/${host.id}/$page")
+                        drafts.drop("plugin/${host.id}/$page")
                         pluginPage = null
                         pageFrom?.takeIf { desk.find(it) != null }?.let {
                             openHost = host.id
@@ -1256,6 +1257,12 @@ fun whenText(secs: ULong): String {
         else -> at.format(DateTimeFormatter.ofPattern(if (at.year == today.year) "MM-dd" else "yyyy-MM-dd"))
     }
 }
+
+/**
+ * 不要 [key] 存着的了。正显示着的那一页，第一次只是离开时不再存；切出去（选文件、拍照也算）时系统让存下的那一份
+ * 还在，回来就又出现，第二次才去掉它。
+ */
+private fun SaveableStateHolder.drop(key: Any) = repeat(2) { removeState(key) }
 
 /** 正在连接。 */
 @Composable
