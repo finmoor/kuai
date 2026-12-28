@@ -1,14 +1,7 @@
 // Git 页几块的宽高（同电脑版 fr-git/src/repo/layout.rs）：存用户拖出来的，没拖过的按默认；用的时候再按现在的地方收一收。
 // 双击分隔条回到默认。
 import { signal, type Signal } from "@preact/signals";
-
-/** 右边窄于这么多时，提交列表和详情上下排 */
-export const LOG_STACK_BELOW = 780;
-/** 提交列表、旁边的详情各至少这么宽 */
-export const LOG_LIST_MIN = 320;
-export const LOG_PANE_MIN = 380;
-/** 上下排时提交列表至少留这么高（三行） */
-export const LOG_LIST_LOW = 102;
+import { type Mode, RATIO } from "./commitSplit";
 
 function saved(key: string): Signal<number | null> {
   return signal<number | null>(Number(localStorage.getItem(key)) || null);
@@ -31,19 +24,38 @@ export function detailsWidth(main: number): number {
 }
 export const saveDetailsWidth = (px: number | null): void => save(DETAILS, details, px);
 
-// 提交列表
-const LIST = "kuai.git.logW";
-const list = saved(LIST);
-export function logWidth(main: number): number {
-  return fit(list.value ?? main * 0.56, LOG_LIST_MIN, main - LOG_PANE_MIN);
+// 所有提交、文件历史、找回提交：列表和详情各占多高（比例存着，怎么摆这次运行里记着）
+const RATIO_KEY = "kuai.git.logSplit";
+/** 详情占几成 */
+export const logRatio = signal(Number(localStorage.getItem(RATIO_KEY)) || RATIO);
+export function saveLogRatio(ratio: number): void {
+  logRatio.value = ratio;
+  if (ratio === RATIO) localStorage.removeItem(RATIO_KEY);
+  else localStorage.setItem(RATIO_KEY, ratio.toFixed(4));
 }
-export const saveLogWidth = (px: number | null): void => save(LIST, list, px);
+export const detailMode = signal<Mode>("half");
+/** 详情停在哪个标签 */
+export const detailTab = signal<"commit" | "changes" | "tree">("changes");
 
-// 上下排时的提交详情
-const HEIGHT = "kuai.git.detailH";
-const height = saved(HEIGHT);
-/** 默认窗高四成；最矮 100。`room` 是列表和详情一共多高。 */
-export function logDetailHeight(room: number): number {
-  return fit(height.value ?? fit(window.innerHeight * 0.4, 150, 460), 100, room - LOG_LIST_LOW);
+/** 详情窄于这么多时不分左右 */
+export const DETAIL_NARROW = 560;
+
+// 「改动」「全部文件」左边的清单
+const FILES = "kuai.git.filesW";
+const files = saved(FILES);
+export const FILES_MIN = 180;
+export const filesMax = (main: number): number => main - 320;
+export function filesWidth(main: number): number {
+  return fit(files.value ?? Math.min(340, main * 0.4), FILES_MIN, filesMax(main));
 }
-export const saveLogDetailHeight = (px: number | null): void => save(HEIGHT, height, px);
+export const saveFilesWidth = (px: number | null): void => save(FILES, files, px);
+
+// 「提交」左边的说明
+const MESSAGE = "kuai.git.messageW";
+const message = saved(MESSAGE);
+export const MESSAGE_MIN = 280;
+export const messageMax = (main: number): number => main - 260;
+export function messageWidth(main: number): number {
+  return fit(message.value ?? Math.min(520, main * 0.5), MESSAGE_MIN, messageMax(main));
+}
+export const saveMessageWidth = (px: number | null): void => save(MESSAGE, message, px);

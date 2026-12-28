@@ -46,4 +46,5 @@ if (have !== wanted) {
 
 if (!fs.existsSync(path.join(web, "node_modules")) || process.env.CI) run("npm", ["ci"]);
 run("npm", ["run", "core"]);
+run("npm", ["test"]);
 run("npm", ["run", "build"]);

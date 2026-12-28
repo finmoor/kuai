@@ -1,20 +1,31 @@
 /* 所有提交、文件历史、找回提交、逐行追溯、比较（同电脑版 fr-git/src/repo 的 history/view.rs、recover.rs、blame.rs、
    compare.rs） */
 
-/* ---------- 列表和旁边的提交 ---------- */
+/* ---------- 列表和选中的提交 ---------- */
 .lgp { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 /* 列表上面那一行 */
 .lg-bar { flex: none; display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 4px 20px; font-size: var(--t); }
 .lg-bar .lg-find { flex: 0 1 220px; min-width: 130px; }
 .lg-hits { min-width: 0; display: inline-flex; align-items: center; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .lg-hits > span { min-width: 0; padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lg-body { flex: 1; min-height: 0; display: flex; }
-.lg-body.stack { flex-direction: column; }
 .lg-list { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.lg-pane { flex: 1; min-width: 0; min-height: 0; display: flex; padding: 0 10px 10px 0; }
-.lg-body.stack > .lg-pane { padding-left: 10px; }
+/* 上下两半：列表、横条、详情；详情占满时上面剩一条提交，收起时下面剩一条详情 */
+.lg-area { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.lg-area.max > .lg-list, .lg-area.min > .lg-low { display: none; }
+.lg-low { flex: 1; min-width: 0; min-height: 0; display: flex; padding: 0 10px 10px; }
+.lg-grip { flex: none; height: 11px; display: grid; place-items: center; cursor: row-resize; touch-action: none; }
+.lg-grip::after { content: ""; width: 56px; height: 3px; border-radius: 2px; background: var(--line); }
+.lg-grip:hover::after, .lg-grip.on::after { background: var(--pri); }
+.lg-strip { flex: none; display: flex; align-items: center; gap: 10px; height: 40px; margin: 8px 10px 10px; padding: 0 8px 0 16px; border-radius: 12px; background: var(--code); font-size: var(--t); white-space: nowrap; cursor: pointer; user-select: none; outline: 0; box-shadow: var(--face); }
+.lg-strip.top { margin: 0 10px 8px; }
+.lg-strip:hover { background: linear-gradient(var(--hov), var(--hov)), var(--code); }
+.lg-strip .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.lg-strip .mu { flex: none; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.lg-strip .ib + .ib { margin-left: -10px; }
+.lg-strip .ring { flex: none; width: 9px; height: 9px; border: 2px solid var(--trk); border-radius: 50%; }
+.ly-sheet.lg-lead { flex: none; margin: 8px 10px 0; padding-bottom: 16px; }
 .lg-rows { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; outline: 0; scrollbar-width: none; }
-/* 一行提交：图、小牌和说明、待推送待拉取、作者、时间、哈希 */
+/* 一行提交：图、小牌和说明、待推送待拉取、作者、哈希、时间 */
 .lg-row { position: absolute; left: 8px; right: 8px; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px 0 4px; border-radius: 10px; font-size: var(--t); white-space: nowrap; cursor: pointer; user-select: none; }
 .lg-row:hover { background: var(--hov); }
 .lg-row.on { background: var(--sel); font-weight: 500; }
@@ -49,7 +60,37 @@
 .rchip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rchip svg { width: 11px; height: 11px; }
 
-/* ---------- 选中的提交 ---------- */
+/* ---------- 选中的提交：表头，下面分左右两栏 ---------- */
+.cd-hd { padding-left: 12px; }
+.cd-hd > .ly-bart { align-items: center; margin-left: auto; }
+.cd-tools { display: inline-flex; }
+.cd-sep { width: 1px; height: 16px; margin: 0 5px; background: var(--line); }
+.cd-tools:empty + .cd-sep { display: none; }
+.cd-body { flex: 1; min-height: 0; display: flex; }
+.cd-left { flex: none; min-width: 0; display: flex; flex-direction: column; }
+.cd-right { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.cd-right.gone { display: none; }
+.cd-left ~ .cd-right { border-left: 1px solid var(--line); }
+/* 单看的那个文件的名字 */
+.cd-right > .dcard > .ly-bar { flex-wrap: nowrap; min-height: 36px; padding: 0 14px 0 8px; }
+.cd-right .ly-barn { gap: 6px; }
+/* 说明整栏一起滚 */
+.cd-msg { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 4px 20px 18px; font-size: var(--t); }
+.cd-msg h3 { margin: 0; font-size: calc(16px * var(--k)); line-height: 24px; font-weight: 600; overflow-wrap: anywhere; user-select: text; }
+.cd-msg p { margin: 0; padding-top: 6px; line-height: 21px; color: var(--mute); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.cd-msg .ly-facts { font-size: calc(13px * var(--k)); }
+.cd-msg .cp-id { font-size: calc(12.5px * var(--k)); line-height: inherit; }
+.cd-msg .cp-id:hover { color: var(--act); }
+.cd-ids { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.cd-msg .cp-acts { padding-top: 18px; }
+/* 清单 */
+.cd-body .cp-lh, .cd-body .ctf { flex: none; padding: 0 10px 6px 12px; }
+.cd-body .ctree { padding: 0 6px 8px; scrollbar-width: none; }
+.cd-body .ftnote { padding: 4px 14px; }
+.cp-lh > .sp { min-width: 0; }
+.cf-rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 8px; outline: 0; scrollbar-width: none; }
+.ftrow.dir .cf-n { flex: 1 1 0; min-width: 20px; overflow: hidden; text-overflow: ellipsis; font-size: var(--s); color: var(--dim); }
+.ftrow.dir:has(> .cf-n) .nm { flex: 0 1 auto; }
 .cp-hd { flex: none; display: flex; flex-direction: column; gap: 6px; padding: 16px 22px 0; }
 .cp-hd.below { padding-top: 12px; }
 .cp-t { display: flex; align-items: flex-start; gap: 8px; }
@@ -93,7 +134,8 @@
 .tp-row .tx { flex: 1; min-width: 0; }
 /* 叠着显示的每个文件的标题 */
 .dfile { border-bottom: 1px solid var(--line); }
-.dfile:last-child { border-bottom: 0; }
+.dfile.end { border-bottom: 0; }
+.dview.stacked { overflow-anchor: none; }
 .dfh { position: sticky; left: 0; display: flex; align-items: center; gap: 10px; width: var(--seen, 100%); height: 34px; padding: 0 12px 0 4px; font: calc(13px * var(--k)) var(--ui); }
 .dfile > .dlines { border-top: 1px solid var(--line); }
 .dfh .dst { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
@@ -103,6 +145,7 @@
 .dfold svg { width: 12px; height: 12px; }
 /* 多选着几个提交 */
 .mpane { padding: 16px 22px 0; gap: 10px; }
+.cdet > .mpane { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-top: 2px; }
 .mp-hd { display: flex; flex-direction: column; gap: 4px; }
 .mp-hd b { font-size: calc(16px * var(--k)); line-height: 24px; font-weight: 600; }
 .mp-hd span { font-size: calc(12.5px * var(--k)); color: var(--mute); }
@@ -200,7 +243,8 @@
   .lg-bar.file > .fname { flex-basis: 60%; }
   .rc-bar > .sp { display: none; }
   .lgp.one > .lg-bar, .lgp.one > .dstrip, .lgp.one .lg-list { display: none; }
-  .lg-body.stack > .lg-pane { padding: 0; }
+  .lg-body { flex: 1; min-height: 0; display: flex; }
+  .lg-pane { flex: 1; min-width: 0; min-height: 0; display: flex; }
   .lg-row { height: 44px; font-size: calc(14.5px * var(--k)); }
   .lg-foot, .rc-loose { height: 44px; }
   .cp-hd, .rc-lead, .mpane { padding-inline: 16px; }
