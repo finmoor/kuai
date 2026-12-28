@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use fr_core::agent::Context;
 use fr_core::mods::{self, Node, Pane, PaneView, Usage};
 use serde_json::Value;
 
@@ -211,6 +212,21 @@ fn panes(read: &Value) -> Vec<(Pane, Vec<Node>)> {
         .collect()
 }
 
+/// 会话的上下文用量：记录里没写上限的（Claude Code）照明细里的，还没答过话的整个照明细。
+pub fn context(recorded: Option<Context>, usage: Option<&Usage>) -> Option<Context> {
+    let shown = usage.map(|usage| Context {
+        used: usage.used,
+        max: usage.max,
+    });
+    match (recorded, shown) {
+        (Some(recorded), Some(shown)) if recorded.max == 0 => Some(Context {
+            max: shown.max,
+            ..recorded
+        }),
+        (recorded, shown) => recorded.or(shown),
+    }
+}
+
 /// 明细里的文件路径写短：在会话目录里的写相对的，在主目录里的写 `~/…`。
 pub fn short(usage: &Usage, cwd: &str) -> Usage {
     let home = crate::dirs::home();
@@ -330,6 +346,23 @@ mod tests {
         assert!(Drawn::at(&dir, "t1", "codex", now).paths.is_empty());
         assert!(Drawn::at(&dir, "../t1", "claude", now).paths.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 记录里没写上限的照明细() {
+        let of = |used, max| Context { used, max };
+        let usage = Usage {
+            used: 90,
+            max: 600,
+            ..Default::default()
+        };
+        assert_eq!(context(Some(of(100, 0)), Some(&usage)), Some(of(100, 600)));
+        assert_eq!(
+            context(Some(of(100, 200)), Some(&usage)),
+            Some(of(100, 200))
+        );
+        assert_eq!(context(None, Some(&usage)), Some(of(90, 600)));
+        assert_eq!(context(Some(of(100, 0)), None), Some(of(100, 0)));
     }
 
     #[test]

@@ -136,7 +136,8 @@ impl TermOverview {
         let events = cx.subscribe_in(
             &view,
             window,
-            move |this, _, event: &ChatEvent, window, cx| match event {
+            move |this, view, event: &ChatEvent, window, cx| match event {
+                ChatEvent::Resume { query } => this.open_past(view, query, window, cx),
                 ChatEvent::OpenFile { path, at, dir } => cx.emit(Go::File {
                     entry: entry.clone(),
                     path: path.clone(),

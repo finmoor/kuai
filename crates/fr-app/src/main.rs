@@ -20,6 +20,7 @@ mod plugins_page;
 mod programs_page;
 mod prompt;
 mod session_new;
+mod session_notes;
 mod settings_page;
 mod skill;
 mod sync_page;

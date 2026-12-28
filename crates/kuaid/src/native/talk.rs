@@ -2020,9 +2020,9 @@ impl Talk {
 
     /// 三个来源合成会话现在的样子，变了就推。
     fn sync(&self) {
-        let (band, panes, parts) = {
+        let (band, panes, usage) = {
             let drawn = self.drawn.locked();
-            (drawn.band(), drawn.panes(), drawn.usage().is_some())
+            (drawn.band(), drawn.panes(), drawn.usage().cloned())
         };
         let version = (self.core().version.as_deref()).and_then(Version::parse);
         let (doing, swap) =
@@ -2210,10 +2210,13 @@ impl Talk {
                 .unwrap_or_default(),
             session: core.conversation.clone().unwrap_or_default(),
             version: core.version.clone().unwrap_or_default(),
-            context: core.info.context.map(|context| Context {
-                used: context.used,
-                max: context.max,
-            }),
+            context: crate::mods::context(
+                core.info.context.map(|context| Context {
+                    used: context.used,
+                    max: context.max,
+                }),
+                usage.as_ref(),
+            ),
             turn: core.working_since,
             doing: (view.as_ref())
                 .filter(|_| status == Status::Running)
@@ -2251,7 +2254,7 @@ impl Talk {
             swap,
             band,
             panes,
-            parts,
+            parts: usage.is_some(),
             ..Info::default()
         };
         if info != core.state.info {

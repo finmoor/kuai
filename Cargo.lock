@@ -2576,6 +2576,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "unicode-width",
 ]
 
 [[package]]

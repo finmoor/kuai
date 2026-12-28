@@ -143,7 +143,7 @@ impl PluginPanels {
         });
         v_flex()
             .w_full()
-            .mt(px(14.))
+            .when(index > 0, |part| part.mt(px(12.)))
             .child(head)
             .children(body)
             .into_any_element()
@@ -174,23 +174,24 @@ pub(crate) fn fold_head(
     h_flex()
         .id(id.clone())
         .aria_label(name.clone())
-        .h(px(24.))
+        .h(px(28.))
         .mx(px(-8.))
         .px(px(8.))
-        .gap(px(8.))
-        .rounded(px(7.))
+        .gap(px(5.))
+        .rounded(px(8.))
         .cursor_pointer()
         .hover(|s| s.bg(hover))
-        .text_size(ui::text_px(12.))
-        .text_color(theme.muted_foreground)
-        .child(ui::clipped((id, "name"), name).flex_1())
+        .text_size(ui::text_px(13.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(ui::clipped((id, "name"), name))
         .child(
             Icon::new(match open {
                 true => IconName::ChevronDown,
                 false => IconName::ChevronRight,
             })
             .size(px(12.))
-            .flex_none(),
+            .flex_none()
+            .text_color(theme.muted_foreground),
         )
 }
 

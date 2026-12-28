@@ -318,7 +318,7 @@ impl TermOverview {
     }
 
     /// 这台主机的会话、归档，照三端共用的样子。
-    fn front_board(&self, cx: &App) -> Board {
+    pub(super) fn front_board(&self, cx: &App) -> Board {
         let app = self.app.read(cx);
         let side = fr_ui::runner::on_host(app, &self.host);
         let mut board = Board::new(side.windows);
@@ -438,7 +438,7 @@ impl TermOverview {
     }
 
     /// 打开开着的会话、归档、任务的运行里的对话，显示成对话，在里面接着找 `query`、停在 `item` 那一条。
-    fn open_spot(
+    pub(super) fn open_spot(
         &mut self,
         open: TalkOpen,
         query: &str,
@@ -579,10 +579,20 @@ impl TermOverview {
     /// 「继续对话」：在它的目录里新开一个会话接着它。
     fn continue_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(peek) = &self.outside else { return };
-        let entry = peek.entry.clone();
+        let (entry, talk) = (peek.entry.clone(), peek.talk.clone());
+        self.start_outside(entry, &talk, window, cx);
+    }
+
+    /// 在 `entry` 里新开一个会话接着外部对话 `talk`。
+    pub(super) fn start_outside(
+        &mut self,
+        entry: RepoEntry,
+        talk: &Outside,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let host = presets::machine_id(machine_of(&entry), cx);
-        let Some(start) =
-            resume::outside(&host, &peek.talk, &[], (80, 24)).and_then(|open| open.start)
+        let Some(start) = resume::outside(&host, talk, &[], (80, 24)).and_then(|open| open.start)
         else {
             return;
         };

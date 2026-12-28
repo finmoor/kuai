@@ -180,7 +180,8 @@ fn 上下文的明细() {
             "mcp_tools",
             "system_tools",
             "agents_of_tomorrow",
-            "free_space"
+            "free_space",
+            "mcp_tools_deferred"
         ]
     );
     let more: Vec<_> = (usage.parts[0].more.iter())

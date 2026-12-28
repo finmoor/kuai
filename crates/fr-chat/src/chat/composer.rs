@@ -15,7 +15,7 @@ use fr_core::agent_view::{PickShape, dismisses, pick_label, pick_shape};
 use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_ui::ui::Faces as _;
-use fr_ui::{fonts, presets, ui};
+use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter as InputEnter, Textarea};
@@ -36,7 +36,7 @@ const ASK_WHAT_HIGH: f32 = 220.;
 /// 提问的题目和选项最高这么高（ACP 程序的表单可能有好几栏），再多在框里滚
 const ASK_QUESTIONS_HIGH: f32 = 360.;
 /// 额度用到这么多（百分比）时在输入框上方提示
-const USAGE_WARN: u8 = 75;
+pub(super) const USAGE_WARN: u8 = 75;
 
 /// 弹层里点了一项以后对对话页做的事。
 type Pick = Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>;
@@ -289,6 +289,9 @@ impl ChatView {
         let usage = self.usage_banner(cx);
         let subs = self.render_subs(cx);
         let menu = super::menu::render(self, super::menu::Side::Above, cx);
+        // 程序的 mod 画的；要答的事开着时让位
+        let band = (!off).then(|| fr_front::mods::ModTree::of(&self.state.info.band));
+        let band = band.and_then(|tree| super::mods::band(&tree, cx));
         let foot = h_flex()
             .flex_none()
             .gap(px(1.))
@@ -303,9 +306,10 @@ impl ChatView {
             ))
             .child(self.model_trigger(off, cx))
             .children(self.mode_chip(off, cx))
-            .children(self.context_chip(cx))
             .children(noted)
             .child(div().flex_1())
+            .children(self.context_chip(cx))
+            .child(div().w(px(6.)).flex_none())
             .child(send);
         // 地方矮的时候（小窗口、并排的一格）卡片里能滚的那一块缩小，输入框和按钮留在里面：从这里到那一块，
         // 一层层都允许比内容矮
@@ -328,6 +332,7 @@ impl ChatView {
                     .children(usage)
                     .children(notice)
                     .children(card)
+                    .children(band)
                     .child(
                         v_flex()
                             .relative()
@@ -492,99 +497,6 @@ impl ChatView {
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .children(handoff)
                 .child(details)
-                .into_any_element(),
-        )
-    }
-
-    /// 上下文用了多少：一个小圆环，点开看 token 数、压缩对话。
-    fn context_chip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let context = self.state.info.context.filter(|context| context.max > 0)?;
-        let percent = (context.used as f64 * 100. / context.max as f64)
-            .round()
-            .min(100.) as u8;
-        // 平时是这一家的颜色
-        let logo = self.state.info.agent.spec().logo.unwrap_or_default();
-        let color = match percent >= USAGE_WARN {
-            true => ui::tones(cx).wait_dot,
-            false => presets::color(logo, None, cx),
-        };
-        let compact = self
-            .state
-            .caps
-            .commands
-            .iter()
-            .any(|command| command.name == "compact" && !command.skill);
-        let view = cx.entity().downgrade();
-        let ring = fr_ui::marks::rings(16., 7., &[Some((percent, color))], cx);
-        let said: SharedString = tf!("上下文 {n}%", n = percent).into();
-        Some(
-            Popover::new("chat-ctx")
-                .anchor(Anchor::BottomLeft)
-                .trigger(
-                    Trigger::new("chat-ctx-chip", ring.into_any_element())
-                        .muted()
-                        .square()
-                        .named(said),
-                )
-                .content(move |state, _, cx| {
-                    let muted = cx.theme().muted_foreground;
-                    let popover = cx.entity().downgrade();
-                    let view = view.clone();
-                    let _ = state;
-                    let track = ui::tones(cx).send;
-                    v_flex()
-                        .w(px(220.))
-                        .gap(px(8.))
-                        .p(px(4.))
-                        .text_size(fonts::chat_px(13.))
-                        .child(
-                            h_flex()
-                                .child(div().flex_1().child(tr("上下文")))
-                                .child(format!("{percent}%")),
-                        )
-                        .child(
-                            div().h(px(4.)).rounded_full().bg(track).child(
-                                div()
-                                    .h_full()
-                                    .rounded_full()
-                                    .bg(color)
-                                    .w(relative(f32::from(percent) / 100.)),
-                            ),
-                        )
-                        .child(
-                            div()
-                                .text_size(fonts::chat_px(12.5))
-                                .text_color(muted)
-                                .child(format!(
-                                    "{} / {}",
-                                    model::tokens_label(context.used),
-                                    model::tokens_label(context.max)
-                                )),
-                        )
-                        .when(compact, |el| {
-                            el.child(
-                                Button::new("chat-compact")
-                                    .secondary()
-                                    .small()
-                                    .label(tr("压缩对话"))
-                                    .on_click(move |_, window, cx| {
-                                        popover
-                                            .update(cx, |popover, cx| popover.dismiss(window, cx))
-                                            .ok();
-                                        view.update(cx, |this, cx| {
-                                            this.send_message(
-                                                "/compact".into(),
-                                                Vec::new(),
-                                                None,
-                                                window,
-                                                cx,
-                                            )
-                                        })
-                                        .ok();
-                                    }),
-                            )
-                        })
-                })
                 .into_any_element(),
         )
     }

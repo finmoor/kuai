@@ -1,16 +1,15 @@
-//! 程序的 mod 画的横条、面板（树见 [`fr_front::mods`]）画成 GPUI 的元素。等宽字；宽按格算，高按行算。
+//! 程序的 mod 画的横条、面板（树见 [`fr_front::mods`]）画成 GPUI 的元素。宽按格算，高按行算；
+//! 字用界面字体，只有格子图里的字按格子放。
 
 use fr_front::mods::{ModNode, ModPlace, ModSpan, ModTree, block, color};
 use fr_ui::fonts;
-use fr_ui::ui::{self, Faces as _};
+use fr_ui::ui;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 /// 面板照这么多格宽画（小 mod 照它要的）
 const COLUMNS: f32 = 48.;
-/// 字多大：再大一格放不下
-const TEXT: f32 = 12.;
 
 /// 一格多宽、一行多高、字多大。
 #[derive(Clone, Copy)]
@@ -20,52 +19,28 @@ struct Scale {
     text: Pixels,
 }
 
-/// 一个等宽字多宽。
-fn advance(size: Pixels, window: &Window) -> Pixels {
-    let run = TextRun {
-        len: 1,
-        font: font(fonts::mono()),
-        color: black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    (window
-        .text_system()
-        .shape_line("0".into(), size, &[run], None))
-    .width
-}
-
 /// 一个面板，画满 `width` 宽。
-pub fn panel(tree: &ModTree, width: Pixels, window: &Window, cx: &App) -> AnyElement {
-    let cell = width / COLUMNS;
-    // 宽一点的等宽字缩小，一格放得下
-    let wide = advance(fonts::chat_px(TEXT), window);
-    let text = match wide > cell {
-        true => fonts::chat_px(TEXT) * (cell / wide),
-        false => fonts::chat_px(TEXT),
-    };
+pub fn panel(tree: &ModTree, width: Pixels, cx: &App) -> AnyElement {
     let scale = Scale {
-        cell,
-        line: fonts::chat_px(18.),
-        text,
+        cell: width / COLUMNS,
+        line: px(18.),
+        text: px(12.),
     };
     v_flex()
         .w(width)
-        .font_family(fonts::mono())
         .children(roots(tree, scale, cx))
         .into_any_element()
 }
 
 /// 输入框上方的横条：几个 mod 画了就有几行；放不下的横着滚。
-pub fn band(tree: &ModTree, window: &Window, cx: &App) -> Option<AnyElement> {
+pub(super) fn band(tree: &ModTree, cx: &App) -> Option<AnyElement> {
     if tree.roots.is_empty() {
         return None;
     }
-    let text = fonts::chat_px(12.5);
+    let text = fonts::chat_px(13.);
     let scale = Scale {
-        cell: advance(text, window),
-        line: fonts::chat_px(18.),
+        cell: text * 0.55,
+        line: fonts::chat_px(19.),
         text,
     };
     Some(
@@ -76,15 +51,14 @@ pub fn band(tree: &ModTree, window: &Window, cx: &App) -> Option<AnyElement> {
             .w_full()
             .mb(px(8.))
             .rounded(px(14.))
-            .card_face(cx)
+            .bg(ui::tones(cx).card)
             .child(
                 v_flex()
                     .id("chat-band-scroll")
                     .w_full()
-                    .px(px(14.))
-                    .py(px(8.))
+                    .px(px(16.))
+                    .py(px(10.))
                     .gap(px(2.))
-                    .font_family(fonts::mono())
                     .overflow_x_scroll()
                     .whitespace_nowrap()
                     .children(roots(tree, scale, cx)),
@@ -344,12 +318,19 @@ fn raster(columns: u32, rows: &[Vec<ModSpan>], scale: Scale, cx: &App) -> AnyEle
                                     underline: None,
                                     strikethrough: None,
                                 };
-                                let line = window.text_system().shape_line(
-                                    words.clone().into(),
-                                    scale.text,
-                                    &[run],
-                                    None,
-                                );
+                                let text = SharedString::from(words.clone());
+                                let shape = |size: Pixels, window: &Window| {
+                                    let runs = std::slice::from_ref(&run);
+                                    let system = window.text_system();
+                                    system.shape_line(text.clone(), size, runs, None)
+                                };
+                                // 比格子宽的字体缩小
+                                let line = shape(scale.text, window);
+                                let room = cell * (at - from);
+                                let line = match line.width > room {
+                                    true => shape(scale.text * (room / line.width), window),
+                                    false => line,
+                                };
                                 let origin = point(left + cell * from, top);
                                 line.paint(origin, high, TextAlign::Left, None, window, cx)
                                     .ok();

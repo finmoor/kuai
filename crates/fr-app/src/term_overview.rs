@@ -79,6 +79,7 @@ use gpui_kit::*;
 
 use crate::workspace::{PickDir, Picked, QuickOpen, show_picker};
 
+mod about;
 pub(crate) mod archive;
 mod chat;
 mod cover;
@@ -89,6 +90,7 @@ mod export;
 mod keys;
 mod lifecycle;
 mod menus;
+mod past;
 pub(crate) mod quota;
 mod render;
 mod rows;
@@ -314,6 +316,8 @@ pub struct TermOverview {
     menu_of: Option<Pick>,
     /// 详情面板里的改动行数（[`details`]）
     diffstat: details::DiffStats,
+    /// 详情面板里会话的程序给的：指令、记忆、MCP 服务，mod 的面板
+    about: about::About,
     /// 详情面板里插件的面板
     panels: Entity<crate::plugin_panels::PluginPanels>,
     /// 会话、归档用的运行环境，插件还在不在
@@ -540,6 +544,7 @@ impl TermOverview {
             menu: MenuAt::default(),
             menu_of: None,
             diffstat: details::DiffStats::default(),
+            about: about::About::default(),
             panels,
             lacks,
             renaming: None,
