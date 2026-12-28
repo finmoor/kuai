@@ -925,7 +925,7 @@ fn handoff_choices(host: &str, presets: Vec<Preset>, got: &quota::Quota) -> Vec<
 
 impl Core {
     /// 等新开的会话 `id` 出现在列表里：会话页的标题、图标照列表里的。
-    fn await_listed(&self, host: &str, id: &str) {
+    pub(crate) fn await_listed(&self, host: &str, id: &str) {
         let until = Instant::now() + LISTED;
         while Instant::now() < until {
             let listed = (self.inner)

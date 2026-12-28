@@ -164,17 +164,22 @@ impl TalkSearch {
         let card = page.cards.into_iter().find(|card| card.key == key)?;
         let state = self.search.state.lock().unwrap();
         let talk = state.finder.outside(&key)?;
-        Some(OutsideTalk {
-            can_continue: talk.start.is_some(),
-            title: talk.title.clone(),
-            updated: talk.updated,
-            talk: serde_json::to_string(&talk).ok()?,
-            cwd: talk.cwd,
-            agent: talk.program,
-            program: card.program,
-            dir: card.dir,
-        })
+        outside_talk(talk, card.program, card.dir)
     }
+}
+
+/// 外部对话 `talk` 那一页上画的：程序叫 `program`，目录写成 `dir`。
+pub(crate) fn outside_talk(talk: Outside, program: String, dir: String) -> Option<OutsideTalk> {
+    Some(OutsideTalk {
+        can_continue: talk.start.is_some(),
+        title: talk.title.clone(),
+        updated: talk.updated,
+        talk: serde_json::to_string(&talk).ok()?,
+        cwd: talk.cwd,
+        agent: talk.program,
+        program,
+        dir,
+    })
 }
 
 /// 一个外部对话那一页上画的。
