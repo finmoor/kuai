@@ -366,8 +366,8 @@ fn shell_name(name: &str) -> bool {
     fr_core::task::Shell::of_program("", name).is_some()
 }
 
-/// 程序启动后这么久以内起的 shell 不算它在跑的命令：MCP 服务这类常驻的辅助进程在程序启动时就起
-/// （有的经 `cmd /c npx` 起）；AI 程序跑命令前至少要等模型回一次话。
+/// 程序启动后这么久以内起的 shell 不算它在跑的命令：MCP 服务这类常驻的辅助进程在程序启动时就起；AI 程序跑
+/// 命令前至少要等模型回一次话。起得慢的另外认，见 [`serving`]。
 #[cfg(any(windows, target_os = "linux", test))]
 const HELPER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -392,6 +392,7 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
             },
             |pid| find(pid).map(|p| plain(&p.name)),
             win::created,
+            process_args,
             // FILETIME 是 100 纳秒一格
             HELPER_GRACE.as_secs() * 10_000_000,
         )
@@ -411,6 +412,7 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
             |pid| parse_ppid(&stat(pid)?),
             |pid| parse_comm(&stat(pid)?).map(|name| plain(&name)),
             |pid| parse_start(&stat(pid)?),
+            process_args,
             HELPER_GRACE.as_secs() * tick,
         )
     }
@@ -461,8 +463,8 @@ fn plain(name: &str) -> String {
 
 /// `shell` 下面的进程 `below` 里有没有程序起的命令（见 [`commands_running`]）：是 shell，往上找最近的
 /// 不是 shell 的进程（起它的程序），它比那个程序晚启动 `grace` 以上。一直到终端的 shell 都是 shell 的
-/// 不算：npm 的 `.cmd` 包装、在终端里敲的脚本。`born` 是启动时间，单位和 `grace` 一样；查不到的当作
-/// 在跑。
+/// 不算：npm 的 `.cmd` 包装、在终端里敲的脚本；起 MCP 服务的也不算（见 [`serving`]）。`born` 是启动时间，
+/// 单位和 `grace` 一样；查不到的当作在跑。`args` 是命令行拆成的参数。
 #[cfg(any(windows, target_os = "linux", test))]
 fn commands_in(
     below: &[u32],
@@ -470,6 +472,7 @@ fn commands_in(
     parent: impl Fn(u32) -> Option<u32>,
     name: impl Fn(u32) -> Option<String>,
     born: impl Fn(u32) -> Option<u64>,
+    args: impl Fn(u32) -> Vec<String>,
     grace: u64,
 ) -> bool {
     let is_shell = |pid: u32| name(pid).is_some_and(|name| shell_name(&name));
@@ -483,15 +486,51 @@ fn commands_in(
                 return false;
             };
             if !is_shell(up) {
-                return match (born(pid), born(up)) {
+                let late = match (born(pid), born(up)) {
                     (Some(command), Some(program)) => command >= program.saturating_add(grace),
                     _ => true,
                 };
+                let named = |pid: u32| name(pid).unwrap_or_default();
+                return late && !serving(&named(at), || args(at), &named(up), || args(up));
             }
             at = up;
         }
         false
     })
+}
+
+/// 程序 `starter` 起的 `shell` 是用来起 MCP 服务的，不是在跑命令。电脑忙、npx 要现下载时，它们比程序晚起
+/// 好几秒，只看时间会当成命令，终端就一直休眠不了、定时任务一直不算做完：
+///
+/// - Windows 上 Claude Code、Codex、OpenCode 跑命令用 bash、PowerShell，`cmd` 只用来起 `.cmd` 的服务；
+/// - 别的程序经 `cmd /c npx …` 起的；
+/// - npx 自己为了运行装好的包再起的那个 shell。
+#[cfg(any(windows, target_os = "linux", test))]
+fn serving(
+    shell: &str,
+    shell_args: impl Fn() -> Vec<String>,
+    starter: &str,
+    starter_args: impl Fn() -> Vec<String>,
+) -> bool {
+    let by_cmd = shell == "cmd"
+        && (matches!(starter, "claude" | "codex" | "opencode") || runs_package(&shell_args()));
+    by_cmd || (starter == "node" || starter.starts_with("npm")) && runs_package(&starter_args())
+}
+
+/// 命令行 `args` 是现取一个包来运行的：`npx …`、`cmd /c npx …`、`node …/npx-cli.js …`，Linux 上 npx 把
+/// 自己的标题改成 `npm exec …`。
+#[cfg(any(windows, target_os = "linux", test))]
+fn runs_package(args: &[String]) -> bool {
+    let line = args.join(" ").to_ascii_lowercase();
+    // cmd 的参数里带着引号和它的转义符 ^；`/d` 这类开关跳过
+    let words: Vec<&str> = (line.split([' ', '"', '^']))
+        .filter(|word| !word.is_empty() && !(word.starts_with('/') && !word[1..].contains('/')))
+        .map(|word| word.rsplit(['/', '\\']).next().unwrap_or(word))
+        .map(|word| word.split('.').next().unwrap_or(word))
+        .take(5)
+        .collect();
+    (words.iter()).any(|word| matches!(*word, "npx" | "npx-cli" | "uvx" | "bunx" | "pnpx"))
+        || words.starts_with(&["npm", "exec"])
 }
 
 /// `/proc/<pid>/stat` 里的进程名（括号里的）。
@@ -1619,6 +1658,7 @@ mod tests {
                 |pid| row(pid).map(|row| row.2.to_string()),
                 // u64::MAX 当作查不到
                 |pid| row(pid).map(|row| row.3).filter(|at| *at != u64::MAX),
+                |_| Vec::new(),
                 5,
             )
         };
@@ -1630,6 +1670,71 @@ mod tests {
         assert!(run(&[(3, 1, "codex", 10), (4, 3, "pwsh", u64::MAX)]));
         // 在终端里敲的脚本（一路都是 shell）不算
         assert!(!run(&[(2, 1, "bash", 50), (3, 2, "sh", 60)]));
+    }
+
+    #[test]
+    fn 起得慢的_mcp_服务不算命令() {
+        type Row = (u32, u32, &'static str, u64, &'static str);
+        let run = |rows: &[Row]| {
+            let below: Vec<u32> = rows.iter().map(|row| row.0).collect();
+            let row = |pid: u32| rows.iter().find(|row| row.0 == pid);
+            commands_in(
+                &below,
+                1,
+                |pid| row(pid).map(|row| row.1),
+                |pid| row(pid).map(|row| row.2.to_string()),
+                |pid| row(pid).map(|row| row.3),
+                |pid| row(pid).map_or_else(Vec::new, |row| split_command_line(row.4)),
+                5,
+            )
+        };
+        let npx = r#"cmd.exe /d /e:on /v:off /s /c "npx ^"-y^" ^"@some/files@latest^"""#;
+        let cli = r#""C:\Program Files\nodejs\node.exe" "C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js" "-y" "@some/files@latest""#;
+        // 程序起来 8 秒后才起服务，npx 下载完又过了 16 秒
+        let slow: [Row; 5] = [
+            (2, 1, "claude", 0, "claude"),
+            (3, 2, "cmd", 8, npx),
+            (4, 3, "node", 8, cli),
+            (5, 4, "cmd", 24, "cmd.exe /d /s /c files"),
+            (6, 5, "node", 24, "node index.js"),
+        ];
+        assert!(!run(&slow), "只有 MCP 服务");
+        // 装好的服务是 .cmd，不经 npx
+        assert!(!run(&[
+            (2, 1, "codex", 0, "codex"),
+            (3, 2, "cmd", 9, "cmd.exe /e:ON /v:OFF /d /c files-mcp.cmd"),
+        ]));
+        // 不知道用哪种 shell 跑命令的程序：npx 的不算，别的照旧算
+        assert!(!run(&[(2, 1, "agy", 0, "agy"), (3, 2, "cmd", 9, npx)]));
+        let ping = "cmd /c ping -t 127.0.0.1";
+        assert!(run(&[(2, 1, "agy", 0, "agy"), (3, 2, "cmd", 9, ping)]));
+        // Linux：npx 直接起，再起一个 sh
+        assert!(!run(&[
+            (2, 1, "claude", 0, "claude"),
+            (
+                3,
+                2,
+                "npm exec @some/f",
+                8,
+                r#""npm exec @some/files@latest""#
+            ),
+            (4, 3, "sh", 30, "sh -c files"),
+        ]));
+        // 服务还在，AI 也真在跑命令；命令里的 cmd、npx 归外面那个 shell
+        let mut busy = slow.to_vec();
+        busy.push((7, 2, "bash", 60, r#"bash -c "npx vite""#));
+        busy.push((8, 7, "node", 60, cli));
+        busy.push((9, 8, "cmd", 61, "cmd.exe /d /s /c vite"));
+        assert!(run(&busy));
+        assert!(run(&[
+            (2, 1, "claude", 0, "claude"),
+            (3, 2, "bash", 60, "bash -c run.bat"),
+            (4, 3, "cmd", 60, "cmd /c run.bat"),
+        ]));
+        // 服务自己后来又起的命令（替 AI 跑命令的那种服务）照旧算
+        let mut through = slow.to_vec();
+        through.push((7, 6, "pwsh", 300, "pwsh -Command ping"));
+        assert!(run(&through));
     }
 
     #[test]
