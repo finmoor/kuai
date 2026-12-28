@@ -857,6 +857,77 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 一家程序有过的对话，一次一页（「恢复会话」）。
+    pub fn session_past(
+        &self,
+        ask: &fr_core::talk_search::PastAsk,
+    ) -> BoxFuture<'static, Result<fr_core::talk_search::Found>> {
+        let call = self.call(fr_core::talk_search::PAST, json!(ask), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 会话 `id` 的上下文用在了哪些地方（[`fr_core::agent::Info::parts`] 说有的才问得到）。
+    pub fn chat_context(&self, id: &str) -> BoxFuture<'static, Result<fr_core::mods::Usage>> {
+        let call = self.call(fr_core::mods::CONTEXT, json!({ "id": id }), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 程序的 mod 开着的面板 `key` 现在的画面。
+    pub fn chat_pane(
+        &self,
+        id: &str,
+        key: &str,
+    ) -> BoxFuture<'static, Result<fr_core::mods::PaneView>> {
+        let call = self.call(
+            fr_core::mods::PANE,
+            json!({ "id": id, "key": key }),
+            Vec::new(),
+        );
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 关掉它。
+    pub fn chat_pane_close(&self, id: &str, key: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(
+            fr_core::mods::PANE_CLOSE,
+            json!({ "id": id, "key": key }),
+            Vec::new(),
+        );
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 会话的程序读哪几份指令、记忆在哪、连着哪些 MCP 服务。
+    pub fn chat_about(&self, id: &str) -> BoxFuture<'static, Result<fr_core::about::About>> {
+        let call = self.call(fr_core::about::ABOUT, json!({ "id": id }), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 程序记下的各条。
+    pub fn chat_memory(&self, id: &str) -> BoxFuture<'static, Result<fr_core::about::Memories>> {
+        let call = self.call(fr_core::about::MEMORY, json!({ "id": id }), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 删一条记忆。
+    pub fn chat_memory_delete(&self, id: &str, file: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(
+            fr_core::about::MEMORY_DELETE,
+            json!({ "id": id, "file": file }),
+            Vec::new(),
+        );
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
+    /// 重新连接 MCP 服务 `name`。
+    pub fn chat_reconnect(&self, id: &str, name: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(
+            fr_core::about::RECONNECT,
+            json!({ "id": id, "name": name }),
+            Vec::new(),
+        );
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 一个对话里更早的有几处（「在此对话中搜索」）。
     pub fn chat_find(
         &self,

@@ -47,6 +47,9 @@ pub struct Found {
     /// 这台主机上搜得了的几家，不管这次要了哪几家
     #[serde(default)]
     pub programs: Vec<String>,
+    /// [`PAST`]：在哪个会话里问的，它的目录现在在哪个 Git 分支上；不在分支上是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
 }
 
 /// 一个有命中的对话。
@@ -65,6 +68,9 @@ pub struct Talk {
     /// 最近一次写是什么时候（1970 年以来的毫秒数）
     #[serde(default)]
     pub updated: u64,
+    /// 最近一次说话时在哪个 Git 分支上；不知道是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
     /// 正开着它的终端会话（休眠的也算）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
@@ -83,6 +89,26 @@ pub struct Talk {
 
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+/// 一家程序有过的对话，新的在前（「恢复会话」列的）：参数是 [`PastAsk`]，回 [`Found`]，`hits` 都空着。
+pub const PAST: &str = "session.past";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PastAsk {
+    /// 在哪个会话里问的：配置目录照它的。空的照程序默认的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// 程序表里的编号
+    pub program: String,
+    /// 只要这个目录的；空的是全部目录
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub limit: usize,
+    /// 上一页回的 [`Found::cursor`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// `chat.read` 的参数：只读地看一个不在 Kuai 里开着、也没归档的对话。回 [`History`]，翻法同

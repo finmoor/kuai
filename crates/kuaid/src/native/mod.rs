@@ -1306,6 +1306,37 @@ impl Native {
         self.talk(term)?.interrupt()
     }
 
+    /// `chat.context`（编号是终端的）：上下文用在了哪些地方。
+    pub fn usage(&self, term: &str) -> Result<fr_core::mods::Usage> {
+        self.talk(term)?.usage()
+    }
+
+    /// `chat.about`、`chat.memory`、`chat.memory.delete` 要的（编号是终端的）；在运行环境里跑的没有。
+    pub fn seat(&self, term: &str) -> Result<Option<(crate::about::Seat, crate::about::Told)>> {
+        Ok(self.talk(term)?.seat())
+    }
+
+    /// `chat.mcp.reconnect`（编号是终端的）：重新连接一个 MCP 服务。Claude Code 的命令；它不进对话（见
+    /// Claude 插件的 `records`）。
+    pub fn reconnect(&self, ask: &fr_core::about::ServerAsk) -> Result<()> {
+        let talk = self.talk(&ask.id)?;
+        let name = ask.name.trim();
+        if talk.program.id != "claude" || name.is_empty() || name.contains(['\n', '\r']) {
+            anyhow::bail!(tr("请到终端重新连接"));
+        }
+        talk.send(&format!("/mcp reconnect {name}"))
+    }
+
+    /// `chat.pane`（编号是终端的）：程序的 mod 开着的一个面板现在的画面。
+    pub fn pane(&self, ask: &fr_core::mods::PaneAsk) -> Result<fr_core::mods::PaneView> {
+        self.talk(&ask.id)?.pane(&ask.key)
+    }
+
+    /// `chat.pane.close`（编号是终端的）：关掉它。
+    pub fn close_pane(&self, ask: &fr_core::mods::PaneAsk) -> Result<()> {
+        self.talk(&ask.id)?.close_pane(&ask.key)
+    }
+
     /// `chat.push`（编号是终端的）：排着队的话马上交给程序。
     pub fn push(&self, term: &str) -> Result<()> {
         self.talk(term)?.push()
@@ -1570,12 +1601,52 @@ impl Native {
 
     /// `conversations.list`：这个目录下有过的对话（Kuai 之外开的也有），新的在前。
     pub fn conversations(&self, ask: &ConversationsAsk) -> Result<Sessions> {
-        let plugin = self.session_plugin(&ask.program)?;
-        let ask = SessionsAsk {
+        self.stored(SessionsAsk {
             ctx: ctx_of(&ask.program, &ask.cwd),
             limit: page(ask.limit, 50),
             after: ask.after.clone(),
-        };
+        })
+    }
+
+    /// `session.past`：同上，目录空着的是全部目录；配置目录照会话 `ask.id` 的。没说过话的不列。
+    pub fn past(&self, ask: &fr_core::talk_search::PastAsk) -> Result<fr_core::talk_search::Found> {
+        use fr_core::talk_search::{Found, Talk};
+        let own = (self.0.talk(&ask.id)).filter(|talk| talk.program.id == ask.program);
+        let branch = (own.as_ref())
+            .and_then(|talk| talk.seat())
+            .map_or(String::new(), |(seat, _)| seat.branch());
+        let ctx = (own.and_then(|talk| talk.config())).unwrap_or_else(|| ctx_of(&ask.program, ""));
+        let listed = self.stored(SessionsAsk {
+            ctx: Ctx {
+                cwd: ask.cwd.clone(),
+                ..ctx
+            },
+            limit: page(ask.limit, 50),
+            after: ask.cursor.clone(),
+        })?;
+        let talks = (listed.sessions.into_iter())
+            .filter(|one| !one.title.trim().is_empty())
+            .map(|one| Talk {
+                program: one.reference.program.clone(),
+                conversation: one.reference.conversation.clone(),
+                cwd: one.reference.origin.cwd.clone(),
+                title: one.title,
+                updated: one.updated,
+                branch: one.branch,
+                reference: serde_json::json!(one.reference),
+                ..Talk::default()
+            })
+            .collect();
+        Ok(Found {
+            talks,
+            cursor: listed.next,
+            branch,
+            ..Found::default()
+        })
+    }
+
+    fn stored(&self, ask: SessionsAsk) -> Result<Sessions> {
+        let plugin = self.session_plugin(&ask.ctx.program)?;
         match plugin.call("sessions.list", &ask) {
             Ok(sessions) => Ok(sessions),
             // 没做的：列不出，当没有

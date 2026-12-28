@@ -222,7 +222,7 @@ pub fn opened(board: &Board, program: &str, conversation: &str) -> TalkOpen {
 }
 
 /// `talk` 现在在哪：搜到以后又开了、关了、归档了的照现在的。
-fn spot(board: &Board, talk: &Talk) -> TalkOpen {
+pub(crate) fn spot(board: &Board, talk: &Talk) -> TalkOpen {
     let now = opened(board, &talk.program, &talk.conversation);
     if now != TalkOpen::Outside {
         return now;
@@ -239,7 +239,7 @@ fn spot(board: &Board, talk: &Talk) -> TalkOpen {
     }
 }
 
-fn key_of(talk: &Talk) -> String {
+pub(crate) fn key_of(talk: &Talk) -> String {
     format!("{}/{}", talk.program, talk.conversation)
 }
 
@@ -247,7 +247,7 @@ fn named(program: &str) -> String {
     Program::by_id(program).map_or(program.to_string(), |program| program.name.to_string())
 }
 
-fn title_of(title: &str) -> String {
+pub(crate) fn title_of(title: &str) -> String {
     match title.trim() {
         "" => tr("未命名的对话").to_string(),
         title => title.to_string(),
@@ -530,7 +530,13 @@ impl TalkFinder {
     /// 卡片 `key` 那个外部对话。
     pub fn outside(&self, key: &str) -> Option<Outside> {
         let talk = self.talks.iter().find(|talk| key_of(talk) == key)?;
-        Some(Outside {
+        Some(Outside::of(talk))
+    }
+}
+
+impl Outside {
+    pub fn of(talk: &Talk) -> Outside {
+        Outside {
             reference: talk.reference.clone(),
             program: talk.program.clone(),
             conversation: talk.conversation.clone(),
@@ -538,7 +544,7 @@ impl TalkFinder {
             title: title_of(&talk.title),
             updated: talk.updated / 1000,
             start: talk.start.clone(),
-        })
+        }
     }
 }
 

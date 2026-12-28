@@ -23,6 +23,7 @@ use unicode_normalization::UnicodeNormalization as _;
 use super::super::images::{is_path, split};
 use super::{Core, Talk, now_ms};
 use crate::native::running::Running;
+use crate::sync::LockExt as _;
 use crate::term::{Session, Stretch, Writing};
 
 /// 等一个成立的判断最多这么久
@@ -37,6 +38,9 @@ const SLOW: Duration = match cfg!(test) {
 const POLL: Duration = Duration::from_millis(40);
 /// 打断要连着按几个键的，两下之间隔这么久：挨着的两个 Esc 会当成一个组合键
 const PRESS_GAP: Duration = Duration::from_millis(300);
+/// 关面板的键按下去，等小 mod 写下来（它隔 0.7 秒写一次）最多这么久；没关成的光标再往下走一站
+const PANE_WAIT: Duration = Duration::from_millis(1800);
+const PANE_ROUNDS: usize = 2;
 /// 打断的键按完一遍，等程序停下来这么久；还在工作的再按一遍，一共 [`STOP_ROUNDS`] 遍
 const STOP_WAIT: Duration = match cfg!(test) {
     true => Duration::from_millis(400),
@@ -1155,6 +1159,45 @@ impl Talk {
             true => Ok(()),
             false => Err(unsure(tr("程序未停止，请到终端查看"))),
         }
+    }
+
+    /// 关掉 mod 开的一个面板：Claude Code 的 `ctrl+x x`，光标要先进面板（`ctrl+x tab`，横条也占一站）。关的是正显示
+    /// 着的那个，开着几个时分不清是哪一个。
+    pub fn close_pane(&self, key: &str) -> Result<()> {
+        let open = |drawn: &crate::mods::Drawn| -> Vec<String> {
+            drawn.panes().into_iter().map(|pane| pane.key).collect()
+        };
+        let now = open(&self.drawn.locked());
+        if !now.iter().any(|one| one == key) {
+            return Ok(());
+        }
+        if now.len() > 1 {
+            bail!(tr("打开了多个面板，请到终端关闭"));
+        }
+        let (session, plugin) = self.hands()?;
+        let _acting = self.acting(&session);
+        let view = (self.now(&session, &plugin))
+            .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
+        let view = self.at_input(&session, &plugin, view)?;
+        self.still(&session, &plugin, &view)?;
+        let press = |key: &str| session.keys(&["ctrl+x".to_string(), key.to_string()]);
+        for _ in 0..PANE_ROUNDS {
+            press("tab")?;
+            std::thread::sleep(PRESS_GAP);
+            press("x")?;
+            let since = Instant::now();
+            while since.elapsed() < PANE_WAIT {
+                std::thread::sleep(PRESS_GAP);
+                let mut drawn = self.drawn.locked();
+                drawn.look();
+                if !open(&drawn).iter().any(|one| one == key) {
+                    drop(drawn);
+                    self.nudge();
+                    return Ok(());
+                }
+            }
+        }
+        Err(unsure(tr("面板未关闭，请到终端查看")))
     }
 
     /// 有的程序（pi）停下来时把排着的话 `waiting` 放回原来空着的输入框：框里是它们就替人按回车。返回框里是不是。

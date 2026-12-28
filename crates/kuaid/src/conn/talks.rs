@@ -1,5 +1,6 @@
 //! 搜对话（`session.search`）：交给 [`crate::native`] 去搜，给各个对话补上点了它做什么——正开着的切过去，
-//! 归档了的继续那条归档，别的照预设开。「在此对话中搜索」（`chat.find`）也在这里。
+//! 归档了的继续那条归档，别的照预设开。「恢复会话」列的（`session.past`）、「在此对话中搜索」
+//! （`chat.find`）也在这里。
 
 use std::path::{Path, PathBuf};
 
@@ -7,7 +8,7 @@ use fr_core::agent::HistoryAsk;
 use fr_core::preset::Preset;
 use fr_core::program::Program;
 use fr_core::protocol::{Archived, SessionStart};
-use fr_core::talk_search::{Ask, FindAsk, Finds, Found, ReadAsk, Talk, Word};
+use fr_core::talk_search::{Ask, FindAsk, Finds, Found, PastAsk, ReadAsk, Talk, Word};
 
 use super::*;
 
@@ -27,6 +28,14 @@ pub(super) fn search(shared: &Shared, ask: &Ask) -> Result<Found> {
     (shared.native).search(ask, commands, |talks| {
         fill(shared, &presets, &archived, talks)
     })
+}
+
+/// `session.past`：一家程序有过的对话。
+pub(super) fn past(shared: &Shared, ask: &PastAsk) -> Result<Found> {
+    let presets = fr_core::preset::resolved("", &shared.workspaces.get());
+    let mut found = shared.native.past(ask)?;
+    fill(shared, &presets, &shared.archive.list(), &mut found.talks);
+    Ok(found)
 }
 
 /// 「在此对话中搜索」一次往前看几条。

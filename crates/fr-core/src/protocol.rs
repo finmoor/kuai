@@ -107,6 +107,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_FORGES,
     CAP_SEARCH,
     CAP_LOOK,
+    CAP_SIDE,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -137,6 +138,10 @@ pub const CAP_FORGES: &str = "forges";
 
 /// 搜对话。见 [`CAPABILITIES`]。
 pub const CAP_SEARCH: &str = "search";
+
+/// 对话页的右侧栏和恢复会话：指令、记忆、MCP 服务（[`crate::about`]），一家程序有过的对话
+/// （[`crate::talk_search::PAST`]）。mod 的画面、上下文的明细跟着 [`crate::agent::Info`]，不看它。见 [`CAPABILITIES`]。
+pub const CAP_SIDE: &str = "side";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PROXY: &str = "proxy";

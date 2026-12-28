@@ -421,6 +421,7 @@ impl Refused {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionsAsk {
+    /// 只要 `ctx.cwd` 这个目录的；它是空的要全部目录的
     pub ctx: Ctx,
     #[serde(default)]
     pub limit: usize,
@@ -445,6 +446,9 @@ pub struct SessionEntry {
     pub title: String,
     #[serde(default)]
     pub updated: u64,
+    /// 最近一次说话时在哪个 Git 分支上；程序没记的是空的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
 }
 
 /// `sessions.search`：在存着的全部对话里找字，不限目录。

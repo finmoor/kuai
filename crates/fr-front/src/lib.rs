@@ -7,6 +7,8 @@ pub mod forge;
 pub mod form;
 pub mod links;
 pub mod message;
+pub mod mods;
+pub mod past;
 pub mod remote;
 pub mod resume;
 pub mod runner;

@@ -52,6 +52,13 @@ pub fn valid_session(id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// 一个目录的会话记录、记忆在配置目录的 `projects` 下叫什么。
+pub fn project_dir(cwd: &str) -> String {
+    (cwd.chars())
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;

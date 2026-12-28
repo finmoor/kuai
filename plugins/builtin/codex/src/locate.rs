@@ -47,6 +47,8 @@ pub struct Head {
     /// 说第一句话的时刻：第二行写的。还没有第二行是 0
     pub said: u64,
     pub version: String,
+    /// 建的时候在哪个 Git 分支上
+    pub branch: String,
 }
 
 /// 命令行说的是哪个对话。
@@ -524,6 +526,9 @@ fn read_head(path: &Path) -> Option<Option<Head>> {
         created,
         said: said.unwrap_or(0),
         version: (payload["cli_version"].as_str())
+            .unwrap_or_default()
+            .to_string(),
+        branch: (payload["git"]["branch"].as_str())
             .unwrap_or_default()
             .to_string(),
     }))

@@ -236,6 +236,15 @@ pub struct Info {
     /// 「画面和操作」组还有别的插件能做：认不出界面时给「更换提供方」
     #[serde(default, skip_serializing_if = "is_false")]
     pub swap: bool,
+    /// 程序的 mod 在输入框上方画的横条，几个 mod 画了就有几条（见 [`crate::mods`]）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub band: Vec<crate::mods::Node>,
+    /// 它们开着的面板；画面用 [`crate::mods::PANE`] 读
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panes: Vec<crate::mods::Pane>,
+    /// 有上下文的明细，用 [`crate::mods::CONTEXT`] 读
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub parts: bool,
 }
 
 /// 在对话里操作没做成、怪「画面和操作」组的提供方（认不出界面、按了没反应），又有别的插件能做时，错误的

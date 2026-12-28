@@ -43,7 +43,7 @@ bins = ["pi"]
 | `resume` | 定时任务的运行记录里「继续对话」 | 继续不了。休眠后恢复、归档的「继续」不靠它，照 `[program]` 的 `resume` |
 | `handoff.path` | 把对话转交给别家程序 | 不能从它转交 |
 | `caps` | 新建对话时能选的模型、思考深度、权限模式，输入框的 `/` 菜单 | 没得选 |
-| `sessions.list` | 列出一个目录下的旧对话。各端还没有这一页，用 `kuai api conversations.list` 看 | 列不出 |
+| `sessions.list` | 「恢复会话」里列旧对话 | 列不出 |
 | `sessions.search` | 在存着的全部对话里找字 | 搜索时没有这家 |
 | `oneshot` | 问一句、答一句，写提交说明用 | 写提交说明时不能选它 |
 
@@ -408,7 +408,7 @@ bins = ["pi"]
 
 ### `sessions.list`
 
-一个目录（`ctx.cwd`）下有过的对话，最近的在前，Kuai 之外开的也算。还有的回 `next`，下一页带在 `after` 里。
+一个目录（`ctx.cwd`，空的是全部目录）下有过的对话，最近的在前，Kuai 之外开的也算。还有的回 `next`，下一页带在 `after` 里。
 
 ```json
 {"jsonrpc": "2.0", "id": 15, "method": "sessions.list", "params": {
@@ -426,14 +426,15 @@ bins = ["pi"]
         "records": {"file": "/home/me/.pi/agent/sessions/app/afb561dc.jsonl"}
       },
       "title": "跑一下测试",
-      "updated": 1797870200000
+      "updated": 1797870200000,
+      "branch": "main"
     }
   ],
   "next": "100"
 }}
 ```
 
-标题从文件的开头、末尾找，不要整份读：记录能有几百 MB。
+标题从文件的开头、末尾找，不要整份读：记录能有几百 MB。标题空着的（没说过话）不列。`branch` 是最近一次说话时在哪个 Git 分支上，不知道就不写。
 
 ### `sessions.search`
 

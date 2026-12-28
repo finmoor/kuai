@@ -20,6 +20,7 @@ use web_time::Instant;
 
 use crate::board::now_ms;
 use crate::links::{LinkAsk, Linker, Links};
+use crate::mods::{ModTree, PaneTab};
 
 /// 命令、工具的输出最多给最后这么多行（同电脑版 `MAX_LINES`）
 const OUTPUT_LINES: usize = 80;
@@ -469,6 +470,12 @@ pub struct ChatInfo {
     pub commands: Vec<CommandView>,
     /// 各项用量（输入框上方 75% 起的提示）
     pub limits: Vec<LimitView>,
+    /// 程序的 mod 画的横条，输入框上方；没有的 `roots` 是空的
+    pub band: ModTree,
+    /// 它们开着的面板，右侧栏里一个一个标签
+    pub panes: Vec<PaneTab>,
+    /// 点上下文百分比有明细看（`chat.context`）
+    pub parts: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -479,6 +486,21 @@ pub struct CommandView {
     pub hint: String,
     /// 是技能（`$` 列），不是命令（`/` 列）
     pub skill: bool,
+}
+
+/// 「/」菜单列的：程序说的，加上 Kuai 自己接着的「恢复会话」（[`crate::past::command`]）。
+pub fn commands(chat: &agent::State) -> Vec<agent::Command> {
+    let mut all = chat.caps.commands.clone();
+    if let Some((name, detail)) = crate::past::menu(chat.info.agent)
+        && !all.iter().any(|one| !one.skill && one.name == name)
+    {
+        all.push(agent::Command {
+            name: name.to_string(),
+            detail: detail.to_string(),
+            ..agent::Command::default()
+        });
+    }
+    all
 }
 
 pub fn command_view(command: &agent::Command) -> CommandView {
@@ -1482,7 +1504,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         loading_older: state.older,
         context_used: info.context.as_ref().map_or(0, |context| context.used),
         context_max: info.context.as_ref().map_or(0, |context| context.max),
-        commands: chat.caps.commands.iter().map(command_view).collect(),
+        commands: commands(chat).iter().map(command_view).collect(),
         limits: (info.limits.iter())
             .map(|limit| LimitView {
                 name: limit.name.clone(),
@@ -1494,6 +1516,9 @@ fn info_of(state: &ChatState) -> ChatInfo {
                 resets: limit.resets,
             })
             .collect(),
+        band: ModTree::of(&info.band),
+        panes: PaneTab::all(&info.panes),
+        parts: info.parts,
     }
 }
 

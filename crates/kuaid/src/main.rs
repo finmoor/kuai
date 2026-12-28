@@ -22,6 +22,7 @@
 //! 还保存这台电脑的仓库列表、工作区和主机名单（见 `workspaces`），替前端连名单里的主机（见 `dial`），
 //! 替别的电脑连这台的名单里的主机（见 `relay`）；经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。
 
+mod about;
 mod archive;
 mod autostart;
 mod awake;
@@ -56,6 +57,7 @@ mod logfile;
 mod logon;
 mod mentions;
 mod models;
+mod mods;
 mod names;
 mod native;
 mod old_chats;

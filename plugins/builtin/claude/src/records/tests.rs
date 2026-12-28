@@ -518,10 +518,32 @@ fn 打断_报错_压缩_本地命令_排队的话() {
     let cleared = log.tail(&second);
     assert_eq!(kinds(&cleared), ["user:/clear", "turn:0:Done"]);
     assert!(!cleared.open_turn);
+
+    // 重新连接 MCP 服务的不是对话：它和它的结果都不写
+    log.user(
+        "m1",
+        Some("k2"),
+        "<command-name>/mcp</command-name><command-message>mcp</command-message><command-args>reconnect fake</command-args>",
+    );
+    let hushed = log.tail(&cleared);
+    assert!(kinds(&hushed).is_empty() && !hushed.open_turn);
+    log.add(
+        json!({"type": "system", "subtype": "local_command", "uuid": "m2",
+        "parentUuid": "m1", "content": "<local-command-stdout>Reconnected to fake.</local-command-stdout>"}),
+    );
+    let hushed = log.tail(&hushed);
+    assert!(kinds(&hushed).is_empty() && !hushed.open_turn);
+    log.user("k3", Some("m2"), "<command-name>/clear</command-name>");
+    log.add(
+        json!({"type": "system", "subtype": "local_command", "uuid": "k4",
+        "parentUuid": "k3", "content": "<local-command-stdout>好了</local-command-stdout>"}),
+    );
+    let cleared = log.tail(&hushed);
+    assert_eq!(kinds(&cleared), ["user:/clear", "note:好了", "turn:0:Done"]);
     let second = cleared;
 
     // 额度用完
-    log.user("u4", Some("k2"), "继续");
+    log.user("u4", Some("k4"), "继续");
     log.add(
         json!({"type": "assistant", "uuid": "e1", "parentUuid": "u4",
         "isApiErrorMessage": true, "error": "rate_limit", "apiErrorStatus": 429,

@@ -245,13 +245,14 @@ pub fn records_at(file: &Path) -> Value {
     json!({ "file": file.to_string_lossy() })
 }
 
-/// 一个目录下的对话，最近的在前。子代理的、没说过话的不列。
+/// 一个目录下的对话（目录空着的要全部），最近的在前。子代理的、没说过话的不列。
 pub fn list(ask: &SessionsAsk) -> Sessions {
     let config = config_dir(&ask.ctx, &ask.ctx.argv);
     let about = details(&config);
     let cwd_of = |one: &Stored| about.get(&one.id).map_or("", |detail| &detail.cwd);
     let mut all = everything(&config);
-    all.retain(|one| !cwd_of(one).is_empty() && same_path(cwd_of(one), &ask.ctx.cwd));
+    let here = &ask.ctx.cwd;
+    all.retain(|one| !cwd_of(one).is_empty() && (here.is_empty() || same_path(cwd_of(one), here)));
     all.sort_by(|a, b| (b.updated, &a.id).cmp(&(a.updated, &b.id)));
     let limit = if ask.limit > 0 { ask.limit } else { PAGE };
     let mut from = (ask.after.as_deref())
@@ -268,6 +269,7 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
                 reference: reference(&ask.ctx.program, one, cwd_of(one)),
                 title,
                 updated: one.updated,
+                branch: String::new(),
             });
         }
     }

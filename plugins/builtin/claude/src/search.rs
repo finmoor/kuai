@@ -114,7 +114,7 @@ fn said(needle: &Needle, line: &[u8]) -> bool {
 
 /// 对话是在哪个目录里开的：`--resume` 要在那里才接得上。做到一半会换目录，认和 `projects` 下那个目录的
 /// 名字对得上的。
-fn cwd_of(path: &Path) -> Option<String> {
+pub fn cwd_of(path: &Path) -> Option<String> {
     let project = path.parent()?.file_name()?.to_str()?;
     let mut head = Vec::new();
     let file = std::fs::File::open(path).ok()?;

@@ -1,5 +1,5 @@
-//! 列出一个目录下有过的对话：Claude Code 按目录存，直接列 `projects/<目录>/` 下的记录文件。Kuai
-//! 之外开的也列得出。
+//! 列出一个目录下有过的对话：Claude Code 按目录存，直接列 `projects/<目录>/` 下的记录文件，要全部目录的
+//! 都列。Kuai 之外开的也列得出。
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -16,9 +16,15 @@ const PEEK: u64 = 256 * 1024;
 
 pub fn list(ask: &SessionsAsk) -> Sessions {
     let dir = config::dir(&ask.ctx, &[]);
-    let project = dir.join("projects").join(locate::project_dir(&ask.ctx.cwd));
-    let mut files: Vec<(u64, PathBuf)> = std::fs::read_dir(&project)
-        .into_iter()
+    let projects = dir.join("projects");
+    let folders = match ask.ctx.cwd.is_empty() {
+        true => (std::fs::read_dir(&projects).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .collect(),
+        false => vec![projects.join(locate::project_dir(&ask.ctx.cwd))],
+    };
+    let mut files: Vec<(u64, PathBuf)> = (folders.iter())
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
         .flatten()
         .flatten()
         .filter_map(|entry| {
@@ -41,22 +47,29 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
         limit => limit.min(500),
     };
     let sessions: Vec<SessionEntry> = (files.iter().skip(from).take(limit))
-        .map(|(updated, path)| SessionEntry {
-            reference: Ref {
-                program: crate::PROGRAM.into(),
-                conversation: path
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into(),
-                origin: Origin {
-                    config_dir: dir.to_string_lossy().into(),
-                    cwd: ask.ctx.cwd.clone(),
+        .map(|(updated, path)| {
+            let (title, branch) = about(path).unwrap_or_default();
+            SessionEntry {
+                reference: Ref {
+                    program: crate::PROGRAM.into(),
+                    conversation: path
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into(),
+                    origin: Origin {
+                        config_dir: dir.to_string_lossy().into(),
+                        cwd: match ask.ctx.cwd.is_empty() {
+                            true => crate::search::cwd_of(path).unwrap_or_default(),
+                            false => ask.ctx.cwd.clone(),
+                        },
+                    },
+                    records: json!({ "path": path.to_string_lossy() }),
                 },
-                records: json!({ "path": path.to_string_lossy() }),
-            },
-            title: title(path).unwrap_or_default(),
-            updated: *updated,
+                title: title.unwrap_or_default(),
+                updated: *updated,
+                branch,
+            }
         })
         .collect();
     let end = from + sessions.len();
@@ -85,6 +98,11 @@ pub fn records_of(reference: &Ref) -> Option<PathBuf> {
 /// 对话的标题：用户起的（`custom-title`）、程序起的（`ai-title`，隔一阵重写一行，看文件末尾），都没有
 /// 取第一句话。
 pub fn title(path: &Path) -> Option<String> {
+    about(path)?.0
+}
+
+/// 标题，和最近一次说话时在哪个分支上（不在分支上的、没记的是空的）。
+fn about(path: &Path) -> Option<(Option<String>, String)> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let mut read = |from: u64| -> Option<String> {
@@ -94,16 +112,20 @@ pub fn title(path: &Path) -> Option<String> {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     };
     let tail = read(len.saturating_sub(PEEK))?;
-    let mut ai = None;
+    let (mut own, mut ai, mut branch) = (None, None, None);
     for line in tail.lines().rev() {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if branch.is_none() {
+            branch = value["gitBranch"].as_str().map(str::to_string);
+        }
+        if own.is_some() && branch.is_some() {
+            break;
+        }
         match value["type"].as_str() {
-            Some("custom-title") => {
-                if let Some(title) = value["customTitle"].as_str().filter(|t| !t.is_empty()) {
-                    return Some(title.to_string());
-                }
+            Some("custom-title") if own.is_none() => {
+                own = (value["customTitle"].as_str().filter(|t| !t.is_empty())).map(str::to_string);
             }
             Some("ai-title") if ai.is_none() => {
                 ai = value["aiTitle"]
@@ -114,11 +136,12 @@ pub fn title(path: &Path) -> Option<String> {
             _ => {}
         }
     }
-    if ai.is_some() {
-        return ai;
+    let branch = branch.filter(|name| name != "HEAD").unwrap_or_default();
+    if let Some(title) = own.or(ai) {
+        return Some((Some(title), branch));
     }
     let head = read(0)?;
-    head.lines().find_map(|line| {
+    let said = head.lines().find_map(|line| {
         let value: Value = serde_json::from_str(line).ok()?;
         if value["type"] != "user" || value["isMeta"] == true || value["isSidechain"] == true {
             return None;
@@ -134,9 +157,10 @@ pub fn title(path: &Path) -> Option<String> {
         let text = text.trim();
         (!text.is_empty() && !text.starts_with('<')).then(|| {
             let line = text.lines().next().unwrap_or_default();
-            line.chars().take(80).collect()
+            line.chars().take(80).collect::<String>()
         })
-    })
+    });
+    Some((said, branch))
 }
 
 #[cfg(test)]
@@ -164,7 +188,9 @@ mod tests {
         std::fs::write(
             project.join(format!("{b}.jsonl")),
             concat!(
-                r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"x"}}"#,
+                r#"{"type":"user","uuid":"u1","gitBranch":"main","message":{"role":"user","content":"x"}}"#,
+                "\n",
+                r#"{"type":"user","uuid":"u2","gitBranch":"feature/a","message":{"role":"user","content":"y"}}"#,
                 "\n",
                 r#"{"type":"ai-title","aiTitle":"重构配置","sessionId":"b"}"#,
                 "\n",
@@ -187,6 +213,7 @@ mod tests {
         assert_eq!(first.sessions.len(), 1);
         assert_eq!(first.sessions[0].reference.conversation, b);
         assert_eq!(first.sessions[0].title, "重构配置");
+        assert_eq!(first.sessions[0].branch, "feature/a");
         assert_eq!(first.next.as_deref(), Some("1"));
         let second = list(&SessionsAsk {
             after: first.next,

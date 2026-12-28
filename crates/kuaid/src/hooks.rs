@@ -4,7 +4,8 @@
 //!
 //! - Claude Code：`--settings <文件>` 带上 hooks，不改用户的配置文件；命令里原有的 `--settings` 合进
 //!   同一个文件。报开始、等确认、做完。被 Esc、Ctrl+C 打断时它不报，按键推断（[`typed`]）；
-//!   被后台任务叫醒、自己接着干时不报开始，看屏幕推断（[`screen`]）。
+//!   被后台任务叫醒、自己接着干时不报开始，看屏幕推断（[`screen`]）。再用 `--plugin-dir` 带上 Kuai 的
+//!   小 mod（[`crate::mods`]）。
 //! - Codex：`-c notify=[…]`，只报做完，开始照旧看屏幕。用户自己配了 `notify` 的串在后面：`kuai hook`
 //!   照原样运行它（[`user_notify`]）。
 //! - OpenCode（插件要放进它的配置目录）看屏幕；Antigravity CLI 自己往终端报
@@ -179,9 +180,11 @@ pub fn event_of(program: &str, payload: &Value) -> Option<HookEvent> {
 /// 预设的命令加上钩子（见模块说明）。`cwd`：终端的目录（命令里 `--settings` 写的相对路径按它找）。
 pub fn adjust(launch: &Launch, cwd: &str) -> Launch {
     let entry = crate::entry::path();
+    let files = crate::dirs::kuai_root().join("hooks");
     let found = Found {
         entry: &entry,
-        files: &crate::dirs::kuai_root().join("hooks"),
+        files: &files,
+        plugin: &|| crate::mods::install(&files),
         cwd: Path::new(cwd),
         codex_notify: codex_notify_set,
     };
@@ -196,6 +199,8 @@ pub fn adjust(launch: &Launch, cwd: &str) -> Launch {
 struct Found<'a> {
     entry: &'a Path,
     files: &'a Path,
+    /// 小 mod 放好了在哪（[`crate::mods::install`]），放不了的不带
+    plugin: &'a dyn Fn() -> Option<PathBuf>,
     cwd: &'a Path,
     /// 参数是命令前面设的环境变量
     /// 预设命令运行时用户的 Codex 配的 `notify`（[`codex_notify_set`]）
@@ -291,7 +296,11 @@ fn claude(
     };
     add_claude_hooks(&mut settings, &hook_command(found.entry, "claude"))?;
     let path = write_settings(found.files, &settings)?;
-    let arg = format!("--settings {}", fr_core::task::shell_word(&forward(&path)));
+    let word = |path: &Path| fr_core::task::shell_word(&forward(path));
+    let mut arg = format!("--settings {}", word(&path));
+    if let Some(plugin) = (found.plugin)() {
+        arg.push_str(&format!(" --plugin-dir {}", word(&plugin)));
+    }
     Some(match given {
         Some((start, end, _)) => format!("{}{arg}{}", &command[..start], &command[end..]),
         None => format!("{} {arg}{}", &command[..insert], &command[insert..]),
@@ -363,7 +372,7 @@ fn write_settings(dir: &Path, settings: &Value) -> Option<PathBuf> {
     Some(path)
 }
 
-fn fnv(bytes: &[u8]) -> u64 {
+pub fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf29ce484222325, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
     })
@@ -445,6 +454,7 @@ mod tests {
         Found {
             entry,
             files,
+            plugin: &|| None,
             cwd,
             codex_notify: |_| Notify::None,
         }
@@ -538,6 +548,19 @@ mod tests {
             "{a}"
         );
         assert_eq!(std::fs::read_dir(&files).unwrap().count(), 3);
+
+        // 带上小 mod
+        let plugin = || Some(PathBuf::from("C:/Users/a b/.kuai/hooks/claude-mod"));
+        let with = Found {
+            plugin: &plugin,
+            ..found
+        };
+        let command = with_hooks("claude --model opus", &with).unwrap();
+        assert!(
+            command
+                .ends_with(r#" --plugin-dir "C:/Users/a b/.kuai/hooks/claude-mod" --model opus"#),
+            "{command}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -1,5 +1,6 @@
 //! 核心逻辑：调用 git、解析输出、计算提交图布局、通信协议。不依赖界面，客户端和 kuaid 共用。
 
+pub mod about;
 pub mod agent;
 pub mod agent_view;
 pub mod askpass;
@@ -41,6 +42,7 @@ pub mod log;
 pub mod look;
 pub mod md_link;
 pub mod mentions;
+pub mod mods;
 pub mod moment;
 pub mod notes;
 pub mod notice;

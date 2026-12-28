@@ -22,6 +22,7 @@ pub mod kept;
 mod links;
 pub mod menu;
 mod model;
+pub mod mods;
 pub mod picker;
 mod render;
 mod side;

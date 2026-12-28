@@ -615,8 +615,48 @@ pub(super) fn agent_request(
                 .and_then(|session| shared.native.restart(&target, || session.busy()));
             conn.reply(id, asked.map(|()| json!({})));
         }
+        // 程序的 mod 画的面板、上下文的明细：手上就有
+        fr_core::mods::CONTEXT => {
+            let usage = shared.native.usage(&target);
+            conn.reply(id, usage.and_then(|usage| Ok(serde_json::to_value(usage)?)));
+        }
+        fr_core::mods::PANE => {
+            let view = serde_json::from_value(request.params)
+                .map_err(bad)
+                .and_then(|ask| shared.native.pane(&ask));
+            conn.reply(id, view.and_then(|view| Ok(serde_json::to_value(view)?)));
+        }
+        // 程序读哪几份指令、记忆、连着哪些 MCP 服务：读几个文件
+        fr_core::about::ABOUT | fr_core::about::MEMORY | fr_core::about::MEMORY_DELETE => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            spawn(move || {
+                let result = shared.native.seat(&target).and_then(|seat| {
+                    let Some((seat, told)) = seat else {
+                        return Ok(json!({}));
+                    };
+                    Ok(match method.as_str() {
+                        fr_core::about::ABOUT => serde_json::to_value(seat.about(&told))?,
+                        fr_core::about::MEMORY => serde_json::to_value(seat.memories(&told))?,
+                        _ => {
+                            let ask: fr_core::about::MemoryAsk =
+                                serde_json::from_value(params).map_err(bad)?;
+                            seat.forget(&told, &ask.file)?;
+                            json!({})
+                        }
+                    })
+                });
+                conn.reply(id, result);
+            });
+        }
         // 往终端里写的：每一步都要等屏幕上出现结果，另起线程
-        "chat.send" | "chat.cancel" | "chat.push" | "chat.answer" | "chat.set" => {
+        "chat.send"
+        | "chat.cancel"
+        | "chat.push"
+        | "chat.answer"
+        | "chat.set"
+        | fr_core::mods::PANE_CLOSE
+        | fr_core::about::RECONNECT => {
             let (conn, shared) = (conn.clone(), shared.clone());
             let (params, method) = (request.params, method.to_string());
             spawn(move || {
@@ -637,6 +677,14 @@ pub(super) fn agent_request(
                         .and_then(|sent| Ok(serde_json::to_value(sent)?)),
                     "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
                     "chat.push" => native.push(&target).map(|()| json!({})),
+                    fr_core::about::RECONNECT => serde_json::from_value(params)
+                        .map_err(bad)
+                        .and_then(|ask| native.reconnect(&ask))
+                        .map(|()| json!({})),
+                    fr_core::mods::PANE_CLOSE => serde_json::from_value(params)
+                        .map_err(bad)
+                        .and_then(|ask| native.close_pane(&ask))
+                        .map(|()| json!({})),
                     "chat.set" => serde_json::from_value::<agent::Set>(params)
                         .map_err(bad)
                         .and_then(|set| native.set(&set))

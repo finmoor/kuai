@@ -1,0 +1,6 @@
+{
+  "name": "kuai",
+  "version": "1.0.0",
+  "description": "Lets Kuai show what mods draw and how the context is used. Reads only.",
+  "author": { "name": "Kuai" }
+}

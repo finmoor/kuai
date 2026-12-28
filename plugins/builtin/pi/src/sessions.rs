@@ -438,11 +438,22 @@ pub fn shown(
     }
 }
 
-/// 一个目录下的对话，最近的在前。
+/// 一个目录下的对话（目录空着的要全部），最近的在前。
 pub fn list(ask: &SessionsAsk) -> Sessions {
     let ctx = &ask.ctx;
     let (dir, config) = (session_dir(ctx), agent_dir(ctx));
-    let all = latest(files(&dir, &ctx.cwd));
+    let all = latest(match ctx.cwd.is_empty() {
+        true => (everything(std::slice::from_ref(ctx)).into_iter())
+            .filter_map(|one| {
+                let head = header(&one.file)?;
+                Some(Session {
+                    file: one.file,
+                    head,
+                })
+            })
+            .collect(),
+        false => files(&dir, &ctx.cwd),
+    });
     let limit = if ask.limit > 0 { ask.limit } else { PAGE };
     let from = ask.after.as_deref().and_then(|after| after.parse().ok());
     let from: usize = from.unwrap_or(0);
@@ -458,10 +469,11 @@ pub fn list(ask: &SessionsAsk) -> Sessions {
                         config_dir: config.to_string_lossy().into(),
                         cwd: one.head.cwd.clone(),
                     },
-                    records: records_at(Some(&one.file), &dir),
+                    records: records_at(Some(&one.file), one.file.parent().unwrap_or(&dir)),
                 },
                 title: records::title(&one.file),
                 updated: *updated,
+                branch: String::new(),
             })
             .collect(),
         next: (to < all.len()).then(|| to.to_string()),

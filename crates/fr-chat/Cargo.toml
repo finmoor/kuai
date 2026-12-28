@@ -25,6 +25,8 @@ log.workspace = true
 anyhow.workspace = true
 # 附图认格式、位图转成 PNG，取回来的图量宽高
 image.workspace = true
+# mod 画的格子图：一个字占几格
+unicode-width = "0.2"
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

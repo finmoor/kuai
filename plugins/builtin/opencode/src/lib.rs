@@ -933,20 +933,27 @@ impl Agent for OpenCode {
         let list = found["data"].as_array().cloned().unwrap_or_default();
         let full = list.len() >= limit;
         let sessions = (list.iter())
-            .filter(|one| plain(one["location"]["directory"].as_str().unwrap_or_default()) == here)
             .filter_map(|one| {
+                let cwd = one["location"]["directory"].as_str().unwrap_or_default();
+                if !here.is_empty() && plain(cwd) != here {
+                    return None;
+                }
                 Some(SessionEntry {
                     reference: Ref {
                         program: PROGRAM.into(),
                         conversation: one["id"].as_str()?.to_string(),
                         origin: Origin {
-                            cwd: ask.ctx.cwd.clone(),
+                            cwd: match here.is_empty() {
+                                true => cwd.to_string(),
+                                false => ask.ctx.cwd.clone(),
+                            },
                             ..Origin::default()
                         },
                         records: service::told(&ask.ctx),
                     },
                     title: one["title"].as_str().unwrap_or_default().to_string(),
                     updated: one["time"]["updated"].as_u64().unwrap_or(0),
+                    branch: String::new(),
                 })
             })
             .collect();

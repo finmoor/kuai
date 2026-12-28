@@ -707,6 +707,8 @@ struct Reader {
     open: bool,
     /// 这一轮里有过回答
     replied: bool,
+    /// 刚才那条本地命令不写进对话，它的结果也不写
+    hushed: bool,
     count: u64,
     epoch: u64,
     info: RecInfo,
@@ -924,6 +926,9 @@ impl Reader {
             return;
         }
         if let Some(out) = tools::local_output(text) {
+            if std::mem::take(&mut self.hushed) {
+                return;
+            }
             if self.turn > 0 {
                 let body = Body::notice(tools::keep_lines(&out), false);
                 self.push(None, at, ItemStatus::Done, body);
@@ -969,6 +974,11 @@ impl Reader {
         }
         // `/model opus` 这类命令：记的是 `<command-name>…`，写成人敲的样子
         let text = match command_line(text) {
+            // 重新连接 MCP 服务：不是对话，它和它的结果都不写（Kuai 替人点的也是这一条）
+            Some(line) if line.starts_with("/mcp reconnect ") => {
+                self.hushed = true;
+                return;
+            }
             Some(line) => line,
             None if text.starts_with('<') && text.contains("</") => return,
             // 没有行号的取不回图：只说有图
@@ -1154,7 +1164,7 @@ impl Reader {
             // 本地命令（`/clear`、`/model`）的输出：2.1.353 记成这样一行（更早的是一行 `user`）
             Some("local_command") => {
                 let content = value["content"].as_str().unwrap_or_default().trim();
-                if !content.starts_with("<local-command-std") {
+                if !content.starts_with("<local-command-std") || std::mem::take(&mut self.hushed) {
                     return;
                 }
                 if let Some(out) = tools::local_output(content) {

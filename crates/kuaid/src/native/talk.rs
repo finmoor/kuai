@@ -21,7 +21,7 @@ use fr_core::agent::{
 use fr_core::i18n::tr;
 use fr_core::moment::Moment;
 use fr_core::program::Program;
-use fr_core::protocol::{HookState, Response};
+use fr_core::protocol::{ApiError, HookState, Response};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{
     AskChoice, AskView, At, BindSet, Ctx, Cursor, Draft, Line, LocateAsk, LocateState, Located,
@@ -735,6 +735,8 @@ pub struct Talk {
     caps_asked: AtomicBool,
     /// kuaid 自己认的会话号（[`Talk::spot`]）
     spotted: Mutex<Spotted>,
+    /// 程序的 mod 画的横条、面板，上下文的明细
+    drawn: Mutex<crate::mods::Drawn>,
     core: Mutex<Core>,
 }
 
@@ -929,6 +931,8 @@ impl Talk {
             (session.start()).map_or_else(|| program.bin().to_string(), |start| start.command);
         let started = crate::term::process_started(pid);
         let running = started.map_or(0, |started| now_ms().saturating_sub(started));
+        // 在运行环境里的写不到这边
+        let drawn = wrapped.is_none();
         let patience = match wrapped {
             Some(_) => UNSEEN_INSIDE,
             None => UNSEEN_START,
@@ -953,6 +957,10 @@ impl Talk {
             stop: AtomicBool::new(false),
             caps_asked: AtomicBool::new(false),
             spotted: Mutex::default(),
+            drawn: Mutex::new(match drawn {
+                true => crate::mods::Drawn::of(&session.id, program.id, started.unwrap_or(0)),
+                false => crate::mods::Drawn::default(),
+            }),
             acting: Mutex::new(()),
             #[cfg(test)]
             disturbing: Mutex::new(None),
@@ -1156,7 +1164,35 @@ impl Talk {
             session.poses(core.posing());
         }
         self.vouch(session);
+        self.drawn.locked().look();
         self.sync();
+    }
+
+    /// 它这次运行用的配置（列它以前的对话用）。
+    pub fn config(&self) -> Option<Ctx> {
+        let session = self.session.upgrade()?;
+        Some(self.ctx(&session, &self.core(), Group::Session))
+    }
+
+    /// `chat.context`：上下文用在了哪些地方；程序说不出的是错误。
+    pub fn usage(&self) -> anyhow::Result<fr_core::mods::Usage> {
+        let usage = self.drawn.locked().usage().cloned();
+        let usage = usage.ok_or_else(|| ApiError::not_found(tr("没有上下文的明细")))?;
+        Ok(crate::mods::short(&usage, &self.core().state.info.cwd))
+    }
+
+    /// 它的程序从哪起的，和小 mod 说的（[`crate::about`]）。
+    pub fn seat(&self) -> Option<(crate::about::Seat, crate::about::Told)> {
+        let ctx = self.config().filter(|_| self.wrapped.is_none())?;
+        Some((
+            crate::about::Seat::of(&ctx),
+            self.drawn.locked().told().clone(),
+        ))
+    }
+
+    /// `chat.pane`：一个面板现在的画面。
+    pub fn pane(&self, key: &str) -> anyhow::Result<fr_core::mods::PaneView> {
+        (self.drawn.locked().pane(key)).ok_or_else(|| ApiError::not_found(tr("面板已关闭")).into())
     }
 
     /// 这一组换了一家做（改了选择、原来那家停用了），或那一家的进程换了一个：照插件没了那样换一次
@@ -1984,6 +2020,10 @@ impl Talk {
 
     /// 三个来源合成会话现在的样子，变了就推。
     fn sync(&self) {
+        let (band, panes, parts) = {
+            let drawn = self.drawn.locked();
+            (drawn.band(), drawn.panes(), drawn.usage().is_some())
+        };
         let version = (self.core().version.as_deref()).and_then(Version::parse);
         let (doing, swap) =
             (self.plugins).standby(self.program.id, Group::Screen, version.as_ref());
@@ -2209,6 +2249,9 @@ impl Talk {
                 .collect(),
             unseen,
             swap,
+            band,
+            panes,
+            parts,
             ..Info::default()
         };
         if info != core.state.info {
@@ -2699,6 +2742,9 @@ impl Talk {
         let mut info = core.state.info.clone();
         info.status = Status::Stopped;
         info.turn = None;
+        info.band.clear();
+        info.panes.clear();
+        info.parts = false;
         let mut events = vec![Event::Info(Box::new(info))];
         if !core.ask_id.is_empty() {
             events.push(Event::Answered {

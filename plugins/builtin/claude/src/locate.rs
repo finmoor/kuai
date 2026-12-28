@@ -124,12 +124,7 @@ pub fn transcript(dir: &Path, cwd: &str, session: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// 工作目录 → `projects` 下的目录名。
-pub fn project_dir(cwd: &str) -> String {
-    (cwd.chars())
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
+pub use fr_core::claude_code::project_dir;
 
 #[cfg(test)]
 mod tests {

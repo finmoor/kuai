@@ -1,5 +1,5 @@
 //! 列出一个目录下有过的对话：Codex 的记录按天存，不按目录分，要看每份的第一行写的目录。从新往旧
-//! 找，凑够一页就停；读过的第一行记着（[`Scan`]），不重读。Kuai 之外开的也列得出。
+//! 找（要全部目录的不挑），凑够一页就停；读过的第一行记着（[`Scan`]），不重读。Kuai 之外开的也列得出。
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub fn list(scan: &Mutex<Scan>, ask: &SessionsAsk) -> Sessions {
         let Some(head) = locate::head(scan, &path) else {
             continue;
         };
-        if locate::place_key(&head.cwd) != place {
+        if !place.is_empty() && locate::place_key(&head.cwd) != place {
             continue;
         }
         if matched >= from + limit {
@@ -61,6 +61,7 @@ pub fn list(scan: &Mutex<Scan>, ask: &SessionsAsk) -> Sessions {
             },
             title: title(&path).unwrap_or_default(),
             updated,
+            branch: head.branch,
         });
     }
     Sessions {
