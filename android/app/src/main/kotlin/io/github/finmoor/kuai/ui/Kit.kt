@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
@@ -87,8 +89,10 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -924,8 +928,8 @@ internal fun SearchField(
 @Composable
 private fun Modifier.focusLine(focused: Boolean, shape: Shape): Modifier = if (focused) border(1.5.dp, kuai.focus, shape) else this
 
-/** 底下的输入框：浮着的一块，两头是圆按钮。`above`：打字那一行上面的（附的图、模型和模式）；`small`：横屏和按键排一行时矮
- * 一些；`focus`、`touch` 给外面要用光标的。 */
+/** 底下的输入框：浮着的一块，两头是圆按钮。`above`：打字那一行上面的（附的图）；`tools`：给了时分两行，字独占上面一整行，
+ * 按钮和它（模型、模式）排在下面，按钮之间的空白也算打字的地方；`small`：横屏和按键排一行时矮一些；`focus` 给外面要用光标的。 */
 @Composable
 internal fun WriteBox(
     value: TextFieldValue,
@@ -937,14 +941,15 @@ internal fun WriteBox(
     small: Boolean = false,
     mono: Boolean = false,
     focus: FocusRequester? = null,
-    touch: MutableInteractionSource = remember { MutableInteractionSource() },
     keyboard: KeyboardOptions = KeyboardOptions.Default,
     actions: KeyboardActions = KeyboardActions.Default,
     above: @Composable ColumnScope.() -> Unit = {},
     lead: (@Composable () -> Unit)? = null,
+    tools: (@Composable RowScope.() -> Unit)? = null,
     trail: @Composable () -> Unit,
 ) {
     val p = kuai
+    val two = tools != null
     val high = if (small) 36.dp else 46.dp
     val style = TextStyle(
         color = p.fg,
@@ -953,11 +958,22 @@ internal fun WriteBox(
         fontFamily = if (mono) FontFamily.Monospace else null,
     )
     val shape = RoundedCornerShape(30.dp)
+    val touch = remember { MutableInteractionSource() }
     val focused by touch.collectIsFocusedAsState()
-    Column(modifier.fillMaxWidth().focusLine(focused, shape).glass(shape).padding(if (small) 4.dp else 6.dp)) {
+    val own = remember { FocusRequester() }
+    val cursor = focus ?: own
+    val keys = LocalSoftwareKeyboardController.current
+    val blank = if (!two || !enabled) Modifier else Modifier.pointerInput(cursor, keys) {
+        detectTapGestures {
+            cursor.requestFocus()
+            keys?.show()
+        }
+    }
+    Column(modifier.fillMaxWidth().focusLine(focused, shape).glass(shape).then(blank).padding(if (small) 4.dp else if (two) 7.dp else 6.dp)) {
         above()
+        // 输入框一直是这一行里的这一个：一行、两行换来换去，键盘不收起
         Row(verticalAlignment = Alignment.Bottom) {
-            lead?.invoke()
+            if (!two) lead?.invoke()
             // 整块都是输入框（点留白也能打字），占位的字画在里面
             BasicTextField(
                 value = value,
@@ -972,42 +988,54 @@ internal fun WriteBox(
                 interactionSource = touch,
                 modifier = Modifier
                     .weight(1f)
-                    .then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
-                    .padding(start = if (lead == null) 16.dp else 12.dp, end = 8.dp),
+                    .focusRequester(cursor)
+                    .padding(start = if (two) 13.dp else if (lead == null) 16.dp else 12.dp, end = if (two) 13.dp else 8.dp),
                 decorationBox = { inner ->
-                    Box(Modifier.fillMaxWidth().heightIn(min = high).padding(vertical = if (small) 8.dp else 11.dp), contentAlignment = Alignment.CenterStart) {
+                    val around = PaddingValues(top = if (small) 8.dp else 11.dp, bottom = if (small) 8.dp else if (two) 14.dp else 11.dp)
+                    Box(Modifier.fillMaxWidth().heightIn(min = high).padding(around), contentAlignment = Alignment.CenterStart) {
                         if (value.text.isEmpty()) Text(hint, color = p.mute, style = style.copy(color = p.mute), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         inner()
                     }
                 },
             )
-            trail()
+            if (!two) trail()
+        }
+        if (tools != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                lead?.invoke()
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), content = tools)
+                trail()
+            }
         }
     }
 }
 
+/** 输入框里圆按钮的大小：字和按钮在一行的，两行的，横屏时矮一些的。 */
+internal val BUTTON = 46.dp
+internal val BUTTON_LOW = 42.dp
+internal val BUTTON_SMALL = 36.dp
+
 /** 输入框左边的「+」。 */
 @Composable
-internal fun PlusButton(label: String, enabled: Boolean, small: Boolean = false, onClick: () -> Unit) {
+internal fun PlusButton(label: String, enabled: Boolean, size: Dp = BUTTON, onClick: () -> Unit) {
     val p = kuai
     Box(
-        Modifier.tap(label, enabled, onClick = onClick).size(if (small) 36.dp else 46.dp).background(p.hov, CircleShape),
+        Modifier.tap(label, enabled, onClick = onClick).size(size).background(p.hov, CircleShape),
         contentAlignment = Alignment.Center,
-    ) { Ico(R.drawable.ic_plus, if (enabled) p.fg else p.dim, size = if (small) 18.dp else 20.dp) }
+    ) { Ico(R.drawable.ic_plus, if (enabled) p.fg else p.dim, size = if (size == BUTTON_SMALL) 18.dp else 20.dp) }
 }
 
 /** 输入框右边的发送、停止、开始：实心的圆，点不了时是浅底；`busy`：正在做。 */
 @Composable
-internal fun SendButton(label: String, enabled: Boolean, busy: Boolean = false, stop: Boolean = false, small: Boolean = false, onClick: () -> Unit) {
+internal fun SendButton(label: String, enabled: Boolean, busy: Boolean = false, stop: Boolean = false, size: Dp = BUTTON, onClick: () -> Unit) {
     val p = kuai
-    val size = if (small) 36.dp else 46.dp
     if (busy) return Box(Modifier.size(size), contentAlignment = Alignment.Center) { Sticks(22.dp) }
     Box(
         Modifier.tap(label, enabled, onClick = onClick).size(size).background(if (enabled) p.pri else p.f2, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         val tint = if (enabled) p.on else p.dim
-        if (stop) Box(Modifier.size(13.dp).background(tint, RoundedCornerShape(3.dp))) else Ico(R.drawable.ic_arrow_up, tint, size = if (small) 17.dp else 20.dp)
+        if (stop) Box(Modifier.size(13.dp).background(tint, RoundedCornerShape(3.dp))) else Ico(R.drawable.ic_arrow_up, tint, size = if (size == BUTTON_SMALL) 17.dp else 20.dp)
     }
 }
 
@@ -1034,7 +1062,8 @@ internal fun Face(modifier: Modifier = Modifier, radius: Dp = 20.dp, content: @C
 
 /**
  * 弹层只有这一种：底部面板，四边都圆、不贴边，上面有把手，往下拖或点外面收起。`title` 写在把手下面；`scroll`：内容多了
- * 整个滚（里面有自己滚的列表、底下固定着按钮的不给）；`steady`：内容换了变短也不缩，上面用来切换的那行不跟着跳走。
+ * 整个滚（里面有自己滚的列表、底下固定着按钮的不给）；`steady`：内容换了变短也不缩，上面用来切换的那行不跟着跳走；`ground`：
+ * 里面是一张张卡片时换一种底色。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1044,6 +1073,7 @@ internal fun Sheet(
     scroll: Boolean = false,
     trail: (@Composable () -> Unit)? = null,
     steady: Boolean = false,
+    ground: Color? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val p = kuai
@@ -1071,7 +1101,7 @@ internal fun Sheet(
                     }
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(32.dp))
-                    .background(p.pop),
+                    .background(ground ?: p.pop),
             ) {
                 Box(
                     Modifier

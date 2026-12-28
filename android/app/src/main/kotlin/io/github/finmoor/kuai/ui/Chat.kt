@@ -19,7 +19,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -40,7 +39,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -83,7 +81,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -872,8 +869,9 @@ fun ChatBody(
                     onNote = feed::note,
                     // 文件在传：没写下一句、程序在干活时那儿仍是停止
                     busy = working || upload != null && !(now?.busy == true && now.stop && draft.isBlank() && picked.isEmpty()),
-                    // 模型、模式、上下文都是主对话的。等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝：有候选的先让给候选
-                    set = if (main && live && ask == null && now != null && !(menu != null && headerHidden())) ({ SetRow(now, tool) { sheet = it } }) else null,
+                    // 模型、模式、上下文都是主对话的。等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝，也收起。
+                    // 没读到、没连上时那一排照样留着，不跳
+                    set = if (main && ask == null && !headerHidden()) ({ if (now != null) Sets(now, tool, live) { sheet = it } }) else null,
                     context = if (main && live && ask == null) now?.let(::contextUsed) else null,
                     tool = tool,
                     onContext = { sheet = ChatSheet.CONTEXT },
@@ -1069,47 +1067,45 @@ private fun BoxScope.Jumps(list: LazyListState, asked: List<Int>, pad: PaddingVa
 
 // ---------- 模型、思考深度、速度、模式（同电脑版对话输入框旁的） ----------
 
-/** 输入框里、打字的那一行上面：模型和思考深度，模式（程序能切两种以上时）。点了换。 */
+/** 输入框下面一排、「+」右边：模型和思考深度，模式的图标（程序能切两种以上时）。点了换。 */
 @Composable
-private fun SetRow(info: ChatInfo, tool: Tool?, onOpen: (ChatSheet) -> Unit) {
-    val effort = if (info.effort.isEmpty()) "" else effortName(info.effort)
-    val model = listOf(info.model, effort, info.tier).filter { it.isNotEmpty() }.joinToString(" · ")
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 4.dp, end = 5.dp, bottom = 4.dp)) {
-        val wide = maxWidth
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            // 模式名短，先按它自己的宽度（最多一半），剩下的给模型
-            SetChip(tool?.let { toolIcon(it) }, model, tool?.let { toolTint(it) } ?: kuai.mute, Modifier.weight(1f, fill = false)) { onOpen(ChatSheet.MODEL) }
-            info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, kuai.mute, Modifier.widthIn(max = wide * 0.45f)) { onOpen(ChatSheet.MODE) } }
-        }
-    }
-}
-
-/** 发送按钮左边：上下文用了多少，点开看明细。`brief`：写着字、正在干活时只留圆环，地方让给字。 */
-@Composable
-private fun ContextChip(used: Int, tool: Tool?, brief: Boolean, onOpen: () -> Unit) {
-    Row(
-        Modifier.tap(stringResource(R.string.context_used, used), onClick = onOpen).height(46.dp).padding(horizontal = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // 系统字号很大时也只留圆环
-        if (!brief && LocalDensity.current.fontScale < 1.5f) {
-            Text("$used%", color = kuai.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
-        }
-        Ring(used, tool?.let { toolTint(it) } ?: kuai.mute)
-    }
-}
-
-@Composable
-private fun SetChip(@DrawableRes icon: Int?, text: String, tint: Color, modifier: Modifier, onClick: () -> Unit) {
+private fun RowScope.Sets(info: ChatInfo, tool: Tool?, enabled: Boolean, onOpen: (ChatSheet) -> Unit) {
     val p = kuai
+    val more = listOf(if (info.effort.isEmpty()) "" else effortName(info.effort), info.tier).filter { it.isNotEmpty() }
+    val model = info.model.ifEmpty { stringResource(R.string.model) }
+    val text = buildAnnotatedString {
+        append(model)
+        if (more.isNotEmpty()) withStyle(SpanStyle(color = p.mute)) { append(" " + more.joinToString(" · ")) }
+    }
     Row(
-        modifier.tap(onClick = onClick).heightIn(min = 36.dp).padding(horizontal = 9.dp),
+        Modifier
+            .weight(1f, fill = false)
+            .tap(enabled = enabled) { onOpen(ChatSheet.MODEL) }
+            .heightIn(min = BUTTON_LOW)
+            .background(p.hov, CircleShape)
+            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        if (icon != null) Ico(icon, tint, size = 14.dp)
-        Text(text, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (tool != null) Ico(toolIcon(tool), toolTint(tool), size = 15.dp)
+        Text(text, color = p.fg, fontSize = 14.5.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+    }
+    info.mode?.let { mode ->
+        Box(
+            Modifier
+                .tap(stringResource(R.string.mode) + " · " + mode.name, enabled) { onOpen(ChatSheet.MODE) }
+                .size(BUTTON_LOW)
+                .background(p.hov, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) { Ico(modeIcon(mode.id), p.fg, size = 18.dp) }
+    }
+}
+
+/** 发送按钮左边的圆环：上下文用了多少，点开看明细。 */
+@Composable
+private fun ContextRing(used: Int, tool: Tool?, onOpen: () -> Unit) {
+    Box(Modifier.tap(stringResource(R.string.context_used, used), onClick = onOpen).size(38.dp, BUTTON_LOW), contentAlignment = Alignment.Center) {
+        Ring(used, tool?.let { toolTint(it) } ?: kuai.mute)
     }
 }
 
@@ -2013,8 +2009,8 @@ private fun Composer(
     onNote: (String) -> Unit,
     // 插件的命令正在做、文件在传：发送那儿画筷子
     busy: Boolean,
-    // 打字的那一行上面的一排（模型、模式）：写着字、光标在里面时才有
-    set: (@Composable () -> Unit)?,
+    // 模型、模式：有的话输入框分两行，字独占一行
+    set: (@Composable RowScope.() -> Unit)?,
     // 上下文用了百分之几；不画的是空的
     context: Int?,
     tool: Tool?,
@@ -2039,28 +2035,24 @@ private fun Composer(
     val empty = draft.isBlank() && picked.isEmpty()
     // 子任务的：程序不让发话的、等着回答时，只用来回答
     val say = info?.say != false && (main || ask == null)
-    val touch = remember { MutableInteractionSource() }
-    val focused by touch.collectIsFocusedAsState()
+    val size = if (set != null) BUTTON_LOW else BUTTON
     WriteBox(
         field,
         onField,
         hint,
         enabled = enabled,
-        touch = touch,
-        above = {
-            // 横屏打字时只剩一条缝：先让给写的字
-            if (picked.isNotEmpty() && !headerHidden()) Attached(picked)
-            if (focused || !empty) set?.invoke()
-        },
+        // 横屏打字时只剩一条缝：先让给写的字
+        above = { if (picked.isNotEmpty() && !headerHidden()) Attached(picked) },
         lead = {
-            PlusButton(stringResource(R.string.attach_any), enabled && say && approve == null, onClick = choose)
+            PlusButton(stringResource(R.string.attach_any), enabled && say && approve == null, size, choose)
         },
+        tools = set,
     ) {
-        if (context != null) ContextChip(context, tool, brief = running || !empty, onOpen = onContext)
+        if (context != null) ContextRing(context, tool, onContext)
         when {
             approve?.deny != null && draft.isNotBlank() -> Btn(stringResource(R.string.deny_and_send), kind = Kind.MAIN, enabled = enabled, onClick = onSend)
-            running && info.stop && empty && approve == null && !busy -> SendButton(stringResource(R.string.stop), enabled, stop = true, onClick = onStop)
-            else -> SendButton(stringResource(R.string.send), enabled && say && !empty && approve == null, busy, onClick = onSend)
+            running && info.stop && empty && approve == null && !busy -> SendButton(stringResource(R.string.stop), enabled, stop = true, size = size, onClick = onStop)
+            else -> SendButton(stringResource(R.string.send), enabled && say && !empty && approve == null, busy, size = size, onClick = onSend)
         }
     }
 }

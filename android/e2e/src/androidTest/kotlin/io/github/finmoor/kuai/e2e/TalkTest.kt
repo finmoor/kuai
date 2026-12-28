@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.e2e
 
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** 对话：看、发、停、批准、提问、草稿、子任务。 */
@@ -56,6 +57,25 @@ class TalkTest : Flow() {
         tap("发送")
         answer("拒绝")
         holds("替身知道被拒绝了") { Host.read("fake/config/acts.log").lines().any { "echo again" in it && it != "echo again" } }
+    }
+
+    /** 字独占一行：点进去不跳，点打字的地方、按钮之间的空白都是打字，不会碰到下面的模型。 */
+    @Test
+    fun 点输入框和按钮之间的空白_都是打字() {
+        Host.chat("第一句话")
+        enter("第一句话")
+        holds("输入框能用了", 40) { box().isEnabled }
+        val plus = see("添加图片或文件").visibleBounds
+        assertTrue("字在按钮上面", box().visibleBounds.centerY() < plus.top)
+        val send = see("发送").visibleBounds
+        // 圆环左边一点：按钮之间的空白
+        device.click(send.left - (send.width() * 1.6).toInt(), send.centerY())
+        holds("点空白就能打字") { box().isFocused }
+        box().text = "写着的字"
+        device.click(box().visibleBounds.centerX(), box().visibleBounds.centerY())
+        holds("还在输入框里") { box().isFocused && !shows("思考深度") }
+        tap("发送")
+        reads("收到：写着的字")
     }
 
     @Test
