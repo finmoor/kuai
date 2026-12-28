@@ -323,6 +323,7 @@ fun App(app: Kuai) {
             if (session != null) {
                 app.starts.update { it - at }
                 drafts.removeState("new/$at")
+                pickedOf("new/$at").clear()
                 if (newOn == at) newOn = null
                 if (onNew == at) {
                     openHost = at

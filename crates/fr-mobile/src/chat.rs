@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection, UploadItem, UploadSource};
-use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
+use fr_core::agent::{self, Answer, Event, HistoryAsk, Set, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
@@ -932,20 +932,12 @@ impl ChatHandle {
             });
             return stop;
         };
-        let images = images
-            .into_iter()
-            .map(|image| NewImage {
-                mime: image.mime,
-                data: fr_core::b64::encode(&image.data),
-                name: image.name,
-            })
-            .collect();
         // 手机上没有对话的设置：照主机记着的
         let send = agent::Send {
             id: self.shared.id.clone(),
             sub: self.shared.sub.clone(),
             text: text.clone(),
-            images,
+            images: send::images(images),
         };
         // 只有文件的：传完之前先写文件名
         let shown = match text.is_empty() {

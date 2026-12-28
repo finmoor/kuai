@@ -14,8 +14,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fr_channel::{Channel, Connection, TermItem};
-use fr_core::agent;
+use fr_channel::{Channel, Connection, TermItem, UploadItem, UploadSource};
+use fr_core::agent::{self, NewImage};
 use fr_core::i18n::tr;
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
@@ -30,12 +30,13 @@ use fr_core::term_link::within;
 use fr_core::tf;
 use fr_front::runner::{self, RunnerLook, RunnerMark, Runners, Runs};
 use fr_front::task_edit::Filling;
-use futures::StreamExt as _;
+use futures::{Stream, StreamExt as _};
 use serde::{Deserialize, Serialize};
 
 use crate::app::{Core, CoreError};
 use crate::board::{RepoView, SpaceView, Tool, spaces_of, tool_named};
-use crate::chat::{CommandView, ModeView, ModelView, command_view, model_view};
+use crate::chat::{CommandView, ImageInput, ModeView, ModelView, command_view, model_view};
+use crate::send::{self, SendFile, SendListener, SendStop};
 use crate::ssh::runtime;
 
 /// 记住上次选的（各主机）
@@ -707,12 +708,18 @@ impl Core {
         })
     }
 
-    /// 开始：开好会话、等它出现在列表里，返回它的编号。记住这次选的。
+    /// 开始：开好会话、等它出现在列表里，返回它的编号；传文件时点了取消（`stop`）的不开，返回空的。记住
+    /// 这次选的。`images`、`files`：随首条消息带的，见 [`pack`]；只开 shell 的没有。
     pub fn start_session(
         &self,
         host: String,
         mut request: NewRequest,
+        images: Vec<ImageInput>,
+        files: Vec<SendFile>,
+        stop: Arc<SendStop>,
+        listener: Arc<dyn SendListener>,
     ) -> Result<String, CoreError> {
+        let files = send::open(files);
         let (conn, preset) = self.target(&host, &request.preset)?;
         // 「其他目录」里可以写 `~`：换成完整路径，会话的名字、登记的仓库照它写
         if !request.dir.is_empty() {
@@ -737,7 +744,13 @@ impl Core {
             .inner
             .read_board(&host, |board| board.keys())
             .unwrap_or_default();
-        let opened: anyhow::Result<String> = runtime().block_on(async {
+        let opened: anyhow::Result<Option<String>> = runtime().block_on(async {
+            let put = |name: &str, source| conn.upload(name, source);
+            let with = (images, files);
+            let Some((text, images)) = pack(chat, &text, with, &stop, put, &*listener).await?
+            else {
+                return Ok(None);
+            };
             // 不选仓库：请主机建一个临时目录（照主机报的写，Windows 上也是正斜杠）
             let dir = match request.dir.is_empty() {
                 true => {
@@ -770,10 +783,11 @@ impl Core {
                     mode: request.mode.clone(),
                     // 总是写明：主机按命令找预设，两个预设的命令一样时会认错
                     runner: Some(runner.unwrap_or_else(Picked::none)),
-                    text: text.clone(),
+                    text,
+                    images,
                     ..agent::Open::default()
                 };
-                return Ok(conn.agent_open(&open).await?.id);
+                return Ok(Some(conn.agent_open(&open).await?.id));
             }
             let program = Program::with_args_on(&conn.hello.machine, &command);
             let (model, effort) = match term_takes_model(program) {
@@ -791,7 +805,7 @@ impl Core {
             };
             let launch = preset.as_ref().map(|preset| TermLaunch {
                 launch: task::compose(&preset.run(), program, model, effort, Confirm::default()),
-                prompt: text.clone(),
+                prompt: text,
                 // 命令里的仓库变量由 kuaid 照仓库换掉（电脑上开终端也是）
                 repo_vars: fr_core::preset::repo_vars_in(&preset.run()),
             });
@@ -813,9 +827,11 @@ impl Core {
                 start,
                 ..TermOpen::default()
             };
-            open_term(&conn, &open).await
+            Ok(Some(open_term(&conn, &open).await?))
         });
-        let id = opened?;
+        let Some(id) = opened? else {
+            return Ok(String::new());
+        };
         log::info!(
             "新建会话：开了 {id}（{}）",
             if chat { "对话" } else { "终端" }
@@ -1066,9 +1082,121 @@ fn quota_board(got: &quota::Quota) -> QuotaBoard {
     }
 }
 
+/// 首条消息带的备好（同电脑版）：对话的图片随话发，文件传到主机、路径接在话后面；终端没有别的给法，图片也
+/// 当文件传，排在前面。返回接好的话和要发的图；点了取消的是 None。
+async fn pack<S>(
+    chat: bool,
+    text: &str,
+    (images, mut files): (Vec<ImageInput>, send::Opened),
+    stop: &SendStop,
+    put: impl Fn(&str, UploadSource) -> S,
+    listener: &dyn SendListener,
+) -> anyhow::Result<Option<(String, Vec<NewImage>)>>
+where
+    S: Stream<Item = anyhow::Result<UploadItem>> + Unpin,
+{
+    let images = match chat {
+        true => send::images(images),
+        false => {
+            let as_files =
+                (images.into_iter()).map(|image| (image.name, Ok(UploadSource::Bytes(image.data))));
+            files.splice(0..0, as_files);
+            Vec::new()
+        }
+    };
+    let count = files.len() as u32;
+    let put = send::put(files, put, |index, sent, total| {
+        listener.progress(index, sent, total);
+    });
+    match stop.unless(put).await {
+        None => Ok(None),
+        Some((_, Some(failed))) => Err(anyhow::anyhow!(failed)),
+        Some((paths, None)) => {
+            listener.progress(count, 0, 0);
+            Ok(Some((agent::with_paths(text, &paths), images)))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Heard(std::sync::Mutex<Vec<(u32, u64, u64)>>);
+
+    impl SendListener for Heard {
+        fn progress(&self, index: u32, sent: u64, total: u64) {
+            self.0.lock().unwrap().push((index, sent, total));
+        }
+    }
+
+    #[test]
+    fn 首条消息带的_对话的图片随话发_终端的全传到主机() {
+        let stop = SendStop::default();
+        let heard = Heard::default();
+        // 传上去的内容，按先后
+        let sent = std::sync::Mutex::new(Vec::new());
+        let go = |chat: bool, text: &str, pictures: &[&str], names: &[&str]| {
+            let pictures = (pictures.iter())
+                .map(|name| ImageInput {
+                    mime: "image/png".into(),
+                    data: b"png".to_vec(),
+                    name: name.to_string(),
+                })
+                .collect();
+            let files = (names.iter())
+                .map(|name| (name.to_string(), Ok(UploadSource::Bytes(b"text".to_vec()))))
+                .collect();
+            let put = |name: &str, source| {
+                let UploadSource::Bytes(bytes) = source else {
+                    panic!("都是内存里的");
+                };
+                sent.lock().unwrap().push(bytes);
+                futures::stream::iter(match name {
+                    "坏.log" => vec![Err(anyhow::anyhow!("磁盘已满"))],
+                    _ => vec![
+                        Ok(UploadItem::Progress { sent: 4, total: 4 }),
+                        Ok(UploadItem::Done(format!("/drop/{name}"))),
+                    ],
+                })
+            };
+            let with = (pictures, files);
+            let packed = pack(chat, text, with, &stop, put, &heard);
+            futures::executor::block_on(packed).map(|packed| {
+                packed.map(|(said, images)| {
+                    let images: Vec<_> =
+                        images.into_iter().map(|one| (one.name, one.data)).collect();
+                    (said, images)
+                })
+            })
+        };
+        let heard = || std::mem::take(&mut *heard.0.lock().unwrap());
+
+        let packed = go(true, "看看", &["a.png"], &["n.txt"]).unwrap();
+        let picture = ("a.png".to_string(), fr_core::b64::encode(b"png"));
+        assert_eq!(packed, Some(("看看\n\n/drop/n.txt".into(), vec![picture])));
+        assert_eq!(heard(), [(0, 4, 4), (1, 0, 0)]);
+        assert_eq!(std::mem::take(&mut *sent.lock().unwrap()), [b"text"]);
+
+        let packed = go(false, "看看", &["a.png"], &["n.txt"]).unwrap();
+        let said = "看看\n\n/drop/a.png\n/drop/n.txt".to_string();
+        assert_eq!(packed, Some((said, Vec::new())));
+        assert_eq!(heard(), [(0, 4, 4), (1, 4, 4), (2, 0, 0)]);
+        assert_eq!(sent.lock().unwrap()[0], b"png", "图片原样传");
+
+        // 没带的话照旧，只有附件的只写路径
+        let packed = go(false, "看看", &[], &[]).unwrap();
+        assert_eq!(packed, Some(("看看".into(), Vec::new())));
+        let packed = go(true, "", &[], &["n.txt"]).unwrap();
+        assert_eq!(packed, Some(("/drop/n.txt".into(), Vec::new())));
+
+        // 有一个没传上去、点了取消的：不开
+        let failed = go(true, "看看", &[], &["n.txt", "坏.log"]).unwrap_err();
+        assert_eq!(failed.to_string(), "坏.log 上传失败：磁盘已满");
+        stop.stop();
+        assert_eq!(go(true, "看看", &["a.png"], &["n.txt"]).unwrap(), None);
+    }
 
     fn choices(models: Vec<ModelView>, modes: &[&str], mode: &str) -> ModelChoices {
         ModelChoices {

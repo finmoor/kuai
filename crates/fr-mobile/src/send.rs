@@ -1,8 +1,10 @@
-//! 往主机传要发给程序的文件（终端、对话共用）：kuaid 放在 `~/.kuai/drop/` 下，给回主机上的路径。
+//! 往主机传要发给程序的文件（终端、对话、新建会话共用）：kuaid 放在 `~/.kuai/drop/` 下，给回主机上的路径。
 
 use fr_channel::{UploadItem, UploadSource};
+use fr_core::agent::NewImage;
 use fr_core::i18n::tr;
 use fr_core::tf;
+use fr_front::chat::ImageInput;
 use futures::{Stream, StreamExt as _};
 use tokio::sync::watch;
 
@@ -43,6 +45,24 @@ impl SendSource {
             SendSource::Fd { .. } => anyhow::bail!(tr("读取文件失败")),
         }
     }
+}
+
+/// 发文件的进度（在 Rust 的线程上调）。
+#[uniffi::export(with_foreign)]
+pub trait SendListener: Send + Sync {
+    /// 第 `index` 个（从 0 起）传了多少字节、一共多少。新建会话时 `index` 等于个数是传完了，不能再取消
+    fn progress(&self, index: u32, sent: u64, total: u64);
+}
+
+/// 随话发的图片，照协议写。
+pub(crate) fn images(images: Vec<ImageInput>) -> Vec<NewImage> {
+    (images.into_iter())
+        .map(|image| NewImage {
+            mime: image.mime,
+            data: fr_core::b64::encode(&image.data),
+            name: image.name,
+        })
+        .collect()
 }
 
 /// 接过来、等着传的：名字和来源。
@@ -100,6 +120,12 @@ pub struct SendStop(watch::Sender<bool>);
 
 #[uniffi::export]
 impl SendStop {
+    /// 新建会话的由界面先建好：文件还在打开时就能点
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// 不传了。已经传完的不管。
     pub fn stop(&self) {
         self.0.send_replace(true);

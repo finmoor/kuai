@@ -32,7 +32,7 @@ use futures::StreamExt as _;
 
 use crate::app::CoreError;
 use crate::offers::RuleLink;
-use crate::send::{self, SendFile, SendStop};
+use crate::send::{self, SendFile, SendListener, SendStop};
 use crate::ssh::runtime;
 
 /// 往回翻最多这么多行（和 kuaid 记的一样多）
@@ -50,13 +50,6 @@ const WHEEL_EVERY: Duration = Duration::from_millis(100);
 const WHEEL_AHEAD: i32 = 10;
 /// 发文件时主机正在重连（选文件那一会儿 App 在后台，连接可能断过）：最多等这么久
 const SEND_WAIT: Duration = Duration::from_secs(20);
-
-/// 发文件的进度（在调 [`TermHandle::send_files`] 的那个线程上调）。
-#[uniffi::export(with_foreign)]
-pub trait SendListener: Send + Sync {
-    /// 第 `index` 个（从 0 起）传了多少字节、一共多少
-    fn progress(&self, index: u32, sent: u64, total: u64);
-}
 
 /// 交给界面的一屏。
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]

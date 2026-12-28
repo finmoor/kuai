@@ -60,7 +60,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +69,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -242,10 +240,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
         }
     }
 
-    /** 选的读不了：写是哪个 */
-    fun unreadable(names: String) = say(app.getString(R.string.attach_unreadable, names), false)
-
-    /** 拍不了照的说明 */
+    /** 拍不了照、选的读不了的说明 */
     fun note(text: String) = say(text, false)
 
     /** 写原因；这一页关掉了就写在应用的提示里，能点回会话。会话已经不在的给复制 [lost]：退回去也看不到了。 */
@@ -328,11 +323,6 @@ private class Calm {
 
 /** 主机 [host] 上会话 [id] 的输入框里没发出去的（字、图片、文件、正在传的）按哪个键存；[sub] 不空的是它的子任务的，各存各的。 */
 private fun boxOf(host: String, id: String, sub: String) = if (sub.isEmpty()) "$host/$id" else "$host/$id/$sub"
-
-/** 各会话输入框旁没发出去的图片、文件（[boxOf] → 选的）。 */
-private val pendingPicked = HashMap<String, SnapshotStateList<Picked>>()
-
-private fun pickedOf(key: String) = pendingPicked.getOrPut(key) { mutableStateListOf() }
 
 /** 各会话正在发的带文件的那一条（[boxOf] →）：离开这一页接着传，回来还看得到。只在主线程上动。 */
 private val uploads = mutableStateMapOf<String, Upload>()
@@ -834,14 +824,7 @@ fun ChatBody(
                         draft = it.text
                     },
                     picked = picked,
-                    onPick = { uris, image ->
-                        scope.launch {
-                            for (uri in uris) {
-                                val one = withContext(Dispatchers.IO) { pick(app, uri, image) }
-                                if (one != null) picked.add(one) else feed.unreadable(withContext(Dispatchers.IO) { displayName(app, uri) }.orEmpty())
-                            }
-                        }
-                    },
+                    onPick = { uris, image -> scope.launch { pickInto(picked, app, uris, image, feed::note) } },
                     onNote = feed::note,
                     // 文件在传：没写下一句、程序在干活时那儿仍是停止
                     busy = working || upload != null && !(now?.busy == true && now.stop && draft.isBlank() && picked.isEmpty()),
@@ -1972,7 +1955,7 @@ private fun Composer(
     onField: (TextFieldValue) -> Unit,
     picked: MutableList<Picked>,
     onPick: (List<Uri>, Boolean) -> Unit,
-    // 拍不了照的说明
+    // 拍不了照、选的读不了的说明
     onNote: (String) -> Unit,
     // 插件的命令正在做、文件在传：发送那儿画筷子
     busy: Boolean,

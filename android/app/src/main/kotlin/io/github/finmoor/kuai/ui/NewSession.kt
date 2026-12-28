@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -79,6 +80,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 模型列表：在读、读到了、没读到。 */
@@ -107,11 +109,11 @@ private val PicksSaver = listSaver<SnapshotStateMap<String, Pick>, String>(
 )
 
 /**
- * 新建会话：顶上选对话还是终端（默认对话），中间是仓库或目录，底下是程序、模型、模式的小牌和首条消息（可留空）。
+ * 新建会话：顶上选对话还是终端（默认对话），中间是仓库或目录，底下是程序、模型、模式的小牌和首条消息（可留空，能带图片、文件）。
  * 都记住上次的（核心按主机记）。`start`：按了「开始」的那一次，开成了由外面打开（[Kuai.startSession]）。
  */
 @Composable
-fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> Unit) {
+internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> Unit) {
     BackHandler(onBack = onClose)
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
@@ -134,6 +136,21 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
     var preset by rememberSaveable(host.id) { mutableStateOf(form.preset) }
     var dir by rememberSaveable(host.id) { mutableStateOf(form.dir) }
     var text by rememberSaveable(host.id) { mutableStateOf("") }
+    // 随首条消息带的图片、文件：和写的字一起留着，开成了才清掉
+    val picked = remember(host.id) { pickedOf("new/${host.id}") }
+    // 拍不了照、选的读不了的说明
+    var note by remember(host.id) { mutableStateOf<String?>(null) }
+    // 选的正在读（云端的要先下载）：读完才能开始，不然漏了它
+    var reading by remember(host.id) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+    val attach = rememberAttach({ note = it }) { uris, image ->
+        note = null
+        reading++
+        scope.launch {
+            pickInto(picked, app, uris, image) { note = it }
+            reading--
+        }
+    }
     // 各预设改过的模型、思考深度、模式（对话、终端各一份）；没改过的照上次的
     val picks = rememberSaveable(host.id, saver = PicksSaver) { mutableStateMapOf() }
     // 运行环境：没动过是空的，照预设；按过「开始」以后才说哪一格没填对
@@ -216,7 +233,8 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
             text = if (takesText) text.trim() else "",
             runner = box,
         )
-        app.startSession(core, host.id, request)
+        note = null
+        app.startSession(core, host.id, request, if (takesText) picked.toList() else emptyList())
     }
 
     // 第一句里打 `/`、`$`、`@`：开成对话的才有
@@ -245,7 +263,8 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
             Column(Modifier.fillMaxWidth()) {
                 // 选着对话、换进了开不成对话的运行环境
                 if (chat && noChat.isNotEmpty()) Strip(R.drawable.ic_info, noChat, side = 0.dp)
-                start?.error?.let { Strip(R.drawable.ic_triangle_alert, it, side = 0.dp) }
+                (note ?: start?.error)?.let { Strip(R.drawable.ic_triangle_alert, it, side = 0.dp) }
+                start?.upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val menu = tokens.menu.collectAsState().value?.takeIf { WindowInsets.isImeVisible }
                 if (menu != null) {
                     BackHandler { tokens.dismiss() }
@@ -284,7 +303,10 @@ fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose: () -> U
                             text = it.text
                         },
                         stringResource(R.string.first_message_hint),
-                    ) { SendButton(stringResource(R.string.start), enabled = true, busy = starting) { begin() } }
+                        // 横屏打字时只剩一条缝：先让给写的字
+                        above = { if (picked.isNotEmpty() && !hidden) Attached(picked, fixed = starting) },
+                        lead = { PlusButton(stringResource(R.string.attach_any), !starting, onClick = attach) },
+                    ) { SendButton(stringResource(R.string.start), enabled = reading == 0, busy = starting) { begin() } }
                 } else {
                     Btn(stringResource(R.string.start), kind = Kind.MAIN, wide = true, busy = starting) { begin() }
                 }

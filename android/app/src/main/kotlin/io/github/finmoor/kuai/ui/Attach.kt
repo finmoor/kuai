@@ -38,10 +38,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,7 +83,7 @@ private const val IMAGES_MAX = 9
 private const val SHOTS = "camera"
 
 /**
- * 「+」（对话、终端共用）：选拍照、图片、文件，给回打开这个菜单的函数。[onPicked] 收到选的，`images`：拍的、从相册
+ * 「+」（对话、终端、新建会话共用）：选拍照、图片、文件，给回打开这个菜单的函数。[onPicked] 收到选的，`images`：拍的、从相册
  * 选的；读完用 [forget] 删掉拍的那张。[onNote]：拍不了照的一句说明。
  */
 @Composable
@@ -272,7 +274,7 @@ private fun named(name: String, mime: String?, converted: Boolean): String {
     return if (guessed.isNullOrEmpty()) name else "$name.$guessed"
 }
 
-/** 对话里选好、还没发的一个。 */
+/** 输入框里选好、还没发的一个。 */
 internal sealed interface Picked {
     /** 图片：发出去的字节、预览 */
     class Image(val input: ImageInput, val thumb: ImageBitmap) : Picked
@@ -281,10 +283,28 @@ internal sealed interface Picked {
     class Doc(val uri: Uri, val name: String, val size: Long?) : Picked
 }
 
+/** 各输入框里选好、没发出去的（会话的、新建会话的 → 选的）：离开了再回来还在，只在内存里。只在主线程上动。 */
+private val pendingPicked = HashMap<String, SnapshotStateList<Picked>>()
+
+internal fun pickedOf(key: String): SnapshotStateList<Picked> = pendingPicked.getOrPut(key) { mutableStateListOf() }
+
+/** 选的逐个读好，加进 [into]；读不了的告诉 [onNote] 是哪个。 */
+internal suspend fun pickInto(into: MutableList<Picked>, context: Context, uris: List<Uri>, image: Boolean, onNote: (String) -> Unit) {
+    for (uri in uris) {
+        val one = withContext(Dispatchers.IO) { pick(context, uri, image) }
+        if (one != null) {
+            into.add(one)
+        } else {
+            val name = withContext(Dispatchers.IO) { displayName(context, uri) }.orEmpty()
+            onNote(context.getString(R.string.attach_unreadable, name))
+        }
+    }
+}
+
 /** 文件选择器里选的，扩展名是这些的也当图片 */
 private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic")
 
-/** 对话里选的 [uri] 读成附件：[image] 或看着是图片的照图片读，读不成的当文件。图片读不了的是 null。在后台线程上调。 */
+/** 选的 [uri] 读成附件：[image] 或看着是图片的照图片读，读不成的当文件。图片读不了的是 null。在后台线程上调。 */
 internal fun pick(context: Context, uri: Uri, image: Boolean): Picked? {
     val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
     val name = displayName(context, uri) ?: uri.lastPathSegment.orEmpty().substringAfterLast('/').ifEmpty { "file" }
@@ -320,9 +340,16 @@ private fun sizeOf(context: Context, uri: Uri): Long? = runCatching {
 /** 正在传的那一批：传到第几个（从 0 起）、它的名字、传了多少。`name` 为空是还在准备。 */
 internal class Sending(val name: String, val index: Int, val count: Int, val sent: Long, val total: Long)
 
-/** 对话里正在发的带文件的一条：传到哪了，和「取消」。`turn`：第几次交出去的。 */
-internal class Upload(val turn: UInt, private val docs: List<Picked.Doc>) {
-    val now = MutableStateFlow(Sending("", 0, docs.size, 0, 0))
+/**
+ * 随一条话传的文件：传到哪了，和「取消」。`turn`：对话里第几次交出去的。[images]：排在前面传的图片（开成终端的
+ * 才有，对话的随话发）。
+ */
+internal class Upload(val turn: UInt, private val docs: List<Picked.Doc>, images: List<Picked.Image> = emptyList()) {
+    private val names = images.map { it.input.name } + docs.map { it.name }
+
+    /** 有要传的 */
+    val any = names.isNotEmpty()
+    val now = MutableStateFlow(Sending("", 0, names.size, 0, 0))
     private val signal = CancellationSignal()
     private var stop: SendStop? = null
 
@@ -339,8 +366,8 @@ internal class Upload(val turn: UInt, private val docs: List<Picked.Doc>) {
 
     /** 核心报来的进度（在 Rust 的线程上）；传完了是 false。 */
     fun progress(index: Int, sent: Long, total: Long): Boolean {
-        val doc = docs.getOrNull(index) ?: return false
-        now.value = Sending(doc.name, index, docs.size, sent, total)
+        val name = names.getOrNull(index) ?: return false
+        now.value = Sending(name, index, names.size, sent, total)
         return true
     }
 
@@ -361,7 +388,7 @@ internal class Upload(val turn: UInt, private val docs: List<Picked.Doc>) {
     }
 }
 
-/** 传到哪了，可以取消（对话、终端共用）。 */
+/** 传到哪了，可以取消（对话、终端、新建会话共用）。 */
 @Composable
 internal fun SendingStrip(now: Sending, side: Dp = 20.dp, onStop: () -> Unit) = Strip(
     null,
@@ -379,9 +406,9 @@ internal fun SendingStrip(now: Sending, side: Dp = 20.dp, onStop: () -> Unit) = 
 /** 传了百分之几（还不知道一共多少时是 0）。 */
 private fun percent(sent: Long, total: Long): Int = if (total <= 0) 0 else (sent * 100 / total).toInt().coerceIn(0, 100)
 
-/** 选好、还没发的排一行：图片是小图，文件是图标加名字；右上角去掉。 */
+/** 选好、还没发的排一行：图片是小图，文件是图标加名字；右上角去掉（[fixed]：正在发，不能去掉）。 */
 @Composable
-internal fun Attached(picked: MutableList<Picked>) {
+internal fun Attached(picked: MutableList<Picked>, fixed: Boolean = false) {
     val p = kuai
     val scroll = rememberScrollState()
     // 新加的在末尾：滚过去看得到
@@ -405,7 +432,7 @@ internal fun Attached(picked: MutableList<Picked>) {
                     )
                     is Picked.Doc -> DocChip(one)
                 }
-                Box(
+                if (!fixed) Box(
                     Modifier
                         .align(Alignment.TopEnd)
                         .offset(6.dp, (-6).dp)
