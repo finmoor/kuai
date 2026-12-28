@@ -3,7 +3,7 @@
 //!
 //! 在它里面：`/new` 换成新开的，`/resume <会话号>` 换成以前的，`/more` 另开一个、原来的还开着（在「命令中心」里
 //! 新建的那样），`/show <会话号>` 换到开着的另一个，`/quit` 退出；别的都是一句话，回答 `收到：<话>`。
-//! `/ask` 问三题、不等回答，这一轮一直开着（见 [`Later`]），`/over` 做完这一轮；这中间说的话加进这一轮。
+//! `/ask` 问三题、不等回答，这一轮一直开着（见 [`Later`]），`/over` 做完这一轮，`/again` 做完马上又问；这中间说的话加进这一轮。
 //! `/think` 想几下（只有小标题）、跑一条命令：一轮正开着时接着开着，不然答一句就做完。
 //! 配置目录的 `breaks` 里写着几，接下来就有几个回车被当成内容里的换行：Windows 上的真的在电脑忙时会这样。
 
@@ -360,6 +360,10 @@ impl Fake {
             "/more" => self.take(fresh_id()),
             "/ask" => self.ask(),
             "/over" => self.over(),
+            "/again" => {
+                self.over();
+                self.ask();
+            }
             "/think" => self.think(),
             "/show" => {
                 let at = self.open.iter().position(|thread| thread.id == rest);

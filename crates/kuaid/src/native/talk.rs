@@ -655,8 +655,7 @@ struct Core {
     own: Option<Own>,
     /// 问了没停下来等的几题里，答了、跳过了的（记录要过一会儿才写，跳过的不写）
     settled: HashSet<String>,
-    /// 屏幕上见过写着还有几题没答，从什么时候起又没了
-    listed: (bool, Option<Instant>),
+    listed: act::Listed,
     /// 人最近一次在对话里说话
     spoke: Option<Instant>,
     full: Option<Full>,
@@ -1019,7 +1018,7 @@ impl Talk {
                 hushed: None,
                 own: None,
                 settled: HashSet::new(),
-                listed: (false, None),
+                listed: act::Listed::default(),
                 spoke: None,
                 full: None,
                 blind: (String::new(), 0),

@@ -868,7 +868,13 @@ impl RepoView {
         };
         let diff_state = self.history_diff_state();
         if diff_state.read(cx).mode() != mode {
+            // 组件库换了排法保住的是第一行代码：原来停在文件头上的，滚回文件头
+            let head = self.history.follow.at_head();
             diff_state.update(cx, |state, cx| state.set_mode(mode, cx));
+            if let Some(file) = head.and_then(|at| self.history.files.get(at)) {
+                let path = file.path.clone();
+                self.return_to_file(Some(&path), cx);
+            }
         }
         let plain = viewed.is_none() && image.is_none() && !cut;
         let narrow_strip = (split_wanted && !split && plain)

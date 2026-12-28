@@ -163,6 +163,12 @@ impl Follow {
         self.spot = Some(Spot::Line(file, side, line));
     }
 
+    /// 顶上正好是选中的那个文件的文件头。
+    pub(super) fn at_head(&self) -> Option<usize> {
+        let top = |(file, y): &Head| Some(*file) == self.at && (0..=AT_TOP).contains(y);
+        self.at.filter(|_| self.heads.iter().any(top))
+    }
+
     /// 用户滚了：停在哪不知道了。
     fn scrolled(&mut self) {
         self.spot = None;

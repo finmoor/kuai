@@ -21,6 +21,7 @@ use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
 
 mod later;
+pub(super) use later::Listed;
 
 use super::super::images::{is_path, split};
 use super::{Core, Talk, now_ms};

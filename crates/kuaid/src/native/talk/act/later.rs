@@ -22,6 +22,16 @@ const VANISHED: Duration = match cfg!(test) {
     false => Duration::from_secs(4),
 };
 
+/// 记录里没答的几题，屏幕上列没列。
+#[derive(Default)]
+pub(in super::super) struct Listed {
+    ids: Vec<String>,
+    /// 列过
+    seen: bool,
+    /// 列过、又没了：从什么时候起
+    gone: Option<Instant>,
+}
+
 /// 去掉空白：折行的地方有没有空格看不出，都不比。
 fn flat(text: &str) -> String {
     text.split_whitespace().collect()
@@ -74,27 +84,27 @@ impl Core {
 
     /// 在终端里全跳过了的：不再问。
     fn look_vanished(&mut self) {
-        let listed = self.info.later.as_deref().unwrap_or_default();
-        if listed.is_empty() {
+        let asked = self.info.later.as_deref().unwrap_or_default();
+        let ids: Vec<String> = asked.iter().map(|one| one.question.id.clone()).collect();
+        if ids.is_empty() {
             self.settled.clear();
-            self.listed = (false, None);
-            return;
         }
+        // 又问了新的：重新看，早先的没了多久不算到它头上
+        if ids.is_empty() || ids.iter().any(|id| !self.listed.ids.contains(id)) {
+            self.listed = Listed::default();
+        }
+        self.listed.ids = ids;
         let Some(view) = self.view.as_ref() else {
             return;
         };
+        let listed = &mut self.listed;
+        listed.seen |= view.later.is_some();
         let bare = view.screen == ScreenKind::Input && view.busy == Tri::Yes;
-        self.listed = match (view.later.is_some(), self.listed) {
-            (true, _) => (true, None),
-            (false, (true, since)) if bare => {
-                let since = since.unwrap_or_else(Instant::now);
-                if since.elapsed() >= VANISHED {
-                    (self.settled).extend(listed.iter().map(|one| one.question.id.clone()));
-                }
-                (true, Some(since))
-            }
-            (false, (seen, _)) => (seen, None),
-        };
+        if !listed.seen || view.later.is_some() || !bare {
+            listed.gone = None;
+        } else if listed.gone.get_or_insert_with(Instant::now).elapsed() >= VANISHED {
+            self.settled.extend(listed.ids.iter().cloned());
+        }
     }
 
     /// 手上的这几题是这一次运行里问的（`started`：程序什么时候启动的）。
@@ -166,7 +176,7 @@ impl Talk {
         let shows = |view: &View| view.later.is_some() || view.busy != Tri::Yes;
         let (fresh, from) = {
             let core = self.core();
-            (!core.listed.0, core.tracker.rev)
+            (!core.listed.seen, core.tracker.rev)
         };
         if fresh && !shows(&view) {
             view = (self.wait(session, plugin, from, (VANISHED, VANISHED), shows)).unwrap_or(view);

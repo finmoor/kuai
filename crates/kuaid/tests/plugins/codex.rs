@@ -235,12 +235,11 @@ fn 问了不等的几题_只答几题_终端里跳过_做完以后再答() {
     events.until("收掉", |event| {
         event["ev"] == "answered" && event["id"] == rest["id"]
     });
-    desk.run(&term, "/over");
-    home.talking(&term, "idle");
+    // 紧接着的一轮又问：算新的，不照刚才的收掉
+    desk.run(&term, "/again");
+    let ask = asked(3);
 
     // 一轮做完了：卡片还在，答的当一句话发
-    desk.run(&term, "/ask");
-    let ask = asked(3);
     desk.run(&term, "/over");
     events.info("status", "idle");
     home.talking(&term, "waiting");
