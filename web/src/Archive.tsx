@@ -88,9 +88,9 @@ const resume = (row: ArchivedRow) =>
 export const resuming = signal(false);
 
 /** 「继续对话」：开一个会话接着原来的，过去看它。`make` 由核心拼出怎么开（`keys` 是已有会话的名字）；`from` 是
- *  正看着的归档，连上之前接着画它的对话。 */
-export async function resumeBy(make: (keys: string, cols: number, rows: number) => string, from?: string): Promise<void> {
-  if (!core() || resuming.value) return;
+ *  正看着的归档，连上之前接着画它的对话。返回开成了没有。 */
+export async function resumeBy(make: (keys: string, cols: number, rows: number) => string, from?: string): Promise<boolean> {
+  if (!core() || resuming.value) return false;
   resuming.value = true;
   const at = location.pathname;
   try {
@@ -99,12 +99,14 @@ export async function resumeBy(make: (keys: string, cols: number, rows: number) 
     const id = await open(what);
     await listed(id);
     // 等的时候去了别的页：不拉过来，会话在左栏里
-    if (location.pathname !== at) return;
+    if (location.pathname !== at) return true;
     if (from) raiseFrom(from, id);
     see(id);
     go(`/s/${encodeURIComponent(id)}`);
+    return true;
   } catch (err) {
     fail(tf("无法继续：{err}", { err: reason(err) }));
+    return false;
   } finally {
     resuming.value = false;
   }

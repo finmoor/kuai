@@ -233,7 +233,7 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .ubl .ubh2, .ubl small { color: var(--mute); } .ubl small { font-size: var(--s); }
 .ubr { display: flex; flex-direction: column; gap: 4px; }
 .ubn2 { display: flex; gap: 8px; } .ubn2 span:first-child { flex: 1; }
-.ubl .ubbar, .ctxb .ubbar { width: 100%; }
+.ubl .ubbar { width: 100%; }
 
 /* ---------- 确认、计划、提问的卡片 ---------- */
 .akc { min-height: 0; display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; padding: 15px 16px 13px; border-radius: 16px; background: var(--wbg); box-shadow: var(--wface); }
@@ -265,14 +265,28 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .ctlb .zap { width: 13px; height: 13px; color: var(--mute); }
 .ctlb .mn { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .popbox:has(> .ctlb) { min-width: 0; }
-.ctlb.sq { flex: none; width: 26px; padding: 0; justify-content: center; }
 .ctlb .rings { width: 16px; height: 16px; } .ctlb .rings .arc { stroke-width: 6 !important; }
 .pop.addpop { min-width: 200px; }
+.popbox:has(> .pop.ctxpop), .popbox:has(> .ctlb > .rings) { flex: none; }
 .pop.ctxpop { width: 230px; min-width: 0; }
+.pop.ctxpop.full { width: 356px; max-width: calc(100vw - 38px); max-height: min(70vh, 640px); padding: 10px 12px 12px; }
 .ctxb { display: flex; flex-direction: column; gap: 8px; padding: 4px; font-size: calc(13px * var(--k)); }
-.ctxr { display: flex; } .ctxr span { flex: 1; }
+.ctxb > b { font-weight: 600; }
+.ctxr { display: flex; align-items: baseline; } .ctxr span { flex: 1; }
 .ctxb small { font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .ctxb .btn { align-self: flex-start; }
+/* 明细：分段的条，一行一项 */
+.full .ctxb .btn { align-self: stretch; }
+.cxs { display: flex; gap: 1px; height: 5px; border-radius: 3px; overflow: hidden; background: var(--f2); }
+.cxs i { height: 100%; min-width: 1px; }
+.cxr { display: flex; align-items: center; gap: 10px; width: calc(100% + 12px); min-height: 25px; margin: 0 -6px; padding: 0 6px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+button.cxr:hover { background: var(--hov); }
+.cxr > i { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.cxr > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
+.cxr > span svg { width: 13px; height: 13px; margin: 0 0 -2px 3px; }
+.cxr > u { flex: none; text-decoration: none; color: var(--mute); }
+.cxr > b { flex: none; width: 48px; text-align: right; font-weight: 500; }
+.cxr.in { padding-left: 26px; }
 /* 选模型的弹层：一栏 */
 .pop.mpick { width: 300px; max-width: calc(100vw - 24px); min-width: 0; max-height: none; overflow: visible; }
 .pksec { display: flex; align-items: center; gap: 8px; padding: 7px 10px 3px; font-size: var(--s); line-height: 18px; color: var(--mute); }
@@ -359,5 +373,5 @@ button.ln:not(.wt):hover { color: var(--fg); }
   .ln, .chf, .fold { min-height: 34px; }
   .csend { width: 34px; height: 34px; }
   .cfoot .ib { width: 34px; height: 34px; }
-  .ctlb { height: 34px; border-radius: 17px; } .ctlb.sq { width: 34px; }
+  .ctlb { height: 34px; border-radius: 17px; }
 }

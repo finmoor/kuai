@@ -1,15 +1,17 @@
-// 会话页右边的详情面板（同电脑版 term_overview/details.rs）：改动的文件；运行环境（程序、目录、分支、主机，在
-// 文件页中打开）；插件的面板；提供方；此仓库的会话。一整块圆角的面，几段之间不画线。主区宽时排在会话右边，
-// 开、关记下来；窄时默认收起，点按钮浮在会话上（不记）。网页没有「VS Code」那几种打开方式。
+// 会话页右边的详情面板（同电脑版 term_overview/details.rs）：环境（主机、目录、分支、指令、记忆）；MCP 服务；改动的
+// 文件；插件的面板、提供方、此仓库的会话（收着）。程序的 mod 开着面板时，顶上多一排标签，一个面板一个。
+// 主区宽时排在会话右边，开、关记下来；窄时默认收起，点按钮浮在会话上（不记），手机上从底下升上来。
 import { signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
-import { useEffect } from "preact/hooks";
-import { provider_rows } from "./core/fr_web";
+import { useEffect, useState } from "preact/hooks";
+import type { ModTree, PaneTab } from "./chat-types";
+import { abouts, askAbout, homely, sideDialog, talkSides } from "./chatSide";
+import { mod_pane, path_parent, provider_rows } from "./core/fr_web";
 import { filesUrl } from "./filesState";
 import { gitUrl, wantedChange } from "./gitState";
-import { programName } from "./handoff";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
+import { ModPane } from "./ModView";
 import { openDir } from "./openPath";
 import { pluginRow } from "./PluginDialogs";
 import { FoldHead, PluginPanels, useFold } from "./PluginPage";
@@ -17,9 +19,9 @@ import { loadPlugins } from "./plugins";
 import { AgentIcon, RowCell } from "./SideList";
 import { Counts, PathText } from "./ChatRows";
 import { sidePrefs } from "./sessionMenu";
-import { connection, go, groupOf, groups, hostName, see, sessionInfo, tick, type SessionRow } from "./state";
-import { Mark } from "./taskParts";
-import { useWide } from "./ui";
+import { call, can, connection, generation, go, groupOf, groups, hostName, narrow, see, sessionInfo, tick, type SessionRow } from "./state";
+import { termMenu } from "./termMenu";
+import { copyText, fail, menu, reason, useWide } from "./ui";
 import "./details.css";
 
 /** 主区（左栏右边）至少这么宽，面板才排在会话旁边 */
@@ -131,7 +133,6 @@ export function useWork(id: string) {
 type Info = NonNullable<ReturnType<typeof sessionInfo>> & {
   tree?: string;
   talk?: { agent?: string; work?: string; by?: unknown[] };
-  start?: { name?: string };
 };
 
 /** 能收起的一段，`fold` 是记下来用的名字。 */
@@ -145,25 +146,39 @@ function Folding(props: { fold: string; title: string; children: ComponentChildr
   );
 }
 
-/** 面板里的一段：小标题，右边能放链接。 */
+/** 面板里的一段：标题，右边能放按钮。 */
 function Part(props: { title: string; end?: ComponentChildren; children: ComponentChildren }) {
   return (
     <section>
-      <h6>
+      <h5>
         <span>{props.title}</span>
         {props.end}
-      </h6>
+      </h5>
       {props.children}
     </section>
   );
 }
 
-/** 「目录　~/code/web」这样的一行：放不下折行。 */
-function Fact(props: { label: string; title?: string; children: ComponentChildren }) {
-  return (
-    <div class="fact">
-      <span>{props.label}</span>
-      <span title={props.title}>{props.children}</span>
+/** 一行：图标（或名字头一个字的方块）、名字、右边的小字；`run` 有的能点。 */
+function Line(props: { icon?: string; mark?: string; title?: string; note?: string; end?: ComponentChildren; run?: (from: HTMLElement) => void; children: ComponentChildren }) {
+  const body = (
+    <>
+      {props.icon ? <Icon name={props.icon} /> : <i class="mk">{props.mark}</i>}
+      <span class="nm">
+        {props.children}
+        {props.note && <small> · {props.note}</small>}
+      </span>
+      {props.end != null && <span class="r">{props.end}</span>}
+    </>
+  );
+  const { run } = props;
+  return run ? (
+    <button class="sit" title={props.title} onClick={(event) => run(event.currentTarget)}>
+      {body}
+    </button>
+  ) : (
+    <div class="sit" title={props.title}>
+      {body}
     </div>
   );
 }
@@ -183,7 +198,14 @@ function Files(props: { dir: string; stat: Stat | undefined }) {
     );
   }
   return (
-    <Folding fold="files" title={`${t("改动")} ${total}`}>
+    <Part
+      title={`${t("改动")} ${total}`}
+      end={
+        <button class="btn sm" onClick={() => go(gitUrl(dir, "/changes"))}>
+          {t("提交")}
+        </button>
+      }
+    >
       {shown.map((file) => (
         <button
           key={file.path}
@@ -199,19 +221,37 @@ function Files(props: { dir: string; stat: Stat | undefined }) {
       ))}
       {total > shown.length && (
         <div class="rest">
-          <button class="lnk" onClick={() => go(gitUrl(dir))}>
+          <button class="lnk" onClick={() => go(gitUrl(dir, "/changes"))}>
             {shown.length === 0 ? tf("{n} 个文件", { n: total }) : tf("其余 {n} 个文件", { n: total - shown.length })}
           </button>
         </div>
       )}
-    </Folding>
+    </Part>
   );
 }
 
-/** 会话页的详情面板：`row` 是显示着的会话。`floating`：浮在会话上（窄的时候）。 */
-function Card(props: { row: SessionRow; floating: boolean }) {
+/** 程序读的指令、记忆、MCP 服务：打开面板、换会话、一轮说完、重新连上各问一次。 */
+function useAbout(row: SessionRow) {
+  const { id } = row;
+  // 休眠的问不了，照手上的
+  const on = row.talk && can("side");
+  const busy = row.state === "running";
+  const turn = talkSides.value[id]?.turn;
+  useEffect(() => {
+    // 干着活的时候不跟着问，说完再问
+    if (on && (!busy || !abouts.peek()[id])) void askAbout(id);
+  }, [id, on, busy, busy ? "" : turn, generation.value]);
+  return on || row.talk_saved ? abouts.value[id] : undefined;
+}
+
+/** 「详情」那一页：`row` 是显示着的会话。 */
+function Details(props: { row: SessionRow }) {
   const { row } = props;
-  const { group, info, work, dir, git, stat, branch } = useWork(row.id);
+  const { id } = row;
+  const { group, info, dir, git, stat, branch } = useWork(id);
+  const about = useAbout(row);
+  // 休眠着的读不了记忆、连不了服务
+  const awake = !!row.talk;
   // 这一次运行各组由谁提供
   const by = info?.talk?.by?.length ? (JSON.parse(provider_rows(JSON.stringify(info.talk.by))) as [string, string, string][]) : [];
   const box = row.runner?.plugin ?? "";
@@ -221,9 +261,8 @@ function Card(props: { row: SessionRow; floating: boolean }) {
   if (box) by.push([t("运行环境|字段"), box, pluginRow(box)?.version ?? ""]);
   const summary = stat?.summary;
   const ahead = summary?.error === undefined ? (summary?.ahead ?? 0) : 0;
-  // 在别的工作树里时只写它的目录名（整条路径开头和会话的目录一样）
-  const path = work ? (work.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? work) : dir;
-  const program = info?.start?.name || programName(info?.talk?.agent);
+  const name = dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || dir;
+  const rules = about?.rules.filter((one) => one.exists).length ?? 0;
   // 此仓库的会话：照左栏的先后（固定的在前），连正在看的一起列；只有它自己时不列
   const rows = (() => {
     if (!group || group.kind === "scratch") return [];
@@ -231,88 +270,195 @@ function Card(props: { row: SessionRow; floating: boolean }) {
     const pins = sidePrefs.value.terms;
     return [...list.filter((one) => pins.includes(one.id)), ...list.filter((one) => !pins.includes(one.id))];
   })();
+  const dirMenu = (from: HTMLElement) =>
+    menu(from, [
+      { text: t("在文件页中打开"), run: () => (git ? go(filesUrl(dir)) : void openDir(dir, true)) },
+      { text: t("在此新建终端"), children: termMenu(dir, name) },
+      { sep: true },
+      { text: t("复制路径"), run: () => void copyText(dir) },
+    ]);
   return (
-    <div class={`sdtl ${props.floating ? "float" : ""}`}>
-      {git && <Files dir={dir} stat={stat} />}
-      <Part
-        title={t("运行环境|标题")}
-        end={
-          git && (
-            <button class="lnk" onClick={() => go(gitUrl(dir))}>
-              {t("在 Git 页中查看")}
-            </button>
-          )
-        }
-      >
-        {program && <Fact label={t("程序")}>{program}</Fact>}
-        <Fact label={t("目录")} title={dir}>
-          {path}
-        </Fact>
-        {git && summary && (branch || summary.error !== undefined) && <Fact label={t("分支")}>{branch || t("读取失败")}</Fact>}
-        {git && ahead > 0 && <Fact label={t("未推送")}>{tf("{n} 个提交", { n: ahead })}</Fact>}
-        <Fact label={t("主机")}>{hostName()}</Fact>
-        {row.runner && (
-          <Fact label={t("环境")} title={row.runner.tip}>
-            <span class="rnr">
-              <Mark mark={row.runner.mark} />
-              {row.runner.name}
-              <i>{row.runner.label}</i>
-            </span>
-          </Fact>
-        )}
+    <>
+      <Part title={t("环境|标题")}>
+        <Line icon="laptop" note={row.runner ? `${row.runner.name} ${row.runner.label}`.trim() : undefined} title={row.runner?.tip}>
+          {hostName()}
+        </Line>
         {dir && (
-          <div class="ways">
-            <button class="lnk" onClick={() => (git ? go(filesUrl(dir)) : void openDir(dir, true))}>
-              {t("在文件页中打开")}
-            </button>
-          </div>
+          <Line icon="folder" note={homely(path_parent(dir))} title={dir} run={dirMenu}>
+            {name}
+          </Line>
+        )}
+        {git && summary && (branch || summary.error !== undefined) && (
+          <Line
+            icon="branch"
+            title={branch}
+            end={ahead > 0 && <span title={tf("{n} 个提交未推送", { n: ahead })}>↑{ahead}</span>}
+            run={() => go(gitUrl(dir))}
+          >
+            {branch || t("读取失败")}
+          </Line>
+        )}
+        {!!about?.rules.length && (
+          <Line icon="note" end={rules || t("未设置")} run={() => (sideDialog.value = { kind: "rules", id })}>
+            {t("指令")}
+          </Line>
+        )}
+        {about?.memories != null && (
+          <Line icon="brain" end={about.memories} run={awake ? () => (sideDialog.value = { kind: "memory", id }) : undefined}>
+            {t("记忆")}
+          </Line>
         )}
       </Part>
-      <PluginPanels session={row.id} />
-      {by.length > 0 && (
-        <Folding fold="providers" title={t("提供方")}>
-          {by.map(([name, who, version]) => (
-            <div key={name} class="by">
-              <span>{name}</span>
-              <span class="who" title={who}>
-                {who}
-              </span>
-              {version && <small>{version}</small>}
-            </div>
+      {!!about?.servers.length && (
+        <Part title={t("MCP 服务")}>
+          {about.servers.map((one) => (
+            <Line key={one.name} mark={one.mark} title={one.name} end={one.state} run={awake ? () => (sideDialog.value = { kind: "server", id, name: one.name }) : undefined}>
+              {one.name}
+            </Line>
           ))}
-        </Folding>
+        </Part>
       )}
-      {rows.some((one) => one.id !== row.id) && (
-        <Folding fold="sessions" title={git ? t("此仓库的会话") : t("此目录的会话")}>
-          {rows.map((one) => {
-            const on = one.id === row.id;
-            return (
-              <button
-                key={one.id}
-                class={`line ${on ? "on" : ""}`}
-                title={one.side.tip}
-                aria-current={on}
-                onClick={() => {
-                  if (on) return;
-                  see(one.id);
-                  go(`/s/${encodeURIComponent(one.id)}`);
-                }}
-              >
-                <AgentIcon look={one.side} />
-                <span class="nm">{one.title}</span>
-                {one.side.cell !== "logo" && <RowCell look={one.side} />}
-              </button>
-            );
-          })}
-        </Folding>
+      {git && <Files dir={dir} stat={stat} />}
+      <div class="more">
+        <PluginPanels session={id} />
+        {by.length > 0 && (
+          <Folding fold="providers" title={t("提供方")}>
+            {by.map(([name, who, version]) => (
+              <div key={name} class="by">
+                <span>{name}</span>
+                <span class="who" title={who}>
+                  {who}
+                </span>
+                {version && <small>{version}</small>}
+              </div>
+            ))}
+          </Folding>
+        )}
+        {rows.some((one) => one.id !== id) && (
+          <Folding fold="sessions" title={git ? t("此仓库的会话") : t("此目录的会话")}>
+            {rows.map((one) => {
+              const on = one.id === id;
+              return (
+                <button
+                  key={one.id}
+                  class={`line ${on ? "on" : ""}`}
+                  title={one.side.tip}
+                  aria-current={on}
+                  onClick={() => {
+                    if (on) return;
+                    see(one.id);
+                    go(`/s/${encodeURIComponent(one.id)}`);
+                  }}
+                >
+                  <AgentIcon look={one.side} />
+                  <span class="nm">{one.title}</span>
+                  {one.side.cell !== "logo" && <RowCell look={one.side} />}
+                </button>
+              );
+            })}
+          </Folding>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** 程序的 mod 开着的一个面板：画面变了重读，读到之前手上的留着。 */
+function Pane(props: { id: string; pane: PaneTab }) {
+  const { id, pane } = props;
+  const [tree, setTree] = useState<ModTree | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let gone = false;
+    call("chat.pane", { id, key: pane.key }).then(
+      (view) => {
+        if (gone) return;
+        setTree((JSON.parse(mod_pane(JSON.stringify(view))) as { tree: ModTree }).tree);
+        setError("");
+      },
+      (err) => !gone && setError(reason(err)),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [id, pane.key, pane.rev, generation.value]);
+  if (tree) return <ModPane tree={tree} />;
+  return <p class="wait">{error ? tf("读取失败：{err}", { err: error }) : <i class="spin" />}</p>;
+}
+
+/** 选着的面板：哪个会话的、哪一个；没有的看「详情」 */
+const picked = signal({ id: "", key: "" });
+
+/** 一整块面：面板的标签（有才画），下面是选着的那一页。`float`：浮在会话上（窄的时候）；`sheet`：从底下升上来
+ *  （手机）。 */
+function Card(props: { row: SessionRow; float: boolean; sheet: boolean }) {
+  const { id } = props.row;
+  const panes = talkSides.value[id]?.panes ?? [];
+  const now = picked.value.id === id ? panes.find((one) => one.key === picked.value.key) : undefined;
+  const [closing, setClosing] = useState("");
+  const hide = () => (floatShown.value = false);
+  useEffect(() => {
+    if (!props.sheet) return;
+    const key = (event: KeyboardEvent) => event.key === "Escape" && !document.querySelector(".dim, .rmenu") && hide();
+    window.addEventListener("keydown", key);
+    // 去了别的页：回来时不再开着
+    return () => {
+      window.removeEventListener("keydown", key);
+      hide();
+    };
+  }, [props.sheet]);
+  const close = async (pane: PaneTab) => {
+    setClosing(pane.key);
+    try {
+      await call("chat.pane.close", { id, key: pane.key });
+    } catch (err) {
+      fail(tf("关闭面板失败：{err}", { err: reason(err) }));
+    } finally {
+      setClosing("");
+    }
+  };
+  const tab = (key: string, title: string, on: boolean) => (
+    <button key={key} role="tab" class={on ? "on" : ""} aria-selected={on} title={title} onClick={() => (picked.value = { id, key })}>
+      {title}
+    </button>
+  );
+  const card = (
+    <div class={`sdtl ${props.sheet ? "lift" : props.float ? "float" : ""} ${now ? "wide" : ""}`}>
+      {props.sheet && (
+        <div class="sh">
+          <b>{t("详情")}</b>
+          <button class="ib" title={t("关闭")} onClick={hide}>
+            <Icon name="x" />
+          </button>
+        </div>
       )}
+      {panes.length > 0 && (
+        <div class="stabs">
+          <div role="tablist">
+            {tab("", t("详情"), !now)}
+            {panes.map((one) => tab(one.key, one.title, one === now))}
+          </div>
+          {now && (
+            <button class="ib" title={t("关闭面板")} disabled={closing !== ""} onClick={() => void close(now)}>
+              {closing === now.key ? <i class="spin sm" /> : <Icon name="x" />}
+            </button>
+          )}
+        </div>
+      )}
+      <div class="scr">{now ? <Pane key={now.key} id={id} pane={now} /> : <Details row={props.row} />}</div>
+    </div>
+  );
+  if (!props.sheet) return card;
+  return (
+    <div class="smask" onClick={(event) => event.target === event.currentTarget && hide()}>
+      {card}
     </div>
   );
 }
 
-/** 会话旁边的详情面板（开着才画）。 */
+/** 会话旁边的详情面板，开着才画。 */
 export function SessionDetails(props: { row: SessionRow }) {
   const inline = useWide(INLINE_MIN);
-  if (!(inline ? inlineShown.value : floatShown.value)) return null;
-  return <Card row={props.row} floating={!inline} />;
+  const shown = inline ? inlineShown.value : floatShown.value;
+  return shown ? <Card row={props.row} float={!inline} sheet={!inline && narrow.value} /> : null;
 }

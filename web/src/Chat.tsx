@@ -14,12 +14,14 @@ import type {
 import { ChatFind } from "./ChatFind";
 import { Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
 import { AttachStrip, dropDraft, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
-import { Chat } from "./core/fr_web";
+import { Chat, past_command } from "./core/fr_web";
 import { Icon } from "./icons";
 import { ApiError } from "./conn";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
+import { ModBand } from "./ModView";
+import { sideDialog, tellSide } from "./chatSide";
 import { AddButton, ContextChip, ModeChip, ModelChip, Trigger, typeMark } from "./chatPick";
 import { useKey } from "./keys";
 import { chatAttach, chatFinds } from "./sessionMenu";
@@ -34,7 +36,7 @@ import { resetLabel } from "./Quota";
 import { swapProvider } from "./plugins";
 import { dropTalk, keepTalk, keptTalk } from "./raise";
 import { showTerminal } from "./termPrefs";
-import { call, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
+import { call, can, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。
@@ -294,6 +296,12 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
     chat.set_web(web);
     bump();
   }, [chat, web]);
+  // 右侧栏要的：开着的面板，明细变了没有
+  const panes = JSON.stringify(info.panes);
+  useEffect(() => {
+    if (live && loaded) tellSide(id!, { panes: info.panes, turn: `${info.parts} ${info.context_used}` });
+  }, [live, loaded, id, panes, info.parts, info.context_used]);
+  useEffect(() => (live ? () => tellSide(id!, null) : undefined), [live, id]);
   const onLink = (event: MouseEvent) => linkEvent(chat, event, at, alive, bump);
   // 一条话、一条回复上右键：有插件的命令才出我们的菜单，选着字、没有命令时照浏览器的
   const plugged = !!at && !source.sub && commandsAt("message").length > 0;
@@ -1012,11 +1020,23 @@ function Composer(props: {
     return info.commands.some((command) => command.skill) ? t("输入消息 · @ 文件 · $ 技能 · / 命令") : t("输入消息 · @ 文件 · / 命令");
   })();
 
+  // 输入框里是恢复命令的，不发给程序：弹「恢复会话」，后面带的字拿去搜
+  const resumes = (said: string): boolean => {
+    if (ask || images.length > 0 || !can("side")) return false;
+    const query = past_command(info.program, said);
+    if (query === undefined) return false;
+    setText("");
+    setCaret(0);
+    setNotice("");
+    sideDialog.value = { kind: "past", id: session, program: info.program, cwd: props.cwd, query };
+    return true;
+  };
+
   const [caret, setCaret] = useState(0);
   const menu = useTokenMenu({ text, caret, commands: info.commands, cwd: props.cwd, session, asking: ask != null });
   const take = (index: number) => {
     const next = menu.take(index);
-    if (next) put(next);
+    if (next && !(menu.menu?.kind === "command" && resumes(next.text))) put(next);
   };
   const mark = (sign: "@" | "$") => put(typeMark(text, area.current?.selectionStart ?? text.length, sign));
   /** 换成新的一份字，光标到它说的位置 */
@@ -1092,6 +1112,7 @@ function Composer(props: {
       void answer(deny, said, [], said);
       return;
     }
+    if (resumes(said)) return;
     // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
     const command = said.startsWith("/") ? slashed(said, info.commands) : null;
     if (command) {
@@ -1229,6 +1250,7 @@ function Composer(props: {
           onTerminal={() => toTerminal(session)}
         />
       )}
+      {!ask && <ModBand tree={info.band} />}
       <div
         class="comp"
         onDragOver={(event) => event.preventDefault()}
@@ -1306,7 +1328,6 @@ function Composer(props: {
           />
           <ModelChip settings={settings} name={info.model} busy={live} off={ask !== null} onPick={change} />
           <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={ask !== null} onPick={(id) => change({ mode: id })} />
-          <ContextChip color={settings.logo_color} used={info.context_used} max={info.context_max} compact={compact} onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))} />
           {props.noted > 0 && (
             <span class="noted" title={t("发送后删除这些批注")}>
               <Icon name="msgSquare" />
@@ -1314,6 +1335,14 @@ function Composer(props: {
             </span>
           )}
           <span class="sp" />
+          <ContextChip
+            color={settings.logo_color}
+            used={info.context_used}
+            max={info.context_max}
+            compact={compact}
+            detail={info.parts ? session : undefined}
+            onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))}
+          />
           {stopping ? (
             <button class="csend" title={t("停止")} onClick={() => !early() && stop()}>
               <i />
