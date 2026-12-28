@@ -677,7 +677,7 @@ impl Fake {
         }
     }
 
-    /// 开始干一句话：话里有 `ask` 的先问。
+    /// 开始干一句话：话里有 `ask` 的先问。附的图的路径不看：测试放在哪个目录都一样。
     fn start(&mut self, text: String) {
         self.log.push(format!("❯ {}", text.replace('\n', "\n  ")));
         self.log.push(String::new());
@@ -689,7 +689,8 @@ impl Fake {
             self.next(text);
             return;
         }
-        if text.contains("ask") {
+        let mut words = (text.split_whitespace()).filter(|word| !word.contains(['/', '\\']));
+        if words.any(|word| word.contains("ask")) {
             self.record(json!({"type": "assistant", "message": {"role": "assistant",
                 "model": "claude-fake", "content": [
                     {"type": "text", "text": "先跑一下。"},
