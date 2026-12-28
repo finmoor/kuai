@@ -1533,6 +1533,11 @@ impl Talk {
         if let Some(view) = core.view.clone() {
             core.reask(&view);
         }
+        // 那个工作树删掉了：退回终端开在的目录
+        if moved.is_none() && !core.work.is_empty() && !Path::new(&core.work).is_dir() {
+            core.work.clear();
+            core.last_dir = PathBuf::new();
+        }
         drop(core);
         if let Some(dir) = moved {
             self.follow(&dir);

@@ -402,3 +402,39 @@ fn 几档权限模式读成一样的_照样轮得过去_没有的转一圈就报
     let missing = home.fails(&["api", "chat.set", &set("auto")]);
     assert!(missing.contains("需在启动会话时选择"), "{missing}");
 }
+
+/// 会话跟到程序改文件的那个工作树；工作树删了，退回会话开在的目录。
+#[test]
+fn 跟着的工作树删掉以后_退回开在的目录() {
+    let Some(starts) = starts::Starts::new() else {
+        return;
+    };
+    let home = &starts.home;
+    let code = Path::new(&starts.code);
+    git(code, &["init", "-q", "-b", "main"]);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "开头"];
+    git(code, &commit);
+    let side = home.dir.join("side");
+    let tree = ["worktree", "add", "-q", "-b", "side"];
+    git(code, &[&tree[..], &[&side.to_string_lossy()]].concat());
+
+    let file = side.join("a.txt").to_string_lossy().replace('\\', "/");
+    let term = starts.open(&starts.command, &format!("touch {file}"));
+    let watch = Events::new(home, &term);
+    let work = |event: &Value| match event["ev"].as_str() {
+        Some("snapshot") => event["info"]["work"].as_str().map(str::to_string),
+        Some("info") => Some(event["work"].as_str().unwrap_or_default().to_string()),
+        _ => None,
+    };
+    watch.until("跟到工作树", |event| {
+        work(event).is_some_and(|dir| dir.ends_with("side"))
+    });
+    git(
+        code,
+        &["worktree", "remove", "--force", &side.to_string_lossy()],
+    );
+    home.kuai(&["session", "send", &term, "接着做", "--enter"]);
+    watch.until("退回来", |event| {
+        work(event).is_some_and(|dir| dir.is_empty())
+    });
+}
