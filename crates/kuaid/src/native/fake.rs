@@ -595,8 +595,13 @@ impl Fake {
     /// 往子任务 `name` 的记录里写一句用户的话。
     fn tell_mate(&mut self, name: &str, text: &str) {
         self.lines += 1;
+        // 接在最后一行后面：不写的话前面的都算另一条分支
+        let written = std::fs::read_to_string(self.mate_file(name)).unwrap_or_default();
+        let last = (written.lines().last())
+            .and_then(|line| serde_json::from_str::<Value>(line).ok())
+            .map(|line| line["uuid"].clone());
         let line = json!({"type": "user", "uuid": format!("{name}-{}", uuid(self.lines)),
-            "isSidechain": true, "agentId": name, "timestamp": stamp(), "cwd": self.cwd,
+            "parentUuid": last, "isSidechain": true, "agentId": name, "timestamp": stamp(), "cwd": self.cwd,
             "origin": {"kind": "human"}, "message": {"role": "user", "content": text}});
         let file = std::fs::OpenOptions::new()
             .append(true)

@@ -2608,7 +2608,7 @@ impl Chat {
         self.state.archived = archived;
     }
 
-    /// 看的是派出去的子会话：只读，边做边更新。
+    /// 看的是派出去的子会话：边做边更新，能不能发话、停下由程序说。
     pub fn set_side(&mut self, side: bool) {
         self.state.side = side;
     }

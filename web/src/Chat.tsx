@@ -25,7 +25,7 @@ import { sideDialog, tellSide } from "./chatSide";
 import { AddButton, ContextChip, ModeChip, ModelChip, Trigger, typeMark } from "./chatPick";
 import { useKey } from "./keys";
 import { chatAttach, chatFinds } from "./sessionMenu";
-import { ahead, chatAppend, chatReturn, draftOf, joined, keepDraft, returnDraft } from "./chatDrafts";
+import { ahead, boxOf, chatAppend, chatReturn, draftOf, hasDraft, joined, keepDraft, returnDraft } from "./chatDrafts";
 import { useLinkWeb } from "./links";
 import { usedTone } from "./marks";
 import { PickMark } from "./pick";
@@ -40,7 +40,7 @@ import { call, can, connection, core, generation, go, handshake, machine, rowOf,
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。
- *  `sub`：看的是它派出去的哪个子会话（只看，开着的会话的边做边更新）。 */
+ *  `sub`：看的是它派出去的哪个子会话（开着的会话的边做边更新，程序让的能发话、停下）。 */
 export type ChatSource = { sub?: string } & (
   | { kind: "live"; id: string; cwd: string; root?: string; inside?: string }
   /** 休眠的、归档的（`archive:` 加编号）终端里程序自己存的对话（`term.transcript`）：盖在存下的画面上，
@@ -183,11 +183,12 @@ export function SleptTalk(props: { id: string; chat: boolean; found?: Found; onF
 }
 
 /** 一个对话，看着它派出去的子会话时盖在上面。参数见 [`Pane`]。 */
-export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
+export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub" | "over">) {
   const [side, setSide] = useState<{ id: string; name: string; title: string } | null>(null);
   const of = keyOf(props.source);
   useEffect(() => setSide(null), [of]);
   const box = useRef<HTMLDivElement>(null);
+  const over = useRef<(() => void) | null>(null);
   useEffect(() => box.current?.focus(), [side?.id]);
   const back = () => {
     setSide(null);
@@ -195,14 +196,14 @@ export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
   };
   return (
     <>
-      <Pane {...props} onSub={(id, name, title = "") => setSide({ id, name, title })} />
+      <Pane {...props} over={over} onSub={(id, name, title = "") => setSide({ id, name, title })} />
       {side && (
         <div
           class="csub"
           tabIndex={-1}
           ref={box}
           onKeyDown={(event) => {
-            if (event.key !== "Escape" || event.defaultPrevented) return;
+            if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
             event.preventDefault();
             back();
           }}
@@ -221,7 +222,7 @@ export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
               </span>
             )}
           </div>
-          <Pane key={side.id} source={{ ...props.source, sub: side.id }} onSub={(id, name, title = "") => setSide({ id, name, title })} />
+          <Pane key={side.id} source={{ ...props.source, sub: side.id }} over={over} onSub={(id, name, title = "") => setSide({ id, name, title })} />
         </div>
       )}
     </>
@@ -265,14 +266,16 @@ const SUBS_FIRST = 3;
 
 type OnSub = (id: string, name: string, title?: string) => void;
 
-/** 一个对话。`onSub`：看它派出去的子会话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
-function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?: () => void; raising?: boolean }) {
+/** 一个对话。`onSub`：看它派出去的子会话；`over`：盖在上面的子会话怎么打开查找栏。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
+function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() => void) | null }; found?: Found; onFound?: () => void; raising?: boolean }) {
   const { source, raising = false } = props;
   const { chat, version, bump, loaded, lost, alive } = useChat(source, raising);
   const watched = source.kind === "live";
-  /** 能说话的；子会话只看，不占会话的输入框、查找这些 */
+  /** 主对话；子会话不占会话的查找、右侧栏这些 */
   const live = watched && !source.sub;
   const id = source.kind !== "outside" && !source.sub ? source.id : null;
+  /** 它的输入框按哪个编号登记 */
+  const box = source.kind === "live" ? boxOf(source.id, source.sub) : null;
   const paged = pages(source);
   const info = useMemo(() => JSON.parse(chat.info()) as ChatInfo, [chat, version]);
   const read = useMemo(() => chat.rows(), [chat, version]);
@@ -395,8 +398,14 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
   };
   useKey("git.find", showFind);
   useEffect(() => {
+    if (!source.sub || !shown) return;
+    props.over.current = showFind;
+    return () => void (props.over.current = null);
+  }, [shown]);
+  useEffect(() => {
     if (!id || !shown) return;
-    chatFinds.value = { ...chatFinds.value, [id]: showFind };
+    // 标题栏、菜单里打开的：看着子任务时找它里面的（同电脑版）
+    chatFinds.value = { ...chatFinds.value, [id]: () => (props.over.current ?? showFind)() };
     return () => {
       const { [id]: _, ...rest } = chatFinds.value;
       chatFinds.value = rest;
@@ -405,7 +414,10 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
   const closeFind = () => {
     setFinding(null);
     props.onFound?.();
-    if (id) composerFocus.get(id)?.();
+    // 没有输入框的子任务：焦点留在它那一页上，Esc 才返回得了
+    const input = box && composerFocus.get(box);
+    if (input) input();
+    else scroller.current?.closest<HTMLElement>(".csub")?.focus();
   };
 
   const actions: RowActions = {
@@ -428,7 +440,10 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };
 
-  const ask = live ? (info.asks[0] ?? null) : null;
+  const ask = live || (watched && !lost) ? (info.asks[0] ?? null) : null;
+  /** 有输入框：能发话，有要回答的事，或者里面留着没发的（同电脑版 `writes`）；正在发的等发完 */
+  const [sending, setSending] = useState(false);
+  const writes = watched && !raising && (live || info.say || ask !== null || (loaded && (sending || hasDraft(box!))));
   /** 列里的上一行：各行上面空多少照它算 */
   let above: RowKind | undefined = info.older ? "older" : undefined;
   let aboveSaid = false;
@@ -473,13 +488,13 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
         onDrop={(event) => {
           // 文件拖到整个对话页都算附上（同电脑版）
           event.preventDefault();
-          if (id && event.dataTransfer?.files.length) chatAttach.get(id)?.(Array.from(event.dataTransfer.files));
+          if (box && event.dataTransfer?.files.length) chatAttach.get(box)?.(Array.from(event.dataTransfer.files));
         }}
         onMouseUp={(event) => {
           // 点对话里的空白处：焦点交给输入框（选着字、点在链接按钮上的不算）
           const target = event.target as HTMLElement;
-          if (event.button !== 0 || target.closest("a,button,input,textarea,select,[tabindex]") || String(getSelection() ?? "")) return;
-          if (id) composerFocus.get(id)?.();
+          if (event.button !== 0 || target.closest("a,button,input,textarea,select,[tabindex]:not(.csub)") || String(getSelection() ?? "")) return;
+          if (box) composerFocus.get(box)?.();
         }}
         onClick={onLink}
         onAuxClick={(event) => event.button === 1 && onLink(event)}
@@ -497,7 +512,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
             </button>
           )}
           {rows.map((row) => line(held ? `~${row.key}` : row.key, row.kind, row.kind === "step" && row.step.kind !== "line", <Row row={row} actions={actions} />))}
-          {watched && loaded && info.activity && line("~working", "working", false, <ActivityLine session={source.kind === "live" ? source.id : ""} activity={info.activity} />)}
+          {watched && loaded && info.activity && line("~working", "working", false, <ActivityLine session={source.kind === "live" ? source.id : ""} sub={source.sub} activity={info.activity} />)}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
           {!loaded && !lost && !held && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
           {empty && line("~banner", "banner", false, <Banner icon="messageSquare" text={t("暂无消息")} />)}
@@ -512,11 +527,13 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
           </div>
         </div>
       )}
-      {live && !raising && (
+      {watched && !writes && info.mute && <div class="cmute">{info.mute}</div>}
+      {writes && source.kind === "live" && (
         <Composer
-          key={id!}
-          session={id!}
-          cwd={source.kind === "live" ? source.cwd : ""}
+          key={box!}
+          session={source.id}
+          sub={source.sub}
+          cwd={source.cwd}
           chat={chat}
           info={info}
           ask={ask}
@@ -529,16 +546,19 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
             sentNotes.current = noted.current;
             noted.current = null;
             chat.set_pending(text || undefined);
+            setSending(true);
             stick.current = true;
             bump();
           }}
           onDelivered={() => {
             if (alive()) chat.pending_sent();
+            setSending(false);
             if (sentNotes.current) removeNotes(sentNotes.current.repo, sentNotes.current.ids);
             sentNotes.current = null;
           }}
           onFailed={() => {
             if (alive()) chat.set_pending(undefined);
+            setSending(false);
             bump();
             noted.current = noted.current ?? sentNotes.current;
             sentNotes.current = null;
@@ -634,8 +654,8 @@ const ACTIVITY_ICON: Record<string, string> = {
 };
 
 /** 最下面进行中的那一行（同电脑版 `render_working`）。在启动、没起来的下面还有小字和按钮。 */
-function ActivityLine(props: { session: string; activity: Activity }) {
-  const { session: id, activity } = props;
+function ActivityLine(props: { session: string; sub?: string; activity: Activity }) {
+  const { session: id, sub, activity } = props;
   const toTerminal = useContext(ToTerminal);
   const mark =
     activity.kind === "busy" || activity.kind === "proxy" ? <i class="spin" /> : <Icon name={ACTIVITY_ICON[activity.kind] ?? "info"} />;
@@ -680,7 +700,7 @@ function ActivityLine(props: { session: string; activity: Activity }) {
         </>
       )}
       {activity.stop && (
-        <button class="lnk" onClick={() => void attempt(() => call("chat.cancel", { id }))}>
+        <button class="lnk" onClick={() => void attempt(() => call("chat.cancel", { id, sub }))}>
           {t("停止")}
         </button>
       )}
@@ -899,11 +919,16 @@ function typedAnswers(typed: string, n: number): string[] | null {
 
 // ---------- 输入框 ----------
 
-/** 各会话输入框的「拿焦点」（点对话空白处、在对话里开始打字时用）。 */
+/** 各输入框（[`boxOf`]）的「拿焦点」（点对话空白处、在对话里开始打字时用）。 */
 const composerFocus = new Map<string, () => void>();
 
+/** 开着的输入框各自怎么让提示让开：照最上面的（最后一个）算。 */
+const docks: (() => void)[] = [];
+
+/** `sub`：给它派出去的这个子任务发话；没有模型、模式、命令、上下文用量，那些是主对话的。 */
 function Composer(props: {
   session: string;
+  sub?: string;
   cwd: string;
   chat: Chat;
   info: ChatInfo;
@@ -921,20 +946,22 @@ function Composer(props: {
   noted: number;
 }) {
   const toTerminal = useContext(ToTerminal);
-  const { session, info, ask } = props;
-  // 草稿按会话留着（同电脑版）：切走再回来还在
-  const [text, setTextNow] = useState(() => draftOf(session)?.text ?? "");
-  const [images, setImagesNow] = useState<Draft[]>(() => draftOf(session)?.images ?? []);
+  const { session, sub, info, ask } = props;
+  const box = boxOf(session, sub);
+  const commands = sub ? [] : info.commands;
+  // 草稿按会话、子任务留着（同电脑版）：切走再回来还在
+  const [text, setTextNow] = useState(() => draftOf(box)?.text ?? "");
+  const [images, setImagesNow] = useState<Draft[]>(() => draftOf(box)?.images ?? []);
   const setText = (next: string | ((now: string) => string)) =>
     setTextNow((now) => {
       const value = typeof next === "function" ? next(now) : next;
-      keepDraft(session, { text: value });
+      keepDraft(box, { text: value });
       return value;
     });
   const setImages = (next: Draft[] | ((now: Draft[]) => Draft[])) =>
     setImagesNow((now) => {
       const value = typeof next === "function" ? next(now) : next;
-      keepDraft(session, { images: value });
+      keepDraft(box, { images: value });
       return value;
     });
   const area = useRef<HTMLTextAreaElement>(null);
@@ -946,9 +973,9 @@ function Composer(props: {
     setImages((now) => [...files, ...now]);
   };
   useEffect(() => {
-    chatReturn.set(session, putBack);
-    return () => void chatReturn.delete(session);
-  }, [session]);
+    chatReturn.set(box, putBack);
+    return () => void chatReturn.delete(box);
+  }, [box]);
   useEffect(() => {
     if (!props.draft) return;
     putBack(props.draft.text, props.draft.images);
@@ -967,10 +994,19 @@ function Composer(props: {
     el.style.overflowY = el.scrollHeight > line * 10 ? "auto" : "hidden";
   }, [text]);
 
-  useEffect(() => area.current?.focus(), [session]);
+  // 子任务的后来才出来、会自己收走：焦点在它那一页上才接过来，收走时还回去
+  useEffect(() => {
+    const own = dock.current;
+    const page = sub ? own?.closest<HTMLElement>(".csub") : null;
+    const idle = (where?: HTMLElement | null) => document.activeElement === document.body || !!where?.contains(document.activeElement);
+    if (!page || document.activeElement === page || idle()) area.current?.focus();
+    return () => {
+      if (page && idle(own)) page.focus();
+    };
+  }, [box]);
   // 插件往里接的一段字：接在最后，光标也到最后
   useEffect(() => {
-    chatAppend.set(session, (more) => {
+    chatAppend.set(box, (more) => {
       setText((now) => joined(now, more));
       requestAnimationFrame(() => {
         const el = area.current;
@@ -981,27 +1017,28 @@ function Composer(props: {
         setCaret(el.value.length);
       });
     });
-    return () => void chatAppend.delete(session);
-  }, [session]);
+    return () => void chatAppend.delete(box);
+  }, [box]);
   useEffect(() => {
-    composerFocus.set(session, () => area.current?.focus());
+    composerFocus.set(box, () => area.current?.focus());
     // 焦点不在输入框、也不在别的能输入的地方时开始打字：第一个字就进输入框（同电脑版）
     const key = (event: KeyboardEvent) => {
       if (event.ctrlKey || event.metaKey || event.altKey || event.key.length !== 1 || event.isComposing) return;
       const now = document.activeElement as HTMLElement | null;
-      if (now && now !== document.body && (now.closest("input,textarea,select,[contenteditable],.term,.dim,.pop") || !now.closest(".chat"))) return;
+      const page = dock.current?.parentElement;
+      if (now && now !== document.body && now !== page && (now.closest("input,textarea,select,[contenteditable],.term,.dim,.pop") || !now.closest(".chat"))) return;
       // 停在按钮上按空格是按它
       if (event.key === " " && now?.closest("button,a,[role=button],[role=checkbox]")) return;
       // 子任务的对话盖着时，字不进底下的输入框
-      if (document.querySelector(".dim") || area.current?.closest(".chat")?.parentElement?.querySelector(":scope > .csub")) return;
+      if (document.querySelector(".dim") || page?.querySelector(":scope > .csub")) return;
       area.current?.focus();
     };
     window.addEventListener("keydown", key, true);
     return () => {
-      composerFocus.delete(session);
+      composerFocus.delete(box);
       window.removeEventListener("keydown", key, true);
     };
-  }, [session]);
+  }, [box]);
 
   // 确认、计划在等回答时，写的字是拒绝的原因
   const denies =
@@ -1016,8 +1053,9 @@ function Composer(props: {
       const open = ask.kind.questions.filter((question) => question.options.length === 0).length;
       return open > 1 ? t("每行写一个答案，按问题顺序") : t("补充说明或输入答案");
     }
+    if (sub) return t("给子任务发消息 · @ 文件");
     if (live) return info.steer ? t("输入消息，加入这一轮") : t("输入消息，排队发送");
-    return info.commands.some((command) => command.skill) ? t("输入消息 · @ 文件 · $ 技能 · / 命令") : t("输入消息 · @ 文件 · / 命令");
+    return commands.some((command) => command.skill) ? t("输入消息 · @ 文件 · $ 技能 · / 命令") : t("输入消息 · @ 文件 · / 命令");
   })();
 
   // 输入框里是恢复命令的，不发给程序：弹「恢复会话」，后面带的字拿去搜
@@ -1033,7 +1071,7 @@ function Composer(props: {
   };
 
   const [caret, setCaret] = useState(0);
-  const menu = useTokenMenu({ text, caret, commands: info.commands, cwd: props.cwd, session, asking: ask != null });
+  const menu = useTokenMenu({ text, caret, commands, cwd: props.cwd, session, asking: ask != null || !!sub });
   const take = (index: number) => {
     const next = menu.take(index);
     if (next && !(menu.menu?.kind === "command" && resumes(next.text))) put(next);
@@ -1072,7 +1110,7 @@ function Composer(props: {
     try {
       await call("chat.answer", { id: session, ask: ask.id, choice: choice?.id ?? "", message, answers });
     } catch (err) {
-      returnDraft(session, used, []);
+      returnDraft(box, used, []);
       failed(tf("回答失败：{err}", { err: reason(err) }), err);
     } finally {
       setAnswering(false);
@@ -1112,9 +1150,10 @@ function Composer(props: {
       void answer(deny, said, [], said);
       return;
     }
-    if (resumes(said)) return;
+    if (!info.say) return;
+    if (!sub && resumes(said)) return;
     // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
-    const command = said.startsWith("/") ? slashed(said, info.commands) : null;
+    const command = !sub && said.startsWith("/") ? slashed(said, commands) : null;
     if (command) {
       if (running.current.has(said)) return;
       running.current.add(said);
@@ -1134,7 +1173,7 @@ function Composer(props: {
     prepare(sent, said, true, (note) => setUploading({ text: note, stop: () => cut.abort() }), cut.signal)
       .then((ready) => {
         setUploading(null);
-        return call("chat.send", { id: session, text: ready.text, images: ready.images });
+        return call("chat.send", { id: session, sub, text: ready.text, images: ready.images });
       })
       .then(() => {
         props.onDelivered();
@@ -1142,7 +1181,7 @@ function Composer(props: {
       })
       .catch((err) => {
         // 先放回去，再说为什么
-        returnDraft(session, said, sent);
+        returnDraft(box, said, sent);
         setUploading(null);
         props.onFailed();
         if (!cut.signal.aborted) failed(tf("发送失败：{err}", { err: reason(err) }), err);
@@ -1158,19 +1197,23 @@ function Composer(props: {
     here.current = true;
     // 右下角的提示、插件的进度挡着输入框时，让到它上面
     const root = document.documentElement;
-    const box = dock.current!;
+    const own = dock.current!;
     const fit = () => {
-      const at = box.getBoundingClientRect();
+      if (docks.at(-1) !== fit) return;
+      const at = own.getBoundingClientRect();
       const under = at.right > window.innerWidth - 336;
       root.style.setProperty("--dock", under ? `${Math.round(window.innerHeight - at.top)}px` : "0px");
     };
     const watch = new ResizeObserver(fit);
-    watch.observe(box);
-    watch.observe(box.parentElement!);
+    docks.push(fit);
+    watch.observe(own);
+    watch.observe(own.parentElement!);
     return () => {
       here.current = false;
       watch.disconnect();
+      docks.splice(docks.indexOf(fit), 1);
       root.style.removeProperty("--dock");
+      docks.at(-1)?.();
     };
   }, []);
   /** 写在输入框上面；已经切走了的弹提示，写明是哪个会话。 */
@@ -1191,25 +1234,25 @@ function Composer(props: {
       else fail(said);
     });
   const stop = () =>
-    void call("chat.cancel", { id: session }).catch((err) => {
-      if (swappable(err)) failed(tf("停止失败：{err}", { err: reason(err) }), err);
-      else fail(reason(err));
-    });
+    void call("chat.cancel", { id: session, sub }).catch((err) => failed(tf("停止失败：{err}", { err: reason(err) }), err));
 
   const add = (list: Iterable<File>) => {
+    if (!info.say) return;
     const more = toDrafts(list);
     if (more.length > 0) setImages((now) => [...now, ...more]);
   };
   // 会话菜单「发送文件」、拖到整个对话页的文件交给这里
   useEffect(() => {
-    chatAttach.set(session, add);
-    return () => void chatAttach.delete(session);
-  }, [session]);
+    chatAttach.set(box, add);
+    return () => void chatAttach.delete(box);
+  }, [box, info.say]);
 
   const settings = JSON.parse(props.chat.settings()) as ChatSettings;
   const has = text.trim() !== "" || images.length > 0;
-  const stopping = info.busy && !has && !ask;
-  const compact = info.commands.some((command) => command.name === "compact" && !command.skill);
+  const stopping = info.busy && !has && !ask && info.stop;
+  /** 写到一半、发的时候子任务结束了：字留着给人看、复制，发不了（同电脑版 `stranded`） */
+  const stranded = !info.say && !ask && has;
+  const compact = commands.some((command) => command.name === "compact" && !command.skill);
   return (
     <div class="cdock" ref={dock}>
       <Subs rows={info.subs} onSub={props.onSub} />
@@ -1223,18 +1266,20 @@ function Composer(props: {
           </button>
         </div>
       )}
-      {notice && (
+      {(notice || stranded) && (
         <div class="csay">
           <Icon name="alert" />
-          <span>{notice}</span>
-          {swap && (
+          <span>{notice || t("子任务已结束")}</span>
+          {notice && swap && (
             <button class="btn xs ghost" onClick={() => swapProvider(info.program)}>
               {t("更换提供方")}
             </button>
           )}
-          <button class="ib" title={t("关闭")} onClick={() => setNotice("")}>
-            <Icon name="x" />
-          </button>
+          {notice && (
+            <button class="ib" title={t("关闭")} onClick={() => setNotice("")}>
+              <Icon name="x" />
+            </button>
+          )}
         </div>
       )}
       {ask && (
@@ -1315,7 +1360,7 @@ function Composer(props: {
           />
         </div>
         <div class="cfoot">
-          <AddButton files={props.cwd !== ""} skills={info.commands.some((command) => command.skill)} onFiles={() => picker.current?.click()} onMark={mark} />
+          <AddButton files={props.cwd !== ""} skills={commands.some((command) => command.skill)} onFiles={() => picker.current?.click()} onMark={mark} />
           <input
             ref={picker}
             type="file"
@@ -1326,8 +1371,12 @@ function Composer(props: {
               event.currentTarget.value = "";
             }}
           />
-          <ModelChip settings={settings} name={info.model} busy={live} off={ask !== null} onPick={change} />
-          <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={ask !== null} onPick={(id) => change({ mode: id })} />
+          {!sub && (
+            <>
+              <ModelChip settings={settings} name={info.model} busy={live} off={ask !== null} onPick={change} />
+              <ModeChip modes={settings.modes} mode={settings.mode} unset={t("权限模式")} off={ask !== null} onPick={(id) => change({ mode: id })} />
+            </>
+          )}
           {props.noted > 0 && (
             <span class="noted" title={t("发送后删除这些批注")}>
               <Icon name="msgSquare" />
@@ -1335,20 +1384,22 @@ function Composer(props: {
             </span>
           )}
           <span class="sp" />
-          <ContextChip
-            color={settings.logo_color}
-            used={info.context_used}
-            max={info.context_max}
-            compact={compact}
-            detail={info.parts ? session : undefined}
-            onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))}
-          />
+          {!sub && (
+            <ContextChip
+              color={settings.logo_color}
+              used={info.context_used}
+              max={info.context_max}
+              compact={compact}
+              detail={info.parts ? session : undefined}
+              onCompact={() => void call("chat.send", { id: session, text: "/compact", images: [] }).catch((err) => failed(tf("发送失败：{err}", { err: reason(err) }), err))}
+            />
+          )}
           {stopping ? (
             <button class="csend" title={t("停止")} onClick={() => !early() && stop()}>
               <i />
             </button>
           ) : (
-            <button class="csend" title={info.busy && !ask ? t("发送（Enter），加入这一轮") : t("发送（Enter）")} disabled={!has} onClick={send}>
+            <button class="csend" title={info.busy && !ask ? t("发送（Enter），加入这一轮") : t("发送（Enter）")} disabled={!has || stranded} onClick={send}>
               <Icon name="up" />
             </button>
           )}
