@@ -9,7 +9,7 @@
 
 use std::rc::Rc;
 
-use fr_core::i18n::tr;
+use fr_core::i18n::{tr, trc};
 use fr_core::tf;
 use fr_ui::ui;
 use gpui_kit::assets::IconName;
@@ -174,7 +174,7 @@ pub fn cell(
             })
     };
     let (zoom_tip, zoom_icon) = match head.zoomed {
-        true => (tr("还原"), IconName::Minimize2),
+        true => (trc("格子", "还原"), IconName::Minimize2),
         false => (tr("放大"), IconName::Maximize2),
     };
     let (focus_head, zoom_head) = (on_focus.clone(), on_zoom.clone());

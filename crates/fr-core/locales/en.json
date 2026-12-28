@@ -579,6 +579,7 @@
   "跳过此提交？": "Skip this commit?",
   "过滤分支、标签…": "Filter branches, tags…",
   "还原": "Revert",
+  "还原|格子": "Restore",
   "还原后的版本": "Version after reverting",
   "还原此提交（revert）": "Revert this commit",
   "尚有冲突。请在「本地修改」中解决后重试。": "Conflicts remain. Resolve them in “Local changes” and try again.",
