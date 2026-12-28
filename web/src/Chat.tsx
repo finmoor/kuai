@@ -1078,7 +1078,7 @@ function Composer(props: {
   const typing = () =>
     ask?.kind.kind === "question" && (waits || (picks.ask === ask.id && picks.list.some((list) => list?.includes(null))) || ask.kind.questions.some((one) => one.options.length === 0));
   // 占位字跟着状态换（同电脑版 `sync_placeholder`）
-  const live = info.busy || info.status === "waiting" || info.asks.length > 0;
+  const live = info.busy;
   const hint = (() => {
     if (denies) return t("输入原因并发送，即拒绝");
     if (ask?.kind.kind === "question" && typing()) {

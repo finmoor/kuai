@@ -578,23 +578,25 @@ function changeStarts(view: HTMLElement): HTMLElement[] {
   return out;
 }
 
-/** 滚到上一块、下一块改动的开头；画出来的里面没有了是 false。 */
-export function stepChange(view: HTMLElement, forward: boolean): boolean {
+/** 滚到上一块、下一块改动的开头，`round` 时滚到头一块、末一块；画出来的里面没有了、滚不动了是 false。 */
+export function stepChange(view: HTMLElement, forward: boolean, round = false): boolean {
   const starts = changeStarts(view);
   const top = view.getBoundingClientRect().top;
   // 现在看到的第一行下面一点：比它靠下的第一块是「下一处」，比它靠上的最后一块是「上一处」
   const at = (el: HTMLElement) => el.getBoundingClientRect().top - top;
-  const target = forward ? starts.find((el) => at(el) > 4) : [...starts].reverse().find((el) => at(el) < -4);
+  if (!forward) starts.reverse();
+  const target = round ? starts[0] : starts.find((el) => (forward ? at(el) > 4 : at(el) < -4));
+  const was = view.scrollTop;
   target?.scrollIntoView({ block: "start" });
-  return !!target;
+  return Math.abs(view.scrollTop - was) > 1;
 }
 
-/** 上一处、下一处改动（同电脑版提交详情、比较的改动工具条）。`step`：自己走（只画看得见的几个文件时）。 */
+/** 上一处、下一处改动，到头绕回（同电脑版提交详情、比较的改动工具条）。`step`：自己走（只画看得见的几个文件时）。 */
 export function ChangeNav(props: { step?: (forward: boolean) => void }) {
   const go = (forward: boolean, event: MouseEvent) => {
     if (props.step) return props.step(forward);
     const view = (event.currentTarget as HTMLElement).closest(".dcard, .cdet")?.querySelector<HTMLElement>(".dview");
-    if (view) stepChange(view, forward);
+    if (view && !stepChange(view, forward)) stepChange(view, forward, true);
   };
   return (
     <>
