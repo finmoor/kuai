@@ -673,9 +673,18 @@ pub(super) fn agent_request(
                 let result = match method.as_str() {
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
                         .map_err(bad)
-                        .and_then(|send| native.send(&send.id, &send.text, &send.images))
+                        .and_then(|send| match send.sub.is_empty() {
+                            true => native.send(&send.id, &send.text, &send.images),
+                            false => native.send_sub(&send),
+                        })
                         .and_then(|sent| Ok(serde_json::to_value(sent)?)),
-                    "chat.cancel" => native.interrupt(&target).map(|()| json!({})),
+                    "chat.cancel" => serde_json::from_value::<agent::Stop>(params)
+                        .map_err(bad)
+                        .and_then(|stop| match stop.sub.is_empty() {
+                            true => native.interrupt(&target),
+                            false => native.interrupt_sub(&target, &stop.sub),
+                        })
+                        .map(|()| json!({})),
                     "chat.push" => native.push(&target).map(|()| json!({})),
                     fr_core::about::RECONNECT => serde_json::from_value(params)
                         .map_err(bad)

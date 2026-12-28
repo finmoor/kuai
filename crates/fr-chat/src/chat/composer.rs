@@ -58,6 +58,7 @@ impl ChatView {
                 tr("每行写一个答案，按问题顺序").into()
             }
             Some(AskKind::Question { .. }) => tr("补充说明或输入答案").into(),
+            _ if !self.sub.is_empty() => tr("给子任务发消息 · @ 文件").into(),
             _ if self.running() => match self.state.caps.steer {
                 true => tr("输入消息，加入这一轮").into(),
                 false => tr("输入消息，排队发送").into(),
@@ -226,7 +227,7 @@ impl ChatView {
                 .child(tf!("来自 {n} 条批注", n))
                 .tooltip(|window, cx| ui::tip(tr("发送后删除这些批注"), window, cx))
         });
-        let stop = busy && !has;
+        let stop = busy && !has && self.stops();
         let can_send = has && !self.sending(cx) && !ended;
         let round = |id: &'static str, on: bool| {
             div()
@@ -304,7 +305,10 @@ impl ChatView {
                 Self::pick_files,
                 cx,
             ))
-            .child(self.model_trigger(off, cx))
+            // 子任务的对话里没有：换的都是主对话的
+            .when(self.sub.is_empty(), |el| {
+                el.child(self.model_trigger(off, cx))
+            })
             .children(self.mode_chip(off, cx))
             .children(noted)
             .child(div().flex_1())

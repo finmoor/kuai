@@ -129,7 +129,9 @@ impl Book {
         };
         let before = list.len();
         let fresh = |kept: &Kept| now.saturating_sub(kept.at) <= FRESH;
-        list.retain(|term, kept| listed.contains(term.as_str()) || fresh(kept));
+        // 子任务的（[`super::box_of`]）跟着它的会话
+        let lives = |term: &str| listed.contains(super::main_of(term));
+        list.retain(|term, kept| lives(term) || fresh(kept));
         let changed = list.len() != before;
         if list.is_empty() {
             self.sessions.remove(machine);

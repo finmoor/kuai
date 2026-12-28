@@ -1,5 +1,6 @@
 //! 子会话：输入框上面列着派出去、还在跑的几个（[`fr_core::agent::Info::subs`]），点进去看它自己的那个对话，
-//! 边做边更新，只看；做完的从起它的那一步点进去。看着时整页换成它，左上角「返回」（Esc 也是）。
+//! 边做边更新，程序让的话能给它发话、停下它（[`fr_core::agent::Info::side`]）；做完的从起它的那一步点进去，只看。
+//! 看着时整页换成它，左上角「返回」（Esc 也是）。
 
 use fr_core::i18n::tr;
 use fr_core::tf;
@@ -29,9 +30,60 @@ pub(super) struct Side {
 }
 
 impl ChatView {
-    /// 看的是还能变的子会话：没有输入框，别的和开着的会话一样。
+    /// 看的是还能变的子会话：别的和开着的会话一样，输入框看 [`Self::writes`]。
     pub(super) fn follows(&self) -> bool {
         !self.sub.is_empty() && self.transcript.is_none()
+    }
+
+    /// 能发话：开着的会话，程序让发的子任务。
+    pub(super) fn says(&self) -> bool {
+        !self.archived || (self.state.info.side.as_ref()).is_some_and(|can| can.say)
+    }
+
+    /// 能停下正在干的。
+    pub(super) fn stops(&self) -> bool {
+        !self.archived || (self.state.info.side.as_ref()).is_some_and(|can| can.stop)
+    }
+
+    /// 有输入框：能发话，或者有要回答的事。
+    pub(super) fn writes(&self) -> bool {
+        self.says() || self.current_ask().is_some()
+    }
+
+    /// 没发出去的留着。
+    pub(super) fn keeps(&self) -> bool {
+        !self.archived || self.follows()
+    }
+
+    /// 输入框出来了、收走了：键盘跟着到该到的地方。
+    pub(super) fn follow_focus(&self, window: &Window, cx: &mut Context<Self>) {
+        let typing = self.input.focus_handle(cx).is_focused(window);
+        let to = match self.writes() {
+            true if self.focus.is_focused(window) => self.input.focus_handle(cx),
+            false if typing => self.focus.clone(),
+            _ => return,
+        };
+        cx.defer_in(window, move |_, window, cx| window.focus(&to, cx));
+    }
+
+    /// 程序不让给这个子任务发话：输入框的地方写原因。
+    pub(super) fn render_mute(&self, cx: &App) -> Option<AnyElement> {
+        let why = (self.state.info.side.as_ref()).filter(|can| !can.why.is_empty())?;
+        Some(
+            div()
+                .id("chat-side-why")
+                .test_support()
+                .w_full()
+                .flex_none()
+                .px(px(24.))
+                .pt(px(4.))
+                .pb(px(16.))
+                .text_center()
+                .text_size(fonts::chat_px(12.5))
+                .text_color(cx.theme().muted_foreground)
+                .child(why.why.clone())
+                .into_any_element(),
+        )
     }
 
     /// 打开子会话 `sub`。
@@ -66,9 +118,9 @@ impl ChatView {
         if self.side.take().is_none() {
             return false;
         }
-        match self.archived {
-            true => self.focus.focus(window, cx),
-            false => self.focus_input(window, cx),
+        match self.writes() {
+            true => self.focus_input(window, cx),
+            false => self.focus.focus(window, cx),
         }
         cx.notify();
         true

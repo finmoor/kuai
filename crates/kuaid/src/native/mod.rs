@@ -1234,6 +1234,13 @@ impl Native {
         Ok(fr_core::agent::Sent { after })
     }
 
+    /// `chat.send` 带着 `sub`：把这句话交给派出去的子任务。
+    pub fn send_sub(&self, send: &fr_core::agent::Send) -> Result<fr_core::agent::Sent> {
+        let talk = self.talk(&send.id)?;
+        talk.say_sub(&send.sub, &self.attach(&send.text, &send.images)?)?;
+        Ok(fr_core::agent::Sent::default())
+    }
+
     /// 图片存到主机上，路径接在这句话后面（程序自己去读）。
     pub fn attach(&self, text: &str, images: &[fr_core::agent::NewImage]) -> Result<String> {
         Ok(images::with_paths(text, &images::save(images)?))
@@ -1304,6 +1311,11 @@ impl Native {
     /// `chat.cancel`（编号是终端的）：打断正在干的这一轮。
     pub fn interrupt(&self, term: &str) -> Result<()> {
         self.talk(term)?.interrupt()
+    }
+
+    /// `chat.cancel` 带着 `sub`：停下派出去的子任务。
+    pub fn interrupt_sub(&self, term: &str, sub: &str) -> Result<()> {
+        self.talk(term)?.interrupt_sub(sub)
     }
 
     /// `chat.context`（编号是终端的）：上下文用在了哪些地方。

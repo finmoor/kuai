@@ -1,6 +1,7 @@
 //! 派出去的子任务：列在输入框上面，点进去看它自己的那个对话，边做边更新。
 
 use super::*;
+use crate::testkit::until;
 
 /// 列着的头一个子任务
 const SUB: (&str, usize) = ("chat-sub", 0);
@@ -74,6 +75,126 @@ async fn 子任务列在输入框上面_点进去看它的对话_做完了不再
     say("kuaihelper-2", "end_turn");
     cx.wait_for(handle, WAIT, |window, _| !shown(window, SUB))
         .await;
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
+/// 子任务的对话里有输入框：发的话到了它那里，停的是它；两边没发出去的字各留各的。
+#[gpui_kit::test]
+async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    let repo = changed_repo(&ui, "subs-say");
+    let (command, config) = fake_claude(&ui);
+    let mut settings = Ui::settings();
+    settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
+    let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
+
+    let cwd = repo.to_string_lossy().into_owned();
+    let open = serde_json::json!({
+        "agent": "claude",
+        "command": command,
+        "key": fr_core::task::term_key(&cwd, 1),
+        "cwd": cwd,
+        "text": "spawn kuaihelper",
+    });
+    ui.kuai(&["api", "chat.open", &open.to_string()]);
+    let (id, _) = first_terminal(&ui, handle, cx).await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_sessions(window, cx))
+    });
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).chat_shown(cx))
+        .await;
+    cx.wait_for(handle, WAIT, |window, _| shown(window, SUB))
+        .await;
+    // 主对话说完了，子任务还在跑
+    wait(cx, "主对话说完了", |_| {
+        fake_recorded(&config, "收到：spawn kuaihelper")
+    })
+    .await;
+    drafts::write(handle, "输入消息", "给主对话的", cx);
+
+    // 点进去：没有模型、模式；它在干活，框里没字，按钮是停止
+    in_window(cx, handle, |window, cx| window.click(SUB, cx));
+    until(cx, handle, "能停下它", |window, _| {
+        shown(window, "chat-side-name") && shown(window, "chat-stop")
+    })
+    .await;
+    assert!(in_window(cx, handle, |window, _| {
+        !shown(window, "chat-model") && !shown(window, "chat-mode")
+    }));
+    let hint = "给子任务发消息";
+    drafts::write(handle, hint, "看看 b.txt", cx);
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    let record = side_record(&config, "kuaihelper");
+    let said = |what: &str| {
+        let text = std::fs::read_to_string(&record).unwrap_or_default();
+        text.contains(what)
+    };
+    until(cx, handle, "话到了它那里", |_, _| said("看看 b.txt")).await;
+    assert!(!fake_recorded(&config, "收到：看看 b.txt"));
+    // 命令是对主对话的：不交，放回来
+    drafts::write(handle, hint, "/clear", cx);
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    until(cx, handle, "命令放回来了", |window, cx| {
+        shown(window, "chat-notice-close") && ws.read(cx).typed(cx) == "/clear"
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+    });
+
+    // 没写完就返回：两边各留各的
+    drafts::write(handle, hint, "还没写完", cx);
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    until(cx, handle, "回到主对话", |window, cx| {
+        !shown(window, "chat-side-name") && ws.read(cx).typed(cx) == "给主对话的"
+    })
+    .await;
+    let kept = drafts::on_disk(&ui, cx);
+    let kept = &kept["sessions"][LOCAL];
+    assert_eq!(
+        kept[format!("{id}/kuaihelper")]["text"],
+        "还没写完",
+        "{kept}"
+    );
+    in_window(cx, handle, |window, cx| window.click(SUB, cx));
+    until(cx, handle, "没写完的还在", |window, cx| {
+        shown(window, "chat-send") && ws.read(cx).typed(cx) == "还没写完"
+    })
+    .await;
+
+    // 主对话的终端换回来了：主对话的话还是给主对话的
+    let reply = ui.kuai(&["session", "send", &id, "给主对话说一句", "--wait"]);
+    assert!(reply.contains("收到：给主对话说一句"), "{reply}");
+    assert!(!said("给主对话说一句"));
+
+    // 光标自己进了输入框
+    in_window(cx, handle, |window, cx| window.input("了", cx));
+    until(cx, handle, "接着打", |_, cx| {
+        ws.read(cx).typed(cx) == "还没写完了"
+    })
+    .await;
+    // 清空了才能停；停下以后不再列，只看
+    in_window(cx, handle, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+    });
+    until(cx, handle, "能停下它", |window, _| {
+        shown(window, "chat-stop")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("chat-stop", cx));
+    until(cx, handle, "停下了，只能看", |window, _| {
+        said("[Request interrupted") && !shown(window, "chat-stop") && !shown(window, "chat-send")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    until(cx, handle, "不再列", |window, cx| {
+        !shown(window, SUB) && ws.read(cx).typed(cx) == "给主对话的"
+    })
+    .await;
     ui.kuai(&["session", "close", &id, "-y"]);
     ui.finish(cx);
 }

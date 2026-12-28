@@ -1379,6 +1379,7 @@ fn fake_recorded(config: &Path, text: &str) -> bool {
     (projects.flatten())
         .filter_map(|project| std::fs::read_dir(project.path()).ok())
         .flat_map(|files| files.flatten())
+        .filter(|file| file.path().is_file())
         .any(|file| read(&file.path()).contains(text))
 }
 

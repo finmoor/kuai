@@ -274,6 +274,9 @@ pub struct Feature {
     /// 用空格隔开（`ctrl+u backspace`：清掉这一行、退格接回上一行）
     #[serde(default)]
     pub clear: Option<String>,
+    /// 发话、打断用：对派出去的子任务也能做（`act.*` 的 `sub`；默认做法照 [`crate::proto::View::mates`] 挪过去再做）
+    #[serde(default)]
+    pub subs: bool,
     /// 选项用：按这个键换到下一个值，按到状态行上是要的那个为止
     #[serde(default)]
     pub cycle: Option<String>,

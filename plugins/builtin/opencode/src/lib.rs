@@ -209,6 +209,15 @@ fn slash(text: &str) -> Option<(&str, &str)> {
     (!name.is_empty()).then(|| (name, rest.trim_start()))
 }
 
+/// 派出去的子会话 `sub` 的编号；空的是主对话。
+fn child(sub: &str) -> Reply<Option<&str>> {
+    match sub {
+        "" => Ok(None),
+        sub if sub.starts_with("ses") && !sub.contains(['/', '?', '#']) => Ok(Some(sub)),
+        _ => Err(RpcError::bad_params("会话号不对").en("Invalid conversation ID")),
+    }
+}
+
 /// 话里提到了技能 `name`（`$名字`，前后不连着别的字母、数字）。
 fn mentions(text: &str, name: &str) -> bool {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
@@ -1132,6 +1141,8 @@ impl Agent for OpenCode {
     fn act_send(&self, act: ActSend) -> Reply<()> {
         let open = self.open(&act.at)?;
         let ctx = &open.open.ctx;
+        // 派出去的子会话也是一个会话，直接发给它
+        let owner = child(&act.sub)?;
         let files: Vec<Value> = (act.images.iter())
             .map(|path| {
                 let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
@@ -1155,20 +1166,24 @@ impl Agent for OpenCode {
             let known = self.listed(ctx, "/api/command")?;
             if known.iter().any(|command| command["name"] == name) {
                 (body["name"], body["text"]) = (json!(name), json!(rest));
-                return self.act(&act.at, None, ("POST", "/command", Some(&body)), true);
+                return self.act(&act.at, owner, ("POST", "/command", Some(&body)), true);
             }
             if name == COMPACT && rest.is_empty() && act.images.is_empty() {
                 let body = json!({ "id": self.message_id() });
-                return self.act(&act.at, None, ("POST", "/compact", Some(&body)), false);
+                return self.act(&act.at, owner, ("POST", "/compact", Some(&body)), false);
             }
         }
         // 干活时说的插进这一轮（OpenCode 的默认做法）。自己编了号：没等到回答时再交一遍也只算一次
         (body["id"], body["text"]) = (json!(self.message_id()), json!(act.text));
-        self.act(&act.at, None, ("POST", "/prompt", Some(&body)), false)
+        self.act(&act.at, owner, ("POST", "/prompt", Some(&body)), false)
     }
 
     /// 自己在干活的停自己的；只剩派出去的在跑，停它们。
     fn act_interrupt(&self, act: ActInterrupt) -> Reply<()> {
+        if let Some(owner) = child(&act.sub)? {
+            let request = ("POST", "/interrupt", Some(&json!({})));
+            return self.act(&act.at, Some(owner), request, false);
+        }
         let (open, id) = (self.open(&act.at)?, self.conversation(&act.at)?);
         let ctx = &open.open.ctx;
         let (own, children) = self.running(ctx, &id, &self.info(ctx, &id)?)?;
@@ -1404,6 +1419,7 @@ mod tests {
             at: at(),
             text: text.into(),
             images: Vec::new(),
+            sub: String::new(),
         }
     }
 
@@ -1721,12 +1737,37 @@ mod tests {
             answers: Vec::new(),
         };
         agent.act_answer(reply).unwrap();
-        agent.act_interrupt(ActInterrupt { at: at() }).unwrap();
+        (agent.act_interrupt(ActInterrupt {
+            at: at(),
+            ..ActInterrupt::default()
+        }))
+        .unwrap();
         let want = [
             "POST /api/session/ses_3/permission/per_7/reply",
             "POST /api/session/ses_3/interrupt",
         ];
         assert_eq!(whats(&fake.told()), want);
+
+        // 指明了哪个子会话的，发给它、停它
+        let say = |sub: &str| ActSend {
+            at: at(),
+            text: "先别动".into(),
+            images: Vec::new(),
+            sub: sub.into(),
+        };
+        agent.act_send(say("ses_2")).unwrap();
+        (agent.act_interrupt(ActInterrupt {
+            at: at(),
+            sub: "ses_2".into(),
+        }))
+        .unwrap();
+        let want = [
+            "POST /api/session/ses_2/prompt",
+            "POST /api/session/ses_2/interrupt",
+        ];
+        assert_eq!(whats(&fake.told()), want);
+        assert!(agent.act_send(say("ses_2/../ses_1")).is_err());
+        assert!(agent.act_send(say("别的")).is_err());
 
         // 自己也在干活：停自己的，自己问的在前
         let all = json!({"ses_1": {"type": "running"}, "ses_3": {"type": "running"}});
@@ -1735,7 +1776,11 @@ mod tests {
         fake.data("/api/session/ses_1/permission", json!([own]));
         let ask = asked(&agent);
         assert_eq!((ask.mark.as_str(), ask.item.as_str()), ("per_1", "call_1"));
-        agent.act_interrupt(ActInterrupt { at: at() }).unwrap();
+        (agent.act_interrupt(ActInterrupt {
+            at: at(),
+            ..ActInterrupt::default()
+        }))
+        .unwrap();
         assert_eq!(whats(&fake.told()), ["POST /api/session/ses_1/interrupt"]);
     }
 

@@ -140,7 +140,7 @@ impl Composer {
 
 /// 各会话的 [`Composer`]：对话页只给显示着的会话建，切走就丢掉，回来再建；没发出去的放在这里。
 /// 空着的在对话页丢掉时去掉（[`ChatView::park_composer`]）。只看的对话不进这里：它的编号就是会话的
-/// 编号，会拿走、去掉那个会话没发的。
+/// 编号，会拿走、去掉那个会话没发的。子任务的另有编号（[`box_of`]）。
 #[derive(Default)]
 struct Composers(HashMap<TermId, Composer>);
 
@@ -247,8 +247,28 @@ struct Sending(std::collections::HashSet<TermId>);
 
 impl Global for Sending {}
 
+/// 会话 `id` 的子任务 `sub` 的输入框按哪个编号存（空着是会话自己的）。
+fn box_of(id: &TermId, sub: &str) -> TermId {
+    match sub.is_empty() {
+        true => id.clone(),
+        false => TermId {
+            machine: id.machine.clone(),
+            term: format!("{}/{sub}", id.term),
+        },
+    }
+}
+
+/// [`box_of`] 给的是哪个会话的。
+fn main_of(term: &str) -> &str {
+    term.split_once('/').map_or(term, |(main, _)| main)
+}
+
 /// 对话页已经不在了：弹提示，写明是哪个会话。
 fn tell(id: &TermId, text: String, cx: &mut App) {
+    let id = &TermId {
+        machine: id.machine.clone(),
+        term: main_of(&id.term).to_string(),
+    };
     let board = cx.try_global::<fr_term::term_board::BoardHandle>();
     let row = board.and_then(|board| board.0.read(cx).row(id));
     let name = match row {
@@ -404,8 +424,10 @@ enum Zoom {
 }
 
 pub struct ChatView {
-    /// 哪台主机上的哪个会话（没发出去的字和图按它存，见 [`Composers`]）
+    /// 哪台主机上的哪个会话
     id: TermId,
+    /// 没发出去的字和图按它存（见 [`Composers`]、[`box_of`]）
+    draft: TermId,
     /// 它开在哪个仓库（目录）：认回复里的路径、写短路径
     entry: RepoEntry,
     conn: Arc<Connection>,
@@ -544,7 +566,11 @@ impl menu::MenuHost for ChatView {
         &self.input
     }
 
+    /// 子任务的对话里没有：命令都是对主对话的。
     fn menu_commands(&self, _: &App) -> Vec<fr_core::agent::Command> {
+        if !self.sub.is_empty() {
+            return Vec::new();
+        }
         match self.conn.can(fr_core::protocol::CAP_SIDE) {
             true => fr_front::chat::commands(&self.state),
             false => self.state.caps.commands.clone(),
@@ -577,7 +603,7 @@ impl menu::MenuHost for ChatView {
     }
 
     fn menu_plugins(&self) -> bool {
-        self.current_ask().is_none()
+        self.sub.is_empty() && self.current_ask().is_none()
     }
 
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -587,7 +613,11 @@ impl menu::MenuHost for ChatView {
 
 impl Focusable for ChatView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.focus_handle(cx)
+        match &self.side {
+            Some(side) => side.view.focus_handle(cx),
+            None if self.writes() => self.input.focus_handle(cx),
+            None => self.focus.clone(),
+        }
     }
 }
 
@@ -687,9 +717,11 @@ impl ChatView {
             Source::Term(agent) => (true, Some(agent), None),
             Source::Talk(agent, talk) => (true, Some(agent), Some(talk)),
         };
-        let (Composer { input, drafts }, why) = match archived {
-            true => (Composer::new(window, cx), None),
-            false => composer_of(&id, window, cx),
+        let draft = box_of(&id, &sub);
+        let writes = !archived || (!sub.is_empty() && transcript.is_none());
+        let (Composer { input, drafts }, why) = match writes {
+            true => composer_of(&draft, window, cx),
+            false => (Composer::new(window, cx), None),
         };
         let (notice, notice_swap) = match why {
             Some((why, swap)) => (Some(why), swap),
@@ -707,7 +739,7 @@ impl ChatView {
                     return window.focus(&focus, cx);
                 }
                 // 只读的没有输入框：焦点留在这一页上，键盘才到得了外面
-                if !this.archived {
+                if this.writes() {
                     this.focus_input(window, cx)
                 }
             }),
@@ -722,7 +754,7 @@ impl ChatView {
                     InputEvent::Change => {
                         // 填进来的批注被删光了：不再算这句话来自批注
                         if this.input.read(cx).value().trim().is_empty() {
-                            (cx.default_global::<Noted>().0).remove(&this.id);
+                            (cx.default_global::<Noted>().0).remove(&this.draft);
                         }
                         menu::refresh(this, cx);
                         cx.notify();
@@ -751,6 +783,7 @@ impl ChatView {
         };
         let mut view = Self {
             id,
+            draft,
             entry,
             conn,
             archived,
@@ -844,15 +877,22 @@ impl ChatView {
         true
     }
 
-    /// 输入框里的字（界面测试核对用）。
+    /// 输入框里的字，看着子任务时是它的（界面测试核对用）。
     #[cfg(feature = "test-support")]
     pub fn typed(&self, cx: &App) -> String {
+        if let Some(side) = &self.side {
+            return side.view.read(cx).typed(cx);
+        }
         self.input.read(cx).value().to_string()
     }
 
     /// 正在发送、回答确认：这时丢掉对话页会把正在做的停在半路。
     pub fn busy(&self, cx: &App) -> bool {
-        self.pending.is_some() || self.sending(cx) || self.answering.is_some()
+        let side = |side: &side::Side| side.view.read(cx).busy(cx);
+        self.pending.is_some()
+            || self.sending(cx)
+            || self.answering.is_some()
+            || self.side.as_ref().is_some_and(side)
     }
 
     /// 焦点在不在对话页里（输入框、选着的文字……）。
@@ -1022,7 +1062,7 @@ impl ChatView {
         let inside = self.inside(cx);
         let now = fr_front::chat::activity_of(&self.state, self.host_now(), &inside, &self.ctx());
         now.map(|now| fr_front::chat::Activity {
-            stop: now.stop && !self.archived,
+            stop: now.stop && self.stops(),
             ..now
         })
     }
@@ -1160,7 +1200,7 @@ impl ChatView {
             }
             out.turns.push(turn);
         }
-        if !self.archived {
+        if open {
             out.rows
                 .extend((0..self.state.info.queued.len()).map(ListRow::Queued));
             if self.pending.is_some() {
@@ -1456,7 +1496,7 @@ impl ChatView {
 
     /// 在等确认、等回答的那件事（第一件）。
     fn current_ask(&self) -> Option<&Ask> {
-        if self.archived || self.ended.is_some() {
+        if (self.archived && !self.follows()) || self.ended.is_some() {
             return None;
         }
         self.state.asks.first()
@@ -1515,7 +1555,7 @@ impl ChatView {
             self.input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
-        let (key, from) = (self.id.clone(), window.window_handle());
+        let (key, from) = (self.draft.clone(), window.window_handle());
         cx.spawn(async move |this, cx| {
             let result = call.await;
             let why =
@@ -1561,7 +1601,10 @@ impl ChatView {
             return;
         }
         log::info!("对话页：停止");
-        let call = self.conn.agent_stop(&self.id.term);
+        let call = self.conn.agent_stop(&agent::Stop {
+            id: self.id.term.clone(),
+            sub: self.sub.clone(),
+        });
         cx.spawn(async move |this, cx| {
             if let Err(err) = call.await {
                 this.update(cx, |this, cx| {
@@ -1665,7 +1708,7 @@ impl ChatView {
 
     /// 按了 Enter、点了发送：弹着确认时是拒绝并说明，弹着提问时是提交答案，别的发出去。
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.archived {
+        if !self.writes() {
             return;
         }
         if let Some(ask) = self.current_ask().cloned() {
@@ -1693,11 +1736,13 @@ impl ChatView {
                 AskKind::Unknown => {}
             }
         }
-        if !self.has_draft(cx) {
+        if !self.has_draft(cx) || !self.says() {
             return;
         }
         let text = self.input.read(cx).value().trim().to_string();
-        if self.resume_past(&text, window, cx) || self.run_command(&text, window, cx) {
+        let commands = self.sub.is_empty();
+        if commands && (self.resume_past(&text, window, cx) || self.run_command(&text, window, cx))
+        {
             return;
         }
         if self.sending(cx) {
@@ -1709,7 +1754,7 @@ impl ChatView {
             cx.notify();
             std::mem::take(&mut drafts.0)
         });
-        let noted = (cx.default_global::<Noted>().0).remove(&self.id);
+        let noted = (cx.default_global::<Noted>().0).remove(&self.draft);
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.menu.hide();
@@ -1769,7 +1814,7 @@ impl ChatView {
     /// 输入框里填着几条批注（[`fill`]）。
     fn noted(&self, cx: &App) -> Option<usize> {
         let noted = cx.try_global::<Noted>()?;
-        noted.0.get(&self.id).map(|(_, ids)| ids.len())
+        noted.0.get(&self.draft).map(|(_, ids)| ids.len())
     }
 
     /// 发一句话（和附的图片、文件）。没发成的放回输入框。来自批注（`noted`）的发成了删掉批注。
@@ -1796,10 +1841,10 @@ impl ChatView {
             Some(board) => board.0.read(cx).sees(&self.id),
             None => attach::Sees::of(self.id.machine.is_empty(), None, ""),
         };
-        let (conn, id) = (self.conn.clone(), self.id.term.clone());
+        let (conn, id, sub) = (self.conn.clone(), self.id.term.clone(), self.sub.clone());
         let items = attach::attachments(&drafts);
         let kept = drafts;
-        let (key, from) = (self.id.clone(), window.window_handle());
+        let (key, from) = (self.draft.clone(), window.window_handle());
         (cx.default_global::<Sending>().0).insert(key.clone());
         cx.spawn_in(window, async move |this, cx| {
             let prepared = cx
@@ -1822,9 +1867,9 @@ impl ChatView {
                 .ok();
                 let send = agent::Send {
                     id,
+                    sub,
                     text,
                     images: prepared.images,
-                    ..Default::default()
                 };
                 conn.agent_send(&send).await.map_err(|err| {
                     swap = agent::swappable(&err);
@@ -1895,7 +1940,7 @@ impl ChatView {
     /// 这个会话有话正在发（[`Sending`]）。
     pub(super) fn sending(&self, cx: &App) -> bool {
         cx.try_global::<Sending>()
-            .is_some_and(|sending| sending.0.contains(&self.id))
+            .is_some_and(|sending| sending.0.contains(&self.draft))
     }
 
     /// 提交提问的答案：每个问题选了的；选了「其他」的、没有选项的用输入框里的字。要自己写的不止一题
@@ -1998,7 +2043,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let mods = &event.keystroke.modifiers;
-        if mods.control || mods.alt || mods.platform || mods.function || self.archived {
+        if mods.control || mods.alt || mods.platform || mods.function || !self.writes() {
             return;
         }
         let Some(text) = event
@@ -2026,8 +2071,8 @@ impl ChatView {
 
     /// 输入框里现在的存盘（[`kept`]）。
     fn keep_draft(&mut self, cx: &mut Context<Self>) {
-        if !self.archived {
-            self.composer().keep(&self.id, cx);
+        if self.keeps() {
+            self.composer().keep(&self.draft, cx);
         }
     }
 
@@ -2040,7 +2085,7 @@ impl ChatView {
 
     /// 对话页丢掉时：没发出去的留着给这个会话下次的对话页，空着的去掉。只看的不动（见 [`Composers`]）。
     fn park_composer(&mut self, cx: &mut App) {
-        if self.archived {
+        if !self.keeps() {
             return;
         }
         // 正在发的也留着：没发成的要放回这个输入框
@@ -2048,8 +2093,8 @@ impl ChatView {
         let composer = self.composer();
         let composers = &mut cx.default_global::<Composers>().0;
         match keep {
-            true => drop(composers.insert(self.id.clone(), composer)),
-            false => drop(composers.remove(&self.id)),
+            true => drop(composers.insert(self.draft.clone(), composer)),
+            false => drop(composers.remove(&self.draft)),
         }
     }
 
@@ -2058,7 +2103,7 @@ impl ChatView {
         items: Vec<fr_term::terminal::Attachment>,
         cx: &mut Context<Self>,
     ) {
-        if items.is_empty() || self.archived {
+        if items.is_empty() || !self.says() {
             return;
         }
         let added: Vec<Draft> = items.into_iter().map(Draft::new).collect();

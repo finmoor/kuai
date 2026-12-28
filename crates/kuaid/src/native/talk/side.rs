@@ -1,14 +1,15 @@
-//! 派出去的子会话（[`Info::subs`]）自己的那个对话：只看，边做边推（`chat.watch` 带着 `sub`）。记录由读主对话的
-//! 那个插件读（[`RecordsAsk::sub`]）。
+//! 派出去的子会话（[`Info::subs`]）自己的那个对话：边做边推（`chat.watch` 带着 `sub`）。记录由读主对话的那个插件读
+//! （[`RecordsAsk::sub`]）；程序等着的提问是整个终端的，照主对话的推。
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fr_core::agent::{
-    Body, Event, History, Info, Item, ItemStatus, SNAPSHOT_ITEMS, Snapshot, Status,
+    Ask, Body, Event, History, Info, Item, ItemStatus, SNAPSHOT_ITEMS, SideCan, Snapshot, Status,
 };
+use fr_core::i18n::tr;
 use fr_core::protocol::{ApiError, ErrorCode, Response};
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::{ImageAsk, ImageData, ReadMode, RecInfo, Records, RecordsAsk, RecordsState};
@@ -37,6 +38,10 @@ struct Side {
     since: Option<u64>,
     /// 给出去时还在做的几条
     going: Vec<Item>,
+    /// 说给它的几句，认排着的话交没交出去
+    said: Vec<Item>,
+    /// 给出去的提问
+    asks: Vec<Ask>,
 }
 
 impl Side {
@@ -48,8 +53,20 @@ impl Side {
                 Event::Item(Box::new(item))
             })
             .collect();
-        if self.info.status == Status::Running {
-            (self.info.status, self.info.turn) = (Status::Idle, None);
+        events.extend(
+            self.asks
+                .drain(..)
+                .map(|ask| Event::Answered { id: ask.id }),
+        );
+        let over = Info {
+            status: Status::Idle,
+            turn: None,
+            side: None,
+            queued: Vec::new(),
+            ..self.info.clone()
+        };
+        if over != self.info {
+            self.info = over;
             events.push(Event::Info(Box::new(self.info.clone())));
         }
         events
@@ -151,6 +168,9 @@ impl Talk {
             }
             let known = side.revs.insert(rec.item.id.clone(), rec.rev);
             if known.is_none_or(|known| known < rec.rev) {
+                if known.is_none() && matches!(rec.item.body, Body::User { .. }) {
+                    side.said.push(rec.item.clone());
+                }
                 items.push(rec.item);
             }
         }
@@ -170,7 +190,26 @@ impl Talk {
                 side.going.push(item.clone());
             }
         }
+        let last = side.said.last().map(|item| item.id.clone());
+        let queued = {
+            let (queue, known) = core.side_said.entry(sub.to_string()).or_default();
+            if let Some(last) = last {
+                *known = last;
+            }
+            queue.now(running, &side.said, None, 0, Instant::now())
+        };
+        let say = self.does_for_subs(&core, "act.send");
+        let can = live.then(|| SideCan {
+            say,
+            stop: running && self.does_for_subs(&core, "act.interrupt"),
+            why: match say {
+                true => String::new(),
+                false => tr("子任务只接受主对话的指令").into(),
+            },
+        });
         let info = Info {
+            queued,
+            side: can,
             agent: self.program,
             status: match running {
                 true => Status::Running,
@@ -184,6 +223,11 @@ impl Talk {
         };
         let moved = info != side.info;
         side.info = info.clone();
+        let asks = match live {
+            true => core.state.asks.clone(),
+            false => Vec::new(),
+        };
+        let before = std::mem::replace(&mut side.asks, asks.clone());
         if opening {
             let first = if records.more_before { FAR } else { 0 };
             let pages = Vec::from_iter(records.more_before.then_some((FAR, records.head)));
@@ -192,6 +236,7 @@ impl Talk {
                 info,
                 items,
                 first,
+                asks,
                 now: now_ms(),
                 ..Snapshot::default()
             };
@@ -201,6 +246,13 @@ impl Talk {
             .map(|item| Event::Item(Box::new(item)))
             .collect();
         events.extend(moved.then(|| Event::Info(Box::new(info))));
+        let gone = |ask: &&Ask| !asks.iter().any(|one| one.id == ask.id);
+        events
+            .extend((before.iter().filter(gone)).map(|ask| Event::Answered { id: ask.id.clone() }));
+        events.extend(
+            (asks.iter().filter(|ask| !before.contains(ask)))
+                .map(|ask| Event::Ask(Box::new(ask.clone()))),
+        );
         Ok(events)
     }
 

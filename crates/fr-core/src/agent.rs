@@ -208,6 +208,9 @@ pub struct Info {
     /// 派出去、还在跑的子会话，先派的在前
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subs: Vec<SubTalk>,
+    /// 这是派出去的子会话自己的对话（`chat.watch` 带着 `sub`）：里面能做什么。主对话、做完了的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<SideCan>,
     /// 排着的能马上交给程序（`chat.push`），不等手上的干完
     #[serde(default, skip_serializing_if = "is_false")]
     pub push: bool,
@@ -413,6 +416,20 @@ pub struct SubTalk {
     /// 做了几步
     #[serde(default)]
     pub steps: u32,
+}
+
+/// 在子会话自己的对话里能做什么。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideCan {
+    /// 能给它发话（[`Send::sub`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub say: bool,
+    /// 能停下它（[`Stop::sub`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop: bool,
+    /// 程序不让给它发话的，写原因
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 /// 程序能用的模型、模式、命令：不常变，单独发。
@@ -1350,10 +1367,22 @@ pub struct NewImage {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Send {
     pub id: String,
+    /// 发给派出去的这个子会话（[`SubTalk::id`]）；空的是主对话
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
     #[serde(default)]
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<NewImage>,
+}
+
+/// `chat.cancel` 的参数：停下正在进行的这一轮。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stop {
+    pub id: String,
+    /// 停下派出去的这个子会话；空的是主对话
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
 }
 
 /// `chat.send` 的回答。

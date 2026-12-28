@@ -8,14 +8,14 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use fr_core::agent::{Choice, ChoiceKind, Status};
+use fr_core::agent::{Choice, ChoiceKind, Status, SubTalk};
 use fr_core::i18n::tr;
 use fr_core::term_text::strip_images;
 use fr_core::tf;
 use fr_plugin::manifest::{By, Feature, Group, Os};
 use fr_plugin::proto::{
-    ActAnswer, ActInterrupt, ActPush, ActSend, AskChoice, At, Draft, DraftState, Nav, OptionSet,
-    Panel, PanelOption, Presence, ScreenKind, Tri, View,
+    ActAnswer, ActInterrupt, ActPush, ActSend, AskChoice, At, Draft, DraftState, Mate, Mates, Nav,
+    OptionSet, Panel, PanelOption, Presence, ScreenKind, Tri, View,
 };
 use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
@@ -90,6 +90,16 @@ fn known(view: &View) -> bool {
 }
 
 impl Core {
+    /// 子会话 `sub` 里排着的话。
+    pub(super) fn side_queue(&mut self, sub: &str) -> &mut super::queue::Queue {
+        &mut self.side_said.entry(sub.to_string()).or_default().0
+    }
+
+    /// 子会话 `sub` 的对话里最后一句用户的话的编号。
+    fn side_last(&self, sub: &str) -> String {
+        (self.side_said.get(sub)).map_or(String::new(), |(_, last)| last.clone())
+    }
+
     /// 手上的判断还成立的话给它：从它依据的那一屏到现在，它依据的行没变过。
     fn standing(&self) -> Option<&View> {
         (self.view.as_ref()).filter(|_| !self.moved(self.view_rev))
@@ -428,6 +438,39 @@ fn alike(a: &View, b: &View) -> bool {
         && a.panel == b.panel
         && a.leave == b.leave
         && a.status == b.status
+        && a.away() == b.away()
+}
+
+/// 底下的列表里哪一行是 `want`（没给是主对话）。`subs` 是在跑的几个，先派的在前：名字、标题都一样的有几个时，照先后对。
+fn mate_of(mates: &Mates, want: Option<&SubTalk>, subs: &[SubTalk]) -> Result<usize> {
+    let gone = || unsure(tr("终端中没有列出此子任务，请切换到终端"));
+    let Some(want) = want else {
+        return mates.rows.iter().position(|one| one.main).ok_or_else(gone);
+    };
+    // 窄的窗口里名字、标题截断了，末尾是 `…`
+    let same = |shown: &str, whole: &str| match shown.strip_suffix('…') {
+        Some(head) => plain(whole).starts_with(&plain(head)),
+        None => plain(shown) == plain(whole),
+    };
+    let fits = |row: &Mate| {
+        !row.main
+            && same(&row.title, &want.title)
+            && (want.name.is_empty() || same(&row.name, &want.name))
+    };
+    let found: Vec<usize> = (mates.rows.iter().enumerate())
+        .filter(|(_, row)| fits(row))
+        .map(|(at, _)| at)
+        .collect();
+    let twins: Vec<&SubTalk> = (subs.iter())
+        .filter(|one| (&one.name, &one.title) == (&want.name, &want.title))
+        .collect();
+    let nth = twins.iter().position(|one| one.id == want.id).unwrap_or(0);
+    match found.len() {
+        0 => Err(gone()),
+        1 if twins.len() <= 1 => Ok(found[0]),
+        count if count == twins.len() => Ok(found[nth]),
+        _ => Err(unsure(tr("有多个同名的子任务，请切换到终端"))),
+    }
 }
 
 /// 从权限模式 `now` 照先后 `order` 一下一下按到 `want`，途中经不经过「完全访问」。现在是哪种看不出的当成经过；
@@ -638,7 +681,171 @@ impl Talk {
             view = self.now(session, plugin).ok_or_else(not_seen)?;
         }
         on_input(&view)?;
-        Ok(view)
+        // 人在终端里正看着一个子任务：框里的字是发给它的，先换回主对话
+        match view.away() {
+            true => self.turn_to(session, plugin, view, None),
+            false => Ok(view),
+        }
+    }
+
+    /// 在输入框底下的列表里挪到子任务 `want`（没给是主对话），看它的、跟它说话。框里有几行字时挪不进列表。
+    fn turn_to(
+        &self,
+        session: &Session,
+        plugin: &Arc<Running>,
+        mut view: View,
+        want: Option<&SubTalk>,
+    ) -> Result<View> {
+        let unable = || unsure(tr("未能切换到子任务，请切换到终端"));
+        for _ in 0..WALK {
+            let subs = self.core().state.info.subs.clone();
+            let mates = (view.mates.as_ref())
+                .ok_or_else(|| unsure(tr("终端中没有列出此子任务，请切换到终端")))?;
+            let at = mate_of(mates, want, &subs)?;
+            if mates.rows[at].shown {
+                return Ok(view);
+            }
+            let pointed = mates.rows.iter().position(|one| one.pointed);
+            let nav = &mates.nav;
+            let key = match pointed {
+                Some(now) if now == at => &nav.confirm,
+                Some(now) if now > at => &nav.prev,
+                _ => &nav.next,
+            };
+            let places = |view: &View| -> Vec<(bool, bool)> {
+                (view.mates.iter().flat_map(|mates| &mates.rows))
+                    .map(|one| (one.shown, one.pointed))
+                    .collect()
+            };
+            let was = places(&view);
+            let keys = [key.clone()];
+            view = (self.press(session, plugin, &view, &keys, |next| {
+                next.screen == ScreenKind::Input && places(next) != was
+            })?)
+            .ok_or_else(unable)?;
+        }
+        Err(unable())
+    }
+
+    /// 派出去、还在跑的子任务 `sub`。
+    fn running_sub(&self, sub: &str) -> Result<SubTalk> {
+        (self.core().state.info.subs.iter())
+            .find(|one| one.id == sub)
+            .cloned()
+            .ok_or_else(|| anyhow!(tr("子任务已结束")))
+    }
+
+    /// 动作 `id` 对子任务也能做的话给它的声明。
+    fn sub_feature(&self, id: &str) -> Result<Feature> {
+        (self.feature(&self.core(), id))
+            .filter(|feature| feature.subs && feature.by != By::None)
+            .ok_or_else(|| anyhow!(tr("子任务只接受主对话的指令")))
+    }
+
+    /// 能不能对子任务做动作 `id`。
+    pub(super) fn does_for_subs(&self, core: &Core, id: &str) -> bool {
+        (self.feature(core, id)).is_some_and(|feature| feature.subs && feature.by != By::None)
+    }
+
+    /// 换回主对话。做完了子任务的事以后：没换回去的不算没做成，下次操作主对话时再换。
+    fn come_back(&self, session: &Session, plugin: &Arc<Running>) {
+        let back = (self.now(session, plugin).filter(View::away))
+            .map(|view| self.turn_to(session, plugin, view, None));
+        if let Some(Err(err)) = back {
+            crate::daemon::log(&format!("{}：没换回主对话：{err:#}", session.id));
+        }
+    }
+
+    /// `chat.send` 带着 `sub`：把这句话交给派出去的子任务。它在干活的话程序排着，干完手上的一步就看到。
+    pub fn say_sub(&self, sub: &str, text: &str) -> Result<()> {
+        let text = text.replace("\r\n", "\n");
+        let text = text.trim_matches('\n');
+        if text.trim().is_empty() {
+            bail!(tr("消息不能为空"));
+        }
+        self.prove()?;
+        let feature = self.sub_feature("act.send")?;
+        let want = self.running_sub(sub)?;
+        let (words, images) = split(text);
+        let (count, after) = (images.len(), self.core().side_last(sub));
+        if feature.by == By::Plugin {
+            let (text, sub) = (words.clone(), sub.to_string());
+            self.plugin_act("act.send", |at| ActSend {
+                at,
+                text,
+                images,
+                sub,
+            })?;
+        } else {
+            // 在子任务的输入框里交的命令还是对主对话的（`/clear` 清空的是主对话），垫个空格也一样
+            if fr_core::keys::is_command(text) {
+                bail!(tr("子任务的对话中不能使用命令"));
+            }
+            let (session, plugin) = self.hands()?;
+            let _acting = self.acting(&session);
+            let give = || -> Result<()> {
+                let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+                let view = self.at_input(&session, &plugin, view)?;
+                // 框是共用的，没发的字会跟过去
+                let view = self.clear(&session, &plugin, view, feature.clear.clone())?;
+                let view = self.turn_to(&session, &plugin, view, Some(&want))?;
+                match self.program.spec().term.attach {
+                    true => self.enter(&session, &plugin, &view, &words, true, &images),
+                    false => self.enter(&session, &plugin, &view, text, true, &[]),
+                }
+            };
+            let given = give().or_else(|err| match err.is::<Missed>() {
+                true => give(),
+                false => Err(err),
+            });
+            self.come_back(&session, &plugin);
+            given?;
+        }
+        (self.core().side_queue(sub)).hand(&words, count, after);
+        self.nudge();
+        Ok(())
+    }
+
+    /// `chat.cancel` 带着 `sub`：停下派出去的子任务。
+    pub fn interrupt_sub(&self, sub: &str) -> Result<()> {
+        let feature = self.sub_feature("act.interrupt")?;
+        let want = self.running_sub(sub)?;
+        if feature.by == By::Plugin {
+            let sub = sub.to_string();
+            return self.plugin_act("act.interrupt", |at| ActInterrupt { at, sub });
+        }
+        let keys = match feature.keys.is_empty() {
+            true => vec!["esc".to_string()],
+            false => feature.keys,
+        };
+        let (session, plugin) = self.hands()?;
+        let _acting = self.acting(&session);
+        let stop = || -> Result<()> {
+            let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+            let view = self.at_input(&session, &plugin, view)?;
+            let view = self.turn_to(&session, &plugin, view, Some(&want))?;
+            if view.busy != Tri::Yes {
+                bail!(tr("子任务未在工作"));
+            }
+            let over = |view: &View| !view.away() || view.busy != Tri::Yes;
+            let mut view = view;
+            for _ in 0..STOP_ROUNDS {
+                self.still(&session, &plugin, &view)?;
+                session.keys(&keys)?;
+                if self.judge(&session, &plugin, STOP_WAIT, over).is_some() {
+                    return Ok(());
+                }
+                view = self.now(&session, &plugin).ok_or_else(not_seen)?;
+                if over(&view) {
+                    return Ok(());
+                }
+            }
+            Err(unsure(tr("子任务未停止，请到终端查看")))
+        };
+        let stopped = stop();
+        self.come_back(&session, &plugin);
+        self.nudge();
+        stopped
     }
 
     /// `view` 上开着的菜单、对话框是人自己打开的（见 [`super::Own`]）：关掉它选哪一项。
@@ -884,7 +1091,12 @@ impl Talk {
         let (words, images) = split(text);
         if self.by_plugin("act.send") {
             let text = words;
-            return self.plugin_act("act.send", |at| ActSend { at, text, images });
+            return self.plugin_act("act.send", |at| ActSend {
+                at,
+                text,
+                images,
+                sub: String::new(),
+            });
         }
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
@@ -1063,13 +1275,15 @@ impl Talk {
             };
         }
         let said = self.last_said();
+        let there = view.away();
         let mut presses = 0;
         let sent = loop {
             let typed = self.typed(
                 session,
                 plugin,
                 |view| want.sure(&view.draft),
-                |view| other(view) || want.is(&view.draft),
+                // 换到了别人那里（那个子任务刚结束）：这一句不是给它的
+                |view| other(view) || want.is(&view.draft) && view.away() == there,
             )?;
             on_input(&typed)?;
             let idle = typed.busy != Tri::Yes;
@@ -1097,7 +1311,10 @@ impl Talk {
     /// `chat.cancel`：打断正在干的这一轮。没停下来的报错：它还在改文件、运行命令，不能当成停了。
     pub fn interrupt(&self) -> Result<()> {
         if self.by_plugin("act.interrupt") {
-            return self.plugin_act("act.interrupt", |at| ActInterrupt { at });
+            return self.plugin_act("act.interrupt", |at| ActInterrupt {
+                at,
+                sub: String::new(),
+            });
         }
         let feature = self.default_act("act.interrupt")?;
         let keys = match feature.keys.is_empty() {
@@ -2120,6 +2337,49 @@ impl Talk {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 列表里认子任务_截断的照开头_重名的照先后_认不准的不发() {
+        let mate = |name: &str, title: &str| Mate {
+            name: name.into(),
+            title: title.into(),
+            main: name == "main",
+            ..Mate::default()
+        };
+        let sub = |id: &str, name: &str, title: &str| SubTalk {
+            id: id.into(),
+            name: name.into(),
+            title: title.into(),
+            ..SubTalk::default()
+        };
+        let list = |rows: &[(&str, &str)]| Mates {
+            rows: (rows.iter())
+                .map(|(name, title)| mate(name, title))
+                .collect(),
+            ..Mates::default()
+        };
+        let subs = [
+            sub("a", "", "查测试"),
+            sub("b", "写文档", "补一节说明"),
+            sub("c", "", "查测试"),
+        ];
+        let find =
+            |rows: &[(&str, &str)], at: usize| mate_of(&list(rows), Some(&subs[at]), &subs).ok();
+        let all = [
+            ("main", ""),
+            ("general-purpose", "查测试"),
+            ("写文档", "补一节…"),
+            ("general-purpose", "查测试"),
+        ];
+        assert_eq!(mate_of(&list(&all), None, &subs).ok(), Some(0));
+        assert_eq!(find(&all, 0), Some(1));
+        assert_eq!(find(&all, 1), Some(2));
+        assert_eq!(find(&all, 2), Some(3));
+        // 没列出来的；两个同名的只列着一个，分不出是哪个
+        assert_eq!(find(&all[..2], 1), None);
+        assert_eq!(find(&all[..3], 0), None);
+        assert_eq!(find(&all[..3], 2), None);
+    }
 
     #[test]
     fn 框里是不是交的那一句_屏幕上会走样的字只比大半() {

@@ -407,8 +407,16 @@ fn is_rule(text: &str) -> bool {
 }
 
 /// Claude Code 输入框的边上写着的字。框放不下时上边写 `─── ↑ 7 more ───`、下边写 `─── ↓ 1 more ───`，翻以前发的话时
-/// 上边写 `─── History 3/100 ───`。
+/// 上边写 `─── History 3/100 ───`；看着一个子任务、话是发给它的时候，上边右头写 `────── @它的名字 ─`，没起名字的
+/// 写派它做什么。
 fn edge_label(text: &str) -> Option<&str> {
+    let long = |line: &str| is_rule(line) && line.ends_with('─');
+    if let Some((line, label)) = text.trim().split_once(' ')
+        && long(line)
+        && let Some((label, "─" | "──")) = label.rsplit_once(' ')
+    {
+        return Some(label.trim()).filter(|label| !label.is_empty());
+    }
     let rest = text.trim().strip_prefix("─── ")?;
     let label = rest.trim_end_matches('─');
     let ruled = rest.len() - label.len() >= "───".len();
@@ -1089,6 +1097,12 @@ pub fn claude_input_typed(rows: &[Row]) -> Option<String> {
 /// 输入框的上边在第几行；没有输入框是 `None`。
 pub fn claude_input_top(rows: &[Row]) -> Option<usize> {
     input_box(above_blank(rows)).map(|input| input.start - 1)
+}
+
+/// 输入框里的话是发给哪个子任务的：Claude Code 终端里正看着它。没有是发给主对话的。
+pub fn claude_input_mate(rows: &[Row]) -> Option<&str> {
+    let top = claude_input_top(rows)?;
+    edge_label(&rows[top].text)?.strip_prefix('@')
 }
 
 /// 输入框放不下，字只看得见一截。

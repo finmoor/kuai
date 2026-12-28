@@ -6348,5 +6348,14 @@
   "恢复会话|对话": "Resume session",
   "搜索标题、目录、分支": "Search titles, directories, branches",
   "已使用 {n}%": "{n}% used",
-  "消息|上下文": "Messages"
+  "消息|上下文": "Messages",
+  "终端中没有列出此子任务，请切换到终端": "The terminal doesn't list this subtask. Switch to the terminal",
+  "有多个同名的子任务，请切换到终端": "Several subtasks have this name. Switch to the terminal",
+  "未能切换到子任务，请切换到终端": "Couldn't switch to the subtask. Switch to the terminal",
+  "子任务已结束": "The subtask has ended",
+  "子任务只接受主对话的指令": "The subtask only takes instructions from the main conversation",
+  "子任务未在工作": "The subtask isn't working",
+  "子任务未停止，请到终端查看": "The subtask didn't stop. Check the terminal",
+  "给子任务发消息 · @ 文件": "Message the subtask · @ for files",
+  "子任务的对话中不能使用命令": "Commands can't be used in a subtask"
 }

@@ -19,7 +19,7 @@ fn local(term: &str) -> TermId {
 }
 
 /// 存在盘上的草稿。
-fn on_disk(ui: &Ui, cx: &mut TestAppContext) -> serde_json::Value {
+pub(super) fn on_disk(ui: &Ui, cx: &mut TestAppContext) -> serde_json::Value {
     cx.update(fr_chat::chat::kept::flush);
     std::fs::read(ui.dir.join("settings.drafts.json"))
         .ok()
@@ -28,7 +28,12 @@ fn on_disk(ui: &Ui, cx: &mut TestAppContext) -> serde_json::Value {
 }
 
 /// 点进提示文字以 `hint` 开头的输入框（窗口不在前台时光标不会自己进去），打字。
-fn write(handle: AnyWindowHandle, hint: &'static str, text: &'static str, cx: &mut TestAppContext) {
+pub(super) fn write(
+    handle: AnyWindowHandle,
+    hint: &'static str,
+    text: &'static str,
+    cx: &mut TestAppContext,
+) {
     in_window(cx, handle, move |window, cx| {
         let all = window.elements();
         let input = (all.iter()).find(|one| one.label().is_some_and(|own| own.starts_with(hint)));

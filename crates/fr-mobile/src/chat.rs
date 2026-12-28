@@ -943,9 +943,9 @@ impl ChatHandle {
         // 手机上没有对话的设置：照主机记着的
         let send = agent::Send {
             id: self.shared.id.clone(),
+            sub: self.shared.sub.clone(),
             text: text.clone(),
             images,
-            ..Default::default()
         };
         // 只有文件的：传完之前先写文件名
         let shown = match text.is_empty() {
@@ -1010,7 +1010,11 @@ impl ChatHandle {
     /// 停下这一轮。
     pub fn stop(&self) {
         if let Some(conn) = self.shared.conn() {
-            self.shared.call(conn.agent_stop(&self.shared.id));
+            let stop = agent::Stop {
+                id: self.shared.id.clone(),
+                sub: self.shared.sub.clone(),
+            };
+            self.shared.call(conn.agent_stop(&stop));
         }
     }
 

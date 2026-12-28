@@ -1644,8 +1644,8 @@ impl Connection {
     }
 
     /// 停下这一轮。
-    pub fn agent_stop(&self, id: &str) -> BoxFuture<'static, Result<()>> {
-        let call = self.call(m::CHAT_CANCEL, json!({ "id": id }), Vec::new());
+    pub fn agent_stop(&self, stop: &fr_core::agent::Stop) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_CANCEL, json!(stop), Vec::new());
         async move { call.await.map(|_| ()) }.boxed()
     }
 

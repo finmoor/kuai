@@ -295,6 +295,12 @@ pub fn said(text: &str, program: Program) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// 是 `/命令` 开头的；`/home/a.txt` 这样的路径不是。
+pub fn is_command(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    (first.strip_prefix('/')).is_some_and(|name| !name.is_empty() && !name.contains(['/', '.']))
+}
+
 /// 去掉 [`said`] 垫的那个字，照原来写的显示。
 pub fn unsaid(text: &str) -> &str {
     (text.strip_prefix(['\u{200b}', ' ']))
@@ -542,6 +548,12 @@ mod tests {
             for text in ["看 !123", "", "\u{200b}别的", " 空格开头"] {
                 assert_eq!((said(text, program).as_ref(), unsaid(text)), (text, text));
             }
+        }
+        for text in ["/clear", " /plugin:some 别的", "/清空\n第二行"] {
+            assert!(is_command(text), "{text}");
+        }
+        for text in ["/home/a.txt 看看", "/a.txt", "/ 开头", "说 /clear", ""] {
+            assert!(!is_command(text), "{text}");
         }
     }
 

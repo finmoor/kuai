@@ -789,6 +789,41 @@ fn 用户发的图_出在那句话上_照编号取得回来() {
 }
 
 #[test]
+fn 说给子任务的图_存在会话目录里_照文件名取_不读别处的() {
+    let mut log = Log::new("spilled");
+    log.user("u1", None, "看看");
+    log.add(json!({"type": "attachment", "uuid": "p1", "parentUuid": "u1",
+        "attachment": {"type": "queued_command", "origin": {"kind": "human"},
+            "prompt": "比一下 [Image not shown, read it from C:\\\\x [1]\\\\s\\\\tool-results\\\\a.png] \
+                [Image not shown, read it from /etc/b.jpg] 这两张\n[Image not shown, read it from 别的]"}}));
+    let records = log.open();
+    let Body::User { text, images } = &records.items[1].item.body else {
+        panic!("{:?}", records.items[1].item.body)
+    };
+    assert_eq!(text, "比一下 这两张\n[Image not shown, read it from 别的]");
+    let ids: Vec<(&str, &str)> = (images.iter())
+        .map(|image| (image.id.as_str(), image.mime.as_str()))
+        .collect();
+    assert_eq!(ids, [("p1:0", "image/png"), ("p1:1", "image/jpeg")]);
+
+    let dir = log.path.with_extension("").join("tool-results");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.png"), "ABC").unwrap();
+    let first = image(&log.path, "p1:0").unwrap();
+    assert_eq!(
+        (first.mime.as_str(), first.data.as_str()),
+        ("image/png", "QUJD")
+    );
+    assert!(image(&log.path, "p1:1").is_none(), "只在会话自己的目录里找");
+    let sub = log
+        .path
+        .with_extension("")
+        .join(subs::DIR)
+        .join("agent-a.jsonl");
+    assert_eq!(spill_file(&sub, "a.png"), Some(dir.join("a.png")));
+}
+
+#[test]
 fn 工具结果里的图_记在那次调用上_照编号取得回来() {
     let mut log = Log::new("tool-images");
     log.user("u1", None, "看一下这两张图");

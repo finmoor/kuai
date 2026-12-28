@@ -701,6 +701,8 @@ struct Core {
     /// 看着哪些子会话（[`side`]）
     sides: Vec<Watcher>,
     side_pages: side::Pages,
+    /// 各个子会话：排着的话、对话里最后一句用户的话的编号
+    side_said: HashMap<String, (queue::Queue, String)>,
 }
 
 pub struct Talk {
@@ -1041,6 +1043,7 @@ impl Talk {
                 watchers: Vec::new(),
                 sides: Vec::new(),
                 side_pages: Default::default(),
+                side_said: HashMap::new(),
             }),
         })
     }
@@ -1799,12 +1802,15 @@ impl Talk {
                 core.unseen = None;
             }
         }
-        if view.busy == Tri::Yes {
+        // 人在终端里看着一个子任务：在不在工作、什么模式说的都是它
+        let away = view.away();
+        if view.busy == Tri::Yes && !away {
             core.busy_at = Some(Instant::now());
         }
         self.asking(&mut core, &view, hands);
         if let Some(mode) = &view.status.mode
             && view.screen == ScreenKind::Input
+            && !away
         {
             core.mode.clone_from(mode);
         }
@@ -2050,7 +2056,12 @@ impl Talk {
         // 指定的那个做不了、又有别的能做：同样操作不了
         let unseen =
             (!doing && swap) || core.unseen.is_some_and(|since| since.elapsed() >= patience);
-        let view = core.view.clone();
+        let mut view = core.view.clone();
+        // 屏幕上是子任务的：主对话在不在工作看不出，照记录
+        let away = view.as_ref().is_some_and(View::away);
+        if let Some(view) = view.as_mut().filter(|_| away) {
+            (view.busy, view.progress) = (Tri::Unknown, None);
+        }
         let hook = core.hook;
         let hooked = |want: HookState| hook.is_some_and(|(state, _)| state == want);
         // 没人认画面的：等确认照钩子报的。程序自己登记的改得慢，画面上已经是输入框的不算
@@ -2068,8 +2079,9 @@ impl Talk {
                 && (view.as_ref().is_none_or(|view| view.busy != Tri::No) || at.elapsed() < QUIET)
         });
         // 盖着只给人看的一屏、看不出在不在干活：照记录里这一轮写完没有
-        let hidden =
-            (view.as_ref()).is_some_and(|view| view.busy == Tri::Unknown && !view.leave.is_empty());
+        let hidden = away
+            || (view.as_ref())
+                .is_some_and(|view| view.busy == Tri::Unknown && !view.leave.is_empty());
         let busy_now = view.as_ref().is_some_and(|view| view.busy == Tri::Yes)
             || ((core.half || hidden) && core.open_turn)
             || (view.is_none() && core.registered == "busy")

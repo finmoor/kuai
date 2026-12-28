@@ -40,8 +40,8 @@ id = "screen"
 ranges = [{ since = "2.4.0" }]
 features = [
   { id = "view" },
-  { id = "act.send" },
-  { id = "act.interrupt" },
+  { id = "act.send", subs = true },
+  { id = "act.interrupt", subs = true },
   { id = "act.push" },
   { id = "act.answer" },
   { id = "option:model" },

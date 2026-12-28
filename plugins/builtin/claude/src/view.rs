@@ -6,8 +6,8 @@
 use fr_core::task::EFFORTS;
 use fr_core::term_text::{self, Prompt, Row, cells, rejoin, width};
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
-    Screen, ScreenKind, Status, Tri, View,
+    AskChoice, AskView, Draft, DraftState, Line, Mate, Mates, Nav, Panel, PanelOption, Presence,
+    Progress, Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
 
@@ -209,6 +209,19 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
                 above(&mut view, top);
             }
             view.push = push(&rows[..end]);
+            view.mates = mates(&rows[..end]);
+            // 屏幕太矮没画列表：至少知道不是主对话
+            if let (None, Some(name)) = (&view.mates, term_text::claude_input_mate(&rows)) {
+                let mate = Mate {
+                    name: name.to_string(),
+                    shown: true,
+                    ..Mate::default()
+                };
+                view.mates = Some(Mates {
+                    rows: vec![mate],
+                    ..Mates::default()
+                });
+            }
             view.draft = draft(text);
             // 框放不下：只看得见一截
             if view.draft.state == DraftState::Text && term_text::claude_input_clipped(&rows) {
@@ -307,6 +320,43 @@ fn look(rows: Vec<Row>, cols: u16) -> View {
         }
     }
     view
+}
+
+/// 状态行底下列着的 `● main` 和派出去的子任务：`●` 是正看着的，前面有 `❯` 的是指着的；名字、派它做什么、用时之间
+/// 隔着两个以上的空格。
+fn mates(rows: &[Row]) -> Option<Mates> {
+    let from = rows.iter().rposition(|row| rule(&row.text))? + 1;
+    let list = rows[from..].iter().filter_map(|row| {
+        let text = row.text.trim();
+        let (pointed, text) = match text.strip_prefix('❯') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, text),
+        };
+        let (shown, text) = match text.strip_prefix('●') {
+            Some(rest) => (true, rest),
+            None => (false, text.strip_prefix('◯')?),
+        };
+        let mut parts = text.trim_start().split("  ").map(str::trim);
+        let name = parts.next().filter(|name| !name.is_empty())?.to_string();
+        let title = parts.find(|part| !part.is_empty()).unwrap_or_default();
+        Some(Mate {
+            main: name == "main" && title.is_empty(),
+            name,
+            title: title.to_string(),
+            shown,
+            pointed,
+        })
+    });
+    let rows: Vec<Mate> = list.collect();
+    (rows.len() > 1 && rows[0].main).then(|| Mates {
+        rows,
+        nav: Nav {
+            prev: "up".into(),
+            next: "down".into(),
+            confirm: "enter".into(),
+            ..Nav::default()
+        },
+    })
 }
 
 /// 完整的对话记录（`Ctrl+O`）盖着整屏：最后一行开头干活时写着 `working`，底下有框等人答时写着
@@ -1760,6 +1810,77 @@ mod tests {
             assert_eq!(seen.ask.choices.len(), 1);
             assert_eq!(seen.ask.choices[0].key, "esc");
         }
+    }
+
+    #[test]
+    fn 底下列着的主对话和子任务_看着谁指着谁() {
+        let list = |rows: &[&str]| {
+            let mut lines = vec!["● 好", "", RULE, "❯ ", RULE];
+            lines.extend(rows);
+            view(&screen(&lines))
+        };
+        let brief = |view: &View| -> Vec<(String, String, bool, bool)> {
+            (view.mates.iter().flat_map(|mates| &mates.rows))
+                .map(|one| (one.name.clone(), one.title.clone(), one.shown, one.pointed))
+                .collect()
+        };
+        let row = |name: &str, title: &str, shown, pointed| {
+            (name.to_string(), title.to_string(), shown, pointed)
+        };
+        let main = list(&[
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents · ↓ to manage",
+            "  ● main",
+            "  ◯ side-android  查改动                                      3s · ↓ 15 tokens",
+        ]);
+        assert!(!main.away());
+        assert_eq!(
+            brief(&main),
+            [
+                row("main", "", true, false),
+                row("side-android", "查改动", false, false)
+            ]
+        );
+        let there = list(&[
+            "  ↑/↓ to select",
+            "  ◯ main",
+            "❯ ● general-purpose  查 改动                      13s · ↓ 15 tokens · 1 queued",
+        ]);
+        assert!(there.away() && there.screen == ScreenKind::Input);
+        assert_eq!(
+            brief(&there),
+            [
+                row("main", "", false, false),
+                row("general-purpose", "查 改动", true, true)
+            ]
+        );
+        // 正看着的那一页，框的上边写着它的名字
+        let edge = format!("{} @side-android ─", RULE);
+        let short = view(&screen(&[
+            "● 好",
+            &edge,
+            "❯ 给它的话",
+            RULE,
+            "  esc to stop",
+        ]));
+        assert!(short.away() && short.screen == ScreenKind::Input);
+        assert_eq!(short.draft.text, "给它的话");
+        // 没起名字的写派它做什么
+        let edge = format!("{} 查 测试 ─", RULE);
+        let there = view(&screen(&[
+            "● 好",
+            &edge,
+            "❯ ",
+            RULE,
+            "  esc to stop",
+            "  ◯ main",
+            "  ● general-purpose  查 测试                13s · ↓ 15 tokens",
+        ]));
+        assert!(there.away() && there.screen == ScreenKind::Input);
+        // 没有子任务的不列；对话里的「●」不算
+        assert_eq!(
+            list(&["  ⏵⏵ auto mode on (shift+tab to cycle)"]).mates,
+            None
+        );
     }
 
     #[test]

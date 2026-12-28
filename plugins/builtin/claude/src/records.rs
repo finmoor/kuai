@@ -1201,8 +1201,11 @@ impl Reader {
                 .collect::<Vec<_>>()
                 .join("\n"),
         };
-        let images: Vec<(usize, &str)> = image_blocks(&attachment["prompt"])
-            .map(|image| image["source"]["media_type"].as_str().unwrap_or_default())
+        let blocks = image_blocks(&attachment["prompt"])
+            .map(|image| image["source"]["media_type"].as_str().unwrap_or_default());
+        let (texts, spilled) = spilled(&texts);
+        let images: Vec<(usize, &str)> = blocks
+            .chain(spilled.iter().map(|(_, mime)| *mime))
             .enumerate()
             .collect();
         let text = without_marks(&texts, images.len(), &attachment["imagePasteIds"]);
@@ -1454,6 +1457,42 @@ fn numbered(row: Option<&str>, images: Vec<(usize, &str)>) -> Vec<fr_core::agent
         .collect()
 }
 
+/// 说给子任务的话里附的图不在记录里：程序存成会话目录下 `tool-results` 里的文件，在话里写
+/// `[Image not shown, read it from <路径>]`。拿出来，给回剩下的话，和各张的文件名、类型。
+fn spilled(text: &str) -> (String, Vec<(String, &'static str)>) {
+    const OPEN: &str = "[Image not shown, read it from ";
+    let (mut out, mut found, mut rest) = (String::new(), Vec::new(), text);
+    while let Some(from) = rest.find(OPEN) {
+        let tail = &rest[from + OPEN.len()..];
+        // 路径里也可能有 `]`：到第一个像图片的为止
+        let line = tail.lines().next().unwrap_or_default();
+        let end = (line.match_indices(']')).find_map(|(at, _)| {
+            let mime = tools::picture(std::path::Path::new(&line[..at]))?;
+            Some((at, mime))
+        });
+        let Some((end, mime)) = end else {
+            out.push_str(&rest[..from + OPEN.len()]);
+            rest = tail;
+            continue;
+        };
+        out.push_str(rest[..from].trim_end_matches(' '));
+        let name = line[..end].rsplit(['/', '\\']).next().unwrap_or_default();
+        found.push((name.to_string(), mime));
+        rest = &tail[end + 1..];
+    }
+    out.push_str(rest);
+    (out, found)
+}
+
+/// 记录 `path`（主对话的，或者 `subagents` 里子任务的）的会话另存的文件 `name`。
+fn spill_file(path: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    let dir = match (path.parent()).filter(|dir| dir.ends_with(subs::DIR)) {
+        Some(dir) => dir.parent()?.to_path_buf(),
+        None => path.with_extension(""),
+    };
+    Some(dir.join("tool-results").join(name))
+}
+
 /// 内容（工具的结果、插进来的话）里的图。
 fn image_blocks(content: &Value) -> impl Iterator<Item = &Value> {
     (content.as_array().into_iter().flatten()).filter(|part| part["type"] == "image")
@@ -1494,6 +1533,10 @@ pub fn image(path: &std::path::Path, id: &str) -> Option<fr_plugin::proto::Image
         };
         if value["uuid"] != line {
             continue;
+        }
+        if let Some(text) = value["attachment"]["prompt"].as_str() {
+            let (name, _) = spilled(text).1.into_iter().nth(nth)?;
+            return tools::read_picture(&spill_file(path, &name)?);
         }
         // 干活时说的记成一行附件
         let blocks = (value["message"]["content"].as_array())

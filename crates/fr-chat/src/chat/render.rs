@@ -1730,7 +1730,11 @@ impl Render for ChatView {
         .size_full()
         .pt(px(LIST_TOP))
         .pb(px(LIST_BOTTOM));
-        let composer = (!self.archived).then(|| self.render_composer(window, cx));
+        self.follow_focus(window, cx);
+        let composer = match self.writes() {
+            true => Some(self.render_composer(window, cx)),
+            false => self.render_mute(cx),
+        };
         let zoom = self.zoom.clone().map(|image| self.render_zoom(image, cx));
         let unseen = self.render_unseen(cx);
         let find = self.render_find(cx);
@@ -1746,7 +1750,7 @@ impl Render for ChatView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !window.default_prevented() && !this.archived {
+                    if !window.default_prevented() && this.writes() {
                         window.prevent_default();
                         this.focus_input(window, cx);
                     }

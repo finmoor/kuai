@@ -1980,9 +1980,45 @@ pub struct View {
     /// 有话排着队，屏幕上写着按什么键马上交出去（`ctrl+x ctrl+s`，几个键的用空格隔开）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub push: String,
+    /// 输入框底下列着主对话和派出去的子任务，选一个就看它的、直接跟它说话。清单里写了 `subs = true` 的默认做法照它挪
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mates: Option<Mates>,
     /// 屏幕没变也过这么久（毫秒）再来问一次：判断不是从屏幕上来的（问程序的服务）。0 是屏幕变了才问
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub ttl_ms: u64,
+}
+
+impl View {
+    /// 屏幕上正看着的是派出去的一个子任务，不是主对话：框里的字、在不在工作都是它的。
+    pub fn away(&self) -> bool {
+        (self.mates.iter().flat_map(|mates| &mates.rows)).any(|mate| mate.shown && !mate.main)
+    }
+}
+
+/// 主对话和派出去的子任务的列表：按 `nav` 的键挪（头一下进到列表里），按 `confirm` 看指着的那个。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mates {
+    pub rows: Vec<Mate>,
+    #[serde(default)]
+    pub nav: Nav,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mate {
+    /// 起的名字；没起的是它的种类
+    pub name: String,
+    /// 派它做什么；太长时末尾是 `…`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// 是主对话
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub main: bool,
+    /// 正看着它
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shown: bool,
+    /// 指着它
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pointed: bool,
 }
 
 /// 选项面板：一排值、指着其中一个，按 `prev`、`next` 挪。
@@ -2177,12 +2213,18 @@ pub struct ActSend {
     /// 附的图片：已经存在主机上，这里是各张的完整路径
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// 发给派出去的这个子会话（[`RecInfo::subs`] 里的编号）；空的是主对话。清单里写了 `subs = true` 才会有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
 }
 
 /// `act.interrupt`：停下正在干的这一轮。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ActInterrupt {
     pub at: At,
+    /// 停下派出去的这个子会话；空的是主对话。清单里写了 `subs = true` 才会有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sub: String,
 }
 
 /// `act.push`：排着队的话马上交给模型，不等手上的干完。

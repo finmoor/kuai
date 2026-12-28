@@ -204,7 +204,7 @@ pub fn settle_sent(files: &mut [SentFile], call: &str, cwd: &str, attach: bool) 
 }
 
 /// 图片的类型；不是图片、各端画不了的是 None。
-fn picture(path: &Path) -> Option<&'static str> {
+pub fn picture(path: &Path) -> Option<&'static str> {
     let kind = path.extension()?.to_string_lossy().to_lowercase();
     Some(match kind.as_str() {
         "png" => "image/png",
@@ -224,12 +224,16 @@ pub fn sent_image(row: &Value, id: &str) -> Option<fr_plugin::proto::ImageData> 
     let path = strings(&block["input"]["files"])
         .into_iter()
         .nth(nth.parse().ok()?)?;
-    let path = Path::new(row["cwd"].as_str().unwrap_or_default()).join(path);
-    let mime = picture(&path)?;
-    let small = std::fs::metadata(&path).is_ok_and(|meta| meta.len() <= PICTURE_MAX);
+    read_picture(&Path::new(row["cwd"].as_str().unwrap_or_default()).join(path))
+}
+
+/// 读一个图片文件；太大的、不是图片的不读。
+pub fn read_picture(path: &Path) -> Option<fr_plugin::proto::ImageData> {
+    let mime = picture(path)?;
+    let small = std::fs::metadata(path).is_ok_and(|meta| meta.len() <= PICTURE_MAX);
     Some(fr_plugin::proto::ImageData {
         mime: mime.to_string(),
-        data: fr_core::b64::encode(&std::fs::read(&path).ok().filter(|_| small)?),
+        data: fr_core::b64::encode(&std::fs::read(path).ok().filter(|_| small)?),
     })
 }
 

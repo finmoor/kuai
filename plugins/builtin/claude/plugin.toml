@@ -44,8 +44,8 @@ features = [
   { id = "view" },
   # 下面三样用默认做法：kuaid 照 view 的判断写键。在 2.1.353 上核对过
   # Ctrl+U 一次清一行，干活时也能用（Ctrl+C 一次清整框，但干活时是打断）
-  { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
-  { id = "act.interrupt", by = "default", keys = ["esc"] },
+  { id = "act.send", by = "default", clear = "ctrl+k ctrl+u", subs = true },
+  { id = "act.interrupt", by = "default", keys = ["esc"], subs = true },
   # 屏幕上写着「ctrl+x ctrl+s to send now」的按它写的（在跑的命令转到后台）；没写的打断，排着的接着就交
   { id = "act.push", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },

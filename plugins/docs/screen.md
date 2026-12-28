@@ -47,6 +47,7 @@ features = [
 | `clear` | `act.send` | 清掉输入框里没发的字，按一次清一行；清一行要按几个键的用空格隔开。光标可能停在哪一行的中间，上下左右都要清得到。不写的话框里有字就不发 |
 | `keys` | `act.interrupt` | 依次按哪几个键打断，停了就不再按。不写是 `["esc"]`；要连按两下才停的写 `["esc", "esc"]` |
 | `keys` | `act.push` | `view` 里没写 `push` 时按哪几个键 |
+| `subs` | `act.send`、`act.interrupt` | 写 `true` 是对派出去的子任务也能做：在子任务的对话里能给它发话、停下它。`default` 的照 `view` 里的 `mates` 换过去再做；`plugin` 的参数里带着 `sub`。没写的，子任务的对话只能看 |
 | `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
 | `order` | `option:*` | `cycle` 照什么先后轮，写 `caps` 里的编号，不是每个会话都轮得到的也写上。权限模式里有「完全访问」的要写：干活时 kuaid 不替人途经它 |
 | `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
@@ -157,12 +158,39 @@ serve({
 | `stretch` | 主屏上的程序，改了大小会整个重画、往回翻的记录也重写的写 `true`：`above`、`folded` 时照样临时改高。不写时只改高备用屏上的：别的重画会在记录里留下重复的几段 |
 | `leave` | 只给人看的一屏（完整的对话记录、查找）盖着输入框，按哪个键退出来：发话、打断、换选项以前 kuaid 先按它。盖着几层的，一次写最上面那层的；`hint` 写是哪一层，各层要不一样 |
 | `push` | 有话排着队，现在按什么键能马上交出去（`ctrl+x ctrl+s`，几个键的用空格隔开）：写了就有「立即发送」，照它一下一下按 |
+| `mates` | 屏幕上列着主对话和派出去的子任务，选一个就看它的、跟它说话，见「[子任务](#子任务)」 |
 | `ttl_ms` | 回答不是从屏幕上来的（问程序的服务）：屏幕没变，过这么多毫秒也再问一次 |
 | `hint` | `terminal` 时的原因，只在 `kuai api talk.inspect` 里看得到 |
 
 认不出就写 `unknown`，不要猜：连着 5 秒（刚启动时 20 秒）认不出，对话里会请用户到终端看。
 
 程序启动后，回 `starting`、`unknown`（最多 20 秒）期间各端写「正在启动」。头一次回别的，kuaid 马上问一次 `locate`、`records.read`，读完才报闲着。
+
+### 子任务
+
+```json View
+{
+  "noise": [[0, 2], [5, 9]],
+  "screen": "input",
+  "busy": "yes",
+  "can_send": true,
+  "draft": {"state": "empty"},
+  "ask": {"state": "none"},
+  "mates": {
+    "rows": [
+      {"name": "main", "main": true},
+      {"name": "side-android", "title": "查改动", "shown": true, "pointed": true},
+      {"name": "general-purpose", "title": "查测试"}
+    ],
+    "nav": {"prev": "up", "next": "down", "confirm": "enter"}
+  }
+}
+```
+
+- `rows` 从上到下：`main` 是主对话；`shown` 是正看着的，框里的字、`busy` 都是它的；`pointed` 是指着的，没进列表时都不写。
+- `name`、`title` 照屏幕上写的，和 [`records.read`](session.md#recordsread) 报的子任务对得上；太长截断的末尾是 `…`。没起名字的，`name` 是它的种类。
+- `nav` 的 `prev`、`next` 在列表里挪（头一下进到列表里），`confirm` 看指着的那个。
+- 正看着子任务时一定要写：不写的话，发给主对话的话会发给它。没画列表、只看得出不是主对话的，写它一行。
 
 ### 提问
 
@@ -276,6 +304,7 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 
 - **发话**：`screen` 是 `input`、`can_send`、`ask` 是 `none`。框里有字先照 `clear` 清掉，把话贴进去，等 `draft` 就是这句（空白不比；折成摘要的比行数、字数；只看得见一截的比末尾），按回车，等 `draft` 变空。最后一个词带 `@`、`$` 的，末尾是反斜杠的，补一个空格：不补时程序的候选菜单还开着，回车选的是候选。写了 `newline` 的程序，开头是 `?` 的前面也补一个：空的框里按 `?` 常是看快捷键。附的图片：[`[program]`](program.md) 写了 `attach` 的，话贴好以后一张张单独贴路径，每贴一张等 `draft` 的 `images` 多一个；没写的把路径接在话后面。
 - **打断**：`busy` 是 `yes` 时依次按 `keys`，等它不是。按完还是 `yes` 的再来两遍，仍没停的报「程序未停止」。
+- **子任务**：发话、打断以前照 `mates` 换到它那里，做完换回主对话。终端里正看着子任务的，对主对话做的事也先换回来。`/命令` 不发给子任务。
 - **立即发送**：`busy` 是 `yes` 时按 `push`（没有的按 `keys`），等排着的几句都从 `info.queued` 里去掉（见 [session.md](session.md#recordsread)）。
 - 有的程序停下来时把排着的话放回输入框：框原来空着、现在是它们的，替用户按回车。打断、立即发送都这样。
 - **回答**：选项有 `key` 的按它；没有的照 `nav` 挪到 `selected` 是它，再按 `confirm`。多选的把 `checked` 对上再按 `submit` 那一项；自己写的挪到 `text` 那一项打进去。最后等 `mark` 变了。
@@ -294,7 +323,7 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 {"jsonrpc": "2.0", "id": 22, "result": {}}
 ```
 
-`images` 是附的图片，已经存成这台主机上的文件；没附的不写。只附了图的，`text` 是空的。
+`images` 是附的图片，已经存成这台主机上的文件；没附的不写。只附了图的，`text` 是空的。发给子任务的另有 `sub`，是 `records.read` 报的编号；`act.interrupt` 也是。清单里写了 `subs = true` 才会来。
 
 ### `act.interrupt`
 

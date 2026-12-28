@@ -5,7 +5,8 @@
 //! 学的是 2.1.353 的样子：输入框上下两条线、底下一行权限模式；交一句话就干 `FAKE_CLAUDE_WORK` 毫秒
 //! （默认 1500）再回一句；话里有 `ask` 的先弹确认框，有 `slow` 的干 8 秒，有 `touch <路径>` 的记一次改那个
 //! 文件；有 `spawn <名字>` 的派一个子任务到后台，它的记录是会话目录下的 `subagents/agent-<名字>.jsonl`，写了派它的那句，
-//! 之后的由测试接着写。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
+//! 之后的由测试接着写。还在跑的子任务列在输入框底下：空着的框按 ↓ 进列表，回车看它，框里的话就是给它的（写进它的
+//! 记录），Esc 停下它。写成几行（或用 ` // ` 隔开）`run: <命令>`、`edit: <路径>` 的依次要批准，批了哪些、拒绝了哪些
 //! 写在配置目录的 `acts.log`（并不真的做）；`full` 一行是额度用完了。问它额度的，照配置目录的
 //! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字；有 `snow` 的，还没说过话时框上面
 //! 一直下雪（节日的开场动画）。
@@ -448,6 +449,12 @@ struct Fake {
     first: Option<String>,
     /// 雪下到第几下了
     flakes: usize,
+    /// 派出去、还在跑的子任务
+    mates: Vec<String>,
+    /// 正看着的子任务；没有是主对话
+    shown: Option<String>,
+    /// 底下的列表里指着第几行（头一行是主对话）
+    pointed: Option<usize>,
 }
 
 fn uuid(seed: u64) -> String {
@@ -573,7 +580,52 @@ impl Fake {
             drawn: None,
             first,
             flakes: 0,
+            mates: Vec::new(),
+            shown: None,
+            pointed: None,
         }
+    }
+
+    /// 子任务 `name` 的记录文件。
+    fn mate_file(&self, name: &str) -> PathBuf {
+        let dir = records_dir(&self.dir, &self.cwd).join(&self.session);
+        (dir.join("subagents")).join(format!("agent-{name}.jsonl"))
+    }
+
+    /// 往子任务 `name` 的记录里写一句用户的话。
+    fn tell_mate(&mut self, name: &str, text: &str) {
+        self.lines += 1;
+        let line = json!({"type": "user", "uuid": format!("{name}-{}", uuid(self.lines)),
+            "isSidechain": true, "agentId": name, "timestamp": stamp(), "cwd": self.cwd,
+            "origin": {"kind": "human"}, "message": {"role": "user", "content": text}});
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.mate_file(name));
+        if let Ok(mut file) = file {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
+    /// 做完了的子任务不再列；正看着它的回到主对话。
+    fn count_mates(&mut self) {
+        let over = |name: &String| {
+            let text = std::fs::read_to_string(self.mate_file(name)).unwrap_or_default();
+            let last = text.lines().last().unwrap_or_default();
+            last.contains("\"stop_reason\":\"end_turn\"") || last.contains("[Request interrupted")
+        };
+        let gone: Vec<String> = self
+            .mates
+            .iter()
+            .filter(|name| over(name))
+            .cloned()
+            .collect();
+        self.mates.retain(|name| !gone.contains(name));
+        if self.shown.as_ref().is_some_and(|name| gone.contains(name)) {
+            self.shown = None;
+        }
+        self.pointed = self
+            .pointed
+            .filter(|at| *at <= self.mates.len() && !self.mates.is_empty());
     }
 
     /// 开场的雪还在下：说过话就停了。
@@ -681,6 +733,7 @@ impl Fake {
             "toolUseResult": {"status": "teammate_spawned", "agent_id": name, "name": name},
             "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": id, "content": "Spawned successfully."}]}}));
+        self.mates.push(name.to_string());
         let dir = (records_dir(&self.dir, &self.cwd).join(&self.session)).join("subagents");
         let _ = std::fs::create_dir_all(&dir);
         let first = json!({"type": "user", "uuid": format!("{name}-0"), "isSidechain": true,
@@ -952,6 +1005,16 @@ impl Fake {
                 };
                 if let (Some(overlay), false) = (self.overlay, arrow.is_empty()) {
                     self.overlay_key(overlay, arrow);
+                } else if self.asking.is_none()
+                    && !self.mates.is_empty()
+                    && self.draft.iter().all(|line| line.is_empty())
+                {
+                    self.pointed = match (arrow, self.pointed) {
+                        ("down", None) => Some(0),
+                        ("down", Some(at)) => Some((at + 1).min(self.mates.len())),
+                        ("up", Some(at)) => at.checked_sub(1),
+                        (_, at) => at,
+                    };
                 }
                 rest = &after[end..];
                 continue;
@@ -1005,6 +1068,14 @@ impl Fake {
                     // 真的也去掉末尾的空白
                     let said = self.draft.join("\n").trim_end().to_string();
                     self.draft.clear();
+                    if let (true, Some(at)) = (said.is_empty(), self.pointed) {
+                        self.shown = at.checked_sub(1).map(|at| self.mates[at].clone());
+                        continue;
+                    }
+                    if let (false, Some(name)) = (said.is_empty(), self.shown.clone()) {
+                        self.tell_mate(&name, &said);
+                        continue;
+                    }
                     self.blurred = said.trim() == "/blur";
                     if self.blurred {
                         continue;
@@ -1025,6 +1096,15 @@ impl Fake {
                         (false, true) => self.queued.push(said),
                         (false, false) => self.start(said),
                     }
+                }
+                ('\x1b', _) if self.pointed.is_some() => self.pointed = None,
+                ('\x1b', _) if self.shown.is_some() => {
+                    let name = self.shown.clone().unwrap_or_default();
+                    self.tell_mate(&name, "[Request interrupted by user]");
+                    let meta = self.mate_file(&name).with_extension("meta.json");
+                    let over = json!({"agentType": "general-purpose", "name": name,
+                        "description": "Fake errand", "finished": true});
+                    let _ = std::fs::write(meta, over.to_string());
                 }
                 ('\x1b', _) if self.working.is_some() => self.finish(true),
                 // Ctrl+X Ctrl+S：排着的马上交，手上的转到后台
@@ -1218,7 +1298,10 @@ impl Fake {
                 .map(str::to_string),
             );
         } else {
-            if let Some((_, since, _)) = &self.working {
+            if self.shown.is_some() {
+                lines.push("✻ Working… (3s · ↓ 10 tokens)".into());
+                lines.push(String::new());
+            } else if let Some((_, since, _)) = &self.working {
                 let secs = since.elapsed().as_secs();
                 if let Some(last) = self.queued.last() {
                     lines.push(format!("❯ {last}"));
@@ -1228,7 +1311,17 @@ impl Fake {
                 lines.push(format!("✻ Working… ({secs}s · ↓ 10 tokens)"));
                 lines.push(String::new());
             }
-            lines.push(rule.clone());
+            lines.push(match &self.shown {
+                Some(name) => {
+                    let room = rule
+                        .chars()
+                        .count()
+                        .saturating_sub(name.chars().count() + 4);
+                    let line: String = rule.chars().take(room).collect();
+                    format!("{line} @{name} ─")
+                }
+                None => rule.clone(),
+            });
             // 贴进来的太长：折成一行摘要，和真的一样
             let long = self
                 .draft
@@ -1267,6 +1360,21 @@ impl Fake {
             let gap =
                 (cols as usize).saturating_sub(left.chars().count() + right.chars().count() + 2);
             lines.push(format!("{left}{}{right}", " ".repeat(gap.max(2))));
+            let all = std::iter::once(None).chain(self.mates.iter().map(Some));
+            for (at, mate) in all.enumerate().filter(|_| !self.mates.is_empty()) {
+                let pointer = if self.pointed == Some(at) { '❯' } else { ' ' };
+                let mark = if mate == self.shown.as_ref() {
+                    '●'
+                } else {
+                    '◯'
+                };
+                lines.push(match mate {
+                    None => format!("{pointer} {mark} main"),
+                    Some(name) => {
+                        format!("{pointer} {mark} {name}  Fake errand          3s · ↓ 15 tokens")
+                    }
+                });
+            }
         }
         // 长的自己折行：让终端折的，刚好写满一行时后面那个「清到行尾」会擦掉最后一个字
         let fold = |lines: &[String]| -> Vec<String> {
@@ -1492,6 +1600,7 @@ pub fn run() {
             fake.finish(false);
         }
         fake.flakes = (fake.flakes + 1) * usize::from(fake.snows());
+        fake.count_mates();
         fake.register();
         fake.draw();
     }
