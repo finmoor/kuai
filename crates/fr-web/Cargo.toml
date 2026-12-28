@@ -25,6 +25,8 @@ web-time = "1"
 similar = "2"
 # 登录码的二维码（同 fr-app）
 qrcode = { version = "0.14", default-features = false }
+# 格子图里一个字占几格（同 fr-chat）
+unicode-width = "0.2"
 # 版本要和打包时用的 wasm-bindgen 命令行一致
 wasm-bindgen = "=0.2.130"
 

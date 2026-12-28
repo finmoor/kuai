@@ -1,13 +1,16 @@
 // 对话输入框底下的一排（同电脑版 fr-chat 的 menu.rs、composer.rs）：「+」、模型、模式、上下文，和它们的弹层。
 // 新建会话页也用「+」、模式两个。
-import type { ComponentChildren } from "preact";
-import type { ChatSettings, ModeView } from "./chat-types";
-import { effort_name, mode_name } from "./core/fr_web";
+import { Fragment, type ComponentChildren } from "preact";
+import { useEffect, useState } from "preact/hooks";
+import type { ChatSettings, ContextRow, ContextView, ModeView } from "./chat-types";
+import { context_view, effort_name, mode_name } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { Rings, tint } from "./marks";
+import { modTone } from "./ModView";
 import { EffortSection, ModelList, ModesSection, PickHead, TIER_STANDARD, TierSection } from "./pick";
 import { ProgramIcon } from "./Shell";
+import { call } from "./state";
 import { Popup } from "./ui";
 
 /** 上下文、额度用到这么多（%）变警告色 */
@@ -29,10 +32,10 @@ export function tokensLabel(n: number): string {
   return `${(n / 1_000_000).toFixed(1)}M`;
 }
 
-/** 输入框底下点开弹层的按钮（同电脑版 `Trigger`）：悬停、点开时有底色；`square`：里面只有圆环。 */
-export function Trigger(props: { open: boolean; square?: boolean; title?: string; onClick: () => void; children: ComponentChildren }) {
+/** 输入框底下点开弹层的按钮（同电脑版 `Trigger`）：悬停、点开时有底色。 */
+export function Trigger(props: { open: boolean; title?: string; onClick: () => void; children: ComponentChildren }) {
   return (
-    <button class={`ctlb ${props.square ? "sq" : ""} ${props.open ? "on" : ""}`} title={props.title} aria-haspopup="dialog" aria-expanded={props.open} onClick={props.onClick}>
+    <button class={`ctlb ${props.open ? "on" : ""}`} title={props.title} aria-haspopup="dialog" aria-expanded={props.open} onClick={props.onClick}>
       {props.children}
     </button>
   );
@@ -89,45 +92,128 @@ export function typeMark(text: string, caret: number, mark: string): { text: str
   return { text: before + put + text.slice(caret), caret: caret + put.length };
 }
 
-/** 上下文用了多少（同电脑版 `context_chip`）：圆环（75 起警告色），点开看 token 数、压缩对话。 */
-export function ContextChip(props: { used: number; max: number; color: string; compact: boolean; onCompact: () => void }) {
+/** 上下文用了多少（同电脑版 `context_chip`）：百分比、圆环（75 起警告色），点开看 token 数、压缩对话。`detail`：
+ *  看哪个会话的明细（`chat.context`），程序说不出的没有。 */
+export function ContextChip(props: { used: number; max: number; color: string; compact: boolean; detail?: string; onCompact: () => void }) {
   if (props.max <= 0) return null;
   const percent = Math.min(100, Math.round((props.used * 100) / props.max));
   return (
     <Popup
       up
-      align="left"
-      class="ctxpop"
+      align="right"
+      class={`ctxpop ${props.detail ? "full" : ""}`}
       button={(open, toggle) => (
-        <Trigger open={open} square title={tf("上下文 {n}%", { n: percent })} onClick={toggle}>
+        <Trigger open={open} title={tf("上下文 {n}%", { n: percent })} onClick={toggle}>
+          {percent}%
           <Rings arcs={[[percent, tint(props.color)]]} />
         </Trigger>
       )}
     >
-      {(close) => (
-        <div class="ctxb">
-          <div class="ctxr">
-            <span>{t("上下文")}</span>
-            {percent}%
+      {(close) => {
+        const plain = (
+          <>
+            <Used percent={percent} total={`${tokensLabel(props.used)} / ${tokensLabel(props.max)}`} />
+            <div class="cxs">
+              <i style={{ width: `${percent}%`, background: percent >= WARN ? "var(--wdot)" : tint(props.color) }} />
+            </div>
+          </>
+        );
+        return (
+          <div class="ctxb">
+            <b>{t("上下文")}</b>
+            {props.detail ? <ContextDetail session={props.detail} used={props.used} plain={plain} /> : plain}
+            {props.compact && (
+              <button
+                class="btn sm"
+                onClick={() => {
+                  close();
+                  props.onCompact();
+                }}
+              >
+                {t("压缩对话")}
+              </button>
+            )}
           </div>
-          <div class={`ubbar ${percent >= WARN ? "warn" : ""}`}>
-            <i style={{ width: `${percent}%` }} />
-          </div>
-          <small>{`${tokensLabel(props.used)} / ${tokensLabel(props.max)}`}</small>
-          {props.compact && (
-            <button
-              class="btn sm"
-              onClick={() => {
-                close();
-                props.onCompact();
-              }}
-            >
-              {t("压缩对话")}
-            </button>
-          )}
-        </div>
-      )}
+        );
+      }}
     </Popup>
+  );
+}
+
+function Used(props: { percent: number; total: string }) {
+  return (
+    <div class="ctxr">
+      <span>{tf("已使用 {n}%", { n: props.percent })}</span>
+      <small>{props.total}</small>
+    </div>
+  );
+}
+
+/** 上下文明细：一条按各项颜色分段的条，下面一行一项，有几个细目的点开看。`used` 变了重问；没问到时写 `plain`。 */
+function ContextDetail(props: { session: string; used: number; plain: ComponentChildren }) {
+  const [view, setView] = useState<ContextView | null>(null);
+  const [open, setOpen] = useState<string[]>([]);
+  useEffect(() => {
+    let gone = false;
+    call("chat.context", { id: props.session }).then(
+      (usage) => !gone && setView(JSON.parse(context_view(JSON.stringify(usage))) as ContextView),
+      (err) => console.warn("chat.context", err),
+    );
+    return () => {
+      gone = true;
+    };
+  }, [props.session, props.used]);
+  if (!view) return <>{props.plain}</>;
+  // 预留的、空着的比底色深不了多少，另挑两档
+  const paint = (color: string) => (color === "border" ? "var(--dim)" : modTone(color));
+  const row = (one: ContextRow) => {
+    const more = one.more.length > 0;
+    const on = open.includes(one.id);
+    const line = (
+      <>
+        <i style={{ background: paint(one.color) }} />
+        <span title={one.label}>
+          {one.label}
+          {more && <Icon name={on ? "down" : "right"} />}
+        </span>
+        <u>{one.tokens}</u>
+        <b>{one.share}</b>
+      </>
+    );
+    return (
+      <Fragment key={one.id}>
+        {more ? (
+          <button class="cxr" aria-expanded={on} onClick={() => setOpen(on ? open.filter((id) => id !== one.id) : [...open, one.id])}>
+            {line}
+          </button>
+        ) : (
+          <div class="cxr">{line}</div>
+        )}
+        {on &&
+          one.more.map((part, at) => (
+            <div key={at} class="cxr in">
+              <span title={part.name}>{part.name}</span>
+              <u>{part.tokens}</u>
+            </div>
+          ))}
+      </Fragment>
+    );
+  };
+  const used = view.rows.filter((one) => one.used);
+  const rest = view.rows.filter((one) => !one.used);
+  return (
+    <>
+      <Used percent={view.percent} total={`${view.used} / ${view.max}`} />
+      <div class="cxs">
+        {used.map((one) => (
+          <i key={one.id} style={{ width: `${one.part / 10}%`, background: paint(one.color) }} />
+        ))}
+      </div>
+      <div>
+        {used.map(row)}
+      </div>
+      {rest.length > 0 && <div>{rest.map(row)}</div>}
+    </>
   );
 }
 

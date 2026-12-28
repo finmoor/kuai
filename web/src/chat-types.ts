@@ -199,6 +199,142 @@ export interface ChatInfo {
   commands: CommandView[];
   /** 会话报的各项用量（输入框上方 75% 起的提示） */
   limits: LimitView[];
+  /** 程序的 mod 画的横条，输入框上方；没有的 `roots` 是空的 */
+  band: ModTree;
+  /** 它们开着的面板，右侧栏里一个一个标签 */
+  panes: PaneTab[];
+  /** 点上下文百分比有明细看（`chat.context`） */
+  parts: boolean;
+}
+
+// 以下几个见 fr-front `mods`
+
+/** 一棵树拉平成一列，孩子写的是下标。 */
+export interface ModTree {
+  nodes: ModNode[];
+  roots: number[];
+}
+
+export type ModNode =
+  | { kind: "box"; style: ModStyle; kids: number[] }
+  /** `cut`：一行放不下就截断 */
+  | { kind: "text"; spans: ModSpan[]; cut: boolean }
+  /** 一格一格的图，每行从左到右几截 */
+  | { kind: "raster"; columns: number; rows: ModSpan[][] }
+  /** `fill` 是百分之几；没有是不知道什么时候完 */
+  | { kind: "bar"; label: string; note: string; fill: number | null; color: string };
+
+/** 颜色是 `#rrggbb` 或名字，空的是默认。 */
+export interface ModSpan {
+  text: string;
+  color: string;
+  back: string;
+  bold: boolean;
+  dim: boolean;
+  italic: boolean;
+  underline: boolean;
+  strike: boolean;
+}
+
+type ModPlace = "start" | "center" | "end" | "between" | "around";
+interface ModSides {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+/** 左右的是几格，上下的是几行。 */
+export interface ModStyle {
+  column: boolean;
+  wrap: boolean;
+  gap: number;
+  width: number | null;
+  /** 上一层的百分之几 */
+  share: number | null;
+  height: number | null;
+  grow: number;
+  /** 不许变窄 */
+  firm: boolean;
+  justify: ModPlace;
+  align: ModPlace;
+  pad: ModSides;
+  margin: ModSides;
+  border: string;
+  back: string;
+}
+
+export interface PaneTab {
+  key: string;
+  title: string;
+  /** 变了就重读画面（`chat.pane`） */
+  rev: number;
+}
+
+/** 上下文明细。 */
+export interface ContextView {
+  percent: number;
+  used: string;
+  max: string;
+  rows: ContextRow[];
+}
+
+export interface ContextRow {
+  id: string;
+  label: string;
+  tokens: string;
+  share: string;
+  /** 占一共的千分之几 */
+  part: number;
+  color: string;
+  /** 用掉的；不是的是压缩预留、可用空间 */
+  used: boolean;
+  more: { name: string; tokens: string }[];
+}
+
+/** 右侧栏的指令、记忆、MCP 服务。 */
+export interface AboutView {
+  rules: RuleRow[];
+  /** 有几条记忆；没有记忆这回事是 null */
+  memories: number | null;
+  servers: ServerRow[];
+}
+
+/** 一份指令：读写照 `fs.*` 的 `repo`（`dir`）、`path`（`name`） */
+export interface RuleRow {
+  scope: string;
+  label: string;
+  note: string;
+  dir: string;
+  name: string;
+  exists: boolean;
+}
+
+export interface ServerRow {
+  name: string;
+  /** 图标画它的头一个字 */
+  mark: string;
+  state: string;
+  /** 写在哪 */
+  from: string;
+  connected: boolean;
+  /** 能重新连接 */
+  again: boolean;
+}
+
+export interface MemoryPage {
+  dir: string;
+  rows: MemoryRow[];
+}
+
+export interface MemoryRow {
+  file: string;
+  name: string;
+  about: string;
+  kind: string;
+  updated: number;
+  /** 索引：能改不能删 */
+  index: boolean;
 }
 
 export interface SubRow {

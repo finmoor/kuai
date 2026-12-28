@@ -526,8 +526,8 @@ async function ticket(view: string): Promise<string> {
 
 // ---------- 会话详情里的面板 ----------
 
-const PANELS_SHUT = "kuai.panels.shut";
-const shutPanels = signal<string[]>(JSON.parse(localStorage.getItem(PANELS_SHUT) ?? "[]") as string[]);
+const PANELS_OPEN = "kuai.panels.open";
+const openPanels = signal<string[]>(JSON.parse(localStorage.getItem(PANELS_OPEN) ?? "[]") as string[]);
 
 /** 会话详情里插件的面板：一个一节，收着的不打开。 */
 export function PluginPanels(props: { session: string }) {
@@ -542,12 +542,12 @@ export function PluginPanels(props: { session: string }) {
   );
 }
 
-/** 会话页详情面板里的一段收起了没有，`toggle` 收起、展开（记下来）。 */
+/** 会话页详情面板里的一段展开了没有（没动过的收着），`toggle` 收起、展开（记下来）。 */
 export function useFold(key: string) {
-  const open = !shutPanels.value.includes(key);
+  const open = openPanels.value.includes(key);
   const toggle = () => {
-    shutPanels.value = open ? [...shutPanels.value, key] : shutPanels.value.filter((one) => one !== key);
-    localStorage.setItem(PANELS_SHUT, JSON.stringify(shutPanels.value));
+    openPanels.value = open ? openPanels.value.filter((one) => one !== key) : [...openPanels.value, key];
+    localStorage.setItem(PANELS_OPEN, JSON.stringify(openPanels.value));
   };
   return { open, toggle };
 }

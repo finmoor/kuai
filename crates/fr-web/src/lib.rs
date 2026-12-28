@@ -5,7 +5,7 @@
 //! - [`Host`]：一台主机的会话列表、归档、定时任务。把 `events.subscribe` 推来的每一条原样交进来
 //!   （[`Host::event`]），要画的时候取分好组、算好状态的那一份。
 //! - [`Chat`]：一个打开着的对话会话。把 `chat.watch` 推来的每一条交进来，取排好的行。
-//! - [`talks::TalkSearch`]：「搜索对话」页；[`talks::Finder`]：一个对话的查找栏。
+//! - [`talks::TalkSearch`]：「搜索对话」页；[`talks::Finder`]：一个对话的查找栏；[`mods::PastSearch`]：「恢复会话」。
 //! - [`Repo`]：Git 页打开着的一个仓库。把订阅 `repo` 推来的每一条交进来，取头部、改动的文件、分支树；
 //!   写操作由它拼请求。[`Diff`]：读来的一份改动，拆成行、按块按行暂存。
 //!
@@ -29,6 +29,7 @@ pub use fr_front::links;
 use fr_front::{remote, servers, tokens};
 pub mod manage;
 pub mod message;
+pub mod mods;
 pub mod pair;
 pub mod plugin_view;
 pub mod presets;
@@ -1702,6 +1703,11 @@ impl Host {
     /// 会话开在哪（登记的仓库，或它开在的目录）：对话回复里的相对路径从这里算。
     pub fn session_root(&self, id: &str) -> Option<String> {
         self.board.root_of(id)
+    }
+
+    /// 主机上的路径写给人看：主目录里的写 `~/…`（见 [`fr_core::dir::spell`]）。
+    pub fn spell(&self, path: &str) -> String {
+        fr_core::dir::spell(path, self.board.home(), self.board.windows())
     }
 
     /// 会话的「⋯」里有什么。`caps`：主机的能力（握手回的）。

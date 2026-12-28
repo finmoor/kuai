@@ -2783,6 +2783,7 @@ dependencies = [
  "serde_json",
  "similar",
  "ssh-key",
+ "unicode-width",
  "wasm-bindgen",
  "web-time",
 ]
