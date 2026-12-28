@@ -965,24 +965,47 @@ pub fn strip_images(text: &str) -> (String, usize) {
 
 /// 同 [`strip_images`]，只去掉编号是 `ours` 的：别的是人自己写的字。
 pub fn strip_images_of(text: &str, ours: impl Fn(u64) -> bool) -> (String, usize) {
-    const OPEN: &str = "[Image #";
     let (mut out, mut count, mut rest) = (String::with_capacity(text.len()), 0, text);
-    while let Some(from) = rest.find(OPEN) {
-        let tail = &rest[from + OPEN.len()..];
-        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
-        out.push_str(&rest[..from]);
-        let known = tail[..digits].parse().is_ok_and(&ours);
-        if !known || !tail[digits..].starts_with(']') {
-            out.push_str(OPEN);
-            rest = tail;
+    while let Some(from) = rest.find('[') {
+        let mark = image_mark(&rest[from..]).filter(|(nth, _)| ours(*nth));
+        let Some((_, after)) = mark else {
+            out.push_str(&rest[..=from]);
+            rest = &rest[from + 1..];
             continue;
-        }
+        };
+        out.push_str(&rest[..from]);
         count += 1;
-        let after = &tail[digits + 1..];
         rest = after.strip_prefix(' ').unwrap_or(after);
     }
     out.push_str(rest);
     (out, count)
+}
+
+/// `text` 开头就是一个图片的记号的话，给它的编号和后面的字。输入框的右边放不下时记号折成两行，多半断在中间那个空格处。
+fn image_mark(text: &str) -> Option<(u64, &str)> {
+    let wrapped = |rest: &mut &'_ str| {
+        if let Some(next) = rest.strip_prefix('\n') {
+            *rest = next.trim_start_matches(' ');
+        }
+    };
+    let mut rest = text.strip_prefix('[')?;
+    for want in "Image".chars() {
+        wrapped(&mut rest);
+        rest = rest.strip_prefix(want)?;
+    }
+    let spaced = rest.trim_start_matches([' ', '\n']);
+    rest = (spaced.strip_prefix('#')).filter(|_| spaced.len() < rest.len())?;
+    let mut number = String::new();
+    loop {
+        wrapped(&mut rest);
+        let next = rest.chars().next()?;
+        rest = &rest[next.len_utf8()..];
+        match next {
+            ']' => return Some((number.parse().ok()?, rest)),
+            digit if digit.is_ascii_digit() => number.push(digit),
+            _ => return None,
+        }
+    }
 }
 
 /// 一整行实线（确认框的顶边），至少 8 个字。
@@ -1286,10 +1309,31 @@ mod tests {
             ("前面 后面".to_string(), 1)
         );
         // 长得像、不是记号的照留
-        assert_eq!(
-            strip_images("[Image #] [Image #x]"),
-            ("[Image #] [Image #x]".to_string(), 0)
-        );
+        for text in [
+            "[Image #] [Image #x]",
+            "[Image#1]",
+            "[Image 1]",
+            "[[Imag",
+            "[Image #1",
+        ] {
+            assert_eq!(strip_images(text), (text.to_string(), 0));
+        }
+        assert_eq!(strip_images("[[Image #1]"), ("[".to_string(), 1));
+    }
+
+    #[test]
+    fn 图片的记号_折成两行也认() {
+        for mark in [
+            "[Image\n#15]",
+            "[Image\n  #15]",
+            "[Image \n#15]",
+            "[Image #1\n5]",
+            "[Image #15\n]",
+            "[Ima\n  ge #15]",
+        ] {
+            let found = strip_images(&format!("前面 {mark} 后面"));
+            assert_eq!(found, ("前面 后面".to_string(), 1), "{mark:?}");
+        }
     }
 
     fn rows(lines: &[&str]) -> Vec<Row> {

@@ -4226,7 +4226,6 @@
   "无法读取预设的 --settings（相对路径请改为绝对路径），请指定技能目录": "Cannot read the preset's --settings (use an absolute path). Specify the skills directory",
   "浅克隆中未找到父提交。": "Parent commit not found in this shallow clone.",
   "无法确定与上游的共同起点。请用「整理此后的提交…」指定起点。": "Cannot find the common base with upstream. Pick a start with “Curate commits after this…”.",
-  "已有同名终端会话": "A terminal session with this name already exists",
   "无法在此主机的 shell 中原样传入参数 {word}。请将命令写成一行。": "Cannot pass the argument {word} as-is to this host's shell. Write the command on one line.",
   "主机未响应": "The host is not responding",
   "无法经此连接再连接其他主机": "Cannot reach other hosts through this connection",

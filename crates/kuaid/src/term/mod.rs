@@ -2683,27 +2683,27 @@ impl Registry {
         })
     }
 
-    fn open_free(&self, new: New) -> Result<Arc<Session>> {
-        let key = new.key.clone();
+    /// 总是新开一个。`new.key` 被同时新建的别人抢走了的，换这个目录没用过的序号。
+    fn open_free(&self, mut new: New) -> Result<Arc<Session>> {
         {
             let mut opening = self.0.opening.locked();
             if opening.held {
                 anyhow::bail!(tr("kuaid 正在更新。请稍后重试。"));
             }
-            let taken = self
-                .0
-                .sessions
-                .locked()
-                .values()
-                .any(|session| session.key == key);
-            if taken || !opening.keys.insert(key.clone()) {
-                anyhow::bail!(tr("已有同名终端会话"));
+            let mut keys: Vec<String> = (self.0.sessions.locked().values())
+                .map(|session| session.key.clone())
+                .collect();
+            keys.extend(opening.keys.iter().cloned());
+            if keys.contains(&new.key) {
+                let dir = fr_core::session_name::split_key(&new.key).0;
+                new.key = crate::tasks::free_key(&keys, dir, 2);
             }
+            opening.keys.insert(new.key.clone());
             opening.in_flight += 1;
         }
         let _opening = OpenGuard {
             inner: &self.0,
-            key,
+            key: new.key.clone(),
         };
         let session = self.create(new)?;
         session.backend.start(session.clone());
@@ -4129,6 +4129,24 @@ pub(crate) mod tests {
             (seen.line_text(1), seen.line_text(2)),
             ("ab".into(), "$ x".into())
         );
+    }
+
+    #[test]
+    fn 同时新建的几个_挑中同一个名字的换个序号() {
+        let (registry, _) = fake_registry();
+        let size = Size::new(20, 4);
+        let open = || {
+            registry
+                .open_detached("/repo", "/repo", size, Vec::new(), Vec::new(), None)
+                .unwrap()
+        };
+        let mut keys: Vec<String> = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..4).map(|_| scope.spawn(|| open().key.clone())).collect();
+            all.into_iter().map(|one| one.join().unwrap()).collect()
+        });
+        keys.sort();
+        let want = |nth| session_key(&fr_core::task::term_key("/repo", nth));
+        assert_eq!(keys, [want(1), want(2), want(3), want(4)]);
     }
 
     #[test]
