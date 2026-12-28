@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use fr_channel::{Channel, Connection, UploadItem, UploadSource};
-use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
+use fr_core::agent::{self, Answer, Event, HistoryAsk, Set, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
 use fr_core::protocol::ApiError;
@@ -240,7 +240,7 @@ impl Shared {
         self.apply(vec![Event::Snapshot(Box::new(snapshot))]);
     }
 
-    /// `sub`：看的是它派出去的哪个子会话（只看），空着是它自己。
+    /// `sub`：看的是它派出去的哪个子会话，空着是它自己。
     pub(crate) fn new(
         id: &str,
         sub: &str,
@@ -932,20 +932,12 @@ impl ChatHandle {
             });
             return stop;
         };
-        let images = images
-            .into_iter()
-            .map(|image| NewImage {
-                mime: image.mime,
-                data: fr_core::b64::encode(&image.data),
-                name: image.name,
-            })
-            .collect();
         // 手机上没有对话的设置：照主机记着的
         let send = agent::Send {
             id: self.shared.id.clone(),
             sub: self.shared.sub.clone(),
             text: text.clone(),
-            images,
+            images: send::images(images),
         };
         // 只有文件的：传完之前先写文件名
         let shown = match text.is_empty() {
@@ -1331,6 +1323,73 @@ mod tests {
         stop.stop();
         assert_eq!(go(5, "看看", &["a.txt"], Ok(())), None);
         assert_eq!(take(), ["5 退回「看看」："]);
+    }
+
+    /// 记下推来的行、状态
+    #[derive(Default)]
+    struct Shows(Mutex<(Vec<ChatRow>, Option<ChatInfo>)>);
+
+    impl ChatListener for Shows {
+        fn rows_changed(&self, from: u32, rows: Vec<ChatRow>) {
+            let shown = &mut self.0.lock().unwrap().0;
+            shown.truncate(from as usize);
+            shown.extend(rows);
+        }
+        fn info_changed(&self, info: ChatInfo) {
+            self.0.lock().unwrap().1 = Some(info);
+        }
+        fn phase_changed(&self, _phase: TermPhase) {}
+        fn failed(&self, _message: String, _swap: bool) {}
+        fn taken(&self, _turn: u32) {}
+        fn uploading(&self, _turn: u32, _index: u32, _sent: u64, _total: u64) {}
+        fn unsent(&self, _turn: u32, _text: String, _message: String, _swap: bool) {}
+        fn find_changed(&self, _look: FindLook, _items: Vec<String>) {}
+    }
+
+    #[test]
+    fn 子任务的对话_排着的照画_能发话能停_做完了只看() {
+        let shown = Arc::new(Shows::default());
+        let shared = Shared::new("c1", "s1", "/w", shown.clone());
+        let info = agent::Info {
+            agent: Program::CLAUDE,
+            status: Status::Running,
+            side: Some(agent::SideCan {
+                say: true,
+                stop: true,
+                why: String::new(),
+            }),
+            queued: vec![agent::Queued {
+                id: "q1".into(),
+                text: "看看 b.txt".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let snapshot = agent::Snapshot {
+            info: info.clone(),
+            ..Default::default()
+        };
+        shared.apply(vec![Event::Snapshot(Box::new(snapshot))]);
+        shared.push();
+        let now = || {
+            let (rows, info) = &*shown.0.lock().unwrap();
+            let info = info.clone().unwrap();
+            let queued = (rows.iter())
+                .filter(|row| matches!(row, ChatRow::Queued { .. }))
+                .count();
+            let stop = info.activity.is_some_and(|now| now.stop);
+            (queued, info.busy, info.say, info.stop, stop)
+        };
+        assert_eq!(now(), (1, true, true, true, true));
+        let over = agent::Info {
+            status: Status::Idle,
+            side: None,
+            queued: Vec::new(),
+            ..info
+        };
+        shared.apply(vec![Event::Info(Box::new(over))]);
+        shared.push();
+        assert_eq!(now(), (0, false, false, false, false));
     }
 
     /// 记下查找栏推了什么

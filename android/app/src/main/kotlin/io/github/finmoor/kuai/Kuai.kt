@@ -15,6 +15,8 @@ import io.github.finmoor.kuai.core.Listener
 import io.github.finmoor.kuai.core.NewRequest
 import io.github.finmoor.kuai.core.PluginPlaces
 import io.github.finmoor.kuai.core.PromptView
+import io.github.finmoor.kuai.core.SendListener
+import io.github.finmoor.kuai.core.SendStop
 import io.github.finmoor.kuai.core.SshPage
 import io.github.finmoor.kuai.front.ArchiveGroup
 import io.github.finmoor.kuai.front.SessionGroup
@@ -26,12 +28,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import io.github.finmoor.kuai.ui.DeskNote
 import io.github.finmoor.kuai.ui.Follow
+import io.github.finmoor.kuai.ui.Picked
 import io.github.finmoor.kuai.ui.TalkBook
+import io.github.finmoor.kuai.ui.Upload
 import io.github.finmoor.kuai.ui.call
 import io.github.finmoor.kuai.ui.reason
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** Rust 核心推来的主机和会话列表（在 Rust 的线程上写，界面收集）。 */
 class Board : Listener {
@@ -137,8 +143,8 @@ class Board : Listener {
     }
 }
 
-/** 按了「开始」的新建会话：都是空的是正在开。开成了是会话的编号，没开成写原因。 */
-class Start(val id: String? = null, val error: String? = null, val text: String = "") {
+/** 按了「开始」的新建会话：编号、原因都是空的是正在开，[upload]：正在传首条消息带的。开成了是会话的编号，没开成写原因。 */
+internal class Start(val id: String? = null, val error: String? = null, val text: String = "", val upload: Upload? = null) {
     val busy get() = id == null && error == null
 
     /** 没开成的写过原因了（新建页上、提示里） */
@@ -185,15 +191,31 @@ class Kuai : Application() {
     private val scope = MainScope()
 
     /** 各主机上正在开的新会话（主机 → 那一次）：离开了新建页照样开完，界面收下结果后清掉 */
-    val starts = MutableStateFlow<Map<String, Start>>(emptyMap())
+    internal val starts = MutableStateFlow<Map<String, Start>>(emptyMap())
 
-    /** 在主机 `host` 上照 `request` 开一个会话；上一个还没开完的不再开。 */
-    fun startSession(core: Core, host: String, request: NewRequest) {
+    /** 在主机 `host` 上照 `request` 开一个会话，首条消息带上 `picked`；上一个还没开完的不再开。 */
+    internal fun startSession(core: Core, host: String, request: NewRequest, picked: List<Picked>) {
         if (starts.value[host]?.busy == true) return
-        starts.update { it + (host to Start()) }
+        val images = picked.filterIsInstance<Picked.Image>()
+        val upload = Upload(0u, picked.filterIsInstance<Picked.Doc>(), if (request.chat) emptyList() else images)
+        val stop = SendStop().also(upload::begun)
+        starts.update { it + (host to Start(upload = upload.takeIf { it.any })) }
+        val listener = object : SendListener {
+            override fun progress(index: UInt, sent: ULong, total: ULong) {
+                // 传完了：正在开，不能再取消
+                if (!upload.progress(index.toInt(), sent.toLong(), total.toLong())) starts.update { it + (host to Start()) }
+            }
+        }
         scope.launch {
-            val done = call { core.startSession(host, request) }.fold({ Start(id = it, text = request.text) }, { Start(error = it.reason()) })
-            starts.update { it + (host to done) }
+            val (files, broken) = withContext(Dispatchers.IO) { upload.open(this@Kuai) }
+            val done = when {
+                files != null -> call { core.startSession(host, request, images.map { it.input }, files, stop, listener) }
+                    .fold({ id -> Start(id = id, text = request.text).takeIf { id.isNotEmpty() } }, { Start(error = it.reason()) })
+                broken != null -> Start(error = getString(R.string.attach_unreadable, broken))
+                else -> null
+            }
+            // 自己取消的回到没按「开始」的样子
+            starts.update { if (done == null) it - host else it + (host to done) }
         }
     }
 
