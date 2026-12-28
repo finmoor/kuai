@@ -345,7 +345,7 @@ impl TermOverview {
                 Item::line("details-host")
                     .test_support()
                     .aria_label(host.clone())
-                    .child(Item::icon(IconName::Monitor, cx))
+                    .child(Item::icon(IconName::Laptop, cx))
                     .child(ui::clipped("details-host-name", host).flex_1()),
             )
             .children(runner)

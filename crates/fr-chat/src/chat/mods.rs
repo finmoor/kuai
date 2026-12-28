@@ -3,7 +3,7 @@
 
 use fr_front::mods::{ModNode, ModPlace, ModSpan, ModTree, block, color};
 use fr_ui::fonts;
-use fr_ui::ui;
+use fr_ui::ui::{self, Faces as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -51,7 +51,7 @@ pub(super) fn band(tree: &ModTree, cx: &App) -> Option<AnyElement> {
             .w_full()
             .mb(px(8.))
             .rounded(px(14.))
-            .bg(ui::tones(cx).card)
+            .card_face(cx)
             .child(
                 v_flex()
                     .id("chat-band-scroll")
@@ -216,9 +216,16 @@ fn shape(glyph: char) -> bool {
 }
 
 fn look(span: &ModSpan, cx: &App) -> HighlightStyle {
-    let own = paint(&span.color, cx);
-    let color = match (own, span.dim) {
-        (Some(color), true) => Some(color.opacity(0.75)),
+    let tones = ui::tones(cx);
+    let own = match span.color.as_str() {
+        "border" => Some(tones.dim),
+        "panel" => Some(tones.send),
+        name => paint(name, cx),
+    };
+    // 半透明的字色会叠在正文色上：先叠到底色上
+    let flat = |color: Hsla| tones.sheet.blend(color);
+    let color = match (own.map(flat), span.dim) {
+        (Some(color), true) => Some(flat(color.opacity(0.75))),
         (None, true) => Some(cx.theme().muted_foreground),
         (own, false) => own,
     };

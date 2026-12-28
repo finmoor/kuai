@@ -421,12 +421,12 @@ impl Past {
                     .flex_1()
                     .min_w_0()
                     .gap(px(8.))
-                    // 放不下时先截分支
+                    // 放不下时先截分支，main 这样短的要看得全
                     .child(div().min_w_0().truncate().child(row.title.clone()))
                     .when(!row.branch.is_empty(), |line| {
                         line.child(
                             h_flex()
-                                .min_w(px(40.))
+                                .min_w(px(64.))
                                 .flex_shrink(9.)
                                 .gap(px(3.))
                                 .child(
