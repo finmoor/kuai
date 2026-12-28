@@ -112,6 +112,8 @@ pub trait MenuHost: Sized + 'static {
         false
     }
     fn menu_focus(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// 刚从菜单里换进去一个：要马上做什么的在这里做
+    fn menu_picked(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 }
 
 /// 输入框左下角的「+」：图片或文件（`pick` 去选），打 `@`、`$` 列出仓库里的文件、技能。只能附文件时
@@ -408,6 +410,7 @@ fn insert<T: MenuHost>(
     });
     this.token_menu().open = None;
     this.menu_focus(window, cx);
+    this.menu_picked(window, cx);
     cx.notify();
 }
 

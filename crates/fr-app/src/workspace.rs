@@ -491,6 +491,11 @@ impl Workspace {
                         this.swap_provider(program, window, cx)
                     }
                     TaskPageEvent::OpenRepo(entry) => this.open_repo_git(entry, window, cx),
+                    TaskPageEvent::Resume { chat, query } => {
+                        (this.overview).update(cx, |overview, cx| {
+                            overview.open_past(chat, query, window, cx)
+                        })
+                    }
                     TaskPageEvent::Export { talk, title } => {
                         this.overview.update(cx, |overview, cx| {
                             overview.export_chat(&talk.machine, &talk.term, title, window, cx)

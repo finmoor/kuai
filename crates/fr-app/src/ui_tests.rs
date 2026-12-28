@@ -44,6 +44,7 @@ mod search;
 mod secrets;
 mod seen;
 mod shots;
+mod side;
 mod starts;
 mod subs;
 mod sync;

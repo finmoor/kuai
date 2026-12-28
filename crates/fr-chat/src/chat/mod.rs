@@ -15,6 +15,7 @@
 pub mod attach;
 pub mod caps;
 mod composer;
+mod context;
 mod find;
 pub use composer::{cards_label, reset_label};
 pub mod handoff;
@@ -84,6 +85,8 @@ pub enum ChatEvent {
     ShowTerminal,
     /// 「更换提供方」：到「AI 程序」页，程序 `program` 的「画面和操作」那一组
     SwapProvider { program: String },
+    /// 输入框里打了恢复会话的命令：会话页弹框，`query` 是后面带的字
+    Resume { query: String },
 }
 
 /// 一个会话还没发出去的：输入框（连同里面的字、光标）和附上的图片、文件。
@@ -439,6 +442,10 @@ pub struct ChatView {
     menu: menu::TokenMenu,
     /// 插件正在做的命令（输入框里打的）：同一条不连着做两遍
     commanding: HashSet<String>,
+    /// 上下文的明细（弹层打开时读的），正在读的，点开了哪几项
+    usage: Option<fr_front::mods::ContextView>,
+    usage_task: Option<Task<()>>,
+    usage_open: HashSet<String>,
     pending: Option<Pending>,
     /// 正在回答的那件事：回来以前不再接受点击
     answering: Option<String>,
@@ -538,7 +545,16 @@ impl menu::MenuHost for ChatView {
     }
 
     fn menu_commands(&self, _: &App) -> Vec<fr_core::agent::Command> {
-        self.state.caps.commands.clone()
+        match self.conn.can(fr_core::protocol::CAP_SIDE) {
+            true => fr_front::chat::commands(&self.state),
+            false => self.state.caps.commands.clone(),
+        }
+    }
+
+    /// 选的是恢复会话：不用再按回车。
+    fn menu_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.input.read(cx).value().to_string();
+        self.resume_past(&text, window, cx);
     }
 
     fn menu_conn(&self, _: &App) -> Option<Arc<Connection>> {
@@ -622,6 +638,26 @@ impl ChatView {
     /// 接着哪个会话。
     pub fn id(&self) -> &TermId {
         &self.id
+    }
+
+    /// 程序的 mod 开着的面板。
+    pub fn panes(&self) -> Vec<fr_front::mods::PaneTab> {
+        fr_front::mods::PaneTab::all(&self.state.info.panes)
+    }
+
+    /// 读得到上下文的明细了：Kuai 的 mod 在程序里起来了。
+    pub fn has_parts(&self) -> bool {
+        self.state.info.parts
+    }
+
+    /// 「恢复会话」照这个会话列：它的程序、目录、现在的对话。
+    pub fn past(&self, query: &str) -> fr_front::past::PastFinder {
+        let info = &self.state.info;
+        let cwd = match info.cwd.is_empty() {
+            true => &self.entry.path,
+            false => &info.cwd,
+        };
+        fr_front::past::PastFinder::new(&self.id.term, info.agent.id, cwd, &info.session, query)
     }
 
     /// 读出来了、有内容（[`Self::transcript`] 建的）：没读到、读不出时外面照旧显示终端存下的画面。
@@ -736,6 +772,9 @@ impl ChatView {
             placeholder: None,
             menu: Default::default(),
             commanding: HashSet::new(),
+            usage: None,
+            usage_task: None,
+            usage_open: HashSet::new(),
             pending: None,
             answering: None,
             asked: Default::default(),
@@ -1658,7 +1697,7 @@ impl ChatView {
             return;
         }
         let text = self.input.read(cx).value().trim().to_string();
-        if self.run_command(&text, window, cx) {
+        if self.resume_past(&text, window, cx) || self.run_command(&text, window, cx) {
             return;
         }
         if self.sending(cx) {
@@ -1676,6 +1715,23 @@ impl ChatView {
         self.menu.hide();
         self.notice = None;
         self.send_message(text, drafts, noted, window, cx);
+    }
+
+    /// 输入框里打的是恢复会话的命令（`/resume`）：不发给程序，清掉，请会话页弹框。不是的、带着附件的返回
+    /// false。
+    fn resume_past(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let query = fr_front::past::command(self.state.info.agent, text)
+            .filter(|_| self.conn.can(fr_core::protocol::CAP_SIDE))
+            .filter(|_| self.drafts.read(cx).0.is_empty());
+        let Some(query) = query else {
+            return false;
+        };
+        (self.input).update(cx, |input, cx| input.set_value("", window, cx));
+        self.menu.hide();
+        self.notice = None;
+        cx.emit(ChatEvent::Resume { query });
+        cx.notify();
+        true
     }
 
     /// 输入框里打的是插件的命令：不发给程序，交给插件；做成了清掉这一条，没成的留着。不是的返回 false。

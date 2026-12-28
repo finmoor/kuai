@@ -275,7 +275,7 @@ pub struct ContextRow {
     pub part: u32,
     /// 颜色的名字（见 [`fr_core::mods::tone`]）；空着的地方是 `panel`
     pub color: String,
-    /// 用掉的；不是的是压缩预留、可用空间，写在后面一组
+    /// 用掉的；不是的是压缩预留、可用空间、用到才加载的，写在后面一组
     pub used: bool,
     /// 里面各是什么，点开看
     pub more: Vec<ContextMore>,
@@ -318,13 +318,17 @@ pub fn context(usage: &Usage) -> ContextView {
             label: part.label(),
             tokens: tokens_label(part.tokens),
             share: match share {
+                _ if part.kind == "deferred" => "—".to_string(),
                 share if share < 0.1 => "<0.1%".to_string(),
                 share => format!("{share:.1}%"),
             },
-            part: (share * 10.0).round() as u32,
+            part: match part.kind.as_str() {
+                "deferred" => 0,
+                _ => (share * 10.0).round() as u32,
+            },
             color: match part.kind.as_str() {
                 "buffer" => "border",
-                "free" => "panel",
+                "free" | "deferred" => "panel",
                 _ => COLORS[at.min(COLORS.len() - 1)],
             }
             .to_string(),

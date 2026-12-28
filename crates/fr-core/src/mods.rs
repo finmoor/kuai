@@ -572,7 +572,7 @@ pub struct Part {
     pub id: String,
     pub name: String,
     pub tokens: u64,
-    /// `used`、`buffer`（给压缩留的）、`free`；用到才载入的不列
+    /// `used`、`buffer`（给压缩留的）、`free`、`deferred`（用到才加载，不占地方）
     pub kind: String,
     /// 里面各是什么，多的在前
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -601,6 +601,8 @@ impl Part {
             "messages" => tr("消息"),
             "autocompact_buffer" | "compact_buffer" => tr("压缩预留"),
             "free_space" => tr("可用空间"),
+            "mcp_tools_deferred" => tr("MCP 工具（用到才加载）"),
+            "system_tools_deferred" => tr("系统工具（用到才加载）"),
             _ => &self.name,
         }
         .to_string()
@@ -656,14 +658,11 @@ impl Usage {
                     _ => Vec::new(),
                 },
             })
-            .filter(|part| part.tokens > 0 && part.kind != "deferred")
+            .filter(|part| part.tokens > 0)
             .collect();
-        // 用掉的多的在前，留着的、空着的排在最后
-        let rank = |part: &Part| {
-            ["buffer", "free"]
-                .iter()
-                .position(|kind| part.kind == *kind)
-        };
+        // 用掉的多的在前，后面是留着的、空着的、不占地方的
+        const LAST: [&str; 3] = ["buffer", "free", "deferred"];
+        let rank = |part: &Part| LAST.iter().position(|kind| part.kind == *kind);
         parts.sort_by_key(|part| (rank(part), std::cmp::Reverse(part.tokens)));
         Some(Usage {
             used: file["used"].as_u64().unwrap_or_default(),

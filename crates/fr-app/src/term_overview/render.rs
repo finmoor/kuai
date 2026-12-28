@@ -710,6 +710,7 @@ impl Render for TermOverview {
         self.details_inline = viewport - width >= details::INLINE_MIN;
         self.archive_wide = viewport - width >= archive::WIDE_MIN;
         self.sync_panels(&hub, window, cx);
+        self.sync_about(&hub, cx);
         if self.details_shown(cx)
             && let Some(entry) = self.details_entry(&hub, cx)
             && self.is_git_repo(&entry, cx)

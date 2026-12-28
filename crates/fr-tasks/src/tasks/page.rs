@@ -80,6 +80,11 @@ pub enum TaskPageEvent {
     SwapProvider { program: String },
     /// 在标签页中打开（工作树里有改动的那一次）
     OpenRepo(RepoEntry),
+    /// 接着聊的对话 `chat` 里输入了恢复会话的命令：会话页弹框，`query` 是后面带的字
+    Resume {
+        chat: Entity<ChatView>,
+        query: String,
+    },
     /// 「导出…」：导出对话 `talk`（`run:` 加运行的编号），`title` 是默认的文件名
     Export { talk: TermId, title: String },
     /// 运行的终端里按住 Ctrl 单击了文件、目录：到文件页打开。`path` 相对仓库根，仓库外的是绝对路径；
@@ -952,7 +957,11 @@ impl TaskPage {
         let events = cx.subscribe_in(
             &view,
             window,
-            move |this, _, event: &ChatEvent, window, cx| match event {
+            move |this, view, event: &ChatEvent, window, cx| match event {
+                ChatEvent::Resume { query } => cx.emit(TaskPageEvent::Resume {
+                    chat: view.clone(),
+                    query: query.clone(),
+                }),
                 ChatEvent::ShowTerminal => {
                     if let Some((machine, _, run)) = this.opened(cx) {
                         this.show_talk(show_key(&run, &machine), false, window, cx);

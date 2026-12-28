@@ -1,11 +1,12 @@
-//! 会话页右边的详情面板：改动的文件；运行环境（程序、目录、分支、主机，用编辑器打开）；插件的面板；
-//! 提供方；此仓库的会话。一整块圆角的面，几段之间不画线。窗口宽时排在对话右边，顶栏的按钮收起、展开
-//! （记在设置里）；窄时默认收起，点按钮浮在对话上（不记）。
+//! 会话页右边的详情面板：环境（主机、目录、分支、指令、记忆）；MCP 服务；改动的文件；插件的面板；提供方；
+//! 此仓库的会话（后两段平时收着）。一整块圆角的面。窗口宽时排在对话右边，顶栏的按钮收起、展开（记在
+//! 设置里）；窄时默认收起，点按钮浮在对话上（不记）。程序的 mod 开着面板时顶上多一排标签，见 [`about`]。
 //!
 //! 分支从仓库读（和工作区页的子仓库总览同一套读法，[`summarize`]），改动的文件是
 //! `git diff --numstat HEAD`；读过的过 [`STALE`] 再要才重读。
 //!
 //! [`summarize`]: fr_git::repo::summarize
+//! [`about`]: super::about
 
 use fr_ui::ui::Faces as _;
 use std::collections::HashMap;
@@ -17,8 +18,10 @@ use super::*;
 
 /// 读过的过这么久再要就重读
 const STALE: Duration = Duration::from_secs(20);
-/// 详情面板的宽度
-const CARD_WIDTH: f32 = 292.;
+/// 详情面板的宽度；看着程序的面板时宽一些，左右的空
+const CARD_WIDTH: f32 = 312.;
+const PANE_WIDTH: f32 = 376.;
+const PAD: f32 = 20.;
 /// 改动的文件最多列几个，其余的到 Git 页看
 const FILES_MAX: usize = 30;
 /// 右边至少这么宽，详情面板才排在对话旁边；不够就默认收起，点开时浮在上面
@@ -174,109 +177,70 @@ impl TermOverview {
         .detach();
     }
 
-    /// 面板里的一段：小标题，右边能放链接，下面是内容。
-    fn part(title: impl Into<SharedString>, end: Option<AnyElement>, cx: &App) -> Div {
-        v_flex().mt(px(14.)).child(
-            h_flex()
-                .mb(px(3.))
-                .min_h(px(20.))
-                .gap(px(8.))
-                .text_size(ui::text_px(12.))
-                .text_color(cx.theme().muted_foreground)
-                .child(div().flex_1().min_w_0().truncate().child(title.into()))
-                .children(end),
-        )
-    }
-
-    /// 能收起的一段，`key` 记在设置里。收起了的（第二个是假）只有标题。
+    /// 能收起的一段，`key` 记在设置里；`+` 开头的平时收着，记着的是点开了的。收起了的（第二个是假）
+    /// 只有标题，`end` 排在标题右边。
     fn folding(
         &self,
         key: &'static str,
         title: impl Into<SharedString>,
+        end: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> (Div, bool) {
-        let shut = &self.app.read(cx).settings.term_hub.shut_panels;
-        let open = !shut.iter().any(|one| one == key);
-        let id = ElementId::Name(format!("details-fold-{key}").into());
+        let marked = (self.app.read(cx).settings.term_hub.shut_panels.iter()).any(|one| one == key);
+        let open = marked == key.starts_with('+');
+        let id = ElementId::Name(format!("details-fold-{}", key.trim_start_matches('+')).into());
         let head = crate::plugin_panels::fold_head(id, title, open, cx)
             .test_support()
             .on_click(cx.listener(move |this, _, _, cx| {
                 crate::plugin_panels::fold(&this.app, key, cx);
                 cx.notify();
             }));
-        (v_flex().mt(px(14.)).child(head), open)
+        let head = h_flex()
+            .gap(px(14.))
+            .child(div().flex_1().min_w_0().child(head))
+            .children(end);
+        (v_flex().child(head), open)
+    }
+
+    /// 一段的标题，不能收起的。
+    fn title(text: impl Into<SharedString>) -> Div {
+        h_flex()
+            .h(px(28.))
+            .text_size(ui::text_px(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text.into())
     }
 
     /// 能点的一行：悬停时底色比字宽出一点。
     fn line(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
         let hover = cx.theme().list_hover;
-        h_flex()
-            .id(id)
-            .min_h(px(32.))
-            .mx(px(-8.))
-            .px(px(8.))
-            .gap(px(10.))
-            .rounded(px(7.))
-            .text_size(ui::text_px(13.))
-            .cursor_pointer()
-            .hover(|s| s.bg(hover))
+        Item::line(id).cursor_pointer().hover(|s| s.bg(hover))
     }
 
-    /// 「目录　~/code/web」这样的一行：左边是什么，右边是值，放不下折行。
-    fn fact(id: &'static str, label: &'static str, value: impl IntoElement, cx: &App) -> Div {
-        // 英文的名称长：窄了从单词中间折断
-        let width = match fr_core::i18n::lang() {
-            fr_core::i18n::Lang::Zh => 52.,
-            fr_core::i18n::Lang::En => 76.,
-        };
-        h_flex()
-            .items_start()
-            .gap(px(12.))
-            .py(px(3.))
-            .text_size(ui::text_px(13.))
-            .line_height(relative(1.54))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(width))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(label),
-            )
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(value),
-            )
-    }
-
-    /// 改动：一个文件一行，点了到 Git 页看它。没提交过的仓库只有个数。
+    /// 改动：一个文件一行，点了到 Git 页看它；标题右边「提交」到 Git 页。没提交过的仓库只有个数。
     fn files_part(&self, entry: &RepoEntry, cx: &mut Context<Self>) -> Option<AnyElement> {
         let info = self.diffstat.repos.get(entry)?;
         let summary = info.summary.as_ref()?;
-        let (muted, tones) = (cx.theme().muted_foreground, ui::tones(cx));
+        let tones = ui::tones(cx);
         let files = info.files.as_deref().unwrap_or_default();
         let total = files.len().max(summary.changes);
+        if total == 0 {
+            return None;
+        }
         let to_git = {
             let entry = entry.clone();
-            cx.listener(move |_, _: &ClickEvent, _, cx| cx.emit(Go::Repo(entry.clone())))
+            cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(Go::Change(entry.clone(), String::new()))
+            })
         };
-        if total == 0 {
-            return Some(
-                Self::part(tr("改动"), None, cx)
-                    .child(
-                        div()
-                            .text_size(ui::text_px(13.))
-                            .text_color(muted)
-                            .child(tr("暂无改动")),
-                    )
-                    .into_any_element(),
-            );
-        }
-        let (part, open) = self.folding("files", format!("{} {total}", tr("改动")), cx);
+        let commit = Button::new("details-commit")
+            .secondary()
+            .small()
+            .label(tr("提交"))
+            .on_click(to_git)
+            .into_any_element();
+        let title = format!("{} {total}", tr("改动"));
+        let (part, open) = self.folding("files", title, Some(commit), cx);
         if !open {
             return Some(part.into_any_element());
         }
@@ -295,6 +259,7 @@ impl TermOverview {
                 };
                 Self::line(("details-file", at), cx)
                     .test_support()
+                    .min_h(px(30.))
                     .aria_label(file.path.clone())
                     .child(ui::path_text(("details-file-path", at), &file.path, cx))
                     .child(
@@ -316,177 +281,251 @@ impl TermOverview {
                 0 => tf!("{n} 个文件", n = total),
                 _ => tf!("其余 {n} 个文件", n = total - shown),
             };
+            let entry = entry.clone();
             h_flex().min_h(px(30.)).child(
                 ui::link_text("details-files-rest", text, cx)
                     .text_size(ui::text_px(13.))
-                    .on_click(to_git),
+                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                        cx.emit(Go::Change(entry.clone(), String::new()))
+                    })),
             )
         });
         Some(part.children(rows).children(rest).into_any_element())
     }
 
-    /// 运行环境：程序、目录、分支、没推送的提交、主机，会话在哪种环境里；底下是打开目录的几种办法。
+    /// 「环境」：主机、会话在哪种环境里、目录（点开是打开它的几种办法）、分支、指令、记忆。
     fn place_part(
         &self,
         row: Option<&Row>,
         entry: &RepoEntry,
-        work: Option<&RepoEntry>,
         git: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let dim = ui::tones(cx).dim;
+        let host = Self::place(self.app.read(cx), entry);
+        let runner = row.and_then(|row| self.runner_mark(row, cx)).map(|mark| {
+            let tip = mark.tip.clone();
+            Item::line("details-runner")
+                .test_support()
+                .aria_label(mark.tip.clone())
+                .child(fr_ui::kinds::mark(&mark.mark, ICON, muted))
+                .child(div().flex_none().child(mark.name.clone()))
+                .child(div().flex_1())
+                .child(Item::end(mark.label.clone(), cx).min_w_0().truncate())
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+        });
+        let about = row.filter(|row| row.talk.is_some());
+        let about = about.and_then(|row| self.about_of(&row.id));
+        let rules = about.filter(|about| !about.rules.is_empty()).map(|about| {
+            let count = about.rules.iter().filter(|rule| rule.exists).count();
+            let end = match count {
+                0 => tr("未设置").to_string(),
+                _ => count.to_string(),
+            };
+            Self::line("details-rules", cx)
+                .test_support()
+                .aria_label(tr("指令"))
+                .child(Item::icon(IconName::StickyNote, cx))
+                .child(div().flex_1().child(tr("指令")))
+                .child(Item::end(end, cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_rules(window, cx)))
+        });
+        let memory = about.and_then(|about| about.memories).map(|count| {
+            Self::line("details-memory", cx)
+                .test_support()
+                .aria_label(tr("记忆"))
+                .child(Item::icon(IconName::Brain, cx))
+                .child(div().flex_1().child(tr("记忆")))
+                .child(Item::end(count.to_string(), cx))
+                .on_click(cx.listener(|this, _, window, cx| this.open_memory(window, cx)))
+        });
+        v_flex()
+            .child(Self::title(tr("环境")))
+            .child(
+                Item::line("details-host")
+                    .test_support()
+                    .aria_label(host.clone())
+                    .child(Item::icon(IconName::Monitor, cx))
+                    .child(ui::clipped("details-host-name", host).flex_1()),
+            )
+            .children(runner)
+            .child(self.dir_item(entry, cx))
+            .children(git.then(|| self.branch_item(entry, cx)).flatten())
+            .children(rules)
+            .children(memory)
+            .into_any_element()
+    }
+
+    /// 分支，右边是没推送的个数；点了到 Git 页。
+    fn branch_item(&self, entry: &RepoEntry, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let summary = self.diffstat.repos.get(entry)?.summary.as_ref()?;
+        let branch: SharedString = match summary.error.is_some() {
+            true => tr("读取失败").into(),
+            false => self.branch_name(entry)?,
+        };
+        let ahead = (summary.ahead > 0).then(|| {
+            let tip = SharedString::from(tf!("{n} 个提交未推送", n = summary.ahead));
+            Item::end(format!("↑{}", summary.ahead), cx)
+                .id("details-ahead")
+                .test_support()
+                .aria_label(tip.clone())
+                .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+        });
+        let entry = entry.clone();
+        Some(
+            Self::line("details-branch", cx)
+                .test_support()
+                .aria_label(branch.clone())
+                .child(Item::icon(IconName::GitBranch, cx))
+                .child(ui::clipped("details-branch-name", branch).flex_1())
+                .children(ahead)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Go::Repo(entry.clone()))))
+                .into_any_element(),
+        )
+    }
+
+    /// 目录：名字和上一层，点开是菜单。
+    fn dir_item(&self, entry: &RepoEntry, cx: &mut Context<Self>) -> AnyElement {
         let app = self.app.read(cx);
-        let host = Self::place(app, entry);
+        let side = fr_ui::runner::on_host(app, machine_of(entry));
+        let full = fr_core::dir::spell(&entry.path, &side.home, side.windows);
+        let (up, name) = match full.trim_end_matches(['/', '\\']).rfind(['/', '\\']) {
+            Some(at) => (full[..at.max(1)].to_string(), full[at + 1..].to_string()),
+            None => (String::new(), full.clone()),
+        };
         let server = (entry.server.as_deref())
             .and_then(|id| app.server(id))
             .cloned();
         let via = (entry.server.as_deref())
             .and_then(split_relay)
             .map(|(via, _)| app.machine_name(via));
-        let summary = (self.diffstat.repos.get(entry)).and_then(|info| info.summary.as_ref());
-        let branch: Option<SharedString> = summary.filter(|_| git).and_then(|summary| {
-            match (&summary.error, &summary.branch, &summary.head) {
-                (Some(_), ..) => Some(tr("读取失败").into()),
-                (None, Some(branch), _) => Some(branch.clone().into()),
-                (None, None, Some(head)) => Some(head.chars().take(8).collect::<String>().into()),
-                (None, None, None) => None,
-            }
-        });
-        let ahead = summary.filter(|_| git).map_or(0, |summary| summary.ahead);
-        let program = row.and_then(|row| {
-            let started = row.start.as_ref().map(|start| start.name.clone());
-            started
-                .filter(|name| !name.is_empty())
-                .or_else(|| Some(row.talk.as_ref()?.agent.label().to_string()))
-        });
-        let mark = row.and_then(|row| self.runner_mark(row, cx));
-        let to_git = git.then(|| {
-            let entry = entry.clone();
-            ui::link_text("details-git", tr("在 Git 页中查看"), cx)
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(Go::Repo(entry.clone()))))
-                .into_any_element()
-        });
-        let files = {
-            let entry = entry.clone();
-            ui::link_text("details-files", tr("在文件页中打开"), cx).on_click(cx.listener(
-                move |_, _, _, cx| {
-                    cx.emit(Go::File {
-                        entry: entry.clone(),
-                        path: String::new(),
-                        at: None,
-                        dir: true,
-                    });
-                },
-            ))
+        let (view, app) = (cx.entity().downgrade(), self.app.clone());
+        let (entry, path) = (entry.clone(), full.clone());
+        let item = Item {
+            name: name.into(),
+            more: up.into(),
+            full: full.into(),
+            open: false,
+            style: StyleRefinement::default(),
+            base: div().id("details-dir"),
         };
-        // 用 VS Code 打开；箭头是别的打开方式（外部终端、资源管理器）。经由别的主机连的都不行
-        let code = {
-            let dir = entry.path.clone();
-            let (open_server, menu_dir) = (server.clone(), dir.clone());
-            let (menu_server, menu_via, app) = (server.clone(), via.clone(), self.app.clone());
-            let tip = match (&via, &server) {
-                (Some(via), _) => tf!("经由 {via} 连接的仓库不支持以上两项。", via = via),
-                (None, Some(_)) => tr("在 VS Code 中打开（Remote-SSH）").to_string(),
-                (None, None) => tr("在 VS Code 中打开").to_string(),
+        item.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            let to_files = {
+                let (view, entry) = (view.clone(), entry.clone());
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    view.update(cx, |_, cx| {
+                        cx.emit(Go::File {
+                            entry: entry.clone(),
+                            path: String::new(),
+                            at: None,
+                            dir: true,
+                        })
+                    })
+                    .ok();
+                }
             };
-            h_flex()
-                .flex_none()
-                .gap(px(2.))
+            let to_term = {
+                let (view, entry) = (view.clone(), entry.clone());
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| {
+                        this.new_terminal_in(entry.clone(), String::new(), None, window, cx)
+                    })
+                    .ok();
+                }
+            };
+            let path = path.clone();
+            let menu = menu
+                .item(PopupMenuItem::new(tr("在文件页中打开")).on_click(to_files))
+                .item(PopupMenuItem::new(tr("在此新建终端")).on_click(to_term))
+                .item(
+                    PopupMenuItem::new(tr("复制路径")).on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))
+                    }),
+                )
+                .separator();
+            fr_git::repo::open_in_items(menu, &entry.path, &via, &server, &app, cx)
+        })
+        .into_any_element()
+    }
+
+    /// 会话的程序连着的 MCP 服务，点一行看它的状态。
+    fn servers_part(&self, row: Option<&Row>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = row.filter(|row| row.talk.is_some())?;
+        let about = self.about_of(&row.id)?;
+        if about.servers.is_empty() {
+            return None;
+        }
+        let (muted, hover) = (cx.theme().muted_foreground, cx.theme().list_hover);
+        let rows = about.servers.iter().enumerate().map(|(at, server)| {
+            let name = server.name.clone();
+            Self::line(("details-mcp", at), cx)
+                .test_support()
+                .aria_label(server.name.clone())
                 .child(
-                    ui::link_text("details-code", "VS Code", cx)
-                        .when(via.is_some(), |link| link.opacity(0.5))
-                        .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                        .when(via.is_none(), |link| {
-                            link.on_click(move |_, window, cx| {
-                                let result = match &open_server {
-                                    Some(server) => {
-                                        fr_ui::shell::open_vscode_remote(&server.destination, &dir)
-                                    }
-                                    None => fr_ui::shell::open_vscode(&dir),
-                                };
-                                fr_ui::shell::report(result, window, cx);
-                            })
-                        }),
+                    div()
+                        .flex_none()
+                        .size(px(18.))
+                        .ml(px(-1.5))
+                        .mr(px(-1.5))
+                        .rounded(px(5.))
+                        .bg(hover)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(ui::text_px(11.))
+                        .text_color(muted)
+                        .child(server.mark.clone()),
                 )
-                .child(
-                    Button::new("details-open-in")
-                        .ghost()
-                        .xsmall()
-                        .icon(ui::icon_small(IconName::ChevronDown))
-                        .accessibility_label(tr("打开方式"))
-                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                            fr_git::repo::open_in_items(
-                                menu,
-                                &menu_dir,
-                                &menu_via,
-                                &menu_server,
-                                &app,
-                                cx,
-                            )
-                        }),
+                .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_1())
+                .child(Item::end(server.state.clone(), cx))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.server_dialog(&name, window, cx)),
                 )
+        });
+        let rows: Vec<_> = rows.collect();
+        let part = v_flex().child(Self::title(tr("MCP 服务"))).children(rows);
+        Some(part.into_any_element())
+    }
+
+    /// 存了指令、改了记忆以后右侧栏再问一次。
+    fn when_changed(cx: &mut Context<Self>) -> crate::session_notes::Changed {
+        let view = cx.entity().downgrade();
+        Rc::new(move |cx| drop(view.update(cx, |this, cx| this.about_again(cx))))
+    }
+
+    fn open_rules(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, conn)) = self.about_conn(cx) else {
+            return;
         };
-        // 在别的工作树里时只写它的目录名（整条路径开头和会话的目录一样），悬停看全
-        let full = SharedString::from(entry.path.clone());
-        let path: SharedString = match work {
-            Some(work) => fr_ui::settings::base_name(&work.path).to_string().into(),
-            None => full.clone(),
-        };
-        let path = div()
-            .id("details-path")
-            .child(path)
-            .tooltip(move |window, cx| ui::full_text_tip(full.clone(), window, cx));
-        Self::part(trc("标题", "运行环境"), to_git, cx)
-            .children(program.map(|name| Self::fact("details-program", tr("程序"), name, cx)))
-            .child(Self::fact("details-dir", tr("目录"), path, cx))
-            .children(branch.map(|branch| {
-                Self::fact(
-                    "details-branch-row",
-                    tr("分支"),
-                    {
-                        div()
-                            .id("details-branch")
-                            .test_support()
-                            .aria_label(branch.clone())
-                            .child(branch)
-                    },
-                    cx,
-                )
-            }))
-            .when(ahead > 0, |part| {
-                let n = tf!("{n} 个提交", n = ahead.to_string());
-                part.child(Self::fact("details-ahead", tr("未推送"), n, cx))
-            })
-            .child(Self::fact("details-host", tr("主机"), host, cx))
-            .children(mark.map(|mark| {
-                let tip = mark.tip.clone();
-                let value = h_flex()
-                    .id("details-runner")
-                    .test_support()
-                    .aria_label(mark.tip.clone())
-                    .gap(px(6.))
-                    .child(fr_ui::kinds::mark(&mark.mark, 15., muted))
-                    .child(div().flex_none().child(mark.name.clone()))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(dim)
-                            .child(mark.label.clone()),
-                    )
-                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx));
-                Self::fact("details-runner-row", tr("环境"), value, cx)
-            }))
-            .child(
-                h_flex()
-                    .mt(px(5.))
-                    .gap(px(14.))
-                    .text_size(ui::text_px(12.5))
-                    .child(files)
-                    .child(code),
-            )
-            .into_any_element()
+        let rows = self.about_of(&id).map(|about| about.rules.clone());
+        let entry = (self.board.read(cx).row(&id)).map(|row| row.entry);
+        let view = cx.entity().downgrade();
+        let open: crate::session_notes::OpenFile = Rc::new(move |path, _, cx| {
+            let Some(entry) = entry.clone() else { return };
+            let go = Go::File {
+                entry,
+                path,
+                at: None,
+                dir: false,
+            };
+            view.update(cx, |_, cx| cx.emit(go)).ok();
+        });
+        let changed = Self::when_changed(cx);
+        crate::session_notes::rules_dialog(
+            conn,
+            rows.unwrap_or_default(),
+            open,
+            changed,
+            window,
+            cx,
+        );
+    }
+
+    fn open_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((id, conn)) = self.about_conn(cx) {
+            let changed = Self::when_changed(cx);
+            crate::session_notes::memory_dialog(conn, id.term, changed, window, cx);
+        }
     }
 
     /// 显示着的会话各组由谁提供（连着对话的才有），运行环境由哪个插件提供。
@@ -513,7 +552,7 @@ impl TermOverview {
         if by.is_empty() {
             return None;
         }
-        let (part, open) = self.folding("providers", tr("提供方"), cx);
+        let (part, open) = self.folding("+providers", tr("提供方"), None, cx);
         if !open {
             return Some(part.into_any_element());
         }
@@ -575,7 +614,7 @@ impl TermOverview {
             true => tr("此仓库的会话"),
             false => tr("此目录的会话"),
         };
-        let (mut part, open) = self.folding("sessions", title, cx);
+        let (mut part, open) = self.folding("+sessions", title, None, cx);
         if !open {
             return Some(part.into_any_element());
         }
@@ -606,8 +645,79 @@ impl TermOverview {
         Some(part.into_any_element())
     }
 
+    /// 顶上那一排：「详情」和开着的几个面板；看着面板时右边有 × 关掉它。
+    fn side_tabs(
+        &self,
+        panes: &[fr_front::mods::PaneTab],
+        on: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let (selected, act) = (theme.list_active, theme.link);
+        let one =
+            |at: usize, key: String, name: SharedString, picked: bool, cx: &mut Context<Self>| {
+                h_flex()
+                    .id(("side-tab", at))
+                    .test_support()
+                    .aria_label(name.clone())
+                    .aria_selected(picked)
+                    .h(px(28.))
+                    .min_w_0()
+                    .px(px(11.))
+                    .rounded(px(8.))
+                    .map(|tab| match picked {
+                        true => tab.bg(selected).text_color(act),
+                        false => (tab.text_color(muted).cursor_pointer()).hover(|s| s.bg(hover)),
+                    })
+                    .child(ui::clipped(("side-tab-name", at), name))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_pane(&key, cx)))
+            };
+        let mut tabs = vec![one(0, String::new(), tr("详情").into(), on.is_none(), cx).flex_none()];
+        for (at, pane) in panes.iter().enumerate() {
+            let picked = on == Some(pane.key.as_str());
+            tabs.push(one(
+                at + 1,
+                pane.key.clone(),
+                pane.title.clone().into(),
+                picked,
+                cx,
+            ));
+        }
+        let close = on.map(|key| match self.closing_pane(key) {
+            true => div()
+                .size(px(26.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(fr_ui::marks::sticks(13.))
+                .into_any_element(),
+            false => {
+                let key = key.to_string();
+                ui::icon_button("side-pane-close", IconName::X, false, (26., 14.), cx)
+                    .test_support()
+                    .tooltip(|window, cx| ui::tip(tr("关闭"), window, cx))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.close_pane(&key, window, cx)),
+                    )
+                    .into_any_element()
+            }
+        });
+        h_flex()
+            .flex_none()
+            .gap(px(2.))
+            .pt(px(10.))
+            .pb(px(2.))
+            .pl(px(12.))
+            .pr(px(12.))
+            .text_size(ui::text_px(13.))
+            .child(h_flex().flex_1().min_w_0().gap(px(2.)).children(tabs))
+            .children(close)
+            .into_any_element()
+    }
+
     /// 详情面板。`work` 是会话实际在改的工作树（[`Self::details_work`]）：目录、打开、分支、改动
-    /// 看它，「此仓库的会话」照旧按会话所在的仓库。
+    /// 看它，「此仓库的会话」照旧按会话所在的仓库。程序的 mod 开着面板时顶上有一排标签。
     pub(super) fn render_details(
         &self,
         hub: &[RepoGroup],
@@ -615,24 +725,34 @@ impl TermOverview {
         work: Option<&RepoEntry>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let entry = work.unwrap_or(home);
-        let git = self.is_git_repo(home, cx);
-        let shown = (self.shown.as_ref())
-            .and_then(|slot| row_in(hub, slot))
-            .cloned();
-        let files = match git {
-            true => self.files_part(entry, cx),
-            false => None,
+        let panes = self.side_panes(cx);
+        let pane = self.side_pane(&panes);
+        let tabs = (!panes.is_empty())
+            .then(|| self.side_tabs(&panes, pane.as_ref().map(|pane| pane.key.as_str()), cx));
+        let (width, parts) = match &pane {
+            Some(_) => {
+                let room = px(PANE_WIDTH - 2. * PAD);
+                let tree =
+                    (self.pane_tree()).map(|tree| fr_chat::chat::mods::panel(tree, room, cx));
+                (PANE_WIDTH, tree.into_iter().collect())
+            }
+            None => (CARD_WIDTH, self.detail_parts(hub, home, work, cx)),
         };
-        let place = self.place_part(shown.as_ref(), entry, work, git, cx);
-        let panels = (!self.panels.read(cx).is_empty()).then(|| self.panels.clone());
-        let providers = self.providers_part(shown.as_ref(), cx);
-        let sessions = self.sessions_part(hub, home, git, cx);
+        let border = cx.theme().border;
+        let parts = (parts.into_iter().enumerate()).map(|(at, part)| {
+            div()
+                .when(at > 0, |el| {
+                    el.mt(px(12.)).pt(px(12.)).border_t_1().border_color(border)
+                })
+                .child(part)
+        });
+        let parts: Vec<_> = parts.collect();
         let popover = cx.theme().popover;
         let float = !self.details_inline;
+        let top = if tabs.is_some() { 8. } else { 14. };
         v_flex()
             .id("details-card")
-            .w(px(CARD_WIDTH))
+            .w(px(width))
             .h_full()
             .flex_none()
             .rounded(px(14.))
@@ -640,18 +760,153 @@ impl TermOverview {
                 true => card.bg(popover),
                 false => card.sheet_face(cx),
             })
-            .overflow_y_scroll()
-            .px(px(20.))
-            .pb(px(20.))
             .when(float, |card| {
                 let mark = fr_ui::floating::mark(px(14.));
                 card.relative().shadow_lg().occlude().child(mark)
             })
-            .children(files)
-            .child(place)
-            .children(panels)
-            .children(providers)
-            .children(sessions)
+            .children(tabs)
+            .child(
+                v_flex()
+                    .id("details-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(PAD))
+                    .pt(px(top))
+                    .pb(px(20.))
+                    .children(parts),
+            )
             .into_any_element()
+    }
+
+    /// 「详情」从上到下的几段：环境、MCP 服务、改动、插件的面板、提供方、此仓库的会话。
+    fn detail_parts(
+        &self,
+        hub: &[RepoGroup],
+        home: &RepoEntry,
+        work: Option<&RepoEntry>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let entry = work.unwrap_or(home);
+        let git = self.is_git_repo(home, cx);
+        let shown = (self.shown.as_ref())
+            .and_then(|slot| row_in(hub, slot))
+            .cloned();
+        let mut parts = vec![self.place_part(shown.as_ref(), entry, git, cx)];
+        parts.extend(self.servers_part(shown.as_ref(), cx));
+        if git {
+            parts.extend(self.files_part(entry, cx));
+        }
+        if !self.panels.read(cx).is_empty() {
+            parts.push(self.panels.clone().into_any_element());
+        }
+        parts.extend(self.providers_part(shown.as_ref(), cx));
+        parts.extend(self.sessions_part(hub, home, git, cx));
+        parts
+    }
+}
+
+/// 图标的大小
+const ICON: f32 = 15.;
+
+/// 「环境」里点开菜单的一行（目录）：图标、名字、后面淡一些的上一层。
+#[derive(IntoElement)]
+struct Item {
+    name: SharedString,
+    more: SharedString,
+    full: SharedString,
+    open: bool,
+    style: StyleRefinement,
+    base: Stateful<Div>,
+}
+
+impl Item {
+    /// 一行的样子，不能点的。
+    fn line(id: impl Into<ElementId>) -> Stateful<Div> {
+        h_flex()
+            .id(id)
+            .min_h(px(34.))
+            .mx(px(-8.))
+            .px(px(8.))
+            .gap(px(11.))
+            .rounded(px(8.))
+            .text_size(ui::text_px(13.))
+    }
+
+    fn icon(name: IconName, cx: &App) -> Icon {
+        Icon::new(name)
+            .size(px(ICON))
+            .flex_none()
+            .text_color(cx.theme().muted_foreground)
+    }
+
+    /// 右边淡一些的字。
+    fn end(text: impl Into<SharedString>, cx: &App) -> Div {
+        div()
+            .flex_none()
+            .text_size(ui::text_px(12.5))
+            .text_color(cx.theme().muted_foreground)
+            .child(text.into())
+    }
+}
+
+impl Styled for Item {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
+
+impl InteractiveElement for Item {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.base.interactivity()
+    }
+}
+
+impl gpui_kit::component::Selectable for Item {
+    fn selected(mut self, selected: bool) -> Self {
+        self.open = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.open
+    }
+}
+
+impl gpui_kit::component::menu::DropdownMenu for Item {}
+
+impl RenderOnce for Item {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover) = (theme.muted_foreground, theme.list_hover);
+        let (open, full) = (self.open, self.full.clone());
+        Item::line("details-dir")
+            .test_support()
+            .aria_label(self.full)
+            .cursor_pointer()
+            .map(|line| match open {
+                true => line.bg(hover),
+                false => line.hover(|s| s.bg(hover)),
+            })
+            .child(Item::icon(IconName::Folder, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().flex_none().max_w_full().truncate().child(self.name))
+                    .when(!self.more.is_empty(), |text| {
+                        text.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(ui::text_px(12.5))
+                                .text_color(muted)
+                                .child(format!(" · {}", self.more)),
+                        )
+                    }),
+            )
+            .when(!open, |line| {
+                line.tooltip(move |window, cx| ui::full_text_tip(full.clone(), window, cx))
+            })
     }
 }
