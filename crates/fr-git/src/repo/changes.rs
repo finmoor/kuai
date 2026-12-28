@@ -1191,7 +1191,7 @@ impl RepoView {
                 _ => false,
             });
             let parsed = match &result {
-                Ok(read) if read.omitted == 0 && matches!(unchanged, Ok(false)) => {
+                Ok(read) if read.omitted.is_empty() && matches!(unchanged, Ok(false)) => {
                     let patch = read.patch.clone();
                     Some(
                         cx.background_spawn(async move { StageDiff::parse(&patch) })
@@ -1232,7 +1232,7 @@ impl RepoView {
                 });
                 this.changes.diff = Some(match (result, parsed) {
                     // 太大没给内容：不能当成没有改动
-                    (Ok(read), _) if read.omitted > 0 => {
+                    (Ok(read), _) if !read.omitted.is_empty() => {
                         StageDiff::failed(area, entry, diff_tools::too_large(), scroll)
                     }
                     (Ok(read), Some(parsed)) => StageDiff::from_parsed(area, entry, parsed, scroll)

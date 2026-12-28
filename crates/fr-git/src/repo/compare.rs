@@ -889,7 +889,7 @@ impl RepoView {
             // 解码、解析放到后台：整个文件、超长的行解析要好一会儿，不能占着界面线程
             let result = match request.await {
                 // 太大没给内容：不能当成两端无差异
-                Ok(read) if read.omitted > 0 => {
+                Ok(read) if !read.omitted.is_empty() => {
                     Ok((String::new(), Err(diff_tools::too_large()), None))
                 }
                 Ok(read) => {

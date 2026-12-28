@@ -17,7 +17,7 @@ pub(super) const INDENT: f32 = 14.;
 /// 树形里文件那一行最前面空出来的宽度：和目录那一行的箭头一样宽（见 [`dir_cells`]）。
 pub(super) const FILE_LEAD: f32 = 12.;
 
-pub(super) use fr_core::file_tree::{Row, matches, rows, split_name};
+pub(super) use fr_core::file_tree::{Row, Sum, matches, rows, split_name, sums};
 
 /// 改动的种类：行尾一个字母，新增的绿，删除的红，别的带一点主色；有冲突的写「冲突」。
 pub(super) fn kind_mark(letter: impl Into<SharedString>, conflict: bool, cx: &App) -> Div {
@@ -87,15 +87,35 @@ pub(super) fn dir_cells(
     open: bool,
     cx: &App,
 ) -> Vec<AnyElement> {
-    let muted = cx.theme().muted_foreground;
-    vec![
+    let mut cells: Vec<AnyElement> = dir_name(id, label, path, open, 1., cx).into();
+    cells.push(
+        div()
+            .flex_none()
+            .text_size(fr_ui::ui::text_px(11.))
+            .text_color(cx.theme().muted_foreground)
+            .child(files.to_string())
+            .into_any_element(),
+    );
+    cells
+}
+
+/// 目录那一行开头的：箭头、文件夹图标、名字。`grow` 是 1 时名字占满剩下的，0 时后面紧跟别的。
+pub(super) fn dir_name(
+    id: impl Into<ElementId>,
+    label: &str,
+    path: &str,
+    open: bool,
+    grow: f32,
+    cx: &App,
+) -> [AnyElement; 3] {
+    [
         ui::icon_small(if open {
             IconName::ChevronDown
         } else {
             IconName::ChevronRight
         })
         .flex_none()
-        .text_color(muted)
+        .text_color(cx.theme().muted_foreground)
         .into_any_element(),
         ui::icon(if open {
             IconName::FolderOpen
@@ -106,14 +126,8 @@ pub(super) fn dir_cells(
         .text_color(ui::tones(cx).icon_file)
         .into_any_element(),
         ui::clipped_with_tip(id, label.to_string(), path.to_string())
-            .flex_1()
+            .flex_grow(grow)
             .text_ellipsis_start()
-            .into_any_element(),
-        div()
-            .flex_none()
-            .text_size(fr_ui::ui::text_px(11.))
-            .text_color(muted)
-            .child(files.to_string())
             .into_any_element(),
     ]
 }

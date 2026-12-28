@@ -28,7 +28,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::history::{Look, line, note, slot, time_cell};
+use super::history::{Look, line, note, shows_sha, slot, time_cell};
 use super::sidebar::SideItem;
 use super::{Mode, RepoView};
 use fr_core::recover::{
@@ -385,35 +385,63 @@ impl RepoView {
         cx.notify();
     }
 
-    fn recover_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let lines = &self.recover.lines;
-        if lines.is_empty() {
-            return;
+    pub(super) fn recover_key(
+        &mut self,
+        event: &KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if matches!(key, "down" | "up" | "home" | "end") && !self.recover.lines.is_empty() {
+            cx.stop_propagation();
+            self.step_recover(key, cx);
         }
-        let at = self
-            .recover
-            .selected
-            .and_then(|line| lines.iter().position(|l| *l == line));
-        let last = lines.len() - 1;
-        let mut next = match event.keystroke.key.as_str() {
+    }
+
+    /// 按键 `key` 换到哪一行，跳过组标题。
+    fn recover_next(&self, key: &str) -> Option<usize> {
+        let lines = &self.recover.lines;
+        let last = lines.len().checked_sub(1)?;
+        let at = self.recover_row().1;
+        let next = match key {
             "down" => at.map_or(0, |at| (at + 1).min(last)),
             "up" => at.map_or(0, |at| at.saturating_sub(1)),
-            "home" => 0,
             "end" => last,
-            _ => return,
+            _ => 0,
         };
-        // 跳过组标题
-        if lines[next] == Line::LooseHeader {
-            next = match event.keystroke.key.as_str() {
-                "up" => next.saturating_sub(1),
-                _ => (next + 1).min(last),
-            };
-        }
-        cx.stop_propagation();
-        self.recover
-            .scroll
-            .scroll_to_item(next, ScrollStrategy::Nearest);
-        self.select_recover(lines[next], cx);
+        Some(match lines[next] == Line::LooseHeader {
+            true if key == "up" => next.saturating_sub(1),
+            true => (next + 1).min(last),
+            false => next,
+        })
+    }
+
+    pub(super) fn step_recover(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(next) = self.recover_next(key) else {
+            return;
+        };
+        (self.recover.scroll).scroll_to_item(next, ScrollStrategy::Nearest);
+        self.select_recover(self.recover.lines[next], cx);
+    }
+
+    /// 上面、下面还有没有别的一条。
+    pub(super) fn can_step_recover(&self, down: bool) -> bool {
+        let next = self.recover_next(if down { "down" } else { "up" });
+        next.is_some_and(|next| {
+            let line = self.recover.lines[next];
+            line != Line::LooseHeader && self.recover.selected != Some(line)
+        })
+    }
+
+    /// 列表的滚动，和选中的在第几行。
+    pub(super) fn recover_row(&self) -> (&UniformListScrollHandle, Option<usize>) {
+        let row = (self.recover.selected)
+            .and_then(|line| self.recover.lines.iter().position(|l| *l == line));
+        (&self.recover.scroll, row)
+    }
+
+    pub(super) fn recover_focus(&self) -> FocusHandle {
+        self.recover.focus.clone()
     }
 
     /// 在要找回的提交上新建分支：名字默认取原来的分支名或 `<分支>-before-reset` 这样的，
@@ -459,12 +487,8 @@ impl RepoView {
         });
     }
 
-    /// 「找回提交」列表上面那一行：看哪些、找零散的、搜索、收起详情。
-    pub(super) fn render_recover_bar(
-        &mut self,
-        stacked: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// 「找回提交」列表上面那一行：看哪些、找零散的、搜索。
+    pub(super) fn render_recover_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let look = Look::of(cx);
         let only_off = self.recover.only_off;
         let bare = f32::from(self.viewport.width) - self.sizes(cx).sidebar < 700.;
@@ -542,7 +566,6 @@ impl RepoView {
                     .min_w(px(110.))
                     .child(ui::search_field(&self.recover.search, cx)),
             )
-            .child(self.pane_toggle("recover-toggle-details", stacked, cx))
             .into_any_element()
     }
 
@@ -588,7 +611,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let now = chrono::Utc::now().timestamp();
-        let alone = self.history.list_alone();
+        let wide = shows_sha(self.history.list_width());
         let small = |width: f32| {
             div()
                 .w(px(width))
@@ -665,7 +688,7 @@ impl RepoView {
                         .text_color(look.muted)
                         .child(state)
                 }))
-                .when(alone, |row| {
+                .when(wide, |row| {
                     row.child(small(FROM_WIDTH).child(from)).child(
                         small(SHA_WIDTH)
                             .font_family(fr_ui::fonts::mono())

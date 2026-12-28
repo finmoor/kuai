@@ -323,7 +323,6 @@ impl RepoView {
             v_flex()
                 .size_full()
                 .px(px(22.))
-                .pt(px(16.))
                 .gap(px(10.))
                 .child(
                     v_flex()
