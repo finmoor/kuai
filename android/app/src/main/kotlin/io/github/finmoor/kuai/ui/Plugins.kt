@@ -465,12 +465,18 @@ internal fun PluginSettingsScreen(core: Core, host: String, name: String, ask: P
 /** 会话的「⋯」里：这一次运行各组由谁提供（同电脑版详情面板的「提供方」）；没有插件在做的不出。 */
 @Composable
 internal fun ProviderLines(core: Core, host: String, id: String) {
-    val p = kuai
     var rows by remember { mutableStateOf<List<SessionProvider>>(emptyList()) }
     LaunchedEffect(id) { rows = call { core.sessionProviders(host, id) }.getOrDefault(emptyList()) }
     if (rows.isEmpty()) return
     MenuSep()
     SectionLabel(stringResource(R.string.provider), first = true)
+    ProviderRows(rows)
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+internal fun ProviderRows(rows: List<SessionProvider>) {
+    val p = kuai
     rows.forEach { row ->
         Row(Modifier.fillMaxWidth().padding(horizontal = EDGE, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(row.group, color = p.fg, fontSize = 14.sp)
@@ -485,7 +491,6 @@ internal fun ProviderLines(core: Core, host: String, id: String) {
             )
         }
     }
-    Spacer(Modifier.height(8.dp))
 }
 
 /** 「复制到…」（同电脑版）：选其他主机。复制过去是未确认的，每台那一行给「前往启用」（`onEnable`）。 */

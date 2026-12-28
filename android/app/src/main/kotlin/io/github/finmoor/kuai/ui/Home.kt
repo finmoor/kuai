@@ -337,7 +337,23 @@ fun App(app: Kuai) {
             }
         }
     }
-    CompositionLocalProvider(LocalDesk provides desk) { Box(Modifier.fillMaxSize().background(kuai.bg)) {
+    val go = host?.let { at ->
+        Go(
+            session = {
+                openHost = at.id
+                openId = it
+            },
+            run = { task, run -> openRun(at.id, task, run) },
+            changes = { dir, name ->
+                changesHost = at.id
+                changesDir = dir
+                changesName = name
+                diffFile = null
+            },
+            host = { hostPage = at.id },
+        )
+    }
+    CompositionLocalProvider(LocalDesk provides desk, LocalGo provides go) { Box(Modifier.fillMaxSize().background(kuai.bg)) {
         val id = openId
         when {
             pairing && core != null -> PairScreen(app) { pairing = false }

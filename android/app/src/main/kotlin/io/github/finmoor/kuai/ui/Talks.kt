@@ -218,7 +218,7 @@ fun TalksScreen(host: HostView, book: TalkBook, onBack: () -> Unit, onOpen: (Fou
     }
 }
 
-private fun LazyListState.nearEnd(): Boolean {
+internal fun LazyListState.nearEnd(): Boolean {
     val info = layoutInfo
     val last = info.visibleItemsInfo.lastOrNull() ?: return false
     return last.index >= info.totalItemsCount - 3

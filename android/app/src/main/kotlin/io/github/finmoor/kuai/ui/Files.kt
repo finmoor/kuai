@@ -191,11 +191,14 @@ internal val LocalFileNav = staticCompositionLocalOf<FileNav?> { null }
 
 /** `place` 见 [FileNav]。 */
 @Composable
-internal fun rememberFileNav(core: Core, host: HostView, place: String): FileNav {
+internal fun rememberFileNav(core: Core, host: HostView, place: String): FileNav = rememberFileNav(core, host.id, host.name, place)
+
+@Composable
+internal fun rememberFileNav(core: Core, host: String, name: String, place: String): FileNav {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val desk = LocalDesk.current
-    val nav = remember(host.id, place) { FileNav(core, host.id, host.name, place, scope, context) }
+    val nav = remember(host, place) { FileNav(core, host, name, place, scope, context) }
     SideEffect { nav.desk = desk }
     return nav
 }

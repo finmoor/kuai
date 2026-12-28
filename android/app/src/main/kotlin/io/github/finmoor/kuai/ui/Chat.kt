@@ -91,6 +91,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -138,8 +139,6 @@ import io.github.finmoor.kuai.front.TodoMark
 import io.github.finmoor.kuai.front.Tool
 import java.text.DateFormat
 import java.util.Date
-import java.util.Locale
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -582,6 +581,8 @@ fun ChatBody(
     var swapping by remember(host, id) { mutableStateOf(false) }
     if (swapping) FullPage({ swapping = false }) { ProgramsScreen(core, host, point = info?.program) { swapping = false } }
 
+    // 打开着「恢复会话」：命令后面带的字
+    var resuming by remember(host, id) { mutableStateOf<String?>(null) }
     // 盖在终端画面上的：读到了才画
     val hidden = asleep && sub.isEmpty() && (rows.isEmpty() || phase is TermPhase.Lost)
     // 在此对话中搜索
@@ -600,6 +601,22 @@ fun ChatBody(
             ChatBody(core, host, id, tool, run, asleep, outside, sub = it.id, head = { TopBar(it.name, { watching = null }, sub = it.title.ifEmpty { null }) })
         }
         return
+    }
+    // 「恢复会话」、「详情」里点开的一页：同样整页换成它
+    resuming?.let { words ->
+        ResumeScreen(core, host, id, info?.program.orEmpty(), words, live) { resuming = null }
+        return
+    }
+    val details = LocalDetails.current?.takeIf { !still }
+    DisposableEffect(details, live) {
+        details?.ready = live
+        onDispose { details?.ready = false }
+    }
+    if (details != null) when (val page = details.page) {
+        DetailPage.Rules -> return RulesScreen(core, host, details.about?.rules.orEmpty(), live) { details.page = null }
+        DetailPage.Memories -> return MemoriesScreen(core, host, id, live) { details.page = null }
+        is DetailPage.Diff -> return DiffScreen(core, host, page.dir, page.file) { details.page = null }
+        null -> {}
     }
     val finds by feed.finds.collectAsState()
     val look = finds?.first?.takeIf { find?.open == true }
@@ -628,8 +645,18 @@ fun ChatBody(
     }
     // 光标在查找栏里、输入法弹着：输入框收起，留给对话
     val dock = !still && !(find?.typing == true && WindowInsets.isImeVisible)
+    // 恢复会话的命令（/resume）由 Kuai 接着，不发给程序；附着图的照常发
+    val takeResume = { text: String ->
+        val words = if (ask == null && images.isEmpty()) info?.let { core.resumeWords(host, it.program, text) } else null
+        if (words != null) {
+            resuming = words
+            draft = ""
+        }
+        words != null
+    }
     val send = { calm.take(send@{
         val said = draft.trim()
+        if (takeResume(said)) return@send
         // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
         val typed = if (ask == null && desk != null && said.startsWith("/")) {
             core.typedCommand(host, said, info?.commands.orEmpty())
@@ -706,6 +733,8 @@ fun ChatBody(
                 }
                 val now = info
                 if (live && ask == null && !WindowInsets.isImeVisible) now?.subs?.let { Subs(it) { one -> watching = Side(one.id, one.name, one.title) } }
+                // 横屏打字时只剩一条缝：横条先让开
+                if (live && ask == null && now != null && !headerHidden()) ModBand(now.band)
                 if (ask != null && now != null) {
                     // 换了一件：确认框、点开的都不留给它
                     key(ask.id) { AskDock(ask, live, draft, feed, handle, calm, onTerminal, Modifier.weight(1f, fill = false)) { draft = "" } }
@@ -714,7 +743,7 @@ fun ChatBody(
                 if (menu != null && live) {
                     BackHandler { typing.dismiss() }
                     TokenMenuView(menu, Modifier.weight(1f, fill = false).padding(bottom = 8.dp)) { item ->
-                        typing.take(menu, item, draft)?.let { draft = it }
+                        typing.take(menu, item, draft)?.let { if (!takeResume(it)) draft = it }
                     }
                 }
                 Composer(
@@ -800,10 +829,11 @@ fun ChatBody(
     when (sheet) {
         ChatSheet.MODEL -> ModelSettings(handle, info) { sheet = null }
         ChatSheet.MODE -> ModeSettings(handle, info) { sheet = null }
-        ChatSheet.CONTEXT -> ContextSheet(info, onCompact = { feed.send(handle, "/compact", emptyList()) }) { sheet = null }
+        ChatSheet.CONTEXT -> ContextSheet(core, host, id, info, onCompact = { feed.send(handle, "/compact", emptyList()) }) { sheet = null }
         null -> {}
     }
     said?.let { MessageSheet(core, host, session, it) { said = null } }
+    info?.let { if (details?.open == true) DetailsSheet(core, host, id, it, live, details) }
 }
 
 /** 看着的一个子会话。 */
@@ -914,10 +944,17 @@ private fun SetRow(info: ChatInfo, tool: Tool?, onOpen: (ChatSheet) -> Unit) {
                 info.mode?.let { mode -> SetChip(modeIcon(mode.id), mode.name, kuai.mute, Modifier.widthIn(max = wide * 0.45f)) { onOpen(ChatSheet.MODE) } }
             }
             contextUsed(info)?.let { used ->
-                Box(
-                    Modifier.tap(stringResource(R.string.context_used, used)) { onOpen(ChatSheet.CONTEXT) }.size(36.dp),
-                    contentAlignment = Alignment.Center,
-                ) { Ring(used, tool?.let { toolTint(it) } ?: kuai.mute) }
+                Row(
+                    Modifier.tap(stringResource(R.string.context_used, used)) { onOpen(ChatSheet.CONTEXT) }.heightIn(min = 36.dp).padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // 字放得很大时先让给模型的名字，圆环上看得出多少
+                    if (wide / LocalDensity.current.fontScale > 240.dp) {
+                        Text("$used%", color = kuai.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, modifier = Modifier.clearAndSetSemantics {})
+                    }
+                    Ring(used, tool?.let { toolTint(it) } ?: kuai.mute)
+                }
             }
         }
     }
@@ -934,49 +971,6 @@ private fun SetChip(@DrawableRes icon: Int?, text: String, tint: Color, modifier
         if (icon != null) Ico(icon, tint, size = 14.dp)
         Text(text, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
     }
-}
-
-/** 上下文用了百分之几；程序没报的是空的。 */
-private fun contextUsed(info: ChatInfo): Int? =
-    if (info.contextMax == 0uL) null else (info.contextUsed.toDouble() * 100 / info.contextMax.toDouble()).roundToInt().coerceIn(0, 100)
-
-/** 上下文用了多少，压缩对话（程序有这个命令时）。 */
-@Composable
-private fun ContextSheet(info: ChatInfo?, onCompact: () -> Unit, onDismiss: () -> Unit) {
-    val p = kuai
-    val used = info?.let(::contextUsed) ?: return
-    Sheet(onDismiss, stringResource(R.string.context)) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = EDGE, end = EDGE, top = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            UsedBar(used, usedMark(used, p.pri), Modifier.weight(1f))
-            Text("$used%", color = usedColor(used, p.fg), fontSize = 15.sp, lineHeight = 22.sp)
-        }
-        Text(
-            tokens(info.contextUsed) + " / " + tokens(info.contextMax),
-            color = p.mute,
-            fontSize = 14.5.sp,
-            lineHeight = 22.sp,
-            modifier = Modifier.padding(start = EDGE, end = EDGE, top = 6.dp, bottom = 4.dp),
-        )
-        if (info.commands.any { it.name == "compact" && !it.skill }) {
-            Btns {
-                Btn(stringResource(R.string.compact), Modifier.weight(1f), enabled = !info.busy) {
-                    onDismiss()
-                    onCompact()
-                }
-            }
-        }
-    }
-}
-
-/** 多少 token（同电脑版 `tokens_label`）。 */
-private fun tokens(n: ULong): String = when {
-    n < 1000uL -> n.toString()
-    n < 1_000_000uL -> "${(n + 500uL) / 1000uL}k"
-    else -> String.format(Locale.ROOT, "%.1fM", n.toDouble() / 1_000_000)
 }
 
 /** 正在干活时换：写明下一次请求起生效。 */
