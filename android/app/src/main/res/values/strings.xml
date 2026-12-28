@@ -135,6 +135,7 @@
     <string name="chat_hint_answer">Add a note or type an answer</string>
     <string name="chat_hint_steer">Message to join this turn</string>
     <string name="chat_hint_queue">Message to queue</string>
+    <string name="chat_hint_side">Message subtask · @ files</string>
     <string name="context">Context</string>
     <string name="context_used">%1$d%% used</string>
     <string name="compact">Compact conversation</string>

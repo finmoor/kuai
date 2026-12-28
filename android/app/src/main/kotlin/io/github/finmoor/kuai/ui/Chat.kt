@@ -65,7 +65,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -141,14 +143,17 @@ import kotlinx.coroutines.withContext
 /** 没做成的一句话；`swap`：换个提供方可能就行。不是 data class：同一句再来一次也要重新计时。 */
 private class Failure(val text: String, val swap: Boolean)
 
-/** 核心推来的行、状态、连接（在 Rust 的线程上写）。主机 [host] 上会话 [id] 的一页用一份。 */
-private class ChatFeed(private val app: Kuai, private val host: String, private val id: String) : ChatListener {
+/** 核心推来的行、状态、连接（在 Rust 的线程上写）。主机 [host] 上会话 [id]（[sub] 不空的是它的子任务）的一页用一份。 */
+private class ChatFeed(private val app: Kuai, private val host: String, private val id: String, private val sub: String) : ChatListener {
     val rows = MutableStateFlow<List<ChatRow>>(emptyList())
     val info = MutableStateFlow<ChatInfo?>(null)
     val phase = MutableStateFlow<TermPhase>(TermPhase.Connecting)
     val error = MutableStateFlow<Failure?>(null)
     /** 「在此对话中搜索」：查找栏上画的，有匹配的各条 */
     val finds = MutableStateFlow<Pair<FindLook, Set<String>>?>(null)
+
+    /** 没发出去的按它存 */
+    private val box = boxOf(host, id, sub)
 
     // 以下只在主线程上动
     private val main = Handler(Looper.getMainLooper())
@@ -173,7 +178,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
             return
         }
         val upload = Upload(turn, docs).also { this.upload = it }
-        uploads["$host/$id"] = upload
+        uploads[box] = upload
         opening = true
         CoroutineScope(Dispatchers.Main).launch {
             val (files, broken) = withContext(Dispatchers.IO) { upload.open(app) }
@@ -194,8 +199,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
 
     /** 第 [turn] 次交出去的不在传了。 */
     private fun uploaded(turn: UInt) {
-        val key = "$host/$id"
-        if (upload?.turn == turn && uploads[key] === upload) uploads.remove(key)
+        if (upload?.turn == turn && uploads[box] === upload) uploads.remove(box)
     }
 
     fun answer(handle: ChatHandle, ask: String, choice: String, text: String) = handle.answer(++turns, ask, choice, text)
@@ -230,8 +234,8 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
 
     override fun unsent(turn: UInt, text: String, message: String, swap: Boolean) {
         main.post {
-            if (text.isNotEmpty()) ChatDrafts.restore("$host/$id", text)
-            sending.remove(turn)?.let { pickedOf("$host/$id").addAll(0, it) }
+            if (text.isNotEmpty()) ChatDrafts.restore(box, text)
+            sending.remove(turn)?.let { pickedOf(box).addAll(0, it) }
             uploaded(turn)
             // 自己取消的没有原因
             if (message.isNotEmpty()) say(message, swap, text)
@@ -322,12 +326,15 @@ private class Calm {
     }
 }
 
-/** 各会话输入框旁没发出去的图片、文件（主机/会话 → 选的）。 */
+/** 主机 [host] 上会话 [id] 的输入框里没发出去的（字、图片、文件、正在传的）按哪个键存；[sub] 不空的是它的子任务的，各存各的。 */
+private fun boxOf(host: String, id: String, sub: String) = if (sub.isEmpty()) "$host/$id" else "$host/$id/$sub"
+
+/** 各会话输入框旁没发出去的图片、文件（[boxOf] → 选的）。 */
 private val pendingPicked = HashMap<String, SnapshotStateList<Picked>>()
 
 private fun pickedOf(key: String) = pendingPicked.getOrPut(key) { mutableStateListOf() }
 
-/** 各会话正在发的带文件的那一条（主机/会话 →）：离开这一页接着传，回来还看得到。只在主线程上动。 */
+/** 各会话正在发的带文件的那一条（[boxOf] →）：离开这一页接着传，回来还看得到。只在主线程上动。 */
 private val uploads = mutableStateMapOf<String, Upload>()
 
 /**
@@ -503,7 +510,7 @@ private enum class ChatSheet { MODEL, MODE, CONTEXT }
  * 那个 AI 程序存的对话，盖在终端存下的画面上（读到了才画，读不出就不画，底下的画面照旧）；`outside`：外部对话
  * （[io.github.finmoor.kuai.core.OutsideTalk.talk]），读不到的写原因。这三种只看，没有输入框。`onTerminal`：换成看终端（会话页里才有）。
  * `head`：这一页的顶栏，浮在对话上面；没给的是放在别的页里，顶栏归那一页。`foot`：只看的，底部浮着的按钮。`sub`：看的是它派出去的
- * 哪个子会话（只看，开着的会话的边做边更新），空着是它自己。 */
+ * 哪个子会话，空着是它自己；开着的会话的边做边更新，程序让的话能发话、能停（同电脑版 `side.rs`）。 */
 @Composable
 fun ChatBody(
     core: Core,
@@ -520,7 +527,7 @@ fun ChatBody(
 ) {
     val p = kuai
     val app = LocalContext.current.applicationContext as Kuai
-    val feed = remember(host, id, sub) { ChatFeed(app, host, id) }
+    val feed = remember(host, id, sub) { ChatFeed(app, host, id, sub) }
     val handle = remember(host, id, sub) {
         when {
             outside != null -> core.openOutsideChat(host, outside, sub, feed)
@@ -528,12 +535,15 @@ fun ChatBody(
             else -> core.openChat(host, id, sub, feed)
         }
     }
-    val still = run || asleep || outside != null || sub.isNotEmpty()
-    KeepAwake(!still)
+    val still = run || asleep || outside != null
+    val main = sub.isEmpty()
+    val box = boxOf(host, id, sub)
+    // 看着子任务时主对话还在下面，这两样归它
+    KeepAwake(!still && main)
     DisposableEffect(handle) {
         onDispose {
             feed.leave(handle)
-            if (!still) core.see(host, id)
+            if (!still && main) core.see(host, id)
         }
     }
     val rows by feed.rows.collectAsState()
@@ -546,18 +556,20 @@ fun ChatBody(
     LaunchedEffect(shots, phase is TermPhase.Live) { if (phase is TermPhase.Live) shots.turn++ }
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
     // 没发的图片、文件：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
-    val picked = remember(host, id) { pickedOf("$host/$id") }
-    val upload = uploads["$host/$id"]
+    val picked = remember(box) { pickedOf(box) }
+    val upload = uploads[box]
     val desk = LocalDesk.current
     // 插件的命令正在做：不再发
     var working by remember(host, id) { mutableStateOf(false) }
-    val typing = if (still) null else rememberTyping(core, host, id, draft, info?.commands.orEmpty(), asking = info?.asks?.isNotEmpty() == true)
+    // 子任务的对话里没有命令：都是对主对话的
+    val commands = if (main) info?.commands.orEmpty() else emptyList()
+    val typing = if (still) null else rememberTyping(core, host, id, draft, commands, asking = !main || info?.asks?.isNotEmpty() == true)
     // 别处往输入框里改的（插件接的字、没发成退回来的）
     if (!still) {
-        DisposableEffect(host, id) {
+        DisposableEffect(box) {
             val edit = { change: (String) -> String -> draft = change(draft) }
-            ChatDrafts.attach("$host/$id", edit)
-            onDispose { ChatDrafts.detach("$host/$id", edit) }
+            ChatDrafts.attach(box, edit)
+            onDispose { ChatDrafts.detach(box, edit) }
         }
     }
     val list = rememberLazyListState()
@@ -631,12 +643,26 @@ fun ChatBody(
         onDispose { find?.ready = false }
     }
     if (hidden) return
-    // 看着它派出去的子会话：整页换成它，返回以后这里照旧
-    var watching by remember(host, id) { mutableStateOf<Side?>(null) }
+    // 看着它派出去的子会话：整页换成它，返回以后这里照旧，那边没发的留着
+    var watching by rememberSaveable(host, id, stateSaver = SideSaver) { mutableStateOf<Side?>(null) }
+    val sides = rememberSaveableStateHolder()
     watching?.let {
         BackHandler { watching = null }
-        CompositionLocalProvider(LocalChatFind provides null) {
-            ChatBody(core, host, id, tool, run, asleep, outside, sub = it.id, head = { TopBar(it.name, { watching = null }, sub = it.title.ifEmpty { null }) })
+        sides.SaveableStateProvider(it.id) {
+            CompositionLocalProvider(LocalChatFind provides null) {
+                ChatBody(
+                    core,
+                    host,
+                    id,
+                    tool,
+                    run,
+                    asleep,
+                    outside,
+                    sub = it.id,
+                    onTerminal = onTerminal,
+                    head = { TopBar(it.name, { watching = null }, sub = it.title.ifEmpty { null }) },
+                )
+            }
         }
         return
     }
@@ -645,7 +671,7 @@ fun ChatBody(
         ResumeScreen(core, host, id, info?.program.orEmpty(), words, live) { resuming = null }
         return
     }
-    val details = LocalDetails.current?.takeIf { !still }
+    val details = LocalDetails.current?.takeIf { !still && main }
     DisposableEffect(details, live) {
         details?.ready = live
         onDispose { details?.ready = false }
@@ -681,11 +707,12 @@ fun ChatBody(
         }
         jump.ready = look.turn.toInt()
     }
-    // 光标在查找栏里、输入法弹着：输入框收起，留给对话
-    val dock = !still && !(find?.typing == true && WindowInsets.isImeVisible)
+    // 有输入框：能发话，或者有要回答的事。光标在查找栏里、输入法弹着时收起，留给对话
+    val writes = !still && (main || info?.say == true || ask != null)
+    val dock = writes && !(find?.typing == true && WindowInsets.isImeVisible)
     // 恢复会话的命令（/resume）由 Kuai 接着，不发给程序；附着图片、文件的照常发
     val takeResume = { text: String ->
-        val words = if (ask == null && picked.isEmpty()) info?.let { core.resumeWords(host, it.program, text) } else null
+        val words = if (main && ask == null && picked.isEmpty()) info?.let { core.resumeWords(host, it.program, text) } else null
         if (words != null) {
             resuming = words
             draft = ""
@@ -696,7 +723,7 @@ fun ChatBody(
         val said = draft.trim()
         if (takeResume(said)) return@send
         // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
-        val typed = if (ask == null && desk != null && said.startsWith("/")) {
+        val typed = if (main && ask == null && desk != null && said.startsWith("/")) {
             core.typedCommand(host, said, info?.commands.orEmpty())
         } else {
             null
@@ -715,7 +742,7 @@ fun ChatBody(
             feed.answer(handle, ask.id, deny.id, draft.trim())
         } else {
             // 上一条的文件还在传：传完再发，不抢到它前面
-            if (upload != null) return@send
+            if (upload != null || info?.say == false) return@send
             feed.send(handle, draft.trim(), picked.toList())
             picked.clear()
         }
@@ -760,17 +787,21 @@ fun ChatBody(
                 }
             }
         },
-        foot = if (!dock) foot.takeIf { still } else ({
+        foot = if (!dock) {
+            val why = info?.mute.orEmpty()
+            when {
+                still -> foot
+                writes || error == null && why.isEmpty() -> null
+                else -> ({
+                    Column(Modifier.fillMaxWidth()) {
+                        error?.let { FailureStrip(it) { swapping = true } }
+                        if (why.isNotEmpty()) MuteLine(why)
+                    }
+                })
+            }
+        } else ({
             Column(Modifier.fillMaxWidth().then(calm.watch)) {
-                error?.let {
-                    Strip(
-                        R.drawable.ic_triangle_alert,
-                        it.text,
-                        action = if (it.swap) stringResource(R.string.swap_provider) else null,
-                        side = 0.dp,
-                        onAction = { swapping = true },
-                    )
-                }
+                error?.let { FailureStrip(it) { swapping = true } }
                 upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val now = info
                 if (live && ask == null && !WindowInsets.isImeVisible) now?.subs?.let { Subs(it) { one -> watching = Side(one.id, one.name, one.title) } }
@@ -789,6 +820,7 @@ fun ChatBody(
                 }
                 Composer(
                     info = info,
+                    main = main,
                     ask = ask,
                     enabled = live,
                     field = typing?.value(draft) ?: TextFieldValue(draft),
@@ -807,10 +839,10 @@ fun ChatBody(
                     },
                     onNote = feed::note,
                     // 文件在传：没写下一句、程序在干活时那儿仍是停止
-                    busy = working || upload != null && !(now?.busy == true && draft.isBlank() && picked.isEmpty()),
-                    // 等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝：有候选的先让给候选
-                    set = if (live && ask == null && now != null && !(menu != null && headerHidden())) ({ SetRow(now, tool) { sheet = it } }) else null,
-                    context = if (live && ask == null) now?.let(::contextUsed) else null,
+                    busy = working || upload != null && !(now?.busy == true && now.stop && draft.isBlank() && picked.isEmpty()),
+                    // 模型、模式、上下文都是主对话的。等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝：有候选的先让给候选
+                    set = if (main && live && ask == null && now != null && !(menu != null && headerHidden())) ({ SetRow(now, tool) { sheet = it } }) else null,
+                    context = if (main && live && ask == null) now?.let(::contextUsed) else null,
                     tool = tool,
                     onContext = { sheet = ChatSheet.CONTEXT },
                     onSend = send,
@@ -890,8 +922,29 @@ fun ChatBody(
     info?.let { if (details?.open == true) DetailsSheet(core, host, id, it, live, details) }
 }
 
+/** 没做成的那一句，能换提供方的给「更换提供方」。 */
+@Composable
+private fun FailureStrip(failure: Failure, onSwap: () -> Unit) = Strip(
+    R.drawable.ic_triangle_alert,
+    failure.text,
+    action = if (failure.swap) stringResource(R.string.swap_provider) else null,
+    side = 0.dp,
+    onAction = onSwap,
+)
+
+/** 程序不让给这个子任务发话：输入框的地方写原因。 */
+@Composable
+private fun MuteLine(why: String) {
+    Text(why, color = kuai.mute, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+}
+
 /** 看着的一个子会话。 */
 private data class Side(val id: String, val name: String, val title: String)
+
+private val SideSaver = listSaver<Side?, String>(
+    save = { if (it == null) emptyList() else listOf(it.id, it.name, it.title) },
+    restore = { (id, name, title) -> Side(id, name, title) },
+)
 
 /** 打开一个子会话。 */
 private val LocalSide = compositionLocalOf<(Side) -> Unit> { {} }
@@ -1659,13 +1712,14 @@ private fun AskDock(
     val picks = remember(ask.id) { mutableStateMapOf<Int, List<String?>>() }
     val fileOpen = remember(ask.id) { mutableStateMapOf<String, Boolean>() }
     val answer = { choice: ChoiceView -> calm.take { feed.answer(handle, ask.id, choice.id, "") } }
+    // 人自己打开的面板：不是程序在等
+    val waits = (ask.kind as? AskViewKind.Approve)?.custom != true || !ask.own
     Column(
         modifier
             .padding(bottom = 10.dp)
             .fillMaxWidth()
             .heightIn(max = 460.dp)
-            // 人自己打开的面板：不是程序在等
-            .glass(RoundedCornerShape(30.dp), waits = !ask.own)
+            .glass(RoundedCornerShape(30.dp), waits = waits)
             .padding(top = 18.dp, bottom = 14.dp),
     ) {
         // 内容高了自己滚，按钮一直看得见
@@ -1679,7 +1733,7 @@ private fun AskDock(
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
                 body {
-                    AskHead(kind.title, waits = !ask.own)
+                    AskHead(kind.title, waits = waits)
                     if (kind.what.isNotEmpty()) if (kind.shell) Command(kind.what) else CodeBox(kind.what)
                     kind.files.forEachIndexed { index, file ->
                         FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
@@ -1905,6 +1959,8 @@ private fun OptionRow(label: String, detail: String, on: Boolean, multi: Boolean
 @Composable
 private fun Composer(
     info: ChatInfo?,
+    // 不是的话是给子任务的
+    main: Boolean,
     ask: AskView?,
     enabled: Boolean,
     field: TextFieldValue,
@@ -1933,11 +1989,14 @@ private fun Composer(
         when {
             approve?.deny != null -> R.string.chat_hint_deny
             ask?.kind is AskViewKind.Question -> R.string.chat_hint_answer
+            !main -> R.string.chat_hint_side
             running -> if (info.steer) R.string.chat_hint_steer else R.string.chat_hint_queue
             else -> R.string.chat_hint
         },
     )
     val empty = draft.isBlank() && picked.isEmpty()
+    // 子任务的：程序不让发话的、等着回答时，只用来回答
+    val say = info?.say != false && (main || ask == null)
     val touch = remember { MutableInteractionSource() }
     val focused by touch.collectIsFocusedAsState()
     WriteBox(
@@ -1952,14 +2011,14 @@ private fun Composer(
             if (focused || !empty) set?.invoke()
         },
         lead = {
-            PlusButton(stringResource(R.string.attach_any), enabled && approve == null, onClick = choose)
+            PlusButton(stringResource(R.string.attach_any), enabled && say && approve == null, onClick = choose)
         },
     ) {
         if (context != null) ContextChip(context, tool, brief = running || !empty, onOpen = onContext)
         when {
             approve?.deny != null && draft.isNotBlank() -> Btn(stringResource(R.string.deny_and_send), kind = Kind.MAIN, enabled = enabled, onClick = onSend)
-            running && empty && approve == null && !busy -> SendButton(stringResource(R.string.stop), enabled, stop = true, onClick = onStop)
-            else -> SendButton(stringResource(R.string.send), enabled && !empty && approve == null, busy, onClick = onSend)
+            running && info.stop && empty && approve == null && !busy -> SendButton(stringResource(R.string.stop), enabled, stop = true, onClick = onStop)
+            else -> SendButton(stringResource(R.string.send), enabled && say && !empty && approve == null, busy, onClick = onSend)
         }
     }
 }
