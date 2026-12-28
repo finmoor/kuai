@@ -569,14 +569,12 @@ fn run_helper(host: &str, to_host: &str, to_port: &str) -> Result<i32> {
 /// 直连上了：ssh 和这条 TCP 连接之间搬字节，到连接结束。
 fn splice(stream: TcpStream) -> i32 {
     let _ = stream.set_nodelay(true);
-    let Ok(mut writer) = fr_core::socket::twin(&stream) else {
-        return 255;
-    };
+    let mut reader = fr_core::socket::Socket::from(stream);
+    let mut writer = reader.clone();
     std::thread::spawn(move || {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut writer);
         let _ = writer.shutdown(std::net::Shutdown::Write);
     });
-    let mut reader = stream;
     let mut out = std::io::stdout().lock();
     let mut buf = vec![0u8; 64 << 10];
     loop {

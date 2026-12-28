@@ -21,6 +21,7 @@ use anyhow::{Result, bail};
 use fr_core::i18n::tr;
 use fr_core::plugins::{Ticket, TicketAsk, VIEW_PATH, WebPage, method};
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::socket::Socket;
 use serde_json::json;
 
 use super::http::{Request, Response, unescape};
@@ -249,15 +250,10 @@ fn follow(shared: &Arc<Shared>, id: &str, source: &Source) {
 }
 
 /// 一个 `/plugin-view/…` 的请求，从头转到尾。
-pub fn serve(
-    shared: &Arc<Shared>,
-    request: &Request,
-    input: BufReader<TcpStream>,
-    mut out: TcpStream,
-) {
+pub fn serve(shared: &Arc<Shared>, request: &Request, input: BufReader<Socket>, mut out: Socket) {
     let head_only = request.method == "HEAD";
     let framed = request.header("sec-fetch-dest") == Some("iframe");
-    let refuse = |out: &mut TcpStream, status: u16, said: &str| {
+    let refuse = |out: &mut Socket, status: u16, said: &str| {
         let answer = match framed {
             true => tell(status, said),
             false => open(text(status, said)),
@@ -298,9 +294,7 @@ pub fn serve(
         Err(err) => return refuse(&mut out, 502, &format!("{err:#}")),
     };
     let ctl = pipes.ctl.clone();
-    let Ok(closer) = fr_core::socket::twin(&out) else {
-        return ctl.kill();
-    };
+    let closer = out.clone();
     let hangup: Hangup = {
         let ctl = ctl.clone();
         Arc::new(move || {
@@ -313,7 +307,6 @@ pub fn serve(
         return;
     };
     // 不限时：等插件推消息的请求（SSE）、暂停着的下载、没人说话的 WebSocket 都可以一直开着
-    unlimited(input.get_ref());
     unlimited(&out);
     let head = request_head(request, &entry.page, tail, socket);
     let length = request.length;
@@ -422,7 +415,7 @@ fn token(name: &str) -> bool {
 
 /// 浏览器 → 插件。发完以后接着读：浏览器断开时插件那头跟着断。
 fn send(
-    mut input: BufReader<TcpStream>,
+    mut input: BufReader<Socket>,
     mut to: Box<dyn Write + Send>,
     head: &str,
     length: u64,
@@ -501,7 +494,7 @@ impl Answer {
 /// 插件 → 浏览器。false：没读到一份像样的回答，还什么都没发给浏览器。
 fn receive(
     from: &mut impl BufRead,
-    out: &mut TcpStream,
+    out: &mut Socket,
     prefix: &str,
     page: &WebPage,
     head_only: bool,

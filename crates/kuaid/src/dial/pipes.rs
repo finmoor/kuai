@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result, anyhow};
 use fr_core::exec::{Killer, Tree};
 use fr_core::i18n::tr;
+use fr_core::socket::Socket;
 use fr_core::ssh;
 use fr_core::tf;
 
@@ -88,14 +89,14 @@ pub fn spawn(mut cmd: Command) -> Result<Pipes> {
 /// 一条 TCP 连接当作管子（`net.open`）：标准输入写过去，丢掉时只关写的那一半；标准输出是收到的；
 /// 没有标准错误。
 ///
-/// 几处共用一个套接字，不 `try_clone`：Windows 上刚连上就克隆的那份有时还记着「没连上」，以后关写的
+/// 几处共用一个套接字（[`Socket`]），不 `try_clone`：除了子进程会带走，Windows 上刚连上就克隆的那份有时还记着「没连上」，以后关写的
 /// 那一半总是失败，那头等不到头。
 pub fn tcp(stream: std::net::TcpStream) -> Pipes {
     let _ = stream.set_nodelay(true);
-    let stream = Arc::new(stream);
+    let stream = Socket::from(stream);
     Pipes {
         stdin: Box::new(TcpIn(stream.clone())),
-        stdout: Box::new(TcpOut(stream.clone())),
+        stdout: Box::new(stream.clone()),
         stderr: Box::new(std::io::empty()),
         ctl: Arc::new(TcpCtl {
             stream,
@@ -104,23 +105,15 @@ pub fn tcp(stream: std::net::TcpStream) -> Pipes {
     }
 }
 
-struct TcpIn(Arc<std::net::TcpStream>);
+struct TcpIn(Socket);
 
 impl Write for TcpIn {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        (&*self.0).write(buf)
+        self.0.write(buf)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        (&*self.0).flush()
-    }
-}
-
-struct TcpOut(Arc<std::net::TcpStream>);
-
-impl Read for TcpOut {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        (&*self.0).read(buf)
+        self.0.flush()
     }
 }
 
@@ -131,7 +124,7 @@ impl Drop for TcpIn {
 }
 
 struct TcpCtl {
-    stream: Arc<std::net::TcpStream>,
+    stream: Socket,
     killed: AtomicBool,
 }
 
