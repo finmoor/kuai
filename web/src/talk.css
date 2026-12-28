@@ -1,5 +1,5 @@
 /* 对话（同电脑版 fr-chat）：一栏居中、最宽 736。对话页、输入框照「对话视图」的字号、字体 */
-.chat, .cdock, .unseen { --k: var(--ck); --t: calc(13.5px * var(--k)); --s: calc(12px * var(--k)); --ui: var(--chat-ui); font-family: var(--ui); }
+.chat, .cdock, .unseen, .cmute { --k: var(--ck); --t: calc(13.5px * var(--k)); --s: calc(12px * var(--k)); --ui: var(--chat-ui); font-family: var(--ui); }
 .chat { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
 .cw { width: 100%; max-width: 784px; margin: 0 auto; padding: 12px 24px 8px; font-size: calc(13px * var(--k)); }
 .older { display: flex; margin: 14px auto 0; }
@@ -222,6 +222,8 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .csub { position: absolute; inset: 0; z-index: 7; display: flex; flex-direction: column; background: var(--bg); outline: none; }
 .csubh { flex: none; display: flex; align-items: center; gap: 8px; width: 100%; max-width: 784px; height: 40px; margin: 0 auto; padding: 0 24px 0 16px; font-size: calc(13.5px * var(--ck)); }
 .csubh .btn { flex: none; }
+/* 程序不让给这个子任务发话：输入框的地方写原因 */
+.cmute { flex: none; padding: 4px 24px 16px; font-size: calc(12.5px * var(--k)); text-align: center; color: var(--mute); }
 .ubn { display: flex; align-items: center; gap: 10px; padding: 0 14px 8px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .ubn .ubt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ubn .ctlb { margin: -4px 0; color: var(--fg); }
@@ -368,6 +370,7 @@ button.cxr:hover { background: var(--hov); }
   .cw { padding: 4px 16px 12px; }
   .u { max-width: 88%; }
   .cdock { padding: 4px 10px max(10px, env(safe-area-inset-bottom)); }
+  .cmute { padding: 4px 16px max(16px, env(safe-area-inset-bottom)); }
   .cbody textarea { font-size: calc(16px * var(--k)); }
   .unseen { padding: 8px 12px 0; }
   .ln, .chf, .fold { min-height: 34px; }
