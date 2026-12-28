@@ -218,8 +218,8 @@ fn shape(glyph: char) -> bool {
 fn look(span: &ModSpan, cx: &App) -> HighlightStyle {
     let tones = ui::tones(cx);
     let own = match span.color.as_str() {
-        "border" => Some(tones.dim),
-        "panel" => Some(tones.send),
+        // 当字色的是没用到的格子：和网页的 `--f2` 一样
+        "border" | "panel" => Some(tones.send),
         name => paint(name, cx),
     };
     // 半透明的字色会叠在正文色上：先叠到底色上

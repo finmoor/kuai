@@ -164,8 +164,8 @@ function ContextDetail(props: { session: string; used: number; plain: ComponentC
     };
   }, [props.session, props.used]);
   if (!view) return <>{props.plain}</>;
-  // 预留的、空着的比底色深不了多少，另挑两档
-  const paint = (color: string) => (color === "border" ? "var(--dim)" : modTone(color));
+  // 预留的、空着的只比底色深一点
+  const paint = (color: string) => (color === "border" ? "var(--cur)" : color === "panel" ? "var(--hov)" : modTone(color));
   const row = (one: ContextRow) => {
     const more = one.more.length > 0;
     const on = open.includes(one.id);

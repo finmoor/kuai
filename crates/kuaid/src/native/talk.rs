@@ -1192,7 +1192,7 @@ impl Talk {
 
     /// `chat.pane`：一个面板现在的画面。
     pub fn pane(&self, key: &str) -> anyhow::Result<fr_core::mods::PaneView> {
-        (self.drawn.locked().pane(key)).ok_or_else(|| ApiError::not_found(tr("面板已关闭")).into())
+        (self.drawn.locked().pane(key)).ok_or_else(|| ApiError::not_found(tr("面板已关闭")))
     }
 
     /// 这一组换了一家做（改了选择、原来那家停用了），或那一家的进程换了一个：照插件没了那样换一次
