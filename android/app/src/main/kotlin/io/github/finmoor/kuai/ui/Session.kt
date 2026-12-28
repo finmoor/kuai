@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -104,6 +105,8 @@ fun SessionScreen(
     val desk = LocalDesk.current
     val find = remember(host.id, id, found) { ChatFind(found) }
     val details = remember(host.id, id) { Details { panel = it } }
+    // 对话和终端换着看（刚重新连上时会自己换一下），两边输入框里没发的字都留着
+    val kept = rememberSaveableStateHolder()
     val nav = rememberFileNav(core, host, id)
     // 主机的 kuaid 列得出会话中的文件时「⋯」里才有「文件和网址」；列表刷新时再看一次（连上以后）
     val canFiles = remember(groups) { core.canViewFiles(host.id) }
@@ -136,7 +139,9 @@ fun SessionScreen(
             CompositionLocalProvider(LocalChatFind provides find, LocalDetails provides details) {
                 // 对话从顶栏下面滚过去；终端一行都不能盖住，排在顶栏下面
                 if (at != null && talk && wants) {
-                    ChatBody(core, host.id, id, row?.tool, onTerminal = { show.pick(false) }, head = bar)
+                    kept.SaveableStateProvider("talk") {
+                        ChatBody(core, host.id, id, row?.tool, onTerminal = { show.pick(false) }, head = bar)
+                    }
                 } else {
                     Column(Modifier.fillMaxSize().statusBarsPadding()) {
                         bar()
@@ -144,7 +149,7 @@ fun SessionScreen(
                         if (at == null && !host.listed) {
                             Strip(null, stringResource(R.string.term_connecting), spin = true)
                         } else {
-                            TerminalBody(core, host.id, id, chat = wants)
+                            kept.SaveableStateProvider("term") { TerminalBody(core, host.id, id, chat = wants) }
                         }
                     }
                 }

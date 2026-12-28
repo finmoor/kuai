@@ -390,7 +390,8 @@ class Notifier(private val app: Kuai) {
         fun openIntent(context: Context, host: String?, session: String?, task: String = "", run: String = ""): PendingIntent {
             val intent = Intent(context, MainActivity::class.java)
                 .setAction(ACTION_OPEN)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                // 上面还压着系统的对话框、相册、相机时收掉它们，回到原来的窗口；不然会另开一个
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             if (host != null && session != null) intent.putExtra(EXTRA_HOST, host).putExtra(EXTRA_SESSION, session)
             if (run.isNotEmpty()) intent.putExtra(EXTRA_TASK, task).putExtra(EXTRA_RUN, run)
             return PendingIntent.getActivity(
