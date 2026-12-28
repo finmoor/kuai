@@ -48,7 +48,7 @@ let scrolled = 0;
 
 const groupKey = (group: Pick<ArchiveGroup, "kind" | "key">) => `${group.kind}:${group.key}`;
 
-const pad = (n: number) => String(n).padStart(2, "0");
+export const pad = (n: number) => String(n).padStart(2, "0");
 
 /** 哪一天：不是今年的带上年。 */
 function dayOf(at: Date): string {

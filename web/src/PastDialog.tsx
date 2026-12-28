@@ -2,7 +2,7 @@
 //（fr_front::past），这里管问主机、键盘和滚动。右边是选着的那个的末尾；手机上点一下进去看。
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
+import { fullWhen, pad, resumeBy, resuming, shortWhen } from "./Archive";
 import { ChatPane } from "./Chat";
 import type { Stream } from "./conn";
 import { PastSearch } from "./core/fr_web";
@@ -51,6 +51,15 @@ const NONE: Page = { scopes: [], rows: [], failed: "", end: "", busy: true, more
 const PAGE = 60;
 /** 停在一个上面这么久才读它的对话（毫秒） */
 const PEEK = 140;
+
+/** 一行右边的时间：上面写着日子，昨天的也只写时分（同电脑版 past.rs 的 `when`）。 */
+function when(secs: number): string {
+  const at = new Date(secs * 1000);
+  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
+  if (days <= 1) return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  const day = `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  return days <= 300 ? day : `${at.getFullYear()}-${day}`;
+}
 
 /** 在会话 `session` 里打的，`program` 是它的程序；`query`：命令后面带的字。 */
 export function PastDialog(props: { session: string; program: string; cwd: string; query: string; onClose: () => void }) {
@@ -279,24 +288,7 @@ export function PastDialog(props: { session: string; program: string; cwd: strin
               }}
               onDblClick={() => !small && void restore()}
             >
-              <span>
-                <b title={one.title}>{one.title}</b>
-                <small>
-                  {one.branch && (
-                    <span class="br" title={one.branch}>
-                      <Icon name="branch" />
-                      <span>{one.branch}</span>
-                    </span>
-                  )}
-                  {one.away && (
-                    <span class="dr" title={one.dir}>
-                      {one.dir}
-                    </span>
-                  )}
-                  <span title={fullWhen(one.updated)}>{shortWhen(one.updated)}</span>
-                </small>
-              </span>
-              {one.tag && <i>{one.tag}</i>}
+              {small ? <TwoLines row={one} /> : <OneLine row={one} />}
             </button>
           </Fragment>
         ))}
@@ -333,6 +325,52 @@ export function PastDialog(props: { session: string; program: string; cwd: strin
         </div>
       )}
     </Dialog>
+  );
+}
+
+const Branch = (props: { name: string }) =>
+  props.name ? (
+    <span class="br" title={props.name}>
+      <Icon name="branch" />
+      <span>{props.name}</span>
+    </span>
+  ) : null;
+
+/** 一行一条：标题、分支，右边是目录、状态的小标签和时间。 */
+function OneLine(props: { row: Row }) {
+  const { row } = props;
+  return (
+    <>
+      <span class="ti">
+        <b title={row.title}>{row.title}</b>
+        <Branch name={row.branch} />
+      </span>
+      {row.away && <i title={row.dir}>{row.dir.split(/[\\/]/).pop()}</i>}
+      {row.tag && <i>{row.tag}</i>}
+      <time title={fullWhen(row.updated)}>{when(row.updated)}</time>
+    </>
+  );
+}
+
+/** 手机上：标题一行，分支、目录、时间写在下面。 */
+function TwoLines(props: { row: Row }) {
+  const { row } = props;
+  return (
+    <>
+      <span>
+        <b title={row.title}>{row.title}</b>
+        <small>
+          <Branch name={row.branch} />
+          {row.away && (
+            <span class="dr" title={row.dir}>
+              {row.dir}
+            </span>
+          )}
+          <span title={fullWhen(row.updated)}>{shortWhen(row.updated)}</span>
+        </small>
+      </span>
+      {row.tag && <i>{row.tag}</i>}
+    </>
   );
 }
 

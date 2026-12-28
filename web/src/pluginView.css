@@ -141,10 +141,10 @@ button.pv-li:hover, a.pv-li:hover { background: var(--hov); }
 .pv-ended { position: absolute; right: 12px; bottom: 10px; z-index: 7; padding: 4px 10px; border-radius: 7px; background: var(--hov); font-size: calc(12.5px * var(--k)); color: var(--mute); }
 
 /* ---------- 会话详情里的面板：280 宽 ---------- */
-.pv-panel .ph { display: flex; align-items: center; gap: 8px; width: calc(100% + 16px); height: 24px; margin: 0 -8px; padding: 0 8px; border-radius: 7px; font-size: var(--s); text-align: left; color: var(--mute); }
+.pv-panel .ph { display: flex; align-items: center; gap: 5px; width: calc(100% + 16px); height: 28px; margin: 0 -8px; padding: 0 8px; border-radius: 8px; font-size: calc(13px * var(--k)); font-weight: 600; text-align: left; }
 .pv-panel .ph:hover { background: var(--hov); }
-.pv-panel .ph span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pv-panel .ph .cv { flex: none; width: 12px; height: 12px; }
+.pv-panel .ph span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-panel .ph .cv { flex: none; width: 12px; height: 12px; color: var(--mute); }
 .pv-msg { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: calc(13px * var(--k)); color: var(--mute); }
 .pv-msg > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pv-msg .ib { width: 26px; height: 26px; }

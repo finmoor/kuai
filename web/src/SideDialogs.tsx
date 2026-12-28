@@ -246,7 +246,7 @@ function MemoryDialog(props: { id: string; onClose: () => void }) {
               {t("编辑")}
             </button>
             {!row.index && (
-              <button class="btn dg" onClick={() => void remove(row)}>
+              <button class="btn" onClick={() => void remove(row)}>
                 {t("删除")}
               </button>
             )}

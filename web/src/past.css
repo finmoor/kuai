@@ -9,18 +9,23 @@
 .pst-bad > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pst-ls { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -6px; }
 .pst-d { padding: 10px 10px 4px; font-size: var(--s); color: var(--mute); }
-.pst-r { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px; padding: 5px 10px; border-radius: 8px; scroll-margin: 28px 0 8px; }
+.pst-r { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0 10px; border-radius: 8px; font-size: calc(13px * var(--k)); scroll-margin: 32px 0 8px; }
 .pst-r:hover { background: var(--hov); }
 .pst-r.on { background: var(--sel); }
-.pst-r > span { flex: 1; min-width: 0; display: block; }
-.pst-r b { display: block; font-weight: 400; font-size: calc(13.5px * var(--k)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pst-r > span { flex: 1; min-width: 0; }
+/* 放不下时先截分支 */
+.pst-r > .ti { display: flex; align-items: center; gap: 8px; }
+.pst-r b { display: block; min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pst-r .br { display: flex; align-items: center; gap: 3px; font-size: var(--s); color: var(--mute); white-space: nowrap; }
+.pst-r .br > svg { flex: none; width: 12px; height: 12px; }
+.pst-r .br > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pst-r > .ti > .br { flex: 0 9 auto; min-width: 40px; }
+.pst-r > time { flex: none; min-width: 40px; text-align: right; font-size: var(--s); color: var(--mute); }
 .pst-r small { display: flex; align-items: center; gap: 10px; font-size: var(--s); line-height: 18px; color: var(--mute); white-space: nowrap; }
 .pst-r small > span { flex: none; }
-.pst-r small > .br { flex: none; max-width: 45%; display: flex; align-items: center; gap: 4px; }
-.pst-r small > .br > span, .pst-r small > .dr { overflow: hidden; text-overflow: ellipsis; }
-.pst-r small > .dr { flex: 0 1 auto; min-width: 40px; }
-.pst-r small svg { width: 12px; height: 12px; }
-.pst-r > i { flex: none; padding: 1px 7px; border-radius: 6px; background: var(--hov); font-style: normal; font-size: var(--s); color: var(--mute); }
+.pst-r small > .br { max-width: 45%; }
+.pst-r small > .dr { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+.pst-r > i { flex: none; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 7px; border-radius: 6px; background: var(--hov); font-style: normal; font-size: var(--s); color: var(--mute); }
 .pst-e { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px 0; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pst-v { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pst-v h4 { flex: none; display: flex; align-items: center; gap: 4px; margin: 0 0 6px; font-size: calc(15px * var(--k)); font-weight: 600; }
@@ -37,5 +42,5 @@
   .dlg.sdd.pst { height: calc(100dvh - 20px); }
   .pst-l { flex: 1; padding: 0; border: 0; }
   .pst-l .gfilter input { font-size: calc(16px * var(--k)); }
-  .pst-r { min-height: 52px; }
+  .pst-r { height: auto; min-height: 52px; padding: 5px 10px; font-size: calc(13.5px * var(--k)); }
 }
