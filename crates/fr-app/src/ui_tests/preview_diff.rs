@@ -395,6 +395,11 @@ async fn 提交详情里单看一个文件_文件头上有预览_返回全部改
     .await;
     in_window(cx, handle, |window, cx| click_label(window, "所有提交", cx));
     let csv_open = ElementId::Name("commit-preview:days.csv".into());
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "details-files-changed")
+    })
+    .await;
+    click(cx, handle, "details-files-changed");
 
     // 全部改动里，能预览的文件头上有「表格」：点了单看它
     let head = csv_open.clone();
@@ -418,7 +423,6 @@ async fn 提交详情里单看一个文件_文件头上有预览_返回全部改
         window,
         "commit-file-title"
     )));
-    click(cx, handle, "details-files-list");
     click(cx, handle, "history-whole-file");
     cx.wait_for(handle, WAIT, |window, _| {
         shown(window, "commit-file-title") && shown(window, ("changed-file", 0usize))

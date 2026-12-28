@@ -1,9 +1,11 @@
-//! 提交详情里看那个提交时的全部文件：「改动｜全部文件」切换，全部文件按目录排、目录先收着；点一个
-//! 文件换成它那时的内容（只读），可以另存到本机。
+//! 提交详情里看那个提交时的全部文件：左边按目录排、目录先收着，点一个文件右边是它那时的内容（只读），
+//! 可以另存到本机。
 //!
 //! 文件清单是 `git ls-tree -r`，内容是 `git show 提交:路径`，本机和服务器上的仓库一样。
 
 use std::collections::HashSet;
+use std::ops::Range;
+use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::repo::{BlobAsk, TreeAsk};
@@ -22,8 +24,6 @@ use super::diff_tools::tool;
 use super::file_tree::{self, Row as ListRow};
 use super::history::{Look, note, small_row};
 
-/// 全部文件最多列这么多行（目录展开得太多时）：再多一下子画不过来，用过滤框找
-const MAX_ROWS: usize = 1500;
 /// 预览最多读这么大
 const MAX_PREVIEW: usize = 4 * 1024 * 1024;
 /// 另存时最多取这么大
@@ -37,7 +37,29 @@ pub(super) struct CommitTree {
     error: Option<SharedString>,
     /// 展开了的目录
     open: HashSet<String>,
+    /// 照过滤框里的字排好的行；清单、展开的变了清掉重排
+    rows: Option<(String, Rc<Vec<ListRow>>)>,
     _task: Option<Task<()>>,
+}
+
+impl CommitTree {
+    /// 照过滤框里的字排的行：没变就用排好的。
+    fn shown_rows(&mut self, needle: &str) -> Rc<Vec<ListRow>> {
+        if let Some((by, rows)) = &self.rows
+            && by == needle
+        {
+            return rows.clone();
+        }
+        let files: Vec<(&str, usize)> = (self.paths.iter().enumerate())
+            .filter(|(_, path)| file_tree::matches(path, needle))
+            .map(|(ix, path)| (path.as_str(), ix))
+            .collect();
+        let open = &self.open;
+        let folded = |path: &str| needle.is_empty() && !open.contains(path);
+        let rows = Rc::new(file_tree::rows(&files, true, &folded));
+        self.rows = Some((needle.to_string(), rows.clone()));
+        rows
+    }
 }
 
 /// 点开看的一个文件。
@@ -51,27 +73,16 @@ pub(super) struct Preview {
 }
 
 impl RepoView {
-    /// 「改动的文件｜全部文件」切换。
-    pub(super) fn set_all_files(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.history.all_files = on;
-        if !on {
-            self.history.preview = None;
-        } else {
-            self.ensure_commit_tree(cx);
-        }
-        cx.notify();
-    }
-
     /// 看着的提交换了：全部文件开着的话重读清单，预览收起。
     pub(super) fn commit_tree_follow(&mut self, cx: &mut Context<Self>) {
         self.history.preview = None;
-        if self.history.all_files {
+        if self.history.on_all_files() {
             self.ensure_commit_tree(cx);
         }
     }
 
     /// 读看着的那个提交的全部文件（读过的不再读）。
-    fn ensure_commit_tree(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn ensure_commit_tree(&mut self, cx: &mut Context<Self>) {
         let Some(commit) = self.history.details_id() else {
             return;
         };
@@ -97,6 +108,7 @@ impl RepoView {
                     return;
                 };
                 tree.loading = false;
+                tree.rows = None;
                 match result {
                     Ok(paths) => tree.paths = paths,
                     Err(err) => tree.error = Some(format!("{err:#}").into()),
@@ -111,20 +123,21 @@ impl RepoView {
             loading: true,
             error: None,
             open: HashSet::new(),
+            rows: None,
             _task: Some(task),
         });
     }
 
-    /// 全部文件的行（目录先收着；过滤时全展开）。
-    pub(super) fn render_commit_tree_rows(
+    /// 全部文件的清单（目录先收着；过滤时全展开）。
+    pub(super) fn render_commit_tree(
         &mut self,
         needle: &str,
         look: Look,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> AnyElement {
         let said = |text: SharedString, color: Hsla| {
             div()
-                .px(px(14.))
+                .px(px(20.))
                 .py(px(4.))
                 .text_size(ui::text_px(12.5))
                 .text_color(color)
@@ -132,91 +145,96 @@ impl RepoView {
                 .child(text)
                 .into_any_element()
         };
-        let Some(tree) = &self.history.tree else {
-            return Vec::new();
+        let Some(tree) = &mut self.history.tree else {
+            return div().into_any_element();
         };
         if tree.loading {
-            return vec![said(tr("正在读取文件清单…").into(), look.muted)];
+            return said(tr("正在读取文件清单…").into(), look.muted);
         }
         if let Some(error) = &tree.error {
             let text = tf!("读取文件清单失败：{err}", err = error.to_string());
-            return vec![said(text.into(), look.danger)];
+            return said(text.into(), look.danger);
         }
-        let files: Vec<(&str, usize)> = tree
-            .paths
-            .iter()
-            .enumerate()
-            .filter(|(_, path)| file_tree::matches(path, needle))
-            .map(|(ix, path)| (path.as_str(), ix))
-            .collect();
-        let filtering = !needle.is_empty();
-        let open = &tree.open;
-        let rows = file_tree::rows(&files, true, &|path| !filtering && !open.contains(path));
-        let total = rows.len();
-        let commit = tree.commit.clone();
-        let mut out: Vec<AnyElement> = rows
-            .iter()
-            .take(MAX_ROWS)
-            .enumerate()
-            .filter_map(|(row_ix, row)| match row {
-                ListRow::Dir {
-                    path,
-                    label,
-                    depth,
-                    files,
-                    open,
-                } => {
-                    let key = path.clone();
-                    let cells = file_tree::dir_cells(
+        let rows = tree.shown_rows(needle);
+        if rows.is_empty() {
+            return said(tr("没有匹配的文件").into(), look.muted);
+        }
+        uniform_list(
+            "details-tree",
+            rows.len(),
+            cx.processor(move |this, range: Range<usize>, _window, cx| {
+                range
+                    .filter_map(|ix| {
+                        let row = this.render_tree_row(ix, rows.get(ix)?, look, cx)?;
+                        Some(div().w_full().h(px(28.)).px(px(6.)).child(row))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .size_full()
+        .pb(px(8.))
+        .into_any_element()
+    }
+
+    fn render_tree_row(
+        &self,
+        row_ix: usize,
+        row: &ListRow,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let tree = self.history.tree.as_ref()?;
+        Some(match row {
+            ListRow::Dir {
+                path,
+                label,
+                depth,
+                files,
+                open,
+            } => {
+                let key = path.clone();
+                small_row(("tree-dir", row_ix), *depth, false, look)
+                    .w_full()
+                    .children(file_tree::dir_cells(
                         ("tree-dir-name", row_ix),
                         label,
                         path,
                         *files,
                         *open,
                         cx,
-                    );
-                    Some(
-                        small_row(("tree-dir", row_ix), *depth, false, look)
-                            .children(cells)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(tree) = &mut this.history.tree
-                                    && !tree.open.remove(&key)
-                                {
-                                    tree.open.insert(key.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element(),
-                    )
-                }
-                ListRow::File { index, depth } => {
-                    let path = tree.paths.get(*index)?.clone();
-                    let name = file_tree::split_name(&path).1.to_string();
-                    let at = Some((commit.clone(), false));
-                    let menu = self.tree_file_menu(path.clone(), at, cx);
-                    let open_path = path.clone();
-                    Some(
-                        small_row(("tree-file", row_ix), *depth, false, look)
-                            .child(div().flex_none().w(px(file_tree::FILE_LEAD)))
-                            .child(ui::icon(IconName::File).flex_none().text_color(look.muted))
-                            .child(ui::clipped(("tree-file-name", row_ix), name).flex_1())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_tree_file(open_path.clone(), window, cx)
-                            }))
-                            .context_menu(menu)
-                            .into_any_element(),
-                    )
-                }
-            })
-            .collect();
-        if total > MAX_ROWS {
-            let more = tf!("另有 {n} 项未显示", n = total - MAX_ROWS);
-            out.push(said(more.into(), look.muted));
-        }
-        if out.is_empty() {
-            out.push(said(tr("没有匹配的文件").into(), look.muted));
-        }
-        out
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(tree) = &mut this.history.tree {
+                            if !tree.open.remove(&key) {
+                                tree.open.insert(key.clone());
+                            }
+                            tree.rows = None;
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            ListRow::File { index, depth } => {
+                let path = tree.paths.get(*index)?.clone();
+                let name = file_tree::split_name(&path).1.to_string();
+                let on = (self.history.preview.as_ref()).is_some_and(|shown| shown.path == path);
+                let menu =
+                    self.tree_file_menu(path.clone(), Some((tree.commit.clone(), false)), cx);
+                small_row(("tree-file", row_ix), *depth, on, look)
+                    .w_full()
+                    .aria_label(path.clone())
+                    .aria_selected(on)
+                    .test_support()
+                    .child(div().flex_none().w(px(file_tree::FILE_LEAD)))
+                    .child(ui::icon(IconName::File).flex_none().text_color(look.muted))
+                    .child(ui::clipped(("tree-file-name", row_ix), name).flex_1())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_tree_file(path.clone(), window, cx)
+                    }))
+                    .context_menu(menu)
+                    .into_any_element()
+            }
+        })
     }
 
     /// 全部文件里一个文件的右键菜单：看历史、逐行追溯（原有的），加上另存。
@@ -373,8 +391,13 @@ impl RepoView {
         .detach();
     }
 
-    /// 点开的文件：上面一行返回、文件名、另存，下面是内容。没打开文件时没有。
-    pub(super) fn render_tree_preview(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 点开的文件：上面一行文件名、另存，下面是内容。没打开文件时没有。`back`：清单没在旁边，
+    /// 要能返回。
+    pub(super) fn render_tree_preview(
+        &mut self,
+        back: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let preview = self.history.preview.as_ref()?;
         let look = Look::of(cx);
         let path = preview.path.clone();
@@ -388,17 +411,19 @@ impl RepoView {
                 .into_any_element(),
             (None, None, false) => div().into_any_element(),
         };
-        let back = tool(
-            "tree-preview-close",
-            IconName::ArrowLeft,
-            false,
-            tr("返回全部文件"),
-            cx,
-            cx.listener(|this, _, _, cx| {
-                this.history.preview = None;
-                cx.notify();
-            }),
-        );
+        let back = back.then(|| {
+            tool(
+                "tree-preview-close",
+                IconName::ArrowLeft,
+                false,
+                tr("返回全部文件"),
+                cx,
+                cx.listener(|this, _, _, cx| {
+                    this.history.preview = None;
+                    cx.notify();
+                }),
+            )
+        });
         let name = file_tree::file_name("tree-preview-title", &path, path.clone(), false, cx)
             .text_size(ui::text_px(13.5));
         let save = tool(
@@ -419,7 +444,7 @@ impl RepoView {
                         .pl(px(16.))
                         .pr(px(10.))
                         .gap(px(6.))
-                        .child(back)
+                        .children(back)
                         .child(name)
                         .child(save),
                 )

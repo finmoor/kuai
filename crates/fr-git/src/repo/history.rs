@@ -9,7 +9,7 @@
 //! 当前分支比上游多的提交（待推送）、少的提交（待拉取）在行里标 ↑、↓（[`RepoView::load_pending`]），
 //! 有几个写在顶栏的推送、拉取按钮上。
 //!
-//! 画法在 `view.rs`。
+//! 列表的画法在 `view.rs`，选中的提交在 `pane.rs`，清单跟着改动滚在 `follow.rs`。
 //!
 //! 提交历史和提交图由 kuaid 算好、按页给，用多少取多少（[`read_history`]）：先取前 300 个画出来，
 //! 往下滚到快没有了再取一页；定位到还没取到的提交时接着取。重读（比如提交之后）时取到原来看到的
@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -47,18 +48,22 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod follow;
+mod pane;
 mod view;
 
 pub(super) use fr_ui::lay::Look;
-pub(super) use view::{diff_file_header, line, note, pane_bar, slot, small_row, time_cell};
+pub(super) use view::{
+    diff_file_header, line, note, pane_bar, shows_sha, slot, small_row, time_cell,
+};
 
 use super::RepoView;
 use super::compare::End;
 use super::diff_search::Where;
 use super::diff_tools::{self, PATCH_MAX};
-use super::file_tree::{self, Row as ListRow};
+use super::file_tree::{self, Row as ListRow, Sum};
 use super::image_diff::{self, Blob, ImageDiff, Source};
-use super::layout::Split;
+use super::layout::{DragSplit, Pane, Split};
 use super::preview_diff::{self, PreviewDiff, opens_preview, previewed};
 
 /// 第一次读历史时先取这么多个提交，先显示
@@ -71,6 +76,17 @@ const PAGE_MAX: usize = 5000;
 const PAGE_AHEAD: usize = 200;
 /// 搜索框里的字停下这么久没再变，才去 kuaid 那边找
 const FIND_DELAY: Duration = Duration::from_millis(300);
+
+/// 选中的提交停在哪个标签：换提交照旧。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    /// 说明、谁、能做的
+    Said,
+    #[default]
+    Changed,
+    /// 这个提交时的全部文件
+    All,
+}
 
 /// 提交列表里列哪些分支上的提交。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -186,8 +202,10 @@ struct Parsed {
     /// 忽略空白时，不忽略的那份补丁
     plain: Option<String>,
     files: Result<Vec<DiffFile>, SharedString>,
-    /// 补丁太大没给的文件有几个
-    omitted: usize,
+    /// 每一处改动在哪
+    groups: Vec<follow::Group>,
+    /// 补丁太大没给的文件
+    omitted: Vec<fr_core::diff::File>,
 }
 
 /// 解析读回来的改动。在后台调：整个文件、超长的行解析要好一会儿，原来在界面线程上做，大的改动
@@ -197,6 +215,7 @@ fn parse_details(details: Details, read: diff_tools::ReadPatch) -> Parsed {
     let ws_note = (read.plain.as_deref()).map(|plain| diff_tools::ws_note(plain, &read.patch));
     let (text, files) = diff_tools::parse_patch(&read.patch);
     Parsed {
+        groups: follow::groups(&text),
         details,
         ws_note,
         size: read.patch.len(),
@@ -230,6 +249,8 @@ struct ChangedFile {
     additions: usize,
     deletions: usize,
     binary: bool,
+    /// 补丁太大，没给它的内容
+    omitted: bool,
 }
 
 impl ChangedFile {
@@ -239,6 +260,26 @@ impl ChangedFile {
             Some(orig) => format!("{orig} → {}", self.path),
             None => self.path.to_string(),
         }
+    }
+}
+
+/// 补丁太大、没给内容的文件。
+fn omitted_file(file: &fr_core::diff::File) -> ChangedFile {
+    use fr_core::diff::Status;
+    ChangedFile {
+        path: file.path.clone().into(),
+        orig: file.old_path.clone().map(SharedString::from),
+        letter: match file.status {
+            Status::Added => "A",
+            Status::Deleted => "D",
+            Status::Renamed => "R",
+            Status::Copied => "C",
+            _ => "M",
+        },
+        additions: file.added as usize,
+        deletions: file.removed as usize,
+        binary: file.binary,
+        omitted: true,
     }
 }
 
@@ -262,15 +303,20 @@ pub(super) struct History {
     files: Vec<ChangedFile>,
     /// 改动的文件上面的过滤框（文件多的时候才显示）
     file_filter: Entity<InputState>,
-    /// 改动的文件按树形显示时收起的目录
+    /// 改动的文件按树形显示时点过的目录：和一开始的样子（文件多时都收着，不多时都开着）反过来
     folded: HashSet<String>,
-    /// 改动上面列着改了哪些文件
+    /// 改动的文件排好的行（见 `file_rows`）；文件、收放变了清掉重排
+    file_rows: Option<pane::FileRows>,
+    files_scroll: UniformListScrollHandle,
+    /// 清单里选中哪个文件，跟着右边滚
+    follow: follow::Follow,
+    /// 详情窄、放不下两栏时，画的是清单
     list_files: bool,
-    /// 选中的提交那一块收起来了
-    collapsed: bool,
-    /// 列表多宽、旁边有没有详情：一行里写哪几样照它定，每帧更新
+    /// 提交列表和详情怎么分高；详情停在哪个标签
+    pane: Pane,
+    tab: Tab,
+    /// 列表多宽：一行里写哪几样照它定，每帧更新
     list_width: f32,
-    list_alone: bool,
     /// 当前分支在提交图里的样子：照哪份提交图、哪个 HEAD 算的
     trunk: Option<(Arc<Graph>, String, Arc<graph_paint::Trunk>)>,
     load: Load,
@@ -324,8 +370,7 @@ pub(super) struct History {
     said: Entity<LinkedText>,
     /// 刚复制了哪个哈希（那里写一下「已复制」）
     copied: Option<String>,
-    /// 详情里列的是这个提交时的全部文件（不是改动的文件），见 `commit_tree.rs`
-    pub(super) all_files: bool,
+    /// 这个提交时的全部文件，见 `commit_tree.rs`
     pub(super) tree: Option<super::commit_tree::CommitTree>,
     /// 全部文件里点开的文件：右边看它那时的内容
     pub(super) preview: Option<super::commit_tree::Preview>,
@@ -392,10 +437,13 @@ impl History {
             files: Vec::new(),
             file_filter,
             folded: HashSet::new(),
+            file_rows: None,
+            files_scroll: UniformListScrollHandle::new(),
+            follow: follow::Follow::default(),
             list_files: false,
-            collapsed: false,
+            pane: Pane::default(),
+            tab: Tab::default(),
             list_width: 640.,
-            list_alone: false,
             trunk: None,
             load: Load::Idle,
             load_task: None,
@@ -426,7 +474,6 @@ impl History {
             title: cx.new(|_| LinkedText::new(back.clone())),
             said: cx.new(|_| LinkedText::new(back)),
             copied: None,
-            all_files: false,
             tree: None,
             preview: None,
             diff: cx.new(|cx| DiffState::new(Vec::new(), cx)),
@@ -464,9 +511,14 @@ impl History {
         self.want_rows(usize::MAX);
     }
 
-    /// 列表占着整个右边，旁边没有详情。
-    pub(super) fn list_alone(&self) -> bool {
-        self.list_alone
+    /// 列表多宽。
+    pub(super) fn list_width(&self) -> f32 {
+        self.list_width
+    }
+
+    /// 详情正看着「全部文件」。
+    pub(super) fn on_all_files(&self) -> bool {
+        self.tab == Tab::All
     }
 
     /// 已经取到几行。
@@ -720,7 +772,7 @@ impl RepoView {
     pub(super) fn clear_commit_selection(&mut self, cx: &mut Context<Self>) {
         self.history.selected = None;
         self.history.details = None;
-        self.history.files.clear();
+        self.clear_changed_files();
         self.history.diff_task = None;
         self.history.ws_note = None;
         (self.history.image, self.history.single) = (None, None);
@@ -1549,10 +1601,10 @@ impl RepoView {
         self.compare_ends(End::Commit(base), End::Commit(other), window, cx);
     }
 
-    /// 收起或展开下面的提交详情（提交历史、找回提交共用）。
-    pub(super) fn toggle_history_details(&mut self, cx: &mut Context<Self>) {
-        self.history.collapsed = !self.history.collapsed;
-        cx.notify();
+    fn clear_changed_files(&mut self) {
+        self.history.files.clear();
+        self.history.file_rows = None;
+        self.history.follow.clear();
     }
 
     /// 显示不在提交列表里的东西（比如贮藏）的详情和改动；列表里不选中任何提交。
@@ -1598,8 +1650,16 @@ impl RepoView {
         if fresh || self.mode == super::Mode::Curate {
             self.history.single = None;
         }
+        if fresh {
+            self.history.folded.clear();
+        }
+        // 换了怎么看（忽略空白、整个文件）：清单还停在原来那个文件上
+        let at = (self.history.follow.at)
+            .filter(|_| !fresh)
+            .and_then(|at| self.history.files.get(at))
+            .map(|file| file.path.clone());
         self.history.reading = Some(id.clone());
-        self.history.files.clear();
+        self.clear_changed_files();
         self.history.diff_text = SharedString::default();
         self.history
             .diff
@@ -1686,10 +1746,20 @@ impl RepoView {
                                         additions: f.additions(),
                                         deletions: f.deletions(),
                                         binary: f.is_binary(),
+                                        omitted: false,
                                     })
                                     .collect();
-                                let omitted = (parsed.omitted > 0)
-                                    .then(|| tf!("补丁过大，{n} 个文件未显示", n = parsed.omitted));
+                                this.history.follow.reset(
+                                    Arc::new(parsed.groups),
+                                    files.iter().map(|file| file.path().clone()),
+                                );
+                                this.history.file_rows = None;
+                                let omitted = parsed.omitted.len();
+                                let omitted = (omitted > 0)
+                                    .then(|| tf!("补丁过大，{n} 个文件未显示", n = omitted));
+                                // 没给内容的也列在清单里
+                                (this.history.files)
+                                    .extend(parsed.omitted.iter().map(omitted_file));
                                 let notes = (!whole.is_empty()).then(|| whole.to_string());
                                 let notes: Vec<String> = notes.into_iter().chain(omitted).collect();
                                 this.history.read_note = notes.join(" · ").into();
@@ -1725,8 +1795,11 @@ impl RepoView {
                                 this.history.plain = parsed.plain;
                                 this.fill_single(cx);
                                 if fresh {
+                                    (this.history.files_scroll)
+                                        .scroll_to_item(0, ScrollStrategy::Top);
                                     this.open_history_file(cx);
                                 }
+                                this.return_to_file(at.as_ref(), cx);
                             }
                         }
                     }
@@ -1738,6 +1811,17 @@ impl RepoView {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// 重读了同一个提交：右边滚回原来看着的那个文件。
+    fn return_to_file(&mut self, path: Option<&SharedString>, cx: &mut Context<Self>) {
+        let mut files = self.history.files.iter();
+        let Some(at) = path.and_then(|path| files.position(|file| file.path == *path)) else {
+            return;
+        };
+        self.history.follow.jumped(at);
+        let path = self.history.files[at].path.clone();
+        (self.history.diff).update(cx, |diff, cx| diff.scroll_to_file(&path, cx));
     }
 
     /// 切换「显示整个文件」，重读正在看的那个提交的改动。
@@ -1871,6 +1955,7 @@ impl RepoView {
             state
         });
         self.history.image = None;
+        self.show_changed_file(ix);
         self.history.single = Some(Single {
             file,
             preview,
@@ -1924,9 +2009,19 @@ impl RepoView {
         }
     }
 
-    /// 回到全部改动。
+    /// 点了一个文件：停在「改动」，清单里选中它。整理提交的那一栏没有这些。
+    fn show_changed_file(&mut self, ix: usize) {
+        if self.mode != super::Mode::Curate {
+            self.history.tab = Tab::Changed;
+        }
+        self.history.follow.jumped(ix);
+    }
+
+    /// 回到全部改动，滚到单看的那个文件。
     fn close_single(&mut self, cx: &mut Context<Self>) {
-        self.history.single = None;
+        let single = self.history.single.take().map(|single| single.file.path);
+        let image = self.history.image.take().map(|(path, _)| path);
+        self.return_to_file(single.or(image).as_ref(), cx);
         self.update_diff_search(Where::History, false, cx);
         cx.notify();
     }
@@ -1943,6 +2038,8 @@ impl RepoView {
             .as_ref()
             .is_some_and(|single| single.file.path == path)
         {
+            self.show_changed_file(ix);
+            cx.notify();
             return;
         }
         if !image_diff::is_image(&path) && self.opens_alone(file, cx) {
@@ -1951,6 +2048,7 @@ impl RepoView {
         if self.history.single.is_some() {
             self.close_single(cx);
         }
+        self.show_changed_file(ix);
         let Some(file) = self.history.files.get(ix) else {
             return;
         };
@@ -1960,9 +2058,14 @@ impl RepoView {
             image_diff::is_image(&path),
         ) else {
             self.history.image = None;
-            self.history
-                .diff
-                .update(cx, |diff, cx| diff.scroll_to_file(&path, cx));
+            // 收起了的展开来看；只改了名的本来就没有内容
+            let empty = file.additions + file.deletions == 0;
+            self.history.diff.update(cx, |diff, cx| {
+                if !empty {
+                    diff.set_file_collapsed(&path, false, cx);
+                }
+                diff.scroll_to_file(&path, cx)
+            });
             cx.notify();
             return;
         };

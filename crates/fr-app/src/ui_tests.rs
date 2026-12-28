@@ -18,6 +18,7 @@ use crate::testkit::{
 use crate::workspace::Workspace;
 
 mod branches;
+mod commit_panes;
 mod drafts;
 mod export;
 mod file_plugins;
