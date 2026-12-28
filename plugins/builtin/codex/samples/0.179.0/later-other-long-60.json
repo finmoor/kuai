@@ -1,0 +1,165 @@
+{
+  "about": "「Other」写了几行，60 列 24 行",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 53,
+      "row": 19,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 16,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 60
+          }
+        ],
+        "text": "› 再问我-60"
+      },
+      {
+        "at": 24,
+        "text": "  • 全都留着"
+      },
+      {
+        "at": 24,
+        "text": ""
+      },
+      {
+        "at": 24,
+        "text": "? 备份失败时怎么通知？比如发到哪个邮箱、发给谁，要不要连着失"
+      },
+      {
+        "at": 24,
+        "text": "  败两次才发。"
+      },
+      {
+        "at": 24,
+        "text": ""
+      },
+      {
+        "at": 24,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 27,
+        "text": "  着干活接着干活接着干"
+      },
+      {
+        "at": 23,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 23,
+        "text": ""
+      },
+      {
+        "at": 16,
+        "text": ""
+      },
+      {
+        "at": 23,
+        "faint": 8,
+        "text": "  1 of 2"
+      },
+      {
+        "at": 23,
+        "text": "  旧的备份有 4 份，最早的一份是半年前的，占了一半的空间。"
+      },
+      {
+        "at": 23,
+        "text": "  清理的时候只留最近两份，还是全都留着，另外找地方存？"
+      },
+      {
+        "at": 23,
+        "text": ""
+      },
+      {
+        "at": 23,
+        "text": "    1. 只留最近两份，更早的删掉，能腾出大约 60 GB，以后每"
+      },
+      {
+        "at": 23,
+        "text": "       次备份完自动清理一次"
+      },
+      {
+        "at": 23,
+        "text": "    2. 全都留着"
+      },
+      {
+        "at": 23,
+        "text": "  › 3. 先放到备用机上，等新的磁盘到了再搬过去，搬的时候核"
+      },
+      {
+        "at": 25,
+        "text": "       对一遍文件数和大小，核对不上的单独列出来给我看"
+      },
+      {
+        "at": 16,
+        "text": ""
+      },
+      {
+        "at": 16,
+        "text": "  enter submit   ctrl+] skip   shift+→ main prompt"
+      },
+      {
+        "at": 16,
+        "text": "  shift+← next question"
+      },
+      {
+        "at": 16,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 27,
+    "rows": 24,
+    "title": "[ . ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：旧的备份有 4 份，最早的一份是半年前的，占了一半的空间。清理的时候只留最近两份，还是全都留着，另外找地方存？",
+    "later": {
+      "left": 2,
+      "next": "shift+left",
+      "page": {
+        "at": 2,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "旧的备份有 4 份，最早的一份是半年前的，占了一半的空间。清理的时候只留最近两份，还是全都留着，另外找地方存？",
+        "typed": {
+          "state": "text",
+          "text": "先放到备用机上，等新的磁盘到了再搬过去，搬的时候核\n对一遍文件数和大小，核对不上的单独列出来给我看"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        8
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

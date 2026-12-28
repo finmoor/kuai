@@ -1015,8 +1015,23 @@ pub struct Ask {
     /// 要批准的事，记录里没有那一条的（命令、改动、工具的参数）：各端照它写
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub what: Option<Box<Body>>,
+    /// 程序没停下来等：一边接着干一边问的，什么时候答都行，只答几题也行。发话、停下照常。在 [`State::asks`] 里排在
+    /// 要马上答的后面
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub later: bool,
     #[serde(flatten)]
     pub kind: AskKind,
+}
+
+impl Ask {
+    /// 没停下来等的（[`Ask::later`]）有哪几题：各端照题目的编号记着收起来的是哪几题。
+    pub fn later_ids(&self) -> impl Iterator<Item = &str> {
+        let questions = match &self.kind {
+            AskKind::Question { questions } if self.later => questions.as_slice(),
+            _ => &[],
+        };
+        questions.iter().map(|one| one.id.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1171,6 +1186,12 @@ pub struct Snapshot {
     pub now: u64,
 }
 
+/// 答了几题写成的一句话：题目一行，回答一行，几题隔开。题目前面不写 `>`：Codex 有时在后面每一行都补一个。
+pub fn answered(all: &[(String, String)]) -> String {
+    let one = |(question, answer): &(String, String)| format!("{question}\n{answer}");
+    all.iter().map(one).collect::<Vec<_>>().join("\n\n")
+}
+
 /// 两句话的字一样，空白不算。
 pub fn same_words(a: &str, b: &str) -> bool {
     let chars = |text| str::split_whitespace(text).flat_map(str::chars);
@@ -1252,7 +1273,12 @@ impl State {
             Event::Ask(ask) => {
                 match self.asks.iter_mut().find(|old| old.id == ask.id) {
                     Some(old) => *old = *ask,
-                    None => self.asks.push(*ask),
+                    None => {
+                        let after = (self.asks.iter())
+                            .position(|one| one.later && !ask.later)
+                            .unwrap_or(self.asks.len());
+                        self.asks.insert(after, *ask);
+                    }
                 }
                 Changed::Asks
             }
@@ -1788,6 +1814,7 @@ mod tests {
             id: "q".into(),
             item: "c1".into(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: "运行命令".into(),
                 detail: String::new(),
@@ -2015,6 +2042,7 @@ mod tests {
             id: "q1".into(),
             item: item.into(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),
@@ -2078,6 +2106,7 @@ mod tests {
             id: "p1".into(),
             item: String::new(),
             what: None,
+            later: false,
             kind: AskKind::Plan {
                 text: "计".repeat(1000),
                 choices: Vec::new(),

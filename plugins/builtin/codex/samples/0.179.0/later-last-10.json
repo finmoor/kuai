@@ -1,0 +1,96 @@
+{
+  "about": "跳过第二题，只剩第一题，80 列 10 行",
+  "screen": {
+    "alt": true,
+    "cols": 80,
+    "cursor": {
+      "col": 50,
+      "row": 8,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 101,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 101,
+        "text": ""
+      },
+      {
+        "at": 101,
+        "text": "  每天几点备份？"
+      },
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 101,
+        "text": "  › 1. 凌晨 3 点"
+      },
+      {
+        "at": 101,
+        "text": "    2. 中午"
+      },
+      {
+        "at": 101,
+        "text": "    3. Other"
+      },
+      {
+        "at": 101,
+        "text": ""
+      },
+      {
+        "at": 101,
+        "text": "  enter submit   ctrl+] skip   shift+→ main prompt"
+      },
+      {
+        "at": 95,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 101,
+    "rows": 10,
+    "title": "[ ! ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：每天几点备份？",
+    "later": {
+      "left": 1,
+      "page": {
+        "at": 0,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "每天几点备份？"
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        0
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

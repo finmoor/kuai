@@ -2113,6 +2113,7 @@ mod tests {
             id: "a1".into(),
             item: "c1".into(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: "commandExecution".into(),
                 detail: "cat README.md".into(),
@@ -2159,6 +2160,7 @@ mod tests {
             id: "login-1".into(),
             item: String::new(),
             what: None,
+            later: false,
             kind: AskKind::Approve {
                 title: "Qwen Code 需要登录".into(),
                 detail: String::new(),
@@ -2183,6 +2185,7 @@ mod tests {
             id: "a1".into(),
             item: String::new(),
             what: what.map(Box::new),
+            later: false,
             kind: AskKind::Approve {
                 title: title.into(),
                 detail: "npm publish".into(),

@@ -615,6 +615,8 @@ pub struct AskView {
     pub kind: AskViewKind,
     /// 人自己打开的面板：不是程序在等，不用等待的颜色和说法
     pub own: bool,
+    /// 程序没停下来等：能先收起来，能只答几题，停下、换模型、发话照常。值是各题的编号，别的是空的
+    pub later: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1519,7 +1521,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
             true => Vec::new(),
             false => (chat.asks.iter())
                 .map(|ask| AskView {
-                    own: info.status != Status::Waiting,
+                    own: info.status != Status::Waiting && !ask.later,
                     ..ask_view(&ctx, info.agent.label(), ask)
                 })
                 .collect(),
@@ -1957,6 +1959,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
     };
     AskView {
         own: false,
+        later: ask.later_ids().map(str::to_string).collect(),
         id: ask.id.clone(),
         kind,
     }
@@ -2192,6 +2195,7 @@ mod tests {
                 id: "q1".into(),
                 item: String::new(),
                 what: None,
+                later: false,
                 kind: AskKind::Approve {
                     title: "Select model".into(),
                     detail: String::new(),
@@ -2260,6 +2264,7 @@ mod tests {
                 id: "q1".into(),
                 item: String::new(),
                 what: Some(Box::new(what)),
+                later: false,
                 kind: AskKind::Approve {
                     title: String::new(),
                     detail: detail.into(),
@@ -2489,6 +2494,7 @@ mod tests {
             id: "k1".into(),
             item: String::new(),
             what: None,
+            later: false,
             kind: AskKind::Question {
                 questions: Vec::new(),
             },

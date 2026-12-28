@@ -1,0 +1,97 @@
+{
+  "about": "第一题指着「Other」写了一句，80 列 10 行",
+  "screen": {
+    "alt": true,
+    "cols": 80,
+    "cursor": {
+      "col": 19,
+      "row": 5,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 95,
+        "faint": 8,
+        "text": "  1 of 3"
+      },
+      {
+        "at": 95,
+        "text": "  备份存到哪里？现在的磁盘快满了。"
+      },
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 96,
+        "text": "    3. 云存储"
+      },
+      {
+        "at": 97,
+        "text": "  › 4. 放到备用机上"
+      },
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 96,
+        "text": "  enter submit   ctrl+] skip   option 4/4   shift+→ main prompt"
+      },
+      {
+        "at": 95,
+        "text": "  shift+← next question"
+      },
+      {
+        "at": 95,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 97,
+    "rows": 10,
+    "title": "[ . ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：备份存到哪里？现在的磁盘快满了。",
+    "later": {
+      "left": 3,
+      "next": "shift+left",
+      "page": {
+        "at": 3,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "备份存到哪里？现在的磁盘快满了。",
+        "typed": {
+          "state": "partial",
+          "text": "放到备用机上"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

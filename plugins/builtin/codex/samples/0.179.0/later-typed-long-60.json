@@ -1,0 +1,163 @@
+{
+  "about": "没有选项的题写了几行，60 列 24 行",
+  "screen": {
+    "alt": true,
+    "cols": 60,
+    "cursor": {
+      "col": 10,
+      "row": 20,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 16,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 60
+          }
+        ],
+        "text": "› 再问我-60"
+      },
+      {
+        "at": 42,
+        "text": "    完自动清理一次"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "  • 全都留着"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "? 备份失败时怎么通知？比如发到哪个邮箱、发给谁，要不要连着失"
+      },
+      {
+        "at": 42,
+        "text": "  败两次才发。"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 42,
+        "text": "  着干活接着干活接着干活接着干活接着干活接着干活接着干活接着"
+      },
+      {
+        "at": 42,
+        "text": "  干活接着干活接着干活接着干活接着干"
+      },
+      {
+        "at": 42,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 32,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "faint": 8,
+        "text": "  2 of 2"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "  备份失败时怎么通知？比如发到哪个邮箱、发给谁，要不要连着"
+      },
+      {
+        "at": 42,
+        "text": "  失败两次才发。"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "  先放到备用机上，等新的磁盘到了再搬过去，搬的时候核对一遍"
+      },
+      {
+        "at": 42,
+        "text": "  文件数和"
+      },
+      {
+        "at": 32,
+        "text": ""
+      },
+      {
+        "at": 32,
+        "text": "  enter submit   ctrl+] skip   shift+→ prev question"
+      },
+      {
+        "at": 16,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 42,
+    "rows": 24,
+    "title": "[ . ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：备份失败时怎么通知？比如发到哪个邮箱、发给谁，要不要连着失败两次才发。",
+    "later": {
+      "left": 2,
+      "page": {
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "备份失败时怎么通知？比如发到哪个邮箱、发给谁，要不要连着失败两次才发。",
+        "typed": {
+          "state": "text",
+          "text": "先放到备用机上，等新的磁盘到了再搬过去，搬的时候核对一遍\n文件数和"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        11
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

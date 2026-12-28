@@ -130,6 +130,13 @@
     <string name="many">Select any</string>
     <string name="skip">Skip</string>
     <string name="submit">Submit</string>
+    <string name="later">Later</string>
+    <string name="answer_all">Answer all questions first.</string>
+    <string name="answer_one">Answer at least one question.</string>
+    <plurals name="tucked_asks">
+        <item quantity="one">%d question waiting for your answer</item>
+        <item quantity="other">%d questions waiting for your answer</item>
+    </plurals>
     <string name="chat_hint">Message</string>
     <string name="chat_hint_deny">Type a reason and send to reject</string>
     <string name="chat_hint_answer">Add a note or type an answer</string>

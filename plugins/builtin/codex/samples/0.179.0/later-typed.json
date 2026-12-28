@@ -1,0 +1,201 @@
+{
+  "about": "第三题写了一句，100 列 30 行",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 6,
+      "row": 26,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 26,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 26,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "› 再问我"
+      },
+      {
+        "at": 26,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "? 备份存到哪里？现在的磁盘快满了。"
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "  • 另一块磁盘（推荐）"
+      },
+      {
+        "at": 26,
+        "text": "  • 网络硬盘"
+      },
+      {
+        "at": 26,
+        "text": "  • 云存储"
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "? 每天几点备份？"
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "  • 凌晨 3 点"
+      },
+      {
+        "at": 26,
+        "text": "  • 中午"
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "? 保留几天？"
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 31,
+        "text": "  着干活接着干活接着干活接着干活接着"
+      },
+      {
+        "at": 23,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 23,
+        "text": ""
+      },
+      {
+        "at": 23,
+        "text": ""
+      },
+      {
+        "at": 23,
+        "faint": 8,
+        "text": "  3 of 3"
+      },
+      {
+        "at": 23,
+        "text": ""
+      },
+      {
+        "at": 23,
+        "text": "  保留几天？"
+      },
+      {
+        "at": 23,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "  7 天"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 23,
+        "text": "  enter submit   ctrl+] skip   shift+→ prev question"
+      },
+      {
+        "at": 11,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 31,
+    "rows": 30,
+    "title": "[ . ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：保留几天？",
+    "later": {
+      "left": 3,
+      "page": {
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "保留几天？",
+        "typed": {
+          "state": "text",
+          "text": "7 天"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        19
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

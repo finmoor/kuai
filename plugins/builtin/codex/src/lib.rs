@@ -14,6 +14,7 @@
 //! 往终端里写的动作用 kuaid 的默认做法（清单里声明）。
 
 pub mod config;
+mod later;
 pub mod launch;
 pub mod locate;
 mod marks;

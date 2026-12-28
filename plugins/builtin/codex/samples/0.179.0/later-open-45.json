@@ -1,0 +1,163 @@
+{
+  "about": "第三题没有选项、还没写，45 列 24 行",
+  "screen": {
+    "alt": true,
+    "cols": 45,
+    "cursor": {
+      "col": 2,
+      "row": 19,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 52,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 45
+          }
+        ],
+        "text": "› 再问我-45"
+      },
+      {
+        "at": 69,
+        "text": ""
+      },
+      {
+        "at": 69,
+        "text": "? 每天几点备份？"
+      },
+      {
+        "at": 69,
+        "text": ""
+      },
+      {
+        "at": 69,
+        "text": "  • 凌晨 3 点"
+      },
+      {
+        "at": 69,
+        "text": "  • 中午"
+      },
+      {
+        "at": 69,
+        "text": ""
+      },
+      {
+        "at": 69,
+        "text": "? 保留几天？"
+      },
+      {
+        "at": 69,
+        "text": ""
+      },
+      {
+        "at": 69,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 69,
+        "text": "  着干活接着干活接着干活接着干活接着干活接着"
+      },
+      {
+        "at": 70,
+        "text": "  干活接着干活"
+      },
+      {
+        "at": 68,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 68,
+        "text": ""
+      },
+      {
+        "at": 55,
+        "text": ""
+      },
+      {
+        "at": 68,
+        "faint": 8,
+        "text": "  3 of 3"
+      },
+      {
+        "at": 68,
+        "text": ""
+      },
+      {
+        "at": 68,
+        "text": "  保留几天？"
+      },
+      {
+        "at": 68,
+        "text": ""
+      },
+      {
+        "at": 68,
+        "faint": 18,
+        "text": "  Type your answer"
+      },
+      {
+        "at": 68,
+        "text": ""
+      },
+      {
+        "at": 68,
+        "text": "  enter submit   ctrl+] skip"
+      },
+      {
+        "at": 68,
+        "text": "  shift+→ prev question"
+      },
+      {
+        "at": 55,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 70,
+    "rows": 24,
+    "title": "[ . ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：保留几天？",
+    "later": {
+      "left": 3,
+      "page": {
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "保留几天？",
+        "typed": {
+          "state": "empty"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        12
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

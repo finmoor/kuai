@@ -1,0 +1,219 @@
+{
+  "about": "跳过第二题，只剩第一题，100 列 30 行",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 78,
+      "row": 18,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 32,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "› 再问我"
+      },
+      {
+        "at": 37,
+        "text": "  • 网络硬盘"
+      },
+      {
+        "at": 37,
+        "text": "  • 云存储"
+      },
+      {
+        "at": 26,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "? 每天几点备份？"
+      },
+      {
+        "at": 37,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "  • 凌晨 3 点"
+      },
+      {
+        "at": 37,
+        "text": "  • 中午"
+      },
+      {
+        "at": 32,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "? 保留几天？"
+      },
+      {
+        "at": 37,
+        "text": ""
+      },
+      {
+        "at": 32,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 37,
+        "faint": 10,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "↪ Re: 保留几天？"
+      },
+      {
+        "at": 32,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 37,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "  7 天"
+      },
+      {
+        "at": 37,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 37,
+        "text": "  着干活接着干活接着干活接着干活接着接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 37,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 37,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "  每天几点备份？"
+      },
+      {
+        "at": 37,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "  › 1. 凌晨 3 点"
+      },
+      {
+        "at": 37,
+        "text": "    2. 中午"
+      },
+      {
+        "at": 37,
+        "text": "    3. Other"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 37,
+        "text": "  enter submit   ctrl+] skip   shift+→ main prompt"
+      },
+      {
+        "at": 11,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 37,
+    "rows": 30,
+    "title": "[ ! ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：每天几点备份？",
+    "later": {
+      "left": 1,
+      "page": {
+        "at": 0,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "每天几点备份？"
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        19
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

@@ -237,6 +237,11 @@ fn program_tags() -> impl Iterator<Item = &'static str> {
 /// （[`crate::program::Term::title_frame`]）；都没有的原样，去掉以后没有会话名的是空的。
 pub fn without_status(title: &str) -> &str {
     let rest = without_mark(title);
+    let alerts = crate::program::Program::all().flat_map(|program| program.term.title_alerts);
+    let rest = (alerts
+        .into_iter()
+        .find_map(|alert| rest.strip_prefix(alert)))
+    .unwrap_or(rest);
     // Antigravity CLI 等人确认时写在最前面：`⚑ 1 needs you · `
     let waiting = rest
         .strip_prefix('⚑')
@@ -732,6 +737,14 @@ mod tests {
             display_name(Some(without_folder("OC | kuai", "kuai")), None).as_deref(),
             Some("kuai")
         );
+        // 等人处理时，前面写着的一段一闪一闪
+        for title in [
+            "[ . ] Action Required | 修 bug | kuai",
+            "[ ! ] Action Required | 修 bug | kuai",
+        ] {
+            let title = without_folder(title, "kuai");
+            assert_eq!(display_name(Some(title), None).as_deref(), Some("修 bug"));
+        }
         // 和去状态符一起：干活时的标题
         let start = SessionStart::command("codex");
         let working = without_folder("⠼ Count to 15 and finish | repo-codex", "repo-codex");

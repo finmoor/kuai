@@ -44,6 +44,17 @@ object Host {
         return term.substringAfterLast('\n').trim()
     }
 
+    /** 替身 Codex 开的一个对话（见 kuaid 的 native/fake_codex.rs），返回编号。 */
+    fun codex(name: String): String =
+        kuai("session", "new", "-q", "--chat", "替身 Codex", "--cwd", "shop", "--name", name).substringAfterLast('\n').trim()
+
+    /** 在终端里敲一条，回车。 */
+    fun enter(term: String, text: String) {
+        kuai("session", "send", term, text, "--enter")
+    }
+
+    fun screen(term: String): String = kuai("session", "capture", term, "--area", "screen")
+
     /** 替身收到过的话，一条一行。 */
     fun said(term: String): String = call("said", JSONObject().put("term", term)).getString("out")
 

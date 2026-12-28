@@ -26,13 +26,14 @@ use fr_core::agent::{Body, EditOp, Fail, FileEdit, Image, Item, ItemStatus, Sub,
 use fr_core::i18n::{tr, tr_key};
 use fr_core::term_text::strip_images;
 use fr_plugin::proto::{
-    ContextUse, ImageData, ReadMode, RecInfo, RecItem, Records, RecordsAsk, RecordsState, Stop,
+    ContextUse, ImageData, ReadMode, RecInfo, RecItem, RecLater, Records, RecordsAsk, RecordsState,
+    Stop,
 };
 use fr_plugin::recent::Recent;
 use serde_json::Value;
 
 use crate::launch::unified_mode;
-use crate::marks;
+use crate::{later, marks};
 
 pub mod subs;
 
@@ -653,7 +654,12 @@ impl Reader {
         let Some((mut body, status)) = item_body(item) else {
             return;
         };
+        let asked = later::asked(item);
         match &mut body {
+            Body::User { text, .. } if let Some((ids, said)) = later::replied(text) => {
+                *text = said;
+                self.later(|list| list.retain(|one| !ids.contains(&one.question.id)));
+            }
             // 张数对得上的才算是这句话的
             Body::User { text, images } if !sent.is_empty() && sent.len() == attached(item) => {
                 if text == tr(NO_TEXT) {
@@ -678,6 +684,13 @@ impl Reader {
             self.note(|info| &mut info.title, Some(&title));
         }
         let id = item["id"].as_str().map(str::to_string);
+        if !asked.is_empty() {
+            let fresh = (asked.into_iter()).map(|question| RecLater {
+                question,
+                at: started,
+            });
+            self.later(|list| list.extend(fresh));
+        }
         // 人在终端里敲的 `!命令`：敲的那句也写出来
         if item["source"] == USER_SHELL {
             let said = Body::User {
@@ -692,6 +705,16 @@ impl Reader {
             self.views.push_back(self.items.len());
         }
         self.push(id, started, ended, status, body);
+    }
+
+    /// 改没答的那几题。
+    fn later(&mut self, change: impl FnOnce(&mut Vec<RecLater>)) {
+        let list = self.info.later.get_or_insert_default();
+        let before = list.clone();
+        change(list);
+        if *list != before {
+            self.info_changed = self.epoch;
+        }
     }
 
     /// 一批读完：会话信息是哪一轮之后的。
@@ -747,6 +770,8 @@ impl Reader {
         }
         self.turn += 1;
         self.stop = None;
+        // 上一轮问的，没答就接着说别的了
+        self.later(Vec::clear);
         self.views.clear();
         self.started = at;
         self.open = true;

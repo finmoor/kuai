@@ -2,7 +2,7 @@ package io.github.finmoor.kuai.e2e
 
 import org.junit.Test
 
-/** 对话：看、发、停、批准、草稿、子任务。 */
+/** 对话：看、发、停、批准、提问、草稿、子任务。 */
 class TalkTest : Flow() {
     private fun enter(name: String) {
         open()
@@ -85,6 +85,48 @@ class TalkTest : Flow() {
         check("看看 b.txt" !in Host.said(term)) { "发到主对话去了" }
         tap("停止")
         holds("子任务停下了") { "interrupted" in Host.side(term, "kuaihelper") }
+    }
+
+    @Test
+    fun 问了不等的提问_只答一题_收起来照常发话() {
+        val term = Host.codex("备份")
+        open()
+        tap("备份")
+        holds("替身起来了") { "Ask Codex" in Host.screen(term) }
+        Host.enter(term, "/ask")
+        see("每天几点备份？")
+        Thread.sleep(1200)
+        tap("网络硬盘")
+        tap("提交")
+        holds("终端里剩两题") { "? 2 questions" in Host.screen(term) }
+        gone("网络硬盘")
+        tap("稍后")
+        see("2 个提问待回答")
+        type("先别删旧的")
+        tap("发送")
+        reads("收到：先别删旧的")
+        // 点开，照样能答
+        tap("2 个提问待回答")
+        Thread.sleep(1200)
+        tap("中午")
+        tap("提交")
+        holds("终端里剩一题") { "? 1 question" in Host.screen(term) }
+    }
+
+    @Test
+    fun 只有小标题的思考_写成一行() {
+        val term = Host.codex("想一想")
+        open()
+        tap("想一想")
+        holds("替身起来了") { "Ask Codex" in Host.screen(term) }
+        Host.enter(term, "/think")
+        reads("想好了")
+        // 没做完的一轮：几个标题和命令并成一行，写最新的一个
+        Host.enter(term, "/ask")
+        tap("稍后")
+        Host.enter(term, "/think")
+        reads("Planning the summary")
+        check(!mentions("**") && !mentions("Checking the disk")) { "几个小标题没有并成一行" }
     }
 
     @Test

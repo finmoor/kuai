@@ -169,3 +169,92 @@ fn 不占锁的_codex_不抢别的终端用过的对话() {
     let Some(desk) = Desk::new(true) else { return };
     desk.apart();
 }
+
+/// 问了接着干活的几题：会话照常在干活，能只答几题；在终端里跳过的收掉；一轮做完以后答的当一句话发。
+#[test]
+fn 问了不等的几题_只答几题_终端里跳过_做完以后再答() {
+    let Some(desk) = Desk::new(false) else { return };
+    let home = &desk.home;
+    let term = desk.open("备份");
+    let events = Events::new(home, &term);
+    let asked = |count: usize| {
+        events.until("提问", |event| {
+            let listed = event["questions"].as_array().map_or(0, Vec::len);
+            event["ev"] == "ask" && event["later"] == true && listed == count
+        })
+    };
+    let answer = |ask: &Value, answers: Value| {
+        let ask = json!({ "id": term, "ask": ask["id"], "choice": "", "message": "", "answers": answers });
+        home.api("chat.answer", ask);
+    };
+    let screen = || home.kuai(&["session", "capture", &term, "--area", "screen"]);
+    let said = || -> Vec<String> {
+        let found = home.api(
+            "chat.history",
+            json!({ "id": term, "before": 1000, "limit": 1000 }),
+        );
+        let items = found["items"].as_array().cloned().unwrap_or_default();
+        (items.iter().filter(|item| item["kind"] == "user"))
+            .map(|item| item["text"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    desk.run(&term, "/ask");
+    let ask = asked(3);
+    assert_eq!(ask["questions"][0]["options"][1]["label"], "网络硬盘");
+    home.talking(&term, "waiting");
+    answer(&ask, json!([["网络硬盘"], [], ["七天"]]));
+    let rest = asked(1);
+    assert_eq!(rest["questions"][0]["text"], "每天几点备份？");
+    let both = || {
+        let said = said();
+        let last = said.get(said.len().checked_sub(2)?..)?;
+        (last
+            == [
+                "备份存到哪里？现在的磁盘快满了。\n网络硬盘",
+                "保留几天？\n七天",
+            ])
+        .then_some(())
+    };
+    home.wait_or("题目和回答", both, || {
+        format!("{:?}\n{}", said(), screen())
+    });
+    assert!(
+        screen().contains("? 1 question"),
+        "退回了输入框：{}",
+        screen()
+    );
+
+    // 终端里开着一题：发话先退回去，卡片还在
+    home.kuai(&["session", "keys", &term, "shift+left"]);
+    home.wait("打开", || screen().contains("enter submit").then_some(()));
+    desk.say(&term, "先别删旧的");
+    assert!(screen().contains("? 1 question"), "{}", screen());
+    // 在终端里跳过：记录里没有，照屏幕收掉
+    home.kuai(&["session", "keys", &term, "shift+left", "ctrl+]"]);
+    events.until("收掉", |event| {
+        event["ev"] == "answered" && event["id"] == rest["id"]
+    });
+    desk.run(&term, "/over");
+    home.talking(&term, "idle");
+
+    // 一轮做完了：卡片还在，答的当一句话发
+    desk.run(&term, "/ask");
+    let ask = asked(3);
+    desk.run(&term, "/over");
+    events.info("status", "idle");
+    home.talking(&term, "waiting");
+    answer(&ask, json!([[], ["中午"], []]));
+    desk.heard(&term, "每天几点备份？");
+    home.talking(&term, "idle");
+
+    // 全跳过：终端里也跳过
+    desk.run(&term, "/ask");
+    let ask = asked(3);
+    answer(&ask, json!([]));
+    events.until("跳过", |event| {
+        event["ev"] == "answered" && event["id"] == ask["id"]
+    });
+    let clear = || (!screen().contains("question")).then_some(());
+    home.wait_or("终端里也没了", clear, screen);
+}

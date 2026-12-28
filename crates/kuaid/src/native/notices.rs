@@ -1322,6 +1322,7 @@ mod tests {
                 id: id.to_string(),
                 item: String::new(),
                 what: None,
+                later: false,
                 kind: AskKind::Approve {
                     title: "选一个".into(),
                     detail: String::new(),

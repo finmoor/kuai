@@ -1,0 +1,196 @@
+{
+  "about": "第一题指着「Other」写了一句，100 列 30 行",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 19,
+      "row": 26,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 11,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "› 再问我"
+      },
+      {
+        "at": 11,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 9,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "? 备份存到哪里？现在的磁盘快满了。"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "  • 另一块磁盘（推荐）"
+      },
+      {
+        "at": 11,
+        "text": "  • 网络硬盘"
+      },
+      {
+        "at": 11,
+        "text": "  • 云存储"
+      },
+      {
+        "at": 9,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "? 每天几点备份？"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "  • 凌晨 3 点"
+      },
+      {
+        "at": 11,
+        "text": "  • 中午"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "? 保留几天？"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 22,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干"
+      },
+      {
+        "at": 11,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 5,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "faint": 8,
+        "text": "  1 of 3"
+      },
+      {
+        "at": 11,
+        "text": "  备份存到哪里？现在的磁盘快满了。"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 14,
+        "text": "    1. 另一块磁盘（推荐）"
+      },
+      {
+        "at": 11,
+        "text": "    2. 网络硬盘"
+      },
+      {
+        "at": 11,
+        "text": "    3. 云存储"
+      },
+      {
+        "at": 17,
+        "text": "  › 4. 放到备用机上"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "  enter submit   ctrl+] skip   shift+→ main prompt   shift+← next question"
+      },
+      {
+        "at": 11,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 22,
+    "rows": 30,
+    "title": "[ ! ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：备份存到哪里？现在的磁盘快满了。",
+    "later": {
+      "left": 3,
+      "next": "shift+left",
+      "page": {
+        "at": 3,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "备份存到哪里？现在的磁盘快满了。",
+        "typed": {
+          "state": "text",
+          "text": "放到备用机上"
+        }
+      }
+    },
+    "leave": "shift+right",
+    "noise": [
+      [
+        0,
+        17
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

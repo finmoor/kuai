@@ -54,6 +54,7 @@ fn asked(kind: AskKind, what: Wanted) -> Asked {
             id: "q1".into(),
             item: String::new(),
             what: None,
+            later: false,
             kind,
         },
         what,

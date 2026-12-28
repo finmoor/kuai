@@ -1,0 +1,93 @@
+{
+  "about": "打开了第一题，80 列 10 行",
+  "screen": {
+    "alt": true,
+    "cols": 80,
+    "cursor": {
+      "col": 23,
+      "row": 8,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 95,
+        "faint": 8,
+        "text": "  1 of 3"
+      },
+      {
+        "at": 95,
+        "text": "  备份存到哪里？现在的磁盘快满了。"
+      },
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 95,
+        "text": "  › 1. 另一块磁盘（推荐）"
+      },
+      {
+        "at": 95,
+        "text": "    2. 网络硬盘"
+      },
+      {
+        "at": 95,
+        "text": ""
+      },
+      {
+        "at": 95,
+        "text": "  enter submit   ctrl+] skip   option 1/4   shift+→ main prompt"
+      },
+      {
+        "at": 95,
+        "text": "  shift+← next question"
+      },
+      {
+        "at": 95,
+        "text": ""
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 95,
+    "rows": 10,
+    "title": "[ ! ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着提问：备份存到哪里？现在的磁盘快满了。",
+    "later": {
+      "left": 3,
+      "next": "shift+left",
+      "page": {
+        "at": 0,
+        "nav": {
+          "confirm": "enter",
+          "next": "down",
+          "prev": "up"
+        },
+        "skip": "ctrl+]",
+        "title": "备份存到哪里？现在的磁盘快满了。"
+      }
+    },
+    "leave": "shift+right",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

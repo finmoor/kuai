@@ -8,7 +8,7 @@ mod queue;
 mod side;
 pub use act::{NotReady, blamed};
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -653,6 +653,10 @@ struct Core {
     /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
     /// 等人
     own: Option<Own>,
+    /// 问了没停下来等的几题里，答了、跳过了的（记录要过一会儿才写，跳过的不写）
+    settled: HashSet<String>,
+    /// 屏幕上见过写着还有几题没答，从什么时候起又没了
+    listed: (bool, Option<Instant>),
     /// 人最近一次在对话里说话
     spoke: Option<Instant>,
     full: Option<Full>,
@@ -1014,6 +1018,8 @@ impl Talk {
                 guarded: false,
                 hushed: None,
                 own: None,
+                settled: HashSet::new(),
+                listed: (false, None),
                 spoke: None,
                 full: None,
                 blind: (String::new(), 0),
@@ -2034,6 +2040,7 @@ impl Talk {
         let (doing, swap) =
             (self.plugins).standby(self.program.id, Group::Screen, version.as_ref());
         let mut core = self.core();
+        core.relist();
         // 拿着的第一句话交出去了、记录里有了用户的话：不用再垫着。画面还没转起来的那一下照算在干活
         let last = last_said(&core.state.items);
         let over = match core.held.as_ref().map(|held| &held.at) {
@@ -2405,7 +2412,7 @@ impl Talk {
     /// 程序在等人回答的事。
     pub fn pending(&self) -> Option<Pending> {
         let core = self.core();
-        let ask = core.state.asks.first()?.clone();
+        let ask = core.state.asks.iter().find(|ask| !ask.later)?.clone();
         let items = &core.state.items;
         let ctx = fr_core::agent_view::Ctx {
             items,
@@ -2462,7 +2469,7 @@ impl Talk {
         let resting = core.bound == LocateState::Bound
             && core.r#gen.is_some()
             && core.stage == Status::Idle
-            && core.state.asks.is_empty()
+            && core.state.asks.iter().all(|ask| ask.later)
             && !core.open_turn;
         if !resting {
             return None;
@@ -2521,7 +2528,15 @@ impl Talk {
         match core.state.asks.first() {
             Some(ask) if Some(ask.id.as_str()) == hushed => brief.status = Status::Running,
             Some(ask) if self.opened_by_hand(&core, &ask.id) => {}
+            // 上次运行时问的，接着以前的对话开的：不提醒
+            Some(ask) if ask.later && !core.asked_since(self.started) => {}
             ask => {
+                // 没停下来等的，也要人来看
+                if ask.is_some_and(|ask| ask.later)
+                    && matches!(brief.status, Status::Running | Status::Idle)
+                {
+                    brief.status = Status::Waiting;
+                }
                 brief.ask = ask.map(|ask| fr_core::agent::AskBrief::of(ask, &core.state.items));
             }
         }
@@ -2888,6 +2903,7 @@ fn card(id: &str, view: &View, items: &[Item]) -> Ask {
         id: id.to_string(),
         item,
         what: what.map(Box::new),
+        later: false,
         kind,
     }
 }
