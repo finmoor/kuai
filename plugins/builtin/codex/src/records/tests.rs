@@ -835,8 +835,14 @@ fn 派出去的子代理_列在会话信息里_做的几步挂在派它的那一
     // 又给它发了话：接着干，又列出来
     activity(8, "c2", "interacted");
     write(helper, 8, "event_msg", json!({"type": "task_started"}));
+    write(helper, 8, "response_item", message("再查一遍\n细节"));
     let again = books.read(Some(&path), &RecordsAsk::default());
-    assert_eq!(again.info.unwrap().subs.unwrap().len(), 1);
+    let again = again.info.unwrap().subs.unwrap();
+    assert_eq!(again.len(), 1);
+    // 时长、步数从这一轮算起，写这一次派的话
+    let now = &again[0].talk;
+    assert_eq!((now.title.as_str(), now.steps), ("再查一遍", 0));
+    assert_eq!(now.at, talk.at + 4000);
 
     // 加密的话读不出；别的对话的不给看
     let sealed = "gAAAAABq".repeat(12);

@@ -1162,7 +1162,48 @@ fn 起了名字放到后台的子任务_列在会话信息里_自己的对话单
         "timestamp": "2026-12-19T10:01:05.000Z", "message": {"role": "user", "content": "再来一套"}}),
     );
     let third = log.tail(&second);
-    assert_eq!(listed(&third).map(|all| all.len()), Some(1));
+    let row = |records: &Records| {
+        let going = listed(records).unwrap();
+        assert_eq!(going.len(), 1);
+        let talk = &going[0].talk;
+        (talk.title.clone(), talk.steps, talk.at)
+    };
+    let began = one.talk.at;
+    // 时长、步数从这一次算起，写这一次派的话
+    assert_eq!(row(&third), ("再来一套".into(), 0, began + 5000));
+
+    // 做完了，隔了两分钟别的会话又派；它放到后台的命令回来接着干，还是那件
+    let say = |uuid: &str, time: &str, text: &str| {
+        json!({"type": "user", "uuid": uuid, "isSidechain": true, "agentId": "alook-f2",
+            "timestamp": format!("2026-12-19T10:{time}.000Z"), "message": {"role": "user", "content": text}})
+    };
+    let done = |uuid: &str, time: &str| {
+        json!({"type": "assistant", "uuid": uuid, "isSidechain": true,
+            "timestamp": format!("2026-12-19T10:{time}.000Z"), "message": {"role": "assistant",
+                "stop_reason": "end_turn", "content": [{"type": "text", "text": "好了"}]}})
+    };
+    sub(done("s5", "01:06"));
+    let hand = "<teammate-message teammate_id=\"main\" summary=\"改 &amp; 查\">\n看两处\n</teammate-message>";
+    sub(say("s6", "03:06", hand));
+    let fourth = log.tail(&third);
+    assert_eq!(row(&fourth), ("改 & 查".into(), 0, began + 126_000));
+    sub(done("s7", "03:07"));
+    sub(say(
+        "s8",
+        "03:20",
+        "<task-notification>\n完了\n</task-notification>",
+    ));
+    let fifth = log.tail(&fourth);
+    assert_eq!(row(&fifth), ("改 & 查".into(), 0, began + 140_000));
+    // 干着时来的话不算另派
+    sub(say("s9", "03:21", "顺便看看这个"));
+    let sixth = log.tail(&fifth);
+    assert!(listed(&sixth).is_none_or(|_| row(&sixth) == row(&fifth)));
+    // 停下以后再说的算
+    sub(say("s10", "03:22", "[Request interrupted by user]"));
+    sub(say("s11", "03:30", "换个做法\n细节"));
+    let seventh = log.tail(&sixth);
+    assert_eq!(row(&seventh), ("换个做法".into(), 0, began + 150_000));
     // 被停下了（通知里写着是哪次调用的）：不再列
     log.time = 70;
     log.add(json!({"type": "user", "uuid": "n1", "parentUuid": "r1",

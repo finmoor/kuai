@@ -410,10 +410,10 @@ pub struct SubTalk {
     /// 派它做什么
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub title: String,
-    /// 什么时候派的（Unix 毫秒）
+    /// 什么时候派的（Unix 毫秒）。做完了又给它派活的，是最近那次
     #[serde(default)]
     pub at: u64,
-    /// 做了几步
+    /// 那以后做了几步
     #[serde(default)]
     pub steps: u32,
 }

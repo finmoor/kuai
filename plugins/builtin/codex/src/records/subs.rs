@@ -89,6 +89,34 @@ impl Spawn {
         }
     }
 
+    /// 列着的样子。做完了又给它发话的，照它现在这一轮：什么时候开始的、派的什么（读得出的）、做了几步。
+    fn listed(&self) -> RecSub {
+        let mut talk = SubTalk {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            at: self.at,
+            steps: 0,
+        };
+        let mut last = self.at;
+        if let Some(book) = &self.book {
+            let reader = &book.reader;
+            last = last.max(reader.last);
+            talk.at = talk.at.max(reader.started);
+            for item in reader.items.iter().map(|entry| &entry.rec.item) {
+                match &item.body {
+                    _ if item.turn != reader.turn => {}
+                    Body::User { text, .. } => {
+                        let line = text.lines().next().unwrap_or_default();
+                        talk.title = line.chars().take(super::TITLE_MAX).collect();
+                    }
+                    _ => talk.steps += u32::from(brief(item).is_some()),
+                }
+            }
+        }
+        RecSub { talk, last }
+    }
+
     /// 它做的几步、最后答了什么。
     fn made(&self) -> (Sub, String) {
         let items = (self.book.iter()).flat_map(|book| &book.reader.items);
@@ -165,20 +193,7 @@ impl Book {
         }
         let going = (self.reader.spawns.iter().skip(skip))
             .filter(|spawn| spawn.going())
-            .map(|spawn| {
-                let book = spawn.book.as_ref();
-                let steps = book.map_or(0, |_| spawn.made().0.total);
-                RecSub {
-                    talk: SubTalk {
-                        id: spawn.id.clone(),
-                        name: spawn.name.clone(),
-                        title: spawn.title.clone(),
-                        at: spawn.at,
-                        steps,
-                    },
-                    last: book.map_or(0, |book| book.reader.last).max(spawn.at),
-                }
-            });
+            .map(Spawn::listed);
         let going = Some(going.collect::<Vec<_>>());
         if moved.is_empty() && self.reader.info.subs == going {
             return;

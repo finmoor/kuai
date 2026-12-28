@@ -312,8 +312,9 @@ fn still_going(http: &Http, mut sub: RecSub) -> Option<RecSub> {
     let Ok((messages, ..)) = page(http, &sub.talk.id, None, PAGE_MAX, None) else {
         return Some(sub);
     };
-    let (steps, _, ended) = sub_of(&sub.talk.id, &messages);
-    sub.talk.steps = steps.total;
+    let (steps, _, ended, round) = sub_of(&sub.talk.id, &messages);
+    sub.talk.at = sub.talk.at.max(round.at);
+    sub.talk.steps = round.steps;
     let last = steps.steps.last();
     sub.last = last.map_or(sub.last, |step| step.end.unwrap_or(step.at).max(sub.last));
     (!ended).then_some(sub)
@@ -331,11 +332,11 @@ fn attach_sub(
     let kept = || books.subs.lock().unwrap_or_else(|e| e.into_inner());
     let known = kept().get(&child).filter(|_| !running).cloned();
     let id = child.0.clone();
-    let (steps, report, ended) = match known {
-        Some((sub, report)) => (sub, report, true),
+    let (steps, report, ended, round) = match known {
+        Some((sub, report)) => (sub, report, true, Round::default()),
         None => {
             let (messages, ..) = page(http, &id, None, PAGE_MAX, None).ok()?;
-            let (sub, report, ended) = sub_of(&id, &messages);
+            let (sub, report, ended, round) = sub_of(&id, &messages);
             if ended && !running {
                 let mut kept = kept();
                 if kept.len() >= SUBS_KEPT {
@@ -343,7 +344,7 @@ fn attach_sub(
                 }
                 kept.insert(child, (sub.clone(), report.clone()));
             }
-            (sub, report, ended)
+            (sub, report, ended, round)
         }
     };
     let at = rec.item.at;
@@ -369,8 +370,8 @@ fn attach_sub(
             id,
             name: String::new(),
             title: target.clone(),
-            at,
-            steps: steps.total,
+            at: at.max(round.at),
+            steps: round.steps,
         },
         last: last.max(at),
     });
@@ -378,10 +379,23 @@ fn attach_sub(
     going
 }
 
-/// 子任务的消息 → 各步、最后说的一段话、做完没有。每步只留画一行要的，不带参数、对比和输出。
-fn sub_of(id: &str, messages: &[Value]) -> (Sub, String, bool) {
+/// 子任务的最近一轮：什么时候说的话、那以后做了几步。
+#[derive(Default)]
+struct Round {
+    at: u64,
+    steps: u32,
+}
+
+/// 子任务的消息 → 各步、最后说的一段话、做完没有、最近一轮。每步只留画一行要的，不带参数、对比和输出。
+fn sub_of(id: &str, messages: &[Value]) -> (Sub, String, bool, Round) {
     let (mut steps, mut report, mut ended): (Vec<Item>, String, bool) = Default::default();
+    // 这一轮什么时候开始的、从第几步开始
+    let (mut at, mut from) = (0, 0);
     for message in messages {
+        if message["type"] == "user" && (ended || at == 0) {
+            at = message["time"]["created"].as_u64().unwrap_or(0);
+            from = steps.len();
+        }
         ended = match message["type"].as_str() {
             Some("idle") => true,
             Some("user") => false,
@@ -439,7 +453,11 @@ fn sub_of(id: &str, messages: &[Value]) -> (Sub, String, bool) {
         total: total as u32,
         steps,
     };
-    (sub, report, ended)
+    let round = Round {
+        at,
+        steps: (total - from) as u32,
+    };
+    (sub, report, ended, round)
 }
 
 /// 工具调用现在怎样。
@@ -1603,6 +1621,25 @@ mod tests {
             RecordsState::Cursor
         );
         assert!(users(&look(&fake, &books, ReadMode::Open, &next)).is_empty());
+    }
+
+    /// 子任务做完了又来话：时长、步数从那句话算起；干着时来的话不算。
+    #[test]
+    fn 子任务最近一轮_从做完以后的那句话算起() {
+        let user = |at: u64| json!({"type": "user", "text": "看看", "time": {"created": at}});
+        let step = |at: u64| {
+            json!({"type": "assistant", "time": {"created": at}, "content": [
+                {"type": "tool", "id": format!("t{at}"), "name": "shell", "time": {"created": at},
+                 "state": {"status": "running", "input": {"command": "ls"}}}]})
+        };
+        let mut all = vec![user(10), step(11), user(12), step(13)];
+        let round = |all: &[Value]| {
+            let (sub, _, ended, round) = sub_of("ses_kid", all);
+            (sub.total, ended, round.at, round.steps)
+        };
+        assert_eq!(round(&all), (2, false, 10, 2));
+        all.extend([json!({"type": "idle"}), user(50), step(51)]);
+        assert_eq!(round(&all), (3, false, 50, 1));
     }
 
     /// 派出去的子任务还在跑，主对话接着往下走了很多：一直列着，它做完了才不列。
