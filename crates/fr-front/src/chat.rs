@@ -476,6 +476,12 @@ pub struct ChatInfo {
     pub panes: Vec<PaneTab>,
     /// 点上下文百分比有明细看（`chat.context`）
     pub parts: bool,
+    /// 能发话：开着的会话，程序让发的子任务
+    pub say: bool,
+    /// 能停下正在干的
+    pub stop: bool,
+    /// 程序不让给这个子任务发话的，写原因；没有的是空的
+    pub mute: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -781,7 +787,7 @@ pub struct ChatState {
     pub older: bool,
     /// 看的是归档
     pub archived: bool,
-    /// 看的是派出去的子会话：只读，边做边更新
+    /// 看的是派出去的子会话：边做边更新，能不能发话、停下看 [`agent::Info::side`]
     pub side: bool,
     /// 在哪种运行环境里（[`crate::runner::RunnerMark::name`]）；在主机上的是空的
     pub inside: String,
@@ -888,6 +894,19 @@ fn live(state: &ChatState) -> bool {
 
 fn working(chat: &agent::State) -> bool {
     chat.info.status.busy()
+}
+
+/// 里面能做什么：开着的会话都能，归档的都不能，子任务看程序让不让。
+fn can(state: &ChatState) -> agent::SideCan {
+    match (state.archived, state.side) {
+        (true, _) => agent::SideCan::default(),
+        (false, true) => state.chat.info.side.clone().unwrap_or_default(),
+        (false, false) => agent::SideCan {
+            say: true,
+            stop: true,
+            why: String::new(),
+        },
+    }
 }
 
 /// 程序在等人回答的那一件。人自己打开的面板也在 `asks` 里，那时状态不是在等。
@@ -1469,7 +1488,11 @@ fn info_of(state: &ChatState) -> ChatInfo {
         true => Some(mode_of(chat, &info.mode)),
         false => None,
     };
+    let can = can(state);
     ChatInfo {
+        say: can.say,
+        stop: can.stop,
+        mute: can.why,
         status: match info.status {
             Status::Starting => ChatStatus::Starting,
             Status::Idle => ChatStatus::Idle,
@@ -1653,7 +1676,7 @@ fn activity(state: &ChatState, ctx: &Ctx) -> Option<Activity> {
         return None;
     }
     let mut now = activity_of(&state.chat, host_now(state), &state.inside, ctx)?;
-    now.stop &= !state.side;
+    now.stop &= can(state).stop;
     Some(now)
 }
 
@@ -2026,6 +2049,33 @@ mod tests {
         assert!(!info_of(&chat).busy);
         chat.archived = true;
         assert!(info_of(&chat).activity.is_none());
+    }
+
+    #[test]
+    fn 子任务里能不能发话_停下_照程序说的() {
+        let mut chat = state(Vec::new());
+        chat.chat.info.status = agent::Status::Running;
+        let can = |chat: &ChatState| {
+            let info = info_of(chat);
+            let line = info.activity.is_some_and(|now| now.stop);
+            assert_eq!(line, info.stop);
+            (info.say, info.stop, info.mute)
+        };
+        assert_eq!(can(&chat), (true, true, String::new()));
+        // 做完了的、旧 kuaid 没说的：只看
+        chat.side = true;
+        assert_eq!(can(&chat), (false, false, String::new()));
+        for (say, stop, why) in [(true, true, ""), (true, false, ""), (false, false, "原因")] {
+            let why = why.to_string();
+            chat.chat.info.side = Some(agent::SideCan {
+                say,
+                stop,
+                why: why.clone(),
+            });
+            assert_eq!(can(&chat), (say, stop, why));
+        }
+        chat.archived = true;
+        assert_eq!(can(&chat), (false, false, String::new()));
     }
 
     #[test]
