@@ -1809,7 +1809,9 @@ impl Talk {
         }
         // 人在终端里看着一个子任务：在不在工作、什么模式说的都是它
         let away = view.away();
-        if view.busy == Tri::Yes && !away {
+        // 画面不变就不重新认：原来一直在干活、现在换成别的，也算到这一刻为止
+        let busy = |view: &View| view.busy == Tri::Yes && !view.away();
+        if busy(&view) || core.view.as_ref().is_some_and(busy) {
             core.busy_at = Some(Instant::now());
         }
         self.asking(&mut core, &view, hands);
