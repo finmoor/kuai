@@ -320,7 +320,7 @@ internal fun BarButton(icon: Int, label: String, dot: Boolean = false, busy: Boo
     val p = kuai
     val height = if (isLandscape()) 42.dp else 48.dp
     Box(
-        Modifier.tap(label, enabled = !busy, onClick = onClick).size(44.dp, height),
+        Modifier.tap(label, enabled = !busy, onClick = onClick).size(if (narrow()) 38.dp else 44.dp, height),
         contentAlignment = Alignment.Center,
     ) {
         if (busy) Sticks(20.dp) else Ico(icon, p.fg, 20.dp)
@@ -343,12 +343,13 @@ internal fun TopBar(
     trail: (@Composable RowScope.() -> Unit)? = null,
 ) {
     if (headerHidden()) return
-    val land = isLandscape()
+    val (land, narrow) = isLandscape() to narrow()
+    val edge = if (narrow) 14.dp else 20.dp
     // 盖在下面的内容上：影子不被切掉
     Row(
-        Modifier.zIndex(1f).fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = if (land) 0.dp else 6.dp).heightIn(min = if (land) 48.dp else 56.dp),
+        Modifier.zIndex(1f).fillMaxWidth().padding(start = edge, end = edge, bottom = if (land) 0.dp else 6.dp).heightIn(min = if (land) 48.dp else 56.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (narrow) 9.dp else 12.dp),
     ) {
         RoundButton(
             if (close) R.drawable.ic_x else R.drawable.ic_arrow_left,

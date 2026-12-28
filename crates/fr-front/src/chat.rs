@@ -1228,6 +1228,7 @@ fn step_view(ctx: &Ctx, linker: &Linker, step: &Step) -> StepView {
         Step::One(at) => {
             let item = &items[*at];
             match &item.body {
+                Body::Reasoning { .. } if view::titled(item) => line(None),
                 Body::Assistant { text } | Body::Reasoning { text } => StepView::Say {
                     key,
                     md: linker.md(&item.id, text),
