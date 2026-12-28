@@ -43,8 +43,9 @@ pub struct Task {
     pub call: Option<String>,
     name: String,
     title: String,
-    /// 头一行、最近一行的时刻
-    began: u64,
+    /// 这一次的活：什么时候派的、派的什么、从第几步开始。做完了又来话的换成新的
+    round: Round,
+    /// 最近一行的时刻
     last: u64,
     /// `meta.json` 里写着做完了
     finished: bool,
@@ -56,6 +57,18 @@ pub struct Task {
     waiting: HashMap<String, usize>,
     /// 最后说的一段话
     report: String,
+    /// 被停下了：再来的话算另派的
+    cut: bool,
+}
+
+/// 一次派的活。
+#[derive(Default)]
+struct Round {
+    at: u64,
+    /// 派的话写着的摘要；没写的是空的，用起它时的
+    title: String,
+    /// 在 `steps` 里从哪开始
+    from: usize,
 }
 
 #[derive(Deserialize)]
@@ -200,18 +213,19 @@ impl Task {
         let at = (value["timestamp"].as_str())
             .and_then(fr_core::quota::parse_time_ms)
             .unwrap_or_default();
-        if self.began == 0 {
-            self.began = at;
+        if self.round.at == 0 {
+            self.round.at = at;
         }
         self.last = self.last.max(at);
-        // 说完了：最后一条回答不再调工具，或者交回了报告；之后又来了话（接着派活）就不算
         let content = &value["message"]["content"];
+        let made_up = value["isMeta"] == true || value["isCompactSummary"] == true;
+        let mut changed = kind == Some("user") && !made_up && self.told(content, at);
+        // 说完了：最后一条回答不再调工具，或者交回了报告；之后又来了话（接着派活）就不算
         let mut ended = match kind {
             Some("assistant") => value["message"]["stop_reason"] == "end_turn",
             _ if content.is_string() => false,
             _ => self.ended,
         };
-        let mut changed = false;
         for block in content.as_array().into_iter().flatten() {
             match (kind, block["type"].as_str()) {
                 (Some("assistant"), Some("tool_use")) if block["name"] == HANDBACK => {
@@ -265,6 +279,35 @@ impl Task {
         changed
     }
 
+    /// 有人给它发话：歇着时来的是另派的活，返回 true。
+    fn told(&mut self, content: &Value, at: u64) -> bool {
+        let block = || {
+            content
+                .as_array()?
+                .iter()
+                .find_map(|one| one["text"].as_str())
+        };
+        let Some(text) = content.as_str().or_else(block) else {
+            return false;
+        };
+        if text.starts_with("[Request interrupted by user") {
+            self.cut = true;
+            return false;
+        }
+        if !self.ended && !self.cut {
+            return false;
+        }
+        self.cut = false;
+        // 它放到后台的命令回来了也会接着干：还是原来那件
+        let title = super::assigned(text);
+        self.round = Round {
+            at,
+            title: title.unwrap_or_else(|| std::mem::take(&mut self.round.title)),
+            from: self.steps.len(),
+        };
+        true
+    }
+
     /// 最近一行的时刻。
     pub fn last(&self) -> u64 {
         self.last
@@ -272,13 +315,17 @@ impl Task {
 
     /// 列在会话信息里的样子。
     pub fn listed(&self, id: &str) -> RecSub {
+        let title = match self.round.title.is_empty() {
+            true => &self.title,
+            false => &self.round.title,
+        };
         RecSub {
             talk: SubTalk {
                 id: id.to_string(),
                 name: self.name.clone(),
-                title: self.title.clone(),
-                at: self.began,
-                steps: self.steps.len() as u32,
+                title: title.clone(),
+                at: self.round.at,
+                steps: (self.steps.len() - self.round.from) as u32,
             },
             last: self.last,
         }

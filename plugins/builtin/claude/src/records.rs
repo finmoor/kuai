@@ -1396,6 +1396,20 @@ fn handed(text: &str) -> &str {
     inner.map_or(text, str::trim)
 }
 
+/// 派给子任务的话写成一行：别的会话派的用它写的摘要，人说的用头一行。程序自己塞进来的（`<…>` 开头）是 None。
+fn assigned(text: &str) -> Option<String> {
+    let line = match text.strip_prefix("<teammate-message") {
+        Some(rest) => {
+            let from = rest.find(" summary=\"")? + " summary=\"".len();
+            unescape(rest[from..].split('"').next()?)
+        }
+        None if text.trim_start().starts_with('<') => return None,
+        None => text.trim().lines().next()?.to_string(),
+    };
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.chars().take(SUMMARY_MAX).collect())
+}
+
 /// 不知道是哪一步起的后台任务，它的结果写什么：程序的一句总结，只要开头一行。
 fn summary(text: &str) -> Body {
     match tag(text, "summary") {

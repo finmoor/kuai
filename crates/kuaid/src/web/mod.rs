@@ -27,6 +27,7 @@ use std::time::Duration;
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::socket::Socket;
 use fr_core::tf;
 use fr_core::web::{Code, Set, Status};
 use serde_json::{Value, json};
@@ -613,10 +614,10 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener, stop: &AtomicBool) 
         let spawned = std::thread::Builder::new()
             .name("kuaid-web-conn".into())
             .spawn(move || {
-                let closer = fr_core::socket::twin(&stream);
-                serve_conn(&shared, stream);
+                let stream = Socket::from(stream);
+                serve_conn(&shared, stream.clone());
                 // 别处还拿着一份的（没送完的订阅）也断开：不断的话对方以为还连着
-                let _ = closer.map(|closer| closer.shutdown(Shutdown::Both));
+                let _ = stream.shutdown(Shutdown::Both);
             });
         if let Err(err) = spawned {
             crate::daemon::log(&format!("无法创建线程：{err}"));
@@ -624,22 +625,19 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener, stop: &AtomicBool) 
     }
 }
 
-/// 去掉读写的限时。Windows 上克隆出来的 socket 各记各的限时，读、写两半都要去掉。
-fn unlimited(stream: &TcpStream) {
+/// 去掉读写的限时。
+fn unlimited(stream: &Socket) {
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(None);
 }
 
 /// 一条连接：一个接一个地回请求，升级成 WebSocket 以后交给接口那一层，直到断开。
-fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
+fn serve_conn(shared: &Arc<Shared>, stream: Socket) {
     let web = &shared.web;
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(HTTP_IDLE));
     let _ = stream.set_write_timeout(Some(HTTP_IDLE));
-    let Ok(read_half) = fr_core::socket::twin(&stream) else {
-        return;
-    };
-    let mut input = BufReader::new(read_half);
+    let mut input = BufReader::new(stream.clone());
     let mut out = stream;
     loop {
         // 转给插件的不把体读进来：可能很大，边收边转
@@ -675,11 +673,8 @@ fn serve_conn(shared: &Arc<Shared>, stream: TcpStream) {
                     return;
                 }
                 // 之后不限时：没人说话的会话可以一直连着；写不动由出站队列管（积太多就断开）
-                unlimited(input.get_ref());
                 unlimited(&out);
-                let Ok(closer) = fr_core::socket::twin(&out) else {
-                    return;
-                };
+                let closer = out.clone();
                 let hangup: Hangup = Arc::new(move || drop(closer.shutdown(Shutdown::Both)));
                 let live = web.next_live.fetch_add(1, Ordering::Relaxed);
                 (web.state.locked().live).insert(live, (browser.clone(), hangup.clone()));

@@ -155,11 +155,12 @@ pub fn ask(
     address: &std::net::SocketAddr,
     limit: std::time::Duration,
 ) -> io::Result<Option<String>> {
-    let mut stream = std::net::TcpStream::connect_timeout(address, limit)?;
+    let mut stream =
+        crate::socket::Socket::from(std::net::TcpStream::connect_timeout(address, limit)?);
     stream.set_read_timeout(Some(limit))?;
     stream.set_write_timeout(Some(limit))?;
     greeting(&mut stream)?;
-    let mut write = stream.try_clone()?;
+    let mut write = stream.clone();
     Ok(host_key(&mut stream, &mut write).unwrap_or(None))
 }
 

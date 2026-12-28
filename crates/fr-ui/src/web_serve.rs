@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 use fr_channel::Channel;
 use fr_core::files::READ_MAX;
 use fr_core::i18n::tr;
+use fr_core::socket::Socket;
 use fr_core::tf;
 use futures::executor::block_on;
 
@@ -447,7 +448,7 @@ impl Reply {
 
     /// 写回去。`Referrer-Policy: same-origin`：页面要本服务的文件时带上自己的地址（以 `/` 开头的
     /// 地址靠它认出是哪个仓库，见 [`from_page`]），点到别的网站时什么都不带（地址里有口令）。
-    fn write(self, stream: &mut TcpStream, head_only: bool) -> std::io::Result<()> {
+    fn write(self, stream: &mut Socket, head_only: bool) -> std::io::Result<()> {
         let length = match &self.body {
             Body::Bytes(bytes) => bytes.len() as u64,
             Body::Head(size) | Body::Stream { size, .. } => *size,
@@ -483,7 +484,7 @@ impl Reply {
 /// 发文件：先发 `first`，再一段段读、一段段发，发够 `size` 为止。文件在发的时候变短了就停下（连接
 /// 关掉时浏览器看得出没收全）。
 fn stream_file(
-    stream: &mut TcpStream,
+    stream: &mut Socket,
     (channel, root, path): (&Channel, &str, &str),
     size: u64,
     first: Vec<u8>,
@@ -520,10 +521,9 @@ struct Request {
 }
 
 /// 读请求头：最长 [`HEAD_MAX`]，要在 [`HEAD_TIME`] 里读完，不然 None（连接直接关掉）。
-fn read_head(stream: &TcpStream) -> Option<(Request, BufReader<std::io::Take<TcpStream>>)> {
-    let reading = fr_core::socket::twin(stream).ok()?;
+fn read_head(stream: &Socket) -> Option<(Request, BufReader<std::io::Take<Socket>>)> {
     // 先限住总长再按行读：一行很长、一直没有换行也只读这么多
-    let mut reader = BufReader::new(reading.take(HEAD_MAX as u64));
+    let mut reader = BufReader::new(stream.clone().take(HEAD_MAX as u64));
     let deadline = Instant::now() + HEAD_TIME;
     let mut lines: Vec<String> = Vec::new();
     loop {
@@ -565,7 +565,8 @@ fn read_head(stream: &TcpStream) -> Option<(Request, BufReader<std::io::Take<Tcp
 }
 
 /// 接一个连接：读请求头，回一个文件（或者报错），关掉。
-fn serve(mut stream: TcpStream, port: u16, state: &Mutex<State>) {
+fn serve(stream: TcpStream, port: u16, state: &Mutex<State>) {
+    let mut stream = Socket::from(stream);
     let _ = stream.set_write_timeout(Some(IDLE));
     let Some((request, reader)) = read_head(&stream) else {
         return;

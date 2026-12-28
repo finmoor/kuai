@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::socket::Socket;
 use fr_core::tf;
 
 use super::link::Link;
@@ -31,7 +32,7 @@ pub struct Port {
     address: SocketAddr,
     stopped: AtomicBool,
     /// 开着的连接：这一头，和那头开的那条
-    open: Mutex<HashMap<u64, (TcpStream, Arc<dyn Ctl>)>>,
+    open: Mutex<HashMap<u64, (Socket, Arc<dyn Ctl>)>>,
     next: AtomicU64,
     /// 转着的几条，还没连上那头的也算
     busy: AtomicUsize,
@@ -109,8 +110,8 @@ impl Port {
     /// 一条连接，到两头都关了为止。
     fn carry(&self, stream: TcpStream, link: &Arc<Link>, to: (&str, u16)) -> Result<()> {
         stream.set_nodelay(true)?;
-        use fr_core::socket::twin;
-        let (reader, writer) = (twin(&stream)?, twin(&stream)?);
+        let stream = Socket::from(stream);
+        let (reader, writer) = (stream.clone(), stream.clone());
         let Pipes {
             stdin,
             stdout,
@@ -127,7 +128,7 @@ impl Port {
         std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
         // 这一头说完了：那头的标准输入跟着关（`stdin` 丢掉）
         std::thread::spawn(move || copy(reader, stdin));
-        if copy(stdout, &writer).is_err() {
+        if copy(stdout, &*writer).is_err() {
             // 这一头的程序不在了：那头也不用再送
             ctl.kill();
         }
