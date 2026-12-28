@@ -183,11 +183,12 @@ export function SleptTalk(props: { id: string; chat: boolean; found?: Found; onF
 }
 
 /** 一个对话，看着它派出去的子会话时盖在上面。参数见 [`Pane`]。 */
-export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
+export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub" | "over">) {
   const [side, setSide] = useState<{ id: string; name: string; title: string } | null>(null);
   const of = keyOf(props.source);
   useEffect(() => setSide(null), [of]);
   const box = useRef<HTMLDivElement>(null);
+  const over = useRef<(() => void) | null>(null);
   useEffect(() => box.current?.focus(), [side?.id]);
   const back = () => {
     setSide(null);
@@ -195,7 +196,7 @@ export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
   };
   return (
     <>
-      <Pane {...props} onSub={(id, name, title = "") => setSide({ id, name, title })} />
+      <Pane {...props} over={over} onSub={(id, name, title = "") => setSide({ id, name, title })} />
       {side && (
         <div
           class="csub"
@@ -221,7 +222,7 @@ export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub">) {
               </span>
             )}
           </div>
-          <Pane key={side.id} source={{ ...props.source, sub: side.id }} onSub={(id, name, title = "") => setSide({ id, name, title })} />
+          <Pane key={side.id} source={{ ...props.source, sub: side.id }} over={over} onSub={(id, name, title = "") => setSide({ id, name, title })} />
         </div>
       )}
     </>
@@ -265,8 +266,8 @@ const SUBS_FIRST = 3;
 
 type OnSub = (id: string, name: string, title?: string) => void;
 
-/** 一个对话。`onSub`：看它派出去的子会话。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
-function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?: () => void; raising?: boolean }) {
+/** 一个对话。`onSub`：看它派出去的子会话；`over`：盖在上面的子会话怎么打开查找栏。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
+function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() => void) | null }; found?: Found; onFound?: () => void; raising?: boolean }) {
   const { source, raising = false } = props;
   const { chat, version, bump, loaded, lost, alive } = useChat(source, raising);
   const watched = source.kind === "live";
@@ -397,8 +398,14 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
   };
   useKey("git.find", showFind);
   useEffect(() => {
+    if (!source.sub || !shown) return;
+    props.over.current = showFind;
+    return () => void (props.over.current = null);
+  }, [shown]);
+  useEffect(() => {
     if (!id || !shown) return;
-    chatFinds.value = { ...chatFinds.value, [id]: showFind };
+    // 标题栏、菜单里打开的：看着子任务时找它里面的（同电脑版）
+    chatFinds.value = { ...chatFinds.value, [id]: () => (props.over.current ?? showFind)() };
     return () => {
       const { [id]: _, ...rest } = chatFinds.value;
       chatFinds.value = rest;
@@ -407,7 +414,10 @@ function Pane(props: { source: ChatSource; onSub: OnSub; found?: Found; onFound?
   const closeFind = () => {
     setFinding(null);
     props.onFound?.();
-    if (box) composerFocus.get(box)?.();
+    // 没有输入框的子任务：焦点留在它那一页上，Esc 才返回得了
+    const input = box && composerFocus.get(box);
+    if (input) input();
+    else scroller.current?.closest<HTMLElement>(".csub")?.focus();
   };
 
   const actions: RowActions = {
