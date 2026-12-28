@@ -1,17 +1,12 @@
 package io.github.finmoor.kuai.ui
 
 import android.content.ClipData
-import android.content.Context
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -47,8 +42,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -79,11 +74,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -128,7 +120,6 @@ import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ChoiceView
 import io.github.finmoor.kuai.front.FileView
 import io.github.finmoor.kuai.front.FindLook
-import io.github.finmoor.kuai.front.ImageInput
 import io.github.finmoor.kuai.front.ImageRef
 import io.github.finmoor.kuai.front.LineView
 import io.github.finmoor.kuai.front.StepDetail
@@ -139,6 +130,7 @@ import io.github.finmoor.kuai.front.TodoMark
 import io.github.finmoor.kuai.front.Tool
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -163,14 +155,47 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
     /** 这一页关掉了：没做成的写在应用的提示里 */
     var gone = false
     private var turns = 0u
-    /** 交出去、还不知道成没成的：第几次 → 带的图片 */
+    /** 交出去、还不知道成没成的：第几次 → 带的图片、文件 */
     private val sending = HashMap<UInt, List<Picked>>()
+    /** 正在发的带文件的一条 */
+    @Volatile private var upload: Upload? = null
+    /** 文件还在打开：这一页关掉了，交给核心以后才放下对话 */
+    private var opening = false
 
-    // 发消息、回答：没成的，写的字和图片退回草稿里（这一页关掉了也退）
-    fun send(handle: ChatHandle, text: String, images: List<Picked>) {
+    // 发消息、回答：没成的，写的字和图片、文件退回草稿里（这一页关掉了也退）
+    fun send(handle: ChatHandle, text: String, picked: List<Picked>) {
         val turn = ++turns
-        sending[turn] = images
-        handle.send(turn, text, images.map { it.input })
+        sending[turn] = picked
+        val images = picked.filterIsInstance<Picked.Image>().map { it.input }
+        val docs = picked.filterIsInstance<Picked.Doc>()
+        if (docs.isEmpty()) {
+            handle.send(turn, text, images, emptyList())
+            return
+        }
+        val upload = Upload(turn, docs).also { this.upload = it }
+        uploads["$host/$id"] = upload
+        opening = true
+        CoroutineScope(Dispatchers.Main).launch {
+            val (files, broken) = withContext(Dispatchers.IO) { upload.open(app) }
+            opening = false
+            when (files) {
+                null -> unsent(turn, text, broken?.let { app.getString(R.string.attach_unreadable, it) }.orEmpty(), false)
+                else -> upload.begun(handle.send(turn, text, images, files))
+            }
+            if (gone) handle.close()
+        }
+    }
+
+    /** 这一页关掉了。 */
+    fun leave(handle: ChatHandle) {
+        gone = true
+        if (!opening) handle.close()
+    }
+
+    /** 第 [turn] 次交出去的不在传了。 */
+    private fun uploaded(turn: UInt) {
+        val key = "$host/$id"
+        if (upload?.turn == turn && uploads[key] === upload) uploads.remove(key)
     }
 
     fun answer(handle: ChatHandle, ask: String, choice: String, text: String) = handle.answer(++turns, ask, choice, text)
@@ -198,13 +223,26 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
         main.post { sending.remove(turn) }
     }
 
+    override fun uploading(turn: UInt, index: UInt, sent: ULong, total: ULong) {
+        // 传完了：不能再取消
+        if (upload?.progress(index.toInt(), sent.toLong(), total.toLong()) != true) main.post { uploaded(turn) }
+    }
+
     override fun unsent(turn: UInt, text: String, message: String, swap: Boolean) {
         main.post {
             if (text.isNotEmpty()) ChatDrafts.restore("$host/$id", text)
-            sending.remove(turn)?.let { imagesOf("$host/$id").addAll(0, it) }
-            say(message, swap, text)
+            sending.remove(turn)?.let { pickedOf("$host/$id").addAll(0, it) }
+            uploaded(turn)
+            // 自己取消的没有原因
+            if (message.isNotEmpty()) say(message, swap, text)
         }
     }
+
+    /** 选的读不了：写是哪个 */
+    fun unreadable(names: String) = say(app.getString(R.string.attach_unreadable, names), false)
+
+    /** 拍不了照的说明 */
+    fun note(text: String) = say(text, false)
 
     /** 写原因；这一页关掉了就写在应用的提示里，能点回会话。会话已经不在的给复制 [lost]：退回去也看不到了。 */
     private fun say(message: String, swap: Boolean, lost: String = "") {
@@ -284,10 +322,13 @@ private class Calm {
     }
 }
 
-/** 各会话输入框旁没发出去的图片（主机/会话 → 图片）。 */
-private val pendingImages = HashMap<String, SnapshotStateList<Picked>>()
+/** 各会话输入框旁没发出去的图片、文件（主机/会话 → 选的）。 */
+private val pendingPicked = HashMap<String, SnapshotStateList<Picked>>()
 
-private fun imagesOf(key: String) = pendingImages.getOrPut(key) { mutableStateListOf() }
+private fun pickedOf(key: String) = pendingPicked.getOrPut(key) { mutableStateListOf() }
+
+/** 各会话正在发的带文件的那一条（主机/会话 →）：离开这一页接着传，回来还看得到。只在主线程上动。 */
+private val uploads = mutableStateMapOf<String, Upload>()
 
 /**
  * 列表里的一项：一行，或回答里的一块（段落、列表项、代码块……）。回答整段放成一项时，滑进屏幕要一次
@@ -454,9 +495,6 @@ private fun UnseenBar(onSwap: (() -> Unit)?, onTerminal: (() -> Unit)?) {
     }
 }
 
-/** 选好的一张图：发出去的字节、预览。 */
-private class Picked(val input: ImageInput, val thumb: ImageBitmap)
-
 /** 输入框里那一排点开的弹层。 */
 private enum class ChatSheet { MODEL, MODE, CONTEXT }
 
@@ -494,8 +532,7 @@ fun ChatBody(
     KeepAwake(!still)
     DisposableEffect(handle) {
         onDispose {
-            feed.gone = true
-            handle.close()
+            feed.leave(handle)
             if (!still) core.see(host, id)
         }
     }
@@ -508,8 +545,9 @@ fun ChatBody(
     val shots = remember(handle) { Shots(handle) }
     LaunchedEffect(shots, phase is TermPhase.Live) { if (phase is TermPhase.Live) shots.turn++ }
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
-    // 没发的图片：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
-    val images = remember(host, id) { imagesOf("$host/$id") }
+    // 没发的图片、文件：离开会话再回来还在（只在内存里，不进保存的状态：图片大）
+    val picked = remember(host, id) { pickedOf("$host/$id") }
+    val upload = uploads["$host/$id"]
     val desk = LocalDesk.current
     // 插件的命令正在做：不再发
     var working by remember(host, id) { mutableStateOf(false) }
@@ -645,9 +683,9 @@ fun ChatBody(
     }
     // 光标在查找栏里、输入法弹着：输入框收起，留给对话
     val dock = !still && !(find?.typing == true && WindowInsets.isImeVisible)
-    // 恢复会话的命令（/resume）由 Kuai 接着，不发给程序；附着图的照常发
+    // 恢复会话的命令（/resume）由 Kuai 接着，不发给程序；附着图片、文件的照常发
     val takeResume = { text: String ->
-        val words = if (ask == null && images.isEmpty()) info?.let { core.resumeWords(host, it.program, text) } else null
+        val words = if (ask == null && picked.isEmpty()) info?.let { core.resumeWords(host, it.program, text) } else null
         if (words != null) {
             resuming = words
             draft = ""
@@ -676,8 +714,10 @@ fun ChatBody(
         if (ask != null && deny != null && draft.isNotBlank()) {
             feed.answer(handle, ask.id, deny.id, draft.trim())
         } else {
-            feed.send(handle, draft.trim(), images.toList())
-            images.clear()
+            // 上一条的文件还在传：传完再发，不抢到它前面
+            if (upload != null) return@send
+            feed.send(handle, draft.trim(), picked.toList())
+            picked.clear()
         }
         draft = ""
         stick = true
@@ -731,6 +771,7 @@ fun ChatBody(
                         onAction = { swapping = true },
                     )
                 }
+                upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val now = info
                 if (live && ask == null && !WindowInsets.isImeVisible) now?.subs?.let { Subs(it) { one -> watching = Side(one.id, one.name, one.title) } }
                 // 横屏打字时只剩一条缝：横条先让开
@@ -755,8 +796,18 @@ fun ChatBody(
                         typing?.set(it)
                         draft = it.text
                     },
-                    images = images,
-                    busy = working,
+                    picked = picked,
+                    onPick = { uris, image ->
+                        scope.launch {
+                            for (uri in uris) {
+                                val one = withContext(Dispatchers.IO) { pick(app, uri, image) }
+                                if (one != null) picked.add(one) else feed.unreadable(withContext(Dispatchers.IO) { displayName(app, uri) }.orEmpty())
+                            }
+                        }
+                    },
+                    onNote = feed::note,
+                    // 文件在传：没写下一句、程序在干活时那儿仍是停止
+                    busy = working || upload != null && !(now?.busy == true && draft.isBlank() && picked.isEmpty()),
                     // 等确认时收起：输入框这时用来写拒绝的说明。横屏打字时只剩一条缝：有候选的先让给候选
                     set = if (live && ask == null && now != null && !(menu != null && headerHidden())) ({ SetRow(now, tool) { sheet = it } }) else null,
                     context = if (live && ask == null) now?.let(::contextUsed) else null,
@@ -1858,8 +1909,11 @@ private fun Composer(
     enabled: Boolean,
     field: TextFieldValue,
     onField: (TextFieldValue) -> Unit,
-    images: MutableList<Picked>,
-    // 插件的命令正在做：发送那儿画筷子
+    picked: MutableList<Picked>,
+    onPick: (List<Uri>, Boolean) -> Unit,
+    // 拍不了照的说明
+    onNote: (String) -> Unit,
+    // 插件的命令正在做、文件在传：发送那儿画筷子
     busy: Boolean,
     // 打字的那一行上面的一排（模型、模式）：写着字、光标在里面时才有
     set: (@Composable () -> Unit)?,
@@ -1872,16 +1926,7 @@ private fun Composer(
 ) {
     val p = kuai
     val draft = field.text
-    val app = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
-        scope.launch {
-            for (uri in uris) {
-                val picked = withContext(Dispatchers.IO) { load(app, uri) }
-                if (picked != null) images.add(picked)
-            }
-        }
-    }
+    val choose = rememberAttach(onNote, onPick)
     val approve = (ask?.kind as? AskViewKind.Approve)?.takeUnless { it.custom }
     val running = info?.busy == true
     val hint = stringResource(
@@ -1892,7 +1937,7 @@ private fun Composer(
             else -> R.string.chat_hint
         },
     )
-    val empty = draft.isBlank() && images.isEmpty()
+    val empty = draft.isBlank() && picked.isEmpty()
     val touch = remember { MutableInteractionSource() }
     val focused by touch.collectIsFocusedAsState()
     WriteBox(
@@ -1902,13 +1947,12 @@ private fun Composer(
         enabled = enabled,
         touch = touch,
         above = {
-            if (images.isNotEmpty()) Attached(images)
+            // 横屏打字时只剩一条缝：先让给写的字
+            if (picked.isNotEmpty() && !headerHidden()) Attached(picked)
             if (focused || !empty) set?.invoke()
         },
         lead = {
-            PlusButton(stringResource(R.string.attach_image), enabled && approve == null) {
-                pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
+            PlusButton(stringResource(R.string.attach_any), enabled && approve == null, onClick = choose)
         },
     ) {
         if (context != null) ContextChip(context, tool, brief = running || !empty, onOpen = onContext)
@@ -1919,49 +1963,3 @@ private fun Composer(
         }
     }
 }
-
-/** 选好、还没发的图：小图排一行，右上角去掉。 */
-@Composable
-private fun Attached(images: MutableList<Picked>) {
-    val p = kuai
-    Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(start = 8.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        images.forEachIndexed { index, image ->
-            Box {
-                Image(
-                    image.thumb,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)),
-                )
-                Box(
-                    Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(6.dp, (-6).dp)
-                        .tap(stringResource(R.string.remove)) { images.removeAt(index) }
-                        .size(22.dp)
-                        .background(p.f2, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Ico(R.drawable.ic_x, p.fg, size = 13.dp)
-                }
-            }
-        }
-    }
-}
-
-/** 读一张选好的图（太大的、程序不认的格式已转成 JPEG，见 [readImage]），做个预览；读不了的不要。 */
-private fun load(context: Context, uri: Uri): Picked? = runCatching {
-    val image = readImage(context, uri) ?: return null
-    val bytes = image.bytes
-    // 转过的那张已经缩小过，照它现在的大小算预览缩几倍
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 256) sample *= 2
-    val thumb = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-    val name = uri.lastPathSegment.orEmpty().substringAfterLast('/')
-    Picked(ImageInput(image.mime, bytes, name), thumb.asImageBitmap())
-}.getOrNull()

@@ -269,7 +269,7 @@ internal suspend fun shareFile(context: Context, core: Core, host: String, file:
 }
 
 /** 文件的图标，按扩展名分几种。 */
-private fun fileIcon(name: String): Int {
+internal fun fileIcon(name: String): Int {
     val ext = name.substringAfterLast('.', "").lowercase()
     return when {
         fileKind(name) == FileKind.IMAGE -> R.drawable.ic_image

@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use fr_channel::{Channel, Connection};
+use fr_channel::{Channel, Connection, UploadItem, UploadSource};
 use fr_core::agent::{self, Answer, Event, HistoryAsk, NewImage, Set, Status};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
@@ -20,11 +20,12 @@ use fr_core::talk_search::{FindAsk, ReadAsk, Word};
 use fr_core::tf;
 pub use fr_front::chat::*;
 use fr_front::find::{self, FindLook, FindSpot, TalkFind};
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::{Stream, StreamExt as _};
 
 use crate::app::CoreError;
 use crate::board::now_ms;
+use crate::send::{self, SendFile, SendStop};
 use crate::ssh::runtime;
 use crate::term::TermPhase;
 
@@ -44,8 +45,11 @@ pub trait ChatListener: Send + Sync {
     fn failed(&self, message: String, swap: bool);
     /// 第 `turn` 次交出去的（[`ChatHandle::send`]、[`ChatHandle::answer`]）主机收下了
     fn taken(&self, turn: u32);
-    /// 第 `turn` 次交出去的没成：文字、图片退回输入框。`message`、`swap` 同 [`Self::failed`]。会话页已经关掉
-    /// 的也会来
+    /// 第 `turn` 次交出去的带着文件，正在传：第 `index` 个（从 0 起）传了多少字节、一共多少。`index` 等于个数
+    /// 时都传完了，不能再取消
+    fn uploading(&self, turn: u32, index: u32, sent: u64, total: u64);
+    /// 第 `turn` 次交出去的没成：文字、图片、文件退回输入框。`message`、`swap` 同 [`Self::failed`]，取消的没有
+    /// `message`。会话页已经关掉的也会来
     fn unsent(&self, turn: u32, text: String, message: String, swap: bool);
     /// 「在此对话中搜索」变了：查找栏上画的，有命中的各条（在它们里面标）。行先推到，再推这个
     fn find_changed(&self, look: FindLook, items: Vec<String>);
@@ -722,12 +726,54 @@ impl Shared {
     }
 }
 
-/// 等第 `turn` 次交出去的 `text` 的结果，告诉界面。会话页关掉了（`shared` 没了）照样告诉：不然这句话就没了。
+/// 第 `turn` 次交出去的 `text` 带着 `files`：逐个传到主机，传完了把路径接在话后面交出去（`post`）。点了取消、
+/// 有一个没传上去的不发，话退回去。
+async fn upload<S, T>(
+    shared: Weak<Shared>,
+    listener: Arc<dyn ChatListener>,
+    (turn, text): (u32, String),
+    (files, stop): (send::Opened, Arc<SendStop>),
+    put: impl Fn(&str, UploadSource) -> S,
+    post: impl FnOnce(String) -> BoxFuture<'static, anyhow::Result<T>>,
+) where
+    S: Stream<Item = anyhow::Result<UploadItem>> + Unpin,
+{
+    let count = files.len() as u32;
+    let put = send::put(files, put, |index, sent, total| {
+        listener.uploading(turn, index, sent, total);
+    });
+    // 换掉正在发的那一条上写的
+    let show = |text: Option<&str>| {
+        if let Some(shared) = shared.upgrade() {
+            shared.state.lock().unwrap().core.pending = text.map(|text| Pending::new(text.into()));
+            shared.schedule();
+        }
+    };
+    let paths = match stop.unless(put).await {
+        Some((paths, None)) => paths,
+        gone => {
+            show(None);
+            let failed = gone.and_then(|(_, failed)| failed).unwrap_or_default();
+            log::warn!("对话：文件没传上去：{failed}");
+            return listener.unsent(turn, text, failed, false);
+        }
+    };
+    listener.uploading(turn, count, 0, 0);
+    // 对话里认得出发出去的这一条
+    let said = agent::with_paths(&text, &paths);
+    show(Some(&said));
+    let call = post(said.clone());
+    deliver(shared.clone(), listener, turn, text, said, call).await;
+}
+
+/// 等第 `turn` 次交出去的 `said` 的结果，告诉界面；没成的退回 `text`（没接文件路径的）。会话页关掉了（`shared`
+/// 没了）照样告诉：不然这句话就没了。
 async fn deliver<T>(
     shared: Weak<Shared>,
     listener: Arc<dyn ChatListener>,
     turn: u32,
     text: String,
+    said: String,
     call: impl std::future::Future<Output = anyhow::Result<T>>,
 ) {
     let sent = call.await;
@@ -736,12 +782,12 @@ async fn deliver<T>(
             let pending = &mut shared.state.lock().unwrap().core.pending;
             match &sent {
                 Ok(_) => {
-                    if let Some(one) = pending.as_mut().filter(|one| one.text == text) {
+                    if let Some(one) = pending.as_mut().filter(|one| one.text == said) {
                         one.taken = Some(Instant::now());
                     }
                 }
                 // 不再显示成正在发
-                Err(_) => drop(pending.take_if(|one| one.text == text)),
+                Err(_) => drop(pending.take_if(|one| one.text == said)),
             }
         }
         shared.schedule();
@@ -866,15 +912,25 @@ impl ChatHandle {
         Ok(runtime().block_on(call)?.1)
     }
 
-    /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。`turn`：界面数的第几次，结果带着它
-    /// （[`ChatListener::taken`]、[`ChatListener::unsent`]）。
-    pub fn send(&self, turn: u32, text: String, images: Vec<ImageInput>) {
+    /// 说一句话（干活时说的排队或插进这一轮；休眠了的先恢复）。图片随话发，`files` 先传到主机，路径接在话
+    /// 后面；给回的用来取消上传。`turn`：界面数的第几次，结果带着它（[`ChatListener::taken`]、
+    /// [`ChatListener::unsent`]）。
+    pub fn send(
+        &self,
+        turn: u32,
+        text: String,
+        images: Vec<ImageInput>,
+        files: Vec<SendFile>,
+    ) -> Arc<SendStop> {
         let listener = self.shared.listener.clone();
+        let stop = Arc::new(SendStop::default());
+        let files = send::open(files);
         let Some(conn) = self.shared.conn() else {
             let sent = Err::<(), _>(unlinked());
-            return settled(&*listener, turn, text, sent, |err| {
+            settled(&*listener, turn, text, sent, |err| {
                 tf!("发送失败：{err}", err)
             });
+            return stop;
         };
         let images = images
             .into_iter()
@@ -891,11 +947,28 @@ impl ChatHandle {
             images,
             ..Default::default()
         };
-        self.shared.state.lock().unwrap().core.pending = Some(Pending::new(text.clone()));
+        // 只有文件的：传完之前先写文件名
+        let shown = match text.is_empty() {
+            true => (files.iter().map(|(name, _)| name.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            false => text.clone(),
+        };
+        self.shared.state.lock().unwrap().core.pending = Some(Pending::new(shown));
         self.shared.schedule();
-        let call = conn.agent_send(&send);
         let weak = Arc::downgrade(&self.shared);
-        runtime().spawn(deliver(weak, listener, turn, text, call));
+        if files.is_empty() {
+            let call = conn.agent_send(&send);
+            runtime().spawn(deliver(weak, listener, turn, text.clone(), text, call));
+            return stop;
+        }
+        let (words, files) = ((turn, text), (files, stop.clone()));
+        runtime().spawn(async move {
+            let put = |name: &str, source| conn.upload(name, source);
+            let post = |text| conn.agent_send(&agent::Send { text, ..send });
+            upload(weak, listener, words, files, put, post).await;
+        });
+        stop
     }
 
     /// 回答确认：选了 `choice`；`message` 是拒绝时附的话，没答成的退回输入框。`turn` 同 [`Self::send`]。
@@ -1091,6 +1164,7 @@ mod tests {
         fn phase_changed(&self, _phase: TermPhase) {}
         fn failed(&self, _message: String, _swap: bool) {}
         fn taken(&self, _turn: u32) {}
+        fn uploading(&self, _turn: u32, _index: u32, _sent: u64, _total: u64) {}
         fn unsent(&self, _turn: u32, _text: String, _message: String, _swap: bool) {}
         fn find_changed(&self, _look: FindLook, _items: Vec<String>) {}
     }
@@ -1109,6 +1183,10 @@ mod tests {
         fn taken(&self, turn: u32) {
             self.0.lock().unwrap().push(format!("{turn} 收下了"));
         }
+        fn uploading(&self, turn: u32, index: u32, sent: u64, total: u64) {
+            let line = format!("{turn} 传第 {index} 个：{sent}/{total}");
+            self.0.lock().unwrap().push(line);
+        }
         fn unsent(&self, turn: u32, text: String, message: String, _swap: bool) {
             let line = format!("{turn} 退回「{text}」：{message}");
             self.0.lock().unwrap().push(line);
@@ -1126,6 +1204,7 @@ mod tests {
                 Arc::downgrade(&shared),
                 heard.clone(),
                 turn,
+                "改一下".into(),
                 "改一下".into(),
                 call,
             )
@@ -1166,7 +1245,7 @@ mod tests {
         let heard = Arc::new(Sends::default());
         let shared = Shared::new("c1", "", "/w", heard.clone());
         let handle = ChatHandle { shared };
-        handle.send(7, "改一下".into(), Vec::new());
+        handle.send(7, "改一下".into(), Vec::new(), Vec::new());
         assert_eq!(
             *heard.0.lock().unwrap(),
             ["7 退回「改一下」：发送失败：主机未连接"]
@@ -1180,6 +1259,76 @@ mod tests {
         );
     }
 
+    #[test]
+    fn 带文件的_传完把路径接在话后面发_没成的退回原话() {
+        let heard = Arc::new(Sends::default());
+        let shared = Shared::new("c1", "", "/w", heard.clone());
+        let pending = || {
+            let state = shared.state.lock().unwrap();
+            state.core.pending.as_ref().map(|one| one.text.clone())
+        };
+        let stop = Arc::new(SendStop::default());
+        // 发 `names`，主机收下、没收下（`sent`）；给回发出去的话、那时对话里正在发的那一条
+        let go = |turn: u32, text: &str, names: &[&str], sent: Result<(), &'static str>| {
+            let files = (names.iter())
+                .map(|name| (name.to_string(), Ok(UploadSource::Bytes(vec![0; 3]))))
+                .collect();
+            let put = |name: &str, _| {
+                futures::stream::iter(match name {
+                    "坏.log" => vec![Err(anyhow::anyhow!("磁盘已满"))],
+                    _ => vec![
+                        Ok(UploadItem::Progress { sent: 3, total: 3 }),
+                        Ok(UploadItem::Done(format!("/drop/{name}"))),
+                    ],
+                })
+            };
+            let mut said = None;
+            let post = |text: String| {
+                said = Some((text, pending()));
+                let sent = sent.map_err(|err| anyhow::anyhow!(err));
+                Box::pin(std::future::ready(sent)) as BoxFuture<_>
+            };
+            let (words, files) = ((turn, text.to_string()), (files, stop.clone()));
+            let weak = Arc::downgrade(&shared);
+            runtime().block_on(upload(weak, heard.clone(), words, files, put, post));
+            said
+        };
+        let take = || std::mem::take(&mut *heard.0.lock().unwrap());
+        let both = |text: &str| Some((text.to_string(), Some(text.to_string())));
+
+        let said = go(1, "看看", &["a.txt", "b.pdf"], Ok(()));
+        assert_eq!(said, both("看看\n\n/drop/a.txt\n/drop/b.pdf"));
+        assert_eq!(
+            take(),
+            [
+                "1 传第 0 个：3/3",
+                "1 传第 1 个：3/3",
+                "1 传第 2 个：0/0",
+                "1 收下了"
+            ]
+        );
+        assert!(pending().is_some(), "收下了，等对话里出现这一条");
+        // 只有文件、没写字
+        assert_eq!(go(2, "", &["a.txt"], Ok(())), both("/drop/a.txt"));
+        take();
+        // 主机没收下：退回的是原话，不带路径
+        let said = go(3, "看看", &["a.txt"], Err("已断开"));
+        assert_eq!(said, both("看看\n\n/drop/a.txt"));
+        assert_eq!(take().last().unwrap(), "3 退回「看看」：发送失败：已断开");
+        assert_eq!(pending(), None);
+        // 有一个没传上去：不发
+        assert_eq!(go(4, "看看", &["a.txt", "坏.log"], Ok(())), None);
+        assert_eq!(
+            take().last().unwrap(),
+            "4 退回「看看」：坏.log 上传失败：磁盘已满"
+        );
+        assert_eq!(pending(), None);
+        // 点了取消：退回，没有原因
+        stop.stop();
+        assert_eq!(go(5, "看看", &["a.txt"], Ok(())), None);
+        assert_eq!(take(), ["5 退回「看看」："]);
+    }
+
     /// 记下查找栏推了什么
     #[derive(Default)]
     struct Finds(Mutex<Vec<(FindLook, Vec<String>)>>);
@@ -1190,6 +1339,7 @@ mod tests {
         fn phase_changed(&self, _phase: TermPhase) {}
         fn failed(&self, _message: String, _swap: bool) {}
         fn taken(&self, _turn: u32) {}
+        fn uploading(&self, _turn: u32, _index: u32, _sent: u64, _total: u64) {}
         fn unsent(&self, _turn: u32, _text: String, _message: String, _swap: bool) {}
         fn find_changed(&self, look: FindLook, items: Vec<String>) {
             self.0.lock().unwrap().push((look, items));

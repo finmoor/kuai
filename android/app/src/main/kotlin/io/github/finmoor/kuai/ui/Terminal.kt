@@ -3,9 +3,6 @@ package io.github.finmoor.kuai.ui
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -136,12 +133,6 @@ class TermControl {
     }
 }
 
-/** 一次最多选这么多张图片发给终端 */
-private const val SEND_IMAGES_MAX = 9
-
-/** 正在往终端里发的那一批：传到第几个（从 0 起）、它的名字、传了多少。`name` 为空是还在准备。 */
-private class Sending(val name: String, val index: Int, val count: Int, val sent: Long, val total: Long)
-
 /** 一个终端会话：画面、按键栏、输入框。离开时算看过。`onReconnect`：SSH 终端没连上、断了时提示条上的
  * 「重新连接」。`files`：能不能往里发图片、文件（传到会话所在的主机，贴路径）；SSH 终端里的程序在另一台
  * 机器上，读不到那个路径，不给发。`chat`：这个会话选的是看对话（休眠着时照它盖不盖程序存的对话）。 */
@@ -255,7 +246,6 @@ private fun TermView(
     // 点了取消、离开了这一页：还在准备的那一批不再交给核心
     val stopped = remember(handle) { AtomicBoolean(false) }
     var notice by remember(handle) { mutableStateOf<String?>(null) }
-    var choosing by remember { mutableStateOf(false) }
     val unreadable = stringResource(R.string.send_unreadable)
     val unreadableSome = stringResource(R.string.send_unreadable_some)
     val asleep = stringResource(R.string.send_asleep)
@@ -311,8 +301,7 @@ private fun TermView(
         stopped.set(true)
         handle.cancelSend()
     }
-    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(SEND_IMAGES_MAX)) { sendPicked(it, true) }
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { sendPicked(it, false) }
+    val choose = rememberAttach({ notice = it }, sendPicked)
     // 离开这个终端：正在传的停下，不往没人看着的终端里贴路径
     DisposableEffect(handle) { onDispose { stopSending() } }
     // 没发成的原因过一会儿自己收起
@@ -323,7 +312,7 @@ private fun TermView(
         }
     }
     val attach: (() -> Unit)? = if (files && !readOnly) {
-        { if (slept != null) notice = asleep else choosing = true }
+        { if (slept != null) notice = asleep else choose() }
     } else {
         null
     }
@@ -411,17 +400,7 @@ private fun TermView(
                 val now = sending
                 val warned = notice
                 when {
-                    now != null -> Strip(
-                        null,
-                        when {
-                            now.name.isEmpty() -> stringResource(R.string.send_preparing)
-                            now.count > 1 -> stringResource(R.string.send_uploading_n, now.name, now.index + 1, now.count, percent(now.sent, now.total))
-                            else -> stringResource(R.string.send_uploading, now.name, percent(now.sent, now.total))
-                        },
-                        spin = true,
-                        action = stringResource(R.string.cancel),
-                        onAction = { stopSending() },
-                    )
+                    now != null -> SendingStrip(now) { stopSending() }
                     warned != null -> Strip(R.drawable.ic_triangle_alert, warned)
                 }
             }
@@ -488,26 +467,11 @@ private fun TermView(
             )
         }
     }
-    if (choosing) {
-        Sheet(onDismiss = { choosing = false }) {
-            MenuRow(R.drawable.ic_image, stringResource(R.string.send_images)) {
-                choosing = false
-                pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }
-            MenuRow(R.drawable.ic_file, stringResource(R.string.send_files)) {
-                choosing = false
-                pickFiles.launch(arrayOf("*/*"))
-            }
-        }
-    }
     val press = pressed
     if (press != null && nav != null) PressSheet(nav, press) { pressed = null }
 }
 
 private fun megabytes(bytes: ULong): String = "${(bytes.toLong() + (1 shl 19)) shr 20} MB"
-
-/** 传了百分之几（还不知道一共多少时是 0）。 */
-private fun percent(sent: Long, total: Long): Int = if (total <= 0) 0 else (sent * 100 / total).toInt().coerceIn(0, 100)
 
 /** 画面上方、下方的一条说明（终端、对话共用）。`side`：两边留多宽。 */
 @Composable

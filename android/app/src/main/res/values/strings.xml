@@ -72,6 +72,7 @@
     <string name="term_input_hint">Type and send to terminal</string>
     <string name="send">Send</string>
     <string name="term_attach">Send images or files</string>
+    <string name="send_camera">Take photo</string>
     <string name="send_images">Images</string>
     <string name="send_files">Files</string>
     <string name="send_preparing">Preparing…</string>
@@ -140,7 +141,8 @@
     <string name="file_added">New</string>
     <string name="file_deleted">Deleted</string>
     <string name="file_moved">Moved</string>
-    <string name="attach_image">Attach images</string>
+    <string name="attach_any">Attach images or files</string>
+    <string name="attach_unreadable">Cannot read %s</string>
     <string name="deny_and_send">Deny and send</string>
     <string name="close">Close</string>
     <string name="kind_chat">Chat</string>
@@ -172,6 +174,8 @@
     <string name="scan_hint">On your computer: Kuai → Settings → Phone → Add phone</string>
     <string name="camera_needed">Camera access needed</string>
     <string name="camera_needed_body">Used to scan the QR code on your computer.</string>
+    <string name="camera_blocked">To take photos, allow Kuai to use the camera in system settings.</string>
+    <string name="camera_missing">No camera app found</string>
     <string name="grant">Allow</string>
     <string name="add_host">Add host</string>
     <string name="hosts_to_access">Hosts to access</string>

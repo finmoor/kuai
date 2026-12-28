@@ -71,6 +71,7 @@
     <string name="term_input_hint">输入后发送到终端</string>
     <string name="send">发送</string>
     <string name="term_attach">发送图片或文件</string>
+    <string name="send_camera">拍照</string>
     <string name="send_images">图片</string>
     <string name="send_files">文件</string>
     <string name="send_preparing">正在准备…</string>
@@ -139,7 +140,8 @@
     <string name="file_added">新建</string>
     <string name="file_deleted">删除</string>
     <string name="file_moved">移动</string>
-    <string name="attach_image">添加图片</string>
+    <string name="attach_any">添加图片或文件</string>
+    <string name="attach_unreadable">无法读取 %s</string>
     <string name="deny_and_send">拒绝并发送</string>
     <string name="close">关闭</string>
     <string name="kind_chat">对话</string>
@@ -171,6 +173,8 @@
     <string name="scan_hint">电脑版「设置 → 手机 → 添加手机」</string>
     <string name="camera_needed">需要相机权限</string>
     <string name="camera_needed_body">用于扫描电脑上的二维码。</string>
+    <string name="camera_blocked">拍照须在系统设置中允许 Kuai 使用相机。</string>
+    <string name="camera_missing">未找到相机应用</string>
     <string name="grant">授予权限</string>
     <string name="add_host">添加主机</string>
     <string name="hosts_to_access">将访问的主机</string>
