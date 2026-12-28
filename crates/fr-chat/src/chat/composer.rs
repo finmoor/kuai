@@ -228,7 +228,8 @@ impl ChatView {
                 .tooltip(|window, cx| ui::tip(tr("发送后删除这些批注"), window, cx))
         });
         let stop = busy && !has && self.stops();
-        let can_send = has && !self.sending(cx) && !ended;
+        let stranded = self.stranded(cx) && ask.is_none();
+        let can_send = has && !self.sending(cx) && !ended && !stranded;
         let round = |id: &'static str, on: bool| {
             div()
                 .id(id)
@@ -266,7 +267,9 @@ impl ChatView {
         let off = ask.is_some();
         let swap = (self.notice.is_some() && self.notice_swap)
             .then(|| self.swap_button("chat-notice-swap", cx));
-        let notice = self.notice.clone().map(|text| {
+        let failed = self.notice.is_some();
+        let over = || stranded.then(|| tr("子任务已结束").into());
+        let notice = self.notice.clone().or_else(over).map(|text| {
             h_flex()
                 .flex_none()
                 .gap(px(6.))
@@ -276,7 +279,7 @@ impl ChatView {
                 .child(ui::icon_small(IconName::CircleAlert))
                 .child(div().flex_1().min_w_0().child(text))
                 .children(swap)
-                .child(
+                .children(failed.then(|| {
                     Button::new("chat-notice-close")
                         .ghost()
                         .xsmall()
@@ -284,8 +287,8 @@ impl ChatView {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.notice = None;
                             cx.notify();
-                        })),
-                )
+                        }))
+                }))
         });
         let usage = self.usage_banner(cx);
         let subs = self.render_subs(cx);

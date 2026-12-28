@@ -1,5 +1,7 @@
 //! 派出去的子任务：列在输入框上面，点进去看它自己的那个对话，边做边更新。
 
+use fr_term::term_board::TermId;
+
 use super::*;
 use crate::testkit::until;
 
@@ -185,11 +187,30 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
         shown(window, "chat-stop")
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("chat-stop", cx));
+    in_window(cx, handle, |window, cx| {
+        window.click("chat-stop", cx);
+    });
     until(cx, handle, "停下了，只能看", |window, _| {
         said("[Request interrupted") && !shown(window, "chat-stop") && !shown(window, "chat-send")
     })
     .await;
+    // 没发的字不跟着输入框消失：留着给人看、复制，回车也不发
+    in_window(cx, handle, |window, cx| {
+        let sub = TermId {
+            machine: LOCAL.to_string(),
+            term: format!("{id}/kuaihelper"),
+        };
+        fr_chat::chat::append(&sub, "来不及发的", window, cx)
+    });
+    until(cx, handle, "字还看得到", |window, cx| {
+        shown(window, "chat-send") && ws.read(cx).typed(cx) == "来不及发的"
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("enter", cx));
+    assert_eq!(
+        in_window(cx, handle, |_, cx| ws.read(cx).typed(cx)),
+        "来不及发的"
+    );
     in_window(cx, handle, |window, cx| window.press("escape", cx));
     until(cx, handle, "不再列", |window, cx| {
         !shown(window, SUB) && ws.read(cx).typed(cx) == "给主对话的"

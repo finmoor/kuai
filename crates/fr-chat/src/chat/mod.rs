@@ -615,7 +615,7 @@ impl Focusable for ChatView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.side {
             Some(side) => side.view.focus_handle(cx),
-            None if self.writes() => self.input.focus_handle(cx),
+            None if self.writes(cx) => self.input.focus_handle(cx),
             None => self.focus.clone(),
         }
     }
@@ -739,7 +739,7 @@ impl ChatView {
                     return window.focus(&focus, cx);
                 }
                 // 只读的没有输入框：焦点留在这一页上，键盘才到得了外面
-                if this.writes() {
+                if this.writes(cx) {
                     this.focus_input(window, cx)
                 }
             }),
@@ -1708,7 +1708,7 @@ impl ChatView {
 
     /// 按了 Enter、点了发送：弹着确认时是拒绝并说明，弹着提问时是提交答案，别的发出去。
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.writes() {
+        if !self.writes(cx) {
             return;
         }
         if let Some(ask) = self.current_ask().cloned() {
@@ -2043,7 +2043,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let mods = &event.keystroke.modifiers;
-        if mods.control || mods.alt || mods.platform || mods.function || !self.writes() {
+        if mods.control || mods.alt || mods.platform || mods.function || !self.writes(cx) {
             return;
         }
         let Some(text) = event

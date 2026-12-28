@@ -1731,7 +1731,7 @@ impl Render for ChatView {
         .pt(px(LIST_TOP))
         .pb(px(LIST_BOTTOM));
         self.follow_focus(window, cx);
-        let composer = match self.writes() {
+        let composer = match self.writes(cx) {
             true => Some(self.render_composer(window, cx)),
             false => self.render_mute(cx),
         };
@@ -1750,7 +1750,7 @@ impl Render for ChatView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if !window.default_prevented() && this.writes() {
+                    if !window.default_prevented() && this.writes(cx) {
                         window.prevent_default();
                         this.focus_input(window, cx);
                     }
