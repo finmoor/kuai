@@ -373,13 +373,13 @@ def build():
         sys.exit('没编过')
 
 
-def install(path):
+def install(package, path):
     """这台设备上装着的就是它时不重装。"""
-    path, stamp = Path(path), None
+    path = Path(path)
     if not path.is_file():
         sys.exit(f'没有 {path}：先加 --build')
     stamp = f'{path.name} {path.stat().st_size} {int(path.stat().st_mtime)}'
-    mark = f'/data/local/tmp/kuai-e2e-{path.stem}'
+    mark = f'/data/local/tmp/kuai-e2e-{package}'
     if shell(f'cat {mark} 2>/dev/null', check=False).strip() == stamp:
         return
     try:
@@ -388,7 +388,7 @@ def install(path):
         if 'INSTALL_FAILED_UPDATE_INCOMPATIBLE' not in str(err):
             raise
         # 签名不同（换测发布版和调试版）
-        adb('uninstall', APP if path.stem.startswith('app') or 'kuai' in path.stem else TEST)
+        adb('uninstall', package)
         adb('install', '-t', path, wait=300)
     shell(f"echo '{stamp}' > {mark}")
 
@@ -402,8 +402,8 @@ def prepare_device():
         adb('wait-for-device')
     if shell('id -u').strip() != '0':
         sys.exit('要能 adb root 的模拟器镜像（google_apis，不是 google_apis_playstore）')
-    install(ARGS.apk or APKS / 'app/build/outputs/apk/debug/app-debug.apk')
-    install(APKS / 'e2e/build/outputs/apk/androidTest/debug/e2e-debug-androidTest.apk')
+    install(APP, ARGS.apk or APKS / 'app/build/outputs/apk/debug/app-debug.apk')
+    install(TEST, APKS / 'e2e/build/outputs/apk/androidTest/debug/e2e-debug-androidTest.apk')
     # 动画关掉，点了就到
     for name in ('window_animation_scale', 'transition_animation_scale', 'animator_duration_scale'):
         shell(f'settings put global {name} 0')
