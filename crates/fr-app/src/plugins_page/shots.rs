@@ -340,7 +340,10 @@ impl PluginsPage {
                             };
                         self.reach(frame, &stop, open, cx)
                             .cursor_pointer()
-                            .tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                            // 大图盖上来以后别再冒出来
+                            .when(self.zoom.is_none(), |frame| {
+                                frame.tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                            })
                     }
                 };
                 v_flex()
