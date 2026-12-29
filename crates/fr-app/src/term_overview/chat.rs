@@ -102,13 +102,12 @@ impl TermOverview {
 
     /// 正在开的对话：主机回话以前先摆出对话页，写的第一句话已经在上面。
     pub(super) fn render_begun(&self, begun: &Begun, cx: &App) -> AnyElement {
-        let repo: Option<SharedString> = begun.repo.as_ref().map(|entry| {
-            let temp = fr_core::protocol::is_session_dir(&entry.path);
-            match temp {
-                true => tr("临时会话").into(),
-                false => self.app.read(cx).repo_name(entry),
-            }
-        });
+        let own =
+            (begun.repo.as_ref()).filter(|entry| !fr_core::protocol::is_session_dir(&entry.path));
+        let repo: SharedString = match own {
+            Some(entry) => self.app.read(cx).repo_name(entry),
+            None => tr("临时会话").into(),
+        };
         v_flex()
             .flex_1()
             .min_w_0()
@@ -121,19 +120,19 @@ impl TermOverview {
                     .items_baseline()
                     .gap(px(10.))
                     .pl(px(24.))
-                    .pt(px(16.))
+                    .pt(px(12.))
                     .child(
                         div()
                             .text_size(ui::text_px(15.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(begun.agent.label()),
                     )
-                    .children(repo.map(|repo| {
+                    .child(
                         div()
                             .text_size(ui::text_px(12.5))
                             .text_color(cx.theme().muted_foreground)
-                            .child(repo)
-                    })),
+                            .child(repo),
+                    ),
             )
             .child(fr_chat::chat::opening::page(begun.agent, &begun.text, cx))
             .into_any_element()

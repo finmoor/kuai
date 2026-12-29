@@ -345,6 +345,9 @@ impl TermOverview {
                 .text_size(ui::text_px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
         };
+        let early = (self.chat.as_ref())
+            .filter(|_| shown.is_none() && self.shown.is_some())
+            .map(|chat| chat.view.read(cx).agent().label());
         let title = match &shown {
             Some(row) => {
                 let name = fr_term::term_look::term_name(row, cx);
@@ -378,6 +381,24 @@ impl TermOverview {
                             .children(branch),
                     )
             }
+            // 刚开的对话，列表里还没有它：同先摆出的那一页（[`Self::render_begun`]）
+            None if early.is_some() => h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_baseline()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .text_size(ui::text_px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .children(early),
+                )
+                .child(
+                    div()
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
+                        .child(repo),
+                ),
             None => h_flex()
                 .flex_1()
                 .min_w_0()

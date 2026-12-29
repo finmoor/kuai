@@ -890,6 +890,11 @@ impl ChatView {
         cx.notify();
     }
 
+    /// 对着的程序；还不知道的是 [`Program::OTHER`]。
+    pub fn agent(&self) -> Program {
+        self.state.info.agent
+    }
+
     /// 内容留在 [`recent`] 里的哪一份；外部对话的不留。
     fn recent_key(&self) -> Option<recent::Key> {
         self.talk.is_none().then(|| recent::Key {

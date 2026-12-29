@@ -44,10 +44,9 @@ pub fn page(agent: Program, text: &str, cx: &App) -> AnyElement {
         .field_face(cx)
         .child(
             div()
-                .px(px(16.))
-                .pt(px(12.))
-                .pb(px(6.))
-                .h(fonts::chat_px(62.))
+                .px(px(26.))
+                .pt(px(19.))
+                .h(fonts::chat_px(73.))
                 .text_size(fonts::chat_px(14.5))
                 .text_color(ui::tones(cx).dim)
                 .child(tr("输入消息 · @ 文件 · / 命令")),
@@ -61,8 +60,9 @@ pub fn page(agent: Program, text: &str, cx: &App) -> AnyElement {
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .pt(px(LIST_TOP))
-                .gap(px(18.))
+                // 头一行上面空出的、两行之间的，同真的那一页
+                .pt(px(LIST_TOP + 16.))
+                .gap(px(10.))
                 .children(first)
                 .child(column(working.into_any_element())),
         )
