@@ -31,7 +31,7 @@ export function PreviewView(props: {
   const { data } = shown;
   if (data.format === "sheets") return <Sheets shown={shown} at={shown.sheet} onSheet={props.onSheet} />;
   if (data.format === "markdown") return <Markdown shown={shown} rendered={props.rendered} />;
-  if (data.format === "html") return <iframe class="pv-html" sandbox="" referrerpolicy="no-referrer" srcdoc={isolated(data.text ?? "")} title={props.path} />;
+  if (data.format === "html") return <iframe class="pv-html" sandbox="" referrerpolicy="no-referrer" srcdoc={isolated(data.text ?? "")} aria-label={props.path} />;
   return (
     <pre class="pv-text" tabIndex={0}>
       {data.text}

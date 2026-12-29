@@ -27,6 +27,8 @@
 - Fixed Claude Code usage failing to update when the computer is busy. Reading it no longer scans the whole session history.
 - When usage can't be read, the reason now matches the actual cause and follows the interface language.
 - In chats, the steps of the latest turn stay expanded until you send your next message, including while the program continues on its own after a background task.
+- Connect to Windows Remote Desktop from the Remote page with the new RDP plugin in the plugin library.
+- Web: Fixed a tooltip covering the toolbar of VNC and other plugin pages.
 
 ## 3.2.0
 

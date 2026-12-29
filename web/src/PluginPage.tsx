@@ -516,7 +516,7 @@ export function WebPane(props: { view: string; web: { port: number; path: string
           ref={frame}
           src={path}
           class={loaded ? "" : "wait"}
-          title={t("插件的页面")}
+          aria-label={t("插件的页面")}
           sandbox="allow-scripts allow-forms"
           allow="clipboard-read; clipboard-write"
           onLoad={() => setLoaded(true)}
