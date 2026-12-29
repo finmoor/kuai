@@ -22,7 +22,7 @@
 #         [--deb] [--appimage <appimagetool> <runtime>]
 #       tools/package-linux.sh --build-kuaid [--dist <输出目录>] [--deb] [--appimage …]
 #         试用：在这里编 Linux 版 kuaid，不带 Windows 版的（连不了 Windows 主机），哈希也和发布的不一样
-# 打包的机器要有 Rust、Python 3、strip，GPUI 要的 -dev 包（见 .github/workflows/ci.yml）；
+# 打包的机器要有 Rust、Node.js 22、Python 3、strip，GPUI 要的 -dev 包（见 .github/workflows/ci.yml）；
 # 用 --build-kuaid 时还要 x86_64-unknown-linux-musl 编译目标。设了 CARGO_TARGET_DIR 的话从那里取编好的程序。
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -69,6 +69,8 @@ name="kuai-$version-linux-x64"
 out="$dist/$name/Kuai"
 target=${CARGO_TARGET_DIR:-target}
 
+# 看 PDF 的那一页编在界面程序里（crates/fr-ui/build.rs），少了它编出来的只有一张卡片
+node tools/pack-pdf.mjs
 cargo build --release -p fr-app
 if [ "$build_kuaid" = 1 ]; then
   if ! rustup target list --installed | grep -qx x86_64-unknown-linux-musl; then

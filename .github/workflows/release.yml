@@ -136,6 +136,15 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "没装上：$iscc" }
           "ISCC=$iscc" >> $env:GITHUB_ENV
 
+      # 看 PDF 的那一页编在界面程序里，先打包它；没有的话下面编不过（crates/fr-ui/build.rs）
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 打包看 PDF 的那一页
+        run: node tools/pack-pdf.mjs
+
       # package.ps1 里同一条命令，到打包时已编好
       - name: 编界面程序
         run: cargo build --release -p fr-app
@@ -215,6 +224,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev libx11-xcb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev
+
+      # 看 PDF 的那一页编在界面程序里，先打包它；没有的话下面编不过（crates/fr-ui/build.rs）
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: 打包看 PDF 的那一页
+        run: node tools/pack-pdf.mjs
 
       # package-linux.sh 里同一条命令，到打包时已编好
       - name: 编界面程序
