@@ -124,36 +124,73 @@ async fn 没起来的对话写明原因_切到终端再回来_装好以后重新
     ui.finish(cx);
 }
 
-#[gpui_kit::test]
-async fn 照设置显示对话的_新开时不先露出终端(cx: &mut TestAppContext) {
-    let mut ui = Ui::new(cx);
-    let show = fr_ui::settings::SessionShow::Chat;
-    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "veil", show, cx).await;
-    in_window(cx, handle, |window, cx| {
-        window.click("new-begin", cx);
-    });
-    cx.wait_for(handle, WAIT, |window, _| !shown(window, "new-begin"))
-        .await;
-    let (mut frames, mut covered) = (0, false);
+/// 从现在到连上对话，一次也没露出终端，一直是对话页。
+async fn always_talk(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) {
+    let mut frames = 0;
     loop {
-        let (term, veiled, chat) = in_window(cx, handle, |window, cx| {
+        let (term, opening, chat, live) = in_window(cx, handle, |window, cx| {
             let chat = ws.read(cx).chat_shown(cx);
+            let live = shown(window, "chat-mode");
             (
                 shown(window, "terminal"),
-                shown(window, "asleep-detail"),
+                shown(window, "chat-opening"),
                 chat,
+                live,
             )
         });
-        if chat {
-            break;
+        assert!(!term && (opening || chat), "第 {frames} 次看，不是对话页");
+        if live {
+            return;
         }
-        assert!(veiled || !term, "第 {frames} 次看，露出了终端");
-        covered |= veiled;
         frames += 1;
         assert!(frames < 1500, "没连上对话");
         cx.executor().timer(Duration::from_millis(20)).await;
     }
-    assert!(covered);
+}
+
+#[gpui_kit::test]
+async fn 新建对话_点了开始就是对话页_第一句话已经在上面(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "begun", false, cx).await;
+    super::drafts::write(handle, "首条消息", "kuai-begun-test", cx);
+    in_window(cx, handle, |window, cx| window.click("new-begin", cx));
+    always_talk(cx, handle, &ws).await;
+    let config = ui.dir.join("fake-claude").join("config");
+    wait(cx, "假 Claude Code 收到第一句话", |_| {
+        fake_recorded(&config, "收到：kuai-begun-test")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 从预设的菜单开的_也直接是对话页(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "menu-talk", false, cx).await;
+    let id = cx.update(|cx| {
+        let all = fr_ui::presets::all(LOCAL, cx);
+        all.iter()
+            .find(|one| one.name == "fake")
+            .unwrap()
+            .id
+            .clone()
+    });
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.run_preset_in_active(&id, window, cx))
+    });
+    always_talk(cx, handle, &ws).await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 新建会话页选的是终端_不照设置换成对话(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "as-term", true, cx).await;
+    in_window(cx, handle, |window, cx| window.click("new-begin", cx));
+    until(cx, handle, "认出它连着对话", settled("hub-talk")).await;
+    stays_terminal(cx, &ws, 2).await;
     ui.finish(cx);
 }
 

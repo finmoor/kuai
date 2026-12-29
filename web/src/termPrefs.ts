@@ -40,10 +40,10 @@ export const TERM_DEFAULTS: TermPrefs = {
   ctrlV: false,
   away: true,
   lastLine: false,
-  sessionShow: "terminal",
+  sessionShow: "chat",
 };
 
-const KEY = "kuai.term.prefs";
+const KEY = "kuai.term.prefs2";
 
 /** 离 `value` 最近的一档。 */
 const nearest = (choices: number[], value: unknown, def: number) =>
@@ -69,7 +69,7 @@ function load(): TermPrefs {
     ctrlV: saved.ctrlV === true,
     away: saved.away !== false,
     lastLine: saved.lastLine === true,
-    sessionShow: saved.sessionShow === "chat" ? "chat" : "terminal",
+    sessionShow: saved.sessionShow === "terminal" ? "terminal" : "chat",
   };
 }
 
@@ -117,7 +117,7 @@ export function showTalk(id: string): void {
   talkPicked.value = { ...talkPicked.peek(), [id]: true };
 }
 
-/** 对话页的「切换到终端」。 */
+/** 对话页的「切换到终端」，新开的会话选的是终端。 */
 export function showTerminal(id: string): void {
   talkPicked.value = { ...talkPicked.value, [id]: false };
 }

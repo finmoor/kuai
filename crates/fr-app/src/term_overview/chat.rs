@@ -5,6 +5,15 @@ use fr_core::program::Program;
 
 /// 当终端看着这么久的，连上对话也不自己换过去
 const STAY: Duration = Duration::from_secs(3);
+/// 正在开的一个对话（见 [`TermOverview::begun`]）。
+pub(crate) struct Begun {
+    agent: Program,
+    repo: Option<RepoEntry>,
+    text: String,
+    /// 开它时右边显示着哪个会话
+    from: Option<TermSlot>,
+}
+
 /// 新开的会话过了这么久里面还没有程序，就是没起来
 const EMPTY: Duration = Duration::from_secs(5);
 
@@ -58,6 +67,78 @@ impl TermOverview {
         (self.plain.as_ref()).is_some_and(|(own, since)| own == id && since.elapsed() >= STAY)
     }
 
+    /// 从预设的菜单里开的 `start`，照设置要显示成对话：直接开成对话，不先开终端再换。自己写的命令、开不成对话的
+    /// 是 None。`dir`：开在仓库里的哪个目录。
+    pub(super) fn as_talk(
+        &self,
+        entry: &RepoEntry,
+        dir: &str,
+        start: &presets::Start,
+        cx: &App,
+    ) -> Option<crate::session_new::ChatBegin> {
+        let show = self.app.read(cx).settings.session_show;
+        if show != fr_ui::settings::SessionShow::Chat || !dir.is_empty() {
+            return None;
+        }
+        let machine = machine_of(entry);
+        let preset = (presets::all(machine, cx).into_iter())
+            .find(|preset| presets::Start::of(preset) == *start)?;
+        Some(crate::session_new::ChatBegin {
+            agent: preset.chat_program(&presets::machine_id(machine, cx))?,
+            command: preset.chat_command(),
+            runner: preset.chat_runner(),
+            model: String::new(),
+            effort: String::new(),
+            tier: String::new(),
+            mode: String::new(),
+            text: String::new(),
+        })
+    }
+
+    /// 正在开的对话，还停在开它时的那一页（去看别的了就不挡着）。
+    pub(super) fn begun(&self) -> Option<&Begun> {
+        (self.begun.as_ref()).filter(|begun| begun.from == self.shown && self.composer.is_none())
+    }
+
+    /// 正在开的对话：主机回话以前先摆出对话页，写的第一句话已经在上面。
+    pub(super) fn render_begun(&self, begun: &Begun, cx: &App) -> AnyElement {
+        let repo: Option<SharedString> = begun.repo.as_ref().map(|entry| {
+            let temp = fr_core::protocol::is_session_dir(&entry.path);
+            match temp {
+                true => tr("临时会话").into(),
+                false => self.app.read(cx).repo_name(entry),
+            }
+        });
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .h(px(HEAD_HEIGHT))
+                    .flex_none()
+                    .items_baseline()
+                    .gap(px(10.))
+                    .pl(px(24.))
+                    .pt(px(16.))
+                    .child(
+                        div()
+                            .text_size(ui::text_px(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(begun.agent.label()),
+                    )
+                    .children(repo.map(|repo| {
+                        div()
+                            .text_size(ui::text_px(12.5))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(repo)
+                    })),
+            )
+            .child(fr_chat::chat::opening::page(begun.agent, &begun.text, cx))
+            .into_any_element()
+    }
+
     /// 在 `slot` 新开了 `start`，要显示成对话的：连上以前先不露出终端。程序一起来就问的（信不信任这个目录）不会
     /// 先在终端里闪一下，再变成对话里的卡片。
     pub(super) fn draw_veil(
@@ -67,7 +148,7 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         let default = self.app.read(cx).settings.session_show;
-        let chat = start.chat || default == fr_ui::settings::SessionShow::Chat;
+        let chat = start.chat || default == fr_ui::settings::SessionShow::Chat && !start.term;
         let talks = Program::of_command(&start.command).is_some_and(Program::talks);
         self.veil = (chat && talks).then(|| (slot.clone(), Instant::now()));
         if self.veil.is_none() {
@@ -247,6 +328,13 @@ impl TermOverview {
         log::info!("会话页：转交 {} 给预设 {}", from.term, preset.id);
         self.close_composer(cx);
         let (machine, host) = (from.machine.clone(), self.host.clone());
+        self.begun = Some(Begun {
+            agent,
+            repo: Some(entry.clone()),
+            text: String::new(),
+            from: self.shown.clone(),
+        });
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let opened: Result<(u32, String), String> = async {
                 let number = archive::free_slot(&this, &conn, &entry, cx).await?;
@@ -274,6 +362,7 @@ impl TermOverview {
                 Ok((number, term)) => {
                     let slot = TermSlot { entry, number };
                     let id = TermId { machine, term };
+                    this.begun = None;
                     if this.host != host {
                         let (kind, text) = (NotificationType::Info, tr("转交已完成"));
                         let go = Go::Session(id);
@@ -282,6 +371,8 @@ impl TermOverview {
                     this.show_agent(slot, id, conn, window, cx);
                 }
                 Err(err) => {
+                    this.begun = None;
+                    cx.notify();
                     let text = tf!("转交失败：{err}", err);
                     window.push_notification(fr_ui::failure::from_text(&text), cx);
                 }
@@ -345,6 +436,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let begun = self.begun.take();
         self.unfold(&slot.entry, cx);
         if self.writing(cx) {
             return cx.notify();
@@ -357,6 +449,9 @@ impl TermOverview {
         self.set_peek(None, cx);
         let entry = slot.entry.clone();
         self.make_chat(slot, id, entry, conn, true, window, cx);
+        if let (Some(begun), Some(chat)) = (begun, &self.chat) {
+            (chat.view).update(cx, |view, cx| view.opened(begun.agent, &begun.text, cx));
+        }
         self.leave_aside(cx);
         cx.notify();
     }
@@ -386,6 +481,14 @@ impl TermOverview {
             return self.agent_failed(repo, begin.text, drafts, err, window, cx);
         };
         let window_host = self.host.clone();
+        self.leave_split(cx);
+        self.begun = Some(Begun {
+            agent: begin.agent,
+            repo: repo.clone(),
+            text: begin.text.clone(),
+            from: self.shown.clone(),
+        });
+        cx.notify();
         // 开在本机的：终端用设置里选的 shell（和手动开的终端一样）
         let shell = fr_ui::shell::local_shell_command(&self.app, cx);
         cx.spawn_in(window, async move |this, cx| {
@@ -468,6 +571,7 @@ impl TermOverview {
             this.update_in(cx, |this, window, cx| match opened {
                 // 窗口已换到别的主机：会话开在原主机上，留在那台的会话列表里，不在这一页显示
                 Ok((_, id, _)) if this.host != window_host => {
+                    this.begun = None;
                     log::info!("会话页：开了对话会话 {}，窗口已换主机", id.term);
                 }
                 Ok((slot, id, conn)) => {
@@ -475,6 +579,7 @@ impl TermOverview {
                     this.show_agent(slot, id, conn, window, cx);
                 }
                 Err(err) if this.host != window_host => {
+                    this.begun = None;
                     log::info!("会话页：对话会话没开成：{err}");
                     let text = tf!("会话启动失败：{err}", err);
                     this.left_behind(&window_host, text, begin.text, drafts, window, cx);
@@ -496,6 +601,7 @@ impl TermOverview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.begun = None;
         log::info!("会话页：对话会话没开成：{err}");
         let note = tf!("会话启动失败：{err}", err);
         window.push_notification(Notification::error(note).autohide(false), cx);

@@ -1473,6 +1473,9 @@ pub struct SessionStart {
     /// 从「新建对话」开的：各端先显示对话（用户切过照他切的）。别的照设置
     #[serde(default, skip_serializing_if = "is_false")]
     pub chat: bool,
+    /// 新建会话页选的就是「终端」：开它的这一端不照设置显示成对话
+    #[serde(skip)]
+    pub term: bool,
     /// 在运行环境里运行（[`CAP_RUNNERS`]）：恢复、「继续」时照它再包一次
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runner: Option<crate::runners::Picked>,
@@ -1486,6 +1489,7 @@ impl SessionStart {
             icon: preset.icon.clone(),
             hue: preset.hue,
             chat: false,
+            term: false,
             runner: crate::runners::chosen(None, preset.runner.as_ref()),
         }
     }
@@ -1506,6 +1510,7 @@ impl SessionStart {
             icon: "play".to_string(),
             hue: None,
             chat: false,
+            term: false,
             runner: None,
         }
     }

@@ -142,14 +142,14 @@ async fn ready_to_write(
     name: &str,
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
-    ready_to_open(ui, name, Default::default(), cx).await
+    ready_to_open(ui, name, true, cx).await
 }
 
-/// 同上，AI 会话照 `show` 显示。
+/// 同上，`term`：开成终端还是对话。
 pub(super) async fn ready_to_open(
     ui: &mut Ui,
     name: &str,
-    show: fr_ui::settings::SessionShow,
+    term: bool,
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
     ui.isolate_shell();
@@ -171,10 +171,10 @@ pub(super) async fn ready_to_open(
     ]);
     let added: serde_json::Value = serde_json::from_str(&added).unwrap();
     let mut settings = settings();
-    settings.session_show = show;
+    settings.session_show = fr_ui::settings::SessionShow::Chat;
     let mut view = HostView::default();
     view.form.preset = Some(added["id"].as_str().unwrap().to_string());
-    view.form.terminal = true;
+    view.form.terminal = term;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(ui, settings, &repo, cx).await;
     in_window(cx, handle, |window, cx| {

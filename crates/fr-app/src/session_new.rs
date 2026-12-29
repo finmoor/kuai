@@ -788,6 +788,7 @@ impl NewSession {
                 let start = Start {
                     command: launch.command.clone(),
                     runner,
+                    term: true,
                     ..Start::of(preset)
                 };
                 let repo_vars = presets::repo_vars_in(&launch.command);

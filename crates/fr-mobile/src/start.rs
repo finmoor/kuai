@@ -787,7 +787,10 @@ impl Core {
                     images,
                     ..agent::Open::default()
                 };
-                return Ok(Some(conn.agent_open(&open).await?.id));
+                let id = conn.agent_open(&open).await?.id;
+                self.inner
+                    .begun(&host, (id.clone(), agent, open.text.clone()));
+                return Ok(Some(id));
             }
             let program = Program::with_args_on(&conn.hello.machine, &command);
             let (model, effort) = match term_takes_model(program) {

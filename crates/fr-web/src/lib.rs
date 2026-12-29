@@ -2603,6 +2603,15 @@ impl Chat {
         }
     }
 
+    /// 刚开的，主机的那份还没到：在启动程序 `agent`（程序表里的编号），写的第一句话是 `text`。
+    pub fn opening(&mut self, agent: &str, text: &str) {
+        let agent =
+            fr_core::program::Program::by_id(agent).unwrap_or(fr_core::program::Program::OTHER);
+        let first = fr_core::agent::Snapshot::opening(agent, text);
+        let first = fr_core::agent::Event::Snapshot(Box::new(first));
+        self.state.chat.apply(first);
+    }
+
     /// 看的是归档：不在干活，没有要回答的事。
     pub fn set_archived(&mut self, archived: bool) {
         self.state.archived = archived;

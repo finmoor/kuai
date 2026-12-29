@@ -193,6 +193,9 @@ class Kuai : Application() {
     /** 各主机上正在开的新会话（主机 → 那一次）：离开了新建页照样开完，界面收下结果后清掉 */
     internal val starts = MutableStateFlow<Map<String, Start>>(emptyMap())
 
+    /** 新建页选的是「终端」的会话（`主机/编号`）：不照设置显示成对话 */
+    internal val asTerm = mutableSetOf<String>()
+
     /** 在主机 `host` 上照 `request` 开一个会话，首条消息带上 `picked`；上一个还没开完的不再开。 */
     internal fun startSession(core: Core, host: String, request: NewRequest, picked: List<Picked>) {
         if (starts.value[host]?.busy == true) return
@@ -210,6 +213,7 @@ class Kuai : Application() {
             val (files, broken) = withContext(Dispatchers.IO) { upload.open(this@Kuai) }
             val done = when {
                 files != null -> call { core.startSession(host, request, images.map { it.input }, files, stop, listener) }
+                    .onSuccess { if (!request.chat) asTerm += "$host/$it" }
                     .fold({ id -> Start(id = id, text = request.text).takeIf { id.isNotEmpty() } }, { Start(error = it.reason()) })
                 broken != null -> Start(error = getString(R.string.attach_unreadable, broken))
                 else -> null

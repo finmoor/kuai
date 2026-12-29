@@ -187,6 +187,7 @@ impl Board {
             icon: icon.to_string(),
             hue: None,
             chat: false,
+            term: true,
             runner: None,
         };
         Ok(term_call(self, dir, Some(start), listed, cols, rows))

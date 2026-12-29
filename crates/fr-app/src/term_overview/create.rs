@@ -27,7 +27,11 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         self.close_composer(cx);
-        self.new_terminal_first(entry, dir, start, None, None, None, window, cx);
+        let place = crate::session_new::Place::Here;
+        match (start.as_ref()).and_then(|start| self.as_talk(&entry, &dir, start, cx)) {
+            Some(begin) => self.new_agent(Some(entry), begin, Vec::new(), place, window, cx),
+            None => self.new_terminal_first(entry, dir, start, None, None, None, window, cx),
+        }
     }
 
     /// 在主机的临时目录里新开一个终端运行 `start`（「AI 程序」的安装、更新、登录）。

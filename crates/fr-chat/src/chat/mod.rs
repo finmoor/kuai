@@ -24,6 +24,7 @@ mod links;
 pub mod menu;
 mod model;
 pub mod mods;
+pub mod opening;
 mod pad;
 pub mod picker;
 mod recent;
@@ -453,6 +454,8 @@ pub struct ChatView {
     loaded: bool,
     /// 先画上次看到的（[`recent`]），从什么时候起
     since: Option<Instant>,
+    /// 刚开的对话（[`Self::opened`]）
+    fresh: bool,
     /// 订阅断了
     ended: Option<SharedString>,
     /// 主机的时钟比这台快多少毫秒（算这一轮干了多久）
@@ -812,6 +815,7 @@ impl ChatView {
             renewed: false,
             state: State::default(),
             since: None,
+            fresh: false,
             loaded: false,
             ended: None,
             skew: 0,
@@ -863,6 +867,8 @@ impl ChatView {
             view.state = state;
             view.since = Some(Instant::now());
             cx.spawn(async move |this, cx| {
+                // 等着「读到了」的（盖在终端上的）马上盖
+                this.update(cx, |_, cx| cx.notify()).ok();
                 cx.background_executor().timer(SYNC_AFTER).await;
                 this.update(cx, |_, cx| cx.notify()).ok();
             })
@@ -870,6 +876,18 @@ impl ChatView {
         }
         view.sync_list();
         view
+    }
+
+    /// 刚开的，`text` 是写的第一句话：主机的那份到以前先照它画，不写「正在读取」。
+    pub fn opened(&mut self, agent: Program, text: &str, cx: &mut Context<Self>) {
+        if self.loaded {
+            return;
+        }
+        let first = Snapshot::opening(agent, text);
+        self.state.apply(Event::Snapshot(Box::new(first)));
+        self.fresh = true;
+        self.sync_list();
+        cx.notify();
     }
 
     /// 内容留在 [`recent`] 里的哪一份；外部对话的不留。
@@ -1163,7 +1181,7 @@ impl ChatView {
     fn layout(&self) -> Layout {
         let items = &self.state.items;
         let mut out = Layout::default();
-        if !self.loaded && items.is_empty() {
+        if !self.loaded && items.is_empty() && !self.fresh {
             if self.ended.is_some() {
                 out.rows.push(ListRow::Banner(Banner::Ended));
             } else {

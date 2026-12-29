@@ -54,9 +54,12 @@ internal class TalkShow(private val picked: MutableState<Boolean?>, val wants: B
  * 什么会话了（列表到了）；`talk`：正连着对话。`id` 换了重新算。 */
 @Composable
 internal fun rememberTalkShow(host: String, id: String, known: Boolean, talk: Boolean, asleep: Boolean, first: Boolean, found: Found?): TalkShow {
-    val show by (LocalContext.current.applicationContext as Kuai).sessionShow.collectAsState()
+    val app = LocalContext.current.applicationContext as Kuai
+    val show by app.sessionShow.collectAsState()
     // 这次打开期间切到了哪种（null 是没切过）
-    val picked = remember(host, id, found) { mutableStateOf(if (found != null) true else null) }
+    val picked = remember(host, id, found) {
+        mutableStateOf(if (found != null) true else if ("$host/$id" in app.asTerm) false else null)
+    }
     // 当终端看了一阵的，后来认出它连着对话也不自己换过去；刚才是对话的（断线、常驻进程重启）照旧换回去
     var stays by remember(host, id) { mutableStateOf(false) }
     var talked by remember(host, id) { mutableStateOf(false) }

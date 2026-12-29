@@ -476,7 +476,8 @@ pub struct Settings {
     #[serde(default)]
     pub theme: ThemeChoice,
     /// 终端里的 AI 程序连着对话时，打开会话先显示终端还是对话
-    #[serde(default)]
+    /// （存的名字换过：默认改成对话，以前存下的「终端」多半只是那时的默认）
+    #[serde(default, rename = "session_view")]
     pub session_show: SessionShow,
     /// 浅色时用哪套配色（`appearance::PALETTES` 里的 id）
     #[serde(default = "default_light_theme")]
@@ -1096,12 +1097,12 @@ impl Default for TerminalSettings {
 #[serde(rename_all = "lowercase")]
 pub enum SessionShow {
     #[default]
-    Terminal,
     Chat,
+    Terminal,
 }
 
 impl SessionShow {
-    pub const ALL: [SessionShow; 2] = [SessionShow::Terminal, SessionShow::Chat];
+    pub const ALL: [SessionShow; 2] = [SessionShow::Chat, SessionShow::Terminal];
 
     pub fn key(self) -> &'static str {
         match self {

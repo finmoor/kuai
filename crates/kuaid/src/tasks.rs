@@ -1440,6 +1440,7 @@ impl Tasks {
                 icon: task.preset.icon.clone(),
                 hue: task.preset.hue,
                 chat: false,
+                term: false,
                 runner: run.runner.clone(),
             };
             match program {

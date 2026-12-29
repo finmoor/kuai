@@ -1210,6 +1210,22 @@ pub struct Snapshot {
     pub now: u64,
 }
 
+impl Snapshot {
+    /// 刚开的对话，主机的那份还没到：在启动 `agent`，写的第一句话已经在上面。
+    pub fn opening(agent: Program, text: &str) -> Snapshot {
+        let first = (!text.trim().is_empty()).then(|| Queued::first(text));
+        Snapshot {
+            info: Info {
+                agent,
+                status: Status::Starting,
+                queued: first.into_iter().collect(),
+                ..Info::default()
+            },
+            ..Snapshot::default()
+        }
+    }
+}
+
 /// 答了几题写成的一句话：题目一行，回答一行，几题隔开。题目前面不写 `>`：Codex 有时在后面每一行都补一个。
 pub fn answered(all: &[(String, String)]) -> String {
     let one = |(question, answer): &(String, String)| format!("{question}\n{answer}");

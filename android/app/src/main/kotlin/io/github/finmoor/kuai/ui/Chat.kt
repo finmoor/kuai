@@ -114,6 +114,7 @@ import io.github.finmoor.kuai.front.AskViewKind
 import io.github.finmoor.kuai.front.ChatChange
 import io.github.finmoor.kuai.front.ChatInfo
 import io.github.finmoor.kuai.front.ChatRow
+import io.github.finmoor.kuai.front.ChatStatus
 import io.github.finmoor.kuai.front.ChoiceView
 import io.github.finmoor.kuai.front.FileView
 import io.github.finmoor.kuai.front.FindLook
@@ -802,7 +803,8 @@ fun ChatBody(
                     head?.invoke()
                 }
                 when (val now = phase) {
-                    is TermPhase.Connecting -> if (!asleep || sub.isNotEmpty()) Strip(null, stringResource(R.string.term_connecting), spin = true)
+                    // 刚开的已经画着第一句话、「正在启动」
+                    is TermPhase.Connecting -> if ((!asleep || sub.isNotEmpty()) && info?.status != ChatStatus.STARTING) Strip(null, stringResource(R.string.term_connecting), spin = true)
                     is TermPhase.Exited -> Strip(R.drawable.ic_square, stringResource(R.string.chat_ended))
                     // 读不出这次运行的、外部的对话：写原因
                     is TermPhase.Lost -> Strip(
@@ -1692,6 +1694,26 @@ private fun ActivityLine(activity: Activity, handle: ChatHandle, onTerminal: (()
         )
         if (activity.stop || proxy) {
             TextLink(stringResource(if (proxy) R.string.cancel else R.string.stop)) { if (proxy) handle.cancelLaunch() else handle.stop() }
+        }
+    }
+}
+
+/** 正在开的对话，还没有编号：先摆出对话页，写的第一句话已经在上面。 */
+@Composable
+internal fun Opening(name: String, place: String, text: String, onBack: () -> Unit) {
+    val p = kuai
+    Page(
+        head = { TopBar(name, onBack, sub = place) },
+        foot = {
+            WriteBox(TextFieldValue(""), {}, stringResource(R.string.chat_hint)) { SendButton(stringResource(R.string.send), enabled = false) {} }
+        },
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 22.dp)) {
+            if (text.isNotEmpty()) Bubble(text, emptyList())
+            Row(Modifier.padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Sticks(18.dp)
+                Text(stringResource(R.string.starting_program, name), color = p.mute, fontSize = 15.sp, lineHeight = 24.sp)
+            }
         }
     }
 }

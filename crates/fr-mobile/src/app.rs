@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use fr_channel::{Connection, HostOptions};
 use fr_core::offers::Offer;
+use fr_core::program::Program;
 use fr_core::protocol::{ApiError, CAP_SYSTEM};
 use fr_core::store::Server;
 use fr_front::os::OsView;
@@ -195,6 +196,8 @@ struct HostRun {
     board: Board,
     /// 上次交给界面的会话列表：没变就不再给
     shown: Option<Vec<SessionGroup>>,
+    /// 刚从新建会话页开的对话：编号、程序、第一句话。打开它时先照这个画
+    begun: Option<(String, Program, String)>,
     /// 上次交给界面的归档
     shown_archives: Option<Vec<ArchiveGroup>>,
     /// 上次交给界面的定时任务
@@ -239,6 +242,7 @@ impl HostRun {
             took_ms: 0,
             board,
             shown: None,
+            begun: None,
             shown_archives: None,
             shown_tasks: None,
             shown_ssh: None,
@@ -691,6 +695,12 @@ impl Core {
                     let shared = chat::Shared::new(&session, &sub, &cwd, listener);
                     shared.set_root(&root);
                     shared.set_inside(&inside.map(|mark| mark.name).unwrap_or_default());
+                    let begun = run
+                        .begun
+                        .take_if(|(id, ..)| *id == session && sub.is_empty());
+                    if let Some((_, agent, text)) = begun {
+                        shared.opened(agent, &text);
+                    }
                     run.open_chats();
                     run.chats.push(Arc::downgrade(&shared));
                     if let Some(conn) = run.conn.clone() {
@@ -809,6 +819,13 @@ impl Inner {
         let run = state.runs.get(host)?;
         let connected = matches!(run.status, HostStatus::Connected { .. });
         (connected && run.took_ms > 0).then_some(run.took_ms)
+    }
+
+    /// 刚开了一个对话（[`HostRun::begun`]）。
+    pub(crate) fn begun(&self, host: &str, begun: (String, Program, String)) {
+        if let Some(run) = self.state.lock().unwrap().runs.get_mut(host) {
+            run.begun = Some(begun);
+        }
     }
 
     /// 看这台的会话列表（还有仓库、预设）。没有这台是 None。

@@ -16,6 +16,8 @@ import { losable } from "./leave";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { EffortSection, ModelList, PickHead, PickRow, TIER_STANDARD as STANDARD, TierSection } from "./pick";
 import { pickRunner, RunnerIcon, RunnerSection, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
+import { Opening, opened } from "./Chat";
+import { showTerminal } from "./termPrefs";
 import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
 import type { Filling } from "./taskParts";
 import { Choice } from "./sessionParts";
@@ -128,6 +130,8 @@ const TEXT_KEY = keyed("kuai.new.text");
 const typed = signal(sessionStorage.getItem(TEXT_KEY) ?? "");
 const attached = signal<Draft[]>([]);
 const starting = signal(false);
+/** 正在开的是对话：先摆出对话页 */
+const begun = signal<{ name: string; text: string } | null>(null);
 effect(() => (typed.value ? sessionStorage.setItem(TEXT_KEY, typed.value) : sessionStorage.removeItem(TEXT_KEY)));
 losable("attached", () => attached.value.length);
 
@@ -351,6 +355,7 @@ export function NewPage(props: { dir?: string }) {
     if (busy || !host) return;
     if (env && (env.problem || env.missing)) return setTried((n) => n + 1);
     starting.value = true;
+    begun.value = asChat && chosen ? { name: chosen.chat_name, text: takesText ? text.trim() : "" } : null;
     const page = location.pathname;
     try {
       let where = spot.kind === "tree" ? spot.path : dir;
@@ -367,6 +372,8 @@ export function NewPage(props: { dir?: string }) {
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(what);
+      if (asChat) opened(id, (what.params as { agent: string }).agent, ready.text);
+      else showTerminal(id);
       // 「其他目录…」选的就是仓库：登记进列表，它的分支、改动、Git 页才看得到
       if (dir) void recognizeDir(dir);
       const boxes = box?.key && box.typed ? { ...saved.boxes, [box.key]: box.typed } : saved.boxes;
@@ -387,6 +394,7 @@ export function NewPage(props: { dir?: string }) {
       fail(tf(asChat ? tk("会话启动失败：{err}") : tk("终端启动失败：{err}"), { err: reason(err) }));
     } finally {
       starting.value = false;
+      begun.value = null;
     }
   };
 
@@ -425,6 +433,7 @@ export function NewPage(props: { dir?: string }) {
       {body}
     </section>
   );
+  if (busy && begun.value) return <Opening name={begun.value.name} text={begun.value.text} place={dir ? dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop()! : t("临时会话")} />;
   return (
     <div
       class="ns"

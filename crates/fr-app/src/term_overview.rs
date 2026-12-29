@@ -277,6 +277,10 @@ pub struct TermOverview {
     raising: Option<archive::Raising>,
     /// 新开的、要显示成对话的会话，什么时候开的（见 [`Self::veiled`]）
     veil: Option<(TermSlot, Instant)>,
+    /// 正在开的对话：主机还没回话，先摆出对话页（见 [`Self::begun`]）
+    begun: Option<chat::Begun>,
+    /// 新建会话页选的是「终端」的：不照设置显示成对话
+    as_term: Vec<TermSlot>,
     /// 刚新建、重启的会话要输入的预设命令和起的名字（重启时留着原来的）：开出来时用一次
     fresh: Vec<(TermSlot, Option<presets::Start>, String)>,
     /// 右边显示着新建会话页（左边的「新建」）
@@ -525,6 +529,8 @@ impl TermOverview {
             continued: Vec::new(),
             raising: None,
             veil: None,
+            begun: None,
+            as_term: Vec::new(),
             fresh: Vec::new(),
             composer: None,
             _composer: None,
@@ -1007,6 +1013,10 @@ impl TermOverview {
             }
             return;
         };
+        if let Some(at) = self.as_term.iter().position(|own| *own == slot) {
+            self.as_term.remove(at);
+            self.talk_show.insert(row.id.clone(), false);
+        }
         // 终端里的 AI 程序连着对话、选的是看对话：对话页接着这个终端，终端的画面留着不画
         match self.shows_talk(row, cx) {
             true => {

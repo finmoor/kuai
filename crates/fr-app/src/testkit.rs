@@ -261,6 +261,8 @@ impl Ui {
         settings.language = fr_core::i18n::Language::Chinese;
         settings.welcome_skipped = true;
         settings.auto_fetch_minutes = 0;
+        // 多数测的是终端
+        settings.session_show = fr_ui::settings::SessionShow::Terminal;
         settings
     }
 

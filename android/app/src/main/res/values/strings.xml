@@ -136,6 +136,7 @@
         <item quantity="one">%d question waiting for your answer</item>
         <item quantity="other">%d questions waiting for your answer</item>
     </plurals>
+    <string name="starting_program">Starting %1$s…</string>
     <string name="chat_hint">Message · @ files · / commands</string>
     <string name="chat_hint_deny">Type a reason and send to reject</string>
     <string name="chat_hint_answer">Add a note or type an answer</string>

@@ -134,6 +134,7 @@ impl ProgramsPage {
             icon: icon.to_string(),
             hue: None,
             chat: false,
+            term: true,
             runner: None,
         }));
     }

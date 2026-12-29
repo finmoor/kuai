@@ -101,7 +101,9 @@ impl ChatView {
 
     /// 能不能查找：有读到的对话。
     pub fn findable(&self) -> bool {
-        self.loaded && (self.transcript.is_none() || self.transcript_ready())
+        // 先画着上次看到的也能找
+        (self.loaded || !self.state.items.is_empty())
+            && (self.transcript.is_none() || self.transcript_ready())
     }
 
     /// 在找什么、停在哪一条；没打开是 None。

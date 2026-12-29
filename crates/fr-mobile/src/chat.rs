@@ -488,6 +488,21 @@ impl Shared {
         self.schedule();
     }
 
+    /// 刚开的，主机的那份还没到：在启动 `agent`，写的第一句话是 `text`。
+    pub(crate) fn opened(self: &Arc<Self>, agent: Program, text: &str) {
+        let (rows, info) = {
+            let mut state = self.state.lock().unwrap();
+            if state.loaded {
+                return;
+            }
+            let first = agent::Snapshot::opening(agent, text);
+            state.core.chat.apply(Event::Snapshot(Box::new(first)));
+            (state.core.rows(), state.core.info())
+        };
+        self.listener.rows_changed(0, rows);
+        self.listener.info_changed(info);
+    }
+
     /// 变了：攒 [`FRAME`] 再交给界面。
     fn schedule(self: &Arc<Self>) {
         {

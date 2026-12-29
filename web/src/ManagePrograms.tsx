@@ -9,6 +9,7 @@ import { t } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
 import { loadPlugins, Pick, plugins, pointed } from "./plugins";
 import { Btn, Card, Drop, Line, List, ListRow, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
+import { showTerminal } from "./termPrefs";
 import { call, can, core, generation, go, handshake, link, listed, listedKeys, open, see, termSize, tick, type Call } from "./state";
 import { attempt, fail, reason, Switch } from "./ui";
 
@@ -88,6 +89,7 @@ async function run(program: string, action: Action): Promise<void> {
     const { cols, rows } = termSize();
     const what = JSON.parse(host.program_run(dir, program, action.name, action.command, await listedKeys(), cols, rows)) as Call;
     const id = await open(what);
+    showTerminal(id);
     await listed(id);
     see(id);
     go(`/s/${encodeURIComponent(id)}`);

@@ -78,6 +78,7 @@ impl TermOverview {
             || self.searching
             || self.aside.is_some()
             || self.composer.is_some()
+            || self.begun().is_some()
         {
             return None;
         }

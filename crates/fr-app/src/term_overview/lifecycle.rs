@@ -40,6 +40,9 @@ impl TermOverview {
         };
         if let Some((_, Some(start), _)) = &fresh {
             self.draw_veil(&slot, start, cx);
+            if start.term {
+                self.as_term.push(slot.clone());
+            }
         }
         let listed = match &fresh {
             Some(_) => None,

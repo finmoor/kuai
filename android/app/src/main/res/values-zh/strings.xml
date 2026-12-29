@@ -134,6 +134,7 @@
     <plurals name="tucked_asks">
         <item quantity="other">%d 个提问待回答</item>
     </plurals>
+    <string name="starting_program">正在启动 %1$s…</string>
     <string name="chat_hint">输入消息 · @ 文件 · / 命令</string>
     <string name="chat_hint_deny">输入原因并发送，即拒绝</string>
     <string name="chat_hint_answer">补充说明或输入答案</string>

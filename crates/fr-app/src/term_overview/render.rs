@@ -455,6 +455,9 @@ impl TermOverview {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if let Some(begun) = self.begun() {
+            return self.render_begun(begun, cx);
+        }
         if self.split.is_some() {
             return self.render_split(hub, cx);
         }

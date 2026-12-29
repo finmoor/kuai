@@ -77,16 +77,61 @@ const keyOf = (source: ChatSource): string =>
   `${source.kind}:${source.kind === "outside" ? source.talk : source.id}${source.sub ? `#${source.sub}` : ""}`;
 
 /** 核心里的一个对话，加上「变了」的通知。 */
+/** 刚从新建会话页开的：主机的那份到以前先照它画，不写「正在读取」 */
+let fresh = { id: "", agent: "", text: "" };
+
+export function opened(id: string, agent: string, text: string): void {
+  fresh = { id, agent, text };
+}
+
+/** 正在开的对话，还没有编号：先摆出对话页，写的第一句话已经在上面（同电脑版 `opening`）。 */
+export function Opening(props: { name: string; text: string; place: string }) {
+  return (
+    <div class="chatcol opening">
+      <div class="hd">
+        <div class="htx">
+          <span class="tt">{props.name}</span>
+          <span class="sub">{props.place}</span>
+        </div>
+      </div>
+      <div class="chat">
+        <div class="cw">
+          {props.text && (
+            <div style={{ paddingTop: `${topSpace("queued", undefined, false, false)}px` }}>
+              <Row row={{ kind: "queued", key: "first", text: props.text, first: true, push: false }} actions={IDLE} />
+            </div>
+          )}
+          <div style={{ paddingTop: `${topSpace("working", props.text ? "queued" : undefined, false, false)}px` }}>
+            <ActivityLine session="" activity={{ kind: "busy", text: tf("正在启动 {name}…", { name: props.name }), note: "", stop: false, again: "", terminal: false }} />
+          </div>
+        </div>
+      </div>
+      <div class="cdock">
+        <div class="comp">
+          <div class="cbody">
+            <textarea rows={2} disabled placeholder={t("输入消息 · @ 文件 · / 命令")} />
+          </div>
+          <div class="cfoot" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const IDLE: RowActions = { of: {}, open: new Set(), toggle: () => {}, zoom: () => {}, sub: () => {} };
+
 /** `raising`：会话还没连上对话，先不取。 */
 function useChat(source: ChatSource, raising: boolean) {
   const key = keyOf(source);
   const frame = useRef(0);
+  const first = source.kind === "live" && !source.sub && source.id === fresh.id;
   const chat = useMemo(() => {
     const made = new Chat(source.cwd);
     made.set_links("root" in source ? (source.root ?? "") : "", handshake()?.home ?? "", machine());
     made.set_archived(source.kind !== "live");
     made.set_side(!!source.sub);
     if (source.kind === "live") made.set_inside(source.inside ?? "");
+    if (first) made.opening(fresh.agent, fresh.text);
     return made;
   }, [key]);
   // 释放以后不能再碰（问路径的回来晚了）
@@ -100,7 +145,7 @@ function useChat(source: ChatSource, raising: boolean) {
     };
   }, [chat]);
   const [version, setVersion] = useState(0);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(first);
   const [lost, setLost] = useState<string | null>(null);
   const bump = () => {
     // 回答一个字一个字地来：攒一小会儿重画一次（用定时器：标签页在后台时动画帧不走）
@@ -115,6 +160,7 @@ function useChat(source: ChatSource, raising: boolean) {
   const arrive = () => {
     if (read.current) return bump();
     read.current = true;
+    if (first) fresh.id = "";
     setLoaded(true);
     setVersion((now) => now + 1);
   };
