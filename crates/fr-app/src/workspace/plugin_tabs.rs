@@ -1,5 +1,5 @@
 //! 插件的页面在标题栏上的一组标签（「远程」之后）：图标加名字，放不下的先只留图标，再收进「更多页面」；右键
-//! 在新窗口打开、插件设置、停用插件。没有页面时整组不出现。页面本身见 `plugin_page.rs`。
+//! 在新窗口打开、插件设置、停用、卸载插件。没有页面时整组不出现。页面本身见 `plugin_page.rs`。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -312,20 +312,40 @@ fn tab_menu(
     page: String,
     cx: &mut App,
 ) -> PopupMenu {
-    let plugins = HostPlugins::of(app, host, cx);
-    let (settings, disable) = (plugins.read(cx).row(&plugin))
-        .map_or((false, false), |row| (row.settings.is_some(), row.disable));
-    let host = host.to_string();
-    let mut menu = menu.item(
+    let at = host.to_string();
+    let menu = menu.item(
         PopupMenuItem::new(tr("在新窗口打开")).on_click(move |_, _, cx| {
             let first = crate::windows::First::Plugin(page.clone());
-            let host = host.clone();
+            let host = at.clone();
             cx.defer(move |cx| crate::windows::open(host, Some(first), None, cx));
         }),
     );
-    if settings || disable {
-        menu = menu.separator();
+    match has_items(app, host, &plugin, cx) {
+        true => plugin_items(menu.separator(), app, host, plugin, cx),
+        false => menu,
     }
+}
+
+/// [`plugin_items`] 里有没有东西：随 Kuai 提供、又没有设置的没有。
+pub(crate) fn has_items(app: &Entity<AppState>, host: &str, plugin: &str, cx: &mut App) -> bool {
+    let plugins = HostPlugins::of(app, host, cx);
+    (plugins.read(cx).row(plugin))
+        .is_some_and(|row| row.settings.is_some() || row.disable || row.remove.is_some())
+}
+
+/// 菜单里对页面所属的插件能做的：设置、停用、卸载。标签的右键菜单、页面右上角的「更多」都用它。
+pub(crate) fn plugin_items(
+    mut menu: PopupMenu,
+    app: &Entity<AppState>,
+    host: &str,
+    plugin: String,
+    cx: &mut App,
+) -> PopupMenu {
+    let plugins = HostPlugins::of(app, host, cx);
+    let (settings, disable, remove) = (plugins.read(cx).row(&plugin))
+        .map_or((false, false, false), |row| {
+            (row.settings.is_some(), row.disable, row.remove.is_some())
+        });
     if settings {
         let (plugins, plugin) = (plugins.clone(), plugin.clone());
         menu = menu.item(
@@ -337,6 +357,7 @@ fn tab_menu(
         );
     }
     if disable {
+        let (plugins, plugin) = (plugins.clone(), plugin.clone());
         menu = menu.item(
             PopupMenuItem::new(tr("停用插件")).on_click(move |_, window, cx| {
                 plugins.update(cx, |plugins, cx| {
@@ -344,6 +365,18 @@ fn tab_menu(
                 })
             }),
         );
+    }
+    if remove {
+        let text = |_: &mut Window, cx: &mut App| {
+            div()
+                .id("plugin-page-remove")
+                .test_support()
+                .text_color(cx.theme().danger)
+                .child(tr("卸载插件…"))
+        };
+        menu = menu.item(PopupMenuItem::element(text).on_click(move |_, window, cx| {
+            plugins.update(cx, |plugins, cx| plugins.remove_dialog(&plugin, window, cx))
+        }));
     }
     menu
 }

@@ -14,6 +14,7 @@ use fr_ui::side_split::{self, DragSide};
 use fr_ui::ui::{self, Faces as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -21,6 +22,7 @@ use gpui_kit::*;
 
 use crate::plugin_host::HostPlugins;
 use crate::plugin_view::{At, Drafts, Moved, PluginView, parts};
+use crate::workspace::{has_items, plugin_items};
 
 /// 各台主机的各个页面（主机、`插件/编号`）上次的样子：从别的页回来接着看。
 #[derive(Default)]
@@ -285,6 +287,7 @@ impl PluginPage {
                 .font_weight(FontWeight::MEDIUM)
         };
         let buttons = view.update(cx, |view, cx| view.render_buttons(cx));
+        let more = has_items(&self.app, &self.host, &tab.plugin, cx);
         h_flex()
             .flex_none()
             .w_full()
@@ -341,8 +344,23 @@ impl PluginPage {
                                     open.update(cx, |view, cx| view.open_outside(window, cx))
                                 }),
                             )
-                    }),
+                    })
+                    .when(more, |tools| tools.child(self.more_button(&tab.plugin))),
             )
+    }
+
+    /// 「更多」：这个插件的设置、停用、卸载。
+    fn more_button(&self, plugin: &str) -> impl IntoElement + use<> {
+        let (app, host) = (self.app.clone(), self.host.clone());
+        let plugin = plugin.to_string();
+        Button::new("plugin-page-more")
+            .ghost()
+            .size(px(28.))
+            .icon(ui::icon(IconName::Ellipsis))
+            .tooltip(tr("更多"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                plugin_items(menu.min_w(px(140.)), &app, &host, plugin.clone(), cx)
+            })
     }
 
     fn manage_button(&self, cx: &mut Context<Self>) -> Button {

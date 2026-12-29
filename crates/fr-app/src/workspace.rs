@@ -60,7 +60,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-pub(crate) use self::plugin_tabs::{plugin_insert, plugin_open, plugin_place};
+pub(crate) use self::plugin_tabs::{
+    has_items, plugin_insert, plugin_items, plugin_open, plugin_place,
+};
 use crate::host_load::{HostLoad, ShowOverview};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};

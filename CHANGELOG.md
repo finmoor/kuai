@@ -18,6 +18,7 @@
 - When a program shows a dialog that Kuai doesn't recognize, chats display that part of the terminal with keys to respond. If the dialog blocks your message, the message stays in the input box.
 - Returning to a chat shows its previous content immediately while the latest messages sync.
 - Fixed a trust prompt briefly appearing in the terminal before moving to the chat when starting Antigravity in a new directory.
+- Uninstall a plugin directly from its page: right-click its title bar tab, or use the new More button in the page's upper-right corner.
 
 ## 3.2.0
 

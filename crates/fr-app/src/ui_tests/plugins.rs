@@ -368,6 +368,32 @@ async fn 插件的页面打不开_填了设置再试_停用了能在原处启用
         shown(window, tab(1)) && shown(window, "plugin-doc")
     })
     .await;
+
+    // 不用去「管理此主机」：在页面上、标签的右键菜单里都能卸载，卸了标签就没了
+    in_window(cx, handle, |window, cx| window.right_click(tab(1), cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-page-remove")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "plugin-page-remove")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("plugin-page-more", cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "plugin-page-remove")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("plugin-page-remove", cx)
+    });
+    cx.wait_for(handle, WAIT, settled("ok")).await;
+    in_window(cx, handle, |window, cx| window.click("ok", cx));
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, tab(0)))
+        .await;
     ui.finish(cx);
 }
 

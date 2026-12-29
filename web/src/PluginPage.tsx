@@ -10,7 +10,7 @@ import { Blocks, SideTree, useActions, ViewButtonOne } from "./PluginBlocks";
 import { disablePlugin, pluginDialog, pluginDialogOpen, pluginRow } from "./PluginDialogs";
 import { PluginMark } from "./pluginMark";
 import { fitTabs, useView, viewTabs, type Drawn, type ViewTab } from "./pluginOpen";
-import { loadPlugins, plugins, pluginsRaw } from "./plugins";
+import { loadPlugins, plugins, pluginsRaw, type PluginRow } from "./plugins";
 import { base, can, connection, go, link, narrow, pluginUrl, quietOn, tick, via, type Route } from "./state";
 import { TermView } from "./Term";
 import { fail, menu, reason, type MenuEntry } from "./ui";
@@ -47,12 +47,18 @@ async function tabMenu(event: MouseEvent, tab: ViewTab): Promise<void> {
       run: () => void window.open(base + pluginUrl(tab.key), "_blank", `popup,width=${window.outerWidth},height=${window.outerHeight}`),
     },
   ];
-  if (row) {
-    items.push({ sep: true });
-    if (row.settings) items.push({ text: t("插件设置…"), run: () => pluginDialog("settings", tab.plugin) });
-    if (row.disable) items.push({ text: t("停用插件"), run: () => void disablePlugin(tab.plugin) });
-  }
+  const own = pluginItems(row);
+  if (own.length > 0) items.push({ sep: true }, ...own);
   menu(new MouseEvent("contextmenu", { clientX, clientY }), items);
+}
+
+/** 对页面所属的插件能做的：设置、停用、卸载。标签的右键菜单、页面右上角的「更多」都用它。 */
+function pluginItems(row: PluginRow | undefined): MenuEntry[] {
+  const items: MenuEntry[] = [];
+  if (row?.settings) items.push({ text: t("插件设置…"), run: () => pluginDialog("settings", row.name) });
+  if (row?.disable) items.push({ text: t("停用插件"), run: () => void disablePlugin(row.name) });
+  if (row?.remove) items.push({ text: t("卸载插件…"), danger: true, run: () => pluginDialog("remove", row.name) });
+  return items;
 }
 
 /** 标签的两种宽：带名字、只有图标 */
@@ -298,6 +304,9 @@ function PageOpen(props: { tab: ViewTab; at: PluginRoute }) {
   );
   const [reload, setReload] = useState(0);
   const [webPath, setWebPath] = useState("");
+  useEffect(() => void loadPlugins(), [tab.plugin]);
+  void plugins.value;
+  const own = pluginItems(pluginRow(tab.plugin));
   const side = (drawn?.side.length ?? 0) > 0;
   const dim = !view.ready || Boolean(moving);
   return (
@@ -335,6 +344,11 @@ function PageOpen(props: { tab: ViewTab; at: PluginRoute }) {
                 <Icon name="ext" />
               </button>
             </>
+          )}
+          {own.length > 0 && (
+            <button class="ib" title={t("更多")} onClick={(event) => menu(event.currentTarget, own, { end: true })}>
+              <Icon name="more" />
+            </button>
           )}
         </div>
       </div>
