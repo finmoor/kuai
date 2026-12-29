@@ -88,18 +88,12 @@ internal fun IntroShots(shots: PluginShots, list: List<StoreShot>, icon: Int, on
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         itemsIndexed(list, key = { _, one -> one.id }) { at, one ->
-            Column(if (list.size == 1) Modifier.fillParentMaxWidth() else Modifier.width(268.dp)) {
-                PluginCover(
-                    shots,
-                    one,
-                    icon,
-                    Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1.6f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .clickable(onClickLabel = one.text.ifEmpty { big }) { onOpen(FilePage.Shot(shots.all, images, at)) },
-                    whole = true,
-                )
+            Column(
+                (if (list.size == 1) Modifier.fillParentMaxWidth() else Modifier.width(268.dp))
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClickLabel = big) { onOpen(FilePage.Shot(shots.all, images, at)) },
+            ) {
+                PluginCover(shots, one, icon, Modifier.fillMaxWidth().aspectRatio(1.6f), whole = true)
                 if (one.text.isNotEmpty()) {
                     Text(
                         one.text,
@@ -108,7 +102,7 @@ internal fun IntroShots(shots: PluginShots, list: List<StoreShot>, icon: Int, on
                         lineHeight = 19.sp,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 7.dp),
+                        modifier = Modifier.padding(start = 2.dp, end = 2.dp, top = 7.dp, bottom = 2.dp),
                     )
                 }
             }

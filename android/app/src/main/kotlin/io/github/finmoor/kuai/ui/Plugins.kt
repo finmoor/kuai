@@ -203,7 +203,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
         if (live) call { store.refresh() }.onFailure { acts.error = it.reason() }
     }
     LaunchedEffect(live) { if (live) shots.all.turn++ }
-    LaunchedEffect(store, live, browsing, intro) { if (live && (library || intro != null)) call { store.read(false) } }
+    LaunchedEffect(store, live, browsing, intro) { if (live && (browsing || intro != null)) call { store.read(false) } }
 
     val shown = intro
     if (sources) {

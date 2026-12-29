@@ -79,6 +79,9 @@ object Host {
         call("stop_app")
     }
 
+    /** 电脑的名字。 */
+    fun name(): String = call("name").getString("out")
+
     /** 临时目录里的一个文件（`code/shop/…`、`fake/config/…`）。 */
     fun read(path: String): String = call("read", JSONObject().put("path", path)).getString("out")
 
