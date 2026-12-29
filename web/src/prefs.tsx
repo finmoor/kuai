@@ -21,6 +21,8 @@ export function PrefPage(props: {
   head?: ComponentChildren;
   /** 页头下面不跟着滚的一行（分栏、搜索） */
   bar?: ComponentChildren;
+  /** 浮在下面的一条（选了几项、能做什么） */
+  foot?: ComponentChildren;
   class?: string;
   box?: Ref<HTMLDivElement>;
   children?: ComponentChildren;
@@ -37,6 +39,7 @@ export function PrefPage(props: {
       <div class="pf-scroll">
         <div class={`pf-col ${props.wide ? "wide" : ""}`}>{props.children}</div>
       </div>
+      {props.foot}
     </div>
   );
 }

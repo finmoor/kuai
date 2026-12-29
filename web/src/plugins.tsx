@@ -172,6 +172,18 @@ export async function runPlugin(method: string, params: object): Promise<void> {
   }
 }
 
+/** 批量里的一个改动。回来时手上已经是改完以后的那一份；没成的返回原因。 */
+export async function stepPlugin(method: string, params: object): Promise<string> {
+  try {
+    changed(await call(method, params));
+    return "";
+  } catch (err) {
+    again ||= loading !== null;
+    await loadPlugins();
+    return reason(err);
+  }
+}
+
 /** 提供方的下拉（同电脑版的下拉按钮）：选了就让主机改；`group` 空着是整家。 */
 export function Pick(props: { program: string; group: string; choice: Choice }) {
   const { choice } = props;

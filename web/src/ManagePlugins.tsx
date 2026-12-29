@@ -2,14 +2,14 @@
 // 更新、设置、复制、卸载；「插件库」和介绍在 PluginStore.tsx。
 import { signal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
-import { plugins_installed } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 import { Cell, CreateButton, PickChip } from "./lay";
+import { type BatchBar, BatchBarView, type BatchNote, BatchNoteView, drawInstalled, PickBox, type StorePick } from "./pluginBatch";
 import { ViewIcon } from "./PluginBlocks";
 import { disablePlugin, pluginDialog, updateAsked } from "./PluginDialogs";
 import { PluginSources } from "./PluginSources";
-import { FindField, introUrl, PluginIntro, query, StoreBar, StoreList, StoreTools, storeWhen } from "./PluginStore";
+import { FindField, introUrl, PluginIntro, query, StoreBar, StoreFoot, StoreList, StoreTools, storeWhen } from "./PluginStore";
 import { loadPlugins, plugins, pluginsBusy, pluginsRaw, runPlugin, works, type PluginRow } from "./plugins";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage } from "./prefs";
 import { generation, go, link, otherHosts } from "./state";
@@ -67,11 +67,30 @@ export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
 interface InstalledView {
   tags: { id: string; label: string; count: number }[];
   tag: string;
-  rows: { name: string; icon: string; kinds: string }[];
+  rows: InstalledRow[];
   empty: string;
+  bar: BatchBar | null;
+  note: BatchNote | null;
+}
+/** 一个装着的，在批量里的样子（公用层 `store::InstalledRow`）。 */
+interface InstalledRow {
+  name: string;
+  icon: string;
+  kinds: string;
+  pick: StorePick;
+  doing: string;
+  failed: string;
 }
 
 const tag = signal("");
+
+function draw(): InstalledView | null {
+  return pluginsRaw.value ? drawInstalled<InstalledView>(query.value, tag.value) : null;
+}
+
+function InstalledFoot() {
+  return <BatchBarView bar={draw()?.bar ?? null} />;
+}
 
 /** 正在做的：两根筷子，写在做什么。 */
 function Doing(props: { text: string }) {
@@ -84,10 +103,10 @@ function Doing(props: { text: string }) {
 }
 
 /** `odd`：和别的主机不一样的那一条（正在照它们换、没换成）。 */
-function Row(props: { row: PluginRow; icon: string; kinds: string; odd?: SyncOdd }) {
-  const { row, odd } = props;
+function Row(props: { row: PluginRow; at: InstalledRow; odd?: SyncOdd }) {
+  const { row, at, odd } = props;
   const own = works.value.some((one) => one.name === row.name && !one.error);
-  const doing = odd?.act === "wait" ? odd.text : own ? t("正在更新…") : "";
+  const doing = at.doing || (odd?.act === "wait" ? odd.text : own ? t("正在更新…") : "");
   const failed = odd?.act === "retry" ? odd : undefined;
   const busy = pluginsBusy.value || doing !== "" || link.value.phase !== "live";
   const open = row.intro ? () => go(introUrl("installed", row.name)) : undefined;
@@ -95,12 +114,13 @@ function Row(props: { row: PluginRow; icon: string; kinds: string; odd?: SyncOdd
   const gives = [row.program, row.groups].filter(Boolean).join(" · ");
   // 平常启用着的不写状态
   const rare = Boolean(row.enable) || row.tone === "warn" || row.tone === "bad";
-  const said = failed ? failed.text : [rare ? row.state : "", row.note].filter(Boolean).join(" · ");
-  const tone = failed || row.tone === "bad" ? "bad" : row.tone === "warn" || row.note ? "warn" : undefined;
+  const said = at.failed || failed ? at.failed || failed!.text : [rare ? row.state : "", row.note].filter(Boolean).join(" · ");
+  const tone = at.failed || failed || row.tone === "bad" ? "bad" : row.tone === "warn" || row.note ? "warn" : undefined;
   return (
-    <ListRow class="plg" onClick={open}>
+    <ListRow class={`plg ${at.pick.on ? "picked" : ""}`} onClick={open}>
+      <PickBox name={row.name} source="" pick={at.pick} />
       <span class="plg-ic">
-        <ViewIcon name={props.icon} />
+        <ViewIcon name={at.icon} />
       </span>
       <span class="ly-words">
         <span class="plg-n">
@@ -116,8 +136,8 @@ function Row(props: { row: PluginRow; icon: string; kinds: string; odd?: SyncOdd
           <span>{said}</span>
         </Cell>
       )}
-      <span class="pls-k" title={props.kinds}>
-        {props.kinds}
+      <span class="pls-k" title={at.kinds}>
+        {at.kinds}
       </span>
       <span class="plg-act" onClick={(event) => event.stopPropagation()}>
         {doing ? (
@@ -158,7 +178,7 @@ function Installed() {
   const rows = now?.view?.rows ?? [];
   // 别的主机上装了、这台还没装上的
   const coming = now?.view ? odds.filter((odd) => odd.key.startsWith("plg:") && odd.act !== "join" && !rows.some((row) => `plg:${row.name}` === odd.key)) : [];
-  const view = pluginsRaw.value ? (JSON.parse(plugins_installed(pluginsRaw.value, query.value, tag.value)) as InstalledView) : null;
+  const view = draw();
   // 正在装的还不知道是什么用途：只在没筛、没搜的时候列
   const whole = !view || (view.tag === "" && query.value.trim() === "");
   const list = (
@@ -166,9 +186,9 @@ function Installed() {
       {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
       {now?.error && <Nothing>{now.error}</Nothing>}
       {view?.empty && <Nothing>{view.empty}</Nothing>}
-      {view?.rows.map(({ name, icon, kinds }) => {
-        const row = rows.find((one) => one.name === name);
-        return row && <Row key={name} row={row} icon={icon} kinds={kinds} odd={odds.find((odd) => odd.key === `plg:${name}`)} />;
+      {view?.rows.map((at) => {
+        const row = rows.find((one) => one.name === at.name);
+        return row && <Row key={at.name} row={row} at={at} odd={odds.find((odd) => odd.key === `plg:${at.name}`)} />;
       })}
       {whole && coming.map((odd) => (
         <ListRow key={odd.key} class="plg">
@@ -191,14 +211,15 @@ function Installed() {
   );
   if (!view || rows.length === 0) return list;
   return (
-    <>
+    <div class={view.bar ? "pls-picking" : ""}>
+      <BatchNoteView note={view.note} />
       <div class="pls-tags">
         {view.tags.map((one) => (
           <PickChip key={one.id} text={one.label} count={one.count} on={one.id === view.tag} onClick={() => (tag.value = one.id)} />
         ))}
       </div>
       {list}
-    </>
+    </div>
   );
 }
 
@@ -247,7 +268,7 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
     </>
   );
   return (
-    <PrefPage key={store ? "store" : "installed"} title={t("插件|列表")} note={store ? storeWhen() : undefined} side={side} bar={bar} back="/manage" wide>
+    <PrefPage key={store ? "store" : "installed"} title={t("插件|列表")} note={store ? storeWhen() : undefined} side={side} bar={bar} foot={store ? <StoreFoot /> : <InstalledFoot />} back="/manage" wide>
       {store ? <StoreList /> : <Installed />}
       {store && <PluginSources />}
     </PrefPage>

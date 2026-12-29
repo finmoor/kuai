@@ -3,14 +3,16 @@
 import { signal } from "@preact/signals";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { Markdown } from "./ChatRows";
-import { plugin_intro, plugin_store } from "./core/fr_web";
+import { plugin_intro, plugin_layouts } from "./core/fr_web";
 import { t, tf } from "./i18n";
 import { Icon } from "./icons";
 import { FilterField, PickChip, Strip } from "./lay";
 import { installAsked, PluginMenuButton } from "./ManagePlugins";
+import { type BatchBar, BatchBarView, type BatchNote, BatchNoteView, drawStore, PickBox, type StorePick } from "./pluginBatch";
 import { ViewIcon } from "./PluginBlocks";
 import { pluginDialog, pluginRow, updateAsked } from "./PluginDialogs";
 import { here, listing, loadListing, NONE, reading } from "./pluginListing";
+import { Cover, Shots, type StoreShot } from "./pluginShots";
 import { openSources } from "./PluginSources";
 import { Aside, Btn, Drop, Lead, List, ListRow, Nothing, PrefPage, RefreshButton } from "./prefs";
 import { installPlugin, plugins, pluginsBusy, pluginsRaw, works } from "./plugins";
@@ -37,6 +39,9 @@ interface StoreRow {
   failed: boolean;
   kinds: string;
   act: StoreAct;
+  /** 封面 */
+  shot: StoreShot | null;
+  pick: StorePick;
 }
 interface StoreView {
   tags: { id: string; label: string; count: number }[];
@@ -51,6 +56,8 @@ interface StoreView {
   /** 主机还没取回来过 */
   waiting: boolean;
   empty: string;
+  bar: BatchBar | null;
+  note: BatchNote | null;
 }
 interface IntroView {
   name: string;
@@ -67,6 +74,7 @@ interface IntroView {
   installed: boolean;
   trouble: string;
   wrong: string[];
+  shots: StoreShot[];
   readme: string;
   changes: { version: string; date: string; items: string[] }[];
   gives: { icon: string; kind: string; name: string; known: boolean }[];
@@ -78,6 +86,13 @@ interface IntroView {
 export const query = signal("");
 const tag = signal("");
 const from = signal("");
+interface Layouts {
+  now: "cards" | "list";
+  options: { id: "cards" | "list"; label: string }[];
+}
+/** 卡片还是列表：这个浏览器里记着（同公用层 `LAYOUT_KEY`） */
+const LAYOUT = "kuai.plugin_layout";
+const layout = signal(localStorage.getItem(LAYOUT) ?? "");
 /** 列表滚到哪了 */
 let scrolled = 0;
 
@@ -121,7 +136,7 @@ function ActCell(props: { name: string; source: string; act: StoreAct; big?: boo
 }
 
 function draw(): StoreView {
-  return JSON.parse(plugin_store(listing.value || NONE, pluginsRaw.value || NONE, JSON.stringify(works.value), here(), query.value, tag.value, from.value)) as StoreView;
+  return drawStore<StoreView>(query.value, tag.value, from.value);
 }
 
 /** 目录是什么时候取的，写在页头。 */
@@ -166,17 +181,73 @@ export function StoreBar() {
   return (
     <>
       <FindField />
-      {sources.length > 0 && (
-        <span class="pls-from1">
+      <span class="pls-from1">
+        {sources.length > 0 && (
           <Drop
             label={t("插件源")}
             text={sources.find((one) => one.id === source)?.label}
             min={200}
             items={() => sources.map((one) => ({ text: one.label, on: one.id === source, trail: one.id ? String(one.count) : "", run: () => (from.value = one.id) }))}
           />
-        </span>
-      )}
+        )}
+        <LayoutSwitch />
+      </span>
     </>
+  );
+}
+
+/** 换卡片、列表。 */
+function LayoutSwitch() {
+  const { now, options } = JSON.parse(plugin_layouts(layout.value)) as Layouts;
+  const pick = (id: string) => {
+    layout.value = id;
+    localStorage.setItem(LAYOUT, id);
+  };
+  return (
+    <span class="seg pls-lay">
+      {options.map((one) => (
+        <button key={one.id} class={one.id === now ? "on" : ""} aria-pressed={one.id === now} title={one.label} onClick={() => pick(one.id)}>
+          <Icon name={one.id === "cards" ? "layoutGrid" : "list"} />
+        </button>
+      ))}
+    </span>
+  );
+}
+
+/** 批量：浮在下面的一条。 */
+export function StoreFoot() {
+  return listing.value ? <BatchBarView bar={draw().bar} /> : null;
+}
+
+/** 名字那一行。 */
+function RowName(props: { row: StoreRow }) {
+  const { row } = props;
+  return (
+    <span class="plg-n">
+      <b>
+        <button>{row.name}</button>
+      </b>
+      <i>{row.version}</i>
+      {row.from && <Chip from text={row.from} title={row.source} />}
+    </span>
+  );
+}
+
+/** 一张卡片：封面，名字，一句介绍。 */
+function Card(props: { row: StoreRow }) {
+  const { row } = props;
+  return (
+    <div class={`pls-card ${row.pick.on ? "picked" : ""}`} onClick={() => go(introUrl("store", row.name, row.source))}>
+      <Cover shot={row.shot} icon={row.icon} />
+      <PickBox name={row.name} source={row.source} pick={row.pick} />
+      <div class="pls-cn">
+        <RowName row={row} />
+        <ActCell name={row.name} source={row.source} act={row.act} />
+      </div>
+      <p class={row.failed ? "bad" : ""} title={row.about}>
+        {row.about}
+      </p>
+    </div>
   );
 }
 
@@ -230,8 +301,10 @@ export function StoreList() {
       </div>
     );
   }
+  const cards = (JSON.parse(plugin_layouts(layout.value)) as Layouts).now === "cards";
   return (
-    <div ref={top}>
+    <div ref={top} class={view.bar ? "pls-picking" : ""}>
+      <BatchNoteView note={view.note} />
       {view.stale && (
         <div class="pls-warn">
           <Strip icon="triangleAlert" tone="warn">
@@ -250,30 +323,31 @@ export function StoreList() {
           <PickChip key={one.id} text={one.label} count={one.count} on={tag.value === one.id} onClick={() => (tag.value = one.id)} />
         ))}
       </div>
-      <List>
-        {view.empty && <Nothing>{view.empty}</Nothing>}
-        {view.rows.map((row) => (
-          <ListRow key={`${row.source} ${row.name}`} class="plg" onClick={() => go(introUrl("store", row.name, row.source))}>
-            <span class="plg-ic">
-              <ViewIcon name={row.icon} />
-            </span>
-            <span class="ly-words">
-              <span class="plg-n">
-                <b>
-                  <button>{row.name}</button>
-                </b>
-                <i>{row.version}</i>
-                {row.from && <Chip from text={row.from} title={row.source} />}
+      {cards && view.rows.length > 0 ? (
+        <div class="pls-cards">
+          {view.rows.map((row) => (
+            <Card key={`${row.source} ${row.name}`} row={row} />
+          ))}
+        </div>
+      ) : (
+        <List>
+          {view.empty && <Nothing>{view.empty}</Nothing>}
+          {view.rows.map((row) => (
+            <ListRow key={`${row.source} ${row.name}`} class={`plg shot ${row.pick.on ? "picked" : ""}`} onClick={() => go(introUrl("store", row.name, row.source))}>
+              <PickBox name={row.name} source={row.source} pick={row.pick} />
+              <Cover shot={row.shot} icon={row.icon} class="small" />
+              <span class="ly-words">
+                <RowName row={row} />
+                <small class={row.failed ? "bad" : ""}>{row.about}</small>
               </span>
-              <small class={row.failed ? "bad" : ""}>{row.about}</small>
-            </span>
-            <span class="pls-k">{row.kinds}</span>
-            <span class="pls-a">
-              <ActCell name={row.name} source={row.source} act={row.act} />
-            </span>
-          </ListRow>
-        ))}
-      </List>
+              <span class="pls-k">{row.kinds}</span>
+              <span class="pls-a">
+                <ActCell name={row.name} source={row.source} act={row.act} />
+              </span>
+            </ListRow>
+          ))}
+        </List>
+      )}
     </div>
   );
 }
@@ -376,6 +450,7 @@ export function PluginIntro(props: { name: string; source: string; from: "store"
           </Strip>
         </div>
       )}
+      <Shots shots={view.shots} icon={view.icon} />
       <div class="pls-ib">
         <div class="pls-doc">
           {got ? <Markdown text={view.readme} /> : <p class="pls-wait">{t("正在读取…")}</p>}

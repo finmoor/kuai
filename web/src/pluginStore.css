@@ -15,7 +15,9 @@
 .plg-set.none { width: 24px; }
 /* 插件库 */
 .gfilter.pls-find { width: 240px; }
-.pls-from1 { margin-left: auto; min-width: 0; display: flex; }
+.pls-from1 { margin-left: auto; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.pls-lay button { padding: 0 8px; }
+.pls-lay svg { width: 14px; height: 14px; }
 .pls-tags { display: flex; flex-wrap: wrap; gap: 3px; margin: 0 0 10px -11px; }
 .plg-ic { flex: none; display: grid; color: var(--ico); }
 .plg-ic svg { width: 17px; height: 17px; }
@@ -32,7 +34,61 @@
 .pls-fail p { max-width: 640px; margin: 0; font-size: calc(13px * var(--k)); overflow-wrap: anywhere; user-select: text; }
 .pls-fail > div { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
+/* 配图：没有、没取到的画图标 */
+.pls-cover { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 9px; background: var(--code); color: var(--ico); }
+.pls-cover::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--line); }
+.pls-cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: left top; }
+.pls-cover.whole img { object-fit: contain; object-position: center; }
+.pls-cover svg { width: 34px; height: 34px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.pls-cover.small { flex: none; width: 112px; border-radius: 7px; }
+.pls-cover.small svg { width: 20px; height: 20px; stroke-width: 1.75; }
+/* 卡片 */
+.pls-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 264px), 1fr)); gap: 14px; }
+.pls-card { position: relative; min-width: 0; padding: 10px 10px 12px; border-radius: 14px; background: var(--field); box-shadow: var(--face); cursor: pointer; }
+.pls-card:hover { background: var(--fieldh); }
+.pls-card.picked { box-shadow: var(--ring); }
+.pls-cn { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; margin: 10px 4px 0; }
+.pls-cn .plg-n { flex: 1; }
+.pls-cn .plg-n b { font-weight: 600; }
+.pls-cn > :last-child { flex: none; max-width: 50%; }
+.pls-card p { margin: 4px 4px 0; font-size: calc(12.5px * var(--k)); line-height: 1.55; color: var(--mute); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.pls-card p.bad { color: var(--bad); }
+/* 勾选：悬停、有选着的、键盘走到时才画；触屏一直画 */
+.pls-ck, button.pls-ck { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; opacity: 0; }
+.pf-row.plg > .pls-ck { margin: 0 -9px 0 -11px; }
+.pls-card > .pls-ck { position: absolute; left: 14px; top: 14px; }
+.pls-card > .pls-ck .cx { width: 20px; height: 20px; border-radius: 6px; }
+.pls-card > .pls-ck .cx:not(.on) { background: var(--pop); }
+.pls-card > .pls-ck .cx.on::after { left: 7px; top: 4px; }
+:is(.pls-card, .pf-row):hover > .pls-ck, .pls-picking .pls-ck, .pls-ck:is(.on, :focus-visible) { opacity: 1; }
+.pls-ck:disabled { cursor: default; }
+.pls-ck:disabled .cx { opacity: .45; }
+.pf-row.plg.picked { background: var(--sel); }
+@media (hover: none) { button.pls-ck { opacity: 1; } }
+/* 批量：浮在下面的一条，下面留出它的地方 */
+.pf-page:has(> .pls-bar) { position: relative; }
+.pls-picking { padding-bottom: 56px; }
+.pls-bar { position: absolute; z-index: 5; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; max-width: calc(100% - 24px); min-height: 44px; padding: 6px 6px 6px 16px; border-radius: 14px; background: var(--pop); box-shadow: var(--float); font-size: calc(13px * var(--k)); white-space: nowrap; }
+.pls-bar .tx { min-width: 0; margin-right: 8px; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.pls-bar > .spin { margin-right: 4px; }
+.pls-bar .btn { height: 30px; }
+.pls-lacks { display: flex; flex-wrap: wrap; gap: 2px 10px; }
+.pls-lacks button { color: var(--act); text-decoration: underline; text-decoration-color: var(--ul); text-underline-offset: 3px; }
+.pls-asks { max-height: min(420px, calc(90vh - 220px)); overflow-y: auto; border-radius: 12px; background: var(--field); box-shadow: var(--face); }
+.pls-asks section { display: flex; gap: 12px; padding: 12px 14px; }
+.pls-asks section + section { border-top: 1px solid var(--line); }
+.pls-asks section > div { flex: 1; min-width: 0; }
+.pls-asks .plg-ic { padding-top: 2px; }
+.pls-asks .plg-n b { font-weight: 600; }
+.pls-asks p { margin: 2px 0 0; font-size: var(--t); color: var(--mute); }
+.pls-asks ul { margin: 2px 0 6px; padding-left: 16px; font-size: var(--t); line-height: 1.6; }
+
 /* 介绍 */
+.pls-shots { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 20px; }
+.pls-shots.one { grid-template-columns: minmax(0, 620px); }
+.pls-shots figure { min-width: 0; margin: 0; }
+.pls-shots figure > button { display: block; width: 100%; cursor: zoom-in; border-radius: 9px; }
+.pls-shots figcaption { margin-top: 7px; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .pls-back { flex: none; min-height: 48px; padding: 0 16px; display: flex; align-items: center; }
 .pls-back .btn { font-size: calc(13px * var(--k)); }
 .pls-ih { display: flex; align-items: center; gap: 14px; }
@@ -94,6 +150,12 @@
   .pf-row.plg .pls-k { display: none; }
   .pls-a { width: auto; max-width: 40%; }
   .pls-tags { margin-left: 0; }
+  .pls-shots { grid-template-columns: 1fr; }
+  .pls-cover.small { width: 72px; }
+  .pls-bar { left: 12px; right: 12px; bottom: 12px; transform: none; flex-wrap: wrap; }
+  .pls-bar .tx { flex: 1 1 60%; }
+  .pls-bar .ib { order: 1; }
+  .pls-bar .btn { order: 2; flex: 1; justify-content: center; height: 36px; }
   .gfilter.pls-find { width: 100%; height: 36px; order: 3; }
   /* 说明放得下两行；状态换到下面一行 */
   .pf-row.plg { flex-wrap: wrap; row-gap: 6px; padding-block: 10px; }
