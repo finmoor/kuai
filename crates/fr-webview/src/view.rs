@@ -533,22 +533,18 @@ impl WebView {
             if before.zoom != self.look.zoom {
                 page.set_zoom(self.look.zoom);
             }
-            if self.is_plain() {
+            if matches!(&self.source, Source::Html(html) if style::follows(html)) {
                 self.reload(cx);
             }
         }
         cx.notify();
     }
 
-    fn is_plain(&self) -> bool {
-        matches!(&self.source, Source::Html(html) if style::is_plain(html))
-    }
-
-    /// 网页没写底色时的底色：照主题显示的随主题，别的和浏览器一样是白的。
+    /// 网页没写底色时的底色。
     fn page_ground(&self) -> Rgba {
-        match self.is_plain() {
-            true => self.look.ground.into(),
-            false => white().into(),
+        match &self.source {
+            Source::Html(html) => style::ground(html, &self.look).into(),
+            Source::Live(_) => white().into(),
         }
     }
 
