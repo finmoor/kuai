@@ -6379,5 +6379,16 @@
   "子任务未在工作": "The subtask isn't working",
   "子任务未停止，请到终端查看": "The subtask didn't stop. Check the terminal",
   "给子任务发消息 · @ 文件": "Message the subtask · @ for files",
-  "子任务的对话中不能使用命令": "Commands can't be used in a subtask"
+  "子任务的对话中不能使用命令": "Commands can't be used in a subtask",
+  "图片超过 {size} MB": "Image exceeds {size} MB",
+  "图片内容与扩展名不符": "The image's content does not match its extension",
+  "图片的宽或高超过 {side} 像素": "Image width or height exceeds {side} pixels",
+  "最多 {count} 张配图": "At most {count} {count|picture|pictures}",
+  "未找到该图片": "Image not found",
+  "没有同名的插件": "No plugin has this name",
+  "有无法识别的项：{key}": "Unrecognized key: {key}",
+  "宽高应写为 size = [{width}, {height}]": "The size should be written as size = [{width}, {height}]",
+  "索引中未列出": "Not listed in the index",
+  "{file}：未写说明（{lost}）": "{file}: No caption ({lost})",
+  "{count} 个插件的配图未通过检查": "Pictures of {count} {count|plugin|plugins} failed the check"
 }

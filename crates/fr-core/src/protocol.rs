@@ -58,6 +58,7 @@ pub const API: u32 = 1;
 /// - `ssh_pair`：远程页的主机当手机的跳板机（`ssh.pair.*`、`ssh.phone.*`，[`crate::pair::SshJump`]）
 /// - `glance`：订阅主题 `glance`（[`crate::events::Topic::Glance`]，会话列表只在状态变了时推）
 /// - `plugins`：插件的安装、启用，各家程序由谁提供（`plugin.*`，见 [`crate::plugins`]）
+/// - `plugin_shots`：插件的配图（[`crate::library::Item::shots`]、`plugin.store.shot`）
 /// - `notify`：通知渠道（`notify.*`，见 [`crate::notice`]）和定时任务的触发器（`task.triggers`）
 /// - `system`：主机信息（`system.watch`，见 [`crate::system`]）
 /// - `shells`：列出能选的 shell（[`crate::shell::LIST`]）；插件的 `@` 候选、链接识别（`plugin.mention`、
@@ -99,6 +100,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_PRESET_PROGRAM,
     CAP_SESSION_MENTIONS,
     CAP_PLUGINS,
+    CAP_PLUGIN_SHOTS,
     CAP_NOTIFY,
     CAP_SYSTEM,
     CAP_SHELLS,
@@ -118,6 +120,9 @@ pub const CAP_PRESET_PROGRAM: &str = "preset_program";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_PLUGINS: &str = "plugins";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_PLUGIN_SHOTS: &str = "plugin_shots";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_NOTIFY: &str = "notify";

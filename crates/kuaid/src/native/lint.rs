@@ -6,11 +6,14 @@ use std::path::Path;
 
 use fr_core::form::{self, Kind};
 use fr_core::i18n::tr;
+use fr_core::library::{SHOT_BYTES, SHOTS, ShotInfo};
 use fr_core::tf;
 use fr_plugin::manifest::Manifest;
+use fr_plugin::shots::{INDEX, Index, ShotDef};
 use regex_lite::Regex;
 
 use super::plugins::ICON;
+use super::tree;
 
 /// 目录里的插件写错了的几样，写成给人看的。
 pub fn wrong(dir: &Path, manifest: &Manifest) -> Vec<String> {
@@ -32,7 +35,7 @@ pub fn wrong(dir: &Path, manifest: &Manifest) -> Vec<String> {
             continue;
         }
         icons.push(head.icon);
-        let why = match super::tree::read(dir, head.icon, ICON) {
+        let why = match tree::read(dir, head.icon, ICON) {
             Ok(text) if text.contains("<svg") => continue,
             Ok(_) => tr("不是 SVG 文件").to_string(),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => tr("文件不存在").to_string(),
@@ -41,6 +44,88 @@ pub fn wrong(dir: &Path, manifest: &Manifest) -> Vec<String> {
         found.push(tf!("无法使用图标 {file}：{why}", file = head.icon, why));
     }
     found
+}
+
+/// 插件源 `repo` 里各个插件的配图写错了的几样：一个目录一项，都对的是空的。`names` 是里面的各个插件。
+pub fn shots(repo: &Path, names: &[String]) -> Vec<(String, Vec<String>)> {
+    let dirs = std::fs::read_dir(repo.join(SHOTS)).into_iter().flatten();
+    let mut found: Vec<(String, Vec<String>)> = (dirs.flatten())
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let mut wrong = wrong_shots(&entry.path());
+            if !names.contains(&name) {
+                wrong.insert(0, tr("没有同名的插件").to_string());
+            }
+            (name, wrong)
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn wrong_shots(dir: &Path) -> Vec<String> {
+    let said = |what: &str, why: &str| format!("{what}{}{why}", tr("："));
+    let why = |err: std::io::Error| match err.kind() {
+        std::io::ErrorKind::NotFound => tr("文件不存在").to_string(),
+        _ => err.to_string(),
+    };
+    let text = match tree::read(dir, INDEX, 256 * 1024) {
+        Ok(text) => text,
+        Err(err) => return vec![said(INDEX, &why(err))],
+    };
+    let index = match Index::parse(&text) {
+        Ok(index) => index,
+        Err(err) => return vec![said(INDEX, &err)],
+    };
+    let mut wrong: Vec<String> = (Index::unread(&text).into_iter())
+        .map(|key| said(INDEX, &tf!("有无法识别的项：{key}", key)))
+        .collect();
+    // 读得了的才算有：链接、目录不算
+    let read = |file: &str| tree::bytes(dir, file, SHOT_BYTES + 1);
+    let plain = |file: &str| !file.contains(['/', '\\']) && read(file).is_ok();
+    index.listed(|file| plain(file).then(String::new), &mut wrong);
+    let mut used = BTreeSet::from([INDEX.to_string()]);
+    for def in &index.shot {
+        wrong.extend(unsaid(def));
+        for (file, size) in def.files() {
+            used.insert(file.to_string());
+            let mime = fr_core::picture::mime_of(file).filter(|_| plain(file));
+            let (Some(mime), Ok(bytes)) = (mime, read(file)) else {
+                continue;
+            };
+            let (width, height) = match ShotInfo::check(&bytes, mime) {
+                Ok(info) => (info.width, info.height),
+                Err(err) => {
+                    wrong.push(said(file, &err));
+                    continue;
+                }
+            };
+            if size != [width, height] {
+                let line = tf!("宽高应写为 size = [{width}, {height}]", width, height);
+                wrong.push(said(file, &line));
+            }
+        }
+    }
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut idle: Vec<String> = files
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|file| !used.contains(file))
+        .collect();
+    idle.sort();
+    wrong.extend(idle.iter().map(|file| said(file, tr("索引中未列出"))));
+    wrong
+}
+
+/// 没写说明的。
+fn unsaid(def: &ShotDef) -> Option<String> {
+    let lost = match (def.text.is_empty(), def.text_en.is_empty()) {
+        (true, _) => "text",
+        (_, true) => "text_en",
+        _ => return None,
+    };
+    let file = def.file.as_str();
+    Some(tf!("{file}：未写说明（{lost}）", file, lost))
 }
 
 /// 只有最上面才有的项（`run`、`resident` 这些）落进了一个表里（TOML 里表后面的都算它的）：是哪一项、哪个表。
@@ -268,6 +353,60 @@ pub fn undeclared(dir: &Path, manifest: &Manifest) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 配图写错的说得出是哪个() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let dir = std::env::temp_dir().join(format!("kuaid-lint-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let png = |width: u32| {
+            let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            out.extend(width.to_be_bytes());
+            out.extend(8u32.to_be_bytes());
+            out
+        };
+        let write = |path: &str, bytes: &[u8]| {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        let names = ["good".to_string(), "odd".to_string(), "bare".to_string()];
+        assert!(shots(&dir, &names).is_empty(), "没有配图的不用管");
+
+        let one = "[[shot]]\nfile = \"a.png\"\ntext = \"一\"\ntext_en = \"One\"\n";
+        write("shots/good/a.png", &png(4));
+        write("shots/good/a.en.png", &png(5));
+        let whole = "size = [4, 8]\nfile_en = \"a.en.png\"\nsize_en = [5, 8]\n";
+        write("shots/good/shots.toml", format!("{one}{whole}").as_bytes());
+        write("shots/bare/a.png", &png(4));
+        write("shots/gone/shots.toml", b"");
+        write("shots/odd/a.png", &png(4));
+        write("shots/odd/b.webp", &png(4));
+        write("shots/odd/idle.png", &png(4));
+        let rest = "sise = [4, 8]\n[[shot]]\nfile = \"b.webp\"\ntext = \"二\"\n\
+                    [[shot]]\nfile = \"../good/a.png\"\ntext = \"三\"\ntext_en = \"Three\"\n";
+        write("shots/odd/shots.toml", format!("{one}{rest}").as_bytes());
+        let found = shots(&dir, &names);
+        let lines = |name: &str| {
+            let one = found.iter().find(|(dir, _)| dir == name);
+            one.unwrap().1.clone()
+        };
+        assert_eq!(lines("good"), Vec::<String>::new());
+        assert_eq!(lines("bare"), ["shots.toml：文件不存在"]);
+        assert_eq!(lines("gone"), ["没有同名的插件"]);
+        assert_eq!(
+            lines("odd"),
+            [
+                "shots.toml：有无法识别的项：shot[0].sise",
+                "../good/a.png：文件不存在",
+                "a.png：宽高应写为 size = [4, 8]",
+                "b.webp：未写说明（text_en）",
+                "b.webp：图片内容与扩展名不符",
+                "idle.png：索引中未列出",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn 写错的键_用不了的图标说得出_别的系统才有的另说() {

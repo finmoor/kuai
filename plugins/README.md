@@ -209,13 +209,16 @@ plugins/
     README.md          介绍，写给用的人看。不写大标题
     CHANGELOG.md       更新记录，新的在上
   another/
+shots/
+  hello/               配图，可以没有。见 docs/shots.md
 README.md  LICENSE     别的随意
 ```
 
 推上去就行，没有别的要登记、要生成：Kuai 读各个目录里的 `plugin.toml`、`README.md`、`CHANGELOG.md`，列在插件库里。
 
 - 更新记录每版一节 `## 1.0.0 · 2026-12-22`，下面一条一行 `- `。最上面的版本要和清单的 `version` 一样。
-- 推之前核对整个仓库：`kuai plugin check .`，逐个核对 `plugins/` 里的。
+- 截图放在 `shots/<插件名>/`，不放进插件的目录：写法见[配图](docs/shots.md)。
+- 推之前核对整个仓库：`kuai plugin check .`，逐个核对 `plugins/`、`shots/` 里的。
 - 写错的不列出来：没有 `plugin.toml`、清单读不了、名字和目录不一样。协议号和 Kuai 的不一样的列着，写明「需要新版 Kuai」或「不支持此版本的 Kuai」，装不了。
 - 界面上照地址叫它 `用户/仓库`，仓库自己起不了名字。
 - 私有仓库照[上面](#装启用选)说的写登录。

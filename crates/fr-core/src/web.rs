@@ -442,6 +442,7 @@ mod tests {
             "lang.set",
             "plugin.list",
             "plugin.enable",
+            crate::library::method::SHOT,
             "notify.set",
         ] {
             assert!(method_allowed(method), "{method}");

@@ -167,6 +167,72 @@ fn 插件库_搜索_介绍_安装_更新_离线() {
     assert!(failed.contains("./mine"), "{failed}");
 }
 
+/// 一张 PNG 的开头：宽 `width`，高 800。
+fn png(width: u32) -> Vec<u8> {
+    let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    out.extend(width.to_be_bytes());
+    out.extend(800u32.to_be_bytes());
+    out
+}
+
+#[test]
+fn 配图_随目录列出_内置的也有_加了图不算新版() {
+    let Some(mut home) = Home::new() else { return };
+    let store = home.dir.join("store");
+    // pi-agent 在这里是随 Kuai 提供的
+    hub(&store, &["todo", "pi-agent"]);
+    publish(&store);
+    let at = official(&mut home, &store);
+    home.kuai(&["plugin", "add", "todo"]);
+    home.kuai(&["plugin", "enable", "todo", "--yes"]);
+    for (name, width) in [("todo", 1280), ("pi-agent", 1000)] {
+        let dir = store.join("shots").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("list.png"), png(width)).unwrap();
+        let index = format!(
+            "[[shot]]\nfile = \"list.png\"\ntext = \"列表\"\ntext_en = \"List\"\nsize = [{width}, 800]\n"
+        );
+        std::fs::write(dir.join("shots.toml"), index).unwrap();
+    }
+    let checked = home.kuai(&["plugin", "check", &at]);
+    assert!(checked.contains("shots/todo：通过"), "{checked}");
+    publish(&store);
+    assert_eq!(home.kuai(&["plugin", "outdated", "-q"]), "");
+    assert_eq!(mine(&home, "todo")["state"], "enabled");
+    assert_eq!(mine(&home, "pi-agent")["builtin"], true);
+
+    let listed = home.api("plugin.store.list", json!({ "refresh": true }));
+    let out = home.dir.join("shot.png");
+    for (name, width) in [("todo", 1280), ("pi-agent", 1000)] {
+        let mut plugins = listed["plugins"].as_array().unwrap().iter();
+        let one = plugins.find(|one| one["name"] == name).unwrap();
+        let shot = &one["shots"][0];
+        assert_eq!(
+            (&shot["text"], &shot["width"]),
+            (&json!("列表"), &json!(width))
+        );
+        let ask = json!({ "source": one["source"], "id": shot["id"] }).to_string();
+        let _ = std::fs::remove_file(&out);
+        let path = out.to_string_lossy();
+        let got = home.kuai(&["api", "plugin.store.shot", &ask, "--output", &path]);
+        let got: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!(
+            got,
+            json!({ "mime": "image/png", "width": width, "height": 800 })
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), png(width));
+    }
+    let ask = json!({ "source": at, "id": "0".repeat(40) }).to_string();
+    let failed = home.fails(&["api", "plugin.store.shot", &ask]);
+    assert!(failed.contains("未找到该图片"), "{failed}");
+
+    std::fs::write(store.join("shots/todo/list.png"), png(640)).unwrap();
+    let (ok, checked, err) = home.run(&["plugin", "check", &at]);
+    let line = "list.png：宽高应写为 size = [640, 800]";
+    assert!(!ok && checked.contains(line), "{checked}");
+    assert!(err.contains("1 个插件的配图未通过检查"), "{err}");
+}
+
 /// 一个只有一条命令的插件：运行一次回 `said`。
 fn write(home: &Home, hub: &str, name: &str, version: &str, said: &str) {
     let at = format!("{hub}/plugins/{name}");

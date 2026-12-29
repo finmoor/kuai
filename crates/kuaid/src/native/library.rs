@@ -6,6 +6,8 @@
 //!
 //! 一份一个目录（`~/.kuai/plugin-library/<源>/<时刻>/`：`git` 是取来的，`note.json` 是哪个提交、什么时候取的、
 //! 有哪些插件），取成了才换上，没取成的接着用上次的。一个源没读成不挡别的。
+//!
+//! 配图在仓库的 `shots` 目录里，和清单一起只取索引，图有人看才取（[`shots`]）。图写得不对的，插件照列。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -15,9 +17,12 @@ use std::time::{Duration, Instant};
 
 use fr_core::exec::{Bounds, Ended};
 use fr_core::i18n::tr;
-use fr_core::library::{self, Intro, Item, Listed, Listing, Origin, PLUGINS};
+use fr_core::library::{
+    self, Intro, Item, Listed, Listing, Origin, PLUGINS, SHOTS, Shot, ShotAsk, ShotInfo,
+};
 use fr_core::tf;
 use fr_plugin::manifest::{Manifest, Os, knows_kind, valid_name};
+use fr_plugin::shots::{INDEX, Index};
 use serde::{Deserialize, Serialize};
 
 use super::installed::Code;
@@ -26,6 +31,9 @@ use super::source::{self, Staged, Taken};
 use super::{installed, tree};
 use crate::private::Stored;
 use crate::sync::LockExt as _;
+
+mod shots;
+use shots::Album;
 
 /// 顶替官方的那个源（测试）：git 仓库的目录或地址
 const ELSEWHERE: &str = "KUAI_PLUGIN_SOURCE";
@@ -224,25 +232,35 @@ impl Repo<'_> {
 
     /// 把 `tree` 写进 `into`，超过 `most` 字节的不要。差的内容一次取齐。
     fn write_out(&self, limit: Duration, tree: &str, into: &Path, most: u64) -> Result<(), String> {
-        std::fs::create_dir_all(into).map_err(io)?;
-        let name = into.file_name().unwrap_or_default().to_string_lossy();
-        let index = self.dir.join(format!("index-{name}"));
-        let env = [("GIT_WORK_TREE", into), ("GIT_INDEX_FILE", &index)];
-        let big = || tree::over(into, most);
-        let bounds = Bounds {
-            time: limit,
-            output: OUT_MAX,
-            stop: Some(&big),
-        };
-        let done = self.run(&["read-tree", "--reset", "-u", tree], None, &env, bounds);
-        let _ = std::fs::remove_file(&index);
-        match done? {
-            Ended::Done(..) if !big() => Ok(()),
-            _ => Err(match most {
+        match self.lay(limit, tree, into, &|| tree::over(into, most))? {
+            true => Ok(()),
+            false => Err(match most {
                 tree::COPY_MAX => tree::too_big(),
                 _ => tr("插件的清单和更新记录过大").to_string(),
             }),
         }
+    }
+
+    /// 把 `tree` 写进 `into`；`big` 说太大了就停下，回 false。
+    fn lay(
+        &self,
+        limit: Duration,
+        tree: &str,
+        into: &Path,
+        big: &(dyn Fn() -> bool + Sync),
+    ) -> Result<bool, String> {
+        std::fs::create_dir_all(into).map_err(io)?;
+        let name = into.file_name().unwrap_or_default().to_string_lossy();
+        let index = self.dir.join(format!("index-{name}"));
+        let env = [("GIT_WORK_TREE", into), ("GIT_INDEX_FILE", &index)];
+        let bounds = Bounds {
+            time: limit,
+            output: OUT_MAX,
+            stop: Some(big),
+        };
+        let done = self.run(&["read-tree", "--reset", "-u", tree], None, &env, bounds);
+        let _ = std::fs::remove_file(&index);
+        Ok(matches!(done?, Ended::Done(..)) && !big())
     }
 
     /// `dir` 里现在的内容在 git 里的编号。
@@ -266,9 +284,10 @@ impl Repo<'_> {
 
     /// 提交 `commit` 里的各个插件；`work` 是一个能写的空目录。写得不对的不列，记进日志。
     fn plugins(&self, commit: &str, work: &Path) -> Result<Vec<Item>, String> {
-        let found = self.git(READ, &["ls-tree", "-z", commit, PLUGINS])?;
+        let found = self.git(READ, &["ls-tree", "-z", commit, PLUGINS, SHOTS])?;
         let found = entries(&found);
-        let Some(top) = found.first().filter(|one| one.kind == "tree") else {
+        let top = |name: &str| (found.iter()).find(|one| one.path == name && one.kind == "tree");
+        let (Some(top), shots) = (top(PLUGINS), top(SHOTS)) else {
             return Ok(Vec::new());
         };
         let all = self.git(READ, &["ls-tree", "-r", "-t", "-z", top.id])?;
@@ -298,10 +317,21 @@ impl Repo<'_> {
                 self.url
             ));
         }
-        // 只要这两种文件：另拼一棵树一次取齐。名字是自己编的，仓库里的文件叫什么都不碍事
+        // 读不了的当没有配图
+        let shots = shots.map(|top| self.git(READ, &["ls-tree", "-r", "-z", top.id]));
+        let shots = shots.unwrap_or(Ok(Vec::new())).unwrap_or_else(|err| {
+            crate::daemon::log(&format!(
+                "Cannot read {SHOTS} in plugin source {}: {err}",
+                self.url
+            ));
+            Vec::new()
+        });
+        let shots = files_of(&shots);
+        let index = |dir: &str| (shots.get(dir)).and_then(|files| files.get(INDEX).copied());
+        // 只要这几种文件：另拼一棵树一次取齐。名字是自己编的，仓库里的文件叫什么都不碍事
         let mut tree = Vec::new();
-        for (at, [_, manifest, changes]) in dirs.values().take(PLUGINS_MAX).enumerate() {
-            for (id, suffix) in [(manifest, "toml"), (changes, "md")] {
+        for (at, (dir, [_, manifest, changes])) in dirs.iter().take(PLUGINS_MAX).enumerate() {
+            for (id, suffix) in [(*manifest, "toml"), (*changes, "md"), (index(dir), SHOTS)] {
                 if let Some(id) = id {
                     tree.extend(format!("100644 blob {id}\t{at}.{suffix}\0").bytes());
                 }
@@ -320,6 +350,10 @@ impl Repo<'_> {
                     updated: (changes.and_then(|_| read(format!("{at}.md")).ok()))
                         .and_then(|text| library::changes(&text).into_iter().next())
                         .map_or(String::new(), |release| release.date),
+                    shots: index(dir).map_or(Vec::new(), |_| {
+                        let text = read(format!("{at}.{SHOTS}")).map_err(io);
+                        self.shots(dir, &shots[dir], text)
+                    }),
                     ..item
                 }),
                 Err(err) => crate::daemon::log(&format!(
@@ -330,6 +364,46 @@ impl Repo<'_> {
         }
         Ok(items)
     }
+
+    /// 插件 `dir` 的配图：`files` 是它那个目录里的文件，`index` 是索引。写得不对的不列，记进日志。
+    fn shots(
+        &self,
+        dir: &str,
+        files: &BTreeMap<&str, &str>,
+        index: Result<String, String>,
+    ) -> Vec<Shot> {
+        let mut wrong = Vec::new();
+        let id = |file: &str| files.get(file).map(|id| id.to_string());
+        let shots = match index.and_then(|text| Index::parse(&text)) {
+            Ok(index) => index.listed(id, &mut wrong),
+            Err(err) => {
+                wrong.push(format!("{INDEX}: {err}"));
+                Vec::new()
+            }
+        };
+        for why in wrong {
+            crate::daemon::log(&format!(
+                "Skipping a picture in {SHOTS}/{dir} of plugin source {}: {why}",
+                self.url
+            ));
+        }
+        shots
+    }
+}
+
+/// `git ls-tree -r -z` 列的：各个目录里直接放着的文件，和它们的编号。链接不算文件。
+fn files_of(out: &[u8]) -> BTreeMap<&str, BTreeMap<&str, &str>> {
+    let mut dirs: BTreeMap<&str, BTreeMap<&str, &str>> = BTreeMap::new();
+    for one in entries(out) {
+        if one.kind == "blob"
+            && one.mode != "120000"
+            && let Some((dir, file)) = one.path.split_once('/')
+            && !file.contains('/')
+        {
+            dirs.entry(dir).or_default().insert(file, one.id);
+        }
+    }
+    dirs
 }
 
 /// `git ls-tree -z` 的一项。
@@ -562,6 +636,8 @@ pub struct Source {
     last: Mutex<Option<(Instant, String)>>,
     /// 一次只读一份
     reading: Mutex<()>,
+    /// 取来过的配图
+    album: Album,
 }
 
 impl Source {
@@ -570,9 +646,13 @@ impl Source {
     fn open(root: &Path, url: &str, official: Option<&'static str>, login: String) -> Source {
         let dir = root.join(place(url));
         let login = Arc::new(Mutex::new(login));
+        let album = Album::new(&dir);
         let mut newest: Option<Shelf> = None;
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let one = entry.path();
+            if one == album.dir() {
+                continue;
+            }
             let Some(shelf) = Shelf::open(one.clone(), url, &login) else {
                 tree::remove(&one);
                 continue;
@@ -586,6 +666,7 @@ impl Source {
                 old.old.store(true, Ordering::Relaxed);
             }
         }
+        album.follow(newest.as_ref());
         Source {
             url: url.to_string(),
             official: official.is_some(),
@@ -595,6 +676,7 @@ impl Source {
             now: Mutex::new(newest.map(Arc::new)),
             last: Mutex::default(),
             reading: Mutex::default(),
+            album,
         }
     }
 
@@ -647,6 +729,7 @@ impl Source {
     }
 
     fn put(&self, shelf: Shelf) {
+        self.album.follow(Some(&shelf));
         if let Some(old) = self.now.locked().replace(Arc::new(shelf)) {
             old.old.store(true, Ordering::Relaxed);
         }
@@ -670,6 +753,7 @@ impl Source {
         if let Some(shelf) = self.now.locked().take() {
             shelf.old.store(true, Ordering::Relaxed);
         }
+        tree::remove(self.album.dir());
         let _ = std::fs::remove_dir(&self.dir);
     }
 
@@ -955,6 +1039,14 @@ impl Library {
         };
         let read = |file| shelf.file(item, file);
         Ok(Some(intro_of(read(README)?, &read(CHANGES)?)))
+    }
+
+    /// `plugin.store.shot`：手上那一份列着的一张配图，和它的内容。
+    pub fn shot(&self, ask: &ShotAsk) -> Result<(ShotInfo, Vec<u8>), String> {
+        let one = self.at(&ask.source).ok_or_else(|| absent(&ask.source))?;
+        let shelf = one.kept().0;
+        let shelf = shelf.ok_or_else(|| tr("未找到该图片").to_string())?;
+        one.album.get(&shelf, &ask.id)
     }
 
     /// 装 `name` 用哪一份：没有的，再去读一遍看看是不是刚加的。没说是哪个源、又有读不到的源时，只有官方的作数：

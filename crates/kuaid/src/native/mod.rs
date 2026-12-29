@@ -769,6 +769,15 @@ impl Native {
         Ok((serde_json::to_value(pack)?, bytes))
     }
 
+    /// `plugin.store.shot`：一张配图是什么，和它的内容。
+    pub fn plugin_shot(&self, params: serde_json::Value) -> Result<(serde_json::Value, Vec<u8>)> {
+        let ask = serde_json::from_value(params)
+            .map_err(|err| ApiError::new(ErrorCode::BadRequest, err.to_string()))?;
+        let failed = |err: String| anyhow::Error::from(ApiError::new(ErrorCode::Failed, err));
+        let (info, bytes) = self.0.plugins.shot(&ask).map_err(failed)?;
+        Ok((serde_json::to_value(info)?, bytes))
+    }
+
     /// `plugin.import`：装一份打好的，回新的清单。
     pub fn plugin_import(
         &self,

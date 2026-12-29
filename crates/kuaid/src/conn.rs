@@ -536,6 +536,22 @@ impl Conn {
         self.send(&response, &[]);
     }
 
+    /// 同 [`Self::reply`]，后面跟着原始字节。
+    fn reply_with(&self, id: u64, result: Result<(Value, Vec<u8>)>) {
+        match result {
+            Ok((result, bytes)) => {
+                let response = Response {
+                    id,
+                    result: Some(result),
+                    bytes: bytes.len() as u64,
+                    ..Default::default()
+                };
+                self.send(&response, &bytes);
+            }
+            Err(err) => self.reply(id, Err(err)),
+        }
+    }
+
     /// 这个客户端的 git 进程多带的环境变量：标出是谁的（要密码时知道去问谁），
     /// 带上它那条 ssh 连接转发过来的 ssh-agent。
     fn env(&self) -> Vec<(String, String)> {

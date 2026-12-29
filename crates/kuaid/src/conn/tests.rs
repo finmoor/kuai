@@ -298,6 +298,7 @@ fn 握手和未知方法() {
         protocol::CAP_PRESET_PROGRAM,
         protocol::CAP_SESSION_MENTIONS,
         protocol::CAP_PLUGINS,
+        protocol::CAP_PLUGIN_SHOTS,
         protocol::CAP_NOTIFY,
         protocol::CAP_SYSTEM,
         protocol::CAP_SHELLS,
@@ -306,6 +307,7 @@ fn 握手和未知方法() {
         protocol::CAP_FORGES,
         protocol::CAP_SEARCH,
         protocol::CAP_LOOK,
+        protocol::CAP_HOST_SYSTEM,
         protocol::CAP_SIDE,
     ]);
     assert_eq!(hello.capabilities, capabilities);

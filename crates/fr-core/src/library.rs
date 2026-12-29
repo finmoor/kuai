@@ -8,6 +8,15 @@ use crate::tf;
 
 /// 插件在仓库的哪个目录里
 pub const PLUGINS: &str = "plugins";
+/// 各个插件的配图在仓库的哪个目录里，一个插件一个子目录（见 `plugins/docs/shots.md`）。不放进插件自己的目录：
+/// 那里的内容一变，装着的都会提示有新版
+pub const SHOTS: &str = "shots";
+/// 一个插件最多几张配图
+pub const SHOTS_MAX: usize = 8;
+/// 一张配图最多几个字节
+pub const SHOT_BYTES: u64 = 2 * 1024 * 1024;
+/// 一张配图的宽、高最多几个像素：再大的，小小一个文件就能让各端占掉很多内存
+pub const SHOT_SIDE: u32 = 4096;
 /// 官方的插件源
 pub const OFFICIAL: &str = "https://github.com/finmoor/kuai-plugins-official";
 
@@ -16,6 +25,9 @@ pub mod method {
     pub const LIST: &str = "plugin.store.list";
     /// 一个插件的介绍（[`ShowAsk`](super::ShowAsk)），回 [`Intro`](super::Intro)
     pub const SHOW: &str = "plugin.store.show";
+    /// 一张配图（[`ShotAsk`](super::ShotAsk)），回 [`ShotInfo`](super::ShotInfo)，图的内容跟在回答后面。
+    /// 主机头一次用到才去取，之后存着。能力 [`CAP_PLUGIN_SHOTS`](crate::protocol::CAP_PLUGIN_SHOTS)
+    pub const SHOT: &str = "plugin.store.shot";
     /// 添加一个插件源（[`OriginAsk`](super::OriginAsk)），读得到插件才加，回 [`Origin`](super::Origin)
     pub const ADD: &str = "plugin.source.add";
     /// 移除一个（[`OriginAsk`](super::OriginAsk)）
@@ -203,6 +215,62 @@ pub struct Item {
     pub tree: String,
     /// 这一版哪天出的（`2026-12-22`）；没写更新记录的是空的
     pub updated: String,
+    /// 配图，头一张当封面。没有的、旧版主机给的是空的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<Shot>,
+}
+
+/// 一张配图：图和一句说明，两种语言各一份。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shot {
+    /// 中文界面的
+    #[serde(flatten)]
+    pub image: Picture,
+    pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub text_en: String,
+    /// 别的语言的；没有的用中文的那张
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub en: Option<Picture>,
+}
+
+/// 哪一张图。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Picture {
+    /// 内容在 git 里的编号：同一个编号一直是同一张图，各端照它存
+    pub id: String,
+    /// `image/png`、`image/jpeg`、`image/webp`
+    pub mime: String,
+    /// 索引里写的宽高，画之前留地方用；没写的是 0
+    #[serde(skip_serializing_if = "is_zero")]
+    pub width: u32,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub height: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+impl Shot {
+    pub fn text(&self) -> &str {
+        crate::i18n::either(&self.text, &self.text_en, "")
+    }
+
+    /// 照现在的语言用哪一张。
+    pub fn picture(&self) -> &Picture {
+        match &self.en {
+            Some(en) if !crate::i18n::lang().is_chinese() => en,
+            _ => &self.image,
+        }
+    }
+
+    /// 两种语言的各张图。
+    pub fn pictures(&self) -> impl Iterator<Item = &Picture> {
+        [&self.image].into_iter().chain(&self.en)
+    }
 }
 
 /// 它带来的一样。做 AI 程序的，种类是 `agent`，名字是那家程序的。
@@ -393,6 +461,50 @@ pub struct ShowAsk {
     pub source: String,
 }
 
+/// `plugin.store.shot`
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShotAsk {
+    /// 哪个源里的（[`Origin::url`]）
+    pub source: String,
+    /// [`Picture::id`]：这个源现在列着的才给
+    pub id: String,
+}
+
+/// 一张配图是什么：照内容认的，不是索引里写的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShotInfo {
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ShotInfo {
+    pub fn too_big() -> String {
+        tf!("图片超过 {size} MB", size = SHOT_BYTES / (1024 * 1024))
+    }
+
+    /// `bytes` 当配图合不合用：是 `mime` 那一种，没有太大。不合用的回原因。
+    pub fn check(bytes: &[u8], mime: &str) -> Result<ShotInfo, String> {
+        if bytes.len() as u64 > SHOT_BYTES {
+            return Err(ShotInfo::too_big());
+        }
+        let seen = crate::picture::look(bytes).ok_or_else(|| tr("不支持的图片格式").to_string())?;
+        if seen.mime != mime {
+            return Err(tr("图片内容与扩展名不符").to_string());
+        }
+        if seen.width.max(seen.height) > SHOT_SIDE {
+            return Err(tf!("图片的宽或高超过 {side} 像素", side = SHOT_SIDE));
+        }
+        Ok(ShotInfo {
+            mime: mime.to_string(),
+            width: seen.width,
+            height: seen.height,
+        })
+    }
+}
+
 /// `plugin.source.add`、`plugin.source.remove`
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OriginAsk {
@@ -451,6 +563,58 @@ pub fn changes(text: &str) -> Vec<Release> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 配图照语言挑_英文没有的用中文的() {
+        use crate::i18n::{Lang, scoped};
+        let shot: Shot = serde_json::from_str(
+            r#"{"id":"a","mime":"image/png","width":4,"height":3,"text":"列表","text_en":"List",
+                "en":{"id":"b","mime":"image/webp"}}"#,
+        )
+        .unwrap();
+        let bare = Shot {
+            text_en: String::new(),
+            en: None,
+            ..shot.clone()
+        };
+        let seen = |lang, shot: &Shot| {
+            let _lang = scoped(Some(lang));
+            (shot.picture().id.clone(), shot.text().to_string())
+        };
+        let want = |id: &str, text: &str| (id.to_string(), text.to_string());
+        assert_eq!(seen(Lang::Zh, &shot), want("a", "列表"));
+        assert_eq!(seen(Lang::ZhHant, &shot), want("a", "列表"));
+        assert_eq!(seen(Lang::Ja, &shot), want("b", "List"));
+        assert_eq!(seen(Lang::En, &bare), want("a", "列表"));
+        assert_eq!((shot.image.width, shot.pictures().count()), (4, 2));
+        // 没有图的，各端收到的和以前一样
+        let plain = serde_json::to_value(Item::default()).unwrap();
+        assert!(plain.get("shots").is_none());
+    }
+
+    #[test]
+    fn 配图_种类和扩展名要一样_太大的不要() {
+        let png = |side: u32| {
+            let mut out = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            out.extend(side.to_be_bytes());
+            out.extend(2u32.to_be_bytes());
+            out
+        };
+        let check = |bytes: &[u8]| ShotInfo::check(bytes, "image/png");
+        let info = check(&png(SHOT_SIDE)).unwrap();
+        assert_eq!((info.width, info.height), (SHOT_SIDE, 2));
+        assert!(check(&png(SHOT_SIDE + 1)).is_err());
+        assert!(check(b"<svg/>").is_err());
+        assert_eq!(
+            ShotInfo::check(&png(4), "image/webp"),
+            Err("图片内容与扩展名不符".to_string())
+        );
+        let mut big = png(4);
+        big.resize(SHOT_BYTES as usize, 0);
+        assert!(check(&big).is_ok());
+        big.push(0);
+        assert_eq!(check(&big), Err("图片超过 2 MB".to_string()));
+    }
 
     #[test]
     fn 更新记录_一版一节_缩进的接着上一条() {

@@ -6378,5 +6378,16 @@
   "子任务未在工作": "La sous-tâche n’est pas en cours d’exécution",
   "子任务未停止，请到终端查看": "La sous-tâche ne s’est pas arrêtée. Vérifiez dans le terminal",
   "给子任务发消息 · @ 文件": "Envoyer un message à la sous-tâche · @ pour les fichiers",
-  "子任务的对话中不能使用命令": "Les commandes ne sont pas disponibles dans la conversation d’une sous-tâche"
+  "子任务的对话中不能使用命令": "Les commandes ne sont pas disponibles dans la conversation d’une sous-tâche",
+  "图片超过 {size} MB": "L’image dépasse {size} Mo",
+  "图片内容与扩展名不符": "Le contenu de l’image ne correspond pas à son extension",
+  "图片的宽或高超过 {side} 像素": "La largeur ou la hauteur de l’image dépasse {side} pixels",
+  "最多 {count} 张配图": "Nombre maximal d’images : {count}",
+  "未找到该图片": "Image introuvable",
+  "没有同名的插件": "Aucune extension ne porte ce nom",
+  "有无法识别的项：{key}": "Clé inconnue : {key}",
+  "宽高应写为 size = [{width}, {height}]": "La taille doit être indiquée sous la forme size = [{width}, {height}]",
+  "索引中未列出": "Absent de l’index",
+  "{file}：未写说明（{lost}）": "{file} : légende manquante ({lost})",
+  "{count} 个插件的配图未通过检查": "Extensions dont les images n’ont pas passé la vérification : {count}"
 }

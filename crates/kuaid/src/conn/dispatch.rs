@@ -605,18 +605,12 @@ pub(super) fn handle(
         // 装到其他主机：这台打成一份交给客户端，客户端再交给那台装上
         "plugin.export" => {
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
-            spawn(move || match shared.native.plugin_export(params) {
-                Ok((pack, bytes)) => {
-                    let response = Response {
-                        id,
-                        result: Some(pack),
-                        bytes: bytes.len() as u64,
-                        ..Default::default()
-                    };
-                    conn.send(&response, &bytes);
-                }
-                Err(err) => conn.reply(id, Err(err)),
-            });
+            spawn(move || conn.reply_with(id, shared.native.plugin_export(params)));
+        }
+        // 插件的配图：头一次要去取
+        fr_core::library::method::SHOT => {
+            let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);
+            spawn(move || conn.reply_with(id, shared.native.plugin_shot(params)));
         }
         "plugin.import" => {
             let (conn, shared, params) = (conn.clone(), shared.clone(), request.params);

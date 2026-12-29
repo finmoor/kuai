@@ -3,6 +3,8 @@ use crate::native::installed::Installed;
 use fr_core::library::ListAsk;
 use fr_core::plugins::{Pack, State};
 
+mod shots;
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {

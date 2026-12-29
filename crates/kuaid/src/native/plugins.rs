@@ -1533,6 +1533,11 @@ impl Plugins {
         })
     }
 
+    /// `plugin.store.shot`：一张配图和它的内容。
+    pub fn shot(&self, ask: &shelves::ShotAsk) -> Result<(shelves::ShotInfo, Vec<u8>), String> {
+        self.library.shot(ask)
+    }
+
     /// `plugin.source.add`：地址里可以带登录。
     pub fn add_source(&self, url: &str) -> Result<shelves::Origin, String> {
         let (url, login) = super::source::split_login(url.trim());

@@ -245,11 +245,31 @@ fn 清单的例子装得上_没有写错的键() {
     assert!(found > 0);
 }
 
+/// 配图的索引照写的读得进去，没有写错的键。
+#[test]
+fn 配图的例子读得进去() {
+    use fr_plugin::shots::{INDEX, Index};
+    let page = docs().into_iter().find(|page| page.name == "shots");
+    let blocks = page.unwrap().blocks();
+    let info = format!("toml {INDEX}");
+    let example = blocks.iter().find(|one| one.info == info).unwrap();
+    assert_eq!(Index::unread(&example.text), Vec::<String>::new());
+    let mut wrong = Vec::new();
+    let shots = Index::parse(&example.text)
+        .unwrap()
+        .listed(|file| Some(file.to_string()), &mut wrong);
+    assert_eq!((shots.len(), wrong), (2, Vec::new()));
+    assert!(shots[0].en.is_some() && !shots[1].text_en.is_empty());
+}
+
+/// 不是讲一个功能点的几篇：消息的收发、配图。
+const APART: [&str; 2] = ["protocol", "shots"];
+
 /// 每篇一个样子：能做什么、清单、消息、时限和出错、调试、哪个外挂插件。
 #[test]
 fn 各篇照模板写_功能点_插件都写到了() {
     let pages = docs();
-    for page in pages.iter().filter(|page| page.name != "protocol") {
+    for page in pages.iter().filter(|page| !APART.contains(&&*page.name)) {
         let mut heads = page
             .text
             .lines()

@@ -11,6 +11,7 @@
 //! - [`sqlite`]：只读一个 SQLite 库
 //! - [`shape`]：每个方法带什么、答什么；写错的找出来
 //! - [`unread`]：找出写了而没人读的键
+//! - [`shots`]：插件源里各个插件的配图
 //!
 //! 官方的几家编进 kuaid，由它用同一个文件另起进程（`kuaid agent-impl <名字>`），走的是同一套消息。
 
@@ -24,6 +25,7 @@ pub mod run;
 pub mod search;
 pub mod serve;
 pub mod shape;
+pub mod shots;
 pub mod sqlite;
 pub mod unread;
 pub mod version;

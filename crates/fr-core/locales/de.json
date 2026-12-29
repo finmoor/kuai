@@ -6378,5 +6378,16 @@
   "子任务未在工作": "Die Unteraufgabe läuft nicht",
   "子任务未停止，请到终端查看": "Die Unteraufgabe wurde nicht gestoppt. Prüfen Sie den Status im Terminal",
   "给子任务发消息 · @ 文件": "Nachricht an die Unteraufgabe · @ für Dateien",
-  "子任务的对话中不能使用命令": "Im Chat einer Unteraufgabe können keine Befehle verwendet werden"
+  "子任务的对话中不能使用命令": "Im Chat einer Unteraufgabe können keine Befehle verwendet werden",
+  "图片超过 {size} MB": "Bild ist größer als {size} MB",
+  "图片内容与扩展名不符": "Bildinhalt passt nicht zur Dateiendung",
+  "图片的宽或高超过 {side} 像素": "Breite oder Höhe des Bildes überschreitet {side} Pixel",
+  "最多 {count} 张配图": "Höchstens {count} {count|Bild|Bilder}",
+  "未找到该图片": "Bild nicht gefunden",
+  "没有同名的插件": "Kein Plugin mit diesem Namen vorhanden",
+  "有无法识别的项：{key}": "Unbekannter Schlüssel: {key}",
+  "宽高应写为 size = [{width}, {height}]": "Die Größe muss als size = [{width}, {height}] angegeben werden",
+  "索引中未列出": "Nicht im Index aufgeführt",
+  "{file}：未写说明（{lost}）": "{file}: Bildunterschrift fehlt ({lost})",
+  "{count} 个插件的配图未通过检查": "Plugins mit fehlgeschlagener Bildprüfung: {count}"
 }

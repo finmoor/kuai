@@ -87,7 +87,7 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     let dir = PathBuf::from(absolute(dir));
     let several = crate::native::several(&dir);
     if !dir.join(crate::native::MANIFEST).is_file() && !several.is_empty() {
-        return check_all(ctx, &several);
+        return check_all(ctx, &dir, &several);
     }
     let report = look(&dir).map_err(out::failed)?;
     if ctx.json {
@@ -104,9 +104,10 @@ pub fn check(ctx: &Ctx, dir: &str) -> Result<()> {
     }
 }
 
-/// 插件源里的各个插件：除了一个个查，还看插件库里要列的几样写对没有。
-fn check_all(ctx: &Ctx, dirs: &[PathBuf]) -> Result<()> {
+/// 插件源里的各个插件：除了一个个查，还看插件库里要列的几样、配图写对没有。
+fn check_all(ctx: &Ctx, repo: &Path, dirs: &[PathBuf]) -> Result<()> {
     let (mut all, mut bad) = (Vec::new(), 0);
+    let mut names = Vec::new();
     for dir in dirs {
         let name = (dir.file_name().unwrap_or_default()).to_string_lossy();
         let (value, wrong) = match look(dir) {
@@ -123,27 +124,47 @@ fn check_all(ctx: &Ctx, dirs: &[PathBuf]) -> Result<()> {
             ),
         };
         bad += usize::from(!wrong.is_empty());
-        if !ctx.json && !ctx.quiet {
-            match wrong.is_empty() {
-                true => outln!("{name}{}{}", tr("："), tr("通过")),
-                false => outln!("{name}{}", tr("：")),
-            }
-            for line in wrong.iter().flat_map(|one| one.lines()) {
-                outln!("  {line}");
-            }
-        }
+        verdict(ctx, &name, &wrong);
         all.push(value);
+        names.push(name.into_owned());
+    }
+    let shots = crate::native::lint::shots(repo, &names);
+    let odd = shots.iter().filter(|(_, wrong)| !wrong.is_empty()).count();
+    for (name, wrong) in &shots {
+        let label = format!("{}/{name}", fr_core::library::SHOTS);
+        verdict(ctx, &label, wrong);
     }
     if ctx.json {
-        out::json(&json!({ "plugins": all, "ok": bad == 0 }))?;
+        let shots: Vec<Value> = (shots.iter())
+            .map(|(name, wrong)| json!({ "name": name, "mistakes": wrong, "ok": wrong.is_empty() }))
+            .collect();
+        out::json(&json!({ "plugins": all, "shots": shots, "ok": bad + odd == 0 }))?;
     }
-    match bad {
-        0 => Ok(()),
-        bad => Err(out::failed(tf!(
-            "{total} 个插件中有 {bad} 个未通过检查",
-            total = dirs.len(),
-            bad
-        ))),
+    let mut lines = Vec::new();
+    if bad > 0 {
+        let total = dirs.len();
+        lines.push(tf!("{total} 个插件中有 {bad} 个未通过检查", total, bad));
+    }
+    if odd > 0 {
+        lines.push(tf!("{count} 个插件的配图未通过检查", count = odd));
+    }
+    match lines.is_empty() {
+        true => Ok(()),
+        false => Err(out::failed(lines.join("\n"))),
+    }
+}
+
+/// 一个的结果：通过，或者下面列出哪里写错了。
+fn verdict(ctx: &Ctx, name: &str, wrong: &[String]) {
+    if ctx.json || ctx.quiet {
+        return;
+    }
+    match wrong.is_empty() {
+        true => outln!("{name}{}{}", tr("："), tr("通过")),
+        false => outln!("{name}{}", tr("：")),
+    }
+    for line in wrong.iter().flat_map(|one| one.lines()) {
+        outln!("  {line}");
     }
 }
 

@@ -8,7 +8,9 @@ use std::task::{Context, Poll};
 use anyhow::Result;
 use fr_core::forge::{self, Board, CreateAsk, Created, Draft, DraftAsk, Range, RangeAsk, SetAsk};
 use fr_core::i18n::tr;
-use fr_core::library::{self, Intro, ListAsk, Listing, Origin, OriginAsk, ShowAsk};
+use fr_core::library::{
+    self, Intro, ListAsk, Listing, Origin, OriginAsk, ShotAsk, ShotInfo, ShowAsk,
+};
 use fr_core::plugins::{
     self as api, ConnectAsk, Connected, HostSource, MentionAsk, Mentions, Opener, Options,
     OptionsAsk, Outcome, Progress, RepoWeb, Secrets, SecretsAsk, SourceAsk, SourceSet, Sources,
@@ -170,6 +172,17 @@ impl Connection {
     /// 一个插件的说明和更新记录。
     pub fn plugin_intro(&self, ask: &ShowAsk) -> BoxFuture<'static, Result<Intro>> {
         self.read(library::method::SHOW, json!(ask))
+    }
+
+    /// 一张配图是什么，和它的内容。要 [`CAP_PLUGIN_SHOTS`](fr_core::protocol::CAP_PLUGIN_SHOTS)；没有它的主机
+    /// 列出来的也没有图。取不到的画占位，不用提示。
+    pub fn plugin_shot(&self, ask: &ShotAsk) -> BoxFuture<'static, Result<(ShotInfo, Vec<u8>)>> {
+        let call = self.call(library::method::SHOT, json!(ask), Vec::new());
+        async move {
+            let (info, bytes) = call.await?;
+            Ok((parsed(info)?, bytes))
+        }
+        .boxed()
     }
 
     /// 添加一个插件源：主机读得到插件才加。

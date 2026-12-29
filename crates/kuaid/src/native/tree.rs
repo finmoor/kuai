@@ -47,6 +47,12 @@ impl Kind {
 
 /// 读 `dir` 里一个不大的文件：`relative` 的每一段都得是普通的名字，一路上没有链接，不超过 `limit` 字节。
 pub fn read(dir: &Path, relative: &str, limit: u64) -> std::io::Result<String> {
+    let bytes = bytes(dir, relative, limit)?;
+    String::from_utf8(bytes).map_err(|err| Error::new(ErrorKind::InvalidData, err))
+}
+
+/// 同 [`read`]，不是文字的。
+pub fn bytes(dir: &Path, relative: &str, limit: u64) -> std::io::Result<Vec<u8>> {
     let odd = |why: &str| Error::new(ErrorKind::InvalidInput, why.to_string());
     let mut path = dir.to_path_buf();
     let mut found = None;
@@ -64,13 +70,13 @@ pub fn read(dir: &Path, relative: &str, limit: u64) -> std::io::Result<String> {
     if !found.is_some_and(|kind| kind.is_file()) {
         return Err(odd(tr("不是文件")));
     }
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     std::fs::File::open(&path)?
         .take(limit + 1)
-        .read_to_string(&mut text)?;
-    match text.len() as u64 > limit {
+        .read_to_end(&mut bytes)?;
+    match bytes.len() as u64 > limit {
         true => Err(odd(&tf!("超过 {size} KB", size = limit / 1024))),
-        false => Ok(text),
+        false => Ok(bytes),
     }
 }
 

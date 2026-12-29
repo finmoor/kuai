@@ -6378,5 +6378,16 @@
   "子任务未在工作": "La subtarea no está en ejecución",
   "子任务未停止，请到终端查看": "La subtarea no se detuvo. Compruébalo en la terminal",
   "给子任务发消息 · @ 文件": "Enviar un mensaje a la subtarea · @ para archivos",
-  "子任务的对话中不能使用命令": "No se pueden usar comandos en la conversación de una subtarea"
+  "子任务的对话中不能使用命令": "No se pueden usar comandos en la conversación de una subtarea",
+  "图片超过 {size} MB": "La imagen supera los {size} MB",
+  "图片内容与扩展名不符": "El contenido de la imagen no coincide con su extensión",
+  "图片的宽或高超过 {side} 像素": "El ancho o el alto de la imagen supera los {side} píxeles",
+  "最多 {count} 张配图": "Máximo de imágenes: {count}",
+  "未找到该图片": "No se encontró la imagen",
+  "没有同名的插件": "No hay ningún complemento con este nombre",
+  "有无法识别的项：{key}": "Clave desconocida: {key}",
+  "宽高应写为 size = [{width}, {height}]": "El tamaño debe indicarse como size = [{width}, {height}]",
+  "索引中未列出": "No figura en el índice",
+  "{file}：未写说明（{lost}）": "{file}: falta la descripción ({lost})",
+  "{count} 个插件的配图未通过检查": "Complementos cuyas imágenes no superaron la comprobación: {count}"
 }
