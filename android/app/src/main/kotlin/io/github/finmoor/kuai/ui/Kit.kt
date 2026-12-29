@@ -436,6 +436,7 @@ internal fun RowItem(
     danger: Boolean = false,
     enabled: Boolean = true,
     beside: (@Composable RowScope.() -> Unit)? = null,
+    subLead: (@Composable () -> Unit)? = null,
     onLong: (() -> Unit)? = null,
     onClick: (() -> Unit)? = null,
     trail: (@Composable RowScope.() -> Unit)? = null,
@@ -464,14 +465,17 @@ internal fun RowItem(
                 beside?.invoke(this)
             }
             if (sub.isNotEmpty()) {
-                Text(
-                    sub,
-                    color = subColor ?: p.mute,
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    maxLines = subLines,
-                    overflow = if (subLines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    subLead?.invoke()
+                    Text(
+                        sub,
+                        color = subColor ?: p.mute,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        maxLines = subLines,
+                        overflow = if (subLines == 1) TextOverflow.MiddleEllipsis else TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (trail != null) {

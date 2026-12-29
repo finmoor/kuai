@@ -107,6 +107,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_FORGES,
     CAP_SEARCH,
     CAP_LOOK,
+    CAP_HOST_SYSTEM,
     CAP_SIDE,
 ];
 
@@ -230,6 +231,9 @@ pub const CAP_WEB: &str = "web";
 
 /// 会话里写过、提到的文件和网址（`session.mentions`，见 [`crate::mentions`]）。
 pub const CAP_SESSION_MENTIONS: &str = "session_mentions";
+
+/// 远程页的主机记着是什么系统，能手动选标志（[`crate::store::Host::system`]、[`crate::store::Host::mark`]）
+pub const CAP_HOST_SYSTEM: &str = "host_system";
 
 /// 方法名：kuaid 分发、客户端调用都用这里的常量。
 pub mod method {

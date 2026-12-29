@@ -99,6 +99,7 @@ impl Shared {
             awake: Default::default(),
             replica: Default::default(),
             sources: Default::default(),
+            ssh_asked: Default::default(),
             events,
             last_busy: Mutex::new(Instant::now()),
             started: Instant::now(),

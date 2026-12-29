@@ -22,6 +22,9 @@
 - Change the model, thinking effort or permission mode in a chat while the program is working. The change applies from the next request.
 - Fixed Claude Code usage failing to update when the computer is busy. Reading it no longer scans the whole session history.
 - When usage can't be read, the reason now matches the actual cause and follows the interface language.
+- Remote hosts now show an operating system logo and how they connect (SSH, VNC, FTP and so on). Kuai detects the system the next time you connect over SSH; you can also choose it in the host's details.
+- Filter remote hosts by connection type, or search them by operating system.
+- Android: The Remote page shows each host's operating system logo and connection type.
 
 ## 3.2.0
 

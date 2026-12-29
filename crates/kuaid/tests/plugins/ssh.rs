@@ -166,3 +166,41 @@ fn 连上再接入_先在原来的画面上问密码() {
     let why = "连接失败：ops@jump: Permission denied (publickey).";
     shows(&connect(), why);
 }
+
+#[test]
+fn 连上后认出系统_标志能手动改_换了地址重新认() {
+    let Some(mut home) = Home::new() else { return };
+    let ssh = jump(&mut home);
+    let os = ssh.with_extension("os");
+    let release = |name: &str| std::fs::write(&os, format!("PRETTY_NAME=\"{name}\"\n")).unwrap();
+    let host = || home.json(&["ssh", "host", "show", "跳板"]);
+    let is = |system: &str| (host()["system"] == system).then_some(());
+    let connect = || drop(home.kuai(&["ssh", "connect", "跳板", "-q"]));
+    release("Debian GNU/Linux 12 (bookworm)");
+    assert!(host()["system"].is_null(), "没连过的不去问");
+    connect();
+    home.wait_or(
+        "认出来",
+        || is("Debian GNU/Linux 12 (bookworm)"),
+        || host().to_string(),
+    );
+
+    // 手动选的另外记着，改名字、改备注都不动它
+    let id = host()["id"].as_str().unwrap().to_string();
+    let apply = |op: Value| home.kuai(&["api", "state.apply", &json!({ "ops": [op] }).to_string()]);
+    apply(json!({ "op": "mark_host", "id": id, "mark": "windows" }));
+    home.kuai(&["ssh", "host", "set", "跳板", "--note", "机柜"]);
+    let now = host();
+    assert_eq!(
+        (&now["mark"], &now["note"]),
+        (&json!("windows"), &json!("机柜"))
+    );
+    assert!(is("Debian GNU/Linux 12 (bookworm)").is_some());
+
+    // 换了地址：不作数，下次连上再认
+    home.kuai(&["ssh", "host", "set", "跳板", "--destination", "ops@other"]);
+    assert!(host()["system"].is_null());
+    release("Ubuntu 24.04.1 LTS");
+    connect();
+    home.wait_or("重新认", || is("Ubuntu 24.04.1 LTS"), || host().to_string());
+}

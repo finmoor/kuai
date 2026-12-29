@@ -19,6 +19,7 @@ pub mod record;
 pub mod route;
 pub mod secrets;
 pub mod sftp;
+pub mod system;
 pub mod tunnel;
 pub mod vault;
 

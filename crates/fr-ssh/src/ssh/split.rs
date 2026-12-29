@@ -497,6 +497,6 @@ impl SshPage {
             over.then(|| lay::nt(tf!("最多并排 {n} 台。", n = MAX.to_string()), look).mt(px(10.)));
         let body = v_flex().child(acts).children(limit).child(rows);
         let title = tf!("已选 {n} 台", n = picked.len().to_string());
-        Self::panel(title, None, close, body, cx)
+        Self::panel(None, title, None, close, body, cx)
     }
 }

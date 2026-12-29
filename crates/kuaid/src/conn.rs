@@ -121,6 +121,8 @@ pub struct Shared {
     pub replica: crate::replica::Replicator,
     /// 插件列出来的主机
     pub sources: crate::sources::Sources,
+    /// 问过是什么系统的 SSH 主机
+    pub ssh_asked: crate::sshx::system::Asked,
     /// 网页访问（内置的网关）
     pub web: Arc<crate::web::Web>,
     /// 最近一次有客户端连着的时间：闲了多久从它算

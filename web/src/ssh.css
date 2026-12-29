@@ -75,13 +75,27 @@
 .sseg:hover .stools { visibility: visible; }
 .sseg .ib { width: 24px; height: 24px; border-radius: 6px; }
 .sseg .ib svg { width: 15px; height: 15px; }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(186px, 1fr)); gap: 8px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(204px, 1fr)); gap: 8px; }
 .slist > .cards { padding-top: 4px; }
 /* 卡片（同电脑版 render_card）：名称、地址、经哪台或上次什么时候连的 */
-.hc { position: relative; min-width: 0; padding: 11.5px 15.5px; border-radius: 12px; background: var(--field); cursor: pointer; user-select: none; box-shadow: var(--hair); }
+.hc { position: relative; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 11.5px 12px 11.5px 13px; border-radius: 12px; background: var(--field); cursor: pointer; user-select: none; box-shadow: var(--hair); }
 .hc:hover { background: var(--fieldh); }
 .hc.on { background: var(--sel); box-shadow: var(--ring); }
 .hc.roff:not(.on) { opacity: .55; }
+.hc .hw { flex: 1; min-width: 0; }
+.hc .l3 { display: flex; align-items: center; gap: 7px; height: 19px; margin-top: 2px; }
+.hc .l3 .ad { min-width: 0; }
+/* 系统标志：圆角的底是它自己的颜色；不知道系统的是灰底加连接方式的图标 */
+.osm { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 30%; }
+.osm .pmark { width: 55%; height: 55%; }
+.osm.no { background: var(--hov); color: var(--mute); }
+.osm.no :is(svg, .pmark) { width: 50%; height: 50%; }
+.mi .osm { width: 20px; height: 20px; }
+/* 用什么连的小牌 */
+.wayt { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 5px; background: var(--hov); color: var(--mute); font-size: calc(11.5px * var(--k)); line-height: 18px; white-space: nowrap; }
+.wayt :is(svg, .pmark) { width: 11px; height: 11px; }
+.hc.on .wayt { background: color-mix(in srgb, var(--act) 18%, transparent); color: var(--act); }
+.sways { flex: none; display: flex; flex-wrap: wrap; gap: 3px; padding: 2px 12px 6px; }
 .hc .tl { display: flex; align-items: center; gap: 8px; height: 21px; }
 .hc .tl b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t); font-weight: 500; }
 .hc.on .tl b { color: var(--act); }
@@ -98,7 +112,8 @@
 .sdet { flex: none; width: 312px; margin: 0 10px 10px 0; border-radius: 14px; background: var(--code); display: flex; flex-direction: column; overflow: hidden; font-size: calc(13px * var(--k)); min-height: 0; box-shadow: var(--face); }
 .sdet .sdh { flex: none; display: flex; align-items: center; gap: 10px; padding: 14px 12px 0 20px; }
 .sdet .sdh b { flex: 1; min-width: 0; font-size: calc(17px * var(--k)); line-height: calc(26px * var(--k)); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sdet .sdh > span { flex: none; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.sdet .sdh > .osm { width: 28px; height: 28px; }
+.sdet .sdh > span:not(.osm) { flex: none; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .sdet .dbody { flex: 1; min-height: 0; overflow-y: auto; padding: 0 20px 20px; }
 .sdet .dbody > .ly-nt { margin-top: 12px; }
 .ly-nt.warn { color: var(--wait); }
@@ -109,6 +124,9 @@
 :not(:lang(zh)) .skv > span { width: 114px; }
 .skv .v { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .skv .v span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.skv .osp { display: inline-flex; align-items: center; gap: 5px; margin: 0 -6px; padding: 0 6px; border-radius: 6px; }
+.skv .osp:hover { background: var(--hov); }
+.skv .osp svg { width: 13px; height: 13px; color: var(--mute); }
 .skv em { flex: none; font-style: normal; padding: 0 7px; border-radius: 5px; background: var(--hov); color: var(--mute); font-size: var(--s); }
 /* 存着的密码：后面「显示」「复制」，比字高也不撑开这一行（同电脑版 `secret_row`） */
 .skv .ssec { flex-wrap: nowrap; align-items: flex-start; gap: 2px; }

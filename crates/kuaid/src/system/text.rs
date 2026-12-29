@@ -138,7 +138,7 @@ fn first_number(text: &str) -> Option<f64> {
 }
 
 /// `/etc/os-release` 里的 `PRETTY_NAME`；老系统只有 `/etc/redhat-release`，整个文件就是名字。
-fn os_name(text: &str) -> String {
+pub(crate) fn os_name(text: &str) -> String {
     let field = |key: &str| {
         (text.lines())
             .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))

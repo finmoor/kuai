@@ -380,6 +380,15 @@ impl AppState {
         self.apply(home, vec![Op::PutHost { host }], cx)
     }
 
+    /// 手动选远程页的主机 `id` 的系统标志；空的是改回自动识别。
+    pub fn mark_host(&mut self, home: &str, id: &str, mark: &str, cx: &mut Context<Self>) -> bool {
+        let op = Op::MarkHost {
+            id: id.to_string(),
+            mark: mark.to_string(),
+        };
+        self.apply(home, vec![op], cx)
+    }
+
     /// 主机 `key` 和本机一起同步：在本机的参与名单里。
     fn synced_with(&self, key: &str) -> bool {
         let (Some(local), Some(machine)) = (self.machines.get(LOCAL), self.ssh_machine(key)) else {

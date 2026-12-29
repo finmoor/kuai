@@ -4,9 +4,28 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use fr_front::os::{OsView, os_view};
+use fr_front::os::{MARKS, OsView, os_view};
 
 use crate::hosts::write_file;
+
+/// 一个系统标志的颜色（`0xRRGGBB`）；图在安卓的资源里。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct OsMark {
+    pub id: String,
+    pub back: u32,
+    pub tint: u32,
+}
+
+/// 全部系统标志（[`MARKS`]）。
+#[uniffi::export]
+pub fn os_marks() -> Vec<OsMark> {
+    let one = |mark: &fr_front::os::Mark| OsMark {
+        id: mark.id.to_string(),
+        back: mark.back,
+        tint: mark.tint,
+    };
+    MARKS.iter().map(one).collect()
+}
 
 const FILE: &str = "systems.json";
 

@@ -7,8 +7,9 @@ use std::time::Duration;
 use fr_channel::{Connection, TermItem};
 use fr_core::i18n::tr;
 use fr_core::plugins::Plugins;
+use fr_core::store::Op;
 use fr_core::tf;
-use fr_front::remote::{self, HostWay, RemoteRow, RemoteSource};
+use fr_front::remote::{self, HostLook, HostWay, MarkChoice, RemoteRow, RemoteSource};
 use fr_front::ssh::{HostCard, OpenView, TermState, group_hex};
 use futures::StreamExt as _;
 
@@ -87,8 +88,9 @@ pub struct SshHostRow {
     /// 路径是固定的
     pub pinned: bool,
     pub way: HostWay,
-    /// 写在地址后面的：连接方式、缺什么插件；SSH 的是空的
-    pub kind: String,
+    pub look: HostLook,
+    /// 缺插件的：缺哪个（还不知道是没装还是停用了，详情里再写）；不缺的是空的
+    pub lack: String,
     /// 来源说它没开着
     pub off: bool,
     /// 自动列出的（只读）
@@ -120,6 +122,9 @@ pub struct SshHostDetail {
     pub state: String,
     /// 自动列出的：来源的名字；自己加的是空的
     pub source: String,
+    pub look: HostLook,
+    /// 「系统」能选的标志；不能改的是空的
+    pub marks: Vec<MarkChoice>,
     pub rows: Vec<RemoteRow>,
 }
 
@@ -135,7 +140,8 @@ pub struct RemoteOpened {
 
 fn row_of(card: HostCard) -> SshHostRow {
     SshHostRow {
-        kind: kind_of(&card.way),
+        lack: lack_of(&card.way),
+        look: card.look,
         id: card.id,
         name: card.name,
         address: card.address,
@@ -149,10 +155,10 @@ fn row_of(card: HostCard) -> SshHostRow {
     }
 }
 
-/// 写在地址后面的：连接方式的名字，缺插件的写缺哪个（还不知道是没装还是停用了，详情里再写）。
-fn kind_of(way: &HostWay) -> String {
+/// 缺插件的写缺哪个，不缺的是空的。
+fn lack_of(way: &HostWay) -> String {
     match way.missing.is_empty() {
-        true => way.name.clone(),
+        true => String::new(),
         false => remote::lack(&Plugins::default(), &way.missing, &way.id).text,
     }
 }
@@ -187,7 +193,7 @@ pub(crate) fn page(board: &Board, online: bool, me: &str, webs: &Webs) -> SshPag
             });
         }
     }
-    let view = board.ssh_hosts("all", "", online, me);
+    let view = board.ssh_hosts(("all", "", ""), online, me);
     let mut sources = view.sources;
     let mut groups: Vec<SshGroupView> = Vec::new();
     let alone = view.sections.len() == 1 && sources.is_empty();
@@ -272,6 +278,8 @@ impl Core {
                 })
                 .to_string(),
                 way: detail.way,
+                look: detail.look,
+                marks: detail.marks,
                 // 状态已经写了
                 rows: (detail.rows.into_iter())
                     .filter(|row| row.name != tr("状态"))
@@ -279,6 +287,13 @@ impl Core {
             })
         };
         self.inner.read_remote(&host, made).flatten()
+    }
+
+    /// 手动选主机 `id` 的系统标志；空的是改回自动识别。
+    pub fn ssh_mark(&self, host: String, id: String, mark: String) -> Result<(), CoreError> {
+        let conn = self.live(&host)?;
+        runtime().block_on(conn.state_apply(vec![Op::MarkHost { id, mark }]))?;
+        Ok(())
     }
 
     /// 打开主机 `id`：照它默认的那种视图（`view` 是空的），或者指定的一种。有连着、正在连的就是它，不然由当前主机
@@ -345,7 +360,7 @@ impl Core {
             Some(view) => Ok(view.id.clone()),
             None => Err(CoreError::Failed {
                 reason: match way.refuse.is_empty() {
-                    true => kind_of(&way),
+                    true => lack_of(&way),
                     false => way.refuse,
                 },
             }),
@@ -516,10 +531,14 @@ mod tests {
         assert_eq!(page.groups[0].color, "#112233");
         let loose = &page.groups[1].hosts;
         let of = |id: &str| loose.iter().find(|one| one.id == id).unwrap();
-        assert_eq!((of("desk").kind.as_str(), of("desk").off), ("VNC", false));
+        assert_eq!(
+            (of("desk").look.way.as_str(), of("desk").off),
+            ("VNC", false)
+        );
         assert_eq!(of("desk").way.views[0].id, "web");
         assert!(of("nas").way.refuse.contains("手机版不支持 FTP"));
-        assert_eq!(of("old").kind, "需要插件「telnet」");
+        assert_eq!(of("old").lack, "需要插件「telnet」");
+        assert_eq!(of("desk").lack, "");
         let found = &page.groups[2].hosts[0];
         assert!(found.off && found.found);
         // 还没列出来的来源也有一段：看得见在更新

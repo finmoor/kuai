@@ -680,6 +680,12 @@ pub fn server_reaches(machine: &str) -> String {
     json(&servers::reaches(machine))
 }
 
+/// 全部系统标志（[`fr_front::os::MARKS`]）。
+#[wasm_bindgen]
+pub fn os_marks() -> String {
+    json(&fr_front::os::MARKS)
+}
+
 /// 主机菜单里的各段（[`servers::ServerGroup`]）。
 #[wasm_bindgen]
 pub fn server_menu(store: &str, machine: &str) -> Result<String, JsError> {
@@ -2193,8 +2199,8 @@ impl Host {
     }
 
     /// 主机页（[`ssh::HostsView`]）：`scope` 是 `all`、`recent`、`loose` 或分组的 id；`me` 是这台主机的名称。
-    pub fn ssh_hosts(&self, scope: &str, search: &str, me: &str) -> String {
-        json(&self.board.ssh_hosts(scope, search, self.online, me))
+    pub fn ssh_hosts(&self, scope: &str, search: &str, way: &str, me: &str) -> String {
+        json(&(self.board).ssh_hosts((scope, search, way), self.online, me))
     }
 
     /// 各台主机经哪台、上次什么时候连的（[`hosts::Note`]，按 id）；`me`、`now` 同 [`Host::ssh_detail`]。

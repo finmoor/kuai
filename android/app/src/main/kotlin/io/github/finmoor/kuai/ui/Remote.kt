@@ -112,6 +112,8 @@ internal fun RemoteHostSheet(
     var whole by remember { mutableStateOf(false) }
     var mending by remember { mutableStateOf(false) }
     var keeping by remember { mutableStateOf(false) }
+    var marking by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     // 装上、启用了插件：重新读一次
     var round by remember { mutableIntStateOf(0) }
@@ -156,6 +158,8 @@ internal fun RemoteHostSheet(
                 val field = row.secret
                 if (field != null) {
                     SecretLine(core, host, id, row, field)
+                } else if (row.pick) {
+                    SystemLine(row) { marking = true }
                 } else {
                     Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) })
                 }
@@ -181,11 +185,41 @@ internal fun RemoteHostSheet(
             round++
         }
     }
+    detail?.takeIf { marking }?.let { d ->
+        PickSheet(d.rows.firstOrNull { it.pick }?.name.orEmpty(), { marking = false }) {
+            d.marks.forEachIndexed { at, one ->
+                val plain = one.id.isEmpty() || one.id == "none"
+                if (at > 0 && one.id == "none") MenuSep()
+                PickLine(one.name, one.on, icon = if (plain) null else ({ OsBox(one.id, 26.dp) })) {
+                    marking = false
+                    scope.launch {
+                        call { core.sshMark(host, id, one.id) }.fold({ error = null }) { error = it.reason() }
+                        round++
+                    }
+                }
+                if (one.id.isEmpty()) MenuSep()
+            }
+        }
+    }
     detail?.takeIf { keeping }?.let { d ->
         KeepSheet(core, host, d, groups, onDismiss = { keeping = false }) {
             keeping = false
             onDismiss()
         }
+    }
+}
+
+/** 详情里的「系统」：点了手动选标志。 */
+@Composable
+private fun SystemLine(row: RemoteRow, onClick: () -> Unit) {
+    val p = kuai
+    Row(
+        Modifier.fillMaxWidth().rowTap(onClick = onClick).padding(horizontal = EDGE, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(row.name, color = p.mute, fontSize = 14.5.sp, lineHeight = 23.sp, modifier = Modifier.width(84.dp))
+        Text(row.value, color = p.fg, fontSize = 15.5.sp, lineHeight = 23.sp, modifier = Modifier.weight(1f, fill = false).padding(start = 14.dp, end = 6.dp))
+        Ico(R.drawable.ic_chevron_down, p.mute, 16.dp)
     }
 }
 
@@ -405,7 +439,7 @@ internal fun RemoteWebScreen(
             .statusBarsPadding()
             .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
     ) {
-        TopBar(name, onBack, sub = listOfNotNull(row?.kind, row?.address).filter { it.isNotEmpty() }.joinToString(" · ")) {
+        TopBar(name, onBack, sub = listOfNotNull(row?.look?.way, row?.address).filter { it.isNotEmpty() }.joinToString(" · ")) {
             if (shown) {
                 BarButton(R.drawable.ic_keyboard, stringResource(R.string.show_keyboard)) { keys.show() }
                 BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.reload)) { turn++ }

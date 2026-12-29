@@ -53,6 +53,9 @@ struct Config {
     /// 列出来的主机上次连接的时刻（见 [`Found::recent`]）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     recent: BTreeMap<String, u64>,
+    /// 列出来的主机是什么系统（见 [`Host::system`]）：连接过的才有，和 `recent` 一起去留
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    systems: BTreeMap<String, String>,
 }
 
 #[derive(Default)]
@@ -169,14 +172,25 @@ impl Sources {
     /// 连上了来源 `source`（`插件/编号`）列出来的远程页的主机 `id`：记下时刻。
     pub fn touched(&self, shared: &Shared, source: &str, id: &str, at: u64) {
         self.state.locked().configs.apply(|all| {
-            let recent = &mut all.entry(source.to_string()).or_default().recent;
+            let config = all.entry(source.to_string()).or_default();
+            let recent = &mut config.recent;
             recent.insert(id.to_string(), at);
             while recent.len() > RECENT
                 && let Some((oldest, _)) = recent.iter().min_by_key(|(_, at)| **at)
             {
                 let oldest = oldest.clone();
                 recent.remove(&oldest);
+                config.systems.remove(&oldest);
             }
+        });
+        self.lay(shared);
+    }
+
+    /// 来源 `source` 列出来的主机 `id` 是什么系统。
+    pub fn saw_system(&self, shared: &Shared, source: &str, id: &str, system: &str) {
+        self.state.locked().configs.apply(|all| {
+            let config = all.entry(source.to_string()).or_default();
+            (config.systems).insert(id.to_string(), system.to_string());
         });
         self.lay(shared);
     }
@@ -509,9 +523,10 @@ impl State {
                         ..host
                     }),
                 };
-                let Some(host) = made else {
+                let Some(mut host) = made else {
                     continue;
                 };
+                host.system = config.systems.get(&host.id).cloned().unwrap_or_default();
                 if found.hosts.iter().any(|one| one.id == host.id) {
                     continue;
                 }

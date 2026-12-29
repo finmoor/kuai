@@ -388,7 +388,18 @@ pub struct Host {
     /// 不用 SSH，由插件连；有它时 `destination` 空着，密钥、转发代理、连接路径都不用
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect: Option<Connect>,
+    /// 它报的系统名（`Ubuntu 24.04.1 LTS`、`windows`）。kuaid 连上时认的，只由 [`Op::SawSystem`] 写；换了地址
+    /// 就不作数
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub system: String,
+    /// 手动选的系统标志（`fr_front::os` 的编号），只由 [`Op::MarkHost`] 写；[`NO_MARK`] 是不显示，没选的照
+    /// [`Self::system`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
 }
+
+/// [`Host::mark`]：不显示系统标志。
+pub const NO_MARK: &str = "none";
 
 impl Host {
     /// 「地址」一栏写的。
@@ -848,6 +859,17 @@ pub enum Op {
         id: String,
         at: u64,
     },
+    /// 记下主机是什么系统（[`Host::system`]）。kuaid 连上时自己认；没有这台主机就不记
+    SawSystem {
+        id: String,
+        system: String,
+    },
+    /// 手动选主机的系统标志（[`Host::mark`]）；空的是改回自动
+    MarkHost {
+        id: String,
+        #[serde(default)]
+        mark: String,
+    },
     /// 记下一条路径试的结果（[`Store::routes`]）：从 `origin` 连 `host`，经 `via`（[`DIRECT`] 或机器
     /// 标识）。kuaid 连接时自己记；没有这台主机就不记
     RouteTried {
@@ -1213,7 +1235,17 @@ impl Store {
                 if host.id.trim().is_empty() {
                     bail!(tr("主机 ID 为空"));
                 }
-                put(&mut self.hosts, host.clone(), |h| h.id == host.id);
+                let mut host = host.clone();
+                // 表单不带这两样：标志另外改，系统是 kuaid 认的，换了地址就不是原来那台了
+                if let Some(old) = self.hosts.iter().find(|old| old.id == host.id) {
+                    host.mark = old.mark.clone();
+                    host.system = match old.destination == host.destination {
+                        true => old.system.clone(),
+                        false => String::new(),
+                    };
+                }
+                let id = host.id.clone();
+                put(&mut self.hosts, host, |h| h.id == id);
             }
             Op::RemoveHost { id } => self.hosts.retain(|host| host.id != *id),
             Op::PutGroup { group } => {
@@ -1332,6 +1364,16 @@ impl Store {
             Op::TouchHost { id, at } => {
                 if self.host(id).is_some() {
                     self.recent.insert(id.clone(), *at);
+                }
+            }
+            Op::SawSystem { id, system } => {
+                if let Some(host) = self.hosts.iter_mut().find(|host| host.id == *id) {
+                    host.system = system.clone();
+                }
+            }
+            Op::MarkHost { id, mark } => {
+                if let Some(host) = self.hosts.iter_mut().find(|host| host.id == *id) {
+                    host.mark = Some(mark.clone()).filter(|mark| !mark.is_empty());
                 }
             }
             Op::RouteTried {
@@ -3190,6 +3232,39 @@ mod tests {
         // 没有远程页的东西时文件里不多出字段
         let text = serde_json::to_string(&Store::default()).unwrap();
         assert!(!text.contains("hosts") && !text.contains("groups") && !text.contains("recent"));
+    }
+
+    #[test]
+    fn 主机的系统和标志不跟着表单改_换了地址系统不作数() {
+        let mut store = Store::default();
+        let mut run = |op: Op| {
+            store.apply(&[op], false).unwrap();
+            let host = store.hosts.first().unwrap();
+            (host.system.clone(), host.mark.clone())
+        };
+        let put = |destination: &str| Op::PutHost {
+            host: host("h1", destination),
+        };
+        let saw = |id: &str, system: &str| Op::SawSystem {
+            id: id.into(),
+            system: system.into(),
+        };
+        let mark = |mark: &str| Op::MarkHost {
+            id: "h1".into(),
+            mark: mark.into(),
+        };
+        let windows = || Some("windows".to_string());
+        run(put("ops@198.51.100.7"));
+        // 没有这台主机：不记
+        assert_eq!(run(saw("没有", "Debian")), (String::new(), None));
+        assert_eq!(run(saw("h1", "Debian 12")), ("Debian 12".into(), None));
+        assert_eq!(run(mark("windows")), ("Debian 12".into(), windows()));
+        assert_eq!(
+            run(put("ops@198.51.100.7")),
+            ("Debian 12".into(), windows())
+        );
+        assert_eq!(run(put("ops@198.51.100.8")), (String::new(), windows()));
+        assert_eq!(run(mark("")), (String::new(), None));
     }
 
     #[test]

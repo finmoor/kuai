@@ -11,7 +11,7 @@
 //! `fr_core::store::Store::resolved`）。
 
 use fr_core::store::{Group, GroupField, GroupTree};
-use fr_front::remote::{HostWay, RemoteRow, RemoteSource};
+use fr_front::remote::{self, HostLook, HostWay, RemoteRow, RemoteSource, WayTab};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::menu::DropdownMenu as _;
 
@@ -37,7 +37,7 @@ enum Peeked {
 }
 
 /// 卡片最窄这么宽，一行排几张按它算
-const CARD_MIN: f32 = 186.;
+const CARD_MIN: f32 = 204.;
 const CARD_GAP: f32 = 8.;
 /// 右边详情、分组面板的宽度
 const PANEL_WIDTH: f32 = 312.;
@@ -254,9 +254,29 @@ impl SshPage {
         }
     }
 
-    /// 列出来的主机：搜索时是全部主机里对上的（名称、地址、用户名、连接方式、分组、来源），不然是左边选中的
-    /// 那一项下面的。
-    fn listed(&self, cx: &App) -> Vec<Host> {
+    /// 主机的样子：系统的标志，用什么连。
+    fn look(&self, host: &Host, cx: &App) -> HostLook {
+        remote::look(host, &self.way(host, cx))
+    }
+
+    /// 列出来的主机，照连接方式筛过的；和按连接方式筛选的一行（只有一种时是空的）。
+    fn listed(&self, cx: &App) -> (Vec<Host>, Vec<WayTab>) {
+        let mut hosts = self.unpicked(cx);
+        let ways: Vec<String> = hosts.iter().map(|host| self.look(host, cx).way).collect();
+        let tabs = remote::way_tabs(ways.iter().map(String::as_str));
+        if tabs
+            .iter()
+            .any(|tab| !tab.id.is_empty() && tab.id == self.way_pick)
+        {
+            let mut ways = ways.iter();
+            hosts.retain(|_| ways.next() == Some(&self.way_pick));
+        }
+        (hosts, tabs)
+    }
+
+    /// 没照连接方式筛的：搜索时是全部主机里对上的（名称、地址、用户名、连接方式、系统、分组、来源），不然是左边
+    /// 选中的那一项下面的。
+    fn unpicked(&self, cx: &App) -> Vec<Host> {
         let app = self.app.read(cx);
         let text = self.search.read(cx).value().trim().to_lowercase();
         let groups = app.ssh_groups(&self.home);
@@ -269,12 +289,15 @@ impl SshPage {
                     .map(|group| tree.path(&group.id, " "))
                     .unwrap_or_default();
                 let used = match host.connect {
-                    Some(_) => app.ssh_way(&self.home, host).name,
+                    Some(_) => String::new(),
                     None => app.ssh_destination(&self.home, host),
                 };
+                let look = self.look(host, cx);
                 let source = store.found_by(&host.id).map_or("", |one| one.shown());
+                let kind = [&*look.way, &look.system, remote::mark_name(&look)];
                 [&*host.name, host.shown_target(), &used, &path, source]
                     .iter()
+                    .chain(&kind)
                     .any(|field| field.to_lowercase().contains(&text))
             });
             return hosts;
@@ -312,7 +335,7 @@ impl SshPage {
             return;
         }
         let Some(target) = direct_target(&text) else {
-            if let [only] = self.listed(cx).as_slice() {
+            if let [only] = self.listed(cx).0.as_slice() {
                 let id = only.id.clone();
                 self.clear_search(window, cx);
                 self.connect_host(&id, window, cx);
@@ -1195,6 +1218,32 @@ impl SshPage {
         row
     }
 
+    /// 列表标题下面按连接方式筛选的一行。
+    fn render_ways(&self, tabs: Vec<WayTab>, cx: &mut Context<Self>) -> Div {
+        let picked = match tabs.iter().any(|tab| tab.id == self.way_pick) {
+            true => self.way_pick.as_str(),
+            false => "",
+        };
+        let chips = tabs.iter().enumerate().map(|(at, tab)| {
+            let id = tab.id.clone();
+            let on = tab.id == picked;
+            ui::pick_chip(("ssh-way", at), tab.name.clone(), Some(tab.count), on, cx)
+                .test_support()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.way_pick = id.clone();
+                    cx.notify();
+                }))
+        });
+        h_flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(px(3.))
+            .px(px(12.))
+            .pt(px(2.))
+            .pb(px(6.))
+            .children(chips.collect::<Vec<_>>())
+    }
+
     /// 标题后面小小的一句：自动列出。
     fn auto_mark(text: &'static str, cx: &App) -> Div {
         div()
@@ -1204,7 +1253,8 @@ impl SshPage {
             .child(text)
     }
 
-    /// 一张卡片：名称（连着的后面一个绿点），地址，再下面是经哪台、上次什么时候连的，缺插件的写需要插件。
+    /// 一张卡片：左边系统标志，右边名称（连着的后面一个点），地址，再下面是连接方式的小牌和经哪台、开着几个终端、
+    /// 上次什么时候连的；缺插件的写需要插件。
     /// `open` 是它打开着的几个。
     fn render_card(
         &self,
@@ -1240,21 +1290,43 @@ impl SshPage {
             })
             .flatten();
         let recent = app.ssh_recent(&self.home, &host.id);
-        // 第三行：缺插件 > 连接方式（SSH 不写）、离线 > 经哪台 > 上次什么时候连的
+        // 第三行，小牌后面的：缺插件 > 离线 > 经哪台 > 开着几个终端 > 上次什么时候连的
         let (note, tip): (SharedString, Option<SharedString>) = match (&lack, route) {
             (Some(lack), _) => (lack.text.clone().into(), None),
-            (None, _) if off || !way.name.is_empty() => {
-                let parts = [way.name.as_str(), if off { tr("离线") } else { "" }];
-                let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
-                (parts.join(" · ").into(), None)
-            }
+            (None, _) if off => (tr("离线").into(), None),
             (None, Some((by, path))) => (by, Some(path)),
-            (None, None) => {
-                let ago = recent.map(|at| fr_core::task_text::ago(at, now_secs()));
-                (ago.unwrap_or_default().into(), None)
-            }
+            (None, None) => match open.filter(|open| open.many) {
+                Some(open) => (open.dot(cx).1, None),
+                None => {
+                    let ago = recent.map(|at| fr_core::task_text::ago(at, now_secs()));
+                    (ago.unwrap_or_default().into(), None)
+                }
+            },
         };
         let need = lack.is_some();
+        let look = self.look(host, cx);
+        // 方块里已经是连接方式的图标时小牌只写字；缺插件的那句里有插件的名字
+        let kind = (!need).then(|| {
+            let color = if on { act } else { muted };
+            let icon = (!look.mark.is_empty())
+                .then(|| ui::reach_mark((way.id.as_str(), way.icon.as_str(), false), 11., color));
+            h_flex()
+                .flex_none()
+                .h(px(18.))
+                .px(px(6.))
+                .gap(px(4.))
+                .rounded(px(5.))
+                .bg(if on {
+                    act.opacity(0.18)
+                } else {
+                    theme.list_hover
+                })
+                .text_size(ui::text_px(11.5))
+                .text_color(color)
+                .children(icon)
+                .child(look.way.clone())
+        });
+        let mark = ui::host_mark(&look, &way, 36., cx);
         let (for_pick, for_go) = (host.id.clone(), host.id.clone());
         let go_text: Option<SharedString> = match &lack {
             Some(lack) => (!lack.action.is_empty()).then(|| lack.button.clone().into()),
@@ -1296,7 +1368,7 @@ impl SshPage {
                 .text_size(ui::text_px(12.))
                 .text_color(muted)
         };
-        v_flex()
+        h_flex()
             .id(("ssh-card", index))
             .test_support()
             .aria_label(host.name.clone())
@@ -1304,8 +1376,10 @@ impl SshPage {
             .relative()
             .flex_none()
             .w(px(width))
-            .px(px(15.5))
+            .pl(px(13.))
+            .pr(px(12.))
             .py(px(11.5))
+            .gap(px(11.))
             .rounded(px(12.))
             .cursor_pointer()
             .map(|card| match on {
@@ -1314,28 +1388,44 @@ impl SshPage {
             })
             // 来源说没开着的淡一点，指着、选中时照常
             .when(off && !on, |card| card.opacity(0.55))
+            .child(mark)
             .child(
-                h_flex()
-                    .h(px(21.))
-                    .gap(px(8.))
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(ui::text_px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .when(on, |name| name.text_color(act))
-                            .child(host.name.clone()),
+                        h_flex()
+                            .h(px(21.))
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(ui::text_px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(on, |name| name.text_color(act))
+                                    .child(host.name.clone()),
+                            )
+                            .children(dot),
                     )
-                    .children(dot),
-            )
-            .child(small("ssh-card-address", address))
-            .child(
-                small("ssh-card-note", note)
-                    .when(need, |note| note.text_color(warning))
-                    .when_some(tip, |note, tip| {
-                        note.tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                    }),
+                    .child(small("ssh-card-address", address))
+                    .child(
+                        h_flex()
+                            .h(px(19.))
+                            .mt(px(2.))
+                            .gap(px(7.))
+                            .children(kind)
+                            .child(
+                                small("ssh-card-note", note)
+                                    .min_w_0()
+                                    .when(need, |note| note.text_color(warning))
+                                    .when_some(tip, |note, tip| {
+                                        note.tooltip(move |window, cx| {
+                                            ui::tip(tip.clone(), window, cx)
+                                        })
+                                    }),
+                            ),
+                    ),
             )
             // 指着时按钮盖在右上角，不占位置
             .children(go.map(|go| {
@@ -1464,6 +1554,79 @@ impl SshPage {
             )
     }
 
+    /// 详情里的「系统」：点了手动选标志。
+    fn system_row(&self, host: &Host, row: RemoteRow, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let list = remote::mark_choices(host);
+        let (this, id) = (cx.entity().downgrade(), host.id.clone());
+        let button = Button::new("ssh-detail-system")
+            .ghost()
+            .xsmall()
+            .ml(px(-6.))
+            .px(px(6.))
+            .child(
+                h_flex()
+                    .gap(px(5.))
+                    .text_size(ui::text_px(13.))
+                    .child(row.value)
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(px(13.))
+                            .text_color(muted),
+                    ),
+            )
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = ui::long_menu(menu.min_w(px(220.)), list.len() + 1, 372.);
+                for (at, choice) in list.iter().enumerate() {
+                    let mark = fr_front::os::mark(&choice.id);
+                    // 自动识别、不显示和各家隔开
+                    if mark.is_none() && at > 0 {
+                        menu = menu.separator();
+                    }
+                    let (this, id, to) = (this.clone(), id.clone(), choice.id.clone());
+                    let name: SharedString = choice.name.clone().into();
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            h_flex()
+                                .id(("ssh-mark", at))
+                                .test_support()
+                                .aria_label(name.clone())
+                                .gap(px(9.))
+                                .children(mark.map(|mark| ui::os_mark(mark, 20.)))
+                                .child(name.clone())
+                        })
+                        .checked(choice.on)
+                        .on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| this.mark_host(&id, &to, cx))
+                                .ok();
+                        }),
+                    );
+                    if choice.id.is_empty() {
+                        menu = menu.separator();
+                    }
+                }
+                menu
+            });
+        h_flex()
+            .gap(px(14.))
+            .text_size(ui::text_px(13.))
+            .line_height(px(20.))
+            .child(
+                div()
+                    .w(px(70.))
+                    .flex_none()
+                    .text_color(muted)
+                    .child(row.name),
+            )
+            .child(button)
+    }
+
+    fn mark_host(&mut self, id: &str, mark: &str, cx: &mut Context<Self>) {
+        let home = self.home.clone();
+        (self.app).update(cx, |app, cx| app.mark_host(&home, id, mark, cx));
+        cx.notify();
+    }
+
     /// 详情里存着的密码（主机 `id` 的 `field` 那一格）：点「显示」才向主机读出来，「复制」不用先显示。
     fn secret_row(
         &self,
@@ -1584,6 +1747,7 @@ impl SshPage {
 
     /// 右边的面板：一块圆角的面。顶上标题、右边一句状态和关闭，下面整块一起滚。
     pub(super) fn panel(
+        mark: Option<Div>,
         title: impl Into<SharedString>,
         note: Option<SharedString>,
         close: Stateful<Div>,
@@ -1599,6 +1763,7 @@ impl SshPage {
                     .pr(px(12.))
                     .pt(px(14.))
                     .gap(px(10.))
+                    .children(mark)
                     .child(
                         ui::clipped("ssh-panel-title", title)
                             .flex_1()
@@ -1865,6 +2030,12 @@ impl SshPage {
                 None,
             );
         }
+        let seen = remote::look(host, &way);
+        rows.extend(remote::look_rows(&seen, source.is_some()));
+        let mut row = |name: &str, value: SharedString, from: Option<SharedString>| {
+            let from = from.map(String::from).unwrap_or_default();
+            rows.push(RemoteRow::new(name, value.into(), from));
+        };
         let stored = self.stored(&host.id);
         match host.connect {
             Some(_) => rows.extend(fr_front::remote::rows(&machine, host, &stored)),
@@ -1898,6 +2069,7 @@ impl SshPage {
         let plain = host.connect.is_none();
         let rows = (rows.into_iter()).map(|one| match one.secret {
             Some(field) => self.secret_row(&host.id, one.name.into(), field, cx),
+            None if one.pick => self.system_row(host, one, cx),
             None => {
                 let from = Some(one.from).filter(|from| !from.is_empty());
                 Self::detail_row(one.name.into(), one.value.into(), from.map(Into::into), cx)
@@ -1996,7 +2168,8 @@ impl SshPage {
         if !way.refuse.is_empty() {
             body = body.child(lay::nt(way.refuse.clone(), look).mt(px(12.)));
         }
-        Self::panel(host.name.clone(), status, close, body, cx)
+        let mark = ui::host_mark(&seen, &way, 28., cx);
+        Self::panel(Some(mark), host.name.clone(), status, close, body, cx)
     }
 
     /// 详情里的「连接路径」：选自动、直连还是经哪台（各附上次的结果；`pick` 是能选），下面是要经过的几台。
@@ -2342,7 +2515,7 @@ impl SshPage {
             .child(labeled(tr("连接路径"), route.into_any_element()))
             .child(lay::nt(tr("留空沿用上级；主机留空沿用所在分组。"), look))
             .child(foot);
-        Self::panel(title, None, close, body, cx)
+        Self::panel(None, title, None, close, body, cx)
     }
 
     /// 主机页。`room` 是右边这一块的宽度。
@@ -2362,7 +2535,7 @@ impl SshPage {
         let sources = app.ssh_sources(&self.home);
         let tree = GroupTree(&groups);
         let filter = self.shown_filter(tree, &sources);
-        let shown = self.listed(cx);
+        let (shown, ways) = self.listed(cx);
         // 各台打开着的几个
         let live = |id: &str| -> Option<&HostLines> {
             (lines.iter()).find(|host| host.id == id && !host.lines.is_empty())
@@ -2507,7 +2680,7 @@ impl SshPage {
         let columns = (((avail + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor()).max(1.);
         let card_width = ((avail - (columns - 1.) * CARD_GAP) / columns)
             .floor()
-            .max(180.);
+            .max(CARD_MIN);
         let mut body = v_flex().w_full().px(px(16.)).pb(px(24.));
         let mut index = 0;
         let grid = || h_flex().flex_wrap().items_start().gap(px(CARD_GAP));
@@ -2554,6 +2727,7 @@ impl SshPage {
                     .child(unmatched()),
             );
         }
+        let way_row = (!ways.is_empty()).then(|| self.render_ways(ways, cx));
         let seek = ui::search_field(&self.search, cx);
         let sync = self.render_sync(cx);
         let list_head =
@@ -2582,6 +2756,7 @@ impl SshPage {
                                     .child(add),
                             )
                             .child(list_head)
+                            .children(way_row)
                             .child(
                                 div()
                                     .id("ssh-hosts-body")

@@ -1070,6 +1070,50 @@ pub fn reach_mark(way: (&str, &str, bool), size: f32, color: Hsla) -> AnyElement
     }
 }
 
+/// 系统标志（[`fr_front::os::MARKS`]）：圆角的底是它自己的颜色。
+pub fn os_mark(mark: &fr_front::os::Mark, size: f32) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(rgb(mark.back))
+        .child(
+            svg()
+                .data(mark.svg.as_bytes())
+                .size(px((size * 0.55).round()))
+                .text_color(rgb(mark.tint)),
+        )
+}
+
+/// 远程页的一台主机：知道是什么系统的画系统标志，不知道的是灰底上连接方式的图标。
+pub fn host_mark(
+    look: &fr_front::remote::HostLook,
+    way: &fr_front::remote::HostWay,
+    size: f32,
+    cx: &App,
+) -> Div {
+    if let Some(mark) = fr_front::os::mark(&look.mark) {
+        return os_mark(mark, size);
+    }
+    let icon = (way.id.as_str(), way.icon.as_str(), !way.missing.is_empty());
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(size))
+        .rounded(px(size * 0.3))
+        .bg(cx.theme().list_hover)
+        .child(reach_mark(
+            icon,
+            (size * 0.5).round(),
+            cx.theme().muted_foreground,
+        ))
+}
+
 /// 会话不在运行时，画面上方的一条（归档、休眠、定时任务结束了的运行，会话页第五版 `.banner`）：
 /// 图标、状态，后面淡色的说明（`detail` 以「· 」开头，放不下截断、悬停看全文），调用的地方再接上按钮。
 pub fn banner(

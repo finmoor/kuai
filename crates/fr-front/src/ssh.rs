@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::remote::{self, HostWay, RemoteRow, RemoteSource, Stored};
+use crate::remote::{self, HostLook, HostWay, MarkChoice, RemoteRow, RemoteSource, Stored, WayTab};
 use fr_core::i18n::tr;
 use fr_core::protocol::{Leg, SSH_KEY, SessionKind, TermInfo};
 use fr_core::ssh::Target;
@@ -376,6 +376,7 @@ pub struct HostCard {
     /// 连着的终端数
     pub live: usize,
     pub way: HostWay,
+    pub look: HostLook,
     /// 哪个来源列出来的；自己加的是空的
     pub source: String,
     /// 来源说它没开着
@@ -408,6 +409,10 @@ pub struct HostsView {
     pub recent: usize,
     pub loose: usize,
     pub tree: Vec<TreeRow>,
+    /// 按连接方式筛选的一行；只有一种时是空的
+    pub ways: Vec<WayTab>,
+    /// 照哪种筛的；没筛是空的
+    pub way: String,
     pub sections: Vec<Section>,
     /// 搜索框里是 `用户名@主机地址`：回车直接连它
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -707,9 +712,14 @@ impl Board {
             .count()
     }
 
-    /// 主机页：`scope` 是左边选中的那一项，`search` 是搜索框里的字（有字时在全部主机里找），`me_name` 是
-    /// 发起连接的这台的名称。
-    pub fn ssh_hosts(&self, scope: &str, search: &str, online: bool, me_name: &str) -> HostsView {
+    /// 主机页：`scope` 是左边选中的那一项，`search` 是搜索框里的字（有字时在全部主机里找），`way` 是只看哪种连接
+    /// 方式（空的是全部，列着的里面没有这种时不筛），`me_name` 是发起连接的这台的名称。
+    pub fn ssh_hosts(
+        &self,
+        (scope, search, way): (&str, &str, &str),
+        online: bool,
+        me_name: &str,
+    ) -> HostsView {
         let store = self.store();
         let tree = store.group_tree();
         let sources = remote::sources(store, self.machine());
@@ -728,13 +738,15 @@ impl Board {
                 None => route_tag(store, host, self.machine(), me_name),
             };
             let found = store.found_by(&host.id);
+            let way = remote::host_way(self.machine(), host);
             HostCard {
                 id: host.id.clone(),
                 name: host.name.clone(),
                 address: address(store, host),
                 color: host_hex(tree, host),
                 live: self.live(&host.id, online),
-                way: remote::host_way(self.machine(), host),
+                look: remote::look(host, &way),
+                way,
                 source: found.map(|found| found.id.clone()).unwrap_or_default(),
                 off: found.is_some_and(|found| found.off.contains(&host.id)),
                 route,
@@ -742,6 +754,7 @@ impl Board {
                 tip,
             }
         };
+        let look_of = |host: &Host| remote::look(host, &remote::host_way(self.machine(), host));
         let text = search.trim().to_lowercase();
         let scope = match scope {
             group
@@ -762,16 +775,28 @@ impl Board {
                         .map(|id| tree.path(id, " "))
                         .unwrap_or_default();
                     let used = match host.connect {
-                        Some(_) => remote::host_way(self.machine(), host).name,
+                        Some(_) => String::new(),
                         None => target_of(store, host).compose(),
                     };
+                    let look = look_of(host);
                     let source = source_of(host).map_or("", |one| &one.name);
+                    let kind = [&*look.way, &look.system, remote::mark_name(&look)];
                     [&*host.name, host.shown_target(), &used, &path, source]
+                        .into_iter()
+                        .chain(kind)
+                        .collect::<Vec<_>>()
                         .iter()
                         .any(|field| field.to_lowercase().contains(&text))
                 })
                 .collect(),
         };
+        let kinds: Vec<String> = listed.iter().map(|host| look_of(host).way).collect();
+        let ways = remote::way_tabs(kinds.iter().map(String::as_str));
+        let way = (ways.iter().find(|tab| tab.id == way)).map_or("", |_| way);
+        let listed: Vec<&Host> = (listed.into_iter().zip(&kinds))
+            .filter(|(_, kind)| way.is_empty() || *kind == way)
+            .map(|(host, _)| host)
+            .collect();
         // 分段（同电脑版）：「最近」和一个来源的按列出的顺序一段、没有段头（标题是空的）；搜索时在全部主机
         // 里按分组分段；别的按选中的那一项分段。自动列出的一个来源一段，排在最后
         let searching = !text.is_empty();
@@ -864,6 +889,8 @@ impl Board {
                     parent: !tree.children(Some(&group.id)).is_empty(),
                 })
                 .collect(),
+            ways,
+            way: way.to_string(),
             sections,
             sources,
             direct: direct_target(search).map(|target| shown_address(&target)),
@@ -1015,6 +1042,9 @@ pub struct HostDetail {
     pub color: String,
     pub live: usize,
     pub way: HostWay,
+    pub look: HostLook,
+    /// 「系统」能选的标志；不能改的（自动列出的）是空的
+    pub marks: Vec<MarkChoice>,
     /// 哪个来源列出来的（只读）；自己加的是空的
     pub source: String,
     /// 各行；`from` 是沿用自哪个分组或来源
@@ -1083,6 +1113,7 @@ impl Board {
             (false, _, _) => tr("默认密钥和 ssh-agent").to_string(),
         };
         let way = remote::host_way(self.machine(), host);
+        let look = remote::look(host, &way);
         let row = RemoteRow::new;
         let mut rows = Vec::new();
         if let Some(found) = found {
@@ -1091,6 +1122,7 @@ impl Board {
             let state = tr(if off { "离线" } else { "在线" });
             rows.push(row(tr("状态"), state.to_string(), String::new()));
         }
+        rows.extend(remote::look_rows(&look, found.is_some()));
         match host.connect {
             Some(_) => rows.extend(remote::rows(self.machine(), host, stored)),
             None => {
@@ -1178,6 +1210,11 @@ impl Board {
                 false => route_choices(store, host, me, now),
             },
             source: found.map(|found| found.id.clone()).unwrap_or_default(),
+            marks: match found {
+                Some(_) => Vec::new(),
+                None => remote::mark_choices(host),
+            },
+            look,
             way,
             stops,
             via: through,
@@ -2342,7 +2379,7 @@ mod tests {
     #[test]
     fn 主机按分组分段_地址带沿用的用户名和端口() {
         let board = board(store(), Vec::new());
-        let view = board.ssh_hosts("all", "", true, "atlas");
+        let view = board.ssh_hosts(("all", "", ""), true, "atlas");
         assert_eq!(view.total, 2);
         assert_eq!(view.loose, 1);
         assert_eq!(view.tree.len(), 2);
@@ -2355,14 +2392,14 @@ mod tests {
             "deploy@203.0.113.10:2222"
         );
         // 选了上级分组：它自己那段写名称，下面的写相对路径
-        let view = board.ssh_hosts("g1", "", true, "atlas");
+        let view = board.ssh_hosts(("g1", "", ""), true, "atlas");
         assert_eq!(view.sections[0].title, "网站");
         // 搜索在全部主机里找，分组路径也算
-        let view = board.ssh_hosts("loose", "生产", true, "atlas");
+        let view = board.ssh_hosts(("loose", "生产", ""), true, "atlas");
         assert_eq!(view.sections[0].hosts[0].id, "h1");
         assert_eq!(
             board
-                .ssh_hosts("all", "ops@10.0.0.1", true, "atlas")
+                .ssh_hosts(("all", "ops@10.0.0.1", ""), true, "atlas")
                 .direct
                 .as_deref(),
             Some("ops@10.0.0.1")
@@ -2401,7 +2438,7 @@ mod tests {
         assert_eq!(board.ssh_slot("h1").key, key_of("h1", 3));
         assert_eq!(board.ssh_term_at("h1", 2).as_deref(), Some("t2"));
         assert_eq!(
-            board.ssh_hosts("all", "", true, "atlas").sections[0].hosts[0].live,
+            board.ssh_hosts(("all", "", ""), true, "atlas").sections[0].hosts[0].live,
             2
         );
     }
@@ -2480,12 +2517,12 @@ mod tests {
     #[test]
     fn 插件连的_自动列出的都在主机页() {
         let board = plugged("web-remote-hosts");
-        let view = board.ssh_hosts("all", "", true, "atlas");
+        let view = board.ssh_hosts(("all", "", ""), true, "atlas");
         assert_eq!((view.total, view.loose), (7, 4));
         let sources: Vec<&str> = view.sources.iter().map(|one| one.name.as_str()).collect();
         assert_eq!(sources, ["Tailscale"], "Docker 列的在主机菜单里");
         // 「最近」里也有自动列出的
-        let recent = board.ssh_hosts("recent", "", true, "atlas");
+        let recent = board.ssh_hosts(("recent", "", ""), true, "atlas");
         let shown: Vec<&str> = (recent.sections.iter())
             .flat_map(|one| &one.hosts)
             .map(|host| host.name.as_str())
@@ -2509,22 +2546,107 @@ mod tests {
         assert!(card("n2").off && !card("n1").off);
         assert_eq!(view.sections[2].source, "tailscale-hosts/tailscale");
         // 只看一个来源；停用以后没有它了，回到全部
-        let one = board.ssh_hosts("tailscale-hosts/tailscale", "", true, "atlas");
+        let one = board.ssh_hosts(("tailscale-hosts/tailscale", "", ""), true, "atlas");
         assert_eq!(one.sections.len(), 1);
         assert_eq!(one.sections[0].hosts.len(), 2);
         assert_eq!(
-            board.ssh_hosts("gone/x", "", true, "atlas").sections.len(),
+            board
+                .ssh_hosts(("gone/x", "", ""), true, "atlas")
+                .sections
+                .len(),
             3
         );
         // 连接方式、来源的名字也搜得到
         let found = |text: &str| -> Vec<String> {
-            let view = board.ssh_hosts("all", text, true, "atlas");
+            let view = board.ssh_hosts(("all", text, ""), true, "atlas");
             let hosts = view.sections.into_iter().flat_map(|one| one.hosts);
             hosts.map(|host| host.name).collect()
         };
         assert_eq!(found("telnet"), ["switch"]);
         assert_eq!(found("tailscale"), ["lab", "mac-mini"]);
         assert_eq!(found("100.64.0.18"), ["lab"]);
+    }
+
+    #[test]
+    fn 系统标志_认出来的_手动选的_按连接方式筛() {
+        let machine = "web-remote-marks";
+        let mut store = plugged(machine).store().clone();
+        let mut set = |id: &str, system: &str, mark: Option<&str>| {
+            let host = store.hosts.iter_mut().find(|host| host.id == id).unwrap();
+            host.system = system.into();
+            host.mark = mark.map(str::to_string);
+        };
+        set("h1", "Ubuntu 24.04.1 LTS", None);
+        set("desk", "", Some("windows"));
+        set(
+            "h2",
+            "Debian GNU/Linux 12 (bookworm)",
+            Some(fr_core::store::NO_MARK),
+        );
+        let mut board = board(store, Vec::new());
+        board.set_machine(machine.into());
+        let look = |id: &str| {
+            let look = board.ssh_detail(id, "atlas", 0, true, &Stored::default());
+            look.unwrap().look
+        };
+        let one = |mark: &str, system: &str, hand: bool, way: &str| HostLook {
+            mark: mark.into(),
+            system: system.into(),
+            hand,
+            way: way.into(),
+        };
+        assert_eq!(look("h1"), one("ubuntu", "Ubuntu 24.04", false, "SSH"));
+        assert_eq!(look("desk"), one("windows", "Windows", true, "VNC"));
+        assert_eq!(look("h2"), one("", "", true, "SSH"));
+        // 缺插件的写插件的名字
+        assert_eq!(look("old"), one("", "", false, "kvm"));
+        let system = |id: &str| {
+            let detail = board.ssh_detail(id, "atlas", 0, true, &Stored::default());
+            let row = detail
+                .unwrap()
+                .rows
+                .into_iter()
+                .find(|row| row.name == "系统");
+            row.map(|row| (row.value, row.pick)).unwrap()
+        };
+        assert_eq!(system("desk"), ("Windows（手动）".into(), true));
+        assert_eq!(system("h2"), ("不显示".into(), true));
+        assert_eq!(system("switch"), ("未识别".into(), true));
+        assert!(
+            !system("tailscale-hosts.tailscale.n1").1,
+            "自动列出的不能改"
+        );
+        // 选的：SSH 的能回到自动，插件连的认不出、没有这一项
+        let marks = |id: &str| {
+            let detail = board.ssh_detail(id, "atlas", 0, true, &Stored::default());
+            detail.unwrap().marks
+        };
+        assert_eq!(marks("h1")[0].name, "自动识别");
+        assert!(marks("h1")[0].on && marks("desk")[0].id == "windows" && marks("desk")[0].on);
+        assert!(marks("tailscale-hosts.tailscale.n1").is_empty());
+
+        // 筛选：各有几台，筛了的只剩那一种；没有这种的不筛
+        let view = |search: &str, way: &str| board.ssh_hosts(("all", search, way), true, "atlas");
+        let tabs = |view: &HostsView| -> Vec<(String, usize)> {
+            let tabs = view.ways.iter();
+            tabs.map(|tab| (tab.name.clone(), tab.count)).collect()
+        };
+        let names = |view: HostsView| -> Vec<String> {
+            let hosts = view.sections.into_iter().flat_map(|one| one.hosts);
+            hosts.map(|host| host.name).collect()
+        };
+        let all = view("", "");
+        let count: usize = tabs(&all)[1..].iter().map(|(_, count)| count).sum();
+        assert_eq!((tabs(&all)[0].1, count), (7, 7));
+        assert_eq!(tabs(&all)[1].0, "SSH");
+        let vnc = view("", "VNC");
+        assert_eq!((vnc.way.as_str(), tabs(&vnc)), ("VNC", tabs(&all)));
+        assert_eq!(names(vnc), ["desk"]);
+        assert_eq!(view("", "没有").way, "");
+        // 系统、连接方式的名字搜得到；只剩一种的不用筛
+        assert_eq!(names(view("ubuntu", "")), names(view("Ubuntu 24", "")));
+        assert_eq!(names(view("vnc", "")), ["desk"]);
+        assert!(view("vnc", "").ways.is_empty());
     }
 
     #[test]
@@ -2574,15 +2696,18 @@ mod tests {
         let desk = detail("desk");
         assert_eq!(
             names(&desk),
-            ["连接方式", "地址", "密码", "分组", "上次连接"]
+            ["连接方式", "系统", "地址", "密码", "分组", "上次连接"]
         );
         // 密码点「显示」再读
         let secret = |row: &RemoteRow| (row.value.clone(), row.secret.clone());
         let hidden = (remote::HIDDEN.to_string(), Some("password".to_string()));
-        assert_eq!(secret(&desk.rows[2]), hidden);
-        assert_eq!(secret(&desk.rows[1]).1, None);
+        assert_eq!(secret(&desk.rows[3]), hidden);
+        assert_eq!(secret(&desk.rows[2]).1, None);
         assert!(desk.routes.is_empty() && desk.source.is_empty());
-        assert_eq!(names(&detail("old")), ["主机地址", "分组"]);
+        assert_eq!(
+            names(&detail("old")),
+            ["连接方式", "系统", "主机地址", "分组"]
+        );
         // SSH 主机存着密码的多一行；写成引用的写取自哪里，不能显示
         let mine = |stored: &Stored| {
             let rows = board.ssh_detail("h1", "atlas", 0, true, stored).unwrap();
@@ -2614,6 +2739,8 @@ mod tests {
             [
                 "来源",
                 "状态",
+                "连接方式",
+                "系统",
                 "主机地址",
                 "端口",
                 "用户名",
@@ -2622,15 +2749,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            lab.rows[4],
+            lab.rows[6],
             RemoteRow::new("用户名", "dev".into(), "Tailscale".into())
         );
         let mac = detail("tailscale-hosts.tailscale.n2");
         assert_eq!(
-            (mac.rows[6].value.as_str(), mac.last.as_str()),
+            (mac.rows[8].value.as_str(), mac.last.as_str()),
             ("从未连接", "从未连接")
         );
-        assert_ne!(lab.rows[6].value, "从未连接");
+        assert_ne!(lab.rows[8].value, "从未连接");
         assert!(lab.last.starts_with("上次连接"), "{}", lab.last);
         assert_eq!(lab.source, "tailscale-hosts/tailscale");
         assert!(lab.routes.is_empty());

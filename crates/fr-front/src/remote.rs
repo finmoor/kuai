@@ -12,7 +12,7 @@ use fr_core::i18n::{tr, trc};
 use fr_core::offers::{self, Client, Offer, What};
 use fr_core::plugins::{ConnectAsk, HostSource, Plugins, SourceSet, State};
 use fr_core::secrets::SecretRef;
-use fr_core::store::{Connect, Found, Host, Store};
+use fr_core::store::{Connect, Found, Host, NO_MARK, Store};
 use fr_core::tf;
 
 use crate::form::FormCell;
@@ -60,6 +60,125 @@ pub struct HostWay {
     pub refuse: String,
 }
 
+/// 一台主机的样子：系统的标志，用什么连。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct HostLook {
+    /// 系统标志（[`crate::os::MARKS`]）；不知道的、选了不显示的是空的，画连接方式的图标
+    pub mark: String,
+    /// 系统名：`Ubuntu 24.04`；不知道的是空的
+    pub system: String,
+    /// 标志是手动选的
+    pub hand: bool,
+    /// 小牌上写的：`SSH`、`VNC`；缺插件的写插件的名字
+    pub way: String,
+}
+
+/// `host` 的样子，`way` 是它怎么连（[`host_way`]）。
+pub fn look(host: &Host, way: &HostWay) -> HostLook {
+    let seen = crate::os::os_view(&host.system);
+    let picked = host.mark.as_deref();
+    let (mark, system) = match picked {
+        Some(NO_MARK) => (String::new(), String::new()),
+        // 选的和认出来的是同一家：名字用认出来的，带着版本
+        Some(id) if id != seen.mark => match crate::os::mark(id) {
+            Some(mark) => (mark.id.to_string(), mark.name.to_string()),
+            None => (seen.mark, seen.name),
+        },
+        _ => (seen.mark, seen.name),
+    };
+    HostLook {
+        mark,
+        system,
+        hand: picked.is_some(),
+        way: match (host.connect.is_some(), way.missing.is_empty()) {
+            (false, _) => "SSH".to_string(),
+            (true, true) => way.name.clone(),
+            (true, false) => way.missing.clone(),
+        },
+    }
+}
+
+/// 标志的名字；没有标志的是空的。
+pub fn mark_name(look: &HostLook) -> &'static str {
+    crate::os::mark(&look.mark).map_or("", |mark| mark.name)
+}
+
+/// 详情开头的两行：连接方式、系统。`fixed`：系统不能改（自动列出的）。
+pub fn look_rows(look: &HostLook, fixed: bool) -> [RemoteRow; 2] {
+    let value = match (look.system.is_empty(), look.hand) {
+        (true, true) => tr("不显示").to_string(),
+        (true, false) => tr("未识别").to_string(),
+        (false, true) => tf!("{name}（手动）", name = look.system),
+        (false, false) => look.system.clone(),
+    };
+    let way = RemoteRow::new(trc("字段", "连接方式"), look.way.clone(), String::new());
+    let system = RemoteRow {
+        pick: !fixed,
+        ..RemoteRow::new(tr("系统"), value, String::new())
+    };
+    [way, system]
+}
+
+/// 手动选标志的一项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MarkChoice {
+    /// [`fr_core::store::Op::MarkHost`] 的 `mark`；空的是自动识别
+    pub id: String,
+    pub name: String,
+    pub on: bool,
+}
+
+/// 能选的：自动识别（插件连的认不出，没有这一项）、各家、不显示。
+pub fn mark_choices(host: &Host) -> Vec<MarkChoice> {
+    let now = host.mark.as_deref().unwrap_or_default();
+    let one = |id: &str, name: &str| MarkChoice {
+        id: id.to_string(),
+        name: name.to_string(),
+        on: id == now,
+    };
+    let auto = (host.connect.is_none()).then(|| one("", tr("自动识别")));
+    let known = crate::os::MARKS.iter().map(|mark| one(mark.id, mark.name));
+    (auto.into_iter())
+        .chain(known)
+        .chain([one(NO_MARK, tr("不显示"))])
+        .collect()
+}
+
+/// 按连接方式筛选的一项。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct WayTab {
+    /// 空的是全部
+    pub id: String,
+    pub name: String,
+    pub count: usize,
+}
+
+/// 主机表上按连接方式筛选的一行；只有一种的是空的，不用筛。`ways` 是列着的各台的 [`HostLook::way`]，SSH 排在最前，
+/// 别的多的在前。
+pub fn way_tabs<'a>(ways: impl Iterator<Item = &'a str>) -> Vec<WayTab> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut total = 0;
+    for way in ways {
+        *counts.entry(way).or_default() += 1;
+        total += 1;
+    }
+    if counts.len() < 2 {
+        return Vec::new();
+    }
+    let mut rows: Vec<(&str, usize)> = counts.into_iter().collect();
+    rows.sort_by_key(|(way, count)| (*way != "SSH", std::cmp::Reverse(*count)));
+    let tab = |id: &str, name: &str, count: usize| WayTab {
+        id: id.to_string(),
+        name: name.to_string(),
+        count,
+    };
+    (std::iter::once(tab("", tr("全部"), total)))
+        .chain(rows.into_iter().map(|(way, count)| tab(way, way, count)))
+        .collect()
+}
+
 /// 缺插件时写什么、能怎么办。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -96,6 +215,8 @@ pub struct RemoteRow {
     /// 存着的密码、口令：要看、要复制时读哪一格（`ssh.secret.show` 的 `field`，SSH 主机的是空的），`value` 是
     /// [`HIDDEN`]。别的是 None
     pub secret: Option<String>,
+    /// 「系统」一行，点了手动选标志（[`mark_choices`]）
+    pub pick: bool,
 }
 
 impl RemoteRow {
@@ -104,7 +225,7 @@ impl RemoteRow {
             name: name.to_string(),
             value,
             from,
-            secret: None,
+            ..RemoteRow::default()
         }
     }
 }
@@ -631,8 +752,8 @@ pub fn test_form(machine: &str, form: &RemoteForm, stored: &Stored) -> Result<Co
     })
 }
 
-/// 详情里插件连的主机自己的几行：连接方式、填了的各格（照默认的「高级选项」不写），密码类的写存没存、取自哪里。
-/// 缺插件的只写地址。
+/// 详情里插件连的主机自己的几行：填了的各格（照默认的「高级选项」不写），密码类的写存没存、取自哪里。缺插件的
+/// 只写地址。连接方式在 [`look_rows`]。
 pub fn rows(machine: &str, host: &Host, stored: &Stored) -> Vec<RemoteRow> {
     let Some(connect) = &host.connect else {
         return Vec::new();
@@ -641,7 +762,7 @@ pub fn rows(machine: &str, host: &Host, stored: &Stored) -> Vec<RemoteRow> {
     let Some(offer) = offer(machine, &connect.kind()) else {
         return vec![row(tr("主机地址"), connect.address.clone())];
     };
-    let mut rows = vec![row(trc("字段", "连接方式"), offer.shown().to_string())];
+    let mut rows = Vec::new();
     for field in &offer.fields {
         if field.kind == Kind::Secret {
             rows.extend(secret_row(machine, field.shown(), &field.id, stored));
@@ -1014,7 +1135,6 @@ mod tests {
         assert_eq!(
             shown,
             [
-                pair("连接方式", "Telnet"),
                 pair("地址", "10.0.0.5"),
                 pair("端口", "23"),
                 pair("密码", "取自 vault/main：交换机"),

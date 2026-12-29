@@ -37,6 +37,30 @@ export interface HostWay {
   refuse: string;
 }
 
+/** 主机的样子（核心的 `remote::HostLook`）。 */
+export interface HostLook {
+  /** 系统标志；空的画连接方式的图标 */
+  mark: string;
+  system: string;
+  hand: boolean;
+  /** 小牌上写的 */
+  way: string;
+}
+
+/** 按连接方式筛选的一项；`id` 是空的是全部。 */
+export interface WayTab {
+  id: string;
+  name: string;
+  count: number;
+}
+
+/** 手动选系统标志的一项；`id` 是空的是自动识别。 */
+export interface MarkChoice {
+  id: string;
+  name: string;
+  on: boolean;
+}
+
 /** 打开着的主机的顶栏。 */
 export interface HostHead {
   id: string;
@@ -65,6 +89,7 @@ export interface HostCard {
   address: string;
   live: number;
   way: HostWay;
+  look: HostLook;
   /** 哪个来源列出来的；自己加的是空的 */
   source: string;
   /** 来源说它没开着 */
@@ -107,6 +132,10 @@ export interface HostsView {
   recent: number;
   loose: number;
   tree: TreeRow[];
+  /** 只有一种连接方式时是空的 */
+  ways: WayTab[];
+  /** 照哪种筛的 */
+  way: string;
   sections: Section[];
   direct?: string;
 }
@@ -150,6 +179,8 @@ export interface DetailRow {
   from: string;
   /** 存着的密码：要看时读哪一格（SSH 主机的是空串）；别的是 null */
   secret: string | null;
+  /** 「系统」一行，点了手动选标志 */
+  pick: boolean;
 }
 
 export interface Detail {
@@ -157,6 +188,8 @@ export interface Detail {
   name: string;
   live: number;
   way: HostWay;
+  look: HostLook;
+  marks: MarkChoice[];
   /** 哪个来源列出来的（只读）；自己加的是空的 */
   source: string;
   rows: DetailRow[];
@@ -348,6 +381,8 @@ export function origin(): string {
 /** 左边选中的：`all`、`recent`、`loose` 或分组的 id。不记（同电脑版，重开从「全部主机」起）。 */
 export const scope = signal("all");
 export const search = signal("");
+/** 只看哪种连接方式（`HostLook.way`）；空的是全部。 */
+export const wayPick = signal("");
 /** 右边看着详情的主机 */
 export const picked = signal<string | null>(null);
 /** 分组面板：改哪个分组（新建是空的 id），在谁下面新建 */
@@ -392,7 +427,7 @@ export const hostsView = computed<HostsView | null>(() => {
   void tick.value;
   void lang.value;
   const host = core();
-  return host ? (JSON.parse(host.ssh_hosts(scope.value, search.value, origin())) as HostsView) : null;
+  return host ? (JSON.parse(host.ssh_hosts(scope.value, search.value, wayPick.value, origin())) as HostsView) : null;
 });
 
 /** 各台主机经哪台、上次什么时候连的，按 id。 */
@@ -1315,6 +1350,11 @@ export function pinRoute(id: string, route: string | null): Promise<void> {
   return patchHost(id, "route", route);
 }
 
+/** 手动选系统标志；空的是改回自动识别。 */
+export async function markHost(id: string, mark: string): Promise<void> {
+  await apply([{ op: "mark_host", id, mark }]);
+}
+
 /** 主机拖到分组上（`""` 是未分组）。 */
 export function moveHost(id: string, group: string): Promise<void> {
   return patchHost(id, "group", group);
@@ -1332,7 +1372,7 @@ export async function renameHost(id: string): Promise<void> {
 export function fileHosts(): HostCard[] {
   void tick.value;
   void lang.value;
-  const text = core()?.ssh_hosts("all", "", origin());
+  const text = core()?.ssh_hosts("all", "", "", origin());
   const all = text ? (JSON.parse(text) as HostsView).sections.flatMap((section) => section.hosts) : [];
   return all.filter((host) => host.way.views.some((view) => view.id === "files"));
 }

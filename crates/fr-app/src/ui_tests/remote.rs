@@ -6,7 +6,7 @@ use gpui_kit::App;
 
 use super::plugins::install;
 use super::*;
-use crate::testkit::until;
+use crate::testkit::{click_label, find_label, until};
 
 /// 连接方式 `box`（终端）、`disk`（文件，只能上传）、`panel`（网页），来源 `lab`（列一台 SSH 的、一台 `box` 的）。
 /// 地址是 `down` 的都连不上。
@@ -527,6 +527,68 @@ async fn 打开文件和网页_做不了的不给_顶栏上换视图(cx: &mut Te
     in_window(cx, handle, go);
     until(cx, handle, "写着原因", |window, _| {
         label(window, "ssh-cover-title") == "无法连接 关着的" && ready(window, "ssh-view-retry")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 按连接方式筛选_系统标志能手动选(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, app, _ws) = open(&ui, cx).await;
+    ui.kuai(&["ssh", "host", "add", "数据库", "ops@10.0.0.6"]);
+    let state = app.clone();
+    wait(cx, "名单到了", move |cx| {
+        state.read(cx).ssh_hosts(LOCAL).len() == 1
+    })
+    .await;
+    let add = ["ssh", "host", "add", "交换机", "--connect", "links/box"];
+    ui.kuai(&[&add[..], &["--with", "host=10.0.0.5"]].concat());
+    until(cx, handle, "筛选出来了", |window, _| {
+        shown(window, ("ssh-way", 2usize))
+    })
+    .await;
+    let cards = |window: &gpui_kit::Window| -> Vec<String> {
+        let found = (0..6usize).filter_map(|at| window.try_find(("ssh-card", at)));
+        (found.filter(|one| one.visible()))
+            .filter_map(|one| one.label().map(|label| label.to_string()))
+            .collect()
+    };
+    in_window(cx, handle, |window, cx| {
+        let tab = |at: usize| {
+            let found = window.try_find(("ssh-way", at)).unwrap();
+            found.label().unwrap().to_string()
+        };
+        assert_eq!([tab(0), tab(1), tab(2)], ["全部", "SSH", "控制台"]);
+        window.click(("ssh-way", 2usize), cx);
+    });
+    // 插件列出来的「二号」也是这样连的
+    until(cx, handle, "只剩控制台的", |window, _| {
+        let cards = cards(window);
+        cards.contains(&"交换机".into()) && !cards.contains(&"数据库".into())
+    })
+    .await;
+
+    // 插件连的认不出系统：手动选一个
+    in_window(cx, handle, |window, cx| {
+        window.click(named(window, "ssh-card", "交换机").unwrap(), cx)
+    });
+    until(cx, handle, "详情", |window, _| {
+        ready(window, "ssh-detail-system")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("ssh-detail-system", cx)
+    });
+    until(cx, handle, "菜单", |window, _| {
+        find_label(window, "Ubuntu").is_some()
+    })
+    .await;
+    in_window(cx, handle, |window, cx| click_label(window, "Ubuntu", cx));
+    let state = app.clone();
+    wait(cx, "记下了", move |cx| {
+        let hosts = state.read(cx).ssh_hosts(LOCAL);
+        (hosts.iter()).any(|host| host.name == "交换机" && host.mark.as_deref() == Some("ubuntu"))
     })
     .await;
     ui.finish(cx);

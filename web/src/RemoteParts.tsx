@@ -40,10 +40,11 @@ export function WayMark(props: { way?: S.HostWay }) {
 }
 
 /** 主机页右边的面板（同电脑版 `panel`）：一块圆角的面。顶上标题、右边一句状态和关闭，下面整块一起滚。 */
-export function SidePanel(props: { title: string; note?: string; closing?: string; onClose: () => void; children: ComponentChildren }) {
+export function SidePanel(props: { mark?: ComponentChildren; title: string; note?: string; closing?: string; onClose: () => void; children: ComponentChildren }) {
   return (
     <div class="sdet">
       <div class="sdh">
+        {props.mark}
         <b>{props.title}</b>
         {props.note && <span>{props.note}</span>}
         <button class="ib" title={props.closing ?? t("关闭")} onClick={props.onClose}>

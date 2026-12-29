@@ -210,6 +210,8 @@ pub struct SshPage {
     search: Entity<InputState>,
     /// 主机页左边分组树选中的一项
     filter: hosts::Filter,
+    /// 主机页只看哪种连接方式（[`fr_front::remote::HostLook::way`]）；空的是全部
+    way_pick: String,
     /// 分组树里收起的分组
     collapsed: HashSet<String>,
     /// 拖着主机卡片停在分组树的哪一项上
@@ -357,6 +359,7 @@ impl SshPage {
             visible: false,
             search,
             filter: hosts::Filter::All,
+            way_pick: String::new(),
             collapsed: HashSet::new(),
             drop_target: None,
             layered: false,

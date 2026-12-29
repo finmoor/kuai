@@ -385,7 +385,7 @@ pub(super) fn open_ssh(
                 false => Ok(plan),
             }
         })?;
-        opened(shared, created);
+        opened(shared, created, None);
         return Ok(());
     }
     let created = shared
@@ -406,15 +406,36 @@ pub(super) fn open_ssh(
                 (&helper, &shared.ssh_run_dir()),
             )
         })?;
-    opened(shared, created);
+    let ask = (conn.clone(), params.host.clone(), params.secrets.clone());
+    opened(shared, created, Some(ask));
     Ok(())
 }
 
-/// 新开的 SSH 会话：盯着它连上。
-fn opened(shared: &Arc<Shared>, created: Option<Arc<crate::term::Session>>) {
+/// 新开的 SSH 会话：盯着它连上。`ask` 是谁开的、连哪台、带来的密码：连上了照它再去认系统
+/// （[`crate::sshx::system`]）。
+fn opened(
+    shared: &Arc<Shared>,
+    created: Option<Arc<crate::term::Session>>,
+    ask: Option<(Arc<Conn>, String, BTreeMap<String, String>)>,
+) {
     if let Some(session) = created {
         let shared = shared.clone();
-        crate::sshx::watch(session, move |session| ssh_connected(&shared, session));
+        crate::sshx::watch(session, move |session| {
+            if let Some((conn, host, secrets)) = ask {
+                ask_system(&shared, &conn, &host, secrets);
+            }
+            ssh_connected(&shared, session)
+        });
+    }
+}
+
+/// 连上了 `host`：还不知道它是什么系统的，去问一次。
+fn ask_system(shared: &Arc<Shared>, conn: &Conn, host: &str, secrets: BTreeMap<String, String>) {
+    let store = shared.workspaces.get();
+    let wanted =
+        (store.host(host)).is_some_and(|host| crate::sshx::system::wanted(&shared.ssh_asked, host));
+    if wanted && let Ok(dial) = shared.ssh_dial(Some(conn), secrets) {
+        crate::sshx::system::ask(shared.clone(), dial, host.to_string());
     }
 }
 
@@ -723,7 +744,12 @@ pub(super) fn ssh_load_request(
     // 取消（`cancel`、客户端断开）时结束它
     let abort = Arc::new(Abort::default());
     (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
+    let mut known = false;
     let mut each = |load: SystemInfo| {
+        // 顺便记下是什么系统：升级过的跟着变
+        if !std::mem::replace(&mut known, true) {
+            crate::sshx::system::learn(shared, &ask.host, &load.os);
+        }
         let round = Response {
             id,
             chunk: true,

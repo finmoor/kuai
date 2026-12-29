@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { PluginMark } from "./pluginMark";
+import { HostMark, OsBadge, WayTag } from "./hostMark";
 import { HostFormPage } from "./RemoteForm";
 import { OpenPane } from "./RemoteOpen";
 import {
@@ -28,7 +29,7 @@ import {
 import { SourceDialogs, SourceTools, SourceTrouble, keepAs, listing } from "./RemoteSource";
 import { Queue, SshFiles, useTermDrop } from "./SshFiles";
 import { HostLoad } from "./HostInfo";
-import { CreateButton, Head, MoreButton, Nt } from "./lay";
+import { CreateButton, Head, MoreButton, Nt, PickChip } from "./lay";
 import { HostForwards, OpenDetail } from "./SshDetail";
 import * as S from "./sshState";
 import { PicksPanel, SplitButton, SplitView } from "./SshSplit";
@@ -398,6 +399,13 @@ function HostsPage() {
       <div class="shosts">
         {bar}
         {!narrow.value && <ListHead view={view} count={all.length} searching={searching} />}
+        {view.ways.length > 0 && (
+          <div class="sways">
+            {view.ways.map((one) => (
+              <PickChip key={one.id} text={one.name} count={one.count} on={one.id === view.way} onClick={() => (S.wayPick.value = one.id)} />
+            ))}
+          </div>
+        )}
         <div class="slist">
           {narrow.value && <NarrowOpen />}
           {source && <SourceTrouble source={source} />}
@@ -595,8 +603,8 @@ function hostMenu(id: string, brief = false): MenuEntry[] {
 /** 双击按第一下点的那张认：第一下点了详情面板出来、卡片挪了位置，第二下可能落在别的卡片上（同电脑版 `armed`）。 */
 let armed: { id: string; at: number } | null = null;
 
-/** 一张卡片（同电脑版 `render_card`）：名称（连着的后面一个点），地址，再下面是经哪台、上次什么时候连的，缺插件的写需要
- * 插件，插件连的写连接方式。 */
+/** 一张卡片（同电脑版 `render_card`）：左边系统标志，右边名称（连着的后面一个点），地址，再下面是连接方式的小牌和经哪台、开着
+ * 几个终端、上次什么时候连的；缺插件的写需要插件。 */
 function Card(props: { host: S.HostCard; on: boolean }) {
   const { host } = props;
   const { way } = host;
@@ -606,7 +614,8 @@ function Card(props: { host: S.HostCard; on: boolean }) {
   const said = S.hostNotes.value[host.id];
   // 经跳板机、别的电脑的写经哪台，直接连、固定了路径的写固定的那条
   const by = said?.by || host.route;
-  const note = lack ? lack.text : host.off || way.name ? [way.name, host.off ? t("离线") : ""].filter(Boolean).join(" · ") : by || said?.ago;
+  const open = rows.length > 0 && S.opensTerm(host.id) ? openState(host.id, rows)[1] : "";
+  const note = lack ? lack.text : host.off ? t("离线") : by || open || said?.ago;
   // 窄屏上点一下就连；宽屏上点一下看详情，双击连接；按住 Ctrl 点是多选
   const click = (event: MouseEvent) => {
     if (narrow.value) return S.connectHost(host.id);
@@ -640,13 +649,19 @@ function Card(props: { host: S.HostCard; on: boolean }) {
       onDblClick={twice}
       onContextMenu={(event) => menu(event, hostMenu(host.id))}
     >
-      <span class="tl">
-        <b>{host.name}</b>
-        {rows.length > 0 && !lack && <OpenDot id={host.id} rows={rows} />}
-      </span>
-      <span class="ad">{host.address}</span>
-      <span class={`ad ${lack ? "warn" : ""}`} title={!lack && by ? said?.tip || host.tip : undefined}>
-        {note}
+      <HostMark look={host.look} way={way} />
+      <span class="hw">
+        <span class="tl">
+          <b>{host.name}</b>
+          {rows.length > 0 && !lack && <OpenDot id={host.id} rows={rows} />}
+        </span>
+        <span class="ad">{host.address}</span>
+        <span class="l3">
+          {!lack && <WayTag look={host.look} way={way} />}
+          <span class={`ad ${lack ? "warn" : ""}`} title={!lack && !host.off && by ? said?.tip || host.tip : undefined}>
+            {note}
+          </span>
+        </span>
       </span>
       {/* 指着时按钮盖在右上角，不占位置 */}
       {(lack ? lack.action : !way.refuse) && (
@@ -888,6 +903,17 @@ function SecretText(props: { host: string; field: string; hidden: string }) {
   );
 }
 
+/** 手动选系统标志（同电脑版 `system_row`）：自动识别、各家、不显示。 */
+function markMenu(id: string, marks: S.MarkChoice[]): MenuEntry[] {
+  return marks.flatMap((one, at): MenuEntry[] => {
+    const badge = <OsBadge id={one.id} />;
+    const plain = !one.id || one.id === "none";
+    const row: MenuEntry = { text: one.name, lead: plain ? undefined : badge, on: one.on, run: () => void S.markHost(id, one.id) };
+    if (!one.id) return [row, { sep: true }];
+    return plain && at > 0 ? [{ sep: true }, row] : [row];
+  });
+}
+
 function HostDetail(props: { id: string }) {
   void tick.value;
   const detail = S.detail(props.id);
@@ -902,7 +928,7 @@ function HostDetail(props: { id: string }) {
   const files = way.views.some((one) => one.id === "files") ? rows.find((row) => S.isTerm(row) && row.state === "connected") : undefined;
   const more = hostMenu(id, true);
   return (
-    <SidePanel title={detail.name} note={lack ? undefined : rows.length > 0 ? openState(id, rows)[1] : t("未连接")} onClose={() => (S.picked.value = null)}>
+    <SidePanel mark={<HostMark look={detail.look} way={way} />} title={detail.name} note={lack ? undefined : rows.length > 0 ? openState(id, rows)[1] : t("未连接")} onClose={() => (S.picked.value = null)}>
       <div class="ly-acts">
         {lack
           ? lack.action && (
@@ -936,11 +962,18 @@ function HostDetail(props: { id: string }) {
       </div>
       {lack?.text && <p class="ly-nt warn">{lack.text}</p>}
       <div class="skvs">
-        {detail.rows.map(({ name, value, from, secret }) => (
+        {detail.rows.map(({ name, value, from, secret, pick }) => (
           <div key={name} class="skv">
             <span>{name}</span>
             {secret !== null ? (
               <SecretText key={`${id}/${secret}`} host={id} field={secret} hidden={value} />
+            ) : pick ? (
+              <div class="v">
+                <button class="osp" onClick={(event) => menu(event.currentTarget, markMenu(id, detail.marks), { min: 220, max: 372 })}>
+                  {value}
+                  <Icon name="down" />
+                </button>
+              </div>
             ) : (
               <div class="v">
                 <span>{value}</span>

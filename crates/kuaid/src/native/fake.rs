@@ -145,9 +145,17 @@ fn onepassword(exe: &std::path::Path, args: &[String]) -> i32 {
 /// 替身的 `ssh`：做 `-L`、`-R`（只登录）转发，都没有的是一个假的 shell。`ssh.fails` 里一段一段（空行隔开）是接下来几次登录上以后
 /// 就断开时说的话，每次用掉一段。目标照 `ssh.hosts`（一行一个 `名字:端口=地址:端口`）改写，没有的连
 /// 不过去。参数记进 `ssh.args`；有 `ssh.password` 的要密码；有 `ssh.deny` 的登录不上；出现 `ssh.drop` 就断开。
-/// `ssh.daemons`（一行一个 `用户@名字=主目录`）里的是另一台主机，接到那个主目录的常驻进程。
+/// `ssh.daemons`（一行一个 `用户@名字=主目录`）里的是另一台主机，接到那个主目录的常驻进程。问是什么系统的
+/// （[`crate::sshx::system`]）照 `ssh.os` 答，不记参数。
 fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
     use std::net::{TcpListener, TcpStream};
+    if args.last().is_some_and(|script| script.contains("sw_vers")) {
+        print!(
+            "{}",
+            std::fs::read_to_string(exe.with_extension("os")).unwrap_or_default()
+        );
+        return 0;
+    }
     let _ = std::fs::write(exe.with_extension("args"), args.join("\n"));
     if exe.with_extension("deny").exists() {
         eprintln!("ops@jump: Permission denied (publickey).");

@@ -145,7 +145,7 @@ private fun SshList(
     val q = query.lowercase()
     // 拼音键盘打出来的「。」「：」也认
     val typed = halfWidth(query)
-    fun SshHostRow.hit() = q.isEmpty() || listOf(name, address, kind).any { it.lowercase().contains(q) || it.contains(typed, ignoreCase = true) }
+    fun SshHostRow.hit() = q.isEmpty() || listOf(name, address, look.way, look.system, lack).any { it.lowercase().contains(q) || it.contains(typed, ignoreCase = true) }
     val terms = page.open.filter { q.isEmpty() || it.name.lowercase().contains(q) || it.label.lowercase().contains(q) }
     // 没列到主机的来源也在：上面写着为什么、能立即更新
     val groups = page.groups.map { g -> g.copy(hosts = g.hosts.filter { it.hit() }) }.filter { it.hosts.isNotEmpty() || (q.isEmpty() && it.source != null) }
@@ -227,16 +227,19 @@ private fun TermLine(row: SshTermRow, onClick: () -> Unit) {
     }
 }
 
-/** 一台主机：名称、经哪台连，下面是地址；右边写已连接。没开着的、手机上打不开的、缺插件的淡一档。按住也是看信息。 */
+/** 一台主机：前面系统标志，名称、经哪台连，下面是连接方式的小牌和地址；右边写已连接。没开着的、手机上打不开的、缺插件的淡一档。按住也是看信息。 */
 @Composable
 private fun HostLine(row: SshHostRow, busy: Boolean, onInfo: () -> Unit, onClick: () -> Unit) {
     // 容器这类的地址就是名字：不写两遍
-    val more = listOfNotNull(row.kind.ifEmpty { null }, if (row.off) stringResource(R.string.offline) else null)
+    val more = listOfNotNull(row.lack.ifEmpty { null }, if (row.off) stringResource(R.string.offline) else null)
     val address = row.address.takeIf { it.isNotEmpty() && (it != row.name || more.isEmpty()) }
+    val off = row.off || row.way.views.isEmpty()
     RowItem(
         row.name,
         sub = (listOfNotNull(address) + more).joinToString(" · "),
-        off = row.off || row.way.views.isEmpty(),
+        off = off,
+        lead = { HostMark(row.look, row.way, 36.dp, off = off) },
+        subLead = if (row.lack.isEmpty()) ({ WayTag(row.look, row.way) }) else null,
         beside = if (row.route.isEmpty()) null else ({ Route(row.route, row.pinned) }),
         onLong = onInfo,
         onClick = onClick,
