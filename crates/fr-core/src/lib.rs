@@ -49,6 +49,7 @@ pub mod notice;
 pub mod offers;
 pub mod oneshot;
 pub mod operation;
+pub mod outline;
 pub mod pair;
 pub mod palette;
 pub mod patch;
