@@ -148,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "agent-agy"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -160,7 +160,7 @@ dependencies = [
 
 [[package]]
 name = "agent-claude"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "agent-codex"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "agent-opencode"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -194,7 +194,7 @@ dependencies = [
 
 [[package]]
 name = "agent-pi"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -2515,7 +2515,7 @@ dependencies = [
 
 [[package]]
 name = "fr-app"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "fr-channel"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -2562,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "fr-chat"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2582,7 +2582,7 @@ dependencies = [
 
 [[package]]
 name = "fr-core"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "encoding_rs",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "fr-front"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "serde",
@@ -2613,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "fr-git"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "fr-mobile"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "alacritty_terminal",
  "android_logger",
@@ -2658,14 +2658,14 @@ dependencies = [
 
 [[package]]
 name = "fr-mobile-bindgen"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "uniffi",
 ]
 
 [[package]]
 name = "fr-mount"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "fr-channel",
@@ -2678,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "fr-plugin"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "aho-corasick",
  "fr-core",
@@ -2691,7 +2691,7 @@ dependencies = [
 
 [[package]]
 name = "fr-ssh"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "fr-tasks"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-channel",
  "fr-chat",
@@ -2723,7 +2723,7 @@ dependencies = [
 
 [[package]]
 name = "fr-term"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -2739,7 +2739,7 @@ dependencies = [
 
 [[package]]
 name = "fr-ui"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -2776,7 +2776,7 @@ dependencies = [
 
 [[package]]
 name = "fr-web"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "fr-core",
@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "fr-webview"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "anyhow",
  "fr-channel",
@@ -4976,7 +4976,7 @@ dependencies = [
 
 [[package]]
 name = "kuaid"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",
@@ -6669,7 +6669,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-git"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -6679,7 +6679,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-notify"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -6688,7 +6688,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-office"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -6701,7 +6701,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-prompts"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "encoding_rs",
  "fr-core",
@@ -6712,7 +6712,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-triggers"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
@@ -6723,7 +6723,7 @@ dependencies = [
 
 [[package]]
 name = "plugin-wsl"
-version = "3.3.0"
+version = "3.3.1-preview.1"
 dependencies = [
  "fr-core",
  "fr-plugin",
