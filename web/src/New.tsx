@@ -35,6 +35,8 @@ interface PresetView {
   /** 开成对话时画的图标、写的名字 */
   chat_icon: IconView;
   chat_name: string;
+  /** 程序的名字 */
+  program: string;
   /** 预设自己选的运行环境 */
   runner: RunnerMark | null;
   /** 命令拆不开、只能在主机上运行的原因 */
@@ -355,7 +357,7 @@ export function NewPage(props: { dir?: string }) {
     if (busy || !host) return;
     if (env && (env.problem || env.missing)) return setTried((n) => n + 1);
     starting.value = true;
-    begun.value = asChat && chosen ? { name: chosen.chat_name, text: takesText ? text.trim() : "" } : null;
+    begun.value = asChat && chosen ? { name: chosen.program || chosen.chat_name, text: takesText ? text.trim() : "" } : null;
     const page = location.pathname;
     try {
       let where = spot.kind === "tree" ? spot.path : dir;

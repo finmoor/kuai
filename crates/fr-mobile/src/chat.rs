@@ -71,6 +71,8 @@ pub(crate) struct Shared {
 
 /// 打开着的对话：共用的状态（[`ChatState`]：排行、链接）加上这边的连接、订阅、推送。
 struct Open {
+    /// 不看了时内容留在哪个名下（[`Shared::recall`]）
+    recent: Option<String>,
     core: ChatState,
     conn: Option<Arc<Connection>>,
     pump: Option<tokio::task::JoinHandle<()>>,
@@ -271,6 +273,7 @@ impl Shared {
                 transcript: None,
                 still: None,
                 find: None,
+                recent: None,
             }),
             out: Mutex::new(()),
             touches: Default::default(),
@@ -488,15 +491,34 @@ impl Shared {
         self.schedule();
     }
 
+    /// 内容留在 [`fr_front::recent`] 里的 `key` 下；上次看到的先画着。
+    pub(crate) fn recall(self: &Arc<Self>, key: String) {
+        let last = RECENT.lock().unwrap().get(&key);
+        let known = last.is_some();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.recent = Some(key);
+            if let Some(last) = last {
+                state.core.chat = last;
+            }
+        }
+        if known {
+            self.draw_early();
+        }
+    }
+
     /// 刚开的，主机的那份还没到：在启动 `agent`，写的第一句话是 `text`。
     pub(crate) fn opened(self: &Arc<Self>, agent: Program, text: &str) {
+        let first = agent::Snapshot::opening(agent, text);
+        let first = Event::Snapshot(Box::new(first));
+        self.state.lock().unwrap().core.chat.apply(first);
+        self.draw_early();
+    }
+
+    /// 主机的那份还没到，先把手上的交给界面。
+    fn draw_early(&self) {
         let (rows, info) = {
             let mut state = self.state.lock().unwrap();
-            if state.loaded {
-                return;
-            }
-            let first = agent::Snapshot::opening(agent, text);
-            state.core.chat.apply(Event::Snapshot(Box::new(first)));
             (state.core.rows(), state.core.info())
         };
         self.listener.rows_changed(0, rows);
@@ -859,9 +881,17 @@ impl Shared {
     }
 }
 
+/// 最近看过的对话的内容：再打开时先画着
+static RECENT: std::sync::LazyLock<Mutex<fr_front::recent::Recent<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
 impl Drop for Shared {
     fn drop(&mut self) {
         let state = self.state.get_mut().unwrap();
+        if let Some(key) = state.recent.take() {
+            let last = std::mem::take(&mut state.core.chat);
+            RECENT.lock().unwrap().put(key, last);
+        }
         for task in [state.pump.take(), state.ticker.take()]
             .into_iter()
             .flatten()

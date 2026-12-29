@@ -2587,6 +2587,10 @@ impl Host {
     }
 }
 
+thread_local! {
+    static RECENT: std::cell::RefCell<fr_front::recent::Recent<String>> = Default::default();
+}
+
 /// 一个打开着的对话会话。
 #[wasm_bindgen]
 pub struct Chat {
@@ -2610,6 +2614,22 @@ impl Chat {
         let first = fr_core::agent::Snapshot::opening(agent, text);
         let first = fr_core::agent::Event::Snapshot(Box::new(first));
         self.state.chat.apply(first);
+    }
+
+    /// 先画上次看到的（[`fr_front::recent`]），有就是 true。`key`：哪台主机的哪个对话。
+    pub fn recall(&mut self, key: &str) -> bool {
+        let last = RECENT.with_borrow(|recent| recent.get(&key.to_string()));
+        let found = last.is_some();
+        if let Some(last) = last {
+            self.state.chat = last;
+        }
+        found
+    }
+
+    /// 不看了：记下来，下次先画它。
+    pub fn keep(&mut self, key: &str) {
+        let state = std::mem::take(&mut self.state.chat);
+        RECENT.with_borrow_mut(|recent| recent.put(key.to_string(), state));
     }
 
     /// 看的是归档：不在干活，没有要回答的事。

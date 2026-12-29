@@ -37,7 +37,7 @@ import { resetLabel } from "./Quota";
 import { swapProvider } from "./plugins";
 import { dropTalk, keepTalk, keptTalk } from "./raise";
 import { showTerminal } from "./termPrefs";
-import { call, can, connection, core, generation, go, handshake, machine, rowOf, sessionInfo } from "./state";
+import { call, can, connection, core, generation, go, handshake, hostName, machine, rowOf, sessionInfo } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。
@@ -76,7 +76,6 @@ function pages(source: ChatSource): { method: string; of: object } {
 const keyOf = (source: ChatSource): string =>
   `${source.kind}:${source.kind === "outside" ? source.talk : source.id}${source.sub ? `#${source.sub}` : ""}`;
 
-/** 核心里的一个对话，加上「变了」的通知。 */
 /** 刚从新建会话页开的：主机的那份到以前先照它画，不写「正在读取」 */
 let fresh = { id: "", agent: "", text: "" };
 
@@ -120,11 +119,18 @@ export function Opening(props: { name: string; text: string; place: string }) {
 
 const IDLE: RowActions = { of: {}, open: new Set(), toggle: () => {}, zoom: () => {}, sub: () => {} };
 
-/** `raising`：会话还没连上对话，先不取。 */
+/** 先画着上次看到的，过了这么久最新的还没到才标「正在同步」：网络快的不闪 */
+const SYNC_AFTER = 300;
+
+/** 核心里的一个对话，加上「变了」的通知。`raising`：会话还没连上对话，先不取。 */
 function useChat(source: ChatSource, raising: boolean) {
   const key = keyOf(source);
   const frame = useRef(0);
   const first = source.kind === "live" && !source.sub && source.id === fresh.id;
+  // 内容按哪台主机的哪个会话留着（会话的编号会重新用，带上目录）
+  const own = source.kind === "live" ? `${hostName()}|${key}|${source.cwd}` : "";
+  /** 先画着上次看到的 */
+  const recalled = useRef(false);
   const chat = useMemo(() => {
     const made = new Chat(source.cwd);
     made.set_links("root" in source ? (source.root ?? "") : "", handshake()?.home ?? "", machine());
@@ -132,6 +138,7 @@ function useChat(source: ChatSource, raising: boolean) {
     made.set_side(!!source.sub);
     if (source.kind === "live") made.set_inside(source.inside ?? "");
     if (first) made.opening(fresh.agent, fresh.text);
+    else if (own) recalled.current = made.recall(own);
     return made;
   }, [key]);
   // 释放以后不能再碰（问路径的回来晚了）
@@ -141,12 +148,19 @@ function useChat(source: ChatSource, raising: boolean) {
     return () => {
       window.clearTimeout(frame.current);
       freed.current = true;
+      if (own) chat.keep(own);
       chat.free();
     };
   }, [chat]);
   const [version, setVersion] = useState(0);
   const [loaded, setLoaded] = useState(first);
   const [lost, setLost] = useState<string | null>(null);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (loaded || !recalled.current) return;
+    const timer = window.setTimeout(() => setLate(true), SYNC_AFTER);
+    return () => window.clearTimeout(timer);
+  }, [chat, loaded]);
   const bump = () => {
     // 回答一个字一个字地来：攒一小会儿重画一次（用定时器：标签页在后台时动画帧不走）
     if (frame.current) return;
@@ -206,7 +220,7 @@ function useChat(source: ChatSource, raising: boolean) {
       stream.cancel();
     };
   }, [chat, round, raising]);
-  return { chat, version, bump, loaded, lost, alive: () => !freed.current };
+  return { chat, version, bump, loaded, lost, syncing: late && !loaded && !lost, alive: () => !freed.current };
 }
 
 /** 休眠了的终端盖在存下的画面上的：程序自己存的对话。休眠不改变展示，选的是看对话（`chat`）才盖，恢复中
@@ -316,7 +330,7 @@ type OnSub = (id: string, name: string, title?: string) => void;
 /** 一个对话。`onSub`：看它派出去的子会话；`over`：盖在上面的子会话怎么打开查找栏。`found`：从「搜索对话」来的，查找栏开着；`onFound`：查找栏关了；`raising`：刚恢复，还没连上。 */
 function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() => void) | null }; found?: Found; onFound?: () => void; raising?: boolean }) {
   const { source, raising = false } = props;
-  const { chat, version, bump, loaded, lost, alive } = useChat(source, raising);
+  const { chat, version, bump, loaded, lost, syncing, alive } = useChat(source, raising);
   const watched = source.kind === "live";
   /** 主对话；子会话不占会话的查找、右侧栏这些 */
   const live = watched && !source.sub;
@@ -561,11 +575,17 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
           {rows.map((row) => line(held ? `~${row.key}` : row.key, row.kind, row.kind === "step" && row.step.kind !== "line", <Row row={row} actions={actions} />))}
           {watched && loaded && info.activity && line("~working", "working", false, <ActivityLine session={source.kind === "live" ? source.id : ""} sub={source.sub} activity={info.activity} />)}
           {/* 读着、没有消息、断了：列里一行提示（同电脑版 render_banner） */}
-          {!loaded && !lost && !held && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
+          {!loaded && !lost && !held && rows.length === 0 && line("~banner", "banner", false, <Banner text={t("正在读取会话…")} />)}
           {empty && line("~banner", "banner", false, <Banner icon="messageSquare" text={t("暂无消息")} />)}
           {lost && !(source.sub && rows.length > 0) && line("~banner", "banner", false, <Banner icon="alert" text={lost === t("会话已结束") ? t("会话已结束或主机连接已断开。") : lost} />)}
         </div>
       </div>
+      {syncing && !raising && (
+        <div class="csync">
+          <i class="spin" />
+          {t("正在同步…")}
+        </div>
+      )}
       {raising && (
         <div class="slb">
           <div class="sbn">

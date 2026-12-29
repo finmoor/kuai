@@ -10,6 +10,7 @@ pub mod message;
 pub mod mods;
 pub mod os;
 pub mod past;
+pub mod recent;
 pub mod remote;
 pub mod resume;
 pub mod runner;

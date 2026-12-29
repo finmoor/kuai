@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.e2e
 
+import android.os.SystemClock
 import androidx.test.uiautomator.By
 import org.junit.Test
 
@@ -17,6 +18,32 @@ class NewTest : Flow() {
         reads("收到：新会话的第一句", 30)
         val listed = Host.kuai("session", "list", "--json")
         check(Regex("code[/\\\\]+shop").containsMatchIn(listed)) { listed }
+    }
+
+    @Test
+    fun 新建对话_一开始就是对话页_第一句已经在上面() {
+        open()
+        tap("新建会话")
+        type("一开始就在的话")
+        tap("开始")
+        // 从点下去到答完，每一刻不是新建页就是对话页，字一直看得见
+        holds("答完了", 40) {
+            check(!shows("输入后发送到终端")) { "先露出了终端" }
+            mentions("收到：一开始就在的话")
+        }
+        see("一开始就在的话")
+    }
+
+    @Test
+    fun 新建会话选的是终端_不换成对话() {
+        open()
+        tap("新建会话")
+        tap("终端")
+        tap("开始")
+        see("输入后发送到终端", 30)
+        // 程序被认出来以后还是终端
+        SystemClock.sleep(6000)
+        see("输入后发送到终端")
     }
 
     @Test

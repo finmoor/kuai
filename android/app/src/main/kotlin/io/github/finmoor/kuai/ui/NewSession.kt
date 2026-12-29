@@ -243,7 +243,7 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     // 正在开的对话：先摆出对话页。带着文件的要传一会儿，留在这一页看进度、能取消
     if (starting && asChat && start?.upload == null) {
         val place = if (dir.isEmpty()) stringResource(R.string.no_repo) else form.repos.firstOrNull { it.path == dir }?.name ?: dir
-        return Opening(chosen?.name.orEmpty(), "$place · ${host.name}", if (takesText) text.trim() else "", onClose)
+        return Opening(chosen?.program.orEmpty().ifEmpty { chosen?.name.orEmpty() }, "$place · ${host.name}", if (takesText) text.trim() else "", onClose)
     }
     Page(
         head = {

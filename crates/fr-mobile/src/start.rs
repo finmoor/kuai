@@ -80,6 +80,8 @@ pub struct PresetView {
     pub bound: String,
     /// 在运行环境里开不成对话的原因；空的能
     pub no_chat: String,
+    /// 程序的名字（「正在启动 …」）；不认识的是空的
+    pub program: String,
 }
 
 /// 新建页「运行环境」选到哪了。没动过的（照预设）没有这一份。
@@ -437,6 +439,9 @@ impl Core {
                     runner: runners.mark(preset.runner.as_ref()),
                     bound: runner::only_host(&Runs::Preset(preset), board.windows()),
                     no_chat: runner::no_chat(preset.chat_program(board.machine())),
+                    program: (preset.chat_program(board.machine()))
+                        .map(|agent| agent.label().to_string())
+                        .unwrap_or_default(),
                     id: preset.id.clone(),
                     name: preset.name.clone(),
                     tool: tool_named(&preset::program_of(&preset.run())).unwrap_or(Tool::Command),

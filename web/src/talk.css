@@ -1,6 +1,9 @@
 /* 对话（同电脑版 fr-chat）：一栏居中、最宽 736。对话页、输入框照「对话视图」的字号、字体 */
 .chat, .cdock, .unseen, .cmute { --k: var(--ck); --t: calc(13.5px * var(--k)); --s: calc(12px * var(--k)); --ui: var(--chat-ui); font-family: var(--ui); }
 .chat { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+/* 画着的是上次看到的，最新的还在取（同电脑版 render_syncing） */
+.csync { position: absolute; top: 8px; left: 50%; translate: -50% 0; z-index: 3; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 12px; border-radius: 15px; background: var(--field); box-shadow: var(--face); font-size: calc(12.5px * var(--k)); color: var(--mute); pointer-events: none; }
+.csync > .spin { width: 14px; height: 14px; }
 .cw { width: 100%; max-width: 784px; margin: 0 auto; padding: 12px 24px 8px; font-size: calc(13px * var(--k)); }
 .older { display: flex; margin: 14px auto 0; }
 

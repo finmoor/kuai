@@ -698,6 +698,7 @@ impl Core {
                     let begun = run
                         .begun
                         .take_if(|(id, ..)| *id == session && sub.is_empty());
+                    shared.recall(format!("{host}|{session}|{sub}|{cwd}"));
                     if let Some((_, agent, text)) = begun {
                         shared.opened(agent, &text);
                     }

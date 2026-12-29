@@ -55,6 +55,8 @@ pub struct PresetView {
     pub chat_icon: IconView,
     /// 开成对话时写的名字（[`Preset::shown_name`]）
     pub chat_name: String,
+    /// 程序的名字（「正在启动 …」）；不认识的是空的
+    pub program: String,
     /// 预设自己选的运行环境；在主机上运行的没有
     pub runner: Option<RunnerMark>,
     /// 命令只能在主机上运行的原因；放得进运行环境的是空的
@@ -463,6 +465,9 @@ fn preset_view(board: &Board, runners: &Runners, preset: &Preset) -> PresetView 
             _ => icon_view(&preset.icon, preset.hue),
         },
         chat_name: preset.shown_name(true),
+        program: agent
+            .map(|agent| agent.label().to_string())
+            .unwrap_or_default(),
         runner: runners.mark(preset.runner.as_ref()),
         bound: runner::only_host(&Runs::Preset(preset), board.windows()),
         no_chat: runner::no_chat(agent),
