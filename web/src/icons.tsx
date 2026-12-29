@@ -232,6 +232,9 @@ export function Icon(props: { name: string; class?: string; style?: Record<strin
   );
 }
 
+/** 同 [`Icon`]，拼进 HTML 用。 */
+export const iconMarkup = (name: string) => `<svg viewBox="0 0 24 24" aria-hidden="true">${PATHS[name] ?? ""}</svg>`;
+
 /** 文件名前面的图标（分类在核心，同电脑版的文件树）。 */
 const FILE_ICONS: Record<string, string> = {
   image: "fileImg",

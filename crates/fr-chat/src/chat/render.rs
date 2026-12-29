@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -549,12 +549,9 @@ impl ChatView {
             .border_1()
             .border_color(theme.foreground.opacity(0.08))
             .px(px(4.));
-        text.selectable(true)
+        fr_ui::code_copy::code_blocks(text, code_block)
+            .selectable(true)
             .w_full()
-            .style(TextViewStyle {
-                code_block,
-                ..TextViewStyle::default()
-            })
             .inline_code_style(inline_code)
             .when(!self.links.menu_open(), |text| {
                 text.link_tooltip(fr_ui::plugin_links::tip)

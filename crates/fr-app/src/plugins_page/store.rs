@@ -703,7 +703,8 @@ impl PluginsPage {
 
     fn readme(&self, view: &IntroView) -> TextView {
         let (app, host) = (self.app.clone(), self.key.clone());
-        TextView::markdown("intro-readme", view.readme.clone())
+        let text = TextView::markdown("intro-readme", view.readme.clone());
+        fr_ui::code_copy::code_blocks(text, StyleRefinement::default())
             .selectable(true)
             .w_full()
             .text_size(ui::text_px(14.))

@@ -792,11 +792,14 @@ impl Memories {
                 .sheet_face(cx)
                 .overflow_y_scroll()
                 .child(
-                    TextView::markdown("memory-text", text.clone())
-                        .selectable(true)
-                        .w_full()
-                        .text_size(ui::text_px(13.5))
-                        .line_height(relative(1.65)),
+                    fr_ui::code_copy::code_blocks(
+                        TextView::markdown("memory-text", text.clone()),
+                        StyleRefinement::default(),
+                    )
+                    .selectable(true)
+                    .w_full()
+                    .text_size(ui::text_px(13.5))
+                    .line_height(relative(1.65)),
                 )
                 .into_any_element(),
             (None, Some((file, Err(why)))) if *file == row.file => div()

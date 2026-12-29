@@ -199,12 +199,7 @@ private fun MutableList<Piece>.addBlocks(blocks: List<ViewBlock>, ui: ViewUi, li
             is ViewShape.Plain -> one("plain") {
                 SelectionContainer { Text(shape.text, color = kuai.mute, fontSize = 14.5.sp, lineHeight = 23.sp) }
             }
-            is ViewShape.Code -> one("code") {
-                Box {
-                    CodeBox(shape.text)
-                    Box(Modifier.align(Alignment.TopEnd).padding(2.dp).background(kuai.field, CircleShape)) { CopyButton(shape.text) }
-                }
-            }
+            is ViewShape.Code -> one("code") { CodeBox(shape.text, copy = true) }
             is ViewShape.Diff -> shape.files.forEachIndexed { index, file -> addDiff("$key/$index", file) }
             is ViewShape.Image -> one("image") { HostImage(ui, shape.path, shape.alt) }
             is ViewShape.Table -> {

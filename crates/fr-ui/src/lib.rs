@@ -5,6 +5,7 @@ pub mod app_state;
 pub mod appearance;
 pub mod autostart;
 pub mod browser;
+pub mod code_copy;
 pub mod copies;
 pub mod desktop;
 pub mod diagnose;

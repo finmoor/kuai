@@ -170,7 +170,8 @@ impl PluginView {
         let (app, host) = (self.app.clone(), self.key.clone());
         let size = if self.panel() { 13. } else { 14. };
         let _ = cx;
-        TextView::markdown(id("pv-text", key), text)
+        let text = TextView::markdown(id("pv-text", key), text);
+        fr_ui::code_copy::code_blocks(text, StyleRefinement::default())
             .selectable(true)
             .w_full()
             .text_size(ui::text_px(size))

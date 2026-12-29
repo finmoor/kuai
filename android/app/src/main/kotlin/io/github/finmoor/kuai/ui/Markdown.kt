@@ -151,7 +151,7 @@ fun MdBlockView(block: MdBlock, color: Color = kuai.fg, size: TextUnit = 16.5.sp
                     .padding(start = 13.dp),
             )
         }
-        MdKind.CODE -> CodeBox(block.code)
+        MdKind.CODE -> CodeBox(block.code, copy = true)
         MdKind.RULE -> Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(p.line))
         MdKind.TABLE -> MdTable(block, color, size)
         // 查看页画出图片，对话里写成链接
@@ -253,28 +253,30 @@ private fun MdTable(block: MdBlock, color: Color, size: TextUnit) {
 /** 表格里内容不比这宽的列不折行；长的列折行时也不窄于它。 */
 private val TABLE_SHORT = 140.dp
 
-/** 等宽字的框，长行横着滑。 */
+/** 等宽字的框，长行横着滑。`copy`：右上角带复制，代码只在它左边滑。 */
 @Composable
-fun CodeBox(code: String, modifier: Modifier = Modifier) {
+fun CodeBox(code: String, modifier: Modifier = Modifier, copy: Boolean = false) {
     val p = kuai
-    Box(
-        modifier
-            .fillMaxWidth()
-            .sheetFace(RoundedCornerShape(16.dp))
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        val shown = marked(remember(code) { AnnotatedString(code.trimEnd()) })
-        Text(
-            shown.text,
-            color = p.fg,
-            fontSize = 12.5.sp,
-            lineHeight = 20.sp,
-            fontFamily = FontFamily.Monospace,
-            softWrap = false,
-            onTextLayout = shown.onLayout,
-            modifier = shown.modifier,
-        )
+    Row(modifier.fillMaxWidth().sheetFace(RoundedCornerShape(16.dp))) {
+        Box(
+            Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            val shown = marked(remember(code) { AnnotatedString(code.trimEnd()) })
+            Text(
+                shown.text,
+                color = p.fg,
+                fontSize = 12.5.sp,
+                lineHeight = 20.sp,
+                fontFamily = FontFamily.Monospace,
+                softWrap = false,
+                onTextLayout = shown.onLayout,
+                modifier = shown.modifier,
+            )
+        }
+        if (copy) Box(Modifier.padding(4.dp)) { CopyButton(code.trimEnd()) }
     }
 }
 

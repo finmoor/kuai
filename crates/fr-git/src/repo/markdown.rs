@@ -223,7 +223,8 @@ impl RepoView {
         let dir = split(&tab.path).0.to_string();
         let links = self.md_link_handler(dir.clone(), cx);
         let images = self.md_image_source(dir);
-        TextView::markdown(("md-preview", tab.id), text)
+        let text = TextView::markdown(("md-preview", tab.id), text);
+        fr_ui::code_copy::code_blocks(text, StyleRefinement::default())
             .selectable(true)
             .scrollable(true)
             .size_full()
