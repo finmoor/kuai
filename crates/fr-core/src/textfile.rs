@@ -204,6 +204,25 @@ pub fn classify(path: &str) -> Class {
     }
 }
 
+/// 照名字是不是 PDF：各端自己画，不当成不显示的（[`classify`] 照旧归在不显示的里，画不了的端用它）。
+pub fn is_pdf(path: &str) -> bool {
+    extension(path) == "pdf"
+}
+
+/// 照内容是不是 PDF：开头一段（1 KB）里有 `%PDF-`，规范允许它前面有别的。读到开头就能认，不用整个读完。
+pub fn looks_pdf(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    head.windows(5).any(|part| part == b"%PDF-")
+}
+
+/// 照内容是不是 SVG：前面可以有 XML 声明、注释。
+pub fn looks_svg(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+    let head = head.trim_start_matches('\u{feff}').trim_start();
+    head.starts_with("<svg")
+        || ((head.starts_with("<?xml") || head.starts_with("<!")) && head.contains("<svg"))
+}
+
 /// 语法高亮用的语言名（组件库认的），和状态栏里显示的名字。
 pub fn language(path: &str) -> (&'static str, &'static str) {
     let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
@@ -380,6 +399,16 @@ pub fn filter_paths<'a>(files: impl IntoIterator<Item = &'a str>, typed: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 是不是_pdf() {
+        assert!(is_pdf("a/说明.PDF") && !is_pdf("pdf") && !is_pdf("a.pdf.txt"));
+        assert!(looks_pdf(b"%PDF-1.7\n") && looks_pdf(b"\n\n%PDF-2.0"));
+        let late = [&[b' '; 2000][..], b"%PDF-1.7"].concat();
+        assert!(!looks_pdf(&late) && !looks_pdf(b"%PDF") && !looks_pdf(b""));
+        // 不在这里显示的那几类里还是有它
+        assert!(matches!(classify("a.pdf"), Class::Opaque(_)));
+    }
 
     #[test]
     fn 过滤_名字里有的在前_中间的目录可以不写() {
