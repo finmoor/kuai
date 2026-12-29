@@ -249,23 +249,32 @@ pub(super) fn shown(session: &Session, view: &View, lines: &[Line]) -> Option<Bo
         columns: columns as u16,
         rows,
         keys: pick::keys(&text),
+        guess: false,
     }))
 }
 
 impl Core {
     /// 手上的提问是照画面按键的那种：画面变了就换掉。
     pub(super) fn repaint(&mut self) {
+        let screen = self.painted();
         let old = self.state.asks.iter().find(|ask| ask.id == self.ask_id);
-        let Some(old) = old.filter(|ask| ask.screen.is_some() && ask.screen != self.glimpse) else {
+        let Some(old) = old.filter(|ask| ask.screen.is_some() && ask.screen != screen) else {
             return;
         };
-        if self.glimpse.is_some() {
+        if screen.is_some() {
             let new = Ask {
-                screen: self.glimpse.clone(),
+                screen,
                 ..old.clone()
             };
             self.emit(vec![Event::Ask(Box::new(new))]);
         }
+    }
+
+    /// 手上的提问该带的画面。
+    fn painted(&self) -> Option<Box<Glimpse>> {
+        let mut screen = self.glimpse.clone()?;
+        screen.guess = self.blank();
+        Some(screen)
     }
 
     /// 手上的是「界面认不出」的那一张。
@@ -291,7 +300,7 @@ impl Core {
             item: String::new(),
             what: None,
             later: false,
-            screen: self.glimpse.clone(),
+            screen: self.painted(),
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),

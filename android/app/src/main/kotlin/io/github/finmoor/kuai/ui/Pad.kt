@@ -37,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -64,18 +65,22 @@ internal fun TermShot(screen: ScreenView, onKeys: (List<String>, String) -> Unit
     var field by remember { mutableStateOf(rest) }
     val shape = RoundedCornerShape(14.dp)
     val label = stringResource(R.string.term_screen)
+    val open = {
+        focus.requestFocus()
+        keyboard?.show()
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(p.bg)
             .border(1.dp, if (on) p.pri else p.line, shape)
-            .pointerInput(Unit) {
-                detectTapGestures {
-                    focus.requestFocus()
-                    keyboard?.show()
-                }
-            },
+            // 读屏念的是整块画面，点它一样能打字
+            .semantics {
+                contentDescription = label
+                onClick { open(); true }
+            }
+            .pointerInput(Unit) { detectTapGestures { open() } },
     ) {
         BasicTextField(
             value = field,
@@ -98,8 +103,7 @@ internal fun TermShot(screen: ScreenView, onKeys: (List<String>, String) -> Unit
                 .size(1.dp)
                 .alpha(0f)
                 .focusRequester(focus)
-                .onFocusChanged { on = it.isFocused }
-                .semantics { contentDescription = label },
+                .onFocusChanged { on = it.isFocused },
         )
         Box(
             Modifier

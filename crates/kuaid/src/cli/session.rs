@@ -1847,6 +1847,11 @@ impl Stalled {
     }
 }
 
+/// 程序停下来等人回答的。
+fn waits(ask: &agent::Ask) -> bool {
+    !ask.later && !ask.unsure()
+}
+
 /// `send --wait`：认出刚说的那句话所在的一轮，只给这一轮里它之后的，等这一轮结束。别人同时说的话、
 /// 排在前面的话的回复都不算。
 struct Wait {
@@ -1906,7 +1911,7 @@ impl Wait {
                 if self.end.is_some() {
                     return Ok(false);
                 }
-                if self.turn.is_some() && snapshot.asks.iter().any(|ask| !ask.later) {
+                if self.turn.is_some() && snapshot.asks.iter().any(waits) {
                     self.needs_answer = true;
                     return Ok(false);
                 }
@@ -1927,7 +1932,7 @@ impl Wait {
                 Ok(true)
             }
             // 这一轮里程序等人确认：停下，留给人。还没轮到这句话时的确认是前面那一轮的
-            ChatEvent::Ask(ask) if self.turn.is_some() && !ask.later => {
+            ChatEvent::Ask(ask) if self.turn.is_some() && waits(ask) => {
                 self.needs_answer = true;
                 Ok(false)
             }

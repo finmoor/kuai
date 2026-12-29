@@ -2441,10 +2441,15 @@ impl Talk {
         self.core().hushed.take_if(|(id, _)| id == ask);
     }
 
-    /// 程序在等人回答的事。
+    /// 程序在等人回答的事。一直认不出界面时给的那张卡片不算：说不准它在不在等人。
     pub fn pending(&self) -> Option<Pending> {
         let core = self.core();
-        let ask = core.state.asks.iter().find(|ask| !ask.later)?.clone();
+        let ask = core
+            .state
+            .asks
+            .iter()
+            .find(|ask| !ask.later && !ask.unsure());
+        let ask = ask?.clone();
         let items = &core.state.items;
         let ctx = fr_core::agent_view::Ctx {
             items,
@@ -2501,7 +2506,7 @@ impl Talk {
         let resting = core.bound == LocateState::Bound
             && core.r#gen.is_some()
             && core.stage == Status::Idle
-            && core.state.asks.iter().all(|ask| ask.later)
+            && (core.state.asks.iter()).all(|ask| ask.later || ask.unsure())
             && !core.open_turn;
         if !resting {
             return None;

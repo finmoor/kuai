@@ -85,7 +85,7 @@ fn 随_kuai_提供的笔记本预览_压缩包里的也行() {
     home.fails(&["fs", "preview", &old]);
     let log = home.log();
     assert!(
-        log.contains("不是 JSON") && log.contains("旧格式的笔记本"),
+        log.contains("Not a JSON file") && log.contains("An old notebook"),
         "{log}"
     );
 }

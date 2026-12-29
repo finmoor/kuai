@@ -534,7 +534,7 @@ fn 文件预览_notebook() {
     let bad = home.write("坏的.ipynb", "not json");
     let err = home.fails(&["fs", "preview", &bad]);
     assert!(err.contains("文件已损坏"), "{err}");
-    assert!(home.log().contains("不是 JSON"));
+    assert!(home.log().contains("Not a JSON file"));
 }
 
 /// 一份 zip，里面的都没压。
@@ -4125,7 +4125,11 @@ fn 公共的几样_谁发起的_问人_密钥_选项_停手_插字() {
         let log = home.log();
         log.contains("{\"token\":\"***\"}").then_some(log)
     });
-    for said in ["不是消息的一行：顺手写的 ***", "标准错误 ***", "长长…"] {
+    for said in [
+        "Unexpected non-message line on stdout: 顺手写的 ***",
+        "标准错误 ***",
+        "长长…",
+    ] {
         assert!(log.contains(said), "{said}\n{log}");
     }
     assert!(!log.contains("s3cret-token"), "{log}");
@@ -4730,6 +4734,6 @@ fn 写插件时_不装也能问一句_写错的说得出是哪里() {
         ]);
     }
     let log = home.kuai(&["plugin", "log", "my-tool"]);
-    let told = "· command.run 的回答：无法识别的项：mesage";
+    let told = "· Answer to command.run: Unrecognized keys: mesage";
     assert_eq!(log.matches(told).count(), 1, "{log}");
 }

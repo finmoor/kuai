@@ -1045,9 +1045,17 @@ pub struct Glimpse {
     pub rows: Vec<Vec<crate::mods::Span>>,
     /// 键名（[`crate::keys::parse`]），照这个先后摆
     pub keys: Vec<String>,
+    /// 整个界面一直没认出来才给的：程序在不在等人说不准（[`Ask::unsure`]）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub guess: bool,
 }
 
 impl Ask {
+    /// 只是给人看一眼的：不算程序在等人，不提醒、不挡着别的。
+    pub fn unsure(&self) -> bool {
+        self.screen.as_ref().is_some_and(|screen| screen.guess)
+    }
+
     /// 没停下来等的（[`Ask::later`]）有哪几题：各端照题目的编号记着收起来的是哪几题。
     pub fn later_ids(&self) -> impl Iterator<Item = &str> {
         let questions = match &self.kind {

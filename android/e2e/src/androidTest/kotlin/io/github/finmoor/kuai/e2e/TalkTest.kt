@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.e2e
 
+import android.os.SystemClock
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -9,6 +10,16 @@ class TalkTest : Flow() {
         open()
         tap(name)
         reads("收到：$name")
+    }
+
+    /** 键盘还在升起时按钮跟着挪：不动了再点。 */
+    private fun send() {
+        var last = see("发送").visibleBounds
+        holds("「发送」不挪了") {
+            SystemClock.sleep(300)
+            see("发送").visibleBounds.let { now -> (now == last).also { last = now } }
+        }
+        tap("发送")
     }
 
     /** 确认卡片刚弹出来的一小会儿点了不算（防误点）。 */
@@ -156,14 +167,14 @@ class TalkTest : Flow() {
         tap("第一句话")
         reads("收到：第一句话")
         type("/mobile")
-        tap("发送")
-        see("终端正在等待操作", 30)
+        send()
+        see("Get the Claude app on your phone", 30)
         see("终端画面")
         shot("认不出的框")
         tap("Esc")
-        gone("终端正在等待操作")
+        gone("终端画面")
         type("接着说")
-        tap("发送")
+        send()
         reads("收到：接着说")
     }
 

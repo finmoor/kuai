@@ -292,7 +292,11 @@ impl Talk {
                 true => now.nav.next.clone(),
                 false => now.nav.prev.clone(),
             };
-            let moved = |view: &View| page(view).is_none_or(|now| now.at != Some(at));
+            // 画到一半没认清的不算动过：电脑忙的时候常看到
+            let moved = |view: &View| match page(view) {
+                Some(now) => now.at != Some(at),
+                None => view.screen != ScreenKind::Unknown,
+            };
             view = (self.press(session, plugin, &view, &[key], moved)?)
                 .ok_or_else(|| unsure(tr("未能选中该选项，请切换到终端")))?;
         }
