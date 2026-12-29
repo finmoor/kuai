@@ -668,12 +668,13 @@ struct Core {
     /// 改高也没看全的那一屏（屏幕上的字），看了几次
     blind: (String, u32),
     title: String,
-    /// 在对话里换成的模型，和换的时候记录里写的模型：记录里的变了就照记录
-    picked_model: Option<(String, Option<String>)>,
-    /// 在对话里换成的思考深度，和换的时候记录里写的
-    picked_effort: Option<(String, Option<String>)>,
-    /// 在对话里换成的权限模式（状态行上不写模式的程序），和换的时候记录里写的：记录里的变了就照记录
-    picked_mode: Option<(String, Option<String>)>,
+    /// 在对话里换成的模型、思考深度
+    picked_model: Option<Picked>,
+    picked_effort: Option<Picked>,
+    /// 换好了、屏幕上还写着的旧的思考深度（干活时换的，下一次请求才用上）：它变了才又照屏幕上的
+    stale_effort: Option<String>,
+    /// 在对话里换成的权限模式（状态行上不写模式的程序）
+    picked_mode: Option<Picked>,
     /// 上面三样里有启动时选的、还没和记录对过：头一次读到记录时，把「换的时候记录里写的」记成那时的
     /// （恢复的对话，记录里是上一轮的）
     picked_at_launch: bool,
@@ -753,6 +754,43 @@ pub struct Talk {
 
 #[cfg(test)]
 type Disturbance = Box<dyn FnOnce() + Send>;
+
+/// 在对话里换成的一个选项（模型、思考深度、权限模式）。
+struct Picked {
+    value: String,
+    /// 换的时候记录里写的：记录里的变了就照记录
+    was: Option<String>,
+    /// 干活时换的：是第几轮。这一轮里的记录可能到结束才写，写着换以前的
+    turn: Option<u32>,
+}
+
+impl Picked {
+    fn at_launch(value: String) -> Self {
+        Picked {
+            value,
+            was: None,
+            turn: None,
+        }
+    }
+
+    /// 记录里现在写着 `now`（到第 `turn` 轮）：还照选的写吗。`same` 说记录里的和选的是不是同一个。
+    fn holds(
+        &mut self,
+        now: &Option<String>,
+        turn: u32,
+        same: impl Fn(&str, &str) -> bool,
+    ) -> bool {
+        if self.was == *now {
+            return true;
+        }
+        let late = self.turn.is_some_and(|at| turn <= at)
+            && !(now.as_deref()).is_some_and(|now| same(now, &self.value));
+        if late {
+            self.was = now.clone();
+        }
+        late
+    }
+}
 
 /// 记录里写的模型（`claude-fable-5-2`）是清单里的哪一个（`claude-fable-5-2[1m]`、`sonnet`）：对话页照
 /// 清单里的编号认现在的模型、列它的思考深度。对不上的照原样。
@@ -1034,6 +1072,7 @@ impl Talk {
                 title: String::new(),
                 picked_model: None,
                 picked_effort: None,
+                stale_effort: None,
                 picked_mode: None,
                 mode_asks: 0,
                 picked_at_launch: false,
@@ -1503,13 +1542,13 @@ impl Talk {
                 core.info.mode.clone(),
             );
             if let Some(picked) = core.picked_model.as_mut() {
-                picked.1 = model;
+                picked.was = model;
             }
             if let Some(picked) = core.picked_effort.as_mut() {
-                picked.1 = effort;
+                picked.was = effort;
             }
             if let Some(picked) = core.picked_mode.as_mut() {
-                picked.1 = mode;
+                picked.was = mode;
             }
         }
         // 程序换了地方干活（改的文件、命令的工作目录）：放开锁以后认它在哪个工作树
@@ -2206,21 +2245,31 @@ impl Talk {
         core.told = busy;
         let shown = view.as_ref().map(|view| &view.status);
         // 在对话里换过模型：记录里写的模型变了（新的一轮答过了）以后照记录
-        if (core.picked_model.as_ref()).is_some_and(|(_, was)| *was != core.info.model) {
-            core.picked_model = None;
+        {
+            let Core {
+                info,
+                state,
+                picked_model,
+                picked_effort,
+                picked_mode,
+                ..
+            } = &mut *core;
+            let models = |now: &str, want: &str| {
+                listed_model(&state.caps, now) == listed_model(&state.caps, want)
+            };
+            let same = |now: &str, want: &str| now == want;
+            picked_model.take_if(|picked| !picked.holds(&info.model, info.turn, models));
+            picked_effort.take_if(|picked| !picked.holds(&info.effort, info.turn, same));
+            picked_mode.take_if(|picked| !picked.holds(&info.mode, info.turn, same));
         }
-        let picked_model = core.picked_model.as_ref().map(|(model, _)| model.clone());
-        if (core.picked_mode.as_ref()).is_some_and(|(_, was)| *was != core.info.mode) {
-            core.picked_mode = None;
+        let value = |picked: &Option<Picked>| picked.as_ref().map(|picked| picked.value.clone());
+        let (picked_model, picked_mode) = (value(&core.picked_model), value(&core.picked_mode));
+        let on_screen = shown.and_then(|status| status.effort.clone());
+        if core.picked_effort.is_none() || (on_screen.is_some() && on_screen != core.stale_effort) {
+            core.stale_effort = None;
         }
-        let picked_mode = core.picked_mode.as_ref().map(|(mode, _)| mode.clone());
-        if (core.picked_effort.as_ref()).is_some_and(|(_, was)| *was != core.info.effort) {
-            core.picked_effort = None;
-        }
-        let picked_effort = core
-            .picked_effort
-            .as_ref()
-            .map(|(effort, _)| effort.clone());
+        let on_screen = on_screen.filter(|_| core.stale_effort.is_none());
+        let picked_effort = value(&core.picked_effort);
         let mut queued = held_queue(core.held.as_ref().map(|held| held.text.as_str()));
         {
             let busy = matches!(status, Status::Running | Status::Waiting);
@@ -2250,7 +2299,7 @@ impl Talk {
                     .or_else(|| shown.and_then(|status| status.model.clone()))
                     .unwrap_or_default(),
             ),
-            effort: (shown.and_then(|status| status.effort.clone()))
+            effort: on_screen
                 .or(picked_effort)
                 .or_else(|| core.info.effort.clone())
                 .unwrap_or_default(),
@@ -2335,9 +2384,9 @@ impl Talk {
         let filled = |text: String| Some(text).filter(|text| !text.is_empty());
         {
             let mut core = self.core();
-            core.picked_model = filled(picks.model).map(|model| (model, None));
-            core.picked_effort = filled(picks.effort).map(|effort| (effort, None));
-            core.picked_mode = filled(picks.mode).map(|mode| (mode, None));
+            core.picked_model = filled(picks.model).map(Picked::at_launch);
+            core.picked_effort = filled(picks.effort).map(Picked::at_launch);
+            core.picked_mode = filled(picks.mode).map(Picked::at_launch);
             core.picked_at_launch = true;
         }
         self.sync();

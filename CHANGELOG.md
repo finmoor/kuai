@@ -19,6 +19,7 @@
 - Returning to a chat shows its previous content immediately while the latest messages sync.
 - Fixed a trust prompt briefly appearing in the terminal before moving to the chat when starting Antigravity in a new directory.
 - Uninstall a plugin directly from its page: right-click its title bar tab, or use the new More button in the page's upper-right corner.
+- Change the model, thinking effort or permission mode in a chat while the program is working. The change applies from the next request.
 
 ## 3.2.0
 

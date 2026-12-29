@@ -2009,9 +2009,8 @@ impl Talk {
         let view = (self.now(session, plugin))
             .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
         let mut view = self.at_input(session, plugin, view)?;
-        if view.busy == Tri::Yes {
-            bail!(tr("程序正在工作，请在本轮结束后更换"));
-        }
+        // 干活时也能换，下一次请求起用新的
+        let busy = view.busy != Tri::No;
         // 屏幕矮的时候面板画不全：这一段临时改高
         let cramped = (self.core().tracker.shot.as_ref())
             .is_some_and(|shot| shot.alt && shot.size.rows < CRAMPED);
@@ -2031,9 +2030,10 @@ impl Talk {
         };
         let pointed = |panel: &Panel| panel.options.iter().find(|one| one.pointed).cloned();
         // 面板开着就出错的（开了、没认出来的也算）：关掉再报。面板可能有几层，一层按一次，按到停在输入框上为止。
-        // 程序正好在问别的，不是面板：不按，那是替人拒绝
+        // 程序正好在问别的，不是面板：不按，那是替人拒绝。干活时没认出来的也不按：没有面板的话，Esc 会打断它
         let close = |err: anyhow::Error| {
             let input = |view: &View| view.screen == ScreenKind::Input;
+            let blind = |view: &View| busy && view.panel.is_none() && !known(view);
             let asked = |view: &View| {
                 let ours =
                     view.panel.is_some() || ["", "menu", "dialog"].contains(&&*view.ask.kind);
@@ -2041,7 +2041,8 @@ impl Talk {
             };
             let mut now = self.judge(session, plugin, JUDGE, |_| true);
             for _ in 0..LAYERS {
-                let Some(last) = now.take().filter(|view| !input(view) && !asked(view)) else {
+                let ours = |view: &View| !input(view) && !asked(view) && !blind(view);
+                let Some(last) = now.take().filter(ours) else {
                     break;
                 };
                 let after = self.press(session, plugin, &last, &["esc".to_string()], |view| {
@@ -2333,12 +2334,26 @@ impl Talk {
     fn picked(&self, id: &str, value: &str) {
         {
             let mut core = self.core();
+            let busy = core.told || core.open_turn || core.working_since.is_some();
+            // `info.turn` 是里面的值上次变的那一轮：在跑的这一轮照条目
+            let now = core.state.items.iter().map(|item| item.turn).max();
+            let turn = busy.then(|| now.unwrap_or_default().max(core.info.turn));
+            let picked = |was: &Option<String>| {
+                Some(super::Picked {
+                    value: value.to_string(),
+                    was: was.clone(),
+                    turn,
+                })
+            };
             match id {
-                "model" => core.picked_model = Some((value.to_string(), core.info.model.clone())),
+                "model" => core.picked_model = picked(&core.info.model),
                 "effort" => {
-                    core.picked_effort = Some((value.to_string(), core.info.effort.clone()))
+                    core.picked_effort = picked(&core.info.effort);
+                    core.stale_effort = (core.view.as_ref())
+                        .and_then(|view| view.status.effort.clone())
+                        .filter(|now| now != value);
                 }
-                "mode" => core.picked_mode = Some((value.to_string(), core.info.mode.clone())),
+                "mode" => core.picked_mode = picked(&core.info.mode),
                 _ => {}
             }
         }

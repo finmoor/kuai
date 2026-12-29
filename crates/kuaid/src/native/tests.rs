@@ -1161,6 +1161,8 @@ struct Mock {
     asked: Option<Instant>,
     /// 答完确认框，画面换成插件认不出的一屏（[`STRANGE`]）
     lost: bool,
+    /// 状态行上写的思考深度（干活时换了，要等下一次请求才变）
+    level: Option<&'static str>,
 }
 
 /// 插件没见过的一屏。
@@ -1487,8 +1489,10 @@ impl Mock {
                     None => {}
                 },
                 '\r' if self.deaf => {}
+                // 干活时这两条照样马上开面板，别的命令排着
                 '\r' if !self.asking
-                    && !self.busy
+                    && (!self.busy
+                        || matches!(self.draft.join("\n").as_str(), "/model" | "/effort"))
                     && self.draft.len() == 1
                     && self.draft[0].starts_with('/') =>
                 {
@@ -1735,6 +1739,12 @@ impl Mock {
             (true, mode) => format!("  ⏵⏵ {mode} · esc to interrupt"),
             (false, mode) => format!("  ⏵⏵ {mode} (shift+tab to cycle)"),
         });
+        if let Some(level) = self.level {
+            lines
+                .last_mut()
+                .unwrap()
+                .push_str(&format!("    ◉ {level} · /effort"));
+        }
         lines
     }
 }
@@ -3846,16 +3856,83 @@ fn 程序的菜单出成提问_挪到要的那项再确认_换模型和思考深
     );
     assert_eq!((program.chosen.len(), program.overlay), (before, None));
     program.cut = false;
+}
 
-    // 干活时不换
-    program.busy = true;
-    stage.show(&mut program);
-    assert!(
-        stage
-            .act(&mut program, |talk| talk.set_option("model", "sonnet"))
-            .is_err()
+/// 在对话里换一个选项。
+fn set(
+    stage: &Stage,
+    program: &mut Mock,
+    id: &'static str,
+    value: &'static str,
+) -> anyhow::Result<()> {
+    stage.act(program, move |talk| talk.set_option(id, value))
+}
+
+#[test]
+fn 干活时换模型_思考深度_不打断_先照选的写() {
+    let mut stage = Stage::new("busy-option");
+    stage.register(FIRST);
+    stage.talk.set_caps(fake::caps());
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+            "message": {"role": "user", "content": "跑一下测试"}}),
     );
-    assert_eq!((program.chosen.len(), program.overlay), (before, None));
+    let said = |stage: &mut Stage, up: &str, id: &str, model: &str, effort: &str| {
+        let row = json!({"type": "assistant", "uuid": id, "parentUuid": up, "effort": effort,
+            "message": {"role": "assistant", "model": model, "content": [
+                {"type": "text", "text": "好"}]}});
+        stage.record(FIRST, row);
+    };
+    said(&mut stage, "u1", "a1", "claude-fable-5-2", "low");
+    // 又说了一句：这一轮还没答过，换是在这一轮里换的
+    stage.record(
+        FIRST,
+        json!({"type": "user", "uuid": "u2", "parentUuid": "a1",
+            "message": {"role": "user", "content": "再跑一下"}}),
+    );
+    let mut program = Mock {
+        busy: true,
+        level: Some("low"),
+        ..Mock::default()
+    };
+    stage.show(&mut program);
+    assert_eq!(stage.step().info.effort, "low");
+    set(&stage, &mut program, "model", "sonnet").unwrap();
+    assert_eq!(program.chosen.last().unwrap(), "model:Sonnet:s");
+    assert_eq!(stage.step().info.model, "sonnet");
+    // 状态行上还是旧的：写选的
+    set(&stage, &mut program, "effort", "medium").unwrap();
+    assert_eq!(program.chosen.last().unwrap(), "effort:medium:s");
+    let info = stage.step().info;
+    assert_eq!(
+        (info.effort.as_str(), info.status),
+        ("medium", Status::Running)
+    );
+    // 这一轮到结束才写出来的一句，记着换以前的：不算又换了
+    said(&mut stage, "u2", "a2", "claude-fable-5-3", "high");
+    let info = stage.step().info;
+    assert_eq!((&*info.effort, &*info.model), ("medium", "sonnet"));
+    // 用上新的了，以后照记录
+    said(&mut stage, "a2", "a3", "claude-sonnet-5-6", "medium");
+    assert_eq!(stage.step().info.model, "sonnet");
+    said(&mut stage, "a3", "a4", "claude-fable-5-2", "medium");
+    assert_eq!(stage.step().info.model, "fable");
+    // 状态行跟上了，以后照它：人又在终端里换了
+    for now in ["medium", "high"] {
+        program.level = Some(now);
+        stage.show(&mut program);
+        assert_eq!(stage.step().info.effort, now);
+    }
+    // 没有这一项的关掉面板；认不出面板的不按 Esc：没有面板的话会打断它
+    let before = program.chosen.len();
+    assert!(set(&stage, &mut program, "model", "gpt").is_err());
+    assert_eq!((program.cancelled, program.overlay), (1, None));
+    program.cut = true;
+    assert!(set(&stage, &mut program, "model", "opus").is_err());
+    assert_eq!((program.cancelled, program.overlay.is_some()), (1, true));
+    assert_eq!((program.chosen.len(), program.interrupted), (before, 0));
+    assert!(program.busy && program.sent.is_empty());
 }
 
 #[test]
