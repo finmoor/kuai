@@ -19,6 +19,8 @@ const CYCLE: f32 = 1.4;
 /// 多久动一格。整个窗口要跟着重画，所以不照屏幕的刷新率走；窗口不在前台时更慢
 const BEAT: Duration = Duration::from_millis(66);
 const REST: Duration = Duration::from_millis(500);
+/// 隔多久看一次系统的动画开着没有
+const MOTION: Duration = Duration::from_secs(3);
 /// 张开、合上时上面那根的角度（度，下面那根反过来）
 const OPEN: f32 = -9.;
 const SHUT: f32 = 7.6;
@@ -105,6 +107,23 @@ impl RenderOnce for Sticks {
             .child(stick(15.4, -angle, tones.stick_dark))
             .child(stick(8.6, angle, tones.stick))
     }
+}
+
+/// 跟着系统的「动画效果」：关着时筷子不动。界面库只在启动时读一次，远程桌面连上、断开又会改它，所以隔几秒再读。
+pub fn follow_motion(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(MOTION).await;
+            cx.update(|cx| {
+                let was = cx.reduce_motion();
+                gpui_kit::base::apply_system_reduce_motion(cx);
+                if cx.reduce_motion() != was {
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
 }
 
 /// 各处的筷子一起动。

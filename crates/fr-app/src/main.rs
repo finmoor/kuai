@@ -551,6 +551,7 @@ fn main() {
         .with_assets(presets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            fr_ui::marks::follow_motion(cx);
             // Linux 上挑等宽字体（没有 Consolas）
             fonts::init(cx);
             fr_ui::floating::init(cx);

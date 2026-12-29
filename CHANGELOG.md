@@ -39,6 +39,7 @@
 - Word files now keep their layout, pictures, colors and tables. On Linux desktops they are still shown as plain text.
 - Android: View PDF files, rotate and save images, jump between headings with an outline, and see Excel and Word files the way they look on a computer.
 - Android: Fixed photos appearing sideways when the camera was held upright.
+- Fixed the running indicator staying still when Kuai was started while Windows animation effects were off, for example over Remote Desktop.
 - A chat that stops at its usage limit continues by itself after the reset. Turn it off in that chat, or for the whole host under Manage this host > AI programs.
 
 ## 3.2.0
