@@ -130,7 +130,15 @@ fn dialog(title: String, esc: bool) -> AskView {
     }
 }
 
-fn look(rows: Vec<Row>, cols: u16) -> View {
+fn look(mut rows: Vec<Row>, cols: u16) -> View {
+    // 选单画在输入框上方：照没有输入框的认，它下面的都不依据
+    if let Some(foot) = overhead(&rows, cols.into()) {
+        let end = rows.len();
+        rows.truncate(foot + 1);
+        let mut view = look(rows, cols);
+        view.noise.push([foot as u16 + 1, end as u16 - 1]);
+        return view;
+    }
     let mut view = View::default();
 
     // 转圈的那一行（计时、token 数一直在变）和它下面的提示行：判断不依据它们。认出了输入框、确认框
@@ -399,6 +407,24 @@ const OPEN: &str = "终端里开着菜单或对话框";
 fn quoted(rows: &[Row]) -> bool {
     let foot = (rows.iter()).rposition(|row| row.text.to_lowercase().contains("esc to cancel"));
     foot.is_some_and(|foot| term_text::claude_input_typed(&rows[foot + 1..]).is_some())
+}
+
+/// 画在输入框上方、等着人选的框（`Teach auto mode about your environment?`）：输入框还在，按键归它，发话进不去。
+/// 对话里引用的都缩进两格，它顶上的线从第一格画满一行。返回提示行在第几行。
+fn overhead(rows: &[Row], cols: usize) -> Option<usize> {
+    let input = term_text::claude_input_top(rows)?;
+    let foot = (0..input).rev().find(|&at| {
+        let text = rows[at].text.to_lowercase();
+        text.contains("esc to cancel") || text.contains("enter to confirm")
+    })?;
+    let top = (foot.saturating_sub(BOX_ROWS)..foot)
+        .rev()
+        .find(|&at| rule(&rows[at].text))?;
+    let line = rows[top].text.trim_end();
+    // 框里的字都缩进；顶格的是对话，框已经关了
+    let inside =
+        (rows[top + 1..=foot].iter()).all(|row| row.text.is_empty() || row.text.starts_with(' '));
+    (!line.starts_with(' ') && cells(line) + 4 >= cols && inside).then_some(foot)
 }
 
 /// 全屏模式的框：顶上一条 `▔`，占着屏幕底下那一截，没有输入框。返回顶上的线在第几行。
@@ -1744,6 +1770,53 @@ mod tests {
                 assert_eq!(seen.draft.text, draft);
             }
         }
+    }
+
+    /// 答完以后冒出来的选单画在输入框上方：按键归它，输入框里只有灰字建议。
+    #[test]
+    fn 输入框上方的选单() {
+        let rule = "─".repeat(160);
+        let show = |top: &str, foot: &str| {
+            let lines = [
+                "● 好",
+                "",
+                top,
+                "  Teach auto mode about your environment?",
+                "",
+                "  Auto mode works better when it knows your environment. Takes about a minute.",
+                "",
+                "  ❯ 1. Yes",
+                "    2. Not now",
+                "    3. Don't show again",
+                "",
+                foot,
+                "Opus 5.6 xhigh · ctx 44%",
+                "",
+                &rule,
+                "❯ ",
+                &rule,
+                "  ⏵⏵ auto mode on (shift+tab to cycle)",
+            ];
+            view(&screen(&lines))
+        };
+        let seen = show(&rule, "  enter to confirm · esc to cancel");
+        assert_eq!((seen.screen, seen.can_send), (ScreenKind::Ask, false));
+        assert_eq!(seen.ask.title, "Teach auto mode about your environment?");
+        let labels: Vec<&str> = (seen.ask.choices.iter())
+            .map(|one| one.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Yes", "Not now", "Don't show again", ""]);
+        assert_eq!(seen.noise, [[0, 1], [12, 17]]);
+
+        // 样子没见过的：请人到终端
+        let seen = show(&rule, "  tab to preview · esc to cancel");
+        assert_eq!((seen.screen, seen.can_send), (ScreenKind::Terminal, false));
+        assert_eq!(seen.ask.kind, "dialog");
+
+        // 回答里引用的缩进两格
+        let quoted = format!("  {}", "─".repeat(156));
+        let seen = show(&quoted, "  enter to confirm · esc to cancel");
+        assert_eq!((seen.screen, seen.can_send), (ScreenKind::Input, true));
     }
 
     #[test]

@@ -1319,6 +1319,7 @@ impl Quiz {
     }
 }
 
+const TEACH: [&str; 3] = ["Yes", "Not now", "Don't show again"];
 const EXPORTS: [&str; 2] = ["Copy to clipboard", "Save to file"];
 const MODELS: [&str; 3] = ["Default (recommended)", "Fable", "Sonnet"];
 /// 思考深度的各档，和滑条上 `▲` 画在第几格
@@ -1397,6 +1398,7 @@ impl Mock {
                     let (len, sideways) = match kind {
                         "export" => (EXPORTS.len(), false),
                         "switch" => (2, false),
+                        "teach" => (TEACH.len(), false),
                         "model" => (MODELS.len(), false),
                         _ => (EFFORTS.len(), true),
                     };
@@ -1448,6 +1450,7 @@ impl Mock {
                     }
                     (_, '\x1b') => self.cancelled += 1,
                     ("export", '\r') => self.chosen.push(EXPORTS[at].to_string()),
+                    ("teach", '\r') => self.chosen.push(TEACH[at].to_string()),
                     ("model", 's' | '\r') => {
                         self.model = at;
                         self.chosen
@@ -1557,7 +1560,16 @@ impl Mock {
             lines.extend(quiz.lines());
             return lines;
         }
-        if let Some((kind, at)) = self.overlay {
+        // 画在输入框上方，输入框还在
+        if let Some(("teach", at)) = self.overlay {
+            lines.push("─".repeat(100));
+            lines.extend(["  Teach auto mode about your environment?", ""].map(String::from));
+            lines.extend((TEACH.iter().enumerate()).map(|(index, name)| {
+                let pointer = if index == at { "❯" } else { " " };
+                format!("  {pointer} {}. {name}", index + 1)
+            }));
+            lines.extend(["", "  enter to confirm · esc to cancel"].map(String::from));
+        } else if let Some((kind, at)) = self.overlay {
             let pointer = |index: usize| match index == at {
                 true => "❯ ",
                 false => "  ",
@@ -3204,6 +3216,34 @@ fn 人自己打开的菜单_对话里能选_列表里不当成等人() {
         program.overlay = Some(("export", 0));
         assert_eq!(listed(&mut program), waiting, "{name}");
     }
+}
+
+/// 输入框还在，按键归上面的选单：发话拦下，答完了才发得出去。
+#[test]
+fn 选单画在输入框上方_对话里能答_答完再发话() {
+    let stage = Stage::new("teach");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    program.overlay = Some(("teach", 0));
+    stage.show(&mut program);
+    let state = stage.step();
+    assert_eq!(state.info.status, Status::Waiting);
+    let AskKind::Approve { title, choices, .. } = &state.asks[0].kind else {
+        panic!("{:?}", state.asks);
+    };
+    assert_eq!(title, "Teach auto mode about your environment?");
+    assert_eq!(choices.len(), TEACH.len() + 1);
+    let refused = stage.act(&mut program, |talk| talk.send("接着做"));
+    assert!(refused.is_err() && program.sent.is_empty());
+
+    let id = state.asks[0].id.clone();
+    stage
+        .act(&mut program, move |talk| talk.answer(&id, "o3", "", &[]))
+        .unwrap();
+    assert_eq!(program.chosen, ["Don't show again"]);
+    assert!(stage.step().asks.is_empty());
+    stage.act(&mut program, |talk| talk.send("接着做")).unwrap();
+    assert_eq!(program.sent, ["接着做"]);
 }
 
 #[test]
