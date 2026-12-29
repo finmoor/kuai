@@ -975,7 +975,14 @@ impl RepoView {
         );
         let deleted = tab.is_some_and(|tab| tab.deleted);
         let mark = path.as_deref().and_then(|path| self.files.mark(path));
-        let can_save = text.is_some() && !readonly && !saving && (dirty || deleted);
+        let image = tab.and_then(OpenFile::image);
+        let saving = saving || image.is_some_and(|doc| doc.saving);
+        let can_save = match image {
+            Some(doc) => doc.can_save(),
+            None => text.is_some() && !readonly && !saving && (dirty || deleted),
+        };
+        // 图片转过了、存不回的
+        let fixed = (image.filter(|doc| doc.turns != 0)).and_then(|doc| doc.fixed.clone());
         let rendered = tab.is_some_and(|tab| tab.previewing());
         let shown = (tab.filter(|tab| tab.converted())).map(|tab| tab.id);
         let inside = path.as_deref().and_then(|path| self.files.archive_of(path));
@@ -1102,13 +1109,6 @@ impl RepoView {
                 .child(side(false, tr("源文件")))
                 .child(side(true, tr("预览")))
         });
-        // 保存：有得存时是主按钮，没得存时变淡
-        let save_tip: Option<SharedString> = match can_save {
-            true => fr_ui::keymap::label("file.save", cx).map(Into::into),
-            false if text.is_some() && !readonly && !saving => Some(tr("无未保存的修改").into()),
-            false => None,
-        };
-        let save = Button::new("file-save")
         // 大纲：Markdown 都有这个按钮，没有标题的按不动；转出来的有标题才有
         let heads = tab.is_some_and(|tab| !tab.outline.is_empty());
         let words = tab.is_some_and(|tab| {
@@ -1133,6 +1133,14 @@ impl RepoView {
                 .test_support()
                 .tooltip(move |window, cx| ui::tip(tip, window, cx))
         });
+        // 保存：有得存时是主按钮，没得存时变淡
+        let save_tip: Option<SharedString> = match can_save {
+            true => fr_ui::keymap::label("file.save", cx).map(Into::into),
+            false if fixed.is_some() => fixed,
+            false if text.is_some() && !readonly && !saving => Some(tr("无未保存的修改").into()),
+            false => None,
+        };
+        let save = Button::new("file-save")
             .flex_none()
             .map(|button| match can_save || saving {
                 true => button.primary(),
@@ -1264,6 +1272,7 @@ impl RepoView {
             .child(states)
             .child(div().flex_1().min_w(px(12.)))
             .children(segments)
+            .children(outline)
             .children(outside)
             .child(changes)
             .child(history)
@@ -1272,7 +1281,6 @@ impl RepoView {
             .child(
                 ui::head_button("repo-details", IconName::PanelRight, self.details_open, cx)
                     .tooltip(|window, cx| ui::tip(tr("详情面板"), window, cx))
-            .children(outline)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
             )
             .child(more)
@@ -1570,63 +1578,55 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 图片：居中显示，垫一层棋盘格（透明的地方看得出来），下面写尺寸和大小；单击看大图。
+    /// 图片：在原处缩放、拖动、左右转（[`Enlarge::inline`]），工具条浮在下面，尺寸写在状态条上。
     fn render_image(&self, tab: &OpenFile, doc: &ImageDoc, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let info = match doc.size {
-            Some((width, height)) => {
-                format!("{width} × {height} · {}", human_size(tab.stat.size))
-            }
-            None => human_size(tab.stat.size),
-        };
-        let checker = fg.opacity(0.06);
         let id = tab.id;
-        let big = (self.files.enlarged == Some(id)).then(|| {
-            let view = cx.weak_entity();
-            Enlarge::new("file-zoom", doc.image.clone(), move |_, cx| {
-                view.update(cx, |this, cx| {
-                    this.files.enlarged = None;
-                    cx.notify();
-                })
-                .ok();
-            })
-        });
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .p(px(24.))
-            .child(
+        // 转过以后工具条上多一个「保存」；存不回的按不动，写明原因
+        let save =
+            (doc.turns != 0).then(|| {
+                let ready = doc.can_save();
+                let tip = match &doc.fixed {
+                    Some(why) => why.clone(),
+                    None => tr("保存旋转后的图片").into(),
+                };
                 div()
-                    .id("file-image")
+                    .id("image-save")
                     .test_support()
-                    .cursor_pointer()
-                    // 大图盖在上面时不再出提示
-                    .when(big.is_none(), |image| {
-                        image.tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                    .aria_label(tip.clone())
+                    .flex_none()
+                    .h(px(30.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .text_size(ui::text_px(12.5))
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .child(tr("保存"))
+                    .tooltip(move |window, cx| ui::full_text_tip(tip.clone(), window, cx))
+                    .when(!ready, |save| save.opacity(0.45))
+                    .when(ready, |save| {
+                        save.cursor_pointer()
+                            .hover(|s| s.bg(theme.primary_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_turned(id, window, cx)
+                            }))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.files.enlarged = Some(id);
-                        cx.notify();
-                    }))
-                    .flex_shrink(1.)
-                    .min_h_0()
-                    .max_w_full()
-                    .p(px(16.))
-                    .rounded(px(12.))
-                    .bg(checker)
-                    .overflow_hidden()
-                    .child(
-                        img(doc.image.clone())
-                            .max_w_full()
-                            .max_h_full()
-                            .object_fit(ObjectFit::ScaleDown),
-                    ),
-            )
-            .child(div().flex_none().text_xs().text_color(muted).child(info))
-            .children(big)
+                    .into_any_element()
+            });
+        let view = cx.weak_entity();
+        let image = Enlarge::inline(("file-image", id), doc.image.clone(), &doc.focus)
+            .turns(doc.turns, move |turns, _, cx| {
+                view.update(cx, |this, cx| this.turn_image(id, turns, cx))
+                    .ok();
+            })
+            .still(doc.saving)
+            .tools(save);
+        div()
+            .size_full()
+            .bg(theme.foreground.opacity(0.04))
+            .child(image)
             .into_any_element()
     }
 
@@ -2160,6 +2160,11 @@ impl RepoView {
                     })
             };
             bar = bar.child(cell);
+        }
+        if let Some((width, height)) = tab.image().and_then(ImageDoc::seen_size) {
+            let size = format!("{width} × {height}");
+            let size = cell(size.clone()).id("image-size").aria_label(size);
+            bar = bar.child(size.test_support());
         }
         // 预览着的：几行、几页，哪些没给全
         if let Some(shown) = tab.shown() {

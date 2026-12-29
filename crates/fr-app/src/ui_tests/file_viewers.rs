@@ -128,3 +128,116 @@ async fn 大纲点了跳过去_滚动时跟着高亮_两面都有_没有标题�
     });
     ui.finish(cx);
 }
+
+// ---------- 图片 ----------
+
+/// 一张三宽两高的 BMP，一个像素一个颜色。
+fn bitmap(first: u8) -> Vec<u8> {
+    let (wide, high) = (3u32, 2u32);
+    let row = (wide * 3).next_multiple_of(4);
+    let size = 54 + row * high;
+    let mut bytes = b"BM".to_vec();
+    for value in [
+        size,
+        0,
+        54,
+        40,
+        wide,
+        high,
+        1 | 24 << 16,
+        0,
+        row * high,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        bytes.extend(value.to_le_bytes());
+    }
+    for at in 0..row * high {
+        bytes.push(first.wrapping_add(at as u8));
+    }
+    bytes
+}
+
+/// 文件里写的宽、高。
+fn sides(path: &std::path::Path) -> (u32, u32) {
+    let bytes = std::fs::read(path).unwrap();
+    let side = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    (side(18), side(22))
+}
+
+fn size_text(window: &Window) -> Option<String> {
+    let size = window.try_find("image-size")?;
+    size.label().map(|label| label.to_string())
+}
+
+#[gpui_kit::test]
+async fn 图片转了存回文件_磁盘上变了的不覆盖_存不回的写原因(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let (first, gif) = (
+        bitmap(1),
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;",
+    );
+    let files = [("a.bmp", &first[..]), ("b.gif", &gif[..])];
+    let (handle, repo) = open_files(&ui, &files, cx).await;
+    let path = repo.join("a.bmp");
+    click_row("a.bmp", handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "zoom-right") && size_text(window).as_deref() == Some("3 × 2")
+    })
+    .await;
+    // 没转过：没有「保存」
+    in_window(cx, handle, |window, cx| {
+        assert!(!shown(window, "image-save"));
+        window.click("zoom-right", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "image-save") && size_text(window).as_deref() == Some("2 × 3")
+    })
+    .await;
+    assert_eq!(sides(&path), (3, 2), "只是显示，文件没动");
+    in_window(cx, handle, |window, cx| window.click("image-save", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "image-save") && size_text(window).as_deref() == Some("2 × 3")
+    })
+    .await;
+    assert_eq!(sides(&path), (2, 3), "存回去了");
+
+    // 转了以后别的程序改了文件：不覆盖，照磁盘上的重新读，说一句
+    in_window(cx, handle, |window, cx| window.click("zoom-left", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "image-save"))
+        .await;
+    let theirs = [bitmap(77), vec![0; 8]].concat();
+    std::fs::write(&path, &theirs).unwrap();
+    in_window(cx, handle, |window, cx| window.click("image-save", cx));
+    cx.wait_for(handle, WAIT, |window, _| {
+        !shown(window, "image-save") && size_text(window).as_deref() == Some("3 × 2")
+    })
+    .await;
+    assert_eq!(std::fs::read(&path).unwrap(), theirs);
+    cx.wait_for(handle, WAIT, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        !window.notifications(cx).is_empty()
+    })
+    .await;
+
+    // 动图存不回：按钮按不动，写着原因
+    click_row("b.gif", handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "zoom-right"))
+        .await;
+    in_window(cx, handle, |window, cx| window.click("zoom-right", cx));
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "image-save"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        let save = window.find("image-save");
+        let why = save.label().unwrap_or_default().to_string();
+        assert!(why.contains("GIF"), "{why}");
+        window.click("image-save", cx);
+    });
+    cx.executor().timer(Duration::from_millis(300)).await;
+    assert_eq!(std::fs::read(repo.join("b.gif")).unwrap(), &gif[..]);
+    ui.finish(cx);
+}

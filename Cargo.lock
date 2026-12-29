@@ -2753,6 +2753,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "libc",
  "log",
  "oo7",
@@ -2800,8 +2801,8 @@ dependencies = [
  "gpui-kit",
  "image",
  "log",
- "webview2-com",
  "serde_json",
+ "webview2-com",
  "windows 0.62.2",
 ]
 
