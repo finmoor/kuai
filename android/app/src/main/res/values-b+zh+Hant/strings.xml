@@ -682,4 +682,11 @@
     <string name="empty_cell">空</string>
     <string name="finding">正在查詢…</string>
     <string name="no_match">無匹配結果</string>
+    <string name="outline">大綱</string>
+    <string name="rotate_left">向左旋轉</string>
+    <string name="rotate_right">向右旋轉</string>
+    <string name="rotate_conflict">其他程式已修改此檔案，旋轉未儲存。</string>
+    <string name="pdf_page">第 %1$d 頁</string>
+    <string name="pdf_locked">此 PDF 需要密碼</string>
+    <string name="pdf_broken">無法顯示此 PDF</string>
 </resources>

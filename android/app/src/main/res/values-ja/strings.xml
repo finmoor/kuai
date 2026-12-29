@@ -682,4 +682,11 @@
     <string name="empty_cell">空</string>
     <string name="finding">検索中…</string>
     <string name="no_match">一致する結果がありません</string>
+    <string name="outline">アウトライン</string>
+    <string name="rotate_left">左に回転</string>
+    <string name="rotate_right">右に回転</string>
+    <string name="rotate_conflict">他のプログラムがこのファイルを変更しました。回転は保存されていません。</string>
+    <string name="pdf_page">%1$d ページ</string>
+    <string name="pdf_locked">この PDF にはパスワードが必要です</string>
+    <string name="pdf_broken">この PDF を表示できません</string>
 </resources>

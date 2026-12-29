@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -121,12 +122,84 @@ def make_repo(name):
     (repo / 'src' / 'main.py').write_text('print("hello")\n' * 40, encoding='utf-8', newline='\n')
     git(repo, 'add', '-A')
     git(repo, 'commit', '-q', '-m', '初始提交')
+    return repo
 
 
 def png(width, height, color):
     part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     return (b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
             + part(b'IDAT', zlib.compress((b'\0' + bytes(color) * width) * height)) + part(b'IEND', b''))
+
+
+def packed(path, files):
+    """Office 文件：几份 XML 打成一个 zip。"""
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as pack:
+        for name, text in files.items():
+            pack.writestr(name, '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + text)
+
+
+def pdf(pages):
+    """几页的 PDF，每页一行字。"""
+    kids = ' '.join(f'{4 + at * 2} 0 R' for at in range(len(pages)))
+    objects = ['<< /Type /Catalog /Pages 2 0 R >>', f'<< /Type /Pages /Kids [{kids}] /Count {len(pages)} >>',
+               '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
+    for at, text in enumerate(pages):
+        draw = f'BT /F1 40 Tf 60 700 Td ({text}) Tj ET'
+        objects += [f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {5 + at * 2} 0 R >>',
+                    f'<< /Length {len(draw)} >>\nstream\n{draw}\nendstream']
+    out, places = '%PDF-1.4\n', []
+    for at, body in enumerate(objects, 1):
+        places.append(len(out))
+        out += f'{at} 0 obj\n{body}\nendobj\n'
+    rows = ''.join(f'{place:010d} 00000 n \n' for place in places)
+    return (f'{out}xref\n0 {len(places) + 1}\n0000000000 65535 f \n{rows}'
+            f'trailer\n<< /Size {len(places) + 1} /Root 1 0 R >>\nstartxref\n{len(out)}\n%%EOF\n').encode()
+
+
+def make_docs(repo):
+    """看文件的用例要的：Markdown、图片、PDF、Excel、Word 各一份。"""
+    docs = repo / 'docs'
+    docs.mkdir()
+    parts = ['---', 'title: 手册', '---', '', '# 手册', '']
+    for at in range(1, 13):
+        parts += [f'## 第 {at} 节', '', f'第 {at} 节的内容。\n\n' * 8]
+    (docs / 'guide.md').write_text('\n'.join(parts), encoding='utf-8', newline='\n')
+    (docs / 'wide.png').write_bytes(png(240, 80, (60, 110, 200)))
+    (docs / 'paper.pdf').write_bytes(pdf(['Page one', 'Page two', 'Page three']))
+    office = 'http://schemas.openxmlformats.org'
+    parts = f'{office}/package/2006/relationships'
+    kinds = f'{office}/officeDocument/2006/relationships'
+    types = f'<Types xmlns="{office}/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>'
+
+    def rels(kind, target):
+        return f'<Relationships xmlns="{parts}"><Relationship Id="rId1" Type="{kinds}/{kind}" Target="{target}"/></Relationships>'
+    cells = f'{office}/spreadsheetml/2006/main'
+    packed(docs / 'budget.xlsx', {
+        '[Content_Types].xml': types,
+        '_rels/.rels': rels('officeDocument', 'xl/workbook.xml'),
+        'xl/workbook.xml': f'<workbook xmlns="{cells}" xmlns:r="{kinds}"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': rels('worksheet', 'worksheets/sheet1.xml'),
+        'xl/styles.xml': f'''<styleSheet xmlns="{cells}"><numFmts count="1"><numFmt numFmtId="170" formatCode="#,##0.00"/></numFmts>
+<fonts count="2"><font><sz val="11"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF6648D4"/></patternFill></fill></fills>
+<borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="3"><xf/>
+<xf fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf numFmtId="170" applyNumberFormat="1"/></cellXfs></styleSheet>''',
+        'xl/worksheets/sheet1.xml': f'''<worksheet xmlns="{cells}"><cols><col min="1" max="1" width="24" customWidth="1"/></cols><sheetData>
+<row r="1"><c r="A1" s="1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" s="1" t="inlineStr"><is><t>Amount</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>Server room</t></is></c><c r="B2" s="2"><v>1280000</v></c></row></sheetData></worksheet>''',
+    })
+    words = f'{office}/wordprocessingml/2006/main'
+    head = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>'
+    body = ''.join(head.format(f'Part {at}') + '<w:p><w:r><w:t>Some words. </w:t></w:r></w:p>' * 30 for at in range(1, 5))
+    packed(docs / 'report.docx', {
+        '[Content_Types].xml': types,
+        '_rels/.rels': rels('officeDocument', 'word/document.xml'),
+        'word/styles.xml': f'<w:styles xmlns:w="{words}"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>',
+        'word/document.xml': f'<w:document xmlns:w="{words}"><w:body>{body}</w:body></w:document>',
+    })
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', '看文件用的')
 
 
 def make_store():
@@ -255,7 +328,7 @@ def start_host():
     claude = FAKE / f'claude{EXE}'
     shutil.copy(ARGS.kuaid, claude)
     (FAKE / 'settings.json').write_text(json.dumps({'env': {'CLAUDE_CONFIG_DIR': str(FAKE / 'config')}}), encoding='utf-8')
-    make_repo('shop')
+    make_docs(make_repo('shop'))
     make_store()
     LINE = Line()
     said = kuai('daemon', 'start')
@@ -326,6 +399,11 @@ def read(path, **_):
     return {'out': one.read_text(encoding='utf-8', errors='replace') if one.is_file() else ''}
 
 
+def pixels(path, **_):
+    """`code/…` 下的一张 PNG 多宽多高。"""
+    return dict(zip(('width', 'height'), struct.unpack('>II', (WORK / path).read_bytes()[16:24])))
+
+
 def write(path, text, **_):
     one = WORK / path
     one.parent.mkdir(parents=True, exist_ok=True)
@@ -388,7 +466,7 @@ def stop_app(**_):
     return {}
 
 
-ACTIONS = {'fresh': fresh, 'line': line, 'kuai': do_kuai, 'read': read, 'write': write, 'said': said, 'side': side,
+ACTIONS = {'fresh': fresh, 'line': line, 'kuai': do_kuai, 'read': read, 'write': write, 'pixels': pixels, 'said': said, 'side': side,
            'photo': photo, 'push': push, 'stop_app': stop_app, 'name': name}
 
 

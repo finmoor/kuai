@@ -712,6 +712,27 @@ fn foldered(ends: &[String], name: &str) -> bool {
     })
 }
 
+/// 源文件那一面的大纲：`block` 是在第几行（从 0 起，照整个文件数）。
+#[uniffi::export]
+pub fn source_outline(text: String) -> Vec<OutlineRow> {
+    let (front, body) = fr_core::outline::split_front(&text);
+    let above = front.matches('\n').count() as u32;
+    (fr_core::outline::of(body).into_iter())
+        .map(|one| OutlineRow {
+            level: one.level,
+            text: one.text,
+            block: above + one.line.saturating_sub(1),
+            id: String::new(),
+        })
+        .collect()
+}
+
+/// 表格里没有底色的字在界面上看得清的颜色（[`fr_core::preview::readable`]）。
+#[uniffi::export]
+pub fn readable_color(color: String, back: String, front: String) -> String {
+    fr_core::preview::readable(&color, &back, &front)
+}
+
 /// 图片转了方向能不能存回文件：能的是空的，不能的是给人看的原因。`bytes` 是文件的内容。
 #[uniffi::export]
 pub fn image_unsavable(bytes: Vec<u8>) -> String {

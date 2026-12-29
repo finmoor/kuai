@@ -695,4 +695,11 @@
     <string name="empty_cell">vide</string>
     <string name="finding">Recherche en cours…</string>
     <string name="no_match">Aucun résultat correspondant</string>
+    <string name="outline">Plan</string>
+    <string name="rotate_left">Pivoter à gauche</string>
+    <string name="rotate_right">Pivoter à droite</string>
+    <string name="rotate_conflict">Un autre programme a modifié ce fichier. La rotation n’a pas été enregistrée.</string>
+    <string name="pdf_page">Page %1$d</string>
+    <string name="pdf_locked">Ce PDF nécessite un mot de passe</string>
+    <string name="pdf_broken">Impossible d’afficher ce PDF</string>
 </resources>

@@ -662,4 +662,11 @@
     <string name="empty_cell">空</string>
     <string name="finding">正在查找…</string>
     <string name="no_match">无匹配结果</string>
+    <string name="outline">大纲</string>
+    <string name="rotate_left">向左旋转</string>
+    <string name="rotate_right">向右旋转</string>
+    <string name="rotate_conflict">其他程序已修改此文件，旋转未保存。</string>
+    <string name="pdf_page">第 %1$d 页</string>
+    <string name="pdf_locked">此 PDF 需要密码</string>
+    <string name="pdf_broken">无法显示此 PDF</string>
 </resources>

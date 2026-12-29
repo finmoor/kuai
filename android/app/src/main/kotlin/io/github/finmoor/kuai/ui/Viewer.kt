@@ -3,6 +3,8 @@ package io.github.finmoor.kuai.ui
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
@@ -54,6 +56,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -64,6 +68,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,7 +83,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -107,22 +114,30 @@ import io.github.finmoor.kuai.core.FileRef
 import io.github.finmoor.kuai.core.MdBlock
 import io.github.finmoor.kuai.core.OpenKind
 import io.github.finmoor.kuai.core.OpenedView
+import io.github.finmoor.kuai.core.OutlineRow
 import io.github.finmoor.kuai.core.PreviewView
 import io.github.finmoor.kuai.core.SheetView
 import io.github.finmoor.kuai.core.WebForward
 import io.github.finmoor.kuai.core.fileAt
 import io.github.finmoor.kuai.core.fileKind
 import io.github.finmoor.kuai.core.fileLabel
+import io.github.finmoor.kuai.core.imageUnsavable
+import io.github.finmoor.kuai.core.isPdf
 import io.github.finmoor.kuai.core.mimeOf
 import io.github.finmoor.kuai.core.relJoin
 import io.github.finmoor.kuai.core.rootLabel
+import io.github.finmoor.kuai.core.sourceOutline
 import io.github.finmoor.kuai.core.svgImage
 import io.github.finmoor.kuai.front.ImageRef
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -155,16 +170,35 @@ private sealed class Content {
     /** 网页：WebView 自己读，这里只记修改时间 */
     data class Page(val mtime: ULong) : Content()
     /** `note`：没给全时写什么（空的写「仅显示前 4 MB」） */
-    class Lines(val lines: List<String>, val cols: Int, val size: ULong, val cut: Boolean, val mtime: ULong, val note: String = "") : Content()
-    class Md(val blocks: List<MdBlock>, val mtime: ULong, val cut: String = "") : Content()
+    class Lines(
+        val lines: List<String>,
+        val cols: Int,
+        val size: ULong,
+        val cut: Boolean,
+        val mtime: ULong,
+        val note: String = "",
+        val outline: List<OutlineRow> = emptyList(),
+    ) : Content()
+    class Md(val blocks: List<MdBlock>, val mtime: ULong, val cut: String = "", val outline: List<OutlineRow> = emptyList()) : Content()
 
     /** 插件转出来的表格、网页 */
     class Sheets(val sheets: List<SheetView>, val cut: String, val mtime: ULong) : Content()
-    class Html(val text: String, val mtime: ULong) : Content()
-    class Picture(val bitmap: ImageBitmap, val width: Int, val height: Int, val size: ULong, val mtime: ULong) : Content()
+    class Html(val text: String, val mtime: ULong, val cut: String = "", val outline: List<OutlineRow> = emptyList()) : Content()
+    class Pdf(val doc: PdfDoc, val mtime: ULong) : Content()
+
+    /** `fixed`：转了方向也存不回去的原因；能存的是空的，null 是这里不提供（主机太旧、在压缩包里） */
+    class Picture(val bitmap: Bitmap, val width: Int, val height: Int, val size: ULong, val mtime: ULong, val fixed: String? = null) : Content()
 
     /** 显示不了：二进制、太大、认不出的图片；`why` 是插件转不了的原因 */
-    data class Other(val size: ULong, val mtime: ULong, val why: String = "") : Content()
+    /** `retry`：再试一次可能就好了 */
+    data class Other(val size: ULong, val mtime: ULong, val why: String = "", val retry: Boolean = why.isNotEmpty()) : Content()
+}
+
+private fun Content.outline(): List<OutlineRow> = when (this) {
+    is Content.Lines -> outline
+    is Content.Md -> outline
+    is Content.Html -> outline
+    else -> emptyList()
 }
 
 private fun Content.mtime(): ULong? = when (this) {
@@ -173,6 +207,7 @@ private fun Content.mtime(): ULong? = when (this) {
     is Content.Md -> mtime
     is Content.Sheets -> mtime
     is Content.Html -> mtime
+    is Content.Pdf -> mtime
     is Content.Picture -> mtime
     is Content.Other -> mtime
     else -> null
@@ -198,8 +233,8 @@ private fun linesOf(text: String): Pair<List<String>, Int> {
 private fun wide(c: Int): Boolean =
     c in 0x1100..0x115F || c in 0x2E80..0xA4CF || c in 0xAC00..0xD7A3 || c in 0xF900..0xFAFF || c in 0xFE30..0xFE4F || c in 0xFF00..0xFF60 || c in 0xFFE0..0xFFE6
 
-/** 解出图片，边长超过 `maxSide` 的按 2 的倍数缩小（原来的大小另外给出）。认不出的是 null。SVG 系统不认，自己
- * 画（单独看的不来这里，见 [viewKind]）。 */
+/** 解出图片，边长超过 `maxSide` 的按 2 的倍数缩小（原来的大小另外给出），照片照里面写的方向转正。认不出的是 null。SVG 系统
+ * 不认，自己画（单独看的不来这里，见 [viewKind]）。 */
 internal fun decodeImage(bytes: ByteArray, maxSide: Int = 3000): Triple<Bitmap, Int, Int>? {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -213,7 +248,27 @@ internal fun decodeImage(bytes: ByteArray, maxSide: Int = 3000): Triple<Bitmap, 
     var sample = 1
     while (maxOf(bounds.outWidth, bounds.outHeight) / sample > maxSide) sample *= 2
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-    return Triple(bitmap, bounds.outWidth, bounds.outHeight)
+    val matrix = uprightOf(bytes) ?: return Triple(bitmap, bounds.outWidth, bounds.outHeight)
+    val upright = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    val sideways = (upright.width > upright.height) != (bitmap.width > bitmap.height)
+    return if (sideways) Triple(upright, bounds.outHeight, bounds.outWidth) else Triple(upright, bounds.outWidth, bounds.outHeight)
+}
+
+/** 照片里写着的方向（EXIF）：要怎么转、翻才是正的；本来就正的是 null。 */
+private fun uprightOf(bytes: ByteArray): Matrix? {
+    val exif = runCatching { ExifInterface(ByteArrayInputStream(bytes)) }.getOrNull() ?: return null
+    val matrix = Matrix()
+    when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> matrix.run { postRotate(90f); postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> matrix.run { postRotate(270f); postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        else -> return null
+    }
+    return matrix
 }
 
 /**
@@ -231,17 +286,24 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     var menu by remember { mutableStateOf(false) }
     var bars by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf<String?>(null) }
-    val app = LocalContext.current.applicationContext as Kuai
+    val context = LocalContext.current
+    val app = context.applicationContext as Kuai
     val places by app.board.places.collectAsState()
     val by = remember(file.path, places[nav.host]?.turn) { nav.core.openedBy(nav.host, file.path) }
     // 能当文字看、插件又能预览的有两面：上次看的哪面，没切过的照插件说的；Markdown 本来就先看排好的
     val sided = by.kind == OpenKind.PREVIEW && (kind == FileKind.TEXT || kind == FileKind.MARKDOWN)
     val preview = sided && (page.preview ?: app.side("file", by.extension) ?: (by.first || kind == FileKind.MARKDOWN))
     val source = if (sided) !preview else page.source && (kind == FileKind.HTML || kind == FileKind.MARKDOWN)
+    val words = PdfWhy(stringResource(R.string.pdf_locked), stringResource(R.string.pdf_broken))
     LaunchedEffect(file, round, source, by.key) {
-        if (content !is Content.Lines && content !is Content.Md && content !is Content.Sheets) content = Content.Busy
-        content = load(nav, file, kind, source, by)
+        // 看着的先留着，读好了再换
+        if (content is Content.Failed || content is Content.Other || content is Content.Missing) content = Content.Busy
+        content = load(nav, file, kind, source, by, context.cacheDir, words)
     }
+    var outline by remember { mutableStateOf(false) }
+    // 请内容跳到大纲里的一项：内容自己取走
+    val jump = remember { mutableStateOf<OutlineRow?>(null) }
+    val reach = remember { mutableIntStateOf(-1) }
     val now = content
     LaunchedEffect(now) {
         changed = false
@@ -261,9 +323,10 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
     }
     val name = baseName(file.path).ifEmpty { rootLabel(file.root) }
     val sub = nav.hostName + " · " + parentOf(file.path).ifEmpty { rootLabel(file.root) }
-    val refreshable = now !is Content.Missing && now !is Content.Busy && (now !is Content.Other || now.why.isNotEmpty())
+    val refreshable = now !is Content.Missing && now !is Content.Busy && (now !is Content.Other || now.retry)
     val header: @Composable () -> Unit = {
         TopBar(name, { nav.pop() }, sub = sub) {
+            if (now.outline().isNotEmpty()) BarButton(R.drawable.ic_list_tree, stringResource(R.string.outline)) { outline = true }
             if (refreshable) {
                 BarButton(R.drawable.ic_refresh_cw, stringResource(R.string.refresh), dot = changed) {
                     changed = false
@@ -280,12 +343,22 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
             is Content.Busy, is Content.Dir -> Below(pad) { Waiting(stringResource(R.string.reading)) }
             is Content.Missing -> Below(pad) { MissingBody(file.full) }
             is Content.Failed -> Below(pad) { Empty(R.drawable.ic_triangle_alert, stringResource(R.string.file_failed), now.reason, action = stringResource(R.string.retry)) { round++ } }
-            is Content.Other -> Below(pad) { OtherBody(nav, file, now, if (now.why.isEmpty()) null else ({ round++ })) }
+            is Content.Other -> Below(pad) { OtherBody(nav, file, now, if (now.retry) ({ round++ }) else null) }
             is Content.Page -> Below(pad) { FilePageView(nav, file, page.width, round) { info = it } }
-            is Content.Md -> MarkdownDoc(nav, file, now.blocks, page.scroll, pad) { CutBand(now.cut) }
+            is Content.Md -> MarkdownDoc(nav, file, now, page.scroll, pad, jump, reach) { CutBand(now.cut) }
             is Content.Sheets -> SheetsView(now.sheets, now.cut, pad)
-            is Content.Html -> Below(pad) { HtmlView(now.text) }
+            is Content.Html -> Below(pad) {
+                CutBand(now.cut)
+                HtmlView(now.text, jump)
+            }
+            is Content.Pdf -> PdfBody(now.doc, page.list, pad)
             is Content.Lines -> {
+                LaunchedEffect(now, jump.value) {
+                    val to = jump.value ?: return@LaunchedEffect
+                    jump.value = null
+                    // 头一项是上面的说明；让开顶栏
+                    page.list.scrollToItem(to.block.toInt() + 1)
+                }
                 val count = pluralStringResource(R.plurals.lines_count, now.lines.size, now.lines.size)
                 CodeLines(
                     now.lines,
@@ -300,7 +373,12 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
         }
     }
     when {
-        now is Content.Picture -> PictureBody(now, bars, header) { bars = !bars }
+        now is Content.Picture -> PictureBody(now, bars, header, { bars = !bars }) { turns ->
+            val done = call { nav.core.rotateImage(nav.host, file.root, file.path, turns.toUByte(), now.size, now.mtime) }
+            // 存成了、别处改过了都重新读
+            if (done.isSuccess) round++
+            done.map { it.conflict }
+        }
         // 网页铺到底，顶栏不盖在它上面
         !both && (now is Content.Page || now is Content.Html) -> Column(Modifier.fillMaxSize().statusBarsPadding()) {
             header()
@@ -323,25 +401,71 @@ internal fun FileViewer(nav: FileNav, page: FilePage.View) {
             content = body,
         )
     }
+    if (outline) {
+        val rows = now.outline()
+        if (rows.isEmpty()) {
+            outline = false
+        } else {
+            val at = if (now is Content.Lines) rows.indexOfLast { it.block.toInt() <= page.list.firstVisibleItemIndex } else reach.intValue
+            OutlineSheet(rows, at, { outline = false }) {
+                reach.intValue = rows.indexOf(it)
+                jump.value = it
+            }
+        }
+    }
     if (menu) ViewerMenu(nav, page, kind, now, info, by) { menu = false }
 }
 
-/** 图片铺满黑底，顶栏和下面的尺寸点一下收起；状态栏用浅色字。 */
+/** 图片铺满黑底，顶栏和下面的尺寸点一下收起；状态栏用浅色字。左右转只是这么看，存回文件要点「保存」：`onSave` 拿到顺时针几个
+ * 90°，回的是文件是不是在别处改过了（没存）。 */
 @Composable
-private fun PictureBody(picture: Content.Picture, bars: Boolean, header: @Composable () -> Unit, onTap: () -> Unit) {
+private fun PictureBody(
+    picture: Content.Picture,
+    bars: Boolean,
+    header: @Composable () -> Unit,
+    onTap: () -> Unit,
+    onSave: suspend (Int) -> Result<Boolean>,
+) {
     LightStatusIcons()
+    val scope = rememberCoroutineScope()
+    var turns by remember(picture) { mutableIntStateOf(0) }
+    var saving by remember(picture) { mutableStateOf(false) }
+    // 换成重新读的那一份以后还要看得到
+    var said by remember { mutableStateOf("") }
+    val moved = stringResource(R.string.rotate_conflict)
+    val shown = remember(picture, turns) { turned(picture.bitmap, turns).asImageBitmap() }
     CompositionLocalProvider(LocalPalette provides DarkPalette) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            ImageBody(picture.bitmap, {}, onTap)
+            ImageBody(shown, {}, onTap)
             if (bars) {
                 Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) { header() }
-                PictureNote(picture.note(), Modifier.align(Alignment.BottomStart))
+                Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ViewTools(Modifier.padding(bottom = 14.dp), {
+                        turns = (turns + it) % 4
+                        said = ""
+                    }, trail = {
+                        if (turns != 0 && picture.fixed == "") {
+                            Btn(stringResource(R.string.save), Modifier.padding(start = 6.dp, end = 4.dp), Kind.MAIN, busy = saving) {
+                                if (saving) return@Btn
+                                saving = true
+                                scope.launch {
+                                    onSave(turns).fold({ if (it) said = moved }, {
+                                        said = it.reason()
+                                        saving = false
+                                    })
+                                }
+                            }
+                        }
+                    })
+                    val why = if (turns != 0) picture.fixed.orEmpty() else ""
+                    PictureNote(listOf(picture.note(turns), why, said).filter { it.isNotEmpty() }.joinToString(" · "), Modifier)
+                }
             }
         }
     }
 }
 
-private fun Content.Picture.note() = "$width × $height · ${sizeText(size)}"
+private fun Content.Picture.note(turns: Int = 0) = (if (turns % 2 == 0) "$width × $height" else "$height × $width") + " · ${sizeText(size)}"
 
 /** 看图时最下面一条：尺寸、大小。 */
 @Composable
@@ -365,6 +489,7 @@ internal fun ShotScreen(page: FilePage.Shot, sub: String, onBack: () -> Unit) {
     var bars by remember(page) { mutableStateOf(true) }
     var zoomed by remember(page) { mutableStateOf(false) }
     val sizes = remember(page) { mutableStateMapOf<Int, String>() }
+    val turns = remember(page) { mutableStateMapOf<Int, Int>() }
     val pager = rememberPagerState(page.start) { page.images.size }
     val at = pager.currentPage
     LightStatusIcons()
@@ -377,14 +502,17 @@ internal fun ShotScreen(page: FilePage.Shot, sub: String, onBack: () -> Unit) {
                 pageSpacing = 12.dp,
                 userScrollEnabled = !zoomed,
             ) { nth ->
-                ShotBody(page.shots, page.images[nth], { sizes[nth] = it }, { if (nth == pager.currentPage) zoomed = it }) { bars = !bars }
+                ShotBody(page.shots, page.images[nth], turns[nth] ?: 0, { sizes[nth] = it }, { if (nth == pager.currentPage) zoomed = it }) { bars = !bars }
             }
             if (bars) {
                 Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) {
                     val name = page.images[at].name.ifEmpty { stringResource(R.string.image) }
                     TopBar(name, onBack, sub = if (page.images.size > 1) "${at + 1} / ${page.images.size}" else sub) {}
                 }
-                PictureNote(sizes[at].orEmpty(), Modifier.align(Alignment.BottomStart))
+                Column(Modifier.align(Alignment.BottomCenter), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ViewTools(Modifier.padding(bottom = 14.dp), { turns[at] = ((turns[at] ?: 0) + it) % 4 })
+                    PictureNote(sizes[at].orEmpty(), Modifier)
+                }
             }
         }
     }
@@ -392,7 +520,7 @@ internal fun ShotScreen(page: FilePage.Shot, sub: String, onBack: () -> Unit) {
 
 /** 其中一张：没取到以前先放大缩略图。 */
 @Composable
-private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
+private fun ShotBody(shots: Shots, image: ImageRef, turns: Int, onSize: (String) -> Unit, onZoom: (Boolean) -> Unit, onTap: () -> Unit) {
     var round by remember { mutableIntStateOf(0) }
     var content by remember { mutableStateOf<Content>(Content.Busy) }
     val unshown = stringResource(R.string.image_failed)
@@ -402,13 +530,13 @@ private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, on
         content = shots.read(image.id).fold({ bytes ->
             when (val got = call { decodeImage(bytes) }.getOrNull()) {
                 null -> Content.Failed(unshown)
-                else -> Content.Picture(got.first.asImageBitmap(), got.second, got.third, bytes.size.toULong(), 0u)
+                else -> Content.Picture(got.first, got.second, got.third, bytes.size.toULong(), 0u)
             }
         }, { Content.Failed(it.reason()) })
         (content as? Content.Picture)?.let { onSize(it.note()) }
     }
     when (val now = content) {
-        is Content.Picture -> ImageBody(now.bitmap, onZoom, onTap)
+        is Content.Picture -> ImageBody(remember(now, turns) { turned(now.bitmap, turns).asImageBitmap() }, onZoom, onTap)
         is Content.Failed -> Empty(R.drawable.ic_triangle_alert, unshown, now.reason.takeIf { it != unshown }.orEmpty(), action = stringResource(R.string.retry)) { round++ }
         else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             shots.kept(image.id)?.let { Image(it, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()) }
@@ -417,25 +545,44 @@ private fun ShotBody(shots: Shots, image: ImageRef, onSize: (String) -> Unit, on
     }
 }
 
-private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean, by: OpenedView): Content {
+/** 打不开的 PDF 写什么：加了密的，坏了的。 */
+private class PdfWhy(val locked: String, val broken: String)
+
+private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Boolean, by: OpenedView, cache: File, words: PdfWhy): Content {
     val core = nav.core
     // 不能直接显示的：主机上有插件能转就转出来
     suspend fun preview(size: ULong, mtime: ULong): Content = call {
-        when (val got = core.readPreview(nav.host, file.root, file.path)) {
+        when (val got = core.readPreview(nav.host, file.root, file.path, rich = true)) {
             is PreviewView.None -> Content.Other(size, mtime)
             is PreviewView.Refused -> Content.Other(size, mtime, got.why)
-            is PreviewView.Markdown -> Content.Md(got.blocks, mtime, got.cut)
+            is PreviewView.Markdown -> Content.Md(got.blocks, mtime, got.cut, got.outline)
             is PreviewView.Text -> {
                 val (lines, cols) = linesOf(got.text)
                 Content.Lines(lines, cols, size, got.cut.isNotEmpty(), mtime, got.cut)
             }
-            is PreviewView.Html -> Content.Html(got.text, mtime)
+            is PreviewView.Html -> Content.Html(got.text, mtime, got.cut, got.outline)
             is PreviewView.Sheets -> Content.Sheets(got.sheets, got.cut, mtime)
         }
     }.getOrElse { Content.Failed(it.reason()) }
     val stat = call { core.statFile(nav.host, file.root, file.path) }.getOrElse { return Content.Failed(it.reason()) }
     if (!stat.exists) return Content.Missing
     if (stat.dir || by.kind == OpenKind.FOLDER) return Content.Dir(file)
+    if (isPdf(file.path)) {
+        return call {
+            val dest = File.createTempFile("view", ".pdf", File(cache, "pdf").apply { mkdirs() })
+            runCatching {
+                core.saveFile(nav.host, file.root, file.path, dest.path)
+                PdfDoc(dest)
+            }.onFailure { dest.delete() }.getOrThrow()
+        }.fold({ Content.Pdf(it, stat.mtime) }, {
+            // 加了密的、坏了的系统打不开；没读到的照样报
+            when (it) {
+                is SecurityException -> Content.Other(stat.size, stat.mtime, words.locked, retry = false)
+                is IOException -> Content.Other(stat.size, stat.mtime, words.broken, retry = false)
+                else -> Content.Failed(it.reason())
+            }
+        })
+    }
     if (!source && by.kind == OpenKind.PREVIEW && (kind == FileKind.TEXT || kind == FileKind.MARKDOWN)) {
         val shown = preview(stat.size, stat.mtime)
         // 刚停用了、认不出来的照原来的看
@@ -448,7 +595,7 @@ private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Bo
                 null
             } else {
                 val (lines, cols) = linesOf(text.text)
-                Content.Lines(lines, cols, text.size, text.cut, text.mtime)
+                Content.Lines(lines, cols, text.size, text.cut, text.mtime, outline = if (kind == FileKind.MARKDOWN) sourceOutline(text.text) else emptyList())
             }
         }.getOrElse { return Content.Failed(it.reason()) }
         return shown ?: preview(stat.size, stat.mtime)
@@ -457,7 +604,7 @@ private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Bo
         FileKind.HTML -> Content.Page(stat.mtime)
         FileKind.MARKDOWN -> call {
             val md = core.readMarkdown(nav.host, file.root, file.path)
-            Content.Md(md.blocks, md.text.mtime)
+            Content.Md(md.blocks, md.text.mtime, outline = md.outline)
         }.getOrElse { Content.Failed(it.reason()) }
         FileKind.IMAGE -> call {
             val blob = core.readBlob(nav.host, file.root, file.path, BLOB_MAX)
@@ -465,7 +612,8 @@ private suspend fun load(nav: FileNav, file: FileRef, kind: FileKind, source: Bo
             if (image == null) {
                 Content.Other(blob.size, blob.mtime)
             } else {
-                Content.Picture(image.first.asImageBitmap(), image.second, image.third, blob.size, blob.mtime)
+                val fixed = if (core.canRotate(nav.host, file)) imageUnsavable(blob.bytes) else null
+                Content.Picture(image.first, image.second, image.third, blob.size, blob.mtime, fixed)
             }
         }.getOrElse { Content.Failed(it.reason()) }
         else -> preview(stat.size, stat.mtime)
@@ -618,14 +766,17 @@ internal fun CutBand(text: String) {
     if (text.isNotEmpty()) SumLine { Sum(text) }
 }
 
-/** 插件转出来的网页：不跑脚本、不联网。 */
+/** 插件转出来的网页在 WebView 里的地址：`.invalid` 不会真的去解析，只认这一个。 */
+private const val HTML_PAGE = "https://page.kuai.invalid/"
+
+/** 插件转出来的网页：不跑脚本、不联网，除了它自己什么也读不到。`jump`：跳到大纲里的一项。 */
 @Composable
-internal fun HtmlView(text: String) {
+internal fun HtmlView(text: String, jump: MutableState<OutlineRow?>? = null) {
     val context = LocalContext.current
+    val page = remember { AtomicReference(ByteArray(0)) }
     val web = remember {
         WebView(context).apply {
             settings.javaScriptEnabled = false
-            settings.blockNetworkLoads = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.builtInZoomControls = true
@@ -635,11 +786,25 @@ internal fun HtmlView(text: String) {
                     openUrl(context, request.url.toString())
                     return true
                 }
+
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                    val own = request.isForMainFrame && request.url.toString().substringBefore('#') == HTML_PAGE
+                    val (code, why) = if (own) 200 to "OK" else 403 to "Forbidden"
+                    return WebResourceResponse("text/html", "utf-8", code, why, emptyMap(), ByteArrayInputStream(if (own) page.get() else ByteArray(0)))
+                }
             }
         }
     }
     DisposableEffect(web) { onDispose { web.destroy() } }
-    LaunchedEffect(text) { web.loadDataWithBaseURL(null, text, "text/html", "utf-8", null) }
+    LaunchedEffect(text) {
+        page.set(text.toByteArray())
+        web.loadUrl(HTML_PAGE)
+    }
+    LaunchedEffect(jump?.value) {
+        val to = jump?.value ?: return@LaunchedEffect
+        jump.value = null
+        web.loadUrl("$HTML_PAGE#${to.id}")
+    }
     AndroidView({ web }, Modifier.fillMaxSize().clipToBounds())
 }
 
@@ -719,7 +884,16 @@ private fun CodeLines(
 
 /** Markdown 排好显示；里面的相对链接、图片按这个文件所在的目录找，网址照对话里的规则开。 */
 @Composable
-private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scroll: ScrollState, pad: PaddingValues, top: @Composable () -> Unit) {
+private fun MarkdownDoc(
+    nav: FileNav,
+    file: FileRef,
+    md: Content.Md,
+    scroll: ScrollState,
+    pad: PaddingValues,
+    jump: MutableState<OutlineRow?>,
+    reach: MutableIntState,
+    top: @Composable () -> Unit,
+) {
     val dir = parentOf(file.path)
     val handler = remember(file) {
         object : UriHandler {
@@ -741,10 +915,26 @@ private fun MarkdownDoc(nav: FileNav, file: FileRef, blocks: List<MdBlock>, scro
     }
     val image: @Composable (MdBlock) -> Unit = { MdImage(nav, file, dir, it) }
     CompositionLocalProvider(LocalUriHandler provides handler, LocalLinkHold provides null, LocalMdImage provides image) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 各标题（第几块）排在内容的哪里
+        val heads = remember(md) { HashMap<Int, Float>() }
+        val room = remember { floatArrayOf(0f) }
+        val under = with(LocalDensity.current) { pad.calculateTopPadding().toPx() }
+        LaunchedEffect(md, jump.value) {
+            val to = jump.value ?: return@LaunchedEffect
+            jump.value = null
+            heads[to.block.toInt()]?.let { scroll.animateScrollTo((it - under).roundToInt()) }
+        }
+        LaunchedEffect(md) {
+            snapshotFlow { scroll.value }.collect { gone ->
+                reach.intValue = reached(md.outline.map { heads[it.block.toInt()] }, gone + under + 24)
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize().onPlaced { room[0] = it.positionInRoot().y }) {
             Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(pad.wideIn(maxWidth))) {
                 top()
-                Column(Modifier.padding(horizontal = EDGE)) { Markdown(blocks) }
+                Column(Modifier.padding(horizontal = EDGE)) {
+                    Markdown(md.blocks, onHead = { at, place -> heads[at] = place.positionInRoot().y - room[0] + scroll.value })
+                }
             }
         }
     }

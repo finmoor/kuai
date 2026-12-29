@@ -39,6 +39,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
@@ -84,15 +86,28 @@ fun Markdown(md: String, color: Color = kuai.fg, size: TextUnit = 16.5.sp, modif
     Markdown(blocks, color, size, modifier)
 }
 
-/** 核心拆好的 Markdown（fr-mobile 的 md.rs）：段落、标题、列表、引用、代码块、分隔线、表格。整段可选中文字。 */
+/** 核心拆好的 Markdown（fr-mobile 的 md.rs）：段落、标题、列表、引用、代码块、分隔线、表格。整段可选中文字。`onHead`：
+ * 第几块的标题排在哪（大纲用）。 */
 @Composable
-fun Markdown(blocks: List<MdBlock>, color: Color = kuai.fg, size: TextUnit = 16.5.sp, modifier: Modifier = Modifier) {
+fun Markdown(
+    blocks: List<MdBlock>,
+    color: Color = kuai.fg,
+    size: TextUnit = 16.5.sp,
+    modifier: Modifier = Modifier,
+    onHead: ((Int, LayoutCoordinates) -> Unit)? = null,
+) {
     SelectionContainer(modifier) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val mark = LocalFindMark.current
             var skip = 0
-            for (block in blocks) {
-                CompositionLocalProvider(LocalFindMark provides mark?.after(skip)) { MdBlockView(block, color, size) }
+            for ((at, block) in blocks.withIndex()) {
+                CompositionLocalProvider(LocalFindMark provides mark?.after(skip)) {
+                    if (onHead != null && block.kind == MdKind.HEADING) {
+                        Box(Modifier.onPlaced { onHead(at, it) }) { MdBlockView(block, color, size) }
+                    } else {
+                        MdBlockView(block, color, size)
+                    }
+                }
                 skip += pieceCount(block)
             }
         }

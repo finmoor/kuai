@@ -29,6 +29,16 @@
 - In chats, the steps of the latest turn stay expanded until you send your next message, including while the program continues on its own after a background task.
 - Connect to Windows Remote Desktop from the Remote page with the new RDP plugin in the plugin library.
 - Web: Fixed a tooltip covering the toolbar of VNC and other plugin pages.
+- The plugin library shows screenshots of what each plugin does. Switch between cards and a list at any time.
+- Select several plugins and install or enable them together. A single confirmation lists what each one can do. `kuai plugin add` and `kuai plugin enable` also accept several plugins.
+- Markdown and Word files show an outline on the right. Click a heading to jump to it.
+- View PDF files with an outline, thumbnails, search, zoom and rotation. On Linux desktops they open in the browser.
+- Rotate images while viewing them, and save JPEG, PNG and BMP files the new way up without losing quality. `kuai fs rotate` does the same.
+- Zoom and drag images in place on the Files page.
+- Excel files now keep their colors, number formats, merged cells, column widths and frozen panes. Select cells to see their sum, average and count.
+- Word files now keep their layout, pictures, colors and tables. On Linux desktops they are still shown as plain text.
+- Android: View PDF files, rotate and save images, jump between headings with an outline, and see Excel and Word files the way they look on a computer.
+- Android: Fixed photos appearing sideways when the camera was held upright.
 
 ## 3.2.0
 

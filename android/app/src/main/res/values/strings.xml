@@ -665,4 +665,11 @@
     <string name="empty_cell">empty</string>
     <string name="finding">Searching…</string>
     <string name="no_match">No matches</string>
+    <string name="outline">Outline</string>
+    <string name="rotate_left">Rotate left</string>
+    <string name="rotate_right">Rotate right</string>
+    <string name="rotate_conflict">Another program changed this file. The rotation was not saved.</string>
+    <string name="pdf_page">Page %1$d</string>
+    <string name="pdf_locked">This PDF requires a password</string>
+    <string name="pdf_broken">Cannot display this PDF</string>
 </resources>

@@ -85,6 +85,9 @@ object Host {
     /** 临时目录里的一个文件（`code/shop/…`、`fake/config/…`）。 */
     fun read(path: String): String = call("read", JSONObject().put("path", path)).getString("out")
 
+    /** 一张 PNG 多宽多高。 */
+    fun pixels(path: String): Pair<Int, Int> = call("pixels", JSONObject().put("path", path)).let { it.getInt("width") to it.getInt("height") }
+
     fun write(path: String, text: String) {
         call("write", JSONObject().put("path", path).put("text", text))
     }

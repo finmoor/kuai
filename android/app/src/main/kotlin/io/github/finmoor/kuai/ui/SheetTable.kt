@@ -78,11 +78,14 @@ internal fun SheetsView(sheets: List<SheetView>, cut: String, pad: PaddingValues
         if (sheets.size > 1) SheetChips(sheets.map { it.name to "" }, now) { at = it }
         val sheet = sheets.getOrNull(now)
         CutBand(listOf(sheet?.cut.orEmpty(), cut).filter { it.isNotEmpty() }.joinToString(" · "))
-        if (sheet == null || (sheet.rows.isEmpty() && sheet.tail.isEmpty())) {
+        if (sheet == null || (sheet.rows.isEmpty() && sheet.tail.isEmpty() && (sheet.look?.height ?: 0u) == 0u)) {
             Blank(R.drawable.ic_file, stringResource(R.string.sheet_empty))
         } else {
             // 换一张从头看起
-            key(now) { SheetTable(sheet, pad.calculateBottomPadding()) }
+            key(now) {
+                val look = sheet.look
+                if (look == null) SheetTable(sheet, pad.calculateBottomPadding()) else LookTable(sheet, look, pad.calculateBottomPadding())
+            }
         }
     }
 }
@@ -231,7 +234,7 @@ internal fun SheetTable(sheet: SheetView, below: Dp) {
 
 /** 选中的格子：位置、全文（长的能滚，可选中文字）、复制。浮在表格下面的一块。 */
 @Composable
-private fun CellPanel(place: String, value: String, modifier: Modifier) {
+internal fun CellPanel(place: String, value: String, modifier: Modifier) {
     val p = kuai
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
