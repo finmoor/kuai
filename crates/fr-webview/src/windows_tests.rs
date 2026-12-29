@@ -59,6 +59,8 @@ struct Browser {
     window: HWND,
     page: Option<Page>,
     events: Rc<RefCell<Vec<Event>>>,
+    /// 浏览器放数据的目录：几条测试同时跑，各用各的，用完删掉
+    data: std::path::PathBuf,
 }
 
 impl Browser {
@@ -83,8 +85,10 @@ impl Browser {
         .unwrap();
         let events = Rc::new(RefCell::new(Vec::new()));
         let heard = events.clone();
+        let data = format!("kuai-webview-test-{}-{name}", std::process::id());
+        let data = std::env::temp_dir().join(data);
         let setup = Setup {
-            data: data_dir(),
+            data: data.clone(),
             language: "zh-CN".into(),
             space: name.into(),
             keys: Default::default(),
@@ -96,6 +100,7 @@ impl Browser {
             window,
             page: Some(page),
             events,
+            data,
         }
     }
 
@@ -114,15 +119,11 @@ impl Drop for Browser {
         // 等浏览器的进程退掉，数据目录才删得了
         let mut gone = false;
         wait_until(|| {
-            gone = std::fs::remove_dir_all(data_dir()).is_ok() || !data_dir().exists();
+            gone = std::fs::remove_dir_all(&self.data).is_ok() || !self.data.exists();
             gone
         });
         let _ = unsafe { DestroyWindow(self.window) };
     }
-}
-
-fn data_dir() -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("kuai-webview-test-{}", std::process::id()))
 }
 
 /// 收发一轮窗口消息：WebView2 的回调都从这里来。
