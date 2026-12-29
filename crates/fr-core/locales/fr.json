@@ -6425,5 +6425,8 @@
   "图片未显示 · {why}": "Image non affichée · {why}",
   "图表未显示": "Graphique non affiché",
   "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Faire pivoter une image JPEG, PNG ou BMP dans le sens horaire et l’enregistrer dans le même fichier sans perte de qualité",
-  "角度|参数名": "Degrés"
+  "角度|参数名": "Degrés",
+  "求和 {sum} · 平均 {mean} · 计数 {count}": "Somme {sum} · Moyenne {mean} · Nombre {count}",
+  "向左旋转": "Pivoter à gauche",
+  "保存旋转后的图片": "Enregistrer l’image pivotée"
 }

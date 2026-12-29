@@ -1067,6 +1067,19 @@ pub fn markdown_front(text: &str) -> usize {
         .count()
 }
 
+/// 选中的几格数字（JSON 的字符串数组）写成一句（[`fr_core::preview::tally`]）。
+#[wasm_bindgen]
+pub fn sheet_tally(values: &str) -> String {
+    let values: Vec<String> = serde_json::from_str(values).unwrap_or_default();
+    fr_core::preview::tally(values.iter().map(String::as_str))
+}
+
+/// 表格里没有底色的字在界面上看得清的颜色（[`fr_core::preview::readable`]）。
+#[wasm_bindgen]
+pub fn readable_color(color: &str, back: &str, front: &str) -> String {
+    fr_core::preview::readable(color, back, front)
+}
+
 /// 图片转了方向能不能存回文件（`fs.rotate`）：能的是空的，不能的是给人看的原因。
 #[wasm_bindgen]
 pub fn image_unsavable(bytes: &[u8]) -> String {

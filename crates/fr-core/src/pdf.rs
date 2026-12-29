@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trc};
 
 /// 写在网址后面的，页面里叫 `Setup`。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -44,7 +44,7 @@ pub fn words() -> BTreeMap<&'static str, &'static str> {
         ("side", tr("大纲")),
         ("shut", tr("关闭")),
         ("less", tr("缩小")),
-        ("more", tr("放大|图片")),
+        ("more", trc("图片", "放大")),
         ("fit", tr("适合宽度")),
         ("turn", tr("向右旋转")),
         ("page", tr("页码")),

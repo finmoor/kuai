@@ -6425,5 +6425,8 @@
   "图片未显示 · {why}": "Bild nicht angezeigt · {why}",
   "图表未显示": "Diagramm nicht angezeigt",
   "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Ein JPEG-, PNG- oder BMP-Bild im Uhrzeigersinn drehen und ohne Qualitätsverlust in derselben Datei speichern",
-  "角度|参数名": "Grad"
+  "角度|参数名": "Grad",
+  "求和 {sum} · 平均 {mean} · 计数 {count}": "Summe {sum} · Mittelwert {mean} · Anzahl {count}",
+  "向左旋转": "Nach links drehen",
+  "保存旋转后的图片": "Gedrehtes Bild speichern"
 }

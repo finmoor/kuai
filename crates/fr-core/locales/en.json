@@ -6426,5 +6426,8 @@
   "图片未显示 · {why}": "Image not shown · {why}",
   "图表未显示": "Chart not shown",
   "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Rotate a JPEG, PNG, or BMP image clockwise and save it in place without quality loss",
-  "角度|参数名": "degrees"
+  "角度|参数名": "degrees",
+  "求和 {sum} · 平均 {mean} · 计数 {count}": "Sum {sum} · Average {mean} · Count {count}",
+  "向左旋转": "Rotate left",
+  "保存旋转后的图片": "Save the rotated image"
 }

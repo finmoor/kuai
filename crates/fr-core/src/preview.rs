@@ -351,6 +351,108 @@ impl Look {
     }
 }
 
+/// 选中的几格数字写成一句：「求和 …… · 平均 …… · 计数 ……」，不到两个数的是空的。`values` 是各格在
+/// [`Sheet::rows`] 里的值（不是显示的字）；不是数的跳过。
+pub fn tally<'a>(values: impl IntoIterator<Item = &'a str>) -> String {
+    let (mut sum, mut count) = (0f64, 0usize);
+    for value in values {
+        if let Some(value) = number(value) {
+            sum += value;
+            count += 1;
+        }
+    }
+    if count < 2 || !sum.is_finite() {
+        return String::new();
+    }
+    let mean = amount(sum / count as f64);
+    let (sum, count) = (amount(sum), crate::quota::grouped(count as f64, 0));
+    tf!("求和 {sum} · 平均 {mean} · 计数 {count}", sum, mean, count)
+}
+
+/// 一格里的数。只认十进制的写法：`inf`、`nan` 是字。
+pub fn number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let plain =
+        |byte: u8| byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'e' | b'E');
+    if !text.bytes().any(|byte| byte.is_ascii_digit()) || !text.bytes().all(plain) {
+        return None;
+    }
+    text.parse().ok().filter(|value: &f64| value.is_finite())
+}
+
+/// 算出来的数：有效数字最多 12 位（小数加起来的零头不露出来），带千分位；很大、很小的写成科学计数法。
+fn amount(value: f64) -> String {
+    let size = value.abs();
+    if size == 0.0 {
+        return "0".into();
+    }
+    if !(1e-6..1e15).contains(&size) {
+        return format!("{value:e}");
+    }
+    let whole = size.log10().floor() as i32 + 1;
+    let text = format!("{value:.*}", (12 - whole).clamp(0, 12) as usize);
+    let (whole, rest) = text.split_once('.').unwrap_or((&text, ""));
+    let (sign, digits) = match whole.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", whole),
+    };
+    let mut out = sign.to_string();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    let rest = rest.trim_end_matches('0');
+    if !rest.is_empty() {
+        out.push('.');
+        out.push_str(rest);
+    }
+    out
+}
+
+/// 没有底色的格子里，字色（`#rrggbb`）在界面的底色 `back` 上看不清的，往 `front`（界面的字色）靠到看得清为止：
+/// 文件里的颜色是照白底定的，深色界面上深蓝、深红看不见。认不出的原样回。
+pub fn readable(color: &str, back: &str, front: &str) -> String {
+    let (Some(ink), Some(back), Some(front)) = (rgb(color), rgb(back), rgb(front)) else {
+        return color.to_string();
+    };
+    for step in 0..=10 {
+        let share = f64::from(step) / 10.0;
+        let mixed = [0, 1, 2].map(|at| ink[at] + (front[at] - ink[at]) * share);
+        if contrast(mixed, back) >= 4.5 || step == 10 {
+            let [r, g, b] = mixed.map(|part| part.round() as u8);
+            return format!("#{r:02x}{g:02x}{b:02x}");
+        }
+    }
+    unreachable!()
+}
+
+fn rgb(color: &str) -> Option<[f64; 3]> {
+    let hex = color.strip_prefix('#')?;
+    if hex.len() != 6 || !hex.is_ascii() {
+        return None;
+    }
+    let part = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok().map(f64::from);
+    Some([part(0)?, part(2)?, part(4)?])
+}
+
+/// 两种颜色的对比度（WCAG 的算法），1～21。
+fn contrast(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let light = |color: [f64; 3]| {
+        let [r, g, b] = color.map(|part| {
+            let part = part / 255.0;
+            match part <= 0.04045 {
+                true => part / 12.92,
+                false => ((part + 0.055) / 1.055).powf(2.4),
+            }
+        });
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 impl Sheet {
     /// 第 `row` 行、第 `col` 列显示的字：套好数字格式的，没有就是 `rows` 里的。
     pub fn text(&self, row: usize, col: usize) -> &str {
@@ -708,6 +810,52 @@ mod tests {
             ),
             (1, 1, 1000)
         );
+    }
+
+    #[test]
+    fn 选中的几格_求和_平均_计数() {
+        let _lang = crate::i18n::scoped(Some(crate::i18n::Lang::Zh));
+        let sum = |values: &[&str]| tally(values.iter().copied());
+        assert_eq!(
+            sum(&[
+                "1280000",
+                "1101350.5",
+                "460000",
+                "460000",
+                "890000",
+                "623000"
+            ]),
+            "求和 4,814,350.5 · 平均 802,391.75 · 计数 6"
+        );
+        // 小数的零头、别的字、不到两个
+        assert_eq!(
+            sum(&["0.1", "0.2", "合计", ""]),
+            "求和 0.3 · 平均 0.15 · 计数 2"
+        );
+        assert_eq!(sum(&["5", "inf", "nan", "1e", "-"]), "");
+        assert_eq!(sum(&["-1200", "200"]), "求和 -1,000 · 平均 -500 · 计数 2");
+        assert_eq!(sum(&["1", "-1"]), "求和 0 · 平均 0 · 计数 2");
+        assert_eq!(sum(&["1e20", "1e20"]), "求和 2e20 · 平均 1e20 · 计数 2");
+        assert_eq!(sum(&["1e308", "1e308"]), "");
+        assert_eq!(
+            sum(&["1", "1", "2"]),
+            "求和 4 · 平均 1.33333333333 · 计数 3"
+        );
+    }
+
+    #[test]
+    fn 字色在界面的底色上看得清() {
+        let dark = |color| readable(color, "#171716", "#ecebe7");
+        // 深蓝在深色上看不见：变浅，还是蓝的
+        let blue = rgb(&dark("#1f3864")).unwrap();
+        assert!(contrast(blue, rgb("#171716").unwrap()) >= 4.5 && blue[2] > blue[0]);
+        // 本来看得清的不动
+        assert_eq!(dark("#ff8080"), "#ff8080");
+        assert_eq!(readable("#1f3864", "#ffffff", "#1c1b19"), "#1f3864");
+        // 白字在浅色上
+        assert_ne!(readable("#ffffff", "#ffffff", "#1c1b19"), "#ffffff");
+        assert_eq!(dark("red"), "red");
+        assert_eq!(dark("#é12345"), "#é12345");
     }
 
     #[test]

@@ -558,7 +558,9 @@ fn page(request: &Request) -> Response {
     let (name, found) = match asset(name) {
         Some(found) if !name.is_empty() => (name, Some(found)),
         // 带扩展名却没有的是真的没有（旧版本的脚本、图标），不拿首页顶替
-        _ if name.starts_with("assets/") || name.starts_with("pdf/") => return text(404, "Not Found"),
+        _ if name.starts_with("assets/") || name.starts_with("pdf/") => {
+            return text(404, "Not Found");
+        }
         _ => ("index.html", asset("index.html")),
     };
     let Some((bytes, gzipped)) = found else {
