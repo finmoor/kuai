@@ -98,6 +98,7 @@ else
     "$out/kuaid/x86_64-unknown-linux-musl/kuaid"
 fi
 # 文本用 LF（在 Windows 的工作副本里拷过来的可能是 CRLF）
+tr -d '\r' < tools/package-readme-linux.en.txt > "$out/README.txt"
 tr -d '\r' < tools/package-readme-linux.txt > "$out/使用说明.txt"
 tr -d '\r' < LICENSE > "$out/LICENSE"
 python3 tools/third-party-licenses.py "$out/THIRD-PARTY-LICENSES.txt" linux
@@ -137,7 +138,7 @@ if [ "$deb" = 1 ]; then
     "$pkg/usr/share/icons/hicolor/256x256/apps" "$pkg/usr/share/doc/kuai"
   cp -R "$out" "$pkg/opt/kuai"
   # 使用说明是给解压版看的
-  rm -f "$pkg/opt/kuai/使用说明.txt"
+  rm -f "$pkg/opt/kuai/README.txt" "$pkg/opt/kuai/使用说明.txt"
   desktop_entry /opt/kuai/kuai > "$pkg/usr/share/applications/kuai.desktop"
   install -m 644 crates/fr-app/assets/icon.png "$pkg/usr/share/icons/hicolor/256x256/apps/kuai.png"
   # Debian 的写法：GPL 全文不抄进来，指向系统自带的 /usr/share/common-licenses/GPL-3

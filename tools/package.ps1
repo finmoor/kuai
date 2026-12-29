@@ -95,6 +95,7 @@ if ($Kuaid) {
 } else {
     New-KuaidFolder (Join-Path $out 'kuaid')
 }
+Copy-Item tools\package-readme.en.txt (Join-Path $out 'README.txt')
 Copy-Item tools\package-readme.txt (Join-Path $out '使用说明.txt')
 Copy-Item LICENSE $out
 # 编进去的第三方库的许可证（MIT、Apache-2.0 这些要求随程序附上），要 Python 3

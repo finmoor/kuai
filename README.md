@@ -69,9 +69,11 @@ Choose a package on the [releases page](https://github.com/finmoor/kuai/releases
 
 | Platform | Package |
 | --- | --- |
-| [Windows 10 / 11 x64](tools/package-readme.txt) | Run the installer (`*-setup.exe`) for the current user, or extract the full `.zip` and run `Kuai\kuai.exe`. |
-| [Linux x86_64](tools/package-readme-linux.txt) | Requires glibc 2.35 or later, Vulkan and X11 or Wayland. On Ubuntu or Debian, install the `.deb` with your package manager. You can also make the `.AppImage` executable and run it, or extract the full `.tar.gz` and run `./Kuai/kuai`. |
+| [Windows 10 / 11 x64](tools/package-readme.en.txt) | Run the installer (`*-setup.exe`) for the current user, or extract the full `.zip` and run `Kuai\kuai.exe`. |
+| [Linux x86_64](tools/package-readme-linux.en.txt) | Requires glibc 2.35 or later, Vulkan and X11 or Wayland. On Ubuntu or Debian, install the `.deb` with your package manager. You can also make the `.AppImage` executable and run it, or extract the full `.tar.gz` and run `./Kuai/kuai`. |
 | Android 8.0 or later, ARM64 | Install the `.apk` and [pair your phone](#approve-commands-from-your-phone). |
+
+Kuai follows your system language by default, or your browser language on the web. To override it, open **Settings → General → Language** on desktop or the web. On Android 13 or later, use the system's app language settings.
 
 > **Check what syncs before you connect.** Kuai syncs the host entries, passwords and imported private keys saved in **Remote** by default. Plugins, presets, notification channels and Git hosting settings also sync and may include tokens. Add only hosts you trust.
 >

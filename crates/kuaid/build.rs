@@ -21,7 +21,7 @@ fn main() {
         resource
             .set_icon(icon)
             .set("ProductName", "Kuai")
-            .set("FileDescription", "Kuai 常驻进程");
+            .set("FileDescription", "Kuai daemon");
         if let Err(err) = resource.compile() {
             // 没装 Windows SDK 时嵌不了，程序照样能用，只是没有通知区的图标
             println!("cargo:warning=没有嵌入图标：{err}");
