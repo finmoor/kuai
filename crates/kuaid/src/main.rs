@@ -16,8 +16,8 @@
 //! 常驻进程意外退出时替它拿着伪终端（见 `term::keep`）。Windows 上多两种：`kuaid --pty-host` 是终端
 //! 托管进程，一个终端一个，由常驻进程启动（见 `term::host`）；`kuaid --installed` 在刚装好这一版时清掉旧版本的目录。
 //!
-//! kuaid 尽量少做事：`git` 方法执行客户端给的任意 git 参数，原样回传输出，解析和布局都在
-//! 客户端做。协议见 `fr_core::protocol`。
+//! 仓库的读写在这里做：跑 git、解析、算提交图，给前端的是结构化的数据（见 `repo`）。`git.exec`
+//! 执行给的任意 git 参数，原样回传输出，测试工具用。协议见 `fr_core::protocol`。
 //!
 //! 还保存这台电脑的仓库列表、工作区和主机名单（见 `workspaces`），替前端连名单里的主机（见 `dial`），
 //! 替别的电脑连这台的名单里的主机（见 `relay`）；经跳板机时 ssh 把 kuaid 自己当 `ProxyCommand` 启动（`--ssh-hop`）。

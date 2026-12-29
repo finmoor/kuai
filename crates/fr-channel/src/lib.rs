@@ -1,10 +1,11 @@
 //! 仓库通道：界面只认 [`Channel`]，不区分本机仓库和服务器上的仓库。
 //!
-//! - 本机仓库：读（[`Channel::repo_log`] 这一组）经本机的 kuaid（[`Connection::shared_local`]），
-//!   写还在进程内直接起 git。
+//! - 本机仓库：读（[`Channel::repo_log`] 这一组）、写（[`Channel::repo_write`]）都经本机的 kuaid
+//!   （[`Connection::shared_local`]）。
 //! - 主机上的仓库：交给主机上的 kuaid，由这台电脑的 kuaid 连过去，见 [`Connection`]。
 //!
-//! 调用都返回 future，不阻塞调用方；future 或流被丢弃时取消请求，对应的 git 进程会被杀掉。
+//! 调用都返回 future，不阻塞调用方；future 或流被丢弃时取消请求，对应的 git 进程会被杀掉。写不一样：
+//! 丢弃只是不等了，照常做完。
 //!
 //! 服务器上的终端也开在 kuaid 里（[`Connection::term_open`]）：流被丢弃只是断开，里面的程序接着跑。
 //! 往终端里发图片、文件：先传到服务器上（[`Connection::upload`]），再把路径贴进终端。
