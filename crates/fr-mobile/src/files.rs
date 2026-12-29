@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 use fr_channel::{Channel, Connection};
 use fr_core::i18n::tr;
 use fr_core::mentions::Act;
-use fr_core::protocol::{ARCHIVE_TERM, CAP_SESSION_MENTIONS, FsStat};
+use fr_core::protocol::{
+    ARCHIVE_TERM, CAP_FS_ROTATE, CAP_SESSION_MENTIONS, FsExpect, FsRotate, FsStat,
+};
 use fr_core::repo::FilesKind;
 use fr_core::term_link::{self, Place, Target, network_path, split_absolute};
 use fr_core::textfile::{self, Class};
 
 use crate::app::{Core, CoreError, Inner};
-use crate::md::{self, MdBlock};
+use crate::md::{self, MdAlign, MdBlock};
 use crate::offers::RuleLink;
 use crate::ssh::runtime;
 use crate::tasks::RUN;
@@ -355,7 +357,20 @@ pub struct TextView {
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct MarkdownView {
     pub blocks: Vec<MdBlock>,
+    pub outline: Vec<OutlineRow>,
     pub text: TextView,
+}
+
+/// 大纲里的一个标题。
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct OutlineRow {
+    /// 第几级，1～6
+    pub level: u8,
+    pub text: String,
+    /// 排好的块里的第几个（从 0 起）；网页里的是 0
+    pub block: u32,
+    /// 网页里标题元素的 `id`；别的是空的
+    pub id: String,
 }
 
 /// 读出来的字节（图片、网页里的资源）。
@@ -366,6 +381,16 @@ pub struct BlobView {
     pub mtime: u64,
     /// 比上限大，没读
     pub too_big: bool,
+}
+
+/// 图片转方向存回去的结果。
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct RotatedView {
+    /// 看过以后文件被改了、删了：没存
+    pub conflict: bool,
+    /// 文件现在的样子，接着转时传它
+    pub size: u64,
+    pub mtime: u64,
 }
 
 /// 不能直接显示的文件由主机上的插件转出来的样子（[`fr_core::preview`]）。`cut`：没给全的说明，给全了是
@@ -380,6 +405,7 @@ pub enum PreviewView {
     },
     Markdown {
         blocks: Vec<MdBlock>,
+        outline: Vec<OutlineRow>,
         cut: String,
     },
     Text {
@@ -389,6 +415,8 @@ pub enum PreviewView {
     /// 一份网页：放在不联网、不跑脚本的框里
     Html {
         text: String,
+        outline: Vec<OutlineRow>,
+        cut: String,
     },
     Sheets {
         sheets: Vec<SheetView>,
@@ -402,12 +430,72 @@ pub struct SheetView {
     pub name: String,
     /// 头一行是列名：滚动时留在列号下面
     pub head: bool,
+    /// 各格显示的字；有 `look` 时是套好数字格式的
     pub rows: Vec<Vec<String>>,
     pub columns: Vec<SheetColumn>,
     /// 没给全的说明（几行、几列），给全了是空的
     pub cut: String,
     /// 表尾写的一行，给全了是空的
     pub tail: String,
+    /// 在文件里的样子；没有是 null
+    pub look: Option<SheetLook>,
+}
+
+/// 一张表在文件里的样子（[`fr_core::preview::Look`]）。行、列从 0 起。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SheetLook {
+    /// 要画几行：比 `rows` 多的是只有底色、合并进来的。几列看 `columns`
+    pub height: u32,
+    pub styles: Vec<CellLook>,
+    /// 各格用 `styles` 里的第几个，从 1 起；0 是都照默认。末尾没有的不写
+    pub cells: Vec<Vec<u16>>,
+    pub merges: Vec<CellMerge>,
+    /// 各列多宽、各行多高（像素）；0 是没定
+    pub widths: Vec<u16>,
+    pub heights: Vec<u16>,
+    pub hidden_rows: Vec<u32>,
+    pub hidden_cols: Vec<u32>,
+    /// 冻结前几行、前几列
+    pub freeze_rows: u32,
+    pub freeze_cols: u32,
+    /// 这张表是隐藏的
+    pub hidden: bool,
+}
+
+/// 格子的样式（[`fr_core::preview::CellStyle`]）。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct CellLook {
+    /// 没写的靠左
+    pub align: Option<MdAlign>,
+    /// 没写的靠下
+    pub valign: Option<CellValign>,
+    pub wrap: bool,
+    /// 缩进几级
+    pub indent: u8,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strike: bool,
+    /// 字号是默认的百分之几；0 是一样大
+    pub size: u16,
+    /// 字色、底色，`#rrggbb`；空的是没写。有底色、没写字色的画黑字
+    pub color: String,
+    pub fill: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CellValign {
+    Top,
+    Middle,
+}
+
+/// 一块合并的格子：左上角在哪、占几行几列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CellMerge {
+    pub row: u32,
+    pub col: u32,
+    pub rows: u32,
+    pub cols: u32,
 }
 
 /// 表格的一列：名字（A、B……）和最宽的那格的字（量列宽用）。
@@ -417,7 +505,55 @@ pub struct SheetColumn {
     pub widest: String,
 }
 
-pub(crate) fn sheet_view(sheet: fr_core::preview::Sheet) -> SheetView {
+fn sheet_look(look: &fr_core::preview::Look, height: usize) -> SheetLook {
+    use fr_core::preview::{Align, Valign};
+    let style = |one: &fr_core::preview::CellStyle| CellLook {
+        align: one.align.map(|align| match align {
+            Align::Left => MdAlign::Left,
+            Align::Center => MdAlign::Center,
+            Align::Right => MdAlign::Right,
+        }),
+        valign: one.valign.map(|align| match align {
+            Valign::Top => CellValign::Top,
+            Valign::Middle => CellValign::Middle,
+        }),
+        wrap: one.wrap,
+        indent: one.indent,
+        bold: one.bold,
+        italic: one.italic,
+        underline: one.underline,
+        strike: one.strike,
+        size: one.size,
+        color: one.color.clone(),
+        fill: one.fill.clone(),
+    };
+    SheetLook {
+        height: height as u32,
+        styles: look.styles.iter().map(style).collect(),
+        cells: look.cells.clone(),
+        merges: (look.merges.iter())
+            .map(|one| CellMerge {
+                row: one.row,
+                col: one.col,
+                rows: one.rows,
+                cols: one.cols,
+            })
+            .collect(),
+        widths: look.widths.clone(),
+        heights: look.heights.clone(),
+        hidden_rows: look.hidden_rows.clone(),
+        hidden_cols: look.hidden_cols.clone(),
+        freeze_rows: look.freeze_rows,
+        freeze_cols: look.freeze_cols,
+        hidden: look.hidden,
+    }
+}
+
+pub(crate) fn sheet_view(mut sheet: fr_core::preview::Sheet) -> SheetView {
+    let look = sheet
+        .look
+        .as_ref()
+        .map(|look| sheet_look(look, sheet.size().0));
     SheetView {
         columns: (sheet.columns().into_iter())
             .map(|column| SheetColumn {
@@ -431,9 +567,51 @@ pub(crate) fn sheet_view(sheet: fr_core::preview::Sheet) -> SheetView {
         },
         tail: sheet.tail(),
         head: sheet.head,
+        look,
+        rows: shown(&mut sheet),
         name: sheet.name,
-        rows: sheet.rows,
     }
+}
+
+/// 各格显示的字。
+fn shown(sheet: &mut fr_core::preview::Sheet) -> Vec<Vec<String>> {
+    let mut rows = std::mem::take(&mut sheet.rows);
+    let shown = sheet.look.take().map(|look| look.shown).unwrap_or_default();
+    for (row, shown) in rows.iter_mut().zip(shown) {
+        for (cell, shown) in row.iter_mut().zip(shown) {
+            if let Some(shown) = shown {
+                *cell = shown;
+            }
+        }
+    }
+    rows
+}
+
+/// 排好的块里的标题。
+fn outline_of(blocks: &[MdBlock]) -> Vec<OutlineRow> {
+    (blocks.iter().enumerate())
+        .filter(|(_, block)| block.kind == md::MdKind::Heading)
+        .map(|(at, block)| {
+            let text: String = block.spans.iter().map(|span| span.text.as_str()).collect();
+            OutlineRow {
+                level: block.level,
+                text: fr_core::outline::one_line(&text),
+                block: at as u32,
+                id: String::new(),
+            }
+        })
+        .filter(|row| !row.text.is_empty())
+        .collect()
+}
+
+/// 一份 Markdown 文件排成块：开头的 front matter 排成代码块（照正文排会多出一个假的标题）。
+fn document(text: &str) -> Vec<MdBlock> {
+    let (front, body) = fr_core::outline::split_front(text);
+    let mut blocks = md::parse(body);
+    if !front.is_empty() {
+        blocks.insert(0, md::front(front));
+    }
+    blocks
 }
 
 pub(crate) fn preview_view(preview: fr_core::preview::Preview) -> PreviewView {
@@ -443,15 +621,30 @@ pub(crate) fn preview_view(preview: fr_core::preview::Preview) -> PreviewView {
         false => String::new(),
     };
     match preview.format {
-        Format::Markdown => PreviewView::Markdown {
-            blocks: md::parse(&preview.text),
-            cut,
-        },
+        Format::Markdown => {
+            let blocks = md::parse(&preview.text);
+            PreviewView::Markdown {
+                outline: outline_of(&blocks),
+                blocks,
+                cut,
+            }
+        }
         Format::Text => PreviewView::Text {
             text: preview.text,
             cut,
         },
-        Format::Html => PreviewView::Html { text: preview.text },
+        Format::Html => PreviewView::Html {
+            text: preview.text,
+            outline: (preview.outline.into_iter())
+                .map(|one| OutlineRow {
+                    level: one.level,
+                    text: one.text,
+                    block: 0,
+                    id: one.id,
+                })
+                .collect(),
+            cut,
+        },
         Format::Sheets => PreviewView::Sheets {
             sheets: preview.sheets.into_iter().map(sheet_view).collect(),
             cut,
@@ -517,6 +710,18 @@ fn foldered(ends: &[String], name: &str) -> bool {
         name.strip_suffix(end.as_str())
             .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.'))
     })
+}
+
+/// 图片转了方向能不能存回文件：能的是空的，不能的是给人看的原因。`bytes` 是文件的内容。
+#[uniffi::export]
+pub fn image_unsavable(bytes: Vec<u8>) -> String {
+    fr_core::rotate::savable(&bytes).err().unwrap_or_default()
+}
+
+/// 是 PDF 文件（照扩展名）。
+#[uniffi::export]
+pub fn is_pdf(path: String) -> bool {
+    textfile::is_pdf(&path)
 }
 
 /// 格子里是一个数（靠右画）。
@@ -902,8 +1107,10 @@ impl Core {
         path: String,
     ) -> Result<MarkdownView, CoreError> {
         let text = self.read_text(host, root, path)?;
+        let blocks = document(&text.text);
         Ok(MarkdownView {
-            blocks: md::parse(&text.text),
+            outline: outline_of(&blocks),
+            blocks,
             text,
         })
     }
@@ -941,20 +1148,27 @@ impl Core {
         Ok(runtime().block_on(conn.set_opener(&opener))?)
     }
 
-    /// 不能直接显示的文件：主机上有插件能转就转出来。要等一会儿：在后台线程上调。
+    /// 不能直接显示的文件：主机上有插件能转就转出来。要等一会儿：在后台线程上调。`rich`：照原样画，Word
+    /// 转成网页、表格带 `look`；旧主机照旧转。
+    #[uniffi::method(default(rich = false))]
     pub fn read_preview(
         &self,
         host: String,
         root: String,
         path: String,
+        rich: bool,
     ) -> Result<PreviewView, CoreError> {
-        use fr_core::preview::Refusal;
+        use fr_core::preview::{Accept, Refusal};
         let conn = self.live(&host)?;
         if !fr_core::offers::previewable(&conn.hello.machine, &path) {
             return Ok(PreviewView::None);
         }
         let channel = Channel::Remote(conn);
-        match runtime().block_on(channel.fs_preview(&root, &path, true)) {
+        let accept: &[Accept] = match rich {
+            true => &[Accept::Html, Accept::Look],
+            false => &[],
+        };
+        match runtime().block_on(channel.fs_preview_as(&root, &path, true, accept)) {
             Ok(preview) => Ok(preview_view(preview)),
             Err(err) => match Refusal::of(&err) {
                 Refusal::None => Ok(PreviewView::None),
@@ -984,6 +1198,38 @@ impl Core {
             bytes,
             size: stat.size,
             mtime: stat.mtime,
+        })
+    }
+
+    /// 主机、位置允许图片转了方向存回去；这张图行不行再看 [`image_unsavable`]。旧主机、压缩包里的不行。
+    pub fn can_rotate(&self, host: String, file: FileRef) -> bool {
+        let able = self.live(&host).is_ok_and(|conn| conn.can(CAP_FS_ROTATE));
+        able && !self.in_pack(host, file)
+    }
+
+    /// 图片顺时针转 `turns` 个 90°（1～3）存回去。`size`、`mtime` 是看的时候的（[`BlobView`]），和主机上的
+    /// 对不上就不存。
+    pub fn rotate_image(
+        &self,
+        host: String,
+        root: String,
+        path: String,
+        turns: u8,
+        size: u64,
+        mtime: u64,
+    ) -> Result<RotatedView, CoreError> {
+        let channel = Channel::Remote(self.live(&host)?);
+        let done = runtime().block_on(channel.fs_rotate(FsRotate {
+            repo: root,
+            path,
+            turns,
+            expect: FsExpect { mtime, size },
+            confine: true,
+        }))?;
+        Ok(RotatedView {
+            conflict: done.conflict,
+            size: done.stat.size,
+            mtime: done.stat.mtime,
         })
     }
 
@@ -1239,9 +1485,70 @@ mod tests {
             ..Preview::default()
         };
         assert!(
-            matches!(preview_view(doc), PreviewView::Markdown { blocks, cut }
-            if blocks.len() == 1 && cut.is_empty())
+            matches!(preview_view(doc), PreviewView::Markdown { blocks, outline, cut }
+            if blocks.len() == 1 && outline[0].text == "标题" && cut.is_empty())
         );
+    }
+
+    #[test]
+    fn 大纲说得出是第几块_front_matter_排成代码块() {
+        let text = "---\ntitle: x\n---\n说明\n\n# 一 *二*\n\n- 项\n\n  ## 三\n\n#\n\n> 四\n> ---\n";
+        let blocks = document(text);
+        assert_eq!(
+            (blocks[0].code.as_str(), blocks[0].marker.as_str()),
+            ("title: x", "yaml")
+        );
+        let outline = outline_of(&blocks);
+        let rows: Vec<_> = (outline.iter())
+            .map(|row| (row.level, row.text.as_str()))
+            .collect();
+        assert_eq!(rows, [(1, "一 二"), (2, "三"), (2, "四")]);
+        for row in &outline {
+            assert_eq!(blocks[row.block as usize].level, row.level);
+        }
+        // 和共用的那份一样
+        let shared: Vec<_> = (fr_core::outline::of(text).into_iter())
+            .map(|one| (one.level, one.text))
+            .collect();
+        let own: Vec<_> = outline
+            .into_iter()
+            .map(|row| (row.level, row.text))
+            .collect();
+        assert_eq!(own, shared);
+    }
+
+    #[test]
+    fn 表格带样子的_格子里是套好格式的字() {
+        use fr_core::preview::{Align, CellStyle, Look, Merge, Sheet};
+        let sheet = Sheet {
+            rows: vec![vec!["合计".into(), "0.5".into()]],
+            look: Some(Box::new(Look {
+                styles: vec![CellStyle {
+                    align: Some(Align::Right),
+                    fill: "#fbe3e1".into(),
+                    ..CellStyle::default()
+                }],
+                cells: vec![vec![0, 1]],
+                shown: vec![vec![None, Some("50%".into())]],
+                merges: vec![Merge {
+                    row: 0,
+                    col: 0,
+                    rows: 3,
+                    cols: 1,
+                }],
+                ..Look::default()
+            })),
+            ..Sheet::default()
+        };
+        let view = sheet_view(sheet);
+        let look = view.look.unwrap();
+        assert_eq!(view.rows, [["合计", "50%"]]);
+        assert_eq!(view.columns[1].widest, "50%");
+        assert_eq!(
+            (look.height, look.styles[0].align),
+            (3, Some(MdAlign::Right))
+        );
+        assert!(sheet_view(Sheet::default()).look.is_none());
     }
 
     #[test]

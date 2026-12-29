@@ -1051,6 +1051,33 @@ pub fn preview_layout(preview: &str) -> String {
     json(&files::preview_layout(preview))
 }
 
+/// Markdown 的大纲（[`fr_core::outline::Heading`] 的数组）。排之前先去掉 [`markdown_front`] 那一段，`nth` 才
+/// 对得上排出来的第几个标题。
+#[wasm_bindgen]
+pub fn markdown_outline(text: &str) -> String {
+    json(&fr_core::outline::of(text))
+}
+
+/// 开头的 front matter 有几个字（JS 的数法，`text.slice` 用）；没有是 0。
+#[wasm_bindgen]
+pub fn markdown_front(text: &str) -> usize {
+    (fr_core::outline::split_front(text).0)
+        .encode_utf16()
+        .count()
+}
+
+/// 图片转了方向能不能存回文件（`fs.rotate`）：能的是空的，不能的是给人看的原因。
+#[wasm_bindgen]
+pub fn image_unsavable(bytes: &[u8]) -> String {
+    fr_core::rotate::savable(bytes).err().unwrap_or_default()
+}
+
+/// 内容是 PDF；给开头一段就行。
+#[wasm_bindgen]
+pub fn is_pdf(bytes: &[u8]) -> bool {
+    fr_core::textfile::looks_pdf(bytes)
+}
+
 /// 文件内容解成能编辑的文字（[`files::Text`]）。
 #[wasm_bindgen]
 pub fn file_decode(bytes: &[u8]) -> String {
