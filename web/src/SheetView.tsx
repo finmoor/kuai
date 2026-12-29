@@ -351,7 +351,7 @@ export function SheetView(props: {
     }
     if (block && cross(seen, { row: block.top, col: block.left, rows: block.bottom - block.top + 1, cols: block.right - block.left + 1 })) {
       const rect = { left: `${colsAt[block.left] - 1}px`, top: `${rowsAt[block.top] - 1}px`, width: `${colsAt[block.right + 1] - colsAt[block.left] + 1}px`, height: `${rowsAt[block.bottom + 1] - rowsAt[block.top] + 1}px` };
-      out.push(<div key="sel" class={`xs ${one ? "one" : ""}`} style={rect} />);
+      out.push(<div key="sel" class={`xsel ${one ? "one" : ""}`} style={rect} />);
     }
     return (
       <div key={key} class="xp" style={{ left: `${frame.left}px`, top: `${frame.top}px`, width: `${frame.width}px`, height: `${frame.height}px` }}>

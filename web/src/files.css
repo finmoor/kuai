@@ -176,9 +176,9 @@
 .xc.head { font-weight: 600; }
 .xc.hit { background: color-mix(in srgb, var(--wdot) 26%, transparent) !important; }
 .xc.now { background: color-mix(in srgb, var(--wdot) 50%, transparent) !important; }
-.xs { position: absolute; box-sizing: border-box; border: 1.5px solid var(--pri); background: var(--sel); pointer-events: none; }
-.xs.one { background: none; }
-.xg:focus .xs { border-width: 2px; }
+.xg .xsel { position: absolute; box-sizing: border-box; border: 1.5px solid var(--pri); background: var(--sel); pointer-events: none; }
+.xg .xsel.one { background: none; }
+.xg:focus .xsel { border-width: 2px; }
 .xh { background: var(--bg); color: var(--mute); }
 .xh b { position: absolute; box-sizing: border-box; display: grid; place-items: center; border: solid var(--line); border-width: 0 1px 1px 0; font-weight: 400; overflow: hidden; }
 .xh.rn b { justify-content: end; padding-right: 10px; font: calc(11.5px * var(--k)) var(--mono); }
