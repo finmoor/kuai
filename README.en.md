@@ -1,163 +1,124 @@
-<img align="right" src="crates/fr-app/assets/icon.png" width="84" height="84" alt="">
+<div align="center">
 
-# Kuai
+<img src="crates/fr-app/assets/icon.png" width="72" height="72" alt="">
 
-[简体中文](README.md) · [Download](#download) · [Connect a host](#connect-a-host) · [Your first commit](#your-first-commit) · [Phone and browser](#phone-and-browser) · [CLI](#command-line) · [Changelog](CHANGELOG.md)
+<h1>Kuai</h1>
 
-**Run Claude Code or Codex on your server. Review the changes line by line on your desktop.** Kuai brings AI chat, a terminal, Git and a file editor into one window. Open a local repository or connect to your own machine over SSH. No Kuai account required.
+<p><strong>Open-source remote development for AI-assisted coding</strong><br>Windows · Linux · Android · Web</p>
 
-Ask your assistant to add an API parameter and write tests before you head out. Close your laptop and the job keeps running on the server. When you reconnect, open the same session to see the results. Switch to Git, stage the lines you want to keep and send notes on the rest back to the assistant.
+<p>
+  <a href="https://github.com/finmoor/kuai/releases/latest"><strong>Download Kuai</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connections-and-permissions">Connections and permissions</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="README.md">简体中文</a>
+</p>
 
-![Switching between Sessions, Git and Files in the same remote repository](assets/screenshots/en/hero.png)
+</div>
 
-<sub>Screenshots use demo data. The session sidebar and commit details have changed in 3.2.</sub>
+Open a Git repository over SSH and run Claude Code or Codex there. Your assistant, builds and tests keep running on the host even if the connection drops.
 
-## Download
+**Review uncommitted changes without a local clone.** Leave notes on individual lines, send them back to the original session and choose what to commit.
 
-[Latest stable release](https://github.com/finmoor/kuai/releases/latest) · [3.2 release notes in Chinese](CHANGELOG.md#320)
+![Claude Code reports test results on a remote host. The sidebar shows sessions in other repositories and a deployment waiting for approval.](assets/screenshots/en/session-dark.png)
 
-| Platform | 3.2.0 packages | Install and launch |
-| --- | --- | --- |
-| Windows 10 / 11 x64 | [Installer](https://github.com/finmoor/kuai/releases/download/v3.2.0/kuai-3.2.0-windows-x64-setup.exe) · [ZIP](https://github.com/finmoor/kuai/releases/download/v3.2.0/kuai-3.2.0-windows-x64.zip) | Install for the current user and open Kuai from the Start menu. For the ZIP, extract the entire archive and run `Kuai\kuai.exe`. |
-| Ubuntu / Debian x86_64 | [DEB](https://github.com/finmoor/kuai/releases/download/v3.2.0/kuai_3.2.0_amd64.deb) | Run `sudo apt install ./kuai_3.2.0_amd64.deb` in the download directory and open Kuai from the app menu. |
-| Other Linux x86_64 | [AppImage](https://github.com/finmoor/kuai/releases/download/v3.2.0/kuai-3.2.0-linux-x64.AppImage) · [tar.gz](https://github.com/finmoor/kuai/releases/download/v3.2.0/kuai-3.2.0-linux-x64.tar.gz) | Make the AppImage executable and run it, or extract the entire tarball and run `./Kuai/kuai`. |
-| Android 8.0 or later, ARM64 | [APK](https://github.com/finmoor/kuai/releases/download/v3.2.0/kuai-android-3.2.0.apk) | Install the APK and [pair with your computer](#phone-and-browser). |
+## Send review notes back to your assistant
 
-The desktop app needs **Git 2.31 or later**. Run `git --version` to check. Linux desktops also need glibc 2.35 or later, X11 or Wayland, and a Vulkan driver. The Windows installer is unsigned. You can verify its SHA-256 digest against the [release page](https://github.com/finmoor/kuai/releases/tag/v3.2.0).
+In this demo, the Mochi team wants an hourly view of its usage chart. One session is updating the API in `mochi-api`. Another is adding the switch in `mochi-web`.
 
-## Connect a host
+Both API tests pass, yet the query skips hours with no events. If usage is 3 at 10:00 and 5 at noon, with no events at 11:00, the query returns `[3, 5]`. The chart needs `[3, 0, 5]`.
 
-**Working locally?** Choose **Add local repository…** on the welcome screen or [create a practice project](#your-first-commit).
+In **Git → Local changes**, turn off the side-by-side view, find `GROUP BY start` and click **Add note** beside the line number.
 
-**Working over SSH?** Check for an OpenSSH client on your computer with `ssh -V`. The development host needs x86_64 Linux or Windows, a running SSH server and Git 2.31 or later. Only add hosts you trust. Check [which credentials sync](#permissions-and-sync) before connecting.
+<p align="center">
+  <img src="assets/screenshots/en/review-dark.png" width="93%" alt="An inline note on GROUP BY start in usage.ts asks for a zero at 11:00 and a regression test. The test file is staged.">
+</p>
 
-1. Open the host menu in the top left and choose **Add host…**. Enter the address, port and username, choose password or key authentication and click **Connect**. You can also use an alias from `~/.ssh/config`.
-2. On the first connection, verify the host key fingerprint through the server console or with the administrator. Once you confirm, Kuai uploads its bundled daemon, `kuaid`, over SSH and starts it under `~/.kuai/` on the host. It needs no root access or extra inbound port.
-3. Click **Open**, then choose **Open repository…** or **Clone…** under **Repositories**. Install project dependencies and any AI tools on that host. Remote jobs survive a closed window or a dropped SSH connection as long as the host stays awake and `kuaid` keeps running.
+Open the notes list, choose the API session and click **Insert into session**. Kuai collects your notes, file paths, line numbers and the relevant code into one message for you to review and send.
 
-For an SSH terminal, file transfers or port forwarding alone, use the **Remote** page. The target machine doesn't need `kuaid`.
-
-## Your first commit
-
-Ignore the `logs/` directory at the project root while keeping the examples in `docs/logs/`. You can do this locally with just Kuai and Git.
-
-1. **Create an empty repository.** On the welcome screen, choose **New project…**, enter `kuai-demo`, choose a location and click **Create and open**. If you already have a project open, use the host menu to go to **Manage this computer… → Repositories**.
-2. **Write a rule.** In **Files**, click **New file…**, name it `.gitignore`, enter `/logs/` on its own line and press `Ctrl+S`. Or ask an assistant to do this step.
-
-   Under **Manage this computer… → AI programs**, install Claude Code or Codex and sign in. Kuai uses npm to install Codex. Press `Ctrl+Shift+N` to start a session, choose `kuai-demo`, your assistant and **Chat**. Check the [permission mode](#permissions-and-sync) first. Try **Ask every time** for this exercise. Enter the following message and press Enter.
-
-   > Create only a .gitignore file at the repository root. Ignore the top-level logs/ directory but keep the examples in docs/logs/. Show me the rule you wrote. Leave the file unstaged and uncommitted.
-
-3. **Test the rule.** Press `Ctrl+Shift+N`, select the same repository and the **Terminal** preset, then press Enter. Run this command even if neither file exists.
-
-   ```sh
-   git check-ignore -v logs/run.txt docs/logs/sample.txt
-   ```
-
-   You should see one line showing that `logs/run.txt` matched the `/logs/` rule in `.gitignore`. If both paths appear, check the matching rules in the output. Without the leading slash, `logs/` matches directories at any depth.
-
-4. **Review and commit.** Open **Git → Local changes** (`Ctrl+1`) and click `.gitignore` to inspect it. Press Space in the file list to stage it. Make sure it's the only file under **Staged**, enter “Ignore logs at the project root” and press `Ctrl+Enter`. Select your new commit in **All commits** (`Ctrl+2`) and open **Changes** to check the rule.
+Check that the new test covers `[3, 0, 5]`. Select lines and press Space to stage them, or stage whole hunks or files. You can compare branches, tidy up commits and resolve conflicts in both local and remote repositories.
 
 <details>
-<summary>What if Git asks for a name or email address?</summary>
+<summary><strong>Edit remote files directly</strong></summary>
 
-Run these commands in the `kuai-demo` terminal, then return to Git and commit. This example identity applies only to the practice repository.
+Ctrl-click a repository path in the terminal to open **Files** at that line. Press `Ctrl+S` to save directly to the host. If another program has changed the file, Kuai warns you before saving.
+
+![The remote file tree and the editor with the cursor on the default value of the usage parameter](assets/screenshots/en/editor-dark.png)
+
+To use your usual editor, mount a remote directory as a local folder. Windows requires [WinFsp](https://winfsp.dev/) and also supports drive letters. Linux requires `fuse3`.
+
+</details>
+
+## Approve commands from your phone
+
+At the top of the session list, **Roll out api 1.2.1** is waiting for approval. Open the Android notification to see the full command in that same session, then approve or reject it. You can also review changes, answer questions and send screenshots from your phone.
+
+<p align="center">
+  <img src="assets/screenshots/en/phone.png" width="610" alt="The Android session list, the usage API conversation and the command awaiting approval">
+</p>
+
+On the desktop, generate a QR code in **Settings → Phone → Add phone…**. Scan it with Kuai for Android and compare the confirmation codes before allowing the connection. Your phone connects to the paired computer over SSH and reaches other hosts through it. That computer needs a running SSH server and must stay awake.
+
+## Quick start
+
+The desktop app requires **Git 2.31 or later**. Choose a package on the [releases page](https://github.com/finmoor/kuai/releases/latest).
+
+| Platform | Package |
+| --- | --- |
+| [Windows 10 / 11 x64](tools/package-readme.txt) | Run the installer (`*-setup.exe`) for the current user, or extract the full `.zip` and run `Kuai\kuai.exe`. |
+| [Linux x86_64](tools/package-readme-linux.txt) | Use the `.deb` on Ubuntu or Debian, or choose the `.AppImage` or `.tar.gz`. Requires glibc 2.35 or later, Vulkan and X11 or Wayland. |
+| Android 8.0 or later, ARM64 | Install the `.apk` and [pair your phone](#approve-commands-from-your-phone). |
+
+1. **Open a repository.** Choose **Add local repository…** for a local project. For a remote project, [check what syncs](#connections-and-permissions) first. Open the host menu in the upper left, choose **Add host…** and enter an SSH address or an alias from `~/.ssh/config`. Verify the host key fingerprint, connect and choose **Open repository…**.
+2. **Choose an assistant.** On the host that holds the repository, open **AI programs** to install Claude Code, Codex, OpenCode, Antigravity CLI or pi. Use your own account and subscription. Skip this step if you only need Git, a terminal or the editor.
+3. **Start a session.** Press `Ctrl+Shift+N`, choose a repository and a program, and try **Ask every time** for your first chat. Type your request and press Enter. Press `Ctrl+1` to see what changed.
+
+Switch between **Chat** and **Terminal** in the same session. The **Details panel** on the right shows the current directory, branch and MCP servers. You can also edit project instructions such as `CLAUDE.md` and `AGENTS.md` there.
+
+## Start a code review from the terminal
+
+With Codex installed and signed in, run this command in a repository. The new session appears in the desktop app, where you can follow up.
 
 ```sh
-git config user.name "Demo"
-git config user.email "demo@example.invalid"
+kuai session new --chat codex --mode supervised "Review the last commit and suggest one test to add. Leave the files unchanged."
 ```
 
-</details>
+For a second opinion, choose **Hand off** in the Codex session and select Claude Code. It reads the transcript in a new session while the original stays open. To make changes in parallel, choose **New worktree** for each session to give it a separate directory and branch.
 
-## From chat to code review
+In **Sessions → Scheduled tasks**, schedule a review of the previous day's commits every weekday, or trigger a review when new commits reach the remote. Tasks use the host's time zone. [More CLI examples](crates/kuaid/skill/SKILL.en.md)
 
-| Check API changes and test results in chat | Pick the lines to commit in Git |
-| --- | --- |
-| ![Claude Code adds an hourly option to the usage API](assets/screenshots/en/chat.png) | ![The test file is staged and several lines of the implementation are selected](assets/screenshots/en/changes.png) |
+## Connections and permissions
 
-### Keep track of sessions
+Kuai uses your system's OpenSSH client to connect to x86_64 Linux and Windows hosts. The host needs an SSH server and Git 2.31 or later. On the first connection, Kuai installs its daemon, `kuaid`, under `~/.kuai/` for the signed-in user. No root access, additional public port or Kuai account is required.
 
-- **Resume a conversation.** Kuai supports Claude Code, Codex, OpenCode, Antigravity CLI and pi. Install the tools you need on the host and sign in as required. Switch between chat and the [original terminal](assets/screenshots/en/terminals.png) in the same session. Paste screenshots or drop files to send them to the host. In chat, type `/resume` (or `/sessions` in OpenCode) to search by title, directory or branch and preview a session before resuming it.
-- **Check project settings.** Open the **Details panel** on the right to check the host, directory, branch and MCP servers. Edit instructions such as `CLAUDE.md` and `AGENTS.md` there. In Claude Code, you can also manage memory, reconnect MCP servers and click the context usage indicator for a breakdown.
-- **Work in parallel.** Choose **New worktree** for each session to give it a separate directory and branch, then [watch them side by side](assets/screenshots/en/split.png). Open a Claude Code or OpenCode subtask to send a message or file, or stop just that subtask. When Codex asks questions as it works, you can answer some now and the rest later.
-- **Schedule work.** In **Sessions → Scheduled tasks**, run tests every weekday or start a review when new commits reach the remote. Tasks use the host's time zone. Each run can start in a fresh worktree and records the output of each step.
+The daemon manages your terminals. As long as the host stays awake and `kuaid` keeps running, you can quit the desktop app and reconnect to the same sessions. For an SSH shell, file transfers or port forwarding alone, use **Remote**. The destination needs no `kuaid` installation.
 
-### Review line by line
-
-1. Click **Commit** next to **Changes** in the session sidebar to open **Git → Local changes** for review. You can stage files, hunks or individual lines.
-2. To ask for revisions, turn off the side-by-side view, hover over a line number and click **Add note**. Open the notes list at the top, select a session and click **Insert into session**. Review the message with your notes and their locations before sending it.
-3. To make an edit yourself, Ctrl-click a repository path in the terminal to jump to that line in [Files](assets/screenshots/en/files.png). To use a local editor, map the remote directory to your computer. Windows needs [WinFsp](https://winfsp.dev/). Linux needs `fuse3` and supports folder mounts only.
-4. In **All commits**, select a commit at the top, then switch between **Commit**, **Changes** and **All files** below. [Compare branches](assets/screenshots/en/compare.png) or [clean up commits](assets/screenshots/en/curate.png) before pushing. After an accidental reset, use **Recover commits** to create a branch at the earlier commit.
+- **Add only trusted hosts.** By default, Kuai syncs the host entries, passwords and imported private keys saved in **Remote**. Plugins, presets, notification channels and Git hosting settings also sync and can include tokens. Disable sync by category or host under **Sync** in host management. Existing copies stay in place.
+- **Check permissions before sending.** If neither you nor the preset specifies a mode, Claude Code defaults to **Full access** (**Automatic** as root) and Codex to **Automatic**. Terminal programs and plugins run as the signed-in user and may access that user's credentials and other sessions.
 
 <details>
-<summary>Keyboard shortcuts</summary>
+<summary><strong>Connect from a browser</strong></summary>
 
-| Default keys | Action |
-| --- | --- |
-| `Ctrl+P` | [Quick open](assets/screenshots/en/palette.png) for repositories, commands, branches and files |
-| `Ctrl+Shift+N` | Start a session |
-| <kbd>Ctrl</kbd> + <kbd>&#96;</kbd> | Switch between the current repository's sessions and the previous page |
-| `Ctrl+Shift+E` | Open Files |
-| `Ctrl+Shift+V` | Toggle Markdown source and preview in Files |
-| `Ctrl+1` / `Ctrl+2` | Open Local changes / [All commits](assets/screenshots/en/git-light.png) |
-| Space | Stage or unstage the selection in the file list or diff |
-| `Ctrl+Enter` | Commit from the message field, file list or diff |
+Web access is off by default. In host management, open **Web**, enable access and select **Open in browser**. The web server in `kuaid` listens only on the host's loopback address. Kuai forwards the port automatically for remote hosts.
 
-View and change key bindings in **Settings → Shortcuts**. When a terminal has focus, most keys go to the running program.
-
-</details>
-
-## Phone and browser
-
-**Android** connects over SSH to the paired computer and reaches other hosts through it. That computer needs a running SSH server and must stay awake. You can configure a jump host to connect from another network.
-
-On the desktop, open **Settings → Phone → Add phone…**, check the address and click **Generate QR code**. Scan it with Kuai for Android. Compare the confirmation codes and click **Allow** on the computer if they match. Keep the QR code private because it contains a temporary key. On your phone, you can review changes, approve or reject commands, take photos and send files to your assistant.
-
-<p align="center"><img src="assets/screenshots/en/phone.png" width="680" alt="Android session list, chat and a command awaiting approval"></p>
-
-**Web access** is off by default. In the host's management page, open **Web**, enable web access and click **Open in browser**. The web server in `kuaid` listens only on the host's loopback address. Kuai forwards the port over SSH for remote hosts.
-
-<details>
-<summary>Connect from a computer without Kuai installed</summary>
-
-Run `kuai web enable` on a host with `kuaid` installed and note the port it reports. This example uses the default port, `5824`. Replace `user@host` with your SSH destination. Run the command on your computer and leave it connected.
+To use a computer without Kuai installed, first run `kuai web enable` on the host. This example uses the default port, `5824`. Replace `user@host` with your SSH destination and run the following command on the computer.
 
 ```sh
 ssh -N -L 127.0.0.1:5824:127.0.0.1:5824 user@host
 ```
 
-Open `http://127.0.0.1:5824` in a browser. Sign in with your account password on the host or run `kuai web login` there for a one-time code. Press `Ctrl+C` to stop forwarding. To turn off web access, run `kuai web disable` on the host.
+Keep the tunnel open and visit `http://127.0.0.1:5824`. Use your account password on the host or run `kuai web login` there for a one-time code.
 
 </details>
 
-## Command line
+## Development and plugins
 
-The `kuai` CLI works with the same sessions as the desktop app. List sessions first. Replace `t3` with a session ID and `dev` with a host you've added.
-
-```sh
-kuai session list
-kuai session capture t3 -n 20
-kuai --host dev repo status --json
-```
-
-The second command returns the last 20 messages in a chat or the last 20 lines on a terminal screen. The third reports branches and changes for repositories on the host. Run `kuai help session capture` for options or see the [CLI reference](crates/kuaid/skill/SKILL.en.md) for more examples.
-
-## Permissions and sync
-
-- **AI permissions.** If neither you nor the preset specifies a mode for a new chat, Claude Code prefers **Full access** (**Automatic** as root) and Codex uses **Automatic**. Check the mode description before sending the first message.
-- **Host access.** Terminal programs and plugins run as the signed-in host user. They may use that user's credentials or control other sessions through `kuai`. Worktrees separate code directories only. With ssh-agent forwarding enabled, programs on the host can authenticate with your local keys while connected.
-- **Host sync.** By default, Kuai syncs the host entries, passwords and imported private keys you save in **Remote**. Plugins, presets, notification channels and Git hosting settings also sync and can include tokens. Turn off sync by category or host under **Sync** in host management. Previously synced data stays in place. Repositories, workspaces and scheduled tasks stay on their respective hosts.
-- **Restart and shutdown.** Restarting `kuaid` from **Daemon** preserves sessions. Shutting it down ends running terminals and puts AI sessions to sleep. On Windows, the system tray icon shows sessions awaiting approval.
-
-## Plugins and development
-
-Kuai includes GitHub and GitLab integrations and previews for Office documents and Jupyter notebooks. Open **Plugins → [Library](assets/screenshots/en/plugins.png)** in host management to add more AI tools, Docker environments and connection types. Enable only trusted plugins. See the [official plugins](https://github.com/finmoor/kuai-plugins-official) and the [plugin development guide](plugins/README.md) (in Chinese).
+Install [official plugins](https://github.com/finmoor/kuai-plugins-official) for Docker, VNC and other tools from **Plugins → Library** in host management. You can also [write plugins](plugins/README.md) in any language to add coding assistants, file previews, notification channels or steps for scheduled tasks.
 
 <details>
-<summary>Build from source</summary>
+<summary><strong>Build the desktop app from source</strong></summary>
 
-The desktop app uses Rust and GPUI. Use stable Rust. On Windows, install MSVC and the Visual Studio “Desktop development with C++” workload. See the [CI workflow](.github/workflows/ci.yml) for Linux dependencies. Run the following commands from the repository root. Development builds use a separate profile by default.
+The desktop app uses Rust and GPUI. Install stable Rust. On Windows, use MSVC with the Visual Studio “Desktop development with C++” workload. For Linux dependencies, see [CI](.github/workflows/ci.yml).
 
 ```sh
 git submodule update --init
@@ -165,15 +126,14 @@ cargo build --release -p kuaid
 cargo run --release -p fr-app
 ```
 
-- To connect from Windows to a Linux host, run `rustup target add x86_64-unknown-linux-musl` and `cargo build-kuaid` before launching the desktop app.
-- To embed the web app, follow the web job in [CI](.github/workflows/ci.yml) to set up Node.js 22, `wasm32-unknown-unknown` and the matching `wasm-bindgen-cli`. Run `node web/scripts/all.mjs` before building `kuaid`.
-- Run `cargo test --workspace` for tests. Plugin tests also need Node.js 22 and Python 3.
-- [Windows packaging](tools/package.ps1) · [Linux packaging](tools/package-linux.sh) · [Android build](.github/workflows/android.yml) · [Release workflow](.github/workflows/release.yml)
+To connect from Windows to a Linux host, run `rustup target add x86_64-unknown-linux-musl` and `cargo build-kuaid` before launching the app. To embed the web client, follow the web job in CI and run `node web/scripts/all.mjs` before building `kuaid`.
+
+Development builds use a separate profile by default. Running `cargo test --workspace` requires Node.js 22 and Python 3. See also [desktop packaging](.github/workflows/release.yml) and the [Android build](.github/workflows/android.yml).
 
 </details>
 
-[Windows guide (Chinese)](tools/package-readme.txt) · [Linux guide (Chinese)](tools/package-readme-linux.txt) · [Report an issue](https://github.com/finmoor/kuai/issues) · [Report a security issue privately](https://github.com/finmoor/kuai/security/advisories/new)
+---
 
-## License
+[Report a bug or suggest a feature](https://github.com/finmoor/kuai/issues) · [Report security issues privately](https://github.com/finmoor/kuai/security/advisories/new)
 
-Copyright © 2026 Finn. Kuai is licensed under [GPL-3.0-or-later](LICENSE) and the plugin SDK under [MIT](plugins/sdk/LICENSE). UI icons come from [Lucide](https://lucide.dev/) (ISC) and OS logos from [Simple Icons](https://simpleicons.org/) (CC0). Desktop packages include third-party licenses in `THIRD-PARTY-LICENSES.txt`.
+Copyright © 2026 Finn · [GPL-3.0-or-later](LICENSE) · [Plugin SDK (MIT)](plugins/sdk/LICENSE) · [Lucide (ISC)](https://lucide.dev/) · [Simple Icons (CC0)](https://simpleicons.org/)
