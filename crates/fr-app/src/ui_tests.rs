@@ -37,6 +37,7 @@ mod preview_diff;
 mod providers;
 mod push;
 mod reach;
+mod recent;
 mod remote;
 mod requests;
 mod row_menu;
@@ -1581,6 +1582,27 @@ async fn 新建对话开的是终端里的_claude_code_先显示对话_能切到
         side_row(window, "chat-ask-option").is_none()
     })
     .await;
+
+    // 对话里答不了的框：放终端里那块画面，照着按键
+    let ask = serde_json::json!({"id": id, "text": "/mobile", "images": []});
+    ui.kuai(&["api", "chat.send", &ask.to_string()]);
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, "chat-pad") && shown(window, "chat-ask-terminal")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("chat-key-esc", cx));
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "chat-pad"))
+        .await;
+    // 点画面，键盘归它；关了回到输入框
+    ui.kuai(&["api", "chat.send", &ask.to_string()]);
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "chat-pad"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        window.click("chat-pad", cx);
+        window.press("escape", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "chat-pad"))
+        .await;
 
     // 切到终端：同一个会话，画面上是程序自己的界面。两种显示都能转交
     cx.wait_for(handle, WAIT, |window, _| shown(window, "hub-handoff"))

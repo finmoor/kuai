@@ -142,6 +142,16 @@ async fn ready_to_write(
     name: &str,
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    ready_to_open(ui, name, Default::default(), cx).await
+}
+
+/// 同上，AI 会话照 `show` 显示。
+pub(super) async fn ready_to_open(
+    ui: &mut Ui,
+    name: &str,
+    show: fr_ui::settings::SessionShow,
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     ui.isolate_shell();
     let repo = changed_repo(ui, name);
     let (command, config) = fake_claude(ui);
@@ -161,6 +171,7 @@ async fn ready_to_write(
     ]);
     let added: serde_json::Value = serde_json::from_str(&added).unwrap();
     let mut settings = settings();
+    settings.session_show = show;
     let mut view = HostView::default();
     view.form.preset = Some(added["id"].as_str().unwrap().to_string());
     view.form.terminal = true;

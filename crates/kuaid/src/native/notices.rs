@@ -1323,6 +1323,7 @@ mod tests {
                 item: String::new(),
                 what: None,
                 later: false,
+                screen: None,
                 kind: AskKind::Approve {
                     title: "选一个".into(),
                     detail: String::new(),

@@ -1607,9 +1607,38 @@ impl ChatView {
             .into_any_element()
     }
 
+    /// 画着的是上次看到的，最新的还在取：浮在内容上面的一小块。
+    fn render_syncing(&self, cx: &App) -> Option<AnyElement> {
+        let pill = || {
+            h_flex()
+                .id("chat-syncing")
+                .test_support()
+                .h(px(30.))
+                .px(px(12.))
+                .gap(px(8.))
+                .rounded_full()
+                .card_face(cx)
+                .text_size(fonts::chat_px(12.5))
+                .text_color(cx.theme().muted_foreground)
+                .child(fr_ui::marks::sticks(14.))
+                .child(tr("正在同步…"))
+        };
+        self.syncing().then(|| {
+            (h_flex().absolute().top(px(8.)).left_0().right_0())
+                .justify_center()
+                .child(pill())
+                .into_any_element()
+        })
+    }
+
     /// 对话页顶上一条：程序在运行、它的界面认不出了，对话里操作不了。认得出就没有。
     fn render_unseen(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.archived || self.ended.is_some() || !self.state.info.unseen {
+            return None;
+        }
+        // 有画面能照着按键的，卡片里说了
+        let shown = self.current_ask().is_some_and(|ask| ask.screen.is_some());
+        if shown && !self.state.info.swap {
             return None;
         }
         let swap = (self.state.info.swap).then(|| self.swap_button("chat-unseen-swap", cx));
@@ -1777,7 +1806,8 @@ impl Render for ChatView {
                     .min_h_0()
                     .relative()
                     .child(rows)
-                    .vertical_scrollbar(&self.list),
+                    .vertical_scrollbar(&self.list)
+                    .children(self.render_syncing(cx)),
             )
             .children(composer)
             .children(zoom)

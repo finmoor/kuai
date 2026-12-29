@@ -275,6 +275,8 @@ pub struct TermOverview {
     continued: Vec<(TermSlot, String)>,
     /// 刚点了「继续对话」：新开的会话连上对话以前，右边接着显示归档里的那份
     raising: Option<archive::Raising>,
+    /// 新开的、要显示成对话的会话，什么时候开的（见 [`Self::veiled`]）
+    veil: Option<(TermSlot, Instant)>,
     /// 刚新建、重启的会话要输入的预设命令和起的名字（重启时留着原来的）：开出来时用一次
     fresh: Vec<(TermSlot, Option<presets::Start>, String)>,
     /// 右边显示着新建会话页（左边的「新建」）
@@ -522,6 +524,7 @@ impl TermOverview {
             new_trees: Vec::new(),
             continued: Vec::new(),
             raising: None,
+            veil: None,
             fresh: Vec::new(),
             composer: None,
             _composer: None,

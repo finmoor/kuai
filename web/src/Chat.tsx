@@ -9,10 +9,11 @@ import type {
   ChatRow,
   ChatSettings,
   ChoiceView,
+  ScreenView,
   SubRow,
 } from "./chat-types";
 import { ChatFind } from "./ChatFind";
-import { Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
+import { CopyButton, Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
 import { AttachStrip, dropDraft, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
 import { Chat, past_command } from "./core/fr_web";
 import { Icon } from "./icons";
@@ -20,7 +21,7 @@ import { ApiError } from "./conn";
 import { t, tf } from "./i18n";
 import { askLinks, linkEvent } from "./chatLinks";
 import { chatFill, removeNotes } from "./gitNotes";
-import { ModBand } from "./ModView";
+import { ModBand, ModScreen } from "./ModView";
 import { sideDialog, tellSide } from "./chatSide";
 import { AddButton, ContextChip, ModeChip, ModelChip, Trigger, typeMark } from "./chatPick";
 import { useKey } from "./keys";
@@ -461,7 +462,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
   if (source.kind === "transcript" && !shown) return null;
   return (
     <>
-      {live && !lost && info.unseen && <Unseen info={info} session={id!} />}
+      {live && !lost && info.unseen && (info.swap || ask?.kind.kind !== "approve" || !ask.kind.screen) && <Unseen info={info} session={id!} />}
       {finding && shown && (
         <ChatFind
           key={`${finding.word}|${finding.item}`}
@@ -723,6 +724,8 @@ function AskCard(props: {
   onSubmit: () => void;
   /** 程序没停下来等的：先收起来 */
   onLater?: () => void;
+  /** 照着画面按键、输入文字 */
+  onKeys: (keys: string[], text: string) => void;
   onTerminal: () => void;
 }) {
   const { ask, answering } = props;
@@ -741,11 +744,12 @@ function AskCard(props: {
     </button>
   );
   /** 标题；程序在等的前面一个琥珀色的点 */
-  const head = (text: string, waits = true, small = "") => (
+  const head = (text: string, waits = true, small = "", copy?: string) => (
     <div class="akh">
       {waits && <i />}
       <b>{text}</b>
       {small && <small>{small}</small>}
+      {copy !== undefined && <CopyButton text={copy} />}
     </div>
   );
   let body: ComponentChildren;
@@ -782,13 +786,14 @@ function AskCard(props: {
     case "approve":
       body = (
         <>
-          {head(kind.title, !kind.custom || !ask.own)}
+          {head(kind.title, !kind.custom || !ask.own, "", kind.screen?.text)}
           {(kind.what || kind.files.length > 0) && (
             <div class="akw sheet">
               {kind.what && <pre class="cmd">{kind.what}</pre>}
               {kind.files.length > 0 && <Diff lines={kind.files.flatMap((file) => file.lines)} more={kind.files.reduce((sum, file) => sum + file.more, 0)} />}
             </div>
           )}
+          {kind.screen && <TermShot key="shot" screen={kind.screen} onKeys={props.onKeys} />}
           {kind.detail && <div class="akx">{kind.detail}</div>}
           {kind.options.length > 0 && kind.row && (
             <div>
@@ -815,7 +820,26 @@ function AskCard(props: {
         </>
       );
       if (!kind.custom) approve(kind, t("拒绝"));
-      else {
+      else if (kind.screen) {
+        const { keys } = kind.screen;
+        left = (
+          <div class={`akkeys ${keys.length === 6 ? "six" : ""}`}>
+            {keys.map((one) => (
+              <button key={one.key} class="btn sm" onMouseDown={(event) => event.preventDefault()} onClick={() => props.onKeys([one.key], "")}>
+                {one.label}
+              </button>
+            ))}
+          </div>
+        );
+        right = (
+          <>
+            {kind.deny && plain("close", kind.deny.label, () => choose(kind.deny!))}
+            <button class="btn sm ghost" onClick={props.onTerminal}>
+              {t("切换到终端")}
+            </button>
+          </>
+        );
+      } else {
         // 第一个是主按钮（靠右）；选项列在卡片里的，这里只有取消；只能在终端里操作的是关闭和「切换到终端」
         right = (
           <>
@@ -896,6 +920,67 @@ function AskCard(props: {
         <span class="sp" />
         {right}
       </div>
+    </div>
+  );
+}
+
+/** 按键 → 键名（核心 `keys::parse`）；写字的不在这里。 */
+const KEYS: Record<string, string> = {
+  ArrowUp: "up",
+  ArrowDown: "down",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Enter: "enter",
+  Escape: "esc",
+  Backspace: "backspace",
+  Delete: "delete",
+  Home: "home",
+  End: "end",
+  PageUp: "pageup",
+  PageDown: "pagedown",
+};
+
+/** 终端里那一块画面：点了能直接打字、粘贴，键照样写进终端。 */
+function TermShot(props: { screen: ScreenView; onKeys: (keys: string[], text: string) => void }) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  // 一个字是按键，几个字是粘贴
+  const write = (text: string) => {
+    if (text === " ") props.onKeys(["space"], "");
+    else if ([...text].length === 1) props.onKeys([text], "");
+    else if (text) props.onKeys([], text);
+  };
+  return (
+    <div class="akshot" onClick={() => window.getSelection()?.isCollapsed !== false && input.current?.focus({ preventScroll: true })}>
+      <ModScreen tree={props.screen.tree} />
+      <textarea
+        ref={input}
+        aria-label={t("终端画面")}
+        autocapitalize="off"
+        autocomplete="off"
+        spellcheck={false}
+        onKeyDown={(event) => {
+          if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+          const tab = event.key === "Tab" && props.screen.keys.some((one) => one.key === "tab");
+          const key = tab ? (event.shiftKey ? "shift+tab" : "tab") : KEYS[event.key];
+          if (!key) return;
+          event.preventDefault();
+          event.stopPropagation();
+          props.onKeys([key], "");
+        }}
+        onInput={(event) => {
+          if (event.isComposing) return;
+          const box = event.currentTarget;
+          const text = box.value;
+          box.value = "";
+          write(text);
+        }}
+        onCompositionEnd={(event) => {
+          const box = event.currentTarget;
+          const text = box.value;
+          box.value = "";
+          write(text);
+        }}
+      />
     </div>
   );
 }
@@ -1147,6 +1232,15 @@ function Composer(props: {
       setAnswering(false);
     }
   };
+  // 照着画面按的键：一下一下照先后写
+  const touching = useRef<Promise<unknown>>(Promise.resolve());
+  const touch = (keys: string[], typed: string) => {
+    const id = ask?.id;
+    if (!id) return;
+    touching.current = touching.current
+      .then(() => call("chat.answer", { id: session, ask: id, keys, text: typed }))
+      .catch((err) => failed(tf("回答失败：{err}", { err: reason(err) }), err));
+  };
   /** 提交提问的答案（同电脑版 `submit_answers`）：选了「其他」的、没有选项的用输入框里的字，几题时每行一个。 */
   const submitAnswers = () => {
     if (ask?.kind.kind !== "question" || early()) return;
@@ -1219,7 +1313,9 @@ function Composer(props: {
         returnDraft(box, said, sent);
         setUploading(null);
         props.onFailed();
-        if (!cut.signal.aborted) failed(tf("发送失败：{err}", { err: reason(err) }), err);
+        // 键盘被终端里的框占着：那张卡片已经说明了
+        if (held(err) && here.current) setNotice(t("消息未发送"));
+        else if (!cut.signal.aborted) failed(tf("发送失败：{err}", { err: reason(err) }), err);
       })
       .finally(() => (sending.current = false));
   };
@@ -1335,6 +1431,7 @@ function Composer(props: {
           onAnswer={(choice, message, answers, used) => void answer(choice, message, answers, used)}
           onSubmit={submitAnswers}
           onLater={waits ? undefined : () => tuck(true)}
+          onKeys={touch}
           onTerminal={() => toTerminal(session)}
         />
       )}
@@ -1455,6 +1552,11 @@ function Composer(props: {
 /** 换个提供方可能就行的错误（同核心 `agent::swappable`）。 */
 function swappable(err: unknown): boolean {
   return err instanceof ApiError && (err.details as { swap?: boolean } | undefined)?.swap === true;
+}
+
+/** 话没交出去，键盘被终端里的框占着。 */
+function held(err: unknown): boolean {
+  return err instanceof ApiError && (err.details as { held?: boolean } | undefined)?.held === true;
 }
 
 /** 对话页顶上一条（同电脑版 `render_unseen`）：程序的界面认不出了，对话里操作不了。 */

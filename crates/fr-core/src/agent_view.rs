@@ -1322,6 +1322,21 @@ pub fn pick_label(choice: &Choice, terminal: bool) -> String {
     }
 }
 
+/// 照画面按的键（[`crate::agent::Glimpse::keys`]）写在按钮上的字。
+pub fn key_label(key: &str) -> String {
+    match key {
+        "up" => "↑".to_string(),
+        "down" => "↓".to_string(),
+        "left" => "←".to_string(),
+        "right" => "→".to_string(),
+        "enter" => tr("回车").to_string(),
+        "esc" => "Esc".to_string(),
+        "tab" => "Tab".to_string(),
+        "space" => tr("空格").to_string(),
+        key => key.to_uppercase(),
+    }
+}
+
 /// 太长的把中间换成「…」，留下开头和结尾。
 pub fn middle_cut(text: &str, max: usize) -> String {
     let count = text.chars().count();
@@ -1382,7 +1397,7 @@ impl Ctx<'_> {
                 ..
             } => {
                 return match *terminal && title.is_empty() {
-                    true => tr("终端中有菜单或对话框").to_string(),
+                    true => tr("终端正在等待操作").to_string(),
                     false => title.clone(),
                 };
             }
@@ -2114,6 +2129,7 @@ mod tests {
             item: "c1".into(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Approve {
                 title: "commandExecution".into(),
                 detail: "cat README.md".into(),
@@ -2161,6 +2177,7 @@ mod tests {
             item: String::new(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Approve {
                 title: "Qwen Code 需要登录".into(),
                 detail: String::new(),
@@ -2186,6 +2203,7 @@ mod tests {
             item: String::new(),
             what: what.map(Box::new),
             later: false,
+            screen: None,
             kind: AskKind::Approve {
                 title: title.into(),
                 detail: "npm publish".into(),

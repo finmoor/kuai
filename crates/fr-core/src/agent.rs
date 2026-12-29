@@ -259,6 +259,14 @@ pub fn swappable(err: &anyhow::Error) -> bool {
     .is_some_and(|api| api.details["swap"] == true)
 }
 
+/// 话没交出去，键盘被终端里的一个框占着：那个框作为提问（[`Ask::screen`]）给人，处理完再发。
+pub fn held(err: &anyhow::Error) -> bool {
+    use crate::protocol::ApiError;
+    (err.chain()
+        .find_map(|cause| cause.downcast_ref::<ApiError>()))
+    .is_some_and(|api| api.details["held"] == true)
+}
+
 /// 一个组这一次由谁做。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct By {
@@ -1019,8 +1027,24 @@ pub struct Ask {
     /// 要马上答的后面
     #[serde(default, skip_serializing_if = "is_false")]
     pub later: bool,
+    /// 对话里答不了的（[`AskKind::Approve`] 的 `terminal`）：终端里它那一块画面，人看着按键
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<Box<Glimpse>>,
     #[serde(flatten)]
     pub kind: AskKind,
+}
+
+/// 键盘被一个没认出来的框占着时那张卡片上的「关闭」（[`Choice::id`]）：只收起卡片，不按键
+pub const HIDE: &str = "hide";
+
+/// 终端里的一块画面，和能按的键。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Glimpse {
+    /// 宽几格
+    pub columns: u16,
+    pub rows: Vec<Vec<crate::mods::Span>>,
+    /// 键名（[`crate::keys::parse`]），照这个先后摆
+    pub keys: Vec<String>,
 }
 
 impl Ask {
@@ -1049,8 +1073,8 @@ pub enum AskKind {
         /// 主按钮
         #[serde(default, skip_serializing_if = "is_false")]
         custom: bool,
-        /// 程序开着的菜单、对话框，对话里答不了：各端写「只能在终端中操作」，`title` 空着的写「终端中有
-        /// 菜单或对话框」（这些话由各端照自己的语言写，kuaid 不写）
+        /// 程序开着的菜单、对话框，对话里答不了：各端照 [`Ask::screen`] 画出来给人按键，`title` 空着的写
+        /// 「终端正在等待操作」（这些话由各端照自己的语言写，kuaid 不写）
         #[serde(default, skip_serializing_if = "is_false")]
         terminal: bool,
         /// `detail` 是要做的事的全文（命令、对比、新文件的内容）：等宽、放在能滚的框里
@@ -1434,6 +1458,11 @@ pub struct Answer {
     /// 每个问题的回答（选的选项的 `label`，或者自己写的），和 [`AskKind::Question`] 的问题一一对应
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Vec<String>>,
+    /// 照着画面（[`Ask::screen`]）按的键、输入的字：给了的不是选选项
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
 }
 
 /// `chat.set` 的参数：换模型、思考深度、权限模式、速度档（给了的才换）。
@@ -1815,6 +1844,7 @@ mod tests {
             item: "c1".into(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Approve {
                 title: "运行命令".into(),
                 detail: String::new(),
@@ -2043,6 +2073,7 @@ mod tests {
             item: item.into(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),
@@ -2107,6 +2138,7 @@ mod tests {
             item: String::new(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Plan {
                 text: "计".repeat(1000),
                 choices: Vec::new(),

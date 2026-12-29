@@ -4,6 +4,7 @@
 //! 会话，连着对话时追读记录。问插件都不拿着锁。往终端里写的动作在 [`act`]。
 
 mod act;
+pub(super) mod glimpse;
 mod queue;
 mod side;
 pub use act::{NotReady, blamed};
@@ -15,8 +16,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use fr_core::agent::{
-    Ask, AskKind, Body, Brief, Choice, ChoiceKind, Context, Event, FileEdit, History, Info, Item,
-    Question, QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
+    Ask, AskKind, Body, Brief, Choice, ChoiceKind, Context, Event, FileEdit, Glimpse, History,
+    Info, Item, Question, QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::moment::Moment;
@@ -646,6 +647,11 @@ struct Core {
     /// 屏幕上的提问没画全，马上去看全：先不给人看半截（[`Peeked::Later`]）
     half: bool,
     asks: u64,
+    /// 对话里答不了的那一块画面（[`glimpse`]）
+    glimpse: Option<Box<Glimpse>>,
+    /// 键盘被没认出来的框占着，和占过几次
+    stray: Option<glimpse::Stray>,
+    strays: u64,
     /// 新来的提问先不给会话列表看：定时任务的自动回答要先看答不答得了（[`Talk::guard`]）
     guarded: bool,
     /// 先不给看的那一个，和从什么时候起
@@ -1014,6 +1020,9 @@ impl Talk {
                 ask_id: String::new(),
                 half: false,
                 asks: 0,
+                glimpse: None,
+                stray: None,
+                strays: 0,
                 guarded: false,
                 hushed: None,
                 own: None,
@@ -1765,11 +1774,18 @@ impl Talk {
         }
         let whole = own && readable(&view) && !partial(&view);
         let full = whole.then(|| Full::of(session, &ask.screen, &view));
-        act::planned(&mut view);
         // 插件自己答的：它不认得这里拼的选项
-        if !self.by_plugin("act.answer") {
+        let mine = !self.by_plugin("act.answer");
+        self.stray(&mut view, &ask.screen.lines);
+        // 没读全的计划也说成要到终端操作的框：在它之前认
+        if mine {
+            glimpse::sort(&mut view, &ask.screen);
+        }
+        act::planned(&mut view);
+        if mine {
             act::offer(&mut view);
         }
+        let shown = glimpse::shown(session, &view, &ask.screen.lines);
         let hands = session.handled(OWN);
         let mut core = self.core();
         (core.misses, core.ask_again) = (0, None);
@@ -1819,6 +1835,7 @@ impl Talk {
         if busy(&view) || core.view.as_ref().is_some_and(busy) {
             core.busy_at = Some(Instant::now());
         }
+        core.glimpse = shown;
         self.asking(&mut core, &view, hands);
         if let Some(mode) = &view.status.mode
             && view.screen == ScreenKind::Input
@@ -1989,6 +2006,7 @@ impl Talk {
         match ask.state {
             Presence::Present if !ask.mark.is_empty() => {
                 if core.ask_mark == ask.mark {
+                    core.repaint();
                     return core.reask(view);
                 }
                 if core.reworded(view) {
@@ -2024,10 +2042,12 @@ impl Talk {
                         ask: core.ask_id.clone(),
                         ..own
                     });
-                let ask = card(&core.ask_id, view, &core.state.items);
+                let mut ask = card(&core.ask_id, view, &core.state.items);
+                ask.screen = core.glimpse.clone().filter(|_| vague(view));
                 events.push(Event::Ask(Box::new(ask)));
                 core.emit(events);
             }
+            Presence::Unknown if core.blank() => core.repaint(),
             // 看不清：留着
             Presence::Unknown | Presence::Present => {}
             Presence::None | Presence::Unsupported => core.dismiss(),
@@ -2069,6 +2089,9 @@ impl Talk {
         // 指定的那个做不了、又有别的能做：同样操作不了
         let unseen =
             (!doing && swap) || core.unseen.is_some_and(|since| since.elapsed() >= patience);
+        if unseen && (core.view.as_ref()).is_some_and(|view| view.screen == ScreenKind::Unknown) {
+            core.unseen_card();
+        }
         let mut view = core.view.clone();
         // 屏幕上是子任务的：主对话在不在工作看不出，照记录
         let away = view.as_ref().is_some_and(View::away);
@@ -2910,6 +2933,7 @@ fn card(id: &str, view: &View, items: &[Item]) -> Ask {
         item,
         what: what.map(Box::new),
         later: false,
+        screen: None,
         kind,
     }
 }

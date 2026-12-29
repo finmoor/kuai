@@ -2519,6 +2519,7 @@ mod tests {
             item: String::new(),
             what: None,
             later: false,
+            screen: None,
             kind,
         }))
     }

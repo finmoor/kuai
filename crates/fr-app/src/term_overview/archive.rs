@@ -158,7 +158,7 @@ pub(super) struct Raising {
 }
 
 /// 连上对话最多等这么久，过了照实显示终端（程序没起来、不认它的画面）。
-const RAISE: std::time::Duration = std::time::Duration::from_secs(8);
+pub(super) const RAISE: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// 能「继续」：认得出程序、有会话号（见 [`resume_start`]）。
 fn can_continue(machine: &str, info: &Archived, cx: &App) -> bool {

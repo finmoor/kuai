@@ -48,7 +48,7 @@ use missing::{MissingTool, missing_tool, not_found_line};
 use paint::{CursorDraw, Frame, Run, Style, paint_frame, stands_alone};
 use session::{Feed, Geometry, Grid, Link, Proxy, Session, window_size};
 
-pub use asleep::{FRAME, banner as sleep_banner, waking_banner};
+pub use asleep::{FRAME, banner as sleep_banner, rising_banner, waking_banner};
 pub use attach::{Attachment, Pasted, from_clipboard, placeholder_text};
 pub use attach::{Sees, image_bytes, local_paths, uploads};
 pub use launch::terminal_launch;

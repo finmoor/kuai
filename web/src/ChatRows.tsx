@@ -583,7 +583,7 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
 }
 
 /** 回答下面：复制，有插件的命令时再加一个「⋯」。 */
-function CopyButton(props: { text: string; more?: () => MenuEntry[] }) {
+export function CopyButton(props: { text: string; more?: () => MenuEntry[] }) {
   const [done, setDone] = useState(false);
   const { more } = props;
   return (

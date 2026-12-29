@@ -38,6 +38,9 @@ impl TermOverview {
             Some(at) => Some(self.fresh.remove(at)),
             None => None,
         };
+        if let Some((_, Some(start), _)) = &fresh {
+            self.draw_veil(&slot, start, cx);
+        }
         let listed = match &fresh {
             Some(_) => None,
             None => self.find(&slot, cx).and_then(|row| row.start),

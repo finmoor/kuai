@@ -1371,6 +1371,11 @@ impl Mock {
                     _ => &pasted[..cut],
                 };
                 self.lossy = self.lossy.saturating_sub(1);
+                // 键盘归上面的框
+                if matches!(self.overlay, Some(("share", _))) {
+                    rest = tail;
+                    continue;
+                }
                 let mut lines = pasted.split(['\r', '\n']).map(str::to_string);
                 match self.draft.last_mut() {
                     Some(last) => last.push_str(&lines.next().unwrap()),
@@ -1399,6 +1404,8 @@ impl Mock {
                         "export" => (EXPORTS.len(), false),
                         "switch" => (2, false),
                         "teach" => (TEACH.len(), false),
+                        "share" => (TEACH.len(), true),
+                        "odd" => (EXPORTS.len(), false),
                         "model" => (MODELS.len(), false),
                         _ => (EFFORTS.len(), true),
                     };
@@ -1450,7 +1457,8 @@ impl Mock {
                     }
                     (_, '\x1b') => self.cancelled += 1,
                     ("export", '\r') => self.chosen.push(EXPORTS[at].to_string()),
-                    ("teach", '\r') => self.chosen.push(TEACH[at].to_string()),
+                    ("teach" | "share", '\r') => self.chosen.push(TEACH[at].to_string()),
+                    ("odd", '\r') => self.chosen.push(EXPORTS[at].to_string()),
                     ("model", 's' | '\r') => {
                         self.model = at;
                         self.chosen
@@ -1569,6 +1577,16 @@ impl Mock {
                 format!("  {pointer} {}. {name}", index + 1)
             }));
             lines.extend(["", "  enter to confirm · esc to cancel"].map(String::from));
+        } else if let Some(("share", at)) = self.overlay {
+            // 横着排的，底下只写着按键
+            let one = |(index, name): (usize, &&str)| match index == at {
+                true => format!("[ {name} ]"),
+                false => format!("  {name}  "),
+            };
+            let line: Vec<String> = TEACH.iter().enumerate().map(one).collect();
+            lines.extend(["  Help improve this feature?".into(), String::new()]);
+            lines.push(format!("  {}", line.join(" ")));
+            lines.extend([String::new(), "  ←/→ · enter".into()]);
         } else if let Some((kind, at)) = self.overlay {
             let pointer = |index: usize| match index == at {
                 true => "❯ ",
@@ -1576,6 +1594,15 @@ impl Mock {
             };
             lines.push(RULE.to_string());
             match kind {
+                // 没见过的提示
+                "odd" => {
+                    lines.extend(["  Where to?".to_string(), String::new()]);
+                    lines.extend(
+                        (EXPORTS.iter().enumerate())
+                            .map(|(index, name)| format!("  {}{name}", pointer(index))),
+                    );
+                    lines.extend([String::new(), "  press enter to go on".to_string()]);
+                }
                 "export" => {
                     lines.extend(["  Export conversation".to_string(), String::new()]);
                     lines.extend((EXPORTS.iter().enumerate()).map(|(index, name)| {
@@ -3244,6 +3271,174 @@ fn 选单画在输入框上方_对话里能答_答完再发话() {
     assert!(stage.step().asks.is_empty());
     stage.act(&mut program, |talk| talk.send("接着做")).unwrap();
     assert_eq!(program.sent, ["接着做"]);
+}
+
+/// 答不了的框：给终端里那块画面和能按的键，照着按到关掉。
+#[test]
+fn 读不出选项的框_给画面和按键_框关了键不落进输入框() {
+    let stage = Stage::new("glimpse");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    program.overlay = Some(("config", 0));
+    stage.show(&mut program);
+    let ask = stage.step().asks[0].clone();
+    let shown = ask.screen.clone().unwrap();
+    let text = |shown: &fr_core::agent::Glimpse| -> Vec<String> {
+        let line = |row: &Vec<fr_core::mods::Span>| row.iter().map(|one| &*one.text).collect();
+        shown.rows.iter().map(line).collect()
+    };
+    let rows = text(&shown);
+    assert!(rows[0].starts_with("Settings  Status"), "{rows:?}");
+    assert!(rows.last().unwrap().contains("esc to go back"), "{rows:?}");
+    assert_eq!(
+        shown.keys[..6],
+        ["up", "down", "left", "right", "enter", "esc"]
+    );
+
+    let press = |program: &mut Mock, keys: &'static [&'static str]| {
+        let id = ask.id.clone();
+        stage.act(program, move |talk| {
+            talk.touch(
+                &id,
+                &keys.iter().map(|key| key.to_string()).collect::<Vec<_>>(),
+                "",
+            )
+        })
+    };
+    // 画面变了，还是那张卡片
+    press(&mut program, &["esc"]).unwrap();
+    stage.show(&mut program);
+    let now = stage.step().asks[0].clone();
+    assert_eq!(now.id, ask.id);
+    assert!(now.screen.unwrap().keys.contains(&"space".to_string()));
+    press(&mut program, &["esc"]).unwrap();
+    stage.show(&mut program);
+    assert!(program.overlay.is_none() && stage.step().asks.is_empty());
+    // 晚到的一下
+    program.draft = vec!["还没发".into()];
+    stage.show(&mut program);
+    press(&mut program, &["enter"]).unwrap();
+    assert!(program.sent.is_empty());
+    assert!(press(&mut program, &["no-such-key"]).is_err());
+}
+
+/// 插件认不出的一屏，里面是一列选项：照样子认，在对话里选。
+#[test]
+fn 没见过的一列选项_照样子认() {
+    let stage = Stage::new("odd");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    stage.show(&mut program);
+    stage.step();
+    program.overlay = Some(("odd", 0));
+    stage.show(&mut program);
+    let ask = stage.step().asks[0].clone();
+    let AskKind::Approve {
+        title,
+        choices,
+        terminal: false,
+        ..
+    } = &ask.kind
+    else {
+        panic!("{ask:?}");
+    };
+    assert_eq!(
+        (title.as_str(), choices.len()),
+        ("Where to?", EXPORTS.len())
+    );
+    assert!(ask.screen.is_none());
+    let id = ask.id.clone();
+    stage
+        .act(&mut program, move |talk| talk.answer(&id, "o2", "", &[]))
+        .unwrap();
+    assert_eq!(program.chosen, [EXPORTS[1]]);
+    assert!(stage.step().asks.is_empty());
+}
+
+/// 连插件也没看出来的框：字写不进输入框，才知道键盘被占着。
+#[test]
+fn 键盘被占着_话没发出去_给画面_处理完再发() {
+    let stage = Stage::new("stray");
+    let mut program = Mock::default();
+    stage.register(FIRST);
+    program.overlay = Some(("share", 0));
+    stage.show(&mut program);
+    assert!(stage.step().asks.is_empty());
+    let held = |stage: &Stage, program: &mut Mock| {
+        let err = (stage.act(program, |talk| talk.send("接着做"))).unwrap_err();
+        let shown = program.lines().join("\n");
+        assert!(err.is::<super::talk::glimpse::Held>(), "{err:#}\n{shown}");
+        stage.show(program);
+        let asks = stage.step().asks;
+        assert_eq!(asks.len(), 1);
+        asks[0].clone()
+    };
+    let ask = held(&stage, &mut program);
+    let shown = ask.screen.clone().unwrap();
+    let all: String = (shown.rows.iter().flatten())
+        .map(|one| &*one.text)
+        .collect();
+    assert!(all.contains("Help improve this feature?"), "{all}");
+    assert!(program.sent.is_empty());
+    // 收起来，再发还是一样
+    let id = ask.id.clone();
+    let hidden = stage.act(&mut program, move |talk| talk.answer(&id, "hide", "", &[]));
+    hidden.unwrap();
+    assert!(stage.step().asks.is_empty());
+    let id = held(&stage, &mut program).id;
+
+    let keys = ["right".to_string(), "enter".to_string()];
+    stage
+        .act(&mut program, move |talk| talk.touch(&id, &keys, ""))
+        .unwrap();
+    assert_eq!(program.chosen, ["Not now"]);
+    stage.show(&mut program);
+    assert!(stage.step().asks.is_empty());
+    stage.act(&mut program, |talk| talk.send("接着做")).unwrap();
+    assert_eq!(program.sent, ["接着做"]);
+}
+
+/// 各家录下来的「要到终端操作」的框，照样子认一遍。
+#[test]
+fn 录下来的框_照样子认出来的都对() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/builtin");
+    let mut found = Vec::new();
+    for name in ["claude", "codex"] {
+        for version in std::fs::read_dir(root.join(name).join("samples")).unwrap() {
+            for file in std::fs::read_dir(version.unwrap().path())
+                .unwrap()
+                .flatten()
+            {
+                let text = std::fs::read_to_string(file.path()).unwrap();
+                let Ok(sample) = serde_json::from_str::<serde_json::Value>(&text) else {
+                    continue;
+                };
+                let screen = serde_json::from_value(sample["screen"].clone());
+                let view = serde_json::from_value(sample["view"].clone());
+                let (Ok(screen), Ok(mut view)) = (screen, view) else {
+                    continue;
+                };
+                let before: fr_plugin::proto::View = view;
+                view = before.clone();
+                super::talk::glimpse::sort(&mut view, &screen);
+                if view != before {
+                    let labels: Vec<&str> = (view.ask.choices.iter())
+                        .map(|one| one.label.as_str())
+                        .collect();
+                    let file = file.file_name().to_string_lossy().to_string();
+                    found.push(format!("{name}/{file}：{} {labels:?}", view.ask.title));
+                } else if view.ask.kind == "dialog" {
+                    let file = file.file_name().to_string_lossy().to_string();
+                    println!("留给画面 {name}/{file}：{}", view.ask.title);
+                }
+            }
+        }
+    }
+    found.sort();
+    // MCP 服务要填的表：一项一项选
+    let form = r#"Which environment should be used? ["True", "False", ""]"#;
+    let right = ["form-mcp-45", "form-mcp"].map(|name| format!("codex/{name}.json：{form}"));
+    assert_eq!(found, right);
 }
 
 #[test]

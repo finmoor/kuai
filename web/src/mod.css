@@ -28,3 +28,8 @@
 .mod.pane { --line-h: calc(18px * var(--k)); container-type: inline-size; font-size: calc(12px * var(--k)); }
 .mod.pane > div { --cell: calc(100cqw / 48); display: flex; flex-direction: column; }
 @media (max-width: 760px) { .mod.pane { --line-h: calc(20px * var(--k)); font-size: calc(13px * var(--k)); } }
+
+/* 终端里的一块画面：一格就是等宽字的一格 */
+.mod.screen { --cell: .55em; --line-h: calc(20px * var(--k)); max-height: calc(236px * var(--k)); padding: 11px 0; font-size: calc(12.5px * var(--k)); overflow: auto; }
+.mod.screen > div { width: max-content; padding: 0 14px; }
+.mod.screen .mod-ras { flex: none; width: calc(var(--cell) * var(--cols)); }

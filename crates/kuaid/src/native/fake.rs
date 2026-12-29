@@ -11,7 +11,7 @@
 //! `usage.json` 回。配置目录里有 `garble` 的，输入框里画的比打的少头一个字；有 `snow` 的，还没说过话时框上面
 //! 一直下雪（节日的开场动画）。
 //! Ctrl+U 清一行，Esc 打断，Shift+Tab 换模式，干活时交的排着。`/export` 开一个菜单，`/model`、`/effort`
-//! 开选项面板（按 s 只管这一个会话；答过话以后换模型先再问一句）。`/blur` 换成一屏谁也认不出的界面，按
+//! 开选项面板（按 s 只管这一个会话；答过话以后换模型先再问一句），`/mobile` 开一张只能看的图。`/blur` 换成一屏谁也认不出的界面，按
 //! 回车复原。`--session-id <会话号>` 是给它定好的号，`--resume <会话号>` 接着这个目录里的那份记录写（没有的
 //! 报错退出）。配置目录里 `settings.json` 写着 `"tui": "fullscreen"` 的是新版的全屏画法：备用屏，框顶是
 //! `▔`，画不下的在框里收（见 [`clipped`]）。配置目录照命令行的 `--settings`、`CLAUDE_CONFIG_DIR`（都没有是主目录下的 `.claude`；测试里总
@@ -343,6 +343,8 @@ enum Overlay {
     Effort(usize),
     /// 换模型的再确认：要换成哪个、指着第几项
     Switch(usize, usize),
+    /// `/mobile`：一张图，对话里答不了，按 Esc 关
+    Mobile,
 }
 
 /// 不在终端里问的（控制协议）：额度照 `usage.json`，没有的退出。
@@ -902,6 +904,8 @@ impl Fake {
                 self.log.push(said(format!("Exported: {}", EXPORTS[at].0)));
                 None
             }
+            (Overlay::Mobile, "esc") => None,
+            (Overlay::Mobile, _) => Some(Overlay::Mobile),
             (Overlay::Export(at), _) => Some(Overlay::Export(step(at, 2, "up", "down"))),
             (Overlay::Model(_), "esc") => {
                 let name = MODELS[self.model].0;
@@ -1088,6 +1092,7 @@ impl Fake {
                     }
                     let open = match said.trim() {
                         "/export" => Some(Overlay::Export(0)),
+                        "/mobile" => Some(Overlay::Mobile),
                         "/model" => Some(Overlay::Model(self.model)),
                         "/effort" => Some(Overlay::Effort(self.effort)),
                         _ => None,
@@ -1196,6 +1201,19 @@ impl Fake {
                     lines.push(String::new());
                     lines.push("  ↑/↓ to navigate · enter to select · esc to cancel".into());
                 }
+                Overlay::Mobile => lines.extend(
+                    [
+                        "  Get the Claude app on your phone",
+                        "",
+                        "  Scan the QR code, or visit claude.ai/mobile",
+                        "  esc to close",
+                        "",
+                        "    █▀▀▀▀▀█ ▄███ █▀▀▀▀▀█",
+                        "    █ ███ █ ▀▄ ▀ █ ███ █",
+                        "    ▀▀▀▀▀▀▀ █ █  ▀▀▀▀▀▀▀",
+                    ]
+                    .map(String::from),
+                ),
                 Overlay::Model(at) => {
                     lines.extend([
                         "  Select model".to_string(),

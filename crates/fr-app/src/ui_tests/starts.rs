@@ -124,6 +124,39 @@ async fn 没起来的对话写明原因_切到终端再回来_装好以后重新
     ui.finish(cx);
 }
 
+#[gpui_kit::test]
+async fn 照设置显示对话的_新开时不先露出终端(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    let show = fr_ui::settings::SessionShow::Chat;
+    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "veil", show, cx).await;
+    in_window(cx, handle, |window, cx| {
+        window.click("new-begin", cx);
+    });
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "new-begin"))
+        .await;
+    let (mut frames, mut covered) = (0, false);
+    loop {
+        let (term, veiled, chat) = in_window(cx, handle, |window, cx| {
+            let chat = ws.read(cx).chat_shown(cx);
+            (
+                shown(window, "terminal"),
+                shown(window, "asleep-detail"),
+                chat,
+            )
+        });
+        if chat {
+            break;
+        }
+        assert!(veiled || !term, "第 {frames} 次看，露出了终端");
+        covered |= veiled;
+        frames += 1;
+        assert!(frames < 1500, "没连上对话");
+        cx.executor().timer(Duration::from_millis(20)).await;
+    }
+    assert!(covered);
+    ui.finish(cx);
+}
+
 /// 一直显示着终端：等 `secs` 秒，中间一次也没换成对话。
 async fn stays_terminal(cx: &mut TestAppContext, ws: &Entity<Workspace>, secs: u64) {
     for _ in 0..secs * 5 {

@@ -478,8 +478,10 @@ impl TermOverview {
         let raising = (self.raising())
             .filter(|_| (chat.as_ref()).is_none_or(|chat| chat.read(cx).raising()))
             .map(|raising| raising.view.clone());
+        let row = (self.shown.as_ref()).and_then(|slot| row_in(hub, slot));
+        let veiled = raising.is_none() && chat.is_none() && self.veiled(row);
         let body = match (&self.peek, &self.shown, &self.repo) {
-            _ if raising.is_some() => v_flex()
+            _ if raising.is_some() || veiled => v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -503,7 +505,10 @@ impl TermOverview {
                                 .children(raising),
                         ),
                 )
-                .child(fr_term::terminal::waking_banner(cx))
+                .child(match veiled {
+                    true => fr_term::terminal::rising_banner(tr("正在启动…"), cx),
+                    false => fr_term::terminal::waking_banner(cx),
+                })
                 .into_any_element(),
             // 对话会话、显示成对话的终端：对话页占满（不框起来）
             (_, Some(_), _) if chat.is_some() => div()

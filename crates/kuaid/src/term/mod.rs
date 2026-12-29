@@ -1688,6 +1688,11 @@ impl Session {
         self.seen().map(|seen| seen.shot)
     }
 
+    /// 屏幕上的几行，带着样子（见 [`screen::Screen::glimpse`]）。
+    pub(crate) fn glimpse(&self, from: usize, to: usize) -> Vec<Vec<fr_core::mods::Span>> {
+        self.state.locked().screen.glimpse(from, to)
+    }
+
     /// [`Self::shot`]，和它信不信得过。
     pub(crate) fn seen(&self) -> Option<Seen> {
         if self.asleep.is_some() {

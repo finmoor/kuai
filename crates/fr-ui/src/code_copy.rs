@@ -6,6 +6,11 @@ use gpui_kit::component::text::{TextView, TextViewStyle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+/// 复制 `text` 的按钮，点了变成勾。
+pub fn button(id: &'static str, text: impl Into<SharedString>) -> Clipboard {
+    Clipboard::new(id).value(text).tooltip(tr("复制"))
+}
+
 /// `face` 是代码块原来的样子。右边给按钮留出位置；列表里的代码块上面没有间距，这里补一点。
 pub fn code_blocks(text: TextView, face: StyleRefinement) -> TextView {
     // 组件给按钮垫的是默认的代码底色，和 `face` 不一样时会露出一小块
@@ -15,9 +20,7 @@ pub fn code_blocks(text: TextView, face: StyleRefinement) -> TextView {
         ..TextViewStyle::default()
     })
     .code_block_actions(move |block, _, _| {
-        let copy = Clipboard::new("copy")
-            .value(block.code())
-            .tooltip(tr("复制"));
+        let copy = button("copy", block.code());
         div()
             .rounded(px(7.))
             .when_some(ground.clone(), |el, ground| el.bg(ground))

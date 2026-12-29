@@ -427,6 +427,7 @@
     <string name="session_show">AI 会话默认显示</string>
     <string name="session_show_sub">终端中的 AI 程序关联了对话时生效，可在会话顶栏切换</string>
     <string name="switch_to_terminal">切换到终端</string>
+    <string name="term_screen">终端画面</string>
     <string name="faster">更快</string>
     <string name="smarter">更聪明</string>
     <string name="handoff">转交</string>

@@ -284,8 +284,13 @@ pub fn banner(view: &Entity<TerminalView>, cx: &mut App) -> Option<AnyElement> {
 
 /// 继续归档的对话、新开的会话还没接上时的横幅，和休眠恢复中的一样。
 pub fn waking_banner(cx: &App) -> AnyElement {
+    rising_banner(tr("正在恢复…"), cx)
+}
+
+/// 同上，写 `text`。
+pub fn rising_banner(text: &'static str, cx: &App) -> AnyElement {
     let sticks = fr_ui::marks::sticks(16.);
-    below(ui::banner("asleep-detail", sticks, tr("正在恢复…"), "", cx))
+    below(ui::banner("asleep-detail", sticks, text, "", cx))
 }
 
 /// 横幅排在画面下面，和对话页的输入框一样宽。

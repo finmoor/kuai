@@ -642,8 +642,10 @@ pub enum AskViewKind {
         options: Vec<ChoiceView>,
         /// `options` 是从低到高的几档：排成一行，不是一行一项
         row: bool,
-        /// 只能在终端里操作：给「切换到终端」，`deny` 是关闭它（没有就关不了）
+        /// 要照画面按键的：给「切换到终端」，`deny` 是关闭它（没有就不给）
         terminal: bool,
+        /// 终端里那一块画面，和能按的键
+        screen: Option<ScreenView>,
     },
     Plan {
         md: String,
@@ -655,6 +657,41 @@ pub enum AskViewKind {
         title: String,
         questions: Vec<QuestionView>,
     },
+}
+
+/// 照着按键的一块终端画面（[`agent::Glimpse`]）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ScreenView {
+    pub tree: ModTree,
+    /// 复制的字
+    pub text: String,
+    pub keys: Vec<KeyView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct KeyView {
+    pub key: String,
+    pub label: String,
+}
+
+impl ScreenView {
+    pub fn of(shown: &agent::Glimpse) -> ScreenView {
+        let line = |row: &Vec<fr_core::mods::Span>| -> String {
+            row.iter().map(|span| span.text.as_str()).collect()
+        };
+        ScreenView {
+            tree: ModTree::screen(shown),
+            text: shown.rows.iter().map(line).collect::<Vec<_>>().join("\n"),
+            keys: (shown.keys.iter())
+                .map(|key| KeyView {
+                    key: key.clone(),
+                    label: view::key_label(key),
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1870,7 +1907,12 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
             let listed = view::pick_shape(&ask.kind) != PickShape::Buttons;
             let (allow, deny, others) = match custom {
                 true if listed || *terminal => {
-                    let deny = choices.iter().find(|choice| view::dismisses(choice));
+                    // 有画面的按 Esc 就是关；键盘被占着的那张能收起来
+                    let own = |choice: &&agent::Choice| {
+                        view::dismisses(choice)
+                            && (ask.screen.is_none() || choice.id == agent::HIDE)
+                    };
+                    let deny = choices.iter().find(own);
                     (None, deny.map(|one| pick_view(one, *terminal)), Vec::new())
                 }
                 true => custom_split(choices),
@@ -1880,7 +1922,8 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 .filter(|choice| listed && !view::dismisses(choice))
                 .map(|choice| pick_view(choice, false))
                 .collect();
-            let detail = view::terminal_note(ctx.told(ask, detail), *terminal);
+            let bare = *terminal && ask.screen.is_none();
+            let detail = view::terminal_note(ctx.told(ask, detail), bare);
             let (what, files, shell) = match ctx.wanted(ask) {
                 Some(Body::Edit { files, .. }) => (
                     String::new(),
@@ -1921,6 +1964,7 @@ pub fn ask_view(ctx: &Ctx, agent: &str, ask: &Ask) -> AskView {
                 options,
                 row: view::pick_shape(&ask.kind) == PickShape::Row,
                 terminal: *terminal,
+                screen: ask.screen.as_deref().map(ScreenView::of),
             }
         }
         AskKind::Plan { text, choices } => {
@@ -2196,6 +2240,7 @@ mod tests {
                 item: String::new(),
                 what: None,
                 later: false,
+                screen: None,
                 kind: AskKind::Approve {
                     title: "Select model".into(),
                     detail: String::new(),
@@ -2265,6 +2310,7 @@ mod tests {
                 item: String::new(),
                 what: Some(Box::new(what)),
                 later: false,
+                screen: None,
                 kind: AskKind::Approve {
                     title: String::new(),
                     detail: detail.into(),
@@ -2495,6 +2541,7 @@ mod tests {
             item: String::new(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Question {
                 questions: Vec::new(),
             },

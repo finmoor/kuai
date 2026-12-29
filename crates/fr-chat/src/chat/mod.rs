@@ -24,7 +24,9 @@ mod links;
 pub mod menu;
 mod model;
 pub mod mods;
+mod pad;
 pub mod picker;
+mod recent;
 mod render;
 mod side;
 mod strip;
@@ -378,6 +380,9 @@ enum ListRow {
     Banner(Banner),
 }
 
+/// 先画着上次看到的，过了这么久最新的还没到才标「正在同步」：网络快的不闪
+const SYNC_AFTER: Duration = Duration::from_millis(300);
+
 /// 要说一声的情况。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Banner {
@@ -446,6 +451,8 @@ pub struct ChatView {
     state: State,
     /// 整份到了
     loaded: bool,
+    /// 先画上次看到的（[`recent`]），从什么时候起
+    since: Option<Instant>,
     /// 订阅断了
     ended: Option<SharedString>,
     /// 主机的时钟比这台快多少毫秒（算这一轮干了多久）
@@ -473,6 +480,10 @@ pub struct ChatView {
     answering: Option<String>,
     /// 现在在等的是哪件事（没有的是空的）、什么时候换成它的（见 [`Self::early`]）
     asked: (String, Option<Instant>),
+    /// 照着按键的那块终端画面（提问的编号），和按了还没写进去的键
+    pad: Option<(String, Entity<pad::Pad>)>,
+    touches: Vec<(Vec<String>, String)>,
+    touching: Option<Task<()>>,
     /// 提问里自己写的答案用掉的输入框里的字：回答失败放回去（见 [`Self::answer`]）
     typed_answer: Option<String>,
     /// 提问里选了的（按问题）：选项的字；`Some(None)` 是选了「其他」，用输入框里的字
@@ -696,15 +707,12 @@ impl ChatView {
 
     /// 读出来了、有内容（[`Self::transcript`] 建的）：没读到、读不出时外面照旧显示终端存下的画面。
     pub fn transcript_ready(&self) -> bool {
-        self.transcript.is_some()
-            && self.loaded
-            && self.ended.is_none()
-            && !self.state.items.is_empty()
+        self.transcript.is_some() && self.ended.is_none() && !self.state.items.is_empty()
     }
 
     /// 刚开的会话还没有内容可看：没连上、程序还在启动。
     pub fn raising(&self) -> bool {
-        self.state.items.is_empty() && (!self.loaded || self.state.info.status == Status::Starting)
+        !self.loaded || self.state.items.is_empty() && self.state.info.status == Status::Starting
     }
 
     fn build(
@@ -731,7 +739,13 @@ impl ChatView {
             Some((why, swap)) => (Some(why), swap),
             None => (None, false),
         };
-        cx.on_release(|this, cx| this.park_composer(cx)).detach();
+        cx.on_release(|this, cx| {
+            this.park_composer(cx);
+            if let Some(key) = this.recent_key().filter(|_| this.loaded) {
+                recent::put(key, std::mem::take(&mut this.state), cx);
+            }
+        })
+        .detach();
         let focus = cx.focus_handle();
         let model_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("搜索模型")));
         let mut subscriptions = vec![
@@ -797,6 +811,7 @@ impl ChatView {
             side: None,
             renewed: false,
             state: State::default(),
+            since: None,
             loaded: false,
             ended: None,
             skew: 0,
@@ -815,6 +830,9 @@ impl ChatView {
             pending: None,
             answering: None,
             asked: Default::default(),
+            pad: None,
+            touches: Vec::new(),
+            touching: None,
             typed_answer: None,
             picks: HashMap::new(),
             tucked: HashSet::new(),
@@ -840,8 +858,35 @@ impl ChatView {
             _watch: watch,
             _subscriptions: subscriptions,
         };
+        // 上次看到的先画着
+        if let Some(state) = view.recent_key().and_then(|key| recent::get(&key, cx)) {
+            view.state = state;
+            view.since = Some(Instant::now());
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(SYNC_AFTER).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
         view.sync_list();
         view
+    }
+
+    /// 内容留在 [`recent`] 里的哪一份；外部对话的不留。
+    fn recent_key(&self) -> Option<recent::Key> {
+        self.talk.is_none().then(|| recent::Key {
+            id: box_of(&self.id, &self.sub),
+            archived: self.archived,
+            dir: self.entry.path.clone(),
+        })
+    }
+
+    /// 画着的是上次看到的，主机的那份还没到，等了一会儿了。
+    fn syncing(&self) -> bool {
+        !self.loaded
+            && self.ended.is_none()
+            && !self.state.items.is_empty()
+            && (self.since).is_some_and(|since| since.elapsed() >= SYNC_AFTER)
     }
 
     /// 只读的这一段换到新的连接上（那台主机重新连上了）：没读到的重读，读到的留着。
@@ -1118,7 +1163,7 @@ impl ChatView {
     fn layout(&self) -> Layout {
         let items = &self.state.items;
         let mut out = Layout::default();
-        if !self.loaded {
+        if !self.loaded && items.is_empty() {
             if self.ended.is_some() {
                 out.rows.push(ListRow::Banner(Banner::Ended));
             } else {
@@ -1591,6 +1636,7 @@ impl ChatView {
             choice: choice.to_string(),
             message,
             answers,
+            ..Answer::default()
         });
         // 用掉的字从输入框里拿走：回答失败再放回去
         if !typed.is_empty() {
@@ -1629,6 +1675,46 @@ impl ChatView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// 照着终端画面按键、输入文字：一下一下照先后写。
+    fn touch(&mut self, keys: Vec<String>, text: String, cx: &mut Context<Self>) {
+        if self.pad.is_none() {
+            return;
+        }
+        self.touches.push((keys, text));
+        if self.touching.is_some() {
+            return;
+        }
+        self.touching = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let next = this.update(cx, |this, _| {
+                    let ask = this.pad.as_ref().map(|(ask, _)| ask.clone());
+                    let (Some(ask), false) = (ask, this.touches.is_empty()) else {
+                        this.touches.clear();
+                        this.touching = None;
+                        return None;
+                    };
+                    let (keys, text) = this.touches.remove(0);
+                    Some(this.conn.agent_answer(&Answer {
+                        id: this.id.term.clone(),
+                        ask,
+                        keys,
+                        text,
+                        ..Answer::default()
+                    }))
+                });
+                let Ok(Some(call)) = next else { return };
+                if let Err(err) = call.await {
+                    this.update(cx, |this, cx| {
+                        this.touches.clear();
+                        this.failed(tf!("回答失败：{err}", err = format!("{err:#}")), &err);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }
+        }));
     }
 
     /// 操作没做成：输入框上面写一句。
@@ -1896,7 +1982,7 @@ impl ChatView {
             let prepared = cx
                 .background_spawn(async move { attach::prepare(items, &sees) })
                 .await;
-            let mut swap = false;
+            let (mut swap, mut held) = (false, false);
             let sent: Result<(), String> = async {
                 let prepared = prepared?;
                 let mut paths = prepared.paths;
@@ -1919,10 +2005,18 @@ impl ChatView {
                 };
                 conn.agent_send(&send).await.map_err(|err| {
                     swap = agent::swappable(&err);
+                    held = agent::held(&err);
                     format!("{err:#}")
                 })
             }
             .await;
+            // 键盘被终端里的框占着：那张卡片已经说明了
+            let why = |err: &str| -> SharedString {
+                match held {
+                    true => tr("消息未发送").into(),
+                    false => tf!("发送失败：{err}", err).into(),
+                }
+            };
             // 会话上记着的先收，不要窗口：发着的时候窗口可能关了
             let app: &mut AsyncApp = cx;
             app.update(|cx| {
@@ -1941,7 +2035,7 @@ impl ChatView {
                     text,
                     drafts: kept,
                     noted,
-                    why: (tf!("发送失败：{err}", err).into(), swap),
+                    why: (why(err), swap),
                 };
                 put_back(&key, back, from, cx);
             });
@@ -1966,7 +2060,7 @@ impl ChatView {
                     },
                     Err(err) => {
                         this.pending = None;
-                        this.notice = Some(tf!("发送失败：{err}", err = err.as_str()).into());
+                        this.notice = Some(why(err));
                         this.notice_swap = swap;
                     }
                 }

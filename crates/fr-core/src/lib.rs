@@ -53,6 +53,7 @@ pub mod pair;
 pub mod palette;
 pub mod patch;
 pub mod patchfile;
+pub mod pick;
 pub mod plugins;
 pub mod preset;
 pub mod preset_edit;

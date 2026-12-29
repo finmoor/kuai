@@ -44,6 +44,13 @@ type Pick = Rc<dyn Fn(&mut ChatView, &mut Window, &mut Context<ChatView>)>;
 impl ChatView {
     /// 输入框的占位字跟着状态换：等确认、等回答、干活、休眠、闲着。
     pub(super) fn sync_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 框关了，在画面里打字的回到输入框
+        let shown = self.current_ask().is_some_and(|ask| ask.screen.is_some());
+        if !shown && let Some((_, pad)) = self.pad.take() {
+            if pad.read(cx).focus.is_focused(window) {
+                self.input.update(cx, |input, cx| input.focus(window, cx));
+            }
+        }
         // 没停下来等的，不用自己写的：输入框照常发消息
         let ask = (self.current_ask())
             .filter(|ask| !ask.later || self.answers_typed(ask))
@@ -652,7 +659,8 @@ impl ChatView {
             } => {
                 let title = self.ctx().ask_title(ask);
                 let detail = self.ctx().told(ask, detail);
-                let detail = fr_core::agent_view::terminal_note(detail, *terminal);
+                let bare = *terminal && ask.screen.is_none();
+                let detail = fr_core::agent_view::terminal_note(detail, bare);
                 let body = self.ctx().wanted(ask).cloned();
                 let what: Option<AnyElement> = match &body {
                     Some(Body::Edit { files, .. }) => {
@@ -694,8 +702,20 @@ impl ChatView {
                     PickShape::Buttons => None,
                     shape => Some(self.pick_options(&ask.id, choices, shape, cx)),
                 };
+                let shot = self.pad_of(ask, cx);
+                let copy = ask.screen.as_deref().map(|shown| {
+                    let text = fr_front::chat::ScreenView::of(shown).text;
+                    fr_ui::code_copy::button("chat-pad-copy", text)
+                });
                 shell
-                    .child(head)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .child(head.flex_1())
+                            .children(copy),
+                    )
+                    .children(shot)
                     .children(what)
                     .children(detail)
                     .children(options)
@@ -836,6 +856,9 @@ impl ChatView {
             | AskKind::Plan { choices, .. } => return self.approve_buttons(ask, choices, cx),
             _ => self.other_buttons(ask, cx),
         };
+        if let Some(shown) = &ask.screen {
+            return (vec![self.pad_keys(&shown.keys, cx)], right);
+        }
         let later = ask.later.then(|| {
             Button::new("chat-q-later")
                 .ghost()
@@ -886,6 +909,53 @@ impl ChatView {
         )
     }
 
+    /// 卡片里的那块终端画面（[`super::pad`]）；没有画面的是 None。
+    fn pad_of(
+        &mut self,
+        ask: &fr_core::agent::Ask,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<super::pad::Pad>> {
+        let Some(shown) = &ask.screen else {
+            self.pad = None;
+            return None;
+        };
+        let tree = fr_front::mods::ModTree::screen(shown);
+        if let Some((_, pad)) = self.pad.as_ref().filter(|(id, _)| *id == ask.id) {
+            let pad = pad.clone();
+            pad.update(cx, |pad, cx| {
+                if pad.tree != tree {
+                    pad.tree = tree;
+                    cx.notify();
+                }
+            });
+            return Some(pad);
+        }
+        let chat = cx.weak_entity();
+        let pad = cx.new(|cx| super::pad::Pad::new(chat, tree, cx));
+        self.pad = Some((ask.id.clone(), pad.clone()));
+        Some(pad)
+    }
+
+    /// 画面下面的一排按键。
+    fn pad_keys(&self, keys: &[String], cx: &mut Context<Self>) -> AnyElement {
+        let button = |key: &String| {
+            let (id, pressed) = (format!("chat-key-{key}"), key.clone());
+            Button::new(SharedString::from(id))
+                .secondary()
+                .small()
+                .min_w(px(32.))
+                .label(fr_core::agent_view::key_label(key))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.touch(vec![pressed.clone()], String::new(), cx)
+                }))
+        };
+        h_flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .children(keys.iter().map(button))
+            .into_any_element()
+    }
+
     fn other_buttons(
         &mut self,
         ask: &fr_core::agent::Ask,
@@ -916,14 +986,22 @@ impl ChatView {
                 ..
             } => {
                 let mut buttons: Vec<AnyElement> = Vec::new();
-                if let Some(close) = choices.iter().find(|choice| dismisses(choice)) {
+                // 有画面的按 Esc 就是关；键盘被占着的那张能收起来
+                let shown = ask.screen.is_some();
+                let close = (choices.iter()).find(|choice| {
+                    dismisses(choice) && (!shown || choice.id == fr_core::agent::HIDE)
+                });
+                if let Some(close) = close {
                     let button =
                         self.pick_button("chat-ask-close".into(), &ask.id, close, true, cx);
                     buttons.push(button.disabled(answering).into_any_element());
                 }
                 buttons.push(
                     Button::new("chat-ask-terminal")
-                        .primary()
+                        .map(|button| match shown {
+                            true => button.ghost(),
+                            false => button.primary(),
+                        })
                         .small()
                         .label(tr("切换到终端"))
                         .on_click(

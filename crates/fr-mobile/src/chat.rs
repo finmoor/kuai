@@ -8,6 +8,7 @@
 //! 会话里换模型、思考深度、速度、模式（[`ChatHandle::set`]），撤回排着的话，读更早的对话，照电脑版
 //! 对话页（`fr-chat`）。
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,8 @@ pub(crate) struct Shared {
     state: Mutex<Open>,
     /// 算好、交给界面在这把锁里一起做：两次推送交到的先后和算的先后一致（行是按上次的接着改的）
     out: Mutex<()>,
+    /// 照着终端画面按了、还没写进去的键，和有没有在写
+    touches: Mutex<(VecDeque<Answer>, bool)>,
 }
 
 /// 打开着的对话：共用的状态（[`ChatState`]：排行、链接）加上这边的连接、订阅、推送。
@@ -270,6 +273,7 @@ impl Shared {
                 find: None,
             }),
             out: Mutex::new(()),
+            touches: Default::default(),
         })
     }
 
@@ -810,7 +814,12 @@ fn settled<T>(
         Err(err) => {
             log::warn!("对话：没交出去：{err:#}");
             let swap = agent::swappable(&err);
-            listener.unsent(turn, text, say(format!("{err:#}")), swap);
+            // 键盘被终端里的框占着：那张卡片已经说明了
+            let why = match agent::held(&err) {
+                true => tr("消息未发送").to_string(),
+                false => say(format!("{err:#}")),
+            };
+            listener.unsent(turn, text, why, swap);
         }
     }
 }
@@ -970,7 +979,7 @@ impl ChatHandle {
             ask,
             choice,
             message: message.clone(),
-            answers: Vec::new(),
+            ..Answer::default()
         };
         self.reply(turn, answer, message);
     }
@@ -986,11 +995,49 @@ impl ChatHandle {
         let answer = Answer {
             id: self.shared.id.clone(),
             ask,
-            choice: String::new(),
-            message: String::new(),
             answers,
+            ..Answer::default()
         };
         self.reply(turn, answer, typed);
+    }
+
+    /// 照着终端画面按键、输入文字：一下一下照先后写。没写成的说一声。
+    pub fn touch(&self, ask: String, keys: Vec<String>, text: String) {
+        let answer = Answer {
+            id: self.shared.id.clone(),
+            ask,
+            keys,
+            text,
+            ..Answer::default()
+        };
+        {
+            let mut touches = self.shared.touches.lock().unwrap();
+            touches.0.push_back(answer);
+            if std::mem::replace(&mut touches.1, true) {
+                return;
+            }
+        }
+        let shared = self.shared.clone();
+        runtime().spawn(async move {
+            loop {
+                let next = {
+                    let mut touches = shared.touches.lock().unwrap();
+                    let next = touches.0.pop_front();
+                    touches.1 = next.is_some();
+                    next
+                };
+                let Some(answer) = next else { return };
+                let done = match shared.conn() {
+                    Some(conn) => conn.agent_answer(&answer).await.map(|_| ()),
+                    None => Err(unlinked()),
+                };
+                if let Err(err) = done {
+                    shared.touches.lock().unwrap().0.clear();
+                    let why = tf!("回答失败：{err}", err = format!("{err:#}"));
+                    (shared.listener).failed(why, agent::swappable(&err));
+                }
+            }
+        });
     }
 
     /// 编号是 `item` 的那条消息、回复、计划的原文；没有的是空的。

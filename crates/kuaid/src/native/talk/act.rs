@@ -628,7 +628,7 @@ impl Talk {
         Ok(())
     }
 
-    fn hands(&self) -> Result<(Arc<Session>, Arc<Running>)> {
+    pub(super) fn hands(&self) -> Result<(Arc<Session>, Arc<Running>)> {
         let session = (self.session()).ok_or_else(|| anyhow!(tr("终端已结束")))?;
         let plugin = (self.plugin(Group::Screen, true)).map_err(|err| match err {
             Some(err) => unsure(&err.said()),
@@ -638,7 +638,7 @@ impl Talk {
     }
 
     /// 一次只做一个往终端里写的动作；正要换程序的等着（见 [`Session::writing`]）。
-    fn acting(&self, session: &Session) -> (Option<Writing>, MutexGuard<'_, ()>) {
+    pub(super) fn acting(&self, session: &Session) -> (Option<Writing>, MutexGuard<'_, ()>) {
         let turn = self.acting.lock().unwrap_or_else(|e| e.into_inner());
         (session.writing(), turn)
     }
@@ -893,7 +893,7 @@ impl Talk {
 
     /// 动手之前看一眼：现在的判断。没看清的先等一等，还是没看清就给手上的：刚改过大小、电脑又忙的时候，屏幕上是
     /// 原来那一屏裁剩下的；没画全的提问正等着改高看一眼。
-    fn now(&self, session: &Session, plugin: &Arc<Running>) -> Option<View> {
+    pub(super) fn now(&self, session: &Session, plugin: &Arc<Running>) -> Option<View> {
         let start = Instant::now();
         self.core().ask_again = None;
         loop {
@@ -1110,6 +1110,7 @@ impl Talk {
         let feature = self.default_act("act.send")?;
         let (session, plugin) = self.hands()?;
         let _acting = self.acting(&session);
+        self.release();
         // 贴进去，等框里就是这一句，再回车
         let give = || -> Result<()> {
             let view = self.now(&session, &plugin).ok_or_else(not_seen)?;
@@ -1121,9 +1122,13 @@ impl Talk {
             }
         };
         // 没看到打进去的，清掉再打一次
-        give().or_else(|err| match err.is::<Missed>() {
+        (give().or_else(|err| match err.is::<Missed>() {
             true => give(),
             false => Err(err),
+        }))
+        .map_err(|err| match err.is::<Missed>() && self.held(&session) {
+            true => super::glimpse::Held.into(),
+            false => err,
         })?;
         self.nudge();
         Ok(())
@@ -1530,6 +1535,9 @@ impl Talk {
     ) -> Result<bool> {
         if let Some(done) = self.answer_later(ask, answers) {
             return done.map(|()| true);
+        }
+        if self.hide(ask, choice) {
+            return Ok(true);
         }
         if self.by_plugin("act.answer") {
             // 提问的记号是插件给的，照它回给插件
@@ -2339,7 +2347,7 @@ impl Talk {
     }
 
     /// 写过了：马上追读记录，接下来一阵子照干活时的间隔读。
-    fn nudge(&self) {
+    pub(super) fn nudge(&self) {
         let mut core = self.core();
         core.records_at = None;
         core.active_at = Some(Instant::now());

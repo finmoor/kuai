@@ -107,6 +107,21 @@ impl ModTree {
         tree
     }
 
+    /// 终端里的一块画面：一张格子图。
+    pub fn screen(shown: &fr_core::agent::Glimpse) -> ModTree {
+        let mut rows = shown.rows.clone();
+        // 格子图里的字只分颜色
+        for span in rows.iter_mut().flatten() {
+            if span.dim && span.color.is_empty() {
+                span.color = "muted".into();
+            }
+        }
+        ModTree::of(&[Node::Raster {
+            columns: shown.columns,
+            rows,
+        }])
+    }
+
     fn add(&mut self, node: &Node) -> u32 {
         let made = match node {
             Node::Box { style, kids } => {
@@ -205,7 +220,7 @@ pub fn block(glyph: char) -> Option<(u32, u32)> {
 }
 
 /// 颜色的名字（[`fr_core::mods::tone`]）在深色、浅色下是什么，`#rrggbb` 照原样。`muted`、`border`、`accent`、
-/// `panel` 和认不出的是空的：界面用自己的次要字、边框、主色字、淡底色，认不出的用正文的。
+/// `panel`、`text`（正文）、`ground`（窗口的底）和认不出的是空的：界面用自己的次要字、边框、主色字、淡底色，认不出的用正文的。
 pub fn color(name: &str, dark: bool) -> String {
     let (on_dark, on_light) = match name {
         "red" | "bad" => ("#f0746b", "#c23a2e"),

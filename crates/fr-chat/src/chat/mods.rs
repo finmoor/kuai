@@ -67,6 +67,27 @@ pub(super) fn band(tree: &ModTree, cx: &App) -> Option<AnyElement> {
     )
 }
 
+/// 终端里的一块画面（[`ModTree::screen`]）：一格就是等宽字的一格，多宽照画面。
+pub(super) fn screen(tree: &ModTree, cx: &App) -> AnyElement {
+    let text = fonts::chat_px(12.5);
+    let scale = Scale {
+        cell: text * 0.55,
+        line: fonts::chat_px(20.),
+        text,
+    };
+    let columns = (tree.nodes.iter())
+        .map(|node| match node {
+            ModNode::Raster { columns, .. } => *columns,
+            _ => 0,
+        })
+        .max();
+    v_flex()
+        .flex_none()
+        .w(scale.cell * columns.unwrap_or(0) as f32)
+        .children(roots(tree, scale, cx))
+        .into_any_element()
+}
+
 fn roots(tree: &ModTree, scale: Scale, cx: &App) -> Vec<AnyElement> {
     (tree.roots.iter())
         .filter_map(|at| node(tree, *at, scale, cx))
@@ -82,6 +103,8 @@ fn paint(name: &str, cx: &App) -> Option<Hsla> {
         "border" => Some(theme.border),
         "accent" => Some(theme.link),
         "panel" => Some(theme.list_hover),
+        "text" => Some(theme.foreground),
+        "ground" => Some(theme.background),
         name => {
             let hex = color(name, theme.mode.is_dark());
             let hex = u32::from_str_radix(hex.strip_prefix('#')?, 16).ok()?;

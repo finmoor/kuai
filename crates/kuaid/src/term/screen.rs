@@ -14,10 +14,11 @@ use std::time::Instant;
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid, Row as Cells};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, CursorStyle, NamedColor, Processor, Rgb};
+use fr_core::mods::Span;
 use fr_core::protocol::CaptureArea;
 use fr_core::term_status::Report;
 use fr_core::term_text::{Row, Shade};
@@ -656,6 +657,75 @@ impl Screen {
             .collect()
     }
 
+    /// 屏幕上第 `from` 行到第 `to` 行（不含），一截截带着样子：对话里照着画（[`fr_core::agent::Glimpse`]）。
+    /// 反白的写成 `ground` 字、`text` 底。
+    pub fn glimpse(&self, from: usize, to: usize) -> Vec<Vec<Span>> {
+        let grid = self.term.grid();
+        let cursor =
+            (self.term.mode().contains(TermMode::SHOW_CURSOR)).then_some(grid.cursor.point);
+        (from..to.min(grid.screen_lines()))
+            .map(|line| {
+                let row = &grid[Line(line as i32)];
+                let mut spans: Vec<Span> = Vec::new();
+                for col in 0..grid.columns() {
+                    let cell = &row[Column(col)];
+                    if (cell.flags)
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    let at = Point::new(Line(line as i32), Column(col));
+                    let mut look = Span {
+                        color: hue(cell.fg),
+                        back: hue(cell.bg),
+                        bold: cell.flags.contains(Flags::BOLD),
+                        dim: cell.flags.contains(Flags::DIM),
+                        italic: cell.flags.contains(Flags::ITALIC),
+                        underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+                        strike: cell.flags.contains(Flags::STRIKEOUT),
+                        ..Span::default()
+                    };
+                    if cell.flags.contains(Flags::INVERSE) != (cursor == Some(at)) {
+                        let named = |name: String, plain: &str| match name.is_empty() {
+                            true => plain.to_string(),
+                            false => name,
+                        };
+                        (look.color, look.back) =
+                            (named(look.back, "ground"), named(look.color, "text"));
+                    }
+                    let shown = match cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
+                        true => ' ',
+                        false => cell.c,
+                    };
+                    let same = |last: &&mut Span| {
+                        Span {
+                            text: String::new(),
+                            ..(**last).clone()
+                        } == look
+                    };
+                    let text = match spans.last_mut().filter(same) {
+                        Some(last) => &mut last.text,
+                        None => {
+                            spans.push(look);
+                            &mut spans.last_mut().expect("刚放进去").text
+                        }
+                    };
+                    text.push(shown);
+                    text.extend(cell.zerowidth().into_iter().flatten());
+                }
+                // 行尾什么都没有的不要
+                while let Some(last) = spans.last_mut().filter(|one| one.back.is_empty()) {
+                    last.text.truncate(last.text.trim_end_matches(' ').len());
+                    if !last.text.is_empty() {
+                        break;
+                    }
+                    spans.pop();
+                }
+                spans
+            })
+            .collect()
+    }
+
     /// 屏幕上每一行铺着底色的几段。
     fn fills(&self) -> Vec<Vec<Fill>> {
         let grid = self.term.grid();
@@ -977,6 +1047,34 @@ fn sgr(style: &Style) -> String {
         _ => {}
     }
     codes.trim_start_matches(';').to_string()
+}
+
+/// 一个颜色写成 [`fr_core::mods::tone`] 的名字或 `#rrggbb`；默认色是空的。
+fn hue(color: Color) -> String {
+    const NAMES: [&str; 8] = [
+        "ground", "red", "green", "yellow", "blue", "purple", "cyan", "text",
+    ];
+    let named = |index: usize| match index {
+        8 => "muted",
+        15 => "text",
+        index => NAMES[index % 8],
+    };
+    match color {
+        Color::Named(name) if (name as usize) < 16 => named(name as usize).to_string(),
+        Color::Named(_) => String::new(),
+        Color::Spec(Rgb { r, g, b }) => format!("#{r:02x}{g:02x}{b:02x}"),
+        Color::Indexed(index @ 0..16) => named(index.into()).to_string(),
+        Color::Indexed(index @ 232..) => {
+            let gray = 8 + (index - 232) * 10;
+            format!("#{gray:02x}{gray:02x}{gray:02x}")
+        }
+        Color::Indexed(index) => {
+            let part = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
+            let at = index - 16;
+            let (r, g, b) = (part(at / 36), part(at / 6 % 6), part(at % 6));
+            format!("#{r:02x}{g:02x}{b:02x}")
+        }
+    }
 }
 
 /// 前景或背景色的 SGR 参数。默认色不用写（开头的 0 已经清成默认了）。

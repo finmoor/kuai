@@ -586,8 +586,7 @@ impl Core {
             id: session,
             ask,
             choice,
-            message: String::new(),
-            answers: Vec::new(),
+            ..Default::default()
         };
         // 网络断在半路：不等保活判断出来，系统只给广播十来秒
         let wait = std::time::Duration::from_millis(wait.into());

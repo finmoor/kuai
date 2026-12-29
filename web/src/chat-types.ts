@@ -135,6 +135,14 @@ export interface QuestionView {
   other: boolean;
 }
 
+/** 照着按键的一块终端画面。 */
+export interface ScreenView {
+  tree: ModTree;
+  /** 复制的字 */
+  text: string;
+  keys: { key: string; label: string }[];
+}
+
 export type AskKind =
   | {
       kind: "approve";
@@ -151,8 +159,9 @@ export type AskKind =
       options: ChoiceView[];
       /** `options` 是从低到高的几档：排成一行 */
       row: boolean;
-      /** 只能在终端里操作：给「切换到终端」，`deny` 是关闭 */
+      /** 要照画面按键的：给「切换到终端」，`deny` 是关闭 */
       terminal: boolean;
+      screen: ScreenView | null;
     }
   | { kind: "plan"; md: string; allow: ChoiceView | null; deny: ChoiceView | null; others: ChoiceView[] }
   | { kind: "question"; title: string; questions: QuestionView[] };

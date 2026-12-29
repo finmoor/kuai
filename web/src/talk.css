@@ -257,6 +257,12 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .akplan { flex: 0 1 auto; min-height: 0; max-height: 280px; overflow-y: auto; } .akplan .md { font-size: calc(14px * var(--k)); line-height: 1.6; }
 .akqs { flex: 0 1 auto; min-height: 0; max-height: 360px; overflow-y: auto; }
 .akq + .akq { margin-top: 14px; }
+.akshot { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; border-radius: 10px; background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); cursor: text; }
+.akshot:focus-within { box-shadow: inset 0 0 0 1.5px var(--pri); }
+.akshot textarea { position: absolute; left: 14px; bottom: 8px; width: 1px; height: 1px; padding: 0; border: 0; outline: 0; opacity: 0; resize: none; }
+.akkeys { display: flex; flex-wrap: wrap; gap: 6px; }
+.akkeys .btn { min-width: 32px; padding: 0 9px; }
+.akkeys .btn:active { background: var(--pri); color: var(--on); }
 .akopt { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 5px 8px; border-radius: 8px; font-size: var(--t); line-height: 20px; }
 .akopt:not(:disabled):hover { background: var(--hov); }
 .akopt span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -386,4 +392,13 @@ button.cxr:hover { background: var(--hov); }
   .csend { width: 34px; height: 34px; }
   .cfoot .ib { width: 34px; height: 34px; }
   .ctlb { height: 34px; border-radius: 17px; }
+}
+
+/* 窄屏：键排成格子，好按 */
+@media (max-width: 760px) {
+  .akf:has(.akkeys) { flex-direction: column; align-items: stretch; }
+  .akf:has(.akkeys) .sp { display: none; }
+  .akkeys { display: grid; grid-template-columns: repeat(4, 1fr); }
+  .akkeys.six { grid-template-columns: repeat(3, 1fr); }
+  .akkeys .btn { height: 42px; border-radius: 11px; }
 }

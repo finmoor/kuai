@@ -55,6 +55,7 @@ fn asked(kind: AskKind, what: Wanted) -> Asked {
             item: String::new(),
             what: None,
             later: false,
+            screen: None,
             kind,
         },
         what,

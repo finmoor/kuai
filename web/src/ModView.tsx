@@ -26,6 +26,10 @@ export function modTone(name: string, line = false): string | undefined {
       return "var(--act)";
     case "panel":
       return "var(--cur)";
+    case "text":
+      return "var(--fg)";
+    case "ground":
+      return "var(--bg)";
     default:
       return mod_color(name, !isLight()) || undefined;
   }
@@ -171,6 +175,15 @@ export function ModBand(props: { tree: ModTree }) {
   if (props.tree.roots.length === 0) return null;
   return (
     <div class="mod band">
+      <div>{roots(props.tree)}</div>
+    </div>
+  );
+}
+
+/** 终端里的一块画面，放不下的横着滚。 */
+export function ModScreen(props: { tree: ModTree }) {
+  return (
+    <div class="mod screen">
       <div>{roots(props.tree)}</div>
     </div>
   );

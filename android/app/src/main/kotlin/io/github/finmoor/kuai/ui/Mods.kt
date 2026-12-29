@@ -77,6 +77,8 @@ internal fun toneOf(name: String, p: Palette): Color? = when (name) {
     "border" -> p.f2
     "accent" -> p.act
     "panel" -> p.cur
+    "text" -> p.fg
+    "ground" -> p.bg
     else -> tones.getOrPut(name to p.dark) {
         modColor(name, p.dark).removePrefix("#").toLongOrNull(16)?.let { Color(0xFF000000 or it) }
     }
@@ -127,6 +129,21 @@ internal fun ModBand(tree: ModTree) {
     ) { ModCanvas(drawn, tree) }
 }
 
+/** 终端里的一块画面：一格就是等宽字的一格，多宽照画面。 */
+@Composable
+internal fun ModScreen(tree: ModTree) {
+    val p = kuai
+    val real = LocalDensity.current
+    val measurer = rememberTextMeasurer(cacheSize = 0)
+    val drawn = remember(tree, p, real, measurer) {
+        val density = Density(real.density, 1f)
+        val size = with(real) { TEXT.sp.toPx() }
+        val columns = tree.nodes.maxOfOrNull { (it as? ModNode.Raster)?.columns?.toInt() ?: 0 } ?: 0
+        ModFlow(tree, size * CELL, size, measurer, density, p).stack(size * CELL * columns)
+    }
+    ModCanvas(drawn, tree)
+}
+
 @Composable
 private fun ModCanvas(drawn: Laid, tree: ModTree) {
     val said = remember(tree) { textOf(tree) }
@@ -141,6 +158,7 @@ private fun textOf(tree: ModTree): String {
         when (val node = tree.nodes.getOrNull(at.toInt())) {
             is ModNode.Box -> node.kids.forEach(::walk)
             is ModNode.Text -> node.spans.joinTo(out, "", postfix = " ") { it.text }
+            is ModNode.Raster -> node.rows.joinTo(out, "\n") { row -> row.joinToString("") { it.text } }
             is ModNode.Bar -> out.append(node.label).append(' ').append(node.note.ifEmpty { node.fill?.let { "$it%" } ?: "" }).append(' ')
             else -> {}
         }

@@ -1,9 +1,12 @@
 //! 对话（见 `chat/`）：终端显示成对话页、转交、新建对话。
 
 use super::*;
+use fr_core::program::Program;
 
 /// 当终端看着这么久的，连上对话也不自己换过去
 const STAY: Duration = Duration::from_secs(3);
+/// 新开的会话过了这么久里面还没有程序，就是没起来
+const EMPTY: Duration = Duration::from_secs(5);
 
 /// 这一行连着 AI 程序的对话：正跑着的，或者休眠着、存下的画面和对话能切换着看的。
 fn has_talk(row: &Row) -> bool {
@@ -55,9 +58,50 @@ impl TermOverview {
         (self.plain.as_ref()).is_some_and(|(own, since)| own == id && since.elapsed() >= STAY)
     }
 
+    /// 在 `slot` 新开了 `start`，要显示成对话的：连上以前先不露出终端。程序一起来就问的（信不信任这个目录）不会
+    /// 先在终端里闪一下，再变成对话里的卡片。
+    pub(super) fn draw_veil(
+        &mut self,
+        slot: &TermSlot,
+        start: &presets::Start,
+        cx: &mut Context<Self>,
+    ) {
+        let default = self.app.read(cx).settings.session_show;
+        let chat = start.chat || default == fr_ui::settings::SessionShow::Chat;
+        let talks = Program::of_command(&start.command).is_some_and(Program::talks);
+        self.veil = (chat && talks).then(|| (slot.clone(), Instant::now()));
+        if self.veil.is_none() {
+            return;
+        }
+        // 到时候没连上的照实显示终端
+        for wait in [EMPTY, super::archive::RAISE] {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+        }
+    }
+
+    /// 右边的会话刚开、还没连上对话：遮着终端。`row` 是它在列表里的那一行。
+    pub(super) fn veiled(&self, row: Option<&Row>) -> bool {
+        let Some((slot, at)) = &self.veil else {
+            return false;
+        };
+        // 程序没起来（没装、命令写错）：终端里写着原因
+        let failed = at.elapsed() >= EMPTY
+            && row.is_some_and(|row| {
+                !row.alive || row.programs.as_ref().is_some_and(|all| all.is_empty())
+            });
+        self.shown.as_ref() == Some(slot)
+            && at.elapsed() < super::archive::RAISE
+            && !failed
+            && row.is_none_or(|row| row.online && row.talk.is_none())
+    }
+
     /// 右边把 `row` 显示成终端。刚才是对话的（断线、常驻进程重启）、休眠着的（盖着对话）恢复以后照旧是对话。
     pub(super) fn mark_plain(&mut self, row: &Row) {
-        if (self.plain.as_ref()).is_some_and(|(id, _)| *id == row.id) {
+        if self.veiled(Some(row)) || (self.plain.as_ref()).is_some_and(|(id, _)| *id == row.id) {
             return;
         }
         if row.slept.is_some() {

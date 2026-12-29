@@ -1979,6 +1979,7 @@ mod tests {
             item: "c1".into(),
             what: None,
             later: false,
+            screen: None,
             kind: AskKind::Approve {
                 title: String::new(),
                 detail: String::new(),

@@ -76,6 +76,7 @@ impl Core {
                 item: String::new(),
                 what: None,
                 later: true,
+                screen: None,
                 kind: AskKind::Question { questions: now },
             })));
         }

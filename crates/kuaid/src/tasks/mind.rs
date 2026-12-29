@@ -280,6 +280,7 @@ impl Tasks {
             choice: said.choice,
             message: said.message,
             answers: said.answers,
+            ..Answer::default()
         };
         let note = said.note;
         std::thread::spawn(move || {

@@ -811,7 +811,9 @@ fun ChatBody(
                     )
                     is TermPhase.Live -> {}
                 }
-                if (live && !still && info?.unseen == true) {
+                // 有画面能照着按键的，卡片里说了
+                val shown = (ask?.kind as? AskViewKind.Approve)?.screen != null
+                if (live && !still && info?.unseen == true && (!shown || info?.swap == true)) {
                     UnseenBar(onSwap = if (info?.swap == true) ({ swapping = true }) else null, onTerminal = onTerminal)
                 }
             }
@@ -1761,7 +1763,8 @@ private fun AskDock(
         when (val kind = ask.kind) {
             is AskViewKind.Approve -> {
                 body {
-                    AskHead(kind.title, waits = waits)
+                    AskHead(kind.title, waits = waits, copy = kind.screen?.text)
+                    kind.screen?.let { TermShot(it) { keys, text -> if (enabled) handle.touch(ask.id, keys, text) } }
                     if (kind.what.isNotEmpty()) if (kind.shell) Command(kind.what) else CodeBox(kind.what)
                     kind.files.forEachIndexed { index, file ->
                         FileDiff(file, header = kind.files.size > 1, key = "${ask.id}/$index", open = fileOpen)
@@ -1771,7 +1774,14 @@ private fun AskDock(
                         if (kind.row) LevelRow(kind.options, enabled, answer) else Column { kind.options.forEach { PickRow(it, enabled) { answer(it) } } }
                     }
                 }
-                if (kind.terminal) {
+                val screen = kind.screen
+                if (screen != null) {
+                    PadKeys(screen.keys, enabled) { handle.touch(ask.id, listOf(it), "") }
+                    if (kind.deny != null || onTerminal != null) AskButtons {
+                        kind.deny?.let { Btn(it.label, Modifier.weight(1f), enabled = enabled) { answer(it) } }
+                        if (onTerminal != null) Btn(stringResource(R.string.switch_to_terminal), Modifier.weight(1f), onClick = onTerminal)
+                    }
+                } else if (kind.terminal) {
                     AskButtons {
                         kind.deny?.let { Btn(it.label, Modifier.weight(1f), enabled = enabled) { answer(it) } }
                         if (onTerminal != null) {
@@ -1856,7 +1866,7 @@ private fun AskButtons(content: @Composable RowScope.() -> Unit) {
 
 /** 卡片的头：程序在等的前面一个琥珀的点，标题，后面跟着淡的 `note`。 */
 @Composable
-private fun AskHead(title: String, note: String = "", waits: Boolean = true) {
+private fun AskHead(title: String, note: String = "", waits: Boolean = true, copy: String? = null) {
     val p = kuai
     val text = remember(title, note, p) {
         buildAnnotatedString {
@@ -1867,6 +1877,7 @@ private fun AskHead(title: String, note: String = "", waits: Boolean = true) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (waits) Box(Modifier.height(with(LocalDensity.current) { 25.sp.toDp() }), contentAlignment = Alignment.Center) { Dot(p.wdot) }
         Text(text, color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        if (copy != null) CopyButton(copy)
     }
 }
 

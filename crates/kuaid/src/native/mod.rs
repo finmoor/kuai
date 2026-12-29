@@ -1361,6 +1361,9 @@ impl Native {
         let message = &answer.message;
         let talk = self.talk(&answer.id)?;
         let _writing = talk.writing();
+        if !answer.keys.is_empty() || !answer.text.is_empty() {
+            return talk.touch(&answer.ask, &answer.keys, &answer.text);
+        }
         let told = talk.answer(&answer.ask, &answer.choice, message, &answer.answers)?;
         if told || message.trim().is_empty() {
             return Ok(());
@@ -1974,6 +1977,12 @@ pub fn not_ready(err: &anyhow::Error) -> bool {
 /// 回给各端的错误：怪做「画面和操作」组的插件、又有别的插件能做这一组时，带上「能换」（各端给「更换提供
 /// 方」，见 [`fr_core::agent::swappable`]）。
 pub fn with_swap(native: &Native, term: &str, err: anyhow::Error) -> anyhow::Error {
+    // 各端把话留在输入框里，占着键盘的那个框会作为提问发过去
+    if err.is::<talk::glimpse::Held>() {
+        return ApiError::new(ErrorCode::Conflict, format!("{err:#}"))
+            .with_details(serde_json::json!({ "held": true }))
+            .into();
+    }
     match talk::blamed(&err) && native.can_swap(term) {
         true => ApiError::new(ErrorCode::Failed, format!("{err:#}"))
             .with_details(serde_json::json!({ "swap": true }))
