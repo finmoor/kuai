@@ -6,6 +6,7 @@ import { fetchImage } from "./attach";
 import { fileIconOf, Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { markdown } from "./md";
+import { openNumber } from "./numbers";
 import { generation } from "./state";
 import { clock, copyText, menu, type MenuEntry, Switch } from "./ui";
 
@@ -296,6 +297,7 @@ export function topSpace(kind: RowKind, before: RowKind | undefined, said = fals
     run: after ? 12 : 0,
     answer: before === "fold" ? 12 : 8,
     plan: before === "fold" ? 12 : 8,
+    mail: 20,
     sent: before === "fold" || before === "run" || before === "step" ? 12 : 8,
     error: before === "fold" ? 12 : 8,
     limit: before === "fold" ? 12 : 8,
@@ -436,6 +438,24 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
             </div>
           )}
           {row.undelivered && <div class="undel">{t("未送达")}</div>}
+        </div>
+      );
+    case "mail":
+      return (
+        <div class="mail" data-item={row.key}>
+          <header>
+            <Icon name={row.reply ? "corner" : "msgSquare"} />
+            {row.number && (
+              <button class="lnk" onClick={() => void openNumber(row.number)}>
+                {row.number}
+              </button>
+            )}
+            <span class="t" title={row.name}>
+              {row.name}
+            </span>
+            <span class={row.failed ? "e bad" : "e"}>{row.tail}</span>
+          </header>
+          <Markdown text={row.md} item={row.key} />
         </div>
       );
     case "fold": {

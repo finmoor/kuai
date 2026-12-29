@@ -8,6 +8,13 @@
 
 ## Unreleased
 
+- Every session now has a number like `dev2-t001`, shown in the title bar next to the branch. Click it to copy.
+- Sessions can message each other, on the same host or across hosts. Type `@` in a chat to pick a session, or let the AI use `kuai session send <number> '…' --reply`. The reply comes back to the chat on its own.
+- Messages from other sessions show as cards naming the session they came from; click the number to open that session. Replies still on their way are listed above the input box.
+- Messages work in both directions even when only one of the two hosts can connect to the other, and can pass through a third host.
+- Set each host's code under Manage This Host > Session Messaging, or with `kuai host code`. Hosts without one get four random letters.
+- `kuai session` commands accept a session number directly, without `--host`.
+- Android: See a session's number under its title; touch and hold it to copy.
 - The New session page now opens in the view set as the default for AI sessions. Switching between Chat and Terminal on the page applies only to that session.
 - Fixed Codex chats showing the terminal and not sending messages when the thinking effort is Ultra.
 - Fixed questions that Codex asks while it keeps working disappearing from the chat after a few seconds.

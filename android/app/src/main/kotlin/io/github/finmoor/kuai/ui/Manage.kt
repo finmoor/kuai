@@ -232,6 +232,8 @@ fun HostScreen(
     var extras by remember { mutableStateOf<List<String>>(emptyList()) }
     var waiting by remember { mutableStateOf(0u) }
     var notify by remember { mutableStateOf(false) }
+    // 主机编号；旧版主机没有
+    var code by remember { mutableStateOf("") }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
     // 从那两页回来再读一遍（可能刚确认过）
@@ -240,6 +242,7 @@ fun HostScreen(
         extras = call { core.hostExtras(host.id) }.getOrDefault(emptyList())
         waiting = if ("plugins" in extras) call { core.plugins(host.id).waiting }.getOrDefault(0u) else 0u
         notify = call { core.canNotify(host.id) }.getOrDefault(false)
+        code = call { core.interlink(host.id).code }.getOrDefault("")
     }
     val connected = host.status is HostStatus.Connected
     val load = rememberLoad(host.id, on = connected && "system" in extras && (sub == null || sub == "overview")) {
@@ -253,6 +256,7 @@ fun HostScreen(
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
         "sync" -> return SyncScreen(core, host.id, host.name) { sub = null }
+        "interlink" -> return InterlinkScreen(core, host.id, host.name, host.status is HostStatus.Connected) { sub = null }
     }
     val sync = rememberSync(core, host.id, connected)
     // 点了「重新连接」：换上新的连接以前转着，等太久不再转
@@ -348,6 +352,7 @@ fun HostScreen(
                 if (connected) {
                     val (state, color) = syncState(sync.board)
                     ValueRow(stringResource(R.string.sync), state, valueColor = color) { sub = "sync" }
+                    if (code.isNotEmpty()) ValueRow(stringResource(R.string.interlink), code) { sub = "interlink" }
                 }
             }
             Spacer(Modifier.height(18.dp))

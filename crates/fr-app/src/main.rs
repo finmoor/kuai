@@ -4,6 +4,7 @@
 mod command_palette;
 mod forges_page;
 mod host_load;
+mod interlink_page;
 mod keys_page;
 mod manager;
 mod new_project;

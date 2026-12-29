@@ -208,6 +208,9 @@ impl ChatView {
         let Body::User { text, images } = &item.body else {
             return div().into_any_element();
         };
+        if let Some(mail) = fr_core::mail::read(text) {
+            return self.render_mail(&item.id, mail, cx);
+        }
         let undelivered = item.status == ItemStatus::Failed;
         let danger = cx.theme().danger;
         let thumbs: Vec<AnyElement> = (0..images.len())
@@ -242,6 +245,71 @@ impl ChatView {
                         .child(tr("未送达")),
                 )
             })
+            .into_any_element()
+    }
+
+    /// 别的会话发来的、送回来的：一张卡片，头上写是哪个会话，点会话号打开它。
+    fn render_mail(
+        &mut self,
+        id: &str,
+        mail: fr_core::mail::Shown,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use fr_core::mail::Kind;
+        let theme = cx.theme();
+        let (muted, danger, border) = (theme.muted_foreground, theme.danger, theme.border);
+        let icon = match mail.kind {
+            Kind::Reply | Kind::Failed => IconName::CornerDownRight,
+            _ => IconName::MessageSquare,
+        };
+        let tail = mail.tail();
+        let number = mail.number.clone();
+        let head = h_flex()
+            .h(px(36.))
+            .px(px(14.))
+            .gap(px(8.))
+            .text_size(fonts::chat_px(12.5))
+            .text_color(muted)
+            .border_b_1()
+            .border_color(border)
+            .child(Icon::new(icon).size(px(14.)).flex_none())
+            .when(!number.is_empty(), |el| {
+                let link = ui::link_text(
+                    SharedString::from(format!("chat-mail-{id}")),
+                    number.clone(),
+                    cx,
+                );
+                el.child(
+                    link.test_support()
+                        .aria_label(number.clone())
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(super::ChatEvent::OpenNumber {
+                                number: number.clone(),
+                            })
+                        })),
+                )
+            })
+            .child(
+                ui::clipped(
+                    SharedString::from(format!("chat-mail-name-{id}")),
+                    mail.name.clone(),
+                )
+                .flex_1(),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .when(mail.kind == Kind::Failed, |el| el.text_color(danger))
+                    .child(tail),
+            );
+        let body = div()
+            .px(px(16.))
+            .pt(px(10.))
+            .pb(px(12.))
+            .child(self.markdown(&format!("{id}-mail"), mail.text.clone(), cx));
+        card(cx)
+            .child(head)
+            .child(self.plugged(body, id, &mail.text, cx))
             .into_any_element()
     }
 
@@ -1375,6 +1443,10 @@ impl ChatView {
         let Some(queued) = self.state.info.queued.get(at) else {
             return div().into_any_element();
         };
+        if let Some(mail) = fr_core::mail::read(&queued.text) {
+            let id = queued.id.clone();
+            return self.render_mail(&id, mail, cx);
+        }
         let muted = cx.theme().muted_foreground;
         let text = match queued.images {
             0 => queued.text.clone(),

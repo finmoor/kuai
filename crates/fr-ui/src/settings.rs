@@ -1940,6 +1940,8 @@ impl Server {
             identity_file: self.identity_file.clone(),
             jump: self.jump.clone(),
             machine: self.machine.clone(),
+            // 主机编号由 kuaid 自己记，改设置时不动它
+            codes: Vec::new(),
             start_dir: self.start_dir.clone(),
             manual_connect: self.manual_connect,
             disabled: self.disabled,

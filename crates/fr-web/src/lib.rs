@@ -1698,6 +1698,21 @@ impl Host {
         self.board.store().version as f64
     }
 
+    /// 「会话互联」一节（[`fr_front::interlink::InterlinkPage`]）。
+    pub fn interlink(&self) -> String {
+        json(&fr_front::interlink::page(self.board.store()))
+    }
+
+    /// 改编号时输入框下面写的（[`fr_front::interlink::CodeCheck`]）。
+    pub fn code_check(&self, typed: &str) -> String {
+        json(&fr_front::interlink::check(self.board.store(), typed))
+    }
+
+    /// 会话号指的会话（[`fr_front::interlink::NumberAt`]）；不认得那台主机的没有。
+    pub fn locate_number(&self, number: &str) -> Option<String> {
+        fr_front::interlink::locate(self.board.store(), number).map(|at| json(&at))
+    }
+
     /// 管理此主机的仓库页（[`manage::ReposPage`]）：`filter` 是筛选的键。
     pub fn repos_page(&self, filter: &str) -> String {
         json(&self.board.repos_page(filter, self.online))

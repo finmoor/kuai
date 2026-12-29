@@ -190,6 +190,8 @@ interface Input {
   path?: string;
   /** 空着不能确定（同电脑版 `ask_name` 的 `allow_empty` 为假） */
   required?: boolean;
+  /** 边输入边看能不能用，写在输入框下面；不能用的确定不了 */
+  check?: (value: string) => { ok: boolean; note: string };
   /** 对话框宽（像素） */
   width?: number;
   done: (value: string | null) => void;
@@ -547,8 +549,9 @@ function ModalBox(props: { now: Asked }) {
   const trimmed = (): Values =>
     Object.fromEntries(Object.entries(values).map(([name, value]) => [name, typeof value === "string" ? value.trim() : value]));
   const problem = now.kind === "form" ? (now.validate?.(trimmed()) ?? null) : null;
+  const checked = now.kind === "input" ? now.check?.(text) : undefined;
   const ok = () => {
-    if (problem) return;
+    if (problem || checked?.ok === false) return;
     if (now.kind === "input" && now.required && !text.trim()) return;
     shut();
     if (now.kind === "confirm") now.done(true);
@@ -579,6 +582,7 @@ function ModalBox(props: { now: Asked }) {
             onKeyDown={enter}
           />
           {now.note && <small>{now.note}</small>}
+          {checked && <small class={checked.ok ? undefined : "bad"}>{checked.note}</small>}
         </label>
       )}
       {now.kind === "input" && now.path && (
@@ -672,7 +676,7 @@ function ModalBox(props: { now: Asked }) {
         )}
         <button
           class={`btn ${danger ? "dgr" : "pri"}`}
-          disabled={problem !== null}
+          disabled={problem !== null || checked?.ok === false}
           // 没有输入框的：回车就是主按钮
           ref={!danger && (now.kind === "confirm" || now.kind === "choose") ? focusOnce : undefined}
           onClick={ok}

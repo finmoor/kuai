@@ -489,6 +489,9 @@ impl Workspace {
                         });
                         this.show_page(Page::Servers, window, cx);
                     }
+                    TaskPageEvent::OpenNumber { from, number } => {
+                        this.go_to_number(from, number, window, cx)
+                    }
                     TaskPageEvent::SwapProvider { program } => {
                         this.swap_provider(program, window, cx)
                     }
@@ -621,6 +624,7 @@ impl Workspace {
                         };
                         this.go_to_terminal_anywhere(&row, None, window, cx);
                     }
+                    Go::Number { from, number } => this.go_to_number(from, number, window, cx),
                     Go::Compose(host) => {
                         if this.host != *host {
                             this.adopt_host(host.clone(), window, cx);
@@ -2449,6 +2453,54 @@ impl Workspace {
             self.toggle_settings(window, cx);
         }
         self.show_page(Page::Servers, window, cx);
+    }
+
+    /// 界面测试：显示本机的会话 `term`；列表里还没有它回 false。
+    #[cfg(test)]
+    pub fn show_session(
+        &mut self,
+        term: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = TermId {
+            machine: LOCAL.into(),
+            term: term.into(),
+        };
+        let row = self.board.read(cx).row(&id);
+        row.is_some_and(|row| {
+            self.go_to_terminal(&row, window, cx);
+            true
+        })
+    }
+
+    /// 前往会话号 `number` 指的会话。它的主机没连着：换到那台，连上后由人自己选。
+    fn go_to_number(
+        &mut self,
+        from: &str,
+        number: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let refuse = |text: String, window: &mut Window, cx: &mut Context<Self>| {
+            window.push_notification(fr_ui::failure::from_text(&text), cx)
+        };
+        let Some((machine, term)) = self.app.read(cx).locate_number(from, number) else {
+            let code = number.split('-').next().unwrap_or_default();
+            let text = tf!("未找到编号为 {code} 的主机", code = code);
+            return refuse(text, window, cx);
+        };
+        let id = TermId { machine, term };
+        if let Some(row) = self.board.read(cx).row(&id) {
+            return self.go_to_terminal_anywhere(&row, None, window, cx);
+        }
+        if self.app.read(cx).live_conn(&id.machine).is_some() {
+            return refuse(tr("会话已结束").to_string(), window, cx);
+        }
+        self.app
+            .update(cx, |app, cx| drop(app.connect(&id.machine, cx)));
+        self.adopt_host(id.machine, window, cx);
+        self.show_terms(window, cx);
     }
 
     /// 对话页的「更换提供方」：到「AI 程序」页，标出程序 `program` 的「画面和操作」那一组。

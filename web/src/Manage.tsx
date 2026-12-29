@@ -18,6 +18,7 @@ import { loadPlugins, plugins } from "./plugins";
 import { DaemonSection } from "./ManageDaemon";
 import { AddHostPage, ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
+import { InterlinkSection } from "./ManageInterlink";
 import { SyncSection } from "./sync";
 import { groupsHere, listedHost, WayIcon } from "./ServerList";
 import { termMenu } from "./termMenu";
@@ -74,6 +75,7 @@ const SECTIONS: {
   { key: "notify", icon: "bell", text: () => t("通知"), when: () => can("notify") },
   { key: "forges", icon: "pr", text: () => t("托管平台"), when: () => can("forges"), count: () => board.value?.now?.sites.length || undefined },
   { key: "sync", icon: "refresh", text: () => t("同步"), when: () => can("sync") },
+  { key: "interlink", icon: "waypoints", text: () => t("会话互联"), when: () => can("mail") },
   // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
   { key: "conn", icon: "network", text: () => t("连接|标题"), when: () => Boolean(via) },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
@@ -201,6 +203,8 @@ export function ManagePage(props: { at: ManageRoute }) {
       return <ForgesSection />;
     case "sync":
       return <SyncSection />;
+    case "interlink":
+      return <InterlinkSection />;
     case "conn":
       return <ConnSection />;
     case "add":

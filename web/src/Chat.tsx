@@ -11,6 +11,7 @@ import type {
   ChoiceView,
   ScreenView,
   SubRow,
+  AwaitRow,
 } from "./chat-types";
 import { ChatFind } from "./ChatFind";
 import { CopyButton, Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
@@ -39,6 +40,7 @@ import { dropTalk, keepTalk, keptTalk } from "./raise";
 import { showTerminal } from "./termPrefs";
 import { call, can, connection, core, generation, go, handshake, hostName, machine, rowOf, sessionInfo } from "./state";
 import { attempt, confirm, fail, menu, Popup, reason, type MenuEntry } from "./ui";
+import { openNumber } from "./numbers";
 
 /** `root`：会话开在的仓库、目录，回复里的相对路径从这里、从工作目录算；`inside`：在哪种运行环境里。
  *  `sub`：看的是它派出去的哪个子会话（开着的会话的边做边更新，程序让的能发话、停下）。 */
@@ -291,10 +293,10 @@ export function ChatPane(props: Omit<Parameters<typeof Pane>[0], "onSub" | "over
 }
 
 /** 输入框上面列着的几个还在跑的子会话，点了看它的对话（同电脑版 `render_subs`）。 */
-function Subs(props: { rows: SubRow[]; onSub: OnSub }) {
-  const { rows } = props;
+function Subs(props: { rows: SubRow[]; awaits: AwaitRow[]; onSub: OnSub }) {
+  const { rows, awaits } = props;
   const [all, setAll] = useState(false);
-  if (rows.length === 0) return null;
+  if (rows.length === 0 && awaits.length === 0) return null;
   const shown = all || rows.length <= SUBS_FIRST + 1 ? rows : rows.slice(0, SUBS_FIRST);
   return (
     <div class="stasks">
@@ -318,6 +320,18 @@ function Subs(props: { rows: SubRow[]; onSub: OnSub }) {
           {tf("其余 {n} 个子任务", { n: rows.length - shown.length })}
         </button>
       )}
+      {/* 发给别的会话、在等回复的 */}
+      {awaits.map((row) => (
+        <button key={row.id} onClick={() => void openNumber(row.number)}>
+          {row.queued ? <Icon name="clock" /> : <i class="spin sm" />}
+          <span class="nm">{row.number}</span>
+          <span class="ti" title={row.name}>
+            {row.name}
+          </span>
+          <small>{row.note}</small>
+          <Icon name="right" />
+        </button>
+      ))}
     </div>
   );
 }
@@ -401,8 +415,8 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
     chatFill.value = null;
   }, [filling, id]);
 
-  // 干活时、有子会话在跑时每秒重取一次（「正在处理 · 12 秒」）
-  const ticks = info.activity != null || info.subs.length > 0;
+  // 干活时、有子会话在跑、在等别的会话回复时每秒重取一次（「正在处理 · 12 秒」）
+  const ticks = info.activity != null || info.subs.length > 0 || info.awaits.length > 0;
   useEffect(() => {
     if (!ticks) return;
     const timer = window.setInterval(bump, 1000);
@@ -1460,7 +1474,7 @@ function Composer(props: {
   const compact = commands.some((command) => command.name === "compact" && !command.skill);
   return (
     <div class="cdock" ref={dock}>
-      <Subs rows={info.subs} onSub={props.onSub} />
+      <Subs rows={info.subs} awaits={info.awaits} onSub={props.onSub} />
       <UsageBanner info={info} session={session} />
       {uploading && (
         <div class="csay up">

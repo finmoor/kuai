@@ -7,8 +7,8 @@ use fr_core::plugins::Mentions;
 
 /// 一段最多列这么多
 pub const MOST: usize = 50;
-/// 插件也给了候选时，文件、插件的一种各列这么多：别把后面的挤到看不见
-const FILES_SHARED: usize = 12;
+/// 会话、插件也给了候选时，文件和它们的一种各列这么多：别把后面的挤到看不见
+const FILES_SHARED: usize = 8;
 pub const MENTIONS_EACH: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -146,24 +146,40 @@ pub fn files(paths: &[String], mentioned: &[TokenSection]) -> Vec<TokenSection> 
         .collect()
 }
 
-/// 主机 `host` 上的插件给的候选，一种一段。
-pub fn mentions(host: &str, found: Mentions) -> Vec<TokenSection> {
-    (found.sections(host).into_iter())
-        .map(|(kind, items)| TokenSection {
-            title: kind.shown().to_string(),
-            plugin: kind.plugin.clone(),
-            icon: kind.icon.clone(),
-            by: kind.by().to_string(),
-            items: (items.into_iter())
-                .map(|item| TokenItem {
-                    insert: item.text,
-                    label: item.label,
-                    detail: item.detail,
-                    trail: String::new(),
-                    plain: true,
-                })
-                .collect(),
-        })
+/// 主机 `host` 给的候选，一种一段：各主机的会话在前，后面是插件给的。
+pub fn mentions(host: &str, mut found: Mentions) -> Vec<TokenSection> {
+    let (sessions, others): (Vec<_>, Vec<_>) =
+        (found.items.into_iter()).partition(|item| item.mention == fr_core::mail::MENTION);
+    found.items = others;
+    let sessions = TokenSection {
+        title: trc("候选", "会话").to_string(),
+        items: (sessions.into_iter())
+            .map(|item| TokenItem {
+                insert: item.text,
+                label: item.label,
+                detail: item.detail,
+                ..TokenItem::default()
+            })
+            .collect(),
+        ..TokenSection::default()
+    };
+    let plugged = (found.sections(host).into_iter()).map(|(kind, items)| TokenSection {
+        title: kind.shown().to_string(),
+        plugin: kind.plugin.clone(),
+        icon: kind.icon.clone(),
+        by: kind.by().to_string(),
+        items: (items.into_iter())
+            .map(|item| TokenItem {
+                insert: item.text,
+                label: item.label,
+                detail: item.detail,
+                trail: String::new(),
+                plain: true,
+            })
+            .collect(),
+    });
+    (std::iter::once(sessions).chain(plugged))
+        .filter(|section| !section.items.is_empty())
         .collect()
 }
 

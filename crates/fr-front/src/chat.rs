@@ -287,6 +287,21 @@ pub enum ChatRow {
         /// 没交给程序（程序退出、启动失败、被拒收）：下面标「未送达」
         undelivered: bool,
     },
+    /// 别的会话发来的（[`fr_core::mail`]），画成卡片
+    Mail {
+        key: String,
+        /// 发来的会话的会话号；点了打开它
+        number: String,
+        /// 那个会话叫什么
+        name: String,
+        /// 右上角写的：主机、是不是回复
+        tail: String,
+        /// 是送回来的回复（或没答成的原因），不是发来的
+        reply: bool,
+        /// 没送达、没答成
+        failed: bool,
+        md: String,
+    },
     /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」、一共几步，点开是 `steps`
     Fold {
         key: String,
@@ -461,6 +476,8 @@ pub struct ChatInfo {
     pub activity: Option<Activity>,
     /// 派出去、还在跑的子会话，列在输入框上面
     pub subs: Vec<SubRow>,
+    /// 发给别的会话、在等回复的，和 `subs` 列在一起
+    pub awaits: Vec<AwaitRow>,
     /// 要回答的事，最前面的是现在要答的
     pub asks: Vec<AskView>,
     /// 前面还有更早的对话；`loading_older`：正在读
@@ -961,6 +978,19 @@ fn run_key(items: &[Item], steps: &[Step], run: &[usize]) -> String {
     format!("{}~run", items[steps[run[0]].first()].id)
 }
 
+fn mail_row(key: &str, mail: fr_core::mail::Shown) -> ChatRow {
+    use fr_core::mail::Kind;
+    ChatRow::Mail {
+        key: key.to_string(),
+        tail: mail.tail(),
+        reply: matches!(mail.kind, Kind::Reply | Kind::Failed),
+        failed: mail.kind == Kind::Failed,
+        number: mail.number,
+        name: mail.name,
+        md: mail.text,
+    }
+}
+
 fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     let chat = &state.chat;
     let items = &chat.items;
@@ -984,11 +1014,14 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
         if let Some(head) = turn.head
             && let Body::User { text, images } = &items[head].body
         {
-            rows.push(ChatRow::User {
-                key: items[head].id.clone(),
-                text: text.clone(),
-                images: images.iter().map(image_ref).collect(),
-                undelivered: items[head].status == agent::ItemStatus::Failed,
+            rows.push(match fr_core::mail::read(text) {
+                Some(mail) => mail_row(&items[head].id, mail),
+                None => ChatRow::User {
+                    key: items[head].id.clone(),
+                    text: text.clone(),
+                    images: images.iter().map(image_ref).collect(),
+                    undelivered: items[head].status == agent::ItemStatus::Failed,
+                },
             });
         }
         if turn.spread() {
@@ -1091,6 +1124,10 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
     }
     let last = chat.info.queued.last().map(|queued| &queued.id);
     for queued in &chat.info.queued {
+        if let Some(mail) = fr_core::mail::read(&queued.text) {
+            rows.push(mail_row(&queued.id, mail));
+            continue;
+        }
         let text = match queued.images {
             0 => queued.text.clone(),
             n => tf!(
@@ -1565,6 +1602,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         steer: chat.caps.steer,
         activity: activity(state, &ctx),
         subs: sub_rows(&state.chat, host_now(state)),
+        awaits: await_rows(&state.chat, host_now(state)),
         asks: match state.archived {
             true => Vec::new(),
             false => (chat.asks.iter())
@@ -1765,6 +1803,39 @@ pub fn sub_rows(chat: &agent::State, host_now: u64) -> Vec<SubRow> {
         }
     };
     chat.info.subs.iter().map(row).collect()
+}
+
+/// 在等的一条回复：发给了谁、等了多久。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct AwaitRow {
+    pub id: String,
+    /// 会话号；点了打开它
+    pub number: String,
+    pub name: String,
+    /// `正在回复 · 18 秒`、`等待 DEV2 连接`
+    pub note: String,
+    /// 还没送到
+    pub queued: bool,
+}
+
+/// 发给别的会话、在等回复的。`host_now`：主机现在的时刻（Unix 毫秒）。
+pub fn await_rows(chat: &agent::State, host_now: u64) -> Vec<AwaitRow> {
+    let row = |one: &fr_core::mail::Await| {
+        let time = fr_core::task_text::duration((host_now / 1000).saturating_sub(one.since));
+        AwaitRow {
+            id: one.id.clone(),
+            number: one.number.clone(),
+            name: one.name.clone(),
+            note: match one.queued {
+                true if one.host.is_empty() => tr("等待主机连接").to_string(),
+                true => tf!("等待 {host} 连接", host = one.host),
+                false => tf!("等待回复 · {time}", time = time),
+            },
+            queued: one.queued,
+        }
+    };
+    chat.info.awaits.iter().map(row).collect()
 }
 
 /// 同 [`activity`]，给自己排行的电脑版用（归档的它不画）。`host_now`：主机现在的时刻（Unix 毫秒）；
@@ -2039,6 +2110,57 @@ mod tests {
 
     fn rows_of(state: &mut ChatState) -> Vec<ChatRow> {
         state.rows()
+    }
+
+    #[test]
+    fn 别的会话发来的是卡片_排着队的也是() {
+        let letter = |kind| {
+            let from = fr_core::mail::Party {
+                number: "dev2-t001".into(),
+                name: "退款页".into(),
+                host: "DEV2".into(),
+                ..Default::default()
+            };
+            let letter = fr_core::mail::Letter {
+                id: "m1".into(),
+                kind,
+                from,
+                text: "字段**定了**".into(),
+                ..Default::default()
+            };
+            letter.wrapped()
+        };
+        let user = |text: String| agent::Item {
+            id: "u1".into(),
+            turn: 1,
+            body: Body::User {
+                text,
+                images: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let mut chat = state(vec![user(letter(fr_core::mail::Kind::Reply))]);
+        chat.chat.info.queued.push(agent::Queued {
+            id: "q1".into(),
+            text: letter(fr_core::mail::Kind::Ask),
+            images: 0,
+        });
+        let rows = rows_of(&mut chat);
+        let cards: Vec<_> = (rows.iter())
+            .filter_map(|row| match row {
+                ChatRow::Mail {
+                    number, reply, md, ..
+                } => Some((number.as_str(), *reply, md.as_str())),
+                _ => None,
+            })
+            .collect();
+        let card = |reply| ("dev2-t001", reply, "字段**定了**");
+        assert_eq!(cards, [card(true), card(false)]);
+        assert!(
+            !rows
+                .iter()
+                .any(|row| matches!(row, ChatRow::User { .. } | ChatRow::Queued { .. }))
+        );
     }
 
     #[test]

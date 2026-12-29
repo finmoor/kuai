@@ -86,6 +86,8 @@ pub enum ChatEvent {
     HandOff { preset: String },
     /// 「切换到终端」
     ShowTerminal,
+    /// 点了别的会话的会话号（来信的卡片、在等的回复）
+    OpenNumber { number: String },
     /// 「更换提供方」：到「AI 程序」页，程序 `program` 的「画面和操作」那一组
     SwapProvider { program: String },
     /// 输入框里打了恢复会话的命令：会话页弹框，`query` 是后面带的字
@@ -1102,8 +1104,8 @@ impl ChatView {
 
     /// 干活时每秒重画（秒数）；闲下来就停。
     fn status_changed(&mut self, cx: &mut Context<Self>) {
-        // 主会话说完了，派出去的还在跑：用时也要走
-        let going = !self.state.info.subs.is_empty();
+        // 主会话说完了，派出去的还在跑、在等别的会话回复：用时也要走
+        let going = !self.state.info.subs.is_empty() || !self.state.info.awaits.is_empty();
         let busy = (self.live() || going) && self.ended.is_none();
         match (busy, self.tick.is_some()) {
             (true, false) => {

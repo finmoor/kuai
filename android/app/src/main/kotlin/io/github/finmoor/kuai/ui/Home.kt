@@ -318,6 +318,7 @@ fun App(app: Kuai) {
     var onNew by remember { mutableStateOf<String?>(null) }
     val started = stringResource(R.string.session_started)
     val notStarted = stringResource(R.string.session_not_started)
+    val noHost = stringResource(R.string.number_unreachable)
     LaunchedEffect(starts, onNew) {
         starts.forEach { (at, start) ->
             val session = start.id
@@ -344,6 +345,15 @@ fun App(app: Kuai) {
             session = {
                 openHost = at.id
                 openId = it
+            },
+            number = { number ->
+                val found = core?.locateNumber(at.id, number)
+                if (found == null) {
+                    app.note.value = DeskNote(at.id, number, noHost, bad = true)
+                } else {
+                    openHost = found.server
+                    openId = found.term
+                }
             },
             run = { task, run -> openRun(at.id, task, run) },
             changes = { dir, name ->

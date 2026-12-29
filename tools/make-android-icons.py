@@ -20,7 +20,7 @@ ICONS = [
     "archive", "arrow-down", "arrow-down-to-line", "arrow-left", "arrow-right-left", "arrow-up", "arrow-up-from-line", "bell",
     "bot", "brain", "camera", "check",
     "chevron-down", "chevron-right", "chevron-up", "circle", "circle-arrow-up", "circle-check", "circle-gauge", "circle-minus", "circle-x", "clock",
-    "cloud-off", "code", "copy", "corner-down-left", "download", "ellipsis", "external-link", "eye", "eye-off", "file",
+    "cloud-off", "code", "copy", "corner-down-left", "corner-down-right", "download", "ellipsis", "external-link", "eye", "eye-off", "file",
     "file-diff", "file-minus", "file-plus", "file-text", "file-x", "files", "fingerprint-pattern", "folder",
     "folder-search", "git-merge", "git-pull-request", "git-pull-request-closed", "globe", "hourglass", "image", "info", "keyboard",
     "layout-grid", "list", "list-checks", "list-todo", "list-tree", "lock", "menu", "message-square", "minus", "monitor", "moon", "palette", "pen", "pencil", "play",

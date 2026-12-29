@@ -690,4 +690,8 @@
     <string name="pdf_page">%1$d페이지</string>
     <string name="pdf_locked">이 PDF에는 비밀번호가 필요합니다</string>
     <string name="pdf_broken">이 PDF를 표시할 수 없습니다</string>
+    <string name="interlink">세션 간 메시지</string>
+    <string name="host_code">호스트 코드</string>
+    <string name="other_hosts">다른 호스트</string>
+    <string name="number_unreachable">이 휴대전화에서는 이 세션 번호의 호스트에 연결할 수 없습니다</string>
 </resources>

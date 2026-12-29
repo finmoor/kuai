@@ -105,6 +105,8 @@ use menus::{SplitEntry, repo_menu, split_menu, term_menu};
 
 /// 顶栏的高度（第五版 `.mh`）；并排查看、归档的顶上那一条一样高
 const HEAD_HEIGHT: f32 = 48.;
+/// 复制了会话号，勾打多久
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 /// 会话行下面多一行最后一行字时的高度
 const TALL_ROW: f32 = 50.;
 /// 固定的终端不在列表里了，等这么久还不在才取消固定：重启时列表里会空一下
@@ -141,6 +143,8 @@ pub enum Go {
     },
     /// 前往一个会话，窗口已经换到别的主机的先换回去
     Session(TermId),
+    /// 前往电脑 `from` 上写着的会话号指的会话
+    Number { from: String, number: String },
     /// 前往这台主机的新建会话页
     Compose(String),
     /// 到「管理此主机 → AI 程序」改程序 `program` 的「画面和操作」由谁提供
@@ -332,6 +336,9 @@ pub struct TermOverview {
     renaming: Option<Renaming>,
     /// 侧栏里勾上、要并排查看的终端（还没点「并排查看」时）
     picks: Vec<TermSlot>,
+    /// 刚复制的会话号：顶栏上打一会儿勾
+    copied_number: Option<String>,
+    _copied_task: Option<Task<()>>,
     /// 正并排查看着
     split: Option<Split>,
     /// 右边显示着的对话会话的对话页（见 [`fr_chat::chat`]）：显示的是对话会话时才建
@@ -558,6 +565,8 @@ impl TermOverview {
             lacks,
             renaming: None,
             picks: Vec::new(),
+            copied_number: None,
+            _copied_task: None,
             split: None,
             chat: None,
             covers: Vec::new(),

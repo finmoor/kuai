@@ -54,17 +54,19 @@ impl Server {
 }
 
 fn run_kuai(kuaid: &Path, home: &Path, args: &[&str]) -> String {
+    try_kuai(kuaid, home, args).unwrap_or_else(|err| panic!("kuai {args:?}: {err}"))
+}
+
+fn try_kuai(kuaid: &Path, home: &Path, args: &[&str]) -> Result<String, String> {
     let out = std::process::Command::new(kuaid)
         .args(args)
         .env("FR_KUAID_HOME", home)
         .output()
         .unwrap();
-    assert!(
-        out.status.success(),
-        "kuai {args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    match out.status.success() {
+        true => Ok(String::from_utf8_lossy(&out.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&out.stderr).into_owned()),
+    }
 }
 
 /// 现在的 `PATH`，AI 程序找到的是 `dir` 里什么也不做的：连上主机就要问额度、模型，不能每条测试都起一遍
@@ -253,6 +255,11 @@ impl Ui {
     /// 用测试的 kuaid 跑一条 `kuai` 命令（连的是测试的常驻进程），返回标准输出；失败 panic。
     pub fn kuai(&self, args: &[&str]) -> String {
         run_kuai(&self.kuaid, &self.dir.join("kuaid-home"), args)
+    }
+
+    /// 同 [`Ui::kuai`]，失败（比如程序还没起来）时是 `None`：等它成的时候用。
+    pub fn try_kuai(&self, args: &[&str]) -> Option<String> {
+        try_kuai(&self.kuaid, &self.dir.join("kuaid-home"), args).ok()
     }
 
     /// 测试用的设置：中文界面（按文案找元素时不随系统变），不检查更新、不自动获取。

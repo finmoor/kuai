@@ -703,4 +703,8 @@
     <string name="pdf_page">Seite %1$d</string>
     <string name="pdf_locked">Dieses PDF erfordert ein Passwort</string>
     <string name="pdf_broken">Dieses PDF kann nicht angezeigt werden</string>
+    <string name="interlink">Sitzungsnachrichten</string>
+    <string name="host_code">Hostcode</string>
+    <string name="other_hosts">Weitere Hosts</string>
+    <string name="number_unreachable">Dieses Telefon erreicht den Host dieser Sitzungsnummer nicht</string>
 </resources>

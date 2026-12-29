@@ -21,10 +21,11 @@ import { confirm, input } from "./ui";
 export const via: string = decodeURIComponent(/^\/h\/([^/]+)/.exec(location.pathname)?.[1] ?? "");
 export const base = via ? `/h/${encodeURIComponent(via)}` : "";
 
-/** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写。有会丢的先问。 */
-export async function switchHost(chain: string, name: string): Promise<void> {
+/** 换到另一台（空的是登录的这台）；`name` 记下来给标题栏写，`at`：到那台的哪一页。有会丢的先问。 */
+export async function switchHost(chain: string, name: string, at?: string): Promise<void> {
   if (!(await leaving(tf("切换到 {name}？", { name }), t("切换")))) return;
   if (chain) sessionStorage.setItem(`kuai.host:${chain}`, name);
+  if (at) return location.assign(`${chain ? `/h/${encodeURIComponent(chain)}` : ""}${at}`);
   // 同电脑版：回到那台上次看的页面；在管理此主机里换的留在同一个分栏
   const now = route.value;
   const page = now.page === "manage" ? `/manage/${now.section ?? ""}` : (localStorage.getItem(chain ? `kuai.lastpage:${chain}` : "kuai.lastpage") ?? "/");
@@ -62,6 +63,8 @@ export interface Server {
   disabled?: boolean;
   /** 它是哪台电脑（[`Hello.machine`]）；连上过才知道 */
   machine?: string;
+  /** 它的主机编号，头一个是现在用的；连上过才知道 */
+  codes?: string[];
   /** 跳板机：名单里另一台的 id */
   jump?: string;
   /** 用插件接入的（不经 SSH） */
@@ -164,6 +167,8 @@ export type RowState =
 
 export interface SessionRow {
   id: string;
+  /** 会话号（`dev2-t001`）；旧版主机没有是空的 */
+  number: string;
   /** 终端里的 AI 程序连着对话：能切换成对话来看 */
   talk: boolean;
   /** 休眠着，程序存的对话读得出、存下的画面往回翻得了：画面和对话能切换着看 */
@@ -941,13 +946,16 @@ export function otherHosts(): { chain: string; name: string }[] {
 }
 
 /** 看着的这台主机存的（名单、名称）。 */
-const stored = computed<{ servers?: Server[]; called?: string; label?: string; quota_off?: boolean }>(() => {
+const stored = computed<{ servers?: Server[]; called?: string; label?: string; quota_off?: boolean; codes?: string[] }>(() => {
   void tick.value;
   return host ? JSON.parse(host.store()) : {};
 });
 
 /** 这台主机名单里的主机，停用的也在。 */
 export const allServers = computed<Server[]>(() => stored.value.servers ?? []);
+
+/** 这台主机的编号，头一个是现在用的；旧版没有。 */
+export const ownCodes = computed<string[]>(() => stored.value.codes ?? []);
 
 /** 这台主机上关了查询额度。 */
 export const quotaOff = computed(() => stored.value.quota_off === true);
@@ -1048,8 +1056,8 @@ export type Route =
 /** Git 页的几种主区：本地修改、所有提交、比较、文件历史、逐行追溯、合并冲突、找回提交、整理、子仓库、工作树、合并请求 */
 export type GitView = "changes" | "log" | "compare" | "file" | "blame" | "merge" | "recover" | "curate" | "subrepos" | "worktrees" | "requests";
 
-export type ManageSection = "overview" | "repos" | "presets" | "programs" | "plugins" | "notify" | "forges" | "sync" | "conn" | "daemon" | "web" | "add";
-const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "plugins", "notify", "forges", "sync", "conn", "daemon", "web", "add"];
+export type ManageSection = "overview" | "repos" | "presets" | "programs" | "plugins" | "notify" | "forges" | "sync" | "interlink" | "conn" | "daemon" | "web" | "add";
+const MANAGE_SECTIONS: ManageSection[] = ["overview", "repos", "presets", "programs", "plugins", "notify", "forges", "sync", "interlink", "conn", "daemon", "web", "add"];
 
 export type SshView = "hosts" | "new" | "edit" | "forwards" | "snippets" | "keys" | "term" | "files" | "web";
 

@@ -65,6 +65,8 @@ import kotlinx.coroutines.launch
 /** 从对话里去别处，首页给的：打开会话、任务的一次运行，看改动（目录、仓库的名字），看主机。 */
 internal class Go(
     val session: (String) -> Unit,
+    /** 会话号指的会话，可以在别的主机上；手机连不到的说一声 */
+    val number: (String) -> Unit,
     val run: (task: String, run: String) -> Unit,
     val changes: (dir: String, name: String) -> Unit,
     val host: () -> Unit,

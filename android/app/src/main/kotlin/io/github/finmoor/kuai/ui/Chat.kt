@@ -114,6 +114,7 @@ import io.github.finmoor.kuai.front.AskView
 import io.github.finmoor.kuai.front.AskViewKind
 import io.github.finmoor.kuai.front.ChatChange
 import io.github.finmoor.kuai.front.ChatInfo
+import io.github.finmoor.kuai.front.AwaitRow
 import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ChatStatus
 import io.github.finmoor.kuai.front.ChoiceView
@@ -263,6 +264,7 @@ private class ChatFeed(private val app: Kuai, private val host: String, private 
 private val ChatRow.key: String
     get() = when (this) {
         is ChatRow.User -> key
+        is ChatRow.Mail -> key
         is ChatRow.Fold -> key
         is ChatRow.Step -> key
         is ChatRow.Run -> key
@@ -357,6 +359,7 @@ private class RowEntry(val row: ChatRow, override val top: Int) : Entry {
             is ChatRow.Limit -> 13
             is ChatRow.Shots -> 14
             is ChatRow.Sent -> 15
+            is ChatRow.Mail -> 16
         }
 }
 
@@ -382,11 +385,16 @@ private class PlanHeadEntry(override val key: String, override val top: Int, val
     override val type: Int get() = 30
 }
 
+/** 别的会话发来的那张卡片的头：是哪个会话，下面各块是 [BlockEntry]。 */
+private class MailHeadEntry(override val key: String, override val top: Int, val row: ChatRow.Mail) : Entry {
+    override val type: Int get() = 31
+}
+
 /** 一行上面空多少（dp）：一轮和一轮之间宽，一轮里面的过程紧，正文和步骤之间上下一样宽。 */
 private fun space(row: ChatRow, before: ChatRow?): Int {
     val said = before is ChatRow.Answer || (before as? ChatRow.Step)?.step is StepView.Say
     val own = when (row) {
-        is ChatRow.User, is ChatRow.Pending -> 26
+        is ChatRow.User, is ChatRow.Mail, is ChatRow.Pending -> 26
         is ChatRow.Queued -> if (before is ChatRow.Queued) 10 else 26
         is ChatRow.Fold -> 18
         is ChatRow.Step -> when (row.step) {
@@ -404,7 +412,7 @@ private fun space(row: ChatRow, before: ChatRow?): Int {
     }
     return when (before) {
         null -> 8
-        is ChatRow.User -> maxOf(own, 18)
+        is ChatRow.User, is ChatRow.Mail -> maxOf(own, 18)
         is ChatRow.Shots -> maxOf(own, 14)
         else -> own
     }
@@ -435,6 +443,10 @@ private fun entries(rows: List<ChatRow>): List<Entry> {
                 out += PlanHeadEntry("${row.key}#h", top, row.key)
                 blocks(row.key, 0, row.md, card = true)
             }
+            row is ChatRow.Mail && row.md.isNotEmpty() -> {
+                out += MailHeadEntry("${row.key}#h", top, row)
+                blocks(row.key, 0, row.md, card = true)
+            }
             else -> out += RowEntry(row, top)
         }
     }
@@ -446,7 +458,7 @@ private fun List<StepView>.say(item: String) = firstNotNullOfOrNull { (it as? St
 /** 能搜的一条（用户的话、回答）画在这一项里的是哪条；收着的过程、别的是 null。 */
 private fun Entry.item(open: Map<String, Boolean>): String? = when (this) {
     is BlockEntry -> item
-    is PlanHeadEntry -> null
+    is PlanHeadEntry, is MailHeadEntry -> null
     is RowEntry -> when (row) {
         is ChatRow.User -> row.key
         is ChatRow.Step -> (row.step as? StepView.Say)?.key
@@ -841,7 +853,7 @@ fun ChatBody(
                 }
                 upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val now = info
-                if (live && ask == null && !WindowInsets.isImeVisible) now?.subs?.let { Subs(it) { one -> watching = Side(one.id, one.name, one.title) } }
+                if (live && ask == null && !WindowInsets.isImeVisible) now?.let { Subs(it.subs, it.awaits) { one -> watching = Side(one.id, one.name, one.title) } }
                 // 横屏打字时只剩一条缝：横条先让开
                 if (live && ask == null && now != null && !headerHidden()) ModBand(now.band)
                 if (ask != null && now != null) {
@@ -929,6 +941,7 @@ fun ChatBody(
                             when (entry) {
                                 is RowEntry -> ChatRowView(entry.row, open, says)
                                 is PlanHeadEntry -> PlanHead(if (says.commands) ({ said = Said(entry.item, handle.said(entry.item)) }) else null)
+                                is MailHeadEntry -> MailHead(entry.row)
                                 is BlockEntry -> if (entry.card) PlanBlock(entry) else SelectableBlock(entry.block)
                             }
                         }
@@ -986,9 +999,10 @@ private val LocalSide = compositionLocalOf<(Side) -> Unit> { {} }
 
 /** 输入框上面列着的几个还在跑的子会话，点了看它的对话（同电脑版）。 */
 @Composable
-private fun Subs(rows: List<SubRow>, onOpen: (SubRow) -> Unit) {
-    if (rows.isEmpty()) return
+private fun Subs(rows: List<SubRow>, awaits: List<AwaitRow>, onOpen: (SubRow) -> Unit) {
+    if (rows.isEmpty() && awaits.isEmpty()) return
     val p = kuai
+    val go = LocalGo.current
     var all by remember { mutableStateOf(false) }
     // 只多一个的直接列出来
     val shown = if (all || rows.size <= SUBS_FIRST + 1) rows else rows.take(SUBS_FIRST)
@@ -1022,6 +1036,27 @@ private fun Subs(rows: List<SubRow>, onOpen: (SubRow) -> Unit) {
                 lineHeight = 20.sp,
                 modifier = Modifier.fillMaxWidth().tap { all = true }.padding(horizontal = 16.dp, vertical = 10.dp),
             )
+        }
+        // 发给别的会话、在等回复的
+        awaits.forEach { row ->
+            Row(
+                Modifier.fillMaxWidth().tap { go?.number?.invoke(row.number) }.heightIn(min = 42.dp).padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (row.queued) Ico(R.drawable.ic_clock, p.mute, size = 17.dp) else Sticks(18.dp)
+                Text(
+                    listOf(row.number, row.name).filter { it.isNotEmpty() }.joinToString(" · "),
+                    color = p.fg,
+                    fontSize = 14.5.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(row.note, color = p.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
+                Ico(R.drawable.ic_chevron_right, p.mute, size = 15.dp)
+            }
         }
     }
 }
@@ -1195,6 +1230,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
     val p = kuai
     when (row) {
         is ChatRow.User -> Bubble(row.text, row.images, undelivered = row.undelivered) { says.show(Said(row.key, row.text)) }
+        is ChatRow.Mail -> MailHead(row, last = true)
         is ChatRow.Pending -> Bubble(row.text, emptyList(), Modifier.alpha(0.55f))
         // 新建对话的第一句：照发出去的画，最下面一行写着在启动、没起来
         is ChatRow.Queued -> Bubble(row.text, emptyList(), waits = !row.first, onPush = says.push.takeIf { row.push })
@@ -1352,6 +1388,27 @@ private fun PlanHead(onMore: (() -> Unit)?) {
     ) {
         Text(stringResource(R.string.plan), color = p.fg, fontSize = 16.5.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
         if (onMore != null) SaidButton(onMore)
+    }
+}
+
+/** 别的会话发来的：头上写是哪个会话，点了打开它。 */
+@Composable
+private fun MailHead(row: ChatRow.Mail, last: Boolean = false) {
+    val p = kuai
+    val go = LocalGo.current
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .slab(first = true, last = last, radius = 26.dp)
+            .then(if (row.number.isEmpty() || go == null) Modifier else Modifier.tap { go.number(row.number) })
+            .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = if (last) 14.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Ico(if (row.reply) R.drawable.ic_corner_down_right else R.drawable.ic_message_square, p.mute, size = 16.dp)
+        if (row.number.isNotEmpty()) Text(row.number, color = p.act, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1)
+        Text(row.name, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(row.tail, color = if (row.failed) p.bad else p.mute, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
     }
 }
 

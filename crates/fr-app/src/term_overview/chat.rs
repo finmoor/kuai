@@ -272,6 +272,10 @@ impl TermOverview {
                     this.hand_off(from.clone(), entry.clone(), preset.clone(), window, cx)
                 }
                 ChatEvent::ShowTerminal => this.show_terminal(&from, window, cx),
+                ChatEvent::OpenNumber { number } => cx.emit(Go::Number {
+                    from: from.machine.clone(),
+                    number: number.clone(),
+                }),
                 ChatEvent::SwapProvider { program } => cx.emit(Go::Provider {
                     program: program.clone(),
                 }),

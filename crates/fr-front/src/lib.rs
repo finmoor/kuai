@@ -6,6 +6,7 @@ pub mod chat;
 pub mod find;
 pub mod forge;
 pub mod form;
+pub mod interlink;
 pub mod links;
 pub mod message;
 pub mod mods;

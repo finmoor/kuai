@@ -293,7 +293,46 @@ impl TermOverview {
         )
     }
 
-    /// 右边的顶栏：会话的名字，后面小字是仓库和分支；右边对话和终端切换、搜索、详情面板、「⋯」。没有
+    /// 顶栏上的会话号：点了复制，后面打一会儿勾。
+    fn number_mark(&self, id: &TermId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let number = self.app.read(cx).session_number(&id.machine, &id.term)?;
+        let copied = self.copied_number.as_ref() == Some(&number);
+        let fg = cx.theme().foreground;
+        let text = number.clone();
+        Some(
+            h_flex()
+                .id("hub-head-number")
+                .test_support()
+                .aria_label(number.clone())
+                .flex_none()
+                .gap(px(4.))
+                .cursor_pointer()
+                .hover(|s| s.text_color(fg))
+                .tooltip(|window, cx| ui::tip(tr("复制会话号"), window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.copy_number(text.clone(), cx)))
+                .child(number)
+                .when(copied, |el| {
+                    el.child(Icon::new(IconName::Check).size(px(12.)))
+                })
+                .into_any_element(),
+        )
+    }
+
+    fn copy_number(&mut self, number: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(number.clone()));
+        self.copied_number = Some(number);
+        self._copied_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            this.update(cx, |this, cx| {
+                this.copied_number = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// 右边的顶栏：会话的名字，后面小字是仓库、分支、会话号；右边对话和终端切换、搜索、详情面板、「⋯」。没有
     /// 显示着的会话、也没选中仓库时不画。
     pub(super) fn render_head(
         &self,
@@ -378,7 +417,8 @@ impl TermOverview {
                                     .flex_shrink(1.)
                                     .max_w(px(240.)),
                             )
-                            .children(branch),
+                            .children(branch)
+                            .children(self.number_mark(&row.id, cx)),
                     )
             }
             // 刚开的对话，列表里还没有它：同先摆出的那一页（[`Self::render_begun`]）

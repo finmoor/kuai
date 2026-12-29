@@ -344,9 +344,12 @@ internal fun TopBar(
     sub: String? = null,
     lead: (@Composable () -> Unit)? = null,
     mark: (@Composable () -> Unit)? = null,
+    onHoldSub: (() -> Unit)? = null,
     trail: (@Composable RowScope.() -> Unit)? = null,
 ) {
     if (headerHidden()) return
+    val touch = remember { MutableInteractionSource() }
+    val held = if (onHoldSub == null) Modifier else Modifier.combinedClickable(touch, indication = null, onLongClick = onHoldSub) {}
     val (land, narrow) = isLandscape() to narrow()
     val edge = if (narrow) 14.dp else 20.dp
     // 盖在下面的内容上：影子不被切掉
@@ -366,7 +369,7 @@ internal fun TopBar(
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 HeadTitle(title, Modifier.alignByBaseline().weight(1f, fill = false))
                 mark?.let { Box(Modifier.align(Alignment.CenterVertically)) { it() } }
-                if (!sub.isNullOrEmpty()) HeadSub(sub, Modifier.alignByBaseline().weight(1f, fill = false))
+                if (!sub.isNullOrEmpty()) HeadSub(sub, Modifier.alignByBaseline().weight(1f, fill = false).then(held))
             }
         } else {
             Column(Modifier.weight(1f)) {
@@ -374,7 +377,7 @@ internal fun TopBar(
                     HeadTitle(title, Modifier.weight(1f, fill = false))
                     mark?.invoke()
                 }
-                if (!sub.isNullOrEmpty()) HeadSub(sub)
+                if (!sub.isNullOrEmpty()) HeadSub(sub, held)
             }
         }
         if (trail != null) Capsule(trail)

@@ -39,10 +39,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -474,13 +476,19 @@ fun PromptSheet(prompt: PromptView, home: String, onAnswer: (String?) -> Unit) {
 }
 
 @Composable
-private fun Prompted(text: String, secret: Boolean, onChange: (String) -> Unit) {
+internal fun Prompted(text: String, secret: Boolean, onChange: (String) -> Unit) {
     val p = kuai
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // 原来有字的，光标在最后
+    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     BasicTextField(
-        value = text,
-        onValueChange = onChange,
+        value = field,
+        onValueChange = {
+            val changed = it.text != field.text
+            field = it
+            if (changed) onChange(it.text)
+        },
         singleLine = true,
         textStyle = TextStyle(color = p.fg, fontSize = 16.sp),
         cursorBrush = SolidColor(p.fg),

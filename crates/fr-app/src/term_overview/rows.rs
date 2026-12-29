@@ -31,6 +31,7 @@ impl TermOverview {
             repo,
             state
         )];
+        lines.extend(app.session_number(&row.id.machine, &row.id.term));
         // 没起来的写原因
         lines.extend(
             row.failed()

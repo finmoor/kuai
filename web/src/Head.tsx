@@ -1,5 +1,6 @@
 // 会话的顶栏：会话叫什么、在哪个仓库，右边是它的按钮和「更多」。
 import type { ComponentChildren } from "preact";
+import { useEffect, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { HANDOFF_SIZE, canHandOff, handoffItems } from "./handoff";
 import { t } from "./i18n";
@@ -10,7 +11,7 @@ import { go, groupOf, type SessionGroup, type SessionRow } from "./state";
 import { SessionDetailsButton, useWork } from "./SessionDetails";
 import { chatFinds, renaming, rowMenu } from "./sessionMenu";
 import { showsTalk, toggleTalk } from "./termPrefs";
-import { menu } from "./ui";
+import { copyText, menu } from "./ui";
 
 /** 一组会话的图标：仓库、目录、临时会话。 */
 export function GroupIcon(props: { kind: SessionGroup["kind"]; class?: string }) {
@@ -62,6 +63,22 @@ function TalkSwitch(props: { row: SessionRow }) {
 
 /** 一个会话的顶栏（同电脑版 `render_head`）：名字（双击改名），后面小字是仓库和分支；右边是运行环境、转交、
  *  「对话 / 终端」、`children`（终端的发送按键、全屏）、搜索、详情、更多。「⋯」和左栏右键同一个菜单。 */
+/** 顶栏上的会话号：点了复制，后面打一会儿勾（同电脑版 `number_mark`）。 */
+function NumberMark(props: { number: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return (
+    <button class="hno" title={t("复制会话号")} onClick={() => void copyText(props.number).then((ok) => ok && setCopied(true))}>
+      {props.number}
+      {copied && <Icon name="check" />}
+    </button>
+  );
+}
+
 export function SessionHead(props: { row: SessionRow; children?: ComponentChildren }) {
   const { row } = props;
   const group = groupOf(row.id);
@@ -84,6 +101,7 @@ export function SessionHead(props: { row: SessionRow; children?: ComponentChildr
                 {branch}
               </button>
             )}
+            {row.number && <NumberMark number={row.number} />}
           </span>
         )}
       </div>

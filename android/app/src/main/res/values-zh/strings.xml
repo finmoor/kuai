@@ -670,4 +670,8 @@
     <string name="pdf_page">第 %1$d 页</string>
     <string name="pdf_locked">此 PDF 需要密码</string>
     <string name="pdf_broken">无法显示此 PDF</string>
+    <string name="interlink">会话互联</string>
+    <string name="host_code">主机编号</string>
+    <string name="other_hosts">其他主机</string>
+    <string name="number_unreachable">手机无法连接此会话号所在的主机</string>
 </resources>

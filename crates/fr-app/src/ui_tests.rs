@@ -28,6 +28,7 @@ mod host_info;
 mod html;
 mod later;
 mod links;
+mod mail;
 mod new_spaces;
 mod notify;
 mod outside;

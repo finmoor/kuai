@@ -118,6 +118,24 @@ class TalkTest : Flow() {
         holds("子任务停下了") { "interrupted" in Host.side(term, "kuaihelper") }
     }
 
+    /** 顶栏上有会话号；发给另一个会话的，那边是一张卡片，答完送回来，点会话号到对方那里。 */
+    @Test
+    fun 会话之间发消息_卡片上点会话号过去() {
+        val (near, far) = Host.chat("第一句话", "这边") to Host.chat("第二句话", "那边")
+        val (ours, theirs) = Host.number(near) to Host.number(far)
+        Host.ask(near, theirs, "字段定了没有")
+        open()
+        tap("这边")
+        reads(ours)
+        // 替身照着说一遍，卡片的抬头滚到上面去了
+        upTo(theirs)
+        tap(theirs)
+        reads("字段定了没有")
+        reads(theirs)
+        upTo(ours)
+        see(ours)
+    }
+
     @Test
     fun 问了不等的提问_只答一题_收起来照常发话() {
         val term = Host.codex("备份")

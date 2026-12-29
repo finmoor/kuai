@@ -69,6 +69,8 @@ pub enum GroupKind {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionRow {
     pub id: String,
+    /// 会话号（见 [`fr_core::session_no`]），顶栏上显示、点了复制；旧版主机没有是空的
+    pub number: String,
     /// 终端里的 AI 程序连着对话：能切换成对话来看、在对话里发话（休眠的不算）。主机断开时照最后说的：
     /// 对话页留着等重连，不换成终端
     pub talk: bool,
@@ -874,6 +876,7 @@ impl Board {
             _ => session_state::words(&look),
         };
         SessionRow {
+            number: fr_core::session_no::full(&self.store.codes, &info.term).unwrap_or_default(),
             id: info.term.clone(),
             talk: info.talking().is_some(),
             talk_saved: online && info.slept.as_ref().is_some_and(|slept| slept.switches()),

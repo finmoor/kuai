@@ -78,6 +78,8 @@ pub enum TaskPageEvent {
     ShowHost(String),
     /// 对话页的「更换提供方」：到「AI 程序」页，程序 `program` 的「画面和操作」那一组
     SwapProvider { program: String },
+    /// 点了对话里电脑 `from` 上写着的会话号
+    OpenNumber { from: String, number: String },
     /// 在标签页中打开（工作树里有改动的那一次）
     OpenRepo(RepoEntry),
     /// 接着聊的对话 `chat` 里输入了恢复会话的命令：会话页弹框，`query` 是后面带的字
@@ -965,6 +967,14 @@ impl TaskPage {
                 ChatEvent::ShowTerminal => {
                     if let Some((machine, _, run)) = this.opened(cx) {
                         this.show_talk(show_key(&run, &machine), false, window, cx);
+                    }
+                }
+                ChatEvent::OpenNumber { number } => {
+                    if let Some((machine, ..)) = this.opened(cx) {
+                        cx.emit(TaskPageEvent::OpenNumber {
+                            from: machine,
+                            number: number.clone(),
+                        });
                     }
                 }
                 ChatEvent::SwapProvider { program } => cx.emit(TaskPageEvent::SwapProvider {

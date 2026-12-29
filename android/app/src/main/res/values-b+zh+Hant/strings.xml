@@ -690,4 +690,8 @@
     <string name="pdf_page">第 %1$d 頁</string>
     <string name="pdf_locked">此 PDF 需要密碼</string>
     <string name="pdf_broken">無法顯示此 PDF</string>
+    <string name="interlink">工作階段互聯</string>
+    <string name="host_code">主機編號</string>
+    <string name="other_hosts">其他主機</string>
+    <string name="number_unreachable">手機無法連線此工作階段編號所在的主機</string>
 </resources>

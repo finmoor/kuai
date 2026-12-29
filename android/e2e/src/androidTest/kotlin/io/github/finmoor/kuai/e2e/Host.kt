@@ -48,6 +48,14 @@ object Host {
     fun codex(name: String): String =
         kuai("session", "new", "-q", "--chat", "替身 Codex", "--cwd", "shop", "--name", name).substringAfterLast('\n').trim()
 
+    /** 会话号（`desk-t001`）。 */
+    fun number(term: String): String = JSONObject(kuai("session", "show", term, "--json")).getString("number")
+
+    /** 会话 `from` 发给会话号 `to`，等它答完送回来。 */
+    fun ask(from: String, to: String, text: String) {
+        kuai("api", "mail.send", JSONObject().put("from", from).put("to", to).put("text", text).put("reply", true).toString())
+    }
+
     /** 在终端里敲一条，回车。 */
     fun enter(term: String, text: String) {
         kuai("session", "send", term, text, "--enter")

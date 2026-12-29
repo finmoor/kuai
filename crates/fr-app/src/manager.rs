@@ -103,6 +103,7 @@ pub struct ManagerView {
     forges: Option<Entity<crate::forges_page::ForgesPage>>,
     /// 「同步」那一页（哪台主机的）
     sync: Option<(Entity<crate::sync_page::SyncPage>, Subscription)>,
+    interlink: Option<Entity<crate::interlink_page::InterlinkPage>>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
     _subscriptions: Vec<Subscription>,
@@ -136,6 +137,8 @@ pub enum Section {
     Forges,
     /// 和别的主机同步哪几类（见 `sync_page.rs`）
     Sync,
+    /// 主机编号、会话号（见 `interlink_page.rs`）
+    Interlink,
     /// 常驻进程内置的网页访问（见 `web_page.rs`）
     Web,
     Conn,
@@ -241,6 +244,7 @@ impl ManagerView {
             notify: None,
             forges: None,
             sync: None,
+            interlink: None,
             web: None,
             _subscriptions: subscriptions,
         }
@@ -832,6 +836,22 @@ impl ManagerView {
             cx.emit(ManagerEvent::AddHost)
         });
         self.sync = Some((page.clone(), added));
+        page
+    }
+
+    /// 「会话互联」那一页：换了主机重新建。
+    fn interlink_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::interlink_page::InterlinkPage> {
+        use crate::interlink_page::InterlinkPage;
+        if let Some(page) = (self.interlink.as_ref()).filter(|page| page.read(cx).key() == key) {
+            return page.clone();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| InterlinkPage::new(app, key, cx));
+        self.interlink = Some(page.clone());
         page
     }
 
@@ -1547,6 +1567,8 @@ impl ManagerView {
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_NOTIFY));
         let syncs =
             (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_SYNC));
+        let interlinks =
+            (app.live_conn(&host)).is_some_and(|conn| conn.can(fr_core::protocol::CAP_MAIL));
         let forges = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_FORGES))
             .then(|| {
@@ -1628,6 +1650,17 @@ impl ManagerView {
         if syncs {
             rows.push(
                 item(Section::Sync, IconName::RefreshCw, tr("同步"), None).into_any_element(),
+            );
+        }
+        if interlinks {
+            rows.push(
+                item(
+                    Section::Interlink,
+                    IconName::Waypoints,
+                    tr("会话互联"),
+                    None,
+                )
+                .into_any_element(),
             );
         }
         if !local {
@@ -2704,6 +2737,7 @@ impl ManagerView {
                 None => self.offline_page(tr("托管平台"), cx),
             },
             Section::Sync => self.sync_page(host, cx).into_any_element(),
+            Section::Interlink => self.interlink_page(host, cx).into_any_element(),
             Section::Conn => {
                 // 表单在左（和添加主机页是同一张），状态在右；窄了状态排到下面
                 let form = self.conn_form(host, cx);

@@ -158,6 +158,16 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .md th { font-weight: 600; }
 .md img { max-width: 100%; }
 /* 计划：标题一行能收起 */
+/* 别的会话发来的：一张卡片，头上写是哪个会话（同电脑版 `render_mail`） */
+.mail { border-radius: 16px; background: var(--field); box-shadow: var(--face); overflow: hidden; }
+.mail header { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 14px; font-size: calc(12.5px * var(--k)); color: var(--mute); border-bottom: 1px solid var(--line); }
+.mail header svg { flex: none; width: 14px; height: 14px; }
+.mail header .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail header .e { flex: none; margin-left: auto; }
+.mail header .e.bad { color: var(--bad); }
+.mail .md { padding: 10px 16px 12px; }
+.mail .md > :first-child { margin-top: 0; }
+.mail .md > :last-child { margin-bottom: 0; }
 .plan { padding: 2px 18px; border-radius: 16px; background: var(--field); box-shadow: var(--face); }
 .plan > .md { margin: 0 -4px; padding-bottom: 8px; }
 /* 回答下面的复制：靠右 */

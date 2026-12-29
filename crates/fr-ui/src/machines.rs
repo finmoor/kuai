@@ -1548,6 +1548,26 @@ impl AppState {
         }
     }
 
+    /// 电脑 `key` 上的会话 `term` 的会话号；旧版主机没有。
+    pub fn session_number(&self, key: &str, term: &str) -> Option<String> {
+        fr_core::session_no::full(&self.machines.get(key)?.store.codes, term)
+    }
+
+    /// 电脑 `from` 上写着的会话号 `number` 指的会话：在哪台电脑（键）、它的编号。本机连得到的先认，
+    /// 再看 `from` 的主机列表（经它连）。
+    pub fn locate_number(&self, from: &str, number: &str) -> Option<(String, String)> {
+        [LOCAL, from].into_iter().find_map(|base| {
+            let store = &self.machines.get(base)?.store;
+            let at = fr_front::interlink::locate(store, number)?;
+            let key = match (at.server.is_empty(), base == LOCAL) {
+                (true, _) => base.to_string(),
+                (false, true) => at.server,
+                (false, false) => relay_key(base, &at.server),
+            };
+            Some((key, at.term))
+        })
+    }
+
     /// 经服务器连的服务器在那台服务器上的配置。
     pub fn relayed_server(&self, key: &str) -> Option<&fr_core::store::Server> {
         let (via, server) = split_relay(key)?;

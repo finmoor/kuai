@@ -189,7 +189,8 @@ impl ChatView {
     /// 输入框上面列着的几个还在跑的子会话。
     pub(super) fn render_subs(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rows = fr_front::chat::sub_rows(&self.state, self.host_now());
-        if rows.is_empty() {
+        let awaits = fr_front::chat::await_rows(&self.state, self.host_now());
+        if rows.is_empty() && awaits.is_empty() {
             return None;
         }
         let all = rows.len() <= FIRST + 1 || self.is_open(REST, false);
@@ -250,6 +251,47 @@ impl ChatView {
                     .into_any_element()
             })
             .collect();
+        // 发给别的会话、在等回复的
+        let awaits: Vec<AnyElement> = (awaits.into_iter().enumerate())
+            .map(|(at, row)| {
+                let number = row.number.clone();
+                line(("chat-await", at).into())
+                    .aria_label(format!("{} {}", row.number, row.note))
+                    .child(match row.queued {
+                        true => Icon::new(IconName::Clock)
+                            .size(px(15.))
+                            .flex_none()
+                            .text_color(muted)
+                            .into_any_element(),
+                        false => fr_ui::marks::sticks(15.).into_any_element(),
+                    })
+                    .child(div().flex_none().child(row.number))
+                    .child(
+                        ui::clipped(("chat-await-name", at), row.name)
+                            .flex_1()
+                            .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(fonts::chat_px(12.))
+                            .text_color(muted)
+                            .child(row.note),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .size(px(13.))
+                            .flex_none()
+                            .text_color(muted),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(ChatEvent::OpenNumber {
+                            number: number.clone(),
+                        })
+                    }))
+                    .into_any_element()
+            })
+            .collect();
         let more = (rest > 0).then(|| {
             line("chat-sub-rest".into())
                 .text_color(muted)
@@ -266,6 +308,7 @@ impl ChatView {
                 .card_face(cx)
                 .children(shown)
                 .children(more)
+                .children(awaits)
                 .into_any_element(),
         )
     }

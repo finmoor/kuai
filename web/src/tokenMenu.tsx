@@ -74,12 +74,14 @@ function token(text: string, caret: number): { kind: Kind; start: number; query:
 /** 插件什么也没给 */
 const NONE = '{"items":[]}';
 
-/** `@` 后面是 `query` 时插件给的候选（null 是没在打 `@`；`plugin.mention` 回的原样）：字变了取消上一次；问着时
+/** `@` 后面是 `query` 时主机给的候选：各主机的会话、插件给的（null 是没在打 `@`；`plugin.mention` 回的原样）：字变了取消上一次；问着时
  *  （`busy`）留着上一次的。 */
 function useMentions(query: string | null, ask: Pick<TokenAsk, "cwd" | "session">): { found: string; busy: boolean } {
   const { cwd } = ask;
   const [got, setGot] = useState<{ query: string; cwd: string; found: string } | null>(null);
-  const on = query !== null && can("shells") && plugin_mentions(machine());
+  // 只打了 `@` 时也列会话；旧版主机没有
+  const sessions = can("mail");
+  const on = query !== null && (sessions || (can("shells") && plugin_mentions(machine())));
   useEffect(() => {
     if (!on) {
       setGot(null);
@@ -87,7 +89,7 @@ function useMentions(query: string | null, ask: Pick<TokenAsk, "cwd" | "session"
     }
     let stop: (() => void) | null = null;
     let gone = false;
-    // 只打了 `@` 时不等：叫插件先起来，不问
+    // 只打了 `@` 时不等：叫插件先起来
     const timer = window.setTimeout(
       () => {
         const stream = connection()?.stream("plugin.mention", { query, cwd, session: ask.session ?? "", limit: MENTIONS_EACH }, () => undefined);
@@ -107,9 +109,10 @@ function useMentions(query: string | null, ask: Pick<TokenAsk, "cwd" | "session"
       stop?.();
     };
   }, [on, query, cwd, ask.session]);
-  if (!on || !query) return { found: NONE, busy: false };
-  const mine = got?.cwd === cwd ? got : null;
-  return { found: mine?.found ?? NONE, busy: mine?.query !== query };
+  if (!on || (!query && !sessions)) return { found: NONE, busy: false };
+  // 只打了 `@` 的和后面有字的不混着用
+  const mine = got?.cwd === cwd && !got.query === !query ? got : null;
+  return { found: mine?.found ?? NONE, busy: Boolean(query) && mine?.query !== query };
 }
 
 /** 菜单的状态。 */

@@ -690,4 +690,8 @@
     <string name="pdf_page">%1$d ページ</string>
     <string name="pdf_locked">この PDF にはパスワードが必要です</string>
     <string name="pdf_broken">この PDF を表示できません</string>
+    <string name="interlink">セッション間メッセージ</string>
+    <string name="host_code">ホストコード</string>
+    <string name="other_hosts">他のホスト</string>
+    <string name="number_unreachable">このスマートフォンからは、このセッション番号のホストに接続できません</string>
 </resources>

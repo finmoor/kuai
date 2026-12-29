@@ -84,6 +84,8 @@ export interface SentView {
 
 export type ChatRow =
   | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean }
+  /** 别的会话发来的，画成卡片 */
+  | { kind: "mail"; key: string; number: string; name: string; tail: string; reply: boolean; failed: boolean; md: string }
   | { kind: "fold"; key: string; fresh: boolean; label: string; failed: boolean; count: number; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
@@ -183,6 +185,16 @@ export interface CommandView {
   skill: boolean;
 }
 
+/** 在等的一条回复：发给了谁、等了多久 */
+export interface AwaitRow {
+  id: string;
+  number: string;
+  name: string;
+  note: string;
+  /** 还没送到 */
+  queued: boolean;
+}
+
 export interface ChatInfo {
   status: "starting" | "idle" | "running" | "waiting" | "stopped" | "failed";
   agent: string;
@@ -202,6 +214,8 @@ export interface ChatInfo {
   activity: Activity | null;
   /** 派出去、还在跑的子会话，列在输入框上面 */
   subs: SubRow[];
+  /** 发给别的会话、在等回复的，和 `subs` 列在一起 */
+  awaits: AwaitRow[];
   asks: AskView[];
   older: boolean;
   loading_older: boolean;

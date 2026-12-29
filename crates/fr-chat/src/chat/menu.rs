@@ -11,7 +11,7 @@ use fr_channel::Connection;
 use fr_core::agent::{Command, FilesAsk};
 use fr_core::i18n::tr;
 use fr_core::plugins::MentionAsk;
-use fr_core::protocol::CAP_SHELLS;
+use fr_core::protocol::{CAP_MAIL, CAP_SHELLS};
 use fr_front::tokens::{self, MENTIONS_EACH, MOST, Token, TokenItem, TokenKind, TokenSection};
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -215,8 +215,10 @@ pub fn refresh<T: MenuHost>(this: &mut T, cx: &mut Context<T>) {
             find_files(this, &token.query, cx);
             find_mentions(this, &token.query, cx);
             let menu = this.token_menu();
-            let mentioned = match (&menu.mentions, token.query.is_empty()) {
-                (Some((_, sections)), false) => sections.as_slice(),
+            let mentioned = match &menu.mentions {
+                Some((asked, sections)) if asked.is_empty() == token.query.is_empty() => {
+                    sections.as_slice()
+                }
                 _ => &[],
             };
             match &menu.files {
@@ -307,23 +309,27 @@ fn find_files<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
     this.token_menu().files_task = Some(task);
 }
 
-/// 问插件要候选：字变了取消上一问，问着时留着上一次的。只打了 `@` 时不等，叫插件先起来。
+/// 问主机要候选（各主机的会话、插件给的）：字变了取消上一问，问着时留着上一次的。只打了 `@` 时列会话，插件的先
+/// 叫起来；旧版主机没有会话的，这时不等。
 fn find_mentions<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
     let conn = this.menu_conn(cx).filter(|conn| {
-        conn.can(CAP_SHELLS) && !fr_core::offers::of(&conn.hello.machine, "mention").is_empty()
+        conn.can(CAP_MAIL)
+            || conn.can(CAP_SHELLS)
+                && !fr_core::offers::of(&conn.hello.machine, "mention").is_empty()
     });
     let Some(conn) = conn else {
         return this.token_menu().drop_mentions();
     };
+    let sessions = conn.can(CAP_MAIL);
     let menu = this.token_menu();
-    if query.is_empty() && menu.warmed {
+    if query.is_empty() && menu.warmed && !sessions {
         menu.mentions = None;
         // 只叫它起来的那一问留着，找字的取消
         menu.mentions_task.take_if(|(asking, _)| !asking.is_empty());
         return;
     }
     let known = match (&menu.mentions_task, &menu.mentions) {
-        (Some((asking, _)), _) if !asking.is_empty() => asking == query,
+        (Some((asking, _)), _) if sessions || !asking.is_empty() => asking == query,
         (_, Some((asked, _))) => asked == query,
         _ => false,
     };
@@ -353,7 +359,7 @@ fn find_mentions<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
             };
             let menu = this.token_menu();
             menu.mentions_task = None;
-            if ask.query.is_empty() {
+            if ask.query.is_empty() && !sessions {
                 return;
             }
             menu.mentions = Some((ask.query.clone(), found));

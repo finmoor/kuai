@@ -7,6 +7,7 @@ use std::time::Duration;
 use fr_channel::Connection;
 use fr_core::agent::{Command, FilesAsk};
 use fr_core::plugins::MentionAsk;
+use fr_core::protocol::CAP_MAIL;
 use fr_front::chat::CommandView;
 use fr_front::tokens::{self, MENTIONS_EACH, MOST, Token, TokenKind, TokenSection};
 use tokio::task::JoinHandle;
@@ -55,7 +56,7 @@ struct Now {
     /// 问到了的：照哪几个字问的
     files: Option<(String, Vec<String>)>,
     mentioned: Option<(String, Vec<TokenSection>)>,
-    /// 主机上有没有给 `@` 候选的插件
+    /// 主机给不给 `@` 候选：列会话的，或者有给候选的插件
     plugged: bool,
 }
 
@@ -81,8 +82,10 @@ impl Now {
             .as_ref()
             .filter(|(asked, _)| *asked == token.query)
         {
-            let mentioned = match (&self.mentioned, token.query.is_empty()) {
-                (Some((_, sections)), false) => sections.as_slice(),
+            let mentioned = match &self.mentioned {
+                Some((asked, sections)) if asked.is_empty() == token.query.is_empty() => {
+                    sections.as_slice()
+                }
                 _ => &[],
             };
             self.sections = tokens::files(paths, mentioned);
@@ -132,7 +135,7 @@ impl Shared {
         }
     }
 
-    /// `@` 后面是 `query`：找文件、问插件。
+    /// `@` 后面是 `query`：找文件、问主机（会话、插件给的）。
     fn search(
         self: &Arc<Self>,
         conn: Arc<Connection>,
@@ -140,7 +143,8 @@ impl Shared {
         cwd: String,
         query: String,
     ) {
-        let plugged = !fr_core::offers::of(&conn.hello.machine, "mention").is_empty();
+        let plugged =
+            conn.can(CAP_MAIL) || !fr_core::offers::of(&conn.hello.machine, "mention").is_empty();
         self.now.lock().unwrap().plugged = plugged;
         let mut tasks = self.tasks.lock().unwrap();
         let (shared, asked, at) = (Arc::downgrade(self), query.clone(), cwd.clone());
@@ -173,7 +177,7 @@ impl Shared {
         }
         let shared = Arc::downgrade(self);
         tasks.push(runtime().spawn(async move {
-            // 只打了 `@` 时不等：叫插件先起来，不问
+            // 只打了 `@` 时不等：列会话，叫插件先起来
             if !query.is_empty() {
                 tokio::time::sleep(DELAY).await;
             }

@@ -1,5 +1,6 @@
 package io.github.finmoor.kuai.ui
 
+import android.content.ClipData
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,6 +11,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -95,6 +99,8 @@ fun SessionScreen(
     val last = remember(host.id, id) { Last() }
     groups?.firstNotNullOfOrNull { g -> g.sessions.firstOrNull { it.id == id }?.let { Place(g, it) } }?.let { last.found = it }
     val at = last.found
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var files by remember { mutableStateOf(false) }
     // 顶栏的双圈：这个会话的账号
@@ -130,7 +136,11 @@ fun SessionScreen(
                 TopBar(
                     row?.title ?: host.name,
                     onBack,
-                    sub = at?.let { it.group.name + " · " + host.name },
+                    // 有会话号的写会话号（主机在它前一段），长按复制
+                    sub = at?.let { it.group.name + " · " + it.row.number.ifEmpty { host.name } },
+                    onHoldSub = row?.number?.takeIf { it.isNotEmpty() }?.let { number ->
+                        { scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Kuai", number))) } }
+                    },
                     lead = row?.let { { ToolQuota(it.tool, quota) { usage = true } } },
                     mark = row?.runner?.let { { RunnerIcon(it, kuai.mute, 16.dp) } },
                 ) {
