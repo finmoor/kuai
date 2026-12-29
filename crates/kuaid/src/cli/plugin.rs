@@ -411,56 +411,7 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             }
             Ok(())
         }
-        PluginCmd::Add { what, source } => {
-            let before: Plugins = client.call_as(m::LIST, json!({}))?;
-            let mut ask = library::source_of(&what);
-            if let Some(source) = source {
-                if ask.store.is_empty() {
-                    return Err(out::usage(tr("--source 只能与插件库中的名称同时使用")));
-                }
-                ask.source = library::origin(&mut client, &source)?.url;
-            }
-            let list: Plugins =
-                (client.call_as(m::ADD, json!(ask))).inspect_err(|_| library::hint(&ask.store))?;
-            let had = |name: &str| before.plugins.iter().any(|old| old.name == name);
-            // 没有新的：装着了，换的是来源的登录
-            let from = crate::native::split_login(&ask.source).0;
-            let added = (list.plugins.iter())
-                .find(|one| one.name == ask.store || !had(&one.name))
-                .or_else(|| list.plugins.iter().find(|one| one.source == from));
-            match (ctx.json, ctx.quiet, added) {
-                (true, _, _) => out::json(&list),
-                (_, true, Some(one)) => out::ids([one.name.as_str()]),
-                (_, _, Some(one)) if had(&one.name) => {
-                    outln!(
-                        "{}",
-                        tf!("已更新「{name}」来源的登录", name = one.name.as_str())
-                    );
-                    Ok(())
-                }
-                (_, _, Some(one)) => {
-                    outln!(
-                        "{}",
-                        tf!("已安装「{name}」，尚未启用", name = one.name.as_str())
-                    );
-                    if one.store {
-                        outln!("{}", tf!("来源：{source}", source = one.source_shown()));
-                    }
-                    outln!(
-                        "{}",
-                        tf!(
-                            "启用请运行 kuai plugin enable {name}",
-                            name = one.name.as_str()
-                        )
-                    );
-                    if let Some(line) = one.unsupported() {
-                        outln!("{line}");
-                    }
-                    Ok(())
-                }
-                _ => Ok(()),
-            }
-        }
+        PluginCmd::Add { what, source } => add(ctx, &mut client, out::targets(what)?, source),
         PluginCmd::Update { name } => {
             let ask = Source {
                 name: name.clone(),
@@ -558,7 +509,10 @@ pub fn plugin(ctx: &Ctx, cmd: PluginCmd) -> Result<()> {
             };
             done(ctx, &list, gone)
         }
-        PluginCmd::Enable { name } => enable(ctx, &mut client, &name),
+        PluginCmd::Enable { names } => match distinct(out::targets(names)?).as_slice() {
+            [only] => enable(ctx, &mut client, only),
+            names => enable_all(ctx, &mut client, names),
+        },
         PluginCmd::Disable { name } => {
             let ask = Named {
                 name: name.clone(),
@@ -1179,6 +1133,158 @@ fn print_plugins(ctx: &Ctx, list: &Plugins) -> Result<()> {
     table.print()
 }
 
+/// 写了几遍的只算一次，先后照写的。
+fn distinct(list: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    (list.into_iter())
+        .filter(|one| seen.insert(one.clone()))
+        .collect()
+}
+
+/// 一次做几个：没成的写出原因、不挡着别的，最后算没办成。
+#[derive(Default)]
+struct Several {
+    failed: Vec<String>,
+}
+
+impl Several {
+    fn fail(&mut self, name: &str, err: &anyhow::Error) {
+        errln!("{name}{}{err:#}", tr("："));
+        self.failed.push(name.to_string());
+    }
+
+    /// `line`：几个没成、是哪几个，写成一句。
+    fn end(self, line: impl FnOnce(usize, String) -> String) -> Result<()> {
+        match self.failed.len() {
+            0 => Ok(()),
+            count => Err(out::failed(line(count, self.failed.join(tr("、"))))),
+        }
+    }
+}
+
+/// `plugin add`：写了几个就逐个装。
+fn add(ctx: &Ctx, client: &mut Client, what: Vec<String>, source: Option<String>) -> Result<()> {
+    let what = distinct(what);
+    let mut asks: Vec<Source> = what.iter().map(|one| library::source_of(one)).collect();
+    if let Some(source) = source {
+        if asks.iter().any(|ask| ask.store.is_empty()) {
+            return Err(out::usage(tr("--source 只能与插件库中的名称同时使用")));
+        }
+        let url = library::origin(client, &source)?.url;
+        asks.iter_mut().for_each(|ask| ask.source.clone_from(&url));
+    }
+    let mut list: Plugins = client.call_as(m::LIST, json!({}))?;
+    let (mut several, single) = (Several::default(), asks.len() == 1);
+    for (text, ask) in what.iter().zip(&asks) {
+        let done = (client.call_as(m::ADD, json!(ask))).inspect_err(|_| library::hint(&ask.store));
+        match done {
+            Ok(now) => {
+                let before = std::mem::replace(&mut list, now);
+                added(ctx, ask, &before, &list)?;
+            }
+            Err(err) if single => return Err(err),
+            // 地址里可能带着登录
+            Err(err) => several.fail(&crate::native::split_login(text).0, &err),
+        }
+    }
+    if ctx.json {
+        out::json(&list)?;
+    }
+    several.end(|count, names| tf!("{count} 个插件安装失败：{names}", count, names))
+}
+
+/// 装好了一个：写明是哪个、怎么启用。
+fn added(ctx: &Ctx, ask: &Source, before: &Plugins, list: &Plugins) -> Result<()> {
+    let had = |name: &str| before.plugins.iter().any(|old| old.name == name);
+    // 没有新的：装着了，换的是来源的登录
+    let from = crate::native::split_login(&ask.source).0;
+    let added = (list.plugins.iter())
+        .find(|one| one.name == ask.store || !had(&one.name))
+        .or_else(|| list.plugins.iter().find(|one| one.source == from));
+    let Some(one) = added.filter(|_| !ctx.json) else {
+        return Ok(());
+    };
+    let name = one.name.as_str();
+    if ctx.quiet {
+        return out::ids([name]);
+    }
+    if had(name) {
+        outln!("{}", tf!("已更新「{name}」来源的登录", name));
+        return Ok(());
+    }
+    outln!("{}", tf!("已安装「{name}」，尚未启用", name));
+    if one.store {
+        outln!("{}", tf!("来源：{source}", source = one.source_shown()));
+    }
+    outln!("{}", tf!("启用请运行 kuai plugin enable {name}", name));
+    if let Some(line) = one.unsupported() {
+        outln!("{line}");
+    }
+    Ok(())
+}
+
+/// 启用几个：一次列出各个会做什么，确认了逐个启用。交的是列出来的那一份的摘要，之后又变了的不启用。
+fn enable_all(ctx: &Ctx, client: &mut Client, names: &[String]) -> Result<()> {
+    let mut list: Plugins = client.call_as(m::LIST, json!({}))?;
+    let mut several = Several::default();
+    let mut asks: Vec<Named> = Vec::new();
+    let mut impact = Vec::new();
+    for name in names {
+        let one = match find(&list, name) {
+            Ok(one) if one.state == State::Broken => Err(out::failed(one.note.clone())),
+            found => found,
+        };
+        let one = match one {
+            Ok(one) => one,
+            Err(err) => {
+                several.fail(name, &err);
+                continue;
+            }
+        };
+        if one.state == State::Enabled {
+            if !ctx.json && !ctx.quiet {
+                outln!("{}", tf!("「{name}」已启用", name));
+            }
+            continue;
+        }
+        // 随 Kuai 提供的不是别人的代码
+        if !one.builtin {
+            impact.extend(api::confirm_lines(one, &subject(one)));
+        }
+        asks.push(Named {
+            name: name.clone(),
+            digest: one.digest.clone(),
+            ..Named::default()
+        });
+    }
+    if !impact.is_empty() {
+        out::confirm(ctx, &impact, tr("确认启用？"))?;
+    }
+    for ask in asks {
+        match client.call_as(m::ENABLE, json!(ask)) {
+            Ok(now) => {
+                list = now;
+                if !ctx.json && !ctx.quiet {
+                    outln!("{}", tf!("已启用「{name}」", name = ask.name.as_str()));
+                }
+            }
+            Err(err) => several.fail(&ask.name, &err),
+        }
+    }
+    if ctx.json {
+        out::json(&list)?;
+    }
+    several.end(|count, names| tf!("{count} 个插件启用失败：{names}", count, names))
+}
+
+/// 确认时说的是哪家程序；不做哪家程序的是空的。
+fn subject(one: &Plugin) -> String {
+    match one.program.is_empty() {
+        true => String::new(),
+        false => one.shown().0,
+    }
+}
+
 /// 启用：写明它是什么、会做什么，确认了才启用。
 pub(super) fn enable(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
     let list: Plugins = client.call_as(m::LIST, json!({}))?;
@@ -1189,13 +1295,13 @@ pub(super) fn enable(ctx: &Ctx, client: &mut Client, name: &str) -> Result<()> {
     if one.state == State::Broken {
         return Err(out::failed(one.note.clone()));
     }
-    let program = match one.program.is_empty() {
-        true => String::new(),
-        false => one.shown().0,
-    };
     // 随 Kuai 提供的不是别人的代码
     if !one.builtin {
-        out::confirm(ctx, &api::confirm_lines(one, &program), tr("确认启用？"))?;
+        out::confirm(
+            ctx,
+            &api::confirm_lines(one, &subject(one)),
+            tr("确认启用？"),
+        )?;
     }
     let ask = Named {
         name: name.to_string(),

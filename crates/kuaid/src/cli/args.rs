@@ -398,8 +398,8 @@ pub enum PluginCmd {
     Source(OriginCmd),
     #[command(about = tr("安装插件；安装后需启用"))]
     Add {
-        #[arg(value_name = trc("参数名", "来源"), help = tr("插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址"))]
-        what: String,
+        #[arg(required = true, value_name = trc("参数名", "来源"), help = tr("插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址；可写多个，- 表示从标准输入读取"))]
+        what: Vec<String>,
         #[arg(long, value_name = trc("参数名", "插件源"), help = tr("安装此插件源中的；默认优先使用 Kuai 官方的"))]
         source: Option<String>,
     },
@@ -417,8 +417,8 @@ pub enum PluginCmd {
     },
     #[command(about = tr("确认并启用；启用后其代码以您的身份在此主机上运行"))]
     Enable {
-        #[arg(value_name = trc("参数名", "名称"))]
-        name: String,
+        #[arg(required = true, value_name = trc("参数名", "名称"), help = tr("可写多个，- 表示从标准输入读取"))]
+        names: Vec<String>,
     },
     #[command(about = tr("停用"))]
     Disable {

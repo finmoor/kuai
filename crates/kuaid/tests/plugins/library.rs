@@ -233,9 +233,77 @@ fn 配图_随目录列出_内置的也有_加了图不算新版() {
     assert!(err.contains("1 个插件的配图未通过检查"), "{err}");
 }
 
+#[test]
+fn 一次装几个_启用几个_没成的不挡别的() {
+    let Some(mut home) = Home::new() else { return };
+    let store = home.dir.join("store");
+    hub(&store, &[]);
+    for name in ["one", "two", "three"] {
+        write(&home, "store", name, "1.0.0", name);
+    }
+    write(&home, "", "four", "1.0.0", "four");
+    publish(&store);
+    official(&mut home, &store);
+    let state = |home: &Home, name: &str| mine(home, name)["state"].clone();
+
+    // 目录、名称能一起写；没成的写明是哪个
+    let many = [
+        "plugin",
+        "add",
+        "one",
+        "nothing",
+        "./plugins/four",
+        "one",
+        "two",
+    ];
+    let (ok, out, err) = home.run(&many);
+    assert!(
+        !ok && err.contains("nothing：插件库中没有「nothing」"),
+        "{err}"
+    );
+    assert!(err.ends_with("1 个插件安装失败：nothing"), "{err}");
+    for name in ["one", "two", "four"] {
+        assert!(
+            out.contains(&format!("已安装「{name}」，尚未启用")),
+            "{out}"
+        );
+        assert_eq!(state(&home, name), "unconfirmed");
+    }
+    let (ok, out, _) = home.typed(&["plugin", "add", "-", "-q"], "three\n");
+    assert!(ok && out == "three", "{out}");
+
+    // 没确认的一个也不启用，各个会做什么都列出来
+    let names = ["plugin", "enable", "one", "two", "nothing", "four"];
+    let (ok, _, err) = home.run(&names);
+    assert!(!ok && err.contains("请使用 --yes"), "{err}");
+    for name in ["one", "two", "four"] {
+        assert!(
+            err.contains(&format!("启用后，插件「{name}」的代码")),
+            "{err}"
+        );
+        assert_eq!(state(&home, name), "unconfirmed");
+    }
+    let (ok, out, err) = home.run(&[&names[..], &["--yes"]].concat());
+    assert!(!ok && err.ends_with("1 个插件启用失败：nothing"), "{err}");
+    assert_eq!(
+        out,
+        "已启用「one」\n已启用「two」\n已启用「four」"
+            .replace('\n', if out.contains('\r') { "\r\n" } else { "\n" })
+    );
+    // 都成了才是 0
+    let out = home.json(&["plugin", "enable", "one", "three", "--yes"]);
+    let on = out["plugins"].as_array().unwrap().iter();
+    assert_eq!(
+        on.filter(|one| one["state"] == "enabled" && one["builtin"] == false)
+            .count(),
+        4
+    );
+}
+
 /// 一个只有一条命令的插件：运行一次回 `said`。
 fn write(home: &Home, hub: &str, name: &str, version: &str, said: &str) {
     let at = format!("{hub}/plugins/{name}");
+    let at = at.trim_start_matches('/');
     home.write(
         &format!("{at}/plugin.toml"),
         &format!(
@@ -250,7 +318,7 @@ fn write(home: &Home, hub: &str, name: &str, version: &str, said: &str) {
             "require(\"./kuai.js\").serve({{ \"command.run\": () => ({{ copy: \"{said}\" }}) }});"
         ),
     );
-    let sdk = home.dir.join(&at).join("kuai.js");
+    let sdk = home.dir.join(at).join("kuai.js");
     std::fs::copy(repo("plugins/sdk/kuai.js"), sdk).unwrap();
 }
 

@@ -76,8 +76,8 @@
 ```sh
 kuai plugin search [文字]         # 插件库里有哪些：名字、说明、种类都找。--source 只看一个插件源，--refresh 现在就更新
 kuai plugin show <名字>           # 没装的：介绍、启用后能做什么、更新记录；装着的：提供哪些功能、谁在用
-kuai plugin add <名字|目录|git 地址> # 装到 ~/.kuai/plugins/<名字>/。装上是「未确认」，不运行。--source 指定插件源
-kuai plugin enable <名字>         # 确认并启用
+kuai plugin add <名字|目录|git 地址>… # 装到 ~/.kuai/plugins/<名字>/。装上是「未确认」，不运行。--source 指定插件源
+kuai plugin enable <名字>…        # 确认并启用
 kuai plugin config <名字>         # 看设置；后面写 名称=值… 是填
 kuai plugin list                 # 装着哪些
 kuai plugin log <名字>            # 日志：收发的消息、标准错误输出、什么时候起停。-f 一直看着
@@ -94,6 +94,7 @@ kuai plugin source add <git 地址>  # 添加一个。GitHub 上的可以写成 
 kuai plugin source remove <插件源> # 移除：从它装的照常能用，不再有新版
 ```
 
+- `add`、`enable` 一次可以写几个：一个没成不挡着别的，最后写明哪几个没成，退出码不是 0。`enable` 一次列出各个会做什么，确认一次。
 - 光写一个名字是插件库里的。目录要带路径，当前目录里的写成 `./<名字>`；目录、仓库的根上要有 `plugin.toml`。
 - 插件库里是各个[插件源](#插件源)的插件：Kuai 官方的内置，别人的添加以后才有，Kuai 不审查。一天看一次有没有更新。取不到时用上次的，写明原因；写着「需要新版 Kuai」「仅支持 Windows」的装不了。
 - 几个插件源里有同名的，一台主机只能装一个。不写 `--source` 时装官方的那个；官方没有、别的几个都有时要写明。
