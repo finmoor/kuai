@@ -6428,5 +6428,8 @@
   "角度|参数名": "Grados",
   "求和 {sum} · 平均 {mean} · 计数 {count}": "Suma {sum} · Promedio {mean} · Recuento {count}",
   "向左旋转": "Girar a la izquierda",
-  "保存旋转后的图片": "Guardar la imagen girada"
+  "保存旋转后的图片": "Guardar la imagen girada",
+  "其他程序已修改此文件，旋转未保存。": "Otro programa modificó este archivo. El giro no se guardó.",
+  "此文件没有标题": "Este archivo no tiene encabezados",
+  "{name}（已隐藏）": "{name} (oculta)"
 }

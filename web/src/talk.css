@@ -51,6 +51,7 @@
 .zoom.on img { cursor: grab; } .zoom.on.held img { cursor: grabbing; }
 .zoom-bar { position: absolute; top: 14px; right: 16px; display: flex; align-items: center; height: 36px; padding: 0 4px; border-radius: 999px; background: #262523; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14); color: #fff; }
 .zoom-bar button { display: grid; place-items: center; width: 30px; height: 28px; border-radius: 999px; }
+.zoom-bar i { width: 1px; height: 16px; margin: 0 4px; background: rgba(255, 255, 255, .18); }
 .zoom-bar button:hover { background: rgba(255, 255, 255, .16); }
 .zoom-bar .pct { width: 50px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .zoom-bar svg { width: 16px; height: 16px; }

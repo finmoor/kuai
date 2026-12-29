@@ -19,7 +19,7 @@ button.tx { width: auto; padding: 0 9px; }
 svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 1.5px solid var(--pri); outline-offset: -1.5px; }
 input { min-width: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
-#box { position: absolute; inset: 0; overflow: auto; background: color-mix(in srgb, var(--fg) 8%, var(--bg)); outline: none; }
+#box { position: absolute; inset: 0; overflow: auto; scrollbar-gutter: stable; background: color-mix(in srgb, var(--fg) 8%, var(--bg)); outline: none; }
 #pages { padding: 16px 0 72px; }
 
 /* 下面的一条 */

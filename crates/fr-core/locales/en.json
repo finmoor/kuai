@@ -6429,5 +6429,8 @@
   "角度|参数名": "degrees",
   "求和 {sum} · 平均 {mean} · 计数 {count}": "Sum {sum} · Average {mean} · Count {count}",
   "向左旋转": "Rotate left",
-  "保存旋转后的图片": "Save the rotated image"
+  "保存旋转后的图片": "Save the rotated image",
+  "其他程序已修改此文件，旋转未保存。": "Another program changed this file. The rotation was not saved.",
+  "此文件没有标题": "This file has no headings",
+  "{name}（已隐藏）": "{name} (hidden)"
 }

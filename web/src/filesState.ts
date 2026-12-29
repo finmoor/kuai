@@ -1,13 +1,14 @@
 // 文件页的状态：目录树（一层层列）、打开着的文件、保存和冲突、上传下载。规矩（怎么打开、编码、名字、
 // 过滤、改动标记）在核心里（crates/fr-web 的 files.rs），这里管请求和通知界面重画。
 import { computed, signal } from "@preact/signals";
-import { FileIndex, archive_ends, file_decode, file_encode, file_name_error, file_opener, file_opening, human_size, preview_layout } from "./core/fr_web";
+import { FileIndex, archive_ends, file_decode, file_encode, file_name_error, file_opener, file_opening, human_size, image_unsavable, is_pdf, preview_layout } from "./core/fr_web";
 import { ApiError } from "./conn";
 import { current, nameOf as nameOfRepo, repoPath, rtick, slugOf } from "./gitState";
 import { subrepos } from "./gitTrees";
 import { t, tf } from "./i18n";
 import { losable } from "./leave";
-import { connection, go, machine, sideHidden, tick, toggleSide } from "./state";
+import type { Heading } from "./Outline";
+import { can, connection, go, machine, sideHidden, tick, toggleSide } from "./state";
 import { MEMORY_MAX, STREAM_FROM, ZIP_BYTES_MAX, ZIP_ITEMS_MAX, sink, writeZip, type ZipItem } from "./save";
 import { confirm, confirmAlt, fail, form, reason } from "./ui";
 
@@ -36,6 +37,7 @@ export interface Opening {
   markdown: boolean;
   /** 网页、SVG：可以在浏览器中打开 */
   web: boolean;
+  pdf?: boolean;
   /** 状态条上的语言名 */
   lang: string;
   /** 默认自动换行（文档、纯文本） */
@@ -48,6 +50,42 @@ export interface Sheet {
   rows?: string[][];
   /** 头一行是列名 */
   head?: boolean;
+  /** 在文件里的样子（Excel） */
+  look?: SheetLook;
+}
+
+/** 核心的 `preview::CellStyle`。 */
+export interface CellStyle {
+  number?: boolean;
+  align?: "left" | "center" | "right";
+  valign?: "top" | "middle";
+  wrap?: boolean;
+  indent?: number;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  /** 字号是默认的百分之几 */
+  size?: number;
+  color?: string;
+  fill?: string;
+}
+
+/** 核心的 `preview::Look`：一格一格的和 `rows` 对着，末尾没有的不写。 */
+export interface SheetLook {
+  styles?: CellStyle[];
+  /** 用 `styles` 里的第几个，从 1 起 */
+  cells?: number[][];
+  /** 照数字格式显示的字 */
+  shown?: (string | null)[][];
+  merges?: { row: number; col: number; rows: number; cols: number }[];
+  widths?: number[];
+  heights?: number[];
+  hidden_rows?: number[];
+  hidden_cols?: number[];
+  freeze_rows?: number;
+  freeze_cols?: number;
+  hidden?: boolean;
 }
 
 /** `fs.preview` 的结果（fr_core::preview::Preview）。 */
@@ -55,12 +93,14 @@ export interface PreviewData {
   format: "text" | "markdown" | "sheets" | "html";
   text?: string;
   sheets?: Sheet[];
+  /** 网页里的标题 */
+  outline?: Heading[];
 }
 
 /** 预览里由核心写的字、各列最宽的一格（crates/fr-web 的 files.rs `PreviewLayout`）。 */
 export interface PreviewLayout {
   note: string;
-  sheets: { note: string; tail: string; columns: { name: string; widest: string }[] }[];
+  sheets: { note: string; tail: string; rows: number; columns: { name: string; widest: string }[] }[];
 }
 
 /** 不能直接显示的文件由主机上的插件转出来的样子。 */
@@ -126,7 +166,7 @@ function rpc<T = unknown>(method: string, params: object, payload?: Uint8Array):
 /** 树、打开的文件每变一次加一。 */
 export const ftick = signal(0);
 let keeping: number | undefined;
-function bump(): void {
+export function bump(): void {
   ftick.value += 1;
   window.clearTimeout(keeping);
   keeping = window.setTimeout(keepDocs, 500);
@@ -605,8 +645,8 @@ export interface Doc {
   /** `idle`：刷新页面后恢复的，还没读 */
   state: "idle" | "loading" | "ready" | "error";
   error?: string;
-  /** `text` 进编辑器；`image` 直接显示；`card` 不在这里显示（`label` 是原因） */
-  kind: "text" | "image" | "card";
+  /** `text` 进编辑器；`image` 直接显示；`pdf` 另有一页画；`card` 不在这里显示（`label` 是原因） */
+  kind: "text" | "image" | "pdf" | "card";
   label?: string;
   /** 卡片上多写的一句（大文件的上限） */
   note?: string;
@@ -645,12 +685,22 @@ export interface Doc {
   preview: boolean;
   /** 看哪一面已经定了（切换过、跳到某一行）；没定的读进来时照这种后缀上次的 */
   picked: boolean;
-  /** 图片的地址（`blob:`）和尺寸 */
+  /** 图片的地址（`blob:`） */
   url?: string;
+  /** PDF 有几页 */
+  pages?: number;
+  /** 图片的宽高 */
+  dims?: { w: number; h: number };
+  /** 图片在这里顺时针转了几个 90°，还没存 */
+  turns?: number;
+  /** 转了也存不回去的原因；能存的是空的 */
+  fixed?: string;
   line: number;
   col: number;
-  /** 编辑器要跳到的行列（别的页要的，跳完清掉） */
-  goto?: { line: number; col: number };
+  /** 编辑器要跳到的行列（别的页要的，跳完清掉）；`top`：那一行放到最上面 */
+  goto?: { line: number; col: number; top?: boolean };
+  /** 编辑器里最上面看得见的是第几行（大纲照它高亮） */
+  top?: number;
   /** 状态条上写的语言名 */
   lang: string;
   /** 编辑器里现在的文字（保存时取） */
@@ -724,6 +774,13 @@ export async function readAll(repo: string, path: string, size: number, progress
     at += part.length;
   }
   return whole;
+}
+
+/** 文件开头的一段。 */
+async function readPart(repo: string, path: string, len: number): Promise<Uint8Array> {
+  const live = connection();
+  if (!live) throw new Error(t("未连接"));
+  return (await live.fetch<FsStat>("fs.read", { repo, path, offset: 0, len })).payload;
 }
 
 /** 主机上谁打开一个文件（同核心 `offers::OpenedBy`）：`files` 当目录打开（压缩包），`preview` 由插件转出来看，
@@ -801,7 +858,7 @@ async function convert(doc: Doc): Promise<string> {
   }
   let data: PreviewData;
   try {
-    data = await rpc<PreviewData>("fs.preview", { repo: doc.repo, path: doc.path });
+    data = await rpc<PreviewData>("fs.preview", { repo: doc.repo, path: doc.path, accept: ["html", "look"] });
   } catch (err) {
     doc.shown = undefined;
     if (!(err instanceof ApiError)) throw err;
@@ -854,7 +911,10 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
     doc.markdown = how.markdown;
     doc.by = openerOf(path);
     doc.note = undefined;
-    if (how.kind === "opaque") {
+    if (how.pdf && is_pdf((await readPart(repo, path, 1024)))) {
+      doc.kind = "pdf";
+      doc.version += 1;
+    } else if (how.kind === "opaque") {
       doc.kind = "card";
       doc.label = how.label;
     } else if (stat.size > how.limit) {
@@ -867,6 +927,9 @@ async function load(doc: Doc, keepDraft = false): Promise<void> {
         if (doc.url) URL.revokeObjectURL(doc.url);
         doc.kind = "image";
         doc.url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: how.mime }));
+        doc.turns = 0;
+        doc.dims = undefined;
+        doc.fixed = archiveOf(path) || stat.readonly ? t("只读") : !can("fs_rotate") ? t("此主机的常驻进程版本过旧，请更新") : image_unsavable(bytes);
       } else {
         const decoded = JSON.parse(file_decode(bytes)) as Decoded;
         if (decoded.binary) {
@@ -1113,6 +1176,26 @@ export async function save(doc: Doc, force = false): Promise<boolean> {
   } catch (err) {
     fail(tf("保存失败：{err}", { err: reason(err) }));
     return false;
+  } finally {
+    doc.saving = false;
+    bump();
+    refresh();
+  }
+}
+
+/** 图片照现在转的方向存回文件（JPEG 只改方向的标记，别的转像素，都不损失画质）。 */
+export async function saveTurn(doc: Doc): Promise<void> {
+  if (doc.kind !== "image" || !doc.turns || doc.fixed || doc.saving || !doc.stat) return;
+  doc.saving = true;
+  bump();
+  try {
+    const { mtime, size } = doc.stat;
+    const done = await rpc<{ conflict?: boolean }>("fs.rotate", { repo: doc.repo, path: doc.path, turns: doc.turns, expect: { mtime, size } });
+    if (done.conflict) fail(t("其他程序已修改此文件，旋转未保存。"));
+    doc.keep = true;
+    await load(doc);
+  } catch (err) {
+    fail(tf("保存失败：{err}", { err: reason(err) }));
   } finally {
     doc.saving = false;
     bump();

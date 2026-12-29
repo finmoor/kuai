@@ -1,7 +1,7 @@
-// 看大图：盖住整页（同电脑版 fr-ui/src/enlarge.rs）。滚轮、双指、加减号缩放，拖着挪；单击图在适应窗口和
-// 原始大小之间换，单击空白处、按 Esc 关掉。
+// 看大图：盖住整页（同电脑版 fr-ui/src/enlarge.rs）。滚轮、双指、加减号缩放，拖着挪，左右转；单击图在适应窗口和
+// 原始大小之间换，单击空白处、按 Esc 关掉。文件页里的图片也用它，不盖住整页（`inline`）。
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
 import { t } from "./i18n";
 
@@ -15,6 +15,8 @@ const STEP = 1.25;
 const SLOP = 4;
 /** 手指横着滑这么多换一张 */
 const SWIPE = 48;
+/** 不盖住整页时：图往上让这么多，别压着下面的工具条 */
+const LIFT = 22;
 
 interface Size {
   w: number;
@@ -51,12 +53,32 @@ export function moved(from: Place, dx: number, dy: number, size: Size, room: Siz
 }
 
 /** 一张大图。`url` 空着的（还没取到、取不到）写 `children` 里的；别的画在图上面。 */
-export function Enlarge(props: { url?: string; alt?: string; onClose: () => void; onTurn?: (step: 1 | -1) => void; children?: ComponentChildren }) {
+export function Enlarge(props: {
+  url?: string;
+  alt?: string;
+  onClose?: () => void;
+  onTurn?: (step: 1 | -1) => void;
+  children?: ComponentChildren;
+  /** 放在页面里，不盖住整页：没有关闭，焦点在它上面才认键，工具条在下面 */
+  inline?: boolean;
+  /** 顺时针转了几个 90°；不给的自己记着 */
+  turns?: number;
+  onRotate?: (turns: number) => void;
+  /** 读出来的宽高（没转的） */
+  onSize?: (size: Size) => void;
+  /** 工具条后面再放的 */
+  tools?: ComponentChildren;
+}) {
   const now = useRef(props);
   now.current = props;
+  const { inline } = props;
+  const lift = inline ? LIFT : 0;
   const root = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState<Size>({ w: innerWidth - EDGE * 2, h: innerHeight - EDGE * 2 });
-  const [size, setSize] = useState<Size | null>(null);
+  const [natural, setSize] = useState<Size | null>(null);
+  const [own, setOwn] = useState(0);
+  const turns = props.turns ?? own;
+  const size = useMemo(() => (natural && turns % 2 ? { w: natural.h, h: natural.w } : natural), [natural, turns]);
   const [at, setAt] = useState<Place | null>(null);
   const [held, setHeld] = useState(false);
   // 键、滚轮的监听只挂一次：要的都从这里取
@@ -67,7 +89,15 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
   useLayoutEffect(() => {
     setSize(null);
     setAt(null);
+    setOwn(0);
   }, [props.url]);
+  // 转了：回到适应窗口
+  const rotate = (by: 1 | 3) => {
+    const next = (turns + by) % 4;
+    setAt(null);
+    if (props.turns === undefined) setOwn(next);
+    props.onRotate?.(next);
+  };
 
   /** 缩放成现在的 `times` 倍；（`x`、`y`）是离中心多远。 */
   const zoom = (times: number, x = 0, y = 0) => {
@@ -83,14 +113,15 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
   };
   const fromCenter = (event: { clientX: number; clientY: number }) => {
     const box = root.current!.getBoundingClientRect();
-    return [event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2] as const;
+    return [event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2 + lift] as const;
   };
 
   useEffect(() => {
     const el = root.current!;
     const key = (event: KeyboardEvent) => {
       const { onClose, onTurn } = now.current;
-      if (event.key === "Escape") onClose();
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.key === "Escape" && onClose) onClose();
       else if (onTurn && event.key === "ArrowLeft") onTurn(-1);
       else if (onTurn && event.key === "ArrowRight") onTurn(1);
       else if (event.key === "+" || event.key === "=") zoom(STEP);
@@ -107,13 +138,14 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
       const times = Math.exp(-gone * (event.ctrlKey ? 0.01 : 0.002));
       zoom(Math.min(Math.max(times, 0.7), 1.4), ...fromCenter(event));
     };
-    const resized = new ResizeObserver(() => setRoom({ w: Math.max(1, el.clientWidth - EDGE * 2), h: Math.max(1, el.clientHeight - EDGE * 2) }));
+    const resized = new ResizeObserver(() => setRoom({ w: Math.max(1, el.clientWidth - EDGE * 2), h: Math.max(1, el.clientHeight - EDGE * 2 - lift * 2) }));
     resized.observe(el);
-    window.addEventListener("keydown", key, true);
+    const keys = inline ? el : window;
+    keys.addEventListener("keydown", key as EventListener, !inline);
     el.addEventListener("wheel", wheel, { passive: false });
     return () => {
       resized.disconnect();
-      window.removeEventListener("keydown", key, true);
+      keys.removeEventListener("keydown", key as EventListener, !inline);
       el.removeEventListener("wheel", wheel);
     };
   }, []);
@@ -163,12 +195,16 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
     // 双击缩略图打开的：第二下落在这里，不算
     if (Date.now() - opened.current < 350) return;
     if (image) swap(...fromCenter(event));
-    else props.onClose();
+    else props.onClose?.();
   };
 
   const scale = at?.scale ?? (size ? fitted(size, room) : 1);
-  const style = size
-    ? { width: `${size.w * scale}px`, height: `${size.h * scale}px`, transform: `translate(calc(-50% + ${at?.x ?? 0}px), calc(-50% + ${at?.y ?? 0}px))` }
+  const style = natural
+    ? {
+        width: `${natural.w * scale}px`,
+        height: `${natural.h * scale}px`,
+        transform: `translate(calc(-50% + ${at?.x ?? 0}px), calc(-50% + ${(at?.y ?? 0) - lift}px)) rotate(${turns * 90}deg)`,
+      }
     : { visibility: "hidden" };
   const bar = (icon: string, title: string, go: () => void) => (
     <button title={title} onClick={go}>
@@ -176,7 +212,7 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
     </button>
   );
   return (
-    <div class={`zoom ${at ? "on" : ""} ${held ? "held" : ""}`} ref={root} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
+    <div class={`zoom ${inline ? "in" : ""} ${at ? "on" : ""} ${held ? "held" : ""}`} ref={root} tabIndex={inline ? 0 : undefined} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
       {props.url ? (
         <img
           key={props.url}
@@ -184,11 +220,18 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
           alt={props.alt ?? ""}
           draggable={false}
           style={style}
-          onLoad={({ currentTarget: image }) => setSize({ w: image.naturalWidth || 640, h: image.naturalHeight || 480 })}
+          onLoad={({ currentTarget: image }) => {
+            const found = { w: image.naturalWidth || 640, h: image.naturalHeight || 480 };
+            setSize(found);
+            props.onSize?.(found);
+          }}
         />
       ) : null}
       {props.children}
-      <div class="zoom-bar">
+      <div class={inline ? "vt" : "zoom-bar"}>
+        {size && bar("rotateCcw", t("向左旋转"), () => rotate(3))}
+        {size && bar("rotate", t("向右旋转"), () => rotate(1))}
+        {size && <i />}
         {size && bar("minus", t("缩小"), () => zoom(1 / STEP))}
         {size && (
           <button class="pct" title={at ? t("适应窗口") : t("原始大小")} onClick={() => swap()}>
@@ -196,7 +239,10 @@ export function Enlarge(props: { url?: string; alt?: string; onClose: () => void
           </button>
         )}
         {size && bar("plus", t("放大|图片"), () => zoom(STEP))}
-        {bar("x", t("关闭"), props.onClose)}
+        {size && inline && <i />}
+        {size && inline && bar("scan", t("适应窗口"), () => setAt(null))}
+        {props.tools}
+        {props.onClose && bar("x", t("关闭"), props.onClose)}
       </div>
     </div>
   );

@@ -2,10 +2,12 @@
 // 布局、菜单照电脑版 files_view.rs、files_ops.rs。编辑器（CodeMirror）用到时才加载。
 import { signal } from "@preact/signals";
 import type { ComponentChildren, RefObject } from "preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { file_opening } from "./core/fr_web";
+import { lazy, Suspense } from "preact/compat";
+import { useEffect, useMemo, useRef } from "preact/hooks";
+import { file_opening, markdown_front } from "./core/fr_web";
 import {
   activeDoc,
+  bump,
   activeOf,
   archiveOf,
   checkActive,
@@ -48,6 +50,7 @@ import {
   render,
   reveal,
   save,
+  saveTurn,
   setPreview,
   show,
   showIgnored,
@@ -80,7 +83,9 @@ import { fileIconOf, Icon } from "./icons";
 import { DetailsButton, DetailsCard } from "./RepoDetails";
 import { t, tf } from "./i18n";
 import { markdownFile } from "./md";
+import { headingsOf, linesOf, OutlinePane, outlineOpen, reached, toggleOutline, useNav, useScrollNav, type Heading, type Nav } from "./Outline";
 import { askFind, PreviewView } from "./PreviewView";
+import { tally } from "./SheetView";
 import { hint, useKey, withKey } from "./keys";
 import { generation, go, link, narrow, type Route } from "./state";
 import { termMenu } from "./termMenu";
@@ -99,6 +104,27 @@ const copy = (text: string) => void copyText(text);
 function opening(path: string): Opening {
   return JSON.parse(file_opening(path)) as Opening;
 }
+
+// ---------- 大纲 ----------
+
+const NONE: Heading[] = [];
+/** 一份文字的标题：显示着的那一份只认一遍。 */
+let known: { text: string; rows: Heading[] } = { text: "", rows: NONE };
+
+/** 正看着的内容有哪些标题：Markdown（两面都有）、插件转出来的 Markdown、网页。 */
+function outlineOf(doc: Doc | undefined): Heading[] {
+  if (doc?.state !== "ready") return NONE;
+  let text = "";
+  if ((doc.kind === "card" || viaPlugin(doc)) && doc.shown) {
+    if (doc.shown.data.format === "html") return doc.shown.data.outline ?? NONE;
+    if (doc.shown.data.format === "markdown") text = doc.shown.data.text ?? "";
+  } else if (doc.kind === "text" && doc.markdown) text = doc.read?.() ?? doc.text;
+  if (!text) return NONE;
+  if (known.text !== text) known = { text, rows: headingsOf(text) };
+  return known.rows;
+}
+
+const PdfView = lazy(() => import("./PdfView"));
 
 // ---------- 编辑器（用到时才加载） ----------
 
@@ -889,9 +915,11 @@ function DocHead(props: { doc?: Doc; repo: string }) {
   const mark = doc ? markOf(doc.path) : undefined;
   const parts = doc ? doc.path.split("/") : [];
   const text = !!doc && doc.kind === "text" && doc.state === "ready";
-  const canSave = !!doc && text && !doc.readonly && !doc.saving && (doc.dirty || doc.gone);
+  const turned = doc?.kind === "image" && doc.state === "ready" && !!doc.turns;
+  const canSave = !!doc && !doc.saving && ((text && !doc.readonly && (doc.dirty || doc.gone)) || (turned && !doc.fixed));
+  const heads = outlineOf(doc).length > 0;
   const saving = !!doc?.saving;
-  const saveTip = canSave ? hint("file.save") || undefined : text && !doc.readonly && !doc.saving ? t("无未保存的修改") : undefined;
+  const saveTip = turned && doc?.fixed ? doc.fixed : canSave ? hint("file.save") || undefined : text && !doc.readonly && !doc.saving ? t("无未保存的修改") : undefined;
   const by = doc?.by.plugin ? tf("由 {plugin} 预览", { plugin: doc.by.plugin }) : undefined;
   const shown = doc?.state === "ready" && doc.kind === "card" && !!doc.shown;
   return (
@@ -936,6 +964,11 @@ function DocHead(props: { doc?: Doc; repo: string }) {
           </button>
         </span>
       )}
+      {(heads || (doc?.markdown && doc.kind === "text")) && (
+        <button class={`ib ${heads && outlineOpen() ? "on" : ""}`} disabled={!heads} title={heads ? t("大纲") : t("此文件没有标题")} aria-pressed={heads && outlineOpen()} onClick={() => toggleOutline()}>
+          <Icon name="listTree" />
+        </button>
+      )}
       {shown && (
         <button class="fbtn" onClick={() => void download(doc.path)}>
           <Icon name="download" />
@@ -965,7 +998,7 @@ function DocHead(props: { doc?: Doc; repo: string }) {
         <Icon name="more" />
       </button>
       {doc && !shown && (
-        <button class={`btn fsave ${canSave || saving ? "pri" : ""}`} disabled={!canSave} title={saveTip} onClick={() => void save(doc)}>
+        <button class={`btn fsave ${canSave || saving ? "pri" : ""}`} disabled={!canSave} title={saveTip} onClick={() => void (turned ? saveTurn(doc) : save(doc))}>
           {t("保存")}
         </button>
       )}
@@ -1109,18 +1142,28 @@ async function openLink(path: string): Promise<void> {
   }
 }
 
-function Preview(props: { doc: Doc }) {
+function Preview(props: { doc: Doc; nav?: Nav }) {
   void ftick.value;
   const { doc } = props;
-  return <Rendered doc={doc} text={doc.read?.() ?? doc.text} />;
+  return <Rendered doc={doc} text={doc.read?.() ?? doc.text} nav={props.nav} />;
 }
 
 /** 排好的 Markdown：文件自己的，或插件转出来的（`box` 给查找用）。相对地址照文件所在的目录算。 */
-function Rendered(props: { doc: Doc; text: string; box?: RefObject<HTMLDivElement | null> }) {
+function Rendered(props: { doc: Doc; text: string; box?: RefObject<HTMLDivElement | null>; nav?: Nav }) {
   const { doc, text } = props;
   const own = useRef<HTMLDivElement>(null);
   const box = props.box ?? own;
-  const html = useMemo(() => markdownFile(text), [text]);
+  // 开头的 front matter 不排：排版器会把它当成标题
+  const html = useMemo(() => markdownFile(text.slice(markdown_front(text))), [text]);
+  useScrollNav(
+    props.nav,
+    () => box.current?.parentElement ?? null,
+    () => {
+      const all = box.current?.querySelectorAll("h1,h2,h3,h4,h5,h6") ?? [];
+      return (props.nav?.rows ?? []).map((row) => all[row.nth] ?? null);
+    },
+    [html],
+  );
   const dir = split(doc.path)[0];
   // 仓库里的图片：读出来再显示
   useEffect(() => {
@@ -1163,21 +1206,36 @@ function Rendered(props: { doc: Doc; text: string; box?: RefObject<HTMLDivElemen
   );
 }
 
-/** 图片（电脑版 `render_image`）：居中，垫一层淡底，下面写尺寸和大小。 */
+/** 图片（电脑版 `render_image`）：在原处缩放、拖动、左右转；转过的能存回文件，存不回的按钮灰着、写明原因。 */
 function ImageView(props: { doc: Doc }) {
   void ftick.value;
   const { doc } = props;
-  const [dims, setDims] = useState("");
-  const [big, setBig] = useState(false);
-  const size = doc.stat ? sizeText(doc.stat.size) : "";
+  const turned = !!doc.turns;
   return (
-    <div class="fimg">
-      <button class="fpic" title={t("查看大图")} onClick={() => setBig(true)}>
-        <img src={doc.url} alt={split(doc.path)[1]} onLoad={(event) => setDims(`${event.currentTarget.naturalWidth} × ${event.currentTarget.naturalHeight}`)} />
-      </button>
-      <div class="fdim">{dims ? `${dims} · ${size}` : size}</div>
-      {big && doc.url && <Enlarge url={doc.url} alt={split(doc.path)[1]} onClose={() => setBig(false)} />}
-    </div>
+    <Enlarge
+      inline
+      url={doc.url}
+      alt={split(doc.path)[1]}
+      turns={doc.turns ?? 0}
+      onRotate={(turns) => {
+        doc.turns = turns;
+        bump();
+      }}
+      onSize={(dims) => {
+        doc.dims = dims;
+        bump();
+      }}
+      tools={
+        turned && (
+          <>
+            <i />
+            <button class="tx pri" disabled={!!doc.fixed || doc.saving} title={doc.fixed || t("保存旋转后的图片")} onClick={() => void saveTurn(doc)}>
+              {t("保存")}
+            </button>
+          </>
+        )
+      }
+    />
   );
 }
 
@@ -1228,6 +1286,9 @@ function StatusBar(props: { doc: Doc }) {
   // 预览着的：几行、几页，哪些没给全
   const note = ready && turned && doc.shown ? [doc.shown.layout.sheets[doc.shown.sheet]?.note, doc.shown.layout.note].filter(Boolean).join(" · ") : "";
   const plain = ready && doc.kind === "text" && !turned;
+  const { dims } = doc;
+  const about =
+    !ready ? "" : doc.kind === "pdf" ? (doc.pages ? tf("共 {n} 页", { n: doc.pages }) : "") : doc.kind === "image" && dims ? ((doc.turns ?? 0) % 2 ? `${dims.h} × ${dims.w}` : `${dims.w} × ${dims.h}`) : "";
   return (
     <div class="fstat">
       {plain && (
@@ -1236,11 +1297,13 @@ function StatusBar(props: { doc: Doc }) {
           <button onClick={() => toggleWrap(doc)}>{doc.wrap ? t("自动换行：开") : t("自动换行：关")}</button>
         </>
       )}
+      {about && <span>{about}</span>}
       {note && (
         <span class="fnt" title={note}>
           {note}
         </span>
       )}
+      {turned && tally.value && <span>{tally.value}</span>}
       <span class="sp" />
       {plain && (
         <>
@@ -1254,9 +1317,32 @@ function StatusBar(props: { doc: Doc }) {
   );
 }
 
+/** 源文件那一面和大纲接上：看到哪一节照编辑器最上面的一行，点了跳到那一行。 */
+function useSourceNav(doc: Doc, nav: Nav, on: boolean): void {
+  const lines = useMemo(() => (on ? linesOf(doc.read?.() ?? doc.text, nav.rows) : []), [on, nav.rows]);
+  const top = doc.top ?? 1;
+  useEffect(() => {
+    if (on) nav.at.value = reached(lines, top);
+  }, [on, lines, top]);
+  useEffect(() => {
+    if (!on) return;
+    const jump = (row: Heading) => {
+      doc.goto = { line: lines[nav.rows.indexOf(row)] ?? 1, col: 1, top: true };
+      bump();
+    };
+    nav.jump.current = jump;
+    return () => {
+      if (nav.jump.current === jump) nav.jump.current = null;
+    };
+  }, [on, lines]);
+}
+
 function DocBody(props: { doc: Doc }) {
   void ftick.value;
   const { doc } = props;
+  const nav = useNav(outlineOf(doc));
+  const source = doc.state === "ready" && doc.kind === "text" && !doc.preview;
+  useSourceNav(doc, nav, source);
   let body: ComponentChildren;
   if (doc.state === "loading" || doc.state === "idle") body = <div class="fnote2">{t("正在读取文件…")}</div>;
   else if (doc.state === "error") {
@@ -1269,7 +1355,7 @@ function DocBody(props: { doc: Doc }) {
       </div>
     );
   } else if ((doc.kind === "card" || viaPlugin(doc)) && doc.shown) {
-    body = <PreviewView path={doc.path} shown={doc.shown} onSheet={(at) => pickSheet(doc, at)} rendered={(text, box) => <Rendered doc={doc} text={text} box={box} />} />;
+    body = <PreviewView path={doc.path} shown={doc.shown} onSheet={(at) => pickSheet(doc, at)} nav={nav} rendered={(text, box) => <Rendered doc={doc} text={text} box={box} nav={nav} />} />;
   } else if (viaPlugin(doc) && doc.noview) {
     body = (
       <div class="fnote2 bad">
@@ -1282,7 +1368,13 @@ function DocBody(props: { doc: Doc }) {
   } else if (viaPlugin(doc)) body = <div class="fnote2">{t("正在读取文件…")}</div>;
   else if (doc.kind === "card") body = <Card doc={doc} />;
   else if (doc.kind === "image") body = <ImageView doc={doc} />;
-  else if (doc.markdown && doc.preview) body = <Preview doc={doc} />;
+  else if (doc.kind === "pdf") {
+    body = (
+      <Suspense fallback={<div class="fnote2">{t("正在读取文件…")}</div>}>
+        <PdfView doc={doc} />
+      </Suspense>
+    );
+  } else if (doc.markdown && doc.preview) body = <Preview doc={doc} nav={nav} />;
   else {
     loadEditor();
     const loaded = editorModule.value;
@@ -1292,7 +1384,10 @@ function DocBody(props: { doc: Doc }) {
   const rendered = doc.state === "ready" && doc.kind === "text" && doc.markdown && doc.preview && !viaPlugin(doc);
   return (
     <>
-      <div class="fbody">{body}</div>
+      <div class="fbody">
+        {body}
+        {nav.rows.length > 0 && outlineOpen() && <OutlinePane nav={nav} />}
+      </div>
       {!rendered && <StatusBar doc={doc} />}
     </>
   );
@@ -1348,12 +1443,12 @@ export function FilesPage(props: { at: FilesRoute }) {
     const doc = activeDoc();
     if (!doc) return false;
     if (inEditor()) return false;
-    void save(doc);
+    void (doc.kind === "image" ? saveTurn(doc) : save(doc));
   });
   useKey("git.find", () => {
     const doc = activeDoc();
     if (inEditor()) return false;
-    // 纯文字、网页的预览整个都在页面上：用浏览器自己的查找
+    // 纯文字的预览整个都在页面上：用浏览器自己的查找
     if (doc?.state === "ready" && doc.shown && (doc.kind === "card" || viaPlugin(doc))) return askFind(doc.shown) ? undefined : false;
     if (!doc || doc.kind !== "text" || doc.state !== "ready") {
       const box = document.querySelector<HTMLInputElement>(".ffil input");

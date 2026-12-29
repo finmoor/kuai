@@ -6428,5 +6428,8 @@
   "角度|参数名": "Degrés",
   "求和 {sum} · 平均 {mean} · 计数 {count}": "Somme {sum} · Moyenne {mean} · Nombre {count}",
   "向左旋转": "Pivoter à gauche",
-  "保存旋转后的图片": "Enregistrer l’image pivotée"
+  "保存旋转后的图片": "Enregistrer l’image pivotée",
+  "其他程序已修改此文件，旋转未保存。": "Un autre programme a modifié ce fichier. La rotation n’a pas été enregistrée.",
+  "此文件没有标题": "Ce fichier n’a pas de titres",
+  "{name}（已隐藏）": "{name} (masquée)"
 }
