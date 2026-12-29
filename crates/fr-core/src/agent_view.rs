@@ -1580,6 +1580,21 @@ pub fn mode_note(caps: &crate::agent::Caps, program: Program, id: &str) -> &'sta
     }
 }
 
+/// 速度档的说明：程序给了就用程序的（Codex 的是英文），Claude 的快速模式没给，照它的说法写。`live`：在对话里换，
+/// 程序会存成新会话的默认。
+pub fn tier_detail(tier: &Tier, live: bool) -> String {
+    let own = match (tier.detail.is_empty(), tier.id.as_str()) {
+        (false, _) => tier.detail.as_str(),
+        (true, "fast") => tr("输出更快，按额外用量计费。"),
+        _ => "",
+    };
+    match (live, own.is_empty()) {
+        (false, _) => own.to_string(),
+        (true, true) => tr("同时改为新会话的默认速度").to_string(),
+        (true, false) => format!("{own}\n{}", tr("同时改为新会话的默认速度")),
+    }
+}
+
 /// 速度档写成字：标准、快速（Codex 的 `priority`、Claude 的 `fast`）、极速（`ultrafast`）；别的照
 /// 程序给的名字。
 pub fn tier_label(id: &str, name: &str) -> String {

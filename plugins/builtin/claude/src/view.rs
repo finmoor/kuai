@@ -257,6 +257,7 @@ fn look(mut rows: Vec<Row>, cols: u16) -> View {
                 mode: (term_text::claude_mode(&rows))
                     .and_then(unified_mode)
                     .map(str::to_string),
+                tier: None,
             };
         }
         None => {

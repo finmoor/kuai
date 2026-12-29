@@ -22,7 +22,7 @@
 //!
 //! 屏幕会被抓到画了一半的样子（线没画满）：线不满宽就当没有，等下一帧。
 
-use fr_core::agent::{EditOp, FileEdit};
+use fr_core::agent::{EditOp, FileEdit, TIER_STANDARD};
 use fr_core::term_text::{cells, rejoin, strip_images, width};
 use fr_plugin::proto::{
     AskChoice, AskView, Draft, DraftState, Fill, Line, Nav, Panel, PanelOption, Presence, Progress,
@@ -647,7 +647,7 @@ fn elapsed(text: &str) -> Option<u64> {
 
 /// 输入框底下的状态行：`  GPT-6.2-Sol low · ~/repo`，窗口窄的折成几行。
 fn status(foot: &[Line]) -> Status {
-    // 模型的名字（可能带空格）、思考深度，后面可能还有速度档（`fast`）
+    // 模型的名字（可能带空格）、思考深度，后面是速度档（`fast`），标准的不写
     let whole = (foot.iter().map(|row| row.text.trim())).fold(String::new(), |mut all, row| {
         all.push_str(row);
         all.push(' ');
@@ -656,14 +656,16 @@ fn status(foot: &[Line]) -> Status {
     let found = whole.split_once(" · ").and_then(|(head, _)| {
         let words: Vec<&str> = head.split_whitespace().collect();
         let at = (words.iter().rposition(|word| EFFORTS.contains(word))).filter(|at| *at > 0)?;
-        Some((words[..at].join("-"), words[at]))
+        let tier = words.get(at + 1).copied().unwrap_or(TIER_STANDARD);
+        Some((words[..at].join("-"), words[at], tier))
     });
     match found {
-        Some((model, effort)) => Status {
+        Some((model, effort, tier)) => Status {
             // 写的是名字（`GPT-6.2-Sol`、`GPT-6.1 Terra`），编号是它的小写、空格换成连字符
             model: Some(model.to_lowercase()),
             effort: Some(effort.to_string()),
             mode: None,
+            tier: Some(tier.to_lowercase()),
         },
         None => Status::default(),
     }
@@ -1530,6 +1532,7 @@ mod tests {
         assert_eq!(idle.busy, Tri::No);
         assert_eq!(idle.status.model.as_deref(), Some("gpt-6.2-sol"));
         assert_eq!(idle.status.effort.as_deref(), Some("low"));
+        assert_eq!(idle.status.tier.as_deref(), Some("default"));
         let line = |text: &str| Line {
             text: text.to_string(),
             ..Line::default()
@@ -1537,6 +1540,7 @@ mod tests {
         let fast = status(&[line("  GPT-6.1 Terra xhigh fast · ~/repo")]);
         assert_eq!(fast.model.as_deref(), Some("gpt-6.1-terra"));
         assert_eq!(fast.effort.as_deref(), Some("xhigh"));
+        assert_eq!(fast.tier.as_deref(), Some("fast"));
         assert_eq!(idle.noise, vec![[0, 1]]);
 
         let typed = view(&screen(&[

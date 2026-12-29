@@ -24,6 +24,7 @@
 - Android: The Remote page shows each host's operating system logo and connection type.
 - Installed plugins can be searched and filtered by category, and each one shows its icon and category.
 - Change the model, thinking effort or permission mode in a chat while the program is working. The change applies from the next request.
+- Switch Codex between Standard and Fast speed in a chat, including while it is working. Codex also uses the new speed for new sessions.
 - Fixed Claude Code usage failing to update when the computer is busy. Reading it no longer scans the whole session history.
 - When usage can't be read, the reason now matches the actual cause and follows the interface language.
 - In chats, the steps of the latest turn stay expanded until you send your next message, including while the program continues on its own after a background task.

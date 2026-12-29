@@ -58,4 +58,6 @@ features = [
   { id = "option:effort", by = "default", open = "/model", via = ["model"] },
   # 权限模式：`/permissions` 开出来一层，回车只管这一个会话；选完全访问时程序再问一句，由人回答
   { id = "option:mode", by = "default", open = "/permissions" },
+  # 速度档：`/fast` 开、再来一次关，干活时也行。程序会存成新会话的默认
+  { id = "option:tier", by = "default", toggle = "/{name}" },
 ]

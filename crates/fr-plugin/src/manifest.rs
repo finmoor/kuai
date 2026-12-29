@@ -63,6 +63,7 @@ impl Group {
                 "option:model",
                 "option:effort",
                 "option:mode",
+                "option:tier",
             ],
             Group::Quota => &["quota", "quota.reset"],
         }
@@ -291,9 +292,24 @@ pub struct Feature {
     /// 确认、走过去
     #[serde(default)]
     pub via: Vec<String>,
+    /// 速度档用：输入这句、回车开关一档，`{name}` 是那一档名字的小写（`/{name}`：`/fast`）。开着的再输一次是
+    /// 关掉，换没换成看状态行（[`crate::proto::Status::tier`]）
+    #[serde(default)]
+    pub toggle: Option<String>,
     /// 认画面用：每行带上头一个字的样子（[`crate::proto::Line::style`]），颜色变了也再问。指着哪一项只靠颜色分的程序用
     #[serde(default)]
     pub colors: bool,
+}
+
+impl Feature {
+    /// 换选项有默认做法：写了轮换的键（按到状态行上是要的那个值为止）、怎么打开面板（挪到要的那个值再按生效的键），
+    /// 速度档写了开关的命令。
+    pub fn turns(&self) -> bool {
+        match self.id.as_str() {
+            "option:tier" => self.toggle.is_some(),
+            id => id.starts_with("option:") && (self.cycle.is_some() || self.open.is_some()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -1047,12 +1063,8 @@ impl Manifest {
                     }
                     ids.push(&feature.id);
                     version::check(&feature.ranges)?;
-                    // 选项写了轮换的键就有默认做法：按到状态行上是要的那个值为止
-                    // 写了怎么打开面板的也有：挪到要的那个值再按生效的键
-                    let cycled = feature.id.starts_with("option:")
-                        && (feature.cycle.is_some() || feature.open.is_some());
                     if feature.by == By::Default
-                        && !cycled
+                        && !feature.turns()
                         && !DEFAULTS.contains(&feature.id.as_str())
                     {
                         return Err(tf!("功能点没有默认做法：{id}", id = feature.id));
@@ -1359,12 +1371,10 @@ impl Manifest {
                 let method = match feature.id.as_str() {
                     "records" => "records.read",
                     // 按键、开面板换的由 kuaid 做
-                    one if one.starts_with("option:") => {
-                        match feature.cycle.is_some() || feature.open.is_some() {
-                            true => continue,
-                            false => "option.set",
-                        }
-                    }
+                    one if one.starts_with("option:") => match feature.turns() {
+                        true => continue,
+                        false => "option.set",
+                    },
                     one if group.id.features().contains(&one) => one,
                     _ => continue,
                 };

@@ -620,6 +620,8 @@ struct Core {
     view_at: Option<Instant>,
     /// 状态行上最近一次写着的权限模式；还没看到过是空的
     mode: String,
+    /// 状态行上最近一次写着的速度档（编号）；还没看到过是空的
+    tier: String,
     /// 问画面连着几次没问出来（插件慢、报错），和到什么时候再问（[`Core::missed`]）
     misses: u32,
     ask_again: Option<Instant>,
@@ -792,6 +794,25 @@ impl Picked {
         }
         late
     }
+}
+
+/// 速度档 `id` 的名字，小写。
+fn tier_name(caps: &fr_core::agent::Caps, id: &str) -> String {
+    let named = caps.models.iter().flat_map(|model| &model.tiers);
+    let named = named.filter(|tier| tier.id == id && !tier.name.is_empty());
+    named
+        .map(|tier| tier.name.as_str())
+        .next()
+        .unwrap_or(id)
+        .to_lowercase()
+}
+
+/// 状态行上写的速度档 `shown`（编号、名字都行）的编号。
+fn tier_id(caps: &fr_core::agent::Caps, shown: &str) -> String {
+    (caps.models.iter().flat_map(|model| &model.tiers))
+        .find(|tier| tier.id == shown || tier.name.eq_ignore_ascii_case(shown))
+        .map_or(shown, |tier| tier.id.as_str())
+        .to_string()
 }
 
 /// 记录里写的模型（`claude-fable-5-2`）是清单里的哪一个（`claude-fable-5-2[1m]`、`sonnet`）：对话页照
@@ -1044,6 +1065,7 @@ impl Talk {
                 view_rev: 0,
                 view_at: None,
                 mode: String::new(),
+                tier: String::new(),
                 misses: 0,
                 ask_again: None,
                 #[cfg(test)]
@@ -2268,6 +2290,9 @@ impl Talk {
         let value = |picked: &Option<Picked>| picked.as_ref().map(|picked| picked.value.clone());
         let (picked_model, picked_mode) = (value(&core.picked_model), value(&core.picked_mode));
         let on_screen = shown.and_then(|status| status.effort.clone());
+        if let Some(tier) = shown.and_then(|status| status.tier.as_deref()) {
+            core.tier = tier_id(&core.state.caps, tier);
+        }
         if core.picked_effort.is_none() || (on_screen.is_some() && on_screen != core.stale_effort) {
             core.stale_effort = None;
         }
@@ -2311,6 +2336,7 @@ impl Talk {
                 .or(picked_mode)
                 .or_else(|| core.info.mode.clone())
                 .unwrap_or_default(),
+            tier: core.tier.clone(),
             session: core.conversation.clone().unwrap_or_default(),
             version: core.version.clone().unwrap_or_default(),
             context: crate::mods::context(
@@ -2460,14 +2486,16 @@ impl Talk {
         }
     }
 
-    /// 能选的模型、思考深度、权限模式。速度档在对话里换不了，不列。
+    /// 能选的模型、思考深度、权限模式、速度档。速度档在对话里换不了的不列。
     pub fn set_caps(&self, mut caps: fr_core::agent::Caps) {
-        caps.tier.clear();
-        for model in &mut caps.models {
-            model.tiers.clear();
-        }
         {
             let mut core = self.core();
+            if !self.turns_tier(&core) {
+                caps.tier.clear();
+                for model in &mut caps.models {
+                    model.tiers.clear();
+                }
+            }
             caps.loose = core.loose;
             core.emit(vec![Event::Caps(Box::new(caps))]);
         }
@@ -3322,6 +3350,27 @@ pub(super) fn is_root() -> bool {
 mod tests {
     use super::*;
     use crate::term::screen;
+
+    #[test]
+    fn 速度档_状态行上写名字的_对到编号() {
+        let tier = |id: &str, name: &str| fr_core::agent::Tier {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let caps = fr_core::agent::Caps {
+            models: vec![fr_core::agent::Model {
+                tiers: vec![tier("priority", "Fast"), tier("ultrafast", "Ultrafast")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(super::tier_id(&caps, "fast"), "priority");
+        assert_eq!(super::tier_id(&caps, "priority"), "priority");
+        assert_eq!(super::tier_id(&caps, "default"), "default");
+        assert_eq!(super::tier_name(&caps, "priority"), "fast");
+        assert_eq!(super::tier_name(&caps, "flex"), "flex");
+    }
 
     #[test]
     fn 只变了行首的颜色_清单里要颜色的才算画面变了() {

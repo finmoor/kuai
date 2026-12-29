@@ -2692,6 +2692,7 @@
   "标准|速度": "Estándar",
   "快速|速度": "Rápida",
   "极速|速度": "Ultrarrápida",
+  "同时改为新会话的默认速度": "También será la velocidad predeterminada de las sesiones nuevas",
   "当前模型不支持此速度。": "El modelo actual no admite esta velocidad.",
   "输入原因并发送，即拒绝": "Escribe un motivo y envíalo para rechazar",
   "运行命令、修改文件前先询问。": "Pide aprobación antes de ejecutar comandos o editar archivos.",

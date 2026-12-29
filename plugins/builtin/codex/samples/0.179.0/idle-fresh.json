@@ -160,6 +160,7 @@
         3
       ]
     ],
-    "screen": "starting"
+    "screen": "starting",
+    "status": {}
   }
 }

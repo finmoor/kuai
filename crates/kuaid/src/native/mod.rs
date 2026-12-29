@@ -1416,11 +1416,8 @@ impl Native {
         }
     }
 
-    /// `chat.set`（编号是终端的）：换模型、思考深度（都只管这一个会话）、权限模式。
+    /// `chat.set`（编号是终端的）：换模型、思考深度（都只管这一个会话）、权限模式、速度档。
     pub fn set(&self, set: &fr_core::agent::Set) -> Result<()> {
-        if set.tier.is_some() {
-            anyhow::bail!(tr("暂不支持在对话中更换速度，请切换到终端"));
-        }
         let talk = self.talk(&set.id)?;
         for (id, value) in [("model", &set.model), ("effort", &set.effort)] {
             // 空的是「默认」：照程序自己的设置，不动
@@ -1428,9 +1425,12 @@ impl Native {
                 talk.set_option(id, value)?;
             }
         }
-        match &set.mode {
-            Some(mode) => talk.set_mode(mode),
-            None => Ok(()),
+        if let Some(mode) = &set.mode {
+            talk.set_mode(mode)?;
+        }
+        match set.tier.as_deref() {
+            Some(tier) if !tier.is_empty() => talk.set_tier(tier),
+            _ => Ok(()),
         }
     }
 

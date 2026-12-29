@@ -147,6 +147,7 @@ fn footer(text: &str, names: &Names) -> Option<Foot> {
             }),
             effort: effort.filter(|_| !plans).map(str::to_string),
             mode: Some(mode.unwrap_or("supervised").into()),
+            tier: None,
         },
     };
     Some(Foot {

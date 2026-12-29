@@ -167,7 +167,8 @@
     "screen": "input",
     "status": {
       "effort": "max",
-      "model": "gpt-6.3-astra"
+      "model": "gpt-6.3-astra",
+      "tier": "default"
     }
   }
 }

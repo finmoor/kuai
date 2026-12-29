@@ -8,7 +8,7 @@ use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use fr_core::agent::{Choice, ChoiceKind, Status, SubTalk};
+use fr_core::agent::{Choice, ChoiceKind, Status, SubTalk, TIER_STANDARD};
 use fr_core::i18n::tr;
 use fr_core::term_text::strip_images;
 use fr_core::tf;
@@ -2135,6 +2135,56 @@ impl Talk {
         Err(close(anyhow!(tr("未找到该选项"))))
     }
 
+    /// 在对话里能换速度档。
+    pub(super) fn turns_tier(&self, core: &Core) -> bool {
+        (self.feature(core, "option:tier")).is_some_and(|feature| feature.by != By::None)
+    }
+
+    /// `chat.set` 的速度档：输入程序开关这一档的命令。开着的再输一次是关掉，所以要先从状态行上看出现在是哪一档；
+    /// 换成标准就是关掉现在的。
+    pub fn set_tier(&self, tier: &str) -> Result<()> {
+        if self.by_plugin("option:tier") {
+            return self.set_option("tier", tier);
+        }
+        let unable = || unsure(tr("未能更换，请切换到终端"));
+        let toggle = (self.default_act("option:tier")?.toggle).ok_or_else(unable)?;
+        let (session, plugin) = self.hands()?;
+        let _acting = self.acting(&session);
+        self.core().driving = true;
+        let caps = self.core().state.caps.clone();
+        let on = |view: &View| {
+            let shown = view.status.tier.as_deref()?;
+            Some(super::tier_id(&caps, shown))
+        };
+        let done = (|| {
+            let view = (self.now(&session, &plugin))
+                .ok_or_else(|| unsure(tr("尚未识别程序的界面，请切换到终端")))?;
+            let view = self.at_input(&session, &plugin, view)?;
+            let now = on(&view).ok_or_else(unable)?;
+            if now == tier {
+                return Ok(());
+            }
+            let which = match tier {
+                TIER_STANDARD => &now,
+                _ => tier,
+            };
+            let line = toggle.replace("{name}", &super::tier_name(&caps, which));
+            let clear = (self.default_act("act.send").ok()).and_then(|feature| feature.clear);
+            let view = self.clear(&session, &plugin, view, clear)?;
+            self.enter(&session, &plugin, &view, &line, false, &[])?;
+            let from = self.core().tracker.rev;
+            let turned = |view: &View| on(view).as_deref() == Some(tier);
+            (self.after(&session, &plugin, from, turned))
+                .map(drop)
+                .ok_or_else(unable)
+        })();
+        self.shown(&session, &plugin, None);
+        if done.is_ok() {
+            self.picked("tier", tier);
+        }
+        done
+    }
+
     /// `chat.set` 的权限模式。
     pub fn set_mode(&self, mode: &str) -> Result<()> {
         let mine = {
@@ -2354,6 +2404,7 @@ impl Talk {
                         .filter(|now| now != value);
                 }
                 "mode" => core.picked_mode = picked(&core.info.mode),
+                "tier" => core.tier = value.to_string(),
                 _ => {}
             }
         }

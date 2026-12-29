@@ -1665,23 +1665,19 @@ fn settings_of(chat: &agent::State) -> ChatSettings {
             true => modes,
             false => Vec::new(),
         },
-        tier_rows: tier_rows(&chat.caps.models, model),
+        tier_rows: tier_rows(&chat.caps.models, model, true),
         logo: chat.info.agent.spec().logo.unwrap_or("bot").to_string(),
         logo_color: crate::board::icon_color(chat.info.agent.spec().logo.unwrap_or("bot"), None),
     }
 }
 
-/// 速度档的说明：程序给了就用程序的，Claude 的快速模式没给，照它的说法写（同电脑版 `tier_detail`）。
-fn tier_detail(tier: &agent::Tier) -> String {
-    match (tier.detail.is_empty(), tier.id.as_str()) {
-        (false, _) => tier.detail.clone(),
-        (true, "fast") => tr("输出更快，按额外用量计费。").to_string(),
-        _ => String::new(),
-    }
-}
-
 /// 速度一节的各行（同电脑版 `picker::tier_rows`）：标准在前，各模型的速度档合在一起，这个模型没有的灰着。
-pub fn tier_rows(models: &[agent::Model], model: Option<&agent::Model>) -> Vec<TierRow> {
+/// `live`：在对话里换（[`view::tier_detail`]）。
+pub fn tier_rows(
+    models: &[agent::Model],
+    model: Option<&agent::Model>,
+    live: bool,
+) -> Vec<TierRow> {
     let mut all: Vec<&agent::Tier> = Vec::new();
     for tier in models.iter().flat_map(|model| &model.tiers) {
         if !all.iter().any(|seen| seen.id == tier.id) {
@@ -1696,7 +1692,7 @@ pub fn tier_rows(models: &[agent::Model], model: Option<&agent::Model>) -> Vec<T
         id: tier.id.clone(),
         name: view::tier_label(&tier.id, &tier.name),
         detail: match usable {
-            true => tier_detail(tier),
+            true => view::tier_detail(tier, live),
             false => tr("当前模型不支持此速度。").to_string(),
         },
         usable,

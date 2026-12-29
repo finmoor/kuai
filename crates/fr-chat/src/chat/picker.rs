@@ -20,14 +20,8 @@ pub use fr_ui::ui::{SEARCH_FROM, model_hit};
 /// 速度档写成字（和手机版共用）。
 pub(crate) use fr_core::agent_view::tier_label;
 
-/// 悬停时的说明：程序给了就用程序的（Codex 的是英文），Claude 的快速模式没给，照它的说法写。
-pub(crate) fn tier_detail(tier: &Tier) -> String {
-    match (tier.detail.is_empty(), tier.id.as_str()) {
-        (false, _) => tier.detail.clone(),
-        (true, "fast") => tr("输出更快，按额外用量计费。").to_string(),
-        _ => String::new(),
-    }
-}
+/// 悬停时的说明（和手机版共用）。
+pub(crate) use fr_core::agent_view::tier_detail;
 
 /// 模型能选的速度档（和手机版共用）。
 pub use fr_core::agent_view::tier_choices;
@@ -64,7 +58,7 @@ pub use fr_core::agent_view::tier_in;
 pub(crate) type PickTier = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 /// 「速度」（行见 [`tier_rows`]）：右边一排分段，悬停看说明；这个模型没有的灰着、点不了。`current`
-/// 空着（模型没有速度档）算标准。
+/// 空着（模型没有速度档）算标准。`prefix` 是 `chat` 的在对话里换，另说一句会改默认。
 pub fn tier_section(
     prefix: &'static str,
     choices: &[(Tier, bool)],
@@ -82,7 +76,7 @@ pub fn tier_section(
     let segs = choices.iter().map(|(tier, usable)| {
         let (id, pick) = (tier.id.clone(), on_pick.clone());
         let detail = match usable {
-            true => tier_detail(tier),
+            true => tier_detail(tier, prefix == "chat"),
             false => tr("当前模型不支持此速度。").to_string(),
         };
         let on = tier.id == current;
@@ -529,9 +523,10 @@ mod tests {
             detail: detail.into(),
             ..Default::default()
         };
-        assert_eq!(tier_detail(&tier("priority", "Fastest")), "Fastest");
-        assert!(!tier_detail(&tier("fast", "")).is_empty());
-        assert!(tier_detail(&tier("flex", "")).is_empty());
+        assert_eq!(tier_detail(&tier("priority", "Fastest"), false), "Fastest");
+        assert!(tier_detail(&tier("priority", "Fastest"), true).starts_with("Fastest\n"));
+        assert!(!tier_detail(&tier("fast", ""), false).is_empty());
+        assert!(tier_detail(&tier("flex", ""), false).is_empty());
     }
 
     /// 速度一节列这个程序所有模型的档（换模型时弹层不跳），这个模型没有的灰着。

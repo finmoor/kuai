@@ -131,7 +131,8 @@
     "screen": "terminal",
     "status": {
       "effort": "medium",
-      "model": "gpt-6.2-sol"
+      "model": "gpt-6.2-sol",
+      "tier": "default"
     }
   }
 }

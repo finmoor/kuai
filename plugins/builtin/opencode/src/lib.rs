@@ -661,6 +661,7 @@ impl OpenCode {
             },
             effort: model["variant"].as_str().map(str::to_string),
             mode: Some(records::mode_of(info["agent"].as_str().unwrap_or("build")).to_string()),
+            tier: None,
         };
         view.ask = match self.asked(open, id, &children)? {
             Some(ask) => ask,

@@ -5,6 +5,7 @@
 //! 新建的那样），`/show <会话号>` 换到开着的另一个，`/quit` 退出；别的都是一句话，回答 `收到：<话>`。
 //! `/ask` 问三题、不等回答，这一轮一直开着（见 [`Later`]），`/over` 做完这一轮，`/again` 做完马上又问；这中间说的话加进这一轮。
 //! `/think` 想几下（只有小标题）、跑一条命令：一轮正开着时接着开着，不然答一句就做完。
+//! `/fast` 开关快速，状态行上模型后面多一个 `fast`。
 //! 配置目录的 `breaks` 里写着几，接下来就有几个回车被当成内容里的换行：Windows 上的真的在电脑忙时会这样。
 
 use std::collections::BTreeMap;
@@ -55,6 +56,7 @@ struct Fake {
     /// 说过的话
     said: BTreeMap<String, Vec<String>>,
     draft: String,
+    fast: bool,
     /// 开着的一轮（`/ask`）
     turn: Option<String>,
     asks: Vec<Later>,
@@ -91,6 +93,7 @@ impl Fake {
             said: BTreeMap::new(),
             draft: String::new(),
             turn: None,
+            fast: false,
             asks: Vec::new(),
             page: None,
         };
@@ -369,6 +372,7 @@ impl Fake {
                 self.ask();
             }
             "/think" => self.think(),
+            "/fast" => self.fast = !self.fast,
             "/show" => {
                 let at = self.open.iter().position(|thread| thread.id == rest);
                 self.shown = at.unwrap_or(now);
@@ -443,7 +447,11 @@ impl Fake {
             Some(_) => "← for agents · esc to interrupt",
             None => "? for shortcuts",
         };
-        screen += &format!("  GPT-6.2-Sol medium · {}{name}\r\n  {foot}", self.cwd);
+        let fast = if self.fast { " fast" } else { "" };
+        screen += &format!(
+            "  GPT-6.2-Sol medium{fast} · {}{name}\r\n  {foot}",
+            self.cwd
+        );
         let last = self.draft.rsplit('\n').next().unwrap_or_default();
         let typed = 2 + unicode_width::UnicodeWidthStr::width(last);
         let down = "\x1b[B".repeat(self.draft.matches('\n').count());

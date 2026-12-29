@@ -295,3 +295,36 @@ fn 答着提问_这一轮的计时不断() {
         }
     }
 }
+
+/// 在对话里换速度：替人开关 `/fast`，已经是要的那档不再按（再按就关掉了）；人在终端里换的也看得出。
+#[test]
+fn 在对话里换速度_干活时也行() {
+    let Some(desk) = Desk::new(false) else { return };
+    let home = &desk.home;
+    let term = desk.open("速度");
+    let events = Events::new(home, &term);
+    let set = |tier: &str| home.api("chat.set", json!({ "id": term, "tier": tier }));
+    let shows = |tier: &str| {
+        events.until(tier, |event| event["ev"] == "info" && event["tier"] == tier);
+    };
+    let fast = || {
+        home.kuai(&["session", "capture", &term, "--area", "screen"])
+            .contains("medium fast")
+    };
+    set("fast");
+    shows("fast");
+    set("fast");
+    assert!(fast());
+    set("default");
+    shows("default");
+    assert!(!fast());
+    desk.run(&term, "/fast");
+    shows("fast");
+    // 一轮开着
+    desk.run(&term, "/ask");
+    events.until("提问", |event| event["ev"] == "ask");
+    set("default");
+    shows("default");
+    assert!(!fast());
+    desk.say(&term, "还在吗");
+}

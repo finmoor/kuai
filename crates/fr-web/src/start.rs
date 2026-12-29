@@ -268,7 +268,12 @@ pub fn models_from(board: &Board, preset: &str, chat: bool, result: Value) -> Re
         let agent::CapsReply { caps, stale } = serde_json::from_value(result)?;
         let models: Vec<ModelView> = caps.models.iter().map(model_view).collect();
         let tier_rows = (caps.models.iter())
-            .map(|model| (model.id.clone(), tier_rows(&caps.models, Some(model))))
+            .map(|model| {
+                (
+                    model.id.clone(),
+                    tier_rows(&caps.models, Some(model), false),
+                )
+            })
             .filter(|(_, rows)| !rows.is_empty())
             .collect();
         let commands = (caps.commands.iter())

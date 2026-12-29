@@ -2692,6 +2692,7 @@
   "标准|速度": "Standard",
   "快速|速度": "Fast",
   "极速|速度": "Ultrafast",
+  "同时改为新会话的默认速度": "Also becomes the default speed for new sessions",
   "当前模型不支持此速度。": "The current model does not support this speed.",
   "输入原因并发送，即拒绝": "Type a reason and send to reject",
   "运行命令、修改文件前先询问。": "Asks before running commands or editing files.",

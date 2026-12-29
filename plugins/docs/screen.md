@@ -33,7 +33,7 @@ features = [
 | `act.interrupt` | 打断正在干的这一轮 |
 | `act.push` | 把排着队的话马上交给程序，不等手上的干完（「立即发送」）。`view` 里写了 `push` 的不用声明；写 `by = "none"` 是不做 |
 | `act.answer` | 回答提问、菜单 |
-| `option:model`、`option:effort`、`option:mode` | 运行中换模型、思考深度、权限模式 |
+| `option:model`、`option:effort`、`option:mode`、`option:tier` | 运行中换模型、思考深度、权限模式、速度档 |
 
 除了 `view`，动作有两种做法，写在 `by` 里：
 
@@ -51,6 +51,7 @@ features = [
 | `cycle` | `option:*` | 按这个键轮着换，按到 `status` 里是要的那个为止 |
 | `order` | `option:*` | `cycle` 照什么先后轮，写 `caps` 里的编号，不是每个会话都轮得到的也写上。权限模式里有「完全访问」的要写：干活时 kuaid 不替人途经它 |
 | `open` | `option:*` | 输入这句、回车打开面板，在面板里挪。和 `cycle` 写一个 |
+| `toggle` | `option:tier` | 输入这句、回车开关一档速度，`{name}` 换成那一档名字的小写：`"/{name}"` 是 `/fast`。开着的再输一次是关掉。要看得出换没换成：`status` 里要有 `tier` |
 | `via` | `option:*` | `open` 先开出来的是别的面板时，是哪几个：照指着的那一项确认，走过去 |
 
 `view` 可以写 `colors = true`：每行带上 `style`，只变了颜色也再问一次。指着哪一项只靠颜色分得出的程序才用。
@@ -150,7 +151,7 @@ serve({
 | `draft` | 输入框里的字。`state`：`empty`；`text`，字放 `text`；`folded` 程序把贴进去的折成了一行摘要，摘要里写着几行的放 `lines`，写着几个字的放 `chars`（框里另外还有字的加上）；`partial` 太长、在框里滚着，只看得见末尾那一截，放 `text`；`unknown`。图片换成了记号的，几个写 `images`。敲 `!` 会换掉提示符、进入运行命令的模式的，把它写在 `text` 开头：不写时 kuaid 当成空框，贴进去的话被当命令运行 |
 | `progress` | 在干活时：干了几秒 `secs`，在做什么 `why`（`work`、`compact` 压缩对话）。工具做完了才写进记录的，另给正在运行的命令、调用的工具 `what`（一行），写在「正在处理」后面 |
 | `ask` | 在问什么，见「[提问](#提问)」。`state`：`present` 在问；`none` 没在问；`unknown` 看不清，上一个提问留着；`unsupported` 这个版本认不了提问。没在问要写明 `none`：不写是 `unknown` |
-| `status` | 状态行上写的 `model`、`effort`、`mode`，写 `caps` 里报的编号；没写着的不给 |
+| `status` | 状态行上写的 `model`、`effort`、`mode`、`tier`（速度档），写 `caps` 里报的编号；没写着的不给。`tier` 也可以写名字，标准速度是 `default` |
 | `panel`、`panels` | 开着的选项面板，见「[面板](#面板)」 |
 | `rebind` | 看得出换了对话（在程序里新开、恢复了别的）：马上重新 `locate` |
 | `above` | 提问比屏幕高，顶上滚出去了几行（最多 3000）：kuaid 把它们放进 `screen.over` 再问一次。带 `kept` 的是早先记下的，不用再对行数 |
@@ -427,7 +428,7 @@ kuaid 每写一步都等屏幕上出现结果：屏幕动过以后又 3 秒没�
 {"jsonrpc": "2.0", "id": 26, "result": {}}
 ```
 
-`id` 是 `model`、`effort`、`mode`，`value` 是 `caps` 里报的编号。
+`id` 是 `model`、`effort`、`mode`、`tier`，`value` 是 `caps` 里报的编号；标准速度是 `default`。
 
 ## 时限和出错
 
