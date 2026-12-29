@@ -469,7 +469,17 @@ fn 字段都写到了() {
         (core("form.rs"), listed(&["Kind", "Field"])),
         (
             core("preview.rs"),
-            listed(&["Purpose", "Format", "Preview", "Sheet"]),
+            listed(&[
+                "Accept",
+                "Purpose",
+                "Format",
+                "Preview",
+                "Sheet",
+                "Look",
+                "CellStyle",
+                "Valign",
+                "Merge",
+            ]),
         ),
         (
             core("notice.rs"),

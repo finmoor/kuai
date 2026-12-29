@@ -244,7 +244,7 @@ impl Native {
             return Ok(kept);
         }
         let preview = match at {
-            repo::Version::File(file) => self.preview_file(file, purpose)?,
+            repo::Version::File(file) => self.preview_file(file, purpose, &[])?,
             repo::Version::Stored { object, .. } => {
                 static NEXT: AtomicU64 = AtomicU64::new(1);
                 let dir = dir.locked().clone().unwrap_or_else(|| {
@@ -257,7 +257,7 @@ impl Native {
                     let message = tr("文件过大，无法预览");
                     return Err(ApiError::new(ErrorCode::Failed, message).into());
                 }
-                self.preview_file(&taken.0, purpose)?
+                self.preview_file(&taken.0, purpose, &[])?
             }
         };
         let preview = Arc::new(preview);

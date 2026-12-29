@@ -159,6 +159,7 @@ fn one_side(sheet: &SheetDiff) -> Sheet {
         head: sheet.head,
         more: rest.old_rows.max(rest.new_rows),
         more_cols: rest.old_cols.max(rest.new_cols),
+        look: None,
     }
 }
 

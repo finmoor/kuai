@@ -6415,5 +6415,15 @@
   "页码": "Seitenzahl",
   "此 PDF 没有大纲": "Dieses PDF hat keine Gliederung",
   "此 PDF 需要密码": "Dieses PDF erfordert ein Passwort",
-  "无法显示此 PDF": "Dieses PDF kann nicht angezeigt werden"
+  "无法显示此 PDF": "Dieses PDF kann nicht angezeigt werden",
+  "插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址": "Name im Plugin-Katalog, Ordner auf diesem Host (./name für einen Ordner im aktuellen Verzeichnis) oder Git-URL",
+  "{format} 图片不支持旋转后保存": "Gedrehte {format}-Bilder können nicht gespeichert werden",
+  "动图不支持旋转后保存": "Gedrehte animierte Bilder können nicht gespeichert werden",
+  "此文件不支持旋转后保存": "Diese Datei kann nach dem Drehen nicht gespeichert werden",
+  "未显示页眉、页脚和批注": "Kopfzeilen, Fußzeilen und Kommentare werden nicht angezeigt",
+  "图片未显示": "Bild nicht angezeigt",
+  "图片未显示 · {why}": "Bild nicht angezeigt · {why}",
+  "图表未显示": "Diagramm nicht angezeigt",
+  "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Ein JPEG-, PNG- oder BMP-Bild im Uhrzeigersinn drehen und ohne Qualitätsverlust in derselben Datei speichern",
+  "角度|参数名": "Grad"
 }

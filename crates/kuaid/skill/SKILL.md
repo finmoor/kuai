@@ -242,6 +242,7 @@ kuai sync forget <主机>                       # 从同步中移除不再使用
 ```sh
 kuai fs list [<路径>] [-a] | stat <路径> | read <路径> | delete <路径>… [--dry-run]
 kuai fs write <路径> [--create] < 内容      # 从标准输入写入，写完才替换原文件；覆盖已有文件须确认；--create：已存在则失败
+kuai fs rotate <路径> [90|180|270]           # 将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质，默认 90
 kuai fs preview <路径> [--agent]            # 将 Word、Excel、PowerPoint、CSV 等转成文字，--agent 截断到合适的长度
 kuai fs preview <路径> --diff               # 比较两版：工作区和暂存区；--staged、--commit <提交> [--from <提交>]
 kuai drop list --json                       # 用户拖入、粘贴到终端的文件（图片等），新的在前，含路径

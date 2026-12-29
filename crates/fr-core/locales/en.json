@@ -6416,5 +6416,15 @@
   "页码": "Page number",
   "此 PDF 没有大纲": "This PDF has no outline",
   "此 PDF 需要密码": "This PDF requires a password",
-  "无法显示此 PDF": "Cannot display this PDF"
+  "无法显示此 PDF": "Cannot display this PDF",
+  "插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址": "A name in the plugin library, a folder on this host (./name for one in the current folder), or a Git URL",
+  "{format} 图片不支持旋转后保存": "Rotated {format} images cannot be saved",
+  "动图不支持旋转后保存": "Rotated animated images cannot be saved",
+  "此文件不支持旋转后保存": "This file cannot be saved after rotation",
+  "未显示页眉、页脚和批注": "Headers, footers, and comments not shown",
+  "图片未显示": "Image not shown",
+  "图片未显示 · {why}": "Image not shown · {why}",
+  "图表未显示": "Chart not shown",
+  "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Rotate a JPEG, PNG, or BMP image clockwise and save it in place without quality loss",
+  "角度|参数名": "degrees"
 }

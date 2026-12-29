@@ -1,17 +1,21 @@
-//! `.xlsx`、`.xlsm` → 表格：每张表一行行的格子，格子里是显示的字。公式给算好的值；日期照格式认出来写成
-//! 日期（别的数字格式不套，给原来的数）。合并的格子只有左上角那格有字（文件里就是这样存的），隐藏的
-//! 行列、图表不管。
+//! `.xlsx`、`.xlsm` → 表格：每张表一行行的格子。公式给算好的值；日期照格式认出来写成日期，别的数给原来的值。
+//! 合并的格子只有左上角那格有字（文件里就是这样存的）。
+//!
+//! 客户端画得了的（[`Want::look`]）另带在文件里的样子（[`crate::look`]）：套好数字格式的字、样式、合并、列宽行高、
+//! 隐藏和冻结。图表不管。
 
 use fr_core::preview::{Format, Preview, Sheet};
 use roxmltree::Node;
 
+use crate::Want;
+use crate::look::{self, Build, Styles};
 use crate::pack::{Fallible, Pack, all, attr, kid, kids, parse, rels};
 
 /// 一张表最多给这么多行、这么多列
 const ROWS: usize = 2000;
 const COLS: usize = 200;
 
-pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
+pub fn convert(pack: &mut Pack, want: &Want) -> Fallible<Preview> {
     let workbook = pack.must("xl/workbook.xml")?;
     let links = (pack.read("xl/_rels/workbook.xml.rels")?)
         .map(|text| rels(&text, "xl"))
@@ -20,9 +24,16 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         Some(text) => shared(&text)?,
         None => Vec::new(),
     };
-    let dates = match pack.read("xl/styles.xml")? {
-        Some(text) => date_styles(&text),
-        None => Vec::new(),
+    let styles = pack.read("xl/styles.xml")?.unwrap_or_default();
+    let dates = date_styles(&styles);
+    let looks = match want.look {
+        true => {
+            let theme = links.iter().find(|(_, path)| path.contains("/theme/"));
+            let theme = theme.map_or("xl/theme/theme1.xml", |(_, path)| path);
+            let theme = pack.read(theme)?.unwrap_or_default();
+            Some(Styles::parse(&styles, &theme, want.chinese))
+        }
+        false => None,
     };
     let doc = parse(&workbook)?;
     // 1904 年起算的（旧版 Mac 的 Excel）
@@ -31,6 +42,8 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         .and_then(|props| attr(&props, "date1904"))
         .is_some_and(|value| value == "1" || value == "true");
     let (mut sheets, mut used, mut full, mut more_sheets) = (Vec::new(), 0usize, false, 0u32);
+    // 有图、有图表
+    let mut drawn = false;
     for sheet in all(doc.root(), "sheet") {
         let name = attr(&sheet, "name").unwrap_or_default().to_string();
         let path = attr(&sheet, "id")
@@ -38,6 +51,7 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
             .map(|(_, path)| path.clone());
         // 图表占一整张的（`chartsheets/`）、宏表没有格子
         let Some(path) = path.filter(|path| path.contains("worksheets/")) else {
+            drawn = true;
             continue;
         };
         // 前面的已经到了上限
@@ -48,15 +62,16 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         let Some(text) = pack.read(&path)? else {
             continue;
         };
+        drawn |= text.contains("<drawing ") || text.contains(":drawing ");
         let book = Book {
             strings: &strings,
             dates: &dates,
             late,
+            looks: looks.as_ref(),
+            hidden: matches!(attr(&sheet, "state"), Some("hidden" | "veryHidden")),
         };
-        let (sheet, over) = rows_of(&text, name, &book, limit.saturating_sub(used))?;
-        used += (sheet.rows.iter().flatten())
-            .map(|cell| cell.len() + 1)
-            .sum::<usize>();
+        let (sheet, took, over) = rows_of(&text, name, &book, want.limit.saturating_sub(used))?;
+        used += took;
         full = over;
         sheets.push(sheet);
     }
@@ -67,7 +82,8 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
         sheets,
         cut,
         more_sheets,
-        plain: true,
+        // 图、图表没带
+        plain: !want.look || drawn,
         ..Preview::default()
     })
 }
@@ -77,6 +93,10 @@ struct Book<'a> {
     /// 各个格子样式是不是日期、时长（格子的 `s` 是第几个）
     dates: &'a [Kind],
     late: bool,
+    /// 要带样子的才有
+    looks: Option<&'a Styles>,
+    /// 这张工作表是隐藏的
+    hidden: bool,
 }
 
 /// 格子里的数照格式是什么。
@@ -198,16 +218,17 @@ fn kind_of(code: &str) -> Kind {
     Kind::Number
 }
 
-/// 一张表。第二项：是不是因为超了字节数停的。
-fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(Sheet, bool)> {
+/// 一张表；占了多少字节；是不是因为超了字节数停的。
+fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(Sheet, usize, bool)> {
     let doc = parse(text)?;
     let mut sheet = Sheet {
         name,
         ..Sheet::default()
     };
     let Some(data) = all(doc.root(), "sheetData").next() else {
-        return Ok((sheet, false));
+        return Ok((sheet, 0, false));
     };
+    let mut build = book.looks.map(Build::new);
     let (mut rows, mut used, mut over) = (Vec::<Vec<String>>::new(), 0usize, false);
     // 有字的最后一行、最右一列（都从 1 起）：只设了格式的空行空列不算没给
     let (mut last_row, mut last_col) = (0usize, 0usize);
@@ -223,9 +244,13 @@ fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(She
             continue;
         }
         let mut cells: Vec<String> = Vec::new();
+        let mut took = 0;
         for (order, cell) in kids(row, "c").enumerate() {
             let col = attr(&cell, "r").and_then(column).unwrap_or(order);
             let value = value_of(cell, book);
+            if let Some(build) = build.as_mut().filter(|_| col < COLS) {
+                took += styled(build, book, cell, (at, col), &value);
+            }
             if value.is_empty() {
                 continue;
             }
@@ -238,8 +263,13 @@ fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(She
             }
             cells[col] = value;
         }
-        used += cells.iter().map(|cell| cell.len() + 1).sum::<usize>();
+        took += cells.iter().map(|cell| cell.len() + 1).sum::<usize>();
+        // 只有格式的行不算：末尾的都不给
+        if !cells.is_empty() {
+            used += took;
+        }
         if used > limit {
+            used -= took;
             over = true;
             last_row = last_row.max(at + 1);
             continue;
@@ -258,11 +288,44 @@ fn rows_of(text: &str, name: String, book: &Book, limit: usize) -> Fallible<(She
     sheet.more_cols = last_col.saturating_sub(COLS) as u32;
     sheet.rows = rows;
     sheet.head = sheet.looks_headed();
-    Ok((sheet, over))
+    if let Some(build) = build {
+        sheet.look = build.finish(doc.root_element(), &sheet, book.hidden);
+    }
+    Ok((sheet, used, over))
+}
+
+/// 一格的样式、套好数字格式的字，返回占多少字节。`value`：没有套的。
+fn styled(build: &mut Build, book: &Book, cell: Node, at: (usize, usize), value: &str) -> usize {
+    let format = attr(&cell, "s").and_then(|style| style.parse::<usize>().ok());
+    let format = format.unwrap_or(0);
+    let raw = kid(cell, "v").and_then(|value| value.text());
+    let number = raw.and_then(|raw| raw.trim().parse::<f64>().ok());
+    let looks = book.looks.filter(|_| !value.is_empty());
+    let (kind, shown) = match attr(&cell, "t") {
+        _ if value.is_empty() => (look::Kind::Text, None),
+        Some("b" | "e") => (look::Kind::Flag, None),
+        Some("d") => (look::Kind::Date, None),
+        None | Some("n") if number.is_some() => {
+            let kind = match book.dates.get(format) {
+                Some(Kind::Date | Kind::Elapsed) => look::Kind::Date,
+                _ => look::Kind::Number,
+            };
+            let number = number.unwrap_or(0.0);
+            (
+                kind,
+                looks.and_then(|looks| looks.number(format, number, book.late)),
+            )
+        }
+        _ => (
+            look::Kind::Text,
+            looks.and_then(|looks| looks.text(format, value)),
+        ),
+    };
+    build.cell(at, format, kind, shown, value)
 }
 
 /// 格子的位置（`B3`）里是第几列（从 0 起）。
-fn column(reference: &str) -> Option<usize> {
+pub fn column(reference: &str) -> Option<usize> {
     let letters: Vec<u8> = (reference.bytes())
         .take_while(u8::is_ascii_alphabetic)
         .collect();
@@ -317,7 +380,7 @@ fn value_of(cell: Node, book: &Book) -> String {
 }
 
 /// 数：整数照写；小数去掉二进制带来的尾巴（`0.30000000000000004`）。
-fn number_text(number: f64) -> String {
+pub fn number_text(number: f64) -> String {
     if number.fract() == 0.0 && number.abs() < 1e15 {
         return format!("{number:.0}");
     }
@@ -376,7 +439,7 @@ fn date_text(serial: f64, late: bool) -> String {
 }
 
 /// 1970-01-01 起的天数 → 年月日。
-fn civil(days: i64) -> (i64, i64, i64) {
+pub fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -483,11 +546,13 @@ mod tests {
             strings: &[],
             dates: &[],
             late: false,
+            looks: None,
+            hidden: false,
         };
         let text = r#"<worksheet><sheetData>
             <row r="1"><c r="A1"><v>1</v></c><c r="GT1"><v>2</v></c><c r="GZ1" s="1"/></row>
             <row r="2001"><c r="A2001" s="1"/></row></sheetData></worksheet>"#;
-        let (sheet, over) = rows_of(text, String::new(), &book, 1 << 20).unwrap();
+        let (sheet, _, over) = rows_of(text, String::new(), &book, 1 << 20).unwrap();
         assert!(!over);
         // GT 是第 202 列；GZ 只有格式
         assert_eq!((sheet.rows.len(), sheet.more, sheet.more_cols), (1, 0, 2));

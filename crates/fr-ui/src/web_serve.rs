@@ -19,7 +19,8 @@
 //!   自己的地址，只对本服务发，见 [`Reply::write`]）认出是哪个仓库的页面要的，转到那个仓库下。
 //! - `Host` 只认 127.0.0.1、localhost：别的网站把自己的域名解析到 127.0.0.1（DNS 重绑定）也读不到。
 //! - 主机改了地址、跳板机，或者删掉了：那台上的仓库的口令都作废（[`forget_servers`]）。
-//! - 每次请求都重新读（最大 [`LIMIT`]，边读边发），不让浏览器缓存。
+//! - 每次请求都重新读（最大 [`LIMIT`]，PDF 是 [`PDF_LIMIT`]，边读边发），不让浏览器缓存。认 `Range`（只要
+//!   一段的）：大的 PDF 看到哪读到哪，不用整个传完。
 
 use std::collections::HashMap;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -39,6 +40,8 @@ use crate::settings::RepoEntry;
 
 /// 一个文件最大这么大
 const LIMIT: u64 = 64 << 20;
+/// PDF 一段一段地要，最大这么大
+const PDF_LIMIT: u64 = 1 << 30;
 /// 请求头最多这么长
 const HEAD_MAX: usize = 16 << 10;
 /// 请求头要在这么久里读完：一点点发、一直不发完的连接不能一直占着线程
@@ -383,12 +386,14 @@ enum Body {
     Bytes(Vec<u8>),
     /// HEAD 问的文件：只说多大
     Head(u64),
-    /// 文件：先发读到的第一段，其余边读边发（一个连接不用把整个文件放在内存里）
+    /// 文件的一段（整个的就是从 0 到末尾，不含 `end`）：先发读到的 `first`，其余边读边发（一个连接不用
+    /// 把整个文件放在内存里）
     Stream {
         channel: Channel,
         root: String,
         path: String,
-        size: u64,
+        start: u64,
+        end: u64,
         first: Vec<u8>,
     },
 }
@@ -398,8 +403,8 @@ struct Reply {
     status: &'static str,
     kind: &'static str,
     body: Body,
-    /// 转到这个地址
-    location: Option<String>,
+    /// 另外的头：`Location: …` 这样，一行一个
+    extra: Vec<String>,
 }
 
 impl Reply {
@@ -419,7 +424,7 @@ impl Reply {
             status,
             kind: "text/html; charset=utf-8",
             body: Body::Bytes(body.into_bytes()),
-            location: None,
+            extra: Vec::new(),
         }
     }
 
@@ -429,7 +434,7 @@ impl Reply {
             status,
             kind: "text/plain; charset=utf-8",
             body: Body::Bytes(Vec::new()),
-            location: Some(to),
+            extra: vec![format!("Location: {to}")],
         }
     }
 
@@ -442,7 +447,7 @@ impl Reply {
             status: "200 OK",
             kind: content_type(path),
             body,
-            location: None,
+            extra: vec!["Accept-Ranges: bytes".into()],
         }
     }
 
@@ -451,7 +456,8 @@ impl Reply {
     fn write(self, stream: &mut Socket, head_only: bool) -> std::io::Result<()> {
         let length = match &self.body {
             Body::Bytes(bytes) => bytes.len() as u64,
-            Body::Head(size) | Body::Stream { size, .. } => *size,
+            Body::Head(size) => *size,
+            Body::Stream { start, end, .. } => end - start,
         };
         let mut head = format!(
             "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {length}\r\n\
@@ -459,8 +465,9 @@ impl Reply {
              Referrer-Policy: same-origin\r\nConnection: close\r\n",
             self.status, self.kind,
         );
-        if let Some(location) = &self.location {
-            head.push_str(&format!("Location: {location}\r\n"));
+        for line in &self.extra {
+            head.push_str(line);
+            head.push_str("\r\n");
         }
         head.push_str("\r\n");
         stream.write_all(head.as_bytes())?;
@@ -472,37 +479,74 @@ impl Reply {
                     channel,
                     root,
                     path,
-                    size,
+                    start,
+                    end,
                     first,
-                } => stream_file(stream, (&channel, &root, &path), size, first)?,
+                } => stream_file(stream, (&channel, &root, &path), start..end, first)?,
             }
         }
         stream.flush()
     }
 }
 
-/// 发文件：先发 `first`，再一段段读、一段段发，发够 `size` 为止。文件在发的时候变短了就停下（连接
+/// 发文件的 `range` 这一段：先发 `first`，再一段段读、一段段发。文件在发的时候变短了就停下（连接
 /// 关掉时浏览器看得出没收全）。
 fn stream_file(
     stream: &mut Socket,
     (channel, root, path): (&Channel, &str, &str),
-    size: u64,
+    range: std::ops::Range<u64>,
     first: Vec<u8>,
 ) -> std::io::Result<()> {
-    let mut sent = (first.len() as u64).min(size);
-    stream.write_all(&first[..sent as usize])?;
-    while sent < size {
-        let len = (size - sent).min(READ_MAX);
-        let (_, more) = block_on(channel.fs_read_confined(root, path, sent, len, None))
-            .map_err(std::io::Error::other)?;
-        if more.is_empty() {
-            break;
+    let (mut at, mut part) = (range.start, first);
+    while at < range.end && !part.is_empty() {
+        let take = (part.len() as u64).min(range.end - at);
+        stream.write_all(&part[..take as usize])?;
+        at += take;
+        if at < range.end {
+            let len = (range.end - at).min(READ_MAX);
+            part = block_on(channel.fs_read_confined(root, path, at, len, None))
+                .map_err(std::io::Error::other)?
+                .1;
         }
-        let take = (more.len() as u64).min(size - sent);
-        stream.write_all(&more[..take as usize])?;
-        sent += take;
     }
     Ok(())
+}
+
+/// 浏览器只要文件的一段（`Range: bytes=…`）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Part {
+    /// 从第几个字节到第几个（连它）；不写到哪是到末尾
+    From(u64, Option<u64>),
+    /// 末尾这么多个
+    Last(u64),
+}
+
+impl Part {
+    /// 一次要好几段的、写得不对的不认：照规矩给整个文件。
+    fn parse(value: &str) -> Option<Part> {
+        let (from, to) = value.trim().strip_prefix("bytes=")?.split_once('-')?;
+        let number = |text: &str| {
+            let fine = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+            fine.then(|| text.parse().unwrap_or(u64::MAX))
+        };
+        match (from.trim(), to.trim()) {
+            ("", last) => Some(Part::Last(number(last)?)),
+            (from, "") => Some(Part::From(number(from)?, None)),
+            (from, to) => {
+                let (from, to) = (number(from)?, number(to)?);
+                (from <= to).then_some(Part::From(from, Some(to)))
+            }
+        }
+    }
+
+    /// 文件有 `size` 字节时是哪一段（不含末尾那个）；一个字节也没有的是 None。
+    fn within(self, size: u64) -> Option<std::ops::Range<u64>> {
+        let range = match self {
+            Part::From(from, to) => from..to.map_or(size, |to| to.saturating_add(1).min(size)),
+            Part::Last(last) => size.saturating_sub(last)..size,
+        };
+        (range.start < range.end).then_some(range)
+    }
 }
 
 fn escape(text: &str) -> String {
@@ -518,6 +562,7 @@ struct Request {
     target: String,
     host: Option<String>,
     referer: Option<String>,
+    part: Option<Part>,
 }
 
 /// 读请求头：最长 [`HEAD_MAX`]，要在 [`HEAD_TIME`] 里读完，不然 None（连接直接关掉）。
@@ -555,11 +600,14 @@ fn read_head(stream: &Socket) -> Option<(Request, BufReader<std::io::Take<Socket
                 .then(|| value.trim().to_string())
         })
     };
+    // 带条件的（`If-Range`）给整个：没给过能比的标识
+    let part = header("range").filter(|_| header("if-range").is_none());
     let request = Request {
         method,
         target,
         host: header("host"),
         referer: header("referer"),
+        part: part.and_then(|part| Part::parse(&part)),
     };
     Some((request, reader))
 }
@@ -669,19 +717,20 @@ fn answer(request: &Request, port: u16, state: &Mutex<State>, head_only: bool) -
     let Some((channel, root)) = site(&token) else {
         return expired();
     };
+    let part = request.part;
     if dir {
         let index = match path.is_empty() {
             true => "index.html".to_string(),
             false => format!("{path}/index.html"),
         };
-        return match file(&channel, &root, &index, head_only) {
+        return match file(&channel, &root, &index, part, head_only) {
             Found::File(reply) | Found::Failed(reply) => reply,
             Found::Missing | Found::Dir => {
                 listing(&channel, &root, &path).unwrap_or_else(not_found)
             }
         };
     }
-    match file(&channel, &root, &path, head_only) {
+    match file(&channel, &root, &path, part, head_only) {
         Found::File(reply) | Found::Failed(reply) => reply,
         Found::Missing => not_found(),
         // 是个目录：转到带 `/` 的地址，再按目录回
@@ -701,8 +750,12 @@ enum Found {
     Failed(Reply),
 }
 
-/// 读仓库里的一个文件（HEAD 只问大小）。
-fn file(channel: &Channel, root: &str, path: &str, head_only: bool) -> Found {
+/// 读仓库里的一个文件（HEAD 只问大小）；`part`：只要这一段。
+fn file(channel: &Channel, root: &str, path: &str, part: Option<Part>, head_only: bool) -> Found {
+    let limit = match fr_core::textfile::is_pdf(path) {
+        true => PDF_LIMIT,
+        false => LIMIT,
+    };
     let failed = |err: anyhow::Error| {
         Found::Failed(Reply::page(
             "502 Bad Gateway",
@@ -724,23 +777,57 @@ fn file(channel: &Channel, root: &str, path: &str, head_only: bool) -> Found {
         return match block_on(channel.fs_stat_confined(root, path)) {
             Ok(stat) if !stat.exists => Found::Missing,
             Ok(stat) if stat.dir => Found::Dir,
-            Ok(stat) if stat.size > LIMIT => too_big(stat.size),
+            Ok(stat) if stat.size > limit => too_big(stat.size),
             Ok(stat) => Found::File(Reply::file(path, Body::Head(stat.size))),
             Err(err) => failed(err),
         };
     }
-    match block_on(channel.fs_read_confined(root, path, 0, READ_MAX, Some(LIMIT))) {
-        Ok((stat, _)) if stat.size > LIMIT => too_big(stat.size),
-        Ok((stat, first)) => Found::File(Reply::file(
-            path,
-            Body::Stream {
+    // 从哪读起：要末尾一段的先问多大，别的读回来就知道
+    let (start, len) = match part {
+        None => (0, READ_MAX),
+        Some(Part::From(from, to)) => {
+            let len = to.map_or(READ_MAX, |to| (to - from).saturating_add(1));
+            (from, len.min(READ_MAX))
+        }
+        Some(Part::Last(last)) => match block_on(channel.fs_stat_confined(root, path)) {
+            Ok(stat) => (stat.size.saturating_sub(last), last.min(READ_MAX)),
+            Err(err) => return failed(err),
+        },
+    };
+    match block_on(channel.fs_read_confined(root, path, start, len, Some(limit))) {
+        Ok((stat, _)) if stat.size > limit => too_big(stat.size),
+        Ok((stat, first)) => {
+            let size = stat.size;
+            let range = match part {
+                None => Some(0..size),
+                Some(part) => part.within(size),
+            };
+            // 不在文件里；或者刚问完大小它就变了
+            let Some(range) = range.filter(|range| range.start == start || part.is_none()) else {
+                let mut reply = Reply::page("416 Range Not Satisfiable", "416", "");
+                reply.extra.push(format!("Content-Range: bytes */{size}"));
+                return Found::Failed(reply);
+            };
+            let written = format!(
+                "Content-Range: bytes {}-{}/{size}",
+                range.start,
+                range.end.max(1) - 1
+            );
+            let body = Body::Stream {
                 channel: channel.clone(),
                 root: root.to_string(),
                 path: path.to_string(),
-                size: stat.size,
+                start: range.start,
+                end: range.end,
                 first,
-            },
-        )),
+            };
+            let mut reply = Reply::file(path, body);
+            if part.is_some() {
+                reply.status = "206 Partial Content";
+                reply.extra.push(written);
+            }
+            Found::File(reply)
+        }
         Err(err) => match block_on(channel.fs_stat_confined(root, path)) {
             Ok(stat) if !stat.exists => Found::Missing,
             Ok(stat) if stat.dir => Found::Dir,
@@ -953,6 +1040,53 @@ mod tests {
             "{head}"
         );
         assert!(body.is_empty());
+        // 只要一段：开头、中间（比一次读的长）、末尾
+        let size = big.len();
+        let part = |range: &str| {
+            let extra = format!("Range: {range}\r\n");
+            send(port, "GET", &format!("/{token}/big.bin"), &host, &extra)
+        };
+        for (range, from, to) in [
+            ("bytes=0-99", 0, 99),
+            ("bytes=7-", 7, size - 1),
+            ("bytes=100-4294967295", 100, size - 1),
+            ("bytes=-500", size - 500, size - 1),
+            ("bytes=-99999999999", 0, size - 1),
+        ] {
+            let (status, head, body) = part(range);
+            assert_eq!(status, "HTTP/1.1 206 Partial Content", "{range}");
+            let said = format!("Content-Range: bytes {from}-{to}/{size}");
+            assert!(head.contains(&said), "{range} {head}");
+            assert!(
+                body == big[from..=to],
+                "{range} 内容不对（{} 字节）",
+                body.len()
+            );
+        }
+        for range in [format!("bytes={size}-"), "bytes=-0".into()] {
+            let (status, head, _) = part(&range);
+            assert!(status.starts_with("HTTP/1.1 416"), "{range} {status}");
+            assert!(
+                head.contains(&format!("Content-Range: bytes */{size}")),
+                "{head}"
+            );
+        }
+        // 一次要几段的、写得不对的给整个
+        for range in ["bytes=0-1,5-6", "bytes=9-3", "bytes=a-b", "lines=1-2"] {
+            let (status, head, body) = part(range);
+            assert_eq!(status, "HTTP/1.1 200 OK", "{range}");
+            assert!(head.contains("Accept-Ranges: bytes") && body.len() == size);
+        }
+        // 比 `LIMIT` 大的只有 PDF 给
+        for (name, want) in [("huge.pdf", "HTTP/1.1 206"), ("huge.bin", "HTTP/1.1 413")] {
+            let file = std::fs::File::create(format!("{root}/{name}")).unwrap();
+            file.set_len(LIMIT + 10).unwrap();
+            drop(file);
+            let target = format!("/{token}/{name}");
+            let (status, _, body) = send(port, "GET", &target, &host, "Range: bytes=-5\r\n");
+            assert!(status.starts_with(want), "{name} {status}");
+            assert!(name != "huge.pdf" || body == [0; 5]);
+        }
         // 目录：有 index.html 的回它，没 `/` 的先转过去
         let (status, head, _) = get(port, &format!("/{token}/docs/sub"), &host);
         assert!(status.starts_with("HTTP/1.1 301"), "{status}");

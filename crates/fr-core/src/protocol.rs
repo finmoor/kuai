@@ -69,6 +69,7 @@ pub const API: u32 = 1;
 /// - `search`：搜对话（`session.search`、`chat.find`、`chat.read`，见 [`crate::talk_search`]）
 /// - `quota_set`：查订阅额度的开关和间隔（[`crate::store::Op::SetQuota`]）
 /// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
+/// - `fs_rotate`：图片转方向存回文件（`fs.rotate`，见 [`crate::rotate`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -111,6 +112,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_LOOK,
     CAP_HOST_SYSTEM,
     CAP_SIDE,
+    CAP_FS_ROTATE,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -211,6 +213,9 @@ pub const CAP_TERM_ARGV: &str = "term_argv";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_MODE: &str = "fs_mode";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_FS_ROTATE: &str = "fs_rotate";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_REPO_VARS: &str = "repo_vars";
@@ -494,6 +499,8 @@ pub mod method {
     pub const FS_CHMOD: &str = "fs.chmod";
     pub const FS_SYNC: &str = "fs.sync";
     pub const FS_UPLOAD: &str = "fs.upload";
+    /// 图片转方向存回文件（[`super::FsRotate`]，回 [`super::FsWritten`]）
+    pub const FS_ROTATE: &str = "fs.rotate";
     pub const DROP_LIST: &str = "drop.list";
     pub const DROP_DELETE: &str = "drop.delete";
 
@@ -2693,6 +2700,22 @@ pub struct FsWritten {
     pub conflict: bool,
     /// 文件现在的情况（写成了是写完以后的，冲突了是磁盘上的）
     pub stat: FsStat,
+}
+
+/// `fs.rotate` 的参数：图片 `path` 顺时针转 `turns` 个 90°，存回原处。
+///
+/// JPEG 只改 EXIF 里的方向，图不重新压缩；PNG、BMP 转像素。别的存不回，见 [`crate::rotate`]。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FsRotate {
+    pub repo: String,
+    pub path: String,
+    /// 1～3
+    pub turns: u8,
+    /// 看的时候文件的样子：磁盘上的已经不是这样了就不存，结果里 `conflict` 为真
+    pub expect: FsExpect,
+    /// 只认仓库里的（同 `fs.read` 的）
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub confine: bool,
 }
 
 /// `git.exec` 的结果。

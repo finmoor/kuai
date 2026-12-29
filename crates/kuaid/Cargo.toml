@@ -45,6 +45,8 @@ aho-corasick = "1.1"
 regex-lite = "0.1.9"
 # 表格按显示宽度对齐（中文占两格）
 unicode-width = "0.2"
+# 图片转方向存回文件（rotate）：解开、写回 PNG，纯 Rust。版本和 GPUI 用的一致
+png = "0.18"
 # 装 kuaid 到主机上时压过再传（plugin-office 的 zip 已经带着它）
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # 核对输入框里的字：分开写的声调、浊点有的程序会合成一个字（native/talk/act.rs）

@@ -6415,5 +6415,15 @@
   "页码": "Numéro de page",
   "此 PDF 没有大纲": "Ce PDF n’a pas de plan",
   "此 PDF 需要密码": "Ce PDF nécessite un mot de passe",
-  "无法显示此 PDF": "Impossible d’afficher ce PDF"
+  "无法显示此 PDF": "Impossible d’afficher ce PDF",
+  "插件库中的名称、此主机上的目录（当前目录中的写成 ./名称）或 git 地址": "Nom dans le catalogue d’extensions, dossier sur cet hôte (./name pour un dossier dans le dossier courant) ou URL Git",
+  "{format} 图片不支持旋转后保存": "Impossible d’enregistrer une image {format} après rotation",
+  "动图不支持旋转后保存": "Impossible d’enregistrer une image animée après rotation",
+  "此文件不支持旋转后保存": "Impossible d’enregistrer ce fichier après rotation",
+  "未显示页眉、页脚和批注": "En-têtes, pieds de page et commentaires non affichés",
+  "图片未显示": "Image non affichée",
+  "图片未显示 · {why}": "Image non affichée · {why}",
+  "图表未显示": "Graphique non affiché",
+  "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Faire pivoter une image JPEG, PNG ou BMP dans le sens horaire et l’enregistrer dans le même fichier sans perte de qualité",
+  "角度|参数名": "Degrés"
 }

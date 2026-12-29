@@ -76,6 +76,7 @@ mod relay;
 mod replica;
 mod repo;
 mod resume;
+mod rotate;
 mod secrets;
 mod skill;
 mod sources;

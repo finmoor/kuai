@@ -90,6 +90,21 @@ pub fn parse(text: &str) -> Vec<MdBlock> {
     }
 }
 
+/// 开头的 front matter（连着上下两行 `---`）：排成代码块。
+pub(crate) fn front(text: &str) -> MdBlock {
+    let text = text.trim_start_matches('\u{feff}').trim_end();
+    let mut lines: Vec<&str> = text.lines().skip(1).collect();
+    lines.pop();
+    MdBlock {
+        code: lines.join("\n"),
+        marker: match text.starts_with('+') {
+            true => "toml".to_string(),
+            false => "yaml".to_string(),
+        },
+        ..MdBlock::new(MdKind::Code, Vec::new())
+    }
+}
+
 /// 块一级的节点。`depth` 是列表的层数。
 fn blocks(node: &Node, depth: u8, out: &mut Vec<MdBlock>) {
     match node {

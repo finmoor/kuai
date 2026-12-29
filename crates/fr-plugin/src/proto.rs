@@ -1557,6 +1557,12 @@ pub struct PreviewAsk {
     /// 给人看还是给 AI 程序读
     #[serde(default)]
     pub purpose: fr_core::preview::Purpose,
+    /// 客户端另外画得了什么；给 AI 程序读的总是空的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accept: Vec<fr_core::preview::Accept>,
+    /// 网页里的图片另外最多给这么多字节（写成 `data:` 以后）；画不了网页的是 0
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub images: usize,
     #[serde(default)]
     pub by: By,
 }

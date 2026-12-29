@@ -21,7 +21,7 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
     let body = all(doc.root(), "body").next().ok_or_else(broken)?;
     let (mut out, mut cut, mut listed) = (String::new(), false, false);
     let mut blocks = Vec::new();
-    flatten(body, &mut blocks);
+    flatten(body, &mut blocks, 0);
     for node in blocks {
         let (block, list) = if named(&node, "p") {
             paragraph(node, &book)
@@ -54,8 +54,12 @@ pub fn convert(pack: &mut Pack, limit: usize) -> Fallible<Preview> {
 }
 
 /// `node` 里的各块照先后排开：内容控件（`w:sdt`）、自定义标记、插入的修订只是套在外面的一层，里面的
-/// 照样算；自动生成的目录不要（各节的标题正文里都有，页码在这里没有意义）。
-fn flatten<'a, 'i>(node: Node<'a, 'i>, blocks: &mut Vec<Node<'a, 'i>>) {
+/// 照样算；自动生成的目录不要（各节的标题正文里都有，页码在这里没有意义）。`depth`：套了几层，写坏的文件里
+/// 套得太深的不要。
+pub fn flatten<'a, 'i>(node: Node<'a, 'i>, blocks: &mut Vec<Node<'a, 'i>>, depth: usize) {
+    if depth > 50 {
+        return;
+    }
     for child in node.children().filter(Node::is_element) {
         match child.tag_name().name() {
             "sdt" => {
@@ -63,10 +67,10 @@ fn flatten<'a, 'i>(node: Node<'a, 'i>, blocks: &mut Vec<Node<'a, 'i>>) {
                     .and_then(|gallery| attr(&gallery, "val"))
                     == Some("Table of Contents");
                 if !contents && let Some(content) = kid(child, "sdtContent") {
-                    flatten(content, blocks);
+                    flatten(content, blocks, depth + 1);
                 }
             }
-            "customXml" | "ins" | "smartTag" => flatten(child, blocks),
+            "customXml" | "ins" | "smartTag" => flatten(child, blocks, depth + 1),
             _ => blocks.push(child),
         }
     }
@@ -131,13 +135,13 @@ fn style_name(style: Node) -> Option<String> {
 }
 
 /// 段落属性里的大纲级别（从 1 起；「正文文本」写的是 9，不算）。
-fn outline(props: Node) -> Option<usize> {
+pub fn outline(props: Node) -> Option<usize> {
     let level = kid(props, "outlineLvl").and_then(|level| attr(&level, "val"))?;
     level.parse::<usize>().ok().map(|level| level + 1)
 }
 
 /// 样式是第几级标题：先看自己，再顺着它基于的样式往上看。
-fn heading_of(style: Node, known: &HashMap<&str, Node>) -> Option<usize> {
+pub fn heading_of(style: Node, known: &HashMap<&str, Node>) -> Option<usize> {
     let mut at = style;
     // 写坏的文件里可能绕成圈
     for _ in 0..10 {
@@ -344,12 +348,12 @@ fn text_of(node: Node) -> String {
 /// 各列才对得齐；竖着合并的，下面几行里本来就留着空格子。
 fn table(node: Node) -> Vec<Vec<String>> {
     let mut rows = Vec::new();
-    flatten(node, &mut rows);
+    flatten(node, &mut rows, 0);
     (rows.into_iter())
         .filter(|row| named(row, "tr"))
         .map(|row| {
             let (mut line, mut cells) = (Vec::new(), Vec::new());
-            flatten(row, &mut cells);
+            flatten(row, &mut cells, 0);
             for cell in cells.into_iter().filter(|cell| named(cell, "tc")) {
                 // 段落里还套着段落的（文本框）：外面那段的字里已经有了
                 let nested = |paragraph: &Node| {
