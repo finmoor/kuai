@@ -449,7 +449,7 @@ private fun Entry.item(open: Map<String, Boolean>): String? = when (this) {
     is RowEntry -> when (row) {
         is ChatRow.User -> row.key
         is ChatRow.Step -> (row.step as? StepView.Say)?.key
-        is ChatRow.Fold -> row.steps.takeIf { open[row.key] == true }?.firstNotNullOfOrNull { (it as? StepView.Say)?.key }
+        is ChatRow.Fold -> row.steps.takeIf { open[row.key] ?: row.fresh }?.firstNotNullOfOrNull { (it as? StepView.Say)?.key }
         is ChatRow.Run -> row.steps.takeIf { open[row.key] == true }?.firstNotNullOfOrNull { (it as? StepView.Say)?.key }
         else -> null
     }
@@ -1198,7 +1198,7 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
         // 新建对话的第一句：照发出去的画，最下面一行写着在启动、没起来
         is ChatRow.Queued -> Bubble(row.text, emptyList(), waits = !row.first, onPush = says.push.takeIf { row.push })
         is ChatRow.Fold -> {
-            val expanded = open[row.key] == true
+            val expanded = open[row.key] ?: row.fresh
             val steps = row.count.toInt()
             Row(
                 Modifier

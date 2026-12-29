@@ -206,7 +206,8 @@ export function ChatFind(props: {
     if (!el) {
       // 刚读到的还没画；在收起的过程里的先展开。画出来以后会再来
       const fold = rows.find((row) => (row.kind === "fold" || row.kind === "run") && row.steps.some((step) => step.kind === "say" && step.key === look.item));
-      if (fold && !open.has(fold.key)) {
+      const fresh = fold?.kind === "fold" && fold.fresh;
+      if (fold && open.has(fold.key) === fresh) {
         onJump();
         unfold(fold.key);
       }

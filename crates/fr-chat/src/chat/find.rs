@@ -332,11 +332,11 @@ impl ChatView {
             let run = (self.layout.runs.iter())
                 .find(|run| run.iter().any(|&at| holds(&self.layout.steps[at])));
             let key = match (run, turn) {
-                (Some(run), _) => Some(self.run_key(&self.layout.steps, run)),
-                (None, Some(turn)) => Some(self.turn_key(turn, "fold")),
+                (Some(run), _) => Some((self.run_key(&self.layout.steps, run), false)),
+                (None, Some(turn)) => Some((self.fold_key(turn), turn.fresh)),
                 (None, None) => None,
             };
-            if let Some(key) = key.filter(|key| !self.is_open(key, false)) {
+            if let Some((key, _)) = key.filter(|(key, fresh)| !self.is_open(key, *fresh)) {
                 self.toggle(&key, cx);
             }
         }

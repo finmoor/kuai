@@ -290,6 +290,8 @@ pub enum ChatRow {
     /// 结束了的一轮的过程折成的一行：「用时 1 分 12 秒」、一共几步，点开是 `steps`
     Fold {
         key: String,
+        /// 先展开着，点了才收起（[`fr_core::agent_view::Turn::fresh`]）；这时的 `key` 和以后折起来时的不同
+        fresh: bool,
         label: String,
         failed: bool,
         count: u32,
@@ -1033,10 +1035,14 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             || matches!(turn.end, End::Stopped(_) | End::Failed(_));
         if fold {
             let label = view::fold_label(turn.end);
-            let key = format!("{key}~fold");
-            let shots = shots_row(items, &key, &turn.steps);
+            let shots = shots_row(items, &format!("{key}~fold"), &turn.steps);
+            let key = match turn.fresh {
+                true => format!("{key}~shut"),
+                false => format!("{key}~fold"),
+            };
             rows.push(ChatRow::Fold {
                 key,
+                fresh: turn.fresh,
                 label,
                 failed: matches!(turn.end, End::Failed(_)),
                 count: turn.steps.len() as u32,
@@ -2490,10 +2496,20 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["user", "fold", "answer", "copy"]);
-        let ChatRow::Fold { label, steps, .. } = &rows[1] else {
+        let ChatRow::Fold {
+            key,
+            fresh,
+            label,
+            steps,
+            ..
+        } = &rows[1]
+        else {
             panic!()
         };
-        assert_eq!(label, "用时 2.5 秒");
+        assert_eq!(
+            (label.as_str(), key.as_str(), *fresh),
+            ("用时 2.5 秒", "u1~shut", true)
+        );
         let super::StepView::Line { line, detail, .. } = &steps[0] else {
             panic!()
         };

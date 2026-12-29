@@ -1171,8 +1171,8 @@ impl ChatView {
         };
         let steps = turn.steps.len();
         let label = model::fold_label(turn.end);
-        let key = self.turn_key(turn, "fold");
-        let open = self.is_open(&key, false);
+        let key = self.fold_key(turn);
+        let open = self.is_open(&key, turn.fresh);
         let theme = cx.theme();
         let (muted, fg, hover, danger) = (
             theme.muted_foreground,

@@ -437,7 +437,7 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
         </div>
       );
     case "fold": {
-      const open = actions.open.has(row.key);
+      const open = actions.open.has(row.key) !== row.fresh;
       const can = row.steps.length > 0;
       return (
         <>

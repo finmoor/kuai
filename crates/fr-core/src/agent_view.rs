@@ -87,6 +87,8 @@ pub struct Turn {
     /// 改了文件的条目，列在末尾的「改动」里。中途插过话的，前几段改的都算在最后一段上；进行中的没有
     pub edits: Vec<usize>,
     pub end: End,
+    /// 人最近那句话以后的，连同它自己接着干的（后台任务叫醒）：做完了过程也先展开着，说了下一句才折成一行
+    pub fresh: bool,
 }
 
 impl Turn {
@@ -250,6 +252,7 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
                 answer: Vec::new(),
                 edits,
                 end,
+                fresh: false,
             }));
             return;
         }
@@ -269,6 +272,7 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
             answer: answer.to_vec(),
             edits,
             end,
+            fresh: false,
         }));
     };
     let mut out = Vec::new();
@@ -303,7 +307,24 @@ pub fn blocks(items: &[Item], live: bool) -> Vec<Block> {
         false => (End::Open, edits),
     };
     close(open.take(), end, edits, &mut out);
+    freshen(&mut out);
     out
+}
+
+/// 标上 [`Turn::fresh`]：从最后往前，到人闲着时说的那句话为止（干活时插的话还是同一轮）。
+fn freshen(blocks: &mut [Block]) {
+    let turns = blocks.iter_mut().rev().filter_map(|block| match block {
+        Block::Turn(turn) => Some(turn),
+        Block::Plain(_) => None,
+    });
+    let mut asked = false;
+    for turn in turns {
+        if asked && turn.end != End::Open {
+            break;
+        }
+        turn.fresh = true;
+        asked = turn.head.is_some();
+    }
 }
 
 /// 过程里的条目合成一行行：连着的读取、搜索一行，连着的改文件一行。
@@ -2009,6 +2030,40 @@ mod tests {
             panic!()
         };
         assert_eq!((third.head, third.end), (None, End::Open));
+    }
+
+    #[test]
+    fn 最近一句话以后的过程先展开着_说了下一句才折() {
+        let fresh = |items: &[Item]| -> Vec<bool> {
+            (blocks(items, false).iter())
+                .filter_map(|block| match block {
+                    Block::Turn(turn) => Some(turn.fresh),
+                    Block::Plain(_) => None,
+                })
+                .collect()
+        };
+        let mut items = vec![
+            user("u1"),
+            read("r1"),
+            text("t1", "等它跑完"),
+            turn("k1", 900),
+        ];
+        assert_eq!(fresh(&items), [true]);
+        // 后台任务叫醒，自己接着干：前面的不折
+        items.extend([
+            item("n1", Body::notice("后台任务有了结果", false)),
+            read("r2"),
+            text("t2", "好了"),
+            turn("k2", 300),
+        ]);
+        assert_eq!(fresh(&items), [true, true]);
+        // 闲着时说了下一句：前面的都折；干活时插的话不算
+        items.extend([user("u2"), read("r3")]);
+        assert_eq!(fresh(&items), [false, false, true]);
+        items.extend([user("u3"), read("r4"), text("t3", "好"), turn("k3", 300)]);
+        assert_eq!(fresh(&items), [false, false, true, true]);
+        items.push(user("u4"));
+        assert_eq!(fresh(&items), [false, false, false, false, true]);
     }
 
     #[test]

@@ -379,6 +379,12 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
     if (item && !String(getSelection() ?? "") && !(event.target as Element).closest("button,img")) menu(event, messageMenu(item));
   };
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const flip = (key: string) =>
+    setOpen((now) => {
+      const next = new Set(now);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   const [zoom, setZoom] = useState<string | null>(null);
   const [pushing, setPushing] = useState(false);
   const [gallery, setGallery] = useState<Shown | null>(null);
@@ -485,9 +491,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
     of: held?.of ?? paged.of,
     open,
     toggle: (key) => {
-      const next = new Set(open);
-      if (!next.delete(key)) next.add(key);
-      setOpen(next);
+      flip(key);
     },
     zoom: (images, at) => setGallery({ of: held?.of ?? paged.of, images, at }),
     push: () => {
@@ -536,7 +540,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
           item={finding.item}
           turn={finding.turn}
           open={open}
-          unfold={(key) => setOpen((now) => new Set([...now, key]))}
+          unfold={flip}
           older={older}
           onJump={() => (stick.current = false)}
           onClose={closeFind}

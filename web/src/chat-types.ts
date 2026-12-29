@@ -84,7 +84,7 @@ export interface SentView {
 
 export type ChatRow =
   | { kind: "user"; key: string; text: string; images: ImageRef[]; undelivered: boolean }
-  | { kind: "fold"; key: string; label: string; failed: boolean; count: number; steps: StepView[] }
+  | { kind: "fold"; key: string; fresh: boolean; label: string; failed: boolean; count: number; steps: StepView[] }
   | { kind: "step"; key: string; step: StepView }
   | { kind: "run"; key: string; line: LineView; steps: StepView[] }
   | { kind: "shots"; key: string; images: ImageRef[] }

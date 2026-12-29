@@ -1250,8 +1250,8 @@ impl ChatView {
                 if fold {
                     out.rows.push(ListRow::Fold(t));
                 }
-                let key = self.turn_key(&turn, "fold");
-                if has_steps && self.is_open(&key, false) {
+                let key = self.fold_key(&turn);
+                if has_steps && self.is_open(&key, turn.fresh) {
                     for line in model::unfolded(items, &turn.steps) {
                         match line {
                             model::Live::One(at) => {
@@ -1264,7 +1264,7 @@ impl ChatView {
                     }
                 }
                 let steps: Vec<usize> = (base..base + turn.steps.len()).collect();
-                out.push_shots(items, &key, &steps);
+                out.push_shots(items, &self.turn_key(&turn, "fold"), &steps);
                 out.rows.extend(
                     turn.kept
                         .iter()
@@ -1318,6 +1318,11 @@ impl ChatView {
             .first()
             .map_or("", |at| self.state.items[at].id.as_str());
         format!("{first}~{tail}")
+    }
+
+    /// 过程折成的那一行的 key。先展开着的（[`model::Turn::fresh`]）另用一个：收起过它，和以后折起来时点没点开无关。
+    fn fold_key(&self, turn: &model::Turn) -> String {
+        self.turn_key(turn, if turn.fresh { "shut" } else { "fold" })
     }
 
     fn step_key(&self, step: &model::Step) -> String {
@@ -1380,10 +1385,10 @@ impl ChatView {
             }
             ListRow::Fold(t) => {
                 let turn = &self.layout.turns[t];
-                let key = self.turn_key(turn, "fold");
+                let key = self.fold_key(turn);
                 let sig = hash(&|h| {
                     turn.end.hash(h);
-                    self.is_open(&key, false).hash(h);
+                    self.is_open(&key, turn.fresh).hash(h);
                 });
                 (key, sig)
             }
