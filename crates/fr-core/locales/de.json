@@ -6382,6 +6382,10 @@
   "{format} 图片不支持旋转后保存": "Gedrehte {format}-Bilder können nicht gespeichert werden",
   "动图不支持旋转后保存": "Gedrehte animierte Bilder können nicht gespeichert werden",
   "此文件不支持旋转后保存": "Diese Datei kann nach dem Drehen nicht gespeichert werden",
+  "未显示页眉、页脚和批注": "Kopfzeilen, Fußzeilen und Kommentare werden nicht angezeigt",
+  "图片未显示": "Bild nicht angezeigt",
+  "图片未显示 · {why}": "Bild nicht angezeigt · {why}",
+  "图表未显示": "Diagramm nicht angezeigt",
   "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Ein JPEG-, PNG- oder BMP-Bild im Uhrzeigersinn drehen und ohne Qualitätsverlust in derselben Datei speichern",
   "角度|参数名": "Grad"
 }

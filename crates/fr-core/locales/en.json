@@ -6383,6 +6383,10 @@
   "{format} 图片不支持旋转后保存": "Rotated {format} images cannot be saved",
   "动图不支持旋转后保存": "Rotated animated images cannot be saved",
   "此文件不支持旋转后保存": "This file cannot be saved after rotation",
+  "未显示页眉、页脚和批注": "Headers, footers, and comments not shown",
+  "图片未显示": "Image not shown",
+  "图片未显示 · {why}": "Image not shown · {why}",
+  "图表未显示": "Chart not shown",
   "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Rotate a JPEG, PNG, or BMP image clockwise and save it in place without quality loss",
   "角度|参数名": "degrees"
 }

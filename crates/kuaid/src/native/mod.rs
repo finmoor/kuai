@@ -641,11 +641,13 @@ impl Native {
 
     /// `fs.preview`：把一个文件交给能预览它的插件转成能画的。
     pub fn preview(&self, params: serde_json::Value) -> Result<serde_json::Value> {
-        use fr_core::preview::Purpose;
+        use fr_core::preview::{Accept, Purpose};
         let text = |name: &str| params[name].as_str().unwrap_or_default();
         let (repo, path) = (text("repo"), text("path"));
         let purpose: Purpose =
             serde_json::from_value(params["purpose"].clone()).unwrap_or_default();
+        let accept: Vec<Accept> =
+            serde_json::from_value(params["accept"].clone()).unwrap_or_default();
         let missing = || ApiError::new(ErrorCode::NotFound, tr("文件不存在"));
         let confine = params["confine"] == true;
         // 压缩包里的先取出来
@@ -654,7 +656,7 @@ impl Native {
         } = &*self.0;
         if let Some(at) = archives.find(plugins, (repo, path), false, confine)? {
             let shown = archives.with_file(plugins, &at, None, |file, _| {
-                self.preview_file(file, purpose)
+                self.preview_file(file, purpose, &accept)
             })?;
             return Ok(serde_json::to_value(shown.map_err(|_| missing())?)?);
         }
@@ -663,17 +665,22 @@ impl Native {
             false => fr_core::files::resolve(repo, path)?,
         };
         match full.is_file() {
-            true => Ok(serde_json::to_value(self.preview_file(&full, purpose)?)?),
+            true => {
+                let preview = self.preview_file(&full, purpose, &accept)?;
+                Ok(serde_json::to_value(preview)?)
+            }
             false => Err(missing().into()),
         }
     }
 
+    /// `accept`：客户端另外画得了什么；给 AI 程序读的不看。
     fn preview_file(
         &self,
         full: &std::path::Path,
         purpose: fr_core::preview::Purpose,
+        accept: &[fr_core::preview::Accept],
     ) -> Result<fr_core::preview::Preview> {
-        use fr_core::preview::Preview;
+        use fr_core::preview::{Accept, IMAGES_MAX, Preview, Purpose};
         use fr_plugin::rpc::RpcError;
         let file = (full.file_name().and_then(|name| name.to_str())).unwrap_or_default();
         let plugins = &self.0.plugins;
@@ -697,10 +704,19 @@ impl Native {
             ApiError::new(ErrorCode::Failed, message)
                 .with_details(serde_json::json!({ "plugin": name, "reason": err.message }))
         };
+        // 不认得的不往下传
+        let accept: Vec<Accept> = (accept.iter().copied())
+            .filter(|one| purpose == Purpose::View && *one != Accept::Unknown)
+            .collect();
         let ask = fr_plugin::proto::PreviewAsk {
             path: full.to_string_lossy().into_owned(),
             limit: purpose.limit(),
             purpose,
+            images: match accept.contains(&Accept::Html) {
+                true => IMAGES_MAX,
+                false => 0,
+            },
+            accept,
             by: Default::default(),
         };
         let plugin = plugins.get(name).map_err(failed)?;

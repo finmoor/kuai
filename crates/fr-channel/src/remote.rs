@@ -2450,10 +2450,14 @@ impl Connection {
         repo: &str,
         path: &str,
         confine: bool,
+        accept: &[fr_core::preview::Accept],
     ) -> BoxFuture<'static, Result<fr_core::preview::Preview>> {
         let mut params = json!({ "repo": repo, "path": path });
         if confine {
             params["confine"] = json!(true);
+        }
+        if !accept.is_empty() {
+            params["accept"] = json!(accept);
         }
         let call = self.call(fr_core::preview::METHOD, params, Vec::new());
         async move { parsed(call.await?.0) }.boxed()

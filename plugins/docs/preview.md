@@ -62,6 +62,8 @@ serve({
   "path": "/home/me/app/sales.ipynb",
   "limit": 2097152,
   "purpose": "view",
+  "accept": ["html", "look"],
+  "images": 8388608,
   "by": {"lang": "zh-CN"}
 }}
 {"jsonrpc": "2.0", "id": 2, "result": {
@@ -74,6 +76,8 @@ serve({
 - `path`：主机上的完整路径。kuaid 看过，是一个在的文件。
 - `limit`：内容最多给这么多字节，超了截掉并回 `cut`。给人看是 2 MB，给 AI 程序读是 256 KB。
 - `purpose`：`view` 给人看；`agent` 给 AI 程序读，尽量只给文字。
+- `accept`：客户端另外画得了什么，没说的不要给：`html` 是带图片、样式的网页（没有它时转成 Markdown），`look` 是表格的[样式](#表格的样式)。旧版本、不嵌网页的端和 AI 程序读的都没有。本来只有网页一种转法的不用管它。
+- `images`：网页里的图片（写成 `data:` 的）在 `limit` 之外另给这么多字节。
 - `by.lang`：插件自己加的字（「图片」）用哪种语言，`zh-CN` 或 `en`。
 
 回的 `format` 四选一：
@@ -82,7 +86,7 @@ serve({
 |---|---|---|
 | `text` | `text` | 纯文字 |
 | `markdown` | `text` | Markdown |
-| `html` | `text` | 一份网页。画在隔离的框里，不运行脚本、不联网，样式和图片要写在里面 |
+| `html` | `text` | 一份网页。画在隔离的框里，不运行脚本、不联网，样式和图片要写在里面。有标题的另给 [`outline`](#大纲) |
 | `sheets` | `sheets` | 表格 |
 
 表格是一张张表、一行行格子，每格是显示的字：
@@ -99,7 +103,69 @@ serve({
 
 `head` 是头一行是列名：不算进行数，对比两版时照列名对列。知道是列名的才写（数据库的表），不要猜。
 
-没给全的写明，各端照着告诉用户：
+### 表格的样式
+
+`accept` 里有 `look` 时，每张表可以带 `look`，照文件里的样子画。`rows` 还是原来的值，对比、求和用它：
+
+```json Preview
+{
+  "format": "sheets",
+  "sheets": [{
+    "name": "预算",
+    "rows": [["季度预算"], ["服务器", "1280000", "0.86"]],
+    "look": {
+      "styles": [
+        {"bold": true, "align": "center", "valign": "middle", "color": "#ffffff", "fill": "#6648d4"},
+        {"number": true, "align": "right"}
+      ],
+      "cells": [[1], [0, 2, 2]],
+      "shown": [[], [null, "¥1,280,000.00", "86%"]],
+      "merges": [{"row": 0, "col": 0, "rows": 1, "cols": 3}],
+      "widths": [160, 120, 0],
+      "heights": [40],
+      "hidden_rows": [], "hidden_cols": [],
+      "freeze_rows": 1, "freeze_cols": 0,
+      "hidden": false
+    }
+  }]
+}
+```
+
+行、列都从 0 起，每一项都可以不写：
+
+| | |
+|---|---|
+| `styles` | 用到的各种样式，一样的只写一份 |
+| `cells` | 各格用 `styles` 里的第几个，从 1 起；0 是都照默认 |
+| `shown` | 套好数字格式的字；`null` 是和 `rows` 里的一样 |
+| `merges` | 合并的格子：左上角的 `row`、`col`，占 `rows` 行、`cols` 列 |
+| `widths`、`heights` | 各列多宽、各行多高（像素）；0 是没定 |
+| `hidden_rows`、`hidden_cols` | 隐藏的行、列 |
+| `freeze_rows`、`freeze_cols` | 冻结前几行、前几列 |
+| `hidden` | 这张表是隐藏的 |
+
+一个样式里：`number`（格子里是数，求和时算它）、`align`（`left`、`center`、`right`）、`valign`（`top`、`middle`，没写的靠下）、`wrap`（自动换行）、`indent`（缩进几级）、`bold`、`italic`、`underline`、`strike`、`size`（字号是默认的百分之几）、`color`（字色）、`fill`（底色），颜色都写成 `#rrggbb`。
+
+### 大纲
+
+网页里的标题写进 `outline`，各端用它跳转。Markdown 的 Kuai 自己列，不用给。
+
+```json Preview
+{
+  "format": "html",
+  "text": "<h1 id=\"h-1\">范围</h1><p>……</p><h2 id=\"h-2\">测试</h2>",
+  "outline": [
+    {"level": 1, "text": "范围", "nth": 0, "id": "h-1"},
+    {"level": 2, "text": "测试", "nth": 1, "id": "h-2"}
+  ]
+}
+```
+
+`level` 是第几级（1～6），`nth` 是网页里的第几个标题（从 0 起），`id` 是那个标题的 `id`。
+
+### 没给全的
+
+写明，各端照着告诉用户：
 
 | | |
 |---|---|
@@ -108,6 +174,7 @@ serve({
 | `more_sheets` | 后面还有几张表没给 |
 | `pages`、`pages_shown` | 一页一页的（演示文稿）：一共几页，给了前几页 |
 | `plain` | 只带了文字和表格，图片、样式没带 |
+| `body_only` | 只带了正文，文件里还有页眉、页脚或批注 |
 
 一张表最多留 1000 列、100 万格，多的 kuaid 去掉，算进 `more_cols`、`more`。
 

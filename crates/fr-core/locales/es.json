@@ -6382,6 +6382,10 @@
   "{format} 图片不支持旋转后保存": "No se pueden guardar rotadas las imágenes {format}",
   "动图不支持旋转后保存": "No se pueden guardar rotadas las imágenes animadas",
   "此文件不支持旋转后保存": "Este archivo no se puede guardar rotado",
+  "未显示页眉、页脚和批注": "No se muestran encabezados, pies de página ni comentarios",
+  "图片未显示": "Imagen no mostrada",
+  "图片未显示 · {why}": "Imagen no mostrada · {why}",
+  "图表未显示": "Gráfico no mostrado",
   "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Rotar una imagen JPEG, PNG o BMP en sentido horario y guardarla en el mismo archivo sin pérdida de calidad",
   "角度|参数名": "Grados"
 }
