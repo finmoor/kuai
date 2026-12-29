@@ -177,7 +177,7 @@ pub struct InstalledView {
     pub empty: String,
 }
 
-/// 「已安装」照用途 `tag`、搜索的字 `query` 列出来。
+/// 「已安装」照用途 `tag`、搜索的字 `query` 列出来。另装的在前，同 [`Plugins::view`]。
 pub fn installed_view(plugins: &Plugins, query: &str, tag: &str) -> InstalledView {
     let all = &plugins.plugins;
     let within =
@@ -195,7 +195,8 @@ pub fn installed_view(plugins: &Plugins, query: &str, tag: &str) -> InstalledVie
     let places = places.filter(|one| one.count > 0);
     let tags: Vec<StoreTag> = [whole].into_iter().chain(places).collect();
     let tag = (tags.iter().find(|one| one.id == tag)).map_or(String::new(), |one| one.id.clone());
-    let rows: Vec<InstalledRow> = (all.iter())
+    let (own, shipped): (Vec<&Plugin>, Vec<&Plugin>) = all.iter().partition(|one| !one.builtin);
+    let rows: Vec<InstalledRow> = (own.into_iter().chain(shipped))
         .filter(|one| (tag.is_empty() || within(one, &tag)) && one.matches(query))
         .map(|one| {
             let kinds = one.kinds();
@@ -1043,7 +1044,10 @@ mod tests {
             slash: String::new(),
         };
         let having = having(vec![
-            one("claude", "claude", Vec::new()),
+            Plugin {
+                builtin: true,
+                ..one("claude", "claude", Vec::new())
+            },
             one("md", "", vec![export]),
             one("zip", "", vec![preview, command]),
         ]);
@@ -1055,9 +1059,12 @@ mod tests {
             .map(|tag| (tag.id.as_str(), tag.count))
             .collect();
         assert_eq!(tags, [("", 3), ("session", 2), ("git", 1), ("files", 1)]);
-        assert_eq!(names(&all), ["claude", "md", "zip"]);
+        // 另装的在前，和插件页其他地方的顺序一样
+        assert_eq!(names(&all), ["md", "zip", "claude"]);
+        let same: Vec<String> = having.view().rows.into_iter().map(|row| row.name).collect();
+        assert_eq!(names(&all), same);
         assert_eq!(
-            (&*all.rows[0].icon, &*all.rows[1].icon),
+            (&*all.rows[2].icon, &*all.rows[0].icon),
             ("bot", "download")
         );
         assert_eq!(names(&installed_view(&having, "", "files")), ["zip"]);
