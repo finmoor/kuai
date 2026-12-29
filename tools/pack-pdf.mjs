@@ -31,7 +31,10 @@ if (made && changed(made) >= Math.max(...sources)) {
   console.log("web/dist/pdf 是新的，不重打");
   process.exit(0);
 }
-if (!fs.existsSync(path.join(web, "node_modules")) || process.env.CI) run("npm ci");
+// 装过以后锁文件又变了的（加了依赖）重装
+const installed = path.join(web, "node_modules/.package-lock.json");
+const stale = !fs.existsSync(installed) || changed(installed) < changed(path.join(web, "package-lock.json"));
+if (stale || process.env.CI) run("npm ci");
 run("npx vite build -c vite.pdf.config.ts");
 run("node scripts/pack.mjs");
 if (!pages.some((page) => fs.existsSync(page))) {
