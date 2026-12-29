@@ -50,6 +50,10 @@ impl Page {
         match self.0 {}
     }
 
+    pub(crate) fn press_ctrl(&self, _: &str) {
+        match self.0 {}
+    }
+
     pub(crate) fn ask_reached(&self, _: &[SharedString]) {
         match self.0 {}
     }

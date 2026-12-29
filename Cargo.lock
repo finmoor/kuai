@@ -2795,6 +2795,7 @@ name = "fr-webview"
 version = "3.2.0"
 dependencies = [
  "anyhow",
+ "fr-channel",
  "fr-core",
  "fr-ui",
  "futures",

@@ -39,6 +39,7 @@ pub mod open_dir;
 pub mod open_with;
 pub mod packaging;
 pub mod palette;
+pub mod pdf_page;
 pub mod pick;
 pub mod plugin_commands;
 pub mod plugin_form;

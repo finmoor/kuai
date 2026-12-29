@@ -687,6 +687,11 @@ impl Page {
         self.run("scroll", &script::scroll_to(id), |_| {});
     }
 
+    /// 替人按一下 Ctrl+`key`：网页自己的快捷键听得到。
+    pub(crate) fn press_ctrl(&self, key: &str) {
+        self.run("key press", &script::press_ctrl(key), |_| {});
+    }
+
     /// 问滚到 `ids`（照先后）里的哪一个了，报 [`Event::Reached`]。
     pub(crate) fn ask_reached(&self, ids: &[SharedString]) {
         let report = self.0.report.clone();

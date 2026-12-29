@@ -19,6 +19,8 @@
 //!   自己的地址，只对本服务发，见 [`Reply::write`]）认出是哪个仓库的页面要的，转到那个仓库下。
 //! - `Host` 只认 127.0.0.1、localhost：别的网站把自己的域名解析到 127.0.0.1（DNS 重绑定）也读不到。
 //! - 主机改了地址、跳板机，或者删掉了：那台上的仓库的口令都作废（[`forget_servers`]）。
+//! - 看 PDF 的那一页在 `/~pdf/` 下（[`crate::pdf_page`]，和仓库无关，不用口令）：交给浏览器的还是一次性的地址，
+//!   转到这一页，`#` 后面写着配置和带口令的文件地址（[`pdf_url_for`]）。
 //! - 每次请求都重新读（最大 [`LIMIT`]，PDF 是 [`PDF_LIMIT`]，边读边发），不让浏览器缓存。认 `Range`（只要
 //!   一段的）：大的 PDF 看到哪读到哪，不用整个传完。
 
@@ -32,10 +34,12 @@ use std::time::{Duration, Instant};
 use fr_channel::Channel;
 use fr_core::files::READ_MAX;
 use fr_core::i18n::tr;
+use fr_core::pdf::Setup;
 use fr_core::socket::Socket;
 use fr_core::tf;
 use futures::executor::block_on;
 
+use crate::pdf_page;
 use crate::settings::RepoEntry;
 
 /// 一个文件最大这么大
@@ -67,6 +71,8 @@ struct Site {
 struct Ticket {
     token: String,
     path: String,
+    /// 用看 PDF 的那一页打开
+    pdf: Option<Setup>,
     made: Instant,
 }
 
@@ -97,6 +103,26 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// 仓库里 `path`（相对仓库根、`/` 分隔）交给浏览器打开的地址（一次性的，见模块说明）。仓库第一次用
 /// 时给它一个端口；`channel` 是这个仓库现在的通道，同一个仓库再来时换成它（连接断过、换过）。
 pub fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String, String> {
+    ticket_for(entry, channel, path, None)
+}
+
+/// 同上，用看 PDF 的那一页打开（程序里要带着它，见 [`crate::pdf_page::bundled`]）；`setup` 里去哪取内容由
+/// 这边填。
+pub fn pdf_url_for(
+    entry: &RepoEntry,
+    channel: Channel,
+    path: &str,
+    setup: Setup,
+) -> Result<String, String> {
+    ticket_for(entry, channel, path, Some(setup))
+}
+
+fn ticket_for(
+    entry: &RepoEntry,
+    channel: Channel,
+    path: &str,
+    pdf: Option<Setup>,
+) -> Result<String, String> {
     let mut server = lock(&SERVER);
     let server = server.get_or_insert_with(|| Server {
         state: Arc::default(),
@@ -134,6 +160,7 @@ pub fn url_for(entry: &RepoEntry, channel: Channel, path: &str) -> Result<String
         Ticket {
             token,
             path: path.to_string(),
+            pdf,
             made: Instant::now(),
         },
     );
@@ -290,12 +317,20 @@ enum Asked {
     Slash(String),
     /// 一次性的地址 `/~票`
     Ticket(String),
+    /// 看 PDF 的那一页的文件 `/~pdf/…`
+    PdfPage(String),
 }
+
+/// 看 PDF 的那一页在这下面。
+const PDF_PAGE: &str = "/~pdf/";
 
 /// 从请求的网址（`/口令/路径?查询`）里拆出口令和路径。路径里有 `..`、`.`、`.git`、反斜杠、NUL 的
 /// 不认。
 fn parse_target(target: &str) -> Option<Asked> {
     let target = target.split(['?', '#']).next().unwrap_or_default();
+    if let Some(name) = target.strip_prefix(PDF_PAGE) {
+        return Some(Asked::PdfPage(name.to_string()));
+    }
     let rest = target.strip_prefix('/')?;
     if let Some(ticket) = rest.strip_prefix('~') {
         return (!ticket.is_empty() && !ticket.contains('/'))
@@ -384,6 +419,8 @@ fn content_type(path: &str) -> &'static str {
 /// 回应的内容。
 enum Body {
     Bytes(Vec<u8>),
+    /// 程序里带着的
+    Static(&'static [u8]),
     /// HEAD 问的文件：只说多大
     Head(u64),
     /// 文件的一段（整个的就是从 0 到末尾，不含 `end`）：先发读到的 `first`，其余边读边发（一个连接不用
@@ -442,6 +479,24 @@ impl Reply {
         Self::redirect("301 Moved Permanently", to)
     }
 
+    /// 看 PDF 的那一页的一个文件；没有的是 None。
+    fn pdf_page(name: &str) -> Option<Self> {
+        let (bytes, packed) = pdf_page::asset(name)?;
+        let mut extra = Vec::new();
+        if packed {
+            extra.push("Content-Encoding: gzip".into());
+        }
+        if name == pdf_page::INDEX {
+            extra.push(format!("Content-Security-Policy: {}", pdf_page::CSP));
+        }
+        Some(Self {
+            status: "200 OK",
+            kind: content_type(name),
+            body: Body::Static(bytes),
+            extra,
+        })
+    }
+
     fn file(path: &str, body: Body) -> Self {
         Self {
             status: "200 OK",
@@ -456,6 +511,7 @@ impl Reply {
     fn write(self, stream: &mut Socket, head_only: bool) -> std::io::Result<()> {
         let length = match &self.body {
             Body::Bytes(bytes) => bytes.len() as u64,
+            Body::Static(bytes) => bytes.len() as u64,
             Body::Head(size) => *size,
             Body::Stream { start, end, .. } => end - start,
         };
@@ -474,6 +530,7 @@ impl Reply {
         if !head_only {
             match self.body {
                 Body::Bytes(bytes) => stream.write_all(&bytes)?,
+                Body::Static(bytes) => stream.write_all(bytes)?,
                 Body::Head(_) => {}
                 Body::Stream {
                     channel,
@@ -693,11 +750,21 @@ fn answer(request: &Request, port: u16, state: &Mutex<State>, head_only: bool) -
                             .get(&ticket.token)
                             .is_some_and(|site| site.port == port) =>
                 {
-                    let to = format!("/{}/{}", ticket.token, encode_path(&ticket.path));
+                    let file = format!("/{}/{}", ticket.token, encode_path(&ticket.path));
+                    let to = match ticket.pdf {
+                        Some(setup) => {
+                            let setup = Setup { url: file, ..setup };
+                            format!("{PDF_PAGE}{}#{}", pdf_page::INDEX, setup.hash())
+                        }
+                        None => file,
+                    };
                     Reply::redirect("303 See Other", to)
                 }
                 _ => expired(),
             };
+        }
+        Some(Asked::PdfPage(name)) => {
+            return Reply::pdf_page(&name).unwrap_or_else(not_found);
         }
         Some(Asked::Slash(token)) if site(&token).is_some() => {
             return Reply::moved(format!("/{token}/"));
@@ -907,6 +974,9 @@ mod tests {
         ] {
             assert_eq!(parse_target(bad), None, "{bad}");
         }
+        let page = |name: &str| Some(Asked::PdfPage(name.into()));
+        assert_eq!(parse_target("/~pdf/index.html"), page("index.html"));
+        assert_eq!(parse_target("/~pdf/wasm/a.wasm?1"), page("wasm/a.wasm"));
         // 编码、解码来回一样
         let name = "docs/设计 稿/a+b#1.html";
         assert_eq!(decode_path(&encode_path(name)).as_deref(), Some(name));
@@ -1162,6 +1232,48 @@ mod tests {
         let port: u16 = port.parse().unwrap();
         let (_, head, _) = get(port, &format!("/{ticket}"), &format!("127.0.0.1:{port}"));
         (port, location(&head))
+    }
+
+    #[test]
+    fn pdf_转到自己的那一页() {
+        let temp = std::env::temp_dir().join(format!("kuai-web-pdf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp);
+        std::fs::create_dir_all(temp.join("docs")).unwrap();
+        std::fs::write(temp.join("docs/手册 1.pdf"), b"%PDF-1.7 0123").unwrap();
+        let entry = RepoEntry {
+            server: None,
+            path: temp.to_string_lossy().into_owned(),
+        };
+        let setup = Setup {
+            name: "one".into(),
+            ..Setup::default()
+        };
+        let (port, page) =
+            follow(&pdf_url_for(&entry, Channel::Local, "docs/手册 1.pdf", setup).unwrap());
+        let host = format!("127.0.0.1:{port}");
+        let (page, setup) = page.split_once('#').unwrap();
+        assert_eq!(page, "/~pdf/index.html");
+        // 配置里写着带口令的文件地址，一段一段地取
+        let setup: serde_json::Value = serde_json::from_str(&decode_path(setup).unwrap()).unwrap();
+        assert_eq!(setup["name"], "one");
+        let file = setup["url"].as_str().unwrap();
+        let (status, head, body) = send(port, "GET", file, &host, "Range: bytes=0-4\r\n");
+        assert!(status.starts_with("HTTP/1.1 206"), "{status}");
+        assert!(head.contains("Content-Type: application/pdf"), "{head}");
+        assert_eq!(body, b"%PDF-");
+        // 页面自己带着安全策略：除了这个服务什么也不连
+        let (status, head, body) = get(port, page, &host);
+        match pdf_page::included() {
+            true => {
+                assert_eq!(status, "HTTP/1.1 200 OK");
+                assert!(head.contains("Content-Security-Policy: default-src 'none';"));
+                assert!(head.contains("connect-src 'self';") && !body.is_empty());
+            }
+            false => assert!(status.starts_with("HTTP/1.1 404"), "{status}"),
+        }
+        let (status, _, _) = get(port, "/~pdf/../Cargo.toml", &host);
+        assert!(status.starts_with("HTTP/1.1 404"), "{status}");
+        let _ = std::fs::remove_dir_all(&temp);
     }
 
     #[test]

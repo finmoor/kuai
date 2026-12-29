@@ -1,4 +1,4 @@
-//! 文件页：左边是仓库目录的树，右边是打开的文件（编辑器、图片预览，或者一张「此类文件不在这里显示」的卡片）。
+//! 文件页：左边是仓库目录的树，右边是打开的文件（编辑器、图片、预览，或者一张「此类文件不在这里显示」的卡片）。
 //!
 //! 定位是「看和小改」：打开、改几行、保存，新建、改名、删除、上传、下载。不做补全、跳转、调试，
 //! 要这些就在 VS Code 里打开。
@@ -12,6 +12,7 @@
 //! - 保存时带着打开时的修改时间和大小：磁盘上的已经不是那样了就不写，在编辑区上面提示。
 //! - 主机上有插件能打开的（[`fr_core::offers::opened_by`]）：压缩包在树里当目录展开，里面的只读；能当文字
 //!   打开、又有插件预览的（`.csv`）给「源文件｜预览」两面，见 [`super::preview`]。
+//! - PDF 有自己的一页，见 [`super::pdf`]。
 //! - 仓库有变化（文件监听）时重列展开着的目录，再看一遍打开的文件：没有没保存的修改就直接
 //!   重新载入，有就提示冲突。
 //! - 画法在 [`super::files_view`]，新建、改名、删除、上传、下载在 [`super::files_ops`]。
@@ -37,7 +38,7 @@ use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position, 
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
-use super::html::HtmlPreview;
+use super::html::WebPreview;
 use super::outline::Outline;
 use super::{Page, RepoView};
 pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
@@ -47,7 +48,7 @@ use fr_ui::open_with::{is_html, is_markdown};
 pub(super) use fr_core::textfile::{
     Encoding, IMAGE_LIMIT, TEXT_LIMIT, decode, encode, language, split,
 };
-use fr_core::textfile::{ImageKind, MATCH_MAX, match_rank};
+use fr_core::textfile::{ImageKind, MATCH_MAX, looks_pdf, match_rank};
 
 /// 按扩展名分：在编辑器里打开、当图片显示，还是不在这里显示。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -219,6 +220,8 @@ pub(super) struct OpaqueDoc {
     pub(crate) local: Option<LocalCopy>,
     /// 插件转出来能看的（见 [`super::preview`]）：有就画它，不画卡片
     pub(super) shown: Option<Entity<super::preview::Shown>>,
+    /// 在这里看的 PDF（见 [`super::pdf`]）：画它的那一页，不画卡片
+    pub(super) pdf: bool,
     pub(super) task: Option<Task<()>>,
     pub(super) poll: Option<Task<()>>,
 }
@@ -281,8 +284,8 @@ pub(super) struct OpenFile {
     pub(crate) by: OpenedBy,
     /// 能当文字打开的：插件转出来的那一面（见 [`RepoView::turn_side`]）
     pub(super) side: super::preview::Side,
-    /// 网页的预览，头一次看时才有（见 [`super::html`]）
-    pub(super) web: Option<HtmlPreview>,
+    /// 网页的预览、看 PDF 的那一页，头一次看时才有（见 [`super::html`]、[`super::pdf`]）
+    pub(super) web: Option<WebPreview>,
     /// 编辑器里的文字第几版：打了字、重新读过就加一
     pub(super) edition: u64,
     /// Markdown 排好的那一面，头一次看时才有
@@ -351,9 +354,9 @@ impl OpenFile {
         self.previewing() && self.previewer()
     }
 
-    /// 不能当文字打开、插件转出来看的：改不了。
+    /// 不能当文字打开、插件转出来看的，和 PDF：改不了。
     pub(super) fn converted(&self) -> bool {
-        matches!(&self.body, Body::Opaque(doc) if doc.shown.is_some())
+        matches!(&self.body, Body::Opaque(doc) if doc.pdf || doc.shown.is_some())
     }
 
     /// 正看着的插件转出来的那一份。
@@ -1651,7 +1654,10 @@ impl RepoView {
         };
         let (repo, path) = (self.entry.path.clone(), tab.path.clone());
         let class = classify(&path);
+        let pdf = super::pdf::embeds(&path, cx);
         let request = match class {
+            // 名字是 PDF 的再看开头是不是
+            Class::Opaque(_) if pdf => channel.fs_read(&repo, &path, 0, super::pdf::HEAD, None),
             // 不显示的那几类不用读内容，看一眼大小就行
             Class::Opaque(_) => {
                 let stat = channel.fs_stat(&repo, &path);
@@ -1669,15 +1675,17 @@ impl RepoView {
         let accept = super::preview::accepts(cx);
         tab.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
+            let pdf = matches!(&result, Ok((_, bytes)) if pdf && looks_pdf(bytes));
             // 不能直接显示的：主机上有插件能转就去转
             let asked = match &result {
+                _ if pdf => None,
                 Ok((stat, bytes)) if stat.exists && !stat.dir && !readable(class, stat, bytes) => {
                     super::preview::ask(&channel, &repo, &path, accept).await
                 }
                 _ => None,
             };
             this.update_in(cx, |this, window, cx| {
-                this.file_loaded(id, class, result, asked, window, cx)
+                this.file_loaded(id, (class, pdf), result, asked, window, cx)
             })
             .ok();
         }));
@@ -1686,7 +1694,7 @@ impl RepoView {
     fn file_loaded(
         &mut self,
         id: u64,
-        class: Class,
+        (class, pdf): (Class, bool),
         result: anyhow::Result<(FsStat, Vec<u8>)>,
         asked: Option<super::preview::Asked>,
         window: &mut Window,
@@ -1732,6 +1740,7 @@ impl RepoView {
                 return;
             }
         };
+        let changed = tab.deleted || !same_version(&tab.stat, &stat);
         tab.stat = stat;
         tab.deleted = false;
         // 显示成卡片。卡片已经在了（重新读了一遍）：只换原因，下载好的本机副本留着
@@ -1743,6 +1752,7 @@ impl RepoView {
                     busy: None,
                     local: None,
                     shown: None,
+                    pdf: false,
                     task: None,
                     poll: None,
                 })
@@ -1799,6 +1809,21 @@ impl RepoView {
         let decoded = match class {
             Class::Opaque(kind) => {
                 opaque(tab, Opaque::Kind(kind));
+                let was = tab.is_pdf();
+                if let Some(doc) = tab.opaque_mut() {
+                    doc.pdf = pdf;
+                }
+                match (was, pdf) {
+                    (true, true) if changed => self.renew_pdf(id, window, cx),
+                    (false, true) => {
+                        self.pdf_view(id, window, cx);
+                        if self.may_focus(id, window, cx) {
+                            self.focus_files(window, cx);
+                        }
+                    }
+                    (true, false) => tab.web = None,
+                    _ => {}
+                }
                 return;
             }
             _ if stat.size > limit => {
@@ -1990,13 +2015,20 @@ impl RepoView {
     }
 
     /// Ctrl+F 在文件页上：在显示着的文件里查找；没有打开文本文件（一个都没开、开的是图片）时
-    /// 把焦点放到按名称过滤文件的框里。正预览着的网页有自己的查找条，Markdown 先回到源文件（查找条在
+    /// 把焦点放到按名称过滤文件的框里。正预览着的网页、PDF 有自己的查找条，Markdown 先回到源文件（查找条在
     /// 编辑器上）。
     pub(super) fn find_in_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find_in_preview(window, cx) {
             return;
         }
-        let web = self.files.active_tab().and_then(OpenFile::shown_web);
+        let tab = self.files.active_tab();
+        let web = tab.and_then(OpenFile::shown_web);
+        if let Some(web) = web.filter(|_| tab.is_some_and(OpenFile::is_pdf)) {
+            if web.read(cx).press_ctrl("f") {
+                web.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
         if web.is_some_and(|web| web.read(cx).find()) {
             return;
         }

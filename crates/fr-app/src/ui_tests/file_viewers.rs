@@ -241,3 +241,78 @@ async fn 图片转了存回文件_磁盘上变了的不覆盖_存不回的写原
     assert_eq!(std::fs::read(repo.join("b.gif")).unwrap(), &gif[..]);
     ui.finish(cx);
 }
+
+// ---------- PDF ----------
+
+/// 打开 `name`，等它显示成卡片（`card`）或者自己的那一页。
+async fn open_pdf(
+    cx: &mut TestAppContext,
+    handle: AnyWindowHandle,
+    name: &'static str,
+    card: bool,
+) {
+    click_row(name, handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| {
+        // 卡片上的按钮；自己那一页的在顶栏上
+        let (on_card, on_head) = (shown(window, "opaque-open"), shown(window, "preview-open"));
+        (on_card, on_head) == (card, !card)
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn pdf_有那一页就在这里看_嵌不了的给在浏览器中打开_没有的照旧是卡片(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let pdf = b"%PDF-1.7\n".as_slice();
+    let files = [
+        ("a.pdf", pdf),
+        ("b.pdf", pdf),
+        ("c.pdf", pdf),
+        ("d.pdf", b"not a pdf".as_slice()),
+    ];
+    let (handle, repo) = open_files(&ui, &files, cx).await;
+    let have = |cx: &mut TestAppContext, page: bool, web: bool| {
+        cx.update(|cx| {
+            fr_ui::pdf_page::pretend(page, cx);
+            fr_webview::pretend(web, cx);
+        });
+    };
+
+    // 带着那一页、嵌得了：在这里看，磁盘上的变了也还在
+    have(cx, true, true);
+    open_pdf(cx, handle, "a.pdf", false).await;
+    std::fs::write(repo.join("a.pdf"), b"%PDF-1.7\nchanged\n").unwrap();
+    cx.wait_for(handle, WAIT, |window, _| {
+        window
+            .try_find("file-size")
+            .and_then(|size| size.label().map(|label| label.to_string()))
+            .is_some_and(|size| size.starts_with("17"))
+    })
+    .await;
+    in_window(cx, handle, |window, _| {
+        assert!(shown(window, "preview-open"));
+        assert!(!shown(window, "opaque-open"));
+    });
+    // 名字是 PDF、内容不是的：卡片
+    open_pdf(cx, handle, "d.pdf", true).await;
+    in_window(cx, handle, |window, _| {
+        assert!(!shown(window, "opaque-browser"));
+    });
+
+    // 嵌不了（Linux）：卡片上给「在浏览器中打开」
+    have(cx, true, false);
+    open_pdf(cx, handle, "b.pdf", true).await;
+    in_window(cx, handle, |window, _| {
+        assert!(shown(window, "opaque-browser"));
+    });
+
+    // 没带那一页（自己编的）：照旧的卡片
+    have(cx, false, true);
+    open_pdf(cx, handle, "c.pdf", true).await;
+    in_window(cx, handle, |window, _| {
+        assert!(!shown(window, "opaque-browser"));
+    });
+    ui.finish(cx);
+}

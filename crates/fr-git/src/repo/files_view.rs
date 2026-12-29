@@ -863,10 +863,11 @@ impl RepoView {
         self.sync_outline(window, cx);
         let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
-        let rendered = (self.files.tabs.get(active)).filter(|tab| tab.previewing());
-        let web = rendered
-            .map(|tab| tab.id)
-            .and_then(|id| self.html_preview(id, window, cx));
+        let web = match self.files.tabs.get(active) {
+            Some(tab) if tab.is_pdf() => self.pdf_view(tab.id, window, cx),
+            Some(tab) if tab.previewing() => self.html_preview(tab.id, window, cx),
+            _ => None,
+        };
         let outline = self.render_outline(cx);
         let content = match self.files.tabs.get(active) {
             None => self.render_files_empty(cx),
@@ -891,9 +892,10 @@ impl RepoView {
                     },
                     Body::Text(doc) => self.render_editor(doc),
                     Body::Image(doc) => self.render_image(tab, doc, cx),
-                    Body::Opaque(doc) => match &doc.shown {
-                        Some(shown) => shown.clone().into_any_element(),
-                        None => self.render_opaque(tab, doc, cx),
+                    Body::Opaque(doc) => match (&doc.shown, web) {
+                        (Some(shown), _) => shown.clone().into_any_element(),
+                        (None, Some(web)) => web.into_any_element(),
+                        (None, None) => self.render_opaque(tab, doc, cx),
                     },
                 };
                 v_flex()
@@ -1502,7 +1504,7 @@ impl RepoView {
         }
         // 预览着的用默认程序打开：下载、传回去的进度和提示写在这里（卡片上的那几样）
         if let Body::Opaque(card) = &tab.body
-            && card.shown.is_some()
+            && tab.converted()
         {
             if let Some((label, sent, total)) = &card.busy {
                 let text = match total {
@@ -1667,6 +1669,18 @@ impl RepoView {
             .map(|copy| copy.path.to_string_lossy().into_owned());
         let zip = tab.by.kind == "files" && self.files.is_archive(&tab.path);
         let inside = self.files.archive_of(&tab.path).is_some();
+        // 不能嵌着看的 PDF：在浏览器里看
+        let web = super::pdf::outside(&tab.path, cx);
+        let browse = web.then(|| {
+            let path = path.clone();
+            Button::new("opaque-browser")
+                .primary()
+                .small()
+                .label(tr("在浏览器中打开"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_in_browser(path.clone(), window, cx)
+                }))
+        });
         // 开着时插件才装上的压缩包：去树里展开。压缩包里的只能下载
         let expand =
             zip.then(|| {
@@ -1680,10 +1694,11 @@ impl RepoView {
                     }))
             });
         let actions = match inside {
-            true => h_flex().child({
+            true => h_flex().gap(px(8.)).children(browse).child({
                 let path = path.clone();
                 Button::new("opaque-download")
-                    .primary()
+                    .secondary()
+                    .when(!web, |button| button.primary())
                     .small()
                     .label(tr("下载…"))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1693,10 +1708,11 @@ impl RepoView {
             false => h_flex()
                 .gap(px(8.))
                 .children(expand)
+                .children(browse)
                 .child(
                     Button::new("opaque-open")
                         .secondary()
-                        .when(!zip, |button| button.primary())
+                        .when(!zip && !web, |button| button.primary())
                         .small()
                         .label(tr("用默认程序打开"))
                         .disabled(busy.is_some())
@@ -2191,7 +2207,9 @@ impl RepoView {
                     .child(cell(human_size(tab.stat.size)));
             }
             Body::Image(_) | Body::Opaque(_) => {
-                bar = bar.child(cell(human_size(tab.stat.size)));
+                let size = human_size(tab.stat.size);
+                let size = cell(size.clone()).id("file-size").aria_label(size);
+                bar = bar.child(size.test_support());
             }
             Body::Loading | Body::Failed(_) => {}
         }

@@ -14,6 +14,14 @@ pub(crate) fn scroll_to(id: &str) -> String {
     format!("document.getElementById({id})?.scrollIntoView({{block:'start'}})")
 }
 
+/// 按一下 Ctrl+`key`。
+pub(crate) fn press_ctrl(key: &str) -> String {
+    let key = serde_json::json!(key);
+    format!(
+        "dispatchEvent(new KeyboardEvent('keydown',{{key:{key},ctrlKey:true,cancelable:true}}))"
+    )
+}
+
 /// 滚到 `ids`（照先后）里的哪一个了，滚下去多远：`[第几个, 多远]`，还没到头一个是 -1。
 pub(crate) fn reached(ids: &[SharedString]) -> String {
     let ids: Vec<&str> = ids.iter().map(SharedString::as_ref).collect();

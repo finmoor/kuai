@@ -58,6 +58,7 @@ mod outline;
 mod output;
 mod palette;
 mod patch_io;
+mod pdf;
 mod preview;
 mod preview_diff;
 mod recover;

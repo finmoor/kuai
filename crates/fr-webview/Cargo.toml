@@ -24,4 +24,5 @@ windows.workspace = true
 image.workspace = true
 
 [dev-dependencies]
+fr-channel.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }

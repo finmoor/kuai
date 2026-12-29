@@ -23,16 +23,19 @@ use super::files::OpenFile;
 /// 时也是这样核对）。
 const FOLLOW: Duration = Duration::from_secs(3);
 
-/// 一个文件的网页预览。
-pub(super) struct HtmlPreview {
-    view: Entity<WebView>,
-    _follow: Task<()>,
+/// 一个文件嵌着的网页：网页的预览，看 PDF 的那一页（[`super::pdf`]）。
+pub(super) struct WebPreview {
+    pub(super) view: Entity<WebView>,
+    /// PDF 打开时照的样子
+    pub(super) look: Option<super::pdf::Look>,
+    pub(super) _follow: Task<()>,
 }
 
 impl OpenFile {
-    /// 正预览着的网页。
+    /// 正看着的网页预览、PDF。
     pub(super) fn shown_web(&self) -> Option<&Entity<WebView>> {
-        let web = (self.web.as_ref()).filter(|_| self.rendered && !self.via_plugin())?;
+        let shown = self.is_pdf() || (self.rendered && !self.via_plugin());
+        let web = self.web.as_ref().filter(|_| shown)?;
         Some(&web.view)
     }
 }
@@ -64,11 +67,27 @@ impl RepoView {
             });
         };
         let view = cx.new(|cx| WebView::live(&space, ask, window, cx).on_open_outside(open));
-        let _follow = cx.spawn_in(window, async move |this, cx| {
+        let web = WebPreview {
+            view: view.clone(),
+            look: None,
+            _follow: self.follow_disk(id, window, cx),
+        };
+        self.files.tab_mut(id)?.web = Some(web);
+        Some(view)
+    }
+
+    /// 正看着时隔一会儿核对一次磁盘。
+    pub(super) fn follow_disk(
+        &self,
+        id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(FOLLOW).await;
                 let looked = this.update_in(cx, |this, window, cx| {
-                    if window.is_visible() && this.is_showing_html(id) {
+                    if window.is_visible() && this.is_showing_web(id) {
                         this.check_open_file(id, cx);
                     }
                 });
@@ -76,16 +95,10 @@ impl RepoView {
                     return;
                 }
             }
-        });
-        let web = HtmlPreview {
-            view: view.clone(),
-            _follow,
-        };
-        self.files.tab_mut(id)?.web = Some(web);
-        Some(view)
+        })
     }
 
-    fn is_showing_html(&self, id: u64) -> bool {
+    fn is_showing_web(&self, id: u64) -> bool {
         let shown = |tab: &OpenFile| tab.id == id && tab.shown_web().is_some();
         self.visible && self.on_files() && self.files.active_tab().is_some_and(shown)
     }
@@ -107,7 +120,7 @@ impl RepoView {
 }
 
 /// 一个仓库一份 Cookie、存储。
-fn space_of(repo: &RepoEntry) -> String {
+pub(super) fn space_of(repo: &RepoEntry) -> String {
     let hash = BuildHasherDefault::<DefaultHasher>::default().hash_one(repo);
     format!("files-{hash:016x}")
 }
