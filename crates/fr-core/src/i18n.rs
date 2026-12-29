@@ -31,7 +31,7 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Language; 3] = [Language::System, Language::Chinese, Language::English];
+    pub const ALL: [Language; 3] = [Language::System, Language::English, Language::Chinese];
 
     /// 语言自己的名字，不翻译：不认识当前界面语言的人也要能找到自己的语言。
     pub fn label(self) -> &'static str {

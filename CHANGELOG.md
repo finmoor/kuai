@@ -1,6 +1,15 @@
-# 更新记录
+# Changelog
 
-各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。安卓版的条目以「安卓：」开头，手机的更新提示把它们排在前面。
+[Download releases](https://github.com/finmoor/kuai/releases) · Entries through 3.2.0 are in Simplified Chinese.
+
+<!-- Write new entries in English, one user-visible change per "- " line.
+     Prefix Android-specific changes with "Android: " so the mobile app lists them first.
+     tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
+
+## Unreleased
+
+- Choose an option directly in chat when Claude Code shows a menu above the prompt.
+- Copy a code block using the button in its upper-right corner.
 
 ## 3.2.0
 

@@ -109,8 +109,8 @@ function pages(me: Me): Page[] {
                   label={t("界面语言")}
                   options={[
                     ["system", t("跟随系统")],
-                    ["zh-CN", "中文"],
                     ["en", "English"],
+                    ["zh-CN", "中文"],
                   ]}
                   value={langChoice()}
                   onPick={setLangChoice}
