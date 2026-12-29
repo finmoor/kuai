@@ -648,6 +648,7 @@
     <string name="collapse">折りたたむ</string>
     <string name="plugins_installed">インストール済み</string>
     <string name="plugin_library">ライブラリ</string>
+    <string name="select_plugins">プラグインを選択</string>
     <string name="plugin_sources">プラグインの入手元</string>
     <string name="plugin_sources_note">プラグインは、ホスト上であなたのユーザーアカウントとして実行されます。Kuai はサードパーティ製のプラグインを審査していません。</string>
     <string name="plugin_source_add">プラグインの入手元を追加</string>

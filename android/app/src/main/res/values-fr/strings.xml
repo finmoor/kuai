@@ -661,6 +661,7 @@
     <string name="collapse">Réduire</string>
     <string name="plugins_installed">Installées</string>
     <string name="plugin_library">Bibliothèque</string>
+    <string name="select_plugins">Sélectionner des extensions</string>
     <string name="plugin_sources">Sources d’extensions</string>
     <string name="plugin_sources_note">Les extensions s’exécutent sur l’hôte sous votre compte. Kuai ne vérifie pas les extensions tierces.</string>
     <string name="plugin_source_add">Ajouter une source d’extensions</string>

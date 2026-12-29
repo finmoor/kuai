@@ -1,21 +1,28 @@
 package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,14 +34,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
@@ -82,6 +92,18 @@ internal class PluginActs(private val core: Core, private val host: String, val 
     var copying by mutableStateOf<PluginLine?>(null)
     var setting by mutableStateOf<PluginLine?>(null)
     var adding by mutableStateOf(false)
+
+    /** 批量：装、启用勾着的，到等确认（[PluginStore.batchConfirm]）或做完为止。哪几个没成写在各行和上面一条。 */
+    fun batch(block: () -> Unit, done: () -> Unit) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            call(block).onFailure { error = it.reason() }
+            busy = false
+            done()
+        }
+    }
 
     /** 让主机做一个改动；没成的写原因。 */
     fun run(block: () -> Unit) {
@@ -145,7 +167,7 @@ internal fun toneColor(tone: String): Color {
     }
 }
 
-/** 「插件库」：按用途筛选，一行一个，点开看介绍；搜索在底部。`turn` 变了重新画。 */
+/** 「插件库」：按用途筛选，一行一个或一张张卡片（`cards`），点开看介绍；搜索在底部。`choosing`：正在勾选。`turn` 变了重新画。 */
 @Composable
 internal fun StoreList(
     store: PluginStore,
@@ -157,11 +179,17 @@ internal fun StoreList(
     query: String,
     tag: String,
     source: String,
+    shots: PluginShots,
+    cards: Boolean,
+    choosing: Boolean,
     onTag: (String) -> Unit,
     onSource: (String) -> Unit,
     onRead: () -> Unit,
     onSources: () -> Unit,
     onInstall: () -> Unit,
+    onSettings: (String) -> Unit,
+    // 按住一个开始勾选
+    onChoose: (StoreRow) -> Unit,
     onOpen: (StoreRow) -> Unit,
 ) {
     val view = remember(turn, query, tag, source) { store.view(query, tag, source, zoneMinutes()) }
@@ -181,9 +209,12 @@ internal fun StoreList(
         }
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 横屏、平板上一排几张
+        val columns = ((minOf(maxWidth, CONTENT_MAX) - EDGE * 2 + 14.dp) / 290.dp).toInt().coerceAtLeast(1)
         LazyColumn(Modifier.fillMaxSize(), scroll, pad.wideIn(maxWidth)) {
             item(key = "find") {
                 Column {
+                    view.note?.let { BatchNotice(it, onSettings) { store.batchShut() } }
                     if (view.stale.isNotEmpty()) {
                         val look = view.staleAct.act == "sources"
                         Notice(R.drawable.ic_triangle_alert, view.stale) {
@@ -194,9 +225,25 @@ internal fun StoreList(
                 }
             }
             if (view.empty.isNotEmpty()) item(key = "empty") { Blank(R.drawable.ic_search, view.empty) }
+            val tap = { row: StoreRow ->
+                when {
+                    !choosing -> onOpen(row)
+                    row.pick.act.isNotEmpty() -> store.toggle(row.name, row.source)
+                }
+            }
+            val hold = { row: StoreRow -> if (!choosing && row.pick.act.isNotEmpty()) onChoose(row) }
             // 几个插件源里可能有同名的
-            items(view.rows, key = { row -> "row ${row.source} ${row.name}" }) { row ->
-                StoreLine(row, list?.plugins?.firstOrNull { it.name == row.name }) { onOpen(row) }
+            if (cards) {
+                items(view.rows.chunked(columns), key = { some -> "cards ${some[0].source} ${some[0].name}" }) { some ->
+                    Row(Modifier.padding(start = EDGE, end = EDGE, bottom = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        some.forEach { row -> StoreCard(shots, row, list?.plugins?.firstOrNull { it.name == row.name }, choosing, Modifier.weight(1f), { hold(row) }) { tap(row) } }
+                        repeat(columns - some.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            } else {
+                items(view.rows, key = { row -> "row ${row.source} ${row.name}" }) { row ->
+                    StoreLine(shots, row, list?.plugins?.firstOrNull { it.name == row.name }, choosing, { hold(row) }) { tap(row) }
+                }
             }
             item(key = "end") { Lead(view.fetched, Modifier.padding(top = 12.dp)) }
         }
@@ -235,9 +282,9 @@ internal fun StoreTags(tags: List<StoreTag>, sources: List<StoreTag>, now: Strin
 /** 插件源的名字太长的只留两头：介绍还看得到；全的在介绍页。 */
 private fun shortSource(name: String): String = if (name.length <= 32) name else "${name.take(18)}…${name.takeLast(13)}"
 
-/** 一行：图标、名称、介绍（第三方插件源的前面写来源），右边是状态。装、启用、更新都在介绍里。`line`：装着的。 */
+/** 插件库里一个的状态：没装的不写。`line`：装着的。 */
 @Composable
-private fun StoreLine(row: StoreRow, line: PluginLine?, onClick: () -> Unit) {
+private fun StoreState(row: StoreRow, line: PluginLine?) {
     val p = kuai
     val act = row.act
     val (text, color) = when (act.act) {
@@ -246,22 +293,89 @@ private fun StoreLine(row: StoreRow, line: PluginLine?, onClick: () -> Unit) {
         "enable" -> line?.state.orEmpty() to toneColor(line?.tone.orEmpty())
         else -> act.label to if (act.tone == "bad") p.bad else p.mute
     }
+    Tail(text, if (row.failed) p.bad else color)
+    if (act.tone == "busy") Sticks(20.dp)
+}
+
+/** 名字下面：第三方插件源的前面写来源；勾选时不能勾的写原因。 */
+private fun StoreRow.said(choosing: Boolean): String =
+    if (choosing && pick.act.isEmpty() && pick.tip.isNotEmpty()) pick.tip else listOf(shortSource(from), about).filter { it.isNotEmpty() }.joinToString(" · ")
+
+/** 一行：封面、名称、介绍，右边是状态。装、启用、更新都在介绍里。 */
+@Composable
+private fun StoreLine(shots: PluginShots, row: StoreRow, line: PluginLine?, choosing: Boolean, onLong: () -> Unit, onClick: () -> Unit) {
+    val off = choosing && row.pick.act.isEmpty()
     RowItem(
         row.name,
-        sub = listOf(shortSource(row.from), row.about).filter { it.isNotEmpty() }.joinToString(" · "),
+        sub = row.said(choosing),
         subLines = if (row.failed) 3 else 2,
-        icon = PLUGIN_ICONS[row.icon] ?: R.drawable.ic_package,
+        subColor = if (row.failed) kuai.bad else null,
+        lead = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (choosing) PickMark(row.pick)
+                PluginCover(shots, row.shot, PLUGIN_ICONS[row.icon] ?: R.drawable.ic_package, Modifier.size(72.dp, 45.dp), corner = 9.dp, mark = 20.dp)
+            }
+        },
+        off = off,
+        on = choosing && row.pick.on,
+        onLong = onLong,
         onClick = onClick,
+    ) { StoreState(row, line) }
+}
+
+/** 一张卡片：封面，名称和状态，介绍。 */
+@Composable
+private fun StoreCard(shots: PluginShots, row: StoreRow, line: PluginLine?, choosing: Boolean, modifier: Modifier, onLong: () -> Unit, onClick: () -> Unit) {
+    val p = kuai
+    val shape = RoundedCornerShape(18.dp)
+    val on = choosing && row.pick.on
+    Column(
+        modifier
+            .clip(shape)
+            .background(p.hov)
+            .then(if (on) Modifier.border(1.5.dp, p.pri, shape) else Modifier)
+            .tap(shape = shape, onLong = onLong, onClick = onClick)
+            .padding(10.dp),
     ) {
-        Tail(text, if (row.failed) p.bad else color)
-        if (act.tone == "busy") Sticks(20.dp)
+        Box {
+            PluginCover(shots, row.shot, PLUGIN_ICONS[row.icon] ?: R.drawable.ic_package, Modifier.fillMaxWidth().aspectRatio(1.6f), corner = 11.dp)
+            if (choosing) PickMark(row.pick, Modifier.padding(10.dp).background(p.bg, RoundedCornerShape(7.dp)))
+        }
+        Row(
+            Modifier.padding(start = 6.dp, end = 6.dp, top = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(row.name, color = p.fg, fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            StoreState(row, line)
+        }
+        Text(
+            row.said(choosing),
+            color = if (row.failed) p.bad else p.mute,
+            fontSize = 13.5.sp,
+            lineHeight = 19.sp,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 6.dp, end = 6.dp, top = 3.dp, bottom = 4.dp),
+        )
     }
 }
 
 /** 一个插件的介绍：说明、更新记录、提供、启用后能做什么、信息；主按钮固定在底部。`source`：哪个插件源里的，空的先看装着的。 */
 @Composable
-internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: String, live: Boolean, acts: PluginActs, onMore: (PluginLine) -> Unit, onBack: () -> Unit) {
+internal fun IntroScreen(
+    store: PluginStore,
+    turn: Int,
+    name: String,
+    source: String,
+    live: Boolean,
+    acts: PluginActs,
+    shots: PluginShots,
+    onMore: (PluginLine) -> Unit,
+    onBack: () -> Unit,
+) {
     BackHandler(onBack = onBack)
+    var big by remember(name, source) { mutableStateOf<FilePage.Shot?>(null) }
     val p = kuai
     val context = LocalContext.current
     val intro = remember(turn, name, source) { store.intro(name, source, zoneMinutes()) }
@@ -306,6 +420,7 @@ internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: St
                     if (view.wrong.isNotEmpty()) Notice(R.drawable.ic_triangle_alert, view.wrong.joinToString("\n"), lines = 12)
                 }
             }
+            IntroShots(shots, view.shots, PLUGIN_ICONS[view.icon] ?: R.drawable.ic_package) { big = it }
             CompositionLocalProvider(LocalUriHandler provides links) {
                 if (intro.waiting) {
                     Waiting(stringResource(R.string.reading))
@@ -317,6 +432,7 @@ internal fun IntroScreen(store: PluginStore, turn: Int, name: String, source: St
             IntroMore(view)
         }
     }
+    big?.let { ShotScreen(it, name) { big = null } }
 }
 
 /** 说明下面的几段。 */

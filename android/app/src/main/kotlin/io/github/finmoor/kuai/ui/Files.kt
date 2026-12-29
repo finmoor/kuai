@@ -407,7 +407,7 @@ internal fun FilePageHost(nav: FileNav, page: FilePage) {
             is FilePage.View -> FileViewer(nav, page)
             is FilePage.Browse -> BrowseScreen(nav, page)
             is FilePage.Web -> WebScreen(nav, page)
-            is FilePage.Shot -> ShotScreen(nav, page)
+            is FilePage.Shot -> ShotScreen(page, nav.hostName) { nav.pop() }
             is FilePage.Missing -> MissingScreen(nav, page)
         }
     }

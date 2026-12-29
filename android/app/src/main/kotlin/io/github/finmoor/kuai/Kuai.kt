@@ -376,6 +376,11 @@ class Kuai : Application() {
         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("side_${what}_$extension", preview).apply()
     }
 
+    /** 插件库画成卡片还是列表（`StoreLayouts.now`）：没选过的是列表，手机上翻得快。 */
+    var pluginLayout: String
+        get() = getSharedPreferences("ui", MODE_PRIVATE).getString("plugin_layout", null) ?: "list"
+        set(value) = getSharedPreferences("ui", MODE_PRIVATE).edit().putString("plugin_layout", value).apply()
+
     fun setKeepOn(on: Boolean) {
         keepOn.value = on
         getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("keep_on", on).apply()

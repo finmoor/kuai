@@ -648,6 +648,7 @@
     <string name="collapse">접기</string>
     <string name="plugins_installed">설치됨</string>
     <string name="plugin_library">라이브러리</string>
+    <string name="select_plugins">플러그인 선택</string>
     <string name="plugin_sources">플러그인 소스</string>
     <string name="plugin_sources_note">플러그인은 호스트에서 사용자 계정으로 실행됩니다. Kuai는 타사 플러그인을 검토하지 않습니다.</string>
     <string name="plugin_source_add">플러그인 소스 추가</string>

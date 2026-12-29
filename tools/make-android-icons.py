@@ -23,7 +23,7 @@ ICONS = [
     "cloud-off", "code", "copy", "corner-down-left", "download", "ellipsis", "external-link", "eye", "eye-off", "file",
     "file-diff", "file-minus", "file-plus", "file-text", "file-x", "files", "fingerprint-pattern", "folder",
     "folder-search", "git-merge", "git-pull-request", "git-pull-request-closed", "globe", "hourglass", "image", "info", "keyboard",
-    "list", "list-checks", "list-todo", "lock", "menu", "message-square", "minus", "monitor", "moon", "palette", "pen", "pencil", "play",
+    "layout-grid", "list", "list-checks", "list-todo", "lock", "menu", "message-square", "minus", "monitor", "moon", "palette", "pen", "pencil", "play",
     "pin", "plug", "plus", "power", "refresh-cw", "route", "scan-line", "search", "server", "settings",
     "shield", "shield-alert", "shield-check", "share-2", "smartphone", "sparkles", "square", "terminal", "text-wrap",
     "trash", "triangle-alert", "wrench", "x", "zap",

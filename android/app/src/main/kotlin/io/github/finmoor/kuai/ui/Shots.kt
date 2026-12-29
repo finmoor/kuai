@@ -41,7 +41,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.R
-import io.github.finmoor.kuai.core.ChatHandle
 import io.github.finmoor.kuai.front.ImageRef
 
 /** 缩略图一共记这么多字节 */
@@ -53,8 +52,8 @@ private const val WHOLE = 1280
 
 private val HEIGHT = 112.dp
 
-/** 一个对话里的图：向主机取，缩略图记着，往回翻不用再取。 */
-internal class Shots(private val handle: ChatHandle) {
+/** 几张图：[fetch] 照编号向主机取（一个对话里的、插件的配图），缩略图记着，往回翻不用再取。 */
+internal class Shots(private val fetch: (String) -> ByteArray) {
     private val thumbs = object : LruCache<String, ImageBitmap>(KEPT) {
         override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
     }
@@ -68,11 +67,11 @@ internal class Shots(private val handle: ChatHandle) {
 
     fun kept(id: String): ImageBitmap? = thumbs.get(id)
 
-    suspend fun read(id: String): Result<ByteArray> = call { handle.image(id) }
+    suspend fun read(id: String): Result<ByteArray> = call { fetch(id) }
 
     /** 没取到、认不出的是空。 */
     suspend fun thumb(id: String, side: Int): ImageBitmap? = kept(id)
-        ?: call { decodeImage(handle.image(id), side)?.first?.asImageBitmap() }.getOrNull()?.also { thumbs.put(id, it); came++ }
+        ?: call { decodeImage(fetch(id), side)?.first?.asImageBitmap() }.getOrNull()?.also { thumbs.put(id, it); came++ }
 }
 
 internal val LocalShots = staticCompositionLocalOf<Shots?> { null }

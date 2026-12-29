@@ -358,10 +358,10 @@ private fun PictureNote(text: String, modifier: Modifier) {
     )
 }
 
-/** 看对话里的图：左右滑动换一张，放大了的先复原再换。 */
+/** 看几张图（对话里的、插件的配图）：左右滑动换一张，放大了的先复原再换。`sub`：只有一张时名字下面写的。 */
 @Composable
-internal fun ShotScreen(nav: FileNav, page: FilePage.Shot) {
-    BackHandler { nav.pop() }
+internal fun ShotScreen(page: FilePage.Shot, sub: String, onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
     var bars by remember(page) { mutableStateOf(true) }
     var zoomed by remember(page) { mutableStateOf(false) }
     val sizes = remember(page) { mutableStateMapOf<Int, String>() }
@@ -382,7 +382,7 @@ internal fun ShotScreen(nav: FileNav, page: FilePage.Shot) {
             if (bars) {
                 Box(Modifier.fillMaxWidth().background(Color.Black.copy(alpha = 0.6f)).statusBarsPadding()) {
                     val name = page.images[at].name.ifEmpty { stringResource(R.string.image) }
-                    TopBar(name, { nav.pop() }, sub = if (page.images.size > 1) "${at + 1} / ${page.images.size}" else nav.hostName) {}
+                    TopBar(name, onBack, sub = if (page.images.size > 1) "${at + 1} / ${page.images.size}" else sub) {}
                 }
                 PictureNote(sizes[at].orEmpty(), Modifier.align(Alignment.BottomStart))
             }
