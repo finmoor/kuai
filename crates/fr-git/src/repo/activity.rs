@@ -146,7 +146,17 @@ impl Log {
             };
             let said =
                 fr_core::git::redact_urls(said.lines().next().unwrap_or_default()).into_owned();
-            let text = format!("{}：{said}", entry.label);
+            // 诊断只带子命令，不带可能含有路径或凭据的参数。
+            let action = entry
+                .command
+                .strip_prefix("git ")
+                .and_then(|args| args.split_whitespace().next())
+                .filter(|word| {
+                    word.starts_with(|c: char| c.is_ascii_lowercase())
+                        && word.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                })
+                .unwrap_or("operation");
+            let text = format!("Git {action}: {said}");
             fr_ui::diagnose::record_error(&self.name, &text);
         }
     }

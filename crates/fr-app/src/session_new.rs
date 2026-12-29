@@ -801,8 +801,8 @@ impl NewSession {
             }
         };
         log::info!(
-            "新建会话页：开始（{}，{} 个字，{} 个附件）",
-            if chat.is_some() { "对话" } else { "终端" },
+            "Starting new session ({}, {} characters, {} attachments)",
+            if chat.is_some() { "chat" } else { "terminal" },
             text.chars().count(),
             drafts.len()
         );

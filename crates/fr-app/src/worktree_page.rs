@@ -174,7 +174,7 @@ impl WorktreePage {
         if setup == stored {
             return;
         }
-        log::info!("工作树设置（{}）：保存", self.entry.path);
+        log::info!("Saving worktree settings for {}", self.entry.path);
         if self.apply(setup.clone(), cx) {
             self.base = setup;
         }

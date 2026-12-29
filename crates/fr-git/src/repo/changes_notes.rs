@@ -587,7 +587,7 @@ impl RepoView {
             return;
         };
         let path = diff.entry.path.clone();
-        log::info!("批注：在 {path} 第 {line}–{end} 行写");
+        log::info!("Adding review note to {path}, lines {line}–{end}");
         self.open_editor(path, line, end, removed, None, String::new(), window, cx);
     }
 

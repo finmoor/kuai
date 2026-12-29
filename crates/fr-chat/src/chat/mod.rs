@@ -985,7 +985,7 @@ impl ChatView {
                     Ok(events) => this.on_events(events, cx),
                     Err(err) => {
                         let err = format!("{err:#}");
-                        log::info!("对话页：订阅断了：{err}");
+                        log::info!("Chat subscription closed: {err}");
                         this.ended = Some(tf!("无法读取会话：{err}", err).into());
                         this.sync_list();
                         cx.notify();
@@ -1031,7 +1031,7 @@ impl ChatView {
                     }
                     Err(err) => {
                         let err = format!("{err:#}");
-                        log::info!("对话页：没读到程序存的对话：{err}");
+                        log::info!("Could not load chat saved by the program: {err}");
                         this.loaded = true;
                         this.ended = Some(tf!("无法读取会话：{err}", err).into());
                     }
@@ -1645,7 +1645,7 @@ impl ChatView {
         if self.answering.as_deref() == Some(ask) || self.early() {
             return;
         }
-        log::info!("对话页：回答 {ask}（{choice}）");
+        log::info!("Chat: answering {ask} with {choice}");
         self.answering = Some(ask.to_string());
         self.notice = None;
         let call = self.conn.agent_answer(&Answer {
@@ -1746,7 +1746,7 @@ impl ChatView {
         if self.early() {
             return;
         }
-        log::info!("对话页：停止");
+        log::info!("Chat: stop");
         let call = self.conn.agent_stop(&agent::Stop {
             id: self.id.term.clone(),
             sub: self.sub.clone(),
@@ -1768,7 +1768,7 @@ impl ChatView {
         if std::mem::replace(&mut self.pushing, true) {
             return;
         }
-        log::info!("对话页：立即发送");
+        log::info!("Chat: send now");
         let call = self.conn.agent_push(&self.id.term);
         cx.spawn(async move |this, cx| {
             let done = call.await;
@@ -1788,7 +1788,7 @@ impl ChatView {
     /// 换模型、思考深度、模式、速度档（空着的不换）。
     fn set(&mut self, set: Set, cx: &mut Context<Self>) {
         log::info!(
-            "对话页：换 {:?} {:?} {:?} {:?}",
+            "Chat: switching to {:?} {:?} {:?} {:?}",
             set.model,
             set.effort,
             set.mode,
@@ -1812,14 +1812,14 @@ impl ChatView {
 
     /// 不再等代理：程序不启动，算没起来（第一句话留在对话里，能「重新启动」）。
     fn cancel_wait(&mut self, cx: &mut Context<Self>) {
-        log::info!("对话页：不再等代理");
+        log::info!("Chat: stopped waiting for agent");
         let call = self.conn.cancel_launch(&self.id.term);
         self.told(call, |err| tf!("取消失败：{err}", err), cx);
     }
 
     /// 没起来的再启动一次，第一句话没交成的再交一次。
     fn restart(&mut self, cx: &mut Context<Self>) {
-        log::info!("对话页：重新启动、重新发送");
+        log::info!("Chat: restart and resend");
         let call = self.conn.agent_restart(&self.id.term);
         self.told(call, |err| err, cx);
     }
@@ -1977,7 +1977,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         log::info!(
-            "对话页：发消息（{} 个字，{} 个附件）",
+            "Chat: sending message ({} characters, {} attachments)",
             text.chars().count(),
             drafts.len()
         );
@@ -2048,7 +2048,7 @@ impl ChatView {
                     }
                     Err(err) => err,
                 };
-                log::info!("对话页：没发出去：{err}");
+                log::info!("Chat: send failed: {err}");
                 let back = Back {
                     text,
                     drafts: kept,
@@ -2385,7 +2385,7 @@ impl ChatView {
                         .await
                 }
                 Err(err) => {
-                    log::info!("对话页：取不到图片：{err:#}");
+                    log::info!("Chat: could not load image: {err:#}");
                     None
                 }
             };

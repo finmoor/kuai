@@ -346,7 +346,7 @@ fn localize(cmd: Command) -> Command {
 /// 帮助的文字：clap 写死的英文（`[OPTIONS]`、标题后的冒号、默认值、可选值）换成当前语言的。
 fn help_text(text: &str) -> String {
     let mut text = text.replace("[OPTIONS]", tr("[选项]"));
-    if fr_core::i18n::lang() == Lang::Zh {
+    if fr_core::i18n::lang().is_chinese() {
         for heading in ["参数", "选项", "命令"] {
             text = text.replace(&format!("\n{heading}:\n"), &format!("\n{heading}：\n"));
         }

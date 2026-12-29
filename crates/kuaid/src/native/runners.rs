@@ -329,7 +329,7 @@ impl Native {
                 if !unsure.iter().any(|code| err.is(*code)) {
                     self.0.wraps.called(&key, true);
                 }
-                failed(plugin, "运行环境")(err)
+                failed(plugin, "environment")(err)
             })?;
         checked(&made, plugin)?;
         env.extend(made.env);
@@ -574,7 +574,7 @@ impl Runs {
             .and_then(|bytes| std::fs::write(&temp, bytes))
             .and_then(|()| std::fs::rename(&temp, &path));
         if let Err(err) = written {
-            crate::daemon::log(&format!("无法写入 {}：{err}", path.display()));
+            crate::daemon::log(&format!("Could not write {}: {err}", path.display()));
         }
     }
 
@@ -713,7 +713,7 @@ pub(super) fn sweep(inner: &Arc<Inner>, terms: &Registry, procs: Option<&Procs>)
                 calling.wraps.called(&left.key, done);
             });
         if spawned.is_err() {
-            crate::daemon::log("起不了收拾运行环境的线程");
+            crate::daemon::log("Could not start environment cleanup thread");
         }
     }
 }
@@ -731,8 +731,10 @@ fn finish(inner: &Inner, left: &Left) -> bool {
         Err(err) if err.missing() => true,
         Err(err) => {
             crate::daemon::log(&format!(
-                "插件 {} 没收拾好运行环境 {}：{}",
-                left.plugin, left.key, err.message
+                "Plugin {} failed to clean up environment {}: {}",
+                left.plugin,
+                left.key,
+                err.log_message()
             ));
             false
         }

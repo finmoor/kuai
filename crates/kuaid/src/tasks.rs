@@ -548,7 +548,7 @@ impl Tasks {
     fn commit(&self, file: &TaskFile) -> bool {
         let saved = self.save(file);
         if let Err(err) = &saved {
-            crate::daemon::log(&format!("无法保存定时任务：{err:#}"));
+            crate::daemon::log(&format!("Could not save scheduled tasks: {err:#}"));
         }
         self.notify(file);
         saved.is_ok()
@@ -710,7 +710,7 @@ impl Tasks {
     /// 接着聊开出来的会话算运行 `id` 的：列表里叫任务的名字，记到运行上。
     fn own_chat(&self, shared: &Shared, id: &str, name: &str, chat: String) -> Result<String> {
         if let Err(err) = shared.terms.set(&chat, Some(name), None, None) {
-            crate::daemon::log(&format!("续接的对话 {chat} 起名失败：{err:#}"));
+            crate::daemon::log(&format!("Could not name follow-up chat {chat}: {err:#}"));
         }
         let mut file = self.file.locked();
         if let Some(run) = file.run_mut(id) {
@@ -765,7 +765,7 @@ impl Tasks {
             .name("kuaid-tasks".into())
             .spawn(move || schedule_loop(weak, tick));
         if let Err(err) = spawned {
-            crate::daemon::log(&format!("无法启动定时任务的线程：{err}"));
+            crate::daemon::log(&format!("Could not start scheduler thread: {err}"));
         }
     }
 
@@ -895,7 +895,9 @@ impl Tasks {
                 .name("kuaid-task-start".into())
                 .spawn(move || Tasks::drain(&worker));
             if let Err(err) = started {
-                crate::daemon::log(&format!("无法启动定时任务的工作线程：{err}"));
+                crate::daemon::log(&format!(
+                    "Could not start scheduled task worker thread: {err}"
+                ));
                 Tasks::drain(shared);
             }
         }
@@ -1127,7 +1129,7 @@ impl Tasks {
                 false => self.undo(&mut run),
             }
             run.skip_rest();
-            crate::daemon::log(&format!("定时任务「{}」运行失败：{err:#}", task.name));
+            crate::daemon::log(&format!("Scheduled task '{}' failed: {err:#}", task.name));
             None
         });
         let recorded = self.record(shared, &task, run);
@@ -1939,7 +1941,9 @@ impl Tasks {
         // 改动已经交出去了的，从那时算起有没有别的
         let base = run.clean.clone().or(run.base.clone());
         let Some(target) = cleanup_target(run, task) else {
-            crate::daemon::log(&format!("无法确认工作树 {path} 属于哪个仓库，保留"));
+            crate::daemon::log(&format!(
+                "Could not determine which repository owns worktree {path}, keeping it"
+            ));
             add_reason(run, tr(KEPT_UNKNOWN));
             return None;
         };
@@ -1957,7 +1961,9 @@ impl Tasks {
                 changes
             }
             Err(err) => {
-                crate::daemon::log(&format!("无法确认工作树 {path} 有没有改动，保留：{err:#}"));
+                crate::daemon::log(&format!(
+                    "Could not check worktree {path} for changes, keeping it: {err:#}"
+                ));
                 add_reason(run, tr(KEPT_UNKNOWN));
                 return None;
             }
@@ -2147,7 +2153,7 @@ impl Tasks {
                 });
             if let Err(err) = spawned {
                 self.owing.locked().remove(&run);
-                crate::daemon::log(&format!("无法启动触发的定时任务：{err}"));
+                crate::daemon::log(&format!("Could not start triggered task: {err}"));
             }
         }
     }
@@ -2635,7 +2641,7 @@ pub fn session_dir(ask: &fr_core::tasks::SessionDirAsk) -> Result<fr_core::tasks
         && let Err(err) = crate::trust::grant(program, &ask.command, &dir)
     {
         crate::daemon::log(&format!(
-            "无法替程序信任会话目录 {}：{err:#}",
+            "Could not mark session directory {} as trusted for the program: {err:#}",
             dir.display()
         ));
     }
@@ -2791,7 +2797,7 @@ fn ensure_trust(task: &Task, dir: &str, run: &mut Run) -> Option<String> {
         Err(err) => {
             let err = format!("{err:#}");
             crate::daemon::log(&format!(
-                "定时任务「{}」无法替程序信任 {dir}：{err}",
+                "Scheduled task '{}': could not mark {dir} as trusted for the program: {err}",
                 task.name
             ));
             Some(tf!("无法信任此目录：{err}", err = err.as_str()))
@@ -2837,7 +2843,7 @@ fn untrust(command: &str, file: Option<&str>, dir: &str) {
         None => crate::trust::revoke(program, command, Path::new(dir)),
     };
     if let Err(err) = result {
-        crate::daemon::log(&format!("无法删除对 {dir} 的信任记录：{err:#}"));
+        crate::daemon::log(&format!("Could not remove trust record for {dir}: {err:#}"));
     }
 }
 
@@ -3183,7 +3189,7 @@ fn type_first_now(
     if type_line(session, typed.line)
         && let Some(why) = paste.and_then(|paste| paste.hand(session, native, deliver::ANSWER_WAIT))
     {
-        crate::daemon::log(&format!("会话 {} 的首条消息：{why}", session.id));
+        crate::daemon::log(&format!("First message for session {}: {why}", session.id));
     }
 }
 

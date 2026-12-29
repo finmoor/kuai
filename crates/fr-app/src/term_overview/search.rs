@@ -129,7 +129,7 @@ impl TermOverview {
         self.find_next = None;
         self.searching = true;
         if self.search.is_none() {
-            log::info!("会话页：打开搜索对话");
+            log::info!("Sessions: opened chat search");
             self.search = Some(Self::new_search(window, cx));
         }
         if let (Some(query), Some(search)) = (query, &self.search) {
@@ -527,7 +527,7 @@ impl TermOverview {
             window.push_notification(Notification::warning(text), cx);
             return;
         };
-        log::info!("会话页：查看外部对话 {}", card.key);
+        log::info!("Sessions: viewing external chat {}", card.key);
         let entry = self.board.read(cx).place_of(&self.host, &talk.cwd, cx);
         let id = TermId {
             machine: self.host.clone(),
@@ -596,7 +596,7 @@ impl TermOverview {
         else {
             return;
         };
-        log::info!("会话页：继续外部对话");
+        log::info!("Sessions: resuming external chat");
         self.outside = None;
         self.new_terminal_first(
             entry,

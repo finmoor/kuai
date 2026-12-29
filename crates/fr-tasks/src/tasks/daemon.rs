@@ -251,7 +251,7 @@ pub fn render(
             .on_click(move |on: &bool, window, cx| {
                 if key == LOCAL {
                     if let Err(err) = fr_ui::autostart::set(*on) {
-                        log::warn!("设置开机自启失败：{err:#}");
+                        log::warn!("Could not configure automatic startup: {err:#}");
                         let text = tf!("无法设置开机时启动：{err}", err = format!("{err:#}"));
                         window.push_notification(fr_ui::failure::from_text(&text), cx);
                     }

@@ -610,7 +610,7 @@ impl TerminalView {
                     .map(|at| hits[at]);
                 if this.scroll.hovered != hit {
                     if let Some(index) = hit {
-                        log::info!("鼠标停在第 {} 条消息的刻度上", index + 1);
+                        log::info!("Hovering over message marker {}", index + 1);
                     }
                     this.scroll.hovered = hit;
                     cx.notify();
@@ -821,7 +821,10 @@ impl TerminalView {
         if let Some(session) = &self.session {
             let mut term = session.term.lock();
             term.scroll_display(scroll);
-            log::info!("终端翻到往回 {} 行", term.grid().display_offset());
+            log::info!(
+                "Scrolled terminal back {} lines",
+                term.grid().display_offset()
+            );
         }
         cx.notify();
     }
@@ -864,7 +867,10 @@ impl TerminalView {
             let target = (-line).clamp(0, grid.history_size() as i32);
             let now = grid.display_offset() as i32;
             let text = read_rows(&term, line, line + 1).remove(0).text;
-            log::info!("跳到第 {} 条消息（网格第 {line} 行：{text}）", index + 1);
+            log::info!(
+                "Jumping to message {} (grid line {line}: {text})",
+                index + 1
+            );
             term.scroll_display(Scroll::Delta(target - now));
             line
         };

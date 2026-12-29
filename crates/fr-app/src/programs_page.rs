@@ -126,7 +126,7 @@ impl ProgramsPage {
     }
 
     fn run(&mut self, state: &State, name: String, command: String, cx: &mut Context<Self>) {
-        log::info!("AI 程序：{command}");
+        log::info!("AI program: {command}");
         let icon = state.program.spec().logo.unwrap_or_default();
         cx.emit(ProgramsEvent::Run(Start {
             name,

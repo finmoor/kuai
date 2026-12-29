@@ -73,7 +73,7 @@ pub fn open_in_browser(
         let text = tr("主机未连接，无法读取此文件。");
         return crate::shell::report(Err(text.into()), window, cx);
     };
-    log::info!("在浏览器中打开 {path}（仓库 {}）", entry.path);
+    log::info!("Opening {path} in browser (repository {})", entry.path);
     let opened = crate::web_serve::url_for(entry, channel, path)
         .and_then(|url| crate::shell::open_link(&url));
     crate::shell::report(opened, window, cx);
@@ -144,7 +144,7 @@ pub fn open_copy(channel: Channel, repo: &str, path: &str, window: &mut Window, 
             };
             cx.update(|window, cx| {
                 if let Some(local) = reuse {
-                    log::info!("{path} 这次运行里下载过、没变，直接打开那一份");
+                    log::info!("Opening unchanged copy of {path} downloaded earlier in this run");
                     return crate::shell::open_file(&local, window, cx);
                 }
                 if stat.size <= ASK_ABOVE {
@@ -179,7 +179,7 @@ fn download_and_open(
 ) {
     let name = path.rsplit('/').next().unwrap_or(&path).to_string();
     let dest = crate::copies::new_copy_dir().join(crate::copies::local_file_name(&name));
-    log::info!("下载 {path} 到本机后用默认程序打开");
+    log::info!("Downloading {path} and opening it with the default application");
     let mut stream = channel.fs_download(&repo, &path, dest.clone());
     let key = (machine_of(&channel), repo, path);
     window

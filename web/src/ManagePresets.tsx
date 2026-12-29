@@ -852,7 +852,7 @@ function SkillCard(props: { presets: Row[] }) {
         load();
       });
   };
-  const install = (dir: string) => run(dir, "skill.install", { dir, lang: lang.value === "en" ? "en" : "zh" }, tk("安装技能失败：{err}"));
+  const install = (dir: string) => run(dir, "skill.install", { dir, lang: lang.value.startsWith("zh") ? "zh" : "en" }, tk("安装技能失败：{err}"));
   const uninstall = (dir: string) => run(dir, "skill.uninstall", { dir }, tk("卸载技能失败：{err}"));
   const rows = here.list ? (JSON.parse(skill_rows(JSON.stringify(here.list), hello?.home ?? "", hello?.os === "windows")) as SkillRow[]) : null;
   return (

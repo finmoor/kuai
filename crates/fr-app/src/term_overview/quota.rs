@@ -94,7 +94,7 @@ fn load(conn: Arc<Connection>, host: String, sources: Vec<q::Source>, refresh: b
                     slot.failed = None;
                 }
                 Err(err) => {
-                    log::info!("读不到额度：{err:#}");
+                    log::info!("Could not read quota: {err:#}");
                     slot.failed = Some(format!("{err:#}"));
                 }
             }

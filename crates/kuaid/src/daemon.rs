@@ -228,10 +228,10 @@ impl Control for Daemon {
         if self.upgrading.swap(true, Ordering::AcqRel) {
             return anyhow!(tr("正在更新…"));
         }
-        log(&format!("升级：替换为 {}", exe.display()));
+        log(&format!("Upgrading to {}", exe.display()));
         if let Err(err) = shared.drain_writes() {
             self.upgrading.store(false, Ordering::Release);
-            log(&format!("升级失败：{err:#}"));
+            log(&format!("Upgrade failed: {err:#}"));
             return err;
         }
         shared.kill_git();
@@ -276,12 +276,12 @@ impl Control for Daemon {
         shared.sync_forwards(None);
         shared.operations.reopen();
         self.upgrading.store(false, Ordering::Release);
-        log(&format!("升级失败：{failed:#}"));
+        log(&format!("Upgrade failed: {failed:#}"));
         failed
     }
 
     fn shutdown(&self, shared: &Shared) -> ! {
-        log("收到退出请求");
+        log("Shutdown requested");
         shared.terms.names().freeze();
         // 定时任务还开着的几次运行先存下最后的画面
         let cleanups = shared.tasks.stopping(shared);
@@ -317,7 +317,7 @@ impl Control for Daemon {
 impl Daemon {
     fn exit(&self) -> ! {
         self.paths.clear();
-        log("退出");
+        log("Exiting");
         std::process::exit(0);
     }
 }
@@ -357,19 +357,19 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     crate::place::mark();
     let linked = crate::exe().map_err(anyhow::Error::from);
     if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
-        log(&format!("无法更新固定入口：{err:#}"));
+        log(&format!("Could not update the stable entry point: {err:#}"));
     }
     if let Err(err) = crate::entry::publish() {
-        log(&format!("无法把 kuai 加进 PATH：{err:#}"));
+        log(&format!("Could not add kuai to PATH: {err:#}"));
     }
     // 装过的 kuai 技能换成这一版
     std::thread::spawn(crate::skill::refresh);
     log(&format!(
-        "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端",
+        "{}: kuaid {} {build}, PID {}, adopted {adopted} terminals",
         if resume.is_some() {
-            "升级完成"
+            "Upgrade complete"
         } else {
-            "启动"
+            "Startup"
         },
         crate::VERSION,
         std::process::id(),
@@ -416,7 +416,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                     for_idle.forwards.stop_all();
                     for_idle.hosts.stop_all();
                     idle_paths.clear();
-                    log("空闲超时，退出");
+                    log("Idle timeout, exiting");
                     std::process::exit(0);
                 }
             }
@@ -428,7 +428,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         let stream = match stream {
             Ok(stream) => stream,
             Err(err) => {
-                log(&format!("无法接受新连接：{err}"));
+                log(&format!("Could not accept new connection: {err}"));
                 std::thread::sleep(Duration::from_millis(200));
                 continue;
             }
@@ -449,11 +449,11 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                         let hangup = move || drop(closer.shutdown(std::net::Shutdown::Both));
                         conn::serve(&shared, reader, stream, hangup)
                     }
-                    Err(err) => log(&format!("新连接不可用：{err}")),
+                    Err(err) => log(&format!("New connection unusable: {err}")),
                 }
             });
         if let Err(err) = spawned {
-            log(&format!("无法创建线程：{err}"));
+            log(&format!("Could not start thread: {err}"));
         }
     }
     Ok(())
@@ -611,13 +611,16 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                             started: 0,
                         };
                         if let Err(err) = keep::start(kept, session.fd, card) {
-                            log(&format!("终端 {} 没有持有进程：{err:#}", session.id));
+                            log(&format!(
+                                "Terminal {} has no owner process: {err:#}",
+                                session.id
+                            ));
                         }
                     }
                     Box::new(pty)
                 }
                 Err(err) => {
-                    log(&format!("无法接管终端 {}：{err:#}", session.id));
+                    log(&format!("Could not adopt terminal {}: {err:#}", session.id));
                     continue;
                 }
             }
@@ -665,7 +668,10 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
         let backend = match Pty::adopt(fd, card.pid) {
             Ok(pty) => pty,
             Err(err) => {
-                log(&format!("无法接回终端 {}：{err:#}", card.id));
+                log(&format!(
+                    "Could not reattach to terminal {}: {err:#}",
+                    card.id
+                ));
                 continue;
             }
         };
@@ -681,7 +687,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
             tr("kuaid 意外退出过，这个终端已接回；之前的画面没能保留")
         );
         log(&format!(
-            "接回终端 {}（shell 进程号 {}）",
+            "Reattached to terminal {} (shell PID {})",
             card.id, card.pid
         ));
         terms.adopt(

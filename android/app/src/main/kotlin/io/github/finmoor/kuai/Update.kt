@@ -38,7 +38,7 @@ import java.security.MessageDigest
 class Updater(private val app: Kuai) {
     data class Release(
         val version: String,
-        /** 安卓版的改动（发布说明里「安卓：」开头的，去掉了前缀） */
+        /** 安卓版的改动，已去掉平台前缀 */
         val phone: List<String>,
         /** 别的改动（电脑版和主机） */
         val other: List<String>,
@@ -148,7 +148,7 @@ class Updater(private val app: Kuai) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(Kuai.TAG, "检查更新失败", e)
+                Log.w(Kuai.TAG, "Update check failed", e)
                 _check.value = Check.Failed(e.reason())
             }
         }
@@ -217,7 +217,7 @@ class Updater(private val app: Kuai) {
         if (_release.value != null) _phase.value = Phase.NeedPermission
         val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
         runCatching { context.startActivity(intent) }.onFailure {
-            Log.w(Kuai.TAG, "打不开安装权限设置", it)
+            Log.w(Kuai.TAG, "Could not open installation permission settings", it)
         }
     }
 
@@ -254,7 +254,7 @@ class Updater(private val app: Kuai) {
                 _phase.value = Phase.Idle
                 throw e
             } catch (e: Exception) {
-                Log.w(Kuai.TAG, "更新失败", e)
+                Log.w(Kuai.TAG, "Update failed", e)
                 _phase.value = Phase.Failed(e.reason())
             }
         }
@@ -289,10 +289,10 @@ class Updater(private val app: Kuai) {
         val name = "kuai-android-$version.apk"
         val asset = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name") == name }
             ?: return null
-        val (phone, other) = notes(json.optString("body")).partition { it.startsWith(PHONE) }
+        val (phone, other) = notes(json.optString("body")).partition(phonePrefix::containsMatchIn)
         return Release(
             version = version,
-            phone = phone.map { it.removePrefix(PHONE).trim() },
+            phone = phone.map { it.replaceFirst(phonePrefix, "") },
             other = other,
             page = json.optString("html_url").ifEmpty { "https://github.com/$REPO/releases/tag/v$version" },
             url = asset.getString("browser_download_url"),
@@ -404,8 +404,8 @@ class Updater(private val app: Kuai) {
         private const val CHECK_EVERY = 6 * 3600_000L
         /** 没问成的，过这么久回到前台再问 */
         private const val RETRY_AFTER = 10 * 60_000L
-        /** 发布说明里安卓版的改动以它开头 */
-        private const val PHONE = "安卓："
+        /** 3.2.0 及更早版本的发布说明使用中文前缀。 */
+        private val phonePrefix = Regex("""^(?:Android:|安卓：)\s*""")
 
         /** 源代码 */
         const val SOURCE = "https://github.com/$REPO"

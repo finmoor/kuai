@@ -235,11 +235,11 @@ impl TermOverview {
         let dragged = drag.slot();
         if let Some((pins, order)) = self.plan_drop(&dragged, spot, target, after, cx) {
             log::info!(
-                "会话页拖动排序：{} 的第 {} 个放到第 {} 个{}",
+                "Sessions: reordered {} from position {} to position {} ({})",
                 dragged.entry.path,
                 dragged.number,
                 target.number,
-                if after { "后面" } else { "前面" }
+                if after { "after" } else { "before" }
             );
             self.app.update(cx, |app, cx| {
                 app.edit_term_hub(cx, |hub| {

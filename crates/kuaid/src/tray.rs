@@ -150,7 +150,7 @@ pub fn start(shared: &Arc<Shared>) {
                 let ran = show(&shared);
                 SHOWN.store(false, Ordering::Relaxed);
                 if let Err(err) = ran {
-                    crate::daemon::log(&format!("通知区的图标：{err:#}"));
+                    crate::daemon::log(&format!("System tray icon: {err:#}"));
                 }
                 if shared.workspaces.get().tray_off || STOPPING.load(Ordering::Relaxed) {
                     continue;
@@ -263,7 +263,7 @@ impl Drop for Quit {
 fn act(shared: &Arc<Shared>, what: &Do) -> Option<String> {
     let apply = |op: Op| {
         if let Err(err) = shared.workspaces.apply(&[op]) {
-            crate::daemon::log(&format!("通知区的菜单：设置没存下：{err:#}"));
+            crate::daemon::log(&format!("System tray: could not save settings: {err:#}"));
         }
     };
     match what {
@@ -274,19 +274,21 @@ fn act(shared: &Arc<Shared>, what: &Do) -> Option<String> {
         Do::Sleep(on) => apply(Op::SetSleep { on: *on, after: 0 }),
         Do::Browse => match shared.web.code() {
             Ok(code) => return Some(code.url),
-            Err(err) => crate::daemon::log(&format!("通知区的菜单：打不开网页：{err:#}")),
+            Err(err) => crate::daemon::log(&format!(
+                "System tray: could not open web interface: {err:#}"
+            )),
         },
         // 退出前要等这个线程把图标去掉：在别的线程上办
         Do::Restart => {
-            crate::daemon::log("通知区的菜单：重启");
+            crate::daemon::log("System tray: restart");
             let shared = shared.clone();
             std::thread::spawn(move || {
                 let err = shared.restart();
-                crate::daemon::log(&format!("重启失败：{err:#}"));
+                crate::daemon::log(&format!("Restart failed: {err:#}"));
             });
         }
         Do::Close => {
-            crate::daemon::log("通知区的菜单：关闭");
+            crate::daemon::log("System tray: shutdown");
             let shared = shared.clone();
             std::thread::spawn(move || shared.close());
         }

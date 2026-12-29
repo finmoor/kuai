@@ -655,7 +655,7 @@ impl Installed {
                 Ok(None) => {}
                 Ok(newer) => drop(found.insert(name.clone(), newer)),
                 Err(err) => {
-                    crate::daemon::log(&format!("插件 {name} 检查更新没做成：{err}"));
+                    crate::daemon::log(&format!("Update check failed for plugin {name}: {err}"));
                     found.insert(name.clone(), None);
                 }
             }

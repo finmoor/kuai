@@ -2056,7 +2056,10 @@ fn adopt_legacy(appdata: &std::path::Path) {
     let copied =
         std::fs::create_dir_all(&new).and_then(|()| std::fs::copy(old.join(FILE), new.join(FILE)));
     if let Err(err) = copied {
-        log::warn!("旧设置（{}）没搬过来：{err}", old.display());
+        log::warn!(
+            "Could not migrate legacy settings ({}): {err}",
+            old.display()
+        );
     }
 }
 
@@ -2125,7 +2128,7 @@ pub fn load() -> (Settings, Option<LoadIssue>) {
     }
     let path = file();
     let unreadable = |err: String| {
-        log::warn!("无法读取设置文件 {}：{err}", path.display());
+        log::warn!("Could not read settings file {}: {err}", path.display());
         READ_ONLY.store(true, Ordering::Relaxed);
         let issue = LoadIssue::Unreadable {
             path: path.clone(),
@@ -2147,7 +2150,7 @@ pub fn load() -> (Settings, Option<LoadIssue>) {
         Ok(settings) => return (settings, None),
         Err(err) => err,
     };
-    log::warn!("设置文件解析失败：{err}");
+    log::warn!("Could not parse settings file: {err}");
     let lenient = parse_lenient(&text);
     // 原文件另存一份（复制，不改名：读得出来的那些项接着用，存盘时才盖掉它）
     let backup = path.with_extension(format!(
@@ -2155,7 +2158,9 @@ pub fn load() -> (Settings, Option<LoadIssue>) {
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     ));
     if let Err(copy) = std::fs::copy(&path, &backup) {
-        log::warn!("设置文件另存不了（{copy}），这次运行不写它");
+        log::warn!(
+            "Could not back up settings to {copy}. Settings will not be written during this run"
+        );
         READ_ONLY.store(true, Ordering::Relaxed);
         let issue = LoadIssue::Kept {
             path: path.clone(),
@@ -2164,7 +2169,7 @@ pub fn load() -> (Settings, Option<LoadIssue>) {
         let settings = lenient.map(|(settings, _)| settings).unwrap_or_default();
         return (settings, Some(issue));
     }
-    log::warn!("设置文件已另存为 {}", backup.display());
+    log::warn!("Backed up settings to {}", backup.display());
     match lenient {
         Some((settings, items)) => (settings, Some(LoadIssue::Partial { items, backup })),
         None => (Settings::default(), Some(LoadIssue::Broken { backup })),

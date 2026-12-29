@@ -114,7 +114,9 @@ impl TermOverview {
             this.update(cx, |this, cx| {
                 match got {
                     Ok(got) => this.about.view = Some(fr_front::mods::about(&got)),
-                    Err(err) => log::info!("读会话的指令、记忆：{err:#}"),
+                    Err(err) => {
+                        log::info!("Could not read session instructions and memory: {err:#}")
+                    }
                 }
                 cx.notify();
             })
@@ -150,7 +152,7 @@ impl TermOverview {
                     Ok(got) => ModTree::of(&got.tree),
                     // 没读到的留着上一版，等它再变
                     Err(err) => {
-                        log::info!("读面板 {key}：{err:#}");
+                        log::info!("Could not read panel {key}: {err:#}");
                         old.map_or(ModTree::default(), |own| own.tree)
                     }
                 };

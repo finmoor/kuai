@@ -45,7 +45,7 @@ impl Key {
         match self.0.try_sign(text.as_bytes()) {
             Ok(signature) => b64::encode(signature.as_bytes()),
             Err(err) => {
-                crate::daemon::log(&format!("同步：签名失败：{err}"));
+                crate::daemon::log(&format!("Sync: signing failed: {err}"));
                 String::new()
             }
         }

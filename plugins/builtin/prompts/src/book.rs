@@ -171,7 +171,7 @@ fn load(file: &Path, log: &dyn Fn(&str)) -> Reply<Vec<Prompt>> {
             Ok(_) => "不是一个列表".to_string(),
             Err(why) => why.to_string(),
         };
-        log(&format!("{shown} 已损坏，改名为 .broken：{why}"));
+        log(&format!("{shown} is corrupt, renamed to .broken: {why}"));
         patient(|| std::fs::rename(file, beside(file, ".broken"))).map_err(failed)?;
         // 上一份也坏了的，下一圈读出来再看；用过就没有了，不会一直转
         let backup = beside(file, ".bak");
@@ -200,7 +200,7 @@ fn save(file: &Path, items: &[Prompt], log: &dyn Fn(&str)) -> Reply<()> {
         match patient(|| std::fs::copy(file, &backup)) {
             // 头一次存还没有上一份；别的只是少留一份，照样存
             Err(err) if err.kind() != ErrorKind::NotFound => {
-                log(&format!("无法写入 {}：{err}", backup.display()));
+                log(&format!("Could not write {}: {err}", backup.display()));
             }
             _ => {}
         }

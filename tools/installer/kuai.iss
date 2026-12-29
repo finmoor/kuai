@@ -79,22 +79,58 @@ SolidCompression=yes
 Name: "en"; MessagesFile: "compiler:Default.isl"
 ; 取自 Inno Setup 仓库 is-6_7_3 标签下的 Files/Languages/Unofficial/ChineseSimplified.isl
 Name: "zh"; MessagesFile: "ChineseSimplified.isl"
+Name: "zhTW"; MessagesFile: "ChineseTraditional.isl"
+Name: "ja"; MessagesFile: "compiler:Languages\Japanese.isl"
+Name: "ko"; MessagesFile: "compiler:Languages\Korean.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "fr"; MessagesFile: "compiler:Languages\French.isl"
+Name: "de"; MessagesFile: "compiler:Languages\German.isl"
 
 [CustomMessages]
 en.ForgetPasswords=Also delete the host passwords and key passphrases saved in Windows Credential Manager?
 zh.ForgetPasswords=是否同时删除凭据管理器中保存的主机密码和私钥口令？
+zhTW.ForgetPasswords=是否也要刪除儲存在 Windows 認證管理員中的主機密碼和私密金鑰密碼？
+ja.ForgetPasswords=Windows 資格情報マネージャーに保存されているホストのパスワードとキーのパスフレーズも削除しますか？
+ko.ForgetPasswords=Windows 자격 증명 관리자에 저장된 호스트 암호와 키 암호도 삭제하시겠습니까?
+es.ForgetPasswords=¿Quieres eliminar también las contraseñas de los hosts y las frases de contraseña de las claves guardadas en el Administrador de credenciales de Windows?
+fr.ForgetPasswords=Supprimer aussi les mots de passe des hôtes et les phrases secrètes des clés enregistrés dans le Gestionnaire d’identification Windows ?
+de.ForgetPasswords=Auch die in der Windows-Anmeldeinformationsverwaltung gespeicherten Hostkennwörter und Schlüsselpassphrasen löschen?
 en.CloseKuai=Kuai is running. Quit it, then click Retry.
 zh.CloseKuai=Kuai 正在运行。请退出后点击「重试」。
+zhTW.CloseKuai=Kuai 正在執行。請先結束 Kuai，再按一下「重試」。
+ja.CloseKuai=Kuai が実行中です。Kuai を終了してから［再試行］をクリックしてください。
+ko.CloseKuai=Kuai가 실행 중입니다. Kuai를 종료한 후 다시 시도를 클릭하세요.
+es.CloseKuai=Kuai está en ejecución. Cierra Kuai y haz clic en Reintentar.
+fr.CloseKuai=Kuai est en cours d’exécution. Quittez Kuai, puis cliquez sur Réessayer.
+de.CloseKuai=Kuai wird ausgeführt. Beenden Sie Kuai und klicken Sie auf „Wiederholen“.
 en.RemoveKuaid=Also stop kuaid and delete %1? All terminals on this computer will close, including those opened from other computers. The tasks and sessions folders inside are kept.
 zh.RemoveKuaid=是否同时停止 kuaid 并删除 %1？本机的终端将全部关闭，包括从其他电脑打开的。其中的 tasks、sessions 目录会保留。
+zhTW.RemoveKuaid=是否也要停止 kuaid 並刪除 %1？這台電腦的所有終端機都將關閉，包括從其他電腦開啟的終端機。系統會保留其中的 tasks 和 sessions 資料夾。
+ja.RemoveKuaid=kuaid を停止して %1 も削除しますか？ 他のコンピューターから開いたものも含め、このコンピューター上のすべてのターミナルが閉じます。中の tasks フォルダーと sessions フォルダーは残ります。
+ko.RemoveKuaid=kuaid를 중지하고 %1도 삭제하시겠습니까? 다른 컴퓨터에서 연 터미널을 포함하여 이 컴퓨터의 모든 터미널이 닫힙니다. 내부의 tasks 폴더와 sessions 폴더는 유지됩니다.
+es.RemoveKuaid=¿Quieres detener también kuaid y eliminar %1? Se cerrarán todas las terminales de este equipo, incluidas las abiertas desde otros equipos. Se conservarán las carpetas tasks y sessions.
+fr.RemoveKuaid=Arrêter aussi kuaid et supprimer %1 ? Tous les terminaux de cet ordinateur se fermeront, y compris ceux ouverts depuis d’autres ordinateurs. Les sous-dossiers tasks et sessions seront conservés.
+de.RemoveKuaid=Auch kuaid beenden und %1 löschen? Alle Terminals auf diesem Computer werden geschlossen, auch die von anderen Computern aus geöffneten. Die Unterordner tasks und sessions bleiben erhalten.
 
 [Messages]
 ; 不显示「准备安装」页，任务页上的按钮是「安装」（见 CurPageChanged），说明跟着改
 en.SelectTasksLabel2=Select additional tasks, then click Install.
 zh.SelectTasksLabel2=选择附加任务，然后点击「安装」。
+zhTW.SelectTasksLabel2=請選擇其他工作，然後按一下「安裝」。
+ja.SelectTasksLabel2=追加タスクを選択し、［インストール］をクリックしてください。
+ko.SelectTasksLabel2=추가 작업을 선택한 후 설치를 클릭하세요.
+es.SelectTasksLabel2=Selecciona las tareas adicionales y haz clic en Instalar.
+fr.SelectTasksLabel2=Sélectionnez les tâches supplémentaires, puis cliquez sur Installer.
+de.SelectTasksLabel2=Wählen Sie zusätzliche Aufgaben aus und klicken Sie auf „Installieren“.
 ; 卸载完了说一句主机那一头：主机上的 kuaid 和终端照常运行（这是卖点），不说的话不知道还要去主机上删
 en.UninstalledAll=%1 was removed.%n%nkuaid and its terminals keep running on remote hosts. To remove them, on each host run ~/.kuai/bin/kuai autostart disable and ~/.kuai/bin/kuai daemon stop, then delete ~/.kuai. Scheduled tasks keep running until then.
 zh.UninstalledAll=已移除 %1。%n%n远程主机上的 kuaid 和终端仍在运行；如需清理，请在各主机上依次运行 ~/.kuai/bin/kuai autostart disable、~/.kuai/bin/kuai daemon stop，再删除 ~/.kuai 目录；在此之前定时任务仍会运行。
+zhTW.UninstalledAll=已移除 %1。%n%n遠端主機的 kuaid 和終端機仍在執行。若要移除，請在每台主機上依序執行 ~/.kuai/bin/kuai autostart disable 和 ~/.kuai/bin/kuai daemon stop，再刪除 ~/.kuai。排程工作在此之前仍會執行。
+ja.UninstalledAll=%1 を削除しました。%n%nリモートホストの kuaid とターミナルは引き続き動作します。削除するには、各ホストで ~/.kuai/bin/kuai autostart disable と ~/.kuai/bin/kuai daemon stop を順に実行し、~/.kuai を削除してください。それまではスケジュールされたタスクも実行されます。
+ko.UninstalledAll=%1을(를) 제거했습니다.%n%n원격 호스트에서 kuaid와 터미널은 계속 실행됩니다. 제거하려면 각 호스트에서 ~/.kuai/bin/kuai autostart disable 및 ~/.kuai/bin/kuai daemon stop 명령을 순서대로 실행한 후 ~/.kuai 폴더를 삭제하세요. 그때까지 예약된 작업도 계속 실행됩니다.
+es.UninstalledAll=Se ha eliminado %1.%n%nEn los hosts remotos, kuaid y sus terminales siguen activos. Para eliminarlos, ejecuta ~/.kuai/bin/kuai autostart disable y ~/.kuai/bin/kuai daemon stop en cada host. Después, elimina ~/.kuai. Hasta entonces, las tareas programadas seguirán ejecutándose.
+fr.UninstalledAll=%1 a été supprimé.%n%nSur les hôtes distants, kuaid et les terminaux restent actifs. Pour les supprimer, exécutez ~/.kuai/bin/kuai autostart disable puis ~/.kuai/bin/kuai daemon stop sur chaque hôte et supprimez ~/.kuai. Les tâches planifiées continueront de s’exécuter jusque-là.
+de.UninstalledAll=%1 wurde entfernt.%n%nAuf den Remotehosts laufen kuaid und die Terminals weiter. Zum Entfernen führen Sie auf jedem Host zuerst ~/.kuai/bin/kuai autostart disable und dann ~/.kuai/bin/kuai daemon stop aus. Löschen Sie anschließend ~/.kuai. Bis dahin werden geplante Aufgaben weiterhin ausgeführt.
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

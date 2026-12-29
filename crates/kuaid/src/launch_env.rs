@@ -297,7 +297,7 @@ fn base() -> (Vec<(String, String)>, Option<String>) {
         None => {
             let probed = probe().map_err(|err| format!("{err:#}"));
             if let Err(err) = &probed {
-                crate::daemon::log(&format!("读不到登录 shell 的环境变量：{err}"));
+                crate::daemon::log(&format!("Could not read login shell environment: {err}"));
             }
             *KEPT_VARS.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((Instant::now(), probed.clone()));
@@ -593,7 +593,7 @@ impl<'a> Mark<'a> {
         {
             let _ = path.parent().map(std::fs::create_dir_all);
             if let Err(err) = std::fs::write(path, format!("{pid} {started}")) {
-                crate::daemon::log(&format!("无法写入 {}：{err}", path.display()));
+                crate::daemon::log(&format!("Could not write {}: {err}", path.display()));
             }
         }
         #[cfg(not(target_os = "linux"))]

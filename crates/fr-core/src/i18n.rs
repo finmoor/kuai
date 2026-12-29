@@ -1,13 +1,8 @@
-//! 界面语言。
+//! 界面语言。简体中文原文是查表的键，其他语言的译文在 locales/，缺项时回退到英文。
+//! 带变量的句子用 [`tf!`](crate::tf)，译文可以调换占位符的先后。
 //!
-//! 源码里直接写中文，中文原文就是查表的键：`tr("提交")` 在中文界面下原样返回，在英文界面下
-//! 去 `locales/en.json` 里查译文，查不到仍然返回中文（不会出现空白或键名）。带变量的句子用
-//! [`tf!`](crate::tf)：`tf!("移除主机 {name}？", name = server.name)`，占位符按名字填，
-//! 译文里可以调换占位符的先后。
-//!
-//! 语言是进程级的：切换以后重画界面，各处的 `tr` 就返回新语言的文字。已经显示出来的通知、
-//! 存进状态里的字符串不会跟着变。kuaid 同时服务说不同语言的客户端：处理一个客户端的请求时用
-//! [`scoped`] 把这个线程换成它的语言。
+//! 进程的语言由 [`set_lang`] 设置。kuaid 同时服务不同语言的客户端，处理请求时用
+//! [`scoped`] 临时切换当前线程的语言。
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -17,65 +12,157 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-/// 设置里选的语言。
+/// 设置里存语言代码。"system" 只表示用户的选择，不作为客户端语言发给主机。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Language {
-    /// 跟着系统的显示语言：中文系统用中文，其他用英文
     #[default]
     #[serde(rename = "system")]
     System,
-    #[serde(rename = "zh-CN")]
-    Chinese,
     #[serde(rename = "en")]
     English,
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "zh-TW", alias = "zh-Hant")]
+    TraditionalChinese,
+    #[serde(rename = "ja")]
+    Japanese,
+    #[serde(rename = "ko")]
+    Korean,
+    #[serde(rename = "es")]
+    Spanish,
+    #[serde(rename = "fr")]
+    French,
+    #[serde(rename = "de")]
+    German,
 }
 
 impl Language {
-    pub const ALL: [Language; 3] = [Language::System, Language::Chinese, Language::English];
+    pub const ALL: [Self; 9] = [
+        Self::System,
+        Self::English,
+        Self::Chinese,
+        Self::TraditionalChinese,
+        Self::Japanese,
+        Self::Korean,
+        Self::Spanish,
+        Self::French,
+        Self::German,
+    ];
 
-    /// 语言自己的名字，不翻译：不认识当前界面语言的人也要能找到自己的语言。
     pub fn label(self) -> &'static str {
         match self {
-            Language::System => tr("跟随系统"),
-            Language::Chinese => "简体中文",
-            Language::English => "English",
+            Self::System => tr("跟随系统"),
+            _ => self.resolve().label(),
         }
     }
 
-    /// 实际用哪种：`System` 按系统的显示语言定。
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            _ => self.resolve().code(),
+        }
+    }
+
     pub fn resolve(self) -> Lang {
         match self {
-            Language::Chinese => Lang::Zh,
-            Language::English => Lang::En,
-            Language::System => {
-                if system_is_chinese() {
-                    Lang::Zh
-                } else {
-                    Lang::En
-                }
-            }
+            Self::System => system_language(),
+            Self::English => Lang::En,
+            Self::Chinese => Lang::Zh,
+            Self::TraditionalChinese => Lang::ZhHant,
+            Self::Japanese => Lang::Ja,
+            Self::Korean => Lang::Ko,
+            Self::Spanish => Lang::Es,
+            Self::French => Lang::Fr,
+            Self::German => Lang::De,
         }
     }
 }
 
-/// 实际生效的语言。
+/// 实际生效的语言。顺序只在进程内索引用，持久化和通信一律用语言代码。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
     Zh,
     En,
+    ZhHant,
+    Ja,
+    Ko,
+    Es,
+    Fr,
+    De,
 }
 
 impl Lang {
-    /// 组件库（gpui-component）认的语言代码。
+    const ALL: [Self; 8] = [
+        Self::Zh,
+        Self::En,
+        Self::ZhHant,
+        Self::Ja,
+        Self::Ko,
+        Self::Es,
+        Self::Fr,
+        Self::De,
+    ];
+
     pub fn code(self) -> &'static str {
         match self {
-            Lang::Zh => "zh-CN",
-            Lang::En => "en",
+            Self::Zh => "zh-CN",
+            Self::En => "en",
+            Self::ZhHant => "zh-TW",
+            Self::Ja => "ja",
+            Self::Ko => "ko",
+            Self::Es => "es",
+            Self::Fr => "fr",
+            Self::De => "de",
         }
+    }
+
+    /// 用语言自己的名字，切错语言也能找回来。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Zh => "简体中文",
+            Self::En => "English",
+            Self::ZhHant => "繁體中文",
+            Self::Ja => "日本語",
+            Self::Ko => "한국어",
+            Self::Es => "Español",
+            Self::Fr => "Français",
+            Self::De => "Deutsch",
+        }
+    }
+
+    /// 只有中英文两份的插件文案、通知和技能说明。
+    pub fn is_chinese(self) -> bool {
+        matches!(self, Self::Zh | Self::ZhHant)
+    }
+
+    pub fn bilingual_code(self) -> &'static str {
+        if self.is_chinese() { "zh" } else { "en" }
+    }
+
+    /// 同时接受系统区域名、浏览器语言和 POSIX locale。中文的文字体系优先于地区。
+    pub fn parse(code: &str) -> Option<Self> {
+        let code = code.trim().split(['.', '@']).next()?.to_ascii_lowercase();
+        let mut parts = code.split(['-', '_']);
+        Some(match parts.next()? {
+            "zh" => {
+                let region = parts.next();
+                match region {
+                    Some("hant" | "tw" | "hk" | "mo") => Self::ZhHant,
+                    _ => Self::Zh,
+                }
+            }
+            "en" => Self::En,
+            "ja" => Self::Ja,
+            "ko" => Self::Ko,
+            "es" => Self::Es,
+            "fr" => Self::Fr,
+            "de" => Self::De,
+            _ => return None,
+        })
     }
 }
 
-static CURRENT: AtomicU8 = AtomicU8::new(0);
+static CURRENT: AtomicU8 = AtomicU8::new(Lang::Zh as u8);
 
 pub fn set_lang(lang: Lang) {
     CURRENT.store(lang as u8, Ordering::Relaxed);
@@ -100,87 +187,84 @@ impl Drop for LangScope {
     }
 }
 
-impl Lang {
-    /// 从语言代码认：`zh`、`zh-CN`、`zh_CN.UTF-8` 是中文，`en`、`en-US` 是英文，别的不认。
-    pub fn parse(code: &str) -> Option<Lang> {
-        let code = code.trim().to_ascii_lowercase();
-        if code.starts_with("zh") {
-            Some(Lang::Zh)
-        } else if code.starts_with("en") {
-            Some(Lang::En)
-        } else {
-            None
-        }
-    }
-}
-
 pub fn lang() -> Lang {
     if let Some(lang) = SCOPED.with(Cell::get) {
         return lang;
     }
-    if CURRENT.load(Ordering::Relaxed) == Lang::En as u8 {
-        Lang::En
-    } else {
-        Lang::Zh
-    }
+    Lang::ALL[CURRENT.load(Ordering::Relaxed) as usize]
 }
 
 /// 两种语言各写了一份的名字，照现在的语言挑：没写英文的用中文的，都没写用编号。
 pub fn either<'a>(zh: &'a str, en: &'a str, id: &'a str) -> &'a str {
     match (lang(), en.is_empty(), zh.is_empty()) {
-        (Lang::En, false, _) => en,
+        (language, false, _) if !language.is_chinese() => en,
         (_, _, false) => zh,
         _ => id,
     }
 }
 
-/// 几句话接成一段：英文两句之间空一格，中文不空。空的不算。
+/// 几句话接成一段，中文、日文的句子之间不加空格。
 pub fn sentences<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     let gap = match lang() {
-        Lang::En => " ",
-        Lang::Zh => "",
+        Lang::Zh | Lang::ZhHant | Lang::Ja => "",
+        _ => " ",
     };
     let parts: Vec<&str> = (parts.into_iter()).filter(|one| !one.is_empty()).collect();
     parts.join(gap)
 }
 
-/// 中文原文 → 英文。文件在编译时嵌进程序。
-fn english() -> &'static HashMap<&'static str, &'static str> {
-    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let table: HashMap<String, String> =
-            serde_json::from_str(include_str!("../locales/en.json")).unwrap_or_default();
-        // 表在整个运行期间都要用，泄漏掉换成 'static 的引用，查表不用再复制字符串
-        table
+type Table = HashMap<&'static str, &'static str>;
+
+/// 按需读取当前语言的表。简体中文直接显示源文，不需要表。
+fn table(lang: Lang) -> &'static Table {
+    static TABLES: [OnceLock<Table>; Lang::ALL.len()] =
+        [const { OnceLock::new() }; Lang::ALL.len()];
+    TABLES[lang as usize].get_or_init(|| {
+        let json = match lang {
+            Lang::Zh => return Table::new(),
+            Lang::En => include_str!("../locales/en.json"),
+            Lang::ZhHant => include_str!("../locales/zh-TW.json"),
+            Lang::Ja => include_str!("../locales/ja.json"),
+            Lang::Ko => include_str!("../locales/ko.json"),
+            Lang::Es => include_str!("../locales/es.json"),
+            Lang::Fr => include_str!("../locales/fr.json"),
+            Lang::De => include_str!("../locales/de.json"),
+        };
+        let entries: HashMap<String, String> =
+            serde_json::from_str(json).expect("invalid locale table");
+        entries
             .into_iter()
-            .filter(|(_, en)| !en.is_empty())
-            .map(|(zh, en)| (&*zh.leak(), &*en.leak()))
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(key, value)| (&*key.leak(), &*value.leak()))
             .collect()
     })
 }
 
-/// 按当前语言给出这句话。
+fn english() -> &'static Table {
+    table(Lang::En)
+}
+
+fn translated(key: &str) -> Option<&'static str> {
+    table(lang())
+        .get(key)
+        .or_else(|| english().get(key))
+        .copied()
+}
+
 pub fn tr(text: &'static str) -> &'static str {
-    match lang() {
-        Lang::Zh => text,
-        Lang::En => english().get(text).copied().unwrap_or(text),
+    if lang() == Lang::Zh {
+        text
+    } else {
+        translated(text).unwrap_or(text)
     }
 }
 
-/// 同一个词在不同的地方要翻成不同的英文时用：`trc("分组", "分支")` 在中文界面下还是「分支」，
-/// 英文界面下查「分支|分组」这一条（侧栏分组的标题是 Branches，工具栏按钮上的是 Branch）；
-/// 没有这一条就退回 `tr("分支")`。
+/// 同一个词在不同的地方用不同译法。没有对应语境的译文时，退回一般译法。
 pub fn trc(context: &'static str, text: &'static str) -> &'static str {
-    match lang() {
-        Lang::Zh => text,
-        Lang::En => {
-            let key = format!("{text}|{context}");
-            english()
-                .get(key.as_str())
-                .copied()
-                .unwrap_or_else(|| tr(text))
-        }
+    if lang() == Lang::Zh {
+        return text;
     }
+    translated(&format!("{text}|{context}")).unwrap_or_else(|| tr(text))
 }
 
 /// 标记一句以后要拿去 [`tr`] 的话，本身什么也不做。用在常量里（那里不能调 `tr`）：
@@ -190,17 +274,17 @@ pub const fn tr_key(text: &'static str) -> &'static str {
 }
 
 /// 别处写好的一句中文（存下来的、常驻进程给的）换成界面语言：整句认得的，或者是照哪一句填出来的。认不出的、
-/// 界面是中文的是 None。
+/// 界面是简体中文的是 None。
 pub fn restate(text: &str) -> Option<String> {
     match lang() {
         Lang::Zh => None,
-        Lang::En => restated(text, 0),
+        _ => restated(text, 0),
     }
 }
 
 fn restated(text: &str, depth: u8) -> Option<String> {
-    if let Some(en) = english().get(text) {
-        return Some(en.to_string());
+    if let Some(value) = translated(text) {
+        return Some(value.to_owned());
     }
     if depth > 2 || !text.contains(ideograph) {
         return None;
@@ -215,7 +299,7 @@ fn restated(text: &str, depth: u8) -> Option<String> {
     let args: Vec<(&str, &dyn Display)> = (template.names.iter().zip(&values))
         .map(|(name, value)| (*name, value as &dyn Display))
         .collect();
-    Some(fill(template.en, &args))
+    Some(fill(translated(template.source)?, &args))
 }
 
 fn ideograph(c: char) -> bool {
@@ -230,11 +314,11 @@ struct Template {
     /// 写死的有几个字，其中几个汉字
     weight: usize,
     solid: usize,
-    en: &'static str,
+    source: &'static str,
 }
 
 impl Template {
-    fn new(zh: &'static str, en: &'static str) -> Option<Template> {
+    fn new(zh: &'static str) -> Option<Template> {
         let (mut pieces, mut names) = (Vec::new(), Vec::new());
         let mut rest = zh;
         while let Some((before, after)) = rest.split_once('{') {
@@ -253,7 +337,7 @@ impl Template {
             names,
             weight,
             solid,
-            en,
+            source: zh,
         })
     }
 
@@ -280,8 +364,8 @@ impl Template {
 fn templates() -> &'static [Template] {
     static ALL: OnceLock<Vec<Template>> = OnceLock::new();
     ALL.get_or_init(|| {
-        (english().iter())
-            .filter_map(|(zh, en)| Template::new(zh, en))
+        (english().keys())
+            .filter_map(|zh| Template::new(zh))
             .collect()
     })
 }
@@ -309,7 +393,9 @@ pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
                 match args.iter().find(|(name, _)| *name == wanted) {
                     Some((_, value)) => match forms {
                         Some((one, other)) => {
-                            out.push_str(if value.to_string() == "1" { one } else { other })
+                            let n = value.to_string();
+                            let singular = n == "1" || (lang() == Lang::Fr && n == "0");
+                            out.push_str(if singular { one } else { other })
                         }
                         None => out.push_str(&value.to_string()),
                     },
@@ -345,26 +431,36 @@ macro_rules! tf {
     (@val $key:ident, $val:expr) => { $val };
 }
 
+/// LANGID 的低 10 位是主语言。繁体中文还需区分台湾、香港和澳门。
 #[cfg(windows)]
-fn system_is_chinese() -> bool {
+fn system_language() -> Lang {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetUserDefaultUILanguage() -> u16;
     }
-    // SAFETY：没有参数，只读系统设置
+    // SAFETY：没有参数，只读当前用户的显示语言。
     let id = unsafe { GetUserDefaultUILanguage() };
-    // 语言标识的低 10 位是主语言，0x04 是中文
-    id & 0x3ff == 0x04
+    match id & 0x3ff {
+        0x04 if matches!(id, 0x0404 | 0x0c04 | 0x1404 | 0x7c04) => Lang::ZhHant,
+        0x04 => Lang::Zh,
+        0x11 => Lang::Ja,
+        0x12 => Lang::Ko,
+        0x0a => Lang::Es,
+        0x0c => Lang::Fr,
+        0x07 => Lang::De,
+        _ => Lang::En,
+    }
 }
 
-/// 按 POSIX 的先后：`LC_ALL`、`LC_MESSAGES`、`LANG`，第一个不空的说了算。
+/// POSIX 依次取 LC_ALL、LC_MESSAGES、LANG 中第一个非空值。
 #[cfg(not(windows))]
-fn system_is_chinese() -> bool {
+fn system_language() -> Lang {
     ["LC_ALL", "LC_MESSAGES", "LANG"]
         .iter()
         .filter_map(|name| std::env::var(name).ok())
         .find(|value| !value.is_empty())
-        .is_some_and(|lang| lang.starts_with("zh"))
+        .and_then(|code| Lang::parse(&code))
+        .unwrap_or(Lang::En)
 }
 
 #[cfg(test)]
@@ -390,7 +486,7 @@ mod tests {
         };
         let mut all: std::collections::HashMap<String, Vec<String>> = Default::default();
         for (zh, en) in super::english() {
-            if super::Template::new(zh, en).is_some() {
+            if super::Template::new(zh).is_some() {
                 let spots = spots(zh);
                 all.entry(put(zh, &spots))
                     .or_default()
@@ -701,6 +797,66 @@ mod tests {
         found.sort_unstable();
         found.dedup();
         found
+    }
+
+    #[test]
+    fn locale_codes_and_saved_choices() {
+        use super::Language;
+        assert_eq!(Language::default(), Language::System);
+        for language in Language::ALL {
+            let encoded = serde_json::to_string(&language).unwrap();
+            assert_eq!(encoded, format!(r#""{}""#, language.key()));
+            assert_eq!(
+                serde_json::from_str::<Language>(&encoded).unwrap(),
+                language
+            );
+        }
+        for lang in Lang::ALL {
+            assert_eq!(Lang::ALL[lang as usize], lang);
+            assert_eq!(Lang::parse(lang.code()), Some(lang));
+        }
+        for (code, lang) in [
+            ("zh_HK.UTF-8", Lang::ZhHant),
+            ("zh-TW", Lang::ZhHant),
+            ("zh-Hant-CN", Lang::ZhHant),
+            ("zh-Hans-HK", Lang::Zh),
+            ("zh", Lang::Zh),
+            ("zh_SG", Lang::Zh),
+            ("ja_JP", Lang::Ja),
+            ("ko-KR", Lang::Ko),
+            ("es-419", Lang::Es),
+            ("fr_CA.UTF-8", Lang::Fr),
+            ("de-AT", Lang::De),
+            ("en_US", Lang::En),
+        ] {
+            assert_eq!(Lang::parse(code), Some(lang), "{code}");
+        }
+        for code in ["", "C", "invalid", "english", "esoteric"] {
+            assert_eq!(Lang::parse(code), None);
+        }
+    }
+
+    #[test]
+    fn translated_tables_preserve_arguments() {
+        for locale in Lang::ALL {
+            if matches!(locale, Lang::Zh | Lang::En) {
+                continue;
+            }
+            let table = super::table(locale);
+            assert!(!table.is_empty(), "{locale:?}");
+            let _scope = scoped(Some(locale));
+            for (key, value) in table {
+                assert!(super::has_english(key), "{locale:?}: {key}");
+                assert_eq!(
+                    placeholders(key),
+                    placeholders(value),
+                    "{locale:?} {key} => {value}"
+                );
+                assert_eq!(printed(key), printed(value), "{locale:?} {key} => {value}");
+            }
+            assert_eq!(super::tr("设置"), table["设置"]);
+            assert_eq!(super::restate("设置").as_deref(), Some(table["设置"]));
+        }
     }
 
     #[test]

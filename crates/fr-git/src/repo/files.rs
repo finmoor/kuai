@@ -1016,7 +1016,7 @@ impl RepoView {
             let out = match request.await {
                 Ok(out) => out,
                 Err(err) => {
-                    log::warn!("无法列出仓库里的文件：{err:#}");
+                    log::warn!("Could not list repository files: {err:#}");
                     // 下次改过滤框里的字时再读
                     this.update(cx, |this, _| this.files.all_loading = false)
                         .ok();
@@ -1030,7 +1030,7 @@ impl RepoView {
             {
                 match out {
                     Ok(out) => outs.push((Some(sub), out)),
-                    Err(err) => log::warn!("无法列出子仓库 {sub} 的文件：{err:#}"),
+                    Err(err) => log::warn!("Could not list files in submodule {sub}: {err:#}"),
                 }
             }
             let mut files: Vec<String> = Vec::new();
@@ -1478,7 +1478,10 @@ impl RepoView {
         };
         tab.rendered = !tab.rendered;
         tab.picked = true;
-        log::info!("换成{}", if tab.rendered { "预览" } else { "源文件" });
+        log::info!(
+            "Switched to {}",
+            if tab.rendered { "preview" } else { "source" }
+        );
         let id = tab.id;
         if tab.previewer() {
             let (extension, rendered) = (tab.by.extension.clone(), tab.rendered);
@@ -1536,7 +1539,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        log::info!("从终端打开仓库里的 {path}（行列 {at:?}）");
+        log::info!("Opening repository file {path} from terminal (line and column: {at:?})");
         // 仓库刚打开、还没连上：读不了文件、列不了目录，连上后再来（见 `sync_files`）
         if self.channel.is_none() {
             self.files.shown = Some(Shown { path, at, dir });

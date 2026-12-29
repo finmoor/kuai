@@ -412,7 +412,10 @@ impl Shared {
                 Some(_) => continue,
             };
             if let Err(err) = dropped {
-                crate::daemon::log(&format!("删不掉主机 {} 存着的密码、口令：{err:#}", old.id));
+                crate::daemon::log(&format!(
+                    "Could not delete saved password and passphrase for host {}: {err:#}",
+                    old.id
+                ));
             }
         }
     }
@@ -528,7 +531,7 @@ impl Shared {
         match started {
             Ok(env) => fr_core::git::set_extra_env(env),
             // 开不了也照常工作，只是要密码的操作会直接失败
-            Err(err) => crate::daemon::log(&format!("密码转发不可用：{err:#}")),
+            Err(err) => crate::daemon::log(&format!("Password forwarding unavailable: {err:#}")),
         }
     }
 }

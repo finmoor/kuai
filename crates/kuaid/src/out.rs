@@ -284,7 +284,9 @@ impl Outbox {
         }
         if queue.bytes > PUSH_LIMIT {
             drop(queue);
-            crate::daemon::log("客户端很久没收消息了，断开");
+            crate::daemon::log(
+                "Disconnecting client after prolonged inactivity on the receive side",
+            );
             close(&self.0);
             return false;
         }
@@ -321,7 +323,9 @@ impl Outbox {
     fn enqueue_capped(&self, queue: std::sync::MutexGuard<'_, Queue>, frame: Frame) {
         if queue.bytes > PUSH_LIMIT && !queue.closed {
             drop(queue);
-            crate::daemon::log("客户端很久没收消息了，断开");
+            crate::daemon::log(
+                "Disconnecting client after prolonged inactivity on the receive side",
+            );
             close(&self.0);
             return;
         }

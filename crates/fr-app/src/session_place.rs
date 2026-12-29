@@ -137,7 +137,7 @@ impl NewSession {
                         this.trees = Some((entry, rows));
                     }
                     Ok(_) => {}
-                    Err(err) => log::warn!("读取工作树列表失败：{err:#}"),
+                    Err(err) => log::warn!("Could not list worktrees: {err:#}"),
                 }
                 cx.notify();
             })

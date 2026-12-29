@@ -138,7 +138,7 @@ impl RepoView {
                         this.refresh(cx);
                     }
                     Err(text) => {
-                        log::info!("自动获取失败：{}", text.trim());
+                        log::info!("Automatic fetch failed: {}", text.trim());
                         this.fetch_failed(&text, true);
                     }
                 }

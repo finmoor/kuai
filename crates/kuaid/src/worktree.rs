@@ -728,7 +728,7 @@ pub fn try_remove(
             && std::fs::remove_dir_all(dir).is_ok())
     {
         if last {
-            crate::daemon::log(&format!("无法删除工作树 {path}：{err:#}"));
+            crate::daemon::log(&format!("Could not delete worktree {path}: {err:#}"));
         }
         return false;
     }
@@ -744,10 +744,12 @@ pub fn try_remove(
         match untouched {
             true => {
                 if let Err(err) = fr_core::git::run(repo, &["branch", "-D", branch]) {
-                    crate::daemon::log(&format!("无法删除分支 {branch}：{err:#}"));
+                    crate::daemon::log(&format!("Could not delete branch {branch}: {err:#}"));
                 }
             }
-            false => crate::daemon::log(&format!("分支 {branch} 无法确认没有新的提交，保留")),
+            false => crate::daemon::log(&format!(
+                "Could not rule out new commits on branch {branch}, keeping it"
+            )),
         }
     }
     // 最后删仓库旁边空着的 `仓库.worktrees`（里面还有别的就删不掉，不动）：它没了说明这次删完了
@@ -881,8 +883,11 @@ pub fn after_end(store: &fr_core::store::Store, made: &Made, busy: bool) {
         return;
     }
     match remove_keep_branch(&made.repo, &made.path) {
-        Ok(()) => crate::daemon::log(&format!("会话结束，已删除工作树 {}", made.path)),
-        Err(err) => crate::daemon::log(&format!("会话结束，工作树 {} 留着：{err:#}", made.path)),
+        Ok(()) => crate::daemon::log(&format!("Session ended, removed worktree {}", made.path)),
+        Err(err) => crate::daemon::log(&format!(
+            "Session ended, kept worktree {}: {err:#}",
+            made.path
+        )),
     }
 }
 

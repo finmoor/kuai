@@ -460,7 +460,7 @@ impl ChatView {
                 RangeHighlight::new(start..end, color)
             });
             if let Err(err) = state.set_range_highlights(ranges, cx) {
-                log::warn!("对话里标不出匹配的字：{err:?}");
+                log::warn!("Could not highlight matches in chat: {err:?}");
             }
             // 网址、标记里的画出来没有：滚到这一条，见 [`Self::centered`]
             if let (Some((start, end)), Some(done)) = (now, aim) {

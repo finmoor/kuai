@@ -6,6 +6,7 @@ import { useState } from "preact/hooks";
 import { logout, rename, type Me } from "./api";
 import { auto_fetch_choices, auto_fetch_label, core_version, term_palette } from "./core/fr_web";
 import { Icon } from "./icons";
+import { languageOptions } from "./languages";
 import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
 import { leaving } from "./leave";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
@@ -109,8 +110,7 @@ function pages(me: Me): Page[] {
                   label={t("界面语言")}
                   options={[
                     ["system", t("跟随系统")],
-                    ["zh-CN", "中文"],
-                    ["en", "English"],
+                    ...languageOptions,
                   ]}
                   value={langChoice()}
                   onPick={setLangChoice}

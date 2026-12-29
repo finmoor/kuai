@@ -149,11 +149,14 @@ impl Names {
         match read_file(&path) {
             Ok(read) => *self.map.locked() = read,
             Err(Unread::Broken(err)) => {
-                crate::daemon::log(&format!("{} 已损坏，改名留着：{err}", path.display()));
+                crate::daemon::log(&format!(
+                    "{} is corrupt, kept a renamed copy: {err}",
+                    path.display()
+                ));
                 let _ = std::fs::rename(&path, path.with_extension("json.bad"));
             }
             Err(Unread::Failed(err)) => {
-                crate::daemon::log(&format!("无法读取 {}：{err}", path.display()));
+                crate::daemon::log(&format!("Could not read {}: {err}", path.display()));
                 *self.unread.locked() = true;
             }
         }
@@ -397,7 +400,7 @@ impl Names {
     /// 顺带写回文件（新开、去掉没了的会话）：写不进去只记日志，重启以后这几个的名字没了。
     fn save(&self, map: &mut BTreeMap<String, Entry>) {
         if let Err(err) = self.write(map) {
-            crate::daemon::log(&format!("无法保存会话的名字：{err:#}"));
+            crate::daemon::log(&format!("Could not save session names: {err:#}"));
         }
     }
 

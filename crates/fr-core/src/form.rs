@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
-use crate::i18n::{Lang, tr};
+use crate::i18n::tr;
 use crate::secrets::SecretRef;
 use crate::tf;
 
@@ -90,7 +90,7 @@ impl Field {
     /// 照现在的语言写的说明。
     fn shown_hint(&self) -> &str {
         match (crate::i18n::lang(), self.hint_en.is_empty()) {
-            (Lang::En, false) => &self.hint_en,
+            (language, false) if !language.is_chinese() => &self.hint_en,
             _ => &self.hint,
         }
     }
@@ -98,7 +98,7 @@ impl Field {
     /// 选项 `value` 给人看的名字。
     pub fn option_name<'a>(&'a self, value: &'a str) -> &'a str {
         let names = match (crate::i18n::lang(), self.option_names_en.is_empty()) {
-            (Lang::En, false) => &self.option_names_en,
+            (language, false) if !language.is_chinese() => &self.option_names_en,
             _ => &self.option_names,
         };
         (self.options.iter().position(|one| one == value))
@@ -552,7 +552,7 @@ mod tests {
 
     #[test]
     fn 填的时候就查数的范围() {
-        let _lang = scoped(Some(Lang::Zh));
+        let _lang = scoped(Some(crate::i18n::Lang::Zh));
         let fields = [Field {
             id: "limit".into(),
             label: "时限".into(),

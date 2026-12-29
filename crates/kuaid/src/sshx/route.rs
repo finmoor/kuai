@@ -363,7 +363,7 @@ pub fn progress(shared: &Shared, run: u64, step: usize, said: Progress) {
             tried,
         };
         if let Err(err) = shared.workspaces.apply(&[op]) {
-            crate::daemon::log(&format!("记不下找路的结果：{err:#}"));
+            crate::daemon::log(&format!("Could not save route selection: {err:#}"));
         }
     }
 }

@@ -129,7 +129,10 @@ impl Secrets {
                 false => SecretStatus::Stale,
             },
             Err(err) => {
-                crate::daemon::log(&format!("读不了主机 {} 存着的密码、口令：{err}", server.id));
+                crate::daemon::log(&format!(
+                    "Could not read saved password and passphrase for host {}: {err}",
+                    server.id
+                ));
                 SecretStatus::Unknown
             }
         }

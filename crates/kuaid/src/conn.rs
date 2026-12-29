@@ -903,7 +903,10 @@ fn serve_from(
             Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(err) => {
-                crate::daemon::log(&format!("客户端 {} 发来的消息读不了：{err:#}", root.id));
+                crate::daemon::log(&format!(
+                    "Could not read message from client {}: {err:#}",
+                    root.id
+                ));
                 break;
             }
         };
@@ -942,7 +945,10 @@ fn serve_from(
         let request: Request = match serde_json::from_str(&frame.line) {
             Ok(request) => request,
             Err(err) => {
-                crate::daemon::log(&format!("客户端 {} 发来的消息读不了：{err}", root.id));
+                crate::daemon::log(&format!(
+                    "Could not read message from client {}: {err}",
+                    root.id
+                ));
                 break;
             }
         };

@@ -89,7 +89,10 @@ pub fn collect(dir: &Path) -> Vec<Card> {
                 let _ = std::fs::remove_file(&path);
             }
             None => {
-                crate::daemon::log(&format!("终端的说明读不了，删掉：{}", path.display()));
+                crate::daemon::log(&format!(
+                    "Removing unreadable terminal metadata: {}",
+                    path.display()
+                ));
                 let _ = std::fs::remove_file(&path);
             }
         }

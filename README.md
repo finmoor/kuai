@@ -2,123 +2,137 @@
 
 <img src="crates/fr-app/assets/icon.png" width="72" height="72" alt="">
 
-<h1>Kuai 筷子</h1>
+<h1>Kuai</h1>
 
-<p><strong>面向 AI 编程的开源远程开发工具</strong><br>Windows · Linux · Android · Web</p>
+<p><strong>Open-source remote development for AI-assisted coding</strong><br>Windows · Linux · Android · Web</p>
 
 <p>
-  <a href="https://github.com/finmoor/kuai/releases/latest"><strong>下载 Kuai</strong></a> ·
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#连接与权限">连接与权限</a> ·
-  <a href="CHANGELOG.md">更新记录</a> ·
-  <a href="README.en.md">English</a>
+  <a href="https://github.com/finmoor/kuai/releases/latest"><strong>Download Kuai</strong></a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connections-and-permissions">Connections and permissions</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 </div>
 
-用 Kuai 通过 SSH 打开远程主机上的 Git 仓库，直接运行 Claude Code 或 Codex。连接中断后，编程助手、构建和测试仍在主机上运行。
+Open a Git repository over SSH and run Claude Code or Codex there. Your assistant, builds and tests keep running on the host even if the connection drops.
 
-**无需在本机克隆仓库，就能逐行审查尚未提交的改动。** 在代码旁写批注，发回原会话，再选择哪些行进入提交。
+**Review uncommitted changes without a local clone.** Leave notes on individual lines, send them back to the original session and choose what to commit.
 
-![远程主机上的 Claude Code 正在汇报测试结果，侧栏列出其他仓库的会话和等待确认的发布任务](assets/screenshots/zh-CN/session-dark.png)
+![Claude Code reports test results on a remote host. The sidebar shows sessions in other repositories and a deployment waiting for approval.](assets/screenshots/en/session-dark.png)
 
-## 从一行改动继续对话
+## Send review notes back to your assistant
 
-演示项目 Mochi 正在为用量图增加「按小时」选项。一个会话在 `mochi-api` 中修改接口，另一个在 `mochi-web` 中增加切换按钮。
+In this demo, the Mochi team wants an hourly view of its usage chart. One session is updating the API in `mochi-api`. Another is adding the switch in `mochi-web`.
 
-两项接口测试均通过，但查询会跳过没有记录的时段。如果 10 点和 12 点的用量分别为 3 和 5，11 点没有记录，查询返回 `[3, 5]`，图表需要 `[3, 0, 5]`。
+Both API tests pass, but the query skips hours with no events. Suppose usage is 3 at 10:00 and 5 at noon, with no events at 11:00. Reading the `units` values from `buckets` in time order gives `[3, 5]`. The chart needs `[3, 0, 5]`.
 
-在「Git → 本地修改」中找到 `GROUP BY start`，点击行号旁的「添加批注」。如使用并排显示，先关闭并排。
+Stay on `dev-server` and open `usage.ts` in **Git → Local changes**. If **Side by side** is on, turn it off. Hover over `GROUP BY start` on line 40 and click **Add note** beside the line number.
 
 <p align="center">
-  <img src="assets/screenshots/zh-CN/review-dark.png" width="93%" alt="在 usage.ts 的 GROUP BY start 下方批注，要求为 11 点补零并增加测试。左侧的测试文件已暂存。">
+  <img src="assets/screenshots/en/review-dark.png" alt="In usage.ts on dev-server, a note under GROUP BY start on line 40 asks for a zero at 11:00 and a regression test.">
 </p>
 
-打开批注列表，选择负责接口的会话，点击「填入会话」。Kuai 将各处批注连同文件路径、行号和对应代码整理成一条消息，由你确认后发送。
+Click **1 note** in the Git toolbar, choose the API session and click **Insert into session**. Kuai collects your notes, file paths, line numbers and the relevant code into one message for you to review and send.
 
-助手修改后，检查新增测试是否覆盖 `[3, 0, 5]`。选中改动行，按空格暂存，也可按块或按文件暂存。本机和远程仓库都支持分支比较、提交整理和冲突解决。
+After the assistant updates the code, check that the new test covers `[3, 0, 5]`. Select lines and press Space to stage them, or stage whole hunks or files. You can compare branches, tidy up commits and resolve conflicts in both local and remote repositories.
 
 <details>
-<summary><strong>直接编辑远程文件</strong></summary>
+<summary><strong>Edit remote files directly</strong></summary>
 
-按住 Ctrl 点击终端中的仓库文件路径，即可跳到「文件」页的对应行。`Ctrl+S` 直接保存到主机。文件在编辑期间被其他程序修改时，Kuai 将在保存前提示。
+Ctrl-click a repository path in the terminal to open **Files** at that line. Press `Ctrl+S` to save directly to the host. If another program has changed the file, Kuai warns you before saving.
 
-![远程主机上的文件树与编辑器，光标位于用量接口的默认参数处](assets/screenshots/zh-CN/editor-dark.png)
+![The remote editor shows day as the default value for granularity in usage.ts.](assets/screenshots/en/editor-dark.png)
 
-使用本机编辑器时，可将主机目录映射为本机文件夹。Windows 需安装 [WinFsp](https://winfsp.dev/)，也可映射为盘符。Linux 需安装 `fuse3`。
+To use your usual editor, mount a remote directory as a local folder. Windows requires [WinFsp](https://winfsp.dev/) and also supports drive letters. Linux requires `fuse3`.
 
 </details>
 
-## 在手机上确认命令
+## Approve commands from your phone
 
-会话列表顶部的「发布 api 1.2.1」正在等待确认。通过安卓通知打开同一会话，查看完整命令，再批准或拒绝。也可以在手机上查看代码改动、回复问题或发送截图。
+At the top of the session list, **Roll out api 1.2.1** is waiting for approval. Open the Android notification to see the full command. Check the deployment name (`mochi-api`) and image tag (`1.2.1`) before you approve or reject it.
 
 <p align="center">
-  <img src="assets/screenshots/zh-CN/phone.png" width="610" alt="安卓版的会话列表、用量接口的回复和发布命令的确认卡片">
+  <img src="assets/screenshots/en/approval-dark.png" width="356" alt="The Android approval card shows the full kubectl command above the Reject and Approve buttons.">
 </p>
 
-在桌面端「设置 → 手机 → 添加手机…」生成二维码。用安卓版扫描，核对两端确认码后允许配对。手机经 SSH 登录配对的电脑，再通过它访问其他主机。配对的电脑需要开启 SSH 服务并保持唤醒。
+Switch back to `mochi-api` on your phone to [read the full reply and see which files changed](assets/screenshots/en/usage-light.png), ask a follow-up question or send a screenshot.
 
-## 快速开始
+To pair your phone, open **Settings → Phone → Add phone…** on the desktop. Scan the QR code with Kuai for Android and make sure the confirmation codes match before pairing. The QR code contains a temporary key, so keep it private.
 
-桌面端需要 **Git 2.31 及以上版本**。在[下载页](https://github.com/finmoor/kuai/releases/latest)选择对应的安装包。
+Your phone connects over SSH to the paired computer and reaches other hosts through it. That computer needs a running SSH server and must stay awake. If your phone can't connect directly, change the address or configure a jump host in **Settings → Phone**.
 
-| 平台 | 安装包 |
+## Quick start
+
+Choose a package on the [releases page](https://github.com/finmoor/kuai/releases/latest). Run `git --version` in a terminal to check that **Git 2.31 or later** is on your `PATH`. For remote connections, run `ssh -V` to check for a local OpenSSH client.
+
+| Platform | Package |
 | --- | --- |
-| [Windows 10 / 11 x64](tools/package-readme.txt) | 运行 `*-setup.exe` 安装到当前用户目录，或完整解压 `.zip` 后运行 `Kuai\kuai.exe` |
-| [Linux x86_64](tools/package-readme-linux.txt) | Ubuntu、Debian 选 `.deb`，其他发行版可用 `.AppImage` 或 `.tar.gz`。需要 glibc 2.35 及以上、Vulkan 和 X11 或 Wayland |
-| 安卓 8.0 及以上，ARM64 | `.apk`，安装后[与电脑配对](#在手机上确认命令) |
+| [Windows 10 / 11 x64](tools/package-readme.en.txt) | Run the installer (`*-setup.exe`) for the current user, or extract the full `.zip` and run `Kuai\kuai.exe`. |
+| [Linux x86_64](tools/package-readme-linux.en.txt) | Requires glibc 2.35 or later, Vulkan and X11 or Wayland. On Ubuntu or Debian, install the `.deb` with your package manager. You can also make the `.AppImage` executable and run it, or extract the full `.tar.gz` and run `./Kuai/kuai`. |
+| Android 8.0 or later, ARM64 | Install the `.apk` and [pair your phone](#approve-commands-from-your-phone). |
 
-1. **打开仓库。** 本机项目选择「添加本机仓库…」。远程项目先查看[同步范围](#连接与权限)，再从左上角主机菜单选择「添加主机…」，填写主机地址或 `~/.ssh/config` 中的别名。核对主机密钥指纹，连接后选择「打开仓库…」。
-2. **选择程序。** 在主机管理页的「AI 程序」中安装并登录所需的助手。Kuai 支持 Claude Code、Codex、OpenCode、Antigravity CLI 和 pi，沿用各自的账号和额度。仅使用 Git、终端或编辑器时可跳过此步。
-3. **开始工作。** 按 `Ctrl+Shift+N`，选择仓库和程序。首次使用建议将权限模式设为「每次询问」。输入任务后按 Enter。按 `Ctrl+1` 查看仓库改动。
+Kuai follows your system language by default, or your browser language on the web. To override it, open **Settings → General → Language** on desktop or the web. On Android 13 or later, use the system's app language settings.
 
-同一会话可随时切换「对话」和「终端」。右侧「详情面板」列出当前目录、分支和 MCP 服务，也可以在此编辑 `CLAUDE.md`、`AGENTS.md` 等项目指令。
+> **Check what syncs before you connect.** Kuai syncs the host entries, passwords and imported private keys saved in **Remote** by default. Plugins, presets, notification channels and Git hosting settings also sync and may include tokens. Add only hosts you trust.
+>
+> To keep **Remote** entries on this computer, start the desktop app and run `kuai sync off ssh` in a local terminal before adding a host. This disables only that category across all hosts. Run `kuai help sync off` for the other categories.
 
-## 在终端中发起代码评审
+1. **Open a repository.** Choose **Add local repository…** for a local project. For a remote project, open the host menu in the upper left, choose **Add host…** and enter an SSH address or an alias from `~/.ssh/config`. Verify the host key fingerprint, connect and choose **Open repository…**.
+2. **Install an assistant and sign in.** Open the host menu in the upper left. Choose **Manage this computer…** or the entry for your remote host, such as **Manage dev-server…**. In **AI programs**, install Claude Code, Codex, OpenCode, Antigravity CLI or pi. Choose **Sign in…** if needed. Each program uses your own account and quota. Skip this step if you only need Git, a terminal or the editor.
+3. **Start a session.** Press `Ctrl+Shift+N` and choose a repository and a program. For your first chat, choose **Ask every time** if the program offers it. Type your request and press Enter. Press `Ctrl+1` to see what changed.
 
-在仓库目录中运行以下命令，使用已登录的 Codex 评审最近一次提交。新会话也会出现在桌面端，可直接追问。
+Switch between **Chat** and **Terminal** in the same session. The **Details panel** on the right shows the current directory, branch and MCP servers. You can also edit project instructions such as `CLAUDE.md` and `AGENTS.md` there.
+
+## Start a code review from the terminal
+
+Once you've signed in to Codex, run this command in the repository directory on the host where the code lives. The new session also appears in the desktop app, where you can ask follow-up questions.
 
 ```sh
-kuai session new --chat codex --mode supervised "检查最近一次提交，指出最值得补充的一个测试。不要修改文件。"
+kuai session new --chat codex --mode supervised "Review the last commit and suggest one test to add. Leave the files unchanged."
 ```
 
-在 Codex 会话中选择「转交」，可让 Claude Code 读取对话记录后复核，原会话仍保留。两者需要同时修改同一仓库时，分别选择「新工作树」，各用独立的目录和分支。
+If your shell can't find `kuai`, use `~/.kuai/bin/kuai` on Linux or `%USERPROFILE%\.kuai\bin\kuai.exe` on Windows.
 
-在「会话 → 定时任务」中，可安排每个工作日评审前一天的提交，也可在远程仓库有新提交时触发。任务按主机时区执行。[更多命令行示例](crates/kuaid/skill/SKILL.md)
+For a second opinion, choose **Hand off** in the Codex session and select Claude Code. It reads the transcript in a new session while the original stays open. To make changes in parallel, choose **New worktree** for each session to give it a separate directory and branch.
 
-## 连接与权限
+In **Sessions → Scheduled tasks**, schedule a review of the previous day's commits every weekday, or trigger a review when new commits reach the remote. Tasks use the host's time zone. [More CLI examples](crates/kuaid/skill/SKILL.en.md)
 
-Kuai 使用系统 OpenSSH 连接 x86_64 Linux 或 Windows 主机。主机需要 SSH 服务和 Git 2.31 及以上版本。首次连接时，Kuai 将常驻进程 `kuaid` 安装到登录用户的 `~/.kuai/`。无需 root、额外的对外端口或 Kuai 账号。
+## Connections and permissions
 
-终端由 `kuaid` 托管。关闭桌面窗口后，只要主机保持唤醒、`kuaid` 正常运行，重新连接即可回到原会话。仅需 SSH 终端、传输文件或转发端口时，可使用「远程」页，目标主机无需安装 `kuaid`。
+Kuai uses your system's OpenSSH client to connect to x86_64 Linux and Windows hosts. The host needs an SSH server and Git 2.31 or later. When you first connect, Kuai installs its daemon, `kuaid`, under `~/.kuai/` for the signed-in user. No root access, additional public port or Kuai account is required.
 
-- **只添加可信主机。** 默认同步「远程」页的主机、密码和导入的私钥，以及插件、预设、通知渠道和托管平台设置，可能包含令牌。可在主机管理页的「同步」中按类别或主机关闭。已同步的数据保留。
-- **发送前核对权限。** 用户和预设均未指定模式时，Claude Code 默认使用「完全访问」（root 下为「自动」），Codex 使用「自动」。终端程序和插件以登录用户身份运行，可能访问该用户的凭据和其他会话。
+`kuaid` manages your terminals. As long as the host stays awake and the daemon keeps running, you can quit the desktop app and reconnect to the same sessions. For an SSH shell, file transfers or port forwarding alone, use **Remote**. The destination needs no `kuaid` installation.
+
+- **Choose what syncs.** [Before the first connection](#quick-start), you can turn off individual categories from the command line. Once connected, open **Sync** in host management to disable sync by category or host. Existing copies stay in place.
+- **Check permissions before sending.** If neither you nor the preset specifies a mode, Claude Code defaults to **Full access** (**Automatic** as root) and Codex to **Automatic**. Terminal programs and plugins run as the signed-in user and may access that user's credentials and other sessions.
 
 <details>
-<summary><strong>在浏览器中访问</strong></summary>
+<summary><strong>Connect from a browser</strong></summary>
 
-网页访问默认关闭。在主机管理页的「网页」中开启后，点击「在浏览器中打开」。网页服务只监听主机的回环地址，Kuai 自动为远程主机转发端口。
+Web access is off by default. In host management, open **Web**, enable access and select **Open in browser**. Enabling web access keeps `kuaid` running and tries to enable automatic startup at boot.
 
-如本机未安装 Kuai，先在主机上运行 `kuai web enable`。以下命令使用默认端口 `5824`，请将 `user@host` 替换为 SSH 登录目标，在本机执行。
+The web server listens only on the host's loopback address. For remote hosts, Kuai forwards the port over SSH by default. If you configure an external address, Kuai opens that address directly.
+
+To use a computer without Kuai installed, first run `kuai web enable` on the host. This example uses the default port, `5824`. Replace `user@host` with your SSH destination and run the following command on the computer.
 
 ```sh
 ssh -N -L 127.0.0.1:5824:127.0.0.1:5824 user@host
 ```
 
-保持连接，打开 `http://127.0.0.1:5824`。使用主机账号密码，或在主机上运行 `kuai web login` 生成一次性登录码。
+Keep the tunnel open and visit `http://127.0.0.1:5824`. Use your account password on the host or run `kuai web login` there for a one-time code. To turn off web access, run `kuai web disable` on the host.
 
 </details>
 
-## 开发与扩展
+## Development and plugins
 
-在主机管理页的「插件 → 插件库」中，可安装支持 Docker、VNC 等功能的[官方插件](https://github.com/finmoor/kuai-plugins-official)。也可以用任意语言[编写插件](plugins/README.md)，为 Kuai 添加编程助手、文件预览、通知渠道或定时任务步骤。
+Install [official plugins](https://github.com/finmoor/kuai-plugins-official) for Docker, VNC and other tools from **Plugins → Library** in host management. You can also [write plugins](plugins/README.md) in any language to add coding assistants, file previews, notification channels or steps for scheduled tasks.
 
 <details>
-<summary><strong>从源码运行桌面端</strong></summary>
+<summary><strong>Build the desktop app from source</strong></summary>
 
-桌面端基于 Rust 和 GPUI。请安装稳定版 Rust 工具链。Windows 需要 MSVC 和 Visual Studio 的「使用 C++ 的桌面开发」工具，Linux 依赖见 [CI](.github/workflows/ci.yml)。
+The desktop app uses Rust and GPUI. Install stable Rust. On Windows, use MSVC with the Visual Studio “Desktop development with C++” workload. For Linux dependencies, see [CI](.github/workflows/ci.yml).
 
 ```sh
 git submodule update --init
@@ -126,14 +140,19 @@ cargo build --release -p kuaid
 cargo run --release -p fr-app
 ```
 
-从 Windows 连接 Linux 主机时，在启动桌面端前运行 `rustup target add x86_64-unknown-linux-musl` 和 `cargo build-kuaid`。要内嵌网页端，请先按 CI 的 web 步骤运行 `node web/scripts/all.mjs`，再编译 `kuaid`。
+These commands build `kuaid` only for the current operating system. To connect across platforms, prepare the version for the remote host before launching the desktop app.
 
-开发版默认使用独立配置。运行 `cargo test --workspace` 需要 Node.js 22 和 Python 3。另见[桌面端打包](.github/workflows/release.yml)和[安卓构建](.github/workflows/android.yml)。
+- From **Windows to Linux**, run `rustup target add x86_64-unknown-linux-musl` and `cargo build-kuaid`.
+- From **Linux to Windows**, place the Windows versions of `kuaid.exe`, `conpty.dll` and `OpenConsole.exe` in `kuaid/x86_64-pc-windows-msvc/` next to the desktop executable. See the [Linux packaging script](tools/package-linux.sh).
+
+To embed the web client, follow the web job in CI and run `node web/scripts/all.mjs` before building `kuaid`.
+
+Development builds use a separate profile by default. Install Node.js 22 and Python 3 to run all plugin tests with `cargo test --workspace`. See also [desktop packaging](.github/workflows/release.yml) and the [Android build](.github/workflows/android.yml).
 
 </details>
 
 ---
 
-[问题与建议](https://github.com/finmoor/kuai/issues) · [私下报告安全问题](https://github.com/finmoor/kuai/security/advisories/new)
+[Report a bug or suggest a feature](https://github.com/finmoor/kuai/issues) · [Report security issues privately](https://github.com/finmoor/kuai/security/advisories/new)
 
-Copyright © 2026 Finn · [GPL-3.0-or-later](LICENSE) · [插件 SDK（MIT）](plugins/sdk/LICENSE) · [Lucide（ISC）](https://lucide.dev/) · [Simple Icons（CC0）](https://simpleicons.org/)
+Copyright © 2026 Finn · [GPL-3.0-or-later](LICENSE) · [Plugin SDK (MIT)](plugins/sdk/LICENSE) · [Lucide (ISC)](https://lucide.dev/) · [Simple Icons (CC0)](https://simpleicons.org/)

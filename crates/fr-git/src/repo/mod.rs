@@ -559,7 +559,7 @@ impl RepoView {
             }
             let mut plain = false;
             if let Some(err) = &failure {
-                log::info!("仓库订阅结束：{err:#}");
+                log::info!("Repository subscription ended: {err:#}");
                 plain = (channel.repo_locate(&path).await).is_ok_and(|found| found.root.is_none());
             }
             this.update(cx, |this, cx| this.subscription_ended(failure, plain, cx))
@@ -738,7 +738,7 @@ impl RepoView {
         let reread = channel.repo_refresh(&self.entry.path);
         self.reread_task = Some(cx.spawn(async move |_, _| {
             if let Err(err) = reread.await {
-                log::warn!("重读仓库失败：{err:#}");
+                log::warn!("Could not reload repository: {err:#}");
             }
         }));
     }

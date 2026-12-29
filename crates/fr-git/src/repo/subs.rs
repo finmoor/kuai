@@ -359,7 +359,7 @@ impl RepoView {
                         this.subs.summaries.retain(|path, _| paths.contains(path));
                     }
                     // 目录读不了：当成没有子仓库
-                    Err(err) => log::info!("{}：找子仓库失败：{err:#}", this.entry.path),
+                    Err(err) => log::info!("{}: submodule lookup failed: {err:#}", this.entry.path),
                 }
                 // 正在看总览表、子仓库却都没了：回到提交历史
                 if this.subs.paths.is_empty() && this.mode == Mode::Subs {

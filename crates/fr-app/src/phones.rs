@@ -593,7 +593,7 @@ impl PhonesPage {
                             row.hosts.push((id.clone(), name.clone()));
                         }
                     }
-                    Err(err) => log::warn!("读不到 {name} 上的手机：{err:#}"),
+                    Err(err) => log::warn!("Could not list phones on {name}: {err:#}"),
                 }
             }
             this.update(cx, |this, cx| {

@@ -213,7 +213,7 @@ impl<T: Clone + Serialize + DeserializeOwned + Send + 'static> Kept<T> {
             .name("kept-ask".into())
             .spawn(move || {
                 if let Err(err) = kept.ask(&own, ask) {
-                    crate::daemon::log(&format!("后台重问能选什么没成，照存着的：{err:#}"));
+                    crate::daemon::log(&format!("Could not refresh available options in the background, using saved options: {err:#}"));
                 }
             });
         if spawned.is_err() {
@@ -266,7 +266,7 @@ impl<T: Clone + Serialize + DeserializeOwned + Send + 'static> Kept<T> {
             .and_then(|bytes| std::fs::write(&temp, bytes))
             .and_then(|()| std::fs::rename(&temp, &path));
         if let Err(err) = written {
-            crate::daemon::log(&format!("存不下 {}：{err}", path.display()));
+            crate::daemon::log(&format!("Could not save {}: {err}", path.display()));
         }
     }
 }

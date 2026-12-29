@@ -342,7 +342,9 @@ impl AppState {
                 if let Some(secret) = secret.filter(|_| !saved.contains(&id))
                     && let Err(err) = conn.ssh_secret(&id, Some(&secret)).await
                 {
-                    log::warn!("SSH 主机 {id} 的密码没交给本机的 kuaid：{err:#}");
+                    log::warn!(
+                        "Could not migrate the password for SSH host {id} to local kuaid: {err:#}"
+                    );
                     done = false;
                     continue;
                 }

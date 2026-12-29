@@ -97,7 +97,7 @@ fn release_keys_to_terminal(cx: &mut App) {
         for form in keymap::forms(keys) {
             let mask = |context: &Option<std::rc::Rc<KeyBindingContextPredicate>>| {
                 KeyBinding::load(&form, Box::new(NoAction), context.clone(), false, None, cx)
-                    .inspect_err(|error| eprintln!("让不出这个键 {form}：{error}"))
+                    .inspect_err(|error| eprintln!("Could not release shortcut {form}: {error}"))
                     .ok()
             };
             if !keeps.contains(keys) {

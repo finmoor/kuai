@@ -131,7 +131,7 @@ impl Seen {
             .and_then(|text| std::fs::write(&temp, text))
             .and_then(|()| std::fs::rename(&temp, file));
         if let Err(err) = written {
-            eprintln!("无法保存 {}：{err}", file.display());
+            eprintln!("Could not save {}: {err}", file.display());
         }
     }
 

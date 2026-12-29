@@ -52,7 +52,7 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
             let machine = machine.to_string();
             let seen = fr_core::store::Op::SeenServer { id, machine };
             if let Err(err) = shared.workspaces.apply(&[seen]) {
-                crate::daemon::log(&format!("记不下主机的标识：{err:#}"));
+                crate::daemon::log(&format!("Could not save host ID: {err:#}"));
             }
         }
     }
@@ -469,7 +469,9 @@ pub(super) fn ssh_connected(shared: &Shared, session: &Arc<crate::term::Session>
         std::thread::sleep(Duration::from_millis(100));
     }
     if session.keystrokes() != keys {
-        crate::daemon::log(&format!("{host}：连接后用户已开始输入，不再运行连接后命令"));
+        crate::daemon::log(&format!(
+            "{host}: skipping post-connect commands because the user started typing"
+        ));
         return;
     }
     session.input(format!("{command}\r").into_bytes());

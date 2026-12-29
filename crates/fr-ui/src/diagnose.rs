@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Local};
 use fr_channel::{Connection, FailedAt, HostOptions, HostTested, LoginFailure, TestSecret};
-use fr_core::i18n::tr;
+use fr_core::i18n::{self, Lang, tr};
 use fr_core::tf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -561,8 +561,8 @@ fn fill_probe(steps: &mut [Step], layout: &Layout, target: &Target, probe: &Host
     );
 }
 
-fn fill_winfsp(step: &mut Step) {
-    match fr_mount::installed() {
+fn fill_winfsp(step: &mut Step, installed: bool) {
+    match installed {
         true => step.set(State::Ok, tr("本机已安装"), tr("仅映射需要")),
         false => step.set(State::Note, tr("本机未安装"), tr("仅映射需要")),
     }
@@ -815,7 +815,7 @@ fn ipv4_len(chars: &[char]) -> Option<usize> {
 /// 复制出去的开头：Kuai 版本、系统、时间。
 fn header(at: DateTime<Local>) -> String {
     format!(
-        "Kuai {}（{}）\n{}\n",
+        "Kuai {} ({})\n{}\n",
         env!("CARGO_PKG_VERSION"),
         os_text(),
         tf!(
@@ -841,7 +841,7 @@ fn os_text() -> String {
                 true => "Windows 11",
                 false => "Windows 10",
             };
-            return format!("{name} {display}（{build}）{}", std::env::consts::ARCH);
+            return format!("{name} {display} ({build}) {}", std::env::consts::ARCH);
         }
     }
     // Linux：发行版的名字（Ubuntu 24.04.5 LTS）
@@ -887,15 +887,15 @@ fn steps_text(target: &Target, steps: &[Step], hide: bool) -> String {
         let state = state_text(step.state);
         let line = match step.state {
             State::Skip if step.why.is_empty() => format!("  [{state}] {}\n", step.name),
-            State::Skip => format!("  [{state}] {}（{}）\n", step.name, step.why),
-            _ => format!("  [{state}] {}：{}\n", step.name, step.text),
+            State::Skip => format!("  [{state}] {} ({})\n", step.name, step.why),
+            _ => format!("  [{state}] {}: {}\n", step.name, step.text),
         };
         out.push_str(&line);
         if !step.note.is_empty() {
             out.push_str(&format!("        {}\n", step.note));
         }
         for line in step.raw.lines().filter(|line| !line.trim().is_empty()) {
-            let from = if target.reach.is_none() { "ssh：" } else { "" };
+            let from = if target.reach.is_none() { "ssh: " } else { "" };
             out.push_str(&format!("        {from}{}\n", line.trim()));
         }
     }
@@ -965,6 +965,8 @@ pub struct Diagnose {
     target: Target,
     source: Source,
     steps: Vec<Step>,
+    /// 导出用英文。复用每步的检查结果，不再发起连接或查询。
+    report_steps: Vec<Step>,
     running: bool,
     at: DateTime<Local>,
     /// 复制时隐藏主机地址和用户名
@@ -1052,7 +1054,8 @@ impl Diagnose {
         let view = cx.new(|cx| {
             let mut this = Diagnose {
                 app,
-                steps: initial_steps(&target),
+                steps: Vec::new(),
+                report_steps: Vec::new(),
                 target,
                 source,
                 running: false,
@@ -1072,9 +1075,9 @@ impl Diagnose {
     }
 
     /// 列出来的几步（[`Self::show_mapping`] 为假时去掉映射那一步；不经 SSH 的用不着本机的 ssh）。
-    fn shown_steps(&self) -> Vec<Step> {
+    fn shown_steps(&self, steps: &[Step]) -> Vec<Step> {
         let mapping = self.layout().winfsp();
-        (self.steps.iter().enumerate())
+        (steps.iter().enumerate())
             .filter(|(ix, _)| self.show_mapping || *ix != mapping)
             .filter(|(ix, _)| self.target.reach.is_none() || *ix != Layout::SSH)
             .map(|(_, step)| step.clone())
@@ -1087,11 +1090,21 @@ impl Diagnose {
         }
     }
 
+    /// 仅格式化已取得的数据。切换语言的作用域不能跨异步操作。
+    fn format_steps(&mut self, render: impl Fn(&mut Vec<Step>, &Target)) {
+        render(&mut self.steps, &self.target);
+        let _english = i18n::scoped(Some(Lang::En));
+        render(&mut self.report_steps, &self.target);
+    }
+
     fn run(&mut self, cx: &mut Context<Self>) {
-        self.steps = initial_steps(&self.target);
         let winfsp = self.layout().winfsp();
-        fill_winfsp(&mut self.steps[winfsp]);
-        self.show_mapping = fr_mount::installed()
+        let installed = fr_mount::installed();
+        self.format_steps(|steps, target| {
+            *steps = initial_steps(target);
+            fill_winfsp(&mut steps[winfsp], installed);
+        });
+        self.show_mapping = installed
             || (self.app.read(cx).settings.every_server())
                 .any(|server| !server.mappings.is_empty());
         self.running = true;
@@ -1105,13 +1118,13 @@ impl Diagnose {
         self.task = Some(cx.spawn(async move |this, cx| {
             let (ssh, local) = (ssh.await, local.await);
             let next = this.update(cx, |this, cx| {
-                fill_local(&mut this.steps, &ssh, &local);
+                this.format_steps(|steps, _| fill_local(steps, &ssh, &local));
                 cx.notify();
                 // 本机的 ssh、kuaid 有一样不行：不用再连（经别的电脑转接的也要先连那台）
                 let ssh_ok = ssh.is_ok() || this.target.reach.is_some();
                 match (ssh_ok, &local, &this.source) {
-                    (false, ..) => Next::Blocked(tr("本机无可用的 ssh")),
-                    (true, Err(_), _) => Next::Blocked(tr("本机 kuaid 无法使用")),
+                    (false, ..) => Next::Blocked(i18n::tr_key("本机无可用的 ssh")),
+                    (true, Err(_), _) => Next::Blocked(i18n::tr_key("本机 kuaid 无法使用")),
                     (true, Ok(_), Source::Saved) => {
                         Next::Connect(this.app.update(cx, |app, cx| app.connect(&id, cx)))
                     }
@@ -1152,25 +1165,31 @@ impl Diagnose {
                 match &outcome {
                     Outcome::Blocked(why) => {
                         let after = Layout::LOCAL + 1;
-                        for step in this.steps.iter_mut().take(layout.git() + 1).skip(after) {
-                            step.skip(why);
-                        }
+                        this.format_steps(|steps, _| {
+                            for step in steps.iter_mut().take(layout.git() + 1).skip(after) {
+                                step.skip(tr(why));
+                            }
+                        });
                     }
                     Outcome::Connected(conn, terms) => {
-                        fill_connected(&mut this.steps, &layout, &this.target, conn, *terms);
+                        this.format_steps(|steps, target| {
+                            fill_connected(steps, &layout, target, conn, *terms)
+                        });
                         if let Some(on_connected) = this.on_connected.clone() {
                             on_connected(cx);
                         }
                     }
                     Outcome::Probed(probe) => {
-                        fill_probe(&mut this.steps, &layout, &this.target, probe)
+                        this.format_steps(|steps, target| fill_probe(steps, &layout, target, probe))
                     }
                     Outcome::Failed(message, fault) => {
                         let fault = match this.source {
                             Source::Saved => this.app.read(cx).last_fault(&this.target.id),
                             Source::Form(_) => fault.clone(),
                         };
-                        fill_failure(&mut this.steps, &layout, &this.target, message, &fault);
+                        this.format_steps(|steps, target| {
+                            fill_failure(steps, &layout, target, message, &fault)
+                        });
                     }
                 }
                 this.running = false;
@@ -1183,13 +1202,18 @@ impl Diagnose {
 
     /// 复制出去的文字。
     fn report(&self) -> String {
+        let _english = i18n::scoped(Some(Lang::En));
         // 藏地址时只附这台的（别的主机的报错里有它们的地址，表里没有）
         let mine = [Some(self.target.name.as_str()), self.target.via.as_deref()];
         let related = |source: &str| mine.contains(&Some(source));
         let text = format!(
             "{}\n{}\n{}",
             header(self.at),
-            steps_text(&self.target, &self.shown_steps(), self.hide),
+            steps_text(
+                &self.target,
+                &self.shown_steps(&self.report_steps),
+                self.hide
+            ),
             errors_section(self.hide.then_some(&related as &dyn Fn(&str) -> bool))
         );
         match self.hide {
@@ -1250,7 +1274,7 @@ impl Render for Diagnose {
                 .id("diagnose-steps")
                 .max_h(px(440.))
                 .overflow_y_scroll()
-                .child(steps_box(&self.shown_steps(), cx))
+                .child(steps_box(&self.shown_steps(&self.steps), cx))
                 .into_any_element(),
         };
         v_flex()
@@ -1473,6 +1497,7 @@ impl Summary {
     }
 
     fn report(&self, cx: &App) -> String {
+        let _english = i18n::scoped(Some(Lang::En));
         let app = self.app.read(cx);
         let mut redact = Redact::new();
         let mut hosts = String::new();
@@ -1491,7 +1516,7 @@ impl Summary {
                 Some((way, _)) if self.hide => way,
                 _ => server.stored().shown_target(),
             };
-            hosts.push_str(&format!("  {}（{place}）：{state}\n", server.name));
+            hosts.push_str(&format!("  {} ({place}): {state}\n", server.name));
             let label = format!("<{}>", tf!("主机 {n}", n = ix + 1));
             redact.host(&server.destination, &label);
             redact.filled(&filled(server.reach.as_ref()), &label);
@@ -1605,6 +1630,27 @@ mod tests {
     }
 
     /// 步骤依次是本机 ssh、本机 kuaid、各台跳板机、登录、主机 kuaid、主机 git、映射。
+    #[test]
+    fn english_report_keeps_raw_output_and_redacts_the_host() {
+        use fr_core::i18n::{Lang, lang, scoped, tr};
+        let _ui = scoped(Some(Lang::Ja));
+        let target = target(0);
+        let text = {
+            let _english = scoped(Some(Lang::En));
+            let mut steps = initial_steps(&target);
+            steps[Layout::SSH].raw = "远端程序原文".into();
+            let mut redact = Redact::new();
+            redact.host(&target.destination, "<host 1>");
+            let report = steps_text(&target, &steps, true);
+            redact.apply(&report)
+        };
+        assert_eq!(lang(), Lang::Ja);
+        assert!(text.contains("Local ssh"), "{text}");
+        assert!(!text.contains(tr("本机 ssh")), "{text}");
+        assert!(text.contains("ssh: 远端程序原文"), "{text}");
+        assert!(!text.contains(&target.destination), "{text}");
+    }
+
     #[test]
     fn 本机_kuaid_排在本机_ssh_后面_跳板机在它后面() {
         let target = target(2);

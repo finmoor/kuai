@@ -175,7 +175,9 @@ mod imp {
                 return Ok(notifier.clone());
             }
             if let Err(err) = register(&self.app_id.to_string()) {
-                log::warn!("系统通知的标识没登记上，通知可能不显示名字和图标：{err}");
+                log::warn!(
+                    "Could not register notification identity. Notifications may lack a name or icon: {err}"
+                );
             }
             // 上次运行留下的（点不动了）先清掉
             if let Ok(history) = ToastNotificationManager::History() {
@@ -213,7 +215,7 @@ mod imp {
 
         pub(crate) fn show(&mut self, tag: &str, title: &str, body: &str) {
             if let Err(err) = self.try_show(tag, title, body) {
-                log::warn!("系统通知没发出去：{err}");
+                log::warn!("Could not send system notification: {err}");
             }
         }
 
@@ -280,11 +282,11 @@ mod imp {
                 .name("kuai-notify".into())
                 .spawn(move || {
                     if let Err(err) = futures::executor::block_on(serve(rx, clicks)) {
-                        log::warn!("系统通知用不了：{err}");
+                        log::warn!("System notifications unavailable: {err}");
                     }
                 });
             if let Err(err) = spawned {
-                log::warn!("无法启动发系统通知的线程：{err}");
+                log::warn!("Could not start system notification thread: {err}");
             }
             Self { jobs }
         }
@@ -333,7 +335,7 @@ mod imp {
                 job = jobs.next() => {
                     let Some(job) = job else { break };
                     if let Err(err) = run(&proxy, &mut shown, job).await {
-                        log::warn!("系统通知没发出去：{err}");
+                        log::warn!("Could not send system notification: {err}");
                     }
                 }
                 signal = tokens.next() => {

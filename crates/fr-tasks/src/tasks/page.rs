@@ -1414,7 +1414,7 @@ impl TaskPage {
                 this.continuing = None;
                 match result {
                     Ok(term) => {
-                        log::info!("任务页：运行接着聊的对话 {term}");
+                        log::info!("Tasks: starting follow-up chat {term}");
                         // 等的时候去看别的了：光标不动
                         this.chat_focus = this.open_run == from;
                         this.sync_run(window, cx);

@@ -4,7 +4,7 @@
 - web/public/icon.svg（网页的标签页）
 - 安卓的自适应图标（android/app/src/main/res 下的前景层、单色层、底色）、通知用的单色图标（drawable/ic_kuai.xml）
 
-一个 K：两根筷子从右上斜到左下，竖笔叠在上面那根下面，斜腿从下面那根后面伸出来；产品叫 Kuai（筷子）。
+一个 K：两根筷子从右上斜到左下，竖笔叠在上面那根下面，斜腿从下面那根后面伸出来。
 改了图案重新运行：python tools/make-icon.py（要装 Pillow），再运行 tools/installer/make-wizard-image.py。
 安卓界面里的标志（Kit.kt 的 Mark）是同一组数，跟着改：它的几条路径用 python tools/make-icon.py paths 打印。
 """

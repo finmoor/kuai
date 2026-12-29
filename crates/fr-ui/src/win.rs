@@ -223,7 +223,7 @@ mod imp {
 
     fn report(what: &str, result: Result<()>) {
         if let Err(err) = result {
-            log::warn!("{what}没成：{err}");
+            log::warn!("{what} failed: {err}");
         }
     }
 
@@ -252,7 +252,7 @@ mod imp {
     pub(crate) fn hide(hwnd: Hwnd) {
         let id = hwnd.0 as u32;
         report(
-            "把窗口藏起来",
+            "Hide window",
             (|| {
                 let (conn, root) = connect()?;
                 conn.unmap_window(id)?;
@@ -289,7 +289,7 @@ mod imp {
     /// 图标标出来。
     pub(crate) fn activate_x11(id: u32, token: Option<&str>) {
         report(
-            "把窗口叫到前面",
+            "Bring window to foreground",
             (|| {
                 let (conn, root) = connect()?;
                 conn.map_window(id)?;
@@ -479,7 +479,7 @@ pub fn activate(window: &mut Window, token: Option<&str>) {
     }
     let done = match token {
         Some(token) => wayland::activate(window, token).unwrap_or_else(|err| {
-            log::warn!("没能用激活令牌把窗口叫到前面：{err:#}");
+            log::warn!("Could not bring window to foreground with activation token: {err:#}");
             false
         }),
         None => false,

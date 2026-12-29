@@ -86,7 +86,7 @@
 .pfm.page .pfm-two > .pfm-r:last-child { flex: none; gap: 10px; }
 .pfm.page .pfm-two > .pfm-r:last-child .pfm-l { width: auto; }
 .pfm-two > .pfm-r:last-child .pfm-c { flex: none; width: 96px; }
-:lang(en) .pfm-two > .pfm-r:last-child .pfm-c { width: 112px; }
+:not(:lang(zh)) .pfm-two > .pfm-r:last-child .pfm-c { width: 112px; }
 .pfm-pair { display: flex; flex-direction: column; gap: 6px; }
 .pfm-pair > small { padding-left: 120px; font-size: var(--s); color: var(--mute); }
 .pfm-pair > .pfm-e { color: var(--bad); overflow-wrap: anywhere; }

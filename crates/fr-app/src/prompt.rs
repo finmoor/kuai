@@ -48,7 +48,9 @@ pub fn init() -> Prompts {
         answer.recv().ok().flatten()
     });
     if let Err(err) = started {
-        log::error!("密码弹窗不可用，要密码的操作会直接失败：{err:#}");
+        log::error!(
+            "Password prompt unavailable. Operations requiring a password will fail: {err:#}"
+        );
     }
     rx
 }

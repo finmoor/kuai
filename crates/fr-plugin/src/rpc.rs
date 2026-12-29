@@ -124,12 +124,21 @@ impl RpcError {
         self
     }
 
+    /// 日志不跟随界面语言。外部程序只给了原文时照录。
+    pub fn log_message(&self) -> &str {
+        self.data["en"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+            .unwrap_or(&self.message)
+    }
+
     /// 照现在的界面语言说。
     pub fn said(&self) -> String {
-        let english = (fr_core::i18n::lang() == fr_core::i18n::Lang::En)
-            .then(|| self.data["en"].as_str())
-            .flatten();
-        english.unwrap_or(&self.message).to_string()
+        if fr_core::i18n::lang().is_chinese() {
+            self.message.clone()
+        } else {
+            self.log_message().to_owned()
+        }
     }
 
     /// 插件没做这个方法。

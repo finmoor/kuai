@@ -206,7 +206,7 @@ fn built_in(builtin: &Builtin) -> Option<Arc<Known>> {
     let manifest = match Manifest::parse(builtin.manifest) {
         Ok(manifest) => own_program(manifest),
         Err(err) => {
-            crate::daemon::log(&format!("编进来的插件的清单读不了：{err}"));
+            crate::daemon::log(&format!("Could not read bundled plugin manifest: {err}"));
             return None;
         }
     };
@@ -464,7 +464,9 @@ impl Plugins {
         self.take_over();
         for (owner, login) in self.store.take_logins() {
             if let Err(err) = self.safe.set(&owner, LOGIN, &login) {
-                crate::daemon::log(&format!("插件来源的登录存不下来：{err:#}"));
+                crate::daemon::log(&format!(
+                    "Could not save plugin source credentials: {err:#}"
+                ));
             }
         }
         self.refresh();
@@ -483,8 +485,8 @@ impl Plugins {
             let done = (shared.map_err(|err| format!("{err:#}")))
                 .and_then(|()| self.store.hand_over(name));
             crate::daemon::log(&match done {
-                Ok(()) => format!("插件 {name} 换成随 Kuai 提供的"),
-                Err(err) => format!("插件 {name} 没换成随 Kuai 提供的：{err}"),
+                Ok(()) => format!("Switched plugin {name} to the bundled version"),
+                Err(err) => format!("Could not switch plugin {name} to the bundled version: {err}"),
             });
         }
     }
@@ -563,7 +565,9 @@ impl Plugins {
     /// 插件 `name` 的那份值（`what`）里密码类的不要了。
     pub fn forget(&self, name: &str, what: &str) {
         if let Err(err) = self.safe.forget(name, &format!("{what}/")) {
-            crate::daemon::log(&format!("删不掉插件 {name} 存着的密码：{err:#}"));
+            crate::daemon::log(&format!(
+                "Could not delete saved password for plugin {name}: {err:#}"
+            ));
         }
     }
 
@@ -669,7 +673,7 @@ impl Plugins {
             return;
         };
         if gone.quit() {
-            crate::daemon::log(&format!("插件 {name} 自己退出了"));
+            crate::daemon::log(&format!("Plugin {name} exited on its own"));
             match gone.started.elapsed() < QUICK {
                 true => self.note_failed(name, exited(), true),
                 false => drop(self.failures().remove(name)),
@@ -1127,7 +1131,7 @@ impl Plugins {
             return false;
         }
         crate::daemon::log(&format!(
-            "{program} 的{}：{name} 起不来，换下一家",
+            "{program} ({}): {name} failed to start, trying next provider",
             api::group_label(group.id())
         ));
         down.insert(key, (name.to_string(), Instant::now()));
@@ -1197,7 +1201,9 @@ impl Plugins {
         // 等的时候别人把它起来了就用那一个
         match alive() {
             Some(found) if Some(found.instance) == old => {
-                crate::daemon::log(&format!("插件 {name} 的文件变了，重新起它"));
+                crate::daemon::log(&format!(
+                    "Restarting plugin {name} because its files changed"
+                ));
                 found.note(|| tr("文件已更改，重新启动").to_string());
                 lock().remove(name);
                 found.stop();
@@ -1254,7 +1260,7 @@ impl Plugins {
         host.log_to(self.journal(name), dev);
         let started =
             Running::start(&known.manifest, &known.origin, start, host).inspect_err(|err| {
-                crate::daemon::log(&err.message);
+                crate::daemon::log(err.log_message());
                 self.note_failed(name, err.clone(), false);
             })?;
         let mut running = lock();
@@ -1484,7 +1490,9 @@ impl Plugins {
                 let name = self.store.add(&source, &login, &taken)?;
                 // 存不下来的照样装上：更新时再给
                 if let Err(err) = self.safe.set(&self.store.owner(&name), LOGIN, &login) {
-                    crate::daemon::log(&format!("插件 {name} 来源的登录存不下来：{err:#}"));
+                    crate::daemon::log(&format!(
+                        "Could not save source credentials for plugin {name}: {err:#}"
+                    ));
                 }
                 name
             }
@@ -1531,7 +1539,10 @@ impl Plugins {
         let origin = self.library.add(&url, &login)?;
         // 存不下来的照样加上：重启以后再给
         if let Err(err) = (self.safe).set(&source_owner(&origin.url), LOGIN, &login) {
-            crate::daemon::log(&format!("插件源 {} 的登录存不下来：{err:#}", origin.url));
+            crate::daemon::log(&format!(
+                "Could not save credentials for plugin source {}: {err:#}",
+                origin.url
+            ));
         }
         Ok(origin)
     }

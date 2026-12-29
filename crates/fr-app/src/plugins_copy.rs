@@ -169,7 +169,7 @@ impl CopyDialog {
                     this.targets[at].state = match got {
                         Ok(_) => State::Done,
                         Err(err) => {
-                            log::warn!("复制插件：{err:#}");
+                            log::warn!("Could not copy plugin: {err:#}");
                             State::Failed(format!("{err:#}"))
                         }
                     };

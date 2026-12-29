@@ -65,12 +65,14 @@ pub fn relaunch_if_inherited(open: Option<&str>) -> bool {
         .join(" ");
     match imp::shell_execute(exe, &params) {
         Ok(()) => {
-            log::info!("带着 Redirection Guard 启动：已请资源管理器重新启动 Kuai");
+            log::info!(
+                "Started with Redirection Guard, requested a Kuai restart via File Explorer"
+            );
             true
         }
         // 没有资源管理器（经 ssh 启动的、它正好在重启）：照旧带着运行
         Err(err) => {
-            log::warn!("带着 Redirection Guard 启动，无法经资源管理器重新启动：{err}");
+            log::warn!("Started with Redirection Guard, restart via File Explorer failed: {err}");
             false
         }
     }

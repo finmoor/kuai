@@ -123,9 +123,12 @@ pub fn adopt(shared: &Shared, dir: &Path) {
         None => Err(std::io::Error::other("留着的太多")),
     };
     crate::daemon::log(&format!(
-        "旧的对话会话接到终端上：{asleep} 个休眠着，{archived} 个在归档里，{left} 个接不上"
+        "Legacy chat migration: {asleep} suspended, {archived} archived, {left} could not attach to terminals"
     ));
     if let Err(err) = renamed {
-        crate::daemon::log(&format!("无法把 {} 改名留着：{err}", dir.display()));
+        crate::daemon::log(&format!(
+            "Could not rename {} for recovery: {err}",
+            dir.display()
+        ));
     }
 }

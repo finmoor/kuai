@@ -366,7 +366,10 @@ fn start_daemon(paths: &Paths, previous: Option<&Child>) -> Result<Child> {
     }
     match previous {
         Some(Started::ByTask { task: Some(_), .. }) => {
-            note(paths, "经任务计划程序启动的常驻进程未就绪，改为直接启动");
+            note(
+                paths,
+                "Task Scheduler did not start the daemon in time, launching it directly",
+            );
         }
         // 存着密码的任务起了、常驻进程没起来：还可以试临时任务
         Some(Started::ByTask { task: None, .. }) | None | Some(Started::ByKuai(_))
@@ -379,7 +382,10 @@ fn start_daemon(paths: &Paths, previous: Option<&Child>) -> Result<Child> {
                         task: Some(task),
                     });
                 }
-                Err(err) => note(paths, &format!("无法经任务计划程序启动常驻进程：{err:#}")),
+                Err(err) => note(
+                    paths,
+                    &format!("Could not start daemon via Task Scheduler: {err:#}"),
+                ),
             }
         }
         _ => {}

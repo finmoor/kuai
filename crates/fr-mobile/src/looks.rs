@@ -33,7 +33,7 @@ impl Systems {
     fn save(&self, dir: &Path) {
         let bytes = serde_json::to_vec(&self.known).unwrap_or_default();
         if let Err(err) = write_file(&dir.join(FILE), &bytes) {
-            log::warn!("主机的系统没存下：{err:#}");
+            log::warn!("Could not save host OS: {err:#}");
         }
     }
 

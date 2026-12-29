@@ -107,7 +107,7 @@ impl HostSync {
             (this.update(cx, |this, cx| {
                 match status {
                     Ok(status) => this.status = Some(status),
-                    Err(err) => log::warn!("没读到同步的情况：{err:#}"),
+                    Err(err) => log::warn!("Could not read sync status: {err:#}"),
                 }
                 cx.notify();
             }))

@@ -562,10 +562,10 @@ async fn 在别处关闭常驻进程_很快写明已关闭_在别处启动_跟�
     ui.local_ready(&app, cx).await;
     let started = std::time::Instant::now();
     ui.kuai(&["daemon", "stop", "--yes"]);
-    log::info!("关闭用了 {:?}", started.elapsed());
+    log::info!("Shutdown took {:?}", started.elapsed());
     cx.wait_for(handle, WAIT, |window, _| ready(window, "conn-start"))
         .await;
-    log::info!("写明已关闭，从头算 {:?}", started.elapsed());
+    log::info!("Marked as closed after {:?} total", started.elapsed());
     ui.kuai(&["daemon", "start"]);
     let state = app.clone();
     wait(cx, "连上", move |cx| {

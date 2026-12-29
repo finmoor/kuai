@@ -57,7 +57,7 @@ pub fn start(shared: &Arc<Shared>) {
         }));
     let restored = shared.terms.restore_asleep();
     if restored > 0 {
-        crate::daemon::log(&format!("读回 {restored} 个休眠的终端"));
+        crate::daemon::log(&format!("Restored {restored} suspended terminals"));
     }
 }
 
@@ -110,7 +110,7 @@ pub fn sleep_idle(shared: &Shared, after: Duration, minutes: u32) -> usize {
         {
             let size = freed.map(fr_core::files::human_size).unwrap_or_default();
             crate::daemon::log(&format!(
-                "终端 {} 闲置 {minutes} 分钟，已休眠 {size}",
+                "Suspended terminal {} after {minutes} min of inactivity {size}",
                 session.id
             ));
             slept += 1;
@@ -180,7 +180,10 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
     match shared.terms.put_to_sleep(session, plan, Sleep::Now) {
         Some(_) => {
             let size = freed.map(fr_core::files::human_size).unwrap_or_default();
-            crate::daemon::log(&format!("终端 {} 已手动休眠 {size}", session.id));
+            crate::daemon::log(&format!(
+                "Manually suspended terminal {} {size}",
+                session.id
+            ));
             Ok(())
         }
         None => Err(tr("无法保存终端画面，未休眠。").to_string()),
@@ -353,7 +356,10 @@ pub fn on_end(shared: &Shared, session: &Session, code: Option<i32>) -> bool {
         .put_to_sleep(session, plan, Sleep::Gone)
         .is_some();
     if kept {
-        crate::daemon::log(&format!("终端 {} 被结束，按休眠留着", session.id));
+        crate::daemon::log(&format!(
+            "Terminal {} ended, keeping it suspended",
+            session.id
+        ));
     }
     kept
 }
@@ -398,7 +404,7 @@ pub fn on_stop(shared: &Shared, session: &Session) -> bool {
         Ok(()) => true,
         Err(err) => {
             crate::daemon::log(&format!(
-                "无法把终端 {} 存成休眠的，改为归档：{err:#}",
+                "Could not save suspended terminal {}, archiving instead: {err:#}",
                 session.id
             ));
             false
@@ -598,7 +604,7 @@ fn by_plugin(shared: &Shared, ask: &Spell) -> Option<String> {
     ))
     .inspect_err(|err| {
         crate::daemon::log(&format!(
-            "终端 {} 的插件拼不了恢复的命令：{err:#}",
+            "Plugin could not build resume command for terminal {}: {err:#}",
             ask.term
         ));
     })
@@ -660,7 +666,7 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
         Ok(boxed) => boxed,
         Err(err) => {
             let why = format!("{err:#}");
-            crate::daemon::log(&format!("无法恢复终端 {}：{why}", dormant.id));
+            crate::daemon::log(&format!("Could not resume terminal {}: {why}", dormant.id));
             shared.terms.wake_failed(dormant, None, why);
             return;
         }
@@ -698,7 +704,7 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
         Err(_) if shared.terms.opens_held() => return shared.terms.wake_later(dormant, None),
         Err(err) => {
             let why = format!("{err:#}");
-            crate::daemon::log(&format!("无法恢复终端 {}：{why}", dormant.id));
+            crate::daemon::log(&format!("Could not resume terminal {}: {why}", dormant.id));
             shared.terms.wake_failed(dormant, None, why);
             return;
         }
@@ -711,7 +717,10 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
     }
     match bring_up(shared, &woke, &plan) {
         Came::Later => {
-            crate::daemon::log(&format!("终端 {} 更新后再恢复", dormant.id));
+            crate::daemon::log(&format!(
+                "Deferring resume of terminal {} until after update",
+                dormant.id
+            ));
             shared.terms.wake_later(dormant, Some(&woke));
         }
         came @ (Came::Ready | Came::Busy) => {
@@ -722,7 +731,10 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             if !shared.terms.wake_done(dormant, &woke) {
                 return;
             }
-            crate::daemon::log(&format!("已恢复终端 {}（{}）", dormant.id, plan.program));
+            crate::daemon::log(&format!(
+                "Resumed terminal {} ({})",
+                dormant.id, plan.program
+            ));
             drop(waking);
             // 输入的字原样交出去；只按了回车的不交（回车只是叫醒它）。不在输入框了的不交：字会落进确认框、
             // 退出后的 shell 里
@@ -744,13 +756,13 @@ fn wake_now(shared: &Shared, dormant: &Arc<Session>) {
             };
             if !press.is_some_and(hand) {
                 crate::daemon::log(&format!(
-                    "终端 {} 恢复后程序未就绪，输入的字没有交出",
+                    "Program not ready after resuming terminal {}, input withheld",
                     dormant.id
                 ));
             }
         }
         Came::Failed(why) => {
-            crate::daemon::log(&format!("终端 {} 没能恢复：{why}", dormant.id));
+            crate::daemon::log(&format!("Failed to resume terminal {}: {why}", dormant.id));
             shared.terms.wake_failed(dormant, Some(&woke), why);
         }
     }
@@ -768,7 +780,7 @@ fn same_mode(shared: &Shared, woke: &Session, plan: &Plan) -> bool {
         && woke.unproven().is_some();
     if loose {
         crate::daemon::log(&format!(
-            "终端 {} 恢复后的权限比休眠前宽松（{}），输入的字没有按回车",
+            "Permissions are less restrictive after resuming terminal {} ({}). Input was not submitted",
             woke.id, plan.mode
         ));
     }

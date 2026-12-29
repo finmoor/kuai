@@ -806,7 +806,7 @@ impl Workspace {
             use futures::StreamExt as _;
             cx.spawn(async move |this, cx| {
                 if let Some(signal) = signals.next().await {
-                    log::info!("收到信号 {signal}，退出");
+                    log::info!("Received signal {signal}, exiting");
                     this.update(cx, |this, cx| {
                         this.quitting.set(true);
                         cx.quit();
@@ -1145,7 +1145,7 @@ impl Workspace {
     }
 
     fn park_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("主窗口藏起来：还有别的窗口开着");
+        log::info!("Hid main window because other windows are still open");
         self.set_parked(true);
         // 留着的仓库页都放掉，回到会话页（再拿出来用时从那里开始）
         let was = (!self.showing_settings).then_some(self.page);
@@ -1758,7 +1758,7 @@ impl Workspace {
         // 从后往前换：去掉一个不影响前面那些的位置
         for (ix, to) in repos.into_iter().rev() {
             let from = self.tabs[ix].entry.clone();
-            log::info!("标签页换成同一台电脑的写法：{from:?} → {to:?}");
+            log::info!("Normalized tabs for the same computer: {from:?} -> {to:?}");
             self.app.update(cx, |app, cx| app.repin(&from, &to, cx));
             if self.tabs.iter().any(|tab| tab.entry == to) {
                 self.tabs.remove(ix);
@@ -2526,7 +2526,11 @@ impl Workspace {
 
     /// 提醒里的「前往」、点了系统通知：到会话页选中这个终端。定时任务开出来的到任务页打开那次运行。
     fn go_to_terminal(&mut self, row: &TermRow, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("前往终端：{} 的第 {} 个", row.entry.path, row.number);
+        log::info!(
+            "Navigating to terminal in {}, index {}",
+            row.entry.path,
+            row.number
+        );
         if let Some(mark) = &row.task {
             let (machine, task, run) = (&row.id.machine, &mark.task, &mark.run);
             self.show_page(Page::Tasks, window, cx);
@@ -2558,7 +2562,11 @@ impl Workspace {
             window.push_notification(Notification::warning(text), cx);
             return;
         };
-        log::info!("批注填入会话：{}（{} 条）", id.term, notes.len());
+        log::info!(
+            "Inserted review notes into session {} ({} notes)",
+            id.term,
+            notes.len()
+        );
         // 显示成对话的：填进对话的输入框；别的贴进终端
         if self.overview.read(cx).shows_talk(&row, cx) {
             fr_chat::chat::fill(id, text, entry.clone(), notes.to_vec(), window, cx);
@@ -2634,7 +2642,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let tag = click.tag.as_str();
-        log::info!("点了系统通知：{tag}（激活令牌：{}）", click.token.is_some());
+        log::info!(
+            "System notification clicked: {tag} (activation token present: {})",
+            click.token.is_some()
+        );
         let row = tag.rsplit_once('/').and_then(|(machine, term)| {
             let id = TermId {
                 machine: machine.to_string(),
@@ -2782,12 +2793,12 @@ impl Workspace {
         .id1::<TerminalStopped>(key)
         .autohide(true);
         log::info!(
-            "提醒终端待查看：{}，窗口{}",
+            "Terminal needs attention: {}, window {}",
             path,
             if in_front(window) {
-                "在前台"
+                "in foreground"
             } else {
-                "不在前台"
+                "in background"
             }
         );
         window.push_notification(note, cx);
@@ -2903,7 +2914,11 @@ impl Workspace {
         })
         .id1::<TaskRunNote>(SharedString::from(key.clone()))
         .autohide(true);
-        log::info!("提醒定时任务：{}，{:?}", alert.run.id, alert.state);
+        log::info!(
+            "Scheduled task notification: {}, {:?}",
+            alert.run.id,
+            alert.state
+        );
         window.push_notification(note, cx);
         if in_front(window) {
             return;

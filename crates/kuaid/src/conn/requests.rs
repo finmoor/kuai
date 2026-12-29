@@ -1059,7 +1059,10 @@ fn term_box(
 /// 拷不进工作树的文件记日志（终端里没处写）。
 pub(super) fn log_failed(made: &fr_core::worktree::Made, failed: &[String]) {
     for line in failed {
-        crate::daemon::log(&format!("工作树 {} 拷文件失败：{line}", made.path));
+        crate::daemon::log(&format!(
+            "Could not copy files into worktree {}: {line}",
+            made.path
+        ));
     }
 }
 
@@ -1199,7 +1202,7 @@ pub(crate) fn refind_git() -> Option<String> {
     if let Some(git) = crate::win::fresh_program("git.exe")
         && let Some(found) = version_of(git.as_os_str())
     {
-        crate::daemon::log(&format!("找到新装的 git：{}", git.display()));
+        crate::daemon::log(&format!("Found newly installed Git: {}", git.display()));
         fr_core::git::set_program(git);
         return Some(found);
     }

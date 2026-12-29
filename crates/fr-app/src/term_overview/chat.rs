@@ -325,7 +325,11 @@ impl TermOverview {
             .unwrap_or_default();
         let tier = form.chat_tiers.get(&preset.id).cloned().unwrap_or_default();
         let mode = form.chat_modes.get(&preset.id).cloned().unwrap_or_default();
-        log::info!("会话页：转交 {} 给预设 {}", from.term, preset.id);
+        log::info!(
+            "Sessions: handing off {} to preset {}",
+            from.term,
+            preset.id
+        );
         self.close_composer(cx);
         let (machine, host) = (from.machine.clone(), self.host.clone());
         self.begun = Some(Begun {
@@ -572,15 +576,18 @@ impl TermOverview {
                 // 窗口已换到别的主机：会话开在原主机上，留在那台的会话列表里，不在这一页显示
                 Ok((_, id, _)) if this.host != window_host => {
                     this.begun = None;
-                    log::info!("会话页：开了对话会话 {}，窗口已换主机", id.term);
+                    log::info!(
+                        "Sessions: started chat {} after the window switched hosts",
+                        id.term
+                    );
                 }
                 Ok((slot, id, conn)) => {
-                    log::info!("会话页：开了对话会话 {}", id.term);
+                    log::info!("Sessions: started chat {}", id.term);
                     this.show_agent(slot, id, conn, window, cx);
                 }
                 Err(err) if this.host != window_host => {
                     this.begun = None;
-                    log::info!("会话页：对话会话没开成：{err}");
+                    log::info!("Sessions: could not start chat: {err}");
                     let text = tf!("会话启动失败：{err}", err);
                     this.left_behind(&window_host, text, begin.text, drafts, window, cx);
                 }
@@ -602,7 +609,7 @@ impl TermOverview {
         cx: &mut Context<Self>,
     ) {
         self.begun = None;
-        log::info!("会话页：对话会话没开成：{err}");
+        log::info!("Sessions: could not start chat: {err}");
         let note = tf!("会话启动失败：{err}", err);
         window.push_notification(Notification::error(note).autohide(false), cx);
         self.restore_composer(repo, text, drafts, window, cx);

@@ -303,7 +303,7 @@ pub(super) fn prepaint(
         if this.scroll.fixed.replace(fixed).len != fixed.len {
             // 只在 FR_LOG=1 时打出来：断开远程桌面、看不到画面时靠它核对
             log::info!(
-                "终端输入区固定 {} 行（屏幕第 {} 行起，往回翻 {offset} 行）",
+                "Pinned {} terminal input rows (starting at screen row {}, scrollback offset {offset})",
                 fixed.len,
                 fixed.top
             );
@@ -351,7 +351,7 @@ pub(super) fn prepaint(
     let before = this.geometry.get();
     if before.origin != bounds.origin || before.cell != cell || before.grid != Some(grid) {
         log::info!(
-            "终端画面：左上角 ({:.1}, {:.1})，每格 {:.2}×{:.2}，{} 列 {} 行",
+            "Terminal origin ({:.1}, {:.1}), cell {:.2}x{:.2}, {} columns and {} rows",
             f32::from(bounds.origin.x),
             f32::from(bounds.origin.y),
             f32::from(cell.width),
@@ -672,7 +672,7 @@ pub(super) fn paint(
                     this.scroll.drag = None;
                     if let Some(session) = &this.session {
                         let offset = session.term.lock().grid().display_offset();
-                        log::info!("拖完滚动条：往回翻 {offset} 行");
+                        log::info!("Scrollbar released at scrollback offset {offset}");
                     }
                     cx.notify();
                 });

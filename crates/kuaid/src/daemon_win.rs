@@ -239,11 +239,11 @@ impl Daemon {
         let since = SystemTime::now();
         // 运行着 Kuai 就请它来起：新的常驻进程落在桌面上（原来在会话 0 的就此搬过去）
         if crate::win::ask_kuai(&self.paths.run, exe, Some(&state)) {
-            log("已请 Kuai 启动新程序");
+            log("Asked Kuai to launch the new executable");
             if wait_taken(&taken, || crate::term::started_after(exe, since)) {
                 return Ok(());
             }
-            log("Kuai 启动的新程序没有接手，改为自己启动");
+            log("The executable launched by Kuai did not take over, starting it directly");
         }
         let mut child = crate::win::spawn_detached(exe, &["--daemon", "--resume", &state])
             .with_context(|| tf!("无法启动 {program}", program = exe.display()))?;
@@ -290,10 +290,10 @@ impl Control for Daemon {
         if self.upgrading.swap(true, Ordering::AcqRel) {
             return anyhow!(tr("正在更新…"));
         }
-        log(&format!("升级：替换为 {}", exe.display()));
+        log(&format!("Upgrading to {}", exe.display()));
         if let Err(err) = shared.drain_writes() {
             self.upgrading.store(false, Ordering::Release);
-            log(&format!("升级失败：{err:#}"));
+            log(&format!("Upgrade failed: {err:#}"));
             return err;
         }
         shared.kill_git();
@@ -307,7 +307,7 @@ impl Control for Daemon {
             shared.tasks.go();
             shared.operations.reopen();
             self.upgrading.store(false, Ordering::Release);
-            log("升级失败：终端托管进程没有确认暂停");
+            log("Upgrade failed: terminal host did not acknowledge pause");
             return anyhow!(tr("无法更新：终端托管进程未确认暂停"));
         }
         let (next_term, frozen) = shared.terms.freeze();
@@ -325,7 +325,7 @@ impl Control for Daemon {
                 fr_core::exec::wait_kills(KILL_WAIT);
                 crate::tray::stop();
                 // 新程序在等我们放开锁；连着的客户端跟着断开，自己重连
-                log("已启动新程序，退出");
+                log("New executable started, exiting");
                 std::process::exit(0);
             }
             Err(failed) => {
@@ -335,14 +335,14 @@ impl Control for Daemon {
                 shared.tasks.go();
                 shared.operations.reopen();
                 self.upgrading.store(false, Ordering::Release);
-                log(&format!("升级失败：{failed:#}"));
+                log(&format!("Upgrade failed: {failed:#}"));
                 failed
             }
         }
     }
 
     fn shutdown(&self, shared: &Shared) -> ! {
-        log("收到退出请求");
+        log("Shutdown requested");
         crate::tray::stop();
         shared.terms.names().freeze();
         // 定时任务还开着的几次运行先存下最后的画面
@@ -358,7 +358,7 @@ impl Control for Daemon {
         crate::tasks::Tasks::wait_cleanups(cleanups, Duration::from_secs(5));
         fr_core::exec::wait_kills(KILL_WAIT);
         self.paths.clear();
-        log("退出");
+        log("Exiting");
         std::process::exit(0);
     }
 
@@ -440,29 +440,29 @@ pub fn run(resume: Option<&str>) -> Result<()> {
     let _ = std::fs::write(paths.current(), &build);
     let linked = crate::exe().map_err(anyhow::Error::from);
     if let Err(err) = linked.and_then(|exe| crate::entry::link(&exe)) {
-        log(&format!("无法更新固定入口：{err:#}"));
+        log(&format!("Could not update the stable entry point: {err:#}"));
     }
     // 改了 PATH 要通知各程序，有窗口卡着时会等一会儿：不耽误启动
     std::thread::spawn(|| {
         if let Err(err) = crate::entry::publish() {
-            log(&format!("无法把 kuai 加进 PATH：{err:#}"));
+            log(&format!("Could not add kuai to PATH: {err:#}"));
         }
     });
     // 装过的 kuai 技能换成这一版
     std::thread::spawn(crate::skill::refresh);
     log(&format!(
-        "{}：kuaid {} {build}，进程号 {}，接管 {adopted} 个终端，终端用{}的 ConPTY",
+        "{}: kuaid {} {build}, PID {}, adopted {adopted} terminals, using {} ConPTY",
         if resume.is_some() {
-            "升级完成"
+            "Upgrade complete"
         } else {
-            "启动"
+            "Startup"
         },
         crate::VERSION,
         std::process::id(),
         if crate::term::conpty::uses_bundled() {
-            "随带"
+            "bundled"
         } else {
-            "系统自带"
+            "system"
         },
     ));
 
@@ -508,7 +508,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                     for_idle.hosts.stop_all();
                     fr_core::exec::wait_kills(KILL_WAIT);
                     idle_paths.clear();
-                    log("空闲超时，退出");
+                    log("Idle timeout, exiting");
                     std::process::exit(0);
                 }
             }
@@ -520,7 +520,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         let stream = match listener.accept() {
             Ok(stream) => stream,
             Err(err) => {
-                log(&format!("无法接受新连接：{err}"));
+                log(&format!("Could not accept new connection: {err}"));
                 std::thread::sleep(Duration::from_millis(200));
                 continue;
             }
@@ -550,11 +550,11 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                         };
                         conn::serve_peer(&shared, reader, stream, hangup, peer)
                     }
-                    Err(err) => log(&format!("新连接不可用：{err}")),
+                    Err(err) => log(&format!("New connection unusable: {err}")),
                 }
             });
         if let Err(err) = spawned {
-            log(&format!("无法创建线程：{err}"));
+            log(&format!("Could not start thread: {err}"));
         }
     }
 }
@@ -592,7 +592,11 @@ fn left_behind(path: &Path) -> Option<(Handoff, Vec<Vec<u8>>)> {
         .ok();
     let read = at.and_then(|at| {
         let read = read_handoff(path)
-            .inspect_err(|err| log(&format!("上次升级留下的交接文件用不了：{err:#}")))
+            .inspect_err(|err| {
+                log(&format!(
+                    "Could not use the previous upgrade's handoff file: {err:#}"
+                ))
+            })
             .ok()?;
         // 进程号可能被别的进程用了：比交接文件晚启动的不是
         let at = at.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis() as u64;
@@ -607,7 +611,7 @@ fn left_behind(path: &Path) -> Option<(Handoff, Vec<Vec<u8>>)> {
     });
     let _ = std::fs::remove_file(path);
     if read.is_some() {
-        log("上次升级没有完成，照留下的交接文件接管终端");
+        log("Previous upgrade incomplete, adopting terminals from the handoff file");
     }
     read
 }
@@ -699,7 +703,10 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
         } else {
             // 托管进程拿着 shell 的句柄，shell 刚退出的也查得到：查不到就是两个都没了
             if crate::term::process_started(session.pid as u32).is_none() {
-                log(&format!("终端 {} 已经没了，不接", session.id));
+                log(&format!(
+                    "Terminal {} no longer exists, skipping adoption",
+                    session.id
+                ));
                 continue;
             }
             match Hosted::adopt(session.port, session.pid, host_token) {
@@ -719,13 +726,16 @@ fn adopt(terms: &Registry, handoff: Handoff, dumps: Vec<Vec<u8>>, host_token: &s
                             rewind: false,
                         };
                         if let Err(err) = card::write(&cards, card) {
-                            log(&format!("终端 {} 没有留下说明：{err:#}", session.id));
+                            log(&format!(
+                                "Missing handoff details for terminal {}: {err:#}",
+                                session.id
+                            ));
                         }
                     }
                     Box::new(hosted)
                 }
                 Err(err) => {
-                    log(&format!("无法接管终端 {}：{err:#}", session.id));
+                    log(&format!("Could not adopt terminal {}: {err:#}", session.id));
                     continue;
                 }
             }
@@ -777,7 +787,10 @@ fn recover(terms: &Registry, cards: Vec<Card>) -> usize {
         let (hosted, rewound) = match Hosted::recover(&card, from) {
             Ok(connected) => connected,
             Err(err) => {
-                log(&format!("无法接回终端 {}：{err:#}", card.id));
+                log(&format!(
+                    "Could not reattach to terminal {}: {err:#}",
+                    card.id
+                ));
                 card::forget(&card::dir(), card.pid);
                 continue;
             }
@@ -799,13 +812,13 @@ fn recover(terms: &Registry, cards: Vec<Card>) -> usize {
             .into_bytes(),
         };
         log(&format!(
-            "接回终端 {}（shell 进程号 {}，{}）",
+            "Reattached to terminal {} (shell PID {}, {})",
             card.id,
             card.pid,
             if whole {
-                "画面完整"
+                "complete screen"
             } else {
-                "画面不全"
+                "partial screen"
             }
         ));
         terms.adopt(

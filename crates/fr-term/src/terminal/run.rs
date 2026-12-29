@@ -99,7 +99,9 @@ impl TerminalView {
                     }
                     // 本机的 kuaid 用不了：这个终端还没在它里面开过，就开在 Kuai 进程里
                     (Err(err), Some(fallback)) if !this.hosted => {
-                        log::warn!("本机的 kuaid 用不了，终端开在 Kuai 进程里：{err}");
+                        log::warn!(
+                            "Local kuaid unavailable, opening terminal in the Kuai process: {err}"
+                        );
                         match Session::spawn(fallback, grid, cell, cx) {
                             Ok(session) => {
                                 this.session = Some(session);
@@ -156,13 +158,13 @@ impl TerminalView {
             }
             Feed::Lost(reason) => {
                 if !reason.is_empty() {
-                    log::warn!("终端和 kuaid 断开了：{reason}");
+                    log::warn!("Terminal disconnected from kuaid: {reason}");
                 }
                 self.lost = true;
             }
             // 画面换成新接上的；正在发的文件、输入法正在组的字不动（还是同一个终端）
             Feed::Lagging => {
-                log::warn!("终端输出积压过多，重新接上");
+                log::warn!("Terminal output backlog too large, reconnecting");
                 if let Some(session) = &mut self.session {
                     session.resync(self.watch.is_some(), cx);
                 }
@@ -300,7 +302,10 @@ impl TerminalView {
         self.run_give_up = None;
         if let Some(start) = &self.run {
             // 只记是哪个预设，不记命令：命令里可能带着密码、令牌（日志会转给别人看）
-            log::info!("新终端里输入预设「{}」的命令", start.name);
+            log::info!(
+                "Entering commands from preset '{}' in new terminal",
+                start.name
+            );
             // 指定程序的标记是 Kuai 自己认程序用的，不输入
             let line = fr_core::task::shown_command(&start.command);
             self.write(format!("{line}\r").into_bytes());
@@ -353,7 +358,7 @@ impl TerminalView {
         if lines.iter().any(|line| not_found_line(line, &word)) {
             self.run_check = None;
             let (remote, windows) = (session.is_remote(), session.on_windows());
-            log::info!("预设「{name}」的程序在主机上找不到");
+            log::info!("Program for preset '{name}' not found on host");
             let host = self.conn().map(|conn| conn.hello.machine.clone());
             let host = host.unwrap_or_default();
             self.missing = Some(missing_tool(&host, &word, &name, remote, windows));
@@ -364,7 +369,7 @@ impl TerminalView {
                 cx.background_executor()
                     .spawn(async move {
                         if let Err(err) = call.await {
-                            log::warn!("无法去掉会话的预设：{err:#}");
+                            log::warn!("Could not remove session preset: {err:#}");
                         }
                     })
                     .detach();
@@ -435,7 +440,7 @@ impl TerminalView {
                 term.scroll_display(Scroll::Bottom);
             } else {
                 log::info!(
-                    "往回翻着打字：画面不动（往回翻 {} 行）",
+                    "Typing in scrollback, keeping viewport at offset {}",
                     term.grid().display_offset()
                 );
             }

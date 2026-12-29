@@ -192,7 +192,9 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
                 && !usable
                 && let Err(err) = RING.forget(id)
             {
-                crate::daemon::log(&format!("删不掉 SSH 主机 {id} 不再作数的密码、口令：{err}"));
+                crate::daemon::log(&format!(
+                    "Could not delete obsolete credentials for SSH host {id}: {err}"
+                ));
             }
         }
     }
@@ -215,7 +217,9 @@ pub fn prune(path: &Path, store: &Store, changed: &[String]) -> Vec<String> {
     if !dropped.is_empty()
         && let Err(err) = keyring::save(path, &all)
     {
-        crate::daemon::log(&format!("删不掉 SSH 主机不再作数的密码、口令：{err:#}"));
+        crate::daemon::log(&format!(
+            "Could not delete obsolete SSH host credentials: {err:#}"
+        ));
     }
     // 时间戳只留还作数的（墓碑留着）：整理掉的各台自己整理，不传墓碑
     let mut marks: BTreeMap<String, Mark> = private::load(&meta_path(path));
@@ -413,7 +417,7 @@ pub fn import(
             match (&secret.value, store.key(id)) {
                 (Some(value), Some(item)) => {
                     if let Err(err) = super::vault::write(&keys, item, value) {
-                        crate::daemon::log(&format!("同步：存不下密钥 {id}：{err:#}"));
+                        crate::daemon::log(&format!("Sync: could not save key {id}: {err:#}"));
                     }
                 }
                 _ => super::vault::remove(&keys, id),

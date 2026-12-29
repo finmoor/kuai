@@ -1215,7 +1215,11 @@ fn 程序要鼠标的请求转给客户端() {
     let exe = home.install("1.0.0-aaaaaaaaaaaa");
     let mut client = home.connect(&exe);
     client.hello();
-    assert!(home.log().contains("终端用随带的 ConPTY"), "{}", home.log());
+    assert!(
+        home.log().contains("using bundled ConPTY"),
+        "{}",
+        home.log()
+    );
     let (stream, opened) = client.open(r"C:\Mouse", &home.dir);
     // 回显里是 `$([char]27)` 这几个字，真的 ESC 只能是程序写出来的
     client.line(
@@ -1881,7 +1885,8 @@ fn 运行着_kuai_时常驻进程由它拉起_升级换新也是() {
     );
     assert!(process_exists(&shell_pid), "终端里的 shell 没了");
     assert!(
-        home.log().contains("已请 Kuai 启动新程序"),
+        home.log()
+            .contains("Asked Kuai to launch the new executable"),
         "{}",
         home.log()
     );
@@ -3712,7 +3717,9 @@ fn 终端休眠_闲置结束程序_输入即恢复_接不上留着重试_不自�
     );
     let log = home.log();
     assert!(
-        log.contains(&format!("终端 {term} 闲置 1 分钟，已休眠")),
+        log.contains(&format!(
+            "Suspended terminal {term} after 1 min of inactivity"
+        )),
         "{log}"
     );
 
@@ -3920,7 +3927,7 @@ fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件
     let sessions = client.call("conversations.list", ask);
     assert!(sessions["sessions"].is_array(), "{sessions}");
     wait_until("插件起来了", || {
-        home.log().contains("pix-agent@0.1.0 起来了")
+        home.log().contains("pix-agent@0.1.0 started")
     });
 
     // 连着的时候插件变了：随会话列表推来，不用重连
@@ -4090,7 +4097,7 @@ fn 插件带来的程序_终端里起它_认成对话() {
     let text = raw.to_string();
     assert!(text.contains("pix-agent/pix"), "{text}");
     let log = home.log();
-    assert!(log.contains("pix-agent@0.1.0 起来了"), "{log}");
+    assert!(log.contains("pix-agent@0.1.0 started"), "{log}");
 }
 
 #[test]
@@ -4160,7 +4167,7 @@ fn 另装的插件_确认后由它做_文件变了不再运行() {
     let sessions = client.call("conversations.list", ask.clone());
     assert!(sessions["sessions"].is_array(), "{sessions}");
     wait_until("另装的插件起来了", || {
-        home.log().contains("claude-alt@0.1.0 起来了")
+        home.log().contains("claude-alt@0.1.0 started")
     });
 
     // 目录里的文件变了：不再运行，要重新确认；指定着它的组没人做
@@ -4306,7 +4313,7 @@ fn 常驻进程意外退出_终端接回来_画面一行不少() {
         seen.push_str(&client.output_until(stream, &format!("tick-{}.", next + 5)));
         no_gap(&seen);
         client.send("cancel", json!({ "id": stream }), &[]);
-        assert!(home.log().contains("画面完整"));
+        assert!(home.log().contains("complete screen"));
     }
     let (stream, again) = client.open("repo", &home.dir);
     client.restored(stream, &again);

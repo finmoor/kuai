@@ -18,7 +18,7 @@ pub fn integrate() {
     }
     std::thread::spawn(|| {
         if let Err(err) = write_files() {
-            log::warn!("没写好应用菜单里的 Kuai：{err}");
+            log::warn!("Could not write Kuai application menu entry: {err}");
         }
     });
 }

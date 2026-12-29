@@ -1,1113 +1,1130 @@
-# 更新记录
+# Changelog
 
-各版本发布在 [GitHub Releases](https://github.com/finmoor/kuai/releases)，发布说明取自本文件中对应版本的一节（`tools/release-notes.ps1`）。Kuai 的更新提示会列出该节中以 `- ` 开头的条目。每条一句话，只写用户感受得到的变化，越短越好。安卓版的条目以「安卓：」开头，手机的更新提示把它们排在前面。
+[Download releases](https://github.com/finmoor/kuai/releases)
+
+<!-- Write new entries in English, one user-visible change per "- " line.
+     Prefix Android-specific changes with "Android: " so the mobile app lists them first.
+     tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
+
+## Unreleased
+
+- Kuai now supports Traditional Chinese, Japanese, Korean, Spanish, French and German on desktop, Android and the web.
+- Android: When Kuai doesn't support the system language, host and session messages now use English consistently.
+- Kuai now writes application logs and diagnostic reports in English, regardless of your interface language.
+- Choose an option directly in chat when Claude Code shows a menu above the prompt.
+- Copy a code block using the button in its upper-right corner.
+- New chats open in the chat view right away with your first message already shown, instead of showing the terminal first.
+- AI sessions now open in the chat view by default. If you prefer the terminal, choose it again in Settings.
+- When a program shows a dialog that Kuai doesn't recognize, chats display that part of the terminal with keys to respond. If the dialog blocks your message, the message stays in the input box.
+- Returning to a chat shows its previous content immediately while the latest messages sync.
+- Fixed a trust prompt briefly appearing in the terminal before moving to the chat when starting Antigravity in a new directory.
 
 ## 3.2.0
 
-- 对话的右侧栏改版：上方列出主机、目录、分支、指令和记忆，其下为 MCP 服务和改动，改动旁可直接前往提交
-- 在右侧栏中查看和编辑指令（`CLAUDE.md`、`AGENTS.md` 等，按此项目、仅自己、所有项目分开），查看、编辑、删除 Claude Code 的记忆
-- 在右侧栏中查看会话连接的 MCP 服务；Claude Code 显示工具数，可重新连接
-- 对话中显示 Claude Code 的 mod 绘制的横条和面板：横条位于输入框上方，面板为右侧栏的标签页
-- 单击输入框右下角的上下文用量，查看各部分占用（Claude Code）
-- 在对话中输入 `/resume`（OpenCode 为 `/sessions`）打开「恢复会话」：按标题、目录、分支搜索，预览后恢复，不发送给程序
-- 「所有提交」改为提交列表在上、详情在下：拖动中间的横条调整高度，拖到顶端或底端时一侧占满，也可单击「放大」「收起」
-- 提交详情分为「提交」「改动」「全部文件」三个标签：改动左侧固定列出文件，目录注明文件数和增删行数，滚动改动时自动选中对应的文件；改动数千个文件的提交同样流畅
-- 可关闭常驻进程：结束全部会话，再次启动前不会自动运行；重启常驻进程时保留会话（管理主机 → 常驻进程，`kuai daemon stop`）
-- Windows：常驻进程在通知区显示图标，无需打开 Kuai 即可查看会话数和等待确认的会话，打开 Kuai 或网页，重启、关闭常驻进程；可在「常驻进程」页隐藏
-- 可关闭定时查询用量，或设置查询间隔（管理主机 → AI 程序 → 额度，`kuai quota`）；连续查询失败时自动延长间隔
-- 可设置本机名称：显示在手机、网页、通知和其他主机上，默认为计算机名（设置 → 手机）
-- 在子任务的对话中发送消息、图片和文件，或单独停止该子任务（Claude Code、OpenCode）；程序等待确认时，可在此回答
-- 在对话中回答 Codex 边干活边提的问题：可只答几个，也可稍后再答，期间照常发送消息
-- 子任务完成后再次派活时，列表中的时长和步数从这一次算起，并显示这次派的内容
-- 思考只有小标题时（Codex），对话中合成一行，单击查看全部
-- 修复对话中不显示 Claude Code 的上下文用量
-- 修复程序正在处理时，偶尔短暂显示为空闲，计时重新开始
-- 修复会话所在的工作树删除后，右侧栏仍显示该工作树
-- 修复 Codex 等待回答时，会话名称前出现「Action Required」
-- 修复在终端中查看 Claude Code 的子任务时，从对话发送的消息误发给该子任务
-- 修复 Windows 上网页偶尔有请求一直没有回应
-- 修复网页中查看子任务时，搜索和输入的文字进入主对话
-- 修复带图片的消息为某些长度时，提示「未能确认内容已输入」而未发送
-- 修复在同一目录同时新建多个对话时，部分提示「已有同名终端会话」
-- 修复 MCP 服务启动较慢时被当作正在运行的命令，导致会话无法休眠、定时任务迟迟不结束
-- 添加手机时可随时更改手机连接本机的地址；跳板机连不上时，注明改用哪个地址可以连上，最多等待 12 秒
-- 修复手机连接本机的地址为「自动选择」时，可能选中代理软件、虚拟机的网卡，或将跳板机一侧使用相同地址的另一台电脑当作本机
-- 修复添加手机时，允许后再次显示验证码
-- 修复本机使用代理软件的虚拟网卡（TUN）时，自动选择连接路径误判为直连成功，不再尝试经其他主机连接
-- 安卓：在对话和新建会话中可拍照、发送文件；在终端中可拍照发送
-- 安卓：对话的输入框改为文字独占一行，模型、模式等按钮排在下方，打字时不再误触
-- 安卓：主机列表显示各主机的系统标志，当前主机以颜色标出；首页的主机名同样显示标志
-- 安卓：主机列表不再列出已停用的主机
-- 安卓：通知使用新标志
-- 安卓：窄屏手机的顶栏显示更长的标题
-- 安卓：修复在对话和终端之间切换、断线恢复后，输入框中未发送的文字丢失
-- 安卓：修复系统对话框、相册或相机打开时，点击通知未进入对应的会话
+- Redesigned the chat sidebar. It lists the host, directory, branch, instructions, and memory at the top, followed by MCP servers and changes. A shortcut next to Changes opens the commit view.
+- View and edit instructions (`CLAUDE.md`, `AGENTS.md`, and others) in the sidebar, grouped by This Project, Only Me, and All Projects. You can also view, edit, and delete Claude Code memories.
+- View the MCP servers connected to the session in the sidebar. For Claude Code, you can see tool counts and reconnect to servers.
+- Chats now display bars and panels rendered by Claude Code mods. Bars appear above the input box, and panels appear as sidebar tabs.
+- Click the context usage indicator in the lower-right corner of the input box to see a breakdown for Claude Code.
+- Enter `/resume` in a chat (`/sessions` for OpenCode) to open Restore session. Search by title, directory, or branch, then preview and resume a session. The command isn't sent to the program.
+- All Commits now shows the commit list above the details. Drag the divider to resize the panes or move it all the way up or down to fill the view with one pane. You can also click Expand or Collapse.
+- Commit details now have three tabs: Commit, Changes, and All Files. Changes keeps the file list visible on the left, shows file counts and added and deleted line counts for each directory, and selects the corresponding file as you scroll through the diff. Browsing stays responsive even for commits that change thousands of files.
+- Stop the daemon from Manage Host → Daemon or with `kuai daemon stop`. Stopping it ends all sessions and prevents it from running automatically until you start it again. Restarting the daemon keeps sessions active.
+- Windows: The daemon has a notification area icon that shows the session count and sessions awaiting confirmation without opening Kuai. Use it to open Kuai or the web app, or to restart or stop the daemon. Hide it from the Daemon page.
+- Turn off scheduled usage checks or set their interval in Manage Host → AI Programs → Quota or with `kuai quota`. The interval increases automatically after consecutive failures.
+- Set a display name for this computer under Settings → Phone. It appears on phones, in the web app, in notifications, and on other hosts. It defaults to the system's computer name.
+- Send messages, images, and files in a subtask's chat, stop that subtask on its own, or respond when the program asks for confirmation (Claude Code and OpenCode).
+- Answer Codex questions in the chat while it works. Answer only some questions or come back to them later, and keep sending messages in the meantime.
+- When you assign more work to a completed subtask, the list shows the new assignment and restarts the elapsed time and step count.
+- When Codex thinking contains only subheadings, the chat combines them into one line. Click to see them all.
+- Fixed missing context usage in Claude Code chats.
+- Fixed an active program occasionally appearing idle for a moment and resetting its timer.
+- Fixed the sidebar continuing to show a session's worktree after it was deleted.
+- Fixed the "Action Required" prefix appearing in the session name while Codex was waiting for an answer.
+- Fixed messages sent from the chat going to a Claude Code subtask that was open in the terminal.
+- Fixed some web app requests on Windows occasionally never receiving a response.
+- Fixed search queries and typed text going to the main chat when viewing a subtask in the web app.
+- Fixed certain lengths of messages with images failing to send with a "Could not confirm that the content was entered" error.
+- Fixed some chats failing to start with a "Terminal session with this name already exists" error when multiple chats were created at once in the same directory.
+- Fixed slow-starting MCP servers being mistaken for running commands, which prevented sessions from hibernating and delayed the end of scheduled tasks.
+- Change the address your phone uses to connect to this computer at any point while adding it. If the jump host connection fails, Kuai waits up to 12 seconds and shows which address to use instead.
+- Fixed automatic address selection for phone connections choosing a proxy or virtual machine's network adapter, or mistaking another computer with the same address on the jump host's side for this computer.
+- Fixed the verification code reappearing after you approve adding a phone.
+- Fixed automatic route selection falsely reporting a successful direct connection when this computer used a proxy's virtual network adapter (TUN), causing it to skip trying other hosts.
+- Android: Take photos and send files in chats and when starting a session. You can also take and send photos from the terminal.
+- Android: The chat input box now gives text its own row, with model, mode, and other buttons below to prevent accidental taps while typing.
+- Android: The host list shows each host's OS logo and highlights the current host with color. The home screen also shows the logo next to the host name.
+- Android: The host list no longer shows disabled hosts.
+- Android: Notifications now use the new logo.
+- Android: The top bar shows longer titles on narrow phones.
+- Android: Fixed unsent text disappearing when switching between chat and terminal or after reconnecting.
+- Android: Fixed notification taps failing to open the corresponding session while a system dialog, photo picker, or camera was open.
 
 ## 3.1.0
 
-### 界面
+### Interface
 
-- 新的标志：两根筷子拼成一个 K，三端的图标统一
-- 界面加入主色：选中的会话、标签页、选项和主要按钮一眼可辨；AI 程序图标、额度圆环改用各程序自己的颜色
-- 查看大图时可缩放：滚轮、双指或 `+` `-` 键缩放，拖动查看，单击在适应窗口和原始大小之间切换；文件页中的图片同样可查看大图
-- 会话的右侧栏中，「改动」「提供方」「此仓库的会话」可折叠
+- Introduced a new logo: two chopsticks form a K. The icon is consistent across all three clients.
+- Added an accent color to highlight selected sessions, tabs, options, and primary buttons. AI program icons and quota rings use each program's own colors.
+- Zoom in the full-size image viewer with the scroll wheel, a two-finger gesture, or the `+` and `-` keys. Drag to pan and click to toggle between fit-to-window and original size. You can also open full-size images from the Files page.
+- Changes, Provider, and Sessions in This Repository are now collapsible in the session sidebar.
 
-### 会话和对话
+### Sessions and chat
 
-- 对话的样式更清爽：「思考」作为正文直接显示；连续的几步合为一行，单独一步显示其用途，展开后查看命令原文和用时
-- 派到后台的子任务列在输入框上方，单击查看它自己的对话，内容实时更新（Claude Code、Codex、OpenCode、Antigravity CLI）
-- 程序工作时发送的消息下方有「立即发送」，无需等待当前步骤完成：正在运行的命令转到后台继续（Codex 本身即时处理，没有此按钮）
-- Claude Code 发来的图片和文件直接显示在对话中，单击放大或打开
-- 后台命令、后台子任务的结果写在启动它的那一步，不再另占一行
-- 新建会话时，选择仓库可按工作区筛选；从某个仓库新建时自动选中它所在的工作区
-- 模型列表打开时立即显示，过期的在后台更新
-- 定时任务运行中即可在对话和终端之间切换，「继续对话」打开的会话同样支持
-- 会话名称不再带有 Antigravity CLI 附加的前缀；它尚未起标题时以首条消息命名
-- Codex 回复中引用的文件显示为链接
+- Simplified the chat layout. Thinking appears inline as chat text, and consecutive steps are grouped into one line. Individual steps show what they do. Expand a step to see the exact command and how long it took.
+- Background subtasks appear above the input box. Click one to open its live chat (Claude Code, Codex, OpenCode, and Antigravity CLI).
+- Messages sent while the program is working show Send Now below them. Click it to send without waiting for the current step to finish. The running command continues in the background. Codex handles messages immediately and doesn't show this button.
+- Images and files from Claude Code appear directly in the chat. Click an image to enlarge it or a file to open it.
+- Results from background commands and subtasks appear in the step that launched them, without taking up a separate line.
+- Filter repositories by workspace when starting a session. Starting from a repository automatically selects its workspace.
+- The model list opens immediately and refreshes stale entries in the background.
+- Switch between chat and terminal while a scheduled task is running, including in sessions opened with Continue conversation.
+- Removed Antigravity CLI prefixes from session names. The first message serves as the title until Antigravity CLI sets one.
+- File references in Codex replies appear as links.
 
-### 额度
+### Quotas
 
-- 单击额度圆环先显示当前会话的账号，「全部账号」列出其余；Antigravity CLI 按模型分组
-- 显示额外用量（Codex、Claude Code）和重置卡的张数、到期日；Codex 的重置卡可直接使用，命令行为 `kuai quota reset`
+- Click the quota ring to see the current session's account first. All Accounts lists the others. Antigravity CLI quotas are grouped by model.
+- See extra usage for Codex and Claude Code, along with reset card counts and expiration dates. Redeem Codex reset cards directly or with `kuai quota reset`.
 
-### AI 程序和预设
+### AI programs and presets
 
-- 内置 pi：无需安装插件即可新建对话、选择模型、继续上次的对话
-- Qwen Code、CodeBuddy、Kimi Code CLI、GitHub Copilot CLI 改由插件库中的插件提供（`qwen-agent`、`codebuddy-agent`、`kimi-agent`、`copilot-agent`），需要时安装；已安装 `codebuddy-agent` 的请更新
-- 其他主机添加的预设同步后默认不在菜单中显示，在预设页打开「显示」即可使用
+- pi is built in. Start a chat, pick a model, or continue your last chat without installing a plugin.
+- Qwen Code, CodeBuddy, Kimi Code CLI, and GitHub Copilot CLI are now available as optional plugins in the plugin library (`qwen-agent`, `codebuddy-agent`, `kimi-agent`, and `copilot-agent`). Update `codebuddy-agent` if it's already installed.
+- Presets added on other hosts sync but are hidden from menus by default. Turn on Show on the Presets page to use them.
 
-### 安卓
+### Android
 
-- 安卓：对话上翻时，顶部显示「上一条消息」，底部显示回到底部的按钮
-- 安卓：会话页顶栏的「文件和网址」移到「⋯」菜单，标题可显示更多文字
+- Android: Scrolling up in a chat reveals Previous Message at the top and a jump-to-bottom button at the bottom.
+- Android: Moved Files and URLs from the session's top bar to the "⋯" menu so longer titles fit.
 
-### 修复
+### Fixes
 
-- 窗口较小、电脑繁忙或消息带有表情时，消息可能未能发送
-- Codex 会话可能提示「无法识别程序的界面」、不能发送消息
-- AI 程序启动后立即退出时，对话可能消失、未写明原因
-- 由插件提供的 AI 程序选择「继续上次的对话」时未能启动
-- 继续 Claude Code 的对话时，内容偶尔延迟出现
-- Claude Code 的对话中显示「No response requested.」，Antigravity CLI 的对话中显示插件写给模型的提示
-- 运行中、等待确认的定时任务显示上次停止时的用时
-- 窗口较窄时，标题栏的更新提示可能将关闭按钮挤出窗口
-- Windows：更新后任务栏、开始菜单仍显示旧图标
-- Linux：由免安装版改用 .deb 后仍显示旧图标
-- Linux 主机：繁忙时新启动的 AI 程序可能不能选择模型和权限模式
-- 网页：页面闲置一分多钟后，打开文件可能没有反应（Windows 主机）；右侧栏中较长的目录超出边框
+- Fixed messages sometimes failing to send in small windows, on busy computers, or when they contained emoji.
+- Fixed some Codex sessions showing a "Could not recognize the program's interface" error and blocking messages from being sent.
+- Fixed chats sometimes disappearing without explanation when an AI program exited immediately after launch.
+- Fixed AI programs provided by plugins failing to start when you selected Continue Last Chat.
+- Fixed chat history occasionally taking longer to appear when continuing a Claude Code chat.
+- Fixed Claude Code chats showing "No response requested." and Antigravity CLI chats showing prompts that plugins sent to the model.
+- Fixed running scheduled tasks and tasks awaiting confirmation showing the elapsed time from when they last stopped.
+- Fixed the update indicator in the title bar pushing the Close button out of narrow windows.
+- Windows: Fixed the taskbar and Start menu still showing the old icon after an update.
+- Linux: Fixed the old icon persisting after switching from the portable version to the .deb package.
+- Linux hosts: Fixed model and permission mode selection sometimes being unavailable in newly launched AI programs on busy hosts.
+- Web: Fixed files sometimes failing to open on Windows hosts after the page sat idle for more than a minute, and long directory paths overflowing the sidebar.
 
 ## 3.0.0
 
-### 界面
+### Interface
 
-- 电脑版、网页、安卓全部重新设计：配色为中性灰，彩色仅用于等待处理、失败和新回复；列表与内容分为左右两栏，不再使用边框和分隔线
-- 标题栏显示主机的 CPU、内存占用，左栏底部以圆环显示 AI 用量；运行中的状态统一为筷子动画
-- 设置可搜索，「提醒」「AI 会话」单独成页；命令面板的搜索框移至顶部
+- Redesigned the desktop, web, and Android apps with a neutral gray palette that reserves color for items awaiting action, failures, and new replies. Lists and content sit side by side without borders or dividers.
+- The title bar shows host CPU and memory usage, and a ring at the bottom of the left pane shows AI usage. All running states use the chopstick animation.
+- Settings are searchable, and Reminders and AI Sessions have their own pages. The command palette search box moved to the top.
 
-### 插件
+### Plugins
 
-- 新增插件库：在「管理此主机 › 插件」中按种类、名称查找插件，查看介绍和更新记录，直接安装、更新
-- 官方插件源已内置，含 Docker、KeePassXC、1Password、Tailscale、VNC、FTP、SQLite 等插件；任何 git 仓库都可添加为插件源
-- 插件可提供标题栏的页面、会话详情的面板、各处菜单和「/」中的命令、可单击的链接、「@」候选、文件预览、通知渠道等；开发文档见 `plugins/README.md`，开发包采用 MIT 许可
-- 启用插件前写明它会连接、运行、读写什么；运行中可询问、显示进度、取消；每个插件可查看日志
-- 常用的功能以内置插件提供，不需要安装，可停用：GitHub、GitLab、复制网页链接、识别工单号和提交号、`@` 引用提交和分支、提交并创建合并请求、提示词、压缩包、Jupyter 笔记本、WSL 主机
-- 插件 `http-api`：以本机 HTTP 接口提供各会话的状态，供灯、按键、脚本对接
+- Added a plugin library under Manage This Host › Plugins. Find plugins by type or name, read descriptions and changelogs, and install or update plugins directly.
+- The built-in official plugin source includes plugins for Docker, KeePassXC, 1Password, Tailscale, VNC, FTP, SQLite, and more. Add any Git repository as a plugin source.
+- Plugins can add title bar pages, session details panels, menu items throughout the app, commands in the "/" menu, clickable links, "@" suggestions, file previews, notification channels, and more. See `plugins/README.md` for developer documentation. The development package is MIT-licensed.
+- Before enabling a plugin, see what it will connect to, run, read, or write. While running, plugins can ask for input and show progress, and you can cancel them. Each plugin has a log you can view.
+- Built-in plugins provide GitHub and GitLab integration, web link copying, ticket and commit ID recognition, `@` references to commits and branches, committing and creating merge requests, prompts, archives, Jupyter notebooks, and WSL hosts. They require no installation and can be disabled.
+- The `http-api` plugin exposes session status through an HTTP API on this computer for lights, buttons, and scripts.
 
-### 会话和对话
+### Sessions and chat
 
-- 对话中可使用 Antigravity CLI，以及 CodeBuddy Code、pi（插件 `codebuddy-agent`、`pi-agent`）
-- 新增「搜索对话」：搜索主机上 Claude Code、Codex、OpenCode 的全部对话，可接着原对话继续；对话中可按 Ctrl+F 查找
-- 对话中可回答程序的提问、确认计划、选择 `/model`、`/effort` 等菜单的选项；比屏幕高的确认框、很小的终端窗口中也可看全、回答
-- 批准卡片写出完整的命令、改动、参数、运行目录和程序给出的风险提醒；「不再询问」类选项注明放开的范围
-- 程序读取、生成的图片和截图直接显示在对话中，查看大图时可切换上一张、下一张
-- 各程序的「思考」露出开头的内容，单击查看全文；Claude Code 在两步之间的说明直接显示
-- 排队的消息、插话附带的图片、以 `!` 运行的命令、自动重试的原因和次数都显示在对话中；用时按分、小时、天显示
-- 会话菜单新增「转交」「导出对话」：导出为 Markdown 或插件提供的格式，休眠、归档的会话也可导出
-- 会话、预设、定时任务可选择运行环境，如 Docker 容器（插件 `docker-runner`）
-- 休眠的会话恢复更快；新建、恢复未成功时注明原因，可重新启动、重新发送
-- 未发送的文字、附件在切换会话、退出后保留；会话是否看过由主机记录，在任一客户端看过后其他客户端不再提示
-- 会话详情注明各项功能由哪个插件提供；无法识别程序的界面时可「更换提供方」
-- 未另选权限模式的 Claude Code 对话按「完全访问」启动，预设的命令中写明的照命令；以「规划」启动的，修改文件、运行命令前会询问
+- Chats support Antigravity CLI, plus CodeBuddy Code and pi through the `codebuddy-agent` and `pi-agent` plugins.
+- Added Search Chats to find any Claude Code, Codex, or OpenCode chat on the host and continue it. Press Ctrl+F to search within a chat.
+- Answer program questions, approve plans, and select options from menus such as `/model` and `/effort` directly in the chat. You can view and respond to the full prompt even when it's taller than the screen or the terminal window is very small.
+- Approval cards show the full command, changes, arguments, working directory, and any risk warnings from the program. Options like Don't Ask Again show what they authorize.
+- Images and screenshots the program reads or generates appear directly in the chat. Go to the previous or next image in the full-size viewer.
+- Each program's Thinking section shows a preview. Click to read the full text. Claude Code's comments between steps appear directly in the chat.
+- Chats show queued messages, images attached to messages sent while the program is working, commands run with `!`, and automatic retry reasons and counts. Elapsed time is shown in minutes, hours, and days.
+- Added Hand off and Export Chat to the session menu. Export to Markdown or a plugin-provided format, including for hibernated and archived sessions.
+- Choose a runtime environment for sessions, presets, and scheduled tasks, such as a Docker container through the `docker-runner` plugin.
+- Hibernated sessions resume faster. If a session fails to start or resume, Kuai explains why and lets you restart or resend.
+- Unsent text and attachments are preserved when switching sessions or quitting. The host tracks which sessions you've viewed, so viewing one client clears its alert on the others.
+- Session details identify the plugin that provides each feature. Use Change Provider if Kuai can't recognize the program's interface.
+- Claude Code chats start in Full Access unless you select another permission mode. Preset commands honor the mode specified in the command. Chats started in Plan mode ask before editing files or running commands.
 
-### 主机
+### Hosts
 
-- 「管理此主机」新增「概览」：系统、CPU、内存、磁盘、网络、显卡、进程
-- 「SSH」页改名「远程」：安装插件后可连接 Telnet、FTP、VNC、Docker 容器，自动列出 Tailscale 中的主机
-- 主机可以是 WSL 发行版、Docker 容器（插件 `docker-reach`），不需要 SSH 服务
-- 密码、私钥口令可取自 KeePassXC、1Password（插件 `keepassxc`、`onepassword`），不保存在 Kuai 中；保存在 Kuai 中的可在界面中显示、复制
-- 「管理此主机」新增「通知」：经 Webhook（Slack、飞书、企业微信、钉钉）、Telegram 发送，Kuai 未打开时也发送
-- 首次连接主机、更新主机上的 Kuai 时，先压缩再传输，用时更短
-- 端口转发断线后自动恢复；自动选择的端口被占用时换一个再试
+- Added Overview to Manage This Host, with system, CPU, memory, disk, network, GPU, and process information.
+- Renamed the SSH page to Remote. With plugins, you can connect to Telnet, FTP, VNC, and Docker containers, and automatically list Tailscale hosts.
+- Use WSL distributions or Docker containers as hosts without an SSH server. Docker containers use the `docker-reach` plugin.
+- Retrieve passwords and private key passphrases from KeePassXC or 1Password through the `keepassxc` and `onepassword` plugins without storing them in Kuai. Credentials saved in Kuai can be viewed and copied in the interface.
+- Added Notifications to Manage This Host. Send notifications through webhooks (Slack, Feishu, WeCom, and DingTalk) or Telegram, even when Kuai is closed.
+- Transfers are compressed for faster first connections to hosts and faster updates to Kuai on those hosts.
+- Port forwarding resumes automatically after a disconnect. If an automatically selected port is in use, Kuai retries with another port.
 
-### 同步
+### Sync
 
-- 插件、预设、通知渠道、托管平台与「远程」的主机一样，在各台主机之间自动同步；外观、终端设置、快捷键在各台电脑之间同步
-- 新增「管理此主机 › 同步」：列出各类的状态、各台主机和最近的更改，可按类、按主机关闭；相应各页的右上角也可查看、开关
-- 卸载插件、删除预设时，注明其他主机上的也将删除；两台电脑原有的界面设置不同时各用各的，在「同步」页选择采用哪一台的
+- Plugins, presets, notification channels, and Git hosting platforms sync automatically across hosts, just like hosts listed on the Remote page. Appearance, terminal settings, and keyboard shortcuts sync across computers.
+- Added Manage This Host › Sync, which lists sync status by category, hosts, and recent changes. Turn off sync by category or host, or view and toggle it from the upper-right corner of the corresponding pages.
+- Kuai warns that uninstalling a plugin or deleting a preset also removes it from other hosts. Computers with different existing interface settings keep their own settings until you choose which computer's settings to use on the Sync page.
 
-### Git 和文件
+### Git and files
 
-- Git 页显示分支、提交的合并请求和检查，可创建合并请求（GitHub、GitLab）；「设置」中的托管平台移至「管理此主机」
-- 提交框可自动写提交说明，使用 Claude Code、Codex 或 OpenCode
-- 从未创建分支的提交上切走、强制删除分支前，列出会丢失的提交
-- 文件页：压缩包可作为文件夹展开；可预览网页文件、Word、Excel、PowerPoint、CSV、Jupyter 笔记本，以及 SQLite（插件 `sqlite`）；无法预览时注明原因
-- 查看改动时，表格逐格对比，Word、笔记本对比转换后的文字
-- 会话中单击仓库外的文件、目录，在文件页打开
+- The Git page shows pull or merge requests and checks for branches and commits, and lets you create requests on GitHub and GitLab. Git hosting platforms moved from Settings to Manage This Host.
+- The commit dialog can draft commit messages with Claude Code, Codex, or OpenCode.
+- See which commits would be lost before switching away from a commit that has no branch or force-deleting a branch.
+- On the Files page, expand archives as folders and preview web page files, Word, Excel, PowerPoint, CSV, Jupyter notebooks, and SQLite through the `sqlite` plugin. Kuai explains when a preview is unavailable.
+- Diffs compare tables cell by cell and compare Word documents and notebooks as converted text.
+- Click a file or directory outside the repository in a session to open it on the Files page.
 
-### 定时任务
+### Scheduled tasks
 
-- 可运行命令、检查网址；运行前后可添加步骤，如新建工作树、提交并创建合并请求
-- 可设置自动回答、等待回答的时限、额度用完时的处理、失败后重试
-- 可添加触发器，如文件改动、收到 HTTP 请求（插件 `http-trigger`）时运行
-- 一次运行列出各步的结果和输出，可取消；结束后可查看、查找、导出整段对话
+- Tasks can run commands and check URLs. Add steps before or after a run, such as creating a worktree or committing and creating a merge request.
+- Configure automatic replies, how long to wait for an answer, what to do when quota runs out, and when to retry after failures.
+- Add triggers that run tasks when a file changes or an HTTP request arrives. HTTP triggers use the `http-trigger` plugin.
+- Each run shows the results and output of every step and can be canceled. After it ends, view, search, or export the full chat.
 
-### 其他
+### Other changes
 
-- 设置、任务、主机、预设改过未保存时，关闭前先询问；网页的文件页、文件传输相同
-- 终端：表格、边框中折行的路径和网址可整个打开，支持带行号范围的路径（`a.rs:128-140`）
-- 命令行新增 `system`、`forge`、`oneshot`、`plugin`、`session search|restart|export`、`task export`、`archive export`、`repo message`、`ssh file` 等，见 `kuai help`；`session new --preset` 可带首条消息；`ssh sync` 改为 `sync`
-- 安卓：界面重新设计，与电脑版一致
-- 安卓：首页新增「插件」标签，可安装插件，打开插件的页面和面板
-- 安卓：可搜索全部对话；可查看合并请求和检查、任务各步的结果；可添加、编辑「远程」页的主机
-- 安卓：重新连接主机时可输入密码、核对主机密钥
-- 安卓：终端按键栏新增 ←、→；切换深浅色、字号或离开后再返回，填写到一半的内容仍在
-- 安卓：修复终端在全屏程序（全屏的 Claude Code、OpenCode、`less`）中无法滑动
-- 安卓：修复打开会话后锁屏或切换到其他应用时不通知、重新连接后重复通知，以及通知上的「允许」可能用于之后的另一项请求
-- 安卓：修复额度停在读取中、消息发送失败时丢失文字、确认卡片刚出现时误触
+- Kuai prompts before closing when settings, tasks, hosts, or presets have unsaved changes. Closing the web app's Files page or a file transfer also prompts for confirmation.
+- Terminal: Open full paths and URLs that wrap inside tables or borders. Paths with line ranges such as `a.rs:128-140` are supported.
+- Added CLI commands including `system`, `forge`, `oneshot`, `plugin`, `session search|restart|export`, `task export`, `archive export`, `repo message`, and `ssh file`. See `kuai help`. `session new --preset` accepts an initial message, and `sync` replaces `ssh sync`.
+- Android: Redesigned the interface to match the desktop app.
+- Android: Added a Plugins tab to the home screen for installing plugins and opening their pages and panels.
+- Android: Search all chats, view merge requests and checks, see results for each task step, and add or edit hosts on the Remote page.
+- Android: Enter a password and verify the host key when reconnecting to a host.
+- Android: Added ← and → to the terminal key bar. Partially entered text is preserved when switching between light and dark mode, changing the font size, or leaving and returning.
+- Android: Fixed terminal scrolling in full-screen programs, including full-screen Claude Code, OpenCode, and `less`.
+- Android: Fixed missing notifications when locking the screen or switching apps with a session open, duplicate notifications after reconnecting, and the notification's Allow action sometimes applying to a later request.
+- Android: Fixed quota loading getting stuck, text being lost when a message failed to send, and accidental taps on confirmation cards as they appeared.
 
-### 修复
+### Fixes
 
-安全：
+### Security
 
-- 保存的密码不再发送给 `~/.ssh/config` 中的跳板机；需要自动登录时，在 Kuai 中添加该跳板机
-- 修复在网页、命令行中移除「远程」的主机后，其密码又从其他主机同步回来
-- 修复登录被拒绝的主机被后台同步反复尝试登录
+- Saved passwords are no longer sent to jump hosts in `~/.ssh/config`. To log in automatically, add the jump host in Kuai.
+- Fixed passwords syncing back from other hosts after you removed a host from Remote using the web app or CLI.
+- Fixed background sync repeatedly trying to log in to hosts that had rejected the login.
 
-可能丢失内容的：
+### Data loss fixes
 
-- 修复 Windows 上删除工作树时，其中的目录联接（如共用的 `node_modules`）指向的目录被清空
-- 修复丢弃、恢复文件和硬重置时，删除占用该位置的目录、目录联接中的文件
-- 修复会话结束后自动删除工作树时，丢失新建的文件或不在任何分支上的提交
-- 修复重命名最新的贮藏时删除了另一条贮藏；Windows 上有文件被占用时「贮藏后切换」失败，未跟踪的文件从工作区消失
-- 修复上传时覆盖文件、传回本机修改的文件后，可执行权限丢失，符号链接被替换；文件夹中的符号链接内容不完整
-- 修复断电、死机后，主机、预设、定时任务等设置可能丢失
-- 修复添加手机时断线，可能丢失主机上其他设备的公钥
+- Fixed worktree deletion on Windows clearing directories targeted by directory junctions inside the worktree, such as a shared `node_modules`.
+- Fixed file discard, restore, and hard reset operations deleting files inside directories or directory junctions that occupied the target path.
+- Fixed new files or commits on no branch being lost when a worktree was automatically deleted after a session ended.
+- Fixed renaming the latest stash deleting a different stash. On Windows, fixed untracked files disappearing from the working tree when Stash and Switch failed because a file was in use.
+- Fixed executable permissions being lost and symbolic links being replaced when uploads overwrite files or files edited on this computer are transferred back. Also fixed incomplete symbolic link contents in folders.
+- Fixed host, preset, scheduled task, and other settings sometimes being lost after a power outage or system crash.
+- Fixed other devices' public keys sometimes being lost on the host when the connection dropped while adding a phone.
 
-会话和对话：
+### Sessions and chat
 
-- 修复含表情、泰文、印地文的消息，以 `@文件`、`$技能`、反斜杠结尾的消息，以及窗口较窄时较长的消息无法发送；以「!」开头的消息被当作命令运行
-- 修复附带的图片只以路径发送给 Claude Code、Codex、OpenCode
-- 修复确认框刚弹出时，正在发送的消息或第一句话可能误选其中的选项，包括信任运行目录
-- 修复终端中开着查找、完整记录、`/diff` 等界面，或输入框中留有文字时，对话无法发送
-- 修复程序的开场画面带动画、电脑繁忙时，新会话的首条消息很久才发送、未发出或发送两遍
-- 修复更新 Kuai 时，正在发送的消息、回答丢失，或已发送却提示未发送
-- 修复休眠恢复、归档后继续的会话未使用原来的账号和权限模式，并短暂显示为终端
-- 修复预设的命令写有跳过确认时，另选的权限模式、定时任务的「需要确认时」不生效
-- 修复点击「停止」后程序仍在运行，却提示已停止；在其他应用中回答确认后，会话仍显示「等待确认」
-- 修复没有钩子的 AI 程序回答很快时不提示有新回复，等待确认时未注明；无法识别用新版 Node.js、在 Git Bash 中运行的 AI 程序
-- 修复 Claude Code 新建的文件改动显示为「+0 −0」，几个子代理先完成的使其余的从对话中消失，自动更新后已打开的会话不再显示为对话
-- 修复 Codex 的批准、MCP 工具、表单在对话中没有卡片；出错的一轮显示为已完成（Codex 0.179 起）；同一目录中的几个 Codex 会话显示成同一个对话
-- 修复 OpenCode 的子代理等待批准时无法批准，几个会话显示相同的状态，`/` 命令、`$` 技能不生效，不同账号的预设连到同一个服务，在新工作树中开的会话仍在原目录运行
-- 修复查询额度、模型和登录状态时反复启动、结束 MCP 服务，使其他会话的 MCP 断开
-- 修复 Windows 主机上关闭、归档、休眠会话时，一并结束其他会话正在使用的后台服务
+- Fixed send failures for messages containing emoji, Thai, or Hindi, messages ending in `@file`, `$skill`, or a backslash, and long messages in narrow windows. Fixed messages starting with "!" being run as commands.
+- Fixed image attachments being sent to Claude Code, Codex, and OpenCode as file paths only.
+- Fixed an outgoing message or the first message in a chat accidentally selecting an option in a newly opened confirmation dialog, including the option to trust the working directory.
+- Fixed chat messages failing to send when Find, Full History, `/diff`, or a similar terminal view was open, or when text remained in the input box.
+- Fixed the first message in a new session being delayed, dropped, or sent twice when the program had an animated splash screen or the computer was busy.
+- Fixed updates to Kuai losing outgoing messages or answers, or reporting them as unsent after they had been sent.
+- Fixed sessions resumed from hibernation or archives failing to reuse their original account and permission mode, and briefly appearing as terminal sessions.
+- Fixed the selected permission mode and the scheduled task's When Confirmation Is Required setting being ignored when a preset command was configured to skip confirmation.
+- Fixed a false “Stopped” message when a program kept running after clicking “Stop,” and sessions staying in “Waiting for Confirmation” after you responded in another app.
+- Fixed missed reply notifications and missing confirmation indicators for AI programs without hooks. Fixed detection of AI programs running in Git Bash with newer versions of Node.js.
+- Fixed new files created by Claude Code showing “+0 −0,” unfinished subagents disappearing from chat when others finished first, and open sessions losing their chat view after an automatic update.
+- Fixed missing approval, MCP tool, and form cards in Codex chats, failed turns showing as completed starting with Codex 0.179, and separate Codex sessions in the same directory appearing as one chat.
+- Fixed OpenCode subagent approvals, different sessions showing the same status, `/` commands and `$` skills not working, presets for different accounts connecting to the same service, and sessions opened in new worktrees still running in the original directory.
+- Fixed quota, model, and sign-in checks repeatedly starting and stopping MCP services, which disconnected MCP in other sessions.
+- Fixed closing, archiving, or putting sessions to sleep on Windows hosts stopping background services that other sessions were still using.
 
-终端和主机：
+### Terminals and hosts
 
-- 修复更新 Kuai 后打开时，会话列表可能为空，新建会话后才显示原有的会话
-- 修复 Windows 上更新未成功、常驻进程意外退出时，终端全部结束；现在自动接回，保留画面
-- 修复 Windows 上访问已断开的网络盘时，所有终端停止响应
-- 修复经其他主机连接的终端大量输出时，按 Ctrl+C 后仍长时间滚动
-- 修复全屏的 Claude Code 切回会话、在其他设备上打开时画面错行；在手机上查看后终端宽度不恢复
-- 修复用户名或安装目录含中文时，使用密码的主机无法登录；主机名对应多个地址时只尝试第一个；容器与主机共用主目录时连错
-- 修复 Linux 上安装、升级后首次打开时可能无法连接本机
-- 修复主机断开时关闭远程页的终端，终端从列表消失但仍在运行
-- 修复按下 Ctrl 后终端中的链接不立即变为可单击
-- 修复英文界面中部分提示仍为中文、按钮和名称显示不全
+- Fixed the session list sometimes staying empty after updating and reopening Kuai until you created a new session.
+- Fixed all terminals closing on Windows after a failed update or an unexpected daemon exit. Terminals now reconnect automatically and retain their display.
+- Fixed all terminals freezing on Windows when accessing a disconnected network drive.
+- Fixed terminals connected through another host continuing to scroll long after pressing Ctrl+C during heavy output.
+- Fixed misaligned lines when returning to a full-screen Claude Code session or opening it on another device. Terminal width now resets after viewing it on a phone.
+- Fixed password-based host sign-in when the username or installation path contained Chinese characters. Fixed trying only the first address for a hostname and connecting to the wrong target when a container shared its host’s home directory.
+- Fixed a possible failure to connect to this computer on first launch after installing or upgrading on Linux.
+- Closing a terminal from the remote page while its host is disconnected now stops it instead of only removing it from the list.
+- Terminal links now become clickable as soon as you press Ctrl.
+- Fixed messages still appearing in Chinese and button labels and names getting cut off in the English UI.
 
-Git 和文件：
+### Git and files
 
-- 修复解决变基的冲突后仍显示「变基已暂停」；继续时提交说明中以「#」开头的行丢失
-- 修复 git 设置（如 `diff.submodule`、`GIT_SEQUENCE_EDITOR`）导致子模块的改动不显示、导出的补丁不完整、整理提交未生效
-- 修复 Windows 上选中大量文件时，丢弃、贮藏失败；查看很大的提交时占用大量内存
-- 修复 Git 钩子在后台启动程序后，操作一直显示进行中
-- 修复「提交并创建合并请求」在远程的默认分支改名后直接推送到默认分支
-- 修复取过子模块的工作树无法删除；仓库目录删除后在原处重建，之后的改动未被发现
-- 修复从 Linux 向 Windows 传输文件夹时，仅大小写不同的文件互相覆盖
+- Fixed “Rebase Paused” persisting after conflicts were resolved and lines starting with “#” disappearing from commit messages when continuing a rebase.
+- Fixed Git settings such as `diff.submodule` and `GIT_SEQUENCE_EDITOR` causing missing submodule changes, incomplete patch exports, and commit reorganization not taking effect.
+- Fixed discard and stash failures on Windows when many files were selected, and reduced memory use when viewing very large commits.
+- Fixed Git operations staying in progress after a hook started a background process.
+- Fixed “Commit and Create Merge Request” pushing directly to the remote’s default branch after that branch was renamed.
+- Fixed worktrees with fetched submodules failing to delete and changes going undetected after a repository directory was deleted and recreated at the same path.
+- Fixed files whose names differ only by case overwriting each other when transferring folders from Linux to Windows.
 
-定时任务：
+### Scheduled tasks
 
-- 修复正在启动时重启、更新主机，该次运行被漏掉；没有客户端连接时，超过 10 分钟的步骤被中断并重复运行
-- 修复额度已重置仍继续等待；取消的运行仍会启动；完成后偶尔未收拾工作树、未发通知
-- 修复「文件有改动」的任务被自己的改动反复触发，连续触发时丢失其中几次
-- 修复 Windows 上任务的命令失败时退出码均为 1；主机时区有夏令时时，时间相差一小时
-- 修复更新 Kuai 后结束的任务、休眠后的任务会话无法「继续对话」
+- Fixed runs being missed if the host restarted or was updated while the run was starting, and steps longer than 10 minutes being interrupted and rerun when no client was connected.
+- Fixed runs waiting after the quota reset, canceled runs still starting, and occasional failures to clean up worktrees or send notifications after completion.
+- Fixed “File Changed” tasks triggering themselves repeatedly and missing some triggers that arrived in quick succession.
+- Fixed failed task commands on Windows always returning exit code 1 and times being off by one hour on hosts in time zones that observe daylight saving time.
+- Fixed “Continue conversation” for tasks that ended after a Kuai update and for task sessions that had gone to sleep.
 
-网页和命令行：
+### Web and command line
 
-- 修复主机为 Windows 时网页闲置 75 秒断开；经 HTTP 地址访问时无法复制；拖入文件夹上传时可能不完整且无提示
-- 修复 `kuai session send --wait`、`kuai task run --wait` 提前返回，或返回上一次的结果
-- 修复 `kuai ssh connect --attach` 无法输入密码、无法按 Ctrl+] 断开
-- 修复命令行的输出接到 `head` 等命令时报错，不接受以「-」开头的文字
-- 修复数据目录无法写入时启动崩溃
+- Fixed the web client disconnecting after 75 seconds of inactivity on Windows hosts, copying failing over HTTP, and drag-and-drop folder uploads sometimes missing files without warning.
+- Fixed `kuai session send --wait` and `kuai task run --wait` returning early or returning the previous result.
+- Fixed password entry and Ctrl+] to disconnect in `kuai ssh connect --attach`.
+- Fixed errors when piping CLI output to commands such as `head` or passing text that starts with “-”.
+- Fixed a startup crash when the data directory was not writable.
 
 ## 2.24.1
 
-- 安全修复：同步 SSH 主机和密钥时核对对方给的编号。此前被他人控制的服务器可借此在与它同步的电脑上写入、读取文件；请尽快更新各台主机
-- 安全修复：关闭了同步的主机不能再自行恢复同步。此前它可借其他主机或更换标识恢复，再次收到 SSH 密码和密钥
-- 新增更新通道：「设置 → 关于」可选「预览版」，提前收到新功能；默认「正式版」，手机相同
+- Security fix: Kuai now validates IDs supplied by the peer when syncing SSH hosts and keys. A compromised server could previously read and write files on computers that synced with it. Update all hosts as soon as possible.
+- Security fix: Hosts with sync disabled can no longer re-enable it on their own. Previously, they could resume sync through another host or by changing their ID, then receive SSH passwords and keys again.
+- Added update channels under Settings → About. Choose Preview to get new features early. Stable is the default, including on phones.
 
 ## 2.24.0
 
-- AI 会话合为一种：对话是终端里原生程序的另一种显示，会话顶栏的按钮在对话和终端之间切换；电脑、网页默认终端，手机默认对话，可在设置中更改
-- 对话读取程序自己保存的记录：过程逐步出现，可查看子任务的各步、读取的图片和截图
-- 程序的确认框、选项菜单在对话中显示为卡片；在对话中更换模型、思考深度、权限模式只作用于当前会话
-- 可显示为对话的程序：Claude Code、Codex、OpenCode；Antigravity CLI、Qwen Code、Kimi Code CLI、GitHub Copilot CLI 改为只在终端中使用，预设的「ACP 命令」去掉
-- 原有的对话会话升级后变为休眠的终端或归档，可照常继续
-- 去掉：用量重置后自动继续、自动压缩阈值、恢复长对话前询问压缩、出错后的「重试」「压缩对话」、排队消息的撤回、强制结束（改在终端中处理）
-- 「转交」改为新会话读取原对话的记录接着做，原会话保留
-- 新增插件：「管理此主机 › 插件」可从目录或 git 地址安装，确认后启用；「AI 程序」页可选择各程序由哪个插件提供；写法见 `agents/README.md`
-- 仓库的 `agents/pi`、`agents/codebuddy` 是 pi、CodeBuddy Code 的插件，安装后可显示为对话
-- 内置预设新增 CodeBuddy Code；Qwen Code、CodeBuddy Code 的终端可选模型、权限模式
-- 命令行：新增 `kuai plugin`、`kuai notify`（会话等待确认、定时任务未能运行时发到 Webhook、Telegram）、`kuai fs preview`（Word、Excel、PowerPoint 转为文本）、`kuai session export`（导出对话）
-- 定时任务可由文件改动、远程有新提交触发：`kuai task add --on file|git`
-- 安卓：外观默认深色
-- 修复网页端的登录链接打开后未登录
+- Unified AI sessions. Chat is another view of the native program running in the terminal. Use the session header button to switch views. Desktop and web default to the terminal, and phones default to chat. You can change the default in Settings.
+- Chat reads the program’s own saved history. Activity appears step by step, and you can inspect subtask steps and the images and screenshots the program reads.
+- Confirmation prompts and option menus appear as cards in chat. Changes to the model, reasoning effort, and permission mode apply only to the current session.
+- Chat supports Claude Code, Codex, and OpenCode. Antigravity CLI, Qwen Code, Kimi Code CLI, and GitHub Copilot CLI are now terminal-only. Removed “ACP Command” from presets.
+- After upgrading, existing chat sessions become sleeping terminal sessions or archived sessions. You can resume them as usual.
+- Removed automatic resumption after usage resets, automatic compaction thresholds, prompts to compact before resuming long chats, “Retry” and “Compact Chat” after errors, queued-message recall, and force quit (now handled in the terminal).
+- “Hand off” now starts a new session that reads the original chat history and picks up where it left off. The original session is preserved.
+- Added plugins. Under Manage This Host › Plugins, install from a directory or Git URL, then confirm to enable the plugin. Choose which plugin provides each program on the AI Programs page. See `agents/README.md` for authoring instructions.
+- Install the repository’s `agents/pi` and `agents/codebuddy` plugins to use pi and CodeBuddy Code in chat view.
+- Added a built-in CodeBuddy Code preset. You can select a model and permission mode in Qwen Code and CodeBuddy Code terminals.
+- CLI: Added `kuai plugin`, `kuai notify` (send notifications via Webhook or Telegram when a session awaits confirmation or a scheduled task fails to run), `kuai fs preview` (convert Word, Excel, and PowerPoint files to text), and `kuai session export` (export chats).
+- Scheduled tasks can now run when files change or new commits appear on the remote: `kuai task add --on file|git`.
+- Android: Dark mode is now the default.
+- Fixed web sign-in links opening without signing you in.
 
 ## 2.23.0
 
-- 网页端：管理、Git、文件、SSH 各页按电脑版逐项对齐，菜单、对话框、通知的尺寸也一样
-- 网页端：重开页面后标出离开期间有进展的会话；会话行可显示最后一行；可设界面和对话视图的字体、字号
-- 网页端：新增快捷键设置页；前进、后退只在 Kuai 内切换
-- 网页端：主机菜单逐台显示连接状态；「管理此主机」补回「移除主机」
-- 网页端：Git 页的获取、拉取、推送、贮藏可看输出、可取消；左栏、本地修改、提交列表可全程用键盘操作
-- 网页端：文件页路径逐段可点，文件树可用键盘和右键菜单操作，网页文件可在浏览器中打开
-- 网页端：SSH 终端显示经由的跳板机和连接过程，连接中可取消；Ctrl+单击本地地址时复制并提示端口转发
-- 网页端：修复 2.22.0 添加、编辑 SSH 主机时页面空白
+- Web: Matched the desktop app across the management, Git, Files, and SSH pages, including menu, dialog, and notification sizes.
+- Web: Reopening the page highlights sessions that made progress while you were away. Session rows can show the last line of output. Set the font and font size for the interface and chat view.
+- Web: Added a keyboard shortcut settings page. Back and Forward now navigate only within Kuai.
+- Web: The host menu shows each host’s connection status. Restored “Remove Host” in “Manage This Host.”
+- Web: View output and cancel fetch, pull, push, and stash operations on the Git page. The sidebar, local changes, and commit list are fully keyboard-accessible.
+- Web: Each path segment on the Files page is clickable. The file tree supports keyboard navigation and a context menu. Open web page files in the browser.
+- Web: SSH terminals show jump hosts and connection progress. You can cancel while connecting. Ctrl+click a local address to copy it and see a port forwarding prompt.
+- Web: Fixed a blank page when adding or editing an SSH host in 2.22.0.
 
 ## 2.22.0
 
-- 网页端：界面照电脑版重做一轮，全屏后和电脑版看起来一样
-- 网页端：定时任务改成卡片和详情页，编辑是两栏对话框，可选工作树、手填模型、信任目录
-- 网页端：终端显示连接、断开、退出状态，按 Enter 重连或重启；可点链接、拖入或粘贴文件上传、Ctrl+加减号调字号，往回翻时有消息刻度和回到底部
-- 网页端：会话可并排查看，F6 在左栏和终端间切换
-- 网页端：新建会话可开在新工作树或现有工作树里，结束后问是否删除工作树
-- 网页端：终端设置新增行高、光标、回滚行数、选中即复制、右键方式、Ctrl+V 交给程序
-- 网页端：默认深色；主机上的 Kuai 升级后，标题栏提示刷新
-- 网页端：修复不过滤时「全部暂存」没有反应
-- 网页端：文件页自动重读时不再盖掉正在输入的内容
-- 等待确认的 AI 会话不能休眠，并说明原因
-- 中途换界面语言后，各主机发来的提示跟着换
-- 安卓：会话菜单分组
-- 修复安卓 2.21.0 打开就闪退（2.21.0 无法自动更新，请手动安装本版）
-- 修复 Windows 上升级没装成时 Kuai 被删掉
+- Web: Redesigned the interface to look like the desktop app when viewed in full screen.
+- Web: Scheduled tasks now use cards and detail pages. The two-column edit dialog lets you choose a worktree, enter a model manually, and trust the directory.
+- Web: Terminals show connection, disconnection, and exit states. Press Enter to reconnect or restart. Click links, drag or paste files to upload them, and use Ctrl+Plus or Ctrl+Minus to adjust the font size. Scroll back to see message markers and a jump-to-bottom button.
+- Web: View sessions side by side and press F6 to switch between the sidebar and the terminal.
+- Web: Start sessions in a new or existing worktree. When a session ends, Kuai asks whether to delete the worktree.
+- Web: Added terminal settings for line height, cursor, scrollback lines, copy on select, right-click behavior, and passing Ctrl+V to the program.
+- Web: Dark mode is now the default. The title bar prompts you to refresh after Kuai is upgraded on the host.
+- Web: Fixed “Stage All” doing nothing when no filter was applied.
+- Web: Automatic reloads on the Files page no longer overwrite what you’re typing.
+- AI sessions awaiting confirmation can’t be put to sleep. Kuai explains why.
+- Changing the interface language now also changes the language of messages from all hosts.
+- Android: Grouped the items in the session menu.
+- Fixed a crash on launch in Android 2.21.0. That version can’t update automatically, so install this release manually.
+- Fixed Kuai being removed when an upgrade failed to install on Windows.
 
 ## 2.21.0
 
-- 会话右键菜单重新分组；新增「休眠」，马上结束 AI 程序、释放内存，再输入即恢复（网页、手机的「⋯」同样）
-- 命令行：新增 `kuai session sleep`
-- 从归档继续的会话保留原来的名字
-- 网页端：新增「管理此主机」，可管理仓库和工作区、预设、AI 程序、常驻进程、网页访问、连接和手机，并可添加主机
-- 网页端：Git 页新增比较、文件历史、逐行追溯、找回提交、整理提交、合并编辑器、补丁、图片对比、活动记录、工作树和子仓库总览、自定义命令
-- 网页端：提交搜索边输边查，提交详情显示整个提交的改动和全部文件，改动中可搜索、忽略空白、显示整个文件
-- 网页端：本地修改可单列表、按目录显示，可在改动行上批注并填入会话
-- 网页端：合并、变基、重置、强制推送前写明影响；可拖分支合并、左栏多选批量操作、自动获取、查看操作输出
-- 网页端：SSH 页新增终端详情面板、同步设置、导入导出、多选并排和同时输入；文件栏可选其他电脑、在网页中编辑、拖文件到终端上传
-- 网页端：新增命令面板（Ctrl+P），主机可在新窗口打开，界面与电脑版对齐
-- 网页端：经反向代理访问、没填外部地址时，提示怎么填
+- Reorganized the session context menu and added “Sleep.” It immediately stops the AI program and frees memory, then resumes the session when you type again. It’s also available in the “⋯” menu on web and phones.
+- CLI: Added `kuai session sleep`.
+- Sessions resumed from the archive keep their original names.
+- Web: Added “Manage This Host” to manage repositories and workspaces, presets, AI programs, the daemon, web access, connections, and phones. You can also add hosts there.
+- Web: Added Git comparisons, file history, line-by-line blame, commit recovery, commit reorganization, a merge editor, patches, image comparison, an activity log, an overview of worktrees and subrepositories, and custom commands.
+- Web: Commit search updates as you type. Commit details show all changes and files. In diffs, you can search, ignore whitespace, or show the entire file.
+- Web: View local changes in a flat list or by directory. Add review notes to changed lines and insert them into a session.
+- Web: See what will happen before merging, rebasing, resetting, or force pushing. Drag branches to merge them, select multiple sidebar items for batch operations, fetch automatically, and view operation output.
+- Web: The SSH page adds a terminal details panel, sync settings, import and export, and side-by-side viewing and simultaneous input for multiple selected terminals. In the file pane, select another computer, edit files in the browser, or drag files to the terminal to upload them.
+- Web: Added the command palette (Ctrl+P) and the option to open hosts in new windows. Aligned the interface with the desktop app.
+- Web: When you connect through a reverse proxy without an external address configured, Kuai explains how to set one.
 
 ## 2.20.0
 
-- 网页端：新增文件页，可浏览、编辑和保存仓库里的文件，预览 Markdown 和图片，上传、下载
-- 网页端：新增 SSH 页，可管理主机和分组，打开终端，两栏传文件，配置端口转发、快捷命令和密钥
-- 网页端：对话里的文件路径可点击，在文件页中打开并跳到所在行
-- 安卓：可在会话中打开文件和主机上的本机网址，浏览会话所在目录
-- 休眠的终端只在全屏程序（如全屏的 Claude Code）时显示对话记录，Codex 等照旧显示终端
-- 全屏的 Claude Code 休眠或归档后，并排查看、已归档页、手机和网页端也显示对话记录
-- 全屏的 Claude Code 休眠后恢复时保留权限模式
-- 归档列表中 AI 终端显示最后一条回复，不再显示状态栏
-- 归档的终端「继续」时沿用开它的预设，同一程序有多个账号时不再接到别的账号
-- SSH：去掉默认密钥，没选密钥的主机照 ssh 自己的方式登录；安装公钥到主机后，该主机改用这把密钥
+- Web: Added a Files page to browse, edit, and save repository files, preview Markdown and images, and upload and download files.
+- Web: Added an SSH page to manage hosts and groups, open terminals, transfer files between two panes, and configure port forwarding, quick commands, and keys.
+- Web: Click a file path in chat to open it on the Files page at the specified line.
+- Android: Open files and host-local URLs from a session, and browse the session directory.
+- Sleeping terminals show chat history only for full-screen programs, such as Claude Code in full-screen mode. Codex and similar programs still show the terminal.
+- When full-screen Claude Code is put to sleep or archived, chat history also appears in side-by-side view, on the Archived page, and on phones and the web.
+- Full-screen Claude Code keeps its permission mode when resumed from sleep.
+- Archived AI terminals now show the last reply in place of the status bar.
+- “Resume” on an archived terminal uses the preset that opened it, so programs with multiple accounts no longer switch to the wrong one.
+- SSH: Removed the default key. Hosts without a selected key now use SSH’s normal authentication behavior. Installing a public key on a host selects that key for the host.
 
 ## 2.19.0
 
-- 网页端：新增 Git 页，可暂存、提交、推送和拉取、查看提交历史、管理分支和标签、贮藏、解决冲突
-- 预设可指定程序和配置目录：包装脚本、别名也能开对话、选模型、查额度；同一程序的多个账号各用一个预设
-- 内置预设始终列出，只能开关；各主机一致。改过的内置预设转为自定义预设
-- AI 程序页显示登录的账号，其他配置目录各列一行
-- 安卓：首页顶栏显示订阅额度，点开查看各订阅的全部档位和重置时间
-- 安卓版需一并更新：旧版连接新版主机时内置预设没有名称
-- 定时任务：Claude Code 被后台任务叫醒、接着干活时不再被当作闲置结束
+- Web: Added a Git page for staging, committing, pushing, pulling, viewing commit history, managing branches and tags, stashing, and resolving conflicts.
+- Presets can specify a program and configuration directory. Wrapper scripts and aliases now support opening chats, selecting models, and checking quota. Use a separate preset for each account in the same program.
+- Built-in presets are always listed across all hosts and can only be enabled or disabled. Modified built-in presets become custom presets.
+- The AI Programs page shows the signed-in account and lists each additional configuration directory on its own row.
+- Android: The home header shows subscription quota. Tap it to see all tiers and reset times for each subscription.
+- Update the Android app as well. Older versions show built-in presets without names when connected to a newer host.
+- Scheduled tasks: Claude Code is no longer stopped as idle after a background task wakes it and it resumes work.
 
 ## 2.18.0
 
-- 网页端：主机上 `kuai web enable` 后用浏览器打开，输入主机账号的密码登录；可查看和操作会话、终端、对话、归档、定时任务
-- 管理此主机：新增「网页」，可开关网页访问、管理已登录的浏览器、在浏览器中打开
-- 休眠的 Claude Code、Codex 终端显示对话记录，可往回翻（电脑会话页、安卓）
-- 换到别的主机再换回来，回到原来的页面和会话
-- 定时任务：「继续对话」在那次运行里接着聊，不再列入会话；「转为普通会话」后才移过去
-- 安卓：终端可发送图片和文件（输入框左侧的回形针），传到主机后把路径贴进终端
-- 安卓：对话中发送的大图不再横置，HEIC 等格式自动转为 JPEG
-- 安卓：任务里「继续对话」留在运行页，返回回到任务
+- Web: Run `kuai web enable` on the host, then open Kuai in a browser and sign in with the host account password. View and manage sessions, terminals, chats, archives, and scheduled tasks.
+- Manage This Host: Added “Web” to toggle web access, manage signed-in browsers, and open Kuai in a browser.
+- Sleeping Claude Code and Codex terminals show scrollable chat history on the desktop Sessions page and on Android.
+- Switching back to a host restores the page and session you had open.
+- Scheduled tasks: “Continue conversation” resumes the chat within that run and keeps it off the session list. Use “Convert to Regular Session” to move it there.
+- Android: Send images and files from the terminal using the paperclip to the left of the input box. Kuai uploads them to the host and pastes their paths into the terminal.
+- Android: Large images sent in chat no longer appear sideways. HEIC and similar formats are automatically converted to JPEG.
+- Android: “Continue conversation” from a task stays on the run page. Back returns to the task.
 
 ## 2.17.0
 
-- SSH：主机、分组、密码、密钥、端口转发、快捷命令在你的各台主机之间自动同步
-- SSH：直连不通时自动经你的其他主机连接，记住能通的路径，可固定
-- SSH：密钥存进 Kuai 并同步；各台 `~/.ssh` 里的可一键导入
-- SSH：可从 Xshell、PuTTY、SecureCRT 等 9 种程序和 CSV、Kuai 文件导入；可导出为 Kuai 文件、OpenSSH 配置、CSV
-- SSH 文件：左栏可选任一主机；同一跳板机后的两台主机之间直接传输
-- 待查看只放等待确认、等待回答和出错；回答完的会话名称加粗，标圆点和时间
-- 通知正文写 AI 最后一段回复
-- 新建终端：第一句话不再停在输入框里等人按回车
-- 终端：手机上看过的终端，离开后即恢复电脑的宽度；改过宽度后，之前折行的文件路径仍可点击
-- 终端：Qwen Code、Kimi 等 AI 程序干活时也阻止主机睡眠
-- 终端：Claude Code 出错停下时立即计入待查看
-- 对话：转交到 Qwen Code 等 ACP 程序时显示程序名
-- 定时任务：提示词较长的 Claude Code 运行可查看回答，继续对话时带上之前的对话
-- 定时任务：OpenCode 预设指定了服务时可读取模型列表；Codex 预设带其他 `-c` 参数时可识别思考深度
-- 安卓：首页每个会话一行，其他主机的新回复收成一行
-- 安卓：SSH 主机标出经哪台连接，终端标题写明经过的主机
+- SSH: Hosts, groups, passwords, keys, port forwarding, and quick commands sync automatically across your hosts.
+- SSH: If a direct connection fails, Kuai automatically connects through your other hosts. It remembers working routes, which you can pin.
+- SSH: Kuai stores and syncs keys. Import keys from `~/.ssh` on each host with one click.
+- SSH: Import from 9 programs, including Xshell, PuTTY, and SecureCRT, or from CSV and Kuai files. Export to Kuai files, OpenSSH configuration, or CSV.
+- SSH files: Select any host in the left pane. Transfer files directly between two hosts behind the same jump host.
+- Needs Attention lists only sessions awaiting confirmation or a response, or sessions that encountered an error. Sessions with completed replies show a bold name, a dot, and a timestamp.
+- Notifications include the last paragraph of the AI’s reply.
+- New terminals send the first message automatically without waiting for you to press Enter.
+- Terminal: A terminal viewed on a phone returns to its desktop width as soon as you leave. Previously wrapped file paths remain clickable after resizing.
+- Terminal: Qwen Code, Kimi, and other AI programs also keep the host awake while working.
+- Terminal: Claude Code appears in Needs Attention as soon as it stops with an error.
+- Chat: “Hand off” shows the target program’s name when handing off to Qwen Code or another ACP program.
+- Scheduled tasks: View replies from Claude Code runs with long prompts. Continuing the chat includes the previous chat history.
+- Scheduled tasks: OpenCode presets can load the model list when they specify a service. Codex presets detect reasoning effort even when they include other `-c` arguments.
+- Android: The home screen shows one row per session and groups new replies from other hosts into one row.
+- Android: SSH host entries and terminal titles show which host the connection goes through.
 
 ## 2.16.0
 
-- 对话：Codex 会话共用一个后台服务，新建会话或休眠后再发消息无需等待 Codex 启动
-- 对话：OpenCode 会话休眠后保留后台服务，再发消息无需等待启动
-- 定时任务：只有等待确认、启动失败计入待查看并通知；可选「完成时通知」
-- 定时任务：「继续对话」新建对话会话，接续本次运行的对话
-- 安卓：首页分为会话、任务、SSH 三个标签；运行记录先显示回答，可查看终端画面、继续对话
-- 安卓：设置加外观、语言、终端字号、保持亮屏、声音和振动、打开时验证身份、自动检查更新
-- 安卓：新版本提示改为顶栏小牌，可跳过此版本，连接 WLAN 时自动下载
-- 安卓：各页可横屏，终端横屏时按键和输入框并成一行
-- 安卓：添加主机可取消，连不上可重试
-- 安卓：「不再询问」先确认，未发送的消息按会话保留
-- 安卓：归档可直接查看内容；SSH 新主机连上后才加入列表
-- 安卓：回答中的表格按列显示，改动带行号
-- 安卓：对话往回翻时不再卡顿
+- Chat: Codex sessions share a background service, so starting a new session or sending a message after sleep no longer requires waiting for Codex to start.
+- Chat: OpenCode sessions keep their background service while asleep, so sending another message no longer requires waiting for startup.
+- Scheduled tasks: Only requests for confirmation and startup failures appear in Needs Attention and trigger notifications by default. You can also enable “Notify on Completion.”
+- Scheduled tasks: “Continue conversation” opens a new chat session that picks up where the current run left off.
+- Android: The home screen has Sessions, Tasks, and SSH tabs. Run history shows the reply first and lets you view the terminal and continue the chat.
+- Android: Added settings for appearance, language, terminal font size, keeping the screen on, sound and vibration, authentication on launch, and automatic update checks.
+- Android: Update notices now appear as a small badge in the top bar. You can skip a version, and updates download automatically when connected to WLAN.
+- Android: All pages support landscape. Terminal keys and the input box share one row in landscape.
+- Android: Cancel adding a host or retry if the connection fails.
+- Android: “Don’t Ask Again” requires confirmation. Unsent messages are saved per session.
+- Android: View archived content directly. New SSH hosts are added to the list only after a successful connection.
+- Android: Tables in replies display in columns, and diffs show line numbers.
+- Android: Scrolling back in chat no longer stutters.
 
 ## 2.15.0
 
-- 对话：请求失败自动重试时显示原因和进度；失败后写明原因，可一键重试，上下文已满可一键压缩
-- 对话：压缩时显示进度，压完写明前后的上下文大小
-- 对话：程序 3 分钟没有输出或停止后 10 秒没停下时提示，可强制结束
-- 对话：用量到上限时写明是哪一档、几点重置或自动继续
-- 对话：恢复闲置的长对话前询问是否压缩；设置中可选自动压缩阈值和默认做法
-- 对话：输入框旁始终显示模式按钮，新建会话时也可选模式
-- 对话：程序无法启动时在对话中写明原因；中文 Windows 上找不到程序时也提示如何安装
-- 对话：预设填上 ACP 命令即可以对话方式使用其他支持 ACP 的程序，需要登录时可在 Kuai 中登录
-- 内置 Qwen Code、Kimi Code CLI、GitHub Copilot CLI 预设，未安装时提示安装命令；改过预设的主机可在预设页「恢复内置预设」加入
-- 会话等待确认或回答时，同样阻止主机睡眠
-- 安卓：会话待查看时发通知，等待确认的命令可在通知上允许或拒绝；首页汇总各主机待查看的会话
-- 安卓：对话中可切换模型、思考深度和模式，可撤回排队的消息、查看更早的对话；新建对话可选模式
-- 安卓：对话同样显示重试、压缩、未响应等状态和按钮
-- 安卓：对话断线重连后不再一直显示「正在连接」
+- Chat: Automatic retries show the reason and progress. If a request fails, Kuai explains why and offers a one-click retry. When the context is full, compact it with one click.
+- Chat: Compaction shows progress and reports the context size before and after compaction when it finishes.
+- Chat: Kuai shows a notice if the program produces no output for 3 minutes or is still running 10 seconds after a stop request. You can force quit.
+- Chat: When you reach a usage limit, Kuai shows the affected tier and when the quota resets or work resumes automatically.
+- Chat: Kuai asks whether to compact a long, idle chat before resuming it. Set the automatic compaction threshold and default behavior in Settings.
+- Chat: The mode button is always visible next to the input box. You can also choose a mode when creating a session.
+- Chat: Startup failures show the reason in chat. On Chinese-language Windows, Kuai also explains how to install a missing program.
+- Chat: Set an ACP command in a preset to use other ACP-compatible programs in chat. Sign in from Kuai when required.
+- Added built-in presets for Qwen Code, Kimi Code CLI, and GitHub Copilot CLI. Kuai shows installation commands for missing programs. On hosts with customized presets, use “Restore Built-In Presets” on the Presets page to add them.
+- Sessions also keep the host awake while waiting for confirmation or a response.
+- Android: Get notified when a session needs attention. Allow or deny commands awaiting confirmation directly from the notification. The home screen gathers sessions needing attention across all hosts.
+- Android: Change the model, reasoning effort, and mode in chat. Recall queued messages, view older chat history, and choose a mode when starting a chat.
+- Android: Chat also shows statuses and buttons for retries, compaction, and unresponsive programs.
+- Android: Fixed chat getting stuck on “Connecting” after reconnecting.
 
 ## 2.14.0
 
-- 会话页的归档收进左栏顶部的「已归档」页，按项目分组、可搜索；左栏只列有会话的项目
-- 归档或结束项目里最后一个会话后，自动切到其他会话
-- 安卓：归档同样收进首页末尾的「已归档」
-- 更新常驻进程时，进行中的对话不再留下旧程序继续运行，被打断的一轮自动继续
+- Moved session archives to a searchable “Archived” page at the top of the sidebar, grouped by project. The sidebar lists only projects with sessions.
+- Archiving or ending the last session in a project automatically switches to another session.
+- Android: Archives are now under “Archived” at the bottom of the home screen.
+- Updating the daemon no longer leaves old processes running for active chats. Interrupted turns resume automatically.
 
 ## 2.13.0
 
-- 安卓：定时任务：查看任务和运行记录，启用、暂停，立即运行
-- 安卓：会话菜单「查看改动」：查看工作区改动和文件对比
-- 安卓：SSH 页：按分组列出主机，添加主机，打开 SSH 终端，运行快捷命令；首次连接核对主机密钥，在手机上输入密码
-- 安卓：打开电脑上的终端即用手机宽度，双指缩放调字号
-- 安卓：新建会话页打字时收起选项，输入框不再被遮住
+- Android: View scheduled tasks and run history, enable or pause tasks, and run them immediately.
+- Android: Use “View Changes” in the session menu to see workspace changes and file diffs.
+- Android: The SSH page lists hosts by group and lets you add hosts, open SSH terminals, and run quick commands. Verify the host key on the first connection and enter passwords on your phone.
+- Android: A terminal opened from the computer immediately fits the phone’s width. Pinch to adjust the font size.
+- Android: The new session page collapses options while you type so the input box stays visible.
 
 ## 2.12.0
 
-- 手机只连接添加它的电脑，名单中的其他主机经这台电脑访问，主机列表随之同步
-- 设置 → 手机：可指定手机连接本机的地址，添加前检查本机能否被手机连接
-- 以前逐台添加的手机，请在电脑上移除后重新扫码（电脑版和安卓版均需 2.12.0）
-- 安卓：电脑无法连接时其他主机显示「不可用」，公钥被移除时提示重新扫码
-- 更新提示总是给出最新版本
+- The phone connects only to the computer that added it. It reaches the other listed hosts through that computer and syncs the host list accordingly.
+- Settings → Phone: Set the address your phone uses to connect to this computer and check that it can connect before adding it.
+- Remove any phones you previously added individually from the computer, then scan the QR code again. Both the desktop and Android apps require 2.12.0.
+- Android: Other hosts show "Unavailable" when the computer can't be reached. If the public key is removed, Kuai prompts you to scan the QR code again.
+- Update prompts always show the latest version.
 
 ## 2.11.0
 
-- 安卓：自动检查更新，一键下载安装，设置中也可手动检查（旧版需手动安装本版一次）
-- 安卓：可连接 Windows 主机
+- Android: Kuai checks for updates automatically and downloads and installs them in one tap. You can also check manually in Settings. Older versions require a one-time manual installation of this release.
+- Android: Added support for connecting to Windows hosts.
 
 ## 2.10.1
 
-- Windows 主机添加手机不再报无法写入 administrators_authorized_keys：经 SSH 连接的自动代写，本机弹 UAC 确认
-- Windows 主机添加手机时能读取主机公钥，正常生成二维码
+- Fixed the error writing administrators_authorized_keys when adding a phone to a Windows host. Kuai writes the file automatically over SSH and shows a UAC prompt when you add a phone on this computer.
+- Kuai now reads the Windows host's public key and generates the QR code when you add a phone.
 
 ## 2.10.0
 
-- 安卓版并入同一发布、版本号与电脑版一致：`kuai-android-<版本>.apk`
-- 手机的跳板机可选 SSH 页的主机，跳板机上无需安装 kuaid（需安卓版 2.10.0）
-- Linux 主机上 kuaid 意外退出后，终端及其中的程序继续运行，重新连接时接回
-- 添加手机时取消或作废，临时密钥立即失效
-- 设置跳板机：标出公网、内网，选中后自动填地址
-- 输入框的示例写「例如 …」，留空用默认值的写明默认值，不再像已填好的值
-- 代理未设置时写明「未使用代理」
-- 常驻进程页：开机、登录时启动按实际方式命名，阻止睡眠的状态单独一行
-- 约 330 句界面和命令行文字改短
-- 安卓：扫到需要更新才能识别的二维码时提示更新
+- The Android app ships in the same release and uses the same version number as the desktop app: `kuai-android-<version>.apk`
+- Choose a host from the SSH page as the phone's jump host. The jump host doesn't need kuaid installed. Requires Android app version 2.10.0.
+- Terminals and their programs keep running when kuaid exits unexpectedly on a Linux host. Kuai reattaches to them when you reconnect.
+- Temporary keys expire immediately when you cancel or invalidate phone setup.
+- Jump host setup labels public and private addresses and fills in the address when you make a selection.
+- Input hints label examples with "e.g., …" and show the default for fields that use one when left blank. Hints no longer look like entered values.
+- Proxy settings show "No proxy in use" when no proxy is configured.
+- The Daemon page shows whether the daemon starts at boot or at sign-in and puts sleep prevention status on its own line.
+- Shortened about 330 UI and command-line strings.
+- Android: Scanning a QR code that requires a newer version prompts you to update.
 
 ## 2.9.0
 
-- 设置 → 手机：扫码添加安卓手机，可设跳板机让手机访问内网主机；可查看、移除已添加的手机
-- 安卓版 0.1.0 另行发布（android-v0.1.0）
-- Codex 请求读取、搜索文件时，确认框同样显示要运行的命令
+- Settings → Phone: Scan a QR code to add an Android phone. You can set a jump host to reach private hosts and view or remove phones you've added.
+- Android app version 0.1.0 ships separately (android-v0.1.0).
+- The confirmation dialog also shows the command Codex will run when it asks to read or search files.
 
 ## 2.8.0
 
-- 欢迎页可直接进入 SSH 页，SSH 页快捷键 Ctrl+Shift+H
-- SSH 页的密码和私钥口令统一由常驻进程保存，界面和命令行看到、清除的是同一份
-- 经其他主机转接的 SSH 登录，带私钥口令时也能再做第二步验证
-- 预设里的 `$branch` 等变量在会话页、新建会话和命令行中也按仓库展开
-- 判断终端是否闲置只看程序本身；归档「继续」后程序正常运行即删除归档
-- 移除工作树前，其他窗口中有未保存文件或正在进行的操作时先提示
-- 大改动的差异解析、并排对比和搜索放到后台，界面不再卡顿
-- 比较页跳到「所有提交」不受原筛选限制；追溯更早版本按文件历史查找
-- 预设的 `--settings` 是相对路径时，额度提示改用绝对路径，不再算到默认登录
-- 2.4 以前的 Kuai 连上时，列表中不显示它无法识别的 Antigravity 会话
-- 操作失败的通知统一：标题写明哪项操作失败，附原文，可一键复制
-- 对话失败的状态与命令行一致，统一叫「失败」
-- Git 写入完成时直接显示新状态，不再多读一遍仓库
+- Open the SSH page from the welcome page or press Ctrl+Shift+H.
+- The daemon now stores SSH passwords and private key passphrases. The UI and CLI show and clear the same credentials.
+- SSH logins through a jump host now support a second authentication step even when a private key passphrase is required.
+- Preset variables such as `$branch` now expand for the repository on the Sessions page, when creating a session, and in the CLI.
+- Terminal idle detection now uses only the program's activity. Selecting "Resume" deletes the archive once the program is running normally.
+- Kuai warns before removing a worktree if another window has unsaved files or an operation in progress.
+- Moved diff parsing, side-by-side comparison, and search for large changes to the background to keep the UI responsive.
+- On the Compare page, jumping to "All Commits" ignores the previous filter. Kuai uses file history to look up earlier versions.
+- When a preset uses a relative path for `--settings`, quota notices use the absolute path instead of attributing usage to the default login.
+- The session list hides unsupported Antigravity sessions when a Kuai version earlier than 2.4 connects.
+- Failure notifications now name the failed operation, include the original error, and let you copy it in one click.
+- Chat failures now show "Failed" in both the UI and the CLI.
+- Git operations that write to the repository now show the updated state as soon as they finish, without rereading the repository.
 
 ## 2.7.0
 
-- 全面评审后的一批可靠性修复：写入、覆盖、清理先核对，失败时不丢数据
-- 定时任务清理工作树时，缓存目录以外新出现的被忽略文件算改动，工作树保留
-- 定时任务的命令送达后才算运行；`kuai task run --wait` 等本次命令跑完，可设 `--timeout`
-- 定时任务的运行记录按主机时区显示实际开始时间；不能继续对话时写明原因
-- 新建终端、休眠恢复都先等代理就绪；等的时候改了代理，按新设置运行
-- 保存了 Windows 密码的开机任务改以普通权限运行，同一台电脑的各账户分开
-- 终端休眠没存下记录时不再结束程序；归档「继续」没接回原对话时归档留着
-- 重启后终端编号不再重用；归档和任务回放的画面能拖选、复制和翻页
-- 对话中排着队的话可撤回；切走或对话页重建时正在发的话不丢
-- OpenCode 模型列表读取失败时报错，不再显示为没有模型
-- 同一订阅取最近一次读到的额度；`kuai quota --refresh` 失败时写明原因并返回非零
-- SSH 页终端里的本地地址（localhost）不在本机直接打开，提示添加端口转发
-- SSH 页初始目录、在终端中打开支持 Windows 主机；公钥装不上时说明手动做法
-- SSH 页传输遇到同名文件可选「仅传新文件」
-- SSH 页主机详情的端口转发显示实际状态；别处删改规则后，本机的旧监听随之停止
-- SSH 编辑页有未保存的修改时，「打开终端」不可用
-- 从列表移除仓库时，有未保存文件的不移除，其余标签页一并关闭
-- 工作区至少保留一个，名字不能重复；命令行改预设、主机时，别处刚改过会报冲突
-- Git 页改动超过 2 万个文件时提示列表不全；克隆中断时不再误报已中止
-- 快速打开文件太多时，写明只搜索了前 10 万个
-- 会话页启动带 `$branch` 等变量的预设时，提示变量只在 Git 页展开
-- 文件页侧栏固定的目录，右键菜单和目录树相同
-- 取消下载后，已下好的更新不会在下次启动时装上；换文件失败时原文件留着并写明位置
-- 开机自启时升级，仍最小化启动、照样打开要打开的目录
-- 卸载时一并删掉常驻进程的开机启动项和保存 Windows 密码的计划任务
-- 恢复默认快捷键与别的操作冲突时先确认；终端粘贴键 Ctrl+Shift+V 不能再被占用
-- 映射目录按主机系统比较路径：Windows 主机不分大小写
-- 批注文件读不出来时不再被覆盖，保存失败会提示
-- 英文界面拼写和单复数修正
+- Fixed reliability issues found in a full review. Writes, overwrites, and cleanup now check before proceeding and preserve data on failure.
+- Scheduled worktree cleanup treats new ignored files outside cache directories as changes and keeps the worktree.
+- A scheduled task counts as run only after Kuai delivers its command. `kuai task run --wait` waits for that command to finish and accepts `--timeout`.
+- Scheduled task logs show the actual start time in the host's time zone and explain why a chat couldn't be resumed.
+- Opening a terminal or resuming from sleep now waits for the proxy to be ready. If the proxy settings change while waiting, Kuai uses the new settings.
+- Startup tasks that use saved Windows passwords now run without elevation, with separate tasks for each account on the same computer.
+- Kuai leaves a program running if it can't save the terminal state before sleep. Selecting "Resume" keeps the archive if Kuai can't reconnect to the original chat.
+- Terminal IDs are no longer reused after a restart. You can drag to select text, copy it, and page through archives and task replays.
+- You can withdraw queued chat messages. Messages in flight are preserved when you switch away or the chat page is rebuilt.
+- Kuai reports an error if it can't load the OpenCode model list instead of showing an empty list.
+- Kuai uses the most recently retrieved quota for each subscription. If `kuai quota --refresh` fails, it explains why and exits with a nonzero status.
+- Clicking a localhost address in an SSH terminal prompts you to add port forwarding instead of opening it on this computer.
+- The initial directory and "Open in Terminal" on the SSH page now support Windows hosts. If public key installation fails, Kuai shows how to install it manually.
+- Choose "Transfer New Files Only" when an SSH transfer finds files with the same name.
+- SSH host details now show the actual port forwarding status. When rules change or are deleted elsewhere, outdated listeners on this computer stop.
+- "Open Terminal" is unavailable while the SSH edit page has unsaved changes.
+- Repositories with unsaved files stay in the list. Removing any other repository also closes its tabs.
+- At least one workspace must remain, and workspace names must be unique. CLI edits to presets or hosts report a conflict if the same entry was just changed elsewhere.
+- The Git page warns that the change list is incomplete when more than 20,000 files have changed. Kuai no longer incorrectly reports an interrupted clone as canceled.
+- Quick Open tells you when it searched only the first 100,000 files.
+- When you launch a preset with variables such as `$branch` from the Sessions page, Kuai explains that they expand only on the Git page.
+- Pinned directories in the Files sidebar now use the same context menu as the directory tree.
+- Canceling a download prevents an already downloaded update from installing on the next launch. If file replacement fails, Kuai keeps the original file and reports its location.
+- After updating during automatic startup, Kuai still starts minimized and opens the requested directories.
+- Uninstalling also removes the daemon's startup entry and the scheduled task that stores the Windows password.
+- Kuai asks before restoring a default shortcut that conflicts with another action. Ctrl+Shift+V is reserved for terminal paste.
+- Kuai compares mapped directory paths using the host's rules, including case-insensitive matching on Windows hosts.
+- Kuai no longer overwrites unreadable review notes files and reports save failures.
+- Corrected spelling and singular and plural forms in the English UI.
 
 ## 2.6.0
 
-- Git、文件页的仓库改为标题栏下的一行标签（同 Fork），可拖动排序、固定，子仓库也可固定，放不下的收进右侧下拉
-- 标签栏的「+」可添加此主机上已有的仓库；从「+」添加的仓库直接加入当前工作区
-- 文件页侧栏可固定目录
-- 休眠的终端改为点击「继续」恢复，横幅样式同归档
-- 定时任务结束的运行在右侧打开：保留颜色的终端画面，横幅中「继续对话」
-- 主机页仓库列表中，映射路径过长时不再挤乱分支、改动两列
-- 新增 `kuai session wake`
+- Repositories on the Git and Files pages now appear in a single row of tabs below the title bar, as in Fork. Drag to reorder tabs, pin repositories or subrepositories, and find tabs that don't fit in the dropdown on the right.
+- Use "+" in the tab bar to add a repository already on this host directly to the current workspace.
+- You can now pin directories in the Files sidebar.
+- Click "Resume" to wake a sleeping terminal. The banner matches the archive banner.
+- Completed scheduled task runs open on the right with terminal colors preserved and "Continue conversation" in the banner.
+- Long mapped paths in the Hosts page's repository list no longer crowd out the Branch and Changes columns.
+- Added `kuai session wake`.
 
 ## 2.5.0
 
-- 闲置的 AI 终端（Claude Code、Codex、OpenCode、Antigravity CLI）自动休眠以释放内存，输入时接回原来的对话
-- 休眠的会话留在侧栏原处、变淡；常驻进程或电脑重启后，AI 终端按休眠留着
-- 会话可标记「不自动休眠」，开着的会话不休眠
-- 休眠默认闲置 6 小时
-- 修复 Codex 归档「继续」报 `Cannot resume a Guardian review thread`
-- 归档「继续」接上原对话后才删除归档
-- 新增 `kuai session no-sleep`
+- Idle AI terminals (Claude Code, Codex, OpenCode, and Antigravity CLI) automatically sleep to free memory and resume the original chat when you type.
+- Sleeping sessions stay in place in the sidebar and appear dimmed. AI terminals are kept as sleeping sessions after the daemon or computer restarts.
+- You can mark a session "Don't Sleep Automatically." Open sessions stay awake.
+- Sessions go to sleep after 6 hours of inactivity by default.
+- Fixed `Cannot resume a Guardian review thread` when resuming an archived Codex session.
+- Resuming an archive deletes it only after reconnecting to the original chat.
+- Added `kuai session no-sleep`.
 
 ## 2.4.0
 
-- 会话正在工作时阻止主机睡眠，可在「常驻进程」中关闭
-- 闲置 30 分钟的对话会话自动休眠以释放内存，发送消息时恢复
-- 对话会话可转交给另一个 AI 程序接着做，带上之前的对话；额度用完时提示转交
-- 本地修改中可逐行写批注，整理成一条消息填入会话
-- 新建会话可开在新工作树中，会话结束时询问是否删除；工作树设置在「管理此主机 → 仓库」
-- 「管理此主机」新增「AI 程序」：查看版本和登录状态，可安装、更新、登录
-- 定时任务可设运行前检查，不通过时跳过这次运行
-- Antigravity 可开对话会话
-- 由 Kuai 启动的 Claude Code、Codex 终端，运行中、待查看的状态更准
-- 终端和对话中带括号的路径（如「教程（新版）.pdf」）也能点开
-- 新增 `kuai awake`、`kuai sleep`、`kuai worktree`、`kuai programs`
-- 主机页「常驻进程」新增「Windows 密码」：Windows 主机无人登录时，常驻进程也能读取凭据管理器，例如 Antigravity CLI 的登录
-- 开启了开机时启动的 Windows 主机保存 Windows 密码后，开机即启动常驻进程、恢复定时任务，无需登录
-- 用保存的密码连接 Windows 主机时，自动设置它的 Windows 密码
-- 新增 `kuai daemon password`：在命令行中查看、设置、清除 Windows 密码
-- 修复 Windows 主机上经 SSH 启动的常驻进程中，终端和定时任务无法访问目录联接和符号链接（例如 nvm 的 Node.js）
-- 「确认主机密钥」同时给出 Linux 和 Windows 主机的核对命令
-- Windows 主机未装 Git 或版本过旧时，提示用 winget 安装、升级
-- Windows 主机装好 Git 后重新连接即可使用，无需重启常驻进程
-- 主机未找到 Git 时，状态显示「未找到 git」，打开仓库不再误报「不是 Git 仓库」
-- 读取 Claude Code 的额度和模型列表更快，不再启动 MCP 服务
-- 修复 OpenCode 2.4 及以上版本列不出模型
-- 命令行中对话这一轮出错时显示错误，`--wait` 的退出码为 1
+- Sessions keep the host awake while they're working. You can turn this off under "Daemon."
+- Chat sessions sleep after 30 minutes of inactivity to free memory and wake when you send a message.
+- Hand off a chat session and its chat history to another AI program so it can pick up where you left off. Kuai prompts you to hand off when your quota runs out.
+- Add review notes to individual lines of local changes and insert them into a session as a single message.
+- Start a new session in a new worktree and choose whether to delete the worktree when the session ends. Worktree settings are under Manage This Host → Repositories.
+- Added "AI Programs" to "Manage This Host" to view versions and sign-in status, install and update programs, and sign in.
+- Scheduled tasks can run a check before starting and skip the run if the check fails.
+- Antigravity now supports chat sessions.
+- Improved the accuracy of "Running" and "Needs attention" statuses for Claude Code and Codex terminals launched by Kuai.
+- You can now click paths that contain parentheses, such as "Tutorial（New Edition）.pdf", in terminals and chats.
+- Added `kuai awake`, `kuai sleep`, `kuai worktree`, and `kuai programs`.
+- Added "Windows Password" under "Daemon" on the Hosts page. The daemon can now read Windows Credential Manager even when no one is signed in to the Windows host, including for Antigravity CLI sign-in.
+- If a Windows host is configured to start at boot and has a saved Windows password, the daemon starts and resumes scheduled tasks at boot without anyone signing in.
+- Connecting to a Windows host with a saved password automatically sets the host's Windows password.
+- Added `kuai daemon password` to view, set, or clear the Windows password from the CLI.
+- Fixed terminals and scheduled tasks being unable to access directory junctions and symbolic links, such as those used by nvm for Node.js, when the daemon was started over SSH on a Windows host.
+- "Confirm Host Key" now shows verification commands for both Linux and Windows hosts.
+- If Git is missing or outdated on a Windows host, Kuai suggests installing or upgrading it with winget.
+- After installing Git on a Windows host, reconnect to use it without restarting the daemon.
+- If Git isn't found on a host, Kuai shows "git not found" instead of incorrectly reporting "Not a Git repository" when you open a repository.
+- Claude Code quota and model lists load faster without starting MCP servers.
+- Fixed model listing for OpenCode 2.4 and later.
+- The CLI shows errors from the current chat turn, and `--wait` exits with status 1 if the turn fails.
 
 ## 2.3.0
 
-- 仓库的状态、历史、改动、比较、找回等改由主机上的 kuaid 读取，本机仓库也经本机的 kuaid
-- 暂存、提交、切换、合并、变基、推送、克隆等操作也改由 kuaid 执行
-- 提交历史按需加载：大仓库打开更快，远程仓库的流量少得多
-- 提交历史未加载完时，搜索由主机查找，不再下载全部提交
-- 新增 `kuai repo status`、`kuai repo fetch`、`kuai repo pull`：批量查看、获取、拉取名单中的仓库
-- 修复提交详情、比较页中改动较短的文件名显示不全
-- 修复定时任务运行 AI 程序时，它回答完以后的运行都被跳过
-- 定时任务中的 AI 程序回答完、闲置 10 分钟后自动结束，AI 任务去掉「保留会话」
-- 定时任务的运行画面中可「继续对话」，没看过的运行标为「待查看」
-- 「已归档」中 OpenCode、Antigravity CLI 的会话也可「继续」
-- SSH 页左栏默认变窄，拖动宽度不再影响其他页
+- Repository status, history, changes, comparisons, recovery, and related reads now go through kuaid on the host. Repositories on this computer use this computer's kuaid.
+- kuaid now also handles staging, committing, switching branches, merging, rebasing, pushing, cloning, and related operations.
+- Commit history loads on demand, so large repositories open faster and remote repositories use much less bandwidth.
+- If commit history hasn't fully loaded, the host searches it without downloading every commit.
+- Added `kuai repo status`, `kuai repo fetch`, and `kuai repo pull` to check status, fetch, or pull for repositories in the list in bulk.
+- Fixed clipped filenames for files with short diffs in commit details and on the Compare page.
+- Fixed subsequent scheduled runs being skipped after an AI program finished responding.
+- AI programs in scheduled tasks now exit after they finish responding and have been idle for 10 minutes. Removed "Keep Session" from AI tasks.
+- Select "Continue conversation" from a scheduled task run. Runs you haven't viewed are marked "Needs attention."
+- You can now select "Resume" for OpenCode and Antigravity CLI sessions under "Archived."
+- The SSH sidebar is narrower by default. Resizing it no longer affects other pages.
 
 ## 2.2.0
 
-- 主机名单、密码和到主机的 SSH 连接改由本机的 kuaid 管理，Kuai 的各个窗口和命令行共用，每台主机只建一条 SSH 连接
-- 新增 `kuai host`：在命令行中添加、修改、删除、测试主机，保存密码，转发端口
-- 新增全局选项 `--host <主机>`：在电脑上直接操作该主机上的会话、仓库等，`--host A>B` 指经 A 连接的 B
-- 经其他主机连接的主机，由那台主机用它保存的密码登录
-- 经其他主机连接的主机也能转发端口
-- Linux 上主机的密码改存在主机状态文件旁仅本人可读的文件中（位置见 `kuai daemon paths`）
-- 命令行中终端、对话的命令并入 `session`，去掉 `term`、`chat`
-- 新增 kuai 技能：在「管理此主机 → 预设」或用 `kuai skill install` 装给 Claude Code、Codex、OpenCode、Antigravity CLI 等，它们就会用 `kuai`
-- 新增 `kuai models`：列出程序在主机上可用的模型、思考深度和权限模式
-- `kuai session new --chat` 新增 `--mode`（权限模式）、`--wait`（等首轮回复）
-- 终端也能 `kuai session send --wait`：等命令运行完，输出新增的内容；`--timeout` 限定最长等待
-- Claude Code、Codex 的对话会话中也设有 `KUAI_TERM`
-- 登录时的密码框写明是哪台主机
-- 在管理页切换主机时，转到该主机的管理页
-- 修复在密码框点「取消」后又弹出一次
-- 修复 Windows 主机设有 NoDefaultCurrentDirectoryInExePath 时无法连接
-- 修复经 Windows 主机连接其名下的主机时卡住
+- This computer's kuaid now manages the host list, passwords, and SSH connections. All Kuai windows and the CLI share one SSH connection per host.
+- Added `kuai host` to add, edit, remove, and test hosts, save passwords, and forward ports from the CLI.
+- Added the global `--host <host>` option to manage a host's sessions, repositories, and more from this computer. `--host A>B` connects to B through A.
+- When connecting through another host, that host uses its saved password to sign in to the destination host.
+- Port forwarding now works for hosts reached through another host.
+- On Linux, host passwords are now stored beside the host state file in a file only the current user can read. See `kuai daemon paths` for its location.
+- Merged the terminal and chat CLI commands into `session` and removed `term` and `chat`.
+- Added the kuai skill. Install it under Manage This Host → Presets or with `kuai skill install` so Claude Code, Codex, OpenCode, Antigravity CLI, and other programs can use `kuai`.
+- Added `kuai models` to list the models, reasoning effort levels, and permission modes available to a program on the host.
+- `kuai session new --chat` now accepts `--mode` to set the permission mode and `--wait` to wait for the first reply.
+- Terminals now support `kuai session send --wait` to wait for the command to finish and print new output. Set the maximum wait with `--timeout`.
+- Claude Code and Codex chat sessions now also set `KUAI_TERM`.
+- The sign-in password prompt now identifies the host.
+- Switching hosts from the management page opens the selected host's management page.
+- Fixed the password prompt reappearing after you click "Cancel."
+- Fixed connection failures on Windows hosts with NoDefaultCurrentDirectoryInExePath set.
+- Fixed a hang when connecting through a Windows host to a host listed under it.
 
 ## 2.1.0
 
-- 命令行改名为 `kuai`（原 `kuaid`），常驻进程仍叫 kuaid
-- `kuai` 自动加入 PATH（Windows 为用户 Path，Linux 为 `~/.local/bin`），自己打开的终端中也能直接运行
-- Linux 的 .deb 不再提供 `/usr/bin/kuai`，终端中的 `kuai` 即命令行
+- Renamed the CLI from `kuaid` to `kuai`. The daemon is still called kuaid.
+- `kuai` is now available on PATH automatically through the user Path on Windows and `~/.local/bin` on Linux, even in terminals you open yourself.
+- The Linux .deb package no longer provides `/usr/bin/kuai`, so `kuai` in a terminal runs the CLI.
 
 ## 2.0.0
 
-- 新增命令行 `kuaid`：在主机上查看和操作会话、终端、对话、归档、仓库、工作区、预设、定时任务、SSH 主机和文件
-- Kuai 打开的终端中可直接运行 `kuaid`，Claude Code 等程序可借此新开终端、输入文字、读取屏幕
-- 主机上 kuaid 的报错跟随界面语言
-- Windows 上的 kuaid 只接受本账号经命名管道的连接，不再监听本机端口
-- 主机可设代理（管理此主机 → 常驻进程）：该主机上的终端、对话会话和 Git 操作经它访问网络，SSH 除外
-- 代理尚未就绪时，新建会话、定时任务和用量重置后的自动继续等它就绪再启动
-- 代理可选「OpenCode 以 --standalone 启动」：OpenCode 不连接已运行的后台服务，经代理访问网络
-- 会话名称保存在主机上，各台电脑和命令行显示一致
-- 同名会话以「#序号」区分
-- 退出时停在文件页或 SSH 页的，重新打开回到该页
-- 各台电脑上的 Kuai 均需更新到 2.0：主机上的 kuaid 更新到 2.0 后，1.x 的 Kuai 无法连接
-- 修复 Windows 上 kuaid 每次连接都多开一个控制台进程
-- 修复粘贴微信、QQ 中复制的图片时多出「[图片]」
-- 修复中文 PowerShell 中启动未安装的程序时没有提示
-- 修复程序未安装的提示条遮住终端内容
-- 修复提交框较窄时下方一行显示不全
+- Added the `kuaid` CLI to view and manage sessions, terminals, chats, archives, repositories, workspaces, presets, scheduled tasks, SSH hosts, and files on the host.
+- Run `kuaid` directly in terminals opened by Kuai. Programs such as Claude Code can use it to open terminals, type text, and read the screen.
+- kuaid errors from the host now use the UI language.
+- On Windows, kuaid now accepts only named pipe connections from the same account and no longer listens on a local port.
+- Configure a host proxy under Manage This Host → Daemon. Terminals, chat sessions, and Git operations on that host use it for network access. SSH connections are exempt.
+- New sessions, scheduled tasks, and automatic resumption after usage resets now wait for the proxy to be ready.
+- Proxy settings now offer "Launch OpenCode with --standalone" so OpenCode uses the proxy without connecting to an existing background service.
+- Session names are stored on the host and shown consistently across computers and in the CLI.
+- Sessions with the same name are distinguished by a "#number" suffix.
+- Kuai reopens to the Files or SSH page if you were on that page when you quit.
+- Update Kuai to 2.0 on every computer. Kuai 1.x can't connect once the host's kuaid is upgraded to 2.0.
+- Fixed kuaid spawning an extra console process on Windows for every connection.
+- Fixed an extra "[Image]" appearing when pasting images copied from WeChat or QQ.
+- In Chinese-language PowerShell, Kuai now shows a warning when you try to launch a program that isn't installed.
+- Fixed the missing-program banner covering terminal content.
+- Fixed the bottom row of the commit box getting clipped when the box is narrow.
 
 ## 1.43.0
 
-- SSH 主机页的分组树改成分组栏：点「新建连接」时左栏缩窄，分组栏滑出叠在上面
-- 导入 electerm 书签时，多级分类建成对应的各级分组
-- 修复 SSH 主机页搜索框的提示文字、左栏较长的主机名显示不全
+- Replaced the group tree on the SSH Hosts page with a group pane. Clicking "New Connection" narrows the left sidebar and slides the group pane over it.
+- Importing electerm bookmarks now preserves nested categories as matching groups.
+- Fixed clipped search box placeholder text and long host names in the sidebar on the SSH Hosts page.
 
 ## 1.42.0
 
-- SSH 主机的分组可多层级：主机页左边是分组树，选中分组列出它和下面各级的主机，主机卡片可拖到分组上
-- 子分组没填的用户名、密钥、跳板机和颜色沿用上级，主机详情和表单标明来自哪个分组
-- 新开的 Claude Code 对话，权限模式默认改为「完全访问」，并以 Kuai 自己的入口名启动
-- 会话页侧栏中点击过的会话立即清除「待查看」
-- 选中项和悬停的底色更明显，几选一的弹层中选中项加勾
-- 额度改为显示本周已用，收起时每个订阅一行，列出 5 小时和本周
-- 会话页的详情面板默认收起
-- 对话会话的提问、确认、计划、提示和出错中的路径可点击打开
-- 修复预设命令前面设了环境变量（例如 `CLAUDE_CONFIG_DIR=… claude`）时，额度和会话列表认不出程序
+- SSH host groups can now be nested in a tree on the left of the Hosts page. Select a group to see its hosts and all hosts in its subgroups. Drag host cards onto a group to move them.
+- Subgroups inherit any unspecified username, key, jump host, and color from their parent. Host details and forms show which group each value comes from.
+- New Claude Code chats default to "Full Access" and launch under Kuai's own entry point name.
+- Clicking a session in the Sessions sidebar immediately clears its "Needs attention" status.
+- Selection and hover highlights are more visible. Single-choice popups show a checkmark next to the selected option.
+- Quota now shows how much you've used this week. The collapsed view shows one row per subscription with usage for the 5-hour window and the current week.
+- The details pane on the Sessions page is collapsed by default.
+- You can click to open paths in chat questions, confirmations, plans, prompts, and errors.
+- Fixed quota and the session list failing to recognize programs when a preset command starts with an environment variable assignment, such as `CLAUDE_CONFIG_DIR=… claude`.
 
 ## 1.41.0
 
-- 会话页左栏底部新增「额度」，列出主机上 Claude Code、Codex、Antigravity CLI 各订阅已用多少，点开看各档的重置时间
-- 对话会话的模型较多时可搜索
-- Codex 对话可选速度，Claude Code 对话可选快速模式（按额外用量计费）
-- 新开的 Claude Code、Codex 对话，权限模式默认为「自动」
-- 权限模式的说明改为各程序自己的说法
-- 详情面板列出此仓库的全部会话并高亮当前会话，切换会话时不再跳动
-- 外观设置中选了不含中文的字体时会提示；终端的「中文字体」只列含中文的字体
-- 修复 Codex 配置了自动审阅时，选「每次询问」也不询问
+- Added "Quota" at the bottom of the Sessions sidebar. It shows usage for each Claude Code, Codex, and Antigravity CLI subscription on the host. Expand it to see when each limit resets.
+- Search the model picker in chat sessions when many models are available.
+- Codex chats offer a choice of speed, and Claude Code chats offer Fast Mode (billed as extra usage).
+- New Claude Code and Codex chats default to the "Auto" permission mode.
+- Permission mode descriptions now use each program's own terminology.
+- The details pane lists all sessions for the repository and highlights the current session. It no longer jumps when you switch sessions.
+- Appearance settings warn when the selected font doesn't support Chinese. The terminal's "Chinese Font" setting lists only fonts that support Chinese.
+- Fixed Codex skipping prompts in "Ask Every Time" mode when automatic review was configured.
 
 ## 1.40.0
 
-- 新增「SSH」页：添加 SSH 主机后直接打开终端，主机上不安装任何程序；连接由当前窗口的主机发起，关闭 Kuai 后保持
-- SSH 主机可分组，可设跳板机和连接后运行的命令，可从 ~/.ssh/config、electerm 书签导入
-- SSH 文件传输：双栏在本机、当前主机和 SSH 主机之间传文件和目录，文件拖进终端即上传
-- SSH 端口转发（本地、远程、动态）由主机保持，断线自动重连
-- SSH 快捷命令、密钥（生成、导入、安装到主机）、终端并排和同时输入、主机负载、记录输出
-- 预设改为保存在主机上，连接同一台主机的设备共用，在「管理此主机 → 预设」中修改，可从其他主机复制
-- 原来保存在本机的预设，首次连接各主机时自动合并过去
-- 对话会话的回答中，路径和网址可点击打开
-- Claude Code、Codex 的对话会话用量到上限后，重置时由主机自动发送「继续」，可在设置中关闭
-- 对话会话输入框中的图片可点击看大图，/usage 等命令的输出保留换行和缩进
-- 对话会话在另一个工作树中改文件时，详情面板跟着切换
-- 修复预设命令用 --settings 设的环境变量（例如换配置目录）在对话会话中没有生效
-- 修复 Windows 主机的会话页中，其他电脑新建的对话会话把同一个仓库列成两个
-- 修复 Linux 上已关闭的窗口下次启动时又打开，主机改名后窗口标题不变
+- Added an "SSH" page. Add an SSH host and open a terminal without installing anything on it. The host for the current window starts the connection, which stays open after you close Kuai.
+- Group SSH hosts, configure a jump host and a command to run after connecting, and import hosts from ~/.ssh/config or electerm bookmarks.
+- The dual-pane SSH file transfer view moves files and directories between this computer, the current host, and the SSH host. Drop a file into the terminal to upload it.
+- The host keeps SSH port forwarding (local, remote, and dynamic) active and reconnects automatically after a disconnect.
+- Added SSH quick commands, key management (generate, import, and install on hosts), side-by-side terminals with simultaneous input, host load monitoring, and output logging.
+- Presets are now stored on the host and shared by devices connected to it. Edit them under Manage This Host → Presets or copy them from another host.
+- Presets previously stored on this computer are automatically merged into each host's presets the first time you connect.
+- You can click to open paths and URLs in chat replies.
+- When a Claude Code or Codex chat session hits its usage limit, the host automatically sends "continue" when usage resets. You can turn this off in Settings.
+- Click an image in the chat input box to enlarge it. Output from commands such as /usage preserves line breaks and indentation.
+- When a chat session edits files in another worktree, the details pane switches to that worktree.
+- Fixed environment variables set with --settings in preset commands, such as those used to change the configuration directory, not taking effect in chat sessions.
+- Fixed duplicate repository listings on a Windows host’s Sessions page when chat sessions were created from another computer.
+- Fixed closed windows reopening on the next launch and window titles failing to update after a host was renamed on Linux.
 
 ## 1.39.0
 
-- 新增对话会话：Claude Code、Codex、OpenCode 由 Kuai 直接驱动，回答逐字显示，每轮的过程折成一行
-- 对话会话在输入框中批准、回答提问，切换模型、思考深度和权限模式，显示上下文和额度用量
-- 对话会话在主机上运行，关闭 Kuai 或断线后照常工作；归档后可只读查看或「继续」
-- 新建会话页改版：可粘贴、拖入图片和文件，左下角选择对话或终端，选仓库时可按工作区筛选
-- 去掉试验功能「Claude Code 对话视图」和会话顶栏的「对话 / 终端」切换
-- 修复新建终端、定时任务启动 Codex 时，自动按下的回车选中 Codex 的「立即升级」
+- Added chat sessions: Kuai runs Claude Code, Codex, and OpenCode directly, streams replies character by character, and collapses each turn’s activity into one line.
+- Approve requests, answer questions, and switch models, reasoning effort, and permission modes from the chat input box. Chat also shows context and quota usage.
+- Chat sessions run on the host and keep working after Kuai closes or disconnects. Archived sessions can be viewed read-only or resumed with “Continue.”
+- Redesigned the New Session page: Paste or drop images and files, choose Chat or Terminal in the lower left, and filter repositories by workspace.
+- Removed the experimental “Claude Code Chat View” and the “Chat / Terminal” switch from the session toolbar.
+- Fixed an automatic Enter keypress selecting “Upgrade Now” when Codex starts in a new terminal or scheduled task.
 
 ## 1.38.0
 
-- Git 页、文件页改版：仓库列表移到左栏，可收起；去掉工作区和仓库标签那一行，左栏收起后不再显示一列图标
-- 顶栏的获取、拉取、推送、贮藏带文字，右侧新增详情面板（主机和目录、工作区、此仓库的会话）
-- 文件页打开的文件移到左栏；没打开文件时列出改动的文件
-- 本地修改的提交框改为卡片，改动和编辑器放进圆角框，已暂存紧跟在未暂存下面
-- 标题栏的「会话」「Git」「文件」改为分段按钮
+- Redesigned the Git and Files pages: Moved repositories to a collapsible left sidebar, removed the workspace and repository tab row, and removed the icon column shown when the sidebar was collapsed.
+- Added text labels for Fetch, Pull, Push, and Stash in the toolbar and a right-hand details panel showing the host, directory, workspace, and repository sessions.
+- Moved open files to the Files sidebar. When no files are open, the sidebar lists changed files.
+- Turned the Local Changes commit form into a card, put changes and the editor in rounded containers, and moved staged changes directly below unstaged changes.
+- Changed the “Sessions,” “Git,” and “Files” title bar buttons to a segmented control.
 
 ## 1.37.1
 
-- 对话视图打开很长的会话时先显示最近的对话，更早的点「显示更早的对话」再读取
-- 修复对话视图中换了模型后，输入框仍显示原来的模型
+- Chat view loads recent messages first in long sessions. Click “Show Earlier Messages” to load older ones.
+- Fixed the chat input box showing the previous model after switching models.
 
 ## 1.37.0
 
-- 会话页改版：左栏按仓库分层、每个会话一行，去掉标签栏；新增详情面板，列出分支、改动和此仓库的其他会话
-- 对话视图改版：输入框中可切换模型、思考深度和模式，在输入框内批准或拒绝，`/usage` 等终端面板直接显示
-- 默认深色、浅色配色更新
-- 会话结束时自动归档：侧栏「已归档」可查看最后画面和对话，Claude Code、Codex 的会话可「继续」
-- 会话右键新增「归档」；关闭 AI 会话即归档，「结束」改名为「结束并删除」
-- 设置 → 外观可调界面和对话视图的字体、字号
-- 同时装有商店版和其他版本的 PowerShell 7 时，终端用非商店版
-- 对话视图显示 Claude Code 干活途中的说明（终端中标「summary」的内容）
-- 修复 1.36.1 中定时任务把 Claude Code 的目录信任写到 `--settings` 指定的目录、运行时仍询问信任的问题
-- 对话视图确认、拒绝、发送前先核对终端画面，不再误批准或把文字送进 shell
-- 对话视图发送失败或中途切换终端时保留草稿和附件
-- 对话视图把子 agent 发来的消息显示为一行提示，不再显示成用户的消息
-- 同一仓库下新开的会话排在最后，不再插到中间
-- 定时任务在 PowerShell、cmd 中改为程序启动后粘贴提示词，引号和特殊字符原样送达
-- 定时任务数不清改动时保留工作树；有新提交或暂存内容的工作树和分支不删除
-- 定时任务在两处同时编辑时，后保存的一方提示冲突，不再覆盖
-- 修复常驻进程重启后定时任务的运行记录认错终端、夏令时切换时补跑或漏跑
-- 仅一次的任务手动运行后仍按原定时间运行，试运行的会话没关也照常运行
-- 终端中 Claude Code 写成链接的文件按住 Ctrl 单击可打开，`路径#L12` 跳到对应行
-- 对话视图中点文件链接在文件页打开，找不到时提示
-- 自定义命令中的分支名、文件名按所用 shell 转义
-- 导出补丁固定路径前缀，包含全部未跟踪文件和贮藏中的未跟踪文件
-- 作为提交应用补丁失败时不再中止已有的 `git am`；撤销改名补丁不再丢失原文件
-- 恢复文件版本不再删除工作区外或读取失败的文件
-- 整理待推送的提交支持与上游分叉的分支，核对不通过时保留清单和说明
-- 拉取后可撤销
-- 停用主机前写完映射目录中已收到的写入；停用跳板机时相关主机和端口转发一并停止
-- 关闭窗口或退出时提示正在进行的 Git 操作
-- 首次使用可从欢迎页添加主机
-- 修复路径或时长含中文时界面崩溃
-- 卸载时保留无仓库任务的目录和会话记录，提示中补充停止远程常驻进程的方法
+- Redesigned the Sessions page: The sidebar groups sessions by repository, with one row per session and no tab bar. A new details panel shows the branch, changes, and other sessions for the repository.
+- Redesigned chat view: Switch models, reasoning effort, and modes or approve and deny requests in the input box. Terminal panels such as `/usage` appear directly in chat view.
+- Updated the default dark and light color schemes.
+- Sessions are archived automatically when they end. View the last screen and chat under “Archived” in the sidebar, or use “Continue” to resume Claude Code and Codex sessions.
+- Added “Archive” to the session context menu. Closing an AI session archives it, and “End” is now “End and Delete.”
+- Customize the font and font size for the interface and chat view in Settings → Appearance.
+- Terminals use a non-Store version of PowerShell 7 when both Store and non-Store versions are installed.
+- Chat view shows Claude Code’s progress notes, which are labeled “summary” in the terminal.
+- Fixed a 1.36.1 issue where scheduled tasks wrote Claude Code’s directory trust to the directory specified by `--settings` but still prompted for trust at runtime.
+- Chat view checks the terminal screen before approving, denying, or sending to prevent accidental approvals or text being sent to the shell.
+- Chat view preserves drafts and attachments if sending fails or you switch terminals mid-send.
+- Chat view shows messages from subagents as single-line notices instead of user messages.
+- New sessions appear at the end of their repository’s list instead of being inserted in the middle.
+- Scheduled tasks in PowerShell and cmd paste the prompt after the program starts, preserving quotes and special characters.
+- Scheduled tasks keep worktrees when they can’t count changes and preserve worktrees and branches with new commits or staged changes.
+- When a scheduled task is edited in two places, the second save reports a conflict instead of overwriting the first.
+- Fixed scheduled task run records pointing to the wrong terminal after a daemon restart and tasks running extra times or being skipped during daylight saving time changes.
+- One-time tasks still run at their original scheduled time after a manual run, even if the test-run session is still open.
+- Ctrl-click file links created by Claude Code in the terminal to open them. Links in the form `path#L12` jump to the specified line.
+- File links in chat view open on the Files page. Kuai notifies you if a file can’t be found.
+- Custom commands escape branch and file names for the shell in use.
+- Patch exports use fixed path prefixes and include all untracked files, including those in stashes.
+- Failing to apply a patch as a commit no longer aborts an existing `git am`. Reversing a rename patch preserves the original file.
+- Restoring a file version no longer deletes files outside the working tree or files that couldn’t be read.
+- Organizing commits to push now supports branches that have diverged from upstream. If validation fails, the list and explanation are preserved.
+- Pulls can now be undone.
+- Disabling a host first completes writes already received for mapped directories. Disabling a jump host also stops associated hosts and port forwarding.
+- Kuai warns about Git operations in progress when you close a window or quit.
+- Add a host from the welcome page on first use.
+- Fixed a UI crash when a path or duration contained Chinese text.
+- Uninstalling preserves directories and session records for tasks without a repository and explains how to stop remote daemons.
 
 ## 1.36.1
 
-- 修复对话视图认不出用 `--settings` 换了配置目录的 Claude Code，一直显示「终端中未运行 Claude Code」
-- 定时任务按 `--settings` 里设的配置目录替 Claude Code 信任目录
+- Fixed chat view getting stuck on “Claude Code is not running in the terminal” when Claude Code used `--settings` to change its configuration directory.
+- Scheduled tasks mark directories as trusted for Claude Code using the configuration directory set in `--settings`.
 
 ## 1.36.0
 
-- 对话视图（试验功能）按轮显示：一轮结束后过程折成一行，下面是回答和本轮改动的文件
-- 进行中的一轮只显示当前一步，点开看这一段
-- 确认框固定在输入框上方；在输入框写说明再发送即拒绝，只输入选项编号则选择该项
-- 连续修改的文件合成一行；路径放不下时省略开头
-- 修复确认框有时只显示英文问话、不显示要运行的命令或改动的问题
+- The experimental chat view groups activity by turn. When a turn ends, its activity collapses into one line above the reply and the files changed in that turn.
+- An in-progress turn shows only its current step. Click it to expand that part.
+- Confirmation prompts stay above the input box. Send an explanation to deny the request, or enter only an option number to select it.
+- Consecutive file changes are grouped on one line. Paths are shortened from the start when they don’t fit.
+- Fixed some confirmation prompts showing only the English question and omitting the command to run or the changes.
 
 ## 1.35.0
 
-- 添加主机和主机的「连接」改用同一张表单，「编辑主机」对话框取消
-- 主机地址、端口、用户名、密码分格填写；整串粘贴「用户名@地址:端口」或 ssh 命令时自动拆分
-- 添加主机时登录方式默认为密码
-- 「连接」页右侧显示连接状态，可重新连接、诊断、停用
-- 添加主机页连接前列出主机要求，连接失败后持续显示原因
-- 界面文字修订：添加主机、新建会话、管理主机几页改为书面语，删去操作说明
-- 会话列表底部不再列出未连接的其他主机
+- Adding a host and opening its “Connect” page now use the same form. Removed the “Edit Host” dialog.
+- Enter the host address, port, username, and password in separate fields. Paste a full “username@address:port” string or ssh command to fill the fields automatically.
+- Password authentication is the default when adding a host.
+- The right side of the “Connect” page shows connection status and lets you reconnect, diagnose, or disable the host.
+- The Add Host page lists host requirements before connecting and keeps the failure reason visible if the connection fails.
+- Updated Add Host, New Session, and Manage Host with more formal wording and removed how-to text.
+- The session list no longer shows other disconnected hosts at the bottom.
 
 ## 1.34.0
 
-- 添加主机改为一页：填「用户名@地址」即可连接，右侧显示进度和失败原因，连上才保留
-- 「管理主机」改为只管当前主机：仓库、连接、常驻进程、目录映射
-- 工作区改为仓库上的标签，用于筛选；「管理工作区」页取消，在仓库行上点击标记修改
-- 新建会话改为一页：写下第一句话，选择仓库、程序、模型和思考深度，按 Enter 开始
-- 会话可以开在不是仓库的目录中（选仓库时点「其他目录…」）
-- 主机可以停用：保留配置，不再连接
-- 托盘图标取消：关闭窗口只关该窗口，关闭最后一个窗口时退出，退出前确认（可在设置中关闭）
-- 标题栏「会话」和主机菜单上的待查看个数取消
-- 新建工作区、新建定时任务不再选择主机，使用窗口的主机
-- 修复程序未启动时定时任务的提示词被当作命令执行的问题
-- 修复已关闭的窗口下次启动时又被打开的问题
+- Added a single-page host setup: Enter “username@address” to connect. Progress and errors appear on the right, and the host is saved only after it connects.
+- “Manage Host” now manages only the current host’s repositories, connection, daemon, and directory mappings.
+- Workspaces are now repository tags used for filtering. Click the tag in a repository row to edit it. Removed the “Manage Workspaces” page.
+- New Session is now a single page. Enter your first message, choose a repository, program, model, and reasoning effort, and press Enter to start.
+- Start a session in a directory outside a repository by choosing “Other Directory…” in the repository picker.
+- Disable a host to stop connecting to it while keeping its configuration.
+- Removed the tray icon. Closing a window closes only that window. Closing the last window quits after confirmation, which can be disabled in Settings.
+- Removed the counts of sessions awaiting review from “Sessions” in the title bar and from the host menu.
+- New workspaces and scheduled tasks use the window’s host without asking you to select one.
+- Fixed scheduled task prompts being executed as commands when the program hadn’t started.
+- Fixed closed windows reopening on the next launch.
 
 ## 1.33.0
 
-- 界面重排：一个窗口只看一台主机，标题栏并排「会话」「Git」「文件」三页，原来的仓库标签页取消
-- 左上角的主机按钮切换主机、在新窗口打开主机、进入「管理主机」；每台主机可开多个窗口，下次启动时还原
-- 左侧栏随三页切换内容：会话列表、仓库侧栏、目录树；收起和展开三页共用
-- 「会话」页只列出这台主机上有会话的仓库；「新建会话」可按工作区筛选仓库
-- 会话可以不选仓库，在主机的临时目录中运行
-- 「定时任务」移到「会话」页左侧栏，以卡片列出，点击进入详情
-- 「Git」「文件」上方新增一行：工作区下拉和其中的仓库，子仓库在当前仓库后的「⌄」中
-- 仓库自己的终端页取消，终端都在「会话」页；Ctrl+` 查看当前仓库的会话
+- Each window now shows one host, with “Sessions,” “Git,” and “Files” side by side in the title bar. Removed the repository tabs.
+- Use the top-left host button to switch hosts, open a host in a new window, or open “Manage Host.” Each host can have multiple windows, which are restored on the next launch.
+- The left sidebar shows the session list, repository sidebar, or directory tree depending on the page. All three pages share the same collapsed or expanded state.
+- “Sessions” lists only repositories with sessions on the current host. “New Session” can filter repositories by workspace.
+- Start a session without selecting a repository to run it in a temporary directory on the host.
+- Moved “Scheduled Tasks” to the Sessions sidebar. Click a task card to open its details.
+- Added a row above “Git” and “Files” with a workspace dropdown and its repositories. Subrepositories are in the “⌄” menu after the current repository.
+- Moved all terminals to Sessions and removed the separate terminal page for each repository. Press Ctrl+Backtick to see sessions for the current repository.
 
 ## 1.32.0
 
-- 会话页标签栏放不下的终端收进「⌄ N」，终端可拖动排序，右侧工具收进「⋯」
-- 定时任务可不选仓库，在任务自己的目录中运行
-- 保存定时任务时可替 Claude Code、Codex、Antigravity 信任运行目录，模型可从主机上的列表中选择
-- 界面文字精简：有数据的只列数据，去掉与按钮、标题重复的提示和说明
-- 修复对话视图切走后未发送的文字和图片丢失的问题
-- 修复定时任务的模型名带空格时提示词丢失的问题
+- Terminal tabs that don’t fit on the Sessions page go in “⌄ N.” Drag terminals to reorder them. Tools on the right moved into “⋯.”
+- Scheduled tasks can run in their own directories without a repository.
+- When saving a scheduled task, mark its working directory as trusted for Claude Code, Codex, or Antigravity and select a model from the host’s list.
+- Simplified the interface by showing just the data when available and removing prompts and descriptions that duplicate buttons or headings.
+- Fixed losing unsent text and images when switching away from chat view.
+- Fixed scheduled task prompts being lost when the model name contains spaces.
 
 ## 1.31.1
 
-- 修复对话视图中压缩过的会话显示不全或重复、并行的工具调用不显示结果的问题
-- 对话视图显示 Claude Code 工作时插入的消息，压缩对话的分隔线可展开查看摘要
-- 对话视图打开很长的会话更快
+- Fixed missing or duplicated messages in compacted sessions and missing results from parallel tool calls in chat view.
+- Chat view shows messages Claude Code inserts while working. Expand the chat compaction divider to see the summary.
+- Chat view opens very long sessions faster.
 
 ## 1.31.0
 
-- 新增试验功能「Claude Code 对话视图」（设置 → 终端 → 试验功能）：运行 Claude Code 的终端可切换成对话显示
-- 对话视图显示 Markdown 回复、图片、工具调用和文件改动，Claude Code 请求确认时显示为按钮
-- 在对话视图中可直接发送消息和图片，Claude Code 工作时可停止
+- Added the experimental “Claude Code Chat View” in Settings → Terminal → Experimental Features. Terminals running Claude Code can switch to chat view.
+- Chat view shows Markdown replies, images, tool calls, and file changes. Claude Code confirmation requests appear as buttons.
+- Send messages and images directly from chat view, and stop Claude Code while it’s working.
 
 ## 1.30.0
 
-- 在终端中手动启动的 Codex 等经 npm 安装的 AI 助手也能识别，停下时同样提醒
-- 经 cmd、Git Bash 运行的程序按程序本身识别，不再显示为 cmd 或 bash
-- 终端名称不再带 AI 助手自己加的状态符号，只保留左侧的图标
-- 手动启动、不设标题的 AI 助手（如 Antigravity）以预设名称显示，不再显示为 pwsh
-- Codex 的终端名称去掉末尾与仓库同名的目录名
-- OpenCode、Antigravity 工作时的提示也用于判断是否在干活，自行接着进行的短暂工作也会提醒
-- 精简通知：切换、推送、获取、复制等结果已显示在界面上的操作不再弹出提示，保留的提示改为一句话
-- 任务页侧栏的主机只在未连接时显示状态
+- Kuai detects npm-installed AI assistants such as Codex when started manually in the terminal and notifies you when they stop.
+- Programs launched through cmd or Git Bash are identified by the program itself instead of cmd or bash.
+- Terminal names omit status symbols added by AI assistants and keep only the icon on the left.
+- Manually started AI assistants that don’t set a title, such as Antigravity, display their preset name instead of pwsh.
+- Codex terminal names omit the trailing directory name when it matches the repository name.
+- Kuai also uses OpenCode and Antigravity progress messages to detect activity and sends notifications for brief bursts of work that resume on their own.
+- Actions whose results are already visible, such as switching, pushing, fetching, or copying, no longer show pop-up notifications. Remaining notifications use one sentence.
+- Hosts in the Tasks sidebar show connection status only when disconnected.
 
 ## 1.29.0
 
-- 定时任务的运行只在任务页中查看和接着输入，不再列入会话页
-- 标题栏的「任务」显示待查看的运行数，提醒中的「前往」直接打开那次运行
-- 定时任务的运行可转为普通会话，移到会话页，不再计入保留的会话
-- 定时任务可自定义要运行的命令
-- 新建定时任务时不再预先填好主机和仓库
-- AI 终端的静默、待查看及其时长只按干活计算，Claude Code 闲置时检查更新、显示提示或压缩对话不再算作输出
-- 修复预设的命令是 .cmd 等脚本时不提醒待查看的问题
+- View scheduled task runs and continue entering input on the Tasks page. Runs no longer appear on the Sessions page.
+- “Tasks” in the title bar shows how many runs are awaiting review. “Go To” in a notification opens that run directly.
+- Convert a scheduled task run to a regular session to move it to the Sessions page and exclude it from the task’s retained session count.
+- Scheduled tasks can run custom commands.
+- The host and repository are no longer prefilled when creating a scheduled task.
+- AI terminal silence, review status, and their timers now reflect active work only. Idle Claude Code update checks, hints, and chat compaction no longer count as output.
+- Fixed missing review notifications when a preset command runs a script such as a .cmd file.
 
 ## 1.28.0
 
-- 新增定时任务：到点在主机上打开终端，运行所选的终端预设，可指定模型、思考深度和提示词
-- 定时任务按所在主机的时区运行，Kuai 关着、电脑睡着也照常运行；时间可选常用的几种，也可写 cron 表达式
-- 定时任务可在新的工作树中运行，没有改动的工作树在会话结束后删除
-- 运行记录列出用时和最后一行，可打开会话或查看最后的画面
-- 主机页新增「常驻进程」一栏：查看状态、设置开机时启动、重启
-- 会话页中定时任务打开的终端带时钟标记，同一任务的几次运行折成一行
-- 整理提交中途停下、继续、中止时的提示称「整理」，终端里发起的变基仍称「变基」
-- 后台运行的预设命令完成后，通知保留到查看输出或关闭
+- Added scheduled tasks that open a terminal on the host at the scheduled time and run the selected terminal preset with an optional model, reasoning effort, and prompt.
+- Scheduled tasks use the host’s time zone and run even when Kuai is closed or your computer is asleep. Choose a common schedule or enter a cron expression.
+- Scheduled tasks can run in a new worktree. Unchanged worktrees are deleted when the session ends.
+- Run history shows the duration and last line of output. Open the session or view its last screen.
+- Added a “Daemon” section to the host page to check status, enable startup at boot, and restart the daemon.
+- Terminals opened by scheduled tasks have a clock icon on the Sessions page. Multiple runs of the same task are grouped into one row.
+- Prompts for pausing, continuing, or aborting “Organize Commits” use “organize.” Rebases started in the terminal still use “rebase.”
+- Notifications for completed background preset commands stay visible until you view the output or dismiss them.
 
 ## 1.27.0
 
-- 快速打开（Ctrl+P）扩展为命令面板：仓库、命令、分支和标签、文件在同一处查找和执行
-- 交互式变基改为整页的「整理提交」：除调整顺序、修改说明、并入、丢弃外，可停下修改、拆分提交，其上的分支可一并移动
-- 本地修改、提交、贮藏、比较结果可导出或复制为补丁；补丁可从文件、剪贴板或拖入应用，应用前先检查
-- 文件可恢复到某个提交中或之前的版本
-- 逐行追溯可逐步查看更早的版本；可查看目录的历史
-- 提交时实时显示钩子的输出；钩子未通过时保留提交说明，可查看输出或跳过钩子
-- 新增「并入之前的提交」；提交可跳过钩子
-- 可在浏览器中打开仓库、提交和分支，创建合并请求（GitHub、GitLab、Gitee、Gitea、Bitbucket）
-- 变基、整理提交、重置、合并、拉取、修改提交后可撤销
-- 合并前提示是否会有冲突；已解决的冲突可重新解决
-- 分支可置顶；侧栏可多选分支或标签，批量推送、删除
-- 贮藏可仅贮藏已暂存的改动或保留已暂存的改动，可重命名、转为分支
-- 提交图可显示贮藏，可只走第一父提交
-- 预设命令可加入提交、分支、文件的右键菜单
-- 标签页可拖动排序
-- 带按钮的通知放不下时，按钮换到下一行
-- 修复在提交说明中间按 Ctrl+Enter 会把该行拆成两行的问题
+- Expanded Quick Open (Ctrl+P) into a command palette for finding and acting on repositories, commands, branches, tags, and files in one place.
+- Interactive rebase is now the full-page “Organize Commits” view. Reorder, reword, squash, or drop commits, or pause to edit or split them. Branches pointing to those commits can move with them.
+- Export or copy local changes, commits, stashes, and comparisons as patches. Apply a patch from a file, the clipboard, or by dragging it in. Kuai checks patches before applying them.
+- Restore a file to its version in a commit or immediately before it.
+- Step back through older versions with line-by-line blame, or browse a directory’s history.
+- Commit hook output appears live. If a hook fails, Kuai keeps the commit message and lets you view the output or skip the hook.
+- Added “Squash into an Earlier Commit” and the option to skip hooks when committing.
+- Open repositories, commits, and branches in a browser and create pull or merge requests on GitHub, GitLab, Gitee, Gitea, and Bitbucket.
+- Undo rebases, commit reorganization, resets, merges, pulls, and commit amendments.
+- Kuai warns before a merge if there will be conflicts. Resolved conflicts can be reopened and resolved again.
+- Pin branches and select multiple branches or tags in the sidebar to push or delete them in bulk.
+- Stash only staged changes or keep staged changes in place. Rename a stash or turn it into a branch.
+- The commit graph can show stashes and follow only first parents.
+- Add preset commands to commit, branch, and file context menus.
+- Drag tabs to reorder them.
+- Notification buttons wrap to the next line when they don’t fit.
+- Fixed Ctrl+Enter splitting a line when pressed in the middle of a commit message.
 
 ## 1.26.0
 
-- 窗口最小化或收进托盘后，终端停下等待输入时照常提醒
-- 并排对比放不下时侧栏自动收起，仍不够宽时改为上下排；长行在本侧折行
-- 终端可从右键菜单或工具栏的「并排」直接并排查看，并排后可继续添加
-- Claude Code 未安装时给出官方安装脚本，点击「运行」即可安装
-- 主机 8 秒没有回应时，会话页标为「连接不稳」
-- 连接时输入的密码或私钥口令，连上后可选择保存
-- 欢迎页可在本机打开仓库、新建项目、克隆
-- 添加主机时不常用的选项收进「高级选项」，对话框在矮屏幕上可滚动
-- 确认主机密钥的对话框认得 OpenSSH 10 的提示
-- 转发到本机的端口可在提示或主机页的 ⋯ 菜单中停止
-- 设置中新增「点进终端时切换到英文输入」（Windows）
-- 报错提示不再自动消失；找不到 git 时可直接打开下载页
-- 尚无远程时的提示带「添加远程…」按钮
-- 合并有冲突时提交说明框预填合并说明，可修改
-- 合并、挑拣、贮藏时未设置提交作者，直接弹出设置；主机上尚未设置时默认用于所有仓库
-- 新仓库打开后停在「本地修改」；空仓库的文件页可直接新建文件
-- 推送到 GitHub 要求登录时提示使用个人访问令牌
-- 会话页正在查看的终端标签显示完整名称
-- 第一次收进托盘、第一次出现消息刻度时给出说明
-- 系统通知中的状态和终端最后一行分两行显示
-- 没有 winget 时先说明，再由你打开 WinFsp 下载页
-- 从未使用映射时，诊断不再列出「映射」一项
-- 卸载完成时说明远程主机上的 kuaid 仍在运行及清理方法
+- Kuai still notifies you when a terminal stops and waits for input, even if the window is minimized or in the tray.
+- The sidebar collapses automatically if a side-by-side diff won’t fit. If more room is needed, the panes stack vertically. Long lines wrap within their own pane.
+- Open terminals side by side from the context menu or the toolbar’s “Side by Side” action, then add more terminals to the view.
+- If Claude Code isn’t installed, Kuai shows the official installation script. Click “Run” to install it.
+- The Sessions page shows “Unstable Connection” when a host hasn’t responded for 8 seconds.
+- After connecting, you can save the password or private key passphrase you entered.
+- Open a repository, create a project, or clone a repository on this computer from the welcome page.
+- Less common host setup options moved under “Advanced Options.” The dialog scrolls on short screens.
+- The host key confirmation dialog recognizes OpenSSH 10 prompts.
+- Stop port forwards to this computer from the notification or the ⋯ menu on the host page.
+- Added “Switch to English Input When Clicking the Terminal” in Settings (Windows).
+- Error notifications stay visible. If git can’t be found, open its download page directly.
+- The message shown when no remote is configured includes an “Add Remote…” button.
+- When a merge has conflicts, the commit message box is prefilled with an editable merge message.
+- Merging, cherry-picking, or stashing opens author settings if no commit author is configured. If the host has no author configured, the settings apply to all repositories by default.
+- Newly opened repositories start on “Local Changes.” Create files directly from the Files page of an empty repository.
+- When a push to GitHub requires authentication, Kuai prompts you to use a personal access token.
+- The active terminal tab on the Sessions page shows its full name.
+- Added a tip the first time the window is minimized to the tray and when message tick marks first appear.
+- System notifications show the status and the terminal’s last line on separate lines.
+- If winget is unavailable, Kuai tells you first and lets you open the WinFsp download page yourself.
+- Diagnostics omit “Mapping” if mapping has never been used.
+- After uninstalling, Kuai explains that kuaid is still running on remote hosts and how to remove it.
 
 ## 1.25.0
 
-- 第一次启动显示欢迎页，引导连接主机或打开本机仓库；连上主机后列出主目录下的仓库，也可新建项目
-- 合并编辑器改为上下对照：当前、传入（可加共同祖先）在上，结果在下可直接编辑，采纳后跳到下一处
-- 获取、拉取、推送改为主按钮加下拉菜单，分支名下显示上次获取的时间
-- 推送、拉取的完整输出（包括服务器 hook 的说明）可在底部「输出」中查看
-- 丢弃改动后可以撤销（Ctrl+Z）
-- 会话页区分运行中、等你和空闲，断线主机的终端保留显示，离开期间有新输出时提醒
-- 终端可改名，同类终端自动编号；可勾选 2～4 个终端并排查看；F6 在侧栏和终端之间切换
-- 设置中新增「快捷键」页，可修改快捷键，新建终端的预设也可设快捷键
-- 本地修改可切换为单列表，勾选方框即暂存
-- 提交列表按住 Ctrl 或 Shift 单击可多选，批量挑拣、还原、压缩、导出补丁；选中两个时可比较
-- 提交详情可查看该提交时的全部文件并另存
-- 可设置外部比较、合并工具：Beyond Compare、WinMerge、Meld、KDiff3、P4Merge、VS Code 或自定义命令
-- 侧栏中的分支可拖到当前分支上合并或变基
-- 窗口变窄时侧栏、文件列表、提交框依次让位，最小窗口缩小到 720×480
-- 代码字号、Tab 宽度可在设置中修改，在改动上按住 Ctrl 滚动滚轮也可调整字号
-- 获取、拉取、推送、贮藏新增快捷键 Ctrl+Shift+F、L、P、S
-- 打开仓库的对话框说明当前目录的情况，可新建文件夹、显示隐藏目录
-- 工作区页跟随当前主机，可一次加入多个仓库
-- 丢弃、覆盖文件前核对内容，确认期间文件又被改过时不执行
-- 提交前核对暂存区，与界面显示的不一致时不提交
-- 文件中仍有冲突标记时，标记为已解决前先确认
-- 修改已推送的提交前先确认；推送中途断线时提示结果未知
-- 新分支第一次推送前可选择远程
-- 未设置提交作者时，提交失败后直接弹出设置
-- 过滤文件时「全部暂存」只暂存列出的文件
-- 上传前列出会被覆盖的文件，可只上传新文件
-- 主机上的终端中打印的 localhost 地址可经 SSH 转发后在本机打开
-- 主机上仓库外的文件路径也可按住 Ctrl 单击打开副本
-- 终端中程序自己换行的长路径也可悬停、打开
-- 本机终端也可用 Alt+V 发送剪贴板中的图片
-- 预设程序未安装时，终端顶部给出安装命令
-- 会话页切换终端时，正在上传的文件不再中断
-- 关闭窗口时如有 AI 助手正在运行，先询问是否最小化
-- 主机上 git 缺失或过旧、CPU 架构不受支持时，测试连接直接说明并给出安装命令
-- 主机密钥确认框说明如何核对指纹；密码框写明要的是 SSH 密码、私钥口令还是仓库登录，输错时提示重新输入
-- 首次连接上传 kuaid 时不再重复要求输入 SSH 密码
-- 添加主机时可从 ~/.ssh/config 选择主机
-- 比较页可只看一端引入的改动
-- 提交图上的分支、标签可右键操作，双击检出
-- 从提交详情、比较中打开的逐行追溯显示该提交中的版本
-- 合并编辑器支持 GBK 编码的文件，关闭后保留未保存的选择
-- 打开有改动的仓库时默认显示「本地修改」
-- 重开 Kuai 后，从预设打开的终端仍显示预设的名字；内置的 OpenCode 预设改用完整界面
-- 「设置 → 关于」新增「更新记录」「报告问题」
+- The first-launch welcome page guides you through connecting to a host or opening a repository on this computer. After connecting, browse repositories in the host’s home directory or create a project.
+- The merge editor now stacks the panes: Current and Incoming, with an optional common ancestor, are on top. Edit the result below and jump to the next conflict after accepting a change.
+- Fetch, Pull, and Push now have a primary button and a dropdown menu. The last fetch time appears below the branch name.
+- View full push and pull output, including server hook messages, in the “Output” panel at the bottom.
+- Undo discarded changes with Ctrl+Z.
+- The Sessions page distinguishes running terminals, terminals waiting for you, and idle terminals. Terminals from disconnected hosts remain visible, and Kuai notifies you of new output while you were away.
+- Rename terminals, and terminals of the same type are numbered automatically. Select 2–4 terminals to view side by side. Press F6 to switch between the sidebar and the terminal.
+- Added a “Shortcuts” page in Settings to customize shortcuts, including shortcuts for new terminal presets.
+- Switch Local Changes to a single list and stage files using checkboxes.
+- Ctrl-click or Shift-click to select multiple commits for batch cherry-picking, reverting, squashing, or patch export. Select two commits to compare them.
+- From commit details, view and save copies of all files as they existed at that commit.
+- Configure an external diff or merge tool: Beyond Compare, WinMerge, Meld, KDiff3, P4Merge, VS Code, or a custom command.
+- Drag a branch from the sidebar onto the current branch to merge or rebase.
+- As the window narrows, the sidebar, file list, and commit box give way in that order. Reduced the minimum window size to 720×480.
+- Adjust the code font size and Tab width in Settings. Hold Ctrl and scroll over changes to adjust the font size there.
+- Added Ctrl+Shift+F for Fetch, Ctrl+Shift+L for Pull, Ctrl+Shift+P for Push, and Ctrl+Shift+S for Stash.
+- The Open Repository dialog shows the current directory’s status and lets you create folders and show hidden directories.
+- The Workspaces page follows the current host and supports adding multiple repositories at once.
+- Kuai checks file contents before discarding changes or overwriting files and cancels the operation if the files change while you confirm.
+- Kuai checks the staging area before committing and stops if it differs from what the interface shows.
+- Kuai asks for confirmation before marking a file as resolved if it still contains conflict markers.
+- Kuai asks for confirmation before amending a pushed commit and reports the result as unknown if the connection drops during a push.
+- Choose a remote before pushing a new branch for the first time.
+- If a commit fails because no author is configured, Kuai opens author settings.
+- When files are filtered, “Stage All” stages only the listed files.
+- Before uploading, Kuai lists the files that would be overwritten and lets you upload only new files.
+- Open localhost addresses printed in a host terminal on this computer through SSH port forwarding.
+- Ctrl-click a host file path to open a copy, even if the file is outside the repository.
+- Hover over and open long paths in the terminal even when the program wraps them across lines.
+- Press Alt+V to send clipboard images in terminals on this computer too.
+- If a preset program isn’t installed, the terminal shows the installation command at the top.
+- File uploads continue when you switch terminals on the Sessions page.
+- If an AI assistant is running when you close the window, Kuai first asks whether to minimize it.
+- The connection test reports missing or outdated git or an unsupported CPU architecture on the host and provides installation commands.
+- The host key confirmation dialog explains how to verify the fingerprint. Credential prompts identify whether you need an SSH password, a private key passphrase, or repository credentials and ask you to try again if the entry is incorrect.
+- Uploading kuaid on the first connection no longer prompts for the SSH password a second time.
+- When adding a host, you can select it from ~/.ssh/config.
+- The Compare page can show just the changes introduced by one side.
+- Right-click branches and tags in the commit graph for available actions, or double-click to check them out.
+- Line-by-line blame opened from commit details or Compare shows the file as it was in that commit.
+- The merge editor supports GBK-encoded files and retains unsaved choices when closed.
+- When you open a repository with changes, Kuai shows Local Changes by default.
+- Terminals opened from presets retain their preset names after Kuai restarts. The built-in OpenCode preset now uses the full interface.
+- Added Release Notes and Report an Issue under Settings → About.
 
 ## 1.24.0
 
-- 「新终端」旁的 ⌄ 可直接运行 Claude Code、Codex、OpenCode、Antigravity CLI 或自己添加的命令，默认运行哪一个可在设置中选择
-- 标题栏新增后退、前进按钮（Alt+←、Alt+→，鼠标侧键也可）
-- 会话页、仓库页和主机页的右键菜单中可「打开工作区」或「添加到工作区」
-- 修复设置文件损坏或命令行指定的目录不存在时 Kuai 无法启动的问题
-- 用默认程序打开程序、脚本或快捷方式前先确认
-- 保存的密码只用于保存时的主机和登录方式，私钥口令不会被当作密码发出
-- 远程主机上超过 200 MiB 的文件先确认再下载，下载过且未改动的直接打开
-- 经跳板机连接的主机在后台重连时不再弹出认证框，登录被拒绝后不再反复重试
-- 修复在使用鼠标的程序中拖选后点到别处，再按 Ctrl+Shift+C 会把 Ctrl+C 发给程序的问题
-- 重启以完成更新前，有未保存的文件时也会先询问
-- 已下载的更新安装包在重启 Kuai 后无需重新下载，解压版更新中途失败时恢复原样
-- Linux 版 .deb 更新装好后先询问再重启
-- Linux 版文件页删除的文件移到回收站
-- Linux 版映射的文件夹支持修改权限和追加写入，删除仍打开着的文件不影响正在使用它的程序
-- Linux 版此前保存的密码和私钥口令需在下次连接时重新输入
-- Markdown 预览可以显示网址上的图片和 data: 图片
-- 终端能识别 Codex、OpenCode 输出的 Windows 路径和折行的路径
-- 比较页顶部空间不足时改用「↑5 ↓6」这样的短写法
-- 许可证改为 GPL-3.0 或更高版本，「设置 → 关于」中新增「许可证」一行
+- Use ⌄ next to New Terminal to run Claude Code, Codex, OpenCode, Antigravity CLI, or a command you added. Choose the default command in Settings.
+- Added Back and Forward buttons to the title bar. Alt+←, Alt+→, and the mouse side buttons also work.
+- Added Open Workspace and Add to Workspace to the context menus on the Sessions, Repositories, and Hosts pages.
+- Fixed a bug that prevented Kuai from starting if the settings file was corrupt or the directory specified on the command line did not exist.
+- Kuai asks for confirmation before opening a program, script, or shortcut with the default app.
+- Saved passwords are used only for the host and login method they were saved for. Private key passphrases are never sent as passwords.
+- Kuai asks before downloading files larger than 200 MiB from a remote host. Previously downloaded files open immediately if they haven't changed.
+- Background reconnection through a jump host no longer opens authentication prompts or keeps retrying after login is rejected.
+- Fixed Ctrl+Shift+C sending Ctrl+C to a mouse-enabled program after you dragged to select text and clicked elsewhere.
+- Kuai asks for confirmation before restarting to finish an update if any files have unsaved changes.
+- Kuai reuses downloaded update installers after restarting. If an update to the unpacked version fails partway through, Kuai restores the previous state.
+- On Linux, Kuai asks before restarting after installing a .deb update.
+- On Linux, files deleted from the Files page go to the trash.
+- On Linux, mapped folders support changing permissions and appending to files. Deleting an open file no longer interrupts the program using it.
+- On Linux, reenter previously saved passwords and private key passphrases the next time you connect.
+- Markdown previews display images from URLs and data: URLs.
+- The terminal recognizes Windows paths and line-wrapped paths in Codex and OpenCode output.
+- The Compare page header uses compact counts such as ↑5 ↓6 when space is tight.
+- Changed the license to GPL-3.0 or later and added a License entry under Settings → About.
 
 ## 1.23.0
 
-- 「终端」页改名为「会话」，并列出各主机上未加入工作区的仓库，右键可添加到工作区；Ctrl+Shift+N 可选择任一仓库新建终端
-- 终端中鼠标在网址、文件路径上停留片刻会显示虚线和提示；右键点在上面弹出菜单，可在文件页或浏览器中打开、用默认程序打开、复制路径
-- 文件页可在浏览器中打开网页和 SVG，远程主机上的同样可以，同目录的样式、脚本、图片都能加载
-- 文件页可预览 Markdown（工具栏的「预览」或 Ctrl+Shift+V）
-- 文件页目录树的右键菜单中新增「用默认程序打开」，远程主机上的文件同样可用
-- 主机断开或连不上时在后台自动重连，恢复后仓库页和终端随之接上
-- 连接主机失败时先自动重试几次再报错
-- 在 opencode 这类使用鼠标的程序中，拖选后按 Ctrl+Shift+C 由程序复制；快速单击不再被当作拖动
+- Renamed the Terminal page to Sessions. It lists repositories on each host that aren't in a workspace and lets you add them from the context menu. Press Ctrl+Shift+N to choose any repository for a new terminal.
+- Pause on a URL or file path in the terminal to see a dashed underline and a tooltip. Right-click it to open it on the Files page or in a browser, open it with the default app, or copy the path.
+- Open web pages and SVG files from the Files page in a browser, including on remote hosts. Stylesheets, scripts, and images in the same directory load too.
+- Preview Markdown on the Files page with the Preview toolbar button or Ctrl+Shift+V.
+- Added Open with Default App to the Files page directory tree context menu. It also works for files on remote hosts.
+- Kuai automatically reconnects in the background when a host disconnects or is unreachable. Repository pages and terminals reconnect when the host becomes available.
+- Kuai automatically retries failed host connections a few times before reporting an error.
+- In mouse-enabled programs such as opencode, the program handles copying when you drag to select text and press Ctrl+Shift+C. Quick clicks no longer register as drags.
 
 ## 1.22.0
 
-- Linux 版新增 .deb 安装包（Ubuntu、Debian）和 AppImage，两者都可一键更新；.deb 更新时由系统询问管理员密码
-- Linux 版支持托盘图标（KDE；Ubuntu 的 GNOME 自带的 AppIndicator 扩展）、最小化和关闭到托盘；Wayland 桌面上「关闭到托盘」改为最小化
-- Linux 版支持将主机上的目录映射为本机的文件夹（需安装 fuse3）
-- Linux 版点击系统通知、托盘图标或再次启动 Kuai 时，窗口回到前台
-- 修复 Linux 版点击窗口的关闭按钮时直接退出、不询问终端中仍在运行的程序的问题；注销或结束 Kuai 时映射的文件夹不再残留
-- Linux 版不再显示「资源管理器」「Windows 凭据管理器」等 Windows 上的说法；英文界面的「开机时自动启动」不再写 Windows
-- 终端左侧的消息刻度只显示还在可回看记录里的消息；最新一条消息尚未显示时，之前的消息仍可点击跳转
+- Added Linux .deb packages for Ubuntu and Debian and an AppImage, both with one-click updates. The system prompts for an administrator password when updating the .deb package.
+- On Linux, added tray icon support for KDE and Ubuntu's GNOME with its built-in AppIndicator extension, along with Minimize to Tray and Close to Tray. On Wayland, Close to Tray minimizes the window instead.
+- On Linux, map directories on a host to folders on this computer. Requires fuse3.
+- On Linux, clicking a system notification or the tray icon, or launching Kuai again, brings the window to the foreground.
+- On Linux, clicking the window's close button now asks for confirmation if terminal programs are still running. Mapped folders are removed when you sign out or quit Kuai.
+- Removed Windows-specific labels such as File Explorer and Windows Credential Manager from the Linux UI. The English launch-at-startup option no longer mentions Windows.
+- Terminal message markers appear only for messages still in scrollback. Earlier markers remain clickable even if the latest message isn't visible yet.
 
 ## 1.21.0
 
-- 新增 Linux 版（x86_64，glibc 2.35 及以上，例如 Ubuntu 22.04、Debian 12）：解压即用，首次运行时添加到应用菜单；支持系统通知、开机自动启动，密码和私钥口令保存在系统钥匙圈中，有新版本时可一键更新。暂不支持托盘图标和目录映射
-- 主机设置中的「测试连接」改为逐步诊断，并检查主机上是否已安装 git 和 kuaid；仍不保存设置，也不在主机上安装程序
-- 诊断中仅在登录被拒绝时才提示更换密钥或改用密码登录，连接被拒绝、超时等情况不再给出这一提示
-- 首次启动时自动建立的工作区按界面语言命名，英文界面下不再显示为「默认」
+- Added a Linux build for x86_64 with glibc 2.35 or later, including Ubuntu 22.04 and Debian 12. Extract and run it, and Kuai adds itself to the app menu on first launch. It supports system notifications, launch at startup, system keyring storage for passwords and private key passphrases, and one-click updates. Tray icons and directory mapping aren't supported yet.
+- Test Connection in host settings now runs step-by-step diagnostics and checks whether git and kuaid are installed on the host. It still saves no settings and installs nothing on the host.
+- Diagnostics suggest switching keys or using password authentication only when login is rejected. Connection refusals, timeouts, and similar errors no longer trigger that suggestion.
+- The workspace created on first launch is now named in the UI language. It appears as Default in English.
 
 ## 1.20.0
 
-- 修复在新安装的 Windows 上无法启动、提示找不到 VCRUNTIME140.dll 的问题；Windows 主机上的 kuaid 也不再需要 VC++ 运行库
-- 新增「找回提交」：列出 HEAD 和各分支移动过的记录，包括在终端中执行的重置、变基；选中一步即可从那里新建分支，Kuai 删除的分支可按原名恢复
-- 重置、变基、强制推送、删除分支、修改已推送的提交前，确认框写明影响哪些提交、哪些已推送以及如何找回；在分离的 HEAD 上提交和离开时给出提醒
-- 连接不上主机时可点击「诊断…」，逐步检查 ssh、跳板机、登录、kuaid、主机上的 git 和 WinFsp；「设置 → 关于」中可复制诊断信息，默认隐藏主机地址和用户名
-- 首次连接主机时显示主机密钥指纹，确认后才信任；重新连接失败时显示原因
-- 慢速网络上终端停止输出更快，网络卡住时约 30 秒内发现；映射的目录中无法写入（只读、无权限、磁盘已满）时当即报错
-- 文件页的过滤可以找到子仓库中的文件和已展开的被忽略的文件，按路径过滤时可省略中间的目录
-- 未安装 git 或 OpenSSH 客户端时说明如何安装；更新说明较长时可以滚动，按钮不再被挤出窗口
-- 卸载时可选择同时停止本机的 kuaid 并删除 %USERPROFILE%\.kuai（默认保留）；中文安装向导的文字在个别系统上显示为方框的问题已修复
-- PowerShell 自身的命令（例如 Start-Sleep）运行时结束终端，也会先确认
+- Fixed a startup failure on fresh Windows installations that reported VCRUNTIME140.dll as missing. kuaid on Windows hosts no longer requires the VC++ runtime either.
+- Added Recover Commits, which shows the reflog for HEAD and each branch, including resets and rebases run in the terminal. Select an entry to create a branch from it, or restore a branch deleted in Kuai under its original name.
+- Before resetting, rebasing, force-pushing, deleting a branch, or editing pushed commits, Kuai explains which commits are affected, which have been pushed, and how to recover them. Kuai also warns when you commit on or leave a detached HEAD.
+- If you can't connect to a host, click Diagnose… for step-by-step checks of ssh, the jump host, authentication, kuaid, and git and WinFsp on the host. Copy diagnostic information from Settings → About. Host addresses and usernames are hidden by default.
+- On the first connection, Kuai shows the host key fingerprint and trusts the key only after you confirm it. If reconnection fails, Kuai shows why.
+- Terminal output stops sooner on slow networks, and network stalls are detected within about 30 seconds. Writes to mapped directories fail immediately if the directory is read-only, permissions are missing, or the disk is full.
+- The Files page filter finds files in nested repositories and ignored files in expanded folders. You can omit intermediate directories when filtering by path.
+- Kuai explains how to install git or the OpenSSH client if either is missing. Long release notes scroll without pushing buttons out of the window.
+- The uninstaller can also stop kuaid on this computer and delete %USERPROFILE%\.kuai. Both are left in place by default. Fixed text appearing as boxes in the Chinese installer on some systems.
+- Ending a terminal now asks for confirmation even when a built-in PowerShell command such as Start-Sleep is running.
 
 ## 1.19.0
 
-- 终端新增滚动条；往回查看记录时，输入区固定在底部，打字时画面不动，按 Enter 回到底部
-- 终端左侧以刻度标出发送过的消息，鼠标停留可预览，单击跳转到该处；PowerShell 中跨多行的语句记为一条
-- 按住 Ctrl 单击终端中的网址、文件路径即可打开：网址在浏览器中打开，仓库中的文件在文件页中打开并跳到对应的行，本机上仓库外的文件用默认程序打开；相对路径按提示符中显示的目录查找
-- 远程主机的终端中，剪贴板里有图片或文件时按 Alt+V 与 Ctrl+V 相同，可将截图发给 Claude Code 等程序
-- 进入远程主机上的终端时直接显示当前画面，不再从最早的记录开始加载；首次切换到终端时光标正常显示
-- 两台电脑同时显示同一个终端时不再反复调整其大小；多台电脑连接同一台主机时建议都升级到本版本，未升级的电脑仍可正常使用终端
-- 终端中的程序使用鼠标时（例如 opencode），点击和拖动交给程序；按住 Shift 可选中文字
-- 「终端」页：单击侧栏中的仓库可收起或展开，双击打开仓库；向终端输入时，画面顶部只显示一条细线
-- 文件页中的子仓库目录不再显示为灰色，改用带 Git 标记的文件夹图标
-- 修复一批问题：空闲的终端切换焦点后被误提醒为停止输出；往回查看时打字或 PowerShell 补全被误标为有新输出；往回查看时用输入法输入会跳回底部；命令在行尾折行时消息记录有误；终端中的下划线不显示；用默认程序打开文件时界面短暂无响应
+- Added a terminal scrollbar. The input area stays at the bottom while you browse scrollback. Typing leaves the view in place, and Enter returns you to the bottom.
+- Markers on the left side of the terminal show messages you've sent. Hover to preview a message or click to jump to it. Multiline PowerShell statements count as one message.
+- Ctrl-click a URL or file path in the terminal to open it. URLs open in the browser, repository files open at the indicated line on the Files page, and files on this computer outside the repository open with the default app. Relative paths are resolved from the directory shown in the prompt.
+- In a terminal on a remote host, Alt+V works like Ctrl+V when the clipboard contains an image or file, so you can paste screenshots into programs such as Claude Code.
+- Opening a terminal on a remote host shows its current screen immediately instead of loading from the oldest output. The cursor displays correctly the first time you switch to the terminal.
+- Viewing the same terminal on two computers no longer causes repeated resizing. If several computers connect to the same host, upgrade all of them to this release for best results. Older versions can still use the terminal.
+- Mouse-enabled terminal programs such as opencode now receive clicks and drags. Hold Shift to select text.
+- On the Terminal page, click a repository in the sidebar to expand or collapse it, or double-click to open it. While you type in the terminal, only a thin line appears at the top of the view.
+- Nested repository directories on the Files page now use a Git-marked folder icon instead of appearing grayed out.
+- Fixed false output-stopped alerts after an idle terminal changed focus, false new-output indicators while typing or using PowerShell completion in scrollback, jumps to the bottom when using an input method in scrollback, incorrect message records when commands wrapped at the end of a line, missing terminal underlines, and brief UI freezes when opening files with the default app.
 
 ## 1.18.0
 
-- 「服务器」改称「主机」，界面、使用说明和安装程序中的叫法一并更新
-- 结束或重启终端前，如其中仍有程序在运行（包括画面暂无变化的后台任务），先确认并列出程序名
-- 「终端」页侧栏按工作区分节，终端前的图标表示其中运行的程序：AI 助手、其他命令或仅 shell
-- 移除终端标签页；「终端」页的「在标签页中打开」改为「打开仓库」，打开终端所在的仓库并显示 Git 页
-- 主机页、工作区页和「终端」页的左侧栏可拖动调整宽度，双击恢复默认宽度
-- 需要 git 2.31 或更新的版本（本机和远程主机），版本过旧时提示升级
-- 拉取时只访问一次远程仓库，下载过程可以取消
-- 修复一批问题：确认框打开期间仓库有变化时，不再执行改写历史或删除内容的操作；修改主机地址后断开旧连接；终端大量输出时内存不再持续增长；映射的目录在主机无响应时超时返回
+- Renamed Server to Host throughout the UI, documentation, and installer.
+- Before ending or restarting a terminal, Kuai asks for confirmation and lists any programs still running, including background tasks with no visible activity.
+- The Terminal page sidebar is grouped by workspace. Terminal icons show whether an AI assistant, another command, or just the shell is running.
+- Removed terminal tabs. Open in Tab on the Terminal page is now Open Repository, which opens the terminal's repository on its Git page.
+- Drag to resize the left sidebar on the Hosts, Workspace, and Terminal pages. Double-click to restore its default width.
+- Kuai requires git 2.31 or later on this computer and on remote hosts. Older versions trigger an upgrade prompt.
+- Pulling contacts the remote repository only once, and the download can be canceled.
+- Kuai cancels history rewrites and deletions if the repository changes while the confirmation dialog is open. Changing a host address closes the old connection. Heavy terminal output no longer causes memory usage to keep growing, and mapped directory operations time out when the host is unresponsive.
 
 ## 1.17.0
 
-- 标题栏改为「服务器」「终端」「工作区」三个页面加一排标签页；标签页与工作区无关，从任何地方打开的仓库和终端都加入这一排
-- 新增「工作区」页：选择服务器和工作区，列出其中的仓库及子仓库的分支和改动数，可一次全部打开
-- 「仓库」页改为「服务器」页：左侧列出本机和各台服务器，右侧显示所选电脑的状态和其中的仓库
-- 终端可在标签页中打开，占满整个窗口；关闭标签页不会结束终端
-- 映射到本机的目录在慢速网络上首次打开文件明显加快，读取大文件时不再阻塞其他操作
-- 同一台电脑经由不同服务器配置时只显示一次，例如本机与服务器互相配置
-- 标签页放不下时收进「⌄ N」，点击可列出全部标签页
+- The title bar now has Servers, Terminal, and Workspace pages plus a single row of tabs. The tab row is shared across workspaces and includes repositories and terminals opened from anywhere.
+- Added a Workspace page. Select a server and workspace to see branches and change counts for its repositories and nested repositories, and open them all at once.
+- Replaced the Repositories page with the Servers page. The left pane lists this computer and each server, and the right pane shows the selected computer's status and repositories.
+- Open a terminal in a tab to fill the window. Closing the tab leaves the terminal running.
+- Mapped directories open files much faster on first access over slow networks. Reading large files no longer blocks other operations.
+- Each computer appears only once even if configured through different servers, such as when this computer and a server are configured on each other.
+- Tabs that don't fit move into ⌄ N. Click it to list all tabs.
 
 ## 1.16.2
 
-- 修复「终端」页侧栏选择一台服务器后，该服务器的工作区可能不显示的问题
-- Ctrl+F 改为在当前页面中查找：文件页中查找打开的文件，合并编辑器中查找文本，不再跳转到 Git 页
-- 「终端」页中向终端输入时，终端按该页的大小显示，窗口放大后不再只占画面的一部分
+- Fixed an issue where selecting a server in the Terminal page sidebar could leave its workspaces hidden.
+- Ctrl+F now searches the current page, including the open file on the Files page or text in the merge editor, without switching to the Git page.
+- While you're typing in a terminal on the Terminal page, it fills the available space and resizes with the window.
 
 ## 1.16.1
 
-- 「终端」页的侧栏在各仓库下列出其终端，可直接选择、固定、结束；仓库可收起，收起后显示终端数量
-- 固定的终端只在其所属仓库的标签栏中排在最前，不再出现在其他仓库的标签栏中
-- 「终端」页的侧栏可切换服务器，只列出所选服务器上的工作区；已固定的不受影响
-- 工作区菜单改为只列出一台服务器上的工作区，可在菜单中切换服务器；修复已连接的服务器上的工作区未显示的问题
-- 服务器可设为启动时自动连接（默认开启）；需要输入密码的服务器不会在启动时弹窗
-- 服务器设置中新增「测试连接」，无需保存即可检查能否登录
-- 标题栏左侧调整为「仓库」「终端」在前，工作区按钮紧邻其标签页
-- 向终端输入时，Ctrl+Shift+↑ ↓ 改为按侧栏顺序切换终端，可跨仓库
+- The Terminal page sidebar lists terminals under each repository, where you can select, pin, or end them directly. Collapsed repositories show their terminal count.
+- Pinned terminals appear first in their own repository's tab bar and no longer appear in other repositories' tab bars.
+- Switch servers from the Terminal page sidebar to show only the selected server's workspaces. Pinned items stay in place.
+- The workspace menu lists workspaces for one server at a time and lets you switch servers in place. Fixed missing workspaces on connected servers.
+- Servers can connect automatically at startup, and the option is enabled by default. Servers that require a password don't prompt at startup.
+- Added Test Connection to server settings to check whether you can log in before saving the settings.
+- Moved Repositories and Terminal to the front of the title bar, with the workspace button next to the workspace tabs.
+- While typing in a terminal, Ctrl+Shift+↑ ↓ switches terminals in sidebar order, including across repositories.
 
 ## 1.16.0
 
-- 「终端」页改为汇总所有工作区中各仓库的终端：侧栏按工作区列出仓库及其终端数量，右侧以标签显示所选仓库的终端
-- 「终端」页中可直接向终端输入（点击画面或按 →），无需前往仓库；Ctrl+Shift+↑ ↓ 切换终端
-- 「终端」页中可新建、重启、结束终端，可向终端发送文件
-- 终端和仓库可固定到「终端」页顶部；固定的终端同时作为常驻标签，切换仓库后仍然显示
-- 结束或重启正在运行的终端前需要确认
-- 仓库的终端页与「终端」页实时同步，在别处新建、结束、重启的终端即时显示
-- 「仓库」页中显示各台电脑上 kuaid 的版本
-- 修复点击按钮弹出确认框后，按钮的提示遮挡确认框的问题
-- 修复发送或收回 Windows 通知时界面偶尔少绘制一帧的问题
+- The Terminal page now brings together terminals from repositories in all workspaces. The sidebar groups repositories by workspace and shows their terminal counts. The right pane shows tabs for the selected repository's terminals.
+- Click the terminal view or press → to type directly on the Terminal page without opening the repository. Use Ctrl+Shift+↑ ↓ to switch terminals.
+- Create, restart, or end terminals and send files to them directly from the Terminal page.
+- Pin terminals and repositories to the top of the Terminal page. Pinned terminals also stay visible as tabs when you switch repositories.
+- Kuai asks for confirmation before ending or restarting a running terminal.
+- A repository's terminal view and the Terminal page stay in sync in real time. Terminals created, ended, or restarted elsewhere update immediately.
+- The Repositories page shows the kuaid version on each computer.
+- Fixed button tooltips covering the confirmation dialogs opened by those buttons.
+- Fixed an occasional missed UI frame when sending or withdrawing a Windows notification.
 
 ## 1.15.0
 
-- 比较：侧栏新增「比较」，可比较任意两个分支、标签、提交或本地修改，列出差异的文件和提交；提交、分支的右键菜单中也可发起
-- 改动中可忽略空白、按 Ctrl+F 搜索；图片文件显示新旧两张图，可并排、滑动或叠加对比
-- 文件清单可切换为按目录折叠的树形，可按名称过滤，本地修改中可隐藏未跟踪的文件
-- 搜索提交可按文件路径或改动内容查找；待推送、待拉取的提交在列表中以 ↑ ↓ 标示；Ctrl+0 回到 HEAD，Ctrl+C 复制提交哈希
-- 终端总览：标题栏新增「终端」（Ctrl+Shift+A），列出所有工作区的终端并可查看其画面，无需切换工作区；终端停止输出时提醒，Kuai 不在前台时发送 Windows 通知（可在设置中关闭）
-- 新建标签时可填写说明（创建带说明的标签）；贮藏时可仅贮藏选中的文件
-- 修复安装版的终端中 cargo、node 等程序无法进入目录联接的问题
-- 修复终端中运行 Claude Code 时输入法候选框位置不对的问题
-- 修复终端中「」【】等符号后的文字重叠的问题
+- Added Compare to the sidebar to compare any two branches, tags, commits, or local changes and list the differing files and commits. You can also start a comparison from a commit or branch context menu.
+- Ignore whitespace or search diffs with Ctrl+F. Image diffs show both versions for side-by-side, slider, or overlay comparison.
+- Switch the file list to a collapsible directory tree, filter by name, and hide untracked files in Local Changes.
+- Search commits by file path or changed content. The list marks commits to push or pull with ↑ ↓. Ctrl+0 returns to HEAD, and Ctrl+C copies the commit hash.
+- Added Terminal to the title bar (Ctrl+Shift+A). It lists terminals across all workspaces and lets you view them without switching workspaces. Kuai alerts you when terminal output stops and sends a Windows notification if it's in the background. You can turn off notifications in Settings.
+- Add a message when creating a tag to make it an annotated tag. You can also stash only the selected files.
+- Fixed an issue in the installed version where programs such as cargo and node couldn't enter directory junctions from the terminal.
+- Fixed the position of the input method candidate window when running Claude Code in the terminal.
+- Fixed overlapping terminal text after characters such as 「」 and 【】.
 
 ## 1.14.0
 
-- 工作区和仓库列表改为保存在所在的电脑上：连接服务器后可直接使用其上的工作区，各台电脑的修改实时同步
-- 服务器上的工作区包含其他服务器的仓库时，经由该服务器连接，本机无需另行配置
-- 修复终端中 Claude Code 等使用鼠标的程序无法用滚轮和触摸板滚动的问题；按住 Shift 滚动可查看终端的记录
-- 修复启用「最小化到托盘」时，点击任务栏按钮也会将窗口收进托盘的问题
-- 映射为盘符的目录可设置名称，资源管理器中显示为「名称 (K:)」
-- 「打开仓库」可一次勾选多个仓库；「全部仓库」中服务器的卡片默认收起
-- 从旧版本升级时，原有的仓库列表和工作区自动迁移
-- 界面文案进一步精简
+- Workspace and repository lists are stored on the computers they belong to. Connect to a server to use its workspaces directly. Changes sync across computers in real time.
+- If a server's workspace includes repositories on other servers, Kuai reaches them through that server without additional setup on this computer.
+- Fixed mouse wheel and touchpad scrolling in mouse-enabled terminal programs such as Claude Code. Hold Shift while scrolling to browse terminal scrollback.
+- Fixed the taskbar button sending the window to the tray when Minimize to Tray was enabled.
+- Name directories mapped to drive letters. File Explorer displays them as Name (K:).
+- Open Repository lets you select multiple repositories at once. Server cards in All Repositories are collapsed by default.
+- Existing repository lists and workspaces migrate automatically when you upgrade from an older version.
+- Shortened UI text throughout the app.
 
 ## 1.13.0
 
-- 目录映射：可将服务器上的目录映射为本机的盘符或文件夹，用资源管理器、编辑器等本机程序直接查看和修改其中的文件
-- 映射可在服务器设置或「仓库」页的服务器卡片上添加，可设为连接后自动映射或只读；映射仅在 Kuai 运行时可用，需安装 WinFsp，未安装时 Kuai 可代为安装
-- 仓库列表、文件页和状态栏中显示服务器路径对应的本机路径，可复制或在资源管理器中打开
-- 工作树：侧栏新增「工作树」，列出仓库的全部工作树（包括 Claude Code、Codex 创建的），可新建、进入、移除和清理
-- 分支已在其他工作树中检出时在侧栏中标示，双击可进入该工作树；分支右键菜单新增「在新工作树中检出…」
-- 进入终端页时不再自动打开终端，需要时点击「打开终端」
+- Map a server directory to a drive letter or folder on this computer. Use local apps such as File Explorer or an editor to view and edit its files directly.
+- Add directory mappings in server settings or from a server card on the Repositories page. Mappings can connect automatically or be read-only. They work only while Kuai is running and require WinFsp, which Kuai can install if needed.
+- The repository list, Files page, and status bar show the path on this computer that corresponds to the server path. Copy it or open it in File Explorer.
+- Added Worktrees to the sidebar. It lists all worktrees for the repository, including those created by Claude Code or Codex, and lets you create, open, remove, or prune them.
+- The sidebar marks branches checked out in another worktree. Double-click to open that worktree. Added Check Out in New Worktree… to the branch context menu.
+- The Terminal page no longer starts a terminal automatically. Click Open Terminal when needed.
 
 ## 1.12.0
 
-- 子仓库总览：仓库目录中还有其他仓库时（例如各插件各为一个仓库的项目），侧栏新增「子仓库」，列出各子仓库的分支、改动数、与上游的差异和最近提交，可过滤、全部获取、全部拉取
-- 点击子仓库即可在同一标签页中进入，Git、终端、文件三页均为该子仓库的；侧栏顶部的「返回」或 Alt+← 回到总览
-- 清理上游已删除的分支：「分支」标题右侧新增「清理」，列出上游已删除的本地分支，已并入远程分支的默认勾选，确认后一并删除
-- 上游已删除的分支改为名称变淡并以图标标示，不再显示红色文字
-- 「全部仓库」中本机和每台服务器的卡片可单独收起
-- 打开服务器上的仓库时从上次的目录开始；添加、编辑服务器时可设置初始目录
-- 重命名仓库的对话框中显示仓库路径，可一键复制
-- 检查更新失败后会在数分钟内重试；再次启动 Kuai 或从托盘恢复窗口时也会检查
+- When a repository contains other repositories, such as a project with a separate repository for each plugin, the sidebar adds Nested Repositories. It lists each nested repository's branch, change count, differences from upstream, and latest commits, with options to filter, fetch all, or pull all.
+- Click a nested repository to open it in the same tab. Git, Terminal, and Files switch to that repository. Use Back at the top of the sidebar or Alt+← to return to the overview.
+- Added Clean Up next to Branches. It lists local branches whose upstream branches were deleted and preselects those already merged into remote branches. Confirm to delete the selected branches together.
+- Branches whose upstream branches were deleted now have dimmed names and an icon instead of red text.
+- Collapse the card for this computer or any server independently in All Repositories.
+- When opening a repository on a server, Kuai starts in the last-used directory. Set a starting directory when adding or editing a server.
+- The Rename Repository dialog shows the repository path and lets you copy it with one click.
+- Kuai retries failed update checks within a few minutes. It also checks when you launch it again or restore the window from the tray.
 
 ## 1.11.0
 
-- 支持 Windows 服务器：服务器为开启了 OpenSSH 服务的 Windows 电脑时，同样可以打开其上的仓库，使用终端和文件页；连接时自动识别系统并安装 kuaid
-- 本机终端在退出或更新 Kuai 后继续运行，再次进入该仓库的终端页即可接回；退出 Kuai 时不再因本机终端询问
-- 同一台 Windows 电脑上，本机 Kuai 中的终端与从其他电脑连接时看到的终端是同一批
-- 修复文件页目录树、Git 侧栏和终端列表中，鼠标移动时悬停底色更新滞后的问题
-- 向 Windows 服务器上的终端发送文件时，路径按 Windows 的规则加引号
+- Added support for Windows servers with OpenSSH Server enabled. Open their repositories and use Terminal and Files. Kuai detects the operating system and installs kuaid on connection.
+- Terminals on this computer keep running when you quit or update Kuai. Reopen the repository's Terminal page to reconnect. Kuai no longer prompts about terminals on this computer when you quit.
+- Kuai shows the same terminals whether you're using it directly on a Windows computer or connecting to that computer from elsewhere.
+- Fixed lagging hover highlights in the Files page directory tree, Git sidebar, and terminal list.
+- File paths sent to a terminal on a Windows server are quoted using Windows rules.
 
 ## 1.10.0
 
-- 文件页：每个仓库新增「文件」页（Ctrl+Shift+E），左侧为目录树，右侧可查看和修改文件，按 Ctrl+S 保存
-- 文件页支持新建、重命名、删除、上传和下载；服务器上的仓库同样可用，无需另行配置 SFTP
-- 文件页中图片直接显示；PDF、Word、Excel、视频等文件可用默认程序打开或下载
-- 跳板机：添加服务器时，可选择经由另一台已配置的服务器连接，支持多级；跳板机上不安装任何程序
-- 终端设置：可在「设置 → 终端」中调整字体、字号、行高、光标、回滚行数、选中即复制和右键的作用，附预览，修改后立即生效
-- 终端中的按键全部交给终端里的程序，仅保留少数 Kuai 快捷键；修复 Tab、Shift+Tab 被用于切换界面焦点的问题
-- 修复终端中方块和制表线字符之间出现缝隙的问题（例如 Claude Code 的图标、表格边框）
-- 新安装时默认使用深色模式，已有的设置不受影响
+- Added a Files page (Ctrl+Shift+E) to each repository. The directory tree is on the left, and you can view and edit files on the right. Press Ctrl+S to save.
+- Create, rename, delete, upload, and download files from the Files page. This also works for repositories on servers without separate SFTP setup.
+- Images display directly on the Files page. Open PDFs, Word and Excel files, videos, and other files with the default app, or download them.
+- When adding a server, connect through another configured server as a jump host. Multiple hops are supported, and Kuai installs nothing on the jump hosts.
+- Under Settings → Terminal, adjust the font, font size, line height, cursor, scrollback line count, copy on selection, and right-click behavior. The settings include a preview, and changes apply immediately.
+- The terminal passes all keystrokes to the running program except for a few Kuai shortcuts. Fixed Tab and Shift+Tab moving focus in the UI.
+- Fixed gaps between block and box-drawing characters in the terminal, including Claude Code icons and table borders.
+- New installations default to dark mode. Existing settings are preserved.
 
 ## 1.9.0
 
-- 只运行一个 Kuai：再次启动或从命令行打开目录时，交由已运行的 Kuai 处理
-- 初始化仓库：打开不是 Git 仓库的目录时询问是否初始化；选中仓库中的子目录时打开仓库根目录
-- 本机终端在关闭标签页后继续运行，再次进入该仓库的终端页即可接回
-- 退出确认：如有本机终端正在运行，退出 Kuai 前会先询问；启用托盘时可改为最小化到托盘
-- 侧栏可收起为一列图标（Ctrl+Shift+B），仍显示改动数和终端数，分支、远程、标签、贮藏可从弹出列表中选择
-- 修复退出后托盘中残留图标的问题
+- Kuai now runs as a single instance. The running instance handles subsequent launches and directories opened from the command line.
+- Kuai now offers to initialize a Git repository when you open a directory outside one. Selecting a subdirectory of a repository opens the repository root.
+- Terminals on this computer keep running after you close their tabs. Reopen the repository’s Terminals page to reconnect.
+- Kuai now asks before quitting if terminals are running on this computer. If the tray is enabled, you can minimize to it instead.
+- Collapse the sidebar to a column of icons with Ctrl+Shift+B. Change and terminal counts stay visible, and branches, remotes, tags, and stashes are available from pop-up lists.
+- Fixed the tray icon remaining after Kuai quit.
 
 ## 1.8.1
 
-- 界面文案统一改为正式的书面语，提示和报错更简洁，英文界面同步修订
-- 服务器上 kuaid 的报错、安装程序和使用说明的措辞同步修订
+- Standardized the UI wording in a formal style, shortened prompts and error messages, and updated the English UI to match.
+- Updated the wording of server-side kuaid error messages, the installer, and the usage instructions to match.
 
 ## 1.8.0
 
-- 开源：采用 MIT 或 Apache-2.0 双许可，源代码托管在 GitHub
-- 新增安装版：无需管理员权限，可从开始菜单启动，可在「设置 → 应用」中卸载；仍提供解压版
-- 检查更新与一键更新：有新版本时，标题栏齿轮左侧显示更新提示，点击可查看说明并更新；也可在「设置 → 关于」中检查更新
-- 下载的文件须通过 SHA-256 校验才会安装；重启时完成替换，服务器上的终端不受影响
-- 服务器上的 kuaid 无需单独更新：新版 Kuai 连接时自动更新
+- Open-sourced Kuai under your choice of the MIT or Apache-2.0 license. The source code is hosted on GitHub.
+- Added an installer that needs no administrator privileges, adds a Start menu entry, and supports uninstalling from Settings → Apps. The portable archive is still available.
+- Added update checks and one-click updates. When a new version is available, click the notice to the left of the title bar gear to see what’s new and update. You can also check under Settings → About.
+- Downloads must pass SHA-256 verification before installation. Kuai replaces the files on restart without interrupting terminals on the server.
+- New versions of Kuai automatically update kuaid on the server when they connect.

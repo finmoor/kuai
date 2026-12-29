@@ -28,7 +28,10 @@ impl Restore {
         self.since = Some(Instant::now());
         if !self.parts.is_empty() {
             // 只在 FR_LOG=1 时打出来：慢线路上量还原要多久用
-            log::info!("接上终端：还原屏幕的输出分 {:?} 字节", self.parts);
+            log::info!(
+                "Attaching to terminal, restore chunks in bytes: {:?}",
+                self.parts
+            );
         }
     }
 
@@ -44,7 +47,7 @@ impl Restore {
             }
             self.parts.pop_front();
             let ms = self.since.map_or(0, |at| at.elapsed().as_millis());
-            log::info!("还原屏幕的一段收齐了：{want} 字节，接上后 {ms} 毫秒");
+            log::info!("Received {want} bytes of restore data {ms} ms after attaching");
             feed(&std::mem::take(&mut self.buf));
             fed = true;
         }

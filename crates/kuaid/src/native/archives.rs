@@ -449,7 +449,10 @@ fn said(at: &Inside, err: RpcError) -> anyhow::Error {
         return missing(at);
     }
     let name = &at.plugin;
-    crate::daemon::log(&format!("插件 {name} 没读成压缩包：{}", err.message));
+    crate::daemon::log(&format!(
+        "Plugin {name} could not read archive: {}",
+        err.log_message()
+    ));
     let message = match err.code {
         RpcError::BROKEN => tr("文件已损坏或格式不符").to_string(),
         RpcError::LOCKED => tr("文件已加密，无法打开").to_string(),

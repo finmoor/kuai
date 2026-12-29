@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 
 use fr_channel::Connection;
-use fr_core::i18n::{Lang, tr};
+use fr_core::i18n::tr;
 use fr_core::skill::{InstallAsk, SkillDir, SkillList, SkillState};
 use fr_core::tf;
 use fr_ui::app_state::AppState;
@@ -119,7 +119,7 @@ impl SkillCard {
                         this.failed = None;
                     }
                     Err(err) => {
-                        log::warn!("读不到 kuai 技能的目录：{err:#}");
+                        log::warn!("Could not read Kuai skill directory: {err:#}");
                         this.failed = Some(format!("{err:#}"));
                     }
                 }
@@ -143,11 +143,8 @@ impl SkillCard {
         let Some(conn) = self.conn(cx) else {
             return;
         };
-        let lang = match fr_core::i18n::lang() {
-            Lang::Zh => "zh",
-            Lang::En => "en",
-        };
-        log::info!("安装 kuai 技能：{dir}");
+        let lang = fr_core::i18n::lang().bilingual_code();
+        log::info!("Installing Kuai skill in {dir}");
         let ask = InstallAsk {
             dir: dir.clone(),
             lang: lang.to_string(),
@@ -168,7 +165,7 @@ impl SkillCard {
         let Some(conn) = self.conn(cx) else {
             return;
         };
-        log::info!("卸载 kuai 技能：{dir}");
+        log::info!("Uninstalling Kuai skill from {dir}");
         let call = conn.skill_uninstall(&dir);
         let failed = |err: &anyhow::Error| tf!("卸载技能失败：{err}", err = format!("{err:#}"));
         self.run(dir, call, failed, window, cx);
@@ -190,7 +187,7 @@ impl SkillCard {
             this.update_in(cx, |this, window, cx| {
                 this.busy.remove(&dir);
                 if let Err(err) = result {
-                    log::warn!("kuai 技能：{err:#}");
+                    log::warn!("Kuai skill error: {err:#}");
                     window.push_notification(fr_ui::failure::from_text(&failed(&err)), cx);
                 }
                 this.reload(cx);

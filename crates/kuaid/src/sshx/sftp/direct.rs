@@ -524,7 +524,10 @@ fn tail(text: &str) -> String {
 }
 
 fn note(plan: &Plan, reason: &str) {
-    crate::daemon::log(&format!("{} → {} 改中转：{reason}", plan.from, plan.to));
+    crate::daemon::log(&format!(
+        "{} -> {} switched to relay: {reason}",
+        plan.from, plan.to
+    ));
 }
 
 /// 开着的代理：放掉时关上。

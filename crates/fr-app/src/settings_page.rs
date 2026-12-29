@@ -135,13 +135,13 @@ impl SettingsPage {
                 SettingField::dropdown(
                     Language::ALL
                         .iter()
-                        .map(|l| (language_key(*l).into(), l.label().into()))
+                        .map(|l| (l.key().into(), l.label().into()))
                         .collect(),
-                    move |cx| language_key(get.read(cx).settings.language).into(),
+                    move |cx| get.read(cx).settings.language.key().into(),
                     move |value: SharedString, cx| {
                         let language = Language::ALL
                             .into_iter()
-                            .find(|l| language_key(*l) == value.as_ref())
+                            .find(|l| l.key() == value.as_ref())
                             .unwrap_or_default();
                         set.update(cx, |app, cx| {
                             app.update_settings(cx, |s| s.language = language)
@@ -1361,14 +1361,6 @@ fn custom_tool(
 /// 自动获取的一档叫什么。
 fn auto_fetch_label(minutes: u32) -> SharedString {
     fr_core::fetch_state::auto_fetch_label(minutes).into()
-}
-
-fn language_key(language: Language) -> &'static str {
-    match language {
-        Language::System => "system",
-        Language::Chinese => "zh-CN",
-        Language::English => "en",
-    }
 }
 
 /// 字体下拉里的一项。

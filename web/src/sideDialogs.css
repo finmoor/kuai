@@ -36,7 +36,7 @@ textarea.sde::placeholder { color: var(--dim); }
 .sds > span { flex: 1; min-width: 0; overflow-wrap: anywhere; } .sds .sd { width: 7px; height: 7px; } .sds .sd.ok { background: var(--add); }
 /* 「目录　mochi-api」 */
 .sdf { display: flex; gap: 12px; padding: 3px 0; font-size: calc(13px * var(--k)); }
-.sdf > :first-child { flex: none; width: 52px; color: var(--mute); } :lang(en) .sdf > :first-child { width: 64px; }
+.sdf > :first-child { flex: none; width: 52px; color: var(--mute); } :not(:lang(zh)) .sdf > :first-child { width: 64px; }
 .sdf > :last-child { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .dim:has(> .sdd) { padding: 10px; }

@@ -25,7 +25,7 @@
 textarea.te-prompt.ted-cmd { height: 96px; resize: vertical; font-family: var(--mono); }
 .ted-job { max-width: 560px; }
 .ted-job .pfm-l, .ted-set .pfm-l { width: 96px; }
-:lang(en) .ted-job .pfm-l, :lang(en) .ted-set .pfm-l { width: 128px; }
+:not(:lang(zh)) .ted-job .pfm-l, :not(:lang(zh)) .ted-set .pfm-l { width: 128px; }
 .ted-lack { display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 0 10px 0 12px; border-radius: 10px; background: var(--field); box-shadow: var(--face); }
 .ted-lack > svg { flex: none; width: 15px; height: 15px; color: var(--wait); }
 .ted-lack .ted-w { flex: 1; font-size: calc(13px * var(--k)); }
@@ -62,7 +62,7 @@ textarea.te-prompt.ted-cmd { height: 96px; resize: vertical; font-family: var(--
 .ted-set input[inputmode="decimal"] { width: 96px; }
 .ted-set.code .pfm-r:first-child .field { font-family: var(--mono); }
 .ted-set > .te-note { margin-top: 6px; padding-left: 108px; }
-:lang(en) .ted-set > .te-note { padding-left: 140px; }
+:not(:lang(zh)) .ted-set > .te-note { padding-left: 140px; }
 .ted-core { width: 100%; display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 0 12px 0 24px; border-radius: 10px; text-align: left; background: var(--field); box-shadow: var(--face); }
 .ted-core:hover { background: var(--fieldh); }
 .ted-core > svg, .ted-core .picon svg, .ted-core > .pmark { flex: none; width: 15px; height: 15px; }

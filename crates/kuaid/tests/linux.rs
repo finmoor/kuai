@@ -936,7 +936,11 @@ fn 常驻进程被强杀_终端还在_新的常驻进程接回来() {
     second.input(&again.term, "echo mark=$MARK=\n");
     second.output_until(stream, "mark=kept=");
     assert_eq!(pid_of_shell(&mut second, stream, &again.term), shell_pid);
-    assert!(home.log().contains("接回终端"), "{}", home.log());
+    assert!(
+        home.log().contains("Reattached to terminal"),
+        "{}",
+        home.log()
+    );
     // 新开的终端编号不和接回来的重
     let (_, fresh) = second.open("fresh", &home.dir);
     assert!(fresh.created);
@@ -1652,7 +1656,7 @@ fn 插件带来的程序_握手时报给客户端_按它的编号找得到插件
     let sessions = client.call("conversations.list", ask);
     assert!(sessions["sessions"].is_array(), "{sessions}");
     wait_until("插件起来了", || {
-        home.log().contains("pix-agent@0.1.0 起来了")
+        home.log().contains("pix-agent@0.1.0 started")
     });
 
     // 连着的时候插件变了：随会话列表推来，不用重连
@@ -1748,7 +1752,7 @@ fn 另装的插件_确认后由它做_文件变了不再运行() {
     let sessions = client.call("conversations.list", ask.clone());
     assert!(sessions["sessions"].is_array(), "{sessions}");
     wait_until("另装的插件起来了", || {
-        home.log().contains("claude-alt@0.1.0 起来了")
+        home.log().contains("claude-alt@0.1.0 started")
     });
 
     // 目录里的文件变了：不再运行，要重新确认；指定着它的组没人做

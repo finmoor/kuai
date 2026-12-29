@@ -365,7 +365,7 @@ mod linux {
         let stale =
             std::fs::metadata(folder).is_err_and(|err| err.raw_os_error() == Some(libc::ENOTCONN));
         if let (true, Some(fusermount)) = (stale, fusermount()) {
-            log::info!("卸掉上次留下的映射 {}", folder.display());
+            log::info!("Unmounting stale mount {}", folder.display());
             let _ = std::process::Command::new(fusermount)
                 .args(["-u", "-z"])
                 .arg(folder)
@@ -511,7 +511,7 @@ mod linux {
             if mounted_at(&self.real)
                 && let Some(fusermount) = fusermount()
             {
-                log::info!("{} 还有程序在用，先摘下来", self.place);
+                log::info!("{} is still in use, detaching", self.place);
                 let _ = std::process::Command::new(fusermount)
                     .args(["-u", "-z"])
                     .arg(&self.real)

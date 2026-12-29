@@ -156,10 +156,10 @@ impl RepoView {
                             false => "网址上的图片",
                         };
                         log::info!(
-                            "Markdown 预览里{what}：{}",
+                            "Markdown preview {what}: {}",
                             match &got {
-                                Some((_, bytes)) => format!("读回 {} 字节", bytes.len()),
-                                None => "读不了".to_string(),
+                                Some((_, bytes)) => format!("read {} bytes", bytes.len()),
+                                None => "read failed".to_string(),
                             }
                         );
                         got
@@ -180,17 +180,17 @@ impl RepoView {
                                     _ => sniff_image(&bytes),
                                 };
                                 log::info!(
-                                    "Markdown 预览里的图片 {path}：读回 {} 字节",
+                                    "Markdown preview image {path}: read {} bytes",
                                     bytes.len()
                                 );
                                 format.map(|format| (format, bytes))
                             }
                             other => {
                                 log::info!(
-                                    "Markdown 预览里的图片 {path} 读不了：{}",
+                                    "Could not read Markdown preview image {path}: {}",
                                     match other {
                                         Err(err) => format!("{err:#}"),
-                                        Ok(_) => "没有这个文件或是空的".to_string(),
+                                        Ok(_) => "file missing or empty".to_string(),
                                     }
                                 );
                                 None
@@ -321,7 +321,7 @@ impl RepoView {
 
     /// 点了预览里指向仓库里的链接：目录在树里显示，Markdown 打开成预览，别的文件在编辑器里打开。
     fn open_md_link(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("点了 Markdown 预览里的链接 {path}");
+        log::info!("Markdown preview link clicked: {path}");
         let Some((channel, repo)) = self.files_channel() else {
             return;
         };

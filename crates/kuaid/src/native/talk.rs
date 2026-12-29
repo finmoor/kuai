@@ -1992,7 +1992,10 @@ impl Talk {
         } else {
             "终端大小又变了"
         };
-        crate::daemon::log(&format!("{}：提问比屏幕高，没有看全：{why}", self.term));
+        crate::daemon::log(&format!(
+            "{}: question exceeds screen height and is only partially visible: {why}",
+            self.term
+        ));
         Ok(None)
     }
 

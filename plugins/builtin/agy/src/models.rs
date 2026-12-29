@@ -143,7 +143,7 @@ impl Models {
         };
         let text = serde_json::to_vec(models).map_err(std::io::Error::from);
         if let Err(err) = text.and_then(|text| std::fs::write(path, text)) {
-            eprintln!("存不下模型的名单：{err}");
+            eprintln!("Could not save model list: {err}");
         }
     }
 

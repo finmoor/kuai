@@ -452,7 +452,7 @@ pub struct Found {
 impl Found {
     /// 照现在的语言写的名字。
     pub fn shown(&self) -> &str {
-        match crate::i18n::lang() == crate::i18n::Lang::En && !self.name_en.is_empty() {
+        match !crate::i18n::lang().is_chinese() && !self.name_en.is_empty() {
             true => &self.name_en,
             false => &self.name,
         }

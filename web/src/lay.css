@@ -129,7 +129,7 @@
 .ly-crow { display: flex; gap: 12px; }
 .ly-crow > :first-child { flex: none; width: 56px; color: var(--mute); }
 .ly-crow.tight > :first-child { width: 40px; }
-:lang(en) .ly-crow > :first-child, :lang(en) .ly-crow.tight > :first-child { width: 72px; }
+:not(:lang(zh)) .ly-crow > :first-child, :not(:lang(zh)) .ly-crow.tight > :first-child { width: 72px; }
 .ly-crow > :last-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .ly-fbody { padding: 8px 16px 24px; }

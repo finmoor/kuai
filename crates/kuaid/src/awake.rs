@@ -99,22 +99,24 @@ impl Awake {
         let want = wanted(on, state.last_working, now, timing().linger);
         // 挡着的没了（Linux 上 systemd-inhibit 中途退出）：不再报挡着，还要挡的下面重新挡
         if state.hold.as_mut().is_some_and(|hold| !hold.alive()) {
-            crate::daemon::log("阻止睡眠的进程已退出");
+            crate::daemon::log("Sleep inhibitor exited");
             state.hold = None;
         }
         match (want, state.hold.is_some()) {
             (true, false) if state.error.is_empty() => match Hold::take() {
                 Ok(hold) => {
-                    crate::daemon::log(&format!("{working} 个会话在干活，阻止睡眠"));
+                    crate::daemon::log(&format!(
+                        "Preventing sleep while {working} sessions are active"
+                    ));
                     state.hold = Some(hold);
                 }
                 Err(err) => {
-                    crate::daemon::log(&format!("无法阻止睡眠：{err:#}"));
+                    crate::daemon::log(&format!("Could not prevent sleep: {err:#}"));
                     state.error = format!("{err:#}");
                 }
             },
             (false, true) => {
-                crate::daemon::log("不再阻止睡眠");
+                crate::daemon::log("Released sleep inhibitor");
                 state.hold = None;
             }
             (false, false) => state.error.clear(),

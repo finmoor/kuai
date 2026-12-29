@@ -606,7 +606,7 @@ impl Archive {
         let screen = dir.join(format!("{}.bin", stored.info.id));
         let written = rewrite(dir, stored).and_then(|()| write_atomic(&screen, EMPTY_FULL_SCREEN));
         if let Err(err) = written {
-            crate::daemon::log(&format!("无法改写归档 {term}：{err:#}"));
+            crate::daemon::log(&format!("Could not rewrite archive {term}: {err:#}"));
         }
     }
 
@@ -618,7 +618,7 @@ impl Archive {
         {
             stored.next = next;
             if let Err(err) = rewrite(dir, stored) {
-                crate::daemon::log(&format!("无法改写归档 {archive}：{err:#}"));
+                crate::daemon::log(&format!("Could not rewrite archive {archive}: {err:#}"));
             }
         }
     }
@@ -668,7 +668,7 @@ impl Archive {
                     match want.as_ref() == Some(found) {
                         true => done.push(pending.archive.clone()),
                         false => crate::daemon::log(&format!(
-                            "归档 {} 继续后接到的是另一个会话 {found}，留着",
+                            "Resuming archive {} opened a different session {found}, keeping the archive",
                             pending.archive
                         )),
                     }
@@ -700,7 +700,7 @@ impl Archive {
         }
         for id in done {
             if self.delete(&id).is_ok() {
-                crate::daemon::log(&format!("归档 {id} 已继续，删掉"));
+                crate::daemon::log(&format!("Removing resumed archive {id}"));
             }
         }
     }
@@ -784,7 +784,7 @@ impl Archive {
                 continue;
             };
             crate::daemon::log(&format!(
-                "归档 {} 的 Codex 会话号是子线程的，换成主会话 {parent}",
+                "Archive {} used a Codex child thread ID, switching to parent session {parent}",
                 stored.info.id
             ));
             stored.info.resume = Some(parent);
@@ -792,10 +792,10 @@ impl Archive {
                 Ok(text) => {
                     let path = dir.join(format!("{}.json", stored.info.id));
                     if let Err(err) = write_atomic(&path, text.as_bytes()) {
-                        crate::daemon::log(&format!("无法改写归档：{err:#}"));
+                        crate::daemon::log(&format!("Could not rewrite archive: {err:#}"));
                     }
                 }
-                Err(err) => crate::daemon::log(&format!("无法改写归档：{err:#}")),
+                Err(err) => crate::daemon::log(&format!("Could not rewrite archive: {err:#}")),
             }
             changed = true;
         }
@@ -835,7 +835,9 @@ impl Archive {
                 Ok(text) => text,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(err) => {
-                    crate::daemon::log(&format!("无法读取终端 {term} 的在跑记录：{err}"));
+                    crate::daemon::log(&format!(
+                        "Could not read running state for terminal {term}: {err}"
+                    ));
                     continue;
                 }
             };
@@ -844,7 +846,9 @@ impl Archive {
                 Ok(dump) => dump,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(err) => {
-                    crate::daemon::log(&format!("无法读取终端 {term} 的画面：{err}"));
+                    crate::daemon::log(&format!(
+                        "Could not read screen for terminal {term}: {err}"
+                    ));
                     continue;
                 }
             };
@@ -858,7 +862,7 @@ impl Archive {
                 Ok(live) => live,
                 Err(err) => {
                     crate::daemon::log(&format!(
-                        "终端 {term} 的在跑记录已损坏，按存下的画面归档：{err}"
+                        "Running state for terminal {term} is corrupt. Archiving the saved screen: {err}"
                     ));
                     // 只剩画面：大小照默认的
                     Live {
@@ -938,7 +942,9 @@ impl Archive {
                     remove_pair(&live_dir, &term);
                     self.add(dir, stored);
                 }
-                Err(err) => crate::daemon::log(&format!("无法补存终端 {term} 的归档：{err:#}")),
+                Err(err) => crate::daemon::log(&format!(
+                    "Could not recover the archive for terminal {term}: {err:#}"
+                )),
             }
         }
     }
@@ -1136,7 +1142,9 @@ impl Archive {
                         live.saved = Some(changed);
                         live.written = Some(identity);
                     }
-                    Err(err) => crate::daemon::log(&format!("无法存下终端画面：{err:#}")),
+                    Err(err) => {
+                        crate::daemon::log(&format!("Could not save terminal screen: {err:#}"))
+                    }
                 }
             }
             // 认会话号要几秒：这一阵里归档、关掉了的，刚写上的不留
@@ -1225,7 +1233,10 @@ impl Archive {
             // 休眠的存在盘上，下次启动读回来；当初没存下的现在存
             if session.asleep().is_some() {
                 if let Err(err) = shared.terms.keep_asleep(&session) {
-                    crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", session.id));
+                    crate::daemon::log(&format!(
+                        "Could not save suspended terminal {}: {err:#}",
+                        session.id
+                    ));
                 }
                 continue;
             }
@@ -1244,7 +1255,10 @@ impl Archive {
                 continue;
             }
             if let Err(err) = self.save(&session, ArchiveReason::Stopped, "", false, &presets) {
-                crate::daemon::log(&format!("无法归档终端 {}：{err:#}", session.id));
+                crate::daemon::log(&format!(
+                    "Could not archive terminal {}: {err:#}",
+                    session.id
+                ));
             }
             session.discard();
         }
@@ -1301,7 +1315,10 @@ impl Archive {
         match (shared.archive).save(session, ArchiveReason::Exited, "", false, &presets) {
             Ok(saved) => saved.is_some(),
             Err(err) => {
-                crate::daemon::log(&format!("无法归档终端 {}：{err:#}", session.id));
+                crate::daemon::log(&format!(
+                    "Could not archive terminal {}: {err:#}",
+                    session.id
+                ));
                 false
             }
         }

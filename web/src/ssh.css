@@ -106,7 +106,7 @@
 .skvs { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; line-height: calc(20px * var(--k)); }
 .skv { display: flex; align-items: flex-start; gap: 14px; }
 .skv > span { width: 70px; flex: none; color: var(--mute); }
-:lang(en) .skv > span { width: 114px; }
+:not(:lang(zh)) .skv > span { width: 114px; }
 .skv .v { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .skv .v span { min-width: 0; overflow-wrap: anywhere; user-select: text; }
 .skv em { flex: none; font-style: normal; padding: 0 7px; border-radius: 5px; background: var(--hov); color: var(--mute); font-size: var(--s); }
@@ -525,7 +525,7 @@
 .sshk-c4 { flex: none; width: 76px; justify-content: flex-end; font-size: calc(12.5px * var(--k)); color: var(--mute); }
 .sshk-c5 { flex: none; width: 168px; justify-content: flex-end; gap: 4px; }
 .sshk-c5.wide { width: 262px; }
-:lang(en) .sshk-c4 { width: 92px; } :lang(en) .sshk-c5 { width: 196px; } :lang(en) .sshk-c5.wide { width: 312px; }
+:not(:lang(zh)) .sshk-c4 { width: 92px; } :not(:lang(zh)) .sshk-c5 { width: 196px; } :not(:lang(zh)) .sshk-c5.wide { width: 312px; }
 .ssht-rename.field { width: 100%; min-width: 0; height: 24px; padding: 0 8px; }
 .sshk-sec { flex: none; height: 32px; margin-top: 8px; padding: 0 12px; display: flex; align-items: center; gap: 8px; font-size: var(--s); color: var(--mute); }
 .sshk-err { display: flex; align-items: center; gap: 8px; padding: 0 12px; font-size: calc(12.5px * var(--k)); color: var(--mute); }

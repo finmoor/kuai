@@ -221,7 +221,7 @@ fn forward_on_hub(
     let keep = runtime().spawn(async move {
         while let Some(item) = stream.next().await {
             if let Err(err) = item {
-                log::warn!("本机网址：电脑上的转发停了：{err:#}");
+                log::warn!("Local URL: port forwarding stopped on the computer: {err:#}");
                 break;
             }
         }
@@ -255,7 +255,7 @@ async fn serve(inner: Arc<Inner>, listener: TcpListener, target: Target) {
         let (inner, target, preferred) = (inner.clone(), target.clone(), preferred.clone());
         tokio::spawn(async move {
             if let Err(err) = pipe(&inner, socket, &target, &preferred).await {
-                log::warn!("本机网址：转发连接失败：{err:#}");
+                log::warn!("Local URL: connection forwarding failed: {err:#}");
             }
         });
     }

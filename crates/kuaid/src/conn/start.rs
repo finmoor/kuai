@@ -716,7 +716,7 @@ impl Kept {
                 native.unexpect(&term);
             });
         if let Err(err) = spawned {
-            crate::daemon::log(&format!("起不了等 {id} 启动的线程：{err}"));
+            crate::daemon::log(&format!("Could not start thread to wait for {id}: {err}"));
         }
     }
 }
@@ -734,7 +734,7 @@ pub(super) fn resume(shared: &Arc<Shared>) {
             (_, kept) => {
                 shared.terms.starts().done(&term);
                 if let Err(err) = kept {
-                    let why = format!("会话 {term} 起到一半，接不下去：{err}");
+                    let why = format!("Could not finish starting session {term}: {err}");
                     crate::daemon::log(&why);
                 }
             }
@@ -960,7 +960,9 @@ impl Typist<'_> {
                 if unwritten && left {
                     return (None, Some(kept.note()));
                 }
-                crate::daemon::log(&format!("会话 {term} 的第一句话没交给程序：{err:#}"));
+                crate::daemon::log(&format!(
+                    "Could not deliver the first message for session {term}: {err:#}"
+                ));
                 let why = err.to_string();
                 kept.told = self.session.unproven().is_none();
                 kept.step = Step::Unsent(why.clone());

@@ -27,7 +27,7 @@
 .sylog h5 { margin: 0; font-size: var(--s); font-weight: 400; color: var(--mute); }
 .syc { display: flex; align-items: center; gap: 10px; font-size: calc(12.5px * var(--k)); white-space: nowrap; }
 .syw { flex: none; width: calc(84px * var(--k)); color: var(--mute); }
-:lang(en) .syw { width: calc(96px * var(--k)); }
+:not(:lang(zh)) .syw { width: calc(96px * var(--k)); }
 .syt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .syb { flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--mute); }
 .syfoot { padding: 10px 14px 12px; }

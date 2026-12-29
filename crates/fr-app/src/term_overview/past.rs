@@ -67,7 +67,7 @@ impl TermOverview {
             window.push_notification(Notification::warning(text), cx);
             return;
         };
-        log::info!("会话页：恢复会话");
+        log::info!("Sessions: resuming session");
         let overview = cx.entity().downgrade();
         let board = self.front_board(cx);
         let view = cx.new(|cx| {

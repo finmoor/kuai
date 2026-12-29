@@ -24,7 +24,10 @@ pub(super) fn failed(plugin: &str, what: &str) -> impl Fn(RpcError) -> ApiError 
         let code = match err.is(RpcError::CANCELLED) {
             true => ErrorCode::Cancelled,
             false => {
-                crate::daemon::log(&format!("插件 {plugin} 的{what}没做成：{}", err.message));
+                crate::daemon::log(&format!(
+                    "Plugin {plugin}, operation {what} failed: {}",
+                    err.log_message()
+                ));
                 ErrorCode::Failed
             }
         };
@@ -88,7 +91,7 @@ impl Native {
         };
         let done: Outcome = (plugins.get(&ask.plugin))
             .and_then(|running| running.call("command.run", &run))
-            .map_err(failed(&ask.plugin, "命令"))?;
+            .map_err(failed(&ask.plugin, "command"))?;
         self.finish(done, &session)
     }
 
@@ -117,7 +120,7 @@ impl Native {
         };
         let done: Outcome = (plugins.get(&known.plugin))
             .and_then(|running| running.call("link.open", &open))
-            .map_err(failed(&known.plugin, "链接"))?;
+            .map_err(failed(&known.plugin, "link"))?;
         self.finish(done, &ask.session)
     }
 
@@ -193,7 +196,7 @@ impl Native {
         };
         let mut reached: ReachCommand = (plugins.get(name))
             .and_then(|running| running.call("reach.command", &ask))
-            .map_err(failed(name, "接入方式"))?;
+            .map_err(failed(name, "access method"))?;
         let program = (reached.prefix.first_mut()).filter(|program| !program.is_empty());
         let program = program.ok_or_else(|| {
             let empty = tf!("插件「{name}」未给出接入命令", name);
@@ -234,8 +237,8 @@ impl Native {
         // 空着的密码类照存着的
         ask.values.retain(|_, value| *value != Value::from(""));
         let values = plugins.whole(&ask.plugin, &kept, &fields, &ask.values);
-        let values = (plugins.reveal(&fields, values)).map_err(failed(&ask.plugin, "选项"))?;
-        let running = (plugins.get(&ask.plugin)).map_err(failed(&ask.plugin, "选项"))?;
+        let values = (plugins.reveal(&fields, values)).map_err(failed(&ask.plugin, "options"))?;
+        let running = (plugins.get(&ask.plugin)).map_err(failed(&ask.plugin, "options"))?;
         running.hide(&fields, &values);
         let asked = FieldAsk {
             of: ask.of,
@@ -245,7 +248,7 @@ impl Native {
             by: Default::default(),
         };
         let mut found: Options =
-            (running.call("field.options", &asked)).map_err(failed(&ask.plugin, "选项"))?;
+            (running.call("field.options", &asked)).map_err(failed(&ask.plugin, "options"))?;
         found.options.truncate(OPTIONS);
         Ok(found)
     }

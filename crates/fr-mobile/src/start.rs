@@ -320,7 +320,7 @@ fn save_forms(dir: &Path, forms: &HashMap<String, HostForm>) {
     if let Ok(bytes) = serde_json::to_vec_pretty(forms)
         && let Err(err) = std::fs::write(dir.join(FORMS_FILE), bytes)
     {
-        log::warn!("新建会话：存不下上次选的：{err}");
+        log::warn!("New session: could not save last selection: {err}");
     }
 }
 
@@ -841,8 +841,8 @@ impl Core {
             return Ok(String::new());
         };
         log::info!(
-            "新建会话：开了 {id}（{}）",
-            if chat { "对话" } else { "终端" }
+            "New session: opened {id} ({})",
+            if chat { "chat" } else { "terminal" }
         );
         self.remember(&host, &request, chat);
         self.await_listed(&host, &id);
@@ -922,7 +922,7 @@ impl Core {
             Ok(conn.agent_open(&open).await?.id)
         });
         let id = opened?;
-        log::info!("转交：{session} 给预设 {}，开了 {id}", preset.id);
+        log::info!("Handed off {session} to preset {}, opened {id}", preset.id);
         self.await_listed(&host, &id);
         Ok(id)
     }
@@ -981,7 +981,7 @@ impl Core {
                 !found.worktree && within(root, &dir).is_some_and(|rest| rest.is_empty())
             });
             if own && let Err(err) = conn.state_apply(vec![Op::AddRepo { path: dir }]).await {
-                log::warn!("登记不进仓库列表：{err:#}");
+                log::warn!("Could not add to repository list: {err:#}");
             }
         });
     }

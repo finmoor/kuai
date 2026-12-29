@@ -95,7 +95,10 @@ impl<T: Serialize + DeserializeOwned + Default + Clone> Stored<T> {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(value) => self.value = value,
                 Err(err) => {
-                    crate::daemon::log(&format!("{} 已损坏，改名留着：{err}", path.display()));
+                    crate::daemon::log(&format!(
+                        "{} is corrupt, kept a renamed copy: {err}",
+                        path.display()
+                    ));
                     std::fs::rename(path, path.with_extension("json.bad")).with_context(failed)?;
                 }
             },

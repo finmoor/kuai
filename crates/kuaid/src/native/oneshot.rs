@@ -200,7 +200,11 @@ fn explain(program: &str, err: &RpcError) -> anyhow::Error {
     if err.is(RpcError::CANCELLED) {
         return ApiError::new(ErrorCode::Cancelled, tr("已取消")).into();
     }
-    crate::daemon::log(&format!("{program} 没答成：{} {said}", err.code));
+    crate::daemon::log(&format!(
+        "{program} could not answer: {} {}",
+        err.code,
+        err.log_message()
+    ));
     let (why, text) = match err.code {
         RpcError::LOGIN => (Why::Login, tf!("{program} 未登录", program)),
         RpcError::LIMIT if said.is_empty() => {

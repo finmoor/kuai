@@ -404,7 +404,9 @@ fn current_user_sid() -> Option<String> {
 pub fn open_security_descriptor() -> Result<Vec<u8>> {
     let user = current_user_sid();
     if user.is_none() {
-        log::warn!("取不到当前用户，映射的盘对本机所有用户开放");
+        log::warn!(
+            "Could not identify current user. Mounted drive is accessible to all local users"
+        );
     }
     let sddl = wide(&sddl(user.as_deref()));
     let mut descriptor = std::ptr::null_mut();

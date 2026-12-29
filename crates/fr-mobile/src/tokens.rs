@@ -156,7 +156,7 @@ impl Shared {
                 };
                 match files.agent_files(&ask).await {
                     Ok(found) => paths = found.paths,
-                    Err(err) => log::warn!("输入框里找文件：{err:#}"),
+                    Err(err) => log::warn!("Input file search failed: {err:#}"),
                 }
             }
             if let Some(shared) = shared.upgrade() {
@@ -184,7 +184,7 @@ impl Shared {
                 limit: MENTIONS_EACH,
             };
             let found = conn.plugin_mention(&ask).await.unwrap_or_else(|err| {
-                log::warn!("输入框里问插件：{err:#}");
+                log::warn!("Input plugin query failed: {err:#}");
                 Default::default()
             });
             if let Some(shared) = shared.upgrade() {

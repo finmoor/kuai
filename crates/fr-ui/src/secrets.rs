@@ -78,7 +78,7 @@ fn usable(server: &Server, entry: &Entry) -> bool {
 /// 删掉，不弹框：钥匙圈锁着就留着（它只对存它时的那种登录作数，留着也不会交错）。
 pub fn delete(server_id: &str) {
     if let Err(err) = imp::delete(&target(server_id)) {
-        log::warn!("没删掉服务器 {server_id} 存着的密码、口令：{err}");
+        log::warn!("Could not delete saved password and passphrase for host {server_id}: {err}");
     }
 }
 
@@ -91,7 +91,7 @@ pub fn saved_count() -> usize {
 pub fn forget_all() {
     for name in imp::list(&format!("{}*", prefix())) {
         if let Err(err) = imp::delete(&name) {
-            log::warn!("没删掉 {name}：{err}");
+            log::warn!("Could not delete {name}: {err}");
         }
     }
 }
@@ -104,7 +104,7 @@ mod imp {
 
     pub(crate) fn read(target: &str) -> Result<Vec<Entry>, Unavailable> {
         credman::read(target).map_err(|err| {
-            log::warn!("读不了凭据管理器：{err}");
+            log::warn!("Could not read Credential Manager: {err}");
             Unavailable
         })
     }
@@ -115,7 +115,7 @@ mod imp {
 
     pub(crate) fn list(filter: &str) -> Vec<String> {
         credman::list(filter).unwrap_or_else(|err| {
-            log::warn!("读不了凭据管理器：{err}");
+            log::warn!("Could not read Credential Manager: {err}");
             Vec::new()
         })
     }
@@ -186,7 +186,7 @@ mod imp {
             DbusResult::Ok(Ok(entries.into_iter().map(|(_, entry)| entry).collect()))
         });
         found.unwrap_or_else(|err| {
-            log::warn!("读不了钥匙圈：{err}");
+            log::warn!("Could not read keyring: {err}");
             Err(Unavailable)
         })
     }

@@ -2273,7 +2273,7 @@ impl Registry {
         let written =
             std::fs::write(&temp, next.to_string()).and_then(|()| std::fs::rename(&temp, path));
         if let Err(err) = written {
-            crate::daemon::log(&format!("无法记下终端编号：{err}"));
+            crate::daemon::log(&format!("Could not persist terminal ID: {err}"));
         }
     }
 
@@ -3000,7 +3000,10 @@ impl Registry {
         // 休眠的存在盘上，新程序自己读（见 [`Self::restore_asleep`]）；当初没存下的现在存
         for session in self.all() {
             if let Err(err) = self.keep_asleep(&session) {
-                crate::daemon::log(&format!("无法存下休眠的终端 {}：{err:#}", session.id));
+                crate::daemon::log(&format!(
+                    "Could not save suspended terminal {}: {err:#}",
+                    session.id
+                ));
             }
         }
         // 连着的对话：新程序要过几秒才认回来

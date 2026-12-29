@@ -352,7 +352,7 @@ impl Registry {
             };
             if let Err(err) = self.store_asleep(&first, &plan) {
                 crate::daemon::log(&format!(
-                    "无法存下休眠的终端 {}，这次不休眠：{err:#}",
+                    "Could not save terminal {}, skipping suspension: {err:#}",
                     live.id
                 ));
                 return None;
@@ -396,13 +396,16 @@ impl Registry {
             Some(first) if first.dump == snapshot.dump && first.marks == snapshot.marks => {}
             Some(_) => {
                 if let Err(err) = self.store_asleep(&snapshot, plan) {
-                    crate::daemon::log(&format!("无法更新休眠的终端 {} 的画面：{err:#}", live.id));
+                    crate::daemon::log(&format!(
+                        "Could not update screen for suspended terminal {}: {err:#}",
+                        live.id
+                    ));
                 }
             }
             None => {
                 if let Err(err) = self.store_asleep(&snapshot, plan) {
                     crate::daemon::log(&format!(
-                        "无法存下休眠的终端 {}，先留在内存里：{err:#}",
+                        "Could not save suspended terminal {}, keeping it in memory: {err:#}",
                         live.id
                     ));
                 }
@@ -483,7 +486,7 @@ impl Registry {
         // 存不下的先留在内存里：意外退出前的在跑记录还在（见 `crate::archive`），下次启动照样补
         if let Err(err) = self.store_asleep(&snapshot, &plan) {
             crate::daemon::log(&format!(
-                "无法存下休眠的终端 {}，先留在内存里：{err:#}",
+                "Could not save suspended terminal {}, keeping it in memory: {err:#}",
                 snapshot.id
             ));
         }
@@ -513,7 +516,10 @@ impl Registry {
             let bytes = match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(err) => {
-                    crate::daemon::log(&format!("无法读取休眠的终端 {}：{err}", path.display()));
+                    crate::daemon::log(&format!(
+                        "Could not read suspended terminal {}: {err}",
+                        path.display()
+                    ));
                     continue;
                 }
             };
@@ -521,7 +527,7 @@ impl Registry {
                 Ok(stored) => stored,
                 Err(err) => {
                     crate::daemon::log(&format!(
-                        "休眠的终端 {} 的记录已损坏，改名留着：{err}",
+                        "Suspended terminal {} has a corrupt record, keeping a renamed copy: {err}",
                         path.display()
                     ));
                     let _ = std::fs::rename(&path, path.with_extension("json.bad"));
@@ -532,7 +538,10 @@ impl Registry {
                 Ok(dump) => dump,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
                 Err(err) => {
-                    crate::daemon::log(&format!("无法读取休眠的终端 {} 的画面：{err}", stored.id));
+                    crate::daemon::log(&format!(
+                        "Could not read screen for suspended terminal {}: {err}",
+                        stored.id
+                    ));
                     continue;
                 }
             };
