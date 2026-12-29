@@ -648,6 +648,7 @@
     <string name="collapse">收起</string>
     <string name="plugins_installed">已安裝</string>
     <string name="plugin_library">外掛庫</string>
+    <string name="select_plugins">選擇外掛</string>
     <string name="plugin_sources">外掛源</string>
     <string name="plugin_sources_note">外掛以您的身份在主機上執行，Kuai 不審查第三方外掛。</string>
     <string name="plugin_source_add">新增外掛源</string>

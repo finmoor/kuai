@@ -36,3 +36,7 @@ libc.workspace = true
 winapi-util = "0.1"
 # 用户的 PATH（注册表）、改完通知各程序（user_path.rs）。要的特性加在根 Cargo.toml
 windows-sys.workspace = true
+
+[dev-dependencies]
+# 核对大纲认的标题（outline.rs）：和电脑版、手机排版用的是同一个
+markdown = "1"

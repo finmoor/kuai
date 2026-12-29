@@ -4,6 +4,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useState } from "preact/hooks";
 import { plugin_store_ask, plugin_using_note, plugin_using_text } from "./core/fr_web";
 import { t } from "./i18n";
+import { BatchAsk } from "./pluginBatch";
 import { PluginCopyDialog } from "./PluginCopy";
 import { PluginLogDialog } from "./PluginLog";
 import { formCells, formSubmit, PluginForm, typedOf } from "./PluginForm";
@@ -35,7 +36,7 @@ export function pluginDialogOpen(): boolean {
 }
 
 export function PluginDialogs() {
-  if (!now.value) return null;
+  if (!now.value) return <BatchAsk />;
   const { kind, name } = now.value;
   const row = pluginRow(name);
   const close = () => (now.value = null);

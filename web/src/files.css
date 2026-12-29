@@ -105,11 +105,27 @@
 .fstat button { font-size: var(--s); color: var(--mute); }
 .fstat button:hover { color: var(--fg); }
 
-/* 图片：外留 24，淡底框内留 16，下面写尺寸和大小 */
-.fimg { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; overflow: auto; }
-.fpic { flex: 0 1 auto; min-height: 0; max-width: 100%; padding: 16px; border-radius: 12px; background: color-mix(in srgb, var(--fg) 6%, transparent); overflow: hidden; display: flex; cursor: zoom-in; }
-.fpic img { max-width: 100%; max-height: 100%; object-fit: scale-down; }
-.fdim { flex: none; font-size: var(--s); color: var(--mute); }
+/* 图片：在原处缩放、旋转，工具条浮在下面（看大图的见 talk.css） */
+.zoom.in { position: relative; inset: auto; z-index: 0; flex: 1; min-width: 0; min-height: 0; background: color-mix(in srgb, var(--fg) 4%, transparent); outline: none; }
+.vt { position: absolute; z-index: 5; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: calc(100% - 16px); height: 40px; padding: 0 6px; display: flex; align-items: center; gap: 2px; border-radius: 12px; background: var(--pop); box-shadow: var(--float); }
+.vt button { flex: none; min-width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; font-size: calc(12.5px * var(--k)); }
+.vt button:hover:not(:disabled) { background: var(--hov); }
+.vt svg { width: 16px; height: 16px; }
+.vt .pct { width: 50px; font-variant-numeric: tabular-nums; }
+.vt i { flex: none; width: 1px; height: 18px; margin: 0 5px; background: var(--line); }
+.vt .tx { padding: 0 12px; }
+.vt .tx.pri { background: var(--pri); color: var(--on); }
+.vt .tx.pri:hover:not(:disabled) { background: color-mix(in srgb, var(--pri) 88%, var(--fg)); }
+.pdfv { flex: 1; min-width: 0; border: 0; }
+/* 大纲 */
+.ol { flex: none; width: 236px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--code); }
+.ol header { flex: none; height: 40px; padding: 0 8px 0 16px; display: flex; align-items: center; justify-content: space-between; font-size: var(--s); font-weight: 600; color: var(--mute); }
+.ol header .ib { width: 26px; height: 26px; }
+.ol nav { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 16px; }
+.ol nav button { display: flex; align-items: center; width: 100%; min-height: 28px; padding: 4px 8px; border-radius: 7px; font-size: calc(13px * var(--k)); line-height: 1.4; color: var(--mute); text-align: left; }
+.ol nav button:hover { background: var(--hov); color: var(--fg); }
+.ol nav button.on { background: var(--sel); color: var(--act); font-weight: 500; }
+.ol nav span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 不在这里显示的文件 */
 .fcard { width: 420px; max-width: 100%; display: flex; flex-direction: column; gap: 14px; }
 .fch { display: flex; align-items: center; gap: 12px; }
@@ -144,6 +160,31 @@
 .sg:focus .sg-r > .sel { box-shadow: inset 0 0 0 2px var(--pri); }
 .sg-tail { position: absolute; left: 0; right: 0; height: 26px; line-height: 26px; font-size: var(--s); color: var(--mute); white-space: nowrap; }
 .sg-tail > span { position: sticky; left: 0; display: inline-block; padding: 0 14px; }
+/* 工作表（SheetView.tsx）：滚动框里粘一层画布，分成几块画 */
+.xg { flex: 1; min-width: 0; min-height: 0; overflow: auto; position: relative; outline: none; user-select: none; font-size: calc(13px * var(--k)); font-variant-numeric: tabular-nums; }
+.xg:focus-visible, .zoom.in:focus-visible { outline: none; }
+.xv { position: sticky; top: 0; left: 0; overflow: hidden; }
+.xp { position: absolute; overflow: hidden; }
+.xp > div { position: absolute; left: 0; top: 0; }
+.xl { position: absolute; background: var(--line); }
+.xl.far { background: var(--edge); z-index: 2; }
+.xc { position: absolute; box-sizing: border-box; display: flex; align-items: flex-end; padding: 0 6px 0 5px; line-height: 1.38; cursor: default; }
+.xc > span { flex: none; padding-bottom: 3px; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.xc > span.wrap { flex: 0 1 auto; max-height: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
+.xc.n { justify-content: flex-end; }
+.xc.wide { background: var(--bg); border: solid var(--line); border-width: 0 1px 1px 0; }
+.xc.head { font-weight: 600; }
+.xc.hit { background: color-mix(in srgb, var(--wdot) 26%, transparent) !important; }
+.xc.now { background: color-mix(in srgb, var(--wdot) 50%, transparent) !important; }
+.xs { position: absolute; box-sizing: border-box; border: 1.5px solid var(--pri); background: var(--sel); pointer-events: none; }
+.xs.one { background: none; }
+.xg:focus .xs { border-width: 2px; }
+.xh { background: var(--bg); color: var(--mute); }
+.xh b { position: absolute; box-sizing: border-box; display: grid; place-items: center; border: solid var(--line); border-width: 0 1px 1px 0; font-weight: 400; overflow: hidden; }
+.xh.rn b { justify-content: end; padding-right: 10px; font: calc(11.5px * var(--k)) var(--mono); }
+.xh b.on { background: var(--sel); color: var(--act); }
+.xt { position: absolute; left: 0; display: flex; align-items: center; padding: 0 14px; font-size: var(--s); color: var(--mute); white-space: nowrap; }
+.sg-tabs button.off { font-style: italic; opacity: .7; }
 .sg-none { padding: 10px 14px; font-size: var(--s); color: var(--mute); }
 .sg-tabs { flex: none; display: flex; align-items: center; gap: 2px; height: 38px; padding: 0 10px; overflow-x: auto; scrollbar-width: none; font-size: calc(13px * var(--k)); }
 .sg-tabs button { flex: none; display: inline-flex; align-items: center; height: 26px; max-width: 240px; padding: 0 12px; border-radius: 8px; color: var(--mute); white-space: nowrap; }
@@ -186,5 +227,8 @@
   .fhd .crumb .cseg:not(.last), .fhd .crumb .csl, .fsts { display: none; }
   .mdv { padding: 18px 18px 30px; }
   .fstat { gap: 12px; }
+  .ol { position: absolute; z-index: 7; inset: 0 0 0 auto; width: min(300px, 84%); box-shadow: var(--float); }
+  .ol nav button { min-height: 38px; }
+  .ol-dim { position: absolute; z-index: 6; inset: 0; background: rgba(0, 0, 0, .35); }
   .pv .dfind .scope { visibility: hidden; padding: 0; }
 }

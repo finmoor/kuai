@@ -24,6 +24,9 @@ pub struct Opening {
     pub markdown: bool,
     /// 网页、SVG：可以在浏览器中打开（同电脑版 `open_with::is_web`）
     pub web: bool,
+    /// 是 PDF（照扩展名）：读出来再照内容认一次（`is_pdf`）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pdf: bool,
     /// 状态条上的语言名（同电脑版 `textfile::language`）
     pub lang: &'static str,
     /// 默认自动换行：文档、纯文本换，代码不换（同电脑版 `files::wraps`）
@@ -44,6 +47,7 @@ pub fn opening(path: &str) -> Opening {
             limit: textfile::TEXT_LIMIT,
             markdown,
             web,
+            pdf: false,
             lang,
             wrap,
         },
@@ -54,6 +58,7 @@ pub fn opening(path: &str) -> Opening {
             limit: textfile::IMAGE_LIMIT,
             markdown: false,
             web,
+            pdf: false,
             lang,
             wrap,
         },
@@ -64,6 +69,7 @@ pub fn opening(path: &str) -> Opening {
             limit: 0,
             markdown: false,
             web,
+            pdf: textfile::is_pdf(path),
             lang,
             wrap,
         },
@@ -82,6 +88,8 @@ pub struct SheetLayout {
     pub note: String,
     /// 表尾那一行；给全了是空的
     pub tail: String,
+    /// 要画几行：比 `rows` 多的是只有底色、合并进来的（[`fr_core::preview::Sheet::size`]）
+    pub rows: usize,
     pub columns: Vec<fr_core::preview::Column>,
 }
 
@@ -141,6 +149,7 @@ fn layout_of(preview: fr_core::preview::Preview) -> PreviewLayout {
             .map(|sheet| SheetLayout {
                 note: sheet.note(),
                 tail: sheet.tail(),
+                rows: sheet.size().0,
                 columns: sheet.columns(),
             })
             .collect(),
@@ -321,6 +330,7 @@ mod tests {
         assert_eq!((image.kind, image.mime), ("image", Some("image/png")));
         let pdf = opening("说明.pdf");
         assert_eq!((pdf.kind, pdf.label), ("opaque", Some("PDF 文档")));
+        assert!(pdf.pdf && !image.pdf && !opening("a.docx").pdf);
         // `.ts` 是代码不是视频
         assert_eq!(opening("src/index.ts").kind, "text");
     }

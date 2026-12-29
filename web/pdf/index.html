@@ -1,0 +1,46 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PDF</title>
+    <link rel="stylesheet" href="./view.css" />
+  </head>
+  <body>
+    <main>
+      <section>
+        <div id="box" tabindex="0"><div id="pages" class="pdfViewer"></div></div>
+        <form id="find" hidden>
+          <input id="needle" type="text" spellcheck="false" autocomplete="off" />
+          <span id="hits"></span>
+          <button type="button" data-do="prev"></button>
+          <button type="submit" data-do="next"></button>
+          <button type="button" data-do="shut"></button>
+        </form>
+        <div id="bar" role="toolbar" hidden>
+          <input id="page" type="text" inputmode="numeric" />
+          <span id="count"></span>
+          <i></i>
+          <button type="button" data-do="less"></button>
+          <span id="scale"></span>
+          <button type="button" data-do="more"></button>
+          <button type="button" data-do="fit" class="tx"></button>
+          <i></i>
+          <button type="button" data-do="turn"></button>
+          <button type="button" data-do="find"></button>
+          <button type="button" data-do="side"></button>
+        </div>
+        <div id="state"><b class="spin"></b></div>
+      </section>
+      <aside id="side" hidden>
+        <header>
+          <span class="seg"><button type="button" data-do="outline"></button><button type="button" data-do="thumbs"></button></span>
+          <button type="button" data-do="unside"></button>
+        </header>
+        <nav id="outline"></nav>
+        <nav id="thumbs" hidden></nav>
+      </aside>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

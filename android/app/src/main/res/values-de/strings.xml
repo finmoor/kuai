@@ -661,6 +661,7 @@
     <string name="collapse">Einklappen</string>
     <string name="plugins_installed">Installiert</string>
     <string name="plugin_library">Bibliothek</string>
+    <string name="select_plugins">Plugins auswählen</string>
     <string name="plugin_sources">Plugin-Quellen</string>
     <string name="plugin_sources_note">Plugins werden auf dem Host unter Ihrem Benutzerkonto ausgeführt. Kuai prüft keine Plugins von Drittanbietern.</string>
     <string name="plugin_source_add">Plugin-Quelle hinzufügen</string>

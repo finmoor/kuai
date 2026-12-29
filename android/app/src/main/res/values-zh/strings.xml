@@ -628,6 +628,7 @@
     <string name="collapse">收起</string>
     <string name="plugins_installed">已安装</string>
     <string name="plugin_library">插件库</string>
+    <string name="select_plugins">选择插件</string>
     <string name="plugin_sources">插件源</string>
     <string name="plugin_sources_note">插件以您的身份在主机上运行，Kuai 不审查第三方插件。</string>
     <string name="plugin_source_add">添加插件源</string>

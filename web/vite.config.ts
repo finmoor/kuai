@@ -3,6 +3,7 @@ import preact from "@preact/preset-vite";
 import fs from "node:fs";
 import path from "node:path";
 import { languages } from "./src/languages";
+import { pdfExtras } from "./vite.pdf.config";
 
 const root = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 
@@ -73,7 +74,7 @@ const cargo = fs.readFileSync(path.join(root, "../Cargo.toml"), "utf8");
 const version = /^version = "([^"]+)"/m.exec(cargo)?.[1] ?? "0.0.0";
 
 export default defineConfig({
-  plugins: [preact(), translations()],
+  plugins: [preact(), translations(), { ...pdfExtras(), apply: "serve" }],
   define: { __VERSION__: JSON.stringify(version) },
   build: {
     target: "es2022",

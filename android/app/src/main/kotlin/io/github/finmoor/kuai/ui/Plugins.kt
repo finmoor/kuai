@@ -31,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -52,7 +53,10 @@ import io.github.finmoor.kuai.core.PluginSettings
 import io.github.finmoor.kuai.core.ProgramLine
 import io.github.finmoor.kuai.core.RemoveAsk
 import io.github.finmoor.kuai.core.SessionProvider
+import io.github.finmoor.kuai.core.storeLayouts
+import io.github.finmoor.kuai.front.InstalledRow
 import io.github.finmoor.kuai.front.InstalledView
+import io.github.finmoor.kuai.front.StorePick
 import io.github.finmoor.kuai.front.SyncOdd
 import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.launch
@@ -168,6 +172,11 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     var source by rememberSaveable { mutableStateOf("") }
     var sources by rememberSaveable { mutableStateOf(false) }
     val sourceActs = remember(store) { SourceActs(store, scope) }
+    val shots = remember(store) { PluginShots(store) }
+    var layout by remember { mutableStateOf(app.pluginLayout) }
+
+    /** 正在勾选几个一起装、启用 */
+    var choosing by remember(store) { mutableStateOf(false) }
     var intro by rememberSaveable { mutableStateOf(open) }
 
     /** 看的是哪个插件源里的；空的先看装着的 */
@@ -193,33 +202,61 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
         store.watch(feed)
         if (live) call { store.refresh() }.onFailure { acts.error = it.reason() }
     }
-    LaunchedEffect(store, live, browsing, intro) { if (live && (library || intro != null)) call { store.read(false) } }
+    LaunchedEffect(live) { if (live) shots.all.turn++ }
+    LaunchedEffect(store, live, browsing, intro) { if (live && (browsing || intro != null)) call { store.read(false) } }
 
     val shown = intro
     if (sources) {
         SourcesScreen(sourceActs, turn, hosts?.firstOrNull { it.id == host }?.name.orEmpty(), live, { read(true) }) { sources = false }
     } else if (shown != null) {
-        IntroScreen(store, turn, shown, introFrom, live, acts, onMore = { more = it }) {
+        IntroScreen(store, turn, shown, introFrom, live, acts, shots, onMore = { more = it }) {
             acts.error = null
             if (open != null) onBack() else intro = null
         }
     } else {
-        BackHandler(onBack = onBack)
+        val picked = remember(turn, query, mine) { store.installedView(query, mine) }
+        val bar = remember(turn, query, tag, source, mine, browsing) { if (browsing) store.view(query, tag, source, zoneMinutes())?.bar else picked?.bar }
+        val leave = {
+            store.unpick()
+            choosing = false
+        }
+        // 都做完了，没有剩下勾着的
+        val done = { if (store.batchConfirm() == null && store.installedView("", "")?.bar == null) choosing = false }
+        BackHandler { if (choosing) leave() else onBack() }
         val typing = WindowInsets.isImeVisible
         Page(
             head = {
+                if (choosing) {
+                    TopBar(bar?.text ?: stringResource(R.string.select_plugins), leave, close = true) {
+                        if (bar != null && bar.all.isNotEmpty()) TextLink(bar.all) { store.pick(bar.rest) }
+                    }
+                    return@Page
+                }
                 TopBar(stringResource(R.string.plugins) + name?.let { " · $it" }.orEmpty(), onBack) {
+                    // 「已安装」里没启用的才能勾
+                    val some = !browsing && picked?.rows.orEmpty().any { it.pick.act.isNotEmpty() }
+                    if (some) BarButton(R.drawable.ic_list_checks, stringResource(R.string.select_plugins)) { choosing = true }
                     if (browsing) {
                         val reading = remember(turn) { store.reading() }
                         if (reading) Sticks(20.dp)
+                        storeLayouts(layout).let { all -> all.options.firstOrNull { it.id != all.now } }?.let { other ->
+                            BarButton(if (other.id == "cards") R.drawable.ic_layout_grid else R.drawable.ic_list, other.label) {
+                                layout = other.id
+                                app.pluginLayout = other.id
+                            }
+                        }
                         BarButton(R.drawable.ic_ellipsis, stringResource(R.string.more)) { menu = true }
                     }
                 }
             },
             foot = {
+                if (bar != null && (choosing || bar.busy)) {
+                    BatchFoot(bar, live && !acts.busy) { enable -> acts.batch({ store.batchStart(enable) }, done) }
+                    return@Page
+                }
                 FootColumn {
                     if (browsing || !list?.plugins.isNullOrEmpty()) SearchField(query, stringResource(R.string.search_plugins), modifier = Modifier, glass = true) { query = it }
-                    if (!typing) {
+                    if (!typing && !choosing) {
                         FootMiddle {
                             Segments(listOf(stringResource(R.string.plugins_installed), stringResource(R.string.plugin_library)), if (browsing) 1 else 0, glass = true) {
                                 browsing = it == 1
@@ -241,11 +278,19 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                     query,
                     tag,
                     source,
+                    shots,
+                    cards = storeLayouts(layout).now == "cards",
+                    choosing = choosing,
                     onTag = { tag = it },
                     onSource = { source = it },
                     onRead = { read(true) },
                     onSources = { sources = true },
                     onInstall = { acts.adding = true },
+                    onSettings = { name -> acts.setting = list?.plugins?.firstOrNull { it.name == name } },
+                    onChoose = {
+                        choosing = true
+                        store.toggle(it.name, it.source)
+                    },
                 ) {
                     introFrom = it.source
                     intro = it.name
@@ -255,16 +300,25 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                     introFrom = ""
                     intro = name
                 }
-                val picked = remember(turn, query, mine) { store.installedView(query, mine) }
                 Rolling(pad, scroll) {
+                    picked?.note?.let { note -> BatchNotice(note, { name -> acts.setting = list?.plugins?.firstOrNull { it.name == name } }) { store.batchShut() } }
                     picked?.takeIf { !list?.plugins.isNullOrEmpty() }?.let { StoreTags(it.tags, emptyList(), it.tag, "", onTag = { id -> mine = id }) }
-                    Installed(core, host, list, picked, shared?.odds.orEmpty(), live, query.isBlank(), acts, onOpen = show, onMore = { more = it })
+                    Installed(core, host, list, picked, shared?.odds.orEmpty(), live, query.isBlank(), acts, choosing, onOpen = show, onMore = { more = it })
                 }
             }
         }
     }
+    remember(turn) { store.batchConfirm() }?.let { ask ->
+        BatchSheet(ask, onDismiss = { store.batchRefuse() }) {
+            acts.batch({ store.batchAgree() }) { if (store.installedView("", "")?.bar == null) choosing = false }
+        }
+    }
     if (menu) {
         Sheet({ menu = false }) {
+            if (live) MenuRow(R.drawable.ic_list_checks, stringResource(R.string.select_plugins)) {
+                menu = false
+                choosing = true
+            }
             MenuRow(R.drawable.ic_folder_git_2, stringResource(R.string.plugin_sources)) {
                 menu = false
                 sources = true
@@ -343,6 +397,7 @@ private fun Installed(
     live: Boolean,
     whole: Boolean,
     acts: PluginActs,
+    choosing: Boolean,
     onOpen: (String) -> Unit,
     onMore: (PluginLine) -> Unit,
 ) {
@@ -355,11 +410,14 @@ private fun Installed(
     }
     val of = odds.filter { it.key.startsWith(PLUGIN_KEY) && it.act != "join" }.associateBy { it.key.removePrefix(PLUGIN_KEY) }
     val retry = { odd: SyncOdd -> acts.run { core.syncRetry(host, odd.key, odd.seen) } }
-    val lines = picked?.rows?.mapNotNull { row -> list.plugins.firstOrNull { it.name == row.name } } ?: list.plugins
+    val lines = picked?.rows?.mapNotNull { row -> list.plugins.firstOrNull { it.name == row.name }?.let { it to row } } ?: list.plugins.map { it to null }
     if (picked?.empty?.isNotEmpty() == true) Blank(R.drawable.ic_search, picked.empty)
-    lines.forEach { line ->
-        InstalledLine(line, of[line.name], live && !busy, onRetry = retry, onOpen = { onOpen(line.name) }) { onMore(line) }
+    lines.forEach { (line, row) ->
+        val pick = row?.pick?.takeIf { choosing }
+        val open = { if (pick == null) onOpen(line.name) else if (pick.act.isNotEmpty()) acts.store.toggle(line.name, "") }
+        InstalledLine(line, row, pick, of[line.name], live && !busy, onRetry = retry, onOpen = open) { if (pick == null) onMore(line) }
     }
+    if (choosing) return
     if (whole && picked?.tag.isNullOrEmpty()) of.filterKeys { name -> list.plugins.none { it.name == name } }.values.forEach { odd ->
         val bad = odd.act == "retry"
         RowItem(odd.name, icon = R.drawable.ic_package, sub = if (bad) odd.text else "", subLines = 4, subColor = p.bad) {
@@ -384,18 +442,27 @@ private fun Doing(text: String) {
 }
 
 /** 一个装着的插件：名称，下面是版本、出了什么问题；右边是新版本、状态（启用着的不写）。点开看介绍（内置的没有，打开菜单），按住是菜单。
- * `odd`：正在换成别的主机上的，或者没换成。 */
+ * `odd`：正在换成别的主机上的，或者没换成。`row`：批量做到它、没成的原因；`pick`：正在勾选，点了是勾上。 */
 @Composable
-private fun InstalledLine(line: PluginLine, odd: SyncOdd?, on: Boolean, onRetry: (SyncOdd) -> Unit, onOpen: () -> Unit, onMore: () -> Unit) {
+private fun InstalledLine(line: PluginLine, row: InstalledRow?, pick: StorePick?, odd: SyncOdd?, on: Boolean, onRetry: (SyncOdd) -> Unit, onOpen: () -> Unit, onMore: () -> Unit) {
     val p = kuai
     val about = listOf(line.version, line.program, line.groups, line.resident).filter { it.isNotEmpty() }.joinToString(" · ")
     val undone = odd?.takeIf { it.act == "retry" }
-    val note = line.failed.ifEmpty { undone?.text ?: line.note }
-    val bad = line.failed.isNotEmpty() || undone != null || line.tone == "bad"
-    val doing = line.working.ifEmpty { odd?.takeIf { it.act == "wait" }?.text.orEmpty() }
-    Column(Modifier.fillMaxWidth().rowTap(on || line.intro, onLong = onMore, onClick = if (line.intro) onOpen else onMore)) {
+    val lost = line.failed.ifEmpty { row?.failed.orEmpty() }
+    val note = lost.ifEmpty { undone?.text ?: line.note }
+    val bad = lost.isNotEmpty() || undone != null || line.tone == "bad"
+    val doing = row?.doing.orEmpty().ifEmpty { line.working }.ifEmpty { odd?.takeIf { it.act == "wait" }?.text.orEmpty() }
+    Column(Modifier.fillMaxWidth().rowTap(on || line.intro, onLong = onMore, onClick = if (line.intro || pick != null) onOpen else onMore)) {
         // 停用的：能启用，没有别的问题
-        RowItem(line.name, icon = PLUGIN_ICONS[line.icon] ?: R.drawable.ic_package, sub = about, subLines = 2, off = line.enable != null && line.tone.isEmpty()) {
+        val icon = PLUGIN_ICONS[line.icon] ?: R.drawable.ic_package
+        val off = if (pick != null) pick.act.isEmpty() else line.enable != null && line.tone.isEmpty()
+        val lead: @Composable () -> Unit = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                pick?.let { PickMark(it) }
+                Ico(icon, if (off) p.dim else p.ico, 20.dp)
+            }
+        }
+        RowItem(line.name, icon = icon, lead = lead.takeIf { pick != null }, sub = about, subLines = 2, off = off, on = pick?.on == true) {
             if (doing.isNotEmpty()) {
                 Doing(doing)
             } else if (undone != null) {

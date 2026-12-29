@@ -1,12 +1,15 @@
-// 插件转出来的预览（同电脑版 preview.rs、sheet_grid.rs）：Word、PowerPoint 转的 Markdown 和 Markdown 预览同一套
-// 排版；Excel 是表格，工作表在底部切换；纯文字原样；网页放进隔离的框，不联网、不跑脚本。
+// 插件转出来的预览（同电脑版 preview.rs、sheet_grid.rs）：PowerPoint 转的 Markdown 和 Markdown 预览同一套排版；
+// Excel 是表格，工作表在底部切换；纯文字原样；网页（Word）放进隔离的框，不联网、不跑脚本。
 import type { ComponentChildren, RefObject } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { signal } from "@preact/signals";
-import type { Shown } from "./filesState";
+import type { Sheet, Shown } from "./filesState";
 import { FindBar, markRanges, type Find } from "./GitFind";
-import { Grid, type At, type GridColumn, type GridHandle } from "./Grid";
-import { t } from "./i18n";
+import type { At } from "./Grid";
+import { t, tf } from "./i18n";
+import { useScrollNav, type Nav } from "./Outline";
+import { SheetView, type SheetHandle } from "./SheetView";
+import { light } from "./theme";
 
 /** 最多记这么多处匹配（同 fr_core::diff_find） */
 export const MAX_HITS = 5000;
@@ -14,9 +17,9 @@ export const MAX_HITS = 5000;
 /** Ctrl+F 请哪一份预览打开查找条（加一次一次）。 */
 const asked = signal<{ shown: Shown; turn: number } | null>(null);
 
-/** 打开查找条；纯文字、网页没有（用浏览器自己的）。 */
+/** 打开查找条；纯文字没有（用浏览器自己的）。 */
 export function askFind(shown: Shown): boolean {
-  if (shown.data.format !== "markdown" && shown.data.format !== "sheets") return false;
+  if (shown.data.format === "text") return false;
   asked.value = { shown, turn: (asked.value?.turn ?? 0) + 1 };
   return true;
 }
@@ -26,12 +29,14 @@ export function PreviewView(props: {
   shown: Shown;
   onSheet: (at: number) => void;
   rendered: (text: string, box: RefObject<HTMLDivElement | null>) => ComponentChildren;
+  /** 网页里的大纲 */
+  nav?: Nav;
 }) {
   const { shown } = props;
   const { data } = shown;
   if (data.format === "sheets") return <Sheets shown={shown} at={shown.sheet} onSheet={props.onSheet} />;
   if (data.format === "markdown") return <Markdown shown={shown} rendered={props.rendered} />;
-  if (data.format === "html") return <iframe class="pv-html" sandbox="" referrerpolicy="no-referrer" srcdoc={isolated(data.text ?? "")} aria-label={props.path} />;
+  if (data.format === "html") return <Page shown={shown} path={props.path} nav={props.nav} />;
   return (
     <pre class="pv-text" tabIndex={0}>
       {data.text}
@@ -39,9 +44,73 @@ export function PreviewView(props: {
   );
 }
 
-/** 网页里写上不许联网（脚本由 `sandbox` 挡着）。 */
+/** 网页里写上不许联网（脚本由 `sandbox` 挡着），纸外面的底色、查找的颜色跟着界面。 */
 function isolated(html: string): string {
-  return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">${html}`;
+  const root = getComputedStyle(document.documentElement);
+  const color = (name: string) => root.getPropertyValue(name).trim();
+  const style = `:root{--desk:color-mix(in srgb,${color("--fg")} 8%,${color("--bg")})}::highlight(kuai-find){background-color:rgb(255 196 0/.42)}::highlight(kuai-find-now){background-color:rgb(255 122 0/.6)}`;
+  return `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:">${html}<style>${style}</style>`;
+}
+
+// ---------- 网页 ----------
+
+/** 隔离的一页。`allow-same-origin` 只是让这边够得着它（滚到标题、查找），没有 `allow-scripts`，它自己的脚本不跑；链接
+ *  在新标签页里打开。 */
+function Page(props: { shown: Shown; path: string; nav?: Nav }) {
+  const { shown, nav } = props;
+  const html = shown.data.text ?? "";
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [loaded, setLoaded] = useState(0);
+  const isLight = light.value;
+  const source = useMemo(() => isolated(html), [html, isLight]);
+  const inside = () => frame.current?.contentDocument ?? null;
+  const find = useSearch<Range>(shown, "", (needle, matchCase) => rangesOf(inside()?.body ?? null, needle, matchCase), [html, loaded], () => {});
+  useEffect(() => {
+    const now = find.pos !== null ? find.hits[find.pos] : undefined;
+    // 高亮登记在框里那个窗口上
+    const view = frame.current?.contentWindow as unknown as { CSS?: { highlights?: Map<string, unknown> }; Highlight?: new (...ranges: Range[]) => unknown } | null;
+    const marks = view?.CSS?.highlights;
+    if (!marks || !view?.Highlight) return;
+    marks.set("kuai-find", new view.Highlight(...find.hits.filter((hit) => hit !== now)));
+    marks.set("kuai-find-now", new view.Highlight(...(now ? [now] : [])));
+  }, [find.hits, find.pos]);
+  useEffect(() => {
+    const now = find.pos !== null ? find.hits[find.pos] : undefined;
+    now?.startContainer.parentElement?.scrollIntoView({ block: "center" });
+  }, [find.turn]);
+  useScrollNav(
+    nav,
+    () => inside()?.scrollingElement as HTMLElement | null,
+    () => (nav?.rows ?? []).map((row) => inside()?.getElementById(row.id ?? "") ?? null),
+    [loaded],
+  );
+  return (
+    <div class="pv">
+      <FindBar find={find} />
+      <iframe
+        ref={frame}
+        class="pv-html"
+        sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        referrerpolicy="no-referrer"
+        srcdoc={source}
+        aria-label={props.path}
+        onLoad={() => {
+          setLoaded((old) => old + 1);
+          forwardKeys(frame.current?.contentWindow ?? null);
+        }}
+      />
+    </div>
+  );
+}
+
+/** 焦点在框里时按的快捷键：它自己没用掉的交给这边。 */
+export function forwardKeys(from: Window | null): void {
+  from?.addEventListener("keydown", (key) => {
+    if (key.defaultPrevented) return;
+    const { code, ctrlKey, metaKey, altKey, shiftKey } = key;
+    const again = new KeyboardEvent("keydown", { key: key.key, code, ctrlKey, metaKey, altKey, shiftKey, cancelable: true, bubbles: true });
+    if (!document.body.dispatchEvent(again)) key.preventDefault();
+  });
 }
 
 /** 查找条的状态；`search` 照字找出各处。`shown`：[`askFind`] 请的是哪一份；`done`：关掉以后焦点放哪。 */
@@ -122,7 +191,7 @@ function rangesOf(box: HTMLElement | null, needle: string, matchCase: boolean): 
     // 小写以后长短变了的（个别语言的字）位置对不上，这一段不找
     if (hay.length === whole.length) {
       for (let at = hay.indexOf(want); at >= 0 && out.length < MAX_HITS; at = hay.indexOf(want, at + want.length)) {
-        const range = document.createRange();
+        const range = box.ownerDocument.createRange();
         let from = 0;
         for (const node of nodes) {
           const to = from + node.length;
@@ -135,7 +204,7 @@ function rangesOf(box: HTMLElement | null, needle: string, matchCase: boolean): 
     }
     nodes = [];
   };
-  const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  const walker = box.ownerDocument.createTreeWalker(box, NodeFilter.SHOW_TEXT);
   while (walker.nextNode()) {
     const node = walker.currentNode as Text;
     const own = node.parentElement?.closest(BLOCKS) ?? null;
@@ -176,14 +245,15 @@ function Markdown(props: { shown: Shown; rendered: (text: string, box: RefObject
 
 // ---------- 表格 ----------
 
-/** 一张表里有 `needle` 的各格。 */
-function cellsWith(rows: string[][], needle: string, matchCase: boolean): At[] {
+/** 一张表里显示的字有 `needle` 的各格。 */
+function cellsWith(sheet: Sheet | undefined, needle: string, matchCase: boolean): At[] {
   const want = matchCase ? needle : needle.toLowerCase();
   const out: At[] = [];
+  const rows = sheet?.rows ?? [];
   for (let line = 0; line < rows.length; line++) {
     for (let col = 0; col < rows[line].length; col++) {
-      const text = matchCase ? rows[line][col] : rows[line][col].toLowerCase();
-      if (!text.includes(want)) continue;
+      const shown = sheet?.look?.shown?.[line]?.[col] ?? rows[line][col];
+      if (!(matchCase ? shown : shown.toLowerCase()).includes(want)) continue;
       out.push({ line, col });
       if (out.length >= MAX_HITS) return out;
     }
@@ -195,53 +265,44 @@ function Sheets(props: { shown: Shown; at: number; onSheet: (at: number) => void
   const { shown, at } = props;
   const sheet = shown.data.sheets?.[at];
   const layout = shown.layout.sheets[at];
-  const rows = sheet?.rows ?? [];
   const names = shown.data.sheets ?? [];
-  const grid = useRef<GridHandle>(null);
-  const [picked, setPicked] = useState<At | null>(null);
-  useEffect(() => setPicked(null), [layout]);
+  const grid = useRef<SheetHandle>(null);
   const find = useSearch<At>(
     shown,
     names.length > 1 ? t("仅查找此工作表") : "",
-    (needle, matchCase) => cellsWith(rows, needle, matchCase),
-    [rows],
+    (needle, matchCase) => cellsWith(sheet, needle, matchCase),
+    [sheet],
     () => grid.current?.focus(),
   );
   const hits = useMemo(() => new Set(find.hits.map((hit) => `${hit.line}:${hit.col}`)), [find.hits]);
   const now = find.pos !== null ? find.hits[find.pos] : undefined;
   useEffect(() => {
-    if (!now) return;
-    setPicked(now);
-    grid.current?.reveal(now, true);
+    if (now) grid.current?.reveal(now);
   }, [find.turn, find.hits]);
-  const columns = useMemo<GridColumn[]>(() => (layout?.columns ?? []).map((column) => ({ name: column.name, fit: [column.widest] })), [layout]);
   return (
     <div class="pv">
       <FindBar find={find} />
-      <Grid
-        of={layout}
+      <SheetView
+        sheet={sheet ?? EMPTY}
+        rows={layout?.rows ?? 0}
+        columns={layout?.columns ?? NONE}
         handle={grid}
-        columns={columns}
-        nums={[rows.length]}
-        count={rows.length}
-        // 头一行是列名：留在上面不跟着滚
-        fixed={sheet?.head ? 1 : 0}
         tail={layout?.tail}
         none={layout?.tail || t("此工作表为空")}
-        picked={picked}
-        onPick={setPicked}
-        line={(line) => ({
-          nums: [line + 1],
-          cell: (col) => ({
-            text: rows[line][col] ?? "",
-            class: now?.line === line && now.col === col ? "now" : hits.has(`${line}:${col}`) ? "hit" : "",
-          }),
-        })}
+        hits={hits}
+        now={now}
       />
       {(names.length > 1 || names[0]?.name) && (
         <div class="sg-tabs" role="tablist">
           {names.map((one, index) => (
-            <button key={index} role="tab" aria-selected={index === at} class={index === at ? "on" : ""} title={one.name} onClick={() => props.onSheet(index)}>
+            <button
+              key={index}
+              role="tab"
+              aria-selected={index === at}
+              class={`${index === at ? "on" : ""} ${one.look?.hidden ? "off" : ""}`}
+              title={one.look?.hidden ? tf("{name}（已隐藏）", { name: one.name ?? "" }) : one.name}
+              onClick={() => props.onSheet(index)}
+            >
               <span>{one.name}</span>
             </button>
           ))}
@@ -250,3 +311,6 @@ function Sheets(props: { shown: Shown; at: number; onSheet: (at: number) => void
     </div>
   );
 }
+
+const EMPTY: Sheet = {};
+const NONE: { name: string; widest: string }[] = [];

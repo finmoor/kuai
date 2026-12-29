@@ -8,7 +8,7 @@
     "dev": "vite",
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.ts",
-    "build": "tsc --noEmit && vite build && node scripts/pack.mjs"
+    "build": "tsc --noEmit && vite build && vite build -c vite.pdf.config.ts && node scripts/pack.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.2",
@@ -24,6 +24,7 @@
     "dompurify": "^3.5.1",
     "highlight.js": "^11.13.0",
     "marked": "^18.4.2",
+    "pdfjs-dist": "6.5.438",
     "preact": "^11.3.0"
   },
   "devDependencies": {

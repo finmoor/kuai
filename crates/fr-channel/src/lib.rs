@@ -39,9 +39,9 @@ use serde_json::json;
 
 pub use fr_core::askpass::PromptKind;
 pub use fr_core::protocol::{
-    ArchiveReason, Archived, DaemonStatus, DirEntry, DirListing, FsEntry, FsExpect, FsSpace,
-    FsStat, FsWrite, FsWritten, Hello, HostTested, SecretKind, SecretStatus, SubRepos, TermInfo,
-    TermMark,
+    ArchiveReason, Archived, DaemonStatus, DirEntry, DirListing, FsEntry, FsExpect, FsRotate,
+    FsSpace, FsStat, FsWrite, FsWritten, Hello, HostTested, SecretKind, SecretStatus, SubRepos,
+    TermInfo, TermMark,
 };
 pub use plugin::{
     ConnectItem, FormAsk, FormEvent, FormOwner, Work, WorkItem, connected as plugin_connected,
@@ -733,8 +733,29 @@ impl Channel {
         path: &str,
         confine: bool,
     ) -> BoxFuture<'static, Result<fr_core::preview::Preview>> {
+        self.fs_preview_as(repo, path, confine, &[])
+    }
+
+    /// [`Self::fs_preview`]，写明这一端另外画得了什么（[`fr_core::preview::Accept`]）：画得了网页、表格样式的
+    /// 照原样给。旧的 kuaid 不认，照旧回 Markdown、只有字的表格，不用先看能力。
+    pub fn fs_preview_as(
+        &self,
+        repo: &str,
+        path: &str,
+        confine: bool,
+        accept: &[fr_core::preview::Accept],
+    ) -> BoxFuture<'static, Result<fr_core::preview::Preview>> {
         let (conn, repo, path) = (self.kuaid(), repo.to_string(), path.to_string());
-        async move { conn.await?.fs_preview(&repo, &path, confine).await }.boxed()
+        let accept = accept.to_vec();
+        async move { (conn.await?.fs_preview(&repo, &path, confine, &accept)).await }.boxed()
+    }
+
+    /// 图片转方向存回原处（`fs.rotate`，能力 [`CAP_FS_ROTATE`](fr_core::protocol::CAP_FS_ROTATE)），见
+    /// [`FsRotate`]。看过以后被改了的不存，结果里 `conflict` 为真；哪些存得回见
+    /// [`fr_core::rotate::savable`]。
+    pub fn fs_rotate(&self, params: FsRotate) -> BoxFuture<'static, Result<FsWritten>> {
+        let conn = self.kuaid();
+        async move { conn.await?.fs_rotate(&params).await }.boxed()
     }
 
     /// 这台电脑上某种后缀的文件换由谁打开（`plugin.opener.set`）。

@@ -661,6 +661,7 @@
     <string name="collapse">Contraer</string>
     <string name="plugins_installed">Instalados</string>
     <string name="plugin_library">Biblioteca</string>
+    <string name="select_plugins">Seleccionar complementos</string>
     <string name="plugin_sources">Fuentes de complementos</string>
     <string name="plugin_sources_note">Los complementos se ejecutan en el host con su cuenta de usuario. Kuai no revisa los complementos de terceros.</string>
     <string name="plugin_source_add">Añadir fuente de complementos</string>

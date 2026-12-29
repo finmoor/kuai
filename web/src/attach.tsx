@@ -153,9 +153,9 @@ export function Zoom(props: { url: string; onClose: () => void }) {
   return <Enlarge url={props.url} onClose={props.onClose} />;
 }
 
-/** 对话里的几张图，从第 `at` 张看起；`of` 是取图时带上的（哪个对话）。 */
+/** 几张图，从第 `at` 张看起；`load` 取一张，返回它的地址（看完由这里 `revokeObjectURL`）。 */
 export interface Shown {
-  of: object;
+  load: (id: string) => Promise<string>;
   images: ImageRef[];
   at: number;
 }
@@ -168,7 +168,7 @@ export async function fetchImage(of: object, image: string): Promise<string> {
   return URL.createObjectURL(new Blob([payload as BlobPart], { type: result.mime }));
 }
 
-/** 看对话里的大图：左右键、两边的箭头、手指滑动换一张。 */
+/** 看几张大图：左右键、两边的箭头、手指滑动换一张。 */
 export function Gallery(props: Shown & { onClose: () => void }) {
   const { images } = props;
   const [at, setAt] = useState(props.at);
@@ -190,7 +190,7 @@ export function Gallery(props: Shown & { onClose: () => void }) {
       if (!image || asked.current.has(image.id)) continue;
       asked.current.add(image.id);
       const put = (url: string) => setUrls((old) => ({ ...old, [image.id]: url }));
-      void fetchImage(props.of, image.id).then(
+      void props.load(image.id).then(
         (url) => {
           if (gone.current) return URL.revokeObjectURL(url);
           made.current.push(url);

@@ -89,3 +89,89 @@ fn 随_kuai_提供的笔记本预览_压缩包里的也行() {
         "{log}"
     );
 }
+
+#[test]
+fn word_excel_画得了的照原样给_没说的和给_ai_读的只有字() {
+    let Some(home) = Home::shipped() else { return };
+    let doc = r#"<w:document xmlns:w="w"><w:body><w:p><w:pPr><w:outlineLvl w:val="0"/><w:jc w:val="center"/></w:pPr>
+        <w:r><w:t>标题</w:t></w:r></w:p></w:body></w:document>"#;
+    std::fs::write(home.dir.join("a.docx"), zip(&[("word/document.xml", doc)])).unwrap();
+    let book = zip(&[
+        (
+            "xl/workbook.xml",
+            r#"<workbook xmlns:r="r"><sheets><sheet name="表" r:id="rId1"/></sheets></workbook>"#,
+        ),
+        (
+            "xl/_rels/workbook.xml.rels",
+            r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+        ),
+        (
+            "xl/styles.xml",
+            r#"<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="9"/></cellXfs></styleSheet>"#,
+        ),
+        (
+            "xl/worksheets/sheet1.xml",
+            r#"<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>0.5</v></c></row></sheetData></worksheet>"#,
+        ),
+    ]);
+    std::fs::write(home.dir.join("a.xlsx"), book).unwrap();
+    let ask = |name: &str, more: Value| {
+        let mut params = json!({ "repo": home.dir.to_string_lossy(), "path": name });
+        let (into, more) = (params.as_object_mut().unwrap(), more.as_object().unwrap());
+        into.extend(more.clone());
+        home.json(&["api", "fs.preview", &params.to_string()])
+    };
+    let rich = json!({ "accept": ["html", "look", "3d"] });
+    let shown = ask("a.docx", rich.clone());
+    assert_eq!(shown["format"], "html", "{shown}");
+    assert_eq!(shown["outline"][0]["text"], "标题");
+    assert!(
+        shown["text"]
+            .as_str()
+            .unwrap()
+            .contains(r#" id="h-1">标题</h1>"#)
+    );
+    let shown = ask("a.xlsx", rich);
+    assert_eq!(shown["sheets"][0]["rows"][0][0], "0.5", "{shown}");
+    assert_eq!(shown["sheets"][0]["look"]["shown"][0][0], "50%");
+
+    for more in [
+        json!({}),
+        json!({ "accept": ["html", "look"], "purpose": "agent" }),
+    ] {
+        let shown = ask("a.docx", more.clone());
+        assert_eq!(
+            (&shown["format"], &shown["text"]),
+            (&json!("markdown"), &json!("# 标题"))
+        );
+        assert_eq!(ask("a.xlsx", more)["sheets"][0].get("look"), None);
+    }
+}
+
+#[test]
+fn 图片转方向存回去_压缩包里的不行() {
+    let Some(home) = Home::shipped() else { return };
+    let photo = b"\xFF\xD8\xFF\xDA\0\x02scan\xFF\xD9";
+    let file = home.dir.join("照片.jpg");
+    let path = file.to_string_lossy().into_owned();
+    std::fs::write(&file, photo).unwrap();
+    home.kuai(&["fs", "rotate", &path]);
+    let once = std::fs::read(&file).unwrap();
+    assert!(once.starts_with(b"\xFF\xD8\xFF\xE1") && once.ends_with(&photo[2..]));
+    let done = home.json(&["fs", "rotate", &path, "270"]);
+    assert_eq!(done["size"], once.len(), "{done}");
+    assert_ne!(std::fs::read(&file).unwrap(), once);
+
+    // 看过以后改了的不存
+    let ask = json!({ "repo": home.dir.to_string_lossy(), "path": "照片.jpg", "turns": 1, "expect": { "mtime": 1, "size": 1 } });
+    let done = home.json(&["api", "fs.rotate", &ask.to_string()]);
+    assert_eq!(done["conflict"], true, "{done}");
+
+    let gif = home.write("a.gif", "GIF89a");
+    let err = home.fails(&["fs", "rotate", &gif]);
+    assert!(err.contains("GIF 图片不支持旋转后保存"), "{err}");
+    std::fs::write(home.dir.join("a.zip"), zip(&[("b.gif", "GIF89a")])).unwrap();
+    let inside = home.dir.join("a.zip/b.gif");
+    let err = home.fails(&["fs", "rotate", &inside.to_string_lossy()]);
+    assert!(err.contains("为只读"), "{err}");
+}

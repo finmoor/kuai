@@ -31,6 +31,7 @@ pub mod manage;
 pub mod message;
 pub mod mods;
 pub mod pair;
+pub mod pdf;
 pub mod plugin_view;
 pub mod presets;
 pub mod quota;
@@ -1049,6 +1050,46 @@ pub fn archive_ends(machine: &str) -> String {
 #[wasm_bindgen]
 pub fn preview_layout(preview: &str) -> String {
     json(&files::preview_layout(preview))
+}
+
+/// Markdown 的大纲（[`fr_core::outline::Heading`] 的数组）。排之前先去掉 [`markdown_front`] 那一段，`nth` 才
+/// 对得上排出来的第几个标题。
+#[wasm_bindgen]
+pub fn markdown_outline(text: &str) -> String {
+    json(&fr_core::outline::of(text))
+}
+
+/// 开头的 front matter 有几个字（JS 的数法，`text.slice` 用）；没有是 0。
+#[wasm_bindgen]
+pub fn markdown_front(text: &str) -> usize {
+    (fr_core::outline::split_front(text).0)
+        .encode_utf16()
+        .count()
+}
+
+/// 选中的几格数字（JSON 的字符串数组）写成一句（[`fr_core::preview::tally`]）。
+#[wasm_bindgen]
+pub fn sheet_tally(values: &str) -> String {
+    let values: Vec<String> = serde_json::from_str(values).unwrap_or_default();
+    fr_core::preview::tally(values.iter().map(String::as_str))
+}
+
+/// 表格里没有底色的字在界面上看得清的颜色（[`fr_core::preview::readable`]）。
+#[wasm_bindgen]
+pub fn readable_color(color: &str, back: &str, front: &str) -> String {
+    fr_core::preview::readable(color, back, front)
+}
+
+/// 图片转了方向能不能存回文件（`fs.rotate`）：能的是空的，不能的是给人看的原因。
+#[wasm_bindgen]
+pub fn image_unsavable(bytes: &[u8]) -> String {
+    fr_core::rotate::savable(bytes).err().unwrap_or_default()
+}
+
+/// 内容是 PDF；给开头一段就行。
+#[wasm_bindgen]
+pub fn is_pdf(bytes: &[u8]) -> bool {
+    fr_core::textfile::looks_pdf(bytes)
 }
 
 /// 文件内容解成能编辑的文字（[`files::Text`]）。

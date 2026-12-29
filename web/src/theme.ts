@@ -15,8 +15,12 @@ export function isLight(): boolean {
   return theme.value === "light" || (theme.value === "system" && system.matches);
 }
 
+/** 正画着的是不是浅色：照它算颜色的跟着变。 */
+export const light = signal(isLight());
+
 export function applyTheme(): void {
   document.documentElement.dataset.theme = isLight() ? "light" : "dark";
+  light.value = isLight();
 }
 
 export function setTheme(next: Theme): void {

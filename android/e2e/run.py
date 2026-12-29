@@ -16,6 +16,7 @@ import argparse
 import http.server
 import json
 import os
+import platform
 import re
 import shutil
 import signal
@@ -95,7 +96,7 @@ def clean_env():
         'FR_TEST_PATH': path, 'PATH': path, 'FR_TEST_NO_BUILTIN': '*', 'FR_SECRETS_PREFIX': 'kuai-android-test:',
         'FR_KUAID_AUTOSTART_KEY': r'Software\Kuai-test\android\KuaidRun' if os.name == 'nt' else str(WORK / 'autostart.desktop'),
         'GIT_CONFIG_GLOBAL': str(WORK / 'gitconfig'), 'USERPROFILE': str(HOME), 'HOME': str(HOME),
-        'CLAUDE_CONFIG_DIR': str(FAKE / 'config'),
+        'CLAUDE_CONFIG_DIR': str(FAKE / 'config'), 'KUAI_PLUGIN_SOURCE': str(WORK / 'store'),
     })
     if os.name == 'nt':
         env['FR_TEST_SHELL'] = os.environ.get('COMSPEC', 'cmd.exe')
@@ -120,6 +121,50 @@ def make_repo(name):
     (repo / 'src' / 'main.py').write_text('print("hello")\n' * 40, encoding='utf-8', newline='\n')
     git(repo, 'add', '-A')
     git(repo, 'commit', '-q', '-m', '初始提交')
+
+
+def png(width, height, color):
+    part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    return (b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
+            + part(b'IDAT', zlib.compress((b'\0' + bytes(color) * width) * height)) + part(b'IEND', b''))
+
+
+def make_store():
+    """顶替官方的插件源：三个装上就有的插件，头两个有配图。"""
+    store = WORK / 'store'
+    for name in ('blue', 'green', 'plain'):
+        at = store / 'plugins' / name
+        at.mkdir(parents=True)
+        (at / 'plugin.toml').write_text(f"""protocol = 4
+name = "{name}"
+version = "1.0.0"
+about = "测试插件 {name}"
+run = ["node", "main.js"]
+
+[[notify]]
+id = "{name}"
+name = "{name}"
+""", encoding='utf-8', newline='\n')
+        (at / 'main.js').write_text('process.stdin.resume();\n')
+        (at / 'README.md').write_text(f'# {name}\n\n{name} 的说明。\n', encoding='utf-8', newline='\n')
+    for name, color in (('blue', (60, 110, 200)), ('green', (60, 150, 90))):
+        at = store / 'shots' / name
+        at.mkdir(parents=True)
+        (at / 'one.png').write_bytes(png(640, 400, color))
+        (at / 'two.png').write_bytes(png(400, 640, color))
+        (at / 'shots.toml').write_text(f"""[[shot]]
+file = "one.png"
+text = "{name} 的第一张"
+size = [640, 400]
+
+[[shot]]
+file = "two.png"
+text = "{name} 的第二张"
+size = [400, 640]
+""", encoding='utf-8', newline='\n')
+    git(store, 'init', '-q', '-b', 'main')
+    git(store, 'add', '-A')
+    git(store, 'commit', '-q', '-m', 'Add plugins')
 
 
 class Line:
@@ -211,6 +256,7 @@ def start_host():
     shutil.copy(ARGS.kuaid, claude)
     (FAKE / 'settings.json').write_text(json.dumps({'env': {'CLAUDE_CONFIG_DIR': str(FAKE / 'config')}}), encoding='utf-8')
     make_repo('shop')
+    make_store()
     LINE = Line()
     said = kuai('daemon', 'start')
     if said['code']:
@@ -248,6 +294,8 @@ def fresh(**_):
     listed = json.loads(kuai('session', 'list', '--json')['out'] or '{}').get('items', [])
     for one in listed:
         kuai('session', 'close', one['term'], '--yes')
+    for one in ('blue', 'green', 'plain'):
+        kuai('plugin', 'remove', one, '--yes')
     for one in json.loads(kuai('archive', 'list', '--json')['out'] or '{}').get('items', []):
         kuai('archive', 'delete', one['id'], '--yes')
     # 权限、通知、语言跟着一起清掉；界面固定用中文找字
@@ -310,9 +358,7 @@ def side(term, name, **_):
 
 def photo(name, **_):
     """相册里放一张 64×64 的图。"""
-    part = lambda kind, data: struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
-    raw = b''.join(b'\0' + bytes([200, 60 + row, 144]) * 64 for row in range(64))
-    (WORK / name).write_bytes(b'\x89PNG\r\n\x1a\n' + part(b'IHDR', struct.pack('>IIBBBBB', 64, 64, 8, 2, 0, 0, 0)) + part(b'IDAT', zlib.compress(raw)) + part(b'IEND', b''))
+    (WORK / name).write_bytes(png(64, 64, (200, 90, 144)))
     put(WORK / name, f'/sdcard/Pictures/{name}')
     return {}
 
@@ -328,6 +374,11 @@ def put(local, there):
     shell(f'content call --uri content://media --method scan_file --arg {there}', check=False)
 
 
+def name(**_):
+    """这台电脑在手机上的名字。"""
+    return {'out': platform.node()}
+
+
 def stop_app(**_):
     """像系统缺内存时那样：不经过应用，直接结束它的进程。"""
     shell(f'kill -9 $(pidof {APP})', check=False)
@@ -338,7 +389,7 @@ def stop_app(**_):
 
 
 ACTIONS = {'fresh': fresh, 'line': line, 'kuai': do_kuai, 'read': read, 'write': write, 'said': said, 'side': side,
-           'photo': photo, 'push': push, 'stop_app': stop_app}
+           'photo': photo, 'push': push, 'stop_app': stop_app, 'name': name}
 
 
 class Bridge(http.server.BaseHTTPRequestHandler):

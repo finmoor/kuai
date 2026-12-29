@@ -806,6 +806,10 @@ pub(super) fn fs_request(request: Request, payload: &[u8]) -> Result<(Value, Vec
             let params: FsWrite = serde_json::from_value(request.params.clone()).map_err(bad)?;
             done(serde_json::to_value(files::write(&params, payload)?)?)
         }
+        m::FS_ROTATE => {
+            let params = serde_json::from_value(request.params.clone()).map_err(bad)?;
+            done(serde_json::to_value(crate::rotate::rotate(&params)?)?)
+        }
         // `mode`：建的时候就按它定权限（能力 `fs_mode`）
         "fs.mkdir" => files::make_dir_mode(repo, path, number("mode").map(|mode| mode as u32))
             .and_then(|()| done(json!({}))),

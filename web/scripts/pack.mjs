@@ -4,7 +4,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 const dist = path.resolve(import.meta.dirname, "../dist");
-const text = /\.(html|js|css|svg|json|webmanifest|wasm|txt|map)$/;
+const text = /\.(html|js|css|svg|json|webmanifest|wasm|txt|map|mjs|bcmap|pfb)$/;
 let before = 0;
 let after = 0;
 

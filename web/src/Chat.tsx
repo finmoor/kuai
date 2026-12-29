@@ -14,7 +14,7 @@ import type {
 } from "./chat-types";
 import { ChatFind } from "./ChatFind";
 import { CopyButton, Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
-import { AttachStrip, dropDraft, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
+import { AttachStrip, dropDraft, fetchImage, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
 import { Chat, past_command } from "./core/fr_web";
 import { Icon } from "./icons";
 import { ApiError } from "./conn";
@@ -493,7 +493,10 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
     toggle: (key) => {
       flip(key);
     },
-    zoom: (images, at) => setGallery({ of: held?.of ?? paged.of, images, at }),
+    zoom: (images, at) => {
+      const of = held?.of ?? paged.of;
+      setGallery({ load: (id) => fetchImage(of, id), images, at });
+    },
     push: () => {
       setPushing(true);
       void call("chat.push", { id })

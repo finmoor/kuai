@@ -8,7 +8,7 @@ import { Compartment, EditorState, Text, type Extension } from "@codemirror/stat
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "preact/hooks";
-import { edited, ftick, moved, named, save, split, type Doc } from "./filesState";
+import { bump, edited, ftick, moved, named, save, split, type Doc } from "./filesState";
 import { lang, t } from "./i18n";
 
 const colors = HighlightStyle.define([
@@ -105,6 +105,16 @@ function indentOf(text: string): { unit: string; size: number } {
   return { unit: tabs > twos + fours ? "\t" : " ".repeat(size), size };
 }
 
+/** 记下最上面看得见的是第几行。不是 Markdown 的没有大纲，不用记。 */
+function above(doc: Doc, made: EditorView): void {
+  if (!doc.markdown || shown !== doc) return;
+  const block = made.lineBlockAtHeight(made.scrollDOM.scrollTop - made.documentPadding.top + 4);
+  const top = made.state.doc.lineAt(block.from).number;
+  if (doc.top === top) return;
+  doc.top = top;
+  bump();
+}
+
 function build(doc: Doc, selection?: number): EditorState {
   const indent = indentOf(doc.text);
   const base: Extension[] = [
@@ -142,9 +152,11 @@ function build(doc: Doc, selection?: number): EditorState {
     locked.of(EditorState.readOnly.of(!!doc.readonly)),
     language.of([]),
     wording.of(EditorState.phrases.of(phrases())),
+    EditorView.domEventHandlers({ scroll: (_, made) => above(doc, made) }),
     EditorView.updateListener.of((update) => {
       const mine = kept.get(doc);
       if (!mine || shown !== doc) return;
+      if (update.geometryChanged) above(doc, update.view);
       mine.state = update.state;
       if (update.docChanged) edited(doc, !update.state.doc.eq(mine.saved));
       if (update.docChanged || update.selectionSet) {
@@ -269,7 +281,7 @@ export default function Editor(props: { doc: Doc }) {
       const text = made.state.doc;
       const line = text.line(Math.max(1, Math.min(goto.line, text.lines)));
       const at = line.from + Math.max(0, Math.min(goto.col - 1, line.length));
-      made.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+      made.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: goto.top ? "start" : "center" }) });
       made.focus();
     });
   }, [doc, goto]);

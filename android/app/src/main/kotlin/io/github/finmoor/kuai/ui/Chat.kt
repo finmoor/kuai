@@ -540,7 +540,7 @@ fun ChatBody(
     val error by feed.error.collectAsState()
     // 点开了的（折叠的过程、一步的明细、改动）
     val open = remember(host, id) { mutableStateMapOf<String, Boolean>() }
-    val shots = remember(handle) { Shots(handle) }
+    val shots = remember(handle) { Shots(handle::image) }
     LaunchedEffect(shots, phase is TermPhase.Live) { if (phase is TermPhase.Live) shots.turn++ }
     var draft by rememberSaveable(host, id) { mutableStateOf("") }
     // 没发的图片、文件：离开会话再回来还在（只在内存里，不进保存的状态：图片大）

@@ -2094,8 +2094,7 @@ url = "https://example.com/{1}"
         let ask = fr_plugin::proto::PreviewAsk {
             path: file.to_string_lossy().into_owned(),
             limit: 1024,
-            purpose: Default::default(),
-            by: Default::default(),
+            ..Default::default()
         };
         let running = plugins.get("office-official").unwrap();
         let err = running
