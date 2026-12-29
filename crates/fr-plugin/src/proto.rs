@@ -1764,6 +1764,9 @@ pub struct RecInfo {
     /// 派出去、还在跑的子会话，先派的在前。看得出来的才写，没有在跑的写空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subs: Option<Vec<RecSub>>,
+    /// 放到后台、还没跑完的命令，先起的在前。看得出来的才写，没有在跑的写空的
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<Vec<RecBackground>>,
     /// 程序问了、没停下来等，还没答的几题，先问的在前。看得出来的才写，没有的写空的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub later: Option<Vec<RecLater>>,
@@ -1785,6 +1788,14 @@ pub struct RecSub {
     pub talk: fr_core::agent::SubTalk,
     /// 它最近一次动是什么时候（Unix 毫秒）。程序启动以后没动过的不算：上次没做完就退出了
     pub last: u64,
+}
+
+/// 放到后台、还没跑完的一条命令。跑完了程序自己接着干：这期间不算闲着。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecBackground {
+    pub id: String,
+    /// 什么时候起的（Unix 毫秒）。程序启动以前起的不算：上次没跑完就退出了
+    pub at: u64,
 }
 
 /// 排着队的一句话。

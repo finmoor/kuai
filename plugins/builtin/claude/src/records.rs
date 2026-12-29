@@ -33,6 +33,7 @@ use serde_json::Value;
 use crate::launch::unified_mode;
 use crate::tools;
 
+mod jobs;
 mod subs;
 
 pub use subs::record_of as sub_record;
@@ -201,6 +202,8 @@ struct Book {
     custom_title: Option<String>,
     title_changed: u64,
     subs: subs::Subs,
+    jobs: jobs::Jobs,
+    jobs_changed: u64,
 }
 
 impl Book {
@@ -228,6 +231,8 @@ impl Book {
             custom_title: None,
             title_changed: 0,
             subs: subs::Subs::new(path),
+            jobs: jobs::Jobs::default(),
+            jobs_changed: 0,
         }
     }
 
@@ -383,6 +388,9 @@ impl Book {
         };
         if head.side != self.side {
             return None;
+        }
+        if matches!(head.kind.as_deref(), Some("user" | "attachment")) && self.jobs.read(line) {
+            self.jobs_changed = self.epoch;
         }
         let index = self.nodes.len();
         let mut result = false;
@@ -594,7 +602,9 @@ impl Book {
                     .map(|entry| entry.rec.clone())
                     .collect();
                 out.tail = format!("{}:{floor}", self.epoch);
-                if self.reader.info_changed > epoch || self.title_changed > epoch {
+                let changed =
+                    (self.reader.info_changed.max(self.title_changed)).max(self.jobs_changed);
+                if changed > epoch {
                     out.info = Some(self.info());
                 }
             }
@@ -618,6 +628,7 @@ impl Book {
     fn info(&self) -> RecInfo {
         RecInfo {
             title: self.custom_title.clone().or_else(|| self.title.clone()),
+            background: Some(self.jobs.list()),
             ..self.reader.info.clone()
         }
     }

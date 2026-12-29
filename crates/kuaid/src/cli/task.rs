@@ -233,6 +233,7 @@ fn look(client: &mut Client, run: &Run, stays: bool) -> Result<Look> {
         column: None,
         quiet: info.idle_ms.map(ms),
         work: info.work_ms.map(ms),
+        stirred: None,
         entered: None,
         viewed: None,
     };

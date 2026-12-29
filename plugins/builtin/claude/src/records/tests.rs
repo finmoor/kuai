@@ -146,6 +146,101 @@ fn 没有回复时补的占位_不显示() {
     assert_eq!(kinds(&log.tail(&second)), ["say:No response requested."]);
 }
 
+/// 放到后台的命令跑没跑完：做完的通知、`TaskStop` 停掉的都算完，中途说一声的不算。
+#[test]
+fn 放到后台的命令_跑完停掉以前都列着() {
+    let mut log = Log::new("jobs");
+    let going = |records: &Records| -> Vec<String> {
+        let info = records.info.as_ref().unwrap();
+        let jobs = info.background.iter().flatten();
+        jobs.map(|job| job.id.clone()).collect()
+    };
+    let run = |log: &mut Log, uuid: &str, parent: &str, call: &str, detail: Value| {
+        log.call(uuid, parent, call, "npm run build");
+        log.add(
+            json!({"type": "user", "uuid": format!("{uuid}r"), "parentUuid": uuid,
+            "toolUseResult": detail, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": call, "content": "好"}]}}),
+        );
+    };
+    let told = |call: &str, status: &str| {
+        format!(
+            "<task-notification>\n<tool-use-id>{call}</tool-use-id>\n{status}<summary>x</summary>\n</task-notification>"
+        )
+    };
+    log.user("u1", None, "渲成片");
+    run(
+        &mut log,
+        "a1",
+        "u1",
+        "t1",
+        json!({"backgroundTaskId": "b1"}),
+    );
+    run(
+        &mut log,
+        "a2",
+        "a1r",
+        "t2",
+        json!({"backgroundTaskId": "b2"}),
+    );
+    run(&mut log, "a3", "a2r", "t3", json!({"stdout": "前台的不算"}));
+    log.done("d1", "a3r", 100);
+    let first = log.open();
+    assert!(!first.open_turn, "答完了");
+    assert_eq!(going(&first), ["b1", "b2"], "还有两条在跑");
+
+    // 中途说一声：还在跑
+    log.user("n0", Some("d1"), &told("t1", ""));
+    assert_eq!(going(&log.open()), ["b1", "b2"]);
+    log.user(
+        "n1",
+        Some("n0"),
+        &told("t1", "<status>completed</status>\n"),
+    );
+    let second = log.tail(&first);
+    assert_eq!(going(&second), ["b2"], "跑完的去掉");
+    run(
+        &mut log,
+        "a4",
+        "n1",
+        "t4",
+        json!({"message": "停了", "task_id": "b2"}),
+    );
+    assert_eq!(going(&log.tail(&second)), [""; 0], "停掉的去掉");
+
+    // 回退到前面重说：起它的那几步不在当前这一支上了，命令还在跑
+    run(
+        &mut log,
+        "a5",
+        "a4r",
+        "t5",
+        json!({"backgroundTaskId": "b5"}),
+    );
+    run(
+        &mut log,
+        "a6",
+        "a5r",
+        "t6",
+        json!({"backgroundTaskId": "b6"}),
+    );
+    log.user("u2", Some("a4r"), "换个做法");
+    assert_eq!(going(&log.open()), ["b5", "b6"]);
+    // 压缩对话时写的状态
+    log.add(
+        json!({"type": "attachment", "uuid": "s1", "parentUuid": "u2",
+        "attachment": {"type": "task_status", "taskId": "b5", "status": "running"}}),
+    );
+    log.add(
+        json!({"type": "attachment", "uuid": "s2", "parentUuid": "s1",
+        "attachment": {"type": "task_status", "taskId": "b6", "status": "completed"}}),
+    );
+    assert_eq!(going(&log.open()), ["b5"]);
+    // 上次退出时没跑完的，接着聊时合成一条说
+    let left = "<task-notification>\n<task-id>b5</task-id>\n<task-id>b9</task-id>\n<status>stopped</status>\n</task-notification>";
+    log.user("n3", Some("s2"), left);
+    assert_eq!(going(&log.open()), [""; 0]);
+}
+
 /// 后台命令跑完的通知不另写一行：结果写回起它的那一步。找不到那一步的只写总结的头一行。
 #[test]
 fn 后台命令跑完_写回那一步_不另写一行() {

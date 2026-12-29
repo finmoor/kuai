@@ -42,6 +42,8 @@
 - Android: Fixed photos appearing sideways when the camera was held upright.
 - Fixed the running indicator staying still when Kuai was started while Windows animation effects were off, for example over Remote Desktop.
 - A chat that stops at its usage limit continues by itself after the reset. Turn it off in that chat, or for the whole host under Manage this host > AI programs.
+- Fixed scheduled tasks ending as idle while the AI was waiting for a long background command, such as a render. The idle time now counts from when the last command or subtask finishes.
+- Fixed scheduled Codex tasks ending after 10 minutes while Codex was still working.
 
 ## 3.2.0
 

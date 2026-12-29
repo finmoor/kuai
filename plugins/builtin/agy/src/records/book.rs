@@ -326,6 +326,7 @@ impl Book {
         }
         if let Some(reader) = &mut self.reader {
             self.items.info.subs = Some(reader.going(&self.items));
+            self.items.info.background = Some(reader.jobs(&self.items));
         }
         if self.items.info != info {
             self.info_changed = self.items.epoch;

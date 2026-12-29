@@ -801,6 +801,54 @@ fn 画面没问出来_屏幕不再变也再问_连着几次越歇越久_有人�
     assert!(stage.talk.rested().is_none());
 }
 
+/// 渲染这类放到后台的命令：这一轮答完了，命令没跑完以前不算完。
+#[test]
+fn 后台命令没跑完_答完了也还没完() {
+    let mut stage = Stage::new("behind");
+    stage.register(FIRST);
+    let input = [RULE, "❯ ", RULE, "  ⏵⏵ auto mode on (shift+tab to cycle)"];
+    let rows = [
+        json!({"type": "user", "uuid": "u1", "parentUuid": null,
+            "message": {"role": "user", "content": "渲成片"}}),
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1",
+            "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "tool_use", "id": "t1", "name": "Bash",
+                 "input": {"command": "npm run build", "run_in_background": true}}]}}),
+        json!({"type": "user", "uuid": "r1", "parentUuid": "a1",
+            "toolUseResult": {"backgroundTaskId": "b1"}, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": "running in background"}]}}),
+        json!({"type": "assistant", "uuid": "a2", "parentUuid": "r1",
+            "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "text", "text": "正在渲成片"}]}}),
+        json!({"type": "system", "subtype": "turn_duration", "uuid": "d1",
+            "parentUuid": "a2", "durationMs": 5000}),
+    ];
+    for row in rows {
+        stage.record(FIRST, row);
+    }
+    stage.draw(&input);
+    assert_eq!(stage.step().info.status, Status::Idle);
+    assert!(stage.talk.turned().is_some(), "这一轮答完了");
+    assert!(stage.talk.behind(), "还在渲");
+
+    let told = "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>好了</summary>\n</task-notification>";
+    let rows = [
+        json!({"type": "user", "uuid": "n1", "parentUuid": "d1",
+            "origin": {"kind": "task-notification"},
+            "message": {"role": "user", "content": told}}),
+        json!({"type": "assistant", "uuid": "a3", "parentUuid": "n1",
+            "message": {"role": "assistant", "model": "claude-opus-5-5", "content": [
+                {"type": "text", "text": "渲好了"}]}}),
+        json!({"type": "system", "subtype": "turn_duration", "uuid": "d2",
+            "parentUuid": "a3", "durationMs": 10}),
+    ];
+    for row in rows {
+        stage.record(FIRST, row);
+    }
+    assert_eq!(stage.step().info.status, Status::Idle);
+    assert!(!stage.talk.behind(), "渲完了");
+}
+
 #[test]
 fn 接续_在跑的对话给得出记录的路径_找不到记录的给不出() {
     let mut stage = Stage::new("handoff");

@@ -12,8 +12,8 @@
 //!   工作树里没有改动的连同分支删除（读不出有没有改动、有新提交、有改动的都留着，绝不强删）。
 //! - 跟着：每次看时间顺便看一遍各次运行的会话，记下最后一行、用了多久、结束没有。会话按「编号加开出
 //!   来的时刻」认，kuaid 重启后编号会重用，旧记录认不到新开的终端。
-//! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`]、下面没有命令在跑（后台任务）
-//!   以后结束它（见 [`idle_out`]），同样存下最后的画面。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
+//! - 闲置结束：交互的 AI 程序回答完不退出，没人在看、闲置 [`IDLE`] 以后结束它（见 [`idle_out`]），同样
+//!   存下最后的画面。在等后台命令、子任务的不算闲着（`crate::doze::engaged`），从它们停了算起。结束时都记下认出的 AI 程序和它的会话号（归档那边认的），「继续对话」用。
 //! - 运行前后的步骤见 `steps`。命令类的（[`Task::direct`]）直接在终端里运行，不在 shell 里输入，退出码说成没成。
 //! - 转为普通会话（`TaskOp::Detach`）：运行记成结束，会话不动。上面这几样都只管没结束的
 //!   运行，转过去的会话就不再算任务的：不算进「保留会话」、不跟着、结束它时不存画面也不删工作树。
@@ -48,7 +48,7 @@ use crate::deliver;
 use crate::events::{Events, Item, Now};
 use crate::native::Native;
 use crate::out::Outbox;
-use crate::term::{Glance, Session, Size, session_key};
+use crate::term::{Glance, Procs, Session, Size, session_key};
 use crate::trust::Granted;
 use fr_core::program::is_reply;
 
@@ -2265,6 +2265,7 @@ impl Tasks {
         }
         // 结束了、要报的，放开锁再报
         let mut over: Vec<(Option<Task>, Run)> = Vec::new();
+        let mut procs = None;
         for (run, replies, stays) in open {
             let id = run.id.clone();
             let Some(session) = self.session_of(shared, &run) else {
@@ -2294,9 +2295,18 @@ impl Tasks {
                 }
                 continue;
             }
+            // 答完了、活没完的（渲染这类放到后台的命令跑完，它会自己接着干）：每次都记，不等闲够了再看
+            let working = glance.work.is_some_and(|ago| ago.is_zero());
+            let engaged = (stays || run.ruled())
+                && !working
+                && crate::doze::engaged(shared, &session, procs.get_or_insert_with(Procs::take));
+            if engaged {
+                session.stir();
+            }
             // AI 答完了这一轮，该做运行后的步骤了；出错了的不做。正替人回答着的、额度用完了的不算
             let asking = self.asking(shared, &run, &session);
-            let ripe = run.ruled() && !asking && run.limit.is_none() && !minding.contains(&id);
+            let ripe =
+                run.ruled() && !engaged && !asking && run.limit.is_none() && !minding.contains(&id);
             if ripe
                 && let Some((end, reply, reason)) =
                     answered(shared, &session, &glance, run.unfinished())
@@ -2318,16 +2328,15 @@ impl Tasks {
                 changed = true;
             }
             let age = Duration::from_secs(now_secs().saturating_sub(opened_at(&run)));
-            // 在等后台命令的（Claude Code 的后台任务跑完会自己接着干）不算闲着；输入区里有没发出去的
-            // 字的不结束（和普通终端休眠一样）
+            // 输入区里有没发出去的字的不结束（和普通终端休眠一样）
             let doing = (file.run_mut(&id))
                 .is_some_and(|run| run.unfinished() && run.end == Some(End::Ok))
                 || asking
                 || run.limit.is_some();
             if stays
                 && !doing
+                && !engaged
                 && idle_out(&glance, age, self.idle)
-                && !session.commands_running()
                 && !crate::doze::has_draft(shared, &session)
             {
                 let run = file.run_mut(&id).expect("上面刚找到");
@@ -2412,7 +2421,7 @@ fn answered(
         },
         None if !steps => return None,
         None => {
-            let rested = glance.work.is_some_and(|idle| idle >= STILL);
+            let rested = (glance.work.and(glance.still())).is_some_and(|idle| idle >= STILL);
             let done = matches!(session.hook_state(), Some(HookState::Done) | None);
             if !rested || !done || shared.native.bound(&session.id) {
                 return None;
@@ -2420,8 +2429,7 @@ fn answered(
             (End::Ok, String::new(), String::new())
         }
     };
-    // 在等后台命令的，跑完它会自己接着干
-    (!session.commands_running()).then_some(end)
+    Some(end)
 }
 
 /// 任务在哪个运行环境里运行：它自己说的，没说的照它的预设现在选的。
@@ -2860,8 +2868,8 @@ fn stays(task: &Task) -> bool {
 }
 
 /// 一次运行算不算仍在运行：会话还活着，刚开（命令还没敲完、程序还没起来），或者还在干。交互的
-/// AI 助手（`stays`）回答完、等人确认时程序都还在，只看它 [`WORKING`] 以内干没干活（和会话页的
-/// 「运行中」一致）；别的看 shell 里还有没有程序在跑（`busy`），静默的程序不是停了。还没干过活、
+/// AI 助手（`stays`）回答完、等人确认时程序都还在，只看它 [`WORKING`] 以内干没干活、有没有动静（在等
+/// 后台命令，见 [`Glance::still`]）；别的看 shell 里还有没有程序在跑（`busy`），静默的程序不是停了。还没干过活、
 /// 没输出过的，开出来 [`STARTING`] 以内也算。`age`：终端开了几秒。`kuai task run --wait` 也照这个算。
 pub(crate) fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce() -> bool) -> bool {
     if !glance.alive {
@@ -2872,17 +2880,17 @@ pub(crate) fn running(stays: bool, glance: &Glance, age: u64, busy: impl FnOnce(
     }
     let starting = age < STARTING.as_secs();
     match stays {
-        true => glance.work.map_or(starting, |idle| idle < WORKING),
+        true => (glance.still()).map_or(starting, |idle| idle < WORKING),
         false => (glance.quiet.is_none() && starting) || busy(),
     }
 }
 
-/// 交互的 AI 程序该不该闲置结束：回答完（`idle` 以上没干活；没干过活的从开终端算，`age` 是开了
-/// 多久）、`idle` 以上没有客户端接着（只看的也算）、也没人在里面按过回车。等人确认的也算闲置：存下的
+/// 交互的 AI 程序该不该闲置结束：回答完（`idle` 以上没干活、没动静，见 [`Glance::still`]；都没有过的从开
+/// 终端算，`age` 是开了多久）、`idle` 以上没有客户端接着（只看的也算）、也没人在里面按过回车。等人确认的也算闲置：存下的
 /// 画面上看得到它在问什么，继续对话时再答。
 fn idle_out(glance: &Glance, age: Duration, idle: Duration) -> bool {
     glance.alive
-        && glance.work.unwrap_or(age) >= idle
+        && glance.still().unwrap_or(age) >= idle
         && glance.viewed.is_none_or(|viewed| viewed >= idle)
         && glance.entered.is_none_or(|entered| entered >= idle)
 }
@@ -3449,6 +3457,7 @@ mod tests {
             column: Some(2),
             quiet: quiet.map(secs),
             work: work.map(secs),
+            stirred: None,
             entered: None,
             viewed: None,
         };
@@ -3485,6 +3494,7 @@ mod tests {
             column: Some(2),
             quiet: work.map(min),
             work: work.map(min),
+            stirred: None,
             entered: None,
             viewed: viewed.map(min),
         };
@@ -3515,6 +3525,19 @@ mod tests {
         };
         assert!(!idle_out(&typed(3), min(40), idle));
         assert!(idle_out(&typed(10), min(40), idle));
+        // 答完 40 分钟、后台的渲染刚跑完：从渲染停了算起
+        let rendered = |ago: u64| Glance {
+            work: Some(min(40)),
+            stirred: Some(min(ago)),
+            ..done
+        };
+        assert!(!idle_out(&rendered(0), min(60), idle));
+        assert!(!idle_out(&rendered(9), min(60), idle));
+        assert!(idle_out(&rendered(10), min(60), idle));
+        assert!(
+            running(true, &rendered(0), 3600, || true),
+            "还在等渲染的算仍在运行"
+        );
     }
 
     #[test]

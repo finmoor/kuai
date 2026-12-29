@@ -175,13 +175,15 @@ struct HandoffSession {
     /// 发出去的消息
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     marks: Vec<TermMark>,
-    /// 三个时刻（见 `term::Frozen`）：没有过的没有
+    /// 几个时刻（见 `term::Frozen`）：没有过的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     changed_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     work_at: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     viewed_at: Option<Moment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stirred_at: Option<Moment>,
     /// 程序往终端报的（见 `term::Frozen`）
     #[serde(default, skip_serializing_if = "Records::is_empty")]
     told: Records,
@@ -540,6 +542,7 @@ fn write_handoff(
                 work_at: f.work,
                 told: f.told.clone(),
                 viewed_at: f.viewed,
+                stirred_at: f.stirred,
                 ago: Default::default(),
                 talk: f.talk.clone(),
                 start: f.start.clone(),
@@ -641,6 +644,7 @@ fn resume_from(path: &Path, terms: &Registry, kept: &Path) -> Result<(UnixListen
                 work: session.work_at.or(session.ago.work()),
                 told: session.told,
                 viewed: session.viewed_at.or(session.ago.viewed()),
+                stirred: session.stirred_at,
                 talk: session.talk,
                 start: session.start,
                 ssh: session.ssh,
@@ -706,6 +710,7 @@ fn recover_kept(kept: &Path, terms: &Registry) -> usize {
                 work: None,
                 told: Records::default(),
                 viewed: None,
+                stirred: None,
                 talk: None,
                 start: None,
                 ssh: None,
@@ -767,6 +772,7 @@ mod tests {
                 work: Some(Moment::from_unix_ms(1_700_000_040_456)),
                 told: records(),
                 viewed: Some(Moment::from_unix_ms(1_700_000_060_789)),
+                stirred: Some(Moment::from_unix_ms(1_700_000_070_123)),
                 talk: Some(serde_json::json!({"agent": "claude", "status": "idle"})),
                 start: Some(crate::term::Started {
                     keys: 3,
@@ -792,6 +798,7 @@ mod tests {
                 work: None,
                 told: Records::default(),
                 viewed: None,
+                stirred: None,
                 talk: None,
                 start: None,
                 ssh: None,
@@ -819,6 +826,7 @@ mod tests {
             (frozen[0].changed, frozen[0].work, frozen[0].viewed),
             "屏幕变、干活、有人看的时刻带过去"
         );
+        assert_eq!(live.stirred_at, frozen[0].stirred, "有动静的时刻带过去");
         assert_eq!(live.told, frozen[0].told, "程序往终端报的带过去");
         assert_eq!(live.mode, "plan");
         assert_eq!(live.held, Some((150, 40)), "手机看之前的大小带过去");

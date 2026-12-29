@@ -2549,7 +2549,7 @@ fn 定时任务_ai_回答完没人看_闲置结束并记下会话号() {
 }
 
 #[test]
-fn 定时任务_ai_闲着时后台命令还在跑_跑完再结束() {
+fn 定时任务_ai_闲着时后台命令还在跑_跑完再闲够了才结束() {
     let mut home = Home::new();
     home.env = vec![
         ("FR_KUAID_TASK_TICK".into(), "300".into()),
@@ -2579,15 +2579,16 @@ fn 定时任务_ai_闲着时后台命令还在跑_跑完再结束() {
     std::thread::sleep(Duration::from_secs(20).saturating_sub(started.elapsed()));
     let now = run_of(&mut client, &run["id"]);
     assert!(now["ended"].is_null(), "后台命令还在跑就结束了：{now}");
-    // 后台命令跑完：结束
+    // 后台命令跑了 20 秒（从第 5 秒起），早过了闲置的 8 秒：跑完的那一下不结束（AI 这时该接着干了），再闲
+    // 8 秒才结束
     let mut ended = Value::Null;
     wait_until("后台命令跑完以后的闲置结束", || {
         ended = run_of(&mut client, &run["id"]);
         !ended["ended"].is_null()
     });
     assert!(
-        started.elapsed() >= Duration::from_secs(25),
-        "没等后台命令跑完：{:?}",
+        started.elapsed() >= Duration::from_secs(31),
+        "后台命令刚跑完就结束了：{:?}",
         started.elapsed()
     );
     assert_eq!(ended["idle_closed"], true, "{ended}");

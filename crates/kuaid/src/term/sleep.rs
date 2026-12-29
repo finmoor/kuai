@@ -641,6 +641,7 @@ impl Registry {
                 // 程序恢复时重新画对话，刻度跟着新的画面重记
                 marks: Vec::new(),
                 viewed: None,
+                stirred: None,
                 hook: None,
                 turn: None,
                 told: None,
@@ -810,6 +811,7 @@ impl Registry {
                 clients: Vec::new(),
                 marks: snapshot.marks.clone(),
                 viewed: None,
+                stirred: None,
                 hook: None,
                 turn: None,
                 told: None,
@@ -866,7 +868,8 @@ impl Registry {
 }
 
 /// 会话这会儿还闲着（自动休眠结束程序前再核对，条件同 `crate::doze::sleep_idle`）：终端还在，没有客户端
-/// 接着，`after` 以内没干过活、没人按过回车、没人看过，输入区没有没发的字，程序没在忙、没在等人确认。
+/// 接着，`after` 以内没干过活、没动静（[`Session::stir`]）、没人按过回车、没人看过，输入区没有没发的字，
+/// 程序没在忙、没在等人确认。
 fn idle_for(state: &mut State, after: Duration) -> bool {
     let now = Moment::now();
     let long = |at: Option<Moment>| at.is_none_or(|at| now.since(at) >= after);
@@ -877,6 +880,7 @@ fn idle_for(state: &mut State, after: Duration) -> bool {
         && (state.work(now)).is_some_and(|at| now.since(at) >= after)
         && long(state.entered)
         && long(state.viewed)
+        && long(state.stirred(now))
         && !state.draft()
         && !hooked
         && !state

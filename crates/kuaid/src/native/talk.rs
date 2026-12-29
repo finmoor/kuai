@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use fr_core::agent::{
     Ask, AskKind, Body, Brief, Choice, ChoiceKind, Context, Event, FileEdit, Glimpse, History,
-    Info, Item, Question, QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
+    Info, Item, ItemStatus, Question, QuestionOption, SNAPSHOT_ITEMS, State, Status, ToolClass,
 };
 use fr_core::i18n::tr;
 use fr_core::moment::Moment;
@@ -2702,6 +2702,20 @@ impl Talk {
     pub fn stage(&self) -> Option<Status> {
         let core = self.core();
         core.shown().then_some(core.stage)
+    }
+
+    /// 答完了也还没完：派出去的子任务、放到后台的命令还在跑，或者有一步一直没有结果（OpenCode 转到后台的
+    /// 命令）。照记录看，这个程序启动以前的不算。停着等人答的那一步不算。
+    pub fn behind(&self) -> bool {
+        let core = self.core();
+        let since = |at: u64| at >= self.started;
+        let waiting = core.stage == Status::Waiting;
+        core.bound == LocateState::Bound
+            && ((core.info.subs.iter().flatten()).any(|sub| since(sub.last))
+                || (core.info.background.iter().flatten()).any(|job| since(job.at))
+                || !waiting
+                    && (core.state.items.iter())
+                        .any(|item| item.status == ItemStatus::Running && since(item.at)))
     }
 
     /// 状态行上写着的权限模式；被提问、菜单盖着看不到的，照上一次看到的。都没看到过是 None。

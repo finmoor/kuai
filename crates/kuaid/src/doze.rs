@@ -2,7 +2,7 @@
 //!
 //! - 闲置：「常驻进程」设置里开着休眠时每分钟看一次（[`sleep_idle`]）。终端里跑着接得上的 AI 程序
 //!   （Claude Code、Codex、OpenCode、Antigravity CLI，认出了会话号），程序闲着（没在干活、没在等人
-//!   确认、输入区没有没发的字、下面没有在跑的命令，见 `Session::commands_running`），设置的时长
+//!   确认、输入区没有没发的字、没有在跑的命令和子任务，见 [`engaged`]），设置的时长
 //!   内没干过活、没人按过回车、没人接着看，就结束程序、留下画面：程序自己起的常驻进程（dev server
 //!   这些）跟着结束。标了「不自动休眠」的、在等额度重置
 //!   的（`crate::go_on`）、定时任务的、SSH 会话不休眠。
@@ -164,7 +164,7 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
         return Err(unknown());
     }
     // 休眠会连它们一起结束
-    if session.commands_in(&procs) || hosts_service(&procs, shell) {
+    if unfinished(shared, session, &procs) || hosts_service(&procs, shell) {
         return Err(tr("终端中有命令在运行，无法休眠。").to_string());
     }
     let freed = freed_of(session, &procs, shell);
@@ -212,15 +212,18 @@ fn idle_plan(
         return None;
     }
     let glance = session.glance();
-    let long = |ago: Option<Duration>| ago.is_none_or(|ago| ago >= after);
-    if !glance.alive
-        || !glance.work.is_some_and(|ago| ago >= after)
-        || !long(glance.entered)
-        || !long(glance.viewed)
-    {
+    // 还没干过活的不休眠
+    let still = glance.work.and(glance.still()).filter(|_| glance.alive)?;
+    let procs = procs.get_or_insert_with(Procs::take);
+    // 没到时长的也要看：命令停了多久从最后一次看到算起
+    if engaged(shared, session, procs) {
+        session.stir();
         return None;
     }
-    let procs = procs.get_or_insert_with(Procs::take);
+    let long = |ago: Option<Duration>| ago.is_none_or(|ago| ago >= after);
+    if still < after || !long(glance.entered) || !long(glance.viewed) {
+        return None;
+    }
     let agent = resumable(shared, session, procs)?;
     let (running, status) = shared.archive.agent_state(session);
     // Claude Code 登记着在忙、在等人确认的不动
@@ -236,17 +239,32 @@ fn idle_plan(
         return None;
     }
     let shell = session.shell_pid()?;
-    // 下面还有在跑的命令不动：休眠会连它一起结束。只看命令，程序自己起的常驻进程不算
-    if !runs(session, procs, &agent.program)
-        || session.commands_in(procs)
-        || hosts_service(procs, shell)
-    {
+    // 在跑的命令上面看过了。程序自己起的常驻进程不算
+    if !runs(session, procs, &agent.program) || hosts_service(procs, shell) {
         return None;
     }
     let freed = freed_of(session, procs, shell);
     let id = (session.id.as_str(), session.created_at());
     let mode = mode_of(shared, session, &agent.program);
     plan_for(shared, id, agent, mode.as_deref(), SleepReason::Idle, freed)
+}
+
+/// 会话里的 AI 程序没闲着，这一轮答完了的也算：下面有命令在跑、它自己登记着在忙、照对话的记录还有没完的
+/// （子任务、后台命令）。三样要一起看，各有看不到的：
+///
+/// - 进程看不到运行环境里的命令、OpenCode 的后台服务替它跑的命令、只等模型回话的子任务；
+/// - 登记的状态只有 Claude Code 有，是归档上一轮看的，慢几秒；
+/// - 没连着对话的没有记录可看，Codex 的记录里没写哪条命令还在后台跑。
+///
+/// 停下来等人确认的不算。
+pub(crate) fn engaged(shared: &Shared, session: &Session, procs: &Procs) -> bool {
+    let busy = |status: String| !matches!(&status[..], "idle" | "waiting");
+    unfinished(shared, session, procs) || (shared.archive.agent_state(session).1).is_some_and(busy)
+}
+
+/// [`engaged`] 里照现在看的两样。刚答完就手动休眠的只看它们：登记的状态那时还是「在忙」。
+fn unfinished(shared: &Shared, session: &Session, procs: &Procs) -> bool {
+    session.commands_in(procs) || shared.native.behind(&session.id)
 }
 
 /// 休眠能腾出多少内存；在运行环境里的量不到。

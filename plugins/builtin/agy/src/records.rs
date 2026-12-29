@@ -26,7 +26,7 @@ use fr_core::agent::{
     ToolClass,
 };
 use fr_core::quota::parse_time_ms;
-use fr_plugin::proto::{ContextUse, ImageData, RecInfo, RecItem, RecSub, Stop};
+use fr_plugin::proto::{ContextUse, ImageData, RecBackground, RecInfo, RecItem, RecSub, Stop};
 use fr_plugin::rpc::RpcError;
 use fr_plugin::serve::Reply;
 use serde_json::{Map, Value};
@@ -681,6 +681,20 @@ impl Reader {
             _ => {}
         }
         true
+    }
+
+    /// 转到后台、还没跑完的命令，先起的在前。
+    fn jobs(&self, items: &Items) -> Vec<RecBackground> {
+        let listed = |(task, item): (&String, &String)| {
+            let at = items.get(item)?.at;
+            Some(RecBackground {
+                id: task.clone(),
+                at,
+            })
+        };
+        let mut jobs: Vec<_> = self.tasks.iter().filter_map(listed).collect();
+        jobs.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
+        jobs
     }
 
     /// 还在跑的子代理。它的记录变了的重新数一遍做了几步。

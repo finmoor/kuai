@@ -1171,6 +1171,11 @@ impl Native {
         self.0.talk(term)?.stage()
     }
 
+    /// 终端 `term` 里的程序答完了也还没完（[`talk::Talk::behind`]）；没连着对话的看不出，是假。
+    pub fn behind(&self, term: &str) -> bool {
+        self.0.talk(term).is_some_and(|talk| talk.behind())
+    }
+
     /// 终端 `term` 的输入框里有没有没发出去的字（[`talk::Talk::draft`]）；没连着对话、认不出是 None。
     pub fn draft(&self, term: &str) -> Option<bool> {
         self.0.talk(term)?.draft()

@@ -431,6 +431,8 @@ struct State {
     /// 最近一次有客户端接着（只看的也算）的时候：定时任务看有没有人看过、多久没人看了（见
     /// [`Glance::viewed`]）
     viewed: Option<Moment>,
+    /// 最近一次看到里面的 AI 程序有动静的时候（见 [`Session::stir`]）
+    stirred: Option<Moment>,
     /// 里面的 AI 程序的钩子报的（见 `crate::hooks`）：有就不看屏幕猜干没干活。回到 shell 时去掉
     hook: Option<crate::hooks::Hooked>,
     /// 连着的对话报的（[`Session::turn`]）：没有钩子的程序照它，也不看屏幕猜
@@ -578,18 +580,35 @@ impl State {
             && !self.screen.shows_near_end(SPINNER_ROWS, &[COMPACTING])
     }
 
-    /// 最近一次干活的时候：有钩子按钩子，没有的按连着的对话（在干的都是现在），再没有按程序往终端报的，
-    /// 都没有看屏幕（[`Activity::work`]）。
+    /// 最近一次干活的时候：连着的对话说在干的就是现在（和界面上的先后一样，见
+    /// `fr_core::session_state::reported`），别的有钩子按钩子，没有的按对话，再没有按程序往终端报的，都没有看
+    /// 屏幕（[`Activity::work`]）。
+    ///
+    /// 钩子报的「做完」不一定是主对话的：Codex 开头另起一个回合起标题，几秒做完也报一次，主对话还要干很久。
+    /// 只信钩子的话，闲置的时长一到，定时任务就被当成闲置结束了。
     fn work(&self, now: Moment) -> Option<Moment> {
         match (self.hook, self.turn) {
+            (_, Some(Turn::Working)) => Some(now),
             (Some(hook), _) => hook.work(now),
-            (None, Some(Turn::Working)) => Some(now),
             (None, Some(Turn::Stopped(at))) => Some(at),
             (None, None) => match self.told() {
                 Some(told) => told.work(now),
                 None => self.activity.work,
             },
         }
+    }
+
+    /// 最近一次有动静的时候：[`Session::stir`] 记的，连着的对话停下的（有钩子时 [`Self::work`] 不看它：没报
+    /// 做完就停了的，钩子记着的还是早先那次）。取近的那个。
+    fn stirred(&self, now: Moment) -> Option<Moment> {
+        let turn = self.turn.map(|turn| match turn {
+            Turn::Working => now,
+            Turn::Stopped(at) => at,
+        });
+        [self.stirred, turn]
+            .into_iter()
+            .flatten()
+            .min_by_key(|at| now.since(*at))
     }
 
     /// 程序自己往终端报的，用得上的（没有钩子、没连着对话）。
@@ -1392,10 +1411,20 @@ impl Session {
             alive: state.exit.is_none(),
             column: state.screen.cursor_column(),
             quiet: state.activity.last_change.map(|at| at.elapsed()),
-            work: state.work(now).map(|at| at.elapsed()),
+            work: state.work(now).map(|at| now.since(at)),
+            stirred: state.stirred(now).map(|at| now.since(at)),
             entered: state.entered.map(|at| at.elapsed()),
             viewed: state.viewed.map(|at| now.since(at)),
         }
+    }
+
+    /// 里面的 AI 程序这会儿没闲着（`crate::doze::engaged`），记下现在。闲置结束、休眠从它停了算起
+    /// （[`Glance::still`]）。
+    ///
+    /// 在等后台命令的，命令跑完它自己接着干；跑完到它动起来的那一下，钩子、屏幕都还看不出它要干活。只看
+    /// 「答完多久了」和「这会儿有没有命令」的话，命令跑得比闲置的时长久，跑完的那一下就被当成闲置结束了。
+    pub(crate) fn stir(&self) {
+        self.state.locked().stirred = Some(Moment::now());
     }
 
     /// 客户端、kuaid 最近一次往里按回车的时刻（毫秒）；没按过、换程序以前按的是 None。
@@ -1533,7 +1562,7 @@ impl Session {
         }
     }
 
-    /// 连着的对话报的：开始干活，或者刚停下。没有钩子的程序照它算最近一次干活的时候：答得快的，屏幕上
+    /// 连着的对话报的：开始干活，或者刚停下。照它算最近一次干活的时候（见 [`State::work`]）：答得快的，屏幕上
     /// 来不及认；停下以后屏幕再重画也不算。
     pub fn turn(&self, working: bool) {
         self.state.locked().turn = Some(match working {
@@ -1583,13 +1612,8 @@ impl Session {
         u32::try_from(pid).ok().filter(|pid| *pid > 0)
     }
 
-    /// shell 里运行的程序下面有命令在跑（后台任务，见 [`programs::commands_running`]）。程序已经结束的
-    /// 是 false。
-    pub(crate) fn commands_running(&self) -> bool {
-        self.commands_in(&programs::Procs::take())
-    }
-
-    /// 同 [`Self::commands_running`]，照拍好的进程表。运行环境里面的看不见，算没有。
+    /// shell 里运行的程序下面有命令在跑（后台任务，见 [`programs::commands_running`]），照拍好的进程表。程序
+    /// 已经结束的是 false；运行环境里面的看不见，算没有。
     pub(crate) fn commands_in(&self, procs: &programs::Procs) -> bool {
         self.inside(procs).is_none()
             && (self.shell_pid()).is_some_and(|shell| programs::commands_running(procs, shell))
@@ -1769,10 +1793,22 @@ pub struct Glance {
     pub quiet: Option<Duration>,
     /// 多久没干活了（见 [`Activity::work`]；没干过是 None）
     pub work: Option<Duration>,
+    /// 多久没动静了（见 [`Session::stir`]；没有过是 None）
+    pub stirred: Option<Duration>,
     /// 客户端多久以前在这个终端里按过回车（见 [`Session::typed`]；没按过是 None）
     pub entered: Option<Duration>,
     /// 多久没有客户端接着了（只看的也算；正接着是 0，从没接过是 None）
     pub viewed: Option<Duration>,
+}
+
+impl Glance {
+    /// 闲了多久：没干活、也没动静。两样里近的那个，都没有是 None。
+    pub fn still(&self) -> Option<Duration> {
+        match (self.work, self.stirred) {
+            (Some(work), Some(stirred)) => Some(work.min(stirred)),
+            (work, stirred) => work.or(stirred),
+        }
+    }
 }
 
 /// 终端里多带的 kuaid 环境：固定入口的目录（见 `entry`）放在 PATH 最前面，终端里打 `kuaid` 就是
@@ -1923,6 +1959,9 @@ pub struct Frozen {
     /// 最近一次有客户端接着的时刻（见 [`Glance::viewed`]）。接过来以后接着算，不然定时任务闲置结束时把
     /// 换程序前看过的记成没看过
     pub viewed: Option<Moment>,
+    /// 最近一次有动静的时刻（见 [`Session::stir`]）。接过来以后接着算，不然后台命令刚跑完就换了程序的，
+    /// 闲置又从更早的「答完」算起
+    pub stirred: Option<Moment>,
     /// 连着的对话那时的样子（[`fr_core::agent::Brief`]）：新程序要过几秒才认回来，这期间照它报（见
     /// `Native::recall`）。读不出来就当没有，不连累别的
     pub talk: Option<serde_json::Value>,
@@ -2611,6 +2650,7 @@ impl Registry {
                 clients: Vec::new(),
                 marks: Vec::new(),
                 viewed: None,
+                stirred: None,
                 hook: None,
                 turn: None,
                 told: None,
@@ -3045,6 +3085,7 @@ impl Registry {
                         true => state.viewed,
                         false => Some(now),
                     },
+                    stirred: state.stirred(now),
                     talk: talk.and_then(|talk| serde_json::to_value(talk).ok()),
                     start: (self.0.starts.get(&session.id))
                         .filter(|_| state.exit.is_none())
@@ -3112,6 +3153,7 @@ impl Registry {
                 clients: Vec::new(),
                 marks: frozen.marks,
                 viewed: frozen.viewed,
+                stirred: frozen.stirred,
                 // 钩子报的不带过来：下一次报来以前看屏幕（干活的时刻带过来了）
                 hook: None,
                 turn: None,
@@ -4316,6 +4358,34 @@ pub(crate) mod tests {
         session.hook("claude", HookEvent::Work);
         registry.sweep();
         assert_eq!(session.state.locked().hook, None);
+    }
+
+    #[test]
+    fn 钩子报了做完_对话还在干的算在干活() {
+        use fr_core::protocol::HookEvent;
+        let (registry, fakes) = fake_registry();
+        let (out, mut inbox) = mailbox();
+        open(&registry, "/repo", 1, 1, &out);
+        inbox.opened();
+        let session = fakes.locked()[0].session.locked().clone().unwrap();
+        let old = |ago: Option<Duration>| ago.map(|ago| ago.as_millis() >= 50);
+        let look = || {
+            let glance = session.glance();
+            (old(glance.work), old(glance.still()))
+        };
+        // Codex 起标题的回合先做完了，主对话接着干
+        session.turn(true);
+        session.hook("codex", HookEvent::Stop);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(look(), (Some(false), Some(false)));
+        // 停下了、没再报做完（到了用量上限这类）：钩子记着的还是早先那次，闲置从对话停下时算
+        session.turn(false);
+        assert_eq!(look(), (Some(true), Some(false)));
+        // 后台命令还在跑：从最后一次看到算起
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(look().1, Some(true));
+        session.stir();
+        assert_eq!(look().1, Some(false));
     }
 
     #[test]

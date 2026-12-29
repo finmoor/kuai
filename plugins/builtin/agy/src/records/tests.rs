@@ -421,17 +421,23 @@ fn 转到后台的命令_结果写回原来那一条() {
     let mut back = result(2, 3, 13, going);
     back["status"] = "RUNNING".into();
     let done = "Task id \"c1/task-2\" finished with result:\nDuration: 14s\nCommand exited with code 0.\n\nCommand output:\nall\n";
-    let answer = load(
-        "background",
-        &[
-            user(0, "跑", 1),
-            reply(1, 2, json!({ "tool_calls": command("npm test") })),
-            back,
-            reply(3, 14, json!({ "content": "在跑" })),
-            system(4, 20, "c1/task-2", done),
-            reply(5, 21, json!({ "content": "过了" })),
-        ],
-    );
+    let rows = [
+        user(0, "跑", 1),
+        reply(1, 2, json!({ "tool_calls": command("npm test") })),
+        back,
+        reply(3, 14, json!({ "content": "在跑" })),
+        system(4, 20, "c1/task-2", done),
+        reply(5, 21, json!({ "content": "过了" })),
+    ];
+    // 跑完以前列着
+    let jobs = |records: &Records| -> Vec<String> {
+        let info = records.info.as_ref().unwrap();
+        let jobs = info.background.iter().flatten();
+        jobs.map(|job| job.id.clone()).collect()
+    };
+    assert_eq!(jobs(&load("background-going", &rows[..4])), ["c1/task-2"]);
+    let answer = load("background", &rows);
+    assert_eq!(jobs(&answer), [""; 0]);
     assert_eq!(
         fields(&answer, &["kind", "turn"]),
         json!([
