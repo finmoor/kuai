@@ -903,6 +903,14 @@ impl Channel {
         }
     }
 
+    /// 图片转了方向能不能存回（能力 `fs_rotate`，见 [`Self::fs_rotate`]）。本机的也由 kuaid 转，版本总对得上。
+    pub fn rotates(&self) -> bool {
+        match self {
+            Channel::Local => true,
+            Channel::Remote(conn) => conn.can(fr_core::protocol::CAP_FS_ROTATE),
+        }
+    }
+
     /// 删除文件或目录（连里面的一起）。本机的移到回收站，服务器上的永久删除。
     pub fn fs_remove(&self, repo: &str, path: &str) -> BoxFuture<'static, Result<()>> {
         match self {

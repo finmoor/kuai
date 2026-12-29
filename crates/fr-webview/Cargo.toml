@@ -13,6 +13,7 @@ gpui-kit.workspace = true
 anyhow.workspace = true
 futures.workspace = true
 log.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 # WebView2 的 COM 接口；加载器（WebView2LoaderStatic.lib）静态链接，不另带 DLL
@@ -23,4 +24,5 @@ windows.workspace = true
 image.workspace = true
 
 [dev-dependencies]
+fr-channel.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }

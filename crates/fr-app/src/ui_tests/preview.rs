@@ -1,10 +1,10 @@
-//! 文件预览：文件页打开 Excel、Word，看到的是转出来的表格、文字；坏文件写明原因。
+//! 文件预览：文件页打开 Excel、Word，看到的是转出来的表格、文字；坏文件写明原因；表格里拖着选几格出求和。
 
 use std::io::Write as _;
 use std::path::Path;
 
-use gpui_kit::TestAppContext;
 use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
+use gpui_kit::{Modifiers, TestAppContext, Window};
 
 use super::{Ui, WAIT, dump, in_window, shown};
 
@@ -82,10 +82,9 @@ async fn 文件页打开表格_切工作表_复制_查找_坏文件写原因(
         .await;
 
     in_window(cx, handle, |window, cx| window.click(ORDERS, cx));
-    // 表格的格子：组件库按「行:列」登记，第 0 列是行号
-    cx.wait_for(handle, WAIT, |window, _| shown(window, "table-cell-1:1"))
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "cell-A2"))
         .await;
-    in_window(cx, handle, |window, cx| window.click("table-cell-1:2", cx));
+    in_window(cx, handle, |window, cx| window.click("cell-B2", cx));
     in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
     let copied = |cx: &mut TestAppContext| {
         cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
@@ -104,11 +103,9 @@ async fn 文件页打开表格_切工作表_复制_查找_坏文件写原因(
     });
     in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
     assert_eq!(copied(cx).as_deref(), Some("300"));
-    in_window(cx, handle, |window, cx| window.click("table-cell-1:1", cx));
+    in_window(cx, handle, |window, cx| window.click("cell-A2", cx));
     // 右键「复制」
-    in_window(cx, handle, |window, cx| {
-        window.right_click("table-cell-0:1", cx)
-    });
+    in_window(cx, handle, |window, cx| window.right_click("cell-A1", cx));
     cx.wait_for(handle, WAIT, |window, _| dump(window).contains("复制"))
         .await;
 
@@ -118,7 +115,7 @@ async fn 文件页打开表格_切工作表_复制_查找_坏文件写原因(
         window.click(("sheet-tab", 1usize), cx)
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "table-cell-0:1") && !shown(window, "table-cell-1:1")
+        shown(window, "cell-A1") && !shown(window, "cell-A2")
     })
     .await;
 
@@ -150,5 +147,139 @@ async fn 文件页打开表格_切工作表_复制_查找_坏文件写原因(
     in_window(cx, handle, |window, cx| window.click(BROKEN, cx));
     cx.wait_for(handle, WAIT, |window, _| shown(window, "opaque-open"))
         .await;
+    ui.finish(cx);
+}
+
+/// 有样子的一张：头一行固定，A4:B4 合并，C 列藏着，最后是一段放不下的长文字。
+fn styled(path: &Path) {
+    let text =
+        |at: &str, text: &str| format!(r#"<c r="{at}" t="inlineStr"><is><t>{text}</t></is></c>"#);
+    let rows = [
+        format!("{}{}", text("A1", "名称"), text("B1", "数量")),
+        format!(
+            r#"{}<c r="B2" s="1"><v>1200</v></c><c r="C2"><v>7</v></c><c r="D2"><v>5</v></c>"#,
+            text("A2", "螺丝")
+        ),
+        format!(
+            r#"{}<c r="B3"><v>300</v></c><c r="C3"><v>7</v></c>"#,
+            text("A3", "垫片")
+        ),
+        text("A4", "合计"),
+        text(
+            "A5",
+            "这一行的说明很长，格子里放不下，要往右边的空格子里伸过去才看得全",
+        ),
+    ];
+    let rows: String = (rows.iter().zip(1..))
+        .map(|(cells, at)| format!(r#"<row r="{at}">{cells}</row>"#))
+        .collect();
+    let sheet = format!(
+        r#"<worksheet><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="2" width="12" customWidth="1"/><col min="3" max="3" hidden="1" width="0" customWidth="1"/></cols><sheetData>{rows}</sheetData><mergeCells><mergeCell ref="A4:B4"/></mergeCells></worksheet>"#
+    );
+    pack(
+        path,
+        &[
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns:r="r"><sheets><sheet name="库存" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/styles.xml",
+                r##"<styleSheet><fills count="1"><fill><patternFill patternType="none"/></fill></fills><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="3" applyNumberFormat="1"/></cellXfs></styleSheet>"##,
+            ),
+            ("xl/worksheets/sheet1.xml", &sheet),
+        ],
+    );
+}
+
+#[gpui_kit::test]
+async fn 表格里拖着选几格_状态条出求和_复制用制表符分隔(
+    cx: &mut TestAppContext,
+) {
+    let ui = Ui::new(cx);
+    let repo = ui.git_repo("stock", &[]);
+    styled(&repo.join("stock.xlsx"));
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    let dir = repo.to_string_lossy().into_owned();
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.open_local_dir(dir, window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "changes-view"))
+        .await;
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.show_side(true, window, cx))
+    });
+    cx.wait_for(handle, WAIT, |window, _| {
+        shown(window, ("tree-row", 0usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| {
+        window.click(("tree-row", 0usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "cell-B2"))
+        .await;
+
+    let note = |window: &mut Window| {
+        let note = window.find("preview-note");
+        note.label()
+            .map(|label| label.to_string())
+            .unwrap_or_default()
+    };
+    let copied = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()))
+    };
+    in_window(cx, handle, |window, _| {
+        // 照文件里的数字格式显示；藏着的列、被合并盖住的格子不画
+        let label = |id: &'static str| window.find(id).label().map(|it| it.to_string());
+        assert_eq!(label("cell-B2").as_deref(), Some("1,200"));
+        assert!(!shown(window, "cell-C2") && shown(window, "cell-D2"));
+        let (merged, above) = (window.find("cell-A4"), window.find("cell-B3"));
+        assert_eq!(merged.bounds().right(), above.bounds().right());
+        assert!(!note(window).contains("求和"), "{}", note(window));
+    });
+    // 从 A2 拖到 D3：藏着的那一列不算
+    in_window(cx, handle, |window, cx| {
+        let (from, to) = (window.find("cell-A2"), window.find("cell-D2"));
+        let down = window.find("cell-B3").bounds().center().y;
+        let to = gpui_kit::point(to.bounds().center().x, down);
+        window.drag(from.bounds().center(), to, cx);
+    });
+    in_window(cx, handle, |window, _| {
+        assert!(note(window).contains("求和 1,505"), "{}", note(window));
+    });
+    in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
+    assert_eq!(copied(cx).as_deref(), Some("螺丝\t1,200\t5\n垫片\t300\t"));
+
+    // 点一格再按着 Shift 点：碰到合并的格子整块算进来
+    in_window(cx, handle, |window, cx| {
+        window.click("cell-B3", cx);
+        assert!(!note(window).contains("求和"));
+        window.click_with_modifiers("cell-A4", Modifiers::shift(), cx);
+    });
+    in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
+    assert_eq!(copied(cx).as_deref(), Some("垫片\t300\n合计\t"));
+
+    // 点列号选整列，Ctrl+A 全选，Esc 取消
+    in_window(cx, handle, |window, cx| {
+        let cell = window.find("cell-B1").bounds();
+        let head = gpui_kit::point(cell.center().x, cell.top() - gpui_kit::px(5.));
+        window.drag(head, head, cx);
+    });
+    in_window(cx, handle, |window, _| {
+        assert!(note(window).contains("求和 1,500"), "{}", note(window));
+    });
+    in_window(cx, handle, |window, cx| window.press("ctrl-a", cx));
+    in_window(cx, handle, |window, _| {
+        assert!(note(window).contains("求和 1,505"), "{}", note(window));
+    });
+    in_window(cx, handle, |window, cx| window.press("escape", cx));
+    in_window(cx, handle, |window, _| {
+        assert!(!note(window).contains("求和"), "{}", note(window));
+    });
     ui.finish(cx);
 }

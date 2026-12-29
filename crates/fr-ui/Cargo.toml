@@ -19,6 +19,8 @@ serde_json.workspace = true
 gpui-kit.workspace = true
 chrono.workspace = true
 log.workspace = true
+# 图片转方向（enlarge.rs）
+image.workspace = true
 # 不是 UTF-8 的输出按 GB18030 解码（text.rs）
 encoding_rs.workspace = true
 # 拿窗口句柄，让系统标题栏跟着深色主题（appearance.rs）

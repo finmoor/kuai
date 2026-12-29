@@ -859,12 +859,16 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_page(cx);
+        self.sync_outline(window, cx);
         let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
-        let rendered = (self.files.tabs.get(active)).filter(|tab| tab.previewing());
-        let web = rendered
-            .map(|tab| tab.id)
-            .and_then(|id| self.html_preview(id, window, cx));
+        let web = match self.files.tabs.get(active) {
+            Some(tab) if tab.is_pdf() => self.pdf_view(tab.id, window, cx),
+            Some(tab) if tab.previewing() => self.html_preview(tab.id, window, cx),
+            _ => None,
+        };
+        let outline = self.render_outline(cx);
         let content = match self.files.tabs.get(active) {
             None => self.render_files_empty(cx),
             Some(tab) => {
@@ -884,20 +888,38 @@ impl RepoView {
                     },
                     Body::Text(doc) if tab.previewing() => match web {
                         Some(web) => web.into_any_element(),
-                        None => self.render_markdown(tab, doc, cx),
+                        None => self.render_markdown(tab, cx),
                     },
                     Body::Text(doc) => self.render_editor(doc),
                     Body::Image(doc) => self.render_image(tab, doc, cx),
-                    Body::Opaque(doc) => match &doc.shown {
-                        Some(shown) => shown.clone().into_any_element(),
-                        None => self.render_opaque(tab, doc, cx),
+                    Body::Opaque(doc) => match (&doc.shown, web) {
+                        (Some(shown), _) => shown.clone().into_any_element(),
+                        (None, Some(web)) => web.into_any_element(),
+                        (None, None) => self.render_opaque(tab, doc, cx),
                     },
                 };
                 v_flex()
                     .size_full()
                     .overflow_hidden()
                     .children(banner)
-                    .child(div().flex_1().min_h_0().child(body))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .items_stretch()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("file-body")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(body),
+                            )
+                            .children(outline)
+                            .child(self.width_probe(cx)),
+                    )
                     .children(status)
                     .into_any_element()
             }
@@ -918,8 +940,24 @@ impl RepoView {
             .into_any_element()
     }
 
+    /// 量内容那一块多宽：放不放得下大纲看它，变了要重画。
+    fn width_probe(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (wide, this) = (self.files.page_width.clone(), cx.entity());
+        canvas(
+            move |bounds, window, _| {
+                if wide.replace(bounds.size.width) != bounds.size.width {
+                    window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// 顶栏（同 Git 页）：左边面包屑「仓库 / 目录 / 文件名」和状态，右边保存、改动、历史、新建会话
-    /// （Markdown、网页前面多「源文件｜预览」，网页还多「在浏览器中打开」），最右详情面板和「⋯」。
+    /// （Markdown、网页前面多「源文件｜预览」，网页还多「在浏览器中打开」，有标题的多「大纲」），最右详情
+    /// 面板和「⋯」。
     fn render_files_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover, warning) = (
@@ -939,7 +977,14 @@ impl RepoView {
         );
         let deleted = tab.is_some_and(|tab| tab.deleted);
         let mark = path.as_deref().and_then(|path| self.files.mark(path));
-        let can_save = text.is_some() && !readonly && !saving && (dirty || deleted);
+        let image = tab.and_then(OpenFile::image);
+        let saving = saving || image.is_some_and(|doc| doc.saving);
+        let can_save = match image {
+            Some(doc) => doc.can_save(),
+            None => text.is_some() && !readonly && !saving && (dirty || deleted),
+        };
+        // 图片转过了、存不回的
+        let fixed = (image.filter(|doc| doc.turns != 0)).and_then(|doc| doc.fixed.clone());
         let rendered = tab.is_some_and(|tab| tab.previewing());
         let shown = (tab.filter(|tab| tab.converted())).map(|tab| tab.id);
         let inside = path.as_deref().and_then(|path| self.files.archive_of(path));
@@ -1066,9 +1111,34 @@ impl RepoView {
                 .child(side(false, tr("源文件")))
                 .child(side(true, tr("预览")))
         });
+        // 大纲：Markdown 都有这个按钮，没有标题的按不动；转出来的有标题才有
+        let heads = tab.is_some_and(|tab| !tab.outline.is_empty());
+        let words = tab.is_some_and(|tab| {
+            tab.text().is_some() && !tab.via_plugin() && fr_ui::open_with::is_markdown(&tab.path)
+        });
+        let outline = (heads || words).then(|| {
+            let tip = if heads {
+                tr("大纲")
+            } else {
+                tr("此文件没有标题")
+            };
+            let button = match heads {
+                true => {
+                    let on = self.outline_open(cx);
+                    ui::head_button("file-outline", IconName::ListTree, on, cx)
+                        .aria_selected(on)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx)))
+                }
+                false => icon_button("file-outline", IconName::ListTree, false, cx),
+            };
+            button
+                .test_support()
+                .tooltip(move |window, cx| ui::tip(tip, window, cx))
+        });
         // 保存：有得存时是主按钮，没得存时变淡
         let save_tip: Option<SharedString> = match can_save {
             true => fr_ui::keymap::label("file.save", cx).map(Into::into),
+            false if fixed.is_some() => fixed,
             false if text.is_some() && !readonly && !saving => Some(tr("无未保存的修改").into()),
             false => None,
         };
@@ -1204,6 +1274,7 @@ impl RepoView {
             .child(states)
             .child(div().flex_1().min_w(px(12.)))
             .children(segments)
+            .children(outline)
             .children(outside)
             .child(changes)
             .child(history)
@@ -1433,7 +1504,7 @@ impl RepoView {
         }
         // 预览着的用默认程序打开：下载、传回去的进度和提示写在这里（卡片上的那几样）
         if let Body::Opaque(card) = &tab.body
-            && card.shown.is_some()
+            && tab.converted()
         {
             if let Some((label, sent, total)) = &card.busy {
                 let text = match total {
@@ -1509,63 +1580,55 @@ impl RepoView {
             .into_any_element()
     }
 
-    /// 图片：居中显示，垫一层棋盘格（透明的地方看得出来），下面写尺寸和大小；单击看大图。
+    /// 图片：在原处缩放、拖动、左右转（[`Enlarge::inline`]），工具条浮在下面，尺寸写在状态条上。
     fn render_image(&self, tab: &OpenFile, doc: &ImageDoc, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (muted, fg) = (theme.muted_foreground, theme.foreground);
-        let info = match doc.size {
-            Some((width, height)) => {
-                format!("{width} × {height} · {}", human_size(tab.stat.size))
-            }
-            None => human_size(tab.stat.size),
-        };
-        let checker = fg.opacity(0.06);
         let id = tab.id;
-        let big = (self.files.enlarged == Some(id)).then(|| {
-            let view = cx.weak_entity();
-            Enlarge::new("file-zoom", doc.image.clone(), move |_, cx| {
-                view.update(cx, |this, cx| {
-                    this.files.enlarged = None;
-                    cx.notify();
-                })
-                .ok();
-            })
-        });
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .p(px(24.))
-            .child(
+        // 转过以后工具条上多一个「保存」；存不回的按不动，写明原因
+        let save =
+            (doc.turns != 0).then(|| {
+                let ready = doc.can_save();
+                let tip = match &doc.fixed {
+                    Some(why) => why.clone(),
+                    None => tr("保存旋转后的图片").into(),
+                };
                 div()
-                    .id("file-image")
+                    .id("image-save")
                     .test_support()
-                    .cursor_pointer()
-                    // 大图盖在上面时不再出提示
-                    .when(big.is_none(), |image| {
-                        image.tooltip(|window, cx| ui::tip(tr("查看大图"), window, cx))
+                    .aria_label(tip.clone())
+                    .flex_none()
+                    .h(px(30.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .text_size(ui::text_px(12.5))
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .child(tr("保存"))
+                    .tooltip(move |window, cx| ui::full_text_tip(tip.clone(), window, cx))
+                    .when(!ready, |save| save.opacity(0.45))
+                    .when(ready, |save| {
+                        save.cursor_pointer()
+                            .hover(|s| s.bg(theme.primary_hover))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.save_turned(id, window, cx)
+                            }))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.files.enlarged = Some(id);
-                        cx.notify();
-                    }))
-                    .flex_shrink(1.)
-                    .min_h_0()
-                    .max_w_full()
-                    .p(px(16.))
-                    .rounded(px(12.))
-                    .bg(checker)
-                    .overflow_hidden()
-                    .child(
-                        img(doc.image.clone())
-                            .max_w_full()
-                            .max_h_full()
-                            .object_fit(ObjectFit::ScaleDown),
-                    ),
-            )
-            .child(div().flex_none().text_xs().text_color(muted).child(info))
-            .children(big)
+                    .into_any_element()
+            });
+        let view = cx.weak_entity();
+        let image = Enlarge::inline(("file-image", id), doc.image.clone(), &doc.focus)
+            .turns(doc.turns, move |turns, _, cx| {
+                view.update(cx, |this, cx| this.turn_image(id, turns, cx))
+                    .ok();
+            })
+            .still(doc.saving)
+            .tools(save);
+        div()
+            .size_full()
+            .bg(theme.foreground.opacity(0.04))
+            .child(image)
             .into_any_element()
     }
 
@@ -1606,6 +1669,18 @@ impl RepoView {
             .map(|copy| copy.path.to_string_lossy().into_owned());
         let zip = tab.by.kind == "files" && self.files.is_archive(&tab.path);
         let inside = self.files.archive_of(&tab.path).is_some();
+        // 不能嵌着看的 PDF：在浏览器里看
+        let web = super::pdf::outside(&tab.path, cx);
+        let browse = web.then(|| {
+            let path = path.clone();
+            Button::new("opaque-browser")
+                .primary()
+                .small()
+                .label(tr("在浏览器中打开"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_in_browser(path.clone(), window, cx)
+                }))
+        });
         // 开着时插件才装上的压缩包：去树里展开。压缩包里的只能下载
         let expand =
             zip.then(|| {
@@ -1619,10 +1694,11 @@ impl RepoView {
                     }))
             });
         let actions = match inside {
-            true => h_flex().child({
+            true => h_flex().gap(px(8.)).children(browse).child({
                 let path = path.clone();
                 Button::new("opaque-download")
-                    .primary()
+                    .secondary()
+                    .when(!web, |button| button.primary())
                     .small()
                     .label(tr("下载…"))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1632,10 +1708,11 @@ impl RepoView {
             false => h_flex()
                 .gap(px(8.))
                 .children(expand)
+                .children(browse)
                 .child(
                     Button::new("opaque-open")
                         .secondary()
-                        .when(!zip, |button| button.primary())
+                        .when(!zip && !web, |button| button.primary())
                         .small()
                         .label(tr("用默认程序打开"))
                         .disabled(busy.is_some())
@@ -2100,9 +2177,19 @@ impl RepoView {
             };
             bar = bar.child(cell);
         }
+        if let Some((width, height)) = tab.image().and_then(ImageDoc::seen_size) {
+            let size = format!("{width} × {height}");
+            let size = cell(size.clone()).id("image-size").aria_label(size);
+            bar = bar.child(size.test_support());
+        }
         // 预览着的：几行、几页，哪些没给全
         if let Some(shown) = tab.shown() {
-            bar = bar.child(ui::clipped("preview-note", shown.read(cx).note()));
+            let note = shown.read(cx).note(cx);
+            bar = bar.child(
+                ui::clipped("preview-note", note.clone())
+                    .test_support()
+                    .aria_label(note),
+            );
         }
         bar = bar.child(div().flex_1());
         match &tab.body {
@@ -2120,7 +2207,9 @@ impl RepoView {
                     .child(cell(human_size(tab.stat.size)));
             }
             Body::Image(_) | Body::Opaque(_) => {
-                bar = bar.child(cell(human_size(tab.stat.size)));
+                let size = human_size(tab.stat.size);
+                let size = cell(size.clone()).id("file-size").aria_label(size);
+                bar = bar.child(size.test_support());
             }
             Body::Loading | Body::Failed(_) => {}
         }

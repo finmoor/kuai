@@ -1,4 +1,4 @@
-//! 文件页：左边是仓库目录的树，右边是打开的文件（编辑器、图片预览，或者一张「此类文件不在这里显示」的卡片）。
+//! 文件页：左边是仓库目录的树，右边是打开的文件（编辑器、图片、预览，或者一张「此类文件不在这里显示」的卡片）。
 //!
 //! 定位是「看和小改」：打开、改几行、保存，新建、改名、删除、上传、下载。不做补全、跳转、调试，
 //! 要这些就在 VS Code 里打开。
@@ -12,12 +12,15 @@
 //! - 保存时带着打开时的修改时间和大小：磁盘上的已经不是那样了就不写，在编辑区上面提示。
 //! - 主机上有插件能打开的（[`fr_core::offers::opened_by`]）：压缩包在树里当目录展开，里面的只读；能当文字
 //!   打开、又有插件预览的（`.csv`）给「源文件｜预览」两面，见 [`super::preview`]。
+//! - PDF 有自己的一页，见 [`super::pdf`]。
 //! - 仓库有变化（文件监听）时重列展开着的目录，再看一遍打开的文件：没有没保存的修改就直接
 //!   重新载入，有就提示冲突。
 //! - 画法在 [`super::files_view`]，新建、改名、删除、上传、下载在 [`super::files_ops`]。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,16 +28,18 @@ use fr_channel::{Channel, FsEntry, FsStat, FsWrite};
 use fr_core::i18n::tr;
 use fr_core::offers::{self, OpenedBy};
 use fr_core::preview::Refusal;
-use fr_core::protocol::ApiError;
+use fr_core::protocol::{ApiError, FsRotate};
 use fr_core::repo::FilesKind;
 use fr_core::status::{Kind, Status};
 use fr_core::tf;
 use futures::FutureExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{EditorState, InputEvent, InputState, Position, Search, TabSize};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
-use super::html::HtmlPreview;
+use super::html::WebPreview;
+use super::outline::Outline;
 use super::{Page, RepoView};
 pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
 use fr_ui::open_with::{is_html, is_markdown};
@@ -43,7 +48,7 @@ use fr_ui::open_with::{is_html, is_markdown};
 pub(super) use fr_core::textfile::{
     Encoding, IMAGE_LIMIT, TEXT_LIMIT, decode, encode, language, split,
 };
-use fr_core::textfile::{ImageKind, MATCH_MAX, match_rank};
+use fr_core::textfile::{ImageKind, MATCH_MAX, looks_pdf, match_rank};
 
 /// 按扩展名分：在编辑器里打开、当图片显示，还是不在这里显示。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,8 +132,44 @@ pub(super) struct TextDoc {
 /// 直接显示的图片。
 pub(super) struct ImageDoc {
     pub(crate) image: Arc<Image>,
-    /// 宽、高（读得出来的话）
+    /// 宽、高（读得出来的话），照片照 EXIF 转正以后的
     pub(crate) size: Option<(u32, u32)>,
+    /// 顺时针转了几个 90°，还没存。只是显示，关掉不问
+    pub(crate) turns: u8,
+    /// 转了存不回的原因
+    pub(crate) fixed: Option<SharedString>,
+    pub(crate) saving: bool,
+    pub(crate) focus: FocusHandle,
+    save_task: Option<Task<()>>,
+}
+
+impl ImageDoc {
+    /// 现在看着的宽、高。
+    pub(crate) fn seen_size(&self) -> Option<(u32, u32)> {
+        let (width, height) = self.size?;
+        Some(match self.turns % 2 {
+            0 => (width, height),
+            _ => (height, width),
+        })
+    }
+
+    /// 转过了，能存。
+    pub(crate) fn can_save(&self) -> bool {
+        self.turns != 0 && !self.saving && self.fixed.is_none()
+    }
+}
+
+/// 图片的宽、高，照片照 EXIF 的方向（GPUI 解图时也照它转正）。读不出来的是 None。
+fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    use image::ImageDecoder as _;
+    use image::metadata::Orientation::*;
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+    let mut decoder = reader.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    Some(match decoder.orientation().ok()? {
+        Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH => (height, width),
+        _ => (width, height),
+    })
 }
 
 /// 不在这里显示的文件为什么不显示。
@@ -179,6 +220,8 @@ pub(super) struct OpaqueDoc {
     pub(crate) local: Option<LocalCopy>,
     /// 插件转出来能看的（见 [`super::preview`]）：有就画它，不画卡片
     pub(super) shown: Option<Entity<super::preview::Shown>>,
+    /// 在这里看的 PDF（见 [`super::pdf`]）：画它的那一页，不画卡片
+    pub(super) pdf: bool,
     pub(super) task: Option<Task<()>>,
     pub(super) poll: Option<Task<()>>,
 }
@@ -241,8 +284,13 @@ pub(super) struct OpenFile {
     pub(crate) by: OpenedBy,
     /// 能当文字打开的：插件转出来的那一面（见 [`RepoView::turn_side`]）
     pub(super) side: super::preview::Side,
-    /// 网页的预览，头一次看时才有（见 [`super::html`]）
-    pub(super) web: Option<HtmlPreview>,
+    /// 网页的预览、看 PDF 的那一页，头一次看时才有（见 [`super::html`]、[`super::pdf`]）
+    pub(super) web: Option<WebPreview>,
+    /// 编辑器里的文字第几版：打了字、重新读过就加一
+    pub(super) edition: u64,
+    /// Markdown 排好的那一面，头一次看时才有
+    pub(super) page: Option<super::markdown::MdPage>,
+    pub(super) outline: Outline,
 }
 
 impl OpenFile {
@@ -260,6 +308,20 @@ impl OpenFile {
     pub(super) fn text_mut(&mut self) -> Option<&mut TextDoc> {
         match &mut self.body {
             Body::Text(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    pub(super) fn image(&self) -> Option<&ImageDoc> {
+        match &self.body {
+            Body::Image(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    pub(super) fn image_mut(&mut self) -> Option<&mut ImageDoc> {
+        match &mut self.body {
+            Body::Image(doc) => Some(doc),
             _ => None,
         }
     }
@@ -292,9 +354,9 @@ impl OpenFile {
         self.previewing() && self.previewer()
     }
 
-    /// 不能当文字打开、插件转出来看的：改不了。
+    /// 不能当文字打开、插件转出来看的，和 PDF：改不了。
     pub(super) fn converted(&self) -> bool {
-        matches!(&self.body, Body::Opaque(doc) if doc.shown.is_some())
+        matches!(&self.body, Body::Opaque(doc) if doc.pdf || doc.shown.is_some())
     }
 
     /// 正看着的插件转出来的那一份。
@@ -418,14 +480,16 @@ pub(super) struct Files {
     shown: Option<Shown>,
     /// Markdown 预览里远程主机上的图片（见 [`super::markdown`]）
     pub(crate) md_images: super::markdown::MdImages,
-    /// 看着大图的那个标签页
-    pub(super) enlarged: Option<u64>,
     /// 左栏「打开的文件」收起了
     pub(crate) open_folded: bool,
     /// 左栏「已固定」（固定的目录）收起了
     pub(crate) pinned_folded: bool,
     /// 左栏「文件」（目录树）收起了：只在有打开的文件时有这个标题
     pub(crate) tree_folded: bool,
+    /// 窄得放不下大纲时，它盖在内容上开着
+    pub(super) outline_over: bool,
+    /// 内容那一块多宽（画过才知道）
+    pub(super) page_width: Rc<Cell<Pixels>>,
 }
 
 /// 等着打开的仓库里的路径（见 [`Files::shown`]）：路径、行列、是不是目录。
@@ -483,10 +547,11 @@ impl Files {
             drop_target: None,
             shown: None,
             md_images: Default::default(),
-            enlarged: None,
             open_folded: false,
             pinned_folded: false,
             tree_folded: false,
+            outline_over: false,
+            page_width: Rc::default(),
         };
         (files, subscription)
     }
@@ -889,7 +954,10 @@ impl RepoView {
         match (tab.and_then(OpenFile::shown), tab.and_then(OpenFile::text)) {
             (Some(shown), _) => shown.focus_handle(cx).focus(window, cx),
             (_, Some(doc)) => doc.editor.focus_handle(cx).focus(window, cx),
-            _ => self.files.focus.focus(window, cx),
+            _ => match tab.and_then(OpenFile::image) {
+                Some(doc) => doc.focus.focus(window, cx),
+                None => self.files.focus.focus(window, cx),
+            },
         }
     }
 
@@ -900,7 +968,8 @@ impl RepoView {
             || self.files.tabs.iter().any(|tab| {
                 let editor = tab.text().map(|doc| doc.editor.focus_handle(cx));
                 let web = tab.shown_web().map(|web| web.focus_handle(cx));
-                (editor.into_iter().chain(web)).any(|focus| focus.is_focused(window))
+                let image = tab.image().map(|doc| doc.focus.clone());
+                (editor.into_iter().chain(web).chain(image)).any(|focus| focus.is_focused(window))
             })
     }
 
@@ -1134,7 +1203,8 @@ impl RepoView {
         let Some(tab) = self.files.tab_mut(id) else {
             return;
         };
-        let saving = tab.text().is_some_and(|doc| doc.saving);
+        let saving =
+            tab.text().is_some_and(|doc| doc.saving) || tab.image().is_some_and(|doc| doc.saving);
         if saving || matches!(tab.body, Body::Loading) {
             return;
         }
@@ -1418,6 +1488,9 @@ impl RepoView {
             by: OpenedBy::default(),
             side: Default::default(),
             web: None,
+            edition: 0,
+            page: None,
+            outline: Outline::default(),
         };
         // 预览的那个标签（没改过的）换成这个文件，位置不变
         let reuse = self
@@ -1581,7 +1654,10 @@ impl RepoView {
         };
         let (repo, path) = (self.entry.path.clone(), tab.path.clone());
         let class = classify(&path);
+        let pdf = super::pdf::embeds(&path, cx);
         let request = match class {
+            // 名字是 PDF 的再看开头是不是
+            Class::Opaque(_) if pdf => channel.fs_read(&repo, &path, 0, super::pdf::HEAD, None),
             // 不显示的那几类不用读内容，看一眼大小就行
             Class::Opaque(_) => {
                 let stat = channel.fs_stat(&repo, &path);
@@ -1596,17 +1672,20 @@ impl RepoView {
         };
         tab.by = by;
         tab.epoch += 1;
+        let accept = super::preview::accepts(cx);
         tab.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
+            let pdf = matches!(&result, Ok((_, bytes)) if pdf && looks_pdf(bytes));
             // 不能直接显示的：主机上有插件能转就去转
             let asked = match &result {
+                _ if pdf => None,
                 Ok((stat, bytes)) if stat.exists && !stat.dir && !readable(class, stat, bytes) => {
-                    super::preview::ask(&channel, &repo, &path).await
+                    super::preview::ask(&channel, &repo, &path, accept).await
                 }
                 _ => None,
             };
             this.update_in(cx, |this, window, cx| {
-                this.file_loaded(id, class, result, asked, window, cx)
+                this.file_loaded(id, (class, pdf), result, asked, window, cx)
             })
             .ok();
         }));
@@ -1615,7 +1694,7 @@ impl RepoView {
     fn file_loaded(
         &mut self,
         id: u64,
-        class: Class,
+        (class, pdf): (Class, bool),
         result: anyhow::Result<(FsStat, Vec<u8>)>,
         asked: Option<super::preview::Asked>,
         window: &mut Window,
@@ -1623,6 +1702,7 @@ impl RepoView {
     ) {
         let opened = self.files.tabs.iter().find(|tab| tab.id == id);
         let inside = opened.is_some_and(|tab| self.files.archive_of(&tab.path).is_some());
+        let rotates = self.channel.as_ref().is_some_and(Channel::rotates);
         let Some(tab) = self.files.tab_mut(id) else {
             return;
         };
@@ -1660,6 +1740,7 @@ impl RepoView {
                 return;
             }
         };
+        let changed = tab.deleted || !same_version(&tab.stat, &stat);
         tab.stat = stat;
         tab.deleted = false;
         // 显示成卡片。卡片已经在了（重新读了一遍）：只换原因，下载好的本机副本留着
@@ -1671,6 +1752,7 @@ impl RepoView {
                     busy: None,
                     local: None,
                     shown: None,
+                    pdf: false,
                     task: None,
                     poll: None,
                 })
@@ -1727,6 +1809,21 @@ impl RepoView {
         let decoded = match class {
             Class::Opaque(kind) => {
                 opaque(tab, Opaque::Kind(kind));
+                let was = tab.is_pdf();
+                if let Some(doc) = tab.opaque_mut() {
+                    doc.pdf = pdf;
+                }
+                match (was, pdf) {
+                    (true, true) if changed => self.renew_pdf(id, window, cx),
+                    (false, true) => {
+                        self.pdf_view(id, window, cx);
+                        if self.may_focus(id, window, cx) {
+                            self.focus_files(window, cx);
+                        }
+                    }
+                    (true, false) => tab.web = None,
+                    _ => {}
+                }
                 return;
             }
             _ if stat.size > limit => {
@@ -1734,13 +1831,26 @@ impl RepoView {
                 return;
             }
             Class::Image(format) => {
-                let size = image::ImageReader::new(std::io::Cursor::new(&bytes))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|reader| reader.into_dimensions().ok());
+                let fixed = match rotates {
+                    _ if inside || stat.readonly => Some(tr("只读").into()),
+                    false => Some(tr("此主机的常驻进程版本过旧，请更新").into()),
+                    true => fr_core::rotate::savable(&bytes).err().map(Into::into),
+                };
+                let size = image_size(&bytes);
+                let image = Arc::new(Image::from_bytes(format, bytes));
+                // 重新读了一遍、内容没变的：转到哪还是哪
+                let old = tab.image();
+                let turns = old.filter(|old| old.image.id == image.id);
+                let turns = turns.map_or(0, |old| old.turns);
+                let focus = old.map(|old| old.focus.clone());
                 tab.body = Body::Image(ImageDoc {
-                    image: Arc::new(Image::from_bytes(format, bytes)),
+                    image,
                     size,
+                    turns,
+                    fixed,
+                    saving: false,
+                    focus: focus.unwrap_or_else(|| cx.focus_handle()),
+                    save_task: None,
                 });
                 return;
             }
@@ -1752,6 +1862,7 @@ impl RepoView {
                 }
             },
         };
+        tab.edition += 1;
         let path = tab.path.clone();
         let readonly = (decoded.readonly).or(inside.then(|| tr("压缩包中的文件只读。")));
         let text: SharedString = decoded.text.into();
@@ -1842,6 +1953,7 @@ impl RepoView {
         let Some(tab) = self.files.tab_mut(id) else {
             return;
         };
+        tab.edition += 1;
         let Some(doc) = tab.text_mut() else {
             return;
         };
@@ -1903,13 +2015,20 @@ impl RepoView {
     }
 
     /// Ctrl+F 在文件页上：在显示着的文件里查找；没有打开文本文件（一个都没开、开的是图片）时
-    /// 把焦点放到按名称过滤文件的框里。正预览着的网页有自己的查找条，Markdown 先回到源文件（查找条在
+    /// 把焦点放到按名称过滤文件的框里。正预览着的网页、PDF 有自己的查找条，Markdown 先回到源文件（查找条在
     /// 编辑器上）。
     pub(super) fn find_in_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find_in_preview(window, cx) {
             return;
         }
-        let web = self.files.active_tab().and_then(OpenFile::shown_web);
+        let tab = self.files.active_tab();
+        let web = tab.and_then(OpenFile::shown_web);
+        if let Some(web) = web.filter(|_| tab.is_some_and(OpenFile::is_pdf)) {
+            if web.read(cx).press_ctrl("f") {
+                web.focus_handle(cx).focus(window, cx);
+            }
+            return;
+        }
         if web.is_some_and(|web| web.read(cx).find()) {
             return;
         }
@@ -1978,9 +2097,78 @@ impl RepoView {
         if self.page != Page::Files {
             return;
         }
-        if let Some(id) = self.files.active_tab().map(|tab| tab.id) {
-            self.save_file(id, false, window, cx);
+        let Some(tab) = self.files.active_tab() else {
+            return;
+        };
+        match (tab.id, tab.image().is_some()) {
+            (id, true) => self.save_turned(id, window, cx),
+            (id, false) => self.save_file(id, false, window, cx),
         }
+    }
+
+    /// 图片转了 `turns` 个 90°（只是显示）。
+    pub(super) fn turn_image(&mut self, id: u64, turns: u8, cx: &mut Context<Self>) {
+        if let Some(doc) = self.files.tab_mut(id).and_then(OpenFile::image_mut)
+            && !doc.saving
+        {
+            doc.turns = turns;
+            cx.notify();
+        }
+    }
+
+    /// 把转过方向的图片存回文件。磁盘上的已经被别的程序改了就不存，照磁盘上的重新读。
+    pub(super) fn save_turned(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(channel), repo) = (self.channel.clone(), self.entry.path.clone()) else {
+            return;
+        };
+        let Some(tab) = self.files.tab_mut(id) else {
+            return;
+        };
+        let (path, stat) = (tab.path.clone(), tab.stat);
+        let Some(doc) = tab.image_mut().filter(|doc| doc.can_save()) else {
+            return;
+        };
+        let request = channel.fs_rotate(FsRotate {
+            repo,
+            path,
+            turns: doc.turns,
+            expect: stat.into(),
+            confine: false,
+        });
+        doc.saving = true;
+        doc.save_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(tab) = this.files.tab_mut(id) else {
+                    return;
+                };
+                // 存的这段时间里查到的都不算数
+                tab.epoch += 1;
+                cx.notify();
+                let written = match result {
+                    Ok(written) => written,
+                    Err(err) => {
+                        if let Some(doc) = tab.image_mut() {
+                            doc.saving = false;
+                        }
+                        let text = tf!("保存失败：{err}", err = format!("{:#}", err));
+                        window.push_notification(fr_ui::failure::from_text(&text), cx);
+                        return;
+                    }
+                };
+                if written.conflict {
+                    let text = tr("其他程序已修改此文件，旋转未保存。");
+                    window.push_notification(Notification::warning(text), cx);
+                } else {
+                    tab.preview = false;
+                }
+                // 照磁盘上的重新读：读回来以前还画着转过的，不闪回旧方向
+                this.load_file(id, window, cx);
+                this.refresh(cx);
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// 保存。`overwrite` 为真是不管磁盘上的变没变，直接换掉。

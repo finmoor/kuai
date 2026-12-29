@@ -2754,6 +2754,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "libc",
  "log",
  "oo7",
@@ -2795,12 +2796,14 @@ name = "fr-webview"
 version = "3.2.0"
 dependencies = [
  "anyhow",
+ "fr-channel",
  "fr-core",
  "fr-ui",
  "futures",
  "gpui-kit",
  "image",
  "log",
+ "serde_json",
  "webview2-com",
  "windows 0.62.2",
 ]

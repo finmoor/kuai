@@ -50,6 +50,11 @@ pub(crate) enum Event {
     TabbedOut {
         forward: bool,
     },
+    /// 滚到问的那几个元素里的第几个了（还没到头一个是 None），滚下去多远
+    Reached {
+        at: Option<usize>,
+        top: f32,
+    },
 }
 
 /// 载入到哪了。

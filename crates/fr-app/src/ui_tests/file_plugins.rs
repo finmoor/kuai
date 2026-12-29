@@ -25,7 +25,11 @@ fn copied(cx: &mut TestAppContext) -> Option<String> {
 }
 
 /// 等树里有 `name` 再点它。
-async fn click_row(name: &'static str, handle: AnyWindowHandle, cx: &mut TestAppContext) {
+pub(super) async fn click_row(
+    name: &'static str,
+    handle: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
     cx.wait_for(handle, WAIT, |window, _| row(window, name).is_some())
         .await;
     in_window(cx, handle, |window, cx| {
@@ -35,7 +39,7 @@ async fn click_row(name: &'static str, handle: AnyWindowHandle, cx: &mut TestApp
 }
 
 /// 打开放着 `files` 的仓库的文件页。
-async fn open_files(
+pub(super) async fn open_files(
     ui: &Ui,
     files: &[(&str, &[u8])],
     cx: &mut TestAppContext,
@@ -72,36 +76,31 @@ async fn 能当文字打开的有两面_照后缀记着看哪一面_没保存的
     click_row("days.csv", handle, cx).await;
     cx.wait_for(handle, WAIT, |window, _| ready(window, PREVIEW))
         .await;
-    assert!(!in_window(cx, handle, |window, _| shown(
-        window,
-        "table-cell-0:1"
-    )));
-    // 预览：头一行是列名，画在列号下面，不算表格的行；单张没有名字的表，底下没有工作表
+    assert!(!in_window(cx, handle, |window, _| shown(window, "cell-A2")));
+    // 预览：头一行是列名，也能选；单张没有名字的表，底下没有工作表
     in_window(cx, handle, |window, cx| window.click(PREVIEW, cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("sheet-name-cell", 1usize)) && shown(window, "table-cell-0:1")
+        shown(window, "cell-B1") && shown(window, "cell-A2")
     })
     .await;
     assert!(!in_window(cx, handle, |window, _| shown(
         window,
         ("sheet-tab", 0usize)
     )));
-    in_window(cx, handle, |window, cx| {
-        window.click(("sheet-name-cell", 1usize), cx)
-    });
+    in_window(cx, handle, |window, cx| window.click("cell-B1", cx));
     in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
     assert_eq!(copied(cx).as_deref(), Some("名称"));
-    in_window(cx, handle, |window, cx| window.click("table-cell-0:1", cx));
+    in_window(cx, handle, |window, cx| window.click("cell-A2", cx));
     in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
     assert_eq!(copied(cx).as_deref(), Some("2027-01-01"));
 
     // 这种后缀的下次先看预览
     click_row("more.csv", handle, cx).await;
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "table-cell-0:2") && ready(window, SOURCE)
+        shown(window, "cell-B2") && ready(window, SOURCE)
     })
     .await;
-    in_window(cx, handle, |window, cx| window.click("table-cell-0:2", cx));
+    in_window(cx, handle, |window, cx| window.click("cell-B2", cx));
     in_window(cx, handle, |window, cx| window.press("ctrl-c", cx));
     assert_eq!(copied(cx).as_deref(), Some("8"));
 
@@ -116,15 +115,12 @@ async fn 能当文字打开的有两面_照后缀记着看哪一面_没保存的
     in_window(cx, handle, |window, cx| window.click(PREVIEW, cx));
     cx.wait_for(handle, WAIT, |window, _| ready(window, "file-preview-save"))
         .await;
-    assert!(!in_window(cx, handle, |window, _| shown(
-        window,
-        "table-cell-1:2"
-    )));
+    assert!(!in_window(cx, handle, |window, _| shown(window, "cell-B3")));
     in_window(cx, handle, |window, cx| {
         window.click("file-preview-save", cx)
     });
     cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, "table-cell-1:2") && !shown(window, "file-preview-save")
+        shown(window, "cell-B3") && !shown(window, "file-preview-save")
     })
     .await;
     let saved = std::fs::read_to_string(repo.join("more.csv")).unwrap();
@@ -275,10 +271,8 @@ async fn 换一个插件打开_markdown_用插件的预览_转不了的写原因
         .await;
     in_window(cx, handle, |window, cx| window.press("escape", cx));
     ui.kuai(&["plugin", "use", ".csv", "office-official/csv"]);
-    cx.wait_for(handle, WAIT, |window, _| {
-        shown(window, ("sheet-name-cell", 0usize))
-    })
-    .await;
+    cx.wait_for(handle, WAIT, |window, _| shown(window, "cell-A1"))
+        .await;
 
     // Markdown 用插件的，不是自己画的
     click_row("b.md", handle, cx).await;

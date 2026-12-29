@@ -1,5 +1,5 @@
 //! 没写样式的网页（插件转出来的多半是）照 Kuai 的样子显示；浏览器默认的是白底、衬线字。写了样式的
-//! 原样显示。
+//! 原样显示；里面用了 `var(--desk)` 的（转出来的 Word，纸外面的底色）只补上这一个颜色。
 
 use std::fmt::Write as _;
 
@@ -40,6 +40,11 @@ impl Look {
             zoom: fr_ui::ui::scale(cx),
         }
     }
+
+    /// 纸外面的底色（网页端同一个算法）。
+    fn desk(&self) -> Hsla {
+        self.ground.blend(self.text.opacity(0.08))
+    }
 }
 
 /// 网页自己没管颜色、字体。
@@ -56,11 +61,32 @@ pub(crate) fn is_plain(html: &str) -> bool {
     !styled.iter().any(|mark| html.contains(mark))
 }
 
+/// 自己写了样式、留着纸外面的底色给这边定的。
+fn has_desk(html: &str) -> bool {
+    html.contains("var(--desk")
+}
+
+/// 样子跟着主题变的：换了主题要重新载入。
+pub(crate) fn follows(html: &str) -> bool {
+    is_plain(html) || has_desk(html)
+}
+
+/// 网页没画出来之前、画不到的地方的底色。没写样式的随主题，别的和浏览器一样是白的。
+pub(crate) fn ground(html: &str, look: &Look) -> Hsla {
+    match (is_plain(html), has_desk(html)) {
+        (true, _) => look.ground,
+        (_, true) => look.desk(),
+        _ => gpui_kit::white(),
+    }
+}
+
 /// 给没写样式的网页加上 `look` 的样式。
 pub(crate) fn dress(html: &str, look: &Look) -> String {
-    if !is_plain(html) {
-        return html.to_string();
-    }
+    let style = match (is_plain(html), has_desk(html)) {
+        (true, _) => css(look),
+        (_, true) => format!(":root{{--desk:{}}}", color(look.desk())),
+        _ => return html.to_string(),
+    };
     // 样式放在文档声明后面：放在前面，浏览器会按老网页的规矩排版。`<html>`、`<head>` 写在后面不要紧
     let body = html.trim_start_matches('\u{feff}').trim_start();
     let declared = body
@@ -70,7 +96,7 @@ pub(crate) fn dress(html: &str, look: &Look) -> String {
         Some(end) => body.split_at(end + 1),
         None => ("<!doctype html>", body),
     };
-    format!("{head}<style>{}</style>{rest}", css(look))
+    format!("{head}<style>{style}</style>{rest}")
 }
 
 fn css(look: &Look) -> String {
@@ -162,6 +188,15 @@ mod tests {
         // 不在字的中间切开
         assert!(dress("四个汉字", &look()).ends_with("</style>四个汉字"));
         assert!(dress("", &look()).ends_with("</style>"));
+    }
+
+    #[test]
+    fn 留着纸外面底色的只补上它() {
+        let html = "<!doctype html><style>body{background:var(--desk,#fff)}</style><p>a";
+        let dressed = dress(html, &look());
+        assert!(dressed.starts_with("<!doctype html><style>:root{--desk:"));
+        assert!(dressed.ends_with("}</style><style>body{background:var(--desk,#fff)}</style><p>a"));
+        assert!(follows(html) && !follows("<style>p{}</style>"));
     }
 
     #[test]

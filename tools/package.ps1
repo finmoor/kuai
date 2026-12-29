@@ -14,7 +14,7 @@
 # 解压到哪都能直接运行，不用安装；机器上要有 git（要在 PATH 里）和 Windows 自带的 OpenSSH。
 #
 # 用法：pwsh tools/package.ps1 [-Dist <输出目录>]（默认 dist；dist 里的 Kuai 正开着、删不掉时换个目录）
-# 打包的机器要有 Rust、musl 编译目标、Python 3 和 Inno Setup 6。
+# 打包的机器要有 Rust、musl 编译目标、Node.js 22、Python 3 和 Inno Setup 6。
 #
 # kuaid 文件夹（kuaid\<编译目标>\ 下的各个 kuaid 和 ConPTY）可以单独编、再拿来打包：发版时 Windows、
 # Linux 两个包要带一模一样的 kuaid（主机上按 kuaid 的散列分目录，见 crates/fr-channel/src/binaries.rs），
@@ -84,6 +84,9 @@ if ($Kuaid) {
     }
 }
 
+# 看 PDF 的那一页编在界面程序里（crates/fr-ui/build.rs），少了它编出来的只有一张卡片
+node tools/pack-pdf.mjs
+if ($LASTEXITCODE -ne 0) { throw '看 PDF 的那一页打包失败' }
 cargo build --release -p fr-app
 if ($LASTEXITCODE -ne 0) { throw '客户端编译失败' }
 

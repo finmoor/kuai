@@ -44,6 +44,8 @@ const REFILL: Duration = Duration::from_millis(30);
 const PICTURE_LINGERS: Duration = Duration::from_millis(300);
 /// 拖着东西进来这么深才算在网页上面：分隔条贴着边走。
 const DRAG_DEPTH: Pixels = px(24.);
+/// 隔这么久问一次滚到哪了。
+const FOLLOW: Duration = Duration::from_millis(150);
 /// WebView2 运行库的下载页。
 const RUNTIME_PAGE: &str = "https://developer.microsoft.com/microsoft-edge/webview2/consumer/";
 
@@ -59,6 +61,7 @@ pub struct WebView {
     corners: Corners<Pixels>,
     keep: bool,
     terminal_keys: bool,
+    themed: bool,
     open_outside: Option<OpenOutside>,
     focus: FocusHandle,
 
@@ -72,6 +75,13 @@ pub struct WebView {
     present: Rc<Cell<bool>>,
     notes: UnboundedSender<Note>,
 
+    /// 跟着看滚到哪一个的元素（见 [`WebView::follow`]），和上次问到的
+    followed: Rc<[SharedString]>,
+    reached: Option<(Option<usize>, f32)>,
+    /// 网页还没好时要滚到的元素
+    waiting: Option<SharedString>,
+    following: Option<Task<()>>,
+
     show: Show,
     /// 网页上挖着洞
     holed: bool,
@@ -80,6 +90,7 @@ pub struct WebView {
     spent: Vec<Arc<RenderImage>>,
 
     opening: Option<Task<()>>,
+    renewing: Option<Task<()>>,
     timer: Option<Task<()>>,
     clearing: Option<Task<()>>,
     resting: Option<Task<()>>,
@@ -88,10 +99,12 @@ pub struct WebView {
 }
 
 /// 报给用它的那一页。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WebViewEvent {
     /// 有东西可看了（重新打开的也算）
     Shown,
+    /// 滚动了：看到 [`WebView::follow`] 给的第几个元素（还没到头一个是 None），滚下去多远
+    Reached { at: Option<usize>, top: f32 },
 }
 
 impl EventEmitter<WebViewEvent> for WebView {}
@@ -99,6 +112,12 @@ impl EventEmitter<WebViewEvent> for WebView {}
 enum Source {
     Html(SharedString),
     Live(Ask),
+}
+
+/// 打开本机地址 `url`，只在它的来源里走。
+fn go(page: &Page, url: &str) -> Result<(), String> {
+    let origin = Origin::of_local(url).ok_or_else(|| tr("仅支持本机地址").to_string())?;
+    page.show_url(url, Access::Live(origin))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -210,6 +229,12 @@ impl WebView {
         self
     }
 
+    /// 网页是 Kuai 自己的、照主题配色的：没画出来之前的底色随主题（别的网页是白的）。
+    pub fn themed(mut self) -> Self {
+        self.themed = true;
+        self
+    }
+
     /// 显示不了时给的「在浏览器中打开」怎么做。
     pub fn on_open_outside(mut self, open: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.open_outside = Some(Rc::new(open));
@@ -261,6 +286,7 @@ impl WebView {
             corners: Corners::default(),
             keep: false,
             terminal_keys: false,
+            themed: false,
             open_outside: None,
             focus,
             state: State::Idle,
@@ -270,11 +296,16 @@ impl WebView {
             keys: Keys::default(),
             present: Rc::default(),
             notes,
+            followed: Rc::default(),
+            reached: None,
+            waiting: None,
+            following: None,
             show: Show::Live,
             holed: false,
             picture: None,
             spent: Vec::new(),
             opening: None,
+            renewing: None,
             timer: None,
             clearing: None,
             resting: None,
@@ -316,9 +347,82 @@ impl WebView {
         }
     }
 
+    /// 再问一次地址，在原来那个网页里打开：它存在 `sessionStorage` 里的（看到哪了）还在。没打开着的不用管，
+    /// 要显示时本来就会问。
+    pub fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Source::Live(ask) = &self.source else {
+            return;
+        };
+        match self.state {
+            State::Ready => {
+                let (ask, turn) = (ask.clone(), self.turn);
+                // 用它的那一页可能正在更新自己（画的时候叫的），问地址又要读它：等这一轮完了再问
+                self.renewing = Some(cx.spawn_in(window, async move |this, cx| {
+                    let Ok(address) = cx.update(|window, cx| ask(window, cx)) else {
+                        return;
+                    };
+                    let address = address.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let Some(page) = this.page().filter(|_| this.turn == turn) else {
+                            return;
+                        };
+                        if let Err(err) = address.and_then(|url| go(&page, &url)) {
+                            this.fail(err, cx);
+                        }
+                    });
+                }));
+            }
+            // 正在打开的已经问过了，问到的是旧的
+            State::Opening { .. } | State::Failed { .. } => self.reopen(cx),
+            State::Idle | State::Unsupported => {}
+        }
+    }
+
+    /// 替人在网页里按一下 Ctrl+`key`，交给网页自己的快捷键。返回假：网页没打开着。
+    pub fn press_ctrl(&self, key: &str) -> bool {
+        let page = self.page().filter(|_| self.state == State::Ready);
+        page.inspect(|page| page.press_ctrl(key)).is_some()
+    }
+
     /// 打开网页自己的查找条。返回假：打不开。
     pub fn find(&self) -> bool {
         self.page().is_some_and(|page| page.find())
+    }
+
+    /// 滚到元素 `id`；网页还没好的，好了再滚。
+    pub fn scroll_to(&mut self, id: impl Into<SharedString>) {
+        let id = id.into();
+        match self.page().filter(|_| self.state == State::Ready) {
+            Some(page) => page.scroll_to(&id),
+            None => self.waiting = Some(id),
+        }
+    }
+
+    /// 看着滚到这些元素（`id`，照网页里的先后）里的哪一个，变了报 [`WebViewEvent::Reached`]。空的是不看。
+    ///
+    /// 网页自己的脚本关着，听不到它滚动，所以隔一会儿问一次；不在画面上时不问。
+    pub fn follow(&mut self, ids: Rc<[SharedString]>, cx: &mut Context<Self>) {
+        if self.followed == ids {
+            return;
+        }
+        self.followed = ids;
+        self.reached = None;
+        self.following = (!self.followed.is_empty()).then(|| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let asked = this.update(cx, |this, _| {
+                        let page = this.page().filter(|page| page.is_shown());
+                        if let Some(page) = page.filter(|_| this.state == State::Ready) {
+                            page.ask_reached(&this.followed);
+                        }
+                    });
+                    if asked.is_err() {
+                        return;
+                    }
+                    cx.background_executor().timer(FOLLOW).await;
+                }
+            })
+        });
     }
 
     // ---------- 打开、关掉 ----------
@@ -386,10 +490,7 @@ impl WebView {
             match (&self.source, address) {
                 (Source::Html(html), _) => page.show_html(style::dress(html, &self.look))?,
                 (Source::Live(_), address) => {
-                    let url = address.unwrap_or_else(|| Err(String::new()))?;
-                    let origin =
-                        Origin::of_local(&url).ok_or_else(|| tr("仅支持本机地址").to_string())?;
-                    page.show_url(&url, Access::Live(origin))?;
+                    go(&page, &address.unwrap_or_else(|| Err(String::new()))?)?;
                 }
             }
             Ok(page)
@@ -409,6 +510,9 @@ impl WebView {
         if matches!(self.state, State::Opening { .. }) {
             self.state = State::Ready;
             self.timer = None;
+            if let Some((page, id)) = self.page().zip(self.waiting.take()) {
+                page.scroll_to(&id);
+            }
             cx.emit(WebViewEvent::Shown);
             cx.notify();
         }
@@ -479,22 +583,19 @@ impl WebView {
             if before.zoom != self.look.zoom {
                 page.set_zoom(self.look.zoom);
             }
-            if self.is_plain() {
+            if matches!(&self.source, Source::Html(html) if style::follows(html)) {
                 self.reload(cx);
             }
         }
         cx.notify();
     }
 
-    fn is_plain(&self) -> bool {
-        matches!(&self.source, Source::Html(html) if style::is_plain(html))
-    }
-
-    /// 网页没写底色时的底色：照主题显示的随主题，别的和浏览器一样是白的。
+    /// 网页没写底色时的底色。
     fn page_ground(&self) -> Rgba {
-        match self.is_plain() {
-            true => self.look.ground.into(),
-            false => white().into(),
+        match &self.source {
+            Source::Html(html) => style::ground(html, &self.look).into(),
+            Source::Live(_) if self.themed => self.look.ground.into(),
+            Source::Live(_) => white().into(),
         }
     }
 
@@ -726,6 +827,13 @@ impl WebView {
             }
             Event::Crashed => {
                 self.stop(tr("网页意外退出"), None, cx);
+                None
+            }
+            Event::Reached { at, top } => {
+                if self.reached != Some((at, top)) {
+                    self.reached = Some((at, top));
+                    cx.emit(WebViewEvent::Reached { at, top });
+                }
                 None
             }
             Event::Open(url) => Some(After::Open(url)),
@@ -1097,7 +1205,56 @@ fn profile_name(space: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::profile_name;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::{AppContext as _, Context, Entity, IntoElement, Render, Task, Window, div};
+
+    use super::{State, WebView, profile_name};
+
+    /// 放着网页的那一页。
+    struct Host {
+        web: Option<Entity<WebView>>,
+        at: usize,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// 换地址多半是那一页画的时候叫的，问地址又要读那一页：不能当场就问。
+    #[gpui_kit::test]
+    async fn 换地址等那一页更新完了再问(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let asked = Rc::new(Cell::new(0));
+        let seen = asked.clone();
+        let window = cx.add_window(|window, cx| {
+            let host = cx.weak_entity();
+            let ask = move |_: &mut Window, cx: &mut gpui_kit::App| {
+                seen.set(host.read_with(cx, |host: &Host, _| host.at).unwrap());
+                Task::ready(Err(String::new()))
+            };
+            let web = cx.new(|cx| {
+                let mut web = WebView::live("test", ask, window, cx);
+                web.state = State::Ready;
+                web
+            });
+            let web = Some(web);
+            Host { web, at: 1 }
+        });
+        window
+            .update(cx, |host, window, cx| {
+                host.at = 7;
+                let web = host.web.clone().unwrap();
+                web.update(cx, |web, cx| web.renew(window, cx));
+                assert_eq!(asked.get(), 0);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(asked.get(), 7);
+    }
 
     #[test]
     fn 配置名系统都认_各是各的() {

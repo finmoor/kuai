@@ -19,7 +19,7 @@ use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_ui::win::Hwnd;
 use futures::channel::oneshot;
-use gpui_kit::{Pixels, Point, RenderImage, Rgba, point, px};
+use gpui_kit::{Pixels, Point, RenderImage, Rgba, SharedString, point, px};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::Win32::Foundation::*;
@@ -34,6 +34,7 @@ use windows::core::{BOOL, Error, HSTRING, Interface as _, PCWSTR, PWSTR, Result,
 use super::{Enter, Event, Load, Setup};
 use crate::layout::{Frame, Rect};
 use crate::policy::{Access, STATIC_CSP, STATIC_URL, Verdict, same_page};
+use crate::script;
 
 #[cfg(test)]
 #[path = "windows_tests.rs"]
@@ -666,6 +667,39 @@ impl Page {
             }
             None => false,
         }
+    }
+
+    /// 从外面跑一小段 Kuai 自己的脚本（网页自己的脚本照旧不跑），结果是 JSON。
+    fn run(&self, what: &str, script: &str, done: impl FnOnce(String) + 'static) {
+        self.tell(what, |web| {
+            let done = ExecuteScriptCompletedHandler::create(Box::new(move |code, json| {
+                if code.is_ok() {
+                    done(json);
+                }
+                Ok(())
+            }));
+            unsafe { web.core.ExecuteScript(&HSTRING::from(script), &done) }
+        });
+    }
+
+    /// 滚到元素 `id`：它到顶上。
+    pub(crate) fn scroll_to(&self, id: &str) {
+        self.run("scroll", &script::scroll_to(id), |_| {});
+    }
+
+    /// 替人按一下 Ctrl+`key`：网页自己的快捷键听得到。
+    pub(crate) fn press_ctrl(&self, key: &str) {
+        self.run("key press", &script::press_ctrl(key), |_| {});
+    }
+
+    /// 问滚到 `ids`（照先后）里的哪一个了，报 [`Event::Reached`]。
+    pub(crate) fn ask_reached(&self, ids: &[SharedString]) {
+        let report = self.0.report.clone();
+        self.run("reached", &script::reached(ids), move |json| {
+            if let Some((at, top)) = script::read_reached(&json) {
+                report(Event::Reached { at, top });
+            }
+        });
     }
 
     // ---------- 位置、显示 ----------

@@ -9,12 +9,14 @@ use std::time::SystemTime;
 use fr_channel::{Channel, UploadItem};
 use fr_core::i18n::tr;
 use fr_core::protocol::FsStat;
+use fr_core::textfile::is_pdf;
 use fr_core::tf;
 use futures::StreamExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 
+use crate::pdf_page;
 use crate::settings::RepoEntry;
 
 /// 下载超过这么大才提示「正在下载」
@@ -28,9 +30,9 @@ fn extension(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 浏览器看的文件：网页、SVG。
+/// 浏览器看得了的文件：网页、SVG、PDF。
 pub fn is_web(path: &str) -> bool {
-    is_html(path) || extension(path) == "svg"
+    is_html(path) || is_pdf(path) || extension(path) == "svg"
 }
 
 /// 网页。
@@ -74,8 +76,15 @@ pub fn open_in_browser(
         return crate::shell::report(Err(text.into()), window, cx);
     };
     log::info!("Opening {path} in browser (repository {})", entry.path);
-    let opened = crate::web_serve::url_for(entry, channel, path)
-        .and_then(|url| crate::shell::open_link(&url));
+    // PDF 用自己那一页看；没带着的给文件本身，浏览器自己会看
+    let url = match is_pdf(path) && pdf_page::bundled(cx) {
+        true => {
+            let setup = pdf_page::setup(entry, path, cx);
+            crate::web_serve::pdf_url_for(entry, channel, path, setup)
+        }
+        false => crate::web_serve::url_for(entry, channel, path),
+    };
+    let opened = url.and_then(|url| crate::shell::open_link(&url));
     crate::shell::report(opened, window, cx);
 }
 
@@ -243,6 +252,7 @@ mod tests {
     fn 认文件种类() {
         assert!(is_web("docs/a.HTML"));
         assert!(is_web("x.svg"));
+        assert!(is_web("x.pdf"));
         assert!(!is_web("x.html.bak"));
         assert!(is_markdown("README.md"));
         assert!(!is_markdown("md"));
