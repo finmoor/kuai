@@ -235,7 +235,10 @@ async fn 右侧栏的指令_记忆_mcp_服务(cx: &mut TestAppContext) {
     .await;
     click(cx, handle, "rule-save");
     let own = repo.join("CLAUDE.local.md");
-    wait(cx, "新建了", |_| read(&own) == "只给自己\n").await;
+    wait(cx, "新建了", |_| {
+        std::fs::read_to_string(&own).is_ok_and(|text| text == "只给自己\n")
+    })
+    .await;
     until(cx, handle, "弹窗关了", |window, _| {
         window.try_find("rule-save").is_none()
     })
