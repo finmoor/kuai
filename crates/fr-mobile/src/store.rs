@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex, Weak};
 
 use fr_channel::Connection;
 use fr_core::i18n::tr;
-use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
+use fr_core::library::{Intro, ListAsk, Listing, ShotAsk, ShowAsk};
 use fr_core::plugins::{Named, Plugins, Source, Using, method};
 use fr_core::tf;
 use fr_front::store::{
-    self, InstalledView, IntroView, SourceRow, StoreAsk, StoreHere, StoreView, StoreWork,
+    self, InstalledView, IntroView, SourceRow, StoreAsk, StoreHere, StoreLayouts, StoreView,
+    StoreWork,
 };
 use serde_json::{Value, json};
 
@@ -65,6 +66,21 @@ pub struct StoreIntro {
     pub error: String,
     /// 装着的：「设置」「停用」这些照它
     pub line: Option<PluginLine>,
+}
+
+/// 一张配图。
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct StorePicture {
+    pub mime: String,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: Vec<u8>,
+}
+
+/// 插件库的摆法：`saved` 是存着的，没存过是空的。
+#[uniffi::export]
+pub fn store_layouts(saved: String) -> StoreLayouts {
+    store::layouts(&saved)
 }
 
 impl State {
@@ -333,6 +349,19 @@ impl PluginStore {
     pub fn installed_view(&self, query: String, tag: String) -> Option<InstalledView> {
         let state = self.state.lock().unwrap();
         Some(store::installed_view(state.plugins.as_ref()?, &query, &tag))
+    }
+
+    /// 取一张配图（`StoreShot` 的 `source`、`id`）：要联网，头一次慢。取不到的画占位，不用提示。`id` 一样就是
+    /// 同一张，照它存。
+    pub fn shot(&self, source: String, id: String) -> Result<StorePicture, CoreError> {
+        let ask = ShotAsk { source, id };
+        let (info, bytes) = runtime().block_on(self.conn()?.plugin_shot(&ask))?;
+        Ok(StorePicture {
+            mime: info.mime,
+            width: info.width,
+            height: info.height,
+            bytes,
+        })
     }
 
     /// 读插件源 `source`（空的先看装着的）里插件 `name` 的说明和更新记录：读过的先画着，没读成也留着。

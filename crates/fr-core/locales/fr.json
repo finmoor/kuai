@@ -6389,5 +6389,6 @@
   "宽高应写为 size = [{width}, {height}]": "La taille doit être indiquée sous la forme size = [{width}, {height}]",
   "索引中未列出": "Absent de l’index",
   "{file}：未写说明（{lost}）": "{file} : légende manquante ({lost})",
-  "{count} 个插件的配图未通过检查": "Extensions dont les images n’ont pas passé la vérification : {count}"
+  "{count} 个插件的配图未通过检查": "Extensions dont les images n’ont pas passé la vérification : {count}",
+  "卡片": "Cartes"
 }

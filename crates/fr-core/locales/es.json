@@ -6389,5 +6389,6 @@
   "宽高应写为 size = [{width}, {height}]": "El tamaño debe indicarse como size = [{width}, {height}]",
   "索引中未列出": "No figura en el índice",
   "{file}：未写说明（{lost}）": "{file}: falta la descripción ({lost})",
-  "{count} 个插件的配图未通过检查": "Complementos cuyas imágenes no superaron la comprobación: {count}"
+  "{count} 个插件的配图未通过检查": "Complementos cuyas imágenes no superaron la comprobación: {count}",
+  "卡片": "Tarjetas"
 }

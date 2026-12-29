@@ -3,7 +3,7 @@
 
 use fr_core::hosting;
 use fr_core::i18n::{sentences, tr};
-use fr_core::library::{self, Intro, Listed, Listing, Origin, key, label, os_name};
+use fr_core::library::{self, Intro, Listed, Listing, Origin, Shot, key, label, os_name};
 use fr_core::offers::{self, Offer};
 use fr_core::plugins::{Plugin, Plugins, State, Using, program_name};
 use fr_core::schedule::Wall;
@@ -99,7 +99,112 @@ impl StoreAct {
     }
 }
 
-/// 目录里的一行。
+/// 一张配图：没到之前照宽高留地方，画 `icon` 或空着；取不到的（没联网、内容不对）一直这样，不提示。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StoreShot {
+    /// 和 `id` 一起交给 [`fr_core::library::method::SHOT`]。`id` 一样就是同一张图，照它存
+    pub source: String,
+    pub id: String,
+    /// 一句说明，可能是空的
+    pub text: String,
+    /// 索引没写的是 0
+    pub width: u32,
+    pub height: u32,
+}
+
+/// 照现在的语言用哪张图、哪句说明。
+fn shot(source: &str, one: &Shot) -> StoreShot {
+    let picture = one.picture();
+    StoreShot {
+        source: source.to_string(),
+        id: picture.id.clone(),
+        text: one.text().to_string(),
+        width: picture.width,
+        height: picture.height,
+    }
+}
+
+/// 插件库的摆法。各端各存各的（和「并排看改动」「文件排成树」一样，不在电脑之间同步）：手机上列表顺手，电脑
+/// 上卡片顺手。键都叫 [`LAYOUT_KEY`]，写的是 [`StoreLayout::id`]；没存过、不认得的是卡片。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum StoreLayout {
+    #[default]
+    Cards,
+    List,
+}
+
+pub const LAYOUT_KEY: &str = "plugin_layout";
+
+impl StoreLayout {
+    pub const ALL: [StoreLayout; 2] = [StoreLayout::Cards, StoreLayout::List];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            StoreLayout::Cards => "cards",
+            StoreLayout::List => "list",
+        }
+    }
+
+    pub fn of(id: &str) -> StoreLayout {
+        let found = StoreLayout::ALL.into_iter().find(|one| one.id() == id);
+        found.unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            StoreLayout::Cards => tr("卡片"),
+            StoreLayout::List => tr("列表"),
+        }
+    }
+}
+
+impl From<String> for StoreLayout {
+    fn from(id: String) -> StoreLayout {
+        StoreLayout::of(&id)
+    }
+}
+
+impl From<StoreLayout> for &'static str {
+    fn from(layout: StoreLayout) -> &'static str {
+        layout.id()
+    }
+}
+
+/// 切换摆法的两个按钮。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StoreLayouts {
+    /// 存在哪（[`LAYOUT_KEY`]）
+    pub key: String,
+    /// 现在的那一种（[`LayoutOption::id`]）
+    pub now: String,
+    pub options: Vec<LayoutOption>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LayoutOption {
+    /// 选了它就存这个
+    pub id: String,
+    pub label: String,
+}
+
+/// `saved` 是存着的，没存过是空的。
+pub fn layouts(saved: &str) -> StoreLayouts {
+    let option = |one: StoreLayout| LayoutOption {
+        id: one.id().to_string(),
+        label: one.label().to_string(),
+    };
+    StoreLayouts {
+        key: LAYOUT_KEY.to_string(),
+        now: StoreLayout::of(saved).id().to_string(),
+        options: StoreLayout::ALL.map(option).to_vec(),
+    }
+}
+
+/// 目录里的一个：卡片、一行都照它画。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct StoreRow {
@@ -117,6 +222,8 @@ pub struct StoreRow {
     /// 提供的几种，「、」连着
     pub kinds: String,
     pub act: StoreAct,
+    /// 封面；没有配图的卡片画大的 `icon`
+    pub shot: Option<StoreShot>,
 }
 
 /// 筛选的一项：「全部」和各个用途，「全部来源」和各个插件源。
@@ -379,6 +486,7 @@ fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -
             None => StoreAct::says(tr("已启用"), "ok", String::new()),
             Some(act) => act,
         },
+        shot: item.shots.first().map(|first| shot(&one.source, first)),
     }
 }
 
@@ -538,6 +646,8 @@ pub struct IntroView {
     pub trouble: String,
     /// 开发模式的：多半写错了的几样
     pub wrong: Vec<String>,
+    /// 配图，放在说明上面；没有的不留地方。装着的、内置的，照它来的那个插件源里的
+    pub shots: Vec<StoreShot>,
     /// 说明（Markdown）；没有说明文件的是那句介绍
     pub readme: String,
     pub changes: Vec<IntroRelease>,
@@ -654,6 +764,10 @@ pub fn intro_view(
         installed: plugin.is_some(),
         trouble,
         wrong: plugin.map_or(Vec::new(), |plugin| plugin.wrong.clone()),
+        shots: listed.map_or(Vec::new(), |one| {
+            let shots = one.item.shots.iter();
+            shots.map(|each| shot(&one.source, each)).collect()
+        }),
         readme: (intro.map(|intro| intro.readme.clone()))
             .filter(|readme| !readme.trim().is_empty())
             .unwrap_or_else(|| about.to_string()),
@@ -1509,6 +1623,96 @@ mod tests {
             (StoreAct::default(), String::new())
         );
         assert!(intro_view("none", "", &listing, &none, &[], &here(), None).is_none());
+    }
+
+    #[test]
+    fn 配图_封面和介绍的_各看各的源_内置的用官方的() {
+        use fr_core::library::Picture;
+        let picture = |id: &str| Picture {
+            id: id.into(),
+            mime: "image/webp".into(),
+            width: 1280,
+            height: 800,
+        };
+        let pictured = |mut one: Listed, ids: &[&str]| {
+            one.item.shots = (ids.iter())
+                .map(|id| Shot {
+                    image: picture(id),
+                    text: format!("{id} 的说明"),
+                    ..Shot::default()
+                })
+                .collect();
+            one
+        };
+        let mut both = both(vec![
+            pictured(listed("ntfy", &["notify"]), &["a", "b"]),
+            pictured(other("ntfy", &["notify"]), &["c"]),
+            pictured(listed("github", &["forge"]), &["d"]),
+            listed("bare", &["page"]),
+        ]);
+        both.plugins[0].item.shots[1].en = Some(picture("b-en"));
+        let shipped = Plugin {
+            builtin: true,
+            store: false,
+            source: String::new(),
+            ..plugin("github", State::Enabled)
+        };
+        let third = Plugin {
+            official: false,
+            source: ACME.into(),
+            ..plugin("ntfy", State::Enabled)
+        };
+        let plugins = having(vec![shipped, third]);
+        let ids = |shots: Vec<StoreShot>| -> Vec<String> {
+            (shots.into_iter())
+                .map(|one| format!("{} {}", one.id, key(&one.source)))
+                .collect()
+        };
+        let (official, acme) = (key(OFFICIAL), key(ACME));
+        let view = store_view(&both, &plugins, &[], &here(), "", "", "");
+        let covers: Vec<Vec<String>> = (view.rows.into_iter())
+            .map(|row| ids(row.shot.into_iter().collect()))
+            .collect();
+        let at = |id: &str, source: &str| vec![format!("{id} {source}")];
+        assert_eq!(
+            covers,
+            [
+                at("a", &official),
+                at("c", &acme),
+                at("d", &official),
+                vec![]
+            ]
+        );
+        let intro = |name: &str, source: &str| {
+            let view = intro_view(name, source, &both, &plugins, &[], &here(), None);
+            view.unwrap().shots
+        };
+        // 没说哪个源的，装着的看它来的那个源里的；内置的看官方的
+        assert_eq!(ids(intro("ntfy", "")), at("c", &acme));
+        assert_eq!(ids(intro("github", "")), at("d", &official));
+        assert!(intro("bare", "").is_empty());
+        let shots = intro("ntfy", OFFICIAL);
+        assert_eq!((shots[0].text.as_str(), shots[0].width), ("a 的说明", 1280));
+        assert_eq!(shots[1].id, "b");
+        let _en = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::En));
+        assert_eq!(intro("ntfy", OFFICIAL)[1].id, "b-en");
+    }
+
+    #[test]
+    fn 摆法_没存过不认得的是卡片() {
+        for (saved, now) in [("", "cards"), ("list", "list"), ("tiles", "cards")] {
+            let layouts = layouts(saved);
+            assert_eq!(
+                (layouts.key.as_str(), layouts.now.as_str()),
+                (LAYOUT_KEY, now)
+            );
+            assert_eq!(layouts.options.len(), 2);
+        }
+        let read = |text: &str| serde_json::from_str::<StoreLayout>(text).unwrap();
+        assert_eq!(read("\"list\""), StoreLayout::List);
+        assert_eq!(read("\"以后的\""), StoreLayout::Cards);
+        let written = serde_json::to_string(&StoreLayout::List).unwrap();
+        assert_eq!(written, "\"list\"");
     }
 
     #[test]

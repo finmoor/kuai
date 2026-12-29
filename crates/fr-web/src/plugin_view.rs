@@ -70,6 +70,12 @@ pub fn plugins_installed(plugins: &str, query: &str, tag: &str) -> Result<String
     Ok(json(&store::installed_view(&plugins, query, tag)))
 }
 
+/// 插件库的摆法（[`store::layouts`]）：`saved` 是存着的，没存过是空的。
+#[wasm_bindgen]
+pub fn plugin_layouts(saved: &str) -> String {
+    json(&store::layouts(saved))
+}
+
 /// 这一次没问成主机（`err`）：手上的 `listing`（空的是还没读到过）标成旧的。
 #[wasm_bindgen]
 pub fn plugin_store_failed(listing: &str, err: &str) -> Result<String, JsError> {

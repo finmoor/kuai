@@ -6389,5 +6389,6 @@
   "宽高应写为 size = [{width}, {height}]": "Die Größe muss als size = [{width}, {height}] angegeben werden",
   "索引中未列出": "Nicht im Index aufgeführt",
   "{file}：未写说明（{lost}）": "{file}: Bildunterschrift fehlt ({lost})",
-  "{count} 个插件的配图未通过检查": "Plugins mit fehlgeschlagener Bildprüfung: {count}"
+  "{count} 个插件的配图未通过检查": "Plugins mit fehlgeschlagener Bildprüfung: {count}",
+  "卡片": "Karten"
 }

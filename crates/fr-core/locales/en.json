@@ -6390,5 +6390,6 @@
   "宽高应写为 size = [{width}, {height}]": "The size should be written as size = [{width}, {height}]",
   "索引中未列出": "Not listed in the index",
   "{file}：未写说明（{lost}）": "{file}: No caption ({lost})",
-  "{count} 个插件的配图未通过检查": "Pictures of {count} {count|plugin|plugins} failed the check"
+  "{count} 个插件的配图未通过检查": "Pictures of {count} {count|plugin|plugins} failed the check",
+  "卡片": "Cards"
 }
