@@ -6379,5 +6379,10 @@
   "子任务未在工作": "The subtask isn't working",
   "子任务未停止，请到终端查看": "The subtask didn't stop. Check the terminal",
   "给子任务发消息 · @ 文件": "Message the subtask · @ for files",
-  "子任务的对话中不能使用命令": "Commands can't be used in a subtask"
+  "子任务的对话中不能使用命令": "Commands can't be used in a subtask",
+  "{format} 图片不支持旋转后保存": "Rotated {format} images cannot be saved",
+  "动图不支持旋转后保存": "Rotated animated images cannot be saved",
+  "此文件不支持旋转后保存": "This file cannot be saved after rotation",
+  "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Rotate a JPEG, PNG, or BMP image clockwise and save it in place without quality loss",
+  "角度|参数名": "degrees"
 }

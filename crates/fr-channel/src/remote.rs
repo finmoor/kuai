@@ -2459,6 +2459,14 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    pub(crate) fn fs_rotate(
+        &self,
+        params: &fr_core::protocol::FsRotate,
+    ) -> BoxFuture<'static, Result<FsWritten>> {
+        let call = self.call(m::FS_ROTATE, json!(params), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     pub(crate) fn fs_preview_diff(
         &self,
         ask: &fr_core::preview_diff::Ask,

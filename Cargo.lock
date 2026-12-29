@@ -5003,6 +5003,7 @@ dependencies = [
  "plugin-prompts",
  "plugin-triggers",
  "plugin-wsl",
+ "png 0.18.1",
  "regex-lite",
  "serde",
  "serde_json",

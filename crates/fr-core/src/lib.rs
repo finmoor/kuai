@@ -77,6 +77,7 @@ pub mod release;
 pub mod replica;
 pub mod repo;
 pub mod repo_tabs;
+pub mod rotate;
 pub mod rules;
 pub mod runners;
 pub mod schedule;

@@ -4,7 +4,7 @@ use std::io::{Read as _, Write as _};
 
 use anyhow::{Context as _, Result};
 use fr_core::i18n::{tr, trc};
-use fr_core::protocol::{DropFile, FsEntry, FsStat, method as m};
+use fr_core::protocol::{DropFile, FsEntry, FsExpect, FsStat, FsWritten, method as m};
 use fr_core::tf;
 use serde_json::{Value, json};
 
@@ -301,6 +301,22 @@ pub fn fs(ctx: &Ctx, cmd: FsCmd) -> Result<()> {
                 )?;
             }
             write_stream(&mut client, &path, create)
+        }
+        FsCmd::Rotate { path, degrees } => {
+            let stat: FsStat = client.call_as(m::FS_STAT, place_exact(&path)?)?;
+            if !stat.exists {
+                return Err(out::not_found(trc("对象", "文件"), &absolute(&path)));
+            }
+            let turns = degrees.parse::<u16>().unwrap_or(90) / 90;
+            let more = json!({ "turns": turns, "expect": FsExpect::from(stat) });
+            let done: FsWritten = client.call_as(m::FS_ROTATE, with(place_exact(&path)?, more))?;
+            if done.conflict {
+                anyhow::bail!(tr("文件已被其他程序修改，未保存。"));
+            }
+            match ctx.json {
+                true => out::json(&entry_json(&done.stat)),
+                false => Ok(()),
+            }
         }
         FsCmd::Delete { paths, dry_run } => {
             let paths: Vec<String> = (out::targets_exact(paths)?.iter())

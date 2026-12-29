@@ -2174,6 +2174,13 @@ pub enum FsCmd {
         #[arg(long, help = tr("文件已存在则失败"))]
         create: bool,
     },
+    #[command(about = tr("将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质"))]
+    Rotate {
+        #[arg(value_name = trc("参数名", "路径"))]
+        path: String,
+        #[arg(value_name = trc("参数名", "角度"), value_parser = ["90", "180", "270"], default_value = "90")]
+        degrees: String,
+    },
     #[command(about = tr("删除文件或目录"))]
     Delete {
         #[arg(required = true, value_name = trc("参数名", "路径"), help = tr("- 表示从标准输入读取"))]

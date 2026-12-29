@@ -89,3 +89,31 @@ fn 随_kuai_提供的笔记本预览_压缩包里的也行() {
         "{log}"
     );
 }
+
+#[test]
+fn 图片转方向存回去_压缩包里的不行() {
+    let Some(home) = Home::shipped() else { return };
+    let photo = b"\xFF\xD8\xFF\xDA\0\x02scan\xFF\xD9";
+    let file = home.dir.join("照片.jpg");
+    let path = file.to_string_lossy().into_owned();
+    std::fs::write(&file, photo).unwrap();
+    home.kuai(&["fs", "rotate", &path]);
+    let once = std::fs::read(&file).unwrap();
+    assert!(once.starts_with(b"\xFF\xD8\xFF\xE1") && once.ends_with(&photo[2..]));
+    let done = home.json(&["fs", "rotate", &path, "270"]);
+    assert_eq!(done["size"], once.len(), "{done}");
+    assert_ne!(std::fs::read(&file).unwrap(), once);
+
+    // 看过以后改了的不存
+    let ask = json!({ "repo": home.dir.to_string_lossy(), "path": "照片.jpg", "turns": 1, "expect": { "mtime": 1, "size": 1 } });
+    let done = home.json(&["api", "fs.rotate", &ask.to_string()]);
+    assert_eq!(done["conflict"], true, "{done}");
+
+    let gif = home.write("a.gif", "GIF89a");
+    let err = home.fails(&["fs", "rotate", &gif]);
+    assert!(err.contains("GIF 图片不支持旋转后保存"), "{err}");
+    std::fs::write(home.dir.join("a.zip"), zip(&[("b.gif", "GIF89a")])).unwrap();
+    let inside = home.dir.join("a.zip/b.gif");
+    let err = home.fails(&["fs", "rotate", &inside.to_string_lossy()]);
+    assert!(err.contains("为只读"), "{err}");
+}

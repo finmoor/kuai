@@ -425,6 +425,7 @@ mod tests {
             "ssh.secret.list",
             "ssh.key.create",
             "sftp.list",
+            "fs.rotate",
             "preset.homes",
             "web.code",
             "host.secret.set",

@@ -6378,5 +6378,10 @@
   "子任务未在工作": "La subtarea no está en ejecución",
   "子任务未停止，请到终端查看": "La subtarea no se detuvo. Compruébalo en la terminal",
   "给子任务发消息 · @ 文件": "Enviar un mensaje a la subtarea · @ para archivos",
-  "子任务的对话中不能使用命令": "No se pueden usar comandos en la conversación de una subtarea"
+  "子任务的对话中不能使用命令": "No se pueden usar comandos en la conversación de una subtarea",
+  "{format} 图片不支持旋转后保存": "No se pueden guardar rotadas las imágenes {format}",
+  "动图不支持旋转后保存": "No se pueden guardar rotadas las imágenes animadas",
+  "此文件不支持旋转后保存": "Este archivo no se puede guardar rotado",
+  "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Rotar una imagen JPEG, PNG o BMP en sentido horario y guardarla en el mismo archivo sin pérdida de calidad",
+  "角度|参数名": "Grados"
 }

@@ -242,6 +242,7 @@ kuai sync forget <host>                       # Remove a host that is no longer 
 ```sh
 kuai fs list [<path>] [-a] | stat <path> | read <path> | delete <path>… [--dry-run]
 kuai fs write <path> [--create] < content   # Write from standard input and replace the file only when done; overwriting needs confirmation; --create fails if it exists
+kuai fs rotate <path> [90|180|270]         # Rotate a JPEG, PNG, or BMP image clockwise and save it in place without quality loss; 90 by default
 kuai fs preview <path> [--agent]           # Convert Word, Excel, PowerPoint, CSV, etc. to text; --agent truncates it to a suitable length
 kuai fs preview <path> --diff              # Compare two versions: working tree and index; or --staged, --commit <commit> [--from <commit>]
 kuai drop list --json                      # Files the user dragged or pasted into terminals (such as images), newest first, with paths

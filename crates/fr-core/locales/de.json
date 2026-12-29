@@ -6378,5 +6378,10 @@
   "子任务未在工作": "Die Unteraufgabe läuft nicht",
   "子任务未停止，请到终端查看": "Die Unteraufgabe wurde nicht gestoppt. Prüfen Sie den Status im Terminal",
   "给子任务发消息 · @ 文件": "Nachricht an die Unteraufgabe · @ für Dateien",
-  "子任务的对话中不能使用命令": "Im Chat einer Unteraufgabe können keine Befehle verwendet werden"
+  "子任务的对话中不能使用命令": "Im Chat einer Unteraufgabe können keine Befehle verwendet werden",
+  "{format} 图片不支持旋转后保存": "Gedrehte {format}-Bilder können nicht gespeichert werden",
+  "动图不支持旋转后保存": "Gedrehte animierte Bilder können nicht gespeichert werden",
+  "此文件不支持旋转后保存": "Diese Datei kann nach dem Drehen nicht gespeichert werden",
+  "将 JPEG、PNG、BMP 图片顺时针旋转并存回，不损失画质": "Ein JPEG-, PNG- oder BMP-Bild im Uhrzeigersinn drehen und ohne Qualitätsverlust in derselben Datei speichern",
+  "角度|参数名": "Grad"
 }
