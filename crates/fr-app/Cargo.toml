@@ -30,6 +30,8 @@ gpui-kit.workspace = true
 gpui-pre.workspace = true
 chrono.workspace = true
 log.workspace = true
+# 插件的配图先缩到画的大小（plugins_page/shots.rs）
+image.workspace = true
 # 检查更新、点一下升级（update.rs）：问 GitHub Releases、下载发布包，核对 SHA-256，解压 zip
 # （Windows）或 tar.gz（Linux），换掉正在运行的程序（Windows 上只能改名、不能删，self-replace
 # 处理）。flate2 已经跟着 zip 编进来了

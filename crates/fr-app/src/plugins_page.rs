@@ -1,7 +1,11 @@
 //! 「管理此主机 → 插件」（见 [`fr_core::plugins`]）：「已安装」是此主机上的插件，启用（先确认）、停用、更新、
-//! 设置、复制、卸载；「插件库」和介绍在 [`store`]。「AI 程序」页的提供方读的也是同一份
-//! （[`PluginsPage::view`]），经这里改（[`PluginsPage::pick`]）。
+//! 设置、复制、卸载；「插件库」和介绍在 [`store`]，几个一起装、启用在 [`batch`]。「AI 程序」页的提供方读的也是
+//! 同一份（[`PluginsPage::view`]），经这里改（[`PluginsPage::pick`]）。
+//!
+//! 键盘：Tab 在各行、各张卡片和它们的按钮之间走，Enter 打开介绍，空格勾选。
 
+mod batch;
+mod shots;
 mod sources;
 mod store;
 
@@ -33,6 +37,8 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::plugin_host::HostPlugins;
+use batch::{Tick, UNDER};
+use shots::Shots;
 
 /// 窗口宽过它：介绍分两栏
 const WIDE: f32 = 1100.;
@@ -87,7 +93,18 @@ pub struct PluginsPage {
     intros: HashMap<String, store::Read>,
     /// 读过（正在读）说明的是哪个
     asked: Option<String>,
-    _watch: [Subscription; 2],
+    /// 配图，各台主机共用一份
+    shots: Entity<Shots>,
+    /// 介绍里点开的是第几张
+    zoom: Option<usize>,
+    /// 内容那一列多宽：排版时量的，头一次画之前是 0
+    room: f32,
+    /// 键盘走得到的各处，和上一次滚到了哪一处（见 [`batch::Stop`]）
+    stops: HashMap<String, FocusHandle>,
+    led: String,
+    /// 整页：点了一行打开介绍，那一行没了，焦点放到它上面，接着按 Tab 从页首开始走
+    inside: FocusHandle,
+    _watch: [Subscription; 3],
 }
 
 impl PluginsPage {
@@ -101,6 +118,8 @@ impl PluginsPage {
         host.update(cx, |host, cx| host.load(cx));
         let conn =
             (app.read(cx).live_conn(key)).map_or_else(Weak::new, |conn| Arc::downgrade(&conn));
+        let shots = Shots::all(cx);
+        shots.update(cx, |shots, _| shots.retry(key));
         Self {
             _watch: [
                 cx.observe(&host, |this, _, cx| {
@@ -108,6 +127,7 @@ impl PluginsPage {
                     cx.notify()
                 }),
                 cx.observe(&app, |this, _, cx| this.follow_conn(cx)),
+                cx.observe(&shots, |_, _, cx| cx.notify()),
             ],
             app,
             key: key.to_string(),
@@ -126,6 +146,12 @@ impl PluginsPage {
             scroll,
             intros: HashMap::new(),
             asked: None,
+            shots,
+            zoom: None,
+            room: 0.,
+            stops: HashMap::new(),
+            led: String::new(),
+            inside: cx.focus_handle().tab_index(0).tab_stop(false),
         }
     }
 
@@ -167,6 +193,7 @@ impl PluginsPage {
             return;
         }
         self.conn = now.as_ref().map_or_else(Weak::new, Arc::downgrade);
+        self.retry_shots(cx);
         if now.is_some() {
             self.asked = None;
             self.load(cx);
@@ -198,6 +225,9 @@ impl PluginsPage {
         });
         let intro = matches!(to, Shown::Intro { .. });
         self.shown = to;
+        self.zoom = None;
+        self.led.clear();
+        self.retry_shots(cx);
         if store || intro {
             self.load_store(false, cx);
         }
@@ -208,6 +238,11 @@ impl PluginsPage {
         cx.notify();
     }
 
+    /// 没取成的配图可以再试。
+    fn retry_shots(&self, cx: &mut Context<Self>) {
+        (self.shots).update(cx, |shots, _| shots.retry(&self.key));
+    }
+
     fn open_intro(&mut self, name: &str, source: &str, cx: &mut Context<Self>) {
         let to = Shown::Intro {
             name: name.to_string(),
@@ -215,6 +250,12 @@ impl PluginsPage {
             store: self.shown == Shown::Store,
         };
         self.go(to, cx);
+    }
+
+    /// 点了一行、一张卡片。
+    fn enter(&mut self, name: &str, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_intro(name, source, cx);
+        window.focus(&self.inside, cx);
     }
 
     /// 从别处来的。
@@ -231,16 +272,55 @@ impl PluginsPage {
         self.go(to, cx);
     }
 
-    fn close_intro(&mut self, cx: &mut Context<Self>) {
-        let store = matches!(self.shown, Shown::Intro { store: true, .. });
-        self.go(
-            if store {
-                Shown::Store
-            } else {
-                Shown::Installed
+    /// 返回来的那一页。用键盘返回的，焦点回到打开它的那一处。
+    fn close_intro(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (to, from) = match &self.shown {
+            Shown::Intro {
+                name,
+                source,
+                store: true,
+            } => (Shown::Store, stop_key(name, source)),
+            Shown::Intro { name, source, .. } => (Shown::Installed, stop_key(name, source)),
+            _ => return,
+        };
+        self.go(to, cx);
+        if window.last_input_was_keyboard()
+            && let Some(focus) = self.stops.get(&from)
+        {
+            window.focus(focus, cx);
+        }
+    }
+
+    /// 内容那一列多宽；还没量过的照窗口估。
+    fn room(&self, window: &Window) -> f32 {
+        const SIDE: f32 = 264.;
+        match self.room > 0. {
+            true => self.room,
+            false => (window.viewport_size().width.as_f32() - SIDE - 48.).clamp(1., prefs::WIDE),
+        }
+    }
+
+    /// 量一量内容那一列多宽，变了再画一遍。
+    fn gauge(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (page, had) = (cx.entity().downgrade(), self.room);
+        canvas(
+            move |bounds, _, cx| {
+                let now = bounds.size.width.as_f32();
+                if (now - had).abs() < 1. {
+                    return;
+                }
+                cx.defer(move |cx| {
+                    page.update(cx, |page, cx| {
+                        page.room = now;
+                        cx.notify();
+                    })
+                    .ok();
+                });
             },
-            cx,
-        );
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
     }
 
     fn run(
@@ -446,21 +526,28 @@ impl PluginsPage {
 
     /// 装着的一个：名称、版本，下面一句说它做什么；右边是不寻常的状态、更新、设置、开关、「⋯」。
     ///
-    /// `odd`：别的主机上换了，这台正照着换，或者没换成。
+    /// `odd`：别的主机上换了，这台正照着换，或者没换成。`picking`：有勾着的，各行都画勾选框。
     fn render_row(
-        &self,
+        &mut self,
         index: usize,
         (row, shown): (&PluginRow, &InstalledRow),
         odd: Option<&Odd>,
-        width: f32,
+        picking: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let width = window.viewport_size().width.as_f32();
+        let stop = self.stop(stop_key(&row.name, ""), window, cx);
+        let tick = ("plugin-tick", index);
+        let ticked = picking || stop.lit;
+        let tick_box = self.tick(tick, (&row.name, ""), &shown.pick, Tick::Row, ticked, cx);
         let look = lay::Look::of(cx);
         let live = self.live(cx).is_some();
         let own = (self.host.read(cx).works().iter())
             .any(|one| one.name == row.name && one.error.is_empty());
         let working = match odd {
             Some(odd) if odd.act == Act::Wait => Some(odd.text.clone()),
+            _ if !shown.doing.is_empty() => Some(shown.doing.clone()),
             _ => own.then(|| tr("正在更新…").to_string()),
         };
         let failed = odd.filter(|odd| odd.act == Act::Retry);
@@ -508,14 +595,21 @@ impl PluginsPage {
         let gives = [row.program.as_str(), row.groups.as_str()];
         let gives: Vec<&str> = gives.into_iter().filter(|part| !part.is_empty()).collect();
         let gives = gives.join(" · ");
-        let small = match row.about.is_empty() {
-            true => gives.clone(),
-            false => row.about.clone(),
+        // 一起启用时没成的写原因
+        let small = match (shown.failed.is_empty(), row.about.is_empty()) {
+            (false, _) => shown.failed.clone(),
+            (_, true) => gives.clone(),
+            _ => row.about.clone(),
         };
-        let whole: Vec<&str> = [row.about.as_str(), gives.as_str(), row.source.as_str()]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .collect();
+        let whole: Vec<&str> = [
+            shown.failed.as_str(),
+            row.about.as_str(),
+            gives.as_str(),
+            row.source.as_str(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
         let whole = whole.join("\n");
         // 平常启用着的不写状态
         let rare = row.enable.is_some() || matches!(row.tone, "warn" | "bad");
@@ -617,14 +711,29 @@ impl PluginsPage {
             );
         }
         let tools = tools.child(self.menu_button(index, row, false, cx));
-        let go = row.name.clone();
-        prefs::list_row(("plugin-row", index), cx)
+        let (go, intro, can) = (
+            row.name.clone(),
+            row.intro,
+            !shown.pick.act.is_empty() && !busy,
+        );
+        let line = prefs::list_row(("plugin-row", index), cx)
+            .test_support()
+            .aria_label(row.name.clone())
+            .relative()
+            .group(batch::group(tick))
+            .when(shown.pick.on, |line| line.bg(look.selected))
+            .child(store::tick_cell(tick_box))
             .child(store::mark(&shown.icon, look))
             .child(
                 v_flex().flex_1().min_w_0().child(title).child(
-                    ui::clipped_with_tip(("plugin-about", index), small, whole)
+                    ui::clipped_with_tip(("plugin-about", index), small.clone(), whole)
+                        .test_support()
+                        .aria_label(small)
                         .text_size(ui::text_px(12.))
-                        .text_color(look.muted),
+                        .text_color(match shown.failed.is_empty() {
+                            true => look.muted,
+                            false => look.danger,
+                        }),
                 ),
             )
             .children(said)
@@ -635,11 +744,15 @@ impl PluginsPage {
                 look,
             ))
             .child(tools)
-            .when(row.intro, |line| {
-                line.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_intro(&go, "", cx)))
-            })
-            .into_any_element()
+            .when(intro, |line| line.cursor_pointer());
+        let act = move |this: &mut Self, space, window: &mut Window, cx: &mut Context<Self>| {
+            match space {
+                true if can => this.toggle(&go, "", cx),
+                false if intro => this.enter(&go, "", window, cx),
+                _ => {}
+            }
+        };
+        self.reach(line, &stop, act, cx).into_any_element()
     }
 
     /// 照别的主机没换成的：再试一次。
@@ -676,12 +789,15 @@ impl PluginsPage {
         .into_any_element()
     }
 
+    /// 「已安装」：列表，和底部那一条。
     fn render_installed(
         &mut self,
         find: &Entity<InputState>,
-        width: f32,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> (AnyElement, Option<Div>) {
+        let here = self.here(cx);
+        let (mut note, mut bar) = (None, None);
         let sync = HostSync::of(&self.app, &self.key, cx);
         let odds = sync.read(cx).odds(Class::Plugins, cx);
         let of = |name: &str| {
@@ -691,16 +807,26 @@ impl PluginsPage {
         let host = self.host.clone();
         let host = host.read(cx);
         let mut tags = None;
+        let mut picks = None;
         let rows: Vec<AnyElement> = match (host.view(), host.error()) {
             (Some(view), _) => {
                 let rows = view.rows.clone();
                 let query = find.read(cx).value();
-                let none = Plugins::default();
-                let shown = installed_view(host.plugins().unwrap_or(&none), &query, &self.mine);
+                let (none, empty) = (Plugins::default(), Listing::default());
+                let plugins = host.plugins().unwrap_or(&none);
+                let mut shown = installed_view(plugins, &query, &self.mine);
+                let listing = self.listing.as_ref().unwrap_or(&empty);
+                (host.batch()).installed(&mut shown, listing, plugins, host.works(), &here);
+                picks = shown.bar.take();
+                note = shown.note.take();
+                let picking = picks.is_some();
                 let mut all: Vec<AnyElement> = (shown.rows.iter())
                     .filter_map(|one| Some((rows.iter().find(|row| row.name == one.name)?, one)))
                     .enumerate()
-                    .map(|(index, row)| self.render_row(index, row, of(&row.0.name), width, cx))
+                    .map(|(index, row)| {
+                        let odd = of(&row.0.name);
+                        self.render_row(index, row, odd, picking, window, cx)
+                    })
                     .collect();
                 if !shown.empty.is_empty() {
                     all.push(prefs::nothing(shown.empty.clone(), cx));
@@ -727,9 +853,17 @@ impl PluginsPage {
             (None, Some(err)) => vec![prefs::nothing(err.to_string(), cx)],
             (None, None) => vec![prefs::nothing(tr("正在读取…"), cx)],
         };
-        (v_flex().w_full().children(tags))
+        if let Some(picks) = &picks {
+            bar = Some(self.render_bar(picks, cx));
+        }
+        let note = note.map(|note| self.render_note(&note, cx));
+        let body = v_flex()
+            .w_full()
+            .children(note)
+            .children(tags)
             .child(prefs::list(rows, cx))
-            .into_any_element()
+            .into_any_element();
+        (body, bar)
     }
 
     /// 「已安装｜插件库」。
@@ -778,6 +912,11 @@ impl PluginsPage {
     }
 }
 
+/// 插件源 `source` 里的 `name` 那一处（[`batch::Stop`]）；「已安装」里的没有源。
+fn stop_key(name: &str, source: &str) -> String {
+    format!("{source} {name}")
+}
+
 /// 正在做的：两根筷子，写在做什么。
 fn doing_now(index: usize, doing: String, look: lay::Look) -> AnyElement {
     h_flex()
@@ -822,14 +961,13 @@ impl Render for PluginsPage {
             store,
         } = &shown
         {
-            return self.render_intro(name, source, *store, wide, cx);
+            return self.render_intro(name, source, *store, wide, window, cx);
         }
         let store = shown == Shown::Store;
         if !store {
             self.say_failed(window, cx);
         }
         let find = self.query(window, cx);
-        let width = window.viewport_size().width.as_f32();
         let live = self.live(cx).is_some();
         let busy = self.busy(cx);
         let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Plugins, cx);
@@ -856,16 +994,23 @@ impl Render for PluginsPage {
             true => self.store_when(cx),
             false => String::new(),
         };
-        let bar = h_flex().w_full().gap(px(10.)).child(self.render_switch(cx));
-        let (bar, body) = match store {
+        let bar = h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(px(10.))
+            .child(self.render_switch(cx));
+        let (bar, (body, picks)) = match store {
             true => {
-                let (more, body) = self.render_store(find, window, cx);
-                (bar.children(more), body)
+                let (more, body, picks) = self.render_store(find, window, cx);
+                (bar.children(more), (body, picks))
             }
             false => {
                 let any = (self.host.read(cx).view()).is_some_and(|view| !view.rows.is_empty());
                 let field = any.then(|| store::find_field(&find, cx));
-                (bar.children(field), self.render_installed(&find, width, cx))
+                (
+                    bar.children(field),
+                    self.render_installed(&find, window, cx),
+                )
             }
         };
         // 分栏、搜索不跟着滚
@@ -873,13 +1018,22 @@ impl Render for PluginsPage {
             .flex_none()
             .child(lay::page_head(trc("列表", "插件"), when, buttons, cx))
             .child(prefs::column(prefs::WIDE).pb(px(6.)).child(bar));
-        prefs::page(
+        // 底部那一条盖着的，列表末尾让出来
+        let body = [
+            Some(body),
+            (picks.as_ref()).map(|_| div().flex_none().h(px(UNDER - 24.)).into_any_element()),
+        ];
+        let page = prefs::page(
             "host-plugins",
             head,
             prefs::WIDE,
             Some(&self.scroll),
-            [body],
-        )
-        .into_any_element()
+            body.into_iter().flatten(),
+        );
+        page.relative()
+            .tab_group()
+            .track_focus(&self.inside)
+            .children(picks)
+            .into_any_element()
     }
 }

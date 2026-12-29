@@ -2534,6 +2534,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "log",
  "qrcode",
  "self-replace",

@@ -1,5 +1,5 @@
-//! 「插件」页的插件库和一个插件的介绍（原型 plugin-store.html、plugin-sources.html）。一行一行、按钮、介绍
-//! 写什么由 [`fr_front::store`] 算，有哪些由主机去各个插件源取。
+//! 「插件」页的插件库和一个插件的介绍（原型 plugin-store.html、plugin-sources.html、file-viewers.html）。一行
+//! 一行、按钮、介绍写什么由 [`fr_front::store`] 算，有哪些由主机去各个插件源取。插件库排成卡片或列表，随时切换。
 
 use std::rc::Rc;
 
@@ -9,10 +9,11 @@ use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
 use fr_core::plugins::Plugins;
 use fr_core::tf;
 use fr_front::store::{
-    IntroView, SourceRow, StoreAct, StoreHere, StoreRow, StoreTag, StoreView, intro_view,
-    source_rows, store_view,
+    IntroView, SourceRow, StoreAct, StoreHere, StoreLayout, StoreRow, StoreTag, StoreView,
+    intro_view, layouts, source_rows, store_view,
 };
-use fr_ui::{lay, prefs, ui};
+use fr_ui::ui::{self, Faces as _};
+use fr_ui::{lay, prefs};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
@@ -22,11 +23,15 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{PluginsPage, Shown, WIDE, chip};
+use super::batch::{self, Tick};
+use super::shots::{COVER, Cut, Frame, GAP};
+use super::{PluginsPage, Shown, WIDE, chip, stop_key};
 use crate::plugin_view::parts::glyph;
 
 /// 窗口窄过它：插件库不列用途
 const NARROW: f32 = 760.;
+/// 一张卡片最窄多宽：放不下就少一列
+const CARD: f32 = 272.;
 
 /// 只要主机手上的，不等它去读。
 pub(super) const KEPT: ListAsk = ListAsk {
@@ -45,6 +50,14 @@ pub(super) struct Read {
 /// 行首的图标：照插件提供的第一样。
 pub(super) fn mark(icon: &str, look: lay::Look) -> Icon {
     glyph(icon).size(px(17.)).flex_none().text_color(look.muted)
+}
+
+/// 列表里勾选框那一格：没有勾选框的也占着，各行对齐。
+pub(super) fn tick_cell(tick: Option<AnyElement>) -> Div {
+    (div().flex_none().size(px(30.)))
+        .ml(px(-9.))
+        .mr(px(-11.))
+        .children(tick)
 }
 
 /// 「用途」一格；窄的窗口没有。
@@ -116,6 +129,9 @@ impl PluginsPage {
             return;
         }
         self.reading = true;
+        if refresh {
+            self.retry_shots(cx);
+        }
         let kept = (self.listing.is_none()).then(|| conn.plugin_store(&KEPT));
         let ask = conn.plugin_store(&ListAsk {
             refresh,
@@ -246,7 +262,7 @@ impl PluginsPage {
         }
     }
 
-    fn here(&self, cx: &App) -> StoreHere {
+    pub(super) fn here(&self, cx: &App) -> StoreHere {
         let conn = self.live(cx);
         let now = chrono::Local::now();
         StoreHere {
@@ -260,15 +276,12 @@ impl PluginsPage {
         let (host, none) = (self.host.read(cx), Plugins::default());
         let query = (self.find.as_ref()).map(|find| find.read(cx).value());
         let query = query.unwrap_or_default();
-        Some(store_view(
-            self.listing.as_ref()?,
-            host.plugins().unwrap_or(&none),
-            host.works(),
-            &self.here(cx),
-            &query,
-            &self.tag,
-            &self.from,
-        ))
+        let (listing, here) = (self.listing.as_ref()?, self.here(cx));
+        let (plugins, works) = (host.plugins().unwrap_or(&none), host.works());
+        let (tag, from) = (&self.tag, &self.from);
+        let mut view = store_view(listing, plugins, works, &here, &query, tag, from);
+        (host.batch()).store(&mut view, listing, plugins, works, &here);
+        Some(view)
     }
 
     /// 目录是什么时候取的。
@@ -365,13 +378,13 @@ impl PluginsPage {
         )
     }
 
-    /// 插件库：分栏那一行后面接的（搜索、来源），和下面的列表。
+    /// 插件库：分栏那一行后面接的（搜索、来源、排法），下面的列表，底部那一条。
     pub(super) fn render_store(
         &mut self,
         find: Entity<InputState>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> (Vec<AnyElement>, AnyElement) {
+    ) -> (Vec<AnyElement>, AnyElement, Option<Div>) {
         let muted = cx.theme().muted_foreground;
         let live = self.live(cx).is_some();
         let Some(view) = self.drawn(cx).filter(|view| !view.waiting) else {
@@ -379,7 +392,7 @@ impl PluginsPage {
                 true => tr("正在读取…"),
                 false => tr("主机未连接"),
             };
-            return (Vec::new(), prefs::lead(text, cx).into_any_element());
+            return (Vec::new(), prefs::lead(text, cx).into_any_element(), None);
         };
         let retry = |cx: &mut Context<Self>| {
             Button::new("store-retry")
@@ -434,7 +447,7 @@ impl PluginsPage {
                     ),
                 )
                 .into_any_element();
-            return (Vec::new(), page);
+            return (Vec::new(), page, None);
         }
         let warning = cx.theme().warning;
         let stale = (!view.stale.is_empty()).then(|| {
@@ -455,23 +468,76 @@ impl PluginsPage {
                 .mb(px(12.))
                 .child(warn(vec![view.stale.clone()], warning, cx).child(button.secondary()))
         });
-        let width = window.viewport_size().width.as_f32();
-        let mut top = vec![find_field(&find, cx)];
-        top.extend(self.source_pick(&view, cx));
-        let mut rows: Vec<AnyElement> = (view.rows.iter().enumerate())
-            .map(|(at, row)| self.store_row(at, row, width, cx))
-            .collect();
-        if !view.empty.is_empty() {
-            rows.insert(0, prefs::nothing(view.empty.clone(), cx));
-        }
+        let layout = self.app.read(cx).settings.plugin_layout;
+        let looks = h_flex()
+            .flex_none()
+            .ml_auto()
+            .gap(px(8.))
+            .children(self.source_pick(&view, cx))
+            .child(self.layout_switch(layout, cx));
+        let top = vec![find_field(&find, cx), looks.into_any_element()];
+        let picking = view.bar.is_some();
+        let rows = view.rows.iter().enumerate();
+        let list = match layout {
+            _ if view.rows.is_empty() => {
+                let empty = (!view.empty.is_empty()).then(|| prefs::nothing(view.empty, cx));
+                prefs::list(empty, cx)
+            }
+            StoreLayout::Cards => {
+                let cards: Vec<AnyElement> = rows
+                    .map(|(at, row)| self.store_card(at, row, picking, window, cx))
+                    .collect();
+                let columns = ((self.room(window) + GAP) / (CARD + GAP)).max(1.) as u16;
+                div()
+                    .grid()
+                    .grid_cols(columns)
+                    .gap(px(GAP))
+                    .w_full()
+                    .children(cards)
+            }
+            StoreLayout::List => {
+                let rows: Vec<AnyElement> = rows
+                    .map(|(at, row)| self.store_row(at, row, picking, window, cx))
+                    .collect();
+                prefs::list(rows, cx)
+            }
+        };
         let pick = |this: &mut Self, id: String| this.tag = id;
-        let bar = tags("store-tag", &view.tags, &self.tag, pick, cx);
+        let tags = tags("store-tag", &view.tags, &self.tag, pick, cx);
         let body = v_flex()
+            .relative()
             .w_full()
+            .child(self.gauge(cx))
+            .children(view.note.map(|note| self.render_note(&note, cx)))
             .children(stale)
-            .child(bar.ml(px(-11.)).mb(px(10.)))
-            .child(prefs::list(rows, cx));
-        (top, body.into_any_element())
+            .child(tags.ml(px(-11.)).mb(px(10.)))
+            .child(list);
+        let bar = view.bar.map(|bar| self.render_bar(&bar, cx));
+        (top, body.into_any_element(), bar)
+    }
+
+    /// 卡片、列表两种排法，选的记在这台电脑上。
+    fn layout_switch(&self, now: StoreLayout, cx: &mut Context<Self>) -> Div {
+        let options = layouts(now.id()).options.into_iter().enumerate();
+        let options = options.map(|(at, one)| {
+            let layout = StoreLayout::of(&one.id);
+            let icon = match layout {
+                StoreLayout::Cards => IconName::LayoutGrid,
+                StoreLayout::List => IconName::List,
+            };
+            ui::toggle_button(Button::new(("store-layout", at)), layout == now, cx)
+                .small()
+                .icon(ui::icon(icon))
+                .tooltip(one.label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.led.clear();
+                    (this.app).update(cx, |app, cx| {
+                        app.update_settings(cx, |settings| settings.plugin_layout = layout)
+                    })
+                }))
+        });
+        let options: Vec<Button> = options.collect();
+        h_flex().flex_none().gap(px(2.)).children(options)
     }
 
     /// 只看一个插件源里的；只有一个源时没有。
@@ -512,25 +578,131 @@ impl PluginsPage {
                     }))
                 })
             });
-        Some(div().ml_auto().child(pick).into_any_element())
+        Some(pick.into_any_element())
     }
 
-    fn store_row(
-        &self,
+    /// 一张卡片、一行点了打开介绍，按空格勾选。
+    fn open_row(
+        row: &StoreRow,
+    ) -> impl Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static {
+        let (name, source) = (row.name.clone(), row.source.clone());
+        let can = !row.pick.act.is_empty();
+        move |this, space, window, cx| match space {
+            true if can && !this.busy(cx) => this.toggle(&name, &source, cx),
+            true => {}
+            false => this.enter(&name, &source, window, cx),
+        }
+    }
+
+    fn cover<'a>(row: &'a StoreRow, at: usize, cut: Cut, icon_size: f32) -> Frame<'a> {
+        Frame {
+            ids: ("store-pic", "store-mark", at),
+            shot: row.shot.as_ref(),
+            cut,
+            icon: &row.icon,
+            icon_size,
+            ratio: COVER,
+        }
+    }
+
+    /// 插件库的一张卡片：封面，名称和按钮，一句介绍。`picking`：有勾着的，各张都画勾选框。
+    fn store_card(
+        &mut self,
         at: usize,
         row: &StoreRow,
-        width: f32,
+        picking: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = lay::Look::of(cx);
-        let (muted, danger) = (look.muted, look.danger);
-        let about = SharedString::from(row.about.clone());
-        let (name, source) = (row.name.clone(), row.source.clone());
-        prefs::list_row(("store-row", at), cx)
+        let stop = self.stop(stop_key(&row.name, &row.source), window, cx);
+        let (tick, whose) = (("store-tick", at), (row.name.as_str(), row.source.as_str()));
+        let ticked = picking || stop.lit;
+        let tick_box = self.tick(tick, whose, &row.pick, Tick::Card, ticked, cx);
+        let cover = self.frame(Self::cover(row, at, Cut::Card, 42.), cx);
+        let act = self.act_cell(at, whose, &row.act, false, cx);
+        let hover = ui::tones(cx).card_hover;
+        let head = h_flex()
+            .mt(px(10.))
+            .mx(px(4.))
+            .min_h(px(24.))
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w(px(72.))
+                    .gap(px(8.))
+                    .child(
+                        ui::clipped(("store-name", at), row.name.clone())
+                            .text_size(ui::text_px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .children(from_chip(at, &row.from, &row.source, cx)),
+            )
+            .children(act.map(|act| div().flex_shrink(1.).min_w_0().child(act)));
+        let card = v_flex()
+            .id(("store-row", at))
             .test_support()
             .aria_label(row.name.clone())
+            .group(batch::group(tick))
+            .relative()
+            .min_w_0()
+            .px(px(10.))
+            .pt(px(10.))
+            .pb(px(12.))
+            .rounded(px(14.))
             .cursor_pointer()
-            .child(mark(&row.icon, look))
+            .map(|card| match row.pick.on {
+                true => batch::ringed(card, cx),
+                false => card.card_face(cx).hover(move |s| s.bg(hover)),
+            })
+            .child(cover)
+            .child(head)
+            .child(
+                ui::clamped(("store-about", at), row.about.clone(), 3)
+                    .test_support()
+                    .aria_label(row.about.clone())
+                    .mt(px(3.))
+                    .mx(px(4.))
+                    .whitespace_normal()
+                    .text_size(ui::text_px(12.5))
+                    .line_height(relative(1.55))
+                    .text_color(if row.failed { look.danger } else { look.muted }),
+            )
+            .children(
+                tick_box.map(|tick| (div().absolute().left(px(14.)).top(px(14.))).child(tick)),
+            );
+        let open = Self::open_row(row);
+        self.reach(card, &stop, open, cx).into_any_element()
+    }
+
+    fn store_row(
+        &mut self,
+        at: usize,
+        row: &StoreRow,
+        picking: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let width = window.viewport_size().width.as_f32();
+        let look = lay::Look::of(cx);
+        let (muted, danger) = (look.muted, look.danger);
+        let about = SharedString::from(row.about.clone());
+        let stop = self.stop(stop_key(&row.name, &row.source), window, cx);
+        let (tick, whose) = (("store-tick", at), (row.name.as_str(), row.source.as_str()));
+        let ticked = picking || stop.lit;
+        let tick_box = self.tick(tick, whose, &row.pick, Tick::Row, ticked, cx);
+        let cover = self.frame(Self::cover(row, at, Cut::Row, 26.), cx);
+        let line = prefs::list_row(("store-row", at), cx)
+            .test_support()
+            .aria_label(row.name.clone())
+            .group(batch::group(tick))
+            .relative()
+            .py(px(10.))
+            .cursor_pointer()
+            .when(row.pick.on, |line| line.bg(look.selected))
+            .child(tick_cell(tick_box))
+            .child(cover.w(px(128.)))
             .child(
                 v_flex()
                     .flex_1()
@@ -545,7 +717,9 @@ impl PluginsPage {
                         )),
                     )
                     .child(
-                        ui::clipped_with_tip(("store-about", at), about.clone(), about)
+                        ui::clipped_with_tip(("store-about", at), about.clone(), about.clone())
+                            .test_support()
+                            .aria_label(about)
                             .text_size(ui::text_px(12.))
                             .text_color(if row.failed { danger } else { muted }),
                     ),
@@ -556,10 +730,10 @@ impl PluginsPage {
                     .flex_none()
                     .w(ui::text_px(124.))
                     .justify_end()
-                    .children(self.act_cell(at, (&row.name, &row.source), &row.act, false, cx)),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_intro(&name, &source, cx)))
-            .into_any_element()
+                    .children(self.act_cell(at, whose, &row.act, false, cx)),
+            );
+        let open = Self::open_row(row);
+        self.reach(line, &stop, open, cx).into_any_element()
     }
 
     /// 插件源 `source` 里一个插件的介绍；`store` 是从插件库来的（返回到那里）。
@@ -569,6 +743,7 @@ impl PluginsPage {
         source: &str,
         store: bool,
         wide: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = lay::Look::of(cx);
@@ -590,7 +765,7 @@ impl PluginsPage {
                         false => tr("已安装"),
                     }),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.close_intro(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.close_intro(window, cx)));
         let head = h_flex().flex_none().min_h(px(48.)).px(px(16.)).child(back);
         let scroll = self.scroll.clone();
         let live = self.live(cx).is_some();
@@ -645,13 +820,20 @@ impl PluginsPage {
             (!view.wrong.is_empty()).then(|| notes(view.wrong.clone(), warning)),
         );
         let page = v_flex()
+            .relative()
             .w_full()
+            .child(self.gauge(cx))
             .child(self.intro_head(&view, live, cx))
             .children(trouble)
             .children(wrong)
+            .children(self.render_shots(&view.shots, &view.icon, window, cx))
             .child(body.pt(px(20.)))
             .into_any_element();
-        prefs::page("host-plugins", head, prefs::WIDE, Some(&scroll), [page]).into_any_element()
+        prefs::page("host-plugins", head, prefs::WIDE, Some(&scroll), [page])
+            .tab_group()
+            .track_focus(&self.inside)
+            .children(self.render_zoom(&view.shots, cx))
+            .into_any_element()
     }
 
     fn intro_head(&self, view: &IntroView, live: bool, cx: &mut Context<Self>) -> Div {
