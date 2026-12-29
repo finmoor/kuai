@@ -909,6 +909,10 @@ pub enum SessionCmd {
         wait: bool,
         #[arg(long, requires = "wait", value_name = trc("参数名", "时长"), help = tr("最多等待多久，如 30s、10m；超时输出已有内容，退出码 1"))]
         timeout: Option<String>,
+        #[arg(long, conflicts_with_all = ["wait", "enter", "no_paste", "current", "note"], help = tr("以当前会话的名义发送给另一个对话会话，不等待；对方答完后，回复自动送到当前会话"))]
+        reply: bool,
+        #[arg(long, conflicts_with_all = ["wait", "enter", "no_paste", "current"], help = tr("以当前会话的名义告知另一个对话会话，不需要回复"))]
+        note: bool,
     },
     #[command(about = tr("向终端发送按键"))]
     Keys {
@@ -1400,6 +1404,11 @@ pub enum HostCmd {
     },
     #[command(subcommand, about = tr("登录主机的密码或私钥口令"))]
     Secret(HostSecretCmd),
+    #[command(about = tr("查看或更改此主机编号（会话号的前一段）"))]
+    Code {
+        #[arg(value_name = trc("参数名", "编号"), help = tr("以字母开头的 2 到 12 位字母和数字；- 表示随机四位字母"))]
+        code: Option<String>,
+    },
 }
 
 /// 主机菜单里的主机在连接之外的那几项。

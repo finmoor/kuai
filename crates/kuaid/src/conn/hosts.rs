@@ -13,7 +13,7 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
     let _caller = conn.dialing(id, &abort, ask.quiet);
     let store = shared.workspaces.get();
-    let known = (store.server(ask.host.trim())).map(|server| server.machine.clone());
+    let known = store.server(ask.host.trim()).cloned();
     let found = store.found_by(ask.host.trim()).is_some();
     let opened = own_exe().and_then(|exe| {
         let local = Local {
@@ -42,16 +42,15 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     let hello = tunnel.hello.clone();
     // 它是哪台电脑，连上了才知道：和名单里记的不一样就记下（别的电脑靠它认出同一台）
     let machine = hello.get("machine").and_then(Value::as_str);
-    if let (Some(known), Some(machine)) = (known, machine.filter(|machine| !machine.is_empty()))
-        && known.as_deref() != Some(machine)
-    {
-        let id = ask.host.trim().to_string();
+    if let (Some(known), Some(machine)) = (known, machine.filter(|machine| !machine.is_empty())) {
         if found {
-            shared.sources.seen(shared, &id, machine);
+            if known.machine.as_deref() != Some(machine) {
+                shared.sources.seen(shared, &known.id, machine);
+            }
         } else {
-            let machine = machine.to_string();
-            let seen = fr_core::store::Op::SeenServer { id, machine };
-            if let Err(err) = shared.workspaces.apply(&[seen]) {
+            let codes = hello.get("codes").cloned().unwrap_or_default();
+            let codes: Vec<String> = serde_json::from_value(codes).unwrap_or_default();
+            if let Err(err) = shared.workspaces.seen(&known, machine, &codes) {
                 crate::daemon::log(&format!("Could not save host ID: {err:#}"));
             }
         }

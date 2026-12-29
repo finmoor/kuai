@@ -331,6 +331,9 @@ pub(crate) fn chat_open_native(
     mut open: Open,
     more: ChatMore,
 ) -> Result<String> {
+    // 第一句话里 `@` 了会话的，同以后发的一样补上怎么发
+    let numbers = fr_core::mail::mentioned(&open.text);
+    open.text = fr_core::mail::hinted(&open.text, &numbers);
     // 第一句话附的图片：存到主机上，路径接在话后面
     if !open.images.is_empty() {
         let images = std::mem::take(&mut open.images);

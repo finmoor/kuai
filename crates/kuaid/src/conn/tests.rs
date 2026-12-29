@@ -279,6 +279,7 @@ fn 握手和未知方法() {
         protocol::CAP_SLEEP,
         protocol::CAP_QUOTA_SET,
         protocol::CAP_GO_ON,
+        protocol::CAP_MAIL,
         protocol::CAP_CLOSE,
         protocol::CAP_TRAY,
         protocol::CAP_HANDOFF,
@@ -845,7 +846,8 @@ fn 一条链路上两个虚拟连接_各管各的_关一个不影响另一个() 
     assert_eq!(link.next(1).0.id, 8);
     assert_eq!(link.next(2).0.id, 9);
     let add = json!({ "ops": [{ "op": "add_workspace", "id": "w1", "name": "交付" }] });
-    assert_eq!(link.call(ROOT, 6, "state.apply", add)["version"], 1);
+    // 头一版是启动时定下的主机编号
+    assert_eq!(link.call(ROOT, 6, "state.apply", add)["version"], 2);
     let (pushed, _) = link.next(1);
     assert_eq!((pushed.id, pushed.chunk), (8, true));
     let (pushed, _) = link.next(2);
@@ -867,7 +869,7 @@ fn 一条链路上两个虚拟连接_各管各的_关一个不影响另一个() 
     };
     assert_eq!((attached(&a.term), attached(&b.term)), (0, 1));
     let rename = json!({ "ops": [{ "op": "rename_workspace", "id": "w1", "name": "WMS" }] });
-    assert_eq!(link.call(ROOT, 12, "state.apply", rename)["version"], 2);
+    assert_eq!(link.call(ROOT, 12, "state.apply", rename)["version"], 3);
     assert_eq!(link.next(2).0.id, 9);
     session_a.output(b"nobody");
     session_b.output(b"still-b");

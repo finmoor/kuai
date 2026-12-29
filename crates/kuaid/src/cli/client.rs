@@ -233,12 +233,44 @@ impl Client {
     /// 通到 `--host` 给的主机（见 [`Self::locate`]）。
     fn onward(&mut self, query: &str) -> Result<()> {
         let (key, name) = self.locate(query)?;
-        self.join(&key, &name)?;
+        self.go(&key, &name)
+    }
+
+    /// 把这条连接通到主机 `key`，之后的事都办在那台上。
+    fn go(&mut self, key: &str, name: &str) -> Result<()> {
+        self.join(key, name)?;
         let _ = REMOTE.set(Remote {
             windows: self.windows(),
             home: self.hello.home.clone(),
         });
         Ok(())
+    }
+
+    /// `query` 是会话号（`dev2-t001`，见 [`fr_core::session_no`]）的：这条连接通到它那台主机，回会话在那台上的
+    /// 编号。只有编号的（`t001`）去掉补的零；别的原样。
+    pub fn reach(&mut self, query: &str) -> Result<String> {
+        let Some((code, term)) = fr_core::session_no::split(query) else {
+            return Ok(fr_core::session_no::plain(query).unwrap_or_else(|| query.to_string()));
+        };
+        let store = self.store()?;
+        match store.by_code(&code) {
+            Some(None) => Ok(term),
+            Some(Some(id)) => {
+                let name = store.server(id).map_or(id, |server| &server.name);
+                let key = match &self.joined {
+                    Some(base) => format!("{base}>{id}"),
+                    None => id.to_string(),
+                };
+                self.go(&key, name)?;
+                Ok(term)
+            }
+            // 名字里正好有这样的写法：照名字找
+            None if store.codes.is_empty() => Ok(query.to_string()),
+            None => Err(ApiError::not_found(tf!(
+                "未找到编号为 {code} 的主机。新添加的主机请先连接一次。",
+                code = code
+            ))),
+        }
     }
 
     /// 照编号或名称找主机，在这条连接通到的那台的名单里找。`A>B` 是 A 名下的 B：B 在 A 的名单里找

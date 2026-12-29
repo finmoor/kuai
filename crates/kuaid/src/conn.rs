@@ -117,6 +117,8 @@ pub struct Shared {
     pub operations: crate::operation::Operations,
     /// 额度用完停下的会话，重置后替人继续
     pub go_on: crate::go_on::GoOns,
+    /// 会话之间互发的消息
+    pub mail: crate::mail::Mail,
     /// AI 干活时不让电脑睡眠
     pub awake: crate::awake::Awake,
     /// 远程页的数据和名单里各台主机同步
@@ -503,6 +505,7 @@ fn hello(shared: &Shared, ask: &HelloAsk) -> Result<Value> {
         build: shared.build.clone(),
         daemon: shared.control.is_some(),
         machine: shared.workspaces.machine().to_string(),
+        codes: shared.workspaces.codes(),
         root: running_as_root(),
         shell: crate::term::default_shell(),
         programs: shared.native.hosted(),

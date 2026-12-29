@@ -204,6 +204,7 @@ fn idle_plan(
         || shared.tasks.owns(session)
         || (shared.terms.names()).no_sleep(&session.id, session.created_at())
         || crate::go_on::waiting(shared, session)
+        || shared.mail.busy(&session.id)
     {
         return None;
     }

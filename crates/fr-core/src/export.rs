@@ -227,6 +227,16 @@ pub fn markdown(items: &[Item], meta: &Meta) -> String {
     };
     for item in items {
         match &item.body {
+            Body::User { text, .. } if let Some(mail) = crate::mail::read(text) => {
+                let from = [mail.number.as_str(), &mail.name, &mail.host];
+                let from: Vec<&str> = from.into_iter().filter(|part| !part.is_empty()).collect();
+                let block = format!(
+                    "*{}*\n\n{}",
+                    tf!("来自会话 {from}", from = from.join(" · ")),
+                    mail.text
+                );
+                push(&mut out, true, &block, false);
+            }
             Body::User { text, images } => {
                 let mut block = text.trim().to_string();
                 if !images.is_empty() {

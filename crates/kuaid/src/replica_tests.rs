@@ -49,6 +49,7 @@ fn listed(shared: &Shared, machine: &str) -> String {
     let seen = Op::SeenServer {
         id: id.clone(),
         machine: machine.into(),
+        codes: Vec::new(),
     };
     (shared.workspaces.apply(&[Op::AddServer { server }, seen])).unwrap();
     id
@@ -523,18 +524,18 @@ fn 连上了才知道是哪台的_关了同步的还关着() {
         server: server(id, destination),
     };
     apply(&[add("s1", "root@10.0.0.1"), add("s2", "root@10.0.0.2")]);
-    seen(&a, &server("s2", "root@10.0.0.2"), "m9").unwrap();
+    seen(&a, &server("s2", "root@10.0.0.2"), "m9", &[]).unwrap();
     switch(&a, Class::Ssh, "m1", false);
-    seen(&a, &now(), "m1").unwrap();
+    seen(&a, &now(), "m1", &[]).unwrap();
     assert!(!on("m1") && on("m9"));
     apply(&[Op::SetServer {
         server: server("s1", "root@10.0.0.7"),
     }]);
     assert_eq!(now().machine.as_deref(), Some("m1"));
     // 说自己是另一台没关的；换成没见过的
-    assert!(seen(&a, &now(), "m9").is_err());
+    assert!(seen(&a, &now(), "m9", &[]).is_err());
     assert_eq!(now().machine.as_deref(), Some("m1"));
-    seen(&a, &now(), "m2").unwrap();
+    seen(&a, &now(), "m2", &[]).unwrap();
     assert_eq!(now().machine.as_deref(), Some("m2"));
     assert!(!on("m2"));
     switch(&a, Class::Ssh, "m2", true);

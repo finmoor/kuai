@@ -680,7 +680,11 @@ pub(super) fn agent_request(
                     "chat.send" => serde_json::from_value::<agent::Send>(params)
                         .map_err(bad)
                         .and_then(|send| match send.sub.is_empty() {
-                            true => native.send(&send.id, &send.text, &send.images),
+                            true => {
+                                let numbers = fr_core::mail::mentioned(&send.text);
+                                let text = fr_core::mail::hinted(&send.text, &numbers);
+                                native.send(&send.id, &text, &send.images)
+                            }
                             false => native.send_sub(&send),
                         })
                         .and_then(|sent| Ok(serde_json::to_value(sent)?)),
@@ -1014,6 +1018,10 @@ pub(super) fn term_open(
             session.wrap(boxed.wrapped, &boxed.picked.label);
         }
         if let Some(archive) = &params.archive {
+            let mut was = shared.archive.list().into_iter();
+            if let Some(was) = was.find(|one| one.id == *archive) {
+                shared.mail.moved(&was.term, &session.id);
+            }
             shared.archive.continue_from(&session, archive);
         }
         if let Some(poised) = poised {

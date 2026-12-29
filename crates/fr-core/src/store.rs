@@ -99,6 +99,10 @@ pub struct Store {
     /// 这台电脑叫什么（[`Store::name_on`]）：kuaid 叠上去的，文件里没有
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub called: String,
+    /// 主机编号，会话号的前一段（见 [`crate::session_no`]）：头一个是现在用的，后面是以前用过的。空着的由 kuaid
+    /// 启动时随机挑一个
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<String>,
     /// 这台电脑的代理（规整过的 `http://主机:端口`，见 [`crate::proxy`]）：Kuai 在这台电脑上启动的
     /// 终端、对话会话和 git 经它访问网络。空着不设
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -291,6 +295,9 @@ pub struct Server {
     /// （[`Op::SeenServer`]）；改了地址、跳板机就清掉
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// 它的主机编号（它的 [`Store::codes`]），跟着 [`Self::machine`] 记下、清掉。指着这台电脑自己的不记
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<String>,
     /// 初始目录：浏览目录从这里开始；空着从主目录开始
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_dir: Option<String>,
@@ -797,6 +804,9 @@ pub enum Op {
     SeenServer {
         id: String,
         machine: String,
+        /// 它的主机编号（[`Server::codes`]）；旧版的没有
+        #[serde(default)]
+        codes: Vec<String>,
     },
     /// 换掉预设列表和「默认运行」。`presets` 为 None 是没改过，用内置的；内置预设的内容照程序表，
     /// 给的不算，漏了的补上（存成 [`crate::preset::stored`]）
@@ -886,6 +896,11 @@ pub enum Op {
         #[serde(default)]
         label: String,
     },
+    /// 换主机编号（[`Store::codes`]），原来的留作别名；空的是随机换一个
+    SetCode {
+        #[serde(default)]
+        code: String,
+    },
     /// 设代理（写法见 [`crate::proxy::Proxy::parse`]，存规整过的）；空的是不设
     SetProxy {
         #[serde(default)]
@@ -941,6 +956,25 @@ impl Store {
         mine.map(|server| server.name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or(computer)
+    }
+}
+
+impl Store {
+    /// 名单里现在用着编号 `code` 的主机。
+    fn code_used(&self, code: &str) -> Option<&Server> {
+        (self.servers.iter()).find(|server| server.codes.first().is_some_and(|used| used == code))
+    }
+
+    /// 编号是 `code` 的主机在名单里的 id；`Some(None)` 是这台电脑自己。现在用的优先，再看以前用过的。
+    pub fn by_code(&self, code: &str) -> Option<Option<&str>> {
+        let at = |codes: &[String]| codes.iter().position(|used| used == code);
+        let mine = at(&self.codes).map(|at| (at.min(1), None));
+        let theirs = (self.servers.iter())
+            .filter(|server| !server.disabled)
+            .filter_map(|server| Some((at(&server.codes)?.min(1), Some(server.id.as_str()))));
+        (mine.into_iter().chain(theirs))
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, id)| id)
     }
 }
 
@@ -1186,9 +1220,9 @@ impl Store {
                 // 关了同步的留着：连上、它说了自己是哪台以前照样关着
                 let off = (old.machine.as_deref())
                     .is_some_and(|machine| !self.replica.offs(machine).is_empty());
-                server.machine = match moved && !off {
-                    true => None,
-                    false => old.machine.clone(),
+                (server.machine, server.codes) = match moved && !off {
+                    true => (None, Vec::new()),
+                    false => (old.machine.clone(), old.codes.clone()),
                 };
                 let id = server.id.clone();
                 self.servers[at] = server;
@@ -1202,7 +1236,7 @@ impl Store {
                     }
                 }
             }
-            Op::SeenServer { id, machine } => {
+            Op::SeenServer { id, machine, codes } => {
                 let was = self.server(id).and_then(|server| server.machine.clone());
                 let was = was.filter(|was| was != machine).unwrap_or_default();
                 let offs = self.replica.offs(&was);
@@ -1226,6 +1260,11 @@ impl Store {
                 }
                 if let Some(server) = self.servers.iter_mut().find(|server| server.id == *id) {
                     server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
+                    // 别的主机给的：不合规矩的不收
+                    server.codes = (codes.iter())
+                        .filter_map(|code| crate::session_no::checked(code).ok())
+                        .take(crate::session_no::KEPT + 1)
+                        .collect();
                 }
             }
             Op::SetPresets { presets, default } => {
@@ -1396,6 +1435,22 @@ impl Store {
             }
             Op::SetLabel { label } => {
                 self.label = label.trim().chars().take(LABEL_MAX).collect();
+            }
+            Op::SetCode { code } => {
+                let code = match code.trim() {
+                    "" => crate::session_no::random(|code| self.code_used(code).is_some()),
+                    code => {
+                        let code = crate::session_no::checked(code).map_err(anyhow::Error::msg)?;
+                        if let Some(server) = self.code_used(&code) {
+                            let name = &server.name;
+                            bail!("{}", tf!("与主机 {name} 的编号重复", name = name));
+                        }
+                        code
+                    }
+                };
+                self.codes.retain(|old| *old != code);
+                self.codes.insert(0, code);
+                self.codes.truncate(crate::session_no::KEPT + 1);
             }
             Op::SetProxy { proxy } => {
                 self.proxy = match proxy.trim() {
@@ -2495,6 +2550,49 @@ mod tests {
     }
 
     #[test]
+    fn 主机编号_改了旧的还认_和名单里的重复不让用_照编号找主机() {
+        let mut store = Store::default();
+        let set = |code: &str| Op::SetCode { code: code.into() };
+        store.apply(&[set("")], false).unwrap();
+        let random = store.codes[0].clone();
+        assert_eq!(random.len(), 4);
+        store.apply(&[set(" Desk ")], false).unwrap();
+        assert_eq!(store.codes, ["desk".to_string(), random.clone()]);
+        // 换回以前用过的：不重复记
+        store.apply(&[set(&random)], false).unwrap();
+        assert_eq!(store.codes, [random.clone(), "desk".to_string()]);
+
+        let server = Server {
+            id: "s1".into(),
+            name: "DEV2".into(),
+            destination: "me@dev2".into(),
+            ..Server::default()
+        };
+        let seen = |codes: &[&str]| Op::SeenServer {
+            id: "s1".into(),
+            machine: "m1".into(),
+            codes: codes.iter().map(|code| code.to_string()).collect(),
+        };
+        let ops = [Op::AddServer { server }, seen(&["dev2", "Not ok", "old"])];
+        store.apply(&ops, false).unwrap();
+        assert_eq!(store.servers[0].codes, ["dev2", "old"]);
+        assert!(store.apply(&[set("dev2")], false).is_err());
+        // 别处以前用过的可以用：现在用的优先
+        store.apply(&[set("old")], false).unwrap();
+        assert_eq!(store.by_code("old"), Some(None));
+        assert_eq!(store.by_code("desk"), Some(None));
+        assert_eq!(store.by_code("dev2"), Some(Some("s1")));
+        assert_eq!(store.by_code("none"), None);
+        // 换了地址，不知道是哪台了
+        let mut moved = store.servers[0].clone();
+        moved.destination = "me@other".into();
+        store
+            .apply(&[Op::SetServer { server: moved }], false)
+            .unwrap();
+        assert!(store.servers[0].codes.is_empty());
+    }
+
+    #[test]
     fn 休眠闲置的对话会话_默认开_6_小时() {
         let mut store = Store::default();
         assert!(!store.sleep_off);
@@ -2861,6 +2959,7 @@ mod tests {
 
         // 是哪台电脑由 kuaid 连上时记；改设置时不由客户端说，地址、跳板机变了才清掉
         let seen = |id: &str, machine: &str| Op::SeenServer {
+            codes: Vec::new(),
             id: id.into(),
             machine: machine.into(),
         };

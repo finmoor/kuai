@@ -70,6 +70,8 @@ pub const API: u32 = 1;
 /// - `quota_set`：查订阅额度的开关和间隔（[`crate::store::Op::SetQuota`]）
 /// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
 /// - `fs_rotate`：图片转方向存回文件（`fs.rotate`，见 [`crate::rotate`]）
+/// - `mail`：主机编号（[`crate::store::Op::SetCode`]、[`Hello::codes`]）、会话之间互发消息（`mail.*`，见
+///   [`crate::mail`]、[`crate::agent::Info::awaits`]）
 /// - `go_on`：额度重置后自动继续（[`crate::store::Op::SetGoOn`]、`chat.go_on`、[`crate::agent::Info::rest`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
@@ -83,6 +85,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SLEEP,
     CAP_QUOTA_SET,
     CAP_GO_ON,
+    CAP_MAIL,
     CAP_CLOSE,
     CAP_TRAY,
     CAP_HANDOFF,
@@ -185,6 +188,9 @@ pub const CAP_QUOTA_SET: &str = "quota_set";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_GO_ON: &str = "go_on";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_MAIL: &str = "mail";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_CLOSE: &str = "close";
@@ -561,6 +567,11 @@ pub mod method {
     pub const SYNC_TRUST: &str = "sync.trust";
     pub const SYNC_FORGET: &str = "sync.forget";
     pub const SYNC_VOUCH: &str = "sync.vouch";
+    /// 会话之间互发消息，见 [`crate::mail`]。前一个是会话里的 AI 用的，后面几个是主机之间的
+    pub const MAIL_SEND: &str = "mail.send";
+    pub const MAIL_DELIVER: &str = "mail.deliver";
+    pub const MAIL_PULL: &str = "mail.pull";
+    pub const MAIL_FIND: &str = "mail.find";
     pub const SSH_SECRET_LIST: &str = "ssh.secret.list";
     /// 同 [`HOST_SECRET_SHOW`]；插件连的主机另写哪一格（`field`）
     pub const SSH_SECRET_SHOW: &str = "ssh.secret.show";
@@ -1219,6 +1230,9 @@ pub struct Hello {
     pub daemon: bool,
     /// 这台电脑的标识（[`crate::store::machine_id`]）：经不同的路连到的是不是同一台电脑，靠它认
     pub machine: String,
+    /// 它的主机编号（[`crate::store::Store::codes`]）；旧版的没有
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codes: Vec<String>,
     /// 常驻进程以 root 运行（Claude Code 不许 root 跳过全部确认，见
     /// [`crate::program::Program::confirm_usable`]）
     #[serde(default)]

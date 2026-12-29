@@ -133,6 +133,8 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             enter,
             wait,
             timeout,
+            reply,
+            note,
         } => {
             let mut rest: Vec<String> = text.into_iter().collect();
             shift_current(&mut target, &mut rest);
@@ -142,6 +144,10 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 (false, 0) if enter => String::new(),
                 _ => return Err(out::usage(tr("请指定要输入的文字，或使用 --stdin"))),
             };
+            if reply || note {
+                let to = target.session.unwrap_or_default();
+                return mail(ctx, to, text, reply);
+            }
             let limit = timeout.as_deref().map(out::parse_span).transpose()?;
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;
@@ -235,11 +241,11 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
                 return Err(both_targets());
             }
             let mut client = Client::connect(true)?;
-            let all = list_sessions(&mut client)?;
             let wanted = match current {
                 true => vec![current_term()?],
-                false => out::targets(sessions)?,
+                false => reach_all(&mut client, out::targets(sessions)?)?,
             };
+            let all = list_sessions(&mut client)?;
             let picked = (wanted.iter())
                 .map(|query| pick(&all, query).cloned())
                 .collect::<Result<Vec<_>>>()?;
@@ -277,29 +283,29 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
         }
         SessionCmd::Sleep(target) => {
             let mut client = Client::connect(true)?;
-            client.require(fr_core::protocol::CAP_SLEEP_NOW)?;
             let info = find(&mut client, &target)?;
+            client.require(fr_core::protocol::CAP_SLEEP_NOW)?;
             client.call(m::SESSION_SLEEP, json!({ "id": info.term }))?;
             Ok(())
         }
         SessionCmd::Wake(target) => {
             let mut client = Client::connect(true)?;
-            client.require(fr_core::protocol::CAP_TERM_WAKE)?;
             let info = find(&mut client, &target)?;
+            client.require(fr_core::protocol::CAP_TERM_WAKE)?;
             client.call(m::TERM_WAKE, json!({ "id": info.term }))?;
             Ok(())
         }
         SessionCmd::NoSleep { target, off } => {
             let mut client = Client::connect(true)?;
-            client.require(fr_core::protocol::CAP_TERM_SLEEP)?;
             let info = find(&mut client, &target)?;
+            client.require(fr_core::protocol::CAP_TERM_SLEEP)?;
             client.call(m::SESSION_SET, json!({ "id": info.term, "no_sleep": !off }))?;
             Ok(())
         }
         SessionCmd::AutoContinue { target, off } => {
             let mut client = Client::connect(true)?;
-            client.require(fr_core::protocol::CAP_GO_ON)?;
             let info = find(&mut client, &target)?;
+            client.require(fr_core::protocol::CAP_GO_ON)?;
             let ask = agent::GoOn {
                 id: info.term,
                 on: !off,
@@ -491,8 +497,75 @@ pub fn pick<'a>(all: &'a [TermInfo], query: &str) -> Result<&'a TermInfo> {
 
 /// 照编号或名称找。
 pub fn named(client: &mut Client, query: &str) -> Result<TermInfo> {
+    let query = client.reach(query)?;
     let all = list_sessions(client)?;
-    pick(&all, query).cloned()
+    pick(&all, &query).cloned()
+}
+
+/// `session send --reply`、`--note`：以当前会话的名义发给另一个会话（见 [`fr_core::mail`]）。
+fn mail(ctx: &Ctx, to: String, text: String, reply: bool) -> Result<()> {
+    use fr_core::session_no;
+    if client::target().is_some() {
+        return Err(out::usage(tr(
+            "--reply、--note 不能与 --host 同用，请使用会话号",
+        )));
+    }
+    let from = current_term()
+        .map_err(|_| out::usage(tr("--reply、--note 仅可在 Kuai 打开的对话会话中使用")))?;
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_MAIL)?;
+    // 本机的可以只写编号、名称
+    let to = match session_no::split(&to) {
+        Some(_) => to,
+        None => {
+            let term = named(&mut client, &to)?.term;
+            session_no::full(&client.hello.codes, &term).unwrap_or(term)
+        }
+    };
+    let ask = fr_core::mail::Send {
+        from,
+        to,
+        text,
+        reply,
+    };
+    let sent: fr_core::mail::Sent = client.call_as(m::MAIL_SEND, json!(ask))?;
+    if ctx.json {
+        return out::json(&sent);
+    }
+    if ctx.quiet {
+        return out::ids([sent.id.as_str()]);
+    }
+    let to = &sent.to;
+    match (sent.delivered, reply) {
+        (true, true) => outln!(
+            "{}",
+            tf!("已送达 {to}。它答完后，回复会送到当前会话", to = to)
+        ),
+        (true, false) => outln!("{}", tf!("已送达 {to}", to = to)),
+        (false, _) => outln!("{}", tf!("{to} 所在的主机未连接，连接后送达", to = to)),
+    }
+    Ok(())
+}
+
+/// 几个会话一起办的：都要在同一台主机上。
+fn reach_all(client: &mut Client, queries: Vec<String>) -> Result<Vec<String>> {
+    let codes: std::collections::BTreeSet<String> = (queries.iter())
+        .map(|query| fr_core::session_no::split(query).map_or_else(String::new, |(code, _)| code))
+        .collect();
+    if codes.len() > 1 {
+        return Err(out::usage(tr("各会话须在同一台主机上")));
+    }
+    let Some((first, rest)) = queries.split_first() else {
+        return Ok(queries);
+    };
+    let first = client.reach(first)?;
+    let rest = rest.iter().map(|query| {
+        fr_core::session_no::split(query)
+            .map(|(_, term)| term)
+            .or_else(|| fr_core::session_no::plain(query))
+            .unwrap_or_else(|| query.clone())
+    });
+    Ok(std::iter::once(first).chain(rest).collect())
 }
 
 /// 既给了会话又加了 `--current`：不猜用哪个（关错会话收不回）。
@@ -504,7 +577,7 @@ fn find(client: &mut Client, target: &SessionTarget) -> Result<TermInfo> {
     let query = match (&target.session, target.current) {
         (Some(_), true) => return Err(both_targets()),
         (None, true) => current_term()?,
-        (Some(query), false) => query.clone(),
+        (Some(query), false) => client.reach(query)?,
         (None, false) => return Err(out::usage(tr("请指定会话"))),
     };
     let all = list_sessions(client)?;
@@ -520,12 +593,15 @@ fn shift_current(target: &mut SessionTarget, rest: &mut Vec<String>) {
     }
 }
 
-/// 列表的 JSON：时刻写成 RFC 3339；另带在做什么、里面是哪个 AI 程序（和给插件的一样）。
-fn session_json(info: &TermInfo) -> Value {
+/// 列表的 JSON：`number` 是会话号（主机编号 `codes`）；时刻写成 RFC 3339；另带在做什么、里面是哪个 AI 程序（和给插件的一样）。
+fn session_json(info: &TermInfo, codes: &[String]) -> Value {
     let mut value = serde_json::to_value(info).unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         let started = out::now().saturating_sub(info.age);
         object.insert("started_at".into(), json!(out::rfc3339(started)));
+        if let Some(number) = fr_core::session_no::full(codes, &info.term) {
+            object.insert("number".into(), json!(number));
+        }
         object.insert("state".into(), json!(session_state::doing(info)));
         object.insert("program".into(), json!(session_state::program_in(info)));
     }
@@ -639,10 +715,13 @@ fn list(ctx: &Ctx, args: SessionList) -> Result<()> {
                 .as_deref()
                 .is_none_or(|repo| in_repo(info, repo, windows))
     };
+    let codes = client.hello.codes.clone();
     let print = |list: &[TermInfo]| -> Result<()> {
         let list: Vec<&TermInfo> = list.iter().filter(|info| wanted(info)).collect();
         if ctx.json {
-            let items: Vec<Value> = list.iter().map(|info| session_json(info)).collect();
+            let items: Vec<Value> = (list.iter())
+                .map(|info| session_json(info, &codes))
+                .collect();
             return match args.watch {
                 true => out::json_line(&json!({ "items": items })),
                 false => out::json(&json!({ "items": items })),
@@ -740,7 +819,7 @@ fn in_repo(info: &TermInfo, repo: &str, windows: bool) -> bool {
 
 fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
     if ctx.json {
-        return out::json(&session_json(info));
+        return out::json(&session_json(info, &client.hello.codes));
     }
     if ctx.quiet {
         return out::ids([info.term.as_str()]);
@@ -748,6 +827,10 @@ fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
     let home = &client.hello.home;
     let mut pairs = vec![
         (tr("编号"), info.term.clone()),
+        (
+            tr("会话号"),
+            fr_core::session_no::full(&client.hello.codes, &info.term).unwrap_or_default(),
+        ),
         (tr("种类"), kind_label(info).into()),
         (tr("名称"), name_of(info)),
         (tr("状态"), state_label(info)),
@@ -784,7 +867,7 @@ fn show(ctx: &Ctx, client: &Client, info: &TermInfo) -> Result<()> {
 fn events(ctx: &Ctx, target: Option<String>, since: Option<u64>) -> Result<()> {
     let mut client = Client::connect(true)?;
     let target = match target {
-        Some(query) => Some(pick(&list_sessions(&mut client)?, &query)?.term.clone()),
+        Some(query) => Some(named(&mut client, &query)?.term),
         None => None,
     };
     let mut params = Subscribe {
@@ -1495,6 +1578,10 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         return Err(out::usage(tr("使用 --wait 时须提供首条消息")));
     }
     let mut client = Client::connect(true)?;
+    // 转交的开在原会话那台主机上：程序、预设也照那台的
+    let source = (args.from.as_deref())
+        .map(|query| client.reach(query))
+        .transpose()?;
     let (agent, command, own) = resolve_program(&mut client, program)?;
     // 各程序支持的模式、速度档不一样（root 上 Claude 没有完全访问）：照程序报的核对
     let caps: Option<agent::Caps> = match args.mode.is_some() || args.tier.is_some() {
@@ -1526,11 +1613,10 @@ fn chat_new(ctx: &Ctx, args: SessionNew, program: &str) -> Result<()> {
         }
         _ => String::new(),
     };
-    let from = match args.from.as_deref() {
+    let from = match source.as_deref() {
         Some(query) => {
             client.require(fr_core::protocol::CAP_HANDOFF)?;
-            let all = list_sessions(&mut client)?;
-            let info = pick(&all, query)?.clone();
+            let info = named(&mut client, query)?;
             if !talks(&info) {
                 return Err(out::usage(tr("只能转交对话会话")));
             }

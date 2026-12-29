@@ -36,6 +36,8 @@ mod http_api;
 mod library;
 #[path = "plugins/logs.rs"]
 mod logs;
+#[path = "plugins/mail.rs"]
+mod mail;
 #[path = "plugins/oneshot.rs"]
 mod oneshot;
 #[path = "plugins/output.rs"]

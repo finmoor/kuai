@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Result;
 use fr_core::events::Topic;
-use fr_core::store::{self, Found, Op, Store};
+use fr_core::store::{self, Found, Op, Server, Store};
 use serde_json::Value;
 
 use crate::events::{Events, Now};
@@ -97,6 +97,38 @@ impl Workspaces {
     /// 这台电脑叫什么（[`Store::name_on`]）。
     pub fn called(&self) -> String {
         self.get().called
+    }
+
+    /// 主机编号（[`Store::codes`]）。还没有的随机挑一个存下来，常驻进程启动时就有了。
+    pub fn codes(&self) -> Vec<String> {
+        let codes = self.get().codes;
+        if !codes.is_empty() {
+            return codes;
+        }
+        let code = String::new();
+        match self.apply(&[Op::SetCode { code }]) {
+            Ok(store) => store.codes,
+            Err(err) => {
+                crate::daemon::log(&format!("Could not save host code: {err:#}"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// 连上了名单里的 `server`，它说自己是 `machine`、主机编号是 `codes`：和记着的不一样就记下。回标识是不是换了。
+    pub fn seen(&self, server: &Server, machine: &str, codes: &[String]) -> Result<bool> {
+        // 名单里的这台就是自己：编号不记在这条上，免得和自己的重复
+        let mine = machine == self.machine();
+        let codes = if mine { &[] } else { codes };
+        let moved = server.machine.as_deref() != Some(machine);
+        if moved || server.codes != codes {
+            self.apply(&[Op::SeenServer {
+                id: server.id.clone(),
+                machine: machine.into(),
+                codes: codes.to_vec(),
+            }])?;
+        }
+        Ok(moved)
     }
 
     /// 换掉插件列出来的主机，推给订阅的。回换之前、换之后的名单。

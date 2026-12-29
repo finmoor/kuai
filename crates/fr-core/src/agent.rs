@@ -251,6 +251,9 @@ pub struct Info {
     /// 停在用量上限上：重置后替不替人继续
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
+    /// 发给别的会话、在等回复的消息
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaits: Vec<crate::mail::Await>,
 }
 
 /// 见 [`Info::rest`]。开关用 [`crate::protocol::method::CHAT_GO_ON`] 改。

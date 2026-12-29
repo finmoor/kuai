@@ -56,6 +56,7 @@ mod launch_env;
 mod logfile;
 #[cfg(windows)]
 mod logon;
+mod mail;
 mod mentions;
 mod models;
 mod mods;

@@ -1356,8 +1356,26 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             }
             table.print()
         }
+        HostCmd::Code { code } => {
+            let store = match code.as_deref() {
+                None => store,
+                Some(code) => {
+                    let code = if code == "-" { "" } else { code }.to_string();
+                    client.apply(vec![Op::SetCode { code }])?
+                }
+            };
+            let code = store.codes.first().map_or("", String::as_str);
+            match ctx.json {
+                true => out::json(&json!({ "codes": store.codes })),
+                false => {
+                    outln!("{code}");
+                    Ok(())
+                }
+            }
+        }
         HostCmd::Show { host } => {
             let server = find_server(&store, &host)?;
+            let code = server.codes.first().cloned().unwrap_or_default();
             if let Some(reach) = &server.reach {
                 let source = store.found_by(&server.id);
                 if ctx.json {
@@ -1374,6 +1392,7 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 let mut rows = vec![
                     (tr("编号"), server.id.clone()),
                     (tr("名称"), server.name.clone()),
+                    (tr("主机编号"), code),
                     (tr("接入方式"), reach.kind()),
                 ];
                 let start = server.start_dir.clone().unwrap_or_default();
@@ -1406,6 +1425,7 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             out::fields(&[
                 (tr("编号"), server.id.clone()),
                 (tr("名称"), server.name.clone()),
+                (tr("主机编号"), code),
                 (tr("目标"), server.destination.clone()),
                 (tr("跳板机"), name_of(&server.jump)),
                 (

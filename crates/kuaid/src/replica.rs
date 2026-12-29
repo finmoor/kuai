@@ -27,7 +27,7 @@ use fr_core::i18n::tr;
 use fr_core::ledger::{self, Class};
 use fr_core::protocol::{ApiError, DialFailure, ErrorCode, method as m};
 use fr_core::replica::{self, Member, Shared as Part, Teller};
-use fr_core::store::{Op, Server, Store, now_ms};
+use fr_core::store::{Server, Store, now_ms};
 use fr_core::sync::{self, Digests, Exchange, Forget, Pick, Status, Trust, Vouch};
 
 use crate::conn::Shared;
@@ -470,7 +470,7 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
         exe: crate::exe()?,
     };
     let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
-    seen(shared, server, &link.machine)?;
+    seen(shared, server, &link.machine, &link.codes)?;
     // 名单里的这台就是自己
     if link.machine == shared.workspaces.machine() {
         return Ok(());
@@ -479,15 +479,11 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
 }
 
 /// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台、开着哪几类；
-/// 各处也才认得出、叫得出名字。
-fn seen(shared: &Shared, server: &Server, machine: &str) -> Result<()> {
-    if server.machine.as_deref() == Some(machine) {
+/// 各处也才认得出、叫得出名字。`codes` 是它的主机编号。
+fn seen(shared: &Shared, server: &Server, machine: &str, codes: &[String]) -> Result<()> {
+    if !shared.workspaces.seen(server, machine, codes)? {
         return Ok(());
     }
-    shared.workspaces.apply(&[Op::SeenServer {
-        id: server.id.clone(),
-        machine: machine.into(),
-    }])?;
     let store = shared.workspaces.get();
     let known = store
         .server(&server.id)

@@ -164,6 +164,7 @@ pub fn lift(item: &mut Item) {
         return;
     };
     let written = fr_core::keys::unsaid(text);
+    let written = fr_core::mail::unhinted(written);
     if written.len() < text.len() {
         *text = written.to_string();
     }

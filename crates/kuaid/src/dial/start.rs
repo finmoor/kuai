@@ -63,6 +63,8 @@ pub struct Ready {
     pub keep: bool,
     /// 它是哪台电脑（[`Hello::machine`]）
     pub machine: String,
+    /// 它的主机编号（[`Hello::codes`]）
+    pub codes: Vec<String>,
 }
 
 pub enum Started {
@@ -240,6 +242,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
         reach: watch.reach,
         keep: watch.keep,
         machine: hello.machine,
+        codes: hello.codes,
     }))
 }
 

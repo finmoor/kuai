@@ -51,6 +51,8 @@ pub const TICK: Duration = Duration::from_millis(250);
 const STEADY: Duration = Duration::from_millis(200);
 const GLANCE: Duration = Duration::from_millis(80);
 const UNSTEADY: Duration = Duration::from_secs(1);
+/// 答完了、后台还有事的，送回复最多等这么久
+const BEHIND: Duration = Duration::from_secs(10 * 60);
 /// 多久认一次会话；还没认出来的（刚起来、还没说第一句话）隔 [`LOCATE_UNBOUND`]
 const LOCATE_EVERY: Duration = Duration::from_secs(3);
 const LOCATE_UNBOUND: Duration = Duration::from_secs(1);
@@ -496,6 +498,48 @@ pub struct Turned {
     pub error: Option<fr_core::agent::Body>,
 }
 
+/// 别的会话发来的一条答完没有（[`Talk::answered`]）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answered {
+    /// 对话里没有这一条
+    Missing,
+    Working,
+    /// 这一轮最后一段回复；没答成的是原因
+    Done(Result<String, String>),
+}
+
+/// 别的会话发来的 `id` 那条在 `items` 里答完没有，这一轮什么时候结束的（毫秒）。中途人又插了话的，算同一轮；
+/// 结束以后程序自己接着说的（后台命令跑完了），取最后说的。
+fn answer_in(items: &[Item], id: &str) -> (Answered, u64) {
+    let ours = |item: &Item| match &item.body {
+        Body::User { text, .. } => fr_core::mail::read(text).is_some_and(|mail| mail.id == id),
+        _ => false,
+    };
+    let Some(at) = items.iter().rposition(ours) else {
+        return (Answered::Missing, 0);
+    };
+    let (mut reply, mut ended) = (None, None);
+    for item in &items[at + 1..] {
+        match &item.body {
+            Body::User { .. } if ended.is_some() => break,
+            Body::Assistant { text } if !text.trim().is_empty() => {
+                (reply, ended) = (Some(text.clone()), None);
+            }
+            Body::Turn { outcome, .. } => ended = Some((*outcome, item.end.unwrap_or(item.at))),
+            _ => {}
+        }
+    }
+    let Some((outcome, at)) = ended else {
+        return (Answered::Working, 0);
+    };
+    let answer = match (outcome, reply) {
+        (fr_core::agent::TurnEnd::Stopped, _) => Err(tr("用户已停止").to_string()),
+        (_, Some(reply)) => Ok(reply),
+        (_, None) => Err(tr("对方出错，没有回复").to_string()),
+    };
+    (Answered::Done(answer), at)
+}
+
 /// 程序在等人回答的一件事（[`Talk::pending`]）。
 #[derive(Debug, Clone)]
 pub struct Pending {
@@ -658,6 +702,8 @@ struct Core {
     guarded: bool,
     /// 停在用量上限上，重置后替不替人继续（[`Info::rest`]）
     rest: Option<fr_core::agent::Rest>,
+    /// 在等别的会话回复的（[`Talk::awaits`]）
+    awaits: Vec<fr_core::mail::Await>,
     /// 先不给看的那一个，和从什么时候起
     hushed: Option<(String, Instant)>,
     /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
@@ -1087,6 +1133,7 @@ impl Talk {
                 strays: 0,
                 guarded: false,
                 rest: None,
+                awaits: Vec::new(),
                 hushed: None,
                 own: None,
                 settled: HashSet::new(),
@@ -2307,6 +2354,10 @@ impl Talk {
             let (items, listed) = (&state.items, info.queued.as_deref());
             queued.extend(queue.now(busy, items, listed, self.started, Instant::now()));
         }
+        // 附在后面给 AI 的说明不显示，和发完以后的一样
+        for one in &mut queued {
+            one.text.truncate(fr_core::mail::unhinted(&one.text).len());
+        }
         let push = status == Status::Running
             && queued.iter().any(|one| !one.is_first())
             && self.can_push(&core, view.as_ref());
@@ -2385,6 +2436,7 @@ impl Talk {
             panes,
             parts: usage.is_some(),
             rest: core.rest.clone(),
+            awaits: core.awaits.clone(),
             ..Info::default()
         };
         if info != core.state.info {
@@ -2515,6 +2567,57 @@ impl Talk {
         if !on {
             core.hushed = None;
         }
+    }
+
+    /// 别的会话发来的 `id` 那条（[`fr_core::mail::read`]）答完没有。
+    pub fn answered(&self, id: &str) -> Answered {
+        let (found, ended) = answer_in(&self.core().state.items, id);
+        match found {
+            // 后台还有命令、子任务：等它接着说完。太久的不等：开着的开发服务器一直在跑
+            Answered::Done(_) => {
+                let ago = fr_core::store::now_ms().saturating_sub(ended);
+                match ago < BEHIND.as_millis() as u64 && self.behind() {
+                    true => Answered::Working,
+                    false => found,
+                }
+            }
+            // 有的程序不写一轮在哪结束：停下来了就算
+            Answered::Working => {
+                let last = self.said().pop();
+                let ours = last.and_then(|said| fr_core::mail::read(&said));
+                match self
+                    .turned()
+                    .filter(|_| ours.is_some_and(|mail| mail.id == id))
+                {
+                    Some(turned) if turned.error.is_none() => Answered::Done(Ok(turned.reply)),
+                    Some(_) => Answered::Done(Err(tr("对方出错，没有回复").to_string())),
+                    None => found,
+                }
+            }
+            Answered::Missing => found,
+        }
+    }
+
+    /// 「用户的话」，旧的在前。
+    pub fn said(&self) -> Vec<String> {
+        (self.core().state.items.iter())
+            .filter_map(|item| match &item.body {
+                Body::User { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 发给别的会话、在等回复的，由 `crate::mail` 定。
+    pub fn awaits(&self, awaits: Vec<fr_core::mail::Await>) {
+        {
+            let mut core = self.core();
+            if core.awaits == awaits {
+                return;
+            }
+            core.awaits = awaits;
+        }
+        self.sync();
     }
 
     /// 重置后替不替人继续，由 `crate::go_on` 定；不在上限上了是 None。
@@ -3364,6 +3467,60 @@ pub(super) fn is_root() -> bool {
 mod tests {
     use super::*;
     use crate::term::screen;
+
+    #[test]
+    fn 别的会话问的答完没有_取最后一段() {
+        use fr_core::agent::TurnEnd;
+        use fr_core::mail::{Kind, Letter};
+        let letter = Letter {
+            id: "ask1".into(),
+            kind: Kind::Ask,
+            text: "字段定了没有".into(),
+            ..Letter::default()
+        };
+        let item = |body: Body| Item {
+            body,
+            ..Item::default()
+        };
+        let user = |text: &str| {
+            item(Body::User {
+                text: text.into(),
+                images: Vec::new(),
+            })
+        };
+        let said = |text: &str| item(Body::Assistant { text: text.into() });
+        let turn = |outcome: TurnEnd| Item {
+            end: Some(7),
+            ..item(Body::Turn { ms: 5, outcome })
+        };
+        let asked = user(&letter.wrapped());
+        let read = |items: &[Item]| match answer_in(items, "ask1").0 {
+            Answered::Missing => "没有这条".to_string(),
+            Answered::Working => "在答".to_string(),
+            Answered::Done(Ok(text)) => format!("答：{text}"),
+            Answered::Done(Err(why)) => format!("没答成：{why}"),
+        };
+        assert_eq!(read(&[user("别的话"), said("好")]), "没有这条");
+        assert_eq!(read(&[asked.clone(), said("我看看")]), "在答");
+        let done = turn(TurnEnd::Done);
+        let whole = [asked.clone(), said("我看看"), said("定了"), done.clone()];
+        assert_eq!(read(&whole), "答：定了");
+        // 答完以后人问的、程序答的，不是这一条的
+        let more = [
+            &whole[..],
+            &[user("顺便改下"), said("改好了"), done.clone()],
+        ]
+        .concat();
+        assert_eq!(read(&more), "答：定了");
+        // 后台命令跑完自己接着说的，取后来的；还没说完就再等等
+        let going = [&whole[..], &[said("测试也过了")]].concat();
+        assert_eq!(read(&going), "在答");
+        assert_eq!(read(&[&going[..], &[done]].concat()), "答：测试也过了");
+        let stopped = [asked.clone(), said("我看看"), turn(TurnEnd::Stopped)];
+        assert_eq!(read(&stopped), "没答成：用户已停止");
+        let failed = [asked, turn(TurnEnd::Failed)];
+        assert_eq!(read(&failed), "没答成：对方出错，没有回复");
+    }
 
     #[test]
     fn 速度档_状态行上写名字的_对到编号() {

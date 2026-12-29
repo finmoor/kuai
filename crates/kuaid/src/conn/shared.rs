@@ -97,6 +97,7 @@ impl Shared {
             repos: Arc::new(crate::repo::Repos::new(events.clone())),
             operations: Default::default(),
             go_on: Default::default(),
+            mail: Default::default(),
             awake: Default::default(),
             replica: Default::default(),
             sources: Default::default(),
@@ -113,6 +114,8 @@ impl Shared {
         // 盯着终端里的 AI 程序（单元测试里要用的自己开）
         if !cfg!(test) {
             crate::native::set_machine(shared.workspaces.machine());
+            // 还没有主机编号的挑一个
+            shared.workspaces.codes();
             let machine = shared.workspaces.machine();
             (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
             start::resume(&shared);

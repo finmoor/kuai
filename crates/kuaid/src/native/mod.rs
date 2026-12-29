@@ -70,7 +70,7 @@ pub use running::{HANDSHAKE, find_in, missing, plugin_command, search_path, stra
 pub use source::{is_git, split_login};
 use talk::Talk;
 pub use talk::plain_screen;
-pub use talk::{Limited as Hit, Pending as Asked, Picks, Wanted};
+pub use talk::{Answered, Limited as Hit, Pending as Asked, Picks, Wanted};
 
 use crate::kept::{Kept, Want};
 use crate::out::Outbox;
@@ -1208,6 +1208,26 @@ impl Native {
     /// 见 [`Talk::limited`]。
     pub fn limited(&self, term: &str) -> Option<Option<talk::Limited>> {
         self.0.talk(term)?.limited()
+    }
+
+    /// 见 [`Talk::answered`]。
+    pub fn answered(&self, term: &str, id: &str) -> Answered {
+        (self.0.talk(term)).map_or(Answered::Working, |talk| talk.answered(id))
+    }
+
+    /// 终端 `term` 的对话里「用户的话」，旧的在前。
+    pub fn said(&self, term: &str) -> Vec<String> {
+        self.0
+            .talk(term)
+            .map(|talk| talk.said())
+            .unwrap_or_default()
+    }
+
+    /// 见 [`Talk::awaits`]。
+    pub fn awaits(&self, term: &str, awaits: Vec<fr_core::mail::Await>) {
+        if let Some(talk) = self.0.talk(term) {
+            talk.awaits(awaits);
+        }
     }
 
     /// 见 [`Talk::rest`]。

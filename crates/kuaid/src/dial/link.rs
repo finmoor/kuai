@@ -80,6 +80,8 @@ impl Down {
 pub struct Link {
     /// 那一头是哪台电脑
     pub machine: String,
+    /// 它的主机编号，接通那时的
+    pub codes: Vec<String>,
     writer: Mutex<Option<BufWriter<Box<dyn Write + Send>>>>,
     ctl: Arc<dyn Ctl>,
     stderr: Arc<StderrLog>,
@@ -189,10 +191,12 @@ impl Link {
             reach,
             keep,
             machine,
+            codes,
             ..
         } = ready;
         let link = Arc::new(Link {
             machine,
+            codes,
             writer: Mutex::new(Some(BufWriter::with_capacity(1 << 16, writer))),
             ctl,
             stderr,

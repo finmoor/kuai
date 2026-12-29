@@ -436,9 +436,26 @@ pub(super) fn handle(
                     .map_err(bad)
                     .and_then(|mut ask| {
                         place(&shared, &ask.session, &mut ask.cwd);
-                        Ok(serde_json::to_value(shared.native.mentions(ask))?)
+                        let limit = if ask.limit == 0 { 20 } else { ask.limit };
+                        let sessions =
+                            crate::mail::mentions(&shared, &ask.query, &ask.session, limit);
+                        // 只打了 `@`：先回会话，再叫插件起来
+                        if ask.query.is_empty() {
+                            let found = fr_core::plugins::Mentions {
+                                items: sessions,
+                                ..Default::default()
+                            };
+                            conn.reply(id, Ok(serde_json::to_value(found)?));
+                            shared.native.mentions(ask);
+                            return Ok(None);
+                        }
+                        let mut found = shared.native.mentions(ask);
+                        found.items.splice(0..0, sessions);
+                        Ok(Some(serde_json::to_value(found)?))
                     });
-                conn.reply(id, done);
+                if let Some(done) = done.transpose() {
+                    conn.reply(id, done);
+                }
             });
         }
         // 要跑 git
@@ -565,6 +582,12 @@ pub(super) fn handle(
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);
             spawn(move || conn.reply(id, sync_request(&shared, &method, params)));
+        }
+        // 会话之间互发消息：要等送到，来取的要等有新的
+        method if method.starts_with("mail.") => {
+            let (conn, shared) = (conn.clone(), shared.clone());
+            let (method, params) = (method.to_string(), request.params);
+            spawn(move || conn.reply(id, crate::mail::request(&shared, &method, params)));
         }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {
