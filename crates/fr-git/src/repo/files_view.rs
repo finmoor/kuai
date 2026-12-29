@@ -859,12 +859,15 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.sync_page(cx);
+        self.sync_outline(window, cx);
         let details = self.details_open.then(|| self.render_details(cx));
         let active = self.files.active;
         let rendered = (self.files.tabs.get(active)).filter(|tab| tab.previewing());
         let web = rendered
             .map(|tab| tab.id)
             .and_then(|id| self.html_preview(id, window, cx));
+        let outline = self.render_outline(cx);
         let content = match self.files.tabs.get(active) {
             None => self.render_files_empty(cx),
             Some(tab) => {
@@ -884,7 +887,7 @@ impl RepoView {
                     },
                     Body::Text(doc) if tab.previewing() => match web {
                         Some(web) => web.into_any_element(),
-                        None => self.render_markdown(tab, doc, cx),
+                        None => self.render_markdown(tab, cx),
                     },
                     Body::Text(doc) => self.render_editor(doc),
                     Body::Image(doc) => self.render_image(tab, doc, cx),
@@ -897,7 +900,24 @@ impl RepoView {
                     .size_full()
                     .overflow_hidden()
                     .children(banner)
-                    .child(div().flex_1().min_h_0().child(body))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .items_stretch()
+                            .relative()
+                            .child(
+                                div()
+                                    .id("file-body")
+                                    .test_support()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .child(body),
+                            )
+                            .children(outline)
+                            .child(self.width_probe(cx)),
+                    )
                     .children(status)
                     .into_any_element()
             }
@@ -918,8 +938,24 @@ impl RepoView {
             .into_any_element()
     }
 
+    /// 量内容那一块多宽：放不放得下大纲看它，变了要重画。
+    fn width_probe(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (wide, this) = (self.files.page_width.clone(), cx.entity());
+        canvas(
+            move |bounds, window, _| {
+                if wide.replace(bounds.size.width) != bounds.size.width {
+                    window.on_next_frame(move |_, cx| this.update(cx, |_, cx| cx.notify()));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    }
+
     /// 顶栏（同 Git 页）：左边面包屑「仓库 / 目录 / 文件名」和状态，右边保存、改动、历史、新建会话
-    /// （Markdown、网页前面多「源文件｜预览」，网页还多「在浏览器中打开」），最右详情面板和「⋯」。
+    /// （Markdown、网页前面多「源文件｜预览」，网页还多「在浏览器中打开」，有标题的多「大纲」），最右详情
+    /// 面板和「⋯」。
     fn render_files_head(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, fg, hover, warning) = (
@@ -1073,6 +1109,30 @@ impl RepoView {
             false => None,
         };
         let save = Button::new("file-save")
+        // 大纲：Markdown 都有这个按钮，没有标题的按不动；转出来的有标题才有
+        let heads = tab.is_some_and(|tab| !tab.outline.is_empty());
+        let words = tab.is_some_and(|tab| {
+            tab.text().is_some() && !tab.via_plugin() && fr_ui::open_with::is_markdown(&tab.path)
+        });
+        let outline = (heads || words).then(|| {
+            let tip = if heads {
+                tr("大纲")
+            } else {
+                tr("此文件没有标题")
+            };
+            let button = match heads {
+                true => {
+                    let on = self.outline_open(cx);
+                    ui::head_button("file-outline", IconName::ListTree, on, cx)
+                        .aria_selected(on)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx)))
+                }
+                false => icon_button("file-outline", IconName::ListTree, false, cx),
+            };
+            button
+                .test_support()
+                .tooltip(move |window, cx| ui::tip(tip, window, cx))
+        });
             .flex_none()
             .map(|button| match can_save || saving {
                 true => button.primary(),
@@ -1212,6 +1272,7 @@ impl RepoView {
             .child(
                 ui::head_button("repo-details", IconName::PanelRight, self.details_open, cx)
                     .tooltip(|window, cx| ui::tip(tr("详情面板"), window, cx))
+            .children(outline)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_details(cx))),
             )
             .child(more)

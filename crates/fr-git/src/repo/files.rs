@@ -16,8 +16,10 @@
 //!   重新载入，有就提示冲突。
 //! - 画法在 [`super::files_view`]，新建、改名、删除、上传、下载在 [`super::files_ops`]。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -36,6 +38,7 @@ use gpui_kit::*;
 
 use super::html::HtmlPreview;
 use super::{Page, RepoView};
+use super::outline::Outline;
 pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
 use fr_ui::open_with::{is_html, is_markdown};
 
@@ -280,6 +283,11 @@ impl OpenFile {
     /// 主机上有插件能预览它。
     fn previewer(&self) -> bool {
         self.by.kind == "preview"
+    /// 编辑器里的文字第几版：打了字、重新读过就加一
+    pub(super) edition: u64,
+    /// Markdown 排好的那一面，头一次看时才有
+    pub(super) page: Option<super::markdown::MdPage>,
+    pub(super) outline: Outline,
     }
 
     /// 有两面的，看的是预览。
@@ -475,6 +483,10 @@ impl Files {
             focus: cx.focus_handle(),
             reveal: None,
             tabs: Vec::new(),
+    /// 窄得放不下大纲时，它盖在内容上开着
+    pub(super) outline_over: bool,
+    /// 内容那一块多宽（画过才知道）
+    pub(super) page_width: Rc<Cell<Pixels>>,
             active: 0,
             next_id: 1,
             transfers: Vec::new(),
@@ -535,6 +547,8 @@ impl Files {
         split(self.archive_of(path).unwrap_or(path)).0
     }
 
+            outline_over: false,
+            page_width: Rc::default(),
     fn stamp_of(&self, zip: &str) -> Option<(u64, u64)> {
         let (dir, name) = split(zip);
         let entry = self.dirs.get(dir)?.iter().find(|one| one.name == name)?;
@@ -1471,6 +1485,9 @@ impl RepoView {
     /// 不做什么。插件预览的按后缀记着看的哪一面，下次先看它。
     pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_toggle_preview() {
+            edition: 0,
+            page: None,
+            outline: Outline::default(),
             return;
         }
         let Some(tab) = self.files.tabs.get_mut(self.files.active) else {
@@ -1820,6 +1837,7 @@ impl RepoView {
             bom: decoded.bom,
             crlf: decoded.crlf,
             readonly,
+        tab.edition += 1;
             wrap,
             language: label,
             saving: false,
@@ -1910,6 +1928,7 @@ impl RepoView {
         if self.find_in_preview(window, cx) {
             return;
         }
+        tab.edition += 1;
         let web = self.files.active_tab().and_then(OpenFile::shown_web);
         if web.is_some_and(|web| web.read(cx).find()) {
             return;

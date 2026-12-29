@@ -54,6 +54,7 @@ mod menus;
 mod merge;
 mod multi_commit;
 mod ops;
+mod outline;
 mod output;
 mod palette;
 mod patch_io;

@@ -5,7 +5,7 @@ use std::convert::Infallible;
 use std::rc::Rc;
 
 use fr_ui::win::Hwnd;
-use gpui_kit::{Pixels, Point, RenderImage, Rgba};
+use gpui_kit::{Pixels, Point, RenderImage, Rgba, SharedString};
 
 use super::{Enter, Event, Setup};
 use crate::layout::Frame;
@@ -43,6 +43,14 @@ impl Page {
     }
 
     pub(crate) fn find(&self) -> bool {
+        match self.0 {}
+    }
+
+    pub(crate) fn scroll_to(&self, _: &str) {
+        match self.0 {}
+    }
+
+    pub(crate) fn ask_reached(&self, _: &[SharedString]) {
         match self.0 {}
     }
 

@@ -506,6 +506,9 @@ pub struct Settings {
     /// 有两面的文件（插件能预览的文字）上次看的是不是预览：扩展名 → 是；没切过的照插件说的
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preview_sides: BTreeMap<String, bool>,
+    /// 文件页右边的大纲开着
+    #[serde(default = "default_true")]
+    pub outline: bool,
     /// 看改动时，插件能预览的文件上次看的是不是预览的对比：扩展名 → 是；没切过的，Markdown 看源文件，别的
     /// 看预览
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1178,6 +1181,7 @@ impl Default for Settings {
             diff_split: false,
             file_tree: false,
             preview_sides: BTreeMap::new(),
+            outline: true,
             diff_sides: BTreeMap::new(),
             diff_only: false,
             image_diff: 0,

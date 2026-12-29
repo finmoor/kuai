@@ -25,7 +25,11 @@ fn copied(cx: &mut TestAppContext) -> Option<String> {
 }
 
 /// 等树里有 `name` 再点它。
-async fn click_row(name: &'static str, handle: AnyWindowHandle, cx: &mut TestAppContext) {
+pub(super) async fn click_row(
+    name: &'static str,
+    handle: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
     cx.wait_for(handle, WAIT, |window, _| row(window, name).is_some())
         .await;
     in_window(cx, handle, |window, cx| {
@@ -35,7 +39,7 @@ async fn click_row(name: &'static str, handle: AnyWindowHandle, cx: &mut TestApp
 }
 
 /// 打开放着 `files` 的仓库的文件页。
-async fn open_files(
+pub(super) async fn open_files(
     ui: &Ui,
     files: &[(&str, &[u8])],
     cx: &mut TestAppContext,

@@ -227,3 +227,62 @@ fn 活的网页只在自己的来源里跳() {
     assert!(!browser.heard(|event| matches!(event, Event::Open(_))));
     assert!(!browser.heard(|event| matches!(event, Event::Load(Load::Failed(_)))));
 }
+
+#[test]
+#[ignore = "开真的 WebView2"]
+fn 从外面滚到标题_问得出滚到哪了() {
+    let site = Site::new("");
+    let mut html = format!(
+        "<!doctype html><script>fetch('http://127.0.0.1:{}/ran')</script>",
+        site.port
+    );
+    for at in 1..=9 {
+        html += &format!("<h2 id=h-{at} onclick=1>{at}</h2><div style='height:900px'></div>");
+    }
+    let browser = Browser::open("outline");
+    let area = crate::layout::Rect {
+        left: 0,
+        top: 0,
+        right: 800,
+        bottom: 600,
+    };
+    let frame = Frame {
+        area,
+        page: area,
+        ..Frame::default()
+    };
+    browser.page().place(&frame, 1.);
+    browser.page().show();
+    browser.page().show_html(html).unwrap();
+    assert!(wait_until(|| {
+        browser.heard(|event| matches!(event, Event::Load(Load::Done)))
+    }));
+    let ids: Vec<SharedString> = (1..=9).map(|at| format!("h-{at}").into()).collect();
+    let reached = || {
+        browser.events.borrow_mut().clear();
+        browser.page().ask_reached(&ids);
+        let mut found = None;
+        wait_until(|| {
+            found = browser
+                .events
+                .borrow()
+                .iter()
+                .find_map(|event| match event {
+                    Event::Reached { at, top } => Some((*at, *top)),
+                    _ => None,
+                });
+            found.is_some()
+        });
+        found.expect("没问出来")
+    };
+    assert_eq!(reached(), (Some(0), 0.));
+    browser.page().scroll_to("h-5");
+    let (at, top) = reached();
+    assert_eq!(at, Some(4));
+    assert!(top > 3600., "{top}");
+    // 没有的不动
+    browser.page().scroll_to("h-99");
+    assert_eq!(reached().0, Some(4));
+    // 网页自己的脚本还是不跑
+    assert_eq!(*site.asked.lock().unwrap(), Vec::<String>::new());
+}

@@ -13,13 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fr_ui::images::{image_format, sniff_image};
+use fr_ui::open_with::is_markdown;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::*;
 
 use super::RepoView;
-use super::files::{Class, IMAGE_LIMIT, OpenFile, TextDoc, classify, split};
+use super::files::{Class, IMAGE_LIMIT, OpenFile, classify, split};
 
 /// 一张图片读到哪了。
 #[derive(Clone)]
@@ -27,6 +28,13 @@ enum Fetch {
     Reading,
     /// 读回来了；读不了、不是图片的是 None
     Done(Option<Arc<Image>>),
+}
+
+/// 一个文件排好的那一面。
+pub(super) struct MdPage {
+    pub(super) state: Entity<TextViewState>,
+    /// 照编辑器里第几版的文字排的
+    of: u64,
 }
 
 /// Markdown 预览里的图片：仓库里的按相对仓库根的路径、网址上的按地址记着读回来的。预览画到没读过的
@@ -212,18 +220,47 @@ impl RepoView {
         self.files.md_images._task = Some(task);
     }
 
+    /// 画之前：正看着的 Markdown 照编辑器里现在的文字排。开头的 front matter 不排（见
+    /// [`fr_core::outline`]）。
+    pub(super) fn sync_page(&mut self, cx: &mut Context<Self>) {
+        let active = self.files.active;
+        let Some(tab) = self.files.tabs.get_mut(active) else {
+            return;
+        };
+        if !tab.previewing() || tab.via_plugin() || !is_markdown(&tab.path) {
+            return;
+        }
+        let edition = tab.edition;
+        if tab.page.as_ref().is_some_and(|page| page.of == edition) {
+            return;
+        }
+        let Some(text) = tab.text().map(|doc| doc.editor.read(cx).value()) else {
+            return;
+        };
+        let body = fr_core::outline::split_front(&text).1;
+        match &mut tab.page {
+            Some(page) => {
+                page.of = edition;
+                page.state.update(cx, |state, cx| state.set_text(body, cx));
+            }
+            None => {
+                tab.page = Some(MdPage {
+                    state: cx.new(|cx| TextViewState::markdown(body, cx)),
+                    of: edition,
+                })
+            }
+        }
+    }
+
     /// Markdown 的预览。
-    pub(super) fn render_markdown(
-        &self,
-        tab: &OpenFile,
-        doc: &TextDoc,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let text = doc.editor.read(cx).value();
+    pub(super) fn render_markdown(&self, tab: &OpenFile, cx: &mut Context<Self>) -> AnyElement {
+        let Some(page) = &tab.page else {
+            return Empty.into_any_element();
+        };
         let dir = split(&tab.path).0.to_string();
         let links = self.md_link_handler(dir.clone(), cx);
         let images = self.md_image_source(dir);
-        let text = TextView::markdown(("md-preview", tab.id), text);
+        let text = TextView::new(&page.state);
         fr_ui::code_copy::code_blocks(text, StyleRefinement::default())
             .selectable(true)
             .scrollable(true)

@@ -25,6 +25,8 @@
 //! - 正在打开、打不开、网页崩了、没装 WebView2，它自己写明、给「重试」和「在浏览器中打开」。有别的显示
 //!   办法的先看 [`available`]。
 //! - 贴着圆角框的边放时，画之前用 [`WebView::set_corners`] 给圆角：系统的窗口不认 GPUI 的裁剪。
+//! - 要跟着看滚到网页里哪一处的（大纲）：[`WebView::follow`] 说看哪几个元素，滚到哪个报
+//!   [`WebViewEvent::Reached`]；[`WebView::scroll_to`] 滚过去。
 //! - 测试里没有真的网页：用 [`pretend`] 定有没有 WebView2。
 //!
 //! # 盖在上面的浮层
@@ -38,6 +40,7 @@ mod host_web;
 mod layout;
 mod page;
 mod policy;
+mod script;
 mod style;
 mod support;
 mod view;

@@ -22,6 +22,7 @@ mod commit_panes;
 mod drafts;
 mod export;
 mod file_plugins;
+mod file_viewers;
 mod host_info;
 mod html;
 mod later;

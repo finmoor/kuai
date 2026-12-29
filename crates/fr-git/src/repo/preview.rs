@@ -18,6 +18,7 @@ use std::sync::Arc;
 use fr_channel::Channel;
 use fr_core::diff_find::{MAX_HITS, occurrences};
 use fr_core::i18n::tr;
+use fr_core::outline::split_front;
 use fr_core::preview::{Accept, Format, Preview, Refusal, Sheet};
 use fr_core::tf;
 use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
@@ -32,6 +33,7 @@ use gpui_kit::*;
 use super::RepoView;
 use super::files::{OpenFile, open_editor_search};
 use super::markdown::DocRefs;
+use super::outline::{Face, Heads};
 use super::sheet_grid::{Grid, SheetTab, sheet_tabs};
 
 /// 问来的结果。
@@ -40,6 +42,8 @@ pub(super) type Asked = Result<Preview, Refusal>;
 /// 一个文件转出来能看的样子。
 pub(super) struct Shown {
     preview: Arc<Preview>,
+    /// 第几次转的
+    edition: u64,
     refs: DocRefs,
     view: View,
     find: Find,
@@ -157,6 +161,7 @@ impl Shown {
         let (view, watched) = Self::view_of(&preview, None, window, cx);
         Self {
             preview,
+            edition: 0,
             refs,
             view,
             find: Find {
@@ -181,6 +186,7 @@ impl Shown {
         cx: &mut Context<Self>,
     ) {
         self.preview = Arc::new(preview);
+        self.edition += 1;
         let (view, watched) = Self::view_of(&self.preview, Some(&self.view), window, cx);
         (self.view, self._watched) = (view, watched);
         self.find.searched = None;
@@ -190,6 +196,30 @@ impl Shown {
 
     pub(super) fn set_corners(&mut self, corners: Corners<Pixels>) {
         self.corners = corners;
+    }
+
+    // ---------- 大纲 ----------
+
+    pub(super) fn edition(&self) -> u64 {
+        self.edition
+    }
+
+    /// 有大纲的是哪一种：Markdown、网页。
+    pub(super) fn face(&self) -> Option<Face> {
+        match &self.view {
+            View::Doc(state) if self.preview.format == Format::Markdown => {
+                Some(Face::Page(state.clone()))
+            }
+            View::Web(web) => Some(Face::Web(web.clone())),
+            _ => None,
+        }
+    }
+
+    pub(super) fn heads(&self) -> Heads {
+        match self.preview.format {
+            Format::Markdown => Heads::Text(self.preview.text.clone().into()),
+            _ => Heads::Given(self.preview.outline.clone()),
+        }
     }
 
     /// 几行、几页，哪些没给全；选中了几格数字的，先写求和。
@@ -230,7 +260,7 @@ impl Shown {
                 let html = preview.format == Format::Html;
                 let state = cx.new(|cx| match html {
                     true => TextViewState::html(&preview.text, cx),
-                    false => TextViewState::markdown(&preview.text, cx),
+                    false => TextViewState::markdown(split_front(&preview.text).1, cx),
                 });
                 // 字在后台排：排好了、重新排过，查找跟着重来
                 let watched = cx.observe(&state, |this, _, cx| this.text_changed(cx));
