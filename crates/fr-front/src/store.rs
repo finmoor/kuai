@@ -733,7 +733,8 @@ pub struct IntroView {
     pub trouble: String,
     /// 开发模式的：多半写错了的几样
     pub wrong: Vec<String>,
-    /// 配图，放在说明上面；没有的不留地方。装着的、内置的，照它来的那个插件源里的
+    /// 配图，放在说明上面；没有的不留地方。装着的、内置的，照它来的那个插件源里的；只随 Kuai 提供的照
+    /// [`Listing::spare`]
     pub shots: Vec<StoreShot>,
     /// 说明（Markdown）；没有说明文件的是那句介绍
     pub readme: String,
@@ -851,10 +852,15 @@ pub fn intro_view(
         installed: plugin.is_some(),
         trouble,
         wrong: plugin.map_or(Vec::new(), |plugin| plugin.wrong.clone()),
-        shots: listed.map_or(Vec::new(), |one| {
-            let shots = one.item.shots.iter();
-            shots.map(|each| shot(&one.source, each)).collect()
-        }),
+        shots: match listed {
+            Some(one) => (one.item.shots.iter())
+                .map(|each| shot(&one.source, each))
+                .collect(),
+            None => (listing.spare.iter())
+                .filter(|one| builtin && one.name == name)
+                .flat_map(|one| one.shots.iter().map(|each| shot(&one.source, each)))
+                .collect(),
+        },
         readme: (intro.map(|intro| intro.readme.clone()))
             .filter(|readme| !readme.trim().is_empty())
             .unwrap_or_else(|| about.to_string()),
@@ -1125,7 +1131,7 @@ fn only_links(using: &Using) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fr_core::library::{Given, Item, OFFICIAL, Release};
+    use fr_core::library::{Given, Item, OFFICIAL, Release, Spare};
     use fr_core::offers::What;
     use fr_core::plugins::UsingItem;
 
@@ -1202,6 +1208,7 @@ mod tests {
         Listing {
             sources: vec![origin(OFFICIAL, &plugins)],
             plugins,
+            ..Listing::default()
         }
     }
 
@@ -1210,6 +1217,7 @@ mod tests {
         Listing {
             sources: vec![origin(OFFICIAL, &plugins), origin(ACME, &plugins)],
             plugins,
+            ..Listing::default()
         }
     }
 
@@ -1749,7 +1757,25 @@ mod tests {
             source: ACME.into(),
             ..plugin("ntfy", State::Enabled)
         };
-        let plugins = having(vec![shipped, third]);
+        let office = Plugin {
+            name: "office".into(),
+            ..shipped.clone()
+        };
+        let mine = Plugin {
+            name: "mine".into(),
+            ..third.clone()
+        };
+        both.spare = (["office", "mine"].into_iter())
+            .map(|name| Spare {
+                name: name.into(),
+                source: OFFICIAL.into(),
+                shots: vec![Shot {
+                    image: picture(name),
+                    ..Shot::default()
+                }],
+            })
+            .collect();
+        let plugins = having(vec![shipped, third, office, mine]);
         let ids = |shots: Vec<StoreShot>| -> Vec<String> {
             (shots.into_iter())
                 .map(|one| format!("{} {}", one.id, key(&one.source)))
@@ -1778,6 +1804,9 @@ mod tests {
         assert_eq!(ids(intro("ntfy", "")), at("c", &acme));
         assert_eq!(ids(intro("github", "")), at("d", &official));
         assert!(intro("bare", "").is_empty());
+        // 只随 Kuai 提供的；自己装的同名插件不算
+        assert_eq!(ids(intro("office", "")), at("office", &official));
+        assert!(intro("mine", "").is_empty());
         let shots = intro("ntfy", OFFICIAL);
         assert_eq!((shots[0].text.as_str(), shots[0].width), ("a 的说明", 1280));
         assert_eq!(shots[1].id, "b");

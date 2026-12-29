@@ -42,8 +42,10 @@ fn missing() -> String {
 
 impl Shelf {
     fn pictures(&self) -> impl Iterator<Item = &Picture> {
-        (self.note.plugins.iter())
-            .flat_map(|item| &item.shots)
+        let spare = self.note.spare.iter().map(|one| &one.shots);
+        (self.note.plugins.iter().map(|item| &item.shots))
+            .chain(spare)
+            .flatten()
             .flat_map(|shot| shot.pictures())
     }
 

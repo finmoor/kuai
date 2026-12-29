@@ -64,7 +64,7 @@ pub use library::CHANGES;
 #[cfg(test)]
 pub use plugins::ALSO;
 use plugins::{BEAT, Plugins};
-pub use plugins::{hosted_item, hosted_programs, provides, serve, set_machine};
+pub use plugins::{builtin_names, hosted_item, hosted_programs, provides, serve, set_machine};
 use running::Running;
 pub use running::{HANDSHAKE, find_in, missing, plugin_command, search_path, stray};
 pub use source::{is_git, split_login};

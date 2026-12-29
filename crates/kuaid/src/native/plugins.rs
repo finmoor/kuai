@@ -127,6 +127,12 @@ pub fn serve(name: &str) -> anyhow::Result<()> {
     anyhow::bail!("没有这个 agent 实现：{name}")
 }
 
+/// 随 Kuai 提供的各个插件叫什么。
+pub fn builtin_names() -> impl Iterator<Item = String> {
+    (BUILTIN.iter().copied().flatten())
+        .filter_map(|one| Some(Manifest::parse(one.manifest).ok()?.name))
+}
+
 /// 插件进程里起它那家程序（[`fr_plugin::run`]）：照预设的命令（空的是程序自己的名字），在主目录里。
 fn spawn_program(
     launch: &fr_plugin::run::Launch,

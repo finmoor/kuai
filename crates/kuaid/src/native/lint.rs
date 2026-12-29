@@ -46,7 +46,8 @@ pub fn wrong(dir: &Path, manifest: &Manifest) -> Vec<String> {
     found
 }
 
-/// 插件源 `repo` 里各个插件的配图写错了的几样：一个目录一项，都对的是空的。`names` 是里面的各个插件。
+/// 插件源 `repo` 里各个插件的配图写错了的几样：一个目录一项，都对的是空的。`names` 是能有配图的各个插件：里面的，和随 Kuai
+/// 提供的。
 pub fn shots(repo: &Path, names: &[String]) -> Vec<(String, Vec<String>)> {
     let dirs = std::fs::read_dir(repo.join(SHOTS)).into_iter().flatten();
     let mut found: Vec<(String, Vec<String>)> = (dirs.flatten())

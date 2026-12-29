@@ -128,7 +128,11 @@ fn check_all(ctx: &Ctx, repo: &Path, dirs: &[PathBuf]) -> Result<()> {
         all.push(value);
         names.push(name.into_owned());
     }
-    let shots = crate::native::lint::shots(repo, &names);
+    // 只随 Kuai 提供的插件，配图也放在官方源里
+    let known: Vec<String> = (names.iter().cloned())
+        .chain(crate::native::builtin_names())
+        .collect();
+    let shots = crate::native::lint::shots(repo, &known);
     let odd = shots.iter().filter(|(_, wrong)| !wrong.is_empty()).count();
     for (name, wrong) in &shots {
         let label = format!("{}/{name}", fr_core::library::SHOTS);

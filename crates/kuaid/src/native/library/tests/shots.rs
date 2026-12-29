@@ -133,6 +133,31 @@ fn 列出来带着_有人看才取_取过的离线重启都有() {
 }
 
 #[test]
+fn 没有同名插件的配图_官方源里的另列() {
+    let dir = scratch("shots-spare");
+    let hub = Hub::new(dir.0.join("hub"));
+    hub.pictured("hello", &png(4, 90));
+    hub.picture("office", "a.png", &png(5, 90));
+    hub.index("office", &entry("a.png", "text = \"表格\""));
+    // 没有索引的不算
+    hub.picture("bare", "a.png", &png(6, 90));
+    hub.commit();
+    let library = open(&dir.0.join("home"), &hub.url());
+    let all = listed(&library, "", false);
+    assert_eq!(all.plugins.len(), 1);
+    let [spare] = &all.spare[..] else {
+        panic!("{:?}", all.spare)
+    };
+    assert_eq!(
+        (spare.name.as_str(), spare.source.as_str()),
+        ("office", &*hub.url())
+    );
+    assert_eq!(spare.shots[0].text, "表格");
+    let id = &spare.shots[0].image.id;
+    assert!(take(&library, &hub.url(), id).unwrap().1 == png(5, 90));
+}
+
+#[test]
 fn 没读过的源没有图_只给列着的() {
     let dir = scratch("shots-only");
     let hub = Hub::new(dir.0.join("hub"));

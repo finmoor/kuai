@@ -772,6 +772,7 @@ mod tests {
                 listing: Listing {
                     plugins: listed,
                     sources: vec![origin(OFFICIAL), origin(ACME)],
+                    ..Listing::default()
                 },
                 plugins: Plugins {
                     plugins,

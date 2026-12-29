@@ -379,6 +379,19 @@ pub struct Listing {
     pub plugins: Vec<Listed>,
     /// 各个插件源，先后同上
     pub sources: Vec<Origin>,
+    /// 官方源里没有同名插件的配图：只随 Kuai 提供的那几个插件的
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub spare: Vec<Spare>,
+}
+
+/// 见 [`Listing::spare`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spare {
+    pub name: String,
+    /// 在哪个插件源里（地址）
+    pub source: String,
+    pub shots: Vec<Shot>,
 }
 
 impl Listing {
@@ -735,6 +748,7 @@ mod tests {
                 listed("pods", two),
                 listed("only", two),
             ],
+            ..Listing::default()
         };
         let at = |source: &str, name: &str| {
             let found = listing.pick(source, name);

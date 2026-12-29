@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use fr_core::exec::{Bounds, Ended};
 use fr_core::i18n::tr;
 use fr_core::library::{
-    self, Intro, Item, Listed, Listing, Origin, PLUGINS, SHOTS, Shot, ShotAsk, ShotInfo,
+    self, Intro, Item, Listed, Listing, Origin, PLUGINS, SHOTS, Shot, ShotAsk, ShotInfo, Spare,
 };
 use fr_core::tf;
 use fr_plugin::manifest::{Manifest, Os, knows_kind, valid_name};
@@ -91,6 +91,9 @@ struct Note {
     /// 哪一版的 Kuai 读的：别的版本认得的不一样，算旧的
     by: String,
     plugins: Vec<Item>,
+    /// 没有同名插件的配图（[`Listing::spare`]）
+    #[serde(default)]
+    spare: Vec<Spare>,
 }
 
 impl Drop for Shelf {
@@ -282,13 +285,13 @@ impl Repo<'_> {
         run(&["write-tree"])
     }
 
-    /// 提交 `commit` 里的各个插件；`work` 是一个能写的空目录。写得不对的不列，记进日志。
-    fn plugins(&self, commit: &str, work: &Path) -> Result<Vec<Item>, String> {
+    /// 提交 `commit` 里的各个插件，和没有同名插件的配图；`work` 是一个能写的空目录。写得不对的不列，记进日志。
+    fn plugins(&self, commit: &str, work: &Path) -> Result<(Vec<Item>, Vec<Spare>), String> {
         let found = self.git(READ, &["ls-tree", "-z", commit, PLUGINS, SHOTS])?;
         let found = entries(&found);
         let top = |name: &str| (found.iter()).find(|one| one.path == name && one.kind == "tree");
         let (Some(top), shots) = (top(PLUGINS), top(SHOTS)) else {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         };
         let all = self.git(READ, &["ls-tree", "-r", "-t", "-z", top.id])?;
         // 目录 → 它的编号、清单、更新记录
@@ -308,7 +311,7 @@ impl Repo<'_> {
         }
         dirs.retain(|_, [_, manifest, _]| manifest.is_some());
         if dirs.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         if dirs.len() > PLUGINS_MAX {
             let count = dirs.len();
@@ -328,8 +331,16 @@ impl Repo<'_> {
         });
         let shots = files_of(&shots);
         let index = |dir: &str| (shots.get(dir)).and_then(|files| files.get(INDEX).copied());
+        let spare: Vec<(&str, &str)> = (shots.keys())
+            .filter(|dir| valid_name(dir) && !dirs.contains_key(*dir))
+            .filter_map(|dir| Some((*dir, index(dir)?)))
+            .take(PLUGINS_MAX)
+            .collect();
         // 只要这几种文件：另拼一棵树一次取齐。名字是自己编的，仓库里的文件叫什么都不碍事
         let mut tree = Vec::new();
+        for (at, (_, id)) in spare.iter().enumerate() {
+            tree.extend(format!("100644 blob {id}\tspare-{at}.{SHOTS}\0").bytes());
+        }
         for (at, (dir, [_, manifest, changes])) in dirs.iter().take(PLUGINS_MAX).enumerate() {
             for (id, suffix) in [(*manifest, "toml"), (*changes, "md"), (index(dir), SHOTS)] {
                 if let Some(id) = id {
@@ -340,6 +351,16 @@ impl Repo<'_> {
         let tree = line(self.with(READ, &["mktree", "-z", "--missing"], Some(tree))?);
         self.write_out(READ, &tree, work, NOTES_MAX)?;
         let read = |name: String| tree::read(work, &name, TEXT_MAX as u64);
+        let spare = (spare.iter().enumerate())
+            .map(|(at, (dir, _))| {
+                let text = read(format!("spare-{at}.{SHOTS}")).map_err(io);
+                Spare {
+                    name: dir.to_string(),
+                    source: self.url.to_string(),
+                    shots: self.shots(dir, &shots[dir], text),
+                }
+            })
+            .collect();
         let mut items = Vec::new();
         for (at, (dir, [id, _, changes])) in dirs.into_iter().take(PLUGINS_MAX).enumerate() {
             let manifest = read(format!("{at}.toml")).map_err(io);
@@ -362,7 +383,7 @@ impl Repo<'_> {
                 )),
             }
         }
-        Ok(items)
+        Ok((items, spare))
     }
 
     /// 插件 `dir` 的配图：`files` 是它那个目录里的文件，`index` 是索引。写得不对的不列，记进日志。
@@ -463,8 +484,8 @@ impl Shelf {
         };
         repo.init()?;
         let commit = repo.fetch(branch)?.unwrap_or_default();
-        let plugins = match commit.is_empty() {
-            true => Vec::new(),
+        let (plugins, spare) = match commit.is_empty() {
+            true => Default::default(),
             false => {
                 let work = Staged::new(staged.dir());
                 repo.plugins(&commit, work.dir())?
@@ -476,6 +497,7 @@ impl Shelf {
             fetched: fr_core::store::now_ms(),
             by: version(),
             plugins,
+            spare,
         };
         let text = serde_json::to_vec(&note).map_err(|err| err.to_string())?;
         std::fs::write(staged.dir().join(NOTE), text).map_err(io)?;
@@ -989,6 +1011,10 @@ impl Library {
                 })
                 .collect(),
             sources: all.iter().map(|(source, now)| source.origin(now)).collect(),
+            spare: (all.iter().filter(|(source, _)| source.official))
+                .filter_map(|(_, (shelf, _))| Some(shelf.as_ref()?.note.spare.iter().cloned()))
+                .flatten()
+                .collect(),
         };
         let shelves = all.into_iter().filter_map(|(_, (shelf, _))| shelf);
         (listing, shelves.collect())
