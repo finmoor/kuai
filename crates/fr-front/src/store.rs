@@ -10,6 +10,8 @@ use fr_core::schedule::Wall;
 use fr_core::task_text;
 use fr_core::tf;
 
+use crate::batch::{BatchBar, BatchNote};
+
 /// 这一端正在装、正在更新的，和刚才没装成的。
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -89,7 +91,7 @@ impl StoreAct {
         }
     }
 
-    fn says(label: impl Into<String>, tone: &str, tip: String) -> StoreAct {
+    pub(crate) fn says(label: impl Into<String>, tone: &str, tip: String) -> StoreAct {
         StoreAct {
             label: label.into(),
             tone: tone.to_string(),
@@ -122,6 +124,33 @@ fn shot(source: &str, one: &Shot) -> StoreShot {
         text: one.text().to_string(),
         width: picture.width,
         height: picture.height,
+    }
+}
+
+/// 一行的勾选框。`act` 是空的不能勾：`tip` 写着原因的画成灰的，`tip` 也空着的（已启用）不画。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct StorePick {
+    /// 勾上以后要做的：`install` 没装的，`enable` 装着没启用的
+    pub act: String,
+    /// 勾着（[`crate::batch::Batch`] 画上）
+    pub on: bool,
+    pub tip: String,
+}
+
+impl StorePick {
+    fn can(act: &str) -> StorePick {
+        StorePick {
+            act: act.to_string(),
+            ..StorePick::default()
+        }
+    }
+
+    fn no(tip: impl Into<String>) -> StorePick {
+        StorePick {
+            tip: tip.into(),
+            ..StorePick::default()
+        }
     }
 }
 
@@ -224,6 +253,7 @@ pub struct StoreRow {
     pub act: StoreAct,
     /// 封面；没有配图的卡片画大的 `icon`
     pub shot: Option<StoreShot>,
+    pub pick: StorePick,
 }
 
 /// 筛选的一项：「全部」和各个用途，「全部来源」和各个插件源。
@@ -260,6 +290,9 @@ pub struct StoreView {
     pub waiting: bool,
     /// 一行也没有时写的
     pub empty: String,
+    /// 批量：底部那一条、做完以后列表上面的一条（[`crate::batch::Batch`] 画上）
+    pub bar: Option<BatchBar>,
+    pub note: Option<BatchNote>,
 }
 
 /// 「已安装」里的一个：图标、用途和插件库里的一样。
@@ -269,6 +302,11 @@ pub struct InstalledRow {
     pub name: String,
     pub icon: String,
     pub kinds: String,
+    pub pick: StorePick,
+    /// 批量正在启用它：「正在启用…」，代替右边的开关
+    pub doing: String,
+    /// 批量没启用成的原因，写成一句
+    pub failed: String,
 }
 
 /// 「已安装」列出哪几个（一行别的样子见 [`fr_core::plugins::PluginRow`]）。
@@ -282,6 +320,9 @@ pub struct InstalledView {
     pub rows: Vec<InstalledRow>,
     /// 装着，但一行也没有时写的
     pub empty: String,
+    /// 同 [`StoreView::bar`]、[`StoreView::note`]
+    pub bar: Option<BatchBar>,
+    pub note: Option<BatchNote>,
 }
 
 /// 「已安装」照用途 `tag`、搜索的字 `query` 列出来。另装的在前，同 [`Plugins::view`]。
@@ -311,6 +352,9 @@ pub fn installed_view(plugins: &Plugins, query: &str, tag: &str) -> InstalledVie
                 name: one.name.clone(),
                 icon: icon(kinds.first().copied().unwrap_or_default()),
                 kinds: said_kinds(&kinds),
+                pick: pick_own(one, &[]),
+                doing: String::new(),
+                failed: String::new(),
             }
         })
         .collect();
@@ -322,6 +366,8 @@ pub fn installed_view(plugins: &Plugins, query: &str, tag: &str) -> InstalledVie
         tags,
         tag,
         rows,
+        bar: None,
+        note: None,
     }
 }
 
@@ -408,6 +454,8 @@ pub fn store_view(
             (false, _) => String::new(),
         },
         rows,
+        bar: None,
+        note: None,
     }
 }
 
@@ -487,10 +535,49 @@ fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -
             Some(act) => act,
         },
         shot: item.shots.first().map(|first| shot(&one.source, first)),
+        pick: pick(one, had, work, here),
     }
 }
 
-fn icon(kind: &str) -> String {
+/// 插件库里的 `one` 能不能勾；`works` 是单独在装、在更新的。
+pub(crate) fn pick_in(
+    one: &Listed,
+    plugins: &Plugins,
+    works: &[StoreWork],
+    here: &StoreHere,
+) -> StorePick {
+    let had = Had::of(one, plugins);
+    let work = works.iter().find(|work| work.on(one, had.own.is_some()));
+    pick(one, had, work, here)
+}
+
+fn pick(one: &Listed, had: Had, work: Option<&StoreWork>, here: &StoreHere) -> StorePick {
+    let busy = work.is_some_and(|work| work.error.is_empty());
+    if let (Some(plugin), false) = (had.own, busy) {
+        return pick_own(plugin, &[]);
+    }
+    let act = act(Some(one), had, work, here).unwrap_or_default();
+    match (act.act.as_str(), act.tip.is_empty()) {
+        ("install", _) => StorePick::can("install"),
+        (_, true) => StorePick::no(act.label),
+        (_, false) => StorePick::no(act.tip),
+    }
+}
+
+/// 装着的 `plugin` 能不能勾：没启用的能。
+pub(crate) fn pick_own(plugin: &Plugin, works: &[StoreWork]) -> StorePick {
+    if (works.iter()).any(|work| work.name == plugin.name && work.error.is_empty()) {
+        return StorePick::no(tr("正在更新…"));
+    }
+    match plugin.state {
+        State::Enabled => StorePick::default(),
+        State::Unconfirmed | State::Changed | State::Disabled => StorePick::can("enable"),
+        State::Broken if plugin.note.is_empty() => StorePick::no(tr("无法使用")),
+        State::Broken => StorePick::no(plugin.note.clone()),
+    }
+}
+
+pub(crate) fn icon(kind: &str) -> String {
     offers::icon(kind).to_string()
 }
 

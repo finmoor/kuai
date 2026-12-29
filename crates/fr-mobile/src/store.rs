@@ -9,6 +9,7 @@ use fr_core::i18n::tr;
 use fr_core::library::{Intro, ListAsk, Listing, ShotAsk, ShowAsk};
 use fr_core::plugins::{Named, Plugins, Source, Using, method};
 use fr_core::tf;
+use fr_front::batch::{Batch, BatchConfirm, BatchPick};
 use fr_front::store::{
     self, InstalledView, IntroView, SourceRow, StoreAsk, StoreHere, StoreLayouts, StoreView,
     StoreWork,
@@ -45,6 +46,8 @@ struct State {
     /// 读的路上插件源加了、移除了：那一份里没有，读完再要一遍
     again: bool,
     works: Vec<StoreWork>,
+    /// 批量装、启用
+    batch: Batch,
     /// 说明和更新记录，照「名字 插件源 版本」记着；读不到的是原因
     intros: HashMap<String, Result<Intro, String>>,
 }
@@ -231,6 +234,22 @@ impl PluginStore {
         }
     }
 
+    /// 批量接着做：一个一个发，到等确认、做完为止。
+    fn drive(&self) {
+        let next = || {
+            self.change(|state| {
+                let none = Plugins::default();
+                let plugins = state.plugins.as_ref().unwrap_or(&none);
+                state.batch.next(plugins)
+            })
+        };
+        while let Some(call) = next() {
+            let error = (self.run(call.method, call.params).err())
+                .map_or(String::new(), |err| err.to_string());
+            self.change(|state| state.batch.done(&error));
+        }
+    }
+
     fn here(&self, zone: i32) -> StoreHere {
         let conn = self.conn().ok();
         StoreHere {
@@ -333,22 +352,23 @@ impl PluginStore {
     pub fn view(&self, query: String, tag: String, source: String, zone: i32) -> Option<StoreView> {
         let here = self.here(zone);
         let state = self.state.lock().unwrap();
-        let none = Plugins::default();
-        Some(store::store_view(
-            state.listing.as_ref()?,
-            state.plugins.as_ref().unwrap_or(&none),
-            &state.works,
-            &here,
-            &query,
-            &tag,
-            &source,
-        ))
+        let (listing, none) = (state.listing.as_ref()?, Plugins::default());
+        let plugins = state.plugins.as_ref().unwrap_or(&none);
+        let works = &state.works;
+        let mut view = store::store_view(listing, plugins, works, &here, &query, &tag, &source);
+        (state.batch).store(&mut view, listing, plugins, works, &here);
+        Some(view)
     }
 
     /// 「已安装」列出哪几个；列表还没读到过是空的。
     pub fn installed_view(&self, query: String, tag: String) -> Option<InstalledView> {
+        let here = self.here(0);
         let state = self.state.lock().unwrap();
-        Some(store::installed_view(state.plugins.as_ref()?, &query, &tag))
+        let (plugins, empty) = (state.plugins.as_ref()?, Listing::default());
+        let listing = state.listing.as_ref().unwrap_or(&empty);
+        let mut view = store::installed_view(plugins, &query, &tag);
+        (state.batch).installed(&mut view, listing, plugins, &state.works, &here);
+        Some(view)
     }
 
     /// 取一张配图（`StoreShot` 的 `source`、`id`）：要联网，头一次慢。取不到的画占位，不用提示。`id` 一样就是
@@ -362,6 +382,55 @@ impl PluginStore {
             height: info.height,
             bytes,
         })
+    }
+
+    /// 点了一个的勾选框；`source` 是那一行的，「已安装」里的给空的。
+    pub fn toggle(&self, name: String, source: String) {
+        self.change(|state| state.batch.toggle(&name, &source));
+    }
+
+    /// 「全选」：`rest` 是那一条的 `rest`。
+    pub fn pick(&self, rest: Vec<BatchPick>) {
+        self.change(|state| state.batch.pick(&rest));
+    }
+
+    /// 「取消选择」。
+    pub fn unpick(&self) {
+        self.change(|state| state.batch.clear());
+    }
+
+    /// 关掉做完以后的那一条。
+    pub fn batch_shut(&self) {
+        self.change(|state| state.batch.shut());
+    }
+
+    /// 做勾着的：`enable` 是「安装并启用…」「启用…」，不是的是「仅安装」。到等确认（[`Self::batch_confirm`]）、做完才
+    /// 返回。
+    pub fn batch_start(&self, enable: bool) {
+        let here = self.here(0);
+        self.change(|state| {
+            let (none, empty) = (Plugins::default(), Listing::default());
+            let listing = state.listing.as_ref().unwrap_or(&empty);
+            let plugins = state.plugins.as_ref().unwrap_or(&none);
+            (state.batch).start(enable, listing, plugins, &state.works, &here);
+        });
+        self.drive();
+    }
+
+    /// 等着确认的框；没有是空的。
+    pub fn batch_confirm(&self) -> Option<BatchConfirm> {
+        self.state.lock().unwrap().batch.confirm().cloned()
+    }
+
+    /// 点了确认框里的「启用」：做完才返回。
+    pub fn batch_agree(&self) {
+        self.change(|state| state.batch.agree());
+        self.drive();
+    }
+
+    /// 关掉了确认框：装上的留着，不启用。
+    pub fn batch_refuse(&self) {
+        self.change(|state| state.batch.refuse());
     }
 
     /// 读插件源 `source`（空的先看装着的）里插件 `name` 的说明和更新记录：读过的先画着，没读成也留着。

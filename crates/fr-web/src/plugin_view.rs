@@ -1,6 +1,7 @@
 //! 插件的页面、面板（[`fr_front::view`]）、插件库（[`fr_front::store`]）和表单里写成引用的密码，给网页用的
 //! 一层。
 
+use fr_front::batch::{Batch, BatchPick};
 use fr_front::store;
 use fr_front::view::{self, Fit};
 use wasm_bindgen::prelude::*;
@@ -74,6 +75,125 @@ pub fn plugins_installed(plugins: &str, query: &str, tag: &str) -> Result<String
 #[wasm_bindgen]
 pub fn plugin_layouts(saved: &str) -> String {
     json(&store::layouts(saved))
+}
+
+/// 批量装、启用（[`Batch`]）：插件库、「已安装」共用一份。各个参数同 [`plugin_store`]、[`plugins_installed`]。
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct PluginBatch(Batch);
+
+#[wasm_bindgen]
+impl PluginBatch {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> PluginBatch {
+        PluginBatch::default()
+    }
+
+    /// 同 [`plugin_store`]，画上勾选（`rows[].pick`）、底部那一条（`bar`）、做完以后的那一条（`note`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn store(
+        &self,
+        listing: &str,
+        plugins: &str,
+        works: &str,
+        here: &str,
+        query: &str,
+        tag: &str,
+        source: &str,
+    ) -> Result<String, JsError> {
+        let listing = serde_json::from_str(listing).map_err(bad)?;
+        let plugins = serde_json::from_str(plugins).map_err(bad)?;
+        let works: Vec<store::StoreWork> = serde_json::from_str(works).map_err(bad)?;
+        let here = serde_json::from_str(here).map_err(bad)?;
+        let mut view = store::store_view(&listing, &plugins, &works, &here, query, tag, source);
+        (self.0).store(&mut view, &listing, &plugins, &works, &here);
+        Ok(json(&view))
+    }
+
+    /// 同 [`plugins_installed`]，画上同样的几样。
+    #[allow(clippy::too_many_arguments)]
+    pub fn installed(
+        &self,
+        listing: &str,
+        plugins: &str,
+        works: &str,
+        here: &str,
+        query: &str,
+        tag: &str,
+    ) -> Result<String, JsError> {
+        let listing = serde_json::from_str(listing).map_err(bad)?;
+        let plugins = serde_json::from_str(plugins).map_err(bad)?;
+        let works: Vec<store::StoreWork> = serde_json::from_str(works).map_err(bad)?;
+        let here = serde_json::from_str(here).map_err(bad)?;
+        let mut view = store::installed_view(&plugins, query, tag);
+        (self.0).installed(&mut view, &listing, &plugins, &works, &here);
+        Ok(json(&view))
+    }
+
+    /// 点了一个的勾选框；`source` 是那一行的，「已安装」里的给空的。
+    pub fn toggle(&mut self, name: &str, source: &str) {
+        self.0.toggle(name, source);
+    }
+
+    /// 「全选」：`rest` 是 `bar.rest`。
+    pub fn pick(&mut self, rest: &str) -> Result<(), JsError> {
+        let rest: Vec<BatchPick> = serde_json::from_str(rest).map_err(bad)?;
+        self.0.pick(&rest);
+        Ok(())
+    }
+
+    /// 「取消选择」。
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// 关掉做完以后的那一条。
+    pub fn shut(&mut self) {
+        self.0.shut();
+    }
+
+    /// 开始：`enable` 是「安装并启用…」「启用…」，不是的是「仅安装」。接着循环叫 [`Self::next`]。
+    pub fn start(
+        &mut self,
+        enable: bool,
+        listing: &str,
+        plugins: &str,
+        works: &str,
+        here: &str,
+    ) -> Result<(), JsError> {
+        let listing = serde_json::from_str(listing).map_err(bad)?;
+        let plugins = serde_json::from_str(plugins).map_err(bad)?;
+        let works: Vec<store::StoreWork> = serde_json::from_str(works).map_err(bad)?;
+        let here = serde_json::from_str(here).map_err(bad)?;
+        (self.0).start(enable, &listing, &plugins, &works, &here);
+        Ok(())
+    }
+
+    /// 下一个要发的请求 `{name, method, params}`；没有是 `null`。`plugins` 要是上一个请求做完以后的。
+    pub fn next(&mut self, plugins: &str) -> Result<String, JsError> {
+        let plugins = serde_json::from_str(plugins).map_err(bad)?;
+        Ok(json(&self.0.next(&plugins)))
+    }
+
+    /// 刚才那个请求回来了；没成的 `error` 是原因。
+    pub fn done(&mut self, error: &str) {
+        self.0.done(error);
+    }
+
+    /// 等着确认的框；没有是 `null`。
+    pub fn confirm(&self) -> String {
+        json(&self.0.confirm())
+    }
+
+    /// 点了「启用」：接着循环叫 [`Self::next`]。
+    pub fn agree(&mut self) {
+        self.0.agree();
+    }
+
+    /// 关掉了确认框。
+    pub fn refuse(&mut self) {
+        self.0.refuse();
+    }
 }
 
 /// 这一次没问成主机（`err`）：手上的 `listing`（空的是还没读到过）标成旧的。

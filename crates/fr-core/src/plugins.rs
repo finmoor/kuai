@@ -1555,6 +1555,11 @@ pub fn program_name(id: &str) -> String {
     }
 }
 
+/// 启用前的确认框里，运行自己代码的插件说的那一句。
+pub fn usual_lead() -> &'static str {
+    tr("启用后，它的代码以您的身份在此主机上运行：")
+}
+
 fn plugin_row(plugin: &Plugin) -> PluginRow {
     let (program, groups) = plugin.shown();
     // 确认时说的是哪家程序；只做文件预览的没有
@@ -1575,7 +1580,7 @@ fn plugin_row(plugin: &Plugin) -> PluginRow {
                 _ if plugin.declares() => tr("它不运行自己的程序。启用后：").to_string(),
                 true => tr("开发模式：直接运行此目录中的代码，文件更改后不再确认。它的代码以您的身份在此主机上运行：")
                     .to_string(),
-                false => tr("启用后，它的代码以您的身份在此主机上运行：").to_string(),
+                false => usual_lead().to_string(),
             },
             points: confirm_points(plugin, &subject),
             run: run_line(plugin),
