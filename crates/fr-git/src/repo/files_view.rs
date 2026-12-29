@@ -2102,7 +2102,12 @@ impl RepoView {
         }
         // 预览着的：几行、几页，哪些没给全
         if let Some(shown) = tab.shown() {
-            bar = bar.child(ui::clipped("preview-note", shown.read(cx).note()));
+            let note = shown.read(cx).note(cx);
+            bar = bar.child(
+                ui::clipped("preview-note", note.clone())
+                    .test_support()
+                    .aria_label(note),
+            );
         }
         bar = bar.child(div().flex_1());
         match &tab.body {

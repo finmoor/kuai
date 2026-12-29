@@ -1596,12 +1596,13 @@ impl RepoView {
         };
         tab.by = by;
         tab.epoch += 1;
+        let accept = super::preview::accepts(cx);
         tab.load_task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             // 不能直接显示的：主机上有插件能转就去转
             let asked = match &result {
                 Ok((stat, bytes)) if stat.exists && !stat.dir && !readable(class, stat, bytes) => {
-                    super::preview::ask(&channel, &repo, &path).await
+                    super::preview::ask(&channel, &repo, &path, accept).await
                 }
                 _ => None,
             };

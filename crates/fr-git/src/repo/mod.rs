@@ -64,6 +64,7 @@ mod request_new;
 mod requests;
 mod restore;
 mod sheet_grid;
+mod sheet_math;
 mod sidebar;
 mod stage_diff;
 mod subs;

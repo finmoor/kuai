@@ -1060,7 +1060,7 @@ impl PreviewDiff {
         };
         let (note, findable) = {
             let shown = shown.read(cx);
-            (shown.note(), shown.searchable())
+            (shown.note(cx), shown.searchable())
         };
         let theme = cx.theme();
         let (danger, muted) = (theme.danger, theme.muted_foreground);
@@ -1441,6 +1441,7 @@ impl PreviewDiff {
                 name: sheet.name.clone().into(),
                 tip: joined([&sheet.name, &made.summary]).into(),
                 chip,
+                hidden: false,
             }
         });
         sheet_tabs(
@@ -1520,9 +1521,8 @@ impl Render for PreviewDiff {
                         view.clone()
                     }
                     None => {
-                        let name = super::files::split(&self.ask.path).1.to_string();
                         let refs = self.refs.clone();
-                        let view = cx.new(|cx| Shown::new(name.into(), preview, refs, window, cx));
+                        let view = cx.new(|cx| Shown::new(preview, refs, window, cx));
                         // 网页视图是单独一层，画在外框的下边两个圆角上
                         let round = match self.at {
                             Where::Compare => px(0.),

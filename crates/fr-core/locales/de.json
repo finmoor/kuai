@@ -6428,5 +6428,8 @@
   "角度|参数名": "Grad",
   "求和 {sum} · 平均 {mean} · 计数 {count}": "Summe {sum} · Mittelwert {mean} · Anzahl {count}",
   "向左旋转": "Nach links drehen",
-  "保存旋转后的图片": "Gedrehtes Bild speichern"
+  "保存旋转后的图片": "Gedrehtes Bild speichern",
+  "其他程序已修改此文件，旋转未保存。": "Ein anderes Programm hat diese Datei geändert. Die Drehung wurde nicht gespeichert.",
+  "此文件没有标题": "Diese Datei hat keine Überschriften",
+  "{name}（已隐藏）": "{name} (ausgeblendet)"
 }

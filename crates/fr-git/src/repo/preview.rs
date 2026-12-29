@@ -18,32 +18,27 @@ use std::sync::Arc;
 use fr_channel::Channel;
 use fr_core::diff_find::{MAX_HITS, occurrences};
 use fr_core::i18n::tr;
-use fr_core::preview::{Format, Preview, Refusal};
+use fr_core::preview::{Accept, Format, Preview, Refusal, Sheet};
+use fr_core::tf;
 use fr_ui::find_bar::{FindAct, FindLook, find_bar, stepped};
 use fr_ui::ui;
 use fr_webview::WebView;
-use gpui_kit::base::actions::{
-    SelectDown, SelectNextColumn, SelectPageDown, SelectPageUp, SelectPrevColumn, SelectUp,
-};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, InputState, SelectAll};
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::text::{RangeHighlight, RenderedText, TextView, TextViewState};
-use gpui_kit::component::{FocusableExt as _, Sizable as _, Size, v_flex};
+use gpui_kit::component::v_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::RepoView;
 use super::files::{OpenFile, open_editor_search};
 use super::markdown::DocRefs;
-use super::sheet_grid::{Grid, ROW, SheetTab, copy_cell, pick, sheet_tabs, step};
+use super::sheet_grid::{Grid, SheetTab, sheet_tabs};
 
 /// 问来的结果。
 pub(super) type Asked = Result<Preview, Refusal>;
 
 /// 一个文件转出来能看的样子。
 pub(super) struct Shown {
-    /// 文件名
-    name: SharedString,
     preview: Arc<Preview>,
     refs: DocRefs,
     view: View,
@@ -80,7 +75,7 @@ enum View {
     Web(Entity<WebView>),
     Text(Entity<EditorState>),
     Sheets {
-        table: Entity<TableState<Grid>>,
+        grid: Entity<Grid>,
         at: usize,
         scroll: ScrollHandle,
     },
@@ -114,12 +109,25 @@ impl Hits {
     }
 }
 
+/// 这台电脑画得了什么：表格的样子都画得了；网页要能嵌网页视图，嵌不了的 Word 转成 Markdown 看。
+pub(super) fn accepts(cx: &mut App) -> &'static [Accept] {
+    match fr_webview::available(cx) {
+        true => &[Accept::Html, Accept::Look],
+        false => &[Accept::Look],
+    }
+}
+
 /// 主机上有插件能转就去转。没有是 None。
-pub(super) async fn ask(channel: &Channel, repo: &str, path: &str) -> Option<Asked> {
+pub(super) async fn ask(
+    channel: &Channel,
+    repo: &str,
+    path: &str,
+    accept: &[Accept],
+) -> Option<Asked> {
     if !channel.previewable(path).await {
         return None;
     }
-    let asked = channel.fs_preview(repo, path, false).await;
+    let asked = channel.fs_preview_as(repo, path, false, accept).await;
     match asked {
         Ok(preview) => Some(Ok(preview)),
         Err(err) => match Refusal::of(&err) {
@@ -134,7 +142,6 @@ pub(super) async fn ask(channel: &Channel, repo: &str, path: &str) -> Option<Ask
 
 impl Shown {
     pub(super) fn new(
-        name: SharedString,
         preview: Preview,
         refs: DocRefs,
         window: &mut Window,
@@ -149,7 +156,6 @@ impl Shown {
         let preview = Arc::new(preview);
         let (view, watched) = Self::view_of(&preview, None, window, cx);
         Self {
-            name,
             preview,
             refs,
             view,
@@ -186,12 +192,13 @@ impl Shown {
         self.corners = corners;
     }
 
-    /// 几行、几页，哪些没给全。
-    pub(super) fn note(&self) -> String {
+    /// 几行、几页，哪些没给全；选中了几格数字的，先写求和。
+    pub(super) fn note(&self, cx: &App) -> String {
         let mut parts = Vec::new();
-        if let View::Sheets { at, .. } = &self.view
+        if let View::Sheets { grid, at, .. } = &self.view
             && let Some(sheet) = self.preview.sheets.get(*at)
         {
+            parts.push(grid.read(cx).tally().to_string());
             parts.push(sheet.note());
         }
         parts.push(self.preview.note());
@@ -242,36 +249,23 @@ impl Shown {
                 (View::Text(editor), None)
             }
             Format::Sheets => {
-                let was = match old {
-                    Some(View::Sheets { at, .. }) => *at,
-                    _ => 0,
-                };
-                let at = if was < preview.sheets.len() { was } else { 0 };
-                let mut grid = Grid::new(preview.clone(), at);
-                grid.measure(window, cx);
-                let table = cx.new(|cx| {
-                    TableState::new(grid, window, cx)
-                        .cell_selectable(true)
-                        .row_header(false)
-                        .row_selectable(false)
-                        .col_selectable(false)
-                        .col_movable(false)
-                        .sortable(false)
-                        .loop_selection(false)
-                });
-                let watched = cx.subscribe(&table, |_, table, event, cx| {
-                    // 行号那一列、表尾那一行不算格子：选到就挪到旁边的格子上
-                    if let TableEvent::SelectCell(row, col) = *event {
-                        table.update(cx, |table, _| table.delegate_mut().leave_names());
-                        let last = table.read(cx).delegate().last_row();
-                        let to = (row.min(last), col.max(1));
-                        if to != (row, col) {
-                            table.update(cx, |table, cx| table.set_selected_cell(to.0, to.1, cx));
-                        }
-                    }
-                });
+                // 重新转了一遍的：还是那张、停在原处
+                if let Some(View::Sheets { grid, at, scroll }) = old {
+                    let at = if *at < preview.sheets.len() { *at } else { 0 };
+                    grid.update(cx, |grid, cx| grid.set_preview(preview.clone(), at, cx));
+                    let (grid, scroll) = (grid.clone(), scroll.clone());
+                    let watched = cx.observe(&grid, |_, _, cx| cx.notify());
+                    return (View::Sheets { grid, at, scroll }, Some(watched));
+                }
+                // 先看头一张没藏着的
+                let hidden = |sheet: &Sheet| sheet.look.as_ref().is_some_and(|look| look.hidden);
+                let at = preview.sheets.iter().position(|sheet| !hidden(sheet));
+                let at = at.unwrap_or(0);
+                let grid = cx.new(|cx| Grid::new(preview.clone(), at, cx));
+                // 选中的变了，状态条上的求和跟着变
+                let watched = cx.observe(&grid, |_, _, cx| cx.notify());
                 let view = View::Sheets {
-                    table,
+                    grid,
                     at,
                     scroll: ScrollHandle::new(),
                 };
@@ -282,22 +276,14 @@ impl Shown {
 
     /// 换一张工作表：从头看起，焦点给表格，查找照新的这张重来。
     fn pick_sheet(&mut self, to: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let View::Sheets { table, at, .. } = &mut self.view else {
+        let View::Sheets { grid, at, .. } = &mut self.view else {
             return;
         };
         *at = to;
-        let mut grid = Grid::new(self.preview.clone(), to);
-        grid.measure(window, cx);
-        table.update(cx, |table, cx| {
-            *table.delegate_mut() = grid;
-            table.clear_selection(cx);
-            table.refresh(cx);
-            table.scroll_to_row(0, cx);
-            table.scroll_to_col(1, cx);
-        });
+        grid.update(cx, |grid, cx| grid.show_sheet(to, cx));
         // 接着能用方向键、Ctrl+F
-        let table = table.clone();
-        table.focus_handle(cx).focus(window, cx);
+        let grid = grid.clone();
+        grid.focus_handle(cx).focus(window, cx);
         self.search(false, cx);
         cx.notify();
     }
@@ -395,14 +381,13 @@ impl Shown {
         let (weak, strong) = (ui::found(false, cx), ui::found(true, cx));
         let pos = self.find.pos;
         match (&self.view, &self.find.hits) {
-            (View::Sheets { table, .. }, Hits::Cells(cells)) => {
+            (View::Sheets { grid, .. }, Hits::Cells(cells)) => {
                 let current = pos.and_then(|pos| cells.get(pos)).copied();
-                table.update(cx, |table, cx| {
-                    table.delegate_mut().set_hits(cells, current);
+                grid.update(cx, |grid, cx| {
+                    grid.set_hits(cells, current, cx);
                     if let Some(at) = current.filter(|_| reveal) {
-                        pick(table, at, cx);
+                        grid.pick(at, cx);
                     }
-                    cx.notify();
                 });
             }
             (View::Doc(state), Hits::Ranges(ranges)) => {
@@ -465,10 +450,17 @@ impl Shown {
         let View::Sheets { at, scroll, .. } = &self.view else {
             return None;
         };
-        let tabs = self.preview.sheets.iter().map(|sheet| SheetTab {
-            name: sheet.name.clone().into(),
-            tip: sheet.name.clone().into(),
-            chip: None,
+        let tabs = self.preview.sheets.iter().map(|sheet| {
+            let hidden = sheet.look.as_ref().is_some_and(|look| look.hidden);
+            SheetTab {
+                name: sheet.name.clone().into(),
+                tip: match hidden {
+                    true => tf!("{name}（已隐藏）", name = sheet.name).into(),
+                    false => sheet.name.clone().into(),
+                },
+                chip: None,
+                hidden,
+            }
         });
         sheet_tabs(tabs.collect(), *at, scroll, Self::pick_sheet, cx)
     }
@@ -478,7 +470,7 @@ impl Focusable for Shown {
     /// 焦点放到内容上：表格的方向键、Ctrl+C 要它。
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.view {
-            View::Sheets { table, .. } => table.focus_handle(cx),
+            View::Sheets { grid, .. } => grid.focus_handle(cx),
             View::Text(editor) => editor.focus_handle(cx),
             View::Doc(state) => state.read(cx).focus_handle().clone(),
             View::Web(web) => web.focus_handle(cx),
@@ -487,7 +479,7 @@ impl Focusable for Shown {
 }
 
 impl Render for Shown {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.view {
             View::Doc(state) => {
                 let (link, image) = (self.refs.link.clone(), self.refs.image.clone());
@@ -511,39 +503,7 @@ impl Render for Shown {
                 .readonly(true)
                 .size_full()
                 .into_any_element(),
-            View::Sheets { table, .. } => {
-                // 界面缩放、字体换了：列宽跟着变
-                table.update(cx, |table, cx| {
-                    if table.delegate_mut().measure(window, cx) {
-                        table.refresh(cx);
-                    }
-                });
-                let copied = table.clone();
-                let area = div().id("sheet-area").size_full();
-                let area = arrows::<SelectUp>(area, table, (-1, 0));
-                let area = arrows::<SelectDown>(area, table, (1, 0));
-                let area = arrows::<SelectPrevColumn>(area, table, (0, -1));
-                let area = arrows::<SelectNextColumn>(area, table, (0, 1));
-                let area = arrows::<SelectPageUp>(area, table, (-1, 0));
-                let area = arrows::<SelectPageDown>(area, table, (1, 0));
-                area.on_key_down(move |event: &KeyDownEvent, _, cx| {
-                    let key = &event.keystroke;
-                    if key.key == "c" && key.modifiers.secondary(cx) && !key.modifiers.shift {
-                        copied.update(cx, copy_cell);
-                        cx.stop_propagation();
-                    }
-                })
-                .child(
-                    DataTable::new(table)
-                        .with_size(Size::Size(px(ROW)))
-                        .header_row_height(px(ROW * table.read(cx).delegate().head_lines()))
-                        .bordered(false)
-                        // 键盘在哪由选中的那一格表示
-                        .focus_ring(false)
-                        .accessibility_label(self.name.clone()),
-                )
-                .into_any_element()
-            }
+            View::Sheets { grid, .. } => grid.clone().into_any_element(),
         };
         v_flex()
             .size_full()
@@ -551,22 +511,6 @@ impl Render for Shown {
             .child(div().flex_1().min_h_0().child(body))
             .children(self.render_tabs(cx))
     }
-}
-
-/// 按了往 `(行, 列)` 走的键：组件库的表格要先点过一格才认方向键，也走不到列名那一行，这些在这里做。
-fn arrows<A: Action>(
-    area: Stateful<Div>,
-    table: &Entity<TableState<Grid>>,
-    by: (isize, isize),
-) -> Stateful<Div> {
-    let table = table.clone();
-    area.capture_action(move |_: &A, _, cx| {
-        table.update(cx, |table, cx| {
-            if step(table, by, cx) {
-                cx.stop_propagation();
-            }
-        })
-    })
 }
 
 impl RepoView {
@@ -583,7 +527,7 @@ impl RepoView {
         if same || tab.side.task.is_some() {
             return;
         }
-        let asked = channel.fs_preview(&repo, &tab.path, false);
+        let asked = channel.fs_preview_as(&repo, &tab.path, false, accepts(cx));
         tab.side.why = None;
         tab.side.task = Some(cx.spawn_in(window, async move |this, cx| {
             let asked = asked.await.map_err(|err| {
@@ -652,9 +596,9 @@ impl RepoView {
             return old;
         }
         let path = (self.files.tab_mut(id)).map_or_else(String::new, |tab| tab.path.clone());
-        let (dir, name) = super::files::split(&path);
+        let (dir, _) = super::files::split(&path);
         let refs = self.doc_refs(dir.to_string(), cx);
-        cx.new(|cx| Shown::new(name.to_string().into(), preview, refs, window, cx))
+        cx.new(|cx| Shown::new(preview, refs, window, cx))
     }
 
     /// Ctrl+F：显示着的是预览时打开它的查找条。不是预览的返回假。
