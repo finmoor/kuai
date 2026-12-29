@@ -6,7 +6,7 @@
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
-## Unreleased
+## 3.3.0
 
 - Kuai now supports Traditional Chinese, Japanese, Korean, Spanish, French and German on desktop, Android and the web.
 - Android: When Kuai doesn't support the system language, host and session messages now use English consistently.
