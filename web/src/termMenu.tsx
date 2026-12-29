@@ -2,12 +2,20 @@
 // 运行命令、管理预设。
 import { t, tf } from "./i18n";
 import { PresetIcon, type IconView } from "./ManagePresets";
+import { beginTalk } from "./New";
+import { termPrefs, veilTerm } from "./termPrefs";
 import { call, core, go, listed, listedKeys, open, see, termSize, type Call, type Tool } from "./state";
 import { attempt, fail, form, reason, type MenuEntry } from "./ui";
 
 interface PresetView {
   id: string;
   name: string;
+  /** 能开成对话 */
+  chat: boolean;
+  no_chat: string;
+  chat_name: string;
+  program: string;
+  runner: unknown;
   tool: Tool;
   icon: IconView;
 }
@@ -21,8 +29,15 @@ interface TermChoices {
 export async function startTerm(dir: string, what: string): Promise<void> {
   const host = core();
   if (!host) return;
+  if (termPrefs.value.sessionShow === "chat" && what.startsWith("preset:")) {
+    const choices = JSON.parse(host.term_choices()) as TermChoices;
+    const preset = choices.presets.find((one) => `preset:${one.id}` === what);
+    // 只能在主机上开对话的预设选了运行环境：照旧开终端
+    if (preset?.chat && !(preset.runner && preset.no_chat)) return beginTalk(dir, preset);
+  }
   const { cols, rows } = termSize();
-  await openTerm(async () => JSON.parse(host.open_term(dir, what, await listedKeys(), cols, rows)) as Call);
+  const ai = what.startsWith("resume:");
+  await openTerm(async () => JSON.parse(host.open_term(dir, what, await listedKeys(), cols, rows)) as Call, ai);
 }
 
 /** 在 `dir` 运行默认预设（没有默认的开 shell；同电脑版 NewTerminal）。 */
@@ -32,10 +47,11 @@ export function startDefault(dir: string): void {
   void startTerm(dir, choices?.default ? `preset:${choices.default}` : "");
 }
 
-/** 照 `ask` 给的 `term.open` 开一个终端，开好了去看它。 */
-export async function openTerm(ask: () => Promise<Call>): Promise<void> {
+/** 照 `ask` 给的 `term.open` 开一个终端，开好了去看它。`ai`：里面起的是 AI 程序。 */
+export async function openTerm(ask: () => Promise<Call>, ai = false): Promise<void> {
   try {
     const id = await open(await ask());
+    if (ai) veilTerm(id);
     await listed(id);
     see(id);
     go(`/s/${encodeURIComponent(id)}`);

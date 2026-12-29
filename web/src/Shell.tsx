@@ -84,7 +84,7 @@ import { focusTerm, TermView } from "./Term";
 import { startDefault } from "./termMenu";
 import { useKey, withKey } from "./keys";
 import { worktree_same_path as same_dir } from "./core/fr_web";
-import { showsTalk, useShown } from "./termPrefs";
+import { showsTalk, useShown, useVeil } from "./termPrefs";
 import { ExportChat } from "./sessionExport";
 import { closeMenu, ContextMenu, fail, inlineSubmenus, menu, Modal, Notice, reason, Sash, useSize, type MenuEntry } from "./ui";
 import { Tips } from "./tips";
@@ -712,7 +712,27 @@ function SessionPane(props: { row: SessionRow; found?: { word: string; item: str
   const asleep = !!info?.slept;
   const raising = useRaising(row.id, info && asleep);
   const chat = (row.talk || raising) && showsTalk(row);
-  useShown(row.id, chat, asleep);
+  const veiled = useVeil(row, info?.alive === false || info?.programs?.length === 0) && !chat;
+  useShown(row.id, chat || veiled, asleep);
+  if (veiled) {
+    return (
+      <>
+        <SessionHead row={row} />
+        <div class="termrow">
+          <div class="chatcol">
+            <div class="chat" />
+            <div class="slb">
+              <div class="sbn">
+                <i class="spin" />
+                <span class="sbt">{t("正在启动…")}</span>
+              </div>
+            </div>
+          </div>
+          <SessionDetails row={row} />
+        </div>
+      </>
+    );
+  }
   if (chat) {
     return (
       <>

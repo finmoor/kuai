@@ -150,6 +150,24 @@ class TalkTest : Flow() {
     }
 
     @Test
+    fun 认不出的框_看着画面按键() {
+        Host.chat("第一句话")
+        open()
+        tap("第一句话")
+        reads("收到：第一句话")
+        type("/mobile")
+        tap("发送")
+        see("终端正在等待操作", 30)
+        see("终端画面")
+        shot("认不出的框")
+        tap("Esc")
+        gone("终端正在等待操作")
+        type("接着说")
+        tap("发送")
+        reads("收到：接着说")
+    }
+
+    @Test
     fun 在对话和终端之间切换() {
         Host.chat("第一句话")
         enter("第一句话")

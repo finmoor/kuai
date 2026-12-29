@@ -33,7 +33,7 @@ import {
   type Call,
 } from "./state";
 import { StillTerm } from "./Term";
-import { showsTalk, toggleTalk } from "./termPrefs";
+import { showsTalk, toggleTalk, veilTerm } from "./termPrefs";
 import { autofocus, confirm, fail, menu, reason, useWide } from "./ui";
 import "./archive.css";
 
@@ -101,6 +101,7 @@ export async function resumeBy(make: (keys: string, cols: number, rows: number) 
     // 等的时候去了别的页：不拉过来，会话在左栏里
     if (location.pathname !== at) return true;
     if (from) raiseFrom(from, id);
+    else veilTerm(id);
     see(id);
     go(`/s/${encodeURIComponent(id)}`);
     return true;

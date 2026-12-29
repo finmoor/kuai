@@ -181,7 +181,7 @@ async fn 插件库_搜索_看介绍_装上_启用_更新和停用前说关掉哪
         .await;
     in_window(cx, handle, |window, cx| window.click("plugin-menu-log", cx));
     cx.wait_for(handle, WAIT, |window, _| {
-        let started = |at: usize| label(window, ("plugin-log-line", at)).contains(" · 已启动");
+        let started = |at: usize| label(window, ("plugin-log-line", at)).contains("Started");
         (0..9).any(started) && ready(window, "plugin-log-copy")
     })
     .await;

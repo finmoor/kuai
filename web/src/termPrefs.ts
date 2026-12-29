@@ -1,7 +1,7 @@
 // 终端设置（同电脑版 `TerminalSettings`、`TermAlerts`）：字号、行高、光标、回滚行数、选中即复制、右键、Ctrl+V，
 // 标出离开期间有更新的、会话行多一行最后一行字。存在这个浏览器里，改了开着的终端立即跟着变。
 import { signal } from "@preact/signals";
-import { useEffect } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 
 export type TermCursor = "block" | "bar" | "underline";
 
@@ -105,6 +105,31 @@ export function useShown(id: string, chat: boolean, asleep: boolean): void {
   }, [id, chat, asleep]);
   // 去看别的了
   useEffect(() => () => void (stays.value = null), [id]);
+}
+
+/** 刚开的终端里会起来一个 AI 程序：认出来以前不露出终端（同电脑版 `draw_veil`） */
+const veil = signal<{ id: string; at: number } | null>(null);
+/** 最多遮这么久；过了 `EMPTY` 还没有程序的（没装、命令写错）提前露出来（毫秒） */
+const VEIL = 8000;
+const EMPTY = 5000;
+
+export function veilTerm(id: string): void {
+  veil.value = { id, at: Date.now() };
+}
+
+/** 会话 `row` 现在遮着终端。`empty`：里面没有程序。 */
+export function useVeil(row: { id: string; talk: boolean; chat_first: boolean }, empty: boolean): boolean {
+  const now = veil.value;
+  const mine = now?.id === row.id && !row.talk && showsTalk(row);
+  const past = mine ? Date.now() - now.at : 0;
+  const on = mine && past < VEIL && !(empty && past >= EMPTY);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!on) return;
+    const timer = setTimeout(() => redraw((n) => n + 1), (past < EMPTY ? EMPTY : VEIL) - past + 50);
+    return () => clearTimeout(timer);
+  });
+  return on;
 }
 
 /** 顶栏的切换：在终端和对话之间换。 */

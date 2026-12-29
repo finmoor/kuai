@@ -133,7 +133,38 @@ const typed = signal(sessionStorage.getItem(TEXT_KEY) ?? "");
 const attached = signal<Draft[]>([]);
 const starting = signal(false);
 /** 正在开的是对话：先摆出对话页 */
-const begun = signal<{ name: string; text: string } | null>(null);
+const begun = signal<{ name: string; text: string; place: string } | null>(null);
+/** 目录写在标题下的名字；没选目录的是临时会话 */
+const placeOf = (dir: string) => (dir ? dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop()! : t("临时会话"));
+
+/** 从「新建终端」的菜单里选了预设，照设置要显示成对话：直接开成对话，不先开终端再换（同电脑版 `as_talk`）。 */
+export async function beginTalk(dir: string, preset: { id: string; program: string; chat_name: string }): Promise<void> {
+  const host = core();
+  if (!host || starting.value) return;
+  starting.value = true;
+  begun.value = { name: preset.program || preset.chat_name, text: "", place: placeOf(dir) };
+  const from = location.pathname + location.search;
+  go("/new");
+  const page = location.pathname;
+  try {
+    const { cols, rows } = termSize();
+    const what = JSON.parse(host.start(JSON.stringify({ chat: true, preset: preset.id }), dir, await listedKeys(), cols, rows)) as Call;
+    const id = await open(what);
+    opened(id, (what.params as { agent: string }).agent, "");
+    await listed(id);
+    // 等的时候去了别的页：不拉过来
+    if (location.pathname !== page) return;
+    see(id);
+    go(`/s/${encodeURIComponent(id)}`, true);
+  } catch (err) {
+    fail(tf("会话启动失败：{err}", { err: reason(err) }));
+    if (location.pathname === page) go(from, true);
+  } finally {
+    starting.value = false;
+    begun.value = null;
+  }
+}
+
 effect(() => (typed.value ? sessionStorage.setItem(TEXT_KEY, typed.value) : sessionStorage.removeItem(TEXT_KEY)));
 losable("attached", () => attached.value.length);
 
@@ -357,7 +388,7 @@ export function NewPage(props: { dir?: string }) {
     if (busy || !host) return;
     if (env && (env.problem || env.missing)) return setTried((n) => n + 1);
     starting.value = true;
-    begun.value = asChat && chosen ? { name: chosen.program || chosen.chat_name, text: takesText ? text.trim() : "" } : null;
+    begun.value = asChat && chosen ? { name: chosen.program || chosen.chat_name, text: takesText ? text.trim() : "", place: placeOf(dir) } : null;
     const page = location.pathname;
     try {
       let where = spot.kind === "tree" ? spot.path : dir;
@@ -435,7 +466,7 @@ export function NewPage(props: { dir?: string }) {
       {body}
     </section>
   );
-  if (busy && begun.value) return <Opening name={begun.value.name} text={begun.value.text} place={dir ? dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop()! : t("临时会话")} />;
+  if (busy && begun.value) return <Opening name={begun.value.name} text={begun.value.text} place={begun.value.place} />;
   return (
     <div
       class="ns"

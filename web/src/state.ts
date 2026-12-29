@@ -371,6 +371,9 @@ export interface TermInfo {
   rows?: number;
   /** 休眠着、正在恢复。主机断开时也照它最后说的（`SessionRow.state` 那时一律是「不确定」） */
   slept?: Slept;
+  alive?: boolean;
+  /** 正在运行的程序；还不知道的没有 */
+  programs?: string[] | null;
 }
 
 /** 休眠的说明（同电脑版 `TermSlept`）。 */
