@@ -48,6 +48,7 @@ import io.github.finmoor.kuai.front.IntroView
 import io.github.finmoor.kuai.front.StoreAct
 import io.github.finmoor.kuai.front.StoreAsk
 import io.github.finmoor.kuai.front.StoreRow
+import io.github.finmoor.kuai.front.StoreTag
 import io.github.finmoor.kuai.front.StoreView
 import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
@@ -189,7 +190,7 @@ internal fun StoreList(
                             if (reading && !look) Sticks(20.dp) else TextLink(view.staleAct.label, onClick = if (look) onSources else onRead)
                         }
                     }
-                    StoreTags(view, tag, onTag, onSource)
+                    StoreTags(view.tags, view.sources, tag, view.source, onTag, onSource)
                 }
             }
             if (view.empty.isNotEmpty()) item(key = "empty") { Blank(R.drawable.ic_search, view.empty) }
@@ -204,25 +205,25 @@ internal fun StoreList(
 
 /** 一排小牌：来源（几个插件源时才有，点了选）在前，后面是各个用途，各带几个。 */
 @Composable
-private fun StoreTags(view: StoreView, now: String, onTag: (String) -> Unit, onSource: (String) -> Unit) {
+internal fun StoreTags(tags: List<StoreTag>, sources: List<StoreTag>, now: String, source: String, onTag: (String) -> Unit, onSource: (String) -> Unit = {}) {
     val p = kuai
     var picking by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 18.dp, top = 10.dp, end = 18.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        view.sources.firstOrNull { it.id == view.source }?.let { from ->
+        sources.firstOrNull { it.id == source }?.let { from ->
             Tag(from.label, from.id.isNotEmpty(), Modifier.widthIn(max = 220.dp), trail = { Ico(R.drawable.ic_chevron_down, p.dim, size = 15.dp) }) { picking = true }
         }
-        view.tags.forEach { tag ->
+        tags.forEach { tag ->
             val on = tag.id == now
             Tag(tag.label, on, trail = { Text(tag.count.toString(), color = if (on) p.mute else p.dim, fontSize = 13.sp, maxLines = 1) }) { onTag(tag.id) }
         }
     }
     if (picking) {
         PickSheet(stringResource(R.string.plugin_sources), onDismiss = { picking = false }) {
-            view.sources.forEach { one ->
-                PickLine(one.label, on = one.id == view.source, lines = 3, trail = { if (one.id.isNotEmpty()) Tail(one.count.toString()) }) {
+            sources.forEach { one ->
+                PickLine(one.label, on = one.id == source, lines = 3, trail = { if (one.id.isNotEmpty()) Tail(one.count.toString()) }) {
                     picking = false
                     onSource(one.id)
                 }

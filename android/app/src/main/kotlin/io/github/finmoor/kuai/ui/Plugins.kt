@@ -52,6 +52,7 @@ import io.github.finmoor.kuai.core.PluginSettings
 import io.github.finmoor.kuai.core.ProgramLine
 import io.github.finmoor.kuai.core.RemoveAsk
 import io.github.finmoor.kuai.core.SessionProvider
+import io.github.finmoor.kuai.front.InstalledView
 import io.github.finmoor.kuai.front.SyncOdd
 import io.github.finmoor.kuai.front.Tool
 import kotlinx.coroutines.launch
@@ -162,6 +163,8 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     var browsing by rememberSaveable { mutableStateOf(library || open != null) }
     var query by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf("") }
+    // 「已安装」选着的用途
+    var mine by rememberSaveable { mutableStateOf("") }
     var source by rememberSaveable { mutableStateOf("") }
     var sources by rememberSaveable { mutableStateOf(false) }
     val sourceActs = remember(store) { SourceActs(store, scope) }
@@ -215,7 +218,7 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
             },
             foot = {
                 FootColumn {
-                    if (browsing) SearchField(query, stringResource(R.string.search_plugins), modifier = Modifier, glass = true) { query = it }
+                    if (browsing || !list?.plugins.isNullOrEmpty()) SearchField(query, stringResource(R.string.search_plugins), modifier = Modifier, glass = true) { query = it }
                     if (!typing) {
                         FootMiddle {
                             Segments(listOf(stringResource(R.string.plugins_installed), stringResource(R.string.plugin_library)), if (browsing) 1 else 0, glass = true) {
@@ -252,7 +255,11 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
                     introFrom = ""
                     intro = name
                 }
-                Rolling(pad, scroll) { Installed(core, host, list, shared?.odds.orEmpty(), live, acts, onOpen = show, onMore = { more = it }) }
+                val picked = remember(turn, query, mine) { store.installedView(query, mine) }
+                Rolling(pad, scroll) {
+                    picked?.takeIf { !list?.plugins.isNullOrEmpty() }?.let { StoreTags(it.tags, emptyList(), it.tag, "", onTag = { id -> mine = id }) }
+                    Installed(core, host, list, picked, shared?.odds.orEmpty(), live, query.isBlank(), acts, onOpen = show, onMore = { more = it })
+                }
             }
         }
     }
@@ -324,14 +331,17 @@ fun PluginsScreen(core: Core, host: String, name: String? = null, open: String? 
     }
 }
 
-/** 装着的几个；`odds` 是和别的主机不一样的几条：正在按别的主机装的列在最后。 */
+/** 装着的几个，照用途、搜索的字 `picked` 列；`odds` 是和别的主机不一样的几条：正在按别的主机装的列在最后（还不知道是什么用途，
+ * 没筛、没搜（`whole`）的时候才列）。 */
 @Composable
 private fun Installed(
     core: Core,
     host: String,
     list: PluginList?,
+    picked: InstalledView?,
     odds: List<SyncOdd>,
     live: Boolean,
+    whole: Boolean,
     acts: PluginActs,
     onOpen: (String) -> Unit,
     onMore: (PluginLine) -> Unit,
@@ -345,10 +355,12 @@ private fun Installed(
     }
     val of = odds.filter { it.key.startsWith(PLUGIN_KEY) && it.act != "join" }.associateBy { it.key.removePrefix(PLUGIN_KEY) }
     val retry = { odd: SyncOdd -> acts.run { core.syncRetry(host, odd.key, odd.seen) } }
-    list.plugins.forEach { line ->
+    val lines = picked?.rows?.mapNotNull { row -> list.plugins.firstOrNull { it.name == row.name } } ?: list.plugins
+    if (picked?.empty?.isNotEmpty() == true) Blank(R.drawable.ic_search, picked.empty)
+    lines.forEach { line ->
         InstalledLine(line, of[line.name], live && !busy, onRetry = retry, onOpen = { onOpen(line.name) }) { onMore(line) }
     }
-    of.filterKeys { name -> list.plugins.none { it.name == name } }.values.forEach { odd ->
+    if (whole && picked?.tag.isNullOrEmpty()) of.filterKeys { name -> list.plugins.none { it.name == name } }.values.forEach { odd ->
         val bad = odd.act == "retry"
         RowItem(odd.name, icon = R.drawable.ic_package, sub = if (bad) odd.text else "", subLines = 4, subColor = p.bad) {
             if (bad) TextLink(stringResource(R.string.retry), enabled = live && !busy) { retry(odd) } else Doing(odd.text)

@@ -155,6 +155,74 @@ pub struct StoreView {
     pub empty: String,
 }
 
+/// 「已安装」里的一个：图标、用途和插件库里的一样。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct InstalledRow {
+    pub name: String,
+    pub icon: String,
+    pub kinds: String,
+}
+
+/// 「已安装」列出哪几个（一行别的样子见 [`fr_core::plugins::PluginRow`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct InstalledView {
+    /// 「全部」和有插件的各个用途；个数不看搜索的字
+    pub tags: Vec<StoreTag>,
+    /// 选着的用途；没有插件了的回到「全部」
+    pub tag: String,
+    pub rows: Vec<InstalledRow>,
+    /// 装着，但一行也没有时写的
+    pub empty: String,
+}
+
+/// 「已安装」照用途 `tag`、搜索的字 `query` 列出来。
+pub fn installed_view(plugins: &Plugins, query: &str, tag: &str) -> InstalledView {
+    let all = &plugins.plugins;
+    let within =
+        |one: &Plugin, tag: &str| one.kinds().iter().any(|kind| offers::place(kind) == tag);
+    let whole = StoreTag {
+        id: String::new(),
+        label: tr("全部").to_string(),
+        count: all.len() as u32,
+    };
+    let places = (offers::PLACES.iter()).map(|place| StoreTag {
+        id: place.to_string(),
+        label: offers::place_label(place).to_string(),
+        count: all.iter().filter(|one| within(one, place)).count() as u32,
+    });
+    let places = places.filter(|one| one.count > 0);
+    let tags: Vec<StoreTag> = [whole].into_iter().chain(places).collect();
+    let tag = (tags.iter().find(|one| one.id == tag)).map_or(String::new(), |one| one.id.clone());
+    let rows: Vec<InstalledRow> = (all.iter())
+        .filter(|one| (tag.is_empty() || within(one, &tag)) && one.matches(query))
+        .map(|one| {
+            let kinds = one.kinds();
+            InstalledRow {
+                name: one.name.clone(),
+                icon: icon(kinds.first().copied().unwrap_or_default()),
+                kinds: said_kinds(&kinds),
+            }
+        })
+        .collect();
+    InstalledView {
+        empty: match rows.is_empty() && !all.is_empty() {
+            true => tr("未找到匹配的插件").to_string(),
+            false => String::new(),
+        },
+        tags,
+        tag,
+        rows,
+    }
+}
+
+/// 几种用途写成一句。
+fn said_kinds(kinds: &[&str]) -> String {
+    let labels: Vec<&str> = kinds.iter().map(|kind| offers::label(kind)).collect();
+    labels.join(tr("、"))
+}
+
 /// 插件库画成什么。`query` 是搜索的字，`tag`、`source` 是选着的用途、插件源（[`StoreTag::id`]）。
 pub fn store_view(
     listing: &Listing,
@@ -304,10 +372,7 @@ fn row(one: &Listed, plugins: &Plugins, works: &[StoreWork], here: &StoreHere) -
             None => item.about().to_string(),
         },
         failed: failed.is_some(),
-        kinds: (item.kinds().iter())
-            .map(|kind| offers::label(kind))
-            .collect::<Vec<_>>()
-            .join(tr("、")),
+        kinds: said_kinds(&item.kinds()),
         act: match act(Some(one), had, work, here) {
             // 装着、没什么要做的
             None => StoreAct::says(tr("已启用"), "ok", String::new()),
@@ -859,6 +924,7 @@ fn only_links(using: &Using) -> bool {
 mod tests {
     use super::*;
     use fr_core::library::{Given, Item, OFFICIAL, Release};
+    use fr_core::offers::What;
     use fr_core::plugins::UsingItem;
 
     const ACME: &str = "https://github.com/acme/kuai-plugins";
@@ -950,6 +1016,61 @@ mod tests {
             plugins,
             ..Plugins::default()
         }
+    }
+
+    #[test]
+    fn 已安装的也按用途分_没有插件的用途不列() {
+        let one = |name: &str, program: &str, given: Vec<What>| Plugin {
+            program: program.into(),
+            offers: (given.into_iter())
+                .map(|what| Offer {
+                    id: "x".into(),
+                    what,
+                    ..Offer::default()
+                })
+                .collect(),
+            ..plugin(name, State::Enabled)
+        };
+        let export = What::Export {
+            extension: "md".into(),
+        };
+        let preview = What::Preview {
+            extensions: vec!["zip".into()],
+            first: false,
+        };
+        let command = What::Command {
+            wheres: Vec::new(),
+            slash: String::new(),
+        };
+        let having = having(vec![
+            one("claude", "claude", Vec::new()),
+            one("md", "", vec![export]),
+            one("zip", "", vec![preview, command]),
+        ]);
+        let names = |view: &InstalledView| -> Vec<String> {
+            view.rows.iter().map(|row| row.name.clone()).collect()
+        };
+        let all = installed_view(&having, "", "");
+        let tags: Vec<(&str, u32)> = (all.tags.iter())
+            .map(|tag| (tag.id.as_str(), tag.count))
+            .collect();
+        assert_eq!(tags, [("", 3), ("session", 2), ("git", 1), ("files", 1)]);
+        assert_eq!(names(&all), ["claude", "md", "zip"]);
+        assert_eq!(
+            (&*all.rows[0].icon, &*all.rows[1].icon),
+            ("bot", "download")
+        );
+        assert_eq!(names(&installed_view(&having, "", "files")), ["zip"]);
+        // 用途的名字搜得到；个数不跟着搜索变
+        let found = installed_view(&having, offers::label("export"), "");
+        assert_eq!((names(&found), found.tags[0].count), (vec!["md".into()], 3));
+        assert_eq!(
+            installed_view(&having, "没有", "").empty,
+            "未找到匹配的插件"
+        );
+        // 选着的用途一个都没有了：回到全部
+        let gone = installed_view(&having, "", "notice");
+        assert_eq!((gone.tag.as_str(), gone.rows.len()), ("", 3));
     }
 
     fn acts(view: &StoreView) -> Vec<(String, String, bool)> {

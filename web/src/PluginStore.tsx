@@ -74,8 +74,8 @@ interface IntroView {
   facts: { name: string; value: string; url: string; mono: boolean }[];
 }
 
-/** 搜索的字、选着的用途和插件源：看完介绍回来还在 */
-const query = signal("");
+/** 搜索的字（「已安装」和插件库同一个）、选着的用途和插件源：看完介绍回来还在 */
+export const query = signal("");
 const tag = signal("");
 const from = signal("");
 /** 列表滚到哪了 */
@@ -148,6 +148,16 @@ export function StoreTools() {
   );
 }
 
+/** 「搜索插件」。 */
+export function FindField() {
+  const clear = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || !query.value) return;
+    event.stopPropagation();
+    query.value = "";
+  };
+  return <FilterField search class="pls-find" value={query.value} placeholder={t("搜索插件")} onInput={(text) => (query.value = text)} onKeyDown={clear} />;
+}
+
 /** 分栏那一行后面接的：搜索，只看一个插件源里的（只有一个源时没有）。 */
 export function StoreBar() {
   if (!listing.value) return null;
@@ -155,11 +165,7 @@ export function StoreBar() {
   if (failed || waiting) return null;
   return (
     <>
-      <FilterField search class="pls-find" value={query.value} placeholder={t("搜索插件")} onInput={(text) => (query.value = text)} onKeyDown={(event) => {
-        if (event.key !== "Escape" || !query.value) return;
-        event.stopPropagation();
-        query.value = "";
-      }} />
+      <FindField />
       {sources.length > 0 && (
         <span class="pls-from1">
           <Drop

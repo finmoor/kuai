@@ -19,12 +19,13 @@
 - Returning to a chat shows its previous content immediately while the latest messages sync.
 - Fixed a trust prompt briefly appearing in the terminal before moving to the chat when starting Antigravity in a new directory.
 - Uninstall a plugin directly from its page: right-click its title bar tab, or use the new More button in the page's upper-right corner.
-- Change the model, thinking effort or permission mode in a chat while the program is working. The change applies from the next request.
-- Fixed Claude Code usage failing to update when the computer is busy. Reading it no longer scans the whole session history.
-- When usage can't be read, the reason now matches the actual cause and follows the interface language.
 - Remote hosts now show an operating system logo and how they connect (SSH, VNC, FTP and so on). Kuai detects the system the next time you connect over SSH; you can also choose it in the host's details.
 - Filter remote hosts by connection type, or search them by operating system.
 - Android: The Remote page shows each host's operating system logo and connection type.
+- Installed plugins can be searched and filtered by category, and each one shows its icon and category.
+- Change the model, thinking effort or permission mode in a chat while the program is working. The change applies from the next request.
+- Fixed Claude Code usage failing to update when the computer is busy. Reading it no longer scans the whole session history.
+- When usage can't be read, the reason now matches the actual cause and follows the interface language.
 
 ## 3.2.0
 

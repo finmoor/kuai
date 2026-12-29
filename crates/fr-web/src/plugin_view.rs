@@ -63,6 +63,13 @@ pub fn plugin_store(
     )))
 }
 
+/// 「已安装」列出哪几个（[`store::installed_view`]）。
+#[wasm_bindgen]
+pub fn plugins_installed(plugins: &str, query: &str, tag: &str) -> Result<String, JsError> {
+    let plugins = serde_json::from_str(plugins).map_err(bad)?;
+    Ok(json(&store::installed_view(&plugins, query, tag)))
+}
+
 /// 这一次没问成主机（`err`）：手上的 `listing`（空的是还没读到过）标成旧的。
 #[wasm_bindgen]
 pub fn plugin_store_failed(listing: &str, err: &str) -> Result<String, JsError> {

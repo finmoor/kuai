@@ -12,8 +12,9 @@ use fr_channel::Connection;
 use fr_core::i18n::{tr, trc};
 use fr_core::ledger::{self, Class};
 use fr_core::library::Listing;
-use fr_core::plugins::{Pick, PluginRow, Source, View, method};
+use fr_core::plugins::{Pick, PluginRow, Plugins, Source, View, method};
 use fr_core::sync_view::{Act, Odd};
+use fr_front::store::{InstalledRow, installed_view};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
 use fr_ui::sync::HostSync;
@@ -70,9 +71,11 @@ pub struct PluginsPage {
     reading: bool,
     /// 读的路上插件源加了、移除了：那一份里没有，读完再要一遍
     again: bool,
-    /// 搜索框；画过插件库才有。搜索的字、选着的用途、滚到哪了，看完介绍回来还在
+    /// 搜索框，「已安装」和插件库同一个。搜索的字、选着的用途、滚到哪了，看完介绍回来还在
     find: Option<Entity<InputState>>,
     tag: String,
+    /// 「已安装」选着的用途
+    mine: String,
     /// 选着的插件源（地址）；空的是「全部来源」
     from: String,
     /// 「插件源」对话框；打开过才有
@@ -116,6 +119,7 @@ impl PluginsPage {
             again: false,
             find: None,
             tag: String::new(),
+            mine: String::new(),
             from: String::new(),
             sources: None,
             scrolled: Point::default(),
@@ -446,8 +450,9 @@ impl PluginsPage {
     fn render_row(
         &self,
         index: usize,
-        row: &PluginRow,
+        (row, shown): (&PluginRow, &InstalledRow),
         odd: Option<&Odd>,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let look = lay::Look::of(cx);
@@ -569,6 +574,9 @@ impl PluginsPage {
                                 this.settings(&name, window, cx)
                             })),
                     );
+            } else {
+                // 留着齿轮的位置，前面那一列各行对齐
+                tools = tools.child(div().flex_none().w(px(24.)));
             }
             // 开关：没启用的点了先确认，确认了才开
             let name = row.name.clone();
@@ -611,6 +619,7 @@ impl PluginsPage {
         let tools = tools.child(self.menu_button(index, row, false, cx));
         let go = row.name.clone();
         prefs::list_row(("plugin-row", index), cx)
+            .child(store::mark(&shown.icon, look))
             .child(
                 v_flex().flex_1().min_w_0().child(title).child(
                     ui::clipped_with_tip(("plugin-about", index), small, whole)
@@ -619,6 +628,12 @@ impl PluginsPage {
                 ),
             )
             .children(said)
+            .children(store::kinds_cell(
+                ("plugin-kinds", index),
+                &shown.kinds,
+                width,
+                look,
+            ))
             .child(tools)
             .when(row.intro, |line| {
                 line.cursor_pointer()
@@ -661,24 +676,49 @@ impl PluginsPage {
         .into_any_element()
     }
 
-    fn render_installed(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_installed(
+        &mut self,
+        find: &Entity<InputState>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let sync = HostSync::of(&self.app, &self.key, cx);
         let odds = sync.read(cx).odds(Class::Plugins, cx);
         let of = |name: &str| {
             let key = ledger::key(ledger::PLUGIN, name);
             odds.iter().find(|odd| odd.key == key)
         };
-        let host = self.host.read(cx);
+        let host = self.host.clone();
+        let host = host.read(cx);
+        let mut tags = None;
         let rows: Vec<AnyElement> = match (host.view(), host.error()) {
             (Some(view), _) => {
                 let rows = view.rows.clone();
-                let mut all: Vec<AnyElement> = (rows.iter().enumerate())
-                    .map(|(index, row)| self.render_row(index, row, of(&row.name), cx))
+                let query = find.read(cx).value();
+                let none = Plugins::default();
+                let shown = installed_view(host.plugins().unwrap_or(&none), &query, &self.mine);
+                let mut all: Vec<AnyElement> = (shown.rows.iter())
+                    .filter_map(|one| Some((rows.iter().find(|row| row.name == one.name)?, one)))
+                    .enumerate()
+                    .map(|(index, row)| self.render_row(index, row, of(&row.0.name), width, cx))
                     .collect();
+                if !shown.empty.is_empty() {
+                    all.push(prefs::nothing(shown.empty.clone(), cx));
+                }
+                // 正在装的还不知道是什么用途：只在没筛、没搜的时候列
+                let whole = shown.tag.is_empty() && query.trim().is_empty();
+                if !rows.is_empty() {
+                    let pick = |this: &mut Self, id: String| this.mine = id;
+                    let bar = store::tags("plugins-tag", &shown.tags, &shown.tag, pick, cx);
+                    tags = Some(bar.ml(px(-11.)).mb(px(10.)));
+                }
                 let coming = odds.iter().filter(|odd| {
                     let id = ledger::id_of(&odd.key);
                     let plugin = odd.key == ledger::key(ledger::PLUGIN, id);
-                    plugin && odd.act != Act::Join && !rows.iter().any(|row| row.name == id)
+                    whole
+                        && plugin
+                        && odd.act != Act::Join
+                        && !rows.iter().any(|row| row.name == id)
                 });
                 let coming = coming.enumerate();
                 all.extend(coming.map(|(ix, odd)| self.render_coming(rows.len() + ix, odd, cx)));
@@ -687,7 +727,9 @@ impl PluginsPage {
             (None, Some(err)) => vec![prefs::nothing(err.to_string(), cx)],
             (None, None) => vec![prefs::nothing(tr("正在读取…"), cx)],
         };
-        prefs::list(rows, cx).into_any_element()
+        (v_flex().w_full().children(tags))
+            .child(prefs::list(rows, cx))
+            .into_any_element()
     }
 
     /// 「已安装｜插件库」。
@@ -786,7 +828,8 @@ impl Render for PluginsPage {
         if !store {
             self.say_failed(window, cx);
         }
-        let find = store.then(|| self.query(window, cx));
+        let find = self.query(window, cx);
+        let width = window.viewport_size().width.as_f32();
         let live = self.live(cx).is_some();
         let busy = self.busy(cx);
         let sync = fr_ui::sync::pill(&self.app, &self.key, Class::Plugins, cx);
@@ -814,12 +857,16 @@ impl Render for PluginsPage {
             false => String::new(),
         };
         let bar = h_flex().w_full().gap(px(10.)).child(self.render_switch(cx));
-        let (bar, body) = match find {
-            Some(find) => {
+        let (bar, body) = match store {
+            true => {
                 let (more, body) = self.render_store(find, window, cx);
                 (bar.children(more), body)
             }
-            None => (bar, self.render_installed(cx)),
+            false => {
+                let any = (self.host.read(cx).view()).is_some_and(|view| !view.rows.is_empty());
+                let field = any.then(|| store::find_field(&find, cx));
+                (bar.children(field), self.render_installed(&find, width, cx))
+            }
         };
         // 分栏、搜索不跟着滚
         let head = v_flex()

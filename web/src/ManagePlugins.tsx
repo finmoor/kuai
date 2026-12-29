@@ -1,13 +1,16 @@
 // 管理此主机 → 插件（同电脑版 fr-app/src/plugins_page.rs）：「已安装」是此主机上的插件，启用（先确认）、停用、
 // 更新、设置、复制、卸载；「插件库」和介绍在 PluginStore.tsx。
+import { signal } from "@preact/signals";
 import { useEffect } from "preact/hooks";
+import { plugins_installed } from "./core/fr_web";
 import { Icon } from "./icons";
 import { t } from "./i18n";
-import { Cell, CreateButton } from "./lay";
+import { Cell, CreateButton, PickChip } from "./lay";
+import { ViewIcon } from "./PluginBlocks";
 import { disablePlugin, pluginDialog, updateAsked } from "./PluginDialogs";
 import { PluginSources } from "./PluginSources";
-import { introUrl, PluginIntro, StoreBar, StoreList, StoreTools, storeWhen } from "./PluginStore";
-import { loadPlugins, plugins, pluginsBusy, runPlugin, works, type PluginRow } from "./plugins";
+import { FindField, introUrl, PluginIntro, query, StoreBar, StoreList, StoreTools, storeWhen } from "./PluginStore";
+import { loadPlugins, plugins, pluginsBusy, pluginsRaw, runPlugin, works, type PluginRow } from "./plugins";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage } from "./prefs";
 import { generation, go, link, otherHosts } from "./state";
 import { RetryButton, SyncButton, syncOf, syncShared, useSync, type SyncOdd } from "./sync";
@@ -60,6 +63,16 @@ export function PluginMenuButton(props: { row: PluginRow; big?: boolean }) {
   );
 }
 
+/** 列出哪几个，照用途、搜索的字（公用层 `store::InstalledView`）。 */
+interface InstalledView {
+  tags: { id: string; label: string; count: number }[];
+  tag: string;
+  rows: { name: string; icon: string; kinds: string }[];
+  empty: string;
+}
+
+const tag = signal("");
+
 /** 正在做的：两根筷子，写在做什么。 */
 function Doing(props: { text: string }) {
   return (
@@ -71,7 +84,7 @@ function Doing(props: { text: string }) {
 }
 
 /** `odd`：和别的主机不一样的那一条（正在照它们换、没换成）。 */
-function Row(props: { row: PluginRow; odd?: SyncOdd }) {
+function Row(props: { row: PluginRow; icon: string; kinds: string; odd?: SyncOdd }) {
   const { row, odd } = props;
   const own = works.value.some((one) => one.name === row.name && !one.error);
   const doing = odd?.act === "wait" ? odd.text : own ? t("正在更新…") : "";
@@ -86,6 +99,9 @@ function Row(props: { row: PluginRow; odd?: SyncOdd }) {
   const tone = failed || row.tone === "bad" ? "bad" : row.tone === "warn" || row.note ? "warn" : undefined;
   return (
     <ListRow class="plg" onClick={open}>
+      <span class="plg-ic">
+        <ViewIcon name={props.icon} />
+      </span>
       <span class="ly-words">
         <span class="plg-n">
           <b>{row.intro ? <button onClick={open}>{row.name}</button> : row.name}</b>
@@ -100,6 +116,9 @@ function Row(props: { row: PluginRow; odd?: SyncOdd }) {
           <span>{said}</span>
         </Cell>
       )}
+      <span class="pls-k" title={props.kinds}>
+        {props.kinds}
+      </span>
       <span class="plg-act" onClick={(event) => event.stopPropagation()}>
         {doing ? (
           <Doing text={doing} />
@@ -112,6 +131,7 @@ function Row(props: { row: PluginRow; odd?: SyncOdd }) {
                 {t("更新")}
               </Btn>
             )}
+            {!row.settings && <span class="plg-set none" />}
             {row.settings && (
               <button class="ib plg-ib plg-set" title={t("设置…")} disabled={busy} onClick={() => pluginDialog("settings", row.name)}>
                 <Icon name="gear" />
@@ -138,14 +158,19 @@ function Installed() {
   const rows = now?.view?.rows ?? [];
   // 别的主机上装了、这台还没装上的
   const coming = now?.view ? odds.filter((odd) => odd.key.startsWith("plg:") && odd.act !== "join" && !rows.some((row) => `plg:${row.name}` === odd.key)) : [];
-  return (
+  const view = pluginsRaw.value ? (JSON.parse(plugins_installed(pluginsRaw.value, query.value, tag.value)) as InstalledView) : null;
+  // 正在装的还不知道是什么用途：只在没筛、没搜的时候列
+  const whole = !view || (view.tag === "" && query.value.trim() === "");
+  const list = (
     <List>
       {!now && <Nothing>{live ? t("正在读取…") : t("主机未连接")}</Nothing>}
       {now?.error && <Nothing>{now.error}</Nothing>}
-      {rows.map((row) => (
-        <Row key={row.name} row={row} odd={odds.find((odd) => odd.key === `plg:${row.name}`)} />
-      ))}
-      {coming.map((odd) => (
+      {view?.empty && <Nothing>{view.empty}</Nothing>}
+      {view?.rows.map(({ name, icon, kinds }) => {
+        const row = rows.find((one) => one.name === name);
+        return row && <Row key={name} row={row} icon={icon} kinds={kinds} odd={odds.find((odd) => odd.key === `plg:${name}`)} />;
+      })}
+      {whole && coming.map((odd) => (
         <ListRow key={odd.key} class="plg">
           <span class="ly-words">
             <b>{odd.name}</b>
@@ -163,6 +188,17 @@ function Installed() {
         </ListRow>
       ))}
     </List>
+  );
+  if (!view || rows.length === 0) return list;
+  return (
+    <>
+      <div class="pls-tags">
+        {view.tags.map((one) => (
+          <PickChip key={one.id} text={one.label} count={one.count} on={one.id === view.tag} onClick={() => (tag.value = one.id)} />
+        ))}
+      </div>
+      {list}
+    </>
   );
 }
 
@@ -207,7 +243,7 @@ export function PluginsSection(props: { view?: "store" | "installed"; plugin?: s
           {t("插件库")}
         </button>
       </div>
-      {store && <StoreBar />}
+      {store ? <StoreBar /> : (plugins.value?.view?.rows.length ?? 0) > 0 && <FindField />}
     </>
   );
   return (

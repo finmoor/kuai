@@ -9,8 +9,8 @@ use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
 use fr_core::plugins::Plugins;
 use fr_core::tf;
 use fr_front::store::{
-    IntroView, SourceRow, StoreAct, StoreHere, StoreRow, StoreView, intro_view, source_rows,
-    store_view,
+    IntroView, SourceRow, StoreAct, StoreHere, StoreRow, StoreTag, StoreView, intro_view,
+    source_rows, store_view,
 };
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
@@ -40,6 +40,69 @@ pub(super) const KEPT: ListAsk = ListAsk {
 pub(super) struct Read {
     got: Option<Rc<Intro>>,
     error: String,
+}
+
+/// 行首的图标：照插件提供的第一样。
+pub(super) fn mark(icon: &str, look: lay::Look) -> Icon {
+    glyph(icon).size(px(17.)).flex_none().text_color(look.muted)
+}
+
+/// 「用途」一格；窄的窗口没有。
+pub(super) fn kinds_cell(
+    id: (&'static str, usize),
+    kinds: &str,
+    width: f32,
+    look: lay::Look,
+) -> Option<Div> {
+    let wide = match width > WIDE {
+        true => 150.,
+        false => 116.,
+    };
+    let text = ui::clipped(id, kinds.to_string());
+    let cell = div()
+        .flex_none()
+        .w(px(wide))
+        .child(text.text_size(ui::text_px(12.5)).text_color(look.muted));
+    (width > NARROW).then_some(cell)
+}
+
+/// 「搜索插件」：按 Esc 清空。
+pub(super) fn find_field(find: &Entity<InputState>, cx: &mut App) -> AnyElement {
+    let clear = find.clone();
+    div()
+        .id("store-find")
+        .test_support()
+        .w(px(240.))
+        .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "escape" && !clear.read(cx).value().is_empty() {
+                cx.stop_propagation();
+                clear.update(cx, |find, cx| find.set_value("", window, cx));
+                cx.refresh_windows();
+            }
+        })
+        .child(ui::search_field(find, cx))
+        .into_any_element()
+}
+
+/// 按用途筛选的一行；`pick` 是选了一个。
+pub(super) fn tags(
+    id: &'static str,
+    tags: &[StoreTag],
+    now: &str,
+    pick: fn(&mut PluginsPage, String),
+    cx: &mut Context<PluginsPage>,
+) -> Div {
+    let chips = tags.iter().enumerate().map(|(at, one)| {
+        let to = one.id.clone();
+        let count = Some(one.count as usize);
+        ui::pick_chip((id, at), one.label.clone(), count, one.id == now, cx).on_click(cx.listener(
+            move |this, _, _, cx| {
+                pick(this, to.clone());
+                cx.notify();
+            },
+        ))
+    });
+    (h_flex().flex_wrap().gap(px(3.))).children(chips.collect::<Vec<_>>())
 }
 
 impl PluginsPage {
@@ -392,21 +455,8 @@ impl PluginsPage {
                 .mb(px(12.))
                 .child(warn(vec![view.stale.clone()], warning, cx).child(button.secondary()))
         });
-        let clear = find.clone();
         let width = window.viewport_size().width.as_f32();
-        let field = div()
-            .id("store-find")
-            .test_support()
-            .w(px(240.))
-            .capture_key_down(move |event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !clear.read(cx).value().is_empty() {
-                    cx.stop_propagation();
-                    clear.update(cx, |find, cx| find.set_value("", window, cx));
-                    cx.refresh_windows();
-                }
-            })
-            .child(ui::search_field(&find, cx));
-        let mut top = vec![field.into_any_element()];
+        let mut top = vec![find_field(&find, cx)];
         top.extend(self.source_pick(&view, cx));
         let mut rows: Vec<AnyElement> = (view.rows.iter().enumerate())
             .map(|(at, row)| self.store_row(at, row, width, cx))
@@ -414,10 +464,12 @@ impl PluginsPage {
         if !view.empty.is_empty() {
             rows.insert(0, prefs::nothing(view.empty.clone(), cx));
         }
+        let pick = |this: &mut Self, id: String| this.tag = id;
+        let bar = tags("store-tag", &view.tags, &self.tag, pick, cx);
         let body = v_flex()
             .w_full()
             .children(stale)
-            .child(self.render_tags(&view, cx).ml(px(-11.)).mb(px(10.)))
+            .child(bar.ml(px(-11.)).mb(px(10.)))
             .child(prefs::list(rows, cx));
         (top, body.into_any_element())
     }
@@ -463,25 +515,6 @@ impl PluginsPage {
         Some(div().ml_auto().child(pick).into_any_element())
     }
 
-    fn render_tags(&self, view: &StoreView, cx: &mut Context<Self>) -> Div {
-        let tags = view.tags.iter().enumerate().map(|(at, one)| {
-            let id = one.id.clone();
-            let on = one.id == self.tag;
-            ui::pick_chip(
-                ("store-tag", at),
-                one.label.clone(),
-                Some(one.count as usize),
-                on,
-                cx,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.tag = id.clone();
-                cx.notify();
-            }))
-        });
-        h_flex().flex_wrap().gap(px(3.)).children(tags)
-    }
-
     fn store_row(
         &self,
         at: usize,
@@ -493,15 +526,11 @@ impl PluginsPage {
         let (muted, danger) = (look.muted, look.danger);
         let about = SharedString::from(row.about.clone());
         let (name, source) = (row.name.clone(), row.source.clone());
-        let kinds = match width > WIDE {
-            true => 150.,
-            false => 116.,
-        };
         prefs::list_row(("store-row", at), cx)
             .test_support()
             .aria_label(row.name.clone())
             .cursor_pointer()
-            .child(glyph(&row.icon).size(px(17.)).flex_none().text_color(muted))
+            .child(mark(&row.icon, look))
             .child(
                 v_flex()
                     .flex_1()
@@ -521,15 +550,7 @@ impl PluginsPage {
                             .text_color(if row.failed { danger } else { muted }),
                     ),
             )
-            .when(width > NARROW, |line| {
-                line.child(
-                    div().flex_none().w(px(kinds)).child(
-                        ui::clipped(("store-kinds", at), row.kinds.clone())
-                            .text_size(ui::text_px(12.5))
-                            .text_color(muted),
-                    ),
-                )
-            })
+            .children(kinds_cell(("store-kinds", at), &row.kinds, width, look))
             .child(
                 h_flex()
                     .flex_none()

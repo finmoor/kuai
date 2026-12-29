@@ -175,13 +175,8 @@ pub struct GroupLine {
 /// 图标的名字：和介绍页、插件库里的同一个（照它提供的第一样）。
 fn icon(plugins: &Plugins, name: &str) -> String {
     let plugin = plugins.plugins.iter().find(|one| one.name == name);
-    let kind = plugin.map_or("", |plugin| match plugin.program.is_empty() {
-        false => "agent",
-        true => (plugin.offers.iter().map(|one| one.what.kind()))
-            .find(|kind| !kind.is_empty())
-            .unwrap_or_default(),
-    });
-    offers::icon(kind).to_string()
+    let kind = plugin.and_then(|plugin| plugin.kinds().first().copied());
+    offers::icon(kind.unwrap_or_default()).to_string()
 }
 
 pub(crate) fn plugin_list(plugins: &Plugins) -> PluginList {

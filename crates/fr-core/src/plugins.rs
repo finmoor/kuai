@@ -898,6 +898,34 @@ impl Plugin {
         (program, groups.join(tr("、")))
     }
 
+    /// 带来的各种，一种一次；做哪家程序的排最前（同插件库的 [`crate::library::Item::kinds`]）。
+    pub fn kinds(&self) -> Vec<&str> {
+        let mut kinds: Vec<&str> = match self.program.is_empty() {
+            true => Vec::new(),
+            false => vec!["agent"],
+        };
+        for kind in self.offers.iter().map(|offer| offer.what.kind()) {
+            if !kind.is_empty() && !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
+    }
+
+    /// 搜索 `query`：空格隔开的每个词都要在名字、介绍、它带来的东西里（同 [`crate::library::Item::matches`]）。
+    pub fn matches(&self, query: &str) -> bool {
+        let (program, gives) = self.shown();
+        let mut text = [&self.name, &self.about, &self.about_en, &program, &gives]
+            .map(|text| text.as_str())
+            .join("\n");
+        for kind in self.kinds() {
+            text.push('\n');
+            text.push_str(crate::offers::label(kind));
+        }
+        let text = text.to_lowercase();
+        (query.to_lowercase().split_whitespace()).all(|word| text.contains(word))
+    }
+
     /// 照现在的语言写的那句介绍；没写是空的。
     pub fn about(&self) -> &str {
         crate::i18n::either(&self.about, &self.about_en, "")

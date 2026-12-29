@@ -9,7 +9,9 @@ use fr_core::i18n::tr;
 use fr_core::library::{Intro, ListAsk, Listing, ShowAsk};
 use fr_core::plugins::{Named, Plugins, Source, Using, method};
 use fr_core::tf;
-use fr_front::store::{self, IntroView, SourceRow, StoreAsk, StoreHere, StoreView, StoreWork};
+use fr_front::store::{
+    self, InstalledView, IntroView, SourceRow, StoreAsk, StoreHere, StoreView, StoreWork,
+};
 use serde_json::{Value, json};
 
 use crate::app::{Core, CoreError, Inner};
@@ -325,6 +327,12 @@ impl PluginStore {
             &tag,
             &source,
         ))
+    }
+
+    /// 「已安装」列出哪几个；列表还没读到过是空的。
+    pub fn installed_view(&self, query: String, tag: String) -> Option<InstalledView> {
+        let state = self.state.lock().unwrap();
+        Some(store::installed_view(state.plugins.as_ref()?, &query, &tag))
     }
 
     /// 读插件源 `source`（空的先看装着的）里插件 `name` 的说明和更新记录：读过的先画着，没读成也留着。

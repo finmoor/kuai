@@ -12,6 +12,7 @@
 .plg-act { flex: none; display: flex; align-items: center; gap: 8px; cursor: default; }
 .plg-sw { flex: none; width: 36px; display: flex; justify-content: flex-end; }
 .ib.plg-ib { width: 24px; height: 24px; }
+.plg-set.none { width: 24px; }
 /* 插件库 */
 .gfilter.pls-find { width: 240px; }
 .pls-from1 { margin-left: auto; min-width: 0; display: flex; }
