@@ -136,7 +136,10 @@ impl Native {
                     Err(err) if err.is(RpcError::CANCELLED) => {}
                     Err(err) => {
                         if native.0.slow.mark(&key) {
-                            crate::daemon::log(&format!("{key} 的候选没给出来：{}", err.message));
+                            crate::daemon::log(&format!(
+                                "Could not get suggestions for {key}: {}",
+                                err.log_message()
+                            ));
                         }
                     }
                 }

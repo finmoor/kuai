@@ -186,7 +186,10 @@ impl TermOverview {
 
     /// 并排查看勾上的那几个（2～4 个），焦点进第一格。
     pub(super) fn start_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("点了并排查看：已选 {} 个", self.picks.len());
+        log::info!(
+            "Side-by-side view requested with {} selected",
+            self.picks.len()
+        );
         self.start_split_at(0, window, cx);
     }
 

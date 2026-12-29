@@ -126,7 +126,10 @@ impl Hosted {
                 rewind: launched.rewind,
             };
             if let Err(err) = card::write(&cards, card) {
-                crate::daemon::log(&format!("终端 {} 没有留下说明：{err:#}", spawn.term));
+                crate::daemon::log(&format!(
+                    "Missing handoff details for terminal {}: {err:#}",
+                    spawn.term
+                ));
             }
         }
         Hosted::connect(launched.port, launched.pid, &wire::greeting(token))

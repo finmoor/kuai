@@ -550,7 +550,10 @@ impl Plugins {
         };
         let done = self.fetch(&name, &wanted);
         if let Err(miss) = &done {
-            crate::daemon::log(&format!("同步：装不上插件 {name}：{}", miss.text()));
+            crate::daemon::log(&format!(
+                "Sync: could not install plugin {name}: {}",
+                miss.text()
+            ));
         }
         self.fetches.finish(&name, &wanted, done);
         true
@@ -661,7 +664,9 @@ impl Plugins {
                 .filter(|name| !old.contains_key(*name))
                 .collect();
             if let Err(err) = self.safe.place(&known.owner, what, &added, &old) {
-                crate::daemon::log(&format!("插件 {name} 的密码换不回来：{err:#}"));
+                crate::daemon::log(&format!(
+                    "Could not restore password for plugin {name}: {err:#}"
+                ));
             }
             Held::from(err)
         })

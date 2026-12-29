@@ -686,9 +686,9 @@ impl TermBoard {
             return;
         }
         log::info!(
-            "{} 断开了，终端列表留着",
+            "{} disconnected, keeping terminal list",
             if machine.is_empty() {
-                "本机"
+                "this computer"
             } else {
                 machine
             }
@@ -824,7 +824,7 @@ impl TermBoard {
             let call = conn.session_seen(&ids);
             cx.background_spawn(async move {
                 if let Err(err) = call.await {
-                    log::info!("没告诉主机看过了：{err:#}");
+                    log::info!("Could not mark as read on host: {err:#}");
                 }
             })
             .detach();
@@ -877,9 +877,9 @@ impl TermBoard {
         }
         if flagged > 0 {
             log::info!(
-                "{}：离开期间 {flagged} 个终端有新输出",
+                "{}: {flagged} terminals produced output while away",
                 if machine.is_empty() {
-                    "本机"
+                    "this computer"
                 } else {
                     machine
                 }
@@ -968,10 +968,10 @@ impl TermBoard {
                 changed = true;
                 // 只在 FR_LOG=1 时打出来：断开远程桌面、看不到画面时靠它核对
                 log::info!(
-                    "终端 {}（{}）：{before:?} -> {state:?}",
+                    "Terminal {} ({}): {before:?} -> {state:?}",
                     item.info.key,
                     if machine.is_empty() {
-                        "本机"
+                        "this computer"
                     } else {
                         machine
                     }
@@ -1035,13 +1035,17 @@ impl TermBoard {
             }
             self.shown = shown;
             match &self.shown {
-                None => log::info!("正显示的终端：没有"),
-                Some(Shown::Term(id)) => log::info!("正显示的终端：会话页里选中的 {}", id.term),
-                Some(Shown::Typing(id)) => {
-                    log::info!("正显示的终端：会话页里正在输入的 {}", id.term)
+                None => log::info!("Visible terminals: none"),
+                Some(Shown::Term(id)) => {
+                    log::info!("Visible terminal: selected in Sessions {}", id.term)
                 }
-                Some(Shown::Split(ids)) => log::info!("正显示的终端：并排的 {} 个", ids.len()),
-                Some(Shown::Task(id)) => log::info!("正显示的终端：任务页里的 {}", id.term),
+                Some(Shown::Typing(id)) => {
+                    log::info!("Visible terminal: receiving input in Sessions {}", id.term)
+                }
+                Some(Shown::Split(ids)) => {
+                    log::info!("Visible terminals: {} side by side", ids.len())
+                }
+                Some(Shown::Task(id)) => log::info!("Visible terminal: Tasks {}", id.term),
             }
             self.recompute(cx);
             // 状态没变，哪些该提醒也可能变了（正选中的那个不算）
@@ -1131,7 +1135,7 @@ impl TermBoard {
         for key in &late {
             if self.unstable.insert(key.clone()) {
                 log::info!(
-                    "{key} 的心跳 {} 秒没有回应，标为连接不稳",
+                    "{key}: no heartbeat response for {} seconds, marking connection unstable",
                     BEAT_TIMEOUT.as_secs()
                 );
             }
@@ -1161,7 +1165,7 @@ impl TermBoard {
                     this.beats.remove(&key);
                     // 回了错（连接断了）：交给订阅断开那边去标「未连接」
                     if answered && this.unstable.remove(&key) {
-                        log::info!("{key} 的心跳恢复了");
+                        log::info!("{key}: heartbeat restored");
                         this.recompute(cx);
                         cx.notify();
                     }

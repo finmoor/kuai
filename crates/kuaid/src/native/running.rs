@@ -211,7 +211,7 @@ impl Running {
             Origin::Installed { dir, dev } => {
                 if *dev {
                     crate::daemon::log(&format!(
-                        "插件 {name} 是开发模式：直接运行 {} 里未经确认的代码",
+                        "Plugin {name} is in development mode, running unverified code from {}",
                         dir.display()
                     ));
                 }
@@ -257,7 +257,7 @@ impl Running {
                 });
             }
         };
-        crate::daemon::log(&format!("agent 实现 {} 起来了", manifest.label()));
+        crate::daemon::log(&format!("Agent provider {} started", manifest.label()));
         (host.trace).note(|| tf!("已启动：{plugin}", plugin = manifest.label()));
         for method in super::lint::unmet(manifest, methods.as_deref()) {
             (host.trace).note(|| method.say());
@@ -464,7 +464,10 @@ impl Running {
     pub fn ping(&self) -> bool {
         let sent = self.pings.load(Ordering::SeqCst);
         if sent.saturating_sub(self.inbox.pongs.load(Ordering::SeqCst)) >= MISSED {
-            crate::daemon::log(&format!("agent 实现 {} 没有回心跳，结束它", self.label));
+            crate::daemon::log(&format!(
+                "Agent provider {} missed a heartbeat, terminating it",
+                self.label
+            ));
             self.note(|| tr("没有响应，将结束").to_string());
             return false;
         }
@@ -620,21 +623,21 @@ fn read_from(
             reader.read(input, on, |line| {
                 strays += 1;
                 let log = |text: &str| {
-                    crate::daemon::log(&format!("插件 {} {text}", host.plugin));
+                    crate::daemon::log(&format!("Plugin {} {text}", host.plugin));
                 };
                 if line.len() >= rpc::LINE {
                     // 不读了就算断开，跟着结束它
-                    log("发来的一行超过 64 MB，结束它");
+                    log("Received a line longer than 64 MB, terminating process");
                     (host.trace).note(|| tr("发来的一行超过 64 MB，不再读取").to_string());
                 } else if strays <= STRAYS {
                     let line = host.masks.text(&stray(line));
-                    log(&format!("往标准输出写了不是消息的一行：{line}"));
+                    log(&format!("Unexpected non-message line on stdout: {line}"));
                 }
             });
             inbox.ended.store(true, Ordering::SeqCst);
         });
     if let Err(err) = spawned {
-        crate::daemon::log(&format!("起不了读插件的线程：{err}"));
+        crate::daemon::log(&format!("Could not start plugin reader thread: {err}"));
     }
 }
 

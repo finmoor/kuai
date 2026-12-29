@@ -1229,11 +1229,11 @@ impl TermOverview {
     /// 换掉焦点格里的那个。
     fn select_term(&mut self, slot: TermSlot, window: &mut Window, cx: &mut Context<Self>) {
         log::info!(
-            "会话页选中终端：{} 的第 {} 个{}",
+            "Sessions: selected terminal in {}, index {}{}",
             slot.entry.path,
             slot.number,
             if self.split.is_some() {
-                "（并排中）"
+                " (side by side)"
             } else {
                 ""
             }

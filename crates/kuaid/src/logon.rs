@@ -102,7 +102,7 @@ impl Memo {
                 path = path.display(),
                 reason = err
             );
-            crate::daemon::log(&text);
+            crate::daemon::log(&format!("Could not write {}: {err}", path.display()));
             anyhow::anyhow!(text)
         })
     }
@@ -126,7 +126,9 @@ pub fn status() -> Option<Logon> {
     let found = match task::find() {
         Ok(found) => found,
         Err(err) => {
-            crate::daemon::log(&format!("无法读取保存 Windows 密码的任务：{err:#}"));
+            crate::daemon::log(&format!(
+                "Could not read the scheduled task containing the Windows password: {err:#}"
+            ));
             return None;
         }
     };
@@ -176,7 +178,7 @@ pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Resu
         memo.failed = None;
         // 记不住「不自动保存」的话下次连上又会注册：报错，不说清除成功
         memo.save()?;
-        crate::daemon::log("清除 Windows 密码");
+        crate::daemon::log("Removed Windows password");
         return Ok(Outcome::Done);
     }
     let seen = CLEARED.load(std::sync::atomic::Ordering::SeqCst);
@@ -194,12 +196,12 @@ pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Resu
     let how = if crate::win::elevated() {
         task::register(password, true)?;
         cleared_since(seen)?;
-        "带开机触发器"
+        "with boot trigger"
     } else if from.bridged && JOBS.broker(broker_wait) {
         let token = JOBS.submit(password.to_string(), true, BROKER_TTL);
         JOBS.wait(&token, stopped).map_err(anyhow::Error::msg)?;
         cleared_since(seen)?;
-        "由转接程序注册，带开机触发器"
+        "registered by broker with boot trigger"
     } else if !ask.auto && from.can_elevate() {
         let token = JOBS.submit(password.to_string(), false, UAC_TTL);
         // UAC 那头可能一直没人来领、交活的客户端也走了：到期清掉，不把密码留在内存里
@@ -217,15 +219,15 @@ pub fn set(ask: &LogonAsk, from: &Requester, stopped: &dyn Fn() -> bool) -> Resu
         }
         task::register(password, false)?;
         cleared_since(seen)?;
-        "常驻进程未提权，不带开机触发器"
+        "daemon not elevated, no boot trigger"
     };
     Memo::saved(!ask.auto);
     let by = if ask.auto {
-        "连接时自动保存"
+        "Automatically saved"
     } else {
-        "保存"
+        "Saved"
     };
-    crate::daemon::log(&format!("{by} Windows 密码（{how}）"));
+    crate::daemon::log(&format!("{by} Windows password ({how})"));
     Ok(Outcome::Done)
 }
 
@@ -294,7 +296,9 @@ pub fn wait(ask: &LogonWait, stopped: &dyn Fn() -> bool) -> Result<()> {
     }
     JOBS.wait(&ask.token, stopped).map_err(anyhow::Error::msg)?;
     Memo::saved(true);
-    crate::daemon::log("保存 Windows 密码（以管理员身份注册，带开机触发器）");
+    crate::daemon::log(
+        "Saved Windows password (task registered as administrator with boot trigger)",
+    );
     Ok(())
 }
 
@@ -319,14 +323,16 @@ pub fn start(note: &dyn Fn(&str)) -> Option<bool> {
                 let _ = memo.save();
             }
             note(if started {
-                "经保存了 Windows 密码的任务启动常驻进程"
+                "Starting daemon via the task with the saved Windows password"
             } else {
-                "保存了 Windows 密码的任务未能运行（登录失败，密码可能已更改）"
+                "Task with saved Windows password failed to run. Login failed, the password may have changed"
             });
             Some(started)
         }
         Err(err) => {
-            note(&format!("无法运行保存了 Windows 密码的任务：{err:#}"));
+            note(&format!(
+                "Could not run the task with the saved Windows password: {err:#}"
+            ));
             None
         }
     }

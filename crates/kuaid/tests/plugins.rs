@@ -813,7 +813,7 @@ fn far_view(home: &Home, host: &str) {
     assert_eq!(screen.read(12), b"RFB 003.008\n");
     // 那台上的插件的日志
     let log = on(&["plugin", "log", "vnc"]);
-    for part in [" · 已启动：vnc@", "connect.open"] {
+    for part in [" · Started: vnc@", "connect.open"] {
         assert!(log.contains(part), "缺「{part}」：{log}");
     }
     drop(opened);
@@ -3371,7 +3371,7 @@ fn 带程序定义的_codebuddy() {
         .take(2)
         .collect();
     assert_eq!(said, ["看一下构建", "构建通过"], "{read}");
-    assert!(home.log().contains("agent 实现 codebuddy-agent@"));
+    assert!(home.log().contains("Agent provider codebuddy-agent@"));
 }
 
 /// 在 `dir` 里运行 git。不看这台机器上的配置。
@@ -4471,7 +4471,7 @@ fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
         assert_eq!(listed["sessions"][0]["title"], "看一下构建", "{listed}");
         let read = home.api("chat.read", json!({ "ref": listed["sessions"][0]["ref"] }));
         assert!(read["items"].to_string().contains("构建通过"), "{read}");
-        assert!(home.log().contains(&format!("{name}-copy@0.1.0 起来了")));
+        assert!(home.log().contains(&format!("{name}-copy@0.1.0 started")));
         assert!(!home.log().contains(&format!("{name}-official@")));
     }
     // 没有服务可问的：起得来
@@ -4547,7 +4547,7 @@ fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
     ];
     home.kuai(&task);
     home.wait("触发器挂上了", || {
-        (home.log().contains("triggers-copy@0.1.0 起来了")).then_some(())
+        (home.log().contains("triggers-copy@0.1.0 started")).then_some(())
     });
     let mut turn = 1;
     home.wait("改了文件，任务运行了", || {

@@ -74,7 +74,7 @@ impl ChatView {
                 match usage {
                     Ok(usage) => this.usage = Some(fr_front::mods::context(&usage)),
                     // 总数还看得到，不单独说
-                    Err(err) => log::info!("读上下文明细：{err:#}"),
+                    Err(err) => log::info!("Could not read context breakdown: {err:#}"),
                 }
                 cx.notify();
             })

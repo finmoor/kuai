@@ -412,7 +412,9 @@ impl Native {
             .name("native".into())
             .spawn(move || scan_loop(weak, terms));
         if let Err(err) = spawned {
-            crate::daemon::log(&format!("起不了盯终端的线程：{err}"));
+            crate::daemon::log(&format!(
+                "Could not start terminal monitoring thread: {err}"
+            ));
         }
     }
 
@@ -681,7 +683,10 @@ impl Native {
             .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("没有可预览此类文件的插件")))?;
         let name = by.plugin.as_str();
         let failed = |err: RpcError| {
-            crate::daemon::log(&format!("插件 {name} 没预览成：{}", err.message));
+            crate::daemon::log(&format!(
+                "Preview failed for plugin {name}: {}",
+                err.log_message()
+            ));
             let message = match err.code {
                 RpcError::BROKEN => tr("文件已损坏或格式不符").to_string(),
                 RpcError::TOO_BIG => tr("文件过大，无法预览").to_string(),
@@ -1485,7 +1490,10 @@ impl Native {
             by: Default::default(),
         };
         let failed = |err: fr_plugin::rpc::RpcError| {
-            crate::daemon::log(&format!("插件 {plugin} 没导出成：{}", err.message));
+            crate::daemon::log(&format!(
+                "Export failed for plugin {plugin}: {}",
+                err.log_message()
+            ));
             let message = tf!("导出失败：{reason}", reason = err.said());
             ApiError::new(ErrorCode::Failed, message)
                 .with_details(serde_json::json!({ "plugin": plugin, "reason": err.message }))
@@ -2225,7 +2233,9 @@ fn scan(inner: &Arc<Inner>, terms: &Registry) -> Option<Procs> {
             Ok(_) => {
                 talks.insert(term, Entry { talk, missed: 0 });
             }
-            Err(err) => crate::daemon::log(&format!("起不了终端 {term} 的线程：{err}")),
+            Err(err) => crate::daemon::log(&format!(
+                "Could not start thread for terminal {term}: {err}"
+            )),
         }
     }
     drop(talks);
@@ -2291,13 +2301,14 @@ fn ask_caps(inner: &Inner, talk: Arc<Talk>) {
             }
             match plugin_caps(&plugins, talk.program, ctx, false) {
                 Ok(caps) => talk.set_caps(caps),
-                Err(err) => {
-                    crate::daemon::log(&format!("读不到 {} 能选的模型：{err:#}", talk.program.id))
-                }
+                Err(err) => crate::daemon::log(&format!(
+                    "Could not list available models for {}: {err:#}",
+                    talk.program.id
+                )),
             }
         });
     if let Err(err) = asked {
-        crate::daemon::log(&format!("起不了问模型的线程：{err}"));
+        crate::daemon::log(&format!("Could not start model query thread: {err}"));
     }
 }
 

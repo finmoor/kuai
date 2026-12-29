@@ -122,7 +122,7 @@ impl NotifyPage {
                 match got {
                     Ok(board) => this.changed(board),
                     Err(err) => {
-                        log::warn!("通知渠道：{method}：{err:#}");
+                        log::warn!("Notification channel {method} failed: {err:#}");
                         let note = fr_ui::failure::from_text(&format!("{err:#}"));
                         window.push_notification(note, cx);
                         this.load(cx);
@@ -157,7 +157,7 @@ impl NotifyPage {
                         this.sent = Some(id);
                     }
                     Err(err) => {
-                        log::warn!("测试通知：{err:#}");
+                        log::warn!("Test notification failed: {err:#}");
                         this.load(cx);
                     }
                 }

@@ -63,7 +63,7 @@ fn 日志_收发和标准错误输出_遮掉密码_截断_跟着看() {
         log.contains("收到").then_some(log)
     });
     for part in [
-        " · 已启动：tool@0.1.0",
+        " · Started: tool@0.1.0",
         r#" → {"jsonrpc":"2.0""#,
         " ! 收到 say，口令 ***",
         r#""message":"好""#,
@@ -133,8 +133,8 @@ fn 日志_收发和标准错误输出_遮掉密码_截断_跟着看() {
     home.fails(&["plugin", "run", "tool/quit", "--app"]);
     until("收到 quit");
     home.kuai(&["plugin", "run", "tool/say", "--app"]);
-    until("已退出");
-    until("已启动");
+    until("Exited");
+    until("Started:");
     until("收到 say");
     child.kill().unwrap();
     child.wait().unwrap();
@@ -143,7 +143,7 @@ fn 日志_收发和标准错误输出_遮掉密码_截断_跟着看() {
     home.kuai(&["plugin", "disable", "tool", "--yes"]);
     assert!(
         home.kuai(&["plugin", "log", "tool", "-n", "1"])
-            .ends_with("· 已停止")
+            .ends_with("· Stopped")
     );
     home.kuai(&["plugin", "remove", "tool", "--yes"]);
     let gone = home.fails(&["plugin", "log", "tool"]);
@@ -162,9 +162,17 @@ fn 日志_起不来的写着原因() {
     home.kuai(&["plugin", "enable", "tool", "--yes"]);
     let err = home.fails(&["plugin", "run", "tool/say", "--app"]);
     assert!(err.contains("请查看插件日志"), "{err}");
+    let daemon = home.log();
+    assert!(
+        daemon.contains("Cannot start plugin \"tool\": The plugin exited"),
+        "{daemon}"
+    );
     let log = home.wait("它写的", || {
         let log = home.kuai(&["plugin", "log", "tool"]);
         log.contains("! 缺一个文件").then_some(log)
     });
-    assert!(log.contains("· 无法启动插件「tool」：插件已退出"), "{log}");
+    assert!(
+        log.contains("· Cannot start plugin \"tool\": The plugin exited. See the plugin's log"),
+        "{log}"
+    );
 }

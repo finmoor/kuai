@@ -238,7 +238,7 @@ pub fn request(dial: &Dial, method: &str, ask: SshJump) -> Result<serde_json::Va
                 Ok(Some(remote.add_temp(&id, &key, &start.forward, now())))
             })?;
             crate::daemon::log(&format!(
-                "添加手机：在 SSH 主机 {host} 上登记了临时密钥 {id}"
+                "Phone pairing: registered temporary key {id} on SSH host {host}"
             ));
             serde_json::to_value(Ticket {
                 id,

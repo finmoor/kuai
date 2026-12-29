@@ -178,7 +178,7 @@ fn set_explorer_label(unc: &str, name: Option<&str>, drive: &str) {
         },
     };
     if let Err(err) = result {
-        log::warn!("设置资源管理器里 {drive} 的名称失败：{err}");
+        log::warn!("Could not set the name of {drive} in File Explorer: {err}");
         return;
     }
     #[link(name = "shell32")]
@@ -304,7 +304,7 @@ impl AppState {
             return;
         };
         let place = mounted.place().to_string();
-        log::info!("映射到 {place} 的目录在 Kuai 以外被卸载");
+        log::info!("Directory mounted at {place} was unmounted outside Kuai");
         cx.background_executor()
             .spawn(async move { drop(mounted) })
             .detach();
@@ -460,7 +460,9 @@ impl AppState {
             });
         if unmounting.is_ok() && finished.recv_timeout(UNMOUNT_WAIT).is_err() {
             let secs = UNMOUNT_WAIT.as_secs();
-            log::warn!("退出时映射在 {secs} 秒内没有断开完，还没落到主机上的写入可能丢了");
+            log::warn!(
+                "Mounts did not disconnect within {secs} seconds on exit. Pending writes may have been lost"
+            );
         }
     }
 
@@ -505,7 +507,7 @@ impl AppState {
                 futures::future::select(drained, Box::pin(timer)).await
             {
                 let secs = UNMOUNT_WAIT.as_secs();
-                log::warn!("映射在 {secs} 秒内没有断开完，还没落到主机上的写入可能丢了");
+                log::warn!("Mounts did not disconnect within {secs} seconds. Pending writes may have been lost");
             }
             this.update(cx, |this, cx| then(this, cx)).ok();
         })
@@ -543,7 +545,10 @@ impl AppState {
                     mounted.set_channel(Some(Channel::Remote(conn.clone())));
                 }
                 Some(Slot::Live { .. }) => {
-                    log::info!("映射 {} 连上的是另一台电脑，重新映射", mapping.remote);
+                    log::info!(
+                        "Mount {} connects to a different computer, remounting",
+                        mapping.remote
+                    );
                     let closing = self.unmount_mapping(&mapping.id, cx);
                     let id = mapping.id.clone();
                     cx.spawn(async move |this, cx| {
@@ -669,7 +674,9 @@ impl AppState {
                     if now.hello.machine == machine {
                         mounted.set_channel(Some(Channel::Remote(now)));
                     } else {
-                        log::info!("映射 {remote} 挂上时连的已经不是现在这台电脑，重新映射");
+                        log::info!(
+                            "Mount {remote} was created on a different computer, remounting"
+                        );
                         if let Ok(mounted) = mounting {
                             cx.background_executor()
                                 .spawn(async move { drop(mounted) })
@@ -682,7 +689,7 @@ impl AppState {
                 }
                 match mounting {
                     Ok(mut mounted) => {
-                        log::info!("映射 {remote} → {local}");
+                        log::info!("Mounting {remote} at {local}");
                         // 盘在外面被卸掉了（Linux 上在文件管理器里点了卸载）：回到没映射着
                         let ended = mounted.ended();
                         cx.spawn({
@@ -705,7 +712,7 @@ impl AppState {
                         }
                     }
                     Err(err) => {
-                        log::warn!("映射 {remote} → {local} 失败：{err}");
+                        log::warn!("Failed to mount {remote} at {local}: {err}");
                         let text = tf!("映射 {remote} 失败：{err}", remote = &remote, err = &err);
                         this.mounts.slots.insert(id.clone(), Slot::Failed(err));
                         cx.emit(Notice::Error(text.into()));
@@ -764,7 +771,7 @@ fn start_winget() -> Result<std::process::Child, Winget> {
         Ok(child) => Ok(child),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(Winget::Missing),
         Err(err) => {
-            log::warn!("无法启动 winget：{err}");
+            log::warn!("Could not launch winget: {err}");
             Err(Winget::Failed)
         }
     }
@@ -775,11 +782,11 @@ fn wait_winget(mut child: std::process::Child) -> Result<(), Winget> {
     match child.wait() {
         Ok(status) if status.success() => Ok(()),
         Ok(status) => {
-            log::warn!("winget 安装 WinFsp 没成：{status}");
+            log::warn!("WinFsp installation via winget failed: {status}");
             Err(Winget::Failed)
         }
         Err(err) => {
-            log::warn!("等待 winget 时出错：{err}");
+            log::warn!("Error waiting for winget: {err}");
             Err(Winget::Failed)
         }
     }

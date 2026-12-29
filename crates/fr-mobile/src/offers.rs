@@ -320,7 +320,7 @@ pub(crate) async fn link_web(conn: Arc<Connection>, session: String, repo: Strin
         },
     };
     conn.plugin_link_web(&ask).await.unwrap_or_else(|err| {
-        log::warn!("没问到仓库的网页首页：{err:#}");
+        log::warn!("Could not get repository homepage: {err:#}");
         String::new()
     })
 }

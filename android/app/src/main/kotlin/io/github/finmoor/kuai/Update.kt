@@ -148,7 +148,7 @@ class Updater(private val app: Kuai) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(Kuai.TAG, "检查更新失败", e)
+                Log.w(Kuai.TAG, "Update check failed", e)
                 _check.value = Check.Failed(e.reason())
             }
         }
@@ -217,7 +217,7 @@ class Updater(private val app: Kuai) {
         if (_release.value != null) _phase.value = Phase.NeedPermission
         val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${app.packageName}"))
         runCatching { context.startActivity(intent) }.onFailure {
-            Log.w(Kuai.TAG, "打不开安装权限设置", it)
+            Log.w(Kuai.TAG, "Could not open installation permission settings", it)
         }
     }
 
@@ -254,7 +254,7 @@ class Updater(private val app: Kuai) {
                 _phase.value = Phase.Idle
                 throw e
             } catch (e: Exception) {
-                Log.w(Kuai.TAG, "更新失败", e)
+                Log.w(Kuai.TAG, "Update failed", e)
                 _phase.value = Phase.Failed(e.reason())
             }
         }

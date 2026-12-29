@@ -113,7 +113,7 @@ pub fn introduce() {
     let written = std::fs::create_dir_all(&run)
         .and_then(|()| std::fs::write(run.join("kuai.json"), told.to_string()));
     if let Err(err) = written {
-        log::warn!("无法告诉 kuaid Kuai 在哪：{err}");
+        log::warn!("Could not send Kuai executable path to kuaid: {err}");
     }
 }
 
@@ -141,7 +141,7 @@ fn start_daemon(exe: &str, resume: Option<&str>) -> bool {
     let handoff = root.join("run").join("handoff");
     if !ours || resume.is_some_and(|state| !same_path(Path::new(state), &handoff)) {
         log::warn!(
-            "没有照办：不是 kuaid 自己的程序或交接文件（{}）",
+            "Ignored request: not a kuaid executable or handoff file ({})",
             exe.display()
         );
         return false;
@@ -162,9 +162,9 @@ fn start_daemon(exe: &str, resume: Option<&str>) -> bool {
     }
     let started = cmd.status().is_ok_and(|status| status.success());
     log::info!(
-        "替 kuaid 拉起常驻进程（{}）：{}",
+        "Launching daemon for kuaid ({}): {}",
         exe.display(),
-        if started { "已启动" } else { "失败" }
+        if started { "started" } else { "failed" }
     );
     started
 }
@@ -208,7 +208,7 @@ pub fn claim(request: &Request) -> Claim {
             // 没有的话照常打开，但不知道有没有别的 Kuai 在用同一份设置，这次运行不写设置文件（见
             // `Guard::unlocked`）。不守套接字：守的时候要先删掉旧的，可能是别的 Kuai 正守着的
             Err(err) => {
-                log::warn!("无法锁定 {err}");
+                log::warn!("Could not acquire lock: {err}");
                 if imp::forward(&key, &settings, request) {
                     return Claim::Forwarded;
                 }
@@ -384,7 +384,7 @@ mod imp {
                     // 建不出来（实例暂时用完了之类）：歇一会儿再建。原来就此不守了，之后再启动的
                     // Kuai 都交不过来
                     if pipe == INVALID_HANDLE_VALUE {
-                        log::warn!("无法创建管道：{}", std::io::Error::last_os_error());
+                        log::warn!("Could not create pipe: {}", std::io::Error::last_os_error());
                         std::thread::sleep(retry);
                         retry = (retry * 2).min(Duration::from_secs(30));
                         continue;
@@ -405,7 +405,7 @@ mod imp {
                 }
             });
         if let Err(err) = spawned {
-            log::warn!("无法启动守着管道的线程：{err}");
+            log::warn!("Could not start pipe listener thread: {err}");
         }
     }
 
@@ -609,7 +609,7 @@ mod imp {
             .set_len(0)
             .and_then(|()| (&file).write_all(socket.as_os_str().as_bytes()));
         if let Err(err) = written {
-            log::warn!("没写上 {}：{err}", path.display());
+            log::warn!("Could not write {}: {err}", path.display());
         }
         Ok(Some(Guard(file)))
     }
@@ -632,7 +632,7 @@ mod imp {
         let listener = match UnixListener::bind(&path) {
             Ok(listener) => listener,
             Err(err) => {
-                log::warn!("无法创建 {}：{err}", path.display());
+                log::warn!("Could not create {}: {err}", path.display());
                 return;
             }
         };
@@ -653,14 +653,14 @@ mod imp {
                             std::thread::spawn(move || serve(stream, tx));
                         }
                         Err(err) => {
-                            log::warn!("套接字接受连接失败：{err}");
+                            log::warn!("Could not accept socket connection: {err}");
                             std::thread::sleep(Duration::from_millis(200));
                         }
                     }
                 }
             });
         if let Err(err) = spawned {
-            log::warn!("无法启动守着套接字的线程：{err}");
+            log::warn!("Could not start socket listener thread: {err}");
         }
     }
 

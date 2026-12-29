@@ -337,7 +337,7 @@ mod imp {
         if script().is_file()
             && let Err(err) = write_script()
         {
-            crate::daemon::log(&format!("无法更新开机时启动的脚本：{err:#}"));
+            crate::daemon::log(&format!("Could not update startup script: {err:#}"));
         }
     }
 }
@@ -518,7 +518,7 @@ mod imp {
         if !old.eq_ignore_ascii_case(&new)
             && let Err(err) = set_text(&run, &name, &new)
         {
-            crate::daemon::log(&format!("无法更新开机时启动的程序：{err:#}"));
+            crate::daemon::log(&format!("Could not update startup program: {err:#}"));
         }
     }
 

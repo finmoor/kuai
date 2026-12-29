@@ -304,7 +304,9 @@ impl Tasks {
                     });
                 }
                 Ok(()) => {}
-                Err(err) => crate::daemon::log(&format!("定时任务的自动回答没成（{id}）：{err:#}")),
+                Err(err) => crate::daemon::log(&format!(
+                    "Automatic reply for scheduled task {id} failed: {err:#}"
+                )),
             }
         });
     }
@@ -377,7 +379,9 @@ impl Tasks {
         std::thread::spawn(move || {
             let sent = shared.native.go_on(&term);
             if let Err(err) = &sent {
-                crate::daemon::log(&format!("额度重置后没能接着跑（{id}）：{err:#}"));
+                crate::daemon::log(&format!(
+                    "Could not resume after quota reset ({id}): {err:#}"
+                ));
             }
             let tasks = &shared.tasks;
             if let Some(mind) = tasks.minds.locked().get_mut(&id) {

@@ -176,7 +176,9 @@ impl Web {
             && !crate::autostart::enabled().unwrap_or(false)
             && let Err(err) = crate::autostart::set(true)
         {
-            crate::daemon::log(&format!("打开网页访问时无法设置开机时启动：{err:#}"));
+            crate::daemon::log(&format!(
+                "Could not configure automatic startup when enabling web access: {err:#}"
+            ));
         }
         Self::apply(shared);
         Ok(shared.web.status())
@@ -280,7 +282,7 @@ impl Web {
             Ok(_) => {
                 state.listening = Some(actual);
                 state.stop = Some(stop);
-                crate::daemon::log(&format!("网页访问：监听 127.0.0.1:{actual}"));
+                crate::daemon::log(&format!("Web access: listening on 127.0.0.1:{actual}"));
             }
             Err(err) => state.error = Some(format!("{err}")),
         }
@@ -404,7 +406,7 @@ impl Web {
                     fr_core::web::SESSION_TTL,
                     if https { "; Secure" } else { "" },
                 );
-                crate::daemon::log(&format!("网页访问：浏览器 {} 登录", granted.id));
+                crate::daemon::log(&format!("Web access: browser {} signed in", granted.id));
                 Response::json(200, &json!({})).header("Set-Cookie", cookie)
             }
             Err(Denied::Wrong { left }) => Response::json(401, &json!({ "left": left })),
@@ -620,7 +622,7 @@ fn accept_loop(shared: &Arc<Shared>, listener: &TcpListener, stop: &AtomicBool) 
                 let _ = stream.shutdown(Shutdown::Both);
             });
         if let Err(err) = spawned {
-            crate::daemon::log(&format!("无法创建线程：{err}"));
+            crate::daemon::log(&format!("Could not start thread: {err}"));
         }
     }
 }

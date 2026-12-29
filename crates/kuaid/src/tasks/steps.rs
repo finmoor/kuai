@@ -329,7 +329,7 @@ impl Tasks {
                     }
                 }
                 Did::Skipped(why) => {
-                    crate::daemon::log(&format!("定时任务「{}」跳过：{why}", task.name));
+                    crate::daemon::log(&format!("Skipped scheduled task '{}': {why}", task.name));
                     run.outcome = Outcome::Skipped;
                     run.reason = match checks {
                         true => why,
@@ -337,7 +337,10 @@ impl Tasks {
                     };
                 }
                 Did::Failed(why) | Did::Exited(_, why) => {
-                    crate::daemon::log(&format!("定时任务「{}」的步骤失败：{why}", task.name));
+                    crate::daemon::log(&format!(
+                        "Step failed in scheduled task '{}': {why}",
+                        task.name
+                    ));
                     run.outcome = Outcome::Failed;
                     // 工作树建不了和终端开不了一样，算启动失败
                     (run.end, run.reason) = match trees {
@@ -924,7 +927,7 @@ impl Log {
             .and_then(|()| std::fs::write(&draft, serde_json::to_vec(&output)?))
             .and_then(|()| std::fs::rename(&draft, &self.path));
         if let Err(err) = written {
-            crate::daemon::log(&format!("无法保存步骤的输出：{err}"));
+            crate::daemon::log(&format!("Could not save step output: {err}"));
         }
         (kept.saved, kept.dirty) = (Instant::now(), false);
     }

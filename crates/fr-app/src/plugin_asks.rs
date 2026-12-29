@@ -103,7 +103,7 @@ fn next(app: &Entity<AppState>, cx: &mut App) {
         open(app, ask, window, cx);
     });
     if let Err(err) = opened {
-        log::error!("插件要填的弹不出来：{err:#}");
+        log::error!("Could not show plugin input dialog: {err:#}");
     }
 }
 

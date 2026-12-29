@@ -9,11 +9,10 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aho_corasick::AhoCorasick;
-use fr_core::i18n::either;
+use fr_core::i18n::{Lang, scoped};
 use fr_core::plugins::{Log, LogAsk, LogKind, LogLine};
 
 use super::mask::Masks;
-use super::running::both;
 use fr_plugin::rpc::RpcError;
 
 /// 留多少，都是字节。
@@ -47,8 +46,6 @@ static WATCHED: LazyLock<AhoCorasick> = LazyLock::new(|| {
 
 struct Entry {
     line: LogLine,
-    /// kuaid 说的，英文的
-    english: String,
 }
 
 #[derive(Default)]
@@ -71,7 +68,7 @@ impl Journal {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn push(&self, kind: LogKind, text: String, english: String, size: usize, room: &Room) {
+    fn push(&self, kind: LogKind, text: String, size: usize, room: &Room) {
         let mut kept = self.kept();
         kept.last += 1;
         let line = LogLine {
@@ -82,7 +79,7 @@ impl Journal {
             text,
         };
         kept.size += line.text.len() + EACH;
-        kept.lines.push_back(Entry { line, english });
+        kept.lines.push_back(Entry { line });
         while kept.size > room.all && kept.lines.len() > 1 {
             let old = kept.lines.pop_front();
             kept.size -= old.map_or(0, |old| old.line.text.len() + EACH);
@@ -91,11 +88,10 @@ impl Journal {
         self.more.notify_all();
     }
 
-    /// kuaid 记的一句错，两种语言各一份。
+    /// Kuai 的日志用英文。插件自己给的原文没有英文时照录。
     pub fn told(&self, error: &RpcError) {
-        let english = error.data["en"].as_str().unwrap_or_default().to_string();
-        let size = error.message.len();
-        self.push(LogKind::Kuai, error.message.clone(), english, size, &USUAL);
+        let text = error.log_message();
+        self.push(LogKind::Kuai, text.to_owned(), text.len(), &USUAL);
     }
 
     /// 都扔掉：插件卸载了。
@@ -131,10 +127,7 @@ impl Journal {
 
 impl Entry {
     fn shown(&self, most: usize) -> LogLine {
-        let text = match self.english.is_empty() {
-            true => self.line.text.as_str(),
-            false => either(&self.line.text, &self.english, ""),
-        };
+        let text = self.line.text.as_str();
         let cut = &text[..text.floor_char_boundary(most)];
         LogLine {
             size: match self.line.size {
@@ -172,9 +165,12 @@ impl Trace {
         if self.dev { &DEV } else { &USUAL }
     }
 
-    /// kuaid 说的一句，两种语言各记一份。
+    /// 只切换本条日志的语言，插件收发的内容和标准错误原样脱敏。
     pub fn note(&self, words: impl Fn() -> String) {
-        self.journal.told(&both(|| self.masks.text(&words())));
+        let _english = scoped(Some(Lang::En));
+        let text = self.masks.text(&words());
+        let size = text.len();
+        self.journal.push(LogKind::Kuai, text, size, &USUAL);
     }
 
     /// 记一行（`line` 不带换行）；`size` 是整行多长，比 `line` 长的是没收全。
@@ -196,7 +192,7 @@ impl Trace {
         let kept = text[..text.floor_char_boundary(room.line)].to_string();
         // 遮掉以后短了的不是截断
         let size = if whole { text.len() } else { size };
-        self.journal.push(kind, kept, String::new(), size, room);
+        self.journal.push(kind, kept, size, room);
     }
 
     /// 密码第一次出现的那几种先记下来要遮什么；不用记的是 None。
@@ -494,7 +490,8 @@ mod tests {
             let _lang = fr_core::i18n::scoped(Some(lang));
             journal.read(&ask(0), 1000).lines[0].text.clone()
         };
-        assert_eq!(said(fr_core::i18n::Lang::Zh), "已停止");
-        assert_ne!(said(fr_core::i18n::Lang::En), "已停止");
+        for lang in [Lang::Zh, Lang::En, Lang::Ja] {
+            assert_eq!(said(lang), "Stopped");
+        }
     }
 }

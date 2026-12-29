@@ -68,7 +68,7 @@ pub fn ask_first<V: 'static>(
             Ok(programs) if programs.is_empty() => run(view, window, cx),
             Ok(programs) => confirm(&repo, &name, restart, Some(&programs), window, cx, run),
             Err(err) => {
-                log::warn!("无法查询终端里运行的程序：{err:#}");
+                log::warn!("Could not query active terminal program: {err:#}");
                 confirm(&repo, &name, restart, None, window, cx, run);
             }
         })

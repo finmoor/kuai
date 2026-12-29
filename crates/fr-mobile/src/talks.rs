@@ -87,7 +87,7 @@ impl Search {
                     // 断了的不算没搜成：连上以后接着
                     Err(_) if !conn.is_alive() => state.finder.pause(),
                     Err(err) => {
-                        log::warn!("搜索对话：{err:#}");
+                        log::warn!("Chat search failed: {err:#}");
                         state.finder.broke(turn, &format!("{err:#}"));
                     }
                 }

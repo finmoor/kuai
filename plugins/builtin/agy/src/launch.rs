@@ -184,7 +184,7 @@ pub fn caps(ctx: &Ctx, models: &Models, ask: impl Fn(&str) -> Reply<Output>) -> 
             .en("Sign in to Antigravity CLI first"));
     } else {
         // 一时问不到：照上次问到的、内置的
-        eprintln!("无法获取模型列表：{}", answer.stderr.trim());
+        eprintln!("Could not list models: {}", answer.stderr.trim());
         models.known()
     };
     let config = sessions::config_dir(ctx, &ctx.argv);

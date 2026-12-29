@@ -326,7 +326,7 @@ pub(crate) fn open(host: String, first: Option<First>, place: Option<WindowState
         workspace
     });
     if let Err(err) = opened {
-        log::error!("打开窗口失败：{err:#}");
+        log::error!("Could not open window: {err:#}");
     }
 }
 

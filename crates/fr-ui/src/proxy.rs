@@ -130,8 +130,8 @@ impl ProxyField {
             return;
         }
         log::info!(
-            "主机代理：{}",
-            if proxy.is_empty() { "清除" } else { "保存" }
+            "Host proxy: {}",
+            if proxy.is_empty() { "clear" } else { "save" }
         );
         let key = self.key.clone();
         let op = Op::SetProxy {
@@ -148,7 +148,7 @@ impl ProxyField {
 
     /// 勾选、取消「OpenCode 以 --standalone 启动」：马上存到那台主机上。
     fn set_opencode(&mut self, on: bool, cx: &mut Context<Self>) {
-        log::info!("主机代理：OpenCode 以 --standalone 启动 {on}");
+        log::info!("Host proxy: start OpenCode with --standalone = {on}");
         let key = self.key.clone();
         let op = Op::SetOpencodeStandalone { on };
         self.app.update(cx, |app, cx| app.apply(&key, vec![op], cx));

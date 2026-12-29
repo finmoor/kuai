@@ -156,7 +156,7 @@ async fn read(channel: Channel, mut ask: fr_core::repo::ImpactAsk, author: bool)
     match channel.repo_impact(&ask).await {
         Ok(impact) => listed(impact, author),
         Err(err) => {
-            log::warn!("读不出受影响的提交：{err:#}");
+            log::warn!("Could not read affected commits: {err:#}");
             Listed {
                 error: Some(format!("{err:#}")),
                 ..Default::default()

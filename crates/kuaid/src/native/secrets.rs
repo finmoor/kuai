@@ -36,7 +36,11 @@ impl Plugins {
         let offer = (self.secret_source(&one.from))
             .ok_or_else(|| both(|| tf!("需要插件「{name}」", name = plugin)))?;
         let said = |err: RpcError| {
-            crate::daemon::log(&format!("向 {} 取密码没成：{}", one.from, err.message));
+            crate::daemon::log(&format!(
+                "Could not retrieve password from {}: {}",
+                one.from,
+                err.log_message()
+            ));
             let words = both(|| match err.code {
                 RpcError::LOCKED => tf!("需要解锁「{name}」", name = offer.shown()),
                 _ => tf!(
@@ -153,7 +157,7 @@ impl Native {
                     ErrorCode::Failed,
                     tf!("需要解锁「{name}」", name = offer.shown()),
                 ),
-                false => failed(&offer.plugin, "密钥来源")(err),
+                false => failed(&offer.plugin, "secret provider")(err),
             })?;
         found.items.retain(|item| !item.name.trim().is_empty());
         found.items.truncate(MOST);

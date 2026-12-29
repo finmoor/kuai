@@ -615,12 +615,12 @@ impl TerminalView {
     /// 记下问到的结果（`key` 见 [`ask_key`]）。
     fn remember(&mut self, raw: &str, dir: Option<&str>, key: &str, found: &Option<(Place, bool)>) {
         log::info!(
-            "终端里的路径 {raw}（提示符里的目录 {}）：{}",
-            dir.unwrap_or("没有"),
+            "Terminal path {raw} (prompt directory {}): {}",
+            dir.unwrap_or("none"),
             match found {
-                Some((Place::Repo(path), _)) => format!("仓库里的 {path}"),
-                Some((Place::Outside(path), _)) => format!("仓库外的 {path}"),
-                None => "不在".to_string(),
+                Some((Place::Repo(path), _)) => format!("{path} in repository"),
+                Some((Place::Outside(path), _)) => format!("{path} outside repository"),
+                None => "not found".to_string(),
             }
         );
         self.links.checked.insert(
@@ -852,7 +852,7 @@ impl TerminalView {
             return false;
         };
         log::info!(
-            "按住 Ctrl 单击时路径 {} 还在问：问到了再开",
+            "Ctrl-click: waiting for path lookup before opening {}",
             key.replace('\n', " ")
         );
         let rest = self.rest_after(event.position, &key);
@@ -892,7 +892,7 @@ impl TerminalView {
     }
 
     fn open_target(&mut self, open: Open, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("按住 Ctrl 单击了终端里的链接");
+        log::info!("Ctrl-clicked terminal link");
         self.menu_action(MenuAction::Link(open.action()), window, cx);
     }
 
@@ -941,7 +941,7 @@ impl TerminalView {
             return false;
         };
         log::info!(
-            "右键点在终端里的链接上：{}",
+            "Right-clicked terminal link: {}",
             middle_cut(&menu.shown, SHOWN_MAX)
         );
         self.links.menu = Some(menu);

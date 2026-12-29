@@ -282,7 +282,9 @@ impl ManagerView {
                         failed: false,
                     },
                     Err(err) => {
-                        log::warn!("在 {key} 的主目录下找仓库失败：{err:#}");
+                        log::warn!(
+                            "Repository search in the home directory on {key} failed: {err:#}"
+                        );
                         Discovered {
                             repos: Some(Vec::new()),
                             truncated: false,

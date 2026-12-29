@@ -341,7 +341,7 @@ impl Kept {
                 Ok(home) => home,
                 Err(err) => {
                     if self.unread.get(&class) != Some(&err) {
-                        crate::daemon::log(&format!("同步：读不出 {}：{err}", class.id()));
+                        crate::daemon::log(&format!("Sync: could not read {}: {err}", class.id()));
                         self.unread.insert(class, err);
                     }
                     continue;
@@ -358,7 +358,7 @@ impl Kept {
                     };
                     if kept.is_after(&mark) {
                         crate::daemon::log(&format!(
-                            "同步：状态文件换回了以前的一份，{} 照账上的补",
+                            "Sync: older state file detected, restoring {} from ledger",
                             class.id()
                         ));
                         file.ledger.recover(class, &home.items, true);
@@ -485,7 +485,10 @@ impl Kept {
                 Ok(now) => {
                     self.errors.remove(&step.key);
                     if now != step.to {
-                        crate::daemon::log(&format!("同步：{} 换上以后和账上的不一样", step.key));
+                        crate::daemon::log(&format!(
+                            "Sync: {} differs from ledger after applying update",
+                            step.key
+                        ));
                         let why = tr("更新后仍与其他主机不同").to_string();
                         self.errors.insert(step.key.clone(), why);
                         self.odd.insert(step.key.clone(), step.to);
@@ -503,7 +506,7 @@ impl Kept {
                 Err(Held::Busy) => drop(self.errors.insert(step.key, String::new())),
                 Err(Held::Failed(why)) => {
                     if self.errors.get(&step.key) != Some(&why) {
-                        crate::daemon::log(&format!("同步：换不上 {}：{why}", step.key));
+                        crate::daemon::log(&format!("Sync: could not apply {}: {why}", step.key));
                     }
                     self.errors.insert(step.key, why);
                 }
@@ -537,7 +540,9 @@ impl Kept {
         };
         match stored {
             Ok(()) => drop(file.spare.insert(digest.to_string())),
-            Err(err) => crate::daemon::log(&format!("同步：存不下收到的密码：{err:#}")),
+            Err(err) => {
+                crate::daemon::log(&format!("Sync: could not store received password: {err:#}"))
+            }
         }
     }
 
@@ -577,7 +582,9 @@ impl Kept {
                     });
             match gone {
                 Ok(()) => drop(file.spare.remove(&digest)),
-                Err(err) => crate::daemon::log(&format!("同步：删不掉用过的密码：{err:#}")),
+                Err(err) => crate::daemon::log(&format!(
+                    "Sync: could not delete obsolete password: {err:#}"
+                )),
             }
         }
     }

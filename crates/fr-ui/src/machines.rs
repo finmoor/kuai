@@ -75,7 +75,7 @@ pub(crate) fn handover_ops(store: &Store, old: &[crate::settings::Server]) -> Ve
             None => {
                 for server in &left {
                     log::warn!(
-                        "旧设置里的主机 {} 设置不全，没交给本机的 kuaid",
+                        "Skipped migrating host {} to local kuaid: incomplete legacy settings",
                         server.name
                     );
                 }
@@ -565,7 +565,7 @@ impl AppState {
         // 本机是哪台：先读文件，连上的服务器、经它们连的服务器是不是本机马上就认得出来
         match fr_core::store::machine_id(&path) {
             Ok(id) => self.local_machine = Some(id),
-            Err(err) => log::warn!("读不了本机的标识：{err:#}"),
+            Err(err) => log::warn!("Could not read local computer ID: {err:#}"),
         }
         self.refresh_servers(true, cx);
         let mut ops = Vec::new();
@@ -602,7 +602,9 @@ impl AppState {
                 Some(updated.after)
             }
             Err(err) => {
-                log::warn!("旧设置里的仓库和工作区没交给本机，下次启动再试：{err:#}");
+                log::warn!(
+                    "Repository and workspace migration failed, will retry at next startup: {err:#}"
+                );
                 self.settings = before;
                 None
             }
@@ -621,7 +623,10 @@ impl AppState {
             fr_core::store::update_with(path, cfg!(windows), |store| Ok(handover_ops(store, &old)));
         match handed {
             Ok(updated) => {
-                log::info!("旧设置里的 {} 台主机交给了本机的 kuaid", old.len());
+                log::info!(
+                    "Migrated {} hosts from legacy settings to local kuaid",
+                    old.len()
+                );
                 self.settings.old_servers_handed();
                 // Windows 上密码、口令两边用的是凭据管理器里的同一条，不用交；Linux 上原来存在钥匙圈
                 // 里，等连上本机的 kuaid 再交（见 `hand_over_secrets`）
@@ -632,7 +637,9 @@ impl AppState {
                 Some(updated.after)
             }
             Err(err) => {
-                log::warn!("旧设置里的主机名单没交给本机的 kuaid，下次启动再试：{err:#}");
+                log::warn!(
+                    "Host list migration to local kuaid failed, will retry at next startup: {err:#}"
+                );
                 None
             }
         }
@@ -687,7 +694,10 @@ impl AppState {
                                 (true, true)
                             }
                             Err(err) => {
-                                log::warn!("{} 的密码没交给本机的 kuaid：{err:#}", server.name);
+                                log::warn!(
+                                    "Could not migrate the password for {} to local kuaid: {err:#}",
+                                    server.name
+                                );
                                 (false, false)
                             }
                         }
@@ -728,7 +738,7 @@ impl AppState {
         };
         let (keyed, passworded) = (wanted(false), wanted(true));
         for id in keyed {
-            log::info!("启动时自动连接主机 {id}");
+            log::info!("Connecting to host {id} at startup");
             drop(self.connect_with(&id, true, cx));
         }
         if passworded.is_empty() {
@@ -745,7 +755,7 @@ impl AppState {
                     continue;
                 }
                 let connecting = this.update(cx, |this, cx| {
-                    log::info!("启动时自动连接主机 {id}");
+                    log::info!("Connecting to host {id} at startup");
                     drop(this.connect_with(&id, true, cx));
                 });
                 if connecting.is_err() {
@@ -816,7 +826,7 @@ impl AppState {
         for key in duplicates {
             let target = self.ids().canonical(&key);
             log::info!(
-                "{key} 和 {} 是同一台电脑，不再单独订阅",
+                "{key} and {} refer to the same computer, skipping duplicate subscription",
                 self.machine_name(&target)
             );
             self.machines.remove(&key);
@@ -832,7 +842,10 @@ impl AppState {
     /// 那一行没出现过，名字也查不到，不说。
     pub(crate) fn note_duplicate(&mut self, key: &str, cx: &mut Context<Self>) {
         let target = self.ids().canonical(key);
-        log::info!("{key} 和 {} 是同一台电脑", self.machine_name(&target));
+        log::info!(
+            "{key} and {} refer to the same computer",
+            self.machine_name(&target)
+        );
         let (Some(_), Some(name)) = (
             split_relay(key),
             self.relayed_server(key).map(|server| server.name.clone()),
@@ -1441,7 +1454,9 @@ impl AppState {
                     }
                     let give_up = this.update(cx, |this, _| !this.worth_retrying(&key));
                     if give_up.unwrap_or(true) {
-                        log::info!("{key} 连不上，要人来处理，不再自己重连");
+                        log::info!(
+                            "Connection to {key} requires user action, stopping automatic retries"
+                        );
                         break;
                     }
                     // 窗口回到前台时马上试的那一次（`retry_now`，从 0 起）没连上：照常从
@@ -1806,7 +1821,7 @@ impl AppState {
     /// 认出来的仓库（会话里点到的文件在它里面、会话开在它里面、刚初始化的）登记进列表；主机 `host` 的
     /// 窗口原来当普通目录的，不再当普通目录。
     pub fn adopt_repo(&mut self, host: &str, entry: &RepoEntry, cx: &mut Context<Self>) {
-        log::info!("登记到仓库列表：{}", entry.path);
+        log::info!("Adding to repository list: {}", entry.path);
         self.add_repo(entry.clone(), cx);
         self.edit_host_view(host, cx, |view| {
             (view.form.dirs).retain(|dir| !fr_core::repo_tabs::same_path(dir, &entry.path))

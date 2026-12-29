@@ -490,7 +490,7 @@ pub fn sync(settings: &Settings, cx: &mut App) {
                 context: &Option<Rc<KeyBindingContextPredicate>>,
                 cx: &App| {
         KeyBinding::load(keys, action, context.clone(), false, None, cx)
-            .inspect_err(|error| log::warn!("快捷键 {keys} 绑不上：{error}"))
+            .inspect_err(|error| log::warn!("Could not bind shortcut {keys}: {error}"))
             .ok()
     };
     // 每个键按 `forms` 绑：Linux 上 Shift 加符号键另绑按下时实际收到的写法

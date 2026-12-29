@@ -803,7 +803,7 @@ pub fn start(start: &Start, origin: Origin, stopped: &dyn Fn() -> bool) -> Resul
             return Err(err);
         }
     };
-    crate::daemon::log(&format!("添加手机：登记了临时密钥 {id}"));
+    crate::daemon::log(&format!("Phone pairing: registered temporary key {id}"));
     Ok(Ticket {
         id,
         user: user_name(),
@@ -960,7 +960,9 @@ pub fn remove_phone(
             }
         }
     };
-    crate::daemon::log(&format!("添加手机：移除了 {removed} 行手机公钥"));
+    crate::daemon::log(&format!(
+        "Phone pairing: removed {removed} public key lines"
+    ));
     Ok(pair::Removed {
         removed,
         elevate: None,

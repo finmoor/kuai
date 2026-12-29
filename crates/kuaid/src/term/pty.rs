@@ -140,7 +140,10 @@ impl Pty {
                 started: 0,
             };
             if let Err(err) = super::keep::start(dir, fd, card) {
-                crate::daemon::log(&format!("终端 {} 没有持有进程：{err:#}", spawn.term));
+                crate::daemon::log(&format!(
+                    "Terminal {} has no owner process: {err:#}",
+                    spawn.term
+                ));
             }
         }
         #[cfg(not(target_os = "linux"))]

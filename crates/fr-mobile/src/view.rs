@@ -363,7 +363,7 @@ async fn pump(weak: Weak<Shared>, mut stream: Samples<Chunk>, round: u64) {
                 Some(Ok(chunk)) => state.now.take(chunk),
                 Some(Err(err)) => {
                     let said = ApiError::code_of(&err).map(|_| format!("{err:#}"));
-                    log::info!("插件的 {:?} 关了：{err:#}", shared.what);
+                    log::info!("Plugin {:?} closed: {err:#}", shared.what);
                     state.now.end(said);
                     // 任务自己结束了，不是切到后台能放下的
                     state.pump = None;

@@ -82,10 +82,12 @@ impl TerminalView {
             return false;
         }
         if cx.read_from_clipboard().and_then(|item| item.text()) != before {
-            log::info!("Ctrl+Shift+C：程序拖选后已经自己复制了，不再转 Ctrl+C");
+            log::info!("Ctrl+Shift+C: the program already copied the selection, skipping Ctrl+C");
             return false;
         }
-        log::info!("Ctrl+Shift+C：Kuai 没选字，刚在程序里拖选过，当 Ctrl+C 转给程序");
+        log::info!(
+            "Ctrl+Shift+C: no Kuai selection, forwarding Ctrl+C after a selection inside the program"
+        );
         self.type_in(Typed::Bytes(vec![0x03]), false, cx);
         true
     }

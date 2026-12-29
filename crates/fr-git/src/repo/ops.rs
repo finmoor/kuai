@@ -389,7 +389,7 @@ impl RepoView {
         };
         // 后台的自动获取让路：用户要做的事优先
         let stopping = self.stop_auto_fetch(cx);
-        log::info!("{}：{}", self.entry.path, ask.write.method());
+        log::info!("{}: {}", self.entry.path, ask.write.method());
         let was_in_progress = self.in_progress.is_some();
         // 继续、跳过之后又停下，说明后面的提交也停住了，不算出错
         let resuming = was_in_progress

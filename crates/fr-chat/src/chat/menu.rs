@@ -292,7 +292,7 @@ fn find_files<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
             let paths = match result {
                 Ok(files) => files.paths,
                 Err(err) => {
-                    log::info!("输入框菜单：找不到文件：{err:#}");
+                    log::info!("Input menu: file lookup failed: {err:#}");
                     Vec::new()
                 }
             };
@@ -347,7 +347,7 @@ fn find_mentions<T: MenuHost>(this: &mut T, query: &str, cx: &mut Context<T>) {
             let found = match result {
                 Ok(found) => tokens::mentions(&conn.hello.machine, found),
                 Err(err) => {
-                    log::info!("输入框菜单：插件没给候选：{err:#}");
+                    log::info!("Input menu: plugin suggestions failed: {err:#}");
                     Vec::new()
                 }
             };

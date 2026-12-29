@@ -29,11 +29,14 @@ pub fn save_failures() -> futures::channel::mpsc::UnboundedReceiver<String> {
     rx
 }
 
-/// 本机文件读写出了问题：记日志，在界面上说一声（`text` 是整句）。
-pub(crate) fn report_problem(text: String) {
-    log::error!("{text}");
+/// 同一件事：记英文日志，界面上按当前语言显示。
+pub(crate) fn report_problem(message: impl Fn() -> String) {
+    {
+        let _english = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::En));
+        log::error!("{}", message());
+    }
     if let Some(tx) = SAVE_FAILED.get() {
-        let _ = tx.unbounded_send(text);
+        let _ = tx.unbounded_send(message());
     }
 }
 
@@ -495,12 +498,12 @@ impl AppState {
             let result = done.await;
             match &result {
                 Ok(conn) => log::info!(
-                    "连接本机的 kuaid：{} ms，{}{}",
+                    "Connected to local kuaid in {} ms, {}{}",
                     conn.connect_time.as_millis(),
                     conn.hello.version,
-                    if conn.installed { "，已安装" } else { "" },
+                    if conn.installed { ", installed" } else { "" },
                 ),
-                Err(err) => log::warn!("连接本机的 kuaid 失败：{err}"),
+                Err(err) => log::warn!("Could not connect to local kuaid: {err}"),
             }
             // 本机的仓库列表和工作区经它读写；连不上就直接读写状态文件
             this.update(cx, |this, cx| match result {
@@ -701,7 +704,7 @@ impl AppState {
                         return Err(SharedString::from(format!("{err:#}")));
                     }
                     retry += 1;
-                    log::info!("连接 {host} 失败，第 {retry} 次重试：{err:#}");
+                    log::info!("Connection to {host} failed, retry {retry}: {err:#}");
                     drop(retry_tx.unbounded_send(Progress::Retry(retry)));
                     executor.timer(CONNECT_RETRY_GAP).await;
                 }
@@ -714,17 +717,17 @@ impl AppState {
         cx.spawn(async move |this, cx| {
             match done.await {
                 Ok(conn) => log::info!(
-                    "连接 {}：{} ms，{}{}",
+                    "Connected to {} in {} ms, {}{}",
                     conn.destination,
                     conn.connect_time.as_millis(),
                     conn.hello.git,
                     if conn.installed {
-                        "，上传了 kuaid"
+                        ", uploaded kuaid"
                     } else {
                         ""
                     }
                 ),
-                Err(err) => log::warn!("连接服务器 {id} 失败：{err}"),
+                Err(err) => log::warn!("Failed to connect to host {id}: {err}"),
             }
             this.update(cx, |this, cx| {
                 // 最近的错误里记一条（诊断用）
@@ -1189,10 +1192,11 @@ impl AppState {
             return;
         };
         let text = format!("{err:#}");
-        log::error!("{text}");
         if settings::read_only() {
+            log::error!("Settings are read-only. Changes were not saved");
             return;
         }
+        log::error!("Could not save settings: {}", err.root_cause());
         thread_local! {
             static TOLD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
         }

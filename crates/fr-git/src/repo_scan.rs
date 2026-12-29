@@ -216,7 +216,7 @@ async fn find_subs(channel: &Channel, entry: &RepoEntry) -> Option<(Vec<String>,
             Some((subs, found.truncated))
         }
         Err(err) => {
-            log::info!("{}：找子仓库失败：{err:#}", entry.path);
+            log::info!("{}: submodule lookup failed: {err:#}", entry.path);
             None
         }
     }

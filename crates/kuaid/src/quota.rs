@@ -410,7 +410,7 @@ fn refresh(native: &Native, login: &Login, command: &str, every: Option<u32>) {
                     true => format!("{:?}", login.program),
                     false => format!("{:?} {}", login.program, login.home),
                 };
-                crate::daemon::log(&format!("读额度失败（{who}）：{reason}"));
+                crate::daemon::log(&format!("Quota query failed for {who}: {reason}"));
             }
             entry.error = reason;
         }

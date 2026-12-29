@@ -214,7 +214,7 @@ impl HostPlugins {
                         Ok(())
                     }
                     Err(err) => {
-                        log::warn!("插件：{method}：{err:#}");
+                        log::warn!("Plugin method {method} failed: {err:#}");
                         this.load(cx);
                         Err(format!("{err:#}"))
                     }
@@ -266,7 +266,7 @@ impl HostPlugins {
                         this.changed(list);
                     }
                     Err(err) => {
-                        log::warn!("插件 {name}：{method}：{err:#}");
+                        log::warn!("Plugin {name}, method {method} failed: {err:#}");
                         if let Some(one) = this.works.iter_mut().find(|one| one.name == name) {
                             one.error = format!("{err:#}");
                         }
@@ -297,7 +297,7 @@ impl HostPlugins {
             match asking {
                 None => Using::default(),
                 Some(asking) => asking.await.unwrap_or_else(|err| {
-                    log::warn!("插件正开着哪些：{err:#}");
+                    log::warn!("Could not list active plugins: {err:#}");
                     Using::default()
                 }),
             }

@@ -601,7 +601,7 @@ impl TerminalView {
         };
         // 只在 FR_LOG=1 时打出来：数一数改了几次，看有没有来回改
         log::info!(
-            "终端的大小要过来：{}×{}（原来 {}×{}）",
+            "Requested terminal size {}x{} (previously {}x{})",
             grid.cols,
             grid.rows,
             session.grid.cols,
@@ -945,7 +945,7 @@ impl TerminalView {
         let (Some(conn), Some(term)) = (self.conn(), self.term_id()) else {
             return;
         };
-        log::info!("终端：不再等代理");
+        log::info!("Terminal: stopped waiting for agent");
         let call = conn.cancel_launch(&term);
         cx.spawn(async move |this, cx| {
             let result = call.await;

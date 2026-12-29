@@ -185,11 +185,11 @@ impl Shared {
             let page = page.await.map_err(|err| format!("{err:#}"));
             match &page {
                 Ok(page) => log::info!(
-                    "{id}：读到存着的对话 {} 条，前面还有 {} 条",
+                    "{id}: loaded {} saved chat entries, {} older entries remain",
                     page.items.len(),
                     page.first
                 ),
-                Err(err) => log::warn!("{id}：没读到存着的对话：{err}"),
+                Err(err) => log::warn!("{id}: could not load saved chat: {err}"),
             }
             if let Some(shared) = weak.upgrade() {
                 shared.fill_page(agent, conn, page);
@@ -666,7 +666,7 @@ impl Shared {
                 }
             };
             if let Some(message) = failed {
-                log::warn!("对话：{message}");
+                log::warn!("Chat: {message}");
                 shared.listener.failed(message, false);
             }
             then(&shared, read);
@@ -719,7 +719,7 @@ impl Shared {
         let listener = self.listener.clone();
         runtime().spawn(async move {
             if let Err(err) = call.await {
-                log::warn!("对话：{err:#}");
+                log::warn!("Chat: {err:#}");
                 listener.failed(say(format!("{err:#}")), agent::swappable(&err));
             }
         });
@@ -754,7 +754,7 @@ async fn upload<S, T>(
         gone => {
             show(None);
             let failed = gone.and_then(|(_, failed)| failed).unwrap_or_default();
-            log::warn!("对话：文件没传上去：{failed}");
+            log::warn!("Chat: file upload failed: {failed}");
             return listener.unsent(turn, text, failed, false);
         }
     };
@@ -808,7 +808,7 @@ fn settled<T>(
     match sent {
         Ok(_) => listener.taken(turn),
         Err(err) => {
-            log::warn!("对话：没交出去：{err:#}");
+            log::warn!("Chat: delivery failed: {err:#}");
             let swap = agent::swappable(&err);
             listener.unsent(turn, text, say(format!("{err:#}")), swap);
         }
@@ -1055,7 +1055,7 @@ impl ChatHandle {
             ChatChange::Mode { id } => set.mode = Some(id),
         }
         log::info!(
-            "对话：换 {:?} {:?} {:?} {:?}",
+            "Chat: switching to {:?} {:?} {:?} {:?}",
             set.model,
             set.effort,
             set.tier,

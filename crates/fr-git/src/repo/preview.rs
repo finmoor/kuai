@@ -125,7 +125,7 @@ pub(super) async fn ask(channel: &Channel, repo: &str, path: &str) -> Option<Ask
         Err(err) => match Refusal::of(&err) {
             Refusal::None => None,
             why => {
-                log::info!("预览 {path} 没成：{err:#}");
+                log::info!("Could not preview {path}: {err:#}");
                 Some(Err(why))
             }
         },
@@ -416,7 +416,7 @@ impl Shown {
                         RangeHighlight::new(range.clone(), if now { strong } else { weak })
                     });
                     if let Err(err) = state.set_range_highlights(marks, cx) {
-                        log::warn!("预览里标不出匹配的字：{err:?}");
+                        log::warn!("Could not highlight preview matches: {err:?}");
                     }
                     if let Some(range) = current.clone().filter(|_| reveal) {
                         let _ = state.reveal_range(range, cx);
@@ -587,7 +587,7 @@ impl RepoView {
         tab.side.why = None;
         tab.side.task = Some(cx.spawn_in(window, async move |this, cx| {
             let asked = asked.await.map_err(|err| {
-                log::info!("预览没成：{err:#}");
+                log::info!("Preview failed: {err:#}");
                 Refusal::of(&err)
             });
             this.update_in(cx, |this, window, cx| {

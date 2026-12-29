@@ -76,7 +76,7 @@ pub fn load(
                         (book.states).insert(key.clone(), CapsState::Ready(reply.caps));
                     }
                     Err(err) => {
-                        log::info!("读不到 {} 的模型列表：{err:#}", agent.name);
+                        log::info!("Could not list models for {}: {err:#}", agent.name);
                         // 列着的照旧列着
                         if !known {
                             let why = CapsState::Failed(format!("{err:#}"));

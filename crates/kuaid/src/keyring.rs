@@ -113,7 +113,7 @@ impl Keyring {
             match cred::write(&self.target(name), account, binding, secret) {
                 Ok(()) => return all.remove(name).is_some(),
                 Err(err) => crate::daemon::log(&format!(
-                    "{}{name} 存不进凭据管理器，存进文件：{err}",
+                    "Could not save {}{name} in Credential Manager, using file storage: {err}",
                     self.prefix
                 )),
             }
@@ -150,7 +150,7 @@ impl Keyring {
     /// 同 [`Self::names`]，读不了的记进日志，当作没有。
     pub fn readable(&self, start: &str) -> Vec<String> {
         self.names(start).unwrap_or_else(|err| {
-            crate::daemon::log(&format!("读不了凭据管理器：{err}"));
+            crate::daemon::log(&format!("Could not read Credential Manager: {err}"));
             Vec::new()
         })
     }

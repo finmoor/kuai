@@ -30,7 +30,7 @@ pub fn start(shared: &Arc<Shared>) {
         .name("caps-warm".into())
         .spawn(move || run(weak));
     if let Err(err) = spawned {
-        crate::daemon::log(&format!("起不了提前问模型的线程：{err}"));
+        crate::daemon::log(&format!("Could not start model prefetch thread: {err}"));
     }
 }
 

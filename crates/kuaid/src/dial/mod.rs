@@ -825,7 +825,9 @@ impl Hosts {
                 .spawn(move || {
                     let ask = json!({ "password": password, "auto": true });
                     if let Err(err) = link.call(m::DAEMON_LOGON, ask) {
-                        crate::daemon::log(&format!("无法为 {key} 自动保存 Windows 密码：{err:#}"));
+                        crate::daemon::log(&format!(
+                            "Could not save Windows password automatically for {key}: {err:#}"
+                        ));
                     }
                 });
         }

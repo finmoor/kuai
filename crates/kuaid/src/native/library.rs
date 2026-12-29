@@ -294,7 +294,7 @@ impl Repo<'_> {
         if dirs.len() > PLUGINS_MAX {
             let count = dirs.len();
             crate::daemon::log(&format!(
-                "插件源 {} 有 {count} 个插件，只列 {PLUGINS_MAX} 个",
+                "Plugin source {} has {count} plugins, listing only {PLUGINS_MAX}",
                 self.url
             ));
         }
@@ -323,7 +323,7 @@ impl Repo<'_> {
                     ..item
                 }),
                 Err(err) => crate::daemon::log(&format!(
-                    "插件源 {} 的 {PLUGINS}/{dir} 不列：{err}",
+                    "Skipping {PLUGINS}/{dir} in plugin source {}: {err}",
                     self.url
                 )),
             }

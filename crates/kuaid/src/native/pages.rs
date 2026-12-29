@@ -300,7 +300,7 @@ impl Native {
                         tries = 0;
                     }
                     if tries >= RETRY.len() {
-                        return Err(failed(&offer.plugin, "页面")(exited()).into());
+                        return Err(failed(&offer.plugin, "page")(exited()).into());
                     }
                 }
             }
@@ -349,7 +349,7 @@ impl Native {
     /// 把插件起起来、发 `view.open`，收下它回的内容。
     fn start_view(&self, opened: &mut Opened<'_>, open: &ViewOpen, size: Size) -> Result<()> {
         let (key, page) = (open.key.as_str(), opened.page.clone());
-        let not_open = failed(&page.plugin, "页面");
+        let not_open = failed(&page.plugin, "page");
         let running = (self.0.plugins.get(&page.plugin)).map_err(&not_open)?;
         // 它可能还没回答就说变了
         running.deliver(key, Some(page.mail.clone()));
@@ -498,7 +498,7 @@ impl Native {
             answer.entry("item").or_insert_with(|| Value::from(item));
             told.store(mail.put(&Value::Object(answer), false), Ordering::Release);
         }))
-        .map_err(failed(&page.plugin, "页面"))?;
+        .map_err(failed(&page.plugin, "page"))?;
         page.mail.wait(put.load(Ordering::Acquire), SEEN);
         Ok(())
     }
@@ -527,7 +527,7 @@ impl Native {
                 form::check(&fields, &values)
                     .map_err(|said| ApiError::new(ErrorCode::BadRequest, said))?;
                 let values = (self.0.plugins.reveal(&fields, values))
-                    .map_err(failed(&page.plugin, "页面"))?;
+                    .map_err(failed(&page.plugin, "page"))?;
                 running.hide(&fields, &values);
                 values
             }
@@ -549,7 +549,7 @@ impl Native {
         let done: Outcome = (running.call_heard("view.action", &action, move |_| {
             told.store(mail.count(), Ordering::Release);
         }))
-        .map_err(failed(&page.plugin, "页面"))?;
+        .map_err(failed(&page.plugin, "page"))?;
         // 做这件事时说过变了的，先发出去：回答到了，画着的已经是新的
         page.mail.wait(put.load(Ordering::Acquire), SEEN);
         self.finish(done, &page.session)
@@ -566,7 +566,7 @@ enum Left {
 /// 插件写得不对的记进日志。
 fn note(running: &Running, faults: &[String]) {
     for fault in faults {
-        crate::daemon::log(&format!("插件 {} 的页面：{fault}", running.label));
+        crate::daemon::log(&format!("Plugin page {}: {fault}", running.label));
         running.note(|| tf!("页面：{fault}", fault = fault.as_str()));
     }
 }

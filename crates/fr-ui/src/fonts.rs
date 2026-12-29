@@ -73,7 +73,7 @@ pub fn init(cx: &App) {
         .chain(CANDIDATES.iter().map(|name| name.to_string()))
         .find(|name| installed.contains(name))
         .unwrap_or_else(|| DEFAULT.to_string());
-    log::info!("等宽字体：{mono}");
+    log::info!("Monospace font: {mono}");
     let _ = MONO.set(mono);
     let _ = INSTALLED.set(installed);
 }

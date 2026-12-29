@@ -328,7 +328,7 @@ async fn pump(at: At, mut stream: Samples<ConnectItem>, first: oneshot::Sender<F
             Some(Err(err)) => {
                 let code = ApiError::code_of(&err);
                 let reason = format!("{err:#}");
-                log::info!("网页视图关了：{reason}");
+                log::info!("Web view closed: {reason}");
                 tell(Err(match code {
                     Some(ErrorCode::Cancelled) => None,
                     _ => Some(reason.clone()),
@@ -499,7 +499,7 @@ fn kept(conn: &Connection, id: &str) -> (Stored, bool) {
             kept.items.iter().any(|one| one == id),
         ),
         Err(err) => {
-            log::warn!("读不到主机存着哪些密码：{err:#}");
+            log::warn!("Could not list passwords stored on the host: {err:#}");
             Default::default()
         }
     }
@@ -633,7 +633,7 @@ impl Core {
         }
         let removed = conn.state_apply(vec![Op::RemoveHost { id: id.clone() }]);
         if let Err(err) = runtime().block_on(removed) {
-            log::warn!("添加的主机没连上，删不掉：{err:#}");
+            log::warn!("Could not remove newly added host after connection failure: {err:#}");
         }
         if matches!(&draft, RemoteDraft::Ssh { secret, .. } if !secret.is_empty()) {
             let _ = runtime().block_on(conn.ssh_secret(&id, None));

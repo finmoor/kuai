@@ -5,7 +5,6 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::Result;
 use fr_core::form;
-use fr_core::i18n::tr;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::steps::{Job, Kinds, Step, When};
 use fr_core::tasks::Task;
@@ -82,7 +81,7 @@ impl Native {
         };
         let plan: JobPlan = (plugins.get(plugin))
             .and_then(|running| running.call("job.plan", &ask))
-            .map_err(failed(plugin, "定时任务"))?;
+            .map_err(failed(plugin, "scheduled task"))?;
         let mut plan = TerminalPlan {
             argv: plan.argv,
             env: plan.env,
@@ -136,6 +135,6 @@ impl Native {
             running.listen(&held.key, None);
             done
         });
-        Ok(done.map_err(failed(plugin, tr("任务步骤")))?)
+        Ok(done.map_err(failed(plugin, "task step"))?)
     }
 }

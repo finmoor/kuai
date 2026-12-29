@@ -711,7 +711,7 @@ impl RepoView {
                 return;
             }
         };
-        log::info!("{}：{}", self.entry.path, data.stats);
+        log::info!("{}: {}", self.entry.path, data.stats);
         if !partial {
             self.history.more = None;
         }
@@ -931,7 +931,7 @@ impl RepoView {
                     Ok(pending) => (pending.ahead, pending.behind),
                     Err(err) => {
                         // 读不出来就不标，下次刷新再试
-                        log::warn!("读取待推送、待拉取的提交失败：{err:#}");
+                        log::warn!("Could not read outgoing and incoming commits: {err:#}");
                         this.history.pending_key = None;
                         Default::default()
                     }
@@ -1345,7 +1345,7 @@ impl RepoView {
                     // 历史变了，找的是新的那份：换上新的那份以后再找
                     Ok(_) => return,
                     Err(err) => {
-                        log::warn!("{}：在提交历史里找失败：{err:#}", this.entry.path);
+                        log::warn!("{}: history search failed: {err:#}", this.entry.path);
                         return this.history.want_rows_all();
                     }
                 }
@@ -1773,7 +1773,7 @@ impl RepoView {
                                 .into();
                                 // 读取、解析各花了多久只记日志，界面上不写
                                 log::info!(
-                                    "{}：{} · 读取 {} ms（{:.1} KB）· 解析 {} ms",
+                                    "{}: {} · read {} ms ({:.1} KB) · parse {} ms",
                                     this.entry.path,
                                     this.history.diff_info,
                                     fetch_time.as_millis(),
@@ -2267,6 +2267,7 @@ impl RepoView {
             return;
         };
         // GPUI 自己记的帧耗时：draw 是每帧在 CPU 上构建和绘制场景的时间，不含等待垂直同步
+        let _english = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::En));
         let snapshot = window.frame_duration_snapshot();
         macro_rules! hist {
             ($name:expr, $h:expr) => {{
@@ -2293,7 +2294,7 @@ impl RepoView {
             hist!(tr("GPUI 呈现间隔"), snapshot.present_interval_histogram),
         ]
         .join("\n");
-        eprintln!("[M0 滚动测速]\n{report}");
+        eprintln!("[M0 scroll benchmark]\n{report}");
         cx.quit();
     }
 }
@@ -2419,11 +2420,10 @@ async fn read_history(
         }
         hold = 0;
         shown = rows.len();
-        let stats = tf!(
-            "{commits} 个提交 · 读取 {fetch_time} s · {pages} 页",
-            commits = rows.len(),
-            fetch_time = format!("{:.2}", took.as_secs_f64()),
-            pages
+        let stats = format!(
+            "{} commits, read in {:.2} s, {pages} pages",
+            rows.len(),
+            took.as_secs_f64(),
         );
         let data = loaded_from_rows(&rows, &page.snapshot, page.lanes, stats);
         let progress = match done {

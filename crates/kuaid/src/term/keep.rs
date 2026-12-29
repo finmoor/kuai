@@ -178,7 +178,7 @@ pub fn collect(dir: &Path) -> Vec<Kept> {
             .and_then(|text| serde_json::from_slice::<Card>(&text).ok());
         let Some(card) = card else {
             crate::daemon::log(&format!(
-                "终端持有进程的说明读不了，删掉：{}",
+                "Removing unreadable terminal owner metadata: {}",
                 path.display()
             ));
             let _ = std::fs::remove_file(&path);
@@ -196,7 +196,10 @@ pub fn collect(dir: &Path) -> Vec<Kept> {
         match fetch(&with_ext(&base, "sock")) {
             Ok(master) => kept.push(Kept { card, master }),
             Err(err) => {
-                crate::daemon::log(&format!("无法从持有进程接回终端 {}：{err:#}", card.id));
+                crate::daemon::log(&format!(
+                    "Could not reattach to terminal {} through its owner: {err:#}",
+                    card.id
+                ));
                 forget();
             }
         }

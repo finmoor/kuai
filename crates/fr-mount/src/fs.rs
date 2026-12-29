@@ -532,7 +532,7 @@ fn land(
             let message = format!("{err:#}");
             let status = status_of(&message, windows);
             if status != STATUS_OBJECT_NAME_NOT_FOUND {
-                log::warn!("fs_read /{} 失败：{message}", state.path);
+                log::warn!("fs_read /{} failed: {message}", state.path);
             }
             state.cache.fail(asked, status);
         }
@@ -702,7 +702,7 @@ fn settle(incoming: mpsc::Receiver<Pending>, sink: Arc<Sink>) {
                 }
             }
             Err((status, message)) => {
-                log::warn!("写入 /{} 失败：{message}", state.path);
+                log::warn!("Write to /{} failed: {message}", state.path);
                 state.resync = true;
                 state.replaced |= status == STATUS_FILE_INVALID;
                 state.cache.renew();
@@ -846,7 +846,10 @@ impl Mount {
     fn wait<T>(&self, what: &str, path: &str, future: BoxFuture<'static, Result<T>>) -> Nt<T> {
         self.counters.calls.fetch_add(1, Relaxed);
         let Some(result) = block_until(future, Instant::now() + REPLY_TIMEOUT) else {
-            log::warn!("{what} /{path} 超过 {} 秒没有回音", REPLY_TIMEOUT.as_secs());
+            log::warn!(
+                "{what} /{path}: no response for {} seconds",
+                REPLY_TIMEOUT.as_secs()
+            );
             return Err(STATUS_IO_TIMEOUT);
         };
         result.map_err(|err| {
@@ -854,7 +857,7 @@ impl Mount {
             let status = status_of(&message, self.windows);
             // 试探不存在的文件是常事，不记
             if status != STATUS_OBJECT_NAME_NOT_FOUND {
-                log::warn!("{what} /{path} 失败：{message}");
+                log::warn!("{what} /{path} failed: {message}");
             }
             status
         })
@@ -1388,7 +1391,7 @@ impl Mount {
                         let left = REPLY_TIMEOUT.saturating_sub(since.elapsed());
                         if left.is_zero() {
                             let secs = REPLY_TIMEOUT.as_secs();
-                            log::warn!("fs_read /{} 超过 {secs} 秒没有回音", state.path);
+                            log::warn!("fs_read /{}: no response for {secs} seconds", state.path);
                             state.cache.give_up(id, STATUS_IO_TIMEOUT);
                             drop(state);
                             node.arrived.notify_all();
@@ -1591,7 +1594,7 @@ impl Mount {
             Ok(()) | Err((STATUS_OBJECT_NAME_NOT_FOUND, _)) => {}
             // 没删成，留着的照旧
             Err((status, message)) => {
-                log::warn!("fs_remove /{path} 失败：{message}");
+                log::warn!("fs_remove /{path} failed: {message}");
                 if notify {
                     let text = failure(&self.sink.place, &path, status, &message, true);
                     (self.sink.on_error)(text);
@@ -1681,7 +1684,7 @@ impl Mount {
         let mut state = lock(&node.state);
         state.orphan = false;
         if let Err(status) = restored {
-            log::warn!("改不回 /{original}，留在 /{hidden}（{status}）");
+            log::warn!("Could not restore /{original}, left at /{hidden} ({status})");
             return false;
         }
         state.path = original.to_string();
@@ -1920,7 +1923,7 @@ impl Mount {
             if let Err(status) = removed
                 && status != STATUS_OBJECT_NAME_NOT_FOUND
             {
-                log::warn!("删不掉藏起来的 /{path}（{status}）");
+                log::warn!("Could not delete hidden file /{path} ({status})");
             }
         }
     }

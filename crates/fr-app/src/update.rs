@@ -407,7 +407,7 @@ impl Updater {
                         }
                     }
                     Err(err) => {
-                        log::warn!("检查更新没成：{err:#}");
+                        log::warn!("Update check failed: {err:#}");
                         this.failures += 1;
                         if manual {
                             let problem = Problem::Check(format!("{err:#}"));
@@ -497,7 +497,7 @@ impl Updater {
                         cx.notify();
                         return;
                     }
-                    Err(err) => log::warn!("下载前检查更新没成：{err:#}"),
+                    Err(err) => log::warn!("Update check before download failed: {err:#}"),
                 }
                 // 点了「取消」或别的：不下了
                 if matches!(this.stage, Stage::Available(_) | Stage::Failed { .. }) {
@@ -721,7 +721,7 @@ impl Updater {
                         cx.emit(UpdateEvent::Installed);
                     }
                     Err(err) => {
-                        log::warn!("装 .deb 没成：{err:#}");
+                        log::warn!("Failed to install .deb: {err:#}");
                         this.stage = Stage::Failed {
                             release: Some(release),
                             problem: Problem::Install(format!("{err:#}")),
@@ -762,7 +762,7 @@ pub fn apply_staged_at_startup(minimized: bool, open: Option<&str>) -> bool {
         Err(err) => {
             // 原来只记日志、暂存的留着，每次启动都再试一遍同一个版本，界面上什么都看不到。
             // 记下原因、删掉暂存的，界面起来以后告诉人，要重试就重新下载
-            log::warn!("启动时换上新版本没成：{err:#}");
+            log::warn!("Could not apply update at startup: {err:#}");
             let text = format!("{version}\n{err:#}");
             let _ = fs::write(own_dir().join(STARTUP_FAILED), text);
             discard_staged();

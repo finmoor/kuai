@@ -96,7 +96,7 @@ impl Book {
             .and_then(|()| std::fs::rename(&tmp, path));
         if let Err(err) = written {
             let _ = std::fs::remove_file(&tmp);
-            log::warn!("无法保存草稿：{err}");
+            log::warn!("Could not save draft: {err}");
         }
     }
 

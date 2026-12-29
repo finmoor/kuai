@@ -61,7 +61,7 @@ impl Search {
                 match found {
                     Ok(found) => finder.came(turn, found),
                     Err(err) => {
-                        log::warn!("恢复会话：{err:#}");
+                        log::warn!("Could not resume session: {err:#}");
                         finder.broke(turn, &format!("{err:#}"));
                     }
                 }

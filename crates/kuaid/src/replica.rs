@@ -347,7 +347,7 @@ fn refresh(shared: &Shared) {
 
 fn settle(shared: &Shared, got: Option<&config::Got>) {
     if let Err(err) = (shared.replica.config.lock(shared)).settle(shared, got) {
-        crate::daemon::log(&format!("同步：{err:#}"));
+        crate::daemon::log(&format!("Sync: {err:#}"));
     }
 }
 
@@ -358,7 +358,7 @@ pub fn start(shared: &Arc<Shared>) {
     if !ops.is_empty()
         && let Err(err) = shared.workspaces.apply(&ops)
     {
-        crate::daemon::log(&format!("导入主机用的私钥失败：{err:#}"));
+        crate::daemon::log(&format!("Failed to import host private key: {err:#}"));
     }
     let weak = Arc::downgrade(shared);
     let hook = weak.clone();
@@ -409,7 +409,7 @@ fn run(weak: Weak<Shared>) {
             (shared.replica.state.locked()).tried(server, result, Instant::now());
         }
         if let Err(err) = touch_me(&shared) {
-            crate::daemon::log(&format!("同步：更新本机状态失败：{err:#}"));
+            crate::daemon::log(&format!("Sync: could not update local state: {err:#}"));
         }
         if !due.is_empty() {
             shared.replica.tell(&shared);
@@ -636,7 +636,10 @@ fn absorb_ssh(shared: &Shared, mut theirs: Part) -> Result<()> {
         Ok((true, outcome))
     })?;
     if !outcome.folded.is_empty() {
-        crate::daemon::log(&format!("同步：合并重复 {} 项", outcome.folded.len()));
+        crate::daemon::log(&format!(
+            "Sync: merged {} duplicate entries",
+            outcome.folded.len()
+        ));
     }
     // 私钥文件跟着列表改：改了 id、并掉的挪过去，删了的删掉
     let keys = shared.ssh_keys();

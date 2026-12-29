@@ -84,7 +84,7 @@ impl russh::Signer for StoreSigner {
                 .await
                 .map_err(|_| russh::keys::Error::AgentFailure)?
                 .map_err(|err| {
-                    log::warn!("密钥库签名失败：{err}");
+                    log::warn!("Keystore signing failed: {err}");
                     russh::keys::Error::AgentFailure
                 })?;
             let blob = ssh_signature(&der).ok_or(russh::keys::Error::AgentFailure)?;

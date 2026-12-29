@@ -340,7 +340,7 @@ impl TermOverview {
                     _ => {}
                 },
             );
-            log::info!("会话页：打开归档页");
+            log::info!("Sessions: opened archives");
             self.archive_page = Some(Browse {
                 search,
                 shut: HashSet::new(),
@@ -945,7 +945,7 @@ impl TermOverview {
         let view = cx.new(|cx| TerminalView::archived(&conn, &id, cols, rows, window, cx));
         let (entry, owner) = (item.entry.clone(), view.clone());
         let cover = self.archive_cover(&item.machine, &item.info, entry, owner, window, cx);
-        log::info!("会话页：查看归档 {id}");
+        log::info!("Sessions: viewing archive {id}");
         self.archive = Some(ArchivePeek {
             machine: item.machine.clone(),
             id,
@@ -1066,7 +1066,7 @@ impl TermOverview {
         let Some(peek) = self.archive.take() else {
             return;
         };
-        log::info!("会话页：继续归档 {}（{}）", peek.id, info.program);
+        log::info!("Sessions: resuming archive {} ({})", peek.id, info.program);
         let term = archive_term(&machine, &info.id);
         self.raising = None;
         let talk = (peek.cover.as_ref()).filter(|_| self.wants_talk(&term, info.chat_first(), cx));
@@ -1089,7 +1089,7 @@ impl TermOverview {
             cx.background_executor()
                 .spawn(async move {
                     if let Err(err) = delete.await {
-                        log::warn!("无法删除已继续的归档：{err:#}");
+                        log::warn!("Could not delete resumed archive: {err:#}");
                     }
                 })
                 .detach();
@@ -1209,7 +1209,7 @@ impl TermOverview {
         if !self.can_archive(&row, cx) {
             return self.end(slot, window, cx);
         }
-        log::info!("会话页：归档 {}", row.id.term);
+        log::info!("Sessions: archiving {}", row.id.term);
         self.finish_term(slot, &row.id, true, window, cx);
     }
 

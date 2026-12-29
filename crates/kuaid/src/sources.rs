@@ -105,7 +105,7 @@ pub fn start(shared: &Arc<Shared>) {
         .name("host-sources".into())
         .spawn(move || run(weak));
     if let Err(err) = spawned {
-        crate::daemon::log(&format!("起不了列主机的线程：{err}"));
+        crate::daemon::log(&format!("Could not start host discovery thread: {err}"));
     }
 }
 
@@ -217,7 +217,7 @@ impl Sources {
             }
             Err(err) => {
                 if last.error != err {
-                    crate::daemon::log(&format!("主机来源 {id} 没列成：{err}"));
+                    crate::daemon::log(&format!("Could not list hosts from source {id}: {err}"));
                 }
                 err
             }
@@ -414,7 +414,7 @@ impl Sources {
             crate::sshx::secrets::forget_found(&shared.ssh_secrets(), &format!("{plugin}."));
         if let Err(err) = forgotten {
             crate::daemon::log(&format!(
-                "删不掉插件 {plugin} 列出的主机存着的密码、口令：{err:#}"
+                "Could not delete saved credentials for hosts listed by plugin {plugin}: {err:#}"
             ));
         }
     }

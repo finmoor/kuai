@@ -60,7 +60,7 @@ pub(crate) fn install(listener: Arc<dyn Listener>) {
         ask(listener.as_ref(), prompt, retry, of)
     });
     if let Err(err) = result {
-        log::warn!("提问的回调设不上：{err:#}");
+        log::warn!("Could not set prompt callback: {err:#}");
     }
 }
 

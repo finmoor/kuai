@@ -1208,7 +1208,7 @@ impl TermHandle {
         });
         runtime().spawn(async move {
             if let Err(err) = sent.await {
-                log::warn!("{term}：没发出去：{err:#}");
+                log::warn!("{term}: send failed: {err:#}");
             }
         });
     }
@@ -1266,7 +1266,7 @@ impl TermHandle {
             let (call, id) = (conn.term_wake(&self.shared.id), self.shared.id.clone());
             runtime().spawn(async move {
                 if let Err(err) = call.await {
-                    log::warn!("{id}：恢复失败：{err:#}");
+                    log::warn!("{id}: resume failed: {err:#}");
                 }
             });
         }

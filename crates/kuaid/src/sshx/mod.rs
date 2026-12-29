@@ -615,7 +615,9 @@ impl Link {
         }
         state.ended = true;
         if let Some(Err(err)) = state.record.take().map(record::Recorder::finish) {
-            crate::daemon::log(&format!("SSH 记录输出的末尾没写成：{err:#}"));
+            crate::daemon::log(&format!(
+                "Could not write final SSH recording data: {err:#}"
+            ));
         }
         drop(self.open.locked().take());
         let lost = match self.plugged {

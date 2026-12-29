@@ -129,7 +129,7 @@ impl Workspace {
         let Some(place) = self.places.get(&self.host).cloned() else {
             return self.show_terms(window, cx);
         };
-        log::info!("回到这台主机上次所在的页面：{:?}", place.nav);
+        log::info!("Restoring last view for this host: {:?}", place.nav);
         match place.nav {
             Nav::Repo(entry) => {
                 // 这台上的仓库不用登记过（从会话的目录打开的没登记）；别的主机上的要还在这台的
@@ -160,7 +160,7 @@ impl Workspace {
 
     /// 窗口换到主机 `host`：会话、定时任务、仓库那一行都只列它的；没连着就连。
     pub(super) fn adopt_host(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {
-        log::info!("窗口换到主机 {host:?}");
+        log::info!("Window switched to host {host:?}");
         self.leave_host(cx);
         self.host = host.clone();
         fr_ui::plugin_work::now_on(window, &host, cx);

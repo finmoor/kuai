@@ -213,7 +213,7 @@ fn listen(server: &Server) -> std::io::Result<u16> {
                     });
             }
         })?;
-    log::info!("本机网页服务起在 127.0.0.1:{port}");
+    log::info!("Local web service listening on 127.0.0.1:{port}");
     Ok(port)
 }
 

@@ -58,7 +58,7 @@ pub(crate) fn installed() -> bool {
         }
         Ok(()) => false,
         Err(err) => {
-            log::info!("没有 WebView2 运行库：{err}");
+            log::info!("WebView2 runtime unavailable: {err}");
             false
         }
     }
@@ -108,7 +108,7 @@ async fn environment(data: &Path, language: &str) -> Result<ICoreWebView2Environ
 
 fn start(data: &Path, language: &str) -> Result<()> {
     if let Err(err) = std::fs::create_dir_all(data) {
-        log::warn!("网页视图的数据目录建不了：{err}");
+        log::warn!("Could not create web view data directory: {err}");
     }
     let mut args = BROWSER_ARGS.to_string();
     if only_detects_proxy() {
@@ -271,7 +271,7 @@ impl Host {
         if let Some(web) = web
             && let Err(err) = unsafe { web.controller.Close() }
         {
-            log::warn!("网页没关成：{err}");
+            log::warn!("Could not close web page: {err}");
         }
     }
 
@@ -550,7 +550,7 @@ impl Page {
             let Some(args) = args else { return Ok(()) };
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
             unsafe { args.ProcessFailedKind(&mut kind) }?;
-            log::warn!("网页的进程出错：{}", kind.0);
+            log::warn!("Web process error: {}", kind.0);
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
                 forget_environment();
             }
@@ -586,7 +586,7 @@ impl Page {
     /// 叫网页做一件事，没成的写进日志。
     fn tell(&self, what: &str, f: impl FnOnce(&Web) -> Result<()>) {
         if let Some(Err(err)) = self.web(f) {
-            log::warn!("网页视图{what}没成：{err}");
+            log::warn!("Web view operation {what} failed: {err}");
         }
     }
 
@@ -624,7 +624,7 @@ impl Page {
     }
 
     pub(crate) fn reload(&self) {
-        self.tell("重新载入", |web| unsafe { web.core.Reload() });
+        self.tell("reload", |web| unsafe { web.core.Reload() });
     }
 
     /// 往回、往前走一页。没有就返回假。
@@ -661,7 +661,7 @@ impl Page {
         match self.web(start) {
             Some(Ok(())) => true,
             Some(Err(err)) => {
-                log::info!("网页的查找条打不开：{err}");
+                log::info!("Could not open the find bar in the web view: {err}");
                 false
             }
             None => false,
@@ -682,7 +682,7 @@ impl Page {
         let window = self.0.window;
         unsafe {
             if rescaled {
-                self.tell("换缩放", |web| {
+                self.tell("zoom", |web| {
                     let controller = web.controller.cast::<ICoreWebView2Controller3>()?;
                     controller.SetRasterizationScale(f64::from(scale))
                 });
@@ -700,7 +700,7 @@ impl Page {
             }
             if before.page != frame.page {
                 let page = frame.page;
-                self.tell("换大小", |web| {
+                self.tell("resize", |web| {
                     web.controller.SetBounds(RECT {
                         left: page.left,
                         top: page.top,
@@ -740,7 +740,7 @@ impl Page {
         if !self.0.awake.replace(false) {
             return;
         }
-        self.tell("挂起", |web| unsafe {
+        self.tell("suspend", |web| unsafe {
             web.controller.SetIsVisible(false)?;
             let done = TrySuspendCompletedHandler::create(Box::new(|_, _| Ok(())));
             web.core.cast::<ICoreWebView2_3>()?.TrySuspend(&done)
@@ -751,7 +751,7 @@ impl Page {
         if self.0.awake.replace(true) {
             return;
         }
-        self.tell("恢复", |web| unsafe {
+        self.tell("resume", |web| unsafe {
             let _ = web.core.cast::<ICoreWebView2_3>()?.Resume();
             web.controller.SetIsVisible(true)
         });
@@ -759,7 +759,7 @@ impl Page {
 
     /// 主窗口挪了地方：网页里的下拉框、输入法的候选框跟着。
     pub(crate) fn moved(&self) {
-        self.tell("跟着窗口", |web| unsafe {
+        self.tell("move with window", |web| unsafe {
             web.controller.NotifyParentWindowPositionChanged()
         });
     }
@@ -790,7 +790,7 @@ impl Page {
             true => (COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, "dark"),
             false => (COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT, "light"),
         };
-        self.tell("换深浅色", |web| unsafe {
+        self.tell("set theme", |web| unsafe {
             // 只管到它自己的查找条、对话框：不留痕迹的配置里，网页不认这个设置（159 实测），下面另给
             let profile = web.core.cast::<ICoreWebView2_13>()?.Profile()?;
             profile.SetPreferredColorScheme(scheme)?;
@@ -798,7 +798,7 @@ impl Page {
                 format!(r#"{{"features":[{{"name":"prefers-color-scheme","value":"{name}"}}]}}"#);
             let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|code, _| {
                 if let Err(err) = code {
-                    log::warn!("网页视图换深浅色没成：{err}");
+                    log::warn!("Could not switch the web view theme: {err}");
                 }
                 Ok(())
             }));
@@ -809,14 +809,14 @@ impl Page {
 
     /// 网页没写底色时的底色。
     pub(crate) fn set_ground(&self, ground: Rgba) {
-        self.tell("换底色", |web| unsafe {
+        self.tell("set background color", |web| unsafe {
             let controller = web.controller.cast::<ICoreWebView2Controller2>()?;
             controller.SetDefaultBackgroundColor(color(ground))
         });
     }
 
     pub(crate) fn set_zoom(&self, zoom: f32) {
-        self.tell("换字号", |web| unsafe {
+        self.tell("set font size", |web| unsafe {
             web.controller.SetZoomFactor(f64::from(zoom))
         });
     }
@@ -833,9 +833,7 @@ impl Page {
             Enter::Forward => COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT,
             Enter::Backward => COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS,
         };
-        self.tell("接焦点", |web| unsafe {
-            web.controller.MoveFocus(reason)
-        });
+        self.tell("focus", |web| unsafe { web.controller.MoveFocus(reason) });
     }
 
     /// 焦点在网页里的，还给主窗口。
@@ -1039,7 +1037,7 @@ fn color(color: Rgba) -> COREWEBVIEW2_COLOR {
 }
 
 fn reason(err: Error) -> String {
-    log::warn!("WebView2：{err}");
+    log::warn!("WebView2: {err}");
     match err.code() {
         E_NOINTERFACE => tr("WebView2 版本过低").into(),
         code => format!("{}（{:#010x}）", err.message().trim(), code.0),

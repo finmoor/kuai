@@ -1060,7 +1060,7 @@ impl Element for Area {
         if let Some((image, at)) = picture {
             let at = Bounds::new(bounds.origin + at.origin, at.size);
             if let Err(err) = window.paint_image(at, at, corners, image, 0, false) {
-                log::warn!("网页的照片画不出来：{err}");
+                log::warn!("Could not render page snapshot: {err}");
             }
         }
         let place = Place {

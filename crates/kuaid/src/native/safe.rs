@@ -298,7 +298,9 @@ impl Safe {
                     values.insert(field.id.clone(), back(one.value));
                 }
                 Ok(_) => {}
-                Err(err) => crate::daemon::log(&format!("读不了插件存着的密码：{err:#}")),
+                Err(err) => {
+                    crate::daemon::log(&format!("Could not read saved plugin password: {err:#}"))
+                }
             }
         }
         values
@@ -335,7 +337,9 @@ impl Safe {
                     kept.remove(&field.id);
                     changed = true;
                 }
-                Err(err) => crate::daemon::log(&format!("搬不了插件存着的密码：{err:#}")),
+                Err(err) => {
+                    crate::daemon::log(&format!("Could not migrate saved plugin password: {err:#}"))
+                }
             }
         }
         changed

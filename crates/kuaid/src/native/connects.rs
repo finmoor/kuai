@@ -92,7 +92,7 @@ impl Open {
 
     /// 插件报的错写成给人看的；原话进日志。
     pub fn failed(&self, err: RpcError) -> anyhow::Error {
-        failed(&self.plugin, "文件操作")(err).into()
+        failed(&self.plugin, "file operation")(err).into()
     }
 }
 
@@ -134,7 +134,7 @@ impl Native {
                 Err(ApiError::new(ErrorCode::Unsupported, no).into())
             }
             Err(err) => {
-                let err = failed(&dial.offer.plugin, "连接测试")(err);
+                let err = failed(&dial.offer.plugin, "connection test")(err);
                 Err(dial.explain(err))
             }
         }
@@ -142,7 +142,7 @@ impl Native {
 
     fn plugin_for(&self, dial: &Dial) -> Result<Arc<Running>> {
         let name = &dial.offer.plugin;
-        let running = (self.0.plugins.get(name)).map_err(failed(name, "连接"))?;
+        let running = (self.0.plugins.get(name)).map_err(failed(name, "connection"))?;
         running.hide(&dial.offer.fields, &dial.values);
         Ok(running)
     }
@@ -162,7 +162,7 @@ impl Native {
         let held = self.0.plugins.opens.add(name, "connect", &dial.name);
         let ask = ask_open(dial, &held.key, view);
         let done: ConnectOpened = (running.call("connect.open", &ask))
-            .map_err(failed(name, "连接"))
+            .map_err(failed(name, "connection"))
             .map_err(|err| dial.explain(err))?;
         held.opened(&running);
         let plugin = name.clone();
@@ -208,7 +208,7 @@ impl Native {
             let _lang = i18n::scoped(Some(lang));
             running.hide(&fields, &ask.values);
             let done = (running.call("connect.open", &ask))
-                .map_err(failed(&plugin, "连接"))
+                .map_err(failed(&plugin, "connection"))
                 .map_err(|err| err.message)
                 .and_then(|done: ConnectOpened| {
                     let web = done.web.unwrap_or_default();

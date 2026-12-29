@@ -318,7 +318,7 @@ static FORM_HANDLER: OnceLock<FormHandler> = OnceLock::new();
 /// 程序启动时调用一次：插件要人填的都交给 `handler`（在读连接的线程里调，不能等）。没设的当取消。
 pub fn init_forms(handler: impl Fn(FormEvent) + Send + Sync + 'static) {
     if FORM_HANDLER.set(Arc::new(handler)).is_err() {
-        log::error!("init_forms 只能调用一次");
+        log::error!("init_forms can only be called once");
     }
 }
 

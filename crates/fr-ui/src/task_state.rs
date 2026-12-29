@@ -538,7 +538,7 @@ impl AppState {
                         look.trusted = state.trusted;
                         look.at = Some(Instant::now());
                     }
-                    Err(err) => log::warn!("问不到信任的情况：{err:#}"),
+                    Err(err) => log::warn!("Could not read trust status: {err:#}"),
                 }
                 cx.notify();
             })
@@ -669,7 +669,7 @@ impl AppState {
                             },
                         );
                     }
-                    Err(err) => log::warn!("问不到 {key} 的常驻进程：{err:#}"),
+                    Err(err) => log::warn!("Could not query daemon on {key}: {err:#}"),
                 }
                 cx.notify();
             })
@@ -759,7 +759,7 @@ impl AppState {
     /// 打开、关掉主机 `key` 的「AI 工作时阻止系统睡眠」：存到那台主机上，过一秒再问一遍情况（它照新的
     /// 挡住或放开睡眠）。
     pub fn set_awake(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
-        log::info!("AI 工作时不睡眠（{key}）：{on}");
+        log::info!("Keep awake while AI is working ({key}): {on}");
         if !self.apply(key, vec![fr_core::store::Op::SetAwake { on }], cx) {
             return;
         }
@@ -780,13 +780,13 @@ impl AppState {
 
     /// 主机 `key` 的「休眠闲置的 AI 会话」：开关、闲置多少分钟（0 不改），存到那台主机上。
     pub fn set_sleep(&mut self, key: &str, on: bool, after: u32, cx: &mut Context<Self>) {
-        log::info!("休眠闲置的 AI 会话（{key}）：{on} {after}");
+        log::info!("Suspend idle AI sessions ({key}): {on} {after}");
         self.apply(key, vec![fr_core::store::Op::SetSleep { on, after }], cx);
     }
 
     /// 主机 `key` 上查不查订阅额度、隔多少分钟查一次（0 不改），存到那台主机上。
     pub fn set_quota(&mut self, key: &str, on: bool, every: u32, cx: &mut Context<Self>) {
-        log::info!("查询额度（{key}）：{on} {every}");
+        log::info!("Quota polling ({key}): {on} {every}");
         self.apply(key, vec![fr_core::store::Op::SetQuota { on, every }], cx);
     }
 
@@ -808,7 +808,7 @@ impl AppState {
 
     /// 启动主机 `key` 被关闭了的常驻进程，连上它。
     pub fn start_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
-        log::info!("启动 {key} 的常驻进程");
+        log::info!("Starting daemon on {key}");
         self.tasks.turns.insert(key.to_string(), Turn::Starting);
         match key == crate::machines::LOCAL {
             true => {
@@ -827,7 +827,7 @@ impl AppState {
         done: futures::future::BoxFuture<'static, anyhow::Result<()>>,
         cx: &mut Context<Self>,
     ) {
-        log::info!("{turn:?} {key} 的常驻进程");
+        log::info!("Daemon action {turn:?} on {key}");
         self.tasks.turns.insert(key.to_string(), turn);
         cx.notify();
         let key = key.to_string();

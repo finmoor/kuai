@@ -312,7 +312,7 @@ pub fn search(ask: &SearchAsk) -> Searched {
             Ok(items) => items.collect::<Vec<_>>(),
             Err(err) => {
                 // 一份读不了的不耽误别的
-                eprintln!("无法搜索 {}：{err}", one.file.display());
+                eprintln!("Could not search {}: {err}", one.file.display());
                 return None;
             }
         };

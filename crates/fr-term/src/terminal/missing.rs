@@ -203,7 +203,7 @@ impl TerminalView {
                                             .xsmall()
                                             .label(tr("运行"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
-                                                log::info!("在终端里运行提示的安装命令");
+                                                log::info!("Running suggested installation command in terminal");
                                                 this.write(format!("{command}\r").into_bytes());
                                                 this.missing = None;
                                                 this.focus.focus(window, cx);

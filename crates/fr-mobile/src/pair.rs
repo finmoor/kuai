@@ -262,7 +262,7 @@ impl Core {
             Ok(hosts) => {
                 listener.step(PairStep::Done);
                 if let Err(err) = self.restart() {
-                    log::warn!("添加后连接没开始：{err}");
+                    log::warn!("Could not start connection after adding host: {err}");
                 }
                 PairResult {
                     hosts,
@@ -272,7 +272,7 @@ impl Core {
             }
             Err(err) => {
                 let reason = format!("{err:#}");
-                log::warn!("试连电脑失败：{reason}");
+                log::warn!("Connection test failed: {reason}");
                 listener.step(PairStep::Failed {
                     reason: reason.clone(),
                 });

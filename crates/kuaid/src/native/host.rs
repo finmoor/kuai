@@ -387,7 +387,7 @@ impl Host {
         };
         let name = &self.plugin;
         if skipped > 0 {
-            crate::daemon::log(&format!("[{name}] （另有 {skipped} 行，见插件的日志）"));
+            crate::daemon::log(&format!("[{name}] ({skipped} more lines in plugin log)"));
         }
         let text = fr_core::printable::line(&crate::models::strip_ansi(text));
         let kept = &text[..text.floor_char_boundary(JOT)];

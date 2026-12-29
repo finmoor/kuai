@@ -761,7 +761,10 @@ impl Talk {
         let back = (self.now(session, plugin).filter(View::away))
             .map(|view| self.turn_to(session, plugin, view, None));
         if let Some(Err(err)) = back {
-            crate::daemon::log(&format!("{}：没换回主对话：{err:#}", session.id));
+            crate::daemon::log(&format!(
+                "{}: could not switch back to main chat: {err:#}",
+                session.id
+            ));
         }
     }
 
@@ -1133,14 +1136,14 @@ impl Talk {
     fn log_missed(&self, session: &Session, want: &Filled, waited: Duration) {
         let core = self.core();
         let shown = match &core.view {
-            None => "没认出界面".to_string(),
+            None => "unrecognized screen".to_string(),
             Some(view) => {
                 let (got, want) = (plain(&view.draft.text), plain(&want.text));
                 let same = (got.chars().zip(want.chars()))
                     .take_while(|(a, b)| a == b)
                     .count();
                 format!(
-                    "界面 {:?}，框里 {:?} {} 字、{} 张图，前 {same} 字一样",
+                    "screen {:?}, input {:?}, {} characters and {} images, first {same} characters match",
                     view.screen,
                     view.draft.state,
                     got.chars().count(),
@@ -1150,16 +1153,12 @@ impl Talk {
         };
         let fresh = core.standing().is_some();
         crate::daemon::log(&format!(
-            "{}（{}）没看到写进去的话：该有 {} 字、{} 张图；{shown}{}；等了 {:.1} 秒",
+            "{} ({}): input not found. Expected {} characters and {} images, {shown}{}, waited {:.1} seconds",
             session.id,
             self.program.id,
             plain(&want.text).chars().count(),
             want.images,
-            if fresh {
-                ""
-            } else {
-                "（不是最新一屏）"
-            },
+            if fresh { "" } else { " (stale screen)" },
             waited.as_secs_f32(),
         ));
     }
@@ -2202,7 +2201,7 @@ impl Talk {
                 Ok(()) => return Ok(None),
                 Err(err) if crate::native::not_ready(&err) => return Err(err),
                 Err(err) => crate::daemon::log(&format!(
-                    "会话 {} 换不到启动时选的「{want}」：{err:#}",
+                    "Session {} could not switch to the initial selection '{want}': {err:#}",
                     self.term
                 )),
             }

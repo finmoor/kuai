@@ -14,7 +14,7 @@ fn mark() -> PathBuf {
 /// 要关闭了，之后不自己拉起来。写不下就算了：照平常那样，有人连就起。
 pub fn set() {
     if let Err(err) = std::fs::write(mark(), "") {
-        crate::daemon::log(&format!("无法记下「已关闭」：{err}"));
+        crate::daemon::log(&format!("Could not persist daemon shutdown state: {err}"));
     }
 }
 

@@ -50,7 +50,7 @@ impl TermOverview {
             let status = match status.await {
                 Ok(status) => status,
                 Err(err) => {
-                    log::warn!("读取工作树 {} 的状态失败：{err:#}", made.path);
+                    log::warn!("Could not get status for worktree {}: {err:#}", made.path);
                     return;
                 }
             };
@@ -150,7 +150,7 @@ fn ask_remove(
                 window
                     .spawn(cx, async move |cx| {
                         let Err(err) = removing.await else {
-                            log::info!("已删除工作树 {path}");
+                            log::info!("Removed worktree {path}");
                             return;
                         };
                         let text = tf!("删除工作树失败：{err}", err = format!("{err:#}"));

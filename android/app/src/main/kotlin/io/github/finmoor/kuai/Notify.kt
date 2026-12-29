@@ -68,11 +68,11 @@ object SystemSide {
         try {
             context.startActivity(intent)
         } catch (e: Exception) {
-            Log.w(Kuai.TAG, "打不开后台运行的设置", e)
+            Log.w(Kuai.TAG, "Could not open background activity settings", e)
             try {
                 context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
             } catch (e: Exception) {
-                Log.w(Kuai.TAG, "打不开电池优化的设置", e)
+                Log.w(Kuai.TAG, "Could not open battery optimization settings", e)
             }
         }
     }
@@ -80,13 +80,13 @@ object SystemSide {
     /** 系统设置里这个 App 的通知页（系统禁止了通知时）。 */
     fun openNotificationSettings(context: Context) {
         val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-        runCatching { context.startActivity(intent) }.onFailure { Log.w(Kuai.TAG, "打不开通知设置", it) }
+        runCatching { context.startActivity(intent) }.onFailure { Log.w(Kuai.TAG, "Could not open notification settings", it) }
     }
 
     /** 系统设置里这个 App 的语言（Android 13 起）。 */
     fun openLanguageSettings(context: Context) {
         val intent = Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.fromParts("package", context.packageName, null))
-        runCatching { context.startActivity(intent) }.onFailure { Log.w(Kuai.TAG, "打不开语言设置", it) }
+        runCatching { context.startActivity(intent) }.onFailure { Log.w(Kuai.TAG, "Could not open language settings", it) }
     }
 }
 
@@ -146,7 +146,7 @@ class Notifier(private val app: Kuai) {
                 .filter { it.id == WAIT_ID && it.tag != null }
                 .forEach { posted[it.tag] = "" }
         } catch (e: Exception) {
-            Log.w(Kuai.TAG, "读不到发着的通知", e)
+            Log.w(Kuai.TAG, "Could not read active notifications", e)
         }
         scope.launch {
             combine(app.board.waiting, app.board.hosts, _level, _decided, _allowed) { rows, hosts, _, _, _ -> rows to hosts }
@@ -192,7 +192,7 @@ class Notifier(private val app: Kuai) {
         val intent = Intent(app, KeepService::class.java)
         if (keeping) {
             runCatching { ContextCompat.startForegroundService(app, intent) }
-                .onFailure { Log.w(Kuai.TAG, "起不来前台服务", it) }
+                .onFailure { Log.w(Kuai.TAG, "Could not start foreground service", it) }
         } else {
             app.stopService(intent)
         }
@@ -448,7 +448,7 @@ class KeepService : Service() {
         // 系统不让进前台：停掉，免得超时被系统当成崩溃
         runCatching { ServiceCompat.startForeground(this, Notifier.KEEP_ID, notification, type) }
             .onFailure {
-                Log.w(Kuai.TAG, "前台服务起不来", it)
+                Log.w(Kuai.TAG, "Foreground service failed to start", it)
                 stopSelf()
             }
     }
@@ -499,7 +499,7 @@ class AnswerReceiver : BroadcastReceiver() {
                     kuai.notifier.cancel(tag, ask)
                 } else {
                     val reason = failure?.reason() ?: context.getString(R.string.not_connected)
-                    Log.w(Kuai.TAG, "在通知上回答失败：$reason")
+                    Log.w(Kuai.TAG, "Could not reply from notification: $reason")
                     kuai.notifier.answerFailed(host, session, ask, reason)
                 }
             } finally {

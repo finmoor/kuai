@@ -463,7 +463,7 @@ impl Plugins {
             if err.is(RpcError::CANCELLED) || err.is(RpcError::EXISTS) {
                 return Failed::Other(err);
             }
-            crate::daemon::log(&format!("{host} 的 {method} 没做成：{}", err.message));
+            crate::daemon::log(&format!("{method} failed on {host}: {}", err.log_message()));
             let filled = (fields.iter())
                 .any(|field| field.kind == form::Kind::Secret && values.contains_key(&field.id));
             let login = if filled { Why::Expired } else { Why::Token };

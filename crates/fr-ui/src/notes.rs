@@ -68,7 +68,7 @@ fn load(path: &std::path::Path) -> (Book, bool) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (Book::default(), false),
         Err(err) => {
-            crate::app_state::report_problem(tf!("无法读取批注：{err}。本次改动不保存。", err));
+            crate::app_state::report_problem(|| tf!("无法读取批注：{err}。本次改动不保存。", err));
             return (Book::default(), true);
         }
     };
@@ -81,14 +81,13 @@ fn load(path: &std::path::Path) -> (Book, bool) {
     let bad = path.with_extension(format!("json.bad-{stamp}"));
     match std::fs::rename(path, &bad) {
         Ok(()) => {
-            crate::app_state::report_problem(tf!(
-                "批注文件已损坏，已另存为 {path}",
-                path = bad.display()
-            ));
+            crate::app_state::report_problem(|| {
+                tf!("批注文件已损坏，已另存为 {path}", path = bad.display())
+            });
             (Book::default(), false)
         }
         Err(err) => {
-            crate::app_state::report_problem(tf!("无法读取批注：{err}。本次改动不保存。", err));
+            crate::app_state::report_problem(|| tf!("无法读取批注：{err}。本次改动不保存。", err));
             (Book::default(), true)
         }
     }
@@ -104,7 +103,7 @@ fn save(book: &Book) {
         .and_then(|()| std::fs::rename(&tmp, &path));
     if let Err(err) = written {
         let _ = std::fs::remove_file(&tmp);
-        crate::app_state::report_problem(tf!("批注保存失败：{err}", err));
+        crate::app_state::report_problem(|| tf!("批注保存失败：{err}", err));
     }
 }
 

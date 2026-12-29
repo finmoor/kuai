@@ -613,7 +613,7 @@ impl Session {
                             let head =
                                 String::from_utf8_lossy(&data[..data.len().min(24)]).into_owned();
                             eprintln!(
-                                "[trace] +{:>4} ms 收到 {:>5} 字节 {head:?}",
+                                "[trace] +{:>4} ms received {:>5} bytes {head:?}",
                                 since.elapsed().as_millis(),
                                 data.len()
                             );
