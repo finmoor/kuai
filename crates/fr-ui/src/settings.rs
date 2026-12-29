@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context as _, Result};
 use fr_core::i18n::{Language, tr};
 use fr_core::program::Program;
+use fr_front::store::StoreLayout;
 use serde::{Deserialize, Serialize};
 
 use crate::machines::WorkspaceKey;
@@ -503,6 +504,9 @@ pub struct Settings {
     /// 文件清单按目录排成树（本地修改、提交详情、比较三处共用），不勾就是平铺
     #[serde(default)]
     pub file_tree: bool,
+    /// 插件库排成卡片还是列表；键是 [`fr_front::store::LAYOUT_KEY`]
+    #[serde(default)]
+    pub plugin_layout: StoreLayout,
     /// 有两面的文件（插件能预览的文字）上次看的是不是预览：扩展名 → 是；没切过的照插件说的
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub preview_sides: BTreeMap<String, bool>,
@@ -1177,6 +1181,7 @@ impl Default for Settings {
             auto_fetch_minutes: default_auto_fetch(),
             diff_split: false,
             file_tree: false,
+            plugin_layout: StoreLayout::default(),
             preview_sides: BTreeMap::new(),
             diff_sides: BTreeMap::new(),
             diff_only: false,

@@ -1,7 +1,9 @@
 //! 一台主机上的插件（[`fr_core::plugins`]）：读到的那一份，改动和几个对话框（启用前的确认、设置、复制、卸载）。
 //! 「管理此主机 → 插件」、「AI 程序」页的提供方、插件的页面、标题栏标签的菜单用的是同一份（[`HostPlugins::of`]）。
 //!
-//! 更新、停用、卸载、改设置会断开它正开着的连接、页面：先说清楚断开哪些。
+//! 更新、停用、卸载、改设置会断开它正开着的连接、页面：先说清楚断开哪些。几个一起装、启用的在 [`batch`]。
+
+mod batch;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -13,6 +15,7 @@ use fr_core::ledger;
 use fr_core::plugins::{
     Configure, Confirm, Named, PluginRow, Plugins, Remove, Source, Using, View, method,
 };
+use fr_front::batch::Batch;
 use fr_front::store::{StoreWork, store_ask, using_text};
 use futures::channel::oneshot;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -37,6 +40,12 @@ pub struct HostPlugins {
     busy: bool,
     /// 这一端正在装、正在更新的，和没成的：写在那一行
     works: Vec<StoreWork>,
+    /// 「插件」页上勾着的几个和它们做到哪了：各个窗口看的是同一份
+    batch: Batch,
+    /// 正在逐个做勾着的
+    running: bool,
+    /// 确认框开在哪个窗口
+    asking: Option<AnyWindowHandle>,
     /// 照主机报的第几份读的（[`fr_core::program::turn`]）
     turn: u64,
     _watch: Subscription,
@@ -67,6 +76,9 @@ impl HostPlugins {
                 again: false,
                 busy: false,
                 works: Vec::new(),
+                batch: Batch::default(),
+                running: false,
+                asking: None,
                 turn: fr_core::program::turn(),
                 _watch: cx.observe(app, |this: &mut HostPlugins, _, cx| this.follow(cx)),
             };
@@ -106,7 +118,7 @@ impl HostPlugins {
     }
 
     pub fn busy(&self) -> bool {
-        self.busy
+        self.busy || self.running
     }
 
     pub fn works(&self) -> &[StoreWork] {
@@ -193,7 +205,7 @@ impl HostPlugins {
         params: Value,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), String>> {
-        if self.busy {
+        if self.busy() {
             return Task::ready(Err(tr("正在执行其他插件操作。请稍后重试。").to_string()));
         }
         let Some(conn) = self.app.read(cx).live_conn(&self.key) else {
@@ -392,19 +404,6 @@ impl HostPlugins {
                             .child(value.to_string()),
                     )
             };
-            let points = confirm.points.iter().map(|point| {
-                h_flex()
-                    .items_start()
-                    .gap(px(8.))
-                    .child(div().flex_none().text_color(muted).child("•"))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(point.clone()),
-                    )
-            });
             let (page, name, digest) = (page.clone(), name.clone(), confirm.digest.clone());
             dialog
                 .title(confirm.title.clone())
@@ -415,7 +414,7 @@ impl HostPlugins {
                         .gap(px(8.))
                         .text_sm()
                         .child(div().whitespace_normal().child(confirm.lead.clone()))
-                        .child(v_flex().gap(px(3.)).children(points))
+                        .child(points(&confirm.points, muted))
                         .when(!confirm.run.is_empty(), |body| {
                             body.child(field(tr_key("运行"), &confirm.run))
                         })
@@ -561,6 +560,24 @@ impl HostPlugins {
                 )
         });
     }
+}
+
+/// 启用后能做什么，一条一行。
+fn points(all: &[String], muted: Hsla) -> Div {
+    let lines = all.iter().map(|point| {
+        h_flex()
+            .items_start()
+            .gap(px(8.))
+            .child(div().flex_none().text_color(muted).child("•"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(point.clone()),
+            )
+    });
+    v_flex().gap(px(3.)).children(lines)
 }
 
 pub fn named(name: &str, digest: &str) -> Value {
