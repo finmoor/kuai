@@ -359,7 +359,8 @@ fn probe() {
             continue;
         };
         let answer = match asked["request"]["subtype"].as_str() {
-            Some("get_usage") => usage.clone(),
+            // 不要它统计「用量花在哪些行为上」：真的要读几个 GB 的会话记录
+            Some("get_usage") if asked["request"]["skip_behaviors"] == true => usage.clone(),
             _ => json!({}),
         };
         println!(

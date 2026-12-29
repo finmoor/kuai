@@ -2051,16 +2051,17 @@ fn probe_ctx(program: Program, command: &str) -> Ctx {
 
 /// 起程序问的没问成：给人看的一句。程序自己说了什么的照它说的。
 fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
+    use fr_core::i18n::Phrase;
     use fr_plugin::rpc::RpcError;
     let said = err.said();
-    let text = match said.trim() {
-        "" if err.is(RpcError::TIMEOUT) => tr("程序未响应"),
-        "" if err.is(RpcError::LOGIN) => tr("未登录"),
-        "" if err.is(RpcError::UNEXPECTED) => tr("未返回额度数据"),
-        "" => tr("无法启动程序"),
-        text => text,
+    let phrase = match said.trim() {
+        "" if err.is(RpcError::TIMEOUT) => Phrase(|| tr("程序未响应")),
+        "" if err.is(RpcError::LOGIN) => Phrase(|| tr("未登录")),
+        "" if err.is(RpcError::UNEXPECTED) => Phrase(|| tr("未返回额度数据")),
+        "" => Phrase(|| tr("无法启动程序")),
+        text => return anyhow::anyhow!("{text}"),
     };
-    anyhow::anyhow!("{text}")
+    phrase.into()
 }
 
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {

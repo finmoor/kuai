@@ -194,6 +194,24 @@ pub fn lang() -> Lang {
     Lang::ALL[CURRENT.load(Ordering::Relaxed) as usize]
 }
 
+/// 存着以后再给人看的一句：写出来的时候才照那时的语言翻译。
+#[derive(Clone, Copy)]
+pub struct Phrase(pub fn() -> &'static str);
+
+impl std::fmt::Display for Phrase {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str((self.0)())
+    }
+}
+
+impl std::fmt::Debug for Phrase {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str((self.0)())
+    }
+}
+
+impl std::error::Error for Phrase {}
+
 /// 两种语言各写了一份的名字，照现在的语言挑：没写英文的用中文的，都没写用编号。
 pub fn either<'a>(zh: &'a str, en: &'a str, id: &'a str) -> &'a str {
     match (lang(), en.is_empty(), zh.is_empty()) {

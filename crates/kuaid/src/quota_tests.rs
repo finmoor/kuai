@@ -66,7 +66,7 @@ fn entry(identity: &str, used: u8, error: &str) -> Entry {
                 ..Read::default()
             },
         )),
-        error: error.to_string(),
+        failed: (!error.is_empty()).then(|| anyhow!("{error}")),
         tried: 100,
         ..Default::default()
     }
@@ -109,7 +109,7 @@ fn 同一个订阅合成一项() {
         none,
         Entry {
             read: None,
-            error: "x".into(),
+            failed: Some(anyhow!("x")),
             tried: 1,
             ..Default::default()
         },
@@ -257,7 +257,21 @@ fn 相对路径的_settings_算不出登录_各自一组不去读() {
     let cache = lock(cache());
     let entry = &cache[&a];
     assert!(entry.read.is_none());
-    assert!(entry.error.contains("--settings"), "{}", entry.error);
+    assert!(entry.error().contains("--settings"), "{}", entry.error());
+}
+
+#[test]
+fn 存着的失败原因照看的人的语言写() {
+    use fr_core::i18n::{Lang, Phrase, scoped, tr};
+    let _zh = scoped(Some(Lang::Zh));
+    let entry = Entry {
+        failed: Some(Phrase(|| tr("程序未响应")).into()),
+        ..Default::default()
+    };
+    assert_eq!(entry.error(), "程序未响应");
+    let _en = scoped(Some(Lang::En));
+    assert_eq!(entry.error(), tr("程序未响应"));
+    assert!(entry.error().is_ascii(), "{}", entry.error());
 }
 
 #[test]
@@ -286,7 +300,6 @@ fn 对话里的各项用量照存着的额度_过了重置时刻的不算() {
                     ..Read::default()
                 },
             )),
-            error: String::new(),
             tried: now(),
             ..Default::default()
         },

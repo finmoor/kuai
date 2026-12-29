@@ -41,16 +41,8 @@ impl Server {
         });
         server.call("initialize", info)?;
         let ready = json!({ "method": "initialized", "params": {} });
-        (server.lines.write(&ready)).map_err(|_| server.silent())?;
+        (server.lines.write(&ready)).map_err(|_| server.lines.silent())?;
         Ok(server)
-    }
-
-    /// 没等到回答：程序自己说了什么报什么，没说就是超时。
-    fn silent(&self) -> RpcError {
-        match self.lines.complaint() {
-            text if text.is_empty() => RpcError::new(RpcError::TIMEOUT, ""),
-            text => RpcError::other(text),
-        }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Reply<Value> {
@@ -58,13 +50,13 @@ impl Server {
         let id = self.next;
         let line = json!({ "id": id, "method": method, "params": params });
         if self.lines.write(&line).is_err() {
-            return Err(self.silent());
+            return Err(self.lines.silent());
         }
         let answer = (self.lines).wait(self.deadline, |value| {
             value["id"].as_u64() == Some(id) && value.get("method").is_none()
         });
         let Some(answer) = answer else {
-            return Err(self.silent());
+            return Err(self.lines.silent());
         };
         if let Some(error) = answer.get("error") {
             return Err(RpcError::other(

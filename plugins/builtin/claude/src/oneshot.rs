@@ -66,10 +66,10 @@ pub fn ask(ask: &OneshotAsk) -> Reply<Oneshot> {
             read(&result, &kind)
         }
         None if cancelled() => Err(RpcError::cancelled()),
-        None => match lines.complaint() {
-            text if text.is_empty() => Err(RpcError::timeout()),
-            text => Err(RpcError::other(text)),
-        },
+        None => Err(match lines.silent() {
+            err if err.is(RpcError::TIMEOUT) => RpcError::timeout(),
+            err => err,
+        }),
     }
 }
 

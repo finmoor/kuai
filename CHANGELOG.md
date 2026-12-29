@@ -20,6 +20,8 @@
 - Fixed a trust prompt briefly appearing in the terminal before moving to the chat when starting Antigravity in a new directory.
 - Uninstall a plugin directly from its page: right-click its title bar tab, or use the new More button in the page's upper-right corner.
 - Change the model, thinking effort or permission mode in a chat while the program is working. The change applies from the next request.
+- Fixed Claude Code usage failing to update when the computer is busy. Reading it no longer scans the whole session history.
+- When usage can't be read, the reason now matches the actual cause and follows the interface language.
 
 ## 3.2.0
 

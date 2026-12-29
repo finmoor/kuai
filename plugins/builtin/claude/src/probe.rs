@@ -108,21 +108,17 @@ fn start(ctx: &Ctx) -> Reply<Lines> {
         .map_err(RpcError::other)
 }
 
-/// 问一句控制请求，等它的回答。没等到的报程序自己说的（没说就是超时）。
+/// 问一句控制请求，等它的回答。没等到的见 [`Lines::silent`]。
 fn ask(lines: &mut Lines, id: &str, request: Value) -> Reply<Value> {
     let line = json!({ "type": "control_request", "request_id": id, "request": request });
-    let silent = |lines: &Lines| match lines.complaint() {
-        text if text.is_empty() => RpcError::new(RpcError::TIMEOUT, ""),
-        text => RpcError::other(text),
-    };
     if lines.write(&line).is_err() {
-        return Err(silent(lines));
+        return Err(lines.silent());
     }
     let answer = lines.wait(Instant::now() + WAIT, |value| {
         value["type"] == "control_response" && value["response"]["request_id"] == id
     });
     let Some(answer) = answer else {
-        return Err(silent(lines));
+        return Err(lines.silent());
     };
     let response = &answer["response"];
     if response["subtype"] == "error" {
@@ -148,11 +144,16 @@ pub fn caps(ctx: &Ctx) -> Reply<Caps> {
     Ok(caps_of(&init, ctx.user.root))
 }
 
-/// `quota`：这个登录的订阅额度。
+/// `quota`：这个登录的订阅额度。不要「用量花在哪些行为上」：那要把最近的会话记录都读一遍，记录多的机器上
+/// 十几秒、几个 GB（2.1.358 实测），忙的时候就超时了。旧版不认得这一项，照样答。
 pub fn quota(ctx: &Ctx) -> Reply<QuotaRead> {
     let mut lines = start(ctx)?;
     let init = initialize(&mut lines)?;
-    let usage = ask(&mut lines, "usage", json!({ "subtype": "get_usage" }))?;
+    let usage = ask(
+        &mut lines,
+        "usage",
+        json!({ "subtype": "get_usage", "skip_behaviors": true }),
+    )?;
     read_of(&init, &usage)
 }
 

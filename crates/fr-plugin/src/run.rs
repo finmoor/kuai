@@ -182,6 +182,10 @@ const STDERR_KEPT: usize = 16 << 10;
 impl Lines {
     pub fn start(launch: &Launch) -> Result<Lines, String> {
         let (tree, pipes) = spawn(launch)?;
+        Lines::of(tree, pipes)
+    }
+
+    fn of(tree: Arc<Tree>, pipes: Pipes) -> Result<Lines, String> {
         let killer = tree.killer();
         let missing = |what: &str| format!("no {what}");
         let stdin = pipes.stdin.ok_or_else(|| missing("stdin"))?;
@@ -270,6 +274,22 @@ impl Lines {
         });
     }
 
+    /// 没等到回答时报什么：程序退出了的报它自己说的，还在跑的是超时。还在跑的说过什么多半是不相干的警告，不能当
+    /// 成原因。
+    pub fn silent(&self) -> RpcError {
+        let gone = matches!(
+            self.incoming.recv_timeout(LOOK),
+            Err(RecvTimeoutError::Disconnected)
+        );
+        match gone
+            .then(|| self.complaint())
+            .filter(|text| !text.is_empty())
+        {
+            Some(text) => RpcError::other(text),
+            None => RpcError::new(RpcError::TIMEOUT, ""),
+        }
+    }
+
     /// 程序报错的最后几行（没回答时给人看）；没有是空的。
     pub fn complaint(&self) -> String {
         // 程序刚退出时报错可能还没读完
@@ -313,6 +333,28 @@ mod tests {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         Tree::spawn(&mut cmd).unwrap()
+    }
+
+    #[test]
+    fn 没答的_还在跑的是超时_退出了的报它说的() {
+        let silent = |line: &str| {
+            let (tree, pipes) = shell(line);
+            let lines = Lines::of(tree, pipes).unwrap();
+            let none = lines.wait(Instant::now() + Duration::from_secs(2), |_| true);
+            assert!(none.is_none());
+            lines.silent()
+        };
+        let wait = match cfg!(windows) {
+            true => "ping -n 30 127.0.0.1 >nul",
+            false => "sleep 30",
+        };
+        let late = silent(&format!("echo not trusted 1>&2&& {wait}"));
+        assert!(
+            late.is(RpcError::TIMEOUT) && late.said().is_empty(),
+            "{late:?}"
+        );
+        let gone = silent("echo no login 1>&2&& exit 1");
+        assert_eq!(gone.said().trim(), "no login");
     }
 
     #[test]

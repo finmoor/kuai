@@ -119,7 +119,7 @@ pub(crate) fn limits(login: &Login) -> Vec<fr_core::agent::Limit> {
 pub(crate) fn resets(native: &Native, login: &Login, command: &str) -> Option<u64> {
     refresh(native, login, command, None);
     let cache = lock(cache());
-    let entry = cache.get(login).filter(|entry| entry.error.is_empty())?;
+    let entry = cache.get(login).filter(|entry| entry.failed.is_none())?;
     let (_, read) = entry.read.as_ref()?;
     latest(&read.windows, now())
 }
@@ -149,8 +149,8 @@ fn latest(windows: &[fr_core::quota::Window], now: u64) -> Option<u64> {
 struct Entry {
     /// 读到的和什么时候读到的（秒）
     read: Option<(u64, Read)>,
-    /// 最近一次读失败的原因
-    error: String,
+    /// 最近一次读失败的原因；写出来时才照看的人的语言翻译（见 [`Entry::error`]）
+    failed: Option<anyhow::Error>,
     /// 最近一次去读的时刻（秒）
     tried: u64,
     /// 接连失败了几次
@@ -158,6 +158,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// 最近一次读失败的原因；没失败是空的。
+    fn error(&self) -> String {
+        (self.failed.as_ref()).map_or(String::new(), |err| format!("{err:#}"))
+    }
+
     /// 离上次去读该隔多久（秒）。`every` 是设的间隔（分钟）。
     fn wait(&self, every: u32) -> u64 {
         let every = u64::from(every) * 60;
@@ -266,10 +271,10 @@ pub(crate) fn reset(native: &Native, ask: &ResetAsk) -> Result<Reset> {
         refresh(native, &login, &source.command, None);
         let cache = lock(cache());
         match cache.get(&login) {
-            Some(Entry { read, error, .. }) if error.is_empty() => {
-                Ok((read.as_ref()).map_or(0, |(_, read)| read.more.resets_left.unwrap_or(0)))
-            }
-            entry => bail!("{}", entry.map_or("", |entry| &entry.error)),
+            Some(Entry {
+                read, failed: None, ..
+            }) => Ok((read.as_ref()).map_or(0, |(_, read)| read.more.resets_left.unwrap_or(0))),
+            entry => bail!("{}", entry.map_or(String::new(), Entry::error)),
         }
     };
     let consume = |id: &str| native.quota_reset(source.program, &source.command, id);
@@ -398,21 +403,21 @@ fn refresh(native: &Native, login: &Login, command: &str, every: Option<u32>) {
     match result {
         Ok(read) => {
             entry.read = Some((now, read));
-            entry.error.clear();
+            entry.failed = None;
             entry.fails = 0;
         }
         Err(err) => {
             let reason = format!("{err:#}");
             entry.fails = entry.fails.saturating_add(1);
             // 原因变了才记：没装的程序每次问都失败，日志会越积越多
-            if entry.error != reason {
+            if entry.error() != reason {
                 let who = match login.home.is_empty() {
                     true => format!("{:?}", login.program),
                     false => format!("{:?} {}", login.program, login.home),
                 };
                 crate::daemon::log(&format!("Quota query failed for {who}: {reason}"));
             }
-            entry.error = reason;
+            entry.failed = Some(err);
         }
     }
 }
@@ -466,7 +471,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                     name: first.clone(),
                     also: rest.to_vec(),
                     homes: vec![login.home.clone()],
-                    error: entry.error.clone(),
+                    error: entry.error(),
                     ..Default::default()
                 });
             }
@@ -500,7 +505,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 account.more = read.more.clone();
                 account.resets_from = from;
                 account.read = *at;
-                account.error = entry.error.clone();
+                account.error = entry.error();
             }
             continue;
         }
@@ -519,7 +524,7 @@ fn merged(logins: &[(Login, String, Vec<String>)], cache: &HashMap<Login, Entry>
                 more: read.more.clone(),
                 resets_from: from,
                 read: *at,
-                error: entry.error.clone(),
+                error: entry.error(),
             },
         ));
     }
