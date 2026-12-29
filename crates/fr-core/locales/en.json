@@ -6408,5 +6408,13 @@
   "全选 {count}": "Select all {count}",
   "启用 {count} 个插件？": "Enable {count} {count|plugin|plugins}?",
   "启用后，插件的代码以您的身份在此主机上运行。": "Once enabled, the plugins' code runs as you on this host.",
-  "卡片": "Cards"
+  "卡片": "Cards",
+  "大纲": "Outline",
+  "缩略图": "Thumbnails",
+  "适合宽度": "Fit width",
+  "向右旋转": "Rotate right",
+  "页码": "Page number",
+  "此 PDF 没有大纲": "This PDF has no outline",
+  "此 PDF 需要密码": "This PDF requires a password",
+  "无法显示此 PDF": "Cannot display this PDF"
 }

@@ -538,7 +538,7 @@ fn asset(name: &str) -> Option<(&'static [u8], bool)> {
 fn content_type(name: &str) -> &'static str {
     match name.rsplit('.').next().unwrap_or_default() {
         "html" => "text/html; charset=utf-8",
-        "js" => "text/javascript; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
         "json" | "map" => "application/json",
         "webmanifest" => "application/manifest+json",
@@ -558,7 +558,7 @@ fn page(request: &Request) -> Response {
     let (name, found) = match asset(name) {
         Some(found) if !name.is_empty() => (name, Some(found)),
         // 带扩展名却没有的是真的没有（旧版本的脚本、图标），不拿首页顶替
-        _ if name.starts_with("assets/") => return text(404, "Not Found"),
+        _ if name.starts_with("assets/") || name.starts_with("pdf/") => return text(404, "Not Found"),
         _ => ("index.html", asset("index.html")),
     };
     let Some((bytes, gzipped)) = found else {
@@ -574,7 +574,7 @@ fn page(request: &Request) -> Response {
     if gzipped {
         response = response.header("Content-Encoding", "gzip");
     }
-    response = match name.starts_with("assets/") {
+    response = match name.starts_with("assets/") || name.starts_with("pdf/assets/") {
         // 文件名里带内容的散列，可以一直存着
         true => response.header("Cache-Control", "public, max-age=31536000, immutable"),
         false => response.header("Cache-Control", "no-cache"),
@@ -593,6 +593,17 @@ fn page(request: &Request) -> Response {
                 ),
             )
             .header("X-Frame-Options", "DENY")
+            .header("Referrer-Policy", "no-referrer");
+    }
+    // 看 PDF 的那一页：文件是仓库里的，不一定信得过。只给自己的页面嵌，除了自带的东西什么也不连
+    if name == "pdf/index.html" {
+        response = response
+            .header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
+                 style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+                 font-src 'self' data:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+            )
             .header("Referrer-Policy", "no-referrer");
     }
     response.body(bytes.to_vec())

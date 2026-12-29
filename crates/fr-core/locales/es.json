@@ -6407,5 +6407,13 @@
   "全选 {count}": "Seleccionar todo ({count})",
   "启用 {count} 个插件？": "¿Activar los complementos seleccionados ({count})?",
   "启用后，插件的代码以您的身份在此主机上运行。": "Una vez activados, el código de los complementos se ejecuta en este host con su cuenta de usuario.",
-  "卡片": "Tarjetas"
+  "卡片": "Tarjetas",
+  "大纲": "Esquema",
+  "缩略图": "Miniaturas",
+  "适合宽度": "Ajustar al ancho",
+  "向右旋转": "Girar a la derecha",
+  "页码": "Número de página",
+  "此 PDF 没有大纲": "Este PDF no tiene esquema",
+  "此 PDF 需要密码": "Este PDF requiere una contraseña",
+  "无法显示此 PDF": "No se puede mostrar este PDF"
 }

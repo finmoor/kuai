@@ -31,6 +31,7 @@ pub mod manage;
 pub mod message;
 pub mod mods;
 pub mod pair;
+pub mod pdf;
 pub mod plugin_view;
 pub mod presets;
 pub mod quota;

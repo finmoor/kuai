@@ -81,7 +81,7 @@ export function Shots(props: { shots: StoreShot[]; icon: string }) {
     <div class={`pls-shots ${shots.length === 1 ? "one" : ""}`}>
       {shots.map((shot, index) => (
         <figure key={shot.id}>
-          <button title={t("放大")} aria-label={shot.text || t("放大")} onClick={() => setAt(index)}>
+          <button title={t("放大|图片")} aria-label={shot.text || t("放大|图片")} onClick={() => setAt(index)}>
             <Cover shot={shot} icon={props.icon} class="whole" />
           </button>
           {shot.text && <figcaption>{shot.text}</figcaption>}

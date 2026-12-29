@@ -1,0 +1,106 @@
+/* 看 PDF 的一页。颜色由打开它的一方给（main.ts 的 `look`），下面写的是没给时的（和网页版的深色一样） */
+:root {
+  --bg: #171716; --fg: #ecebe7; --mute: #b0aea7; --dim: #9d9b93; --field: #232321; --pop: #2e2d2a; --code: #20201e;
+  --pri: #7c62dd; --on: #ffffff; --act: #c6b8fc; --sel: rgba(165, 140, 255, .20);
+  --line: rgba(255, 250, 240, .12); --hov: rgba(255, 250, 240, .075); --cur: rgba(255, 250, 240, .145); --edge: rgba(255, 250, 240, .28);
+  --sh: rgba(0, 0, 0, .34);
+  --ui: "Segoe UI Variable Text", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --k: 1;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: calc(13px * var(--k)) var(--ui); }
+main { height: 100%; display: flex; }
+section { position: relative; flex: 1; min-width: 0; }
+button { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: none; color: inherit; font: inherit; cursor: pointer; }
+button:hover { background: var(--hov); }
+button.on { background: var(--sel); color: var(--act); }
+button.tx { width: auto; padding: 0 9px; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+:focus-visible { outline: 1.5px solid var(--pri); outline-offset: -1.5px; }
+input { min-width: 0; border: 0; background: none; color: inherit; font: inherit; outline: none; }
+#box { position: absolute; inset: 0; overflow: auto; background: color-mix(in srgb, var(--fg) 8%, var(--bg)); outline: none; }
+#pages { padding: 16px 0 72px; }
+
+/* 下面的一条 */
+#bar { position: absolute; z-index: 5; left: 50%; bottom: 18px; transform: translateX(-50%); max-width: calc(100% - 16px); height: 40px; padding: 0 6px; display: flex; align-items: center; gap: 2px; border-radius: 12px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 16px 44px var(--sh); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#bar i { flex: none; width: 1px; height: 18px; margin: 0 5px; background: var(--line); }
+#page { width: 38px; height: 24px; border-radius: 6px; background: var(--cur); text-align: center; }
+#count { min-width: 30px; padding: 0 4px; }
+#scale { min-width: 44px; text-align: center; }
+
+/* 查找 */
+#find { position: absolute; z-index: 6; top: 12px; right: 24px; max-width: calc(100% - 32px); height: 40px; padding: 0 6px 0 14px; display: flex; align-items: center; gap: 2px; border-radius: 12px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 16px 44px var(--sh); }
+#needle { width: 200px; }
+#needle::placeholder { color: var(--dim); }
+#hits { padding: 0 8px; color: var(--mute); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* 正在读、读不了、要密码 */
+#state { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: var(--bg); color: var(--mute); }
+#state p { margin: 0; }
+#state form { display: flex; gap: 8px; }
+#state form input { width: 220px; height: 32px; padding: 0 11px; border-radius: 9px; background: var(--field); box-shadow: inset 0 0 0 1px var(--line); }
+#state form input:focus { box-shadow: inset 0 0 0 1.5px var(--pri); }
+#state form button { width: auto; height: 32px; padding: 0 16px; background: var(--pri); color: var(--on); }
+.spin { width: 22px; height: 22px; border-radius: 50%; border: 2px solid var(--edge); border-top-color: var(--act); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+/* 大纲、缩略图 */
+#side { flex: none; width: 236px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--code); }
+#side header { flex: none; height: 44px; padding: 0 8px; display: flex; align-items: center; justify-content: space-between; }
+.seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 8px; background: var(--hov); }
+.seg button { width: auto; height: 24px; padding: 0 10px; border-radius: 6px; color: var(--mute); }
+.seg button.on { background: var(--pri); color: var(--on); }
+nav { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 16px; }
+nav button { width: 100%; height: auto; }
+#outline button { min-height: 28px; padding: 4px 8px; justify-content: flex-start; border-radius: 7px; line-height: 1.4; color: var(--mute); text-align: left; }
+#outline button:hover { color: var(--fg); }
+#outline button.on { color: var(--act); font-weight: 500; }
+#outline span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#outline em { margin-left: auto; padding-left: 8px; font-style: normal; font-size: calc(12px * var(--k)); color: var(--dim); }
+#outline p { margin: 8px; color: var(--mute); }
+#thumbs button { flex-direction: column; gap: 6px; padding: 10px 0 8px; }
+#thumbs canvas { width: 150px; background: #fff; box-shadow: 0 0 0 1px var(--line); }
+#thumbs em { font-style: normal; font-size: calc(12px * var(--k)); color: var(--mute); }
+#thumbs .on em { color: var(--act); }
+@media (max-width: 700px) {
+  #side { position: absolute; z-index: 7; inset: 0 0 0 auto; width: min(280px, 82%); box-shadow: 0 16px 44px var(--sh); }
+  #bar .tx, #bar .tx + i { display: none; }
+  #find { left: 16px; right: 16px; }
+  #needle { flex: 1; width: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+
+/* pdf.js 的各层：取自它的 web/pdf_viewer.css 里用得到的（Apache-2.0，© Mozilla Foundation） */
+.pdfViewer { --scale-factor: 1; }
+.pdfViewer .page { --user-unit: 1; --total-scale-factor: calc(var(--scale-factor) * var(--user-unit)); --scale-round-x: 1px; --scale-round-y: 1px; position: relative; direction: ltr; margin: 0 auto 12px; overflow: visible; background-color: #fff; box-shadow: 0 1px 5px rgba(0, 0, 0, .28); }
+.pdfViewer .canvasWrapper { overflow: hidden; width: 100%; height: 100%; }
+.pdfViewer .canvasWrapper canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; contain: content; }
+.pdfViewer .canvasWrapper canvas.detailView { image-rendering: pixelated; }
+.pdfViewer .canvasWrapper .selection { position: absolute; inset: 0; pointer-events: none; background: rgb(0 90 255 / .22); }
+.pdfViewer .dummyPage { position: relative; width: 0; height: var(--viewer-container-height); }
+.textLayer { --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); position: absolute; inset: 0; z-index: 0; overflow: clip; color-scheme: only light; line-height: 1; letter-spacing: normal; word-spacing: normal; text-align: initial; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; }
+.textLayer :is(span, br) { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { user-select: none; cursor: default; }
+.textLayer .highlight { margin: -1px; padding: 1px; border-radius: 3px; background: rgb(255 196 0 / .42); }
+.textLayer .highlight.appended { position: initial; }
+.textLayer .highlight.begin { border-radius: 3px 0 0 3px; } .textLayer .highlight.end { border-radius: 0 3px 3px 0; } .textLayer .highlight.middle { border-radius: 0; }
+.textLayer .highlight.selected { background: rgb(255 122 0 / .55); scroll-margin-top: 70px; }
+.textLayer ::selection { background: rgb(0 90 255 / .25); color: transparent; }
+.textLayer.selectionRendering ::selection, .textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }
+.annotationLayer { position: absolute; top: 0; left: 0; color-scheme: only light; pointer-events: none; transform-origin: 0 0; }
+.annotationLayer[data-main-rotation="90"] .norotate { transform: rotate(270deg) translateX(-100%); }
+.annotationLayer[data-main-rotation="180"] .norotate { transform: rotate(180deg) translate(-100%, -100%); }
+.annotationLayer[data-main-rotation="270"] .norotate { transform: rotate(90deg) translateY(-100%); }
+.annotationLayer section { position: absolute; text-align: initial; pointer-events: auto; box-sizing: border-box; transform-origin: 0 0; user-select: none; }
+.annotationLayer .annotationContent { position: absolute; width: 100%; height: 100%; pointer-events: none; }
+.annotationLayer :is(.linkAnnotation, .buttonWidgetAnnotation.pushButton) > a { position: absolute; inset: 0; }
+.annotationLayer .linkAnnotation > a:hover { background: rgb(255 230 0 / .22); }
+.annotationLayer .popupAnnotation, .annotationLayer .popupWrapper { display: none; }
+[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }

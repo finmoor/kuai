@@ -6407,5 +6407,13 @@
   "全选 {count}": "Alle {count} auswählen",
   "启用 {count} 个插件？": "{count} {count|Plugin|Plugins} aktivieren?",
   "启用后，插件的代码以您的身份在此主机上运行。": "Nach der Aktivierung wird der Code der Plugins auf diesem Host unter Ihrem Benutzerkonto ausgeführt.",
-  "卡片": "Karten"
+  "卡片": "Karten",
+  "大纲": "Gliederung",
+  "缩略图": "Miniaturen",
+  "适合宽度": "An Breite anpassen",
+  "向右旋转": "Nach rechts drehen",
+  "页码": "Seitenzahl",
+  "此 PDF 没有大纲": "Dieses PDF hat keine Gliederung",
+  "此 PDF 需要密码": "Dieses PDF erfordert ein Passwort",
+  "无法显示此 PDF": "Dieses PDF kann nicht angezeigt werden"
 }

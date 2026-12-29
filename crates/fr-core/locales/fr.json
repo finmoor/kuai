@@ -6407,5 +6407,13 @@
   "全选 {count}": "Tout sélectionner ({count})",
   "启用 {count} 个插件？": "Activer {count} {count|extension|extensions} ?",
   "启用后，插件的代码以您的身份在此主机上运行。": "Une fois les extensions activées, leur code s’exécute sur cet hôte sous votre compte utilisateur.",
-  "卡片": "Cartes"
+  "卡片": "Cartes",
+  "大纲": "Plan",
+  "缩略图": "Miniatures",
+  "适合宽度": "Ajuster à la largeur",
+  "向右旋转": "Pivoter à droite",
+  "页码": "Numéro de page",
+  "此 PDF 没有大纲": "Ce PDF n’a pas de plan",
+  "此 PDF 需要密码": "Ce PDF nécessite un mot de passe",
+  "无法显示此 PDF": "Impossible d’afficher ce PDF"
 }
