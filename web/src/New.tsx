@@ -17,7 +17,7 @@ import { PresetIcon, type IconView } from "./ManagePresets";
 import { EffortSection, ModelList, PickHead, PickRow, TIER_STANDARD as STANDARD, TierSection } from "./pick";
 import { pickRunner, RunnerIcon, RunnerSection, type Boxes, type RunnerLook, type RunnerMark } from "./Runner";
 import { Opening, opened } from "./Chat";
-import { showTerminal } from "./termPrefs";
+import { showTerminal, termPrefs } from "./termPrefs";
 import { call, can, core, go, hostName, keyed, listed, listedKeys, open, see, termSize, tick, type Call, type Tool } from "./state";
 import type { Filling } from "./taskParts";
 import { Choice } from "./sessionParts";
@@ -101,7 +101,6 @@ export interface Pick {
 
 /** 上次选的。 */
 interface Saved {
-  chat: boolean;
   preset: string;
   dir: string;
   chatPicks: Record<string, Pick>;
@@ -170,7 +169,7 @@ losable("attached", () => attached.value.length);
 
 /** 没记过（头一次用）是 null。 */
 function load(): Saved | null {
-  const blank: Saved = { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {}, boxes: {}, recent: [] };
+  const blank: Saved = { preset: "", dir: "", chatPicks: {}, termPicks: {}, boxes: {}, recent: [] };
   try {
     const text = localStorage.getItem(KEY);
     return text ? { ...blank, ...(JSON.parse(text) as Partial<Saved>) } : null;
@@ -256,8 +255,9 @@ export function NewPage(props: { dir?: string }) {
   const host = core();
   const form = useMemo(() => (host ? (JSON.parse(host.new_form()) as NewForm) : null), [host, tick.value]);
   const remembered = useMemo(load, []);
-  const saved: Saved = remembered ?? { chat: true, preset: "", dir: "", chatPicks: {}, termPicks: {}, boxes: {}, recent: [] };
-  const [chat, setChat] = useState(saved.chat);
+  const saved: Saved = remembered ?? { preset: "", dir: "", chatPicks: {}, termPicks: {}, boxes: {}, recent: [] };
+  // 开成对话还是终端：打开时照设置，换了只管这一次
+  const [chat, setChat] = useState(termPrefs.value.sessionShow === "chat");
   // 头一次用：先选主机的「默认运行」（`null` 是还没定）
   const [picked, setPreset] = useState<string | null>(remembered ? saved.preset : null);
   const preset = picked ?? "";
@@ -411,7 +411,7 @@ export function NewPage(props: { dir?: string }) {
       if (dir) void recognizeDir(dir);
       const boxes = box?.key && box.typed ? { ...saved.boxes, [box.key]: box.typed } : saved.boxes;
       const recent = dir ? [dir, ...saved.recent.filter((one) => one !== dir)].slice(0, RECENT) : saved.recent;
-      const next: Saved = { chat, preset, dir, chatPicks, termPicks, boxes, recent };
+      const next: Saved = { preset, dir, chatPicks, termPicks, boxes, recent };
       localStorage.setItem(KEY, JSON.stringify(next));
       if (takesText) {
         if (typed.value === text) typed.value = "";

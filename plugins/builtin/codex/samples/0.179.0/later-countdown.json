@@ -1,0 +1,217 @@
+{
+  "about": "同 later-one，题数后面写着倒计时",
+  "screen": {
+    "alt": true,
+    "cols": 100,
+    "cursor": {
+      "col": 2,
+      "row": 26,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 32,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "› 再问我"
+      },
+      {
+        "at": 42,
+        "text": "  • 另一块磁盘（推荐）"
+      },
+      {
+        "at": 42,
+        "text": "  • 网络硬盘"
+      },
+      {
+        "at": 42,
+        "text": "  • 云存储"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "? 每天几点备份？"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "  • 凌晨 3 点"
+      },
+      {
+        "at": 42,
+        "text": "  • 中午"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "? 保留几天？"
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 42,
+        "faint": 10,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "↪ Re: 保留几天？"
+      },
+      {
+        "at": 42,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 42,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": "  7 天"
+      },
+      {
+        "at": 42,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 100
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": ""
+      },
+      {
+        "at": 42,
+        "text": "• 接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活接"
+      },
+      {
+        "at": 42,
+        "text": "  着干活接着干活接着干活接着干活接着接着干活接着干活接着干活接着干活接着干活接着干活接着干活接着干活"
+      },
+      {
+        "at": 43,
+        "text": "  接着干活"
+      },
+      {
+        "at": 41,
+        "text": "• Queued follow-up inputs"
+      },
+      {
+        "at": 41,
+        "text": "  ? 1 question · 15s"
+      },
+      {
+        "at": 41,
+        "faint": 10,
+        "text": "    shift+← to answer"
+      },
+      {
+        "at": 41,
+        "text": ""
+      },
+      {
+        "at": 41,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 41,
+        "faint": 25,
+        "text": "› Ask Codex to do anything"
+      },
+      {
+        "at": 41,
+        "text": "────────────────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 41,
+        "text": "  GPT-6.2-Sol medium · ~\\app · 开始"
+      },
+      {
+        "at": 41,
+        "text": "  ← for agents · esc to interrupt"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 43,
+    "rows": 30,
+    "title": "[ ! ] Action Required | 开始 | app"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "yes",
+    "can_send": true,
+    "draft": {
+      "state": "empty"
+    },
+    "later": {
+      "left": 1,
+      "next": "shift+left"
+    },
+    "noise": [
+      [
+        0,
+        24
+      ]
+    ],
+    "progress": {
+      "why": "work"
+    },
+    "screen": "input",
+    "status": {
+      "effort": "medium",
+      "model": "gpt-6.2-sol",
+      "tier": "default"
+    }
+  }
+}

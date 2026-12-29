@@ -1,8 +1,8 @@
 //! 新建会话页（会话页左边的「新建」；原型见 `docs/design/visual-refresh/` 的新建页）。
 //!
 //! 从上到下：预设、仓库或目录、位置、运行环境，都直接摆着选；最下面是首条消息，能贴图、拖文件，模型、
-//! 思考深度和模式在输入框底下。顶栏右边选开成「对话」还是「终端」。都记住上次选的（按主机记在
-//! `HostView::form`），默认对话。
+//! 思考深度和模式在输入框底下。都记住上次选的（按主机记在 `HostView::form`）。顶栏右边
+//! 选开成「对话」还是「终端」：打开时照设置「AI 会话默认显示」，换了只管这一次。
 //!
 //! - 对话：Claude、Codex、OpenCode 由主机上的 kuaid 直接驱动（见 [`fr_chat::chat`]）。模型、
 //!   思考深度列主机上的程序报的（`chat.caps`），首条消息和附件一起交给程序。别的程序只能开终端。
@@ -30,7 +30,7 @@ use fr_ui::plugin_form::Layout;
 use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
 use fr_ui::runner::RunnerField;
-use fr_ui::settings::{RepoEntry, WsPick};
+use fr_ui::settings::{RepoEntry, SessionShow, WsPick};
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use gpui_kit::assets::IconName;
@@ -359,6 +359,7 @@ impl NewSession {
                 }),
             ];
         let space = scope::space_for(app.read(cx), &host, repo.as_ref(), &form.space);
+        let chat = app.read(cx).settings.session_show == SessionShow::Chat;
         let mut this = Self {
             me: cx.entity_id(),
             app,
@@ -368,7 +369,7 @@ impl NewSession {
             zoom: None,
             repo,
             preset,
-            chat: !form.terminal,
+            chat,
             model,
             effort,
             chat_model,
@@ -819,13 +820,13 @@ impl NewSession {
         })));
     }
 
-    /// 记住这次选的：仓库、程序、对话还是终端、各程序的模型、思考深度、速度档和模式。
+    /// 记住这次选的：仓库、程序、各程序的模型、思考深度、速度档和模式。
     fn remember(&mut self, cx: &mut Context<Self>) {
         let is_repo = self
             .repo
             .as_ref()
             .is_some_and(|entry| scope::candidates(self.app.read(cx), &self.host).contains(entry));
-        let (repo, id, chat) = (self.repo.clone(), self.preset.clone(), self.chat);
+        let (repo, id) = (self.repo.clone(), self.preset.clone());
         let models = (self.model.clone(), self.effort.clone());
         let chat_models = (self.chat_model.clone(), self.chat_effort.clone());
         let chat_tier = self.chat_tier.clone();
@@ -845,7 +846,6 @@ impl NewSession {
                 form.repo = Some(repo.as_ref().map(|r| r.path.clone()).unwrap_or_default());
                 form.repo_entry = repo.clone();
                 form.preset = Some(id.clone().unwrap_or_default());
-                form.terminal = !chat;
                 form.boxes = boxes;
                 if let Some(id) = &id {
                     remember(&mut form.models, id, models);

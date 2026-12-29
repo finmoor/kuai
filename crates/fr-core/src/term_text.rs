@@ -439,7 +439,7 @@ fn clipped(edge: &str, mark: char) -> bool {
 /// 这一行是不是提示符开头的输入行（Claude Code、Codex 的输入框里那一行）。
 fn starts_input(row: &Row) -> bool {
     let text = unbox(&row.text).trim_start();
-    matches!(text.chars().next(), Some('❯' | '>' | '›'))
+    matches!(text.chars().next(), Some('❯' | '>' | '›' | '»'))
         && text[text.chars().next().map_or(0, char::len_utf8)..]
             .chars()
             .next()
@@ -460,12 +460,12 @@ pub fn prompt_rest(text: &str) -> Option<&str> {
         return Some(typed);
     }
     // Claude Code、Codex、Python、starship 这类；`>> ` 是 PowerShell 多行语句的续行
-    for prefix in ["❯ ", "› ", "> ", ">>> ", "... ", ">> "] {
+    for prefix in ["❯ ", "› ", "» ", "> ", ">>> ", "... ", ">> "] {
         if let Some(rest) = trimmed.strip_prefix(prefix) {
             return Some(rest);
         }
     }
-    if matches!(trimmed, "❯" | "›" | ">" | ">>") {
+    if matches!(trimmed, "❯" | "›" | "»" | ">" | ">>") {
         return Some("");
     }
     // PowerShell：`PS C:\path> `（后面没打字时行尾的空格去掉了）
@@ -2288,6 +2288,7 @@ mod tests {
     fn 提示符() {
         assert_eq!(prompt_rest("❯ hi"), Some("hi"));
         assert_eq!(prompt_rest("› hi"), Some("hi"));
+        assert_eq!(prompt_rest("» hi"), Some("hi"));
         assert_eq!(prompt_rest(">>> 1+1"), Some("1+1"));
         assert_eq!(prompt_rest(r"PS C:\x y> ls"), Some("ls"));
         assert_eq!(prompt_rest("a@b:~/x y$ make"), Some("make"));

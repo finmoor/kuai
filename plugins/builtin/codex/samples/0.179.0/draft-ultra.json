@@ -1,0 +1,206 @@
+{
+  "about": "思考深度是 Ultra：输入框里写着字",
+  "screen": {
+    "alt": false,
+    "cols": 89,
+    "cursor": {
+      "col": 13,
+      "row": 36,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 3,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": "• Model changed to gpt-6.3-astra xhigh for this session only"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": "• Model changed to gpt-6.3-astra ultra for this session only"
+      },
+      {
+        "at": 2,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": "─────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 6,
+        "text": "» hello there"
+      },
+      {
+        "at": 6,
+        "text": "─────────────────────────────────────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 6,
+        "text": "  GPT-6.3-Astra ultra fast · ~\\demo · demo"
+      },
+      {
+        "at": 6,
+        "text": "  ← for agents · ? for shortcuts                               ⚠ 4 warnings · f2 to view"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": false,
+      "paste": true
+    },
+    "rev": 6,
+    "rows": 40,
+    "title": "codex | demo"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "no",
+    "can_send": true,
+    "draft": {
+      "state": "text",
+      "text": "hello there"
+    },
+    "noise": [
+      [
+        0,
+        34
+      ]
+    ],
+    "screen": "input",
+    "status": {
+      "effort": "ultra",
+      "model": "gpt-6.3-astra",
+      "tier": "fast"
+    }
+  }
+}

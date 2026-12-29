@@ -1,6 +1,7 @@
 //! 没发出去的字：看着休眠的会话、发着的时候关窗口、写着新建会话页时别的会话开好了、窗口换了主机，都不丢。
 
 use fr_term::term_board::TermId;
+use fr_ui::settings::SessionShow;
 
 use super::*;
 use crate::testkit::until;
@@ -142,14 +143,14 @@ async fn ready_to_write(
     name: &str,
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
-    ready_to_open(ui, name, true, cx).await
+    ready_to_open(ui, name, SessionShow::Terminal, cx).await
 }
 
 /// 同上，`term`：开成终端还是对话。
 pub(super) async fn ready_to_open(
     ui: &mut Ui,
     name: &str,
-    term: bool,
+    show: SessionShow,
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
     ui.isolate_shell();
@@ -171,10 +172,9 @@ pub(super) async fn ready_to_open(
     ]);
     let added: serde_json::Value = serde_json::from_str(&added).unwrap();
     let mut settings = settings();
-    settings.session_show = fr_ui::settings::SessionShow::Chat;
+    settings.session_show = show;
     let mut view = HostView::default();
     view.form.preset = Some(added["id"].as_str().unwrap().to_string());
-    view.form.terminal = term;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(ui, settings, &repo, cx).await;
     in_window(cx, handle, |window, cx| {

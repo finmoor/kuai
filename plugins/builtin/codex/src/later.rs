@@ -1,6 +1,7 @@
 //! 问了接着干活的提问（`request_user_input_async`，0.179 起）：屏幕上什么样，记录里怎么写。
 //!
 //! - **还没打开**：输入框上面写着 `• Queued follow-up inputs`，底下 `  ? 3 questions`、`    shift+← to answer`。
+//!   问了 10 秒没打开，题数后面写 20 秒倒计时（`? 1 question · 15s`），数完照旧列着。
 //! - **开着一题**：换下输入框。头一行 `  1 of 3`（只剩一题的没有），题目，一列编号的选项，末尾一项 `Other`
 //!   指着它就能打字；没有选项的只有一栏打字的地方。最后是按键的提示，窗口窄的折成几行。交了、跳过了自己翻到
 //!   下一题，都没了回到输入框。窗口矮的选项在里面滚，提示里写着 `option 1/4`。
@@ -47,6 +48,7 @@ pub fn queued(rows: &[Line], top: usize) -> Option<Later> {
     (from..top).rev().find_map(|at| {
         let count = rows[at].text.trim().strip_prefix("? ")?;
         let (count, what) = count.split_once(' ')?;
+        let what = what.split_once(" · ").map_or(what, |(what, _)| what);
         let next = rows.get(at + 1)?.text.trim().strip_suffix(" to answer")?;
         matches!(what, "question" | "questions").then_some(Later {
             left: count.parse().ok()?,
@@ -253,6 +255,24 @@ mod tests {
         assert_eq!(said, "备份存到哪里？\n网络硬盘");
         assert_eq!(replied("网络硬盘"), None);
         assert_eq!(replied("<send_user_message_question_reply>坏的"), None);
+    }
+
+    #[test]
+    fn 还有几题没答_写着倒计时的也认() {
+        for (shown, left) in [
+            ("  ? 1 question", Some(1)),
+            ("  ? 1 question · 15s", Some(1)),
+            ("  ? 3 questions · 1s", Some(3)),
+            ("  ? 1 answer", None),
+        ] {
+            let rows = ["• Queued follow-up inputs", shown, "    shift+← to answer"];
+            let rows = rows.map(|text| Line {
+                text: text.into(),
+                ..Line::default()
+            });
+            let later = queued(&rows, rows.len());
+            assert_eq!(later.map(|later| later.left), left, "{shown}");
+        }
     }
 
     #[test]

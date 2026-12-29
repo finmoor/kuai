@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.finmoor.kuai.Kuai
 import io.github.finmoor.kuai.R
+import io.github.finmoor.kuai.SessionShow
 import io.github.finmoor.kuai.Start
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostStatus
@@ -120,7 +121,9 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
     // 插件带来的变了（启用、停用了一个）重新读；会话列表来了，预设、仓库才是全的
     val places by app.board.places.collectAsState()
     val turn = places[host.id]?.turn
-    val fresh = remember(host.id, turn, host.listed) { if (host.listed) core.newForm(host.id) else null }
+    // 开成对话还是终端：打开时照设置，换了只管这一次（写到一半离开再回来还是换过的）
+    val byChat = app.sessionShow.collectAsState().value == SessionShow.CHAT
+    val fresh = remember(host.id, turn, host.listed, byChat) { if (host.listed) core.newForm(host.id, byChat) else null }
     // 断一下照上一份画，不收起
     val before = remember(host.id) { arrayOfNulls<NewForm>(1) }
     val form = fresh ?: before[0]
@@ -132,7 +135,7 @@ internal fun NewSessionScreen(core: Core, host: HostView, start: Start?, onClose
         }
         return
     }
-    var chat by rememberSaveable(host.id) { mutableStateOf(form.chat) }
+    var chat by rememberSaveable(host.id) { mutableStateOf(byChat) }
     var preset by rememberSaveable(host.id) { mutableStateOf(form.preset) }
     var dir by rememberSaveable(host.id) { mutableStateOf(form.dir) }
     var text by rememberSaveable(host.id) { mutableStateOf("") }

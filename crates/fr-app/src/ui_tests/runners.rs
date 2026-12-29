@@ -3,6 +3,7 @@
 //! 替身的运行环境把命令原样交回去，名字写成填的镜像。
 
 use fr_term::term_board::{BoardHandle, TermId};
+use fr_ui::settings::SessionShow;
 use gpui_kit::{App, ElementId, TestAppContext, Window};
 use serde_json::Value;
 
@@ -75,6 +76,7 @@ fn settings(preset: &str) -> Settings {
     let mut settings = Ui::settings();
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     settings.layout.details_shown = true;
+    settings.session_show = SessionShow::Chat;
     let mut view = HostView::default();
     view.form.preset = Some(preset.to_string());
     settings.host_views.insert(LOCAL.to_string(), view);

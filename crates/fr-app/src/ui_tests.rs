@@ -369,7 +369,6 @@ async fn 新建会话页不选仓库开终端_kuaid_里有了会话(cx: &mut Tes
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
     view.form.repo = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, _ws, app) = ui.workspace(settings, cx);
     ui.local_ready(&app, cx).await;
@@ -399,7 +398,6 @@ async fn 仓库里新建终端会话_打的命令在主机上运行(cx: &mut Tes
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
@@ -729,7 +727,6 @@ async fn 新建会话开在新工作树_结束时问删不删_删了分支还在
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     settings.layout.details_shown = true;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
@@ -800,7 +797,6 @@ async fn 右侧栏的改动_点标题折叠_记在设置里(cx: &mut TestAppCont
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     settings.layout.details_shown = true;
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
@@ -844,7 +840,6 @@ async fn 会话右键菜单_按组排_不列管仓库的项_普通终端没有�
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
     in_window(cx, handle, |window, cx| {
@@ -905,7 +900,6 @@ async fn 归档的会话不占左栏_在归档页里查看_后退_右键查看�
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
@@ -1031,7 +1025,6 @@ async fn 归档多得要滚动_右键查看归档_那一组贴着滚动区的顶
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
@@ -1636,7 +1629,6 @@ async fn 结束仓库里最后一个会话_右边换到别处的会话_都结束
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 
@@ -1691,7 +1683,6 @@ async fn 换到别的主机再换回来_回到原来的会话和页面(cx: &mut 
     settings.terminal_shell = if cfg!(windows) { "cmd" } else { "sh" }.to_string();
     let mut view = HostView::default();
     view.form.preset = Some(String::new());
-    view.form.terminal = true;
     settings.host_views.insert(LOCAL.to_string(), view);
     let (handle, ws) = open_changes(&ui, settings, &repo, cx).await;
 

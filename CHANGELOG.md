@@ -6,6 +6,12 @@
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
+## Unreleased
+
+- The New session page now opens in the view set as the default for AI sessions. Switching between Chat and Terminal on the page applies only to that session.
+- Fixed Codex chats showing the terminal and not sending messages when the thinking effort is Ultra.
+- Fixed questions that Codex asks while it keeps working disappearing from the chat after a few seconds.
+
 ## 3.3.0
 
 - Kuai now supports Traditional Chinese, Japanese, Korean, Spanish, French and German on desktop, Android and the web.

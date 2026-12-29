@@ -476,7 +476,7 @@ pub struct Settings {
     /// 深色还是浅色：跟随系统，或者固定一种
     #[serde(default)]
     pub theme: ThemeChoice,
-    /// 终端里的 AI 程序连着对话时，打开会话先显示终端还是对话
+    /// 终端里的 AI 程序连着对话时，打开会话先显示终端还是对话；新建会话页打开时也照它
     /// （存的名字换过：默认改成对话，以前存下的「终端」多半只是那时的默认）
     #[serde(default, rename = "session_view")]
     pub session_show: SessionShow,
@@ -813,9 +813,6 @@ pub struct SessionForm {
     /// 仓库照哪个工作区列；没选过的是全部
     #[serde(default, skip_serializing_if = "WsPick::is_auto")]
     pub space: WsPick,
-    /// 上次选的是终端（默认对话）
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub terminal: bool,
     /// 对话会话：各个预设上次选的（模型, 思考深度），程序报的编号；都是默认的不记
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub chat_models: std::collections::BTreeMap<String, (String, String)>,

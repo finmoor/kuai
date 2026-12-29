@@ -5,6 +5,7 @@ use std::net::TcpListener;
 
 use fr_term::term_board::{BoardHandle, Row, TermId};
 use fr_term::term_look::state_text;
+use fr_ui::settings::SessionShow;
 use gpui_kit::{ElementId, px, size};
 
 use super::*;
@@ -153,7 +154,7 @@ async fn 新建对话_点了开始就是对话页_第一句话已经在上面(
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
-    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "begun", false, cx).await;
+    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "begun", SessionShow::Chat, cx).await;
     super::drafts::write(handle, "首条消息", "kuai-begun-test", cx);
     in_window(cx, handle, |window, cx| window.click("new-begin", cx));
     always_talk(cx, handle, &ws).await;
@@ -168,7 +169,8 @@ async fn 新建对话_点了开始就是对话页_第一句话已经在上面(
 #[gpui_kit::test]
 async fn 从预设的菜单开的_也直接是对话页(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
-    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "menu-talk", false, cx).await;
+    let (handle, ws) =
+        super::drafts::ready_to_open(&mut ui, "menu-talk", SessionShow::Chat, cx).await;
     let id = cx.update(|cx| {
         let all = fr_ui::presets::all(LOCAL, cx);
         all.iter()
@@ -185,12 +187,27 @@ async fn 从预设的菜单开的_也直接是对话页(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-async fn 新建会话页选的是终端_不照设置换成对话(cx: &mut TestAppContext) {
+async fn 新建会话页选的是终端_不照设置换成对话_下次打开还是对话(
+    cx: &mut TestAppContext,
+) {
     let mut ui = Ui::new(cx);
-    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "as-term", true, cx).await;
+    let (handle, ws) =
+        super::drafts::ready_to_open(&mut ui, "as-term", SessionShow::Chat, cx).await;
+    // 选着对话时输入框底下有权限模式，终端的没有
+    until(cx, handle, "照设置选着对话", settled("new-mode")).await;
+    in_window(cx, handle, |window, cx| window.click("new-mode-term", cx));
+    until(cx, handle, "换成了终端", |window, _| {
+        shown(window, "new-begin") && !shown(window, "new-mode")
+    })
+    .await;
     in_window(cx, handle, |window, cx| window.click("new-begin", cx));
     until(cx, handle, "认出它连着对话", settled("hub-talk")).await;
     stays_terminal(cx, &ws, 2).await;
+    // 选终端只管那一次
+    in_window(cx, handle, |window, cx| {
+        ws.update(cx, |ws, cx| ws.pick_new_terminal(window, cx))
+    });
+    until(cx, handle, "又照设置选着对话", settled("new-mode")).await;
     ui.finish(cx);
 }
 
@@ -314,6 +331,7 @@ async fn 预设命令里的权限模式对不上时写按预设_点开能换(
     );
     let added: serde_json::Value = serde_json::from_str(&added).unwrap();
     let mut settings = settings();
+    settings.session_show = SessionShow::Chat;
     let mut view = HostView::default();
     view.form.preset = Some(added["id"].as_str().unwrap().to_string());
     settings.host_views.insert(LOCAL.to_string(), view);

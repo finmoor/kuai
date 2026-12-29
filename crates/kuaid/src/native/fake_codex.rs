@@ -434,7 +434,7 @@ impl Fake {
         }
         match self.asks.len() {
             0 => {}
-            1 => screen += "  ? 1 question\r\n    shift+← to answer\r\n\r\n",
+            1 => screen += "  ? 1 question · 15s\r\n    shift+← to answer\r\n\r\n",
             n => screen += &format!("  ? {n} questions\r\n    shift+← to answer\r\n\r\n"),
         }
         let hint = "\x1b[2mAsk Codex to do anything\x1b[0m";

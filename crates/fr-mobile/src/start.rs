@@ -52,8 +52,6 @@ pub struct NewForm {
     pub repos: Vec<RepoView>,
     /// 仓库分成哪几组
     pub spaces: Vec<SpaceView>,
-    /// 上次开成对话（没开过是对话）
-    pub chat: bool,
     /// 上次选的预设；空着是只开 shell
     pub preset: String,
     /// 上次选的仓库或目录；空着是不选仓库
@@ -257,8 +255,6 @@ pub struct NewRequest {
 /// 一台主机上记着的。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct HostForm {
-    #[serde(default = "yes")]
-    chat: bool,
     #[serde(default)]
     preset: String,
     #[serde(default)]
@@ -303,10 +299,6 @@ impl HostForm {
             self.boxes.insert(now.key.clone(), typed.clone());
         }
     }
-}
-
-fn yes() -> bool {
-    true
 }
 
 fn load_forms(dir: &Path) -> HashMap<String, HostForm> {
@@ -421,14 +413,12 @@ pub fn effort_name(level: String) -> String {
 
 #[uniffi::export]
 impl Core {
-    /// 新建页要的：预设、仓库、上次选的。主机还没连上过（不知道预设）是 None。
-    pub fn new_form(&self, host: String) -> Option<NewForm> {
+    /// 新建页要的：预设、仓库、上次选的。`chat`：先开成对话（设置里的默认显示）。主机还没连上过
+    /// （不知道预设）是 None。
+    pub fn new_form(&self, host: String, chat: bool) -> Option<NewForm> {
         let form = load_forms(&self.inner.dir)
             .remove(&host)
-            .unwrap_or_else(|| HostForm {
-                chat: true,
-                ..HostForm::default()
-            });
+            .unwrap_or_default();
         self.inner.read_board(&host, |board| {
             let store = board.store();
             let presets = listed(board.presets());
@@ -454,16 +444,7 @@ impl Core {
                     term_pick: form.term_picks.get(&preset.id).cloned().unwrap_or_default(),
                 })
                 .collect();
-            // 记着的预设删了：对话换成第一个能开对话的，终端换成只开 shell
-            let preset = match views.iter().any(|view| view.id == form.preset) {
-                true => form.preset.clone(),
-                false if form.chat => views
-                    .iter()
-                    .find(|view| view.chat)
-                    .map(|view| view.id.clone())
-                    .unwrap_or_default(),
-                false => String::new(),
-            };
+            let preset = first_preset(&views, &form.preset, chat);
             let repos = board.repo_views();
             // 记着的目录：仓库还在，或者是别的目录（主机上可能还在，开的时候再说）
             let dir = match form.dir.is_empty() || fr_core::protocol::is_session_dir(&form.dir) {
@@ -474,7 +455,6 @@ impl Core {
                 presets: views,
                 spaces: spaces_of(store, &repos),
                 repos,
-                chat: form.chat,
                 preset,
                 dir,
                 boxes: form.boxes,
@@ -1009,20 +989,26 @@ impl Core {
         Ok((conn, Some(found)))
     }
 
-    /// 记住这次选的：开成什么、预设、仓库，这个预设的模型、思考深度、模式。
+    /// 记住这次选的：预设、仓库，这个预设的模型、思考深度、模式。
     fn remember(&self, host: &str, request: &NewRequest, chat: bool) {
         let mut forms = load_forms(&self.inner.dir);
-        let form = forms.entry(host.to_string()).or_insert_with(|| HostForm {
-            chat: true,
-            ..HostForm::default()
-        });
-        form.chat = request.chat;
+        let form = forms.entry(host.to_string()).or_default();
         form.preset = request.preset.clone();
         form.dir = request.dir.clone();
         form.keep_box(request.runner.as_ref());
         form.keep_pick(request, chat);
         save_forms(&self.inner.dir, &forms);
     }
+}
+
+/// 新建页先选哪个预设：上次选的（`last`）。它删了，或者要开对话（`chat`）而它开不成：对话换成第一个能开的，
+/// 终端换成只开 shell。
+fn first_preset(views: &[PresetView], last: &str, chat: bool) -> String {
+    let fits = |view: &&PresetView| !chat || view.chat;
+    let last = views.iter().filter(fits).find(|view| view.id == last);
+    last.or_else(|| views.iter().find(|view| chat && view.chat))
+        .map(|view| view.id.clone())
+        .unwrap_or_default()
 }
 
 fn failed(reason: &str) -> CoreError {
@@ -1472,12 +1458,41 @@ mod tests {
     }
 
     #[test]
+    fn 新建页先选上次的预设_开不成对话的换成能开的() {
+        let view = |id: &str, chat: bool| PresetView {
+            id: id.into(),
+            name: id.into(),
+            tool: Tool::Command,
+            chat,
+            term_model: false,
+            chat_pick: Pick::default(),
+            term_pick: Pick::default(),
+            runner: None,
+            bound: String::new(),
+            no_chat: String::new(),
+            program: String::new(),
+        };
+        let all = [
+            view("shell", false),
+            view("claude", true),
+            view("codex", true),
+        ];
+        assert_eq!(first_preset(&all, "codex", true), "codex");
+        assert_eq!(first_preset(&all, "shell", true), "claude");
+        assert_eq!(first_preset(&all, "", true), "claude");
+        assert_eq!(first_preset(&all, "shell", false), "shell");
+        // 删了的
+        assert_eq!(first_preset(&all, "gone", true), "claude");
+        assert_eq!(first_preset(&all, "gone", false), "");
+        assert_eq!(first_preset(&all[..1], "shell", true), "");
+    }
+
+    #[test]
     fn 记着的东西读得回来() {
         let dir = std::env::temp_dir().join(format!("fr-mobile-forms-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut forms = HashMap::new();
         let mut form = HostForm {
-            chat: false,
             preset: "codex".into(),
             ..HostForm::default()
         };
@@ -1492,11 +1507,8 @@ mod tests {
         forms.insert("h".to_string(), form);
         save_forms(&dir, &forms);
         let back = load_forms(&dir);
-        assert!(!back["h"].chat);
+        assert_eq!(back["h"].preset, "codex");
         assert_eq!(back["h"].term_picks["codex"].effort, "high");
-        // 没记过的主机默认开对话
-        let fresh: HostForm = serde_json::from_str("{}").unwrap();
-        assert!(fresh.chat);
         // 2.15 以前记的没有模式
         let old: Pick = serde_json::from_str(r#"{"model":"m","effort":""}"#).unwrap();
         assert_eq!(old.mode, "");
