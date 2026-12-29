@@ -95,7 +95,7 @@ export type ChatRow =
   | { kind: "changes"; key: string; files: FileView[] }
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }
-  | { kind: "limit"; key: string; head: string; resets: number | null }
+  | { kind: "limit"; key: string; head: string; resets: number | null; go_on: boolean | null }
   | { kind: "queued"; key: string; text: string; first: boolean; push: boolean }
   | { kind: "pending"; key: string; text: string };
 

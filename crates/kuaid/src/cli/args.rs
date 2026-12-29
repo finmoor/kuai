@@ -797,6 +797,11 @@ pub enum QuotaCmd {
     },
     #[command(about = tr("关闭：不再查询，界面上也不显示"))]
     Disable,
+    #[command(about = tr("额度重置后自动继续停下的会话；省略 on、off 时显示现状"))]
+    AutoContinue {
+        #[arg(value_enum, value_name = "on|off")]
+        set: Option<OnOffArg>,
+    },
     #[command(about = tr("使用一张重置卡，额度立即重置"))]
     Reset {
         #[arg(value_name = trc("参数名", "程序或预设"))]
@@ -950,6 +955,13 @@ pub enum SessionCmd {
         #[command(flatten)]
         target: SessionTarget,
         #[arg(long, help = tr("取消标记，恢复自动休眠"))]
+        off: bool,
+    },
+    #[command(about = tr("额度重置后自动继续此会话"))]
+    AutoContinue {
+        #[command(flatten)]
+        target: SessionTarget,
+        #[arg(long, help = tr("不自动继续此会话"))]
         off: bool,
     },
     #[command(about = tr("归档后结束会话"))]
@@ -2121,6 +2133,12 @@ pub enum QuotaArg {
     Wait,
     #[value(help = tr("结束本次运行"))]
     Stop,
+}
+
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+pub enum OnOffArg {
+    On,
+    Off,
 }
 
 #[derive(Clone, Copy, ValueEnum)]

@@ -6432,5 +6432,13 @@
   "保存旋转后的图片": "Save the rotated image",
   "其他程序已修改此文件，旋转未保存。": "Another program changed this file. The rotation was not saved.",
   "此文件没有标题": "This file has no headings",
-  "{name}（已隐藏）": "{name} (hidden)"
+  "{name}（已隐藏）": "{name} (hidden)",
+  "重置后继续": "Continue after reset",
+  "额度重置后自动继续": "Continue automatically after the reset",
+  "会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。": "When a session stops at its usage limit, “Continue” is sent to it after the reset. Each session has its own switch.",
+  "额度重置后自动继续停下的会话；省略 on、off 时显示现状": "Continue stopped sessions after their usage limit resets; without on or off, show the current setting",
+  "额度重置后自动继续此会话": "Continue this session automatically after its usage limit resets",
+  "不自动继续此会话": "Do not continue this session automatically",
+  "额度重置后自动继续：已开启": "Continue automatically after the reset: on",
+  "额度重置后自动继续：已关闭": "Continue automatically after the reset: off"
 }

@@ -119,8 +119,9 @@ function QuotaLine() {
   void tick.value;
   const host = core();
   if (!host || !can("quota_set") || link.value.phase !== "live") return null;
-  const now = JSON.parse(host.quota_setting()) as { on: boolean; every: number; text: string; choices: [number, string][] };
-  const set = (on: boolean, every: number) => void attempt(() => call("state.apply", { ops: JSON.parse(host.set_quota(on, every)) as unknown[] }));
+  const now = JSON.parse(host.quota_setting()) as { on: boolean; every: number; text: string; go_on: boolean; choices: [number, string][] };
+  const apply = (ops: string) => void attempt(() => call("state.apply", { ops: JSON.parse(ops) as unknown[] }));
+  const set = (on: boolean, every: number) => apply(host.set_quota(on, every));
   return (
     <Section title={t("额度")}>
       <Card>
@@ -128,6 +129,11 @@ function QuotaLine() {
           <Drop text={now.text} disabled={!now.on} items={() => now.choices.map(([minutes, text]) => ({ text, on: minutes === now.every, run: () => set(true, minutes) }))} />
           <Switch small on={now.on} label={t("定时查询用量")} onChange={(on) => set(on, 0)} />
         </Line>
+        {can("go_on") && (
+          <Line title={t("额度重置后自动继续")} note={t("会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。")}>
+            <Switch small on={now.go_on} label={t("额度重置后自动继续")} onChange={(on) => apply(host.set_go_on(on))} />
+          </Line>
+        )}
       </Card>
     </Section>
   );

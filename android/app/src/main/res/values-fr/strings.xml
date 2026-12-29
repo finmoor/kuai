@@ -131,6 +131,7 @@
     <string name="stop">Arrêter</string>
     <string name="cancel">Annuler</string>
     <string name="limit_resets">%1$s · réinitialisation à %2$s</string>
+    <string name="limit_go_on">Reprendre après la réinitialisation</string>
     <string name="plan_title">Exécuter ce plan ?</string>
     <string name="other_answer">Autre</string>
     <string name="other_hint">Répondre avec le texte saisi</string>

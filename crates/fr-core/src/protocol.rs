@@ -70,6 +70,7 @@ pub const API: u32 = 1;
 /// - `quota_set`：查订阅额度的开关和间隔（[`crate::store::Op::SetQuota`]）
 /// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
 /// - `fs_rotate`：图片转方向存回文件（`fs.rotate`，见 [`crate::rotate`]）
+/// - `go_on`：额度重置后自动继续（[`crate::store::Op::SetGoOn`]、`chat.go_on`、[`crate::agent::Info::rest`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
     CAP_HOSTS,
@@ -81,6 +82,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_TASK_CHECK,
     CAP_SLEEP,
     CAP_QUOTA_SET,
+    CAP_GO_ON,
     CAP_CLOSE,
     CAP_TRAY,
     CAP_HANDOFF,
@@ -180,6 +182,9 @@ pub const CAP_SLEEP: &str = "sleep";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_QUOTA_SET: &str = "quota_set";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_GO_ON: &str = "go_on";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_CLOSE: &str = "close";
@@ -455,6 +460,8 @@ pub mod method {
     pub const CHAT_CANCEL: &str = "chat.cancel";
     /// 排着队的话马上交给程序，不等手上的干完（能不能看 [`crate::agent::Info::push`]）
     pub const CHAT_PUSH: &str = "chat.push";
+    /// 这个会话额度重置后替不替人继续（参数 [`crate::agent::GoOn`]）
+    pub const CHAT_GO_ON: &str = "chat.go_on";
     /// 从「新建对话」开的没起来（[`crate::agent::Status::Failed`]）：再来一次；第一句话没交成
     /// （[`crate::agent::Status::Unsent`]）：再交一次
     pub const CHAT_RESTART: &str = "chat.restart";

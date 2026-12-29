@@ -6431,5 +6431,13 @@
   "保存旋转后的图片": "Gedrehtes Bild speichern",
   "其他程序已修改此文件，旋转未保存。": "Ein anderes Programm hat diese Datei geändert. Die Drehung wurde nicht gespeichert.",
   "此文件没有标题": "Diese Datei hat keine Überschriften",
-  "{name}（已隐藏）": "{name} (ausgeblendet)"
+  "{name}（已隐藏）": "{name} (ausgeblendet)",
+  "重置后继续": "Nach dem Zurücksetzen fortfahren",
+  "额度重置后自动继续": "Nach dem Zurücksetzen automatisch fortfahren",
+  "会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。": "Stoppt eine Sitzung am Nutzungslimit, wird nach dem Zurücksetzen automatisch „Fortfahren“ gesendet. Pro Sitzung einzeln umschaltbar.",
+  "额度重置后自动继续停下的会话；省略 on、off 时显示现状": "Angehaltene Sitzungen nach dem Zurücksetzen automatisch fortsetzen; ohne on oder off wird die aktuelle Einstellung angezeigt",
+  "额度重置后自动继续此会话": "Diese Sitzung nach dem Zurücksetzen automatisch fortsetzen",
+  "不自动继续此会话": "Diese Sitzung nicht automatisch fortsetzen",
+  "额度重置后自动继续：已开启": "Nach dem Zurücksetzen automatisch fortfahren: ein",
+  "额度重置后自动继续：已关闭": "Nach dem Zurücksetzen automatisch fortfahren: aus"
 }

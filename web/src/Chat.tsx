@@ -504,6 +504,7 @@ function Pane(props: { source: ChatSource; onSub: OnSub; over: { current: (() =>
         .finally(() => setPushing(false));
     },
     pushing,
+    goOn: (on) => void call("chat.go_on", { id, on }).catch((err) => fail(tf("设置失败：{err}", { err: reason(err) }))),
     sub: props.onSub,
     more: plugged ? (item) => commandItems({ kind: "message", session: at!, item }).slice(1) : undefined,
   };

@@ -1205,6 +1205,13 @@ impl Native {
         self.0.talk(term)?.limited()
     }
 
+    /// 见 [`Talk::rest`]。
+    pub fn rest(&self, term: &str, rest: Option<fr_core::agent::Rest>) {
+        if let Some(talk) = self.0.talk(term) {
+            talk.rest(rest);
+        }
+    }
+
     /// 终端 `term` 里的程序用的登录，用满的那几项额度都重置是什么时候（1970 年以来的秒数）；查不到是
     /// None。会去读一次，要一会儿。
     pub fn quota_resets(&self, term: &str) -> Option<u64> {

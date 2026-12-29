@@ -1110,6 +1110,14 @@ impl ChatHandle {
         }
     }
 
+    /// 「重置后继续」。
+    pub fn go_on(&self, on: bool) {
+        if let Some(conn) = self.shared.conn() {
+            let call = conn.agent_go_on(&self.shared.id, on);
+            (self.shared).call_as(call, |err| tf!("设置失败：{err}", err));
+        }
+    }
+
     /// 没起来的再来一次。
     pub fn restart(&self) {
         if let Some(conn) = self.shared.conn() {

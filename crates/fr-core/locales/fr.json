@@ -6431,5 +6431,13 @@
   "保存旋转后的图片": "Enregistrer l’image pivotée",
   "其他程序已修改此文件，旋转未保存。": "Un autre programme a modifié ce fichier. La rotation n’a pas été enregistrée.",
   "此文件没有标题": "Ce fichier n’a pas de titres",
-  "{name}（已隐藏）": "{name} (masquée)"
+  "{name}（已隐藏）": "{name} (masquée)",
+  "重置后继续": "Reprendre après la réinitialisation",
+  "额度重置后自动继续": "Reprendre automatiquement après la réinitialisation",
+  "会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。": "Quand une session s’arrête à sa limite d’utilisation, « Continuer » lui est envoyé après la réinitialisation. Réglable par session.",
+  "额度重置后自动继续停下的会话；省略 on、off 时显示现状": "Reprendre automatiquement les sessions arrêtées après la réinitialisation ; sans on ni off, affiche le réglage actuel",
+  "额度重置后自动继续此会话": "Reprendre automatiquement cette session après la réinitialisation",
+  "不自动继续此会话": "Ne pas reprendre cette session automatiquement",
+  "额度重置后自动继续：已开启": "Reprendre automatiquement après la réinitialisation : activé",
+  "额度重置后自动继续：已关闭": "Reprendre automatiquement après la réinitialisation : désactivé"
 }

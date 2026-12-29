@@ -15,6 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -602,7 +603,7 @@ impl ChatView {
                 limit,
                 resets,
                 ..
-            } => self.render_limit(&limit, resets, cx),
+            } => self.render_limit(&key, &limit, resets, cx),
             body @ Body::Error { .. } => {
                 // 先写原因，原话在下面一行；能处理的给按钮
                 let text = body.said().to_string();
@@ -1561,14 +1562,32 @@ impl ChatView {
             .into_any_element()
     }
 
-    /// 用量到上限的那一条：哪一项、什么时候重置。
+    /// 用量到上限的那一条（`key`）：哪一项、什么时候重置；正停在这一条上的，后面是「重置后继续」。
     fn render_limit(
         &mut self,
+        key: &str,
         limit: &str,
         resets: Option<u64>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let danger = cx.theme().danger;
+        let (danger, muted) = (cx.theme().danger, cx.theme().muted_foreground);
+        let rest = (self.state.info.rest.as_ref()).filter(|rest| rest.item == key);
+        let resets = resets.or(rest.and_then(|rest| rest.at));
+        let toggle = rest.map(|rest| rest.on).map(|on| {
+            let label = tr("重置后继续");
+            h_flex()
+                .flex_none()
+                .gap(px(8.))
+                .text_color(muted)
+                .child(label)
+                .child(
+                    Switch::new("chat-go-on")
+                        .small()
+                        .accessibility_label(label)
+                        .checked(on)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| this.set_go_on(*on, cx))),
+                )
+        });
         let line = model::limit_line(limit, resets, |secs| {
             resume_time(secs, chrono::Local::now())
         });
@@ -1578,7 +1597,16 @@ impl ChatView {
             .text_size(fonts::chat_px(13.5))
             .text_color(danger)
             .child(bad_mark())
-            .child(div().min_w_0().child(line))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_x(px(20.))
+                    .gap_y(px(6.))
+                    .child(div().min_w_0().child(line))
+                    .children(toggle),
+            )
             .into_any_element()
     }
 

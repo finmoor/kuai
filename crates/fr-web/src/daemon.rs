@@ -216,6 +216,7 @@ impl Board {
             on: !store.quota_off,
             every: store.quota_minutes(),
             text: every_text(store.quota_minutes()),
+            go_on: !store.go_on_off,
             choices: (QUOTA_CHOICES.into_iter())
                 .map(|minutes| (minutes, every_text(minutes)))
                 .collect(),
@@ -225,6 +226,10 @@ impl Board {
     /// 额度的开关和间隔；`every` 是 0 时只切开关。
     pub fn set_quota(&self, on: bool, every: u32) -> Vec<Op> {
         vec![Op::SetQuota { on, every }]
+    }
+
+    pub fn set_go_on(&self, on: bool) -> Vec<Op> {
+        vec![Op::SetGoOn { on }]
     }
 
     pub fn set_opencode_standalone(&self, on: bool) -> Vec<Op> {
@@ -238,6 +243,8 @@ pub struct QuotaSetting {
     pub on: bool,
     pub every: u32,
     pub text: String,
+    /// 额度重置后自动继续
+    pub go_on: bool,
     pub choices: Vec<(u32, String)>,
 }
 

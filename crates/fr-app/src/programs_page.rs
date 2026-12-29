@@ -501,11 +501,11 @@ impl ProgramsPage {
     /// 「额度」：开关、间隔，存在这台主机上；常驻进程太旧（没有这个设置）、没连着的不画。
     fn quota_line(&self, cx: &App) -> Option<AnyElement> {
         let state = self.app.read(cx);
-        (state.live_conn(&self.key)?)
-            .can(fr_core::protocol::CAP_QUOTA_SET)
-            .then_some(())?;
+        let conn = state.live_conn(&self.key)?;
+        conn.can(fr_core::protocol::CAP_QUOTA_SET).then_some(())?;
         let store = &state.machine(&self.key)?.store;
         let (on, every) = (!store.quota_off, store.quota_minutes());
+        let go_on = (conn.can(fr_core::protocol::CAP_GO_ON)).then_some(!store.go_on_off);
         let title = tr("定时查询用量");
         let pick = {
             let (app, key) = (self.app.clone(), self.key.clone());
@@ -542,14 +542,26 @@ impl ProgramsPage {
             h_flex().flex_none().gap(px(8.)).child(pick).child(toggle),
             cx,
         );
-        Some(
-            prefs::section(
-                Some(tr("额度").into()),
-                prefs::card(vec![line.into_any_element()], cx),
+        let go_on = go_on.map(|on| {
+            let title = tr("额度重置后自动继续");
+            let (app, key) = (self.app.clone(), self.key.clone());
+            let toggle = Switch::new("quota-go-on")
+                .small()
+                .accessibility_label(title)
+                .checked(on)
+                .on_click(move |on: &bool, _, cx| {
+                    app.update(cx, |app, cx| app.set_go_on(&key, *on, cx));
+                });
+            prefs::line(
+                title,
+                Some(tr("会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。").into()),
+                toggle,
                 cx,
             )
-            .into_any_element(),
-        )
+        });
+        let lines = [line.into_any_element()].into_iter();
+        let lines = lines.chain(go_on.map(|line| line.into_any_element()));
+        Some(prefs::section(Some(tr("额度").into()), prefs::card(lines, cx), cx).into_any_element())
     }
 }
 

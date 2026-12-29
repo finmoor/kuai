@@ -4,7 +4,8 @@
 //!   （Claude Code、Codex、OpenCode、Antigravity CLI，认出了会话号），程序闲着（没在干活、没在等人
 //!   确认、输入区没有没发的字、下面没有在跑的命令，见 `Session::commands_running`），设置的时长
 //!   内没干过活、没人按过回车、没人接着看，就结束程序、留下画面：程序自己起的常驻进程（dev server
-//!   这些）跟着结束。标了「不自动休眠」的、定时任务的、SSH 会话不休眠。
+//!   这些）跟着结束。标了「不自动休眠」的、在等额度重置
+//!   的（`crate::go_on`）、定时任务的、SSH 会话不休眠。
 //! - 电脑重启、常驻进程停了：里面跑着 AI 程序的终端照样留着，按休眠（[`on_end`]、[`on_stop`]、
 //!   [`recovered`]）。
 //! - 恢复：往休眠的终端里输入就开始（[`wake`]）：照原来的 shell 另开一个终端，输入恢复的命令（照开它的
@@ -202,6 +203,7 @@ fn idle_plan(
         || session.ssh.is_some()
         || shared.tasks.owns(session)
         || (shared.terms.names()).no_sleep(&session.id, session.created_at())
+        || crate::go_on::waiting(shared, session)
     {
         return None;
     }

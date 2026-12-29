@@ -45,6 +45,7 @@ mod doze;
 mod entry;
 mod events;
 mod files;
+mod go_on;
 mod homes;
 mod hooks;
 mod inspect;

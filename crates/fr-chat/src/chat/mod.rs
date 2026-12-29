@@ -1795,6 +1795,30 @@ impl ChatView {
         cx.notify();
     }
 
+    /// 「重置后继续」：先改上，没改成的变回去。
+    fn set_go_on(&mut self, on: bool, cx: &mut Context<Self>) {
+        let flip = |this: &mut Self, on: bool| {
+            if let Some(rest) = &mut this.state.info.rest {
+                rest.on = on;
+            }
+        };
+        log::info!("Chat: continue after quota reset: {on}");
+        flip(self, on);
+        let call = self.conn.agent_go_on(&self.id.term, on);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = call.await {
+                this.update(cx, |this, cx| {
+                    flip(this, !on);
+                    this.failed(tf!("设置失败：{err}", err = format!("{err:#}")), &err);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// 换模型、思考深度、模式、速度档（空着的不换）。
     fn set(&mut self, set: Set, cx: &mut Context<Self>) {
         log::info!(

@@ -131,6 +131,7 @@
     <string name="stop">Detener</string>
     <string name="cancel">Cancelar</string>
     <string name="limit_resets">%1$s · se restablece a las %2$s</string>
+    <string name="limit_go_on">Continuar tras el restablecimiento</string>
     <string name="plan_title">¿Ejecutar este plan?</string>
     <string name="other_answer">Otro</string>
     <string name="other_hint">Responder con el texto del campo</string>

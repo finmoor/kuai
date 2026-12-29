@@ -1655,6 +1655,13 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// 这个会话额度重置后替不替人继续。
+    pub fn agent_go_on(&self, id: &str, on: bool) -> BoxFuture<'static, Result<()>> {
+        let ask = fr_core::agent::GoOn { id: id.into(), on };
+        let call = self.call(m::CHAT_GO_ON, json!(ask), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 新建的对话没起来：再来一次，留着的第一句话接着交给它。
     pub fn agent_restart(&self, id: &str) -> BoxFuture<'static, Result<()>> {
         let call = self.call(m::CHAT_RESTART, json!({ "id": id }), Vec::new());

@@ -123,6 +123,7 @@
     <string name="stop">Stop</string>
     <string name="cancel">Cancel</string>
     <string name="limit_resets">%1$s · resets at %2$s</string>
+    <string name="limit_go_on">Continue after reset</string>
     <string name="plan_title">Run this plan?</string>
     <string name="other_answer">Other</string>
     <string name="other_hint">Answer with the text in the input box</string>

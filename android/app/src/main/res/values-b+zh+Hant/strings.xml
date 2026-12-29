@@ -128,6 +128,7 @@
     <string name="stop">停止</string>
     <string name="cancel">取消</string>
     <string name="limit_resets">%1$s · %2$s 重設</string>
+    <string name="limit_go_on">重設後繼續</string>
     <string name="plan_title">執行此計劃？</string>
     <string name="other_answer">其他</string>
     <string name="other_hint">用輸入框中的文字回答</string>

@@ -1990,6 +1990,11 @@ impl Host {
         json(&self.board.set_quota(on, every))
     }
 
+    /// 额度重置后自动继续。
+    pub fn set_go_on(&self, on: bool) -> String {
+        json(&self.board.set_go_on(on))
+    }
+
     pub fn set_opencode_standalone(&self, on: bool) -> String {
         json(&self.board.set_opencode_standalone(on))
     }

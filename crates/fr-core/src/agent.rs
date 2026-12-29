@@ -248,6 +248,20 @@ pub struct Info {
     /// 有上下文的明细，用 [`crate::mods::CONTEXT`] 读
     #[serde(default, skip_serializing_if = "is_false")]
     pub parts: bool,
+    /// 停在用量上限上：重置后替不替人继续
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest: Option<Rest>,
+}
+
+/// 见 [`Info::rest`]。开关用 [`crate::protocol::method::CHAT_GO_ON`] 改。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rest {
+    /// 停在哪一条上（[`Item::id`]）
+    pub item: String,
+    pub on: bool,
+    /// 什么时候重置（1970 年以来的秒数）；还不知道是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 /// 在对话里操作没做成、怪「画面和操作」组的提供方（认不出界面、按了没反应），又有别的插件能做时，错误的
@@ -1501,6 +1515,13 @@ pub struct Set {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+}
+
+/// `chat.go_on` 的参数：这个会话额度重置后替不替人继续。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoOn {
+    pub id: String,
+    pub on: bool,
 }
 
 /// `chat.history` 的参数：第 `before` 条之前的最多 `limit` 条。

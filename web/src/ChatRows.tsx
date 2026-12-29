@@ -7,7 +7,7 @@ import { fileIconOf, Icon } from "./icons";
 import { t, tf, tk } from "./i18n";
 import { markdown } from "./md";
 import { generation } from "./state";
-import { clock, copyText, menu, type MenuEntry } from "./ui";
+import { clock, copyText, menu, type MenuEntry, Switch } from "./ui";
 
 /** 一轮改了很多文件时先列几个 */
 const CHANGES_FIRST = 8;
@@ -27,6 +27,8 @@ export interface RowActions {
   /** 排着队的马上交给程序；`pushing`：点过了，还没回来 */
   push?: () => void;
   pushing?: boolean;
+  /** 「重置后继续」 */
+  goOn?: (on: boolean) => void;
   /** 看子任务的完整对话 */
   sub: (id: string, name: string) => void;
   /** 对着一条回复的插件命令，一条都没有的不给 */
@@ -554,7 +556,20 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
     case "error":
       return <Note text={row.text} title={row.title} error />;
     case "limit":
-      return <Note text={row.resets != null ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) }) : row.head} error />;
+      return (
+        <div class="nrow err">
+          <Icon name="triangleAlert" />
+          <div class="nb lim">
+            <span>{row.resets != null ? tf("{head} · {time} 重置", { head: row.head, time: clock(row.resets) }) : row.head}</span>
+            {row.go_on != null && actions.goOn && (
+              <span class="goon">
+                {t("重置后继续")}
+                <Switch small on={row.go_on} label={t("重置后继续")} onChange={actions.goOn} />
+              </span>
+            )}
+          </div>
+        </div>
+      );
     case "queued":
       return row.first ? (
         <div class="urow">

@@ -23,6 +23,7 @@ mod drafts;
 mod export;
 mod file_plugins;
 mod file_viewers;
+mod go_on;
 mod host_info;
 mod html;
 mod later;

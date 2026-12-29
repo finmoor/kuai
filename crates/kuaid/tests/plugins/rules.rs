@@ -16,6 +16,32 @@ pub(super) fn claude(home: &Home) -> String {
     format!("{} fake-claude --settings {settings}", exe.display())
 }
 
+/// 假的 Claude Code 的额度用满了，`secs` 秒以后重置；回重置的时刻（秒数、写法）。
+fn full_until(home: &Home, secs: u64) -> (u64, String) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let resets = now + secs;
+    let at = fr_core::schedule::Wall::from_minutes((resets / 60) as i64);
+    let stamp = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        at.year,
+        at.month,
+        at.day,
+        at.hour,
+        at.minute,
+        resets % 60
+    );
+    home.write(
+        "fake/config/usage.json",
+        &json!({"rate_limits": {"limits": [
+            {"group": "session", "percent": 100, "resets_at": stamp}]}})
+        .to_string(),
+    );
+    (resets, stamp)
+}
+
 impl Work {
     /// 假的 Claude Code 被批准、被拒绝了哪些事。
     fn acts(&self) -> Vec<String> {
@@ -196,27 +222,7 @@ fn 额度用完_重置以后接着跑_或者结束() {
     let work = Work::at(home);
     let home = &work.home;
     let command = claude(home);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let resets = now + 30;
-    let at = fr_core::schedule::Wall::from_minutes((resets / 60) as i64);
-    let stamp = format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        at.year,
-        at.month,
-        at.day,
-        at.hour,
-        at.minute,
-        resets % 60
-    );
-    home.write(
-        "fake/config/usage.json",
-        &json!({"rate_limits": {"limits": [
-            {"group": "session", "percent": 100, "resets_at": stamp}]}})
-        .to_string(),
-    );
+    let (_, stamp) = full_until(home, 30);
     work.add("更新", &["--command", &command, "--prompt", "full"]);
     let id = work.start("更新");
     let run = home.wait("查到什么时候重置", || {
@@ -248,6 +254,75 @@ fn 额度用完_重置以后接着跑_或者结束() {
         (&json!("failed"), &json!("已达到用量上限"))
     );
     assert!(run["retry"].is_null(), "等也没用的不重试");
+}
+
+/// 普通会话停在上限上：照主机的开关，到点发「继续」；在会话里关了的不发，再打开的接着发。
+#[test]
+fn 会话额度用完_重置以后自动继续_关了的不动() {
+    let Some(mut home) = Home::new() else { return };
+    home.env.push(("FR_KUAID_TASK_RESUME".into(), "0".into()));
+    let home = &home;
+    let command = claude(home);
+    let config = home.dir.join("fake/config");
+    let add = ["preset", "add", "--name", "替身", "--program", "claude"];
+    let more = ["--home", &*config.to_string_lossy(), "--command", &command];
+    home.kuai(&[&add[..], &more[..]].concat());
+    let cwd = home.dir.to_string_lossy().into_owned();
+    let open = |name: &str| {
+        let new = ["session", "new", "-q", "--chat", "替身", "--name", name];
+        let term = home.kuai(&[&new[..], &["--cwd", &cwd]].concat());
+        home.talking(&term, "idle");
+        term
+    };
+    let went = |term: &str| {
+        let ask = json!({ "id": term, "before": 1000, "limit": 1000 }).to_string();
+        // 刚换了程序的还没读好
+        let page: Value =
+            serde_json::from_str(&home.run(&["api", "chat.history", &ask]).1).unwrap_or_default();
+        (page["items"].as_array().into_iter().flatten())
+            .any(|item| item["kind"] == "user" && item["text"] == "继续")
+    };
+    // 开关现在是 `on`、查到了什么时候重置（关着的不查）
+    let rest = |term: &str, on: bool| {
+        let events = Events::new(home, term);
+        let event = events.until("开关", |event| {
+            let info = match event["ev"].as_str() {
+                Some("snapshot") => &event["info"],
+                _ => event,
+            };
+            info["rest"]["on"] == on && (!on || info["rest"]["at"].is_u64())
+        });
+        match event["ev"] == "snapshot" {
+            true => event["info"]["rest"].clone(),
+            false => event["rest"].clone(),
+        }
+    };
+    let (kept, shut) = (open("继续干"), open("不动"));
+    let (resets, _) = full_until(home, 45);
+    for term in [&kept, &shut] {
+        home.kuai(&["session", "send", term, "full"]);
+    }
+    assert_eq!(rest(&kept, true)["at"], resets);
+    rest(&shut, true);
+    home.kuai(&["session", "auto-continue", &shut, "--off"]);
+    rest(&shut, false);
+    // 换成新程序照样等
+    let exe = json!({ "exe": home.exe }).to_string();
+    home.run(&["api", "daemon.upgrade", &exe]);
+    home.wait("到点继续", || went(&kept).then_some(()));
+    home.talking(&kept, "idle");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!went(&shut));
+    home.kuai(&["session", "auto-continue", &shut]);
+    home.wait("打开开关就继续", || went(&shut).then_some(()));
+
+    // 主机上关了的，新停下的不动
+    assert!(home.kuai(&["quota", "auto-continue"]).contains("已开启"));
+    home.kuai(&["quota", "auto-continue", "off"]);
+    let last = open("关了");
+    full_until(home, 5);
+    home.kuai(&["session", "send", &last, "full"]);
+    rest(&last, false);
 }
 
 #[test]

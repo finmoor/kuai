@@ -615,6 +615,12 @@ pub(super) fn agent_request(
                 .and_then(|session| shared.native.restart(&target, || session.busy()));
             conn.reply(id, asked.map(|()| json!({})));
         }
+        m::CHAT_GO_ON => {
+            let result = serde_json::from_value::<agent::GoOn>(request.params)
+                .map_err(bad)
+                .and_then(|ask| crate::go_on::pick(shared, &target, ask.on));
+            conn.reply(id, result.map(|()| json!({})));
+        }
         // 程序的 mod 画的面板、上下文的明细：手上就有
         fr_core::mods::CONTEXT => {
             let usage = shared.native.usage(&target);

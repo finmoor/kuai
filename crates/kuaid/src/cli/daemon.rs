@@ -17,7 +17,7 @@ use fr_core::tf;
 use serde_json::{Value, json};
 
 use super::args::{
-    ApiArgs, AutostartCmd, DaemonCmd, KindArg, LogArgs, PasswordCmd, QuotaArgs, QuotaCmd,
+    ApiArgs, AutostartCmd, DaemonCmd, KindArg, LogArgs, OnOffArg, PasswordCmd, QuotaArgs, QuotaCmd,
 };
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
@@ -608,6 +608,32 @@ fn quota_setting(ctx: &Ctx, set: Option<(bool, u32)>) -> Result<()> {
     Ok(())
 }
 
+/// `kuai quota auto-continue`（「AI 程序」页的「额度重置后自动继续」）。
+fn quota_go_on(ctx: &Ctx, set: Option<OnOffArg>) -> Result<()> {
+    let mut client = Client::connect(true)?;
+    client.require(fr_core::protocol::CAP_GO_ON)?;
+    let store = match set {
+        None => client.store()?,
+        Some(set) => client.apply(vec![Op::SetGoOn {
+            on: set == OnOffArg::On,
+        }])?,
+    };
+    let on = !store.go_on_off;
+    if ctx.json {
+        return out::json(&json!({ "on": on }));
+    }
+    if !ctx.quiet {
+        outln!(
+            "{}",
+            match on {
+                true => tr("额度重置后自动继续：已开启"),
+                false => tr("额度重置后自动继续：已关闭"),
+            }
+        );
+    }
+    Ok(())
+}
+
 pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
     match &args.cmd {
         Some(QuotaCmd::Reset { target }) => return quota_reset(ctx, target),
@@ -616,6 +642,7 @@ pub fn quota(ctx: &Ctx, args: QuotaArgs) -> Result<()> {
             return quota_setting(ctx, Some((true, every.unwrap_or(0))));
         }
         Some(QuotaCmd::Disable) => return quota_setting(ctx, Some((false, 0))),
+        Some(QuotaCmd::AutoContinue { set }) => return quota_go_on(ctx, *set),
         None => {}
     }
     let mut client = Client::connect(true)?;

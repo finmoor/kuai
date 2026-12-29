@@ -128,6 +128,7 @@
     <string name="stop">停止</string>
     <string name="cancel">キャンセル</string>
     <string name="limit_resets">%1$s · %2$s にリセット</string>
+    <string name="limit_go_on">リセット後に続行</string>
     <string name="plan_title">この計画を実行しますか？</string>
     <string name="other_answer">その他</string>
     <string name="other_hint">入力欄のテキストで回答</string>

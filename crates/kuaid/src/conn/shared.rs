@@ -96,6 +96,7 @@ impl Shared {
             secrets,
             repos: Arc::new(crate::repo::Repos::new(events.clone())),
             operations: Default::default(),
+            go_on: Default::default(),
             awake: Default::default(),
             replica: Default::default(),
             sources: Default::default(),

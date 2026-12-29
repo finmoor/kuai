@@ -11,6 +11,7 @@ use fr_core::rules::{self, Answered, Do, On, Quota, Rule, Rules};
 use fr_core::tasks::Limited;
 
 use super::*;
+use crate::go_on::{Next, Rushed, Stuck};
 use crate::native::{Asked, Hit, Wanted};
 
 /// 多久看一遍
@@ -26,13 +27,6 @@ const HOOK: &str = "hook";
 const REST: Duration = Duration::from_secs(3);
 /// 回答几次都没答上的等人
 const TRIES: u32 = 3;
-/// 不知道什么时候重置的，隔这么久试一次；重置时刻已经过了、不等就接着跑的也不比这勤
-const HOURLY: u64 = 3600;
-/// 发了「继续」，这么久还没见它接着说的再发一次
-const HEARD: Duration = Duration::from_secs(120);
-/// 发几次「继续」都不成的，算这次没成
-const GO_ON: u32 = 10;
-
 /// 一次运行现在等着什么。
 #[derive(Default)]
 pub(super) struct Mind {
@@ -55,36 +49,10 @@ pub(super) struct Mind {
     /// 对话接上了、没在等人，从什么时候起
     calm: Option<Instant>,
     stuck: Option<Stuck>,
-    /// 最近一次没等就接着跑的时候（1970 年以来的秒数），见 [`Self::believe`]
-    rushed: Option<u64>,
+    rushed: Rushed,
     /// 另起的线程在回答、在发「继续」
     busy: bool,
     rest: Option<Instant>,
-}
-
-impl Mind {
-    /// 查到的重置时刻 `resets` 信不信。已经过了的就是已经重置了，信：马上接着跑；刚这样跑过、又说用完了的
-    /// 不信（查到的是旧的）。
-    fn believe(&mut self, resets: Option<u64>, now: u64) -> Option<u64> {
-        let at = resets?;
-        if at <= now {
-            if self.rushed.is_some_and(|last| now < last + HOURLY) {
-                return None;
-            }
-            self.rushed = Some(now);
-        }
-        Some(at)
-    }
-}
-
-/// 停在用量上限上。
-struct Stuck {
-    /// 记录里的哪一条
-    item: String,
-    /// 到这时发「继续」（1970 年以来的秒数）；还在查是 None
-    due: Option<u64>,
-    sent: Option<Instant>,
-    tries: u32,
 }
 
 impl Mind {
@@ -336,13 +304,9 @@ impl Tasks {
                 // 上一个常驻进程就在等的，照它查到的
                 let known = run.limit.as_ref().filter(|_| first);
                 let resets = hit.resets.or(known.and_then(|limit| limit.resets));
-                let resets = mind.believe(resets, now);
-                mind.stuck = Some(Stuck {
-                    item: hit.item,
-                    due: resets.map(|at| self.due(at, now)),
-                    sent: None,
-                    tries: 0,
-                });
+                let resets = mind.rushed.believe(resets, now);
+                let due = resets.map(|at| self.due(at, now));
+                mind.stuck = Some(Stuck::new(hit.item, due));
                 let limit = Limited {
                     which: hit.which,
                     resets,
@@ -357,23 +321,16 @@ impl Tasks {
                 return;
             }
         };
-        match stuck.sent {
-            // 记录还没跟上
-            Some(at) if at.elapsed() < HEARD => return,
-            Some(_) => {
-                stuck.sent = None;
-                stuck.tries += 1;
+        match stuck.next(now) {
+            Next::Wait => return,
+            // 输入框里有人写了一半的话：等他
+            _ if crate::doze::has_draft(shared, session) => return,
+            Next::Spent => {
+                let why = tr("额度重置后未能继续").to_string();
+                self.give_up(shared, &run.id, End::Failed, why, true);
+                return;
             }
-            None => {}
-        }
-        // 输入框里有人写了一半的话：等他
-        if stuck.due.is_none_or(|due| now < due) || crate::doze::has_draft(shared, session) {
-            return;
-        }
-        if stuck.tries >= GO_ON {
-            let why = tr("额度重置后未能继续").to_string();
-            self.give_up(shared, &run.id, End::Failed, why, true);
-            return;
+            Next::Go => {}
         }
         mind.busy = true;
         let (shared, id, term) = (shared.clone(), run.id.clone(), session.id.clone());
@@ -388,20 +345,14 @@ impl Tasks {
             if let Some(mind) = tasks.minds.locked().get_mut(&id) {
                 mind.busy = false;
                 if let Some(stuck) = &mut mind.stuck {
-                    match sent {
-                        Ok(()) => stuck.sent = Some(Instant::now()),
-                        Err(_) => {
-                            stuck.tries += 1;
-                            stuck.due = Some(tasks.due(0, now_secs()));
-                        }
-                    }
+                    stuck.went(sent.is_err().then(|| tasks.due(0, now_secs())));
                 }
             }
         });
     }
 
     /// `resets` 重置的，什么时候接着跑：晚一点，至少等一会儿。
-    fn due(&self, resets: u64, now: u64) -> u64 {
+    pub(crate) fn due(&self, resets: u64, now: u64) -> u64 {
         let lag = self.resume.as_secs();
         (resets + lag).max(now + 2 * lag)
     }
@@ -416,9 +367,9 @@ impl Tasks {
             let mut resets = None;
             if let Some(mind) = tasks.minds.locked().get_mut(&id) {
                 mind.busy = false;
-                resets = mind.believe(found, now);
+                resets = mind.rushed.believe(found, now);
                 if let Some(stuck) = &mut mind.stuck {
-                    stuck.due = Some(resets.map_or(now + HOURLY, |at| tasks.due(at, now)));
+                    stuck.found(resets.map(|at| tasks.due(at, now)), now);
                 }
             }
             if resets.is_some() {

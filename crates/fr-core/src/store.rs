@@ -122,6 +122,9 @@ pub struct Store {
     /// 隔多少分钟查一次订阅额度；0 是默认的 [`QUOTA_EVERY`]（见 [`Store::quota_minutes`]）
     #[serde(default, skip_serializing_if = "is_zero")]
     pub quota_every: u32,
+    /// 会话因额度用完停下的，重置后不自动继续（「AI 程序」里的开关关了）。默认继续，见 kuaid 的 `go_on`
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub go_on_off: bool,
     /// 不在通知区显示图标（「常驻进程」里的开关关了）。默认显示，只有 Windows 上有，见 kuaid 的 `tray`
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tray_off: bool,
@@ -908,6 +911,10 @@ pub enum Op {
         #[serde(default)]
         every: u32,
     },
+    /// 额度重置后替不替停下的会话继续（[`Store::go_on_off`] 的反面）
+    SetGoOn {
+        on: bool,
+    },
     /// 在不在通知区显示图标（[`Store::tray_off`] 的反面）
     SetTray {
         on: bool,
@@ -1399,6 +1406,7 @@ impl Store {
             Op::SetOpencodeStandalone { on } => self.opencode_standalone = *on,
             Op::SetAwake { on } => self.awake_off = !*on,
             Op::SetTray { on } => self.tray_off = !*on,
+            Op::SetGoOn { on } => self.go_on_off = !*on,
             Op::SetQuota { on, every } => {
                 if *every > QUOTA_EVERY_MAX {
                     bail!(

@@ -6431,5 +6431,13 @@
   "保存旋转后的图片": "Guardar la imagen girada",
   "其他程序已修改此文件，旋转未保存。": "Otro programa modificó este archivo. El giro no se guardó.",
   "此文件没有标题": "Este archivo no tiene encabezados",
-  "{name}（已隐藏）": "{name} (oculta)"
+  "{name}（已隐藏）": "{name} (oculta)",
+  "重置后继续": "Continuar tras el restablecimiento",
+  "额度重置后自动继续": "Continuar automáticamente tras el restablecimiento",
+  "会话因额度用完停下的，重置后自动发送“继续”；可在会话中单独开关。": "Cuando una sesión se detiene por el límite de uso, se le envía «Continuar» tras el restablecimiento. Se puede cambiar en cada sesión.",
+  "额度重置后自动继续停下的会话；省略 on、off 时显示现状": "Continuar automáticamente las sesiones detenidas tras el restablecimiento; sin on ni off, muestra el ajuste actual",
+  "额度重置后自动继续此会话": "Continuar esta sesión automáticamente tras el restablecimiento",
+  "不自动继续此会话": "No continuar esta sesión automáticamente",
+  "额度重置后自动继续：已开启": "Continuar automáticamente tras el restablecimiento: activado",
+  "额度重置后自动继续：已关闭": "Continuar automáticamente tras el restablecimiento: desactivado"
 }

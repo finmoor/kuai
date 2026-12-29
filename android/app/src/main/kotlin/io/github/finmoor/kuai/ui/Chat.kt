@@ -653,7 +653,7 @@ fun ChatBody(
     // 一条消息、回复的菜单；只看的记录、子任务的对话没有插件的命令
     val session = if (outside != null || recorded(id) || sub.isNotEmpty()) "" else id
     var said by remember(host, id) { mutableStateOf<Said?>(null) }
-    val says = Says(rememberCommands(core, host, CommandPlace.MESSAGE).isNotEmpty() && session.isNotEmpty(), { calm.take { handle.push() } }) { said = it }
+    val says = Says(rememberCommands(core, host, CommandPlace.MESSAGE).isNotEmpty() && session.isNotEmpty(), { calm.take { handle.push() } }, { handle.goOn(it) }) { said = it }
     // 「更换提供方」：叠着打开「AI 程序」页（对话照常连着）
     var swapping by remember(host, id) { mutableStateOf(false) }
     if (swapping) FullPage({ swapping = false }) { ProgramsScreen(core, host, point = info?.program) { swapping = false } }
@@ -1251,7 +1251,21 @@ private fun ChatRowView(row: ChatRow, open: MutableMap<String, Boolean>, says: S
         is ChatRow.Error -> ErrorLine(row)
         is ChatRow.Limit -> {
             val resets = row.resets
-            NoteLine(if (resets != null) stringResource(R.string.limit_resets, row.head, clock(resets)) else row.head, p.bad, warn = true)
+            Column {
+                NoteLine(if (resets != null) stringResource(R.string.limit_resets, row.head, clock(resets)) else row.head, p.bad, warn = true)
+                row.goOn?.let { on ->
+                    val label = stringResource(R.string.limit_go_on)
+                    // 对齐上面的字
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 25.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, Modifier.clearAndSetSemantics {}, color = p.mute, fontSize = 14.5.sp)
+                        Toggle(on, label, onChange = says.goOn)
+                    }
+                }
+            }
         }
     }
 }
@@ -1269,7 +1283,7 @@ private fun Steps(steps: List<StepView>, open: MutableMap<String, Boolean>) {
 
 /** 一条话的菜单怎么开。`commands`：有插件的命令，回复下面才有「⋯」；用户自己的话长按就有（只有复制也给）。
  *  `push`：排着队的话马上交给程序。 */
-private class Says(val commands: Boolean, val push: () -> Unit, val show: (Said) -> Unit)
+private class Says(val commands: Boolean, val push: () -> Unit, val goOn: (Boolean) -> Unit, val show: (Said) -> Unit)
 
 /** 回复下面、计划卡片头上的「⋯」：[MessageSheet]。 */
 @Composable

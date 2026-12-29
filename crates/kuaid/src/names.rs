@@ -5,6 +5,7 @@
 //! 这几样记在 `workspaces.json` 旁边的 `names.json`：升级换程序、常驻进程重启以后接回来的会话
 //! （编号和开出来的时刻都对得上的）照旧。会话没了就去掉。
 
+use crate::go_on::Held;
 use crate::native::runners::Wrapped;
 use crate::sync::LockExt as _;
 use std::collections::BTreeMap;
@@ -50,6 +51,9 @@ struct Entry {
     /// 放进运行环境运行的：包好的命令，照它认里面的程序（见 `crate::native::runners`）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wrapped: Option<Wrapped>,
+    /// 停在用量上限上、替不替人继续（见 `crate::go_on`）
+    #[serde(default, skip_serializing_if = "Held::is_empty")]
+    held: Held,
 }
 
 impl Entry {
@@ -63,6 +67,7 @@ impl Entry {
             shell: Vec::new(),
             seen: None,
             wrapped: None,
+            held: Held::default(),
         }
     }
 
@@ -79,6 +84,7 @@ impl Entry {
             && self.shell.is_empty()
             && self.seen.is_none()
             && self.wrapped.is_none()
+            && self.held.is_empty()
     }
 
     /// 文件读不了的那阵子记下的，缺的几样照文件里的 `old` 补上。
@@ -97,6 +103,9 @@ impl Entry {
         self.no_sleep |= old.no_sleep;
         self.seen = self.seen.max(old.seen);
         self.wrapped = self.wrapped.take().or(old.wrapped);
+        if self.held.is_empty() {
+            self.held = old.held;
+        }
     }
 }
 
@@ -271,6 +280,26 @@ impl Names {
     pub fn no_sleep(&self, id: &str, created: u64) -> bool {
         let map = self.map.locked();
         (map.get(id)).is_some_and(|entry| entry.matches(created) && entry.no_sleep)
+    }
+
+    /// 会话 `id`（`created` 时开的）停在哪次用量上限上，替不替人继续（见 `crate::go_on`）。
+    pub fn held(&self, id: &str, created: u64) -> Held {
+        let map = self.map.locked();
+        (map.get(id))
+            .filter(|entry| entry.matches(created))
+            .map(|entry| entry.held.clone())
+            .unwrap_or_default()
+    }
+
+    /// 改 [`Self::held`]。
+    pub fn hold(&self, id: &str, created: u64, held: Held) {
+        let mut map = self.map.locked();
+        let same = (map.get(id).filter(|entry| entry.matches(created)))
+            .map_or(held.is_empty(), |entry| entry.held == held);
+        if !same {
+            entry_of(&mut map, id, created).held = held;
+            self.save(&mut map);
+        }
     }
 
     /// 改起的名字（空的是改回默认的）、开它的预设（None 是去掉）、不自动休眠，没给的不变。先写进文件，

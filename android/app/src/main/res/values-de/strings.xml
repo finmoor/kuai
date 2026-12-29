@@ -131,6 +131,7 @@
     <string name="stop">Stoppen</string>
     <string name="cancel">Abbrechen</string>
     <string name="limit_resets">%1$s · wird um %2$s zurückgesetzt</string>
+    <string name="limit_go_on">Nach dem Zurücksetzen fortfahren</string>
     <string name="plan_title">Diesen Plan ausführen?</string>
     <string name="other_answer">Sonstiges</string>
     <string name="other_hint">Mit dem Text im Eingabefeld antworten</string>

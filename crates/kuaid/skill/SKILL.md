@@ -99,6 +99,7 @@ kuai session send <对话> '<追问>' --wait
 - 重命名：`kuai session rename <会话> [<名称>]`，省略名称恢复默认。
 - 马上休眠（结束程序、留下会话，释放内存）：`kuai session sleep <会话>`；AI 在工作、等确认、有命令在跑时不休眠。
 - 不自动休眠：`kuai session no-sleep <会话>`，`--off` 取消。
+- 额度重置后自动继续：`kuai session auto-continue <会话>`，`--off` 关闭。
 - 归档后结束：`kuai session archive <会话> [--name <名称>] --yes`；结束：`kuai session close <会话>… --yes`。继续归档、继续定时任务运行的对话在 Kuai 中操作，命令行暂不支持。
 - `kuai session attach`（`--read-only` 只看，`--detach-key` 换退出键）供人交互接入，不会自行结束，不要使用。`kuai session events --json`（`--target <会话>` 只看一个，`--since <修订号>` 接着上次）、`kuai session list --watch` 持续输出，须加超时。
 
@@ -277,6 +278,7 @@ kuai plugin log <插件> -n 50                         # 收发的消息、标�
 kuai proxy status | set <地址> | clear | opencode yes|no    # 此主机新会话、程序和 git 使用的 HTTP 代理；用户要求才改
 kuai quota [--provider claude|codex|agy] [--refresh] --json # 订阅额度：派活前查看剩余
 kuai quota status | enable [--every <分钟>] | disable        # 定时查询用量的开关和间隔；用户要求才改
+kuai quota auto-continue [on|off]                           # 额度重置后自动继续停下的会话；用户要求才改
 kuai quota reset <程序或预设>                                # 使用一张重置卡，用掉不能退；用户点名才执行
 kuai models <程序或预设> [--refresh] --json                 # 可用的模型、思考深度、速度档、权限模式
 kuai programs [--refresh] --json                            # 各 AI 程序的版本、新版、登录状态

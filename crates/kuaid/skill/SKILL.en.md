@@ -99,6 +99,7 @@ Other operations:
 - Rename: `kuai session rename <session> [<name>]`. Omit the name to restore the default.
 - Sleep now (ends the program, keeps the session, frees memory): `kuai session sleep <session>`; refused while the AI is working, waiting for approval, or a command is running.
 - Don't sleep automatically: `kuai session no-sleep <session>`; `--off` clears it.
+- Continue after the usage limit resets: `kuai session auto-continue <session>`; `--off` turns it off.
 - Archive and close: `kuai session archive <session> [--name <name>] --yes`; close: `kuai session close <session>… --yes`. Resuming an archive or the chat of a task run is done in Kuai; the command line does not support it yet.
 - `kuai session attach` (`--read-only` to watch, `--detach-key` to change the detach key) is for interactive use and does not exit on its own. Do not use it. `kuai session events --json` (`--target <session>` for one session, `--since <revision>` to continue from a revision) and `kuai session list --watch` stream output continuously, so set a timeout.
 
@@ -277,6 +278,7 @@ To write one: `kuai plugin new <dir>` creates a working plugin, `plugin check <d
 kuai proxy status | set <address> | clear | opencode yes|no  # HTTP proxy for new sessions, programs, and git on this host; change only at the user's request
 kuai quota [--provider claude|codex|agy] [--refresh] --json   # Subscription quota: check what remains before delegating tasks
 kuai quota status | enable [--every <minutes>] | disable       # Whether and how often usage is checked; change only at the user's request
+kuai quota auto-continue [on|off]                             # Continue stopped sessions after the reset; change only at the user's request
 kuai quota reset <program-or-preset>                           # Use one limit reset; it cannot be undone. Only when the user explicitly asks
 kuai models <program-or-preset> [--refresh] --json            # Available models, reasoning effort, speed tiers, and permission modes
 kuai programs [--refresh] --json                               # Versions, updates, and sign-in status of the AI programs

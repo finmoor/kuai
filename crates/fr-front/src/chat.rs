@@ -352,11 +352,12 @@ pub enum ChatRow {
         title: String,
     },
     /// 用量到上限：`head` 是哪一项（「已达到 5 小时用量上限」）；`resets` 是什么时候重置（1970 年以来的
-    /// 秒数），不知道是 None
+    /// 秒数），不知道是 None；`go_on` 是「重置后继续」开没开着，不停在这一条上的没有开关
     Limit {
         key: String,
         head: String,
         resets: Option<u64>,
+        go_on: Option<bool>,
     },
     /// 排着队的话。`first`：新建对话的第一句，照发出去的画（最下面写着在启动、没起来）；`push`：带着
     /// 「立即发送」（排着几句的，最后一句带，一起交）
@@ -1152,11 +1153,15 @@ fn plain_row(state: &ChatState, at: usize, linker: &Linker) -> Option<ChatRow> {
             limit,
             resets,
             ..
-        } => Some(ChatRow::Limit {
-            key: item.id.clone(),
-            head: view::limit_reached(limit).to_string(),
-            resets: *resets,
-        }),
+        } => {
+            let rest = info.rest.as_ref().filter(|rest| rest.item == item.id);
+            Some(ChatRow::Limit {
+                key: item.id.clone(),
+                head: view::limit_reached(limit).to_string(),
+                resets: resets.or(rest.and_then(|rest| rest.at)),
+                go_on: rest.map(|rest| rest.on),
+            })
+        }
         Body::Error { .. } => {
             let text = item.body.said();
             let title =

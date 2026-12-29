@@ -115,6 +115,8 @@ pub struct Shared {
     pub repos: Arc<crate::repo::Repos>,
     /// 慢操作（`operation.*`）
     pub operations: crate::operation::Operations,
+    /// 额度用完停下的会话，重置后替人继续
+    pub go_on: crate::go_on::GoOns,
     /// AI 干活时不让电脑睡眠
     pub awake: crate::awake::Awake,
     /// 远程页的数据和名单里各台主机同步

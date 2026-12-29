@@ -296,6 +296,17 @@ pub fn session(ctx: &Ctx, cmd: SessionCmd) -> Result<()> {
             client.call(m::SESSION_SET, json!({ "id": info.term, "no_sleep": !off }))?;
             Ok(())
         }
+        SessionCmd::AutoContinue { target, off } => {
+            let mut client = Client::connect(true)?;
+            client.require(fr_core::protocol::CAP_GO_ON)?;
+            let info = find(&mut client, &target)?;
+            let ask = agent::GoOn {
+                id: info.term,
+                on: !off,
+            };
+            client.call(m::CHAT_GO_ON, json!(ask))?;
+            Ok(())
+        }
         SessionCmd::Archive { target, name } => {
             let mut client = Client::connect(true)?;
             let info = find(&mut client, &target)?;

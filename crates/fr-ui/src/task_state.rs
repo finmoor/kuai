@@ -790,6 +790,12 @@ impl AppState {
         self.apply(key, vec![fr_core::store::Op::SetQuota { on, every }], cx);
     }
 
+    /// 主机 `key` 上因额度用完停下的会话，重置后自动不自动继续，存到那台主机上。
+    pub fn set_go_on(&mut self, key: &str, on: bool, cx: &mut Context<Self>) {
+        log::info!("Continue after quota reset ({key}): {on}");
+        self.apply(key, vec![fr_core::store::Op::SetGoOn { on }], cx);
+    }
+
     /// 重启主机 `key` 的常驻进程，会话留着：断开以后照常重连。
     pub fn restart_daemon(&mut self, key: &str, cx: &mut Context<Self>) {
         let Some(conn) = self.task_conn(key, cx) else {

@@ -654,6 +654,8 @@ struct Core {
     strays: u64,
     /// 新来的提问先不给会话列表看：定时任务的自动回答要先看答不答得了（[`Talk::guard`]）
     guarded: bool,
+    /// 停在用量上限上，重置后替不替人继续（[`Info::rest`]）
+    rest: Option<fr_core::agent::Rest>,
     /// 先不给看的那一个，和从什么时候起
     hushed: Option<(String, Instant)>,
     /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
@@ -1062,6 +1064,7 @@ impl Talk {
                 stray: None,
                 strays: 0,
                 guarded: false,
+                rest: None,
                 hushed: None,
                 own: None,
                 settled: HashSet::new(),
@@ -2355,6 +2358,7 @@ impl Talk {
             band,
             panes,
             parts: usage.is_some(),
+            rest: core.rest.clone(),
             ..Info::default()
         };
         if info != core.state.info {
@@ -2485,6 +2489,18 @@ impl Talk {
         }
     }
 
+    /// 重置后替不替人继续，由 `crate::go_on` 定；不在上限上了是 None。
+    pub fn rest(&self, rest: Option<fr_core::agent::Rest>) {
+        {
+            let mut core = self.core();
+            if core.rest == rest {
+                return;
+            }
+            core.rest = rest;
+        }
+        self.sync();
+    }
+
     /// 这个提问要人来答。
     pub fn show(&self, ask: &str) {
         self.core().hushed.take_if(|(id, _)| id == ask);
@@ -2607,7 +2623,9 @@ impl Talk {
         let mut brief = core.state.info.brief();
         brief.home = Some(self.login.home.clone());
         brief.blank = !core.worked && !self.asked(&core);
-        brief.capped = (Self::capped(&core).flatten()).map(|hit| hit.until());
+        // 查到了什么时候重置的照查到的
+        let known = core.rest.as_ref().and_then(|rest| rest.at);
+        brief.capped = (Self::capped(&core).flatten()).map(|hit| known.unwrap_or(hit.until()));
         let hushed = (core.hushed.as_ref())
             .filter(|(_, since)| since.elapsed() < HUSH)
             .map(|(id, _)| id.as_str());
