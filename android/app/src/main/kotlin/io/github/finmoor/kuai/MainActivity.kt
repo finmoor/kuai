@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        kuai.setLang(resources.configuration.locales[0].language)
+        kuai.setLang(resources.configuration.locales[0].toLanguageTag())
         // 从通知点进来的（重建窗口时不再打开一次）
         if (savedInstanceState == null) opened(intent)
         // 显示着时每秒重算一次状态（「静默 3 分钟」的时长会变）
@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
                 kuai.updater.confirm.collect { intent ->
                     if (intent != null) {
                         val ok = runCatching { startActivity(intent) }
-                            .onFailure { android.util.Log.w(Kuai.TAG, "拉不起安装程序", it) }.isSuccess
+                            .onFailure { android.util.Log.w(Kuai.TAG, "Could not start installer", it) }.isSuccess
                         kuai.updater.confirmShown(ok)
                     }
                 }

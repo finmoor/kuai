@@ -2,6 +2,7 @@ import { defineConfig, type Plugin } from "vite";
 import preact from "@preact/preset-vite";
 import fs from "node:fs";
 import path from "node:path";
+import { languages } from "./src/languages";
 
 const root = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1"));
 
@@ -22,37 +23,39 @@ function used(dir: string, found = new Set<string>()): Set<string> {
   return found;
 }
 
-/**
- * 界面文字的英文：中文原文是键，译文和桌面端共用 `crates/fr-core/locales/en.json`，只带网页用到的。
- * 打包时缺译文就报错（开发时只提醒）。
- */
-function english(): Plugin {
-  const id = "virtual:english";
+/** 只打包网页实际使用的文案。英语是其他译文的回退语言。 */
+function translations(): Plugin {
+  const id = "virtual:translations";
   let building = false;
   return {
-    name: "kuai-english",
+    name: "kuai-translations",
     configResolved(config) {
       building = config.command === "build";
     },
     resolveId: (source) => (source === id ? "\0" + id : null),
     load(loaded) {
       if (loaded !== "\0" + id) return null;
-      const all = JSON.parse(
-        fs.readFileSync(path.join(root, "../crates/fr-core/locales/en.json"), "utf8"),
-      ) as Record<string, string>;
-      const table: Record<string, string> = {};
-      const missing: string[] = [];
-      for (const text of used(path.join(root, "src"))) {
-        if (text in all) table[text] = all[text];
-        else missing.push(text);
+      const keys = used(path.join(root, "src"));
+      const tables: Record<string, Record<string, string>> = {};
+      for (const code of Object.keys(languages)) {
+        if (code === "zh-CN") continue;
+        const file = path.join(root, "../crates/fr-core/locales", code + ".json");
+        this.addWatchFile(file);
+        const all = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, string>;
+        const table: Record<string, string> = {};
+        const missing: string[] = [];
+        for (const key of keys) {
+          if (Object.hasOwn(all, key) && all[key]) table[key] = all[key];
+          else missing.push(key);
+        }
+        if (missing.length) {
+          const message = `${code}.json is missing ${missing.length} strings\n${missing.join("\n")}`;
+          if (code === "en" && building) this.error(message);
+          else this.warn(message);
+        }
+        tables[code] = table;
       }
-      if (missing.length > 0) {
-        const list = missing.map((text) => `  ${JSON.stringify(text)}`).join("\n");
-        const message = `en.json 里没有这些句子的英文：\n${list}`;
-        if (building) this.error(message);
-        else this.warn(message);
-      }
-      return `export default ${JSON.stringify(table)};`;
+      return `export default ${JSON.stringify(tables)};`;
     },
   };
 }
@@ -70,7 +73,7 @@ const cargo = fs.readFileSync(path.join(root, "../Cargo.toml"), "utf8");
 const version = /^version = "([^"]+)"/m.exec(cargo)?.[1] ?? "0.0.0";
 
 export default defineConfig({
-  plugins: [preact(), english()],
+  plugins: [preact(), translations()],
   define: { __VERSION__: JSON.stringify(version) },
   build: {
     target: "es2022",

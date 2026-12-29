@@ -377,10 +377,7 @@ impl Default for Notices {
 }
 
 fn lang_id(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => "zh",
-        Lang::En => "en",
-    }
+    lang.bilingual_code()
 }
 
 fn now_ms() -> u64 {
@@ -400,7 +397,7 @@ impl Notices {
             let mut state = self.state();
             state.file = Stored::open(root.join(FILE));
             if let Err(err) = sync::renumber(&mut state, &plugins, machine) {
-                crate::daemon::log(&format!("通知渠道的编号换不了：{err}"));
+                crate::daemon::log(&format!("Could not change notification channel ID: {err}"));
             }
             every_plugin(&mut state, &plugins);
         }
@@ -409,7 +406,7 @@ impl Notices {
             .name("notices".into())
             .spawn(move || notices.work(&plugins));
         if let Err(err) = spawned {
-            crate::daemon::log(&format!("起不了发通知的线程：{err}"));
+            crate::daemon::log(&format!("Could not start notification thread: {err}"));
         }
     }
 
@@ -924,7 +921,7 @@ impl Notices {
             let words = || {
                 let said = |text: &str, english: &str, most, lines| {
                     let english = Some(english.trim()).filter(|text| !text.is_empty());
-                    let english = english.filter(|_| fr_core::i18n::lang() == Lang::En);
+                    let english = english.filter(|_| !fr_core::i18n::lang().is_chinese());
                     plain(english.unwrap_or(text.trim()), most, lines)
                 };
                 (
@@ -1068,7 +1065,11 @@ impl Notices {
         }
         self.note(&one.to, sent.as_ref().err());
         if let Err(err) = sent {
-            crate::daemon::log(&format!("通知渠道 {} 没发出去：{}", one.to, err.message));
+            crate::daemon::log(&format!(
+                "Notification delivery failed for channel {}: {}",
+                one.to,
+                err.log_message()
+            ));
         }
     }
 
@@ -1115,8 +1116,10 @@ impl Notices {
                 state.later.remove(&key);
             }
             Err(err) => {
-                let err = &err.message;
-                crate::daemon::log(&format!("插件 {name} 没收下订阅的事：{err}"));
+                let err = err.log_message();
+                crate::daemon::log(&format!(
+                    "Plugin {name} could not receive subscribed event: {err}"
+                ));
                 state.later.insert(key, Instant::now() + AGAIN);
             }
         }

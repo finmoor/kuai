@@ -1,7 +1,7 @@
 //! 「前后步骤」一页：自上而下执行，运行的内容夹在中间；能拖着换先后。有哪些步骤、每步写什么由
 //! `fr_front::task_edit` 算。
 
-use fr_core::i18n::{Lang, lang, tr};
+use fr_core::i18n::{lang, tr};
 use fr_core::steps::{self, When};
 use fr_front::form::FormCell;
 use fr_front::task_edit::{Filling, KindChoice, Kit, StepRow, steps_text};
@@ -163,10 +163,7 @@ impl TaskEditor {
         let own = key.split('/').next() == Some(steps::OWN);
         let source = (!own).then(|| Source::of(kind, key, ""));
         let fit = Fit {
-            label: match lang() {
-                Lang::En => 128.,
-                Lang::Zh => 96.,
-            },
+            label: if lang().is_chinese() { 96. } else { 128. },
             number: (kind == "step").then_some(96.),
             code: matches!(key, steps::COMMAND | steps::CHECK),
         };
@@ -499,10 +496,7 @@ impl TaskEditor {
                 cx.new(|_| drag.clone())
             });
         let set = (open && !row.gone).then_some(form).flatten().map(|form| {
-            let inset = match lang() {
-                Lang::En => 140.,
-                Lang::Zh => 108.,
-            };
+            let inset = if lang().is_chinese() { 108. } else { 140. };
             v_flex()
                 .gap(px(6.))
                 .pt(px(4.))

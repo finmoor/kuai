@@ -228,6 +228,12 @@ fn prompt(
             let lang = match lang {
                 Lang::Zh => "Chinese",
                 Lang::En => "English",
+                Lang::ZhHant => "Traditional Chinese",
+                Lang::Ja => "Japanese",
+                Lang::Ko => "Korean",
+                Lang::Es => "Spanish",
+                Lang::Fr => "French",
+                Lang::De => "German",
             };
             out.push_str(&format!(
                 "- Write in {lang}: a summary line of at most 72 characters, then, only if needed, a blank line and a short body.\n"

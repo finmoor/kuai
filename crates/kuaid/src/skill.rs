@@ -35,10 +35,7 @@ static EN: LazyLock<String> =
 
 /// 这一版的正文。
 pub fn text(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => &ZH,
-        Lang::En => &EN,
-    }
+    if lang.is_chinese() { &ZH } else { &EN }
 }
 
 /// 按记下的语言代码（`zh`、`en`）取正文；认不出的用中文。
@@ -48,10 +45,7 @@ fn text_of(code: &str) -> &'static str {
 
 /// 记下的语言代码。
 fn code(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => "zh",
-        Lang::En => "en",
-    }
+    lang.bilingual_code()
 }
 
 /// 给客户端看的路径：Windows 上用 `/`。
@@ -177,7 +171,9 @@ static CHANGING: Mutex<()> = Mutex::new(());
 /// 记录文件读不了（格式坏了）时当作空的，记日志：不因此装不上。
 fn records(path: &Path) -> Records {
     Records::load(path).unwrap_or_else(|err| {
-        crate::daemon::log(&format!("技能记录读不了，当作没有：{err:#}"));
+        crate::daemon::log(&format!(
+            "Could not read skill records, assuming none exist: {err:#}"
+        ));
         Records::default()
     })
 }
@@ -185,7 +181,9 @@ fn records(path: &Path) -> Records {
 /// 改记录之前读：同 [`records`]，读不了的那份先改名留着（`.broken`），不被这次写回的盖掉。
 fn records_to_change(path: &Path) -> Records {
     Records::load(path).unwrap_or_else(|err| {
-        crate::daemon::log(&format!("技能记录读不了，改名留着、从空的开始：{err:#}"));
+        crate::daemon::log(&format!(
+            "Could not read skill records, renaming file and starting fresh: {err:#}"
+        ));
         let _ = std::fs::rename(path, path.with_extension("json.broken"));
         Records::default()
     })
@@ -322,7 +320,7 @@ pub fn install(store: &Store, ask: &InstallAsk, records_path: &Path) -> Result<S
     let mut list = records_to_change(records_path);
     list.put(&shown(&dir), code(lang));
     list.save(records_path)?;
-    crate::daemon::log(&format!("已安装 kuai 技能：{}", dir.display()));
+    crate::daemon::log(&format!("Installed Kuai skill: {}", dir.display()));
     let presets = (fr_core::preset::resolved("", store).iter())
         .filter(|preset| {
             matches!(preset_dir(&preset.run()), Some(Ok(found)) if dir_key(&found) == dir_key(&dir))
@@ -364,7 +362,7 @@ pub fn uninstall(ask: &UninstallAsk, records_path: &Path) -> Result<PathBuf> {
         list.forget(&shown(&dir));
         list.save(records_path)?;
     }
-    crate::daemon::log(&format!("已卸载 kuai 技能：{}", dir.display()));
+    crate::daemon::log(&format!("Uninstalled Kuai skill: {}", dir.display()));
     Ok(dir)
 }
 
@@ -396,14 +394,16 @@ fn refresh_at(records_path: &Path) {
                     lang: code(lang).to_string(),
                 };
                 match fr_core::skill::write(dir, text(lang), &marker) {
-                    Ok(()) => crate::daemon::log(&format!("已更新 kuai 技能：{}", record.dir)),
-                    Err(err) => crate::daemon::log(&format!("无法更新 kuai 技能：{err:#}")),
+                    Ok(()) => crate::daemon::log(&format!("Updated Kuai skill: {}", record.dir)),
+                    Err(err) => {
+                        crate::daemon::log(&format!("Could not update Kuai skill: {err:#}"))
+                    }
                 }
                 true
             }
             SkillState::Absent | SkillState::Foreign | SkillState::Other => {
                 crate::daemon::log(&format!(
-                    "{} 中已没有 Kuai 安装的 kuai 技能，不再记着",
+                    "No Kuai-managed skill remains in {}, removing record",
                     record.dir
                 ));
                 false
@@ -413,7 +413,7 @@ fn refresh_at(records_path: &Path) {
     if list.dirs.len() != before
         && let Err(err) = list.save(records_path)
     {
-        crate::daemon::log(&format!("无法保存技能记录：{err:#}"));
+        crate::daemon::log(&format!("Could not save skill records: {err:#}"));
     }
 }
 

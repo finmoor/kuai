@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use fr_core::form::{self, Field, Values};
-use fr_core::i18n::{Lang, lang, tr, trc};
+use fr_core::i18n::{lang, tr, trc};
 use fr_core::plugins::{OptionItem, OptionsAsk};
 use fr_core::secrets::SecretRef;
 use fr_core::tf;
@@ -1463,9 +1463,10 @@ impl PluginForm {
     fn render_page(&self, list: &[usize], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let kind = |at: usize| list.get(at).map(|index| self.cells[*index].0.kind.as_str());
         let wide = |at: usize| kind(at).is_some_and(|kind| kind != "number" && kind != "bool");
-        let narrow = match lang() == Lang::En {
-            true => px(112.),
-            false => px(96.),
+        let narrow = if lang().is_chinese() {
+            px(96.)
+        } else {
+            px(112.)
         };
         let mut rows = Vec::new();
         for (at, &index) in list.iter().enumerate() {

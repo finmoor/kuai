@@ -852,7 +852,7 @@ impl Body {
             return "";
         };
         match crate::i18n::lang() {
-            crate::i18n::Lang::En if !text_en.is_empty() => text_en,
+            language if !language.is_chinese() && !text_en.is_empty() => text_en,
             _ => text,
         }
     }

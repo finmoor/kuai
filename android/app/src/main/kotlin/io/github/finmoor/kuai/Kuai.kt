@@ -256,7 +256,7 @@ class Kuai : Application() {
     private var keep = false
 
     @Volatile
-    private var lang: String = Locale.getDefault().language
+    private var lang: String = Locale.getDefault().toLanguageTag()
 
     /** 检查更新、安装新版 */
     lateinit var updater: Updater
@@ -274,7 +274,7 @@ class Kuai : Application() {
             val before = last
             last = network
             if (before != null && before != network) {
-                Log.i(TAG, "默认网络换了：$before -> $network")
+                Log.i(TAG, "Default network changed from $before to $network")
                 core?.networkChanged()
             }
         }
@@ -301,12 +301,12 @@ class Kuai : Application() {
                 val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
                 val external = getExternalFilesDir(null)
                 if (debuggable && external != null && core.importDebug(external.path)) {
-                    Log.i(TAG, "已导入调试用的主机")
+                    Log.i(TAG, "Imported debug hosts")
                 }
                 try {
                     core.setSigner(StoreKey())
                 } catch (e: Exception) {
-                    Log.e(TAG, "密钥库不可用", e)
+                    Log.e(TAG, "Key store unavailable", e)
                 }
                 core.setForeground(front.value)
                 core.setKeep(keep)
@@ -317,7 +317,7 @@ class Kuai : Application() {
                 core.setKeep(keep)
                 core.setLang(lang)
             } catch (e: Exception) {
-                Log.e(TAG, "启动失败", e)
+                Log.e(TAG, "Startup failed", e)
             }
         }
         // 开着通知：拉起前台服务（被系统结束后重开、开机后都走这里）

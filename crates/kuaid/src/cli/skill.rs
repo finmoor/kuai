@@ -112,10 +112,7 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
 
 /// 语言代码，和记录里的一样。
 fn code(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => "zh",
-        Lang::En => "en",
-    }
+    lang.bilingual_code()
 }
 
 /// 目录参数：`~` 开头的原样交给常驻进程（它知道主目录在哪），别的写成绝对路径。

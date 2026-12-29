@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::form::{Field, Kind, Values};
-use crate::i18n::{Lang, tr};
+use crate::i18n::tr;
 use crate::tf;
 
 /// 一条连接能怎么看。
@@ -57,7 +57,7 @@ pub struct Way {
 impl Way {
     /// 视图 `view` 照现在的语言写的名字。
     pub fn view_name(&self, view: View) -> &str {
-        let english = (self.names_en.get(&view)).filter(|_| crate::i18n::lang() == Lang::En);
+        let english = (self.names_en.get(&view)).filter(|_| !crate::i18n::lang().is_chinese());
         match english.or_else(|| self.names.get(&view)) {
             Some(name) => name,
             None => match view {

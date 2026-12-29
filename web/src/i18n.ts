@@ -1,62 +1,63 @@
-// 界面文字：中文原文就是键，英文和桌面端共用一份译文（见 vite.config.ts 的 english 插件）。
+// 界面文字和桌面端共用一份翻译，构建时只取网页用到的条目。
 import { signal } from "@preact/signals";
-import english from "virtual:english";
+import tables from "virtual:translations";
+import { browserLanguage, known, type Lang } from "./languages";
 
-export type Lang = "zh-CN" | "en";
-
+export type { Lang } from "./languages";
 const KEY = "kuai.lang";
 
-function initial(): Lang {
+export function langChoice(): Lang | "system" {
   const saved = localStorage.getItem(KEY);
-  if (saved === "zh-CN" || saved === "en") return saved;
-  return navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
+  return known(saved) ? saved : "system";
 }
 
-/** 现在的语言。读它的组件跟着重画。 */
-export const lang = signal<Lang>(initial());
-// 网页写死的是中文：存着的、浏览器的是英文时改过来（样式里有 `:lang(en)`，读屏软件也照它念）
+const choice = langChoice();
+export const lang = signal<Lang>(choice === "system" ? browserLanguage(navigator.language) : choice);
 document.documentElement.lang = lang.value;
 
-export function setLang(next: Lang): void {
-  localStorage.setItem(KEY, next);
+function apply(next: Lang): void {
   lang.value = next;
   document.documentElement.lang = next;
 }
 
-/** 设置里选的：跟随系统（浏览器的语言）或者定了一种。 */
-export function langChoice(): Lang | "system" {
-  const saved = localStorage.getItem(KEY);
-  return saved === "zh-CN" || saved === "en" ? saved : "system";
+export function setLang(next: Lang): void {
+  localStorage.setItem(KEY, next);
+  apply(next);
 }
 
 export function setLangChoice(choice: Lang | "system"): void {
   if (choice !== "system") return setLang(choice);
   localStorage.removeItem(KEY);
-  lang.value = initial();
-  document.documentElement.lang = lang.value;
+  apply(browserLanguage(navigator.language));
 }
 
-/** 一句界面文字。同一句中文在两处英文不同的，后面用 `|` 带上是哪一处（「标准|速度」）。 */
+window.addEventListener("languagechange", () => {
+  if (langChoice() === "system") apply(browserLanguage(navigator.language));
+});
+
+/** 同一句在不同场合有不同译法时，键中用 | 分隔。 */
 export function t(text: string): string {
-  if (lang.value === "en") return english[text] ?? text.split("|")[0];
-  return text.split("|")[0];
+  const [source] = text.split("|");
+  const current = lang.value;
+  if (current === "zh-CN") return source;
+  return tables[current][text] ?? tables.en[text] ?? source;
 }
 
-/** 先写在表里、显示时才 `t` 的句子：原样返回，只是让英文表插件收进来（vite.config.ts）。 */
+/** 先写在表里、显示时才 t 的句子，供构建脚本提取。 */
 export function tk(text: string): string {
   return text;
 }
 
-/** 几句话接成一段：英文两句之间空一格，中文不空。空的不算（同 `fr_core::i18n::sentences`）。 */
 export function sentences(...parts: string[]): string {
-  return parts.filter(Boolean).join(lang.value === "en" ? " " : "");
+  const compact = lang.value.startsWith("zh") || lang.value === "ja";
+  return parts.filter(Boolean).join(compact ? "" : " ");
 }
 
-/** 带 `{名字}` 的一句。英文里 `{n|file|files}` 照 `n` 是不是 1 选一个。 */
 export function tf(text: string, args: Record<string, string | number>): string {
   return t(text).replace(/\{(\w+)(?:\|([^|}]*)\|([^}]*))?\}/g, (whole, name: string, one?: string, many?: string) => {
     if (!(name in args)) return whole;
     if (one === undefined) return String(args[name]);
-    return Number(args[name]) === 1 ? one : (many ?? "");
+    const n = Number(args[name]);
+    return n === 1 || (lang.value === "fr" && n === 0) ? one : (many ?? "");
   });
 }

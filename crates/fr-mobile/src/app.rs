@@ -348,7 +348,7 @@ pub struct Core {
 
 #[uniffi::export]
 impl Core {
-    /// `dir`：App 自己的目录；`lang`：界面语言（`zh`、`en`）。
+    /// `dir`：App 自己的目录；`lang`：界面语言的 BCP 47 标记。
     #[uniffi::constructor]
     pub fn new(dir: String, lang: String, listener: Arc<dyn Listener>) -> Arc<Core> {
         #[cfg(target_os = "android")]
@@ -364,9 +364,9 @@ impl Core {
                 ),
         );
         fr_core::offers::Client::Mobile.set();
-        if let Some(lang) = fr_core::i18n::Lang::parse(&lang) {
-            fr_core::i18n::set_lang(lang);
-        }
+        fr_core::i18n::set_lang(
+            fr_core::i18n::Lang::parse(&lang).unwrap_or(fr_core::i18n::Lang::En),
+        );
         crate::prompts::install(listener.clone());
         let dir = PathBuf::from(dir);
         let systems = Systems::load(&dir);
@@ -549,12 +549,10 @@ impl Core {
         self.inner.update_keep_ticker();
     }
 
-    /// 界面语言换了（`zh`、`en`）：之后的文字按新的写，主机、会话列表、待查看重算一次。
+    /// 界面语言换了：之后的文字按新的写，主机、会话列表、待查看重算一次。
     /// 开着通知时进程一直在，不重开就一直是旧的语言。
     pub fn set_lang(&self, lang: String) {
-        let Some(lang) = fr_core::i18n::Lang::parse(&lang) else {
-            return;
-        };
+        let lang = fr_core::i18n::Lang::parse(&lang).unwrap_or(fr_core::i18n::Lang::En);
         if fr_core::i18n::lang() == lang {
             return;
         }
@@ -600,7 +598,7 @@ impl Core {
 
     /// 网络变了（换了 Wi-Fi、切到移动数据）：电脑重新选线路，各台跟着换到新会话上。
     pub fn network_changed(&self) {
-        log::info!("网络变了，重新选线路");
+        log::info!("Network changed, selecting a route");
         self.inner.reroute(HUB, false);
     }
 
@@ -775,7 +773,7 @@ impl Core {
         match (still, self.live(host)) {
             (Some(still), Ok(conn)) => shared.read(still, conn),
             (None, _) => {
-                log::warn!("打开只看的对话：列表里没有它，或者读不出它的程序");
+                log::warn!("Cannot open read-only chat: missing from list or program unknown");
                 lose(fr_core::i18n::tr("无法读取该程序的对话").to_string())
             }
             (_, Err(err)) => lose(err.to_string()),
@@ -930,7 +928,7 @@ impl Inner {
             .name(format!("host-{id}"))
             .spawn(move || run_host(inner, id, wake, generation));
         if let Err(err) = spawned {
-            log::warn!("开不了主机的线程：{err}");
+            log::warn!("Could not start host thread: {err}");
         }
     }
 
@@ -1056,7 +1054,7 @@ impl Inner {
             state.config.clone()
         };
         if let Err(err) = config.save(&self.dir) {
-            log::warn!("电脑的名称没存下：{err:#}");
+            log::warn!("Could not save computer name: {err:#}");
         }
         self.publish_hosts();
     }
@@ -1475,7 +1473,7 @@ impl Inner {
         let call = conn.session_seen(&ids);
         runtime().spawn(async move {
             if let Err(err) = call.await {
-                log::info!("没告诉主机看过了：{err:#}");
+                log::info!("Could not mark as read on host: {err:#}");
             }
         });
     }
@@ -1654,7 +1652,7 @@ fn dial_hub(inner: &Arc<Inner>, start: bool) -> Option<anyhow::Result<(Arc<Sessi
         let session = Session::open(&route, &keys, Via::Auto)?;
         let (conn, timings) = session.connect(start)?;
         log::info!(
-            "电脑：已连接，{:?}，{} ms（登录 {} ms，握手 {} ms）",
+            "Connected to computer via {:?} in {} ms (login {} ms, handshake {} ms)",
             timings.line,
             timings.total.as_millis(),
             timings.target_login.as_millis(),
@@ -1726,7 +1724,7 @@ fn run_hub(inner: Arc<Inner>, mut wake: u64, generation: u64) {
                     session = None;
                     inner.set_session(None, generation);
                     let (status, retry) = hub_failed(&err);
-                    log::warn!("电脑：{err:#}");
+                    log::warn!("Computer connection error: {err:#}");
                     inner.set_status(HUB, status);
                     // 密钥变了、公钥被移除的等人处理；别的过一会儿重试，在后台时等回到前台
                     let limit = retry_after(&inner, failures).filter(|_| retry);
@@ -1774,7 +1772,7 @@ fn run_hub(inner: Arc<Inner>, mut wake: u64, generation: u64) {
                 inner.set_session(Some(new), generation);
             }
             Some(Err(err)) => {
-                log::warn!("电脑：换线路没连上，接着用原来的：{err:#}");
+                log::warn!("Route change failed, keeping the previous connection: {err:#}");
                 if !live.as_ref().is_some_and(|live| live.conn.is_alive()) {
                     live = None;
                     inner.set_session(None, generation);
@@ -1868,7 +1866,7 @@ fn run_host(inner: Arc<Inner>, id: String, mut wake: u64, generation: u64) {
                 }
                 Some(Err(err)) => {
                     let reason = format!("{err:#}");
-                    log::warn!("{id}：{reason}");
+                    log::warn!("{id}: {reason}");
                     // 登录被拒绝、主机密钥变了：要在电脑上处理，自己再试也一样；被关闭了的等人点「启动」
                     let closed = ApiError::closed_in(&err);
                     let needs_user = closed
