@@ -277,6 +277,25 @@ fn 给程序看的名字() {
 }
 
 #[test]
+fn 写出来的命令拆得回去() {
+    for args in [
+        &["-y", "a b", "it's", "\"q\"", ""][..],
+        &["C:\\dir\\", "\\\\srv\\share\\x", "C:\\a\\b.exe", "\\"],
+    ] {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let one = server(
+            "a",
+            Kind::Cmd {
+                command: "run me".into(),
+                args: args.clone(),
+            },
+        );
+        let read = words(&one.at()).unwrap();
+        assert_eq!((read[0].as_str(), &read[1..]), ("run me", &args[..]));
+    }
+}
+
+#[test]
 fn 展开引用() {
     let get = |name: &str| (name == "A").then(|| "1".to_string());
     assert_eq!(expand("x${A}y${B:-2}", get).unwrap(), "x1y2");

@@ -1,0 +1,731 @@
+use fr_core::mcp::{Asked, Checked, Project, Seat, Took};
+
+use super::*;
+
+const HOUR: u64 = 3600;
+/// 2026-12-17 10:00 UTC
+const NOW: u64 = 1_797_501_600;
+
+fn clock() -> Clock {
+    Clock {
+        now: NOW * 1000,
+        offset: 0,
+    }
+}
+
+fn cmd(command: &str, args: &[&str]) -> Kind {
+    Kind::Cmd {
+        command: command.into(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+    }
+}
+
+fn url(url: &str) -> Kind {
+    Kind::Url {
+        url: url.into(),
+        sse: url.ends_with("/sse"),
+    }
+}
+
+fn secret(name: &str) -> Var {
+    Var {
+        name: name.into(),
+        secret: true,
+        ..Var::default()
+    }
+}
+
+fn server(id: &str, name: &str, kind: Kind) -> Row {
+    Row {
+        server: Server {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            ..Server::default()
+        },
+        digest: format!("d-{id}"),
+        ..Row::default()
+    }
+}
+
+fn end(row: Row, end: End) -> Row {
+    Row {
+        checked: Some(Checked {
+            at: NOW - 2 * HOUR,
+            end,
+        }),
+        ..row
+    }
+}
+
+fn own(program: &str, name: &str, path: &str, kind: Kind) -> Own {
+    Own {
+        program: program.into(),
+        name: name.into(),
+        path: path.into(),
+        kind,
+        digest: format!("{program}-{name}"),
+        ..Own::default()
+    }
+}
+
+fn seat(id: &str, name: &str) -> Seat {
+    Seat {
+        id: id.into(),
+        name: name.into(),
+        ..Seat::default()
+    }
+}
+
+fn linear() -> Row {
+    let tools = vec!["list_issues".into(), "get_issue".into()];
+    end(
+        server("linear", "Linear", url("https://mcp.linear.app/mcp")),
+        End::Ok { tools },
+    )
+}
+
+fn board(servers: Vec<Row>) -> Board {
+    let agy = Seat {
+        writes: "~/.gemini/config/mcp_config.json".into(),
+        ..seat("agy", "Antigravity")
+    };
+    let pi = Seat {
+        state: SeatState::Absent,
+        ..seat("pi", "pi")
+    };
+    let qwen = Seat {
+        state: SeatState::Unsupported,
+        ..seat("qwen", "Qwen Code")
+    };
+    let project = |key: &str, name: &str| Project {
+        key: key.into(),
+        name: name.into(),
+    };
+    Board {
+        servers,
+        own: Vec::new(),
+        programs: vec![
+            seat("claude", "Claude Code"),
+            seat("codex", "Codex"),
+            agy,
+            pi,
+            qwen,
+        ],
+        projects: vec![
+            project("remote:git.test/me/web", "web"),
+            project("local:m1:/srv/notes", "notes"),
+        ],
+    }
+}
+
+fn said(row: Row) -> (McpTone, String, String, McpAct) {
+    let board = board(vec![row]);
+    let state = page(&board, &[]).rows.remove(0).state;
+    (state.tone, state.text, state.strip, state.act)
+}
+
+#[test]
+fn 每种状态写什么_给什么按钮() {
+    let base = || server("a", "A", cmd("uvx", &["db"]));
+    let text = |row: Row| said(row).1;
+    assert_eq!(text(base()), "未检查");
+    assert_eq!(text(linear()), "2 个工具");
+    assert_eq!(said(linear()).2, "", "平常的没有横幅");
+
+    let login = said(end(base(), End::Login));
+    assert_eq!(login.1, "需要登录");
+    assert_eq!(login.2, "需要登录。请在各程序中登录。");
+    assert_eq!((login.0, login.3), (McpTone::Warn, McpAct::None));
+
+    let none = |command: &str| {
+        let command = command.to_string();
+        said(end(base(), End::NoCommand { command }))
+    };
+    assert_eq!(none("uvx").2, "未找到命令 uvx。请在此主机上安装 uv。");
+    assert_eq!(
+        none("npx.cmd").2,
+        "未找到命令 npx.cmd。请在此主机上安装 Node.js。"
+    );
+    assert_eq!(
+        none("/opt/x").2,
+        "未找到命令 /opt/x。请在此主机上安装，或填写完整路径。"
+    );
+    assert_eq!(
+        (none("uvx").0, none("uvx").3),
+        (McpTone::Bad, McpAct::Retry)
+    );
+
+    let failed = said(end(
+        base(),
+        End::Failed {
+            why: "超时".into()
+        },
+    ));
+    assert_eq!(failed.1, "无法连接：超时");
+    assert_eq!(failed.2, failed.1);
+    assert_eq!(text(end(base(), End::Sse)), "不支持 SSE");
+}
+
+#[test]
+fn 缺密钥的先说缺哪个_不看以前的检查() {
+    let mut row = linear();
+    row.server.vars = vec![secret("API_KEY"), secret("TEAM_TOKEN")];
+    row.missing = vec!["API_KEY".into(), "TEAM_TOKEN".into()];
+    let state = said(row.clone());
+    assert_eq!(state.1, "缺少密钥 API_KEY、TEAM_TOKEN");
+    assert_eq!(state.3, McpAct::Fill);
+    // 插件带来的在插件设置里填
+    let from_plugin = Row {
+        plugin: "team-kit".into(),
+        ..row.clone()
+    };
+    let state = said(from_plugin);
+    assert_eq!(state.3, McpAct::None);
+    assert!(state.2.ends_with("请在插件设置中填写。"), "{}", state.2);
+    // 带密钥的 SSE 填了也用不了，不叫人去填
+    row.server.kind = url("https://a.test/sse");
+    let state = said(row.clone());
+    assert_eq!((state.1.as_str(), state.3), ("不支持 SSE", McpAct::None));
+    assert_eq!(side(&board(vec![row])).need, "");
+}
+
+#[test]
+fn 待确认的在前_不检查_不画程序() {
+    let asked = Row {
+        asked: Some(Asked {
+            program: "codex".into(),
+            session: "修复登录".into(),
+        }),
+        ..server("sentry", "Sentry", cmd("npx", &["-y", "sentry@1"]))
+    };
+    let board = board(vec![linear(), asked]);
+    // 检查全部时也不带它
+    let shown = page(&board, &["linear".into(), "sentry".into()]);
+    let names: Vec<&str> = shown.rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, ["Sentry", "Linear"]);
+    let first = &shown.rows[0];
+    assert_eq!(first.state.text, "由 Codex 添加 · 待确认");
+    assert_eq!(first.state.act, McpAct::Allow);
+    assert!(first.asked && first.seats.is_empty());
+    assert_eq!(shown.rows[1].state.tone, McpTone::Busy);
+    assert_eq!(checkable(&board), ["linear"]);
+
+    let ask = allow(&board, "sentry").unwrap();
+    assert_eq!(ask.title, "允许 Sentry？");
+    assert_eq!(ask.from, "由 Codex 添加 · 会话「修复登录」");
+    assert_eq!(ask.lead, "将运行以下命令");
+    assert_eq!(
+        (ask.at.as_str(), ask.range.as_str()),
+        ("npx -y sentry@1", "所有项目")
+    );
+    assert_eq!(allowed(&ask).digest, "d-sentry");
+    assert_eq!(allow(&board, "linear"), None);
+}
+
+#[test]
+fn 确认框里变量逐个列名_密钥不显示() {
+    let mut row = Row {
+        asked: Some(Asked::default()),
+        ..server("x", "X", url("https://x.test/mcp"))
+    };
+    let team = Var {
+        name: "X-Team".into(),
+        value: "web".into(),
+        ..Var::default()
+    };
+    row.server.vars = vec![
+        Var {
+            prefix: "Bearer ".into(),
+            ..secret("Authorization")
+        },
+        team,
+        secret("X-Key"),
+    ];
+    row.missing = vec!["X-Key".into()];
+    row.server.off = ["pi".to_string()].into();
+    row.server.only = Some(vec!["remote:git.test/me/web".into()]);
+    let ask = allow(&board(vec![row]), "x").unwrap();
+    assert_eq!(ask.from, "由会话添加");
+    assert_eq!(ask.lead, "将连接以下网址");
+    let shown: Vec<&str> = ask.vars.iter().map(|one| one.shown.as_str()).collect();
+    assert_eq!(shown, ["Bearer ••••••••", "web", "未填写"]);
+    assert_eq!((ask.range.as_str(), ask.off.as_str()), ("仅 web", "pi"));
+}
+
+#[test]
+fn 程序图标的几种样子() {
+    let mut row = linear();
+    row.shadowed = vec!["codex".into()];
+    row.server.off = ["claude", "pi"].map(String::from).into();
+    let mut board = board(vec![row]);
+    board.own = vec![own(
+        "codex",
+        "linear",
+        "~/.codex/config.toml",
+        url("https://x.test"),
+    )];
+    let looks = |board: &Board| -> Vec<McpLook> {
+        let seats = page(board, &[]).rows.remove(0).seats;
+        seats.iter().map(|seat| seat.look).collect()
+    };
+    use McpLook::*;
+    assert_eq!(looks(&board), [Off, Own, Agree, Absent, Unsupported]);
+    let seats = page(&board, &[]).rows.remove(0).seats;
+    assert_eq!(seats[0].tip, "Claude Code：已停用");
+    assert_eq!(seats[1].note, "使用自身配置中的同名服务");
+    assert!(seats[1].movable);
+    assert_eq!(seats[2].note, "写入 ~/.gemini/config/mcp_config.json");
+    assert_eq!(seats[3].note, "未安装");
+    assert!(!seats[3].on, "没装的，存着的开关照样看得到");
+
+    // 同意了的照开关；在仓库里的移不走
+    board.programs[2].agreed = true;
+    board.own[0].shared = true;
+    board.servers[0].server.off.clear();
+    assert_eq!(looks(&board), [On, Own, On, Absent, Unsupported]);
+    let shown = page(&board, &[]);
+    assert!(!shown.rows[0].seats[1].movable);
+    assert_eq!(takeover(&board, "linear", "codex"), None);
+    assert_eq!(shown.writes[0].name, "Antigravity");
+}
+
+#[test]
+fn 左栏的点只算要人处理的() {
+    let failed = || End::Failed { why: "x".into() };
+    let none = End::NoCommand {
+        command: "uvx".into(),
+    };
+    let row = |id: &str| server(id, id, cmd("x", &["y"]));
+    let quiet = board(vec![linear(), end(row("a"), failed()), row("b")]);
+    let shown = side(&quiet);
+    assert_eq!((shown.count, shown.need.as_str()), (3, ""));
+    let board = board(vec![
+        end(row("a"), End::Login),
+        end(row("b"), none),
+        linear(),
+    ]);
+    assert_eq!(side(&board).need, "2 个需要处理");
+}
+
+#[test]
+fn 单个服务那一页() {
+    let mut row = linear();
+    row.server.vars = vec![secret("X-Key")];
+    let shown = board(vec![row]);
+    let one = one(&shown, "linear", &[], clock()).unwrap();
+    assert_eq!(one.note, "正常 · 2 个工具 · 08:00检查");
+    assert_eq!((one.cmd, one.transport.as_str()), (false, "HTTP"));
+    assert_eq!(one.tools, ["list_issues", "get_issue"]);
+    assert_eq!(one.vars[0].shown, "••••••••");
+    let busy = super::one(&shown, "linear", &["linear".into()], clock()).unwrap();
+    assert_eq!((busy.note.as_str(), busy.tools.len()), ("正在检查…", 0));
+    assert_eq!(super::one(&shown, "gone", &[], clock()), None);
+
+    let plugin = Row {
+        plugin: "team-kit".into(),
+        ..server("team-kit/docs", "内部文档", cmd("node", &["x.js"]))
+    };
+    let shown = board(vec![plugin]);
+    let one = super::one(&shown, "team-kit/docs", &[], clock()).unwrap();
+    assert_eq!(one.row.at, "由插件「team-kit」提供");
+    assert_eq!(draft_edit(&shown, "team-kit/docs"), None);
+}
+
+#[test]
+fn 使用范围() {
+    let mut row = linear();
+    row.server.only = Some(vec!["remote:git.test/me/web".into()]);
+    let shown = board(vec![row]);
+    assert_eq!(page(&shown, &[]).rows[0].range, "仅 web");
+    let all = range(&shown, None);
+    assert_eq!(
+        (all.text.as_str(), all.some, all.empty),
+        ("所有项目", false, false)
+    );
+    // 刚选了「仅所选项目」，一个也没勾
+    let none = range(&shown, Some(&[]));
+    assert!(none.some && none.empty);
+    assert_eq!(none.text, "请至少选择一个项目");
+    assert_eq!(none.tail, "工作树沿用主仓库的设置");
+    // 只剩一个去不掉；别的主机上的项目也列出来
+    let one = range(&shown, Some(&["remote:git.test/me/api".into()]));
+    let names: Vec<&str> = one.projects.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["web", "notes", "api"]);
+    assert!(one.projects[2].on && one.projects[2].last);
+    assert_eq!(one.projects[0].place, "git.test/me/web");
+    assert_eq!(one.projects[1].place, "/srv/notes");
+    let two = range(
+        &shown,
+        Some(&["remote:git.test/me/api".into(), "task:t1".into()]),
+    );
+    assert_eq!(two.text, "仅 2 个项目");
+    assert!(two.projects.iter().all(|one| !one.last) && !two.many);
+}
+
+#[test]
+fn 添加页_搜常用的() {
+    let shown = board(vec![linear()]);
+    let all = add(&shown, "");
+    assert_eq!(all.common.len(), mcp_common::LIST.len());
+    let of = |name: &str| all.common.iter().find(|one| one.name == name).unwrap();
+    assert!(of("Linear").has && !of("GitHub").has);
+    assert_eq!(
+        (of("GitHub").need.as_str(), of("GitHub").ask),
+        ("需要密钥", true)
+    );
+    assert_eq!(
+        (of("Notion").need.as_str(), of("Notion").ask),
+        ("需要登录", false)
+    );
+    assert!(of("Playwright").ask, "要先看清运行什么");
+    let none = add(&shown, "没有这个");
+    assert_eq!(none.none, "未找到「没有这个」");
+    assert!(none.common.is_empty() && none.entries.is_empty());
+}
+
+#[test]
+fn 添加页_粘贴的逐条列出来() {
+    let shown = board(vec![linear()]);
+    let text = r#"{"mcpServers": {
+        "linear": {"url": "https://mcp.linear.app/mcp"},
+        "Linear_": {"command": "npx", "args": ["-y", "l-mcp"]},
+        "db": {"command": "uvx", "args": ["db"], "env": {"DB_TOKEN": "<token>", "MODE": "ro"}, "timeout": 5, "trust": true},
+        "old": {"type": "sse", "url": "https://old.test/x", "headers": {"X-Key": "k"}}
+    }}"#;
+    let got = add(&shown, text);
+    let by = |name: &str| got.entries.iter().find(|one| one.name == name).unwrap();
+    assert!(by("linear").has);
+    assert_eq!(by("linear").transport, "HTTP");
+    let db = by("db");
+    assert_eq!((db.transport.as_str(), db.at.as_str()), ("命令", "uvx db"));
+    assert_eq!(db.ignored, "未使用的字段：timeout、trust");
+    let vars: Vec<&str> = db.vars.iter().map(|one| one.shown.as_str()).collect();
+    assert_eq!(vars, ["未填写", "ro"]);
+    assert!(db.blank && !db.has);
+    assert_eq!(by("old").warn, "SSE 服务不支持使用密钥");
+    // 同名、内容不同：能加，提醒一句
+    let named = add(&shown, r#"{"linear": {"command": "npx", "args": ["l"]}}"#);
+    assert_eq!(
+        (named.entries[0].warn.as_str(), named.entries[0].has),
+        ("已有同名服务", false)
+    );
+    assert!(add(&shown, "{ \"a\": ").bad.starts_with("JSON 格式有误"));
+
+    let at = got.entries.iter().position(|one| one.name == "db").unwrap();
+    assert_eq!(pasted(text, at as u32).unwrap().server.name, "db");
+    assert_eq!(pasted(text, 9), None);
+    assert_eq!(pasted("linear", 0), None);
+}
+
+#[test]
+fn 添加的对话框_要填的都要填() {
+    let shown = board(Vec::new());
+    let github = draft_new(&common("GitHub").unwrap());
+    assert!(github.link.starts_with("https://github.com/settings/"));
+    assert_eq!(github.vars[0].prefix, "Bearer ");
+    assert_eq!(save(&shown, &github), Err("请填写 Authorization".into()));
+    // 连着 `Bearer ` 一起贴的只留后面
+    let mut filled = github.clone();
+    filled.vars[0].value = " bearer abc ".into();
+    let made = save(&shown, &filled).unwrap();
+    assert_eq!(made.secrets["Authorization"], "abc");
+    assert_eq!(made.server.vars[0].prefix, "Bearer ");
+    assert!(made.server.vars[0].value.is_empty() && made.server.id.is_empty());
+    // 自己加的一行：固定的一段照写的认
+    let mut own = draft_new(&pasted("https://a.test/mcp", 0).unwrap());
+    own.vars = vec![
+        McpField {
+            name: "Authorization".into(),
+            value: "Basic eA==".into(),
+            secret: true,
+            ..McpField::default()
+        },
+        McpField::default(),
+    ];
+    let made = save(&shown, &own).unwrap();
+    assert_eq!(made.server.vars.len(), 1, "空着的一行不算");
+    assert_eq!(made.server.vars[0].prefix, "Basic ");
+    assert_eq!(made.secrets["Authorization"], "eA==");
+    assert_eq!(
+        check(&shown, &own).notes[0].text,
+        "密钥由 Kuai 保管，不写入各程序的配置"
+    );
+}
+
+#[test]
+fn 编辑_改了地址密钥要重填() {
+    let mut row = server("db", "db", cmd("uvx", &["db", "--mode", "a b"]));
+    row.server.vars = vec![secret("DB_TOKEN")];
+    row.server.off = ["pi".to_string()].into();
+    let shown = board(vec![row, linear()]);
+    let draft = draft_edit(&shown, "db").unwrap();
+    assert_eq!(draft.title, "编辑 db");
+    assert_eq!(draft.at, "uvx db --mode \"a b\"");
+    assert_eq!(check(&shown, &draft).kept, [true]);
+    let same = save(&shown, &draft).unwrap();
+    assert_eq!(
+        same.server, shown.servers[0].server,
+        "没动的存下去一样，开关、范围还在"
+    );
+    assert!(same.secrets.is_empty());
+
+    let moved = McpDraft {
+        at: "uvx db2".into(),
+        ..draft.clone()
+    };
+    let said = check(&shown, &moved);
+    assert_eq!(said.kept, [false]);
+    assert_eq!(said.notes[0].text, "更改命令后需重新填写密钥");
+    assert!(said.notes[0].warn);
+    assert!(save(&shown, &moved).is_ok(), "先存着，写「缺少密钥」");
+    // 填了就不提醒
+    let mut typed = moved.clone();
+    typed.vars[0].value = "t".into();
+    assert!(check(&shown, &typed).notes.iter().all(|note| !note.warn));
+
+    let wrong = |change: &dyn Fn(&mut McpDraft)| {
+        let mut draft = draft.clone();
+        change(&mut draft);
+        save(&shown, &draft).unwrap_err()
+    };
+    assert_eq!(
+        wrong(&|one| one.at = "uvx \"x".into()),
+        "命令中的引号不完整"
+    );
+    assert_eq!(wrong(&|one| one.at = " ".into()), "请填写命令");
+    assert_eq!(wrong(&|one| one.name.clear()), "请填写名称");
+    let named = McpDraft {
+        name: "linear".into(),
+        ..draft.clone()
+    };
+    assert_eq!(check(&shown, &named).notes[0].text, "已有同名服务");
+}
+
+#[test]
+fn 编辑网址_传输方式跟着地址() {
+    let mut row = server("a", "a", url("https://a.test/x"));
+    row.server.kind = Kind::Url {
+        url: "https://a.test/x".into(),
+        sse: true,
+    };
+    let shown = board(vec![row]);
+    let draft = draft_edit(&shown, "a").unwrap();
+    let kind = |at: &str| {
+        let draft = McpDraft {
+            at: at.into(),
+            ..draft.clone()
+        };
+        save(&shown, &draft).unwrap().server.kind
+    };
+    let of = |url: &str, sse| Kind::Url {
+        url: url.into(),
+        sse,
+    };
+    assert_eq!(
+        kind("https://a.test/x"),
+        of("https://a.test/x", true),
+        "没动过的照原来的"
+    );
+    assert_eq!(kind("https://a.test/mcp"), of("https://a.test/mcp", false));
+    assert_eq!(
+        kind("https://a.test/sse?a=1"),
+        of("https://a.test/sse?a=1", true)
+    );
+}
+
+fn found() -> Board {
+    let mut shown = board(vec![linear()]);
+    let context = || url("https://mcp.context7.com/mcp");
+    shown.own = vec![
+        own("claude", "context7", "~/.claude.json", context()),
+        own("codex", "Context7", "~/.codex/config.toml", context()),
+        own(
+            "agy",
+            "context7",
+            "~/.gemini/c.json",
+            cmd("npx", &["-y", "c7"]),
+        ),
+        own("claude", "linear", "~/.claude.json", url("https://x.test")),
+        Own {
+            off: true,
+            ..own(
+                "codex",
+                "figma",
+                "~/.codex/config.toml",
+                url("https://f.test"),
+            )
+        },
+        Own {
+            shared: true,
+            ..own("claude", "repo", ".mcp.json", url("https://r.test"))
+        },
+    ];
+    shown
+}
+
+#[test]
+fn 各程序自己配的合着列() {
+    let shown = page(&found(), &[]);
+    let by: Vec<&str> = shown.own.iter().map(|own| own.by.as_str()).collect();
+    assert_eq!(
+        by,
+        [
+            "由 Claude Code、Codex 配置",
+            "由 Antigravity 配置",
+            "由 Claude Code 配置",
+            "由 Codex 配置",
+            "由 Claude Code 配置",
+        ]
+    );
+    assert_eq!(shown.own[0].paths, "~/.claude.json\n~/.codex/config.toml");
+    assert_eq!(
+        (shown.own[3].tag.as_str(), shown.own[4].tag.as_str()),
+        ("已停用", "仓库配置")
+    );
+    // Kuai 里有同名的、仓库里的不导入
+    assert_eq!(shown.importable, 2);
+}
+
+#[test]
+fn 导入按名称合并_内容不同的要选() {
+    let shown = found();
+    let first = import(&shown, &[], false);
+    assert_eq!(first.groups.len(), 2);
+    let context = &first.groups[0];
+    assert_eq!(context.note, "内容不同，请选择一项");
+    let by: Vec<&str> = context.choices.iter().map(|one| one.by.as_str()).collect();
+    assert_eq!(by, ["Claude Code、Codex", "Antigravity"]);
+    assert_eq!(context.choices[1].transport, "命令");
+    assert!(context.on && !first.groups[1].on, "停用着的默认不勾");
+    assert_eq!(
+        (first.count, first.drops.len(), first.keeps.len()),
+        (1, 0, 0)
+    );
+    let names =
+        |ask: Import| -> Vec<String> { ask.items.into_iter().map(|one| one.program).collect() };
+    assert_eq!(
+        names(import_items(&shown, &[], false)),
+        ["claude"],
+        "复制的只要一条"
+    );
+
+    // 移到 Kuai：内容一样的都移走，不同的写明保留
+    let taken = import(&shown, &[], true);
+    assert_eq!(
+        taken.drops,
+        [
+            "从 ~/.claude.json 中移除 context7",
+            "从 ~/.codex/config.toml 中移除 Context7"
+        ]
+    );
+    assert_eq!(taken.keeps, ["Antigravity 中的同名服务内容不同，保留"]);
+    assert_eq!(names(import_items(&shown, &[], true)), ["claude", "codex"]);
+    let chosen = [
+        McpChosen {
+            key: context.key.clone(),
+            on: true,
+            pick: 1,
+        },
+        McpChosen {
+            key: first.groups[1].key.clone(),
+            on: true,
+            pick: 0,
+        },
+    ];
+    let other = import(&shown, &chosen, true);
+    assert_eq!(other.count, 2);
+    assert_eq!(
+        other.keeps,
+        ["Claude Code、Codex 中的同名服务内容不同，保留"]
+    );
+    assert_eq!(names(import_items(&shown, &chosen, true)), ["agy", "codex"]);
+}
+
+#[test]
+fn 导入的结果逐条写() {
+    let took_one = |name: &str, why: &str, added: bool| Took {
+        pick: Pick {
+            program: "codex".into(),
+            name: name.into(),
+            ..Pick::default()
+        },
+        why: why.into(),
+        added,
+        backup: match why.is_empty() {
+            true => String::new(),
+            false => "~/.kuai/backups/1".into(),
+        },
+    };
+    let done = Imported {
+        board: board(vec![linear()]),
+        done: vec![
+            took_one("a", "", true),
+            took_one("linear", "文件被占用", false),
+            took_one("b", "没有命令", false),
+        ],
+    };
+    let shown = took(&done, true);
+    let texts: Vec<&str> = shown.iter().map(|one| one.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "已移动",
+            "已复制，原配置移除失败：文件被占用",
+            "导入失败：没有命令"
+        ]
+    );
+    assert_eq!(shown[1].backup, "备份：~/.kuai/backups/1");
+    assert!(shown[1].bad && !shown[0].bad);
+    assert_eq!(
+        retry(&shown[1].pick, true).items,
+        [done.done[1].pick.clone()]
+    );
+    assert_eq!(took(&done, false)[0].text, "已复制");
+    // 新来的接着检查
+    assert_eq!(added(&board(Vec::new()), &done.board), ["linear"]);
+    assert!(added(&done.board, &done.board).is_empty());
+}
+
+#[test]
+fn 移到_kuai_的确认写出从哪移除() {
+    let mut shown = found();
+    shown.servers[0].shadowed = vec!["claude".into()];
+    let ask = takeover(&shown, "linear", "claude").unwrap();
+    assert_eq!(ask.title, "将 Linear 移到 Kuai？");
+    assert!(ask.body.starts_with("两者内容不同，将使用 Kuai 中的。"));
+    assert_eq!(ask.lines, ["从 ~/.claude.json 中移除 linear"]);
+    let items = takeover_items(&shown, "linear", "claude");
+    assert!(items.take && items.items[0].digest == "claude-linear");
+    // 内容一样的不提
+    shown.own[3].kind = url("https://mcp.linear.app/mcp");
+    let ask = takeover(&shown, "linear", "claude").unwrap();
+    assert!(ask.body.starts_with("移动后由 Kuai 统一控制"));
+}
+
+#[test]
+fn 写配置_删除的确认() {
+    let shown = board(vec![linear()]);
+    let on = agree(&shown, "agy", true).unwrap();
+    assert_eq!(on.title, "写入 Antigravity 的配置？");
+    assert!(on.body.contains("~/.gemini/config/mcp_config.json"));
+    assert!(
+        agree(&shown, "agy", false)
+            .unwrap()
+            .body
+            .contains("无法使用")
+    );
+    assert_eq!(agree(&shown, "none", true), None);
+
+    let plain = removal(&shown, "linear", "").unwrap();
+    assert_eq!(plain.body, "将从此主机删除。此操作无法撤销。");
+    let mut keyed = shown.clone();
+    keyed.servers[0].server.vars = vec![secret("K")];
+    let body = removal(&keyed, "linear", "dev 上的也将删除。")
+        .unwrap()
+        .body;
+    assert_eq!(
+        body,
+        "将从此主机删除，包括保存的密钥。dev 上的也将删除。此操作无法撤销。"
+    );
+}
