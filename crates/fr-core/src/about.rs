@@ -89,6 +89,9 @@ pub struct Server {
     /// 没带上的原因
     #[serde(skip_serializing_if = "String::is_empty")]
     pub why: String,
+    /// 清单里它改过了（新加的、删了的也算），这个会话还是旧的那份：重启会话后生效
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub late: bool,
 }
 
 impl Server {

@@ -224,8 +224,9 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
     }
     if (!about?.servers.isNullOrEmpty()) {
         SectionLabel(stringResource(R.string.mcp_servers))
+        if (about.late && live) LateLine(core, host, id, able = !info.busy) { turn++ }
         about.servers.forEach { one ->
-            RowItem(one.name, lead = { Badge(one.mark) }, onClick = { server = one.name }) { Tail(one.state) }
+            RowItem(one.name, lead = { Badge(one.mark) }, onClick = { server = one.name }) { Tail(one.state, if (one.warn) p.wait else p.mute) }
         }
     }
     if (changes != null && changes.files.isNotEmpty()) {
@@ -243,6 +244,29 @@ private fun ColumnScope.DetailsBody(core: Core, host: String, id: String, info: 
     about?.servers?.firstOrNull { it.name == server }?.let { one ->
         ServerSheet(core, host, id, one, live, onDone = { turn++ }) { server = null }
     }
+}
+
+/** MCP 服务的清单改过，会话带着的还是旧的那份：重启会话（休眠再接上）后生效。 */
+@Composable
+private fun LateLine(core: Core, host: String, id: String, able: Boolean, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    Notice(R.drawable.ic_triangle_alert, stringResource(R.string.mcp_late)) {
+        TextLink(stringResource(R.string.restart_session), enabled = able && !busy) {
+            busy = true
+            error = null
+            scope.launch {
+                call {
+                    core.sleepSession(host, id)
+                    core.wakeSession(host, id)
+                }.onFailure { error = it.reason() }
+                busy = false
+                onDone()
+            }
+        }
+    }
+    ErrorLine(error)
 }
 
 /** 名字头一个字的小方块。 */
@@ -343,7 +367,7 @@ private fun ServerSheet(core: Core, host: String, id: String, server: ServerRow,
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     Sheet(onDismiss, server.name) {
-        if (server.state.isNotEmpty()) Field(stringResource(R.string.status), server.state)
+        if (server.state.isNotEmpty()) Field(stringResource(R.string.status), server.state, color = if (server.warn) kuai.wait else null)
         if (server.from.isNotEmpty()) Field(stringResource(R.string.mcp_from), server.from)
         ErrorLine(error)
         if (server.again) {

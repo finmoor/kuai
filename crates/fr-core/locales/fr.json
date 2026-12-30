@@ -6883,5 +6883,9 @@
   "{host} 要求先登记客户端。请在其网站上创建 OAuth 应用，填入下面的回调地址，再将客户端 ID 填到这里。": "{host} exige un client enregistré. Créez une application OAuth sur son site avec l’URL de rappel ci-dessous, puis saisissez son ID client ici.",
   "登录在浏览器中进行，网站为 {host}。": "La connexion se fait dans le navigateur, sur {host}.",
   "端口 {port} 被占用，无法自动完成。登录后请将浏览器地址栏中的网址粘贴到此处": "Le port {port} est occupé : la connexion ne peut pas se terminer automatiquement. Ensuite, collez ici l’URL de la barre d’adresse du navigateur",
-  "未自动完成时，将浏览器地址栏中的网址粘贴到此处": "Si elle ne se termine pas automatiquement, collez ici l’URL de la barre d’adresse du navigateur"
+  "未自动完成时，将浏览器地址栏中的网址粘贴到此处": "Si elle ne se termine pas automatiquement, collez ici l’URL de la barre d’adresse du navigateur",
+  "请在各程序中登录。": "Connectez-vous dans chaque programme.",
+  "由 Kuai 提供": "Fourni par Kuai",
+  "更改在重启会话后生效": "Les modifications prendront effet après le redémarrage de la session",
+  "重启会话": "Redémarrer la session"
 }

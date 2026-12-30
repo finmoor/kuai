@@ -368,6 +368,8 @@ pub struct AboutView {
     /// 有几条记忆；没有记忆这回事是 None
     pub memories: Option<u32>,
     pub servers: Vec<ServerRow>,
+    /// MCP 服务的清单改过，这个会话还是旧的那份：写「更改在重启会话后生效」，给「重启会话」（休眠再接上）
+    pub late: bool,
 }
 
 /// 指令弹窗里的一个标签。
@@ -389,9 +391,11 @@ pub struct ServerRow {
     pub name: String,
     /// 图标画它的头一个字
     pub mark: String,
-    /// 「26 个工具」「未连接」；不知道是空的
+    /// 「26 个工具」「未连接」；没带上的是原因；不知道是空的
     pub state: String,
-    /// 写在哪；插件、账号带来的写「程序自带」
+    /// 没带上：`state` 用警告色
+    pub warn: bool,
+    /// 写在哪个文件里、由谁提供
     pub from: String,
     pub connected: bool,
     /// 能重新连接
@@ -418,14 +422,17 @@ pub fn about(about: &About) -> AboutView {
                     .find(|c| c.is_alphanumeric())
                     .map_or("M".into(), |c| c.to_uppercase().collect()),
                 state: server.state(),
-                from: match server.from.is_empty() {
-                    true => tr("插件或账号提供").to_string(),
-                    false => server.from.clone(),
+                warn: !server.off && !server.why.is_empty(),
+                from: match (server.kuai, server.from.as_str()) {
+                    (true, _) => tr("由 Kuai 提供").to_string(),
+                    (false, "") => tr("插件或账号提供").to_string(),
+                    (false, file) => file.to_string(),
                 },
                 connected: server.tools.is_some_and(|tools| tools > 0),
-                again: about.reconnect && !server.off,
+                again: about.reconnect && !server.off && server.why.is_empty(),
             })
             .collect(),
+        late: about.servers.iter().any(|server| server.late),
     }
 }
 
@@ -472,6 +479,55 @@ mod tests {
     use fr_core::mods::{Detail, Part, Style};
 
     use super::*;
+
+    #[test]
+    fn mcp_服务写出是谁提供的_没带上的写原因() {
+        use fr_core::about::Server;
+        let told = About {
+            reconnect: true,
+            servers: vec![
+                Server {
+                    name: "linear".into(),
+                    kuai: true,
+                    tools: Some(12),
+                    ..Server::default()
+                },
+                Server {
+                    name: "GitHub".into(),
+                    kuai: true,
+                    why: "缺少密钥 GITHUB_TOKEN".into(),
+                    ..Server::default()
+                },
+                Server {
+                    name: "demo".into(),
+                    from: ".mcp.json".into(),
+                    ..Server::default()
+                },
+                Server {
+                    name: "claude.ai Docs".into(),
+                    ..Server::default()
+                },
+            ],
+            ..About::default()
+        };
+        let view = about(&told);
+        let said: Vec<(&str, &str, bool, bool)> = (view.servers.iter())
+            .map(|one| (&*one.from, &*one.state, one.warn, one.again))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                ("由 Kuai 提供", "12 个工具", false, true),
+                ("由 Kuai 提供", "缺少密钥 GITHUB_TOKEN", true, false),
+                (".mcp.json", "", false, true),
+                ("插件或账号提供", "", false, true),
+            ]
+        );
+        assert!(!view.late);
+        let mut changed = told;
+        changed.servers[0].late = true;
+        assert!(about(&changed).late);
+    }
 
     #[test]
     fn 拉平以后孩子对得上() {

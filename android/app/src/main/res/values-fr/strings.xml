@@ -779,4 +779,6 @@
     <string name="mcp_import_count">En importer %1$d</string>
     <string name="mcp_unused">Non utilisé par</string>
     <string name="mcp_by_plugin">Extensions</string>
+    <string name="mcp_late">Les modifications prendront effet après le redémarrage de la session</string>
+    <string name="restart_session">Redémarrer la session</string>
 </resources>

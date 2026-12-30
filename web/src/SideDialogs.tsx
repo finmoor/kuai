@@ -310,7 +310,7 @@ function ServerDialog(props: { id: string; name: string; onClose: () => void }) 
       {(server.state || server.again) && (
         <div class="sds">
           {server.state && <i class={`sd ${server.connected ? "ok" : "off"}`} />}
-          <span>{server.connected ? tf("已连接 · {state}", { state: server.state }) : server.state}</span>
+          <span class={server.warn ? "warn" : ""}>{server.connected ? tf("已连接 · {state}", { state: server.state }) : server.state}</span>
           {server.again && (
             <button class="btn sm" disabled={busy} onClick={() => void again()}>
               {busy && <i class="spin sm" />}

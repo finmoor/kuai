@@ -30,6 +30,7 @@ mod html;
 mod later;
 mod links;
 mod mail;
+mod mcp;
 mod new_spaces;
 mod notify;
 mod outside;

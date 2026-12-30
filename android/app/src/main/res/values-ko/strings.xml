@@ -766,4 +766,6 @@
     <string name="mcp_import_count">%1$d개 가져오기</string>
     <string name="mcp_unused">사용하지 않는 프로그램</string>
     <string name="mcp_by_plugin">플러그인</string>
+    <string name="mcp_late">변경 사항은 세션을 다시 시작한 후 적용됩니다</string>
+    <string name="restart_session">세션 다시 시작</string>
 </resources>

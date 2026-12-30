@@ -244,6 +244,34 @@ function useAbout(row: SessionRow) {
   return on || row.talk_saved ? abouts.value[id] : undefined;
 }
 
+/** MCP 服务的清单改过，会话带着的还是旧的那份：重启会话（休眠再接上）后生效。 */
+function Late(props: { row: SessionRow }) {
+  const { id, talk, state } = props.row;
+  const [busy, setBusy] = useState(false);
+  const restart = async () => {
+    setBusy(true);
+    try {
+      await call("session.sleep", { id });
+      await call("term.wake", { id });
+    } catch (err) {
+      fail(reason(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div class="ly-strip late">
+      <span>{t("更改在重启会话后生效")}</span>
+      {talk && state !== "running" && (
+        <button class="btn sm" disabled={busy} onClick={() => void restart()}>
+          {busy && <i class="spin sm" />}
+          {t("重启会话")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** 「详情」那一页：`row` 是显示着的会话。 */
 function Details(props: { row: SessionRow }) {
   const { row } = props;
@@ -311,8 +339,15 @@ function Details(props: { row: SessionRow }) {
       </Part>
       {!!about?.servers.length && (
         <Part title={t("MCP 服务")}>
+          {about.late && awake && <Late row={row} />}
           {about.servers.map((one) => (
-            <Line key={one.name} mark={one.mark} title={one.name} end={one.state} run={awake ? () => (sideDialog.value = { kind: "server", id, name: one.name }) : undefined}>
+            <Line
+              key={one.name}
+              mark={one.mark}
+              title={one.warn ? `${one.name}\n${one.state}` : one.name}
+              end={one.warn ? <span class="warn">{one.state}</span> : one.state}
+              run={awake ? () => (sideDialog.value = { kind: "server", id, name: one.name }) : undefined}
+            >
               {one.name}
             </Line>
           ))}

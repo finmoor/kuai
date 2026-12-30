@@ -339,6 +339,8 @@ export interface AboutView {
   /** 有几条记忆；没有记忆这回事是 null */
   memories: number | null;
   servers: ServerRow[];
+  /** MCP 服务的清单改过，这个会话还是旧的那份 */
+  late: boolean;
 }
 
 /** 一份指令：读写照 `fs.*` 的 `repo`（`dir`）、`path`（`name`） */
@@ -356,7 +358,9 @@ export interface ServerRow {
   /** 图标画它的头一个字 */
   mark: string;
   state: string;
-  /** 写在哪 */
+  /** 没带上：`state` 是原因，用警告色 */
+  warn: boolean;
+  /** 写在哪个文件里、由谁提供 */
   from: string;
   connected: boolean;
   /** 能重新连接 */
