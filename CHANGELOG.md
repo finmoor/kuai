@@ -6,7 +6,7 @@
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
-## Unreleased
+## 3.5.0
 
 - Your hosts are now one shared list. Add, rename or remove a host anywhere and every host follows. Each computer shows itself as This computer; turning a host off and connecting at startup stay per computer.
 - On a new computer, choose Join existing hosts and enter a join code from any host you already use. All your hosts, plugins, presets and settings arrive, with nothing to add again.
