@@ -189,14 +189,15 @@ pub fn agent_state(
 }
 
 /// 连着对话的终端的状态（[`agent_state`]）。刚打开、还没问过的不算待查看：程序起来时屏幕也在变，`work`
-/// 是那时的。停下了、派出去的子会话还在跑的算运行中：活没完，等它们做完再提醒。
+/// 是那时的。停下了、派出去的子会话和放到后台的命令还在跑的算运行中：活没完，等它们做完
+/// 再提醒。
 pub fn chat_state(
     brief: &crate::agent::Brief,
     work: Option<Moment>,
     seen: Option<Moment>,
 ) -> TermState {
     match brief.status {
-        Status::Idle if brief.subs => TermState::Running,
+        Status::Idle if brief.subs || brief.jobs => TermState::Running,
         Status::Idle if brief.blank => TermState::Idle,
         status => agent_state(status, work, seen),
     }
@@ -458,6 +459,13 @@ mod tests {
         assert_eq!(subs(Status::Idle, ago(5)), TermState::Running);
         assert_eq!(subs(Status::Waiting, None), TermState::Waiting);
         assert_eq!(subs(Status::Failed, None), TermState::Waiting);
+        // 放到后台的命令还在跑：一样
+        let jobs = Brief {
+            status: Status::Idle,
+            jobs: true,
+            ..Brief::default()
+        };
+        assert_eq!(chat_state(&jobs, ago(10), None), TermState::Running);
     }
 
     #[test]

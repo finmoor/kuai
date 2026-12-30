@@ -405,16 +405,147 @@ fn shell_name(name: &str) -> bool {
 #[cfg(any(windows, target_os = "linux", test))]
 const HELPER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// 终端的 `shell` 里运行的程序下面有没有命令在跑：有它启动 [`HELPER_GRACE`] 以后起的 shell（Claude Code
-/// 的后台任务、Codex 的后台终端都是这样），Windows 上还有起它的 shell 已经退了的（`nohup … &`，只等人来连的
-/// 不算，见 [`left_running`]）。定时任务用它判断回答完、闲着的 AI 程序是不是在等后台命令。拍不了进程快照时
-/// 当作在跑。
+/// 起它的 shell 已经退了的后台命令在做什么（[`escaped::loose`]）。
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behind {
+    /// 没有命令在跑
+    None,
+    /// 只有等人来连的：开发服务器、Gradle 的守护进程
+    Serving,
+    /// 有在做事的
+    Working,
+}
+
+/// 终端的 `shell` 里运行的程序下面有没有命令在跑：[`commands`]，Windows 上还有起它的 shell 已经退了的
+/// （`nohup … &`，只等人来连的不算，见 [`left_running`]）。定时任务用它判断回答完、闲着的 AI 程序是不是在等
+/// 后台命令。拍不了进程快照时当作在跑。
 pub fn commands_running(procs: &Procs, shell: u32) -> bool {
     #[cfg(windows)]
+    if procs.all.is_empty() || escaped::loose(procs, shell) == Behind::Working {
+        return true;
+    }
+    !commands(procs, shell).is_empty()
+}
+
+/// 程序起的命令在做什么。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Commands {
+    None,
+    Working,
+    /// 每一条都有进程听着口：开发服务器，也可能是正好听一下口的测试，要接着看它们忙不忙
+    Serving(Load),
+}
+
+/// 几条命令的所有进程，和它们一共用了多少 CPU 时间。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Load {
+    pub pids: std::collections::BTreeSet<u32>,
+    pub cpu: std::time::Duration,
+}
+
+/// 终端的 `shell` 里运行的程序起的、跑了 `age` 以上的命令在做什么。Windows 上拍不了进程快照时当作在做事。
+pub fn commands_doing(procs: &Procs, shell: u32, age: std::time::Duration) -> Commands {
+    #[cfg(windows)]
+    if procs.all.is_empty() {
+        return Commands::Working;
+    }
+    let mut tops = commands(procs, shell);
+    let before = fr_core::store::now_ms().saturating_sub(age.as_millis() as u64);
+    tops.retain(|pid| process_started(*pid).is_none_or(|at| at <= before));
+    if tops.is_empty() {
+        return Commands::None;
+    }
+    #[cfg(windows)]
+    let serving = escaped::all_serve(procs, &tops);
+    #[cfg(target_os = "linux")]
+    let serving: Option<std::collections::BTreeSet<u32>> = {
+        let whole = |top: &u32| std::iter::once(*top).chain(descendants(procs, *top));
+        let sockets = listening_sockets();
+        (tops
+            .iter()
+            .all(|top| whole(top).any(|pid| holds_any(pid, &sockets))))
+        .then(|| tops.iter().flat_map(whole).collect())
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let serving: Option<std::collections::BTreeSet<u32>> = None;
+    serving.map_or(Commands::Working, |pids| {
+        let cpu = pids.iter().filter_map(|pid| cpu_time(*pid)).sum();
+        Commands::Serving(Load { pids, cpu })
+    })
+}
+
+/// 进程 `pid` 到现在用了多少 CPU 时间。
+fn cpu_time(pid: u32) -> Option<std::time::Duration> {
+    #[cfg(windows)]
     {
-        if procs.all.is_empty() {
-            return true;
-        }
+        // 一格 100 纳秒
+        Some(std::time::Duration::from_nanos(win::cpu(pid)? * 100))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // SAFETY: 只读一个系统常量
+        let tick = u64::try_from(unsafe { libc::sysconf(libc::_SC_CLK_TCK) }).ok()?;
+        Some(std::time::Duration::from_millis(
+            parse_cpu(&stat)? * 1000 / tick.max(1),
+        ))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// `/proc/<pid>/stat` 里的 CPU 时间（用户态、内核态，时钟滴答数，第 14、15 项）。
+#[cfg(any(target_os = "linux", test))]
+fn parse_cpu(stat: &str) -> Option<u64> {
+    let mut words = stat[stat.rfind(')')? + 1..].split_whitespace().skip(11);
+    Some(words.next()?.parse::<u64>().ok()? + words.next()?.parse::<u64>().ok()?)
+}
+
+/// 进程 `pid` 开着 `sockets` 里的套接字。
+#[cfg(target_os = "linux")]
+fn holds_any(pid: u32, sockets: &std::collections::HashSet<String>) -> bool {
+    let files = std::fs::read_dir(format!("/proc/{pid}/fd"));
+    (files.into_iter().flatten().flatten())
+        .filter_map(|file| std::fs::read_link(file.path()).ok())
+        .any(|to| (to.to_str().and_then(socket_of)).is_some_and(|id| sockets.contains(id)))
+}
+
+/// `socket:[123]` 里的号。
+#[cfg(any(target_os = "linux", test))]
+fn socket_of(link: &str) -> Option<&str> {
+    link.strip_prefix("socket:[")?.strip_suffix(']')
+}
+
+/// 在听着口的 TCP 套接字的号。
+#[cfg(target_os = "linux")]
+fn listening_sockets() -> std::collections::HashSet<String> {
+    (["/proc/net/tcp", "/proc/net/tcp6"].iter())
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .flat_map(|table| parse_listening(&table))
+        .collect()
+}
+
+/// `/proc/net/tcp` 里在听着的（状态是第 4 列，`0A`）的套接字号（第 10 列）。
+#[cfg(any(target_os = "linux", test))]
+fn parse_listening(table: &str) -> Vec<String> {
+    (table.lines().skip(1))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace().skip(3);
+            (words.next()? == "0A").then(|| words.nth(5))?
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// 终端的 `shell` 里运行的程序启动 [`HELPER_GRACE`] 以后起的 shell，一条命令一个：Claude Code 的后台任务、
+/// Codex 的后台终端都是这样。
+fn commands(procs: &Procs, shell: u32) -> Vec<u32> {
+    #[cfg(windows)]
+    {
         let below = descendants(procs, shell);
         let strays = procs.strays(shell);
         let find = |pid: u32| procs.all.iter().find(|p| p.pid == pid);
@@ -430,7 +561,7 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
             process_args,
             // FILETIME 是 100 纳秒一格
             HELPER_GRACE.as_secs() * 10_000_000,
-        ) || escaped::loose(procs, shell) == escaped::Loose::Working
+        )
     }
     #[cfg(target_os = "linux")]
     {
@@ -454,7 +585,7 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
     #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (procs, shell);
-        false
+        Vec::new()
     }
 }
 
@@ -463,7 +594,7 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
 pub fn left_running(procs: &Procs, shell: u32) -> bool {
     #[cfg(windows)]
     {
-        escaped::loose(procs, shell) != escaped::Loose::None
+        escaped::loose(procs, shell) != Behind::None
     }
     #[cfg(not(windows))]
     {
@@ -510,7 +641,7 @@ fn plain(name: &str) -> String {
     lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
-/// `shell` 下面的进程 `below` 里有没有程序起的命令（见 [`commands_running`]）：是 shell，往上找最近的
+/// `shell` 下面的进程 `below` 里程序起的命令（见 [`commands`]），各给最上面的那个 shell：是 shell，往上找最近的
 /// 不是 shell 的进程（起它的程序），它比那个程序晚启动 `grace` 以上。一直到终端的 shell 都是 shell 的
 /// 不算：npm 的 `.cmd` 包装、在终端里敲的脚本；起 MCP 服务的也不算（见 [`serving`]）。`born` 是启动时间，
 /// 单位和 `grace` 一样；查不到的当作在跑。`args` 是命令行拆成的参数。
@@ -523,29 +654,37 @@ fn commands_in(
     born: impl Fn(u32) -> Option<u64>,
     args: impl Fn(u32) -> Vec<String>,
     grace: u64,
-) -> bool {
+) -> Vec<u32> {
     let is_shell = |pid: u32| name(pid).is_some_and(|name| shell_name(&name));
-    below.iter().any(|&pid| {
-        if !is_shell(pid) {
-            return false;
-        }
+    let top = |pid: u32| {
         let mut at = pid;
         for _ in 0..ANCESTRY {
-            let Some(up) = parent(at).filter(|up| *up != at && *up != shell) else {
-                return false;
-            };
+            let up = parent(at).filter(|up| *up != at && *up != shell)?;
             if !is_shell(up) {
                 let late = match (born(pid), born(up)) {
                     (Some(command), Some(program)) => command >= program.saturating_add(grace),
                     _ => true,
                 };
                 let named = |pid: u32| name(pid).unwrap_or_default();
-                return late && !serving(&named(at), || args(at), &named(up), || args(up));
+                // Claude Code 的 PowerShell 工具：`cmd /c "chcp 65001 & pwsh …"`
+                let powershell = named(at) == "cmd"
+                    && matches!(&named(pid)[..], "pwsh" | "powershell")
+                    && !runs_package(&args(at));
+                let hired =
+                    !powershell && serving(&named(at), || args(at), &named(up), || args(up));
+                return (late && !hired).then_some(at);
             }
             at = up;
         }
-        false
-    })
+        None
+    };
+    let mut tops: Vec<u32> = (below.iter())
+        .filter(|pid| is_shell(**pid))
+        .filter_map(|pid| top(*pid))
+        .collect();
+    tops.sort_unstable();
+    tops.dedup();
+    tops
 }
 
 /// 程序 `starter` 起的 `shell` 是用来起 MCP 服务的，不是在跑命令。电脑忙、npx 要现下载时，它们比程序晚起
@@ -1379,8 +1518,27 @@ mod win {
         }
     }
 
+    /// 进程到现在用了多少 CPU 时间（用户态加内核态，一格 100 纳秒）。
+    pub fn cpu(pid: u32) -> Option<u64> {
+        // SAFETY: 句柄用完关掉
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return None;
+            }
+            let found = times(process);
+            CloseHandle(process);
+            found.map(|(_, cpu)| cpu)
+        }
+    }
+
     /// 同 [`created`]，照打开着的句柄问。
     fn born(process: HANDLE) -> Option<u64> {
+        times(process).map(|(created, _)| created)
+    }
+
+    /// 什么时候启动的、用了多少 CPU 时间。
+    fn times(process: HANDLE) -> Option<(u64, u64)> {
         let zero = FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
@@ -1389,8 +1547,9 @@ mod win {
         // SAFETY: 四个时间都是有效的指针
         let ok =
             unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
-        (ok != 0)
-            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+        let whole =
+            |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+        (ok != 0).then(|| (whole(created), whole(kernel) + whole(user)))
     }
 
     /// 结束 `at` 那时启动的进程 `pid`：号给了别的进程的不动。返回结束了没有；已经退了的、打不开的是 false。
@@ -1762,7 +1921,7 @@ mod tests {
             (8, 7, "bash", 40), // Git Bash 垫在外部程序上面的那个
             (9, 8, "ping", 40),
         ];
-        let run = |rows: &[(u32, u32, &str, u64)]| {
+        let tops = |rows: &[(u32, u32, &str, u64)]| {
             let below: Vec<u32> = rows.iter().map(|row| row.0).collect();
             let row = |pid: u32| rows.iter().find(|row| row.0 == pid);
             commands_in(
@@ -1776,6 +1935,8 @@ mod tests {
                 5,
             )
         };
+        let run = |rows: &[(u32, u32, &str, u64)]| !tops(rows).is_empty();
+        assert_eq!(tops(&table), [7], "一条命令只算一个");
         assert!(run(&table), "后台任务在跑");
         assert!(!run(&table[..5]), "只有包装和 MCP 服务");
         // 程序启动 5 秒以内起的 shell 算辅助进程；查不到启动时间的当作在跑
@@ -1784,6 +1945,36 @@ mod tests {
         assert!(run(&[(3, 1, "codex", 10), (4, 3, "pwsh", u64::MAX)]));
         // 在终端里敲的脚本（一路都是 shell）不算
         assert!(!run(&[(2, 1, "bash", 50), (3, 2, "sh", 60)]));
+    }
+
+    #[test]
+    fn 听着口的套接字认得出() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+            \x20  0: 0100007F:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 100 0 0 10 0\n\
+            \x20  1: 0100007F:1F90 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 4343 1 0 20 4 30 10 -1\n";
+        assert_eq!(parse_listening(table), ["4242"]);
+        assert_eq!(socket_of("socket:[4242]"), Some("4242"));
+        assert_eq!(socket_of("pipe:[4242]"), None);
+        let stat = "7 (a ) b) S 1 7 7 0 -1 4194560 1 2 3 4 150 25 9 9 20 0 1 0 8800 1 1";
+        assert_eq!(parse_cpu(stat), Some(175));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 真的进程_linux_上听着口的认得出() {
+        let _held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut other = std::process::Command::new("sleep")
+            .arg("9")
+            .spawn()
+            .unwrap();
+        let sockets = listening_sockets();
+        let seen = (
+            holds_any(std::process::id(), &sockets),
+            holds_any(other.id(), &sockets),
+        );
+        let _ = (other.kill(), other.wait());
+        assert_eq!(seen, (true, false));
+        assert!(cpu_time(std::process::id()).is_some());
     }
 
     #[test]
@@ -1801,6 +1992,8 @@ mod tests {
                 |pid| row(pid).map_or_else(Vec::new, |row| split_command_line(row.4)),
                 5,
             )
+            .len()
+                == 1
         };
         let npx = r#"cmd.exe /d /e:on /v:off /s /c "npx ^"-y^" ^"@some/files@latest^"""#;
         let cli = r#""C:\Program Files\nodejs\node.exe" "C:\Program Files\nodejs\node_modules\npm\bin\npx-cli.js" "-y" "@some/files@latest""#;
@@ -1817,6 +2010,13 @@ mod tests {
         assert!(!run(&[
             (2, 1, "codex", 0, "codex"),
             (3, 2, "cmd", 9, "cmd.exe /e:ON /v:OFF /d /c files-mcp.cmd"),
+        ]));
+        // Claude Code 的 PowerShell 工具也经 cmd
+        let tool = r#"cmd.exe /d /s /c ""chcp.com" 65001 >nul & "pwsh.exe" -Command "npm test"""#;
+        assert!(run(&[
+            (2, 1, "claude", 0, "claude"),
+            (3, 2, "cmd", 9, tool),
+            (4, 3, "pwsh", 9, "pwsh.exe -Command \"npm test\""),
         ]));
         // 不知道用哪种 shell 跑命令的程序：npx 的不算，别的照旧算
         assert!(!run(&[(2, 1, "agy", 0, "agy"), (3, 2, "cmd", 9, npx)]));

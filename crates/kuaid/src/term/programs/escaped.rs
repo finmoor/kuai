@@ -20,10 +20,12 @@
 //! - 有窗口的：看得见，用户自己会关。不开窗口的浏览器（`--headless`）不算；
 //! - 别的会话正连着的（`shared::in_use`）。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
-use super::{ANCESTRY, HELPER_GRACE, MARK, Procs, SHARED, headless, plain, process_args, win};
+use super::{
+    ANCESTRY, Behind, HELPER_GRACE, MARK, Procs, SHARED, headless, plain, process_args, win,
+};
 use crate::sync::LockExt as _;
 
 /// 终端的标记：它的托管进程（就是调用的这个）的进程号和启动时刻。
@@ -282,23 +284,14 @@ impl Escaped {
     }
 }
 
-/// 起它的 shell 已经退了的后台命令（`nohup … &` 这样起的）：从终端的 shell 往下找不到。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Loose {
-    None,
-    /// 只有等人来连的：开发服务器、Gradle 的守护进程
-    Serving,
-    /// 有在做事的
-    Working,
-}
-
-/// `shell` 那个终端里现在有没有 [`Loose`]。没有标记的（以前的版本开的终端）看不出，算没有。
-pub fn loose(procs: &Procs, shell: u32) -> Loose {
+/// `shell` 那个终端里，起它的 shell 已经退了的后台命令（`nohup … &` 这样起的，从终端的 shell 往下找不到）在做
+/// 什么。没有标记的（以前的版本开的终端）看不出，算没有。
+pub fn loose(procs: &Procs, shell: u32) -> Behind {
     let Some((mark, since)) = procs.mark(shell).zip(win::created(shell)) else {
-        return Loose::None;
+        return Behind::None;
     };
     let Some(host) = mark.split_once('-').and_then(|(pid, _)| pid.parse().ok()) else {
-        return Loose::None;
+        return Behind::None;
     };
     let at = Place {
         host,
@@ -327,7 +320,7 @@ pub fn loose(procs: &Procs, shell: u32) -> Loose {
         .filter(|one| found.contains(&one.pid) && !linked.contains(&one.pid))
         .collect();
     if rest.is_empty() {
-        return Loose::None;
+        return Behind::None;
     }
     let services = found.iter().copied();
     let services = services.filter(|pid| super::is_service(procs, *pid));
@@ -342,9 +335,9 @@ pub fn loose(procs: &Procs, shell: u32) -> Loose {
 }
 
 /// 起头的一个个看：自己、它起的里面有听着端口的，是等人来连的。
-fn sort_out(all: &[Look], rest: &HashSet<u32>, listening: impl FnOnce() -> HashSet<u32>) -> Loose {
+fn sort_out(all: &[Look], rest: &HashSet<u32>, listening: impl FnOnce() -> HashSet<u32>) -> Behind {
     if rest.is_empty() {
-        return Loose::None;
+        return Behind::None;
     }
     let (table, listening) = (Table::new(all), listening());
     let tops = (all.iter())
@@ -355,8 +348,38 @@ fn sort_out(all: &[Look], rest: &HashSet<u32>, listening: impl FnOnce() -> HashS
         whole.iter().any(|pid| listening.contains(pid))
     };
     match tops.into_iter().all(serves) {
-        true => Loose::Serving,
-        false => Loose::Working,
+        true => Behind::Serving,
+        false => Behind::Working,
+    }
+}
+
+/// 命令 `tops` 每一条的进程里都有听着口的：给出它们的所有进程。
+pub fn all_serve(procs: &Procs, tops: &[u32]) -> Option<BTreeSet<u32>> {
+    let since = tops.iter().filter_map(|pid| win::created(*pid)).min()?;
+    let (all, listening) = (looks(procs, since), crate::term::shared::listening());
+    let trees: Vec<HashSet<u32>> = tops.iter().map(|top| whole(&all, *top)).collect();
+    let serves = |tree: &HashSet<u32>| tree.iter().any(|pid| listening.contains(pid));
+    (trees.iter().all(serves)).then(|| trees.into_iter().flatten().collect())
+}
+
+/// 命令 `top` 的所有进程：它起的，和连着它们开的控制台的。经 Git Bash 起的 npm，中间那个进程随即退出，父子关系
+/// 断了，只剩控制台对得上。
+fn whole(all: &[Look], top: u32) -> HashSet<u32> {
+    let table = Table::new(all);
+    let mut found = HashSet::from([top]);
+    loop {
+        let more: Vec<u32> = (all.iter())
+            .filter(|one| !found.contains(&one.pid))
+            .filter(|one| {
+                table.up(one).is_some_and(|up| found.contains(&up.pid))
+                    || one.console.is_some_and(|by| found.contains(&by))
+            })
+            .map(|one| one.pid)
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
     }
 }
 
@@ -519,9 +542,24 @@ mod tests {
         // 80 → 81 开发服务器，82 是渲染
         let all = [one(80, 90, 1), one(81, 80, 2), one(82, 91, 3)];
         let look = |rest: &[u32]| sort_out(&all, &rest.iter().copied().collect(), || [81].into());
-        assert_eq!(look(&[]), Loose::None);
-        assert_eq!(look(&[80, 81]), Loose::Serving);
-        assert_eq!(look(&[80, 81, 82]), Loose::Working);
+        assert_eq!(look(&[]), Behind::None);
+        assert_eq!(look(&[80, 81]), Behind::Serving);
+        assert_eq!(look(&[80, 81, 82]), Behind::Working);
+    }
+
+    #[test]
+    fn 命令的进程_父子关系断了照控制台认() {
+        let all = table(vec![
+            on(PTY, one(20, SHELL, 110)), // AI 程序
+            on(22, one(21, 20, 120)),     // 一条命令
+            one(22, 21, 120),             // 它开的控制台
+            on(22, one(23, 99, 121)),     // npm：起它的退了
+            on(22, one(24, 23, 122)),     // 开发服务器
+            on(31, one(30, 20, 130)),     // 另一条
+            one(31, 30, 130),
+        ]);
+        assert_eq!(whole(&all, 21), HashSet::from([21, 22, 23, 24]));
+        assert_eq!(whole(&all, 30), HashSet::from([30, 31]));
     }
 
     #[test]
@@ -554,7 +592,7 @@ mod tests {
             .unwrap();
         let mut escaped = Escaped::new(shell.id(), mark);
         escaped.at.host = host;
-        assert_eq!(loose(&Procs::take(), shell.id()), Loose::None);
+        assert_eq!(loose(&Procs::take(), shell.id()), Behind::None);
         // MSYS 的、Windows 的各一个；起它们的 bash 马上退出
         let line = "nohup sleep 61 >/dev/null 2>&1 & nohup ping -n 61 127.0.0.1 >/dev/null 2>&1 &";
         let mut input = shell.stdin.take().unwrap();
@@ -586,7 +624,7 @@ mod tests {
         escaped.end(&[]);
         let left = until(&mut escaped, &[]);
         assert_eq!(seen, want);
-        assert_eq!(now, Loose::Working);
+        assert_eq!(now, Behind::Working);
         assert_eq!(left, [""; 0]);
     }
 }

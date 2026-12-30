@@ -830,6 +830,7 @@ fn 后台命令没跑完_答完了也还没完() {
     assert_eq!(stage.step().info.status, Status::Idle);
     assert!(stage.talk.turned().is_some(), "这一轮答完了");
     assert!(stage.talk.behind(), "还在渲");
+    assert!(stage.talk.brief().unwrap().jobs);
 
     let told = "<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>好了</summary>\n</task-notification>";
     let rows = [
@@ -847,6 +848,7 @@ fn 后台命令没跑完_答完了也还没完() {
     }
     assert_eq!(stage.step().info.status, Status::Idle);
     assert!(!stage.talk.behind(), "渲完了");
+    assert!(!stage.talk.brief().unwrap().jobs);
 }
 
 #[test]

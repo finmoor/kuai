@@ -11,7 +11,7 @@ use crate::testkit::until;
 const SUB: (&str, usize) = ("chat-sub", 0);
 
 #[gpui_kit::test]
-async fn 子任务列在输入框上面_点进去看它的对话_做完了不再列(
+async fn 子任务列在输入框上面_点进去看它的对话_它和后台命令在跑算在干活(
     cx: &mut TestAppContext,
 ) {
     let mut ui = Ui::new(cx);
@@ -95,6 +95,36 @@ async fn 子任务列在输入框上面_点进去看它的对话_做完了不再
     cx.wait_for(handle, WAIT, |window, _| !shown(window, SUB))
         .await;
     wait(cx, "子任务做完了，不算在干活了", |cx| {
+        row(cx) == (true, false)
+    })
+    .await;
+
+    // 放到后台的命令还在跑：一样，跑完才变
+    let record = main_record(&config);
+    let write = |line: serde_json::Value| {
+        use std::io::Write as _;
+        let mut file = (std::fs::OpenOptions::new().append(true))
+            .open(&record)
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
+    };
+    let now = || chrono::Utc::now().to_rfc3339();
+    write(
+        serde_json::json!({"type": "user", "uuid": "job-1", "parentUuid": null,
+        "timestamp": now(), "toolUseResult": {"backgroundTaskId": "b1"},
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+            "content": "running in background"}]}}),
+    );
+    wait(cx, "后台命令在跑，算在干活", |cx| {
+        row(cx) == (true, true)
+    })
+    .await;
+    write(
+        serde_json::json!({"type": "attachment", "uuid": "job-2", "parentUuid": "job-1",
+        "timestamp": now(), "attachment": {"type": "task_status", "taskId": "b1",
+            "status": "completed"}}),
+    );
+    wait(cx, "跑完了，不算在干活了", |cx| {
         row(cx) == (true, false)
     })
     .await;
@@ -250,6 +280,17 @@ async fn 子任务的对话里能发话_能停下它(cx: &mut TestAppContext) {
     .await;
     ui.kuai(&["session", "close", &id, "-y"]);
     ui.finish(cx);
+}
+
+/// 假 Claude Code 主对话的记录文件。
+fn main_record(config: &Path) -> PathBuf {
+    let projects = std::fs::read_dir(config.join("projects")).unwrap();
+    (projects.flatten())
+        .filter_map(|project| std::fs::read_dir(project.path()).ok())
+        .flat_map(|files| files.flatten())
+        .map(|file| file.path())
+        .find(|file| file.extension().is_some_and(|ext| ext == "jsonl"))
+        .unwrap()
 }
 
 /// 假 Claude Code 派出去的子任务 `name` 的记录文件。

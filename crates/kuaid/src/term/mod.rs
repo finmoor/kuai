@@ -55,8 +55,9 @@ use crate::events::{Events, Item, Now};
 use crate::native::runners::Wrapped;
 use crate::out::Outbox;
 pub use programs::{
-    Procs, descendants, descends, find_program, is_program, is_service, left_running, opened_by,
-    process_args, process_cwd, process_env, process_started, process_var, started_as, tree_memory,
+    Commands, Load, Procs, descendants, descends, find_program, is_program, is_service,
+    left_running, opened_by, process_args, process_cwd, process_env, process_started, process_var,
+    started_as, tree_memory,
 };
 #[cfg(windows)]
 pub use programs::{process_image, started_after};
@@ -1630,6 +1631,15 @@ impl Session {
     pub(crate) fn commands_in(&self, procs: &programs::Procs) -> bool {
         self.inside(procs).is_none()
             && (self.shell_pid()).is_some_and(|shell| programs::commands_running(procs, shell))
+    }
+
+    /// 程序起的、跑了 `age` 以上的命令在做什么（见 [`programs::commands_doing`]）；运行环境里面的看不见，算
+    /// 没有。
+    pub(crate) fn commands_doing(&self, procs: &Procs, age: Duration) -> Commands {
+        match self.shell_pid().filter(|_| self.inside(procs).is_none()) {
+            Some(shell) => programs::commands_doing(procs, shell, age),
+            None => Commands::None,
+        }
     }
 
     /// 有客户端接着（只看的也算；连接断了、还没摘掉的不算）。

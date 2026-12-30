@@ -9,6 +9,7 @@
 ## Unreleased
 
 - Typing `@` in a chat now lists every session instead of only the eight oldest, with the project name in front. Sessions in the same project come first, then the most recently active ones, and typing a project name finds its sessions.
+- Sessions whose AI program is still running a command in the background now show the working icon in the session list, even after it has replied. Commands that only wait for connections, such as a development server, do not count.
 - Fixed saved sign-ins (Git, GitHub CLI, Antigravity, network shares) being erased from Windows Credential Manager on a Windows host that restarted with no one signed in, when Kuai then connected to it over SSH.
 - Fixed the saved Windows password of a host being lost when Kuai connected while the host was shutting down.
 

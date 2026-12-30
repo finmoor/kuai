@@ -85,6 +85,9 @@ pub struct Brief {
     /// 派出去的子会话还有在跑的（[`Info::subs`]）：自己停下了，活还没完
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub subs: bool,
+    /// 放到后台的命令还有在跑的：同上。只等人来连的（开发服务器）不算
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub jobs: bool,
     /// 等着回答的第一件事
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskBrief>,
@@ -313,7 +316,7 @@ impl By {
 }
 
 impl Info {
-    /// 会话列表里带的一点；等着回答的（[`Brief::ask`]，在 [`State::asks`] 里）、配置目录由调用的填。
+    /// 会话列表里带的一点；等着回答的（[`Brief::ask`]，在 [`State::asks`] 里）、后台的命令、配置目录由调用的填。
     pub fn brief(&self) -> Brief {
         Brief {
             agent: self.agent,
@@ -325,6 +328,7 @@ impl Info {
             home: None,
             blank: false,
             subs: !self.subs.is_empty(),
+            jobs: false,
             ask: None,
             by: self.by.clone(),
             error: match self.status.stuck() {

@@ -5,6 +5,7 @@
 
 mod act;
 pub(super) mod glimpse;
+mod jobs;
 mod queue;
 mod side;
 pub use act::{NotReady, blamed};
@@ -32,6 +33,8 @@ use fr_plugin::proto::{
 use fr_plugin::rpc::RpcError;
 use fr_plugin::version::Version;
 use serde_json::{Value, json};
+
+pub use jobs::LOOK;
 
 use super::host::{TITLE, plain};
 use super::plugins::Plugins;
@@ -704,6 +707,8 @@ struct Core {
     rest: Option<fr_core::agent::Rest>,
     /// 在等别的会话回复的（[`Talk::awaits`]）
     awaits: Vec<fr_core::mail::Await>,
+    /// 放到后台的命令（[`jobs`]）
+    jobs: jobs::Jobs,
     /// 先不给看的那一个，和从什么时候起
     hushed: Option<(String, Instant)>,
     /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
@@ -1134,6 +1139,7 @@ impl Talk {
                 guarded: false,
                 rest: None,
                 awaits: Vec::new(),
+                jobs: jobs::Jobs::default(),
                 hushed: None,
                 own: None,
                 settled: HashSet::new(),
@@ -2754,6 +2760,7 @@ impl Talk {
         let mut brief = core.state.info.brief();
         brief.home = Some(self.login.home.clone());
         brief.blank = !core.worked && !self.asked(&core);
+        brief.jobs = self.jobs_on(&core);
         // 查到了什么时候重置的照查到的
         let known = core.rest.as_ref().and_then(|rest| rest.at);
         brief.capped = (Self::capped(&core).flatten()).map(|hit| known.unwrap_or(hit.until()));
@@ -2887,6 +2894,7 @@ impl Talk {
             "sure": core.sure,
             "version": core.version,
             "registered": core.registered,
+            "jobs": self.jobs_on(&core),
             "trouble": core.trouble,
             "down": core.down,
             "gen": core.r#gen,

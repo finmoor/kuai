@@ -2124,6 +2124,7 @@ fn probe_error(err: &fr_plugin::rpc::RpcError) -> anyhow::Error {
 fn scan_loop(inner: Weak<Inner>, terms: Registry) {
     // 头一次马上做：触发器早点交给插件盯
     let mut beat: Option<Instant> = None;
+    let mut looked: Option<Instant> = None;
     // 看插件的来源里有没有新版：起来后过一阵看第一次，之后隔 [`UPDATES_EVERY`]
     let mut updates = Instant::now() + UPDATES_FIRST;
     loop {
@@ -2146,6 +2147,16 @@ fn scan_loop(inner: Weak<Inner>, terms: Registry) {
         }
         let procs = scan(&inner, &terms);
         runners::sweep(&inner, &terms, procs.as_ref());
+        if let Some(procs) = &procs
+            && looked.is_none_or(|at| at.elapsed() >= talk::LOOK)
+        {
+            looked = Some(Instant::now());
+            let talks: Vec<Arc<Talk>> = {
+                let talks = inner.talks.lock().unwrap_or_else(|e| e.into_inner());
+                talks.values().map(|entry| entry.talk.clone()).collect()
+            };
+            talks.iter().for_each(|talk| talk.look_jobs(procs));
+        }
         observe(&inner, &terms);
         inner.triggers.poll(&inner.plugins);
         inner.plugins.opens.revive(&inner.plugins);
