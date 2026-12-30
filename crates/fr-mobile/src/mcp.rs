@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fr_core::callback::{self, Listening, Stop};
+use fr_core::i18n::tr;
 use fr_core::mcp::{
     Agree, Board, Check, Entry, Import, Imported, Logging, Login, LoginEnd, Market, Range, Save,
     Switch, method,
 };
+use fr_core::oauth;
 use fr_core::protocol::{CAP_MCP, CAP_MCP_LOGIN};
 use fr_core::store::now_ms;
 use fr_front::mcp::{
@@ -130,11 +132,17 @@ pub fn mcp_allow(board: String, id: String) -> Option<McpAllow> {
     front::allow(&read(&board), &id)
 }
 
-/// 登录的窗口：`started` 是 [`Core::mcp_login`] 回的。
+/// 登录的窗口：`started` 是 [`Core::mcp_login`] 回的，`heard` 是手机上在收回调（[`McpCallback`]）。
 #[uniffi::export]
-pub fn mcp_login_view(name: String, started: String) -> McpLogin {
+pub fn mcp_login_view(name: String, started: String, heard: bool) -> McpLogin {
     let started: Logging = serde_json::from_str(&started).unwrap_or_default();
-    front::login(&name, &started)
+    front::login(&name, &started, heard)
+}
+
+/// 没能在手机上收回调时交给 [`Core::mcp_login`] 的地址。
+#[uniffi::export]
+pub fn mcp_redirect() -> String {
+    oauth::redirect(oauth::PORT)
 }
 
 /// 官方目录里搜到的：`found` 是 [`Core::mcp_search`] 回的。
@@ -264,7 +272,7 @@ impl Core {
         secret: String,
     ) -> Result<String, CoreError> {
         let save = front::login_client(&read(&board), &id, &client, &secret)
-            .ok_or_else(|| anyhow::anyhow!("no server {id}"))?;
+            .ok_or_else(|| anyhow::anyhow!(tr("此服务由插件提供，无法填写客户端")))?;
         self.mcp_put(&host, save)
     }
 

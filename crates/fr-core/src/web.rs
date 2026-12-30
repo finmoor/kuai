@@ -228,6 +228,7 @@ pub fn method_allowed(method: &str) -> bool {
         crate::mcp::method::LOGOUT,
         crate::mcp::method::CALLBACK,
         crate::mcp::method::CALLBACK_WAIT,
+        crate::mcp::method::CALLBACK_STOP,
         crate::mcp::method::MARKET,
         // 管理此主机
         "preset.homes",

@@ -40,12 +40,27 @@
 .mcp-var { font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); overflow-wrap: anywhere; }
 .mcp-var > b { margin-right: 6px; font-weight: 400; color: var(--fg); }
 .mcp-var.warn { color: var(--wait); }
+/* 一行话，前面筷子：等待登录 */
+.mcp-said { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 8px 16px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.mcp-said.bare { min-height: 0; padding: 0; color: var(--fg); }
+.mcp-signed { font-size: calc(13px * var(--k)); color: var(--mute); }
+.mcp-signed.warn { color: var(--wait); }
+/* 登录 */
+.mcp-login { display: flex; flex-direction: column; gap: 14px; }
+.mcp-login .dbody { margin: 0; }
+.mcp-login :is(label, .mcp-lab) { display: flex; flex-direction: column; gap: 6px; font-size: calc(13px * var(--k)); line-height: calc(19px * var(--k)); }
+.mcp-login :is(label, .mcp-lab) > span:first-child { color: var(--mute); }
+.mcp-back { display: flex; gap: 6px; }
+.mcp-back .field { flex: 1; min-width: 0; }
+.mcp-addr { display: flex; align-items: center; gap: 6px; padding: 5px 5px 5px 12px; border-radius: 10px; background: var(--code); }
+.mcp-addr code { flex: 1; min-width: 0; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
 /* 对话框：窗口矮时在里面滚，按钮留在下面 */
 .mcp-form, .mcp-imp { overflow-y: auto; }
 .mcp-form { max-height: max(200px, calc(100vh - 180px)); display: flex; flex-direction: column; gap: 14px; margin: 0 -4px; padding: 4px; }
 .mcp-form .ly-fl { width: 72px; }
 :not(:lang(zh)) > body .mcp-form .ly-fl { width: 104px; }
-.mcp-kv { width: 100%; display: flex; align-items: center; gap: 6px; }
+.mcp-kv { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mcp-kv > .ly-fnote { flex: 1 1 100%; margin: -3px 0 0; }
 .mcp-kv > .field { flex: 1; min-width: 0; }
 .mcp-kv > .field.mcp-val { flex: 1.4; }
 .mcp-val { display: flex; align-items: center; gap: 4px; }

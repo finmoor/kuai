@@ -748,4 +748,13 @@
     <string name="mcp_by_plugin">插件</string>
     <string name="mcp_late">更改在重启会话后生效</string>
     <string name="restart_session">重启会话</string>
+    <string name="mcp_login_ellipsis">登录…</string>
+    <string name="mcp_logout">退出登录</string>
+    <string name="mcp_login_wait">等待登录…</string>
+    <string name="mcp_login_again">重新开始</string>
+    <string name="mcp_login_late">登录已超时，请重新开始</string>
+    <string name="mcp_client">登录客户端</string>
+    <string name="mcp_client_id">客户端 ID</string>
+    <string name="mcp_client_secret">客户端密钥（可选）</string>
+    <string name="mcp_callback">回调地址</string>
 </resources>

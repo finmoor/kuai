@@ -751,4 +751,13 @@
     <string name="mcp_by_plugin">Plugin</string>
     <string name="mcp_late">Changes take effect after restarting the session</string>
     <string name="restart_session">Restart session</string>
+    <string name="mcp_login_ellipsis">Sign in…</string>
+    <string name="mcp_logout">Sign out</string>
+    <string name="mcp_login_wait">Waiting for sign-in…</string>
+    <string name="mcp_login_again">Start again</string>
+    <string name="mcp_login_late">Sign-in timed out. Start again.</string>
+    <string name="mcp_client">Sign-in client</string>
+    <string name="mcp_client_id">Client ID</string>
+    <string name="mcp_client_secret">Client secret (optional)</string>
+    <string name="mcp_callback">Callback URL</string>
 </resources>

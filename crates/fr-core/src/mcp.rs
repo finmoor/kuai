@@ -45,6 +45,8 @@ pub mod method {
     pub const CALLBACK: &str = "mcp.callback";
     /// 等回调来（`wait`），回 `{url}`；等不到的 `url` 空着
     pub const CALLBACK_WAIT: &str = "mcp.callback.wait";
+    /// 不登录了（`wait`）：停下，让出端口
+    pub const CALLBACK_STOP: &str = "mcp.callback.stop";
     /// 在官方目录里搜（`query`），回 [`super::Market`]
     pub const MARKET: &str = "mcp.market";
     /// `kuai mcp run` 要启动一个：凭条换来命令和变量（[`super::Open`] → [`super::Opened`]）

@@ -781,4 +781,13 @@
     <string name="mcp_by_plugin">Extensions</string>
     <string name="mcp_late">Les modifications prendront effet après le redémarrage de la session</string>
     <string name="restart_session">Redémarrer la session</string>
+    <string name="mcp_login_ellipsis">Se connecter…</string>
+    <string name="mcp_logout">Se déconnecter</string>
+    <string name="mcp_login_wait">En attente de la connexion…</string>
+    <string name="mcp_login_again">Recommencer</string>
+    <string name="mcp_login_late">La connexion a expiré. Recommencez.</string>
+    <string name="mcp_client">Client de connexion</string>
+    <string name="mcp_client_id">ID client</string>
+    <string name="mcp_client_secret">Secret client (facultatif)</string>
+    <string name="mcp_callback">URL de rappel</string>
 </resources>

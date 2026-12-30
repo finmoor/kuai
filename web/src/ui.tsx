@@ -468,6 +468,8 @@ export function Dialog(props: {
   bare?: boolean;
   /** 填过东西（[`useChanged`]）：点外面不关，Esc、×、「取消」先问要不要放弃（同电脑版 leave.rs） */
   changed?: boolean;
+  /** 点外面不关：要去别的窗口做完再回来的（登录） */
+  pinned?: boolean;
   class?: string;
 }) {
   // Esc、点外面用最新的关闭条件（不是打开时的）
@@ -499,7 +501,7 @@ export function Dialog(props: {
   }, []);
   const closable = props.closable !== false;
   return (
-    <div class="dim" onMouseDown={(event) => closable && !props.changed && event.target === event.currentTarget && props.onClose()}>
+    <div class="dim" onMouseDown={(event) => closable && !props.changed && !props.pinned && event.target === event.currentTarget && props.onClose()}>
       <div
         class={`dlg ${props.wide ? "wide" : ""} ${props.class ?? ""}`}
         style={props.width ? { width: `${props.width}px` } : undefined}

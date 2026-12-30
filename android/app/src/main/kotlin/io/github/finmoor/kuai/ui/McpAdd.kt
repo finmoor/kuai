@@ -208,6 +208,8 @@ internal fun McpForm(desk: McpDesk, first: McpDraft, live: Boolean, onBack: () -
     var draft by remember { mutableStateOf(first) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 「登录客户端」多半用不着，收着
+    var client by remember { mutableStateOf(first.client.isNotEmpty()) }
     val said = remember(desk.board, draft) { mcpCheck(desk.board.orEmpty(), draft) }
     fun put(next: McpDraft) {
         draft = next
@@ -257,6 +259,7 @@ internal fun McpForm(desk: McpDesk, first: McpDraft, live: Boolean, onBack: () -
                     { field(at, one.copy(value = it)) },
                     hint = if (said.kept.getOrNull(at) == true) stringResource(R.string.mcp_kept) else "",
                     secret = one.secret,
+                    note = one.hint.ifEmpty { null },
                     before = one.prefix,
                 )
                 Column(Modifier.outdent()) {
@@ -267,8 +270,23 @@ internal fun McpForm(desk: McpDesk, first: McpDraft, live: Boolean, onBack: () -
             }
             Column(Modifier.outdent()) {
                 if (draft.link.isNotEmpty()) RowItem(stringResource(R.string.mcp_get_key), icon = R.drawable.ic_external_link, onClick = { openUrl(context, draft.link) })
-                RowItem(stringResource(R.string.add), icon = R.drawable.ic_plus, onClick = { put(draft.copy(vars = draft.vars + McpField("", "", "", true))) })
+                RowItem(stringResource(R.string.add), icon = R.drawable.ic_plus, onClick = { put(draft.copy(vars = draft.vars + McpField("", "", "", true, ""))) })
                 said.notes.forEach { note -> Lead(note.text, color = if (note.warn) p.wait else p.mute) }
+                if (!draft.cmd) {
+                    SectionLabel(stringResource(R.string.mcp_client))
+                    if (!client) RowItem(stringResource(R.string.mcp_fill), icon = R.drawable.ic_pen, onClick = { client = true })
+                }
+            }
+            if (!draft.cmd && client) {
+                FormField(stringResource(R.string.mcp_client_id), draft.client, { put(draft.copy(client = it)) })
+                FormField(
+                    stringResource(R.string.mcp_client_secret),
+                    draft.clientSecret,
+                    { put(draft.copy(clientSecret = it)) },
+                    hint = if (said.clientKept) stringResource(R.string.mcp_kept) else "",
+                    secret = true,
+                    note = said.clientNote,
+                )
             }
         }
     }

@@ -518,6 +518,8 @@ pub struct McpOne {
     pub tools: Vec<String>,
     /// 由 Kuai 登录着：「已登录」「登录已过期」，旁边给「退出登录」；没登录过的是空的
     pub signed: String,
+    /// 过期了：旁边给「登录…」
+    pub expired: bool,
 }
 
 fn var(var: &Var, missing: bool) -> McpVar {
@@ -578,6 +580,7 @@ pub fn one(board: &Board, id: &str, checking: &[String], clock: Clock) -> Option
             Some(Signed::In) => tr("已登录").into(),
             Some(Signed::Expired) => tr("登录已过期").into(),
         },
+        expired: found.signed == Some(Signed::Expired),
         row,
     })
 }
@@ -878,6 +881,8 @@ pub struct McpCheck {
     pub kept: Vec<bool>,
     /// 客户端密钥存没存着
     pub client_kept: bool,
+    /// 「登录客户端」下面的一句：什么时候要填、登记哪个回调地址
+    pub client_note: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -1085,6 +1090,10 @@ pub fn check(board: &Board, draft: &McpDraft) -> McpCheck {
     let client = (old.filter(|row| same(row))).and_then(|row| row.server.client.as_ref());
     McpCheck {
         client_kept: client.is_some_and(|one| one.secret && one.id == draft.client.trim()),
+        client_note: tf!(
+            "仅在服务要求事先登记客户端时填写，回调地址为 {url}",
+            url = oauth::redirect(PORT)
+        ),
         notes,
         kept,
     }
@@ -1525,6 +1534,8 @@ pub struct McpLogin {
     pub title: String,
     /// 打开浏览器以前写出要去哪：「将在浏览器中打开 linear.app」
     pub text: String,
+    /// 在浏览器中打开的；主机给的不是正经网址时是空的，不能点
+    pub url: String,
     /// 粘贴的那一格上面写的
     pub paste: String,
     /// 收不到回调，只能粘贴
@@ -1535,8 +1546,16 @@ pub struct McpLogin {
     pub redirect: String,
 }
 
-/// 开始登录后主机回的 [`mcp::Logging`] 写成窗口上的字；`name` 是服务的名称。
-pub fn login(name: &str, started: &mcp::Logging) -> McpLogin {
+/// 主机给的网址能不能直接打开：`javascript:`、`file:` 和不加密的都不行，回空的。
+fn openable(url: &str) -> String {
+    match oauth::is_safe(url) {
+        true => url.trim().into(),
+        false => String::new(),
+    }
+}
+
+/// 开始登录后主机回的 [`mcp::Logging`] 写成窗口上的字；`name` 是服务的名称，`heard` 是这一端收着回调。
+pub fn login(name: &str, started: &mcp::Logging, heard: bool) -> McpLogin {
     let host = started.host.as_str();
     McpLogin {
         title: tf!("登录 {name}", name),
@@ -1547,14 +1566,16 @@ pub fn login(name: &str, started: &mcp::Logging) -> McpLogin {
             ),
             false => tf!("登录在浏览器中进行，网站为 {host}。", host),
         },
-        paste: match started.paste {
-            true => tf!(
+        url: openable(&started.url),
+        paste: match (started.paste, heard) {
+            (true, _) => tf!(
                 "端口 {port} 被占用，无法自动完成。登录后请将浏览器地址栏中的网址粘贴到此处",
                 port = PORT
             ),
-            false => tr("未自动完成时，将浏览器地址栏中的网址粘贴到此处").into(),
+            (false, false) => tr("登录后浏览器将无法打开页面，请将地址栏中的网址粘贴到此处").into(),
+            (false, true) => tr("未自动完成时，将浏览器地址栏中的网址粘贴到此处").into(),
         },
-        only_paste: started.paste,
+        only_paste: started.paste || !heard,
         client: started.needs_client,
         redirect: oauth::redirect(PORT),
     }
@@ -1603,7 +1624,7 @@ pub fn market(board: &Board, found: &mcp::Market) -> Vec<McpListed> {
             publisher: one.id.clone(),
             about: one.about.clone(),
             at: server.map_or_else(|| mcp_market::unable().into(), Server::at),
-            site: one.site.clone(),
+            site: openable(&one.site),
             able: server.is_some() && !has,
             has,
         }

@@ -175,10 +175,17 @@ pub fn mcp_allow(board: &str, id: &str) -> Result<String, JsError> {
     })
 }
 
-/// 登录的窗口（[`front::McpLogin`]）：`started` 是 `mcp.login` 回的。
+/// 登录的窗口（[`front::McpLogin`]）：`started` 是 `mcp.login` 回的，`heard` 是有人在收回调。
 #[wasm_bindgen]
-pub fn mcp_login(name: &str, started: &str) -> Result<String, JsError> {
-    Ok(json(&front::login(name, &read::<Logging>(started)?)))
+pub fn mcp_login(name: &str, started: &str, heard: bool) -> Result<String, JsError> {
+    let started: Logging = read(started)?;
+    Ok(json(&front::login(name, &started, heard)))
+}
+
+/// 没人收回调时交给 `mcp.login` 的地址：浏览器打不开，网址由人粘贴回来。
+#[wasm_bindgen]
+pub fn mcp_redirect() -> String {
+    fr_core::oauth::redirect(fr_core::oauth::PORT)
 }
 
 /// 登记好的客户端存进服务里：`mcp.save` 的参数；没有这个服务的是 null。

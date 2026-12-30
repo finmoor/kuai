@@ -61,14 +61,14 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 // 主机页 →「MCP」（同电脑版「管理此主机」的那一页）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务在这里，添加、编辑、
-// 导入在 McpAdd.kt。写什么字、点了是什么都由核心定（fr_front::mcp），这里只画、只调接口。
+// 导入在 McpAdd.kt，登录在 McpLogin.kt。写什么字、点了是什么都由核心定（fr_front::mcp），这里只画、只调接口。
 
 /** 一个要确认的：[run] 是点了确认以后。 */
 internal class McpAsked(val ask: McpAsk, val danger: Boolean = false, val run: () -> Unit)
 
 /** 主机上的清单，几页共用。改动都回改完以后的那一份，整个换掉；没成的写原因，再读一遍。 */
 @Stable
-internal class McpDesk(val core: Core, val host: String, private val scope: CoroutineScope) {
+internal class McpDesk(val core: Core, val host: String, internal val scope: CoroutineScope, internal val late: String) {
     /** 主机回的那一份（核心认的 JSON）；没读到过是空的 */
     var board by mutableStateOf<String?>(null)
         private set
@@ -77,6 +77,9 @@ internal class McpDesk(val core: Core, val host: String, private val scope: Coro
     var checking by mutableStateOf<List<String>>(emptyList())
         private set
     var asked by mutableStateOf<McpAsked?>(null)
+    /** 正在退出登录 */
+    var leaving by mutableStateOf(false)
+        private set
 
     /** 改动一个一个来：后点的不会先到 */
     private val order = Mutex()
@@ -114,6 +117,17 @@ internal class McpDesk(val core: Core, val host: String, private val scope: Coro
         scope.launch {
             tried { core.mcpProbe(host, fresh) }
             checking = checking - fresh.toSet()
+        }
+    }
+
+    /** 退出登录：要连网，不排在改动里。 */
+    fun logout(id: String) {
+        if (leaving) return
+        leaving = true
+        error = null
+        scope.launch {
+            tried { core.mcpLogout(host, id) }
+            leaving = false
         }
     }
 
@@ -186,7 +200,8 @@ internal fun List<String>.filled(by: String = " · ") = filter { it.isNotEmpty()
 @Composable
 fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val desk = remember(core, host) { McpDesk(core, host, scope) }
+    val late = stringResource(R.string.mcp_login_late)
+    val desk = remember(core, host) { McpDesk(core, host, scope, late) }
     // 开着哪一页：空的是清单，`add`、`import`，`s/<编号>` 是单个服务
     var at by rememberSaveable { mutableStateOf("") }
     // 添加页的输入框里写着的：打开表单再回来还在。粘贴的可能带着密钥，不存进系统保管的界面状态
@@ -194,6 +209,7 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
     val picks = remember(typed) { McpPicks() }
     var form by remember { mutableStateOf<McpDraft?>(null) }
     var allowing by remember { mutableStateOf<McpAllow?>(null) }
+    var signing by remember { mutableStateOf<McpSignIn?>(null) }
     // 别的主机上改的同步过来：重读
     val turn = syncTurn(host)
     LaunchedEffect(desk, live, turn) { if (live) desk.load() }
@@ -207,11 +223,14 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
             McpAct.ALLOW -> allowing = mcpAllow(desk.board.orEmpty(), row.id)
             McpAct.FILL -> form = mcpDraftEdit(desk.board.orEmpty(), row.id)
             McpAct.RETRY -> desk.check(listOf(row.id))
+            McpAct.LOGIN -> signing = McpSignIn(desk, row.id, row.name)
             McpAct.NONE -> {}
         }
     }
     val draft = form
+    val sign = signing
     when {
+        sign != null -> McpLoginPage(sign, live) { signing = null }
         // 好几条里的一条填好了还留在添加页，加完剩下的
         draft != null -> McpForm(desk, draft, live, onBack = { form = null }) {
             form = null
@@ -219,7 +238,16 @@ fun McpScreen(core: Core, host: String, live: Boolean, onPlugins: () -> Unit, on
         }
         at == "add" -> McpAddPage(desk, live, typed, { typed = it }, picks, onForm = { form = it }, onDone = ::home, onBack = ::home)
         at == "import" -> McpImportPage(desk, live, onBack = ::home)
-        at.startsWith("s/") -> McpOnePage(desk, at.removePrefix("s/"), live, ::act, onEdit = { form = it }, onPlugins, onBack = ::home)
+        at.startsWith("s/") -> McpOnePage(
+            desk,
+            at.removePrefix("s/"),
+            live,
+            ::act,
+            onEdit = { form = it },
+            onLogin = { signing = McpSignIn(desk, it.id, it.name) },
+            onPlugins,
+            onBack = ::home,
+        )
         else -> {
             BackHandler(onBack = onBack)
             McpList(desk, live, ::act, scroll, onOpen = { at = it }, onBack)
@@ -264,12 +292,13 @@ private fun toneColor(tone: McpTone): Color? = when (tone) {
     McpTone.PLAIN, McpTone.BUSY -> null
 }
 
-/** 状态旁边的按钮写什么。 */
+/** 状态旁边的按钮写什么；空的没有按钮。 */
 @Composable
-private fun actText(state: McpState): String = when (state.act) {
+private fun actText(desk: McpDesk, state: McpState): String = when (state.act) {
     McpAct.ALLOW -> stringResource(R.string.mcp_confirm)
     McpAct.FILL -> stringResource(R.string.mcp_fill)
     McpAct.RETRY -> stringResource(R.string.retry)
+    McpAct.LOGIN -> if (desk.core.canMcpLogin(desk.host)) stringResource(R.string.mcp_login_ellipsis) else ""
     McpAct.NONE -> ""
 }
 
@@ -305,7 +334,7 @@ private fun McpList(
                 return@Rolling
             }
             if (page.rows.isEmpty()) Lead(stringResource(R.string.mcp_none))
-            page.rows.forEach { row -> McpLine(row, live, { act(row) }) { onOpen("s/${row.id}") } }
+            page.rows.forEach { row -> McpLine(desk, row, live, { act(row) }) { onOpen("s/${row.id}") } }
             if (page.own.isNotEmpty()) {
                 SectionLabel(
                     stringResource(R.string.mcp_own),
@@ -339,7 +368,7 @@ private fun McpList(
 
 /** 清单的一行：状态写在名称下面，右边是在用它的几家程序；待确认的是「确认…」。 */
 @Composable
-private fun McpLine(row: McpRow, live: Boolean, onAct: () -> Unit, onClick: () -> Unit) {
+private fun McpLine(desk: McpDesk, row: McpRow, live: Boolean, onAct: () -> Unit, onClick: () -> Unit) {
     RowItem(
         row.name,
         sub = listOf(row.state.text, row.range).filled(),
@@ -350,7 +379,7 @@ private fun McpLine(row: McpRow, live: Boolean, onAct: () -> Unit, onClick: () -
         onClick = onClick,
     ) {
         if (row.asked) {
-            TextLink(actText(row.state), enabled = live, onClick = onAct)
+            TextLink(actText(desk, row.state), enabled = live, onClick = onAct)
         } else {
             val used = row.seats.filter { it.look == McpLook.ON || it.look == McpLook.OWN }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -382,6 +411,7 @@ private fun McpOnePage(
     live: Boolean,
     act: (McpRow) -> Unit,
     onEdit: (McpDraft?) -> Unit,
+    onLogin: (McpRow) -> Unit,
     onPlugins: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -413,7 +443,7 @@ private fun McpOnePage(
             if (row.state.strip.isNotEmpty()) {
                 val bad = row.state.tone == McpTone.BAD
                 Notice(if (bad) R.drawable.ic_circle_x else R.drawable.ic_triangle_alert, row.state.strip, if (bad) p.bad else p.wait) {
-                    val text = actText(row.state)
+                    val text = actText(desk, row.state)
                     if (text.isNotEmpty()) TextLink(text, enabled = live) { act(row) }
                 }
             }
@@ -430,6 +460,16 @@ private fun McpOnePage(
                     subColor = if (value.missing) p.wait else null,
                     onClick = if (open) ({ onEdit(mcpDraftEdit(desk.board.orEmpty(), id)) }) else null,
                 ) { if (open) Tail(stringResource(if (value.missing) R.string.mcp_fill else R.string.mcp_change)) }
+            }
+            if (one.signed.isNotEmpty()) {
+                RowItem(stringResource(R.string.sign_in_state), sub = one.signed, subColor = if (one.expired) p.wait else null) {
+                    when {
+                        !desk.core.canMcpLogin(desk.host) -> {}
+                        desk.leaving -> Sticks(20.dp)
+                        one.expired -> TextLink(stringResource(R.string.mcp_login_ellipsis), enabled = live) { onLogin(row) }
+                        else -> TextLink(stringResource(R.string.mcp_logout), enabled = live) { desk.logout(id) }
+                    }
+                }
             }
             if (!row.asked) {
                 SectionLabel(stringResource(R.string.mcp_programs))

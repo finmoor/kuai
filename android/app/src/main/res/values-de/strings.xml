@@ -781,4 +781,13 @@
     <string name="mcp_by_plugin">Plugins</string>
     <string name="mcp_late">Änderungen werden nach einem Neustart der Sitzung wirksam</string>
     <string name="restart_session">Sitzung neu starten</string>
+    <string name="mcp_login_ellipsis">Anmelden …</string>
+    <string name="mcp_logout">Abmelden</string>
+    <string name="mcp_login_wait">Warten auf Anmeldung…</string>
+    <string name="mcp_login_again">Neu beginnen</string>
+    <string name="mcp_login_late">Zeitüberschreitung bei der Anmeldung. Bitte erneut starten.</string>
+    <string name="mcp_client">Anmelde-Client</string>
+    <string name="mcp_client_id">Client-ID</string>
+    <string name="mcp_client_secret">Client-Secret (optional)</string>
+    <string name="mcp_callback">Callback-URL</string>
 </resources>

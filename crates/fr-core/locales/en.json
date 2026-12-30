@@ -6885,8 +6885,16 @@
   "登录在浏览器中进行，网站为 {host}。": "You sign in with your browser, on {host}.",
   "端口 {port} 被占用，无法自动完成。登录后请将浏览器地址栏中的网址粘贴到此处": "Port {port} is in use, so sign-in cannot finish automatically. After signing in, paste the URL from the browser's address bar here",
   "未自动完成时，将浏览器地址栏中的网址粘贴到此处": "If it does not finish automatically, paste the URL from the browser's address bar here",
-  "请在各程序中登录。": "Sign in from each program.",
   "由 Kuai 提供": "Provided by Kuai",
   "更改在重启会话后生效": "Changes take effect after restarting the session",
-  "重启会话": "Restart session"
+  "重启会话": "Restart session",
+  "登录后浏览器将无法打开页面，请将地址栏中的网址粘贴到此处": "After you sign in, the browser will not be able to open the page. Paste the URL from its address bar here",
+  "仅在服务要求事先登记客户端时填写，回调地址为 {url}": "Only needed when the server requires a client registered in advance. Callback URL: {url}",
+  "等待登录…": "Waiting for sign-in…",
+  "重新开始": "Start again",
+  "登录客户端": "Sign-in client",
+  "客户端 ID": "Client ID",
+  "回调地址": "Callback URL",
+  "此服务由插件提供，无法填写客户端": "This server comes from a plugin, so a client cannot be entered",
+  "客户端密钥（可选）": "Client secret (optional)"
 }

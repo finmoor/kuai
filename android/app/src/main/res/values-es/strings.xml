@@ -781,4 +781,13 @@
     <string name="mcp_by_plugin">Complementos</string>
     <string name="mcp_late">Los cambios se aplicarán después de reiniciar la sesión</string>
     <string name="restart_session">Reiniciar la sesión</string>
+    <string name="mcp_login_ellipsis">Iniciar sesión…</string>
+    <string name="mcp_logout">Cerrar sesión</string>
+    <string name="mcp_login_wait">Esperando el inicio de sesión…</string>
+    <string name="mcp_login_again">Volver a empezar</string>
+    <string name="mcp_login_late">El inicio de sesión caducó. Vuelva a empezar.</string>
+    <string name="mcp_client">Cliente de inicio de sesión</string>
+    <string name="mcp_client_id">ID de cliente</string>
+    <string name="mcp_client_secret">Secreto de cliente (opcional)</string>
+    <string name="mcp_callback">URL de retorno</string>
 </resources>

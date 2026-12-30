@@ -6884,8 +6884,16 @@
   "登录在浏览器中进行，网站为 {host}。": "La connexion se fait dans le navigateur, sur {host}.",
   "端口 {port} 被占用，无法自动完成。登录后请将浏览器地址栏中的网址粘贴到此处": "Le port {port} est occupé : la connexion ne peut pas se terminer automatiquement. Ensuite, collez ici l’URL de la barre d’adresse du navigateur",
   "未自动完成时，将浏览器地址栏中的网址粘贴到此处": "Si elle ne se termine pas automatiquement, collez ici l’URL de la barre d’adresse du navigateur",
-  "请在各程序中登录。": "Connectez-vous dans chaque programme.",
   "由 Kuai 提供": "Fourni par Kuai",
   "更改在重启会话后生效": "Les modifications prendront effet après le redémarrage de la session",
-  "重启会话": "Redémarrer la session"
+  "重启会话": "Redémarrer la session",
+  "登录后浏览器将无法打开页面，请将地址栏中的网址粘贴到此处": "Après la connexion, le navigateur ne pourra pas ouvrir la page. Collez ici l’URL de sa barre d’adresse",
+  "仅在服务要求事先登记客户端时填写，回调地址为 {url}": "À remplir uniquement si le serveur exige un client enregistré au préalable. URL de rappel : {url}",
+  "等待登录…": "En attente de la connexion…",
+  "重新开始": "Recommencer",
+  "登录客户端": "Client de connexion",
+  "客户端 ID": "ID client",
+  "回调地址": "URL de rappel",
+  "此服务由插件提供，无法填写客户端": "Ce serveur provient d’une extension : impossible de renseigner un client",
+  "客户端密钥（可选）": "Secret client (facultatif)"
 }
