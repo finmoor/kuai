@@ -658,7 +658,7 @@ export function startSsh(host: string, n: number, dir?: string, name?: string, s
     askTargets.delete(stream.id);
     if (dropped) return;
     dropped = true;
-    stream.cancel();
+    stream.leave();
   };
   askTargets.set(stream.id, host);
   timer = window.setTimeout(drop, ASK_WAIT);

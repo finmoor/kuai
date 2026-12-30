@@ -733,7 +733,7 @@ export function TermView(props: {
     return () => {
       gone = true;
       alive.current = false;
-      stream.cancel();
+      stream.leave();
     };
   }, [id, round, retry]);
 

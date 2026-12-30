@@ -359,7 +359,7 @@ export async function initHere(): Promise<void> {
 
 function subscribe(path: string): void {
   window.clearTimeout(again);
-  feed?.cancel();
+  feed?.leave();
   feed = null;
   const live = connection();
   if (!live || !repo || repoPath.value !== path) return;
@@ -421,7 +421,7 @@ export function retryRepo(): void {
 /** 打开一个仓库（订阅它）；返回的函数是关掉。连接重新接上时再调一次。 */
 export function openRepo(path: string): () => void {
   if (repoPath.value !== path || !repo) {
-    feed?.cancel();
+    feed?.leave();
     feed = null;
     repo = new Repo(path);
     repoPath.value = path;
@@ -448,7 +448,7 @@ export function openRepo(path: string): () => void {
     document.removeEventListener("visibilitychange", back);
     window.removeEventListener("focus", back);
     window.clearTimeout(again);
-    feed?.cancel();
+    feed?.leave();
     feed = null;
   };
 }

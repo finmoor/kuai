@@ -4,12 +4,13 @@
 
 /** 接口报的错。程序只认 `code`，`message` 是照握手时的语言写的。 */
 export class ApiError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly details?: unknown,
-  ) {
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(code: string, message: string, details?: unknown) {
     super(message);
+    this.code = code;
+    this.details = details;
   }
 }
 
@@ -71,11 +72,15 @@ interface Pending {
   chunk?: Chunk;
 }
 
-/** 一个流式请求：一块块来，`done` 是最后一条；`cancel` 叫 kuaid 停下。 */
+/** 一个流式请求：一块块来，`done` 是最后一条。 */
 export interface Stream {
   id: number;
   done: Promise<{ head: Head; payload: Uint8Array }>;
+  /** 叫 kuaid 停下，`done` 照常等最后一条。 */
   cancel(): void;
+  /** 不看了：叫 kuaid 停下，之后来的都不要，`done` 不再了结。订阅（`events.subscribe`、`chat.watch`）、接着的
+   *  终端停下时 kuaid 不回最后一条，用这个：等着的话，收它的函数连同带着的整个终端、对话一直留到断开。 */
+  leave(): void;
 }
 
 const encoder = new TextEncoder();
@@ -103,7 +108,10 @@ export class Conn {
   /** 断开时叫一次。`code` 是 WebSocket 的关闭码。 */
   onClose: ((code: number) => void) | null = null;
 
-  private constructor(private ws: WebSocket) {
+  private ws: WebSocket;
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
     ws.binaryType = "arraybuffer";
     ws.onmessage = (event) => this.feed(new Uint8Array(event.data as ArrayBuffer));
     ws.onclose = (event) => this.shut(event.code);
@@ -238,6 +246,11 @@ export class Conn {
       done,
       cancel: () => {
         if (this.pending.has(id)) this.send("cancel", { id });
+      },
+      leave: () => {
+        if (!this.pending.delete(id)) return;
+        this.send("cancel", { id });
+        this.onEnd?.(id);
       },
     };
   }

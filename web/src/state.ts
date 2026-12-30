@@ -441,7 +441,7 @@ export function open(what: Call): Promise<string> {
       const term = (head.result as { term?: string } | undefined)?.term;
       if (term && !got) {
         got = true;
-        stream.cancel();
+        stream.leave();
         resolve(term);
       }
     });

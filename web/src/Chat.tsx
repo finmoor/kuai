@@ -219,7 +219,7 @@ function useChat(source: ChatSource, raising: boolean) {
     );
     return () => {
       gone = true;
-      stream.cancel();
+      stream.leave();
     };
   }, [chat, round, raising]);
   return { chat, version, bump, loaded, lost, syncing: late && !loaded && !lost, alive: () => !freed.current };
