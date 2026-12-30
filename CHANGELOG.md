@@ -6,6 +6,20 @@
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
+## Unreleased
+
+- New MCP page under Manage This Host. Add an MCP server once, and Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai can all use it. MCP servers already set up in those programs keep working.
+- Add an MCP server by pasting a URL, a command or a JSON configuration from its documentation, or pick a common one from the list. Kuai checks the connection and shows how many tools it offers.
+- Choose which AI programs use each MCP server, and limit it to selected projects. Changes apply to sessions started afterwards.
+- Import MCP servers already set up in your AI programs, by copying them or moving them to Kuai. The original file is backed up before anything is removed from it.
+- Antigravity reads MCP servers only from its own settings file, so Kuai asks before adding any to it.
+- MCP servers sync between your hosts like presets and plugins. Keys and tokens you enter stay with Kuai and are not written to your AI programs' settings files.
+- An AI in a session can suggest an MCP server, which stays off until you allow it.
+- The MCP servers section in a session's details now tells the ones provided by Kuai from the ones in your own settings files, and says why one was left out.
+- New commands: `kuai mcp list`, `add`, `remove`, `on`, `off` and `check`.
+- Android: Add, import, edit and check MCP servers from the host page.
+- Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
+
 ## 3.5.0
 
 - Your hosts are now one shared list. Add, rename or remove a host anywhere and every host follows. Each computer shows itself as This computer; turning a host off and connecting at startup stay per computer.

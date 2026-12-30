@@ -1,5 +1,6 @@
 //! 对话页照官方的几处：mod 画的横条、面板，上下文的明细，右侧栏的指令、记忆、MCP 服务，恢复会话。
 
+use fr_core::about::{About, Server};
 use gpui_kit::{App, ElementId, Window};
 use serde_json::{Value, json};
 
@@ -260,6 +261,101 @@ async fn 右侧栏的指令_记忆_mcp_服务(cx: &mut TestAppContext) {
     })
     .await;
     assert!(!read(&memory.join("MEMORY.md")).contains("load.md"));
+    ui.kuai(&["session", "close", &id, "-y"]);
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
+async fn 右侧栏写出由_kuai_提供的服务_没带上的写原因_更改后重启会话(
+    cx: &mut TestAppContext,
+) {
+    let mut ui = Ui::new(cx);
+    ui.isolate_shell();
+    ui.own_home();
+    let repo = changed_repo(&ui, "carried");
+    prepare(&ui);
+    let own = json!({"mcpServers": {"demo": {"command": "demo"}}});
+    std::fs::write(repo.join(".mcp.json"), own.to_string()).unwrap();
+    let (handle, ws) = open_changes(&ui, settings(), &repo, cx).await;
+    let id = talk(&ui, handle, &ws, &repo, cx).await;
+    ui.kuai(&["session", "send", &id, "你好", "--wait"]);
+    until(
+        cx,
+        handle,
+        "说完了，只有它自己配的",
+        |window, _| {
+            dump(window).contains("chat-said") && label(window, ("details-mcp", 0usize)) == "demo"
+        },
+    )
+    .await;
+    // 一轮说完右侧栏会再问一次，等它问完
+    cx.executor().timer(Duration::from_secs(1)).await;
+
+    // 假 Claude Code 的命令不会带上 Kuai 的服务：当成主机回的
+    let server = |name: &str, from: &str, why: &str| Server {
+        name: name.into(),
+        from: from.into(),
+        kuai: from.is_empty(),
+        why: why.into(),
+        late: name == "open",
+        ..Server::default()
+    };
+    let about = About {
+        servers: vec![
+            server("demo", ".mcp.json", ""),
+            server("open", "", ""),
+            server("shut", "", "缺少密钥 TOKEN"),
+        ],
+        reconnect: true,
+        ..About::default()
+    };
+    in_window(cx, handle, |_, cx| {
+        ws.update(cx, |ws, cx| ws.told(&about, cx))
+    });
+    until(cx, handle, "没带上的写原因", |window, _| {
+        label(window, ("details-mcp-why", 2usize)) == "缺少密钥 TOKEN"
+            && label(window, ("details-mcp-why", 1usize)).is_empty()
+    })
+    .await;
+    // 点开写着是谁提供的；没带上的没有「重新连接」
+    let all = [".mcp.json", "由 Kuai 提供", "由 Kuai 提供"];
+    for (row, from) in all.into_iter().enumerate() {
+        click(cx, handle, ("details-mcp", row));
+        until(cx, handle, "写着是谁提供的", move |window, _| {
+            label(window, "mcp-from") == from
+        })
+        .await;
+        in_window(cx, handle, |window, _| {
+            assert_eq!(shown(window, "mcp-again"), row != 2, "{}", dump(window));
+        });
+        press_key(cx, handle, "escape");
+        until(cx, handle, "弹窗关了", |window, _| {
+            window.try_find("mcp-from").is_none()
+        })
+        .await;
+    }
+
+    // 清单改过了：重启会话，接着原来的对话
+    let talking = |ui: &Ui| {
+        let listed = ui.kuai(&["session", "list", "--json"]);
+        let listed: Value = serde_json::from_str(&listed).unwrap();
+        let one = &listed["items"][0];
+        (one["term"].clone(), one["talk"]["session"].clone())
+    };
+    let before = talking(&ui);
+    until(cx, handle, "「重启会话」", |window, _| {
+        shown(window, "details-late") && ready(window, "details-restart")
+    })
+    .await;
+    click(cx, handle, "details-restart");
+    until(cx, handle, "重启完了，重新问过", |window, _| {
+        label(window, ("details-mcp", 0usize)) == "demo"
+            && !shown(window, "details-late")
+            && !shown(window, ("details-mcp", 1usize))
+            && dump(window).contains("chat-said")
+    })
+    .await;
+    assert_eq!(talking(&ui), before);
     ui.kuai(&["session", "close", &id, "-y"]);
     ui.finish(cx);
 }
