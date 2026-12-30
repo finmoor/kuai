@@ -312,6 +312,10 @@ impl Hub {
                 let wait = params["wait"].as_str().unwrap_or_default();
                 return Ok(json!({ "url": self.logins.heard(wait) }));
             }
+            m::CALLBACK_STOP => {
+                (self.logins).stop(params["wait"].as_str().unwrap_or_default());
+                return Ok(json!({}));
+            }
             m::MARKET => {
                 let list = market::search(params["query"].as_str().unwrap_or_default());
                 let list = list.map_err(|why| refuse(ErrorCode::Failed, why))?;

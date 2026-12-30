@@ -20,6 +20,10 @@ struct State {
     challenge: String,
     /// 不让自动注册
     closed: bool,
+    /// 只收这种验证方式的客户端，注册时发一个密钥
+    method: &'static str,
+    /// 令牌接口收到的 `Authorization`
+    basic: String,
     /// 不登录也能连
     open: bool,
     /// 令牌接口暂时坏了
@@ -126,10 +130,23 @@ fn answer(mut stream: TcpStream, base: &str, state: &Mutex<State>) -> std::io::R
                 "revocation_endpoint": format!("{base}/revoke"),
                 "scopes_supported": ["read", "offline_access"],
                 "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported": match state.method {
+                    "" => vec!["none", "client_secret_post"],
+                    method => vec![method],
+                },
             }),
         ),
         "/register" if state.closed => (403, json!({ "error": "access_denied" })),
-        "/register" => (201, json!({ "client_id": "c1" })),
+        "/register" => {
+            let ask: Value = serde_json::from_slice(&body).unwrap_or_default();
+            match (state.method, ask["token_endpoint_auth_method"].as_str()) {
+                ("", Some("none")) => (201, json!({ "client_id": "c1" })),
+                (method, Some(asked)) if method == asked => {
+                    (201, json!({ "client_id": "c1", "client_secret": "z 1" }))
+                }
+                _ => (400, json!({ "error": "invalid_client_metadata" })),
+            }
+        }
         "/revoke" => {
             state.revoked = form(&body)["token"].clone();
             (200, json!({}))
@@ -145,10 +162,12 @@ fn answer(mut stream: TcpStream, base: &str, state: &Mutex<State>) -> std::io::R
                 _ => !state.refresh.is_empty() && form["refresh_token"] == state.refresh,
             };
             state.forms.push(form);
+            state.basic = auth;
             if good {
                 state.made += 1;
                 let made = state.made;
-                (state.access, state.refresh) = (format!("a{made}"), format!("r{made}"));
+                (state.access, state.refresh) =
+                    (format!("access-{made}"), format!("refresh-{made}"));
                 let State {
                     access,
                     refresh,
@@ -256,18 +275,21 @@ fn 登录_用上令牌_退出() {
     assert_eq!(row.checked.unwrap().end, End::Ok { tools });
     let ready = bench.hub.all().remove(0);
     let opened = bench.hub.resolve(&ready, None).unwrap();
-    assert_eq!(opened.env["Authorization"], "Bearer a1");
+    assert_eq!(opened.env["Authorization"], "Bearer access-1");
     // 令牌不进清单，也不进给程序的配置
     let text = std::fs::read_to_string(bench.home.join(".kuai/mcp.json")).unwrap();
-    assert!(!text.contains("a1") && !text.contains("r1"));
+    assert!(!text.contains("access-1") && !text.contains("refresh-1"));
     let made = bench.carry("claude").unwrap();
     let at = made.command.find("--mcp-config=").unwrap() + "--mcp-config=".len();
     let file = made.command[at..].split([' ', '\'', '"']).next().unwrap();
     let config = std::fs::read_to_string(file).unwrap();
-    assert!(config.contains("mcp") && !config.contains("a1"), "{config}");
+    assert!(
+        config.contains("mcp") && !config.contains("access-1"),
+        "{config}"
+    );
 
     bench.hub.logout("fake").unwrap();
-    assert_eq!(fake.state.locked().revoked, "r1");
+    assert_eq!(fake.state.locked().revoked, "refresh-1");
     assert_eq!(bench.row("fake").signed, None);
     assert!(
         !bench
@@ -393,4 +415,53 @@ fn 没同意的写明原因() {
     let back = format!("code=bad&state={}", query["state"]);
     assert!(said(finish(&bench, &login, &back, 7)).ends_with("未完成登录：no such grant"));
     assert_eq!(bench.row("fake").signed, None);
+}
+
+#[test]
+fn 注册_照它收的验证方式() {
+    for method in ["client_secret_post", "client_secret_basic"] {
+        let (bench, fake) = (Bench::new(), Fake::new());
+        fake.state.locked().method = method;
+        bench.put(fake.server(), &[]).unwrap();
+        sign_in(&bench, &fake);
+        let state = fake.state.locked();
+        let posted = state.forms[0].get("client_secret").map(String::as_str);
+        if method == "client_secret_post" {
+            assert_eq!((posted, &*state.basic), (Some("z 1"), ""));
+        } else {
+            let pair = fr_core::b64::encode(b"c1:z%201");
+            assert_eq!((posted, &*state.basic), (None, &*format!("Basic {pair}")));
+        }
+    }
+}
+
+#[test]
+fn 替网页收回调_不等了就让出端口() {
+    let bench = Bench::new();
+    let ask = |method: &str, params: Value| {
+        (bench.hub)
+            .request(method, params, From::default())
+            .unwrap()
+    };
+    let one = ask(m::CALLBACK, json!({}));
+    let redirect = one["redirect"].as_str().unwrap().to_string();
+    let port: u16 = redirect.split([':', '/']).nth(4).unwrap().parse().unwrap();
+    let wait = json!({ "wait": one["wait"] });
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| ask(m::CALLBACK_WAIT, wait.clone()));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        ask(m::CALLBACK_STOP, wait.clone());
+        assert_eq!(waiting.join().unwrap(), json!({ "url": "" }));
+    });
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+    // 收到的交回去
+    let two = ask(m::CALLBACK, json!({}));
+    let redirect = two["redirect"].as_str().unwrap().to_string();
+    let host = redirect["http://".len()..].split('/').next().unwrap();
+    let mut stream = TcpStream::connect(host).unwrap();
+    write!(stream, "GET /callback?code=a&state=b HTTP/1.1\r\n\r\n").unwrap();
+    stream.read_to_string(&mut String::new()).unwrap();
+    let got = ask(m::CALLBACK_WAIT, json!({ "wait": two["wait"] }));
+    assert_eq!(got["url"], format!("{redirect}?code=a&state=b"));
+    assert_eq!(ask(m::CALLBACK_WAIT, json!({ "wait": "x" }))["url"], "");
 }

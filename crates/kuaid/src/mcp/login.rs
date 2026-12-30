@@ -102,7 +102,14 @@ pub(super) struct Logins {
     /// 一个服务一把：续期、退出排队
     turns: Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     /// 替网页收着的回调
-    callbacks: Mutex<BTreeMap<String, mpsc::Receiver<String>>>,
+    callbacks: Mutex<BTreeMap<String, Hearing>>,
+}
+
+struct Hearing {
+    /// 有人在等了的是 None
+    told: Option<mpsc::Receiver<String>>,
+    stop: fr_core::callback::Stop,
+    until: Instant,
 }
 
 impl Logins {
@@ -112,7 +119,14 @@ impl Logins {
         let redirect = listening.redirect();
         let wait = fr_core::askpass::random_token();
         let (tell, told) = mpsc::channel();
-        self.callbacks.locked().insert(wait.clone(), told);
+        let hearing = Hearing {
+            told: Some(told),
+            stop: listening.stopper(),
+            until: Instant::now() + PATIENCE,
+        };
+        let mut callbacks = self.callbacks.locked();
+        callbacks.retain(|_, one| one.until > Instant::now());
+        callbacks.insert(wait.clone(), hearing);
         std::thread::spawn(move || {
             if let Some(url) = listening.wait(PATIENCE) {
                 let _ = tell.send(url);
@@ -121,10 +135,22 @@ impl Logins {
         Ok(api::Callback { redirect, wait })
     }
 
-    /// 等回调来；等不到的是空的。
+    /// 等回调来；等不到、不等了的是空的。
     pub(super) fn heard(&self, wait: &str) -> String {
-        let told = self.callbacks.locked().remove(wait);
-        told.and_then(|told| told.recv().ok()).unwrap_or_default()
+        let told = (self.callbacks.locked().get_mut(wait)).and_then(|one| one.told.take());
+        let Some(told) = told else {
+            return String::new();
+        };
+        let url = told.recv().unwrap_or_default();
+        self.callbacks.locked().remove(wait);
+        url
+    }
+
+    /// 不等了：端口马上让出来。
+    pub(super) fn stop(&self, wait: &str) {
+        if let Some(one) = self.callbacks.locked().remove(wait) {
+            one.stop.stop();
+        }
     }
 
     fn turn(&self, id: &str) -> Arc<Mutex<()>> {
@@ -243,13 +269,18 @@ fn register(issuer: &Issuer, redirect: &str, scope: &str) -> Result<Option<Clien
     if issuer.registration_endpoint.is_empty() {
         return Ok(None);
     }
+    // 没有密钥的最合适：装在用户电脑上的程序守不住密钥。有的服务器不收，照它收的
+    let methods = &issuer.token_endpoint_auth_methods_supported;
+    let takes = |method: &&str| methods.is_empty() || methods.iter().any(|one| one == method);
+    let known = ["none", "client_secret_post", "client_secret_basic"];
+    let method = known.into_iter().find(takes).unwrap_or("none");
     let mut ask = json!({
         "client_name": "Kuai",
         "client_uri": "https://github.com/finmoor/kuai",
         "redirect_uris": [redirect],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "token_endpoint_auth_method": "none",
+        "token_endpoint_auth_method": method,
         "application_type": "native",
     });
     if !scope.is_empty() {
@@ -267,10 +298,15 @@ fn register(issuer: &Issuer, redirect: &str, scope: &str) -> Result<Option<Clien
     if !(200..300).contains(&got.status) || id.is_empty() {
         return Ok(None);
     }
+    let given = text("token_endpoint_auth_method");
+    let method = match given.is_empty() {
+        true => method,
+        false => given.as_str(),
+    };
     Ok(Some(Client {
         id,
         secret: text("client_secret"),
-        basic: text("token_endpoint_auth_method") == "client_secret_basic",
+        basic: method == "client_secret_basic",
     }))
 }
 
