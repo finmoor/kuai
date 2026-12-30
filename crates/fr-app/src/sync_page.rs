@@ -35,6 +35,7 @@ impl EventEmitter<AddHost> for SyncPage {}
 
 fn icon_of(class: Class) -> IconName {
     match class {
+        Class::Hosts => IconName::Monitor,
         Class::Ssh => IconName::Server,
         Class::Plugins => IconName::Plug,
         Class::Presets => IconName::Rocket,

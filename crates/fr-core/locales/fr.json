@@ -6133,7 +6133,7 @@
   "{err}。要从其他插件源安装，请指定该插件源：{source}": "{err}. Pour installer depuis une autre source de plug-ins, indiquez-la : {source}",
   "内容过大": "Contenu trop volumineux",
   "插件的清单和更新记录过大": "Les manifestes et les journaux des modifications des plug-ins sont trop volumineux",
-  "机器标识与其他主机相同，未同步": "Non synchronisé : un autre hôte a le même identifiant de machine",
+  "该地址现在是另一台主机": "Cette adresse correspond désormais à un autre hôte",
   "主机的机器标识前后不一致，未同步": "Non synchronisé : l’identifiant de machine de l’hôte a changé pendant la synchronisation",
   "主机的机器标识无效，未同步": "Non synchronisé : l’identifiant de machine de l’hôte est invalide",
   "两台主机的时间相差超过一年，未同步": "Non synchronisé : les horloges des deux hôtes ont plus d’un an d’écart",

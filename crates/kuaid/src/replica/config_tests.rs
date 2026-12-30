@@ -467,6 +467,10 @@ fn 从同步里去掉的主机_不再信它() {
     };
     // 在主机名单里的、自己，都去不掉
     assert!(forget(&pc, &gone(&server)).is_err() && forget(&pc, &gone(&pc)).is_err());
+    // 名单各台共用，经服务器知道的笔记本也在里面：先移除
+    assert!(forget(&pc, &gone(&laptop)).is_err());
+    let id = listed(&pc, laptop.workspaces.machine());
+    pc.workspaces.apply(&[Op::RemoveServer { id }]).unwrap();
     forget(&pc, &gone(&laptop)).unwrap();
     sync(&pc, &server);
     let rows = |shared: &Shared| {

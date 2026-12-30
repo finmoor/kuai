@@ -163,7 +163,7 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
         Class::Notify => (native.notices()).read(native.plugins(), machine, ledger, others()),
         Class::Forges => native.plugins().read_forges(ledger, others()),
         Class::Plugins => native.plugins().read_plugins(ledger),
-        Class::Ssh => Err(String::new()),
+        Class::Hosts | Class::Ssh => Err(String::new()),
     }
 }
 

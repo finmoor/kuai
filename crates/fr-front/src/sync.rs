@@ -267,8 +267,13 @@ mod tests {
         store.apply(&[op], false).unwrap();
         let two = board(&store, &status, clock);
         assert!(!two.alone);
-        let plugins = &two.classes[1];
+        let class = |class: Class| {
+            (two.classes.iter())
+                .find(|one| one.id == class.id())
+                .unwrap()
+        };
+        let (plugins, presets) = (class(Class::Plugins), class(Class::Presets));
         assert!(!plugins.on && !plugins.shared, "{plugins:?}");
-        assert!(two.classes[2].shared && !two.classes[2].label.is_empty());
+        assert!(presets.shared && !presets.label.is_empty());
     }
 }

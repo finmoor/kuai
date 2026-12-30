@@ -897,3 +897,394 @@ fn 找路的结果各台各记一份_同一条取后试的_主机并掉时跟着
     local(&mut a, A, 4000, &[Op::RemoveHost { id: "h1".into() }]);
     assert!(a.routes.is_empty());
 }
+
+// ---------- 主机名单 ----------
+
+fn server(id: &str, name: &str, destination: &str) -> Server {
+    Server {
+        id: id.into(),
+        name: name.into(),
+        destination: destination.into(),
+        ..Default::default()
+    }
+}
+
+/// 在 `me` 这台、`wall` 毫秒时登记自己。
+fn enter(store: &mut Store, me: &str, wall: u64) {
+    let before = store.clone();
+    assert!(enroll(store, me), "已经登记过");
+    stamp(&before, store, me, wall);
+}
+
+/// `me` 这台连上了 `id`，它是 `machine`。
+fn met(store: &mut Store, me: &str, wall: u64, id: &str, machine: &str) {
+    let op = Op::SeenServer {
+        id: id.into(),
+        machine: machine.into(),
+        codes: Vec::new(),
+    };
+    local(store, me, wall, &[op]);
+}
+
+fn listed(store: &Store) -> Vec<(&str, &str)> {
+    (store.servers.iter())
+        .map(|server| (server.name.as_str(), server.destination.as_str()))
+        .collect()
+}
+
+#[test]
+fn 名单_各台登记自己_别处加的并进来_名称地址不丢() {
+    let (mut a, mut b) = (Store::default(), Store::default());
+    enter(&mut a, A, 1000);
+    // a 先加了 b、连上过；b 后来才装上新版、登记自己
+    let add = Op::AddServer {
+        server: server("s1", "笔记本", "dev@10.0.0.2"),
+    };
+    local(&mut a, A, 2000, &[add]);
+    met(&mut a, A, 2500, "s1", B);
+    enter(&mut b, B, 9000);
+    swap(&mut a, A, &mut b, B, 10_000);
+    swap(&mut a, A, &mut b, B, 10_001);
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+    // 两台都看到两台：a 自己（没起名字、没有地址）和笔记本
+    assert_eq!(listed(&a), [("", ""), ("笔记本", "dev@10.0.0.2")]);
+    assert_eq!(listed(&a), listed(&b));
+    assert_eq!(b.servers[0].machine.as_deref(), Some(A));
+    assert_eq!(b.servers[1].machine.as_deref(), Some(B));
+    // 登记过的不再登记
+    assert!(!enroll(&mut b, B));
+}
+
+#[test]
+fn 名单_同一台机器的几条_谁加的都并_地址取并集() {
+    let (mut a, mut b) = (Store::default(), Store::default());
+    let add = |id: &str, name: &str, to: &str| Op::AddServer {
+        server: server(id, name, to),
+    };
+    local(&mut a, A, 1000, &[add("s1", "机房", "dev@10.0.0.9")]);
+    met(&mut a, A, 1100, "s1", C);
+    local(&mut b, B, 2000, &[add("t1", "", "dev@example.com")]);
+    met(&mut b, B, 2100, "t1", C);
+    swap(&mut a, A, &mut b, B, 3000);
+    swap(&mut a, A, &mut b, B, 3001);
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+    assert_eq!(a.servers.len(), 1);
+    let one = a.servers[0].clone();
+    assert_eq!(one.id, "s1");
+    let mut all = one.also.clone();
+    all.push(one.destination.clone());
+    all.sort();
+    assert_eq!(all, ["dev@10.0.0.9", "dev@example.com"]);
+    // 反复交换不再变
+    let was = dig(&mut a, A);
+    for wall in 4000..4005 {
+        swap(&mut a, A, &mut b, B, wall);
+    }
+    assert_eq!(was, dig(&mut a, A));
+    // 去掉多出来的地址：没并过的旧记录再传来，它也不回来
+    let mut alone = one;
+    alone.also.clear();
+    local(&mut a, A, 5000, &[Op::SetServer { server: alone }]);
+    let mut late = Store::default();
+    local(&mut late, B, 2000, &[add("t1", "", "dev@example.com")]);
+    met(&mut late, B, 2100, "t1", C);
+    pull(&mut a, A, &mut late, B, 6000);
+    assert_eq!(a.servers.len(), 1);
+    assert!(a.servers[0].also.is_empty(), "{:?}", a.servers[0]);
+}
+
+#[test]
+fn 名单_同一台按两个地址加了两次_也并() {
+    let mut a = Store::default();
+    let add = |id: &str, to: &str| Op::AddServer {
+        server: server(id, "", to),
+    };
+    local(&mut a, A, 1000, &[add("s1", "dev@10.0.0.9")]);
+    local(&mut a, A, 1001, &[add("s2", "dev@example.com")]);
+    met(&mut a, A, 1100, "s1", C);
+    met(&mut a, A, 1200, "s2", C);
+    let outcome = merge(&mut a, &mut Shared::default(), A, 1300);
+    assert_eq!(
+        outcome.folded,
+        [(SERVER.into(), "s2".to_string(), "s1".to_string())]
+    );
+    assert_eq!(a.servers.len(), 1);
+}
+
+#[test]
+fn 名单_只归本机的几项不发出去_也不被别处的盖掉() {
+    let (mut a, mut b) = (Store::default(), Store::default());
+    let mut mine = server("s1", "机房", "dev@10.0.0.9");
+    mine.identity_file = Some("/home/a/key".into());
+    mine.disabled = true;
+    local(&mut a, A, 1000, &[Op::AddServer { server: mine }]);
+    let sent = shared(&mut a, A, 1000).only(Class::Hosts);
+    assert_eq!(sent.servers[0], server("s1", "机房", "dev@10.0.0.9"));
+    swap(&mut a, A, &mut b, B, 2000);
+    assert!(!b.servers[0].disabled && b.servers[0].identity_file.is_none());
+    // b 改名，自己用密码登录：名称传过去，登录方式各归各的
+    let mut theirs = b.servers[0].clone();
+    (theirs.name, theirs.password_auth) = ("新机房".into(), true);
+    local(&mut b, B, 3000, &[Op::SetServer { server: theirs }]);
+    swap(&mut a, A, &mut b, B, 4000);
+    assert_eq!(a.servers[0].name, "新机房");
+    assert!(a.servers[0].disabled && !a.servers[0].password_auth);
+    assert!(b.servers[0].password_auth && !b.servers[0].disabled);
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+}
+
+#[test]
+fn 名单_连上认出是哪台_不让删掉的回来() {
+    let (mut a, mut b) = (Store::default(), Store::default());
+    let add = Op::AddServer {
+        server: server("s1", "机房", "dev@10.0.0.9"),
+    };
+    local(&mut a, A, 1000, &[add]);
+    swap(&mut a, A, &mut b, B, 1000);
+    local(&mut a, A, 2000, &[Op::RemoveServer { id: "s1".into() }]);
+    met(&mut b, B, 3000, "s1", C);
+    swap(&mut a, A, &mut b, B, 4000);
+    swap(&mut a, A, &mut b, B, 4001);
+    assert!(a.servers.is_empty() && b.servers.is_empty());
+    // 删了以后改了名字的留着
+    let add = Op::AddServer {
+        server: server("s2", "", "dev@10.0.0.8"),
+    };
+    local(&mut a, A, 5000, &[add]);
+    swap(&mut a, A, &mut b, B, 5000);
+    local(&mut a, A, 6000, &[Op::RemoveServer { id: "s2".into() }]);
+    let mut named = b.servers[0].clone();
+    named.name = "还在用".into();
+    local(&mut b, B, 7000, &[Op::SetServer { server: named }]);
+    swap(&mut a, A, &mut b, B, 8000);
+    assert_eq!(a.servers.len(), 1);
+}
+
+#[test]
+fn 名单_并掉的主机_工作区的仓库跟着改指_指着自己的是本机() {
+    let (mut a, mut b) = (Store::default(), Store::default());
+    enter(&mut b, B, 500);
+    let add = |id: &str| Op::AddServer {
+        server: server(id, "", &format!("dev@{id}")),
+    };
+    // a 先加了 c 和 b；b 自己也加过 c，工作区里放着 c 的仓库
+    local(&mut a, A, 1000, &[add("s1"), add("s2")]);
+    met(&mut a, A, 1100, "s1", C);
+    met(&mut a, A, 1200, "s2", B);
+    local(&mut b, B, 2000, &[add("t1")]);
+    met(&mut b, B, 2100, "t1", C);
+    let repo = |server: &str| crate::store::RepoRef {
+        server: Some(server.into()),
+        path: "/srv/web".into(),
+    };
+    b.workspaces.push(crate::store::Workspace {
+        id: "w1".into(),
+        repos: vec![repo("t1")],
+        ..Default::default()
+    });
+    swap(&mut a, A, &mut b, B, 3000);
+    swap(&mut a, A, &mut b, B, 3001);
+    assert_eq!(b.workspaces[0].repos, [repo("s1")]);
+    // 从别的主机拷来的工作区指着这台自己
+    let me = (b.servers.iter()).find(|one| one.machine.as_deref() == Some(B));
+    b.workspaces[0].repos = vec![repo(&me.unwrap().id.clone())];
+    pull(&mut b, B, &mut a, A, 4000);
+    assert_eq!(b.workspaces[0].repos[0].server, None);
+}
+
+#[test]
+fn 名单_不经_ssh_的只留在自己那台_别处塞不进来() {
+    let (mut a, mut b) = (Store::default(), Store::default());
+    let mut inside = server("c1", "容器", "");
+    inside.reach = Some(crate::store::Reach {
+        plugin: "docker-reach".into(),
+        id: "docker".into(),
+        ..Default::default()
+    });
+    let ops = [
+        Op::AddServer { server: inside },
+        Op::AddServer {
+            server: server("s1", "机房", "dev@10.0.0.9"),
+        },
+    ];
+    local(&mut a, A, 1000, &ops);
+    swap(&mut a, A, &mut b, B, 2000);
+    assert_eq!(listed(&b), [("机房", "dev@10.0.0.9")]);
+    assert_eq!(a.servers.len(), 2);
+    // 编号、地址不合规矩的不收
+    let mut bad = shared(&mut a, A, 3000).only(Class::Hosts);
+    bad.servers = vec![
+        server("x>y", "", "dev@10.0.0.7"),
+        server("x1", "", "-oProxyCommand=calc"),
+        server("x2", "", ""),
+        Server {
+            also: vec!["-oProxyCommand=calc".into()],
+            ..server("x3", "", "dev@10.0.0.7")
+        },
+    ];
+    merge(&mut b, &mut bad, B, 3000);
+    assert_eq!(listed(&b), [("机房", "dev@10.0.0.9")]);
+}
+
+#[test]
+fn 名单和远程页分开_一类里混不进另一类() {
+    let mut a = Store::default();
+    let ops = [
+        Op::AddServer {
+            server: server("s1", "机房", "dev@10.0.0.9"),
+        },
+        Op::PutHost {
+            host: host("h1", "web", "web.lan"),
+        },
+        Op::RemoveServer { id: "s1".into() },
+        Op::RemoveHost { id: "h1".into() },
+    ];
+    local(&mut a, A, 1000, &ops[..2]);
+    local(&mut a, A, 2000, &ops[2..]);
+    let all = shared(&mut a, A, 3000);
+    let keys = |class| -> Vec<String> { all.clone().only(class).gone.into_keys().collect() };
+    assert_eq!(keys(Class::Hosts), ["m:s1"]);
+    assert_eq!(keys(Class::Ssh), ["h:h1"]);
+}
+
+#[test]
+fn 名单_三台随便改随便传_最后都一样() {
+    let ids = [A, B, C];
+    // 固定的伪随机：每次跑都一样
+    let mut seed = 7u64;
+    let mut roll = move |n: usize| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for round in 0..60 {
+        let mut all = [Store::default(), Store::default(), Store::default()];
+        let mut wall = 1000;
+        for (store, me) in all.iter_mut().zip(ids) {
+            enter(store, me, wall);
+            wall += 1;
+        }
+        for step in 0..40 {
+            wall += 10;
+            let (at, to) = (roll(3), roll(3));
+            let me = ids[at];
+            let count = all[at].servers.len();
+            match roll(6) {
+                0 => {
+                    let one = server(&format!("n{round}-{step}"), "", &format!("dev@h{step}"));
+                    local(&mut all[at], me, wall, &[Op::AddServer { server: one }]);
+                }
+                1 if count > 0 => {
+                    let mut one = all[at].servers[roll(count)].clone();
+                    one.name = format!("名{step}");
+                    local(&mut all[at], me, wall, &[Op::SetServer { server: one }]);
+                }
+                2 if count > 0 => {
+                    let one = all[at].servers[roll(count)].clone();
+                    if one.machine.is_none() {
+                        met(&mut all[at], me, wall, &one.id, ids[to]);
+                    }
+                }
+                3 if count > 1 => {
+                    let one = all[at].servers[roll(count)].clone();
+                    if one.machine.is_none() {
+                        local(&mut all[at], me, wall, &[Op::RemoveServer { id: one.id }]);
+                    }
+                }
+                _ if at != to => {
+                    let mut from = all[to].clone();
+                    pull(&mut all[at], me, &mut from, ids[to], wall);
+                    all[to] = from;
+                }
+                _ => {}
+            }
+        }
+        for _ in 0..4 {
+            for (at, to) in [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)] {
+                wall += 1;
+                let mut from = all[to].clone();
+                pull(&mut all[at], ids[at], &mut from, ids[to], wall);
+                all[to] = from;
+            }
+        }
+        // 并给了别的机器的，自己再登记，再传一圈
+        for (store, me) in all.iter_mut().zip(ids) {
+            wall += 1;
+            let before = store.clone();
+            if enroll(store, me) {
+                stamp(&before, store, me, wall);
+            }
+        }
+        for _ in 0..3 {
+            for (at, to) in [(0, 1), (1, 2), (2, 0), (1, 0), (2, 1), (0, 2)] {
+                wall += 1;
+                let mut from = all[to].clone();
+                pull(&mut all[at], ids[at], &mut from, ids[to], wall);
+                all[to] = from;
+            }
+        }
+        let digs: Vec<String> = (all.iter_mut().zip(ids))
+            .map(|(one, me)| dig(one, me))
+            .collect();
+        assert!(
+            digs[0] == digs[1] && digs[1] == digs[2],
+            "第 {round} 轮不一样"
+        );
+        // 三台自己都在，一台一条
+        for me in ids {
+            let own = all[0]
+                .servers
+                .iter()
+                .filter(|one| one.machine.as_deref() == Some(me));
+            assert_eq!(own.count(), 1, "第 {round} 轮");
+        }
+    }
+}
+
+#[test]
+fn 名单_同一个地址在两个网络里是两台机器_不并成一台() {
+    // 家里和公司都有 192.168.1.5：a、b 各在一边，都没连过它时先同步到一起
+    let (mut a, mut b) = (Store::default(), Store::default());
+    let (home, work) = (B.replace('b', "d"), B.replace('b', "e"));
+    let add = Op::AddServer {
+        server: server("s1", "", "dev@192.168.1.5"),
+    };
+    local(&mut a, A, 1000, &[add]);
+    swap(&mut a, A, &mut b, B, 1000);
+    met(&mut a, A, 2000, "s1", &home);
+    met(&mut b, B, 3000, "s1", &work);
+    // 两台机器自己登记的，各自先传到了一边
+    for (to, me, id, wall) in [(&mut a, A, &home, 4000), (&mut b, B, &work, 4001)] {
+        let mut own = Store::default();
+        enter(&mut own, id, wall);
+        pull(to, me, &mut own, id, wall);
+    }
+    for wall in [5000, 5001, 5002] {
+        swap(&mut a, A, &mut b, B, wall);
+    }
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+    // 归先认下的那台；公司那台看到名单里没有自己，再登记一条
+    assert_eq!(a.servers.len(), 1);
+    assert_eq!(a.servers[0].machine.as_deref(), Some(home.as_str()));
+    let mut own = Store::default();
+    pull(&mut own, &work, &mut a, A, 6000);
+    enter(&mut own, &work, 6001);
+    for wall in [7000, 7001, 7002] {
+        swap(&mut a, A, &mut own, &work, wall);
+        swap(&mut a, A, &mut b, B, wall);
+    }
+    assert_eq!(dig(&mut a, A), dig(&mut b, B));
+    let mut ids: Vec<&str> = (a.servers.iter())
+        .filter_map(|one| one.machine.as_deref())
+        .collect();
+    ids.sort();
+    assert_eq!(ids, [home.as_str(), work.as_str()]);
+    // 认下的不变
+    let op = Op::SeenServer {
+        id: "s1".into(),
+        machine: work.clone(),
+        codes: Vec::new(),
+    };
+    assert!(!a.apply(&[op], false).unwrap());
+}

@@ -1,7 +1,7 @@
-//! 远程页的数据在各台主机之间同步。设计见私有文档库 `design/ssh-sync/`。
+//! 远程页的数据和主机名单在各台主机之间同步。设计见私有文档库 `design/ssh-sync/`、`design/host-list/`。
 //!
 //! 每台主机存一份完整的：[`Store`] 里的主机、分组、快捷命令、端口转发和上次连接，在哪台改都传给其他
-//! 几台。
+//! 几台。主机名单（[`Store::servers`]）是另一类，各自开关，合并的规矩一样。
 //!
 //! - **按字段合并**：每条记录记着各字段最后一次改动的时间戳（[`Meta`]），两份相遇时每个字段取时间戳
 //!   大的那边。
@@ -12,6 +12,10 @@
 //! - **去重**：不同主机建的、地址端口用户名相同的主机并成一台（各台原来各存一份，头一次同步时把重复的
 //!   并起来）。先建的那条留下，另一条记进 [`Replica::merged`]，字段照样按时间戳合并，指向它的引用都
 //!   改指留下的那条。同一台主机上建的重复项是有意的，不并。
+//! - **主机名单**：每台把自己也登记进去（[`enroll`]）。认重复只看机器标识，不看地址、名称，谁建的都并；它自己登记的
+//!   那条让给别人添加的：正开着的窗口记着的编号不变。地址取并集（[`Server::also`]）。一条是哪台机器，先认下的算数，
+//!   以后不变：同一个地址在两个网络里可以是两台机器。各认各的合到一起时归先认下的，另一台自己再登记一条。不经 ssh
+//!   的（[`Server::reach`]）只在它所在的主机上有用，不同步。
 //!
 //! 密码、口令、私钥不在 [`Store`] 里（它会推给所有前端），由 kuaid 另存，同步时放进 [`Shared::secrets`]，
 //! 同样按时间戳合并（[`merge_secrets`]）。
@@ -24,7 +28,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::ledger::Class;
-use crate::store::{Forward, Group, Host, Key, RouteTry, Snippet, Store};
+use crate::store::{Forward, Group, Host, Key, RouteTry, Server, Snippet, Store};
 
 /// 种类：记录的键是「种类:id」（[`key`]）。
 pub const HOST: &str = "h";
@@ -32,15 +36,41 @@ pub const GROUP: &str = "g";
 pub const SNIPPET: &str = "s";
 pub const FORWARD: &str = "f";
 pub const KEY: &str = "k";
+/// 主机名单里的一台
+pub const SERVER: &str = "m";
 
 /// 同步的几种记录，按合并的先后（密钥在前：分组、主机引用它；分组在主机前：认重复的主机要用分组的
 /// 默认用户名；主机在转发前）。
-const KINDS: [&str; 5] = [KEY, GROUP, HOST, SNIPPET, FORWARD];
+const KINDS: [&str; 6] = [KEY, GROUP, HOST, SNIPPET, FORWARD, SERVER];
 
-/// 每种记录里只归本机的字段：不同步、不盖时间戳、不算进摘要。转发开没开是各台自己的事。
+/// 一类里有哪几种；[`crate::ledger`] 管的几类没有。
+pub(crate) fn kinds_of(class: Class) -> &'static [&'static str] {
+    match class {
+        Class::Hosts => &[SERVER],
+        Class::Ssh => &[KEY, GROUP, HOST, SNIPPET, FORWARD],
+        _ => &[],
+    }
+}
+
+/// 每种记录里只归本机的字段：不同步、不盖时间戳、不算进摘要。转发开没开、怎么登录一台主机、停没停用它是各台
+/// 自己的事。
 fn local_fields(kind: &str) -> &'static [&'static str] {
     match kind {
         FORWARD => &["on"],
+        SERVER => &[
+            "password_auth",
+            "identity_file",
+            "manual_connect",
+            "disabled",
+        ],
+        _ => &[],
+    }
+}
+
+/// 不算改动的字段：连上了才知道的，不让删掉的记录又活过来。
+fn quiet_fields(kind: &str) -> &'static [&'static str] {
+    match kind {
+        SERVER => &["machine", "codes"],
         _ => &[],
     }
 }
@@ -112,6 +142,13 @@ impl Meta {
     /// 这条记录最后一次改动的时间戳。
     pub fn latest(&self) -> &Stamp {
         (self.fields.values()).fold(&self.base, |latest, stamp| latest.max(stamp))
+    }
+
+    /// 同 [`Self::latest`]，不算改动的字段（[`quiet_fields`]）不算。
+    pub(crate) fn touched(&self, kind: &str) -> &Stamp {
+        (self.fields.iter())
+            .filter(|(name, _)| !quiet_fields(kind).contains(&name.as_str()))
+            .fold(&self.base, |latest, (_, stamp)| latest.max(stamp))
     }
 }
 
@@ -395,22 +432,25 @@ pub struct Secret {
     pub at: Stamp,
 }
 
-/// 两台主机交换的一份：同步的记录和它们的时间戳。
+/// 两台主机交换的一份：同步的记录和它们的时间戳。一类一份（[`Shared::only`]），别的类的几样空着。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shared {
-    #[serde(default)]
+    /// 主机名单
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub servers: Vec<Server>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<Host>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<Group>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub snippets: Vec<Snippet>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forwards: Vec<Forward>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<Key>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub recent: BTreeMap<String, u64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routes: BTreeMap<String, BTreeMap<String, RouteTry>>,
     #[serde(default)]
     pub meta: BTreeMap<String, Meta>,
@@ -439,6 +479,41 @@ fn key_ok(key: &str) -> bool {
 pub const AHEAD: u64 = 365 * 24 * 60 * 60 * 1000;
 
 impl Shared {
+    /// 只留 `class` 这一类的：发出去的、收下的都过一遍，关着的那类混不进来。
+    pub fn only(mut self, class: Class) -> Shared {
+        let kinds = kinds_of(class);
+        let ours =
+            |key: &String| (key.split_once(':')).is_some_and(|(kind, _)| kinds.contains(&kind));
+        match class {
+            Class::Ssh => self.servers.clear(),
+            _ => {
+                let servers = std::mem::take(&mut self.servers);
+                self = Shared {
+                    servers,
+                    meta: self.meta,
+                    gone: self.gone,
+                    merged: self.merged,
+                    ..Shared::default()
+                };
+            }
+        }
+        // 只归本机的字段不发给别人
+        for server in &mut self.servers {
+            *server = Server {
+                password_auth: false,
+                identity_file: None,
+                manual_connect: false,
+                disabled: false,
+                ..std::mem::take(server)
+            };
+        }
+        self.meta.retain(|key, _| ours(key));
+        self.gone.retain(|key, _| ours(key));
+        self.merged.retain(|key, _| ours(key));
+        self.secrets.retain(|key, _| ours(key));
+        self
+    }
+
     /// 编号不合规矩的、时间戳晚过 `limit` 的都去掉。
     fn retain_sound(&mut self, limit: u64) {
         let late: BTreeSet<String> = (self.meta.iter())
@@ -447,6 +522,8 @@ impl Shared {
             .collect();
         self.meta.retain(|key, _| !late.contains(key));
         let ok = |kind: &str, id: &str| id_ok(id) && !late.contains(&key(kind, id));
+        self.servers
+            .retain(|one| ok(SERVER, &one.id) && one.reach.is_none() && one.sound());
         self.hosts.retain(|one| ok(HOST, &one.id));
         self.groups.retain(|one| ok(GROUP, &one.id));
         self.snippets.retain(|one| ok(SNIPPET, &one.id));
@@ -485,6 +562,7 @@ impl Clock<'_> {
 /// 一种记录的一张表：id → 记录（JSON 对象），带着原来的先后。
 fn table(store: &Store, kind: &str) -> Vec<(String, Map<String, Value>)> {
     match kind {
+        SERVER => rows_of(&synced(&store.servers)),
         HOST => rows_of(&store.hosts),
         GROUP => rows_of(&store.groups),
         SNIPPET => rows_of(&store.snippets),
@@ -492,6 +570,14 @@ fn table(store: &Store, kind: &str) -> Vec<(String, Map<String, Value>)> {
         KEY => rows_of(&store.keys),
         _ => Vec::new(),
     }
+}
+
+/// 名单里同步的：不经 ssh 的不算。
+fn synced(servers: &[Server]) -> Vec<Server> {
+    (servers.iter())
+        .filter(|server| server.reach.is_none())
+        .cloned()
+        .collect()
 }
 
 /// 把一张表写回 `store`。读不回来的（不该有）丢掉。
@@ -502,6 +588,10 @@ fn put_table(store: &mut Store, kind: &str, rows: Vec<Map<String, Value>>) {
             .collect()
     }
     match kind {
+        SERVER => {
+            store.servers.retain(|server| server.reach.is_some());
+            store.servers.splice(0..0, items(rows));
+        }
         HOST => store.hosts = items(rows),
         GROUP => store.groups = items(rows),
         SNIPPET => store.snippets = items(rows),
@@ -566,7 +656,11 @@ pub fn stamp(before: &Store, after: &mut Store, me: &str, wall: u64) {
                     after.replica.meta.insert(key, meta);
                 }
                 (_, None) => {
-                    after.replica.meta.insert(key, Meta::new(now.clone()));
+                    let meta = match kind == SERVER && is_own(id, me) {
+                        true => enrolled(row, now.clone()),
+                        false => Meta::new(now.clone()),
+                    };
+                    after.replica.meta.insert(key, meta);
                 }
             }
         }
@@ -602,22 +696,71 @@ pub fn stamp(before: &Store, after: &mut Store, me: &str, wall: u64) {
     };
 }
 
-/// 本机这份要交换的（密码另由 kuaid 放进去）。没有时间戳的记录先补上。
+/// 本机自己登记的那条（编号就是机器标识）的时间戳：没填的几项（名称、地址）算从来没改过，和别的主机添加它时填的
+/// 并到一起时盖不掉人家填的。
+fn enrolled(row: &Map<String, Value>, now: Stamp) -> Meta {
+    let mut meta = Meta::new(now);
+    for field in [
+        "name",
+        "destination",
+        "also",
+        "jump",
+        "start_dir",
+        "forward_agent",
+    ] {
+        let blank = match row.get(field) {
+            None => true,
+            Some(Value::String(text)) => text.is_empty(),
+            Some(_) => false,
+        };
+        if blank {
+            meta.fields.insert(field.into(), Stamp::default());
+        }
+    }
+    meta
+}
+
+/// `id` 是机器 `machine` 自己登记的那条（[`enroll`]）。
+fn is_own(id: &str, machine: &str) -> bool {
+    (id.strip_prefix(machine)).is_some_and(|rest| rest.is_empty() || rest.starts_with('~'))
+}
+
+/// 名单里没有本机 `me` 就登记上。返回变没变（时间戳由之后的 [`stamp`] 盖）。编号是机器标识；登记过、后来并给了别的
+/// 机器的那条的，后面加个数。
+pub fn enroll(store: &mut Store, me: &str) -> bool {
+    let listed = |server: &Server| server.machine.as_deref() == Some(me);
+    if me.is_empty() || !id_ok(me) || store.servers.iter().any(listed) {
+        return false;
+    }
+    let used = |id: &String| {
+        let key = key(SERVER, id);
+        store.replica.merged.contains_key(&key) || store.replica.gone.contains_key(&key)
+    };
+    let mut ids = [me.to_string()]
+        .into_iter()
+        .chain((2..).map(|n| format!("{me}~{n}")));
+    let id = ids.find(|id| !used(id)).unwrap_or_default();
+    store.servers.push(Server {
+        id,
+        machine: Some(me.to_string()),
+        ..Server::default()
+    });
+    true
+}
+
+/// 本机这份要交换的，各类都在（密码另由 kuaid 放进去）。没有时间戳的记录先补上。
 pub fn shared(store: &mut Store, me: &str, wall: u64) -> Shared {
     let before = store.clone();
     stamp(&before, store, me, wall);
+    part(store)
+}
+
+/// 同 [`shared`]，不补时间戳，只读出来（算摘要用）。
+pub fn part(store: &Store) -> Shared {
     Shared {
-        hosts: store.hosts.clone(),
-        groups: store.groups.clone(),
-        snippets: store.snippets.clone(),
-        forwards: store.forwards.clone(),
-        keys: store.keys.clone(),
-        recent: store.recent.clone(),
-        routes: store.routes.clone(),
-        meta: store.replica.meta.clone(),
         gone: store.replica.gone.clone(),
         merged: store.replica.merged.clone(),
-        secrets: BTreeMap::new(),
+        ..parts(store)
     }
 }
 
@@ -649,6 +792,7 @@ pub fn digest(shared: &Shared) -> String {
         })
         .collect();
     let whole = serde_json::json!({
+        "servers": sorted(SERVER, &shared.servers),
         "hosts": sorted(HOST, &shared.hosts),
         "groups": sorted(GROUP, &shared.groups),
         "snippets": sorted(SNIPPET, &shared.snippets),
@@ -687,6 +831,27 @@ fn merge_row(kind: &str, mine: Row, theirs: Row) -> Row {
     let mut fields = BTreeMap::new();
     for name in names {
         let (mine_at, theirs_at) = (meta.of(&name), other_meta.of(&name));
+        // 是哪台机器：先认下的算数
+        if kind == SERVER && name == "machine" {
+            let (kept, at) = match (row.get(&name), other.get(&name)) {
+                (Some(mine), Some(theirs))
+                    if (theirs_at, theirs.as_str()) < (mine_at, mine.as_str()) =>
+                {
+                    (Some(theirs.clone()), theirs_at)
+                }
+                (None, Some(theirs)) => (Some(theirs.clone()), theirs_at),
+                (Some(mine), _) => (Some(mine.clone()), mine_at),
+                (None, None) => (None, mine_at.max(theirs_at)),
+            };
+            let at = at.clone();
+            if let Some(kept) = kept {
+                row.insert(name.clone(), kept);
+            }
+            if at != base {
+                fields.insert(name, at);
+            }
+            continue;
+        }
         if theirs_at > mine_at {
             match other.get(&name) {
                 Some(value) => row.insert(name.clone(), value.clone()),
@@ -694,7 +859,8 @@ fn merge_row(kind: &str, mine: Row, theirs: Row) -> Row {
             };
         }
         let at = mine_at.max(theirs_at).clone();
-        if at > base {
+        // 比 `base` 早的也记：自己登记的那条有没填的几项（[`enrolled`]）
+        if at != base {
             fields.insert(name, at);
         }
     }
@@ -750,6 +916,8 @@ fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)
         }
     }
     if !renamed.is_empty() {
+        store.servers.retain(|server| server.reach.is_some());
+        store.servers.splice(0..0, mine.servers);
         store.hosts = mine.hosts;
         store.groups = mine.groups;
         store.snippets = mine.snippets;
@@ -765,6 +933,7 @@ fn split_clashes(store: &mut Store, theirs: &mut Shared) -> Vec<(String, String)
 /// 本机同步的那几项（改 id 用）。
 fn parts(store: &Store) -> Shared {
     Shared {
+        servers: synced(&store.servers),
         hosts: store.hosts.clone(),
         groups: store.groups.clone(),
         snippets: store.snippets.clone(),
@@ -779,6 +948,7 @@ fn parts(store: &Store) -> Shared {
 
 fn rows_of_kind(parts: &Shared, kind: &str) -> Vec<(String, Map<String, Value>)> {
     match kind {
+        SERVER => rows_of(&parts.servers),
         HOST => rows_of(&parts.hosts),
         GROUP => rows_of(&parts.groups),
         SNIPPET => rows_of(&parts.snippets),
@@ -796,6 +966,14 @@ fn rename(parts: &mut Shared, kind: &str, from: &str, to: &str) {
         }
     };
     match kind {
+        SERVER => {
+            for server in &mut parts.servers {
+                if server.id == from {
+                    server.id = to.to_string();
+                }
+                swap(&mut server.jump);
+            }
+        }
         HOST => {
             for host in &mut parts.hosts {
                 if host.id == from {
@@ -918,15 +1096,7 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
                 .unwrap_or_default();
             rows.insert(id, (row, meta));
         }
-        let theirs_table = match kind {
-            HOST => rows_of(&theirs.hosts),
-            GROUP => rows_of(&theirs.groups),
-            SNIPPET => rows_of(&theirs.snippets),
-            FORWARD => rows_of(&theirs.forwards),
-            KEY => rows_of(&theirs.keys),
-            _ => Vec::new(),
-        };
-        for (id, row) in theirs_table {
+        for (id, row) in rows_of_kind(theirs, kind) {
             let meta = theirs
                 .meta
                 .get(&key(kind, &id))
@@ -957,6 +1127,11 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
     for kind in KINDS {
         let found = duplicates(kind, &tables);
         for (from, to) in found {
+            if kind == SERVER
+                && let Some(rows) = tables.get_mut(kind)
+            {
+                join_addresses(rows, &from, &to, &mut clock);
+            }
             let name = (tables.get(kind).and_then(|rows| rows.get(&from)))
                 .map(|(row, _)| name_of(row))
                 .unwrap_or_default();
@@ -980,7 +1155,8 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
         let mut live: Vec<(Stamp, String, Row)> = Vec::new();
         for (id, (row, meta)) in rows {
             let key = key(kind, &id);
-            let dead = (store.replica.gone.get(&key)).is_some_and(|gone| gone.at >= *meta.latest());
+            let dead =
+                (store.replica.gone.get(&key)).is_some_and(|gone| gone.at >= *meta.touched(kind));
             if dead {
                 store.replica.meta.remove(&key);
                 continue;
@@ -996,6 +1172,7 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
         }
         put_table(store, kind, out);
     }
+    follow(store, &renamed, me);
     store.prune(cfg!(windows));
     // 合并带进来的、被收掉的（转发的主机没了等）不留时间戳
     let live: BTreeSet<String> = (KINDS.iter())
@@ -1011,9 +1188,80 @@ pub fn merge(store: &mut Store, theirs: &mut Shared, me: &str, wall: u64) -> Out
     }
 }
 
+/// 工作区里引用的主机改了 id（`renamed`）、并掉了：跟着改指。指着本机自己的是本机的仓库。
+fn follow(store: &mut Store, renamed: &[(String, String)], me: &str) {
+    let merged = &store.replica.merged;
+    let mine = (store.servers.iter())
+        .find(|server| server.machine.as_deref() == Some(me))
+        .map(|server| server.id.clone());
+    for repo in store.workspaces.iter_mut().flat_map(|one| &mut one.repos) {
+        let Some(id) = &repo.server else {
+            continue;
+        };
+        let moved = (renamed.iter())
+            .find(|(from, _)| *from == key(SERVER, id))
+            .and_then(|(_, to)| to.split_once(':'));
+        let id = moved.map_or(id.as_str(), |(_, to)| to);
+        let to = settle(merged, SERVER, id).to_string();
+        repo.server = Some(to).filter(|to| mine.as_ref() != Some(to));
+    }
+}
+
+/// `from` 要并进 `to`：两条的地址都留着，头一个以外的放进 [`Server::also`]。只在头一次并的时候算，之后按时间戳
+/// 合并：删掉的地址不会又冒出来。
+fn join_addresses(rows: &mut BTreeMap<String, Row>, from: &str, to: &str, clock: &mut Clock) {
+    let addresses = |(row, _): &Row| -> Vec<String> {
+        let first = row.get("destination").and_then(Value::as_str);
+        let also = row.get("also").and_then(Value::as_array);
+        (first.into_iter())
+            .chain(also.into_iter().flatten().filter_map(Value::as_str))
+            .filter(|address| !address.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let (Some(keep), Some(gone)) = (rows.get(to), rows.get(from)) else {
+        return;
+    };
+    // 并完用谁的地址：后改的那条的（见 merge_row）
+    let field = "destination";
+    let newer = gone.1.of(field) > keep.1.of(field);
+    let (first, second) = if newer { (gone, keep) } else { (keep, gone) };
+    let mut all: Vec<String> = Vec::new();
+    for address in addresses(first).into_iter().chain(addresses(second)) {
+        if !all.contains(&address) {
+            all.push(address);
+        }
+    }
+    let main = first.0.get(field).and_then(Value::as_str);
+    let also: Vec<Value> = (all.into_iter())
+        .filter(|address| Some(address.as_str()) != main)
+        .map(Value::String)
+        .collect();
+    let had = |(row, _): &Row| {
+        (row.get("also").and_then(Value::as_array))
+            .cloned()
+            .unwrap_or_default()
+    };
+    // 并完本来就是这几个：不动，重复并不会一直涨
+    let later = if gone.1.of("also") > keep.1.of("also") {
+        gone
+    } else {
+        keep
+    };
+    if had(later) == also {
+        return;
+    }
+    let at = clock.next();
+    if let Some((row, meta)) = rows.get_mut(to) {
+        row.insert("also".into(), Value::Array(also));
+        meta.fields.insert("also".into(), at);
+    }
+}
+
 /// 同步的那几项（判断合并有没有改动用）。
 fn shared_part(store: &Store) -> Value {
     serde_json::json!({
+        "servers": store.servers, "workspaces": store.workspaces,
         "hosts": store.hosts, "groups": store.groups, "snippets": store.snippets,
         "forwards": store.forwards, "keys": store.keys, "recent": store.recent, "routes": store.routes, "meta": store.replica.meta,
         "gone": store.replica.gone, "merged": store.replica.merged,
@@ -1076,7 +1324,25 @@ fn fold_merged(
             };
             row.insert("id".into(), Value::String(to.clone()));
             let folded = match rows.remove(&to) {
-                Some(keep) => merge_row(kind, keep, (row, meta)),
+                Some(mut keep) => {
+                    // 只归本机的：留下的那条没设过的，用并掉的那条的
+                    if kind == SERVER {
+                        for field in local_fields(kind) {
+                            if let Some(value) = row.get(*field)
+                                && !keep.0.contains_key(*field)
+                            {
+                                keep.0.insert((*field).into(), value.clone());
+                            }
+                        }
+                    }
+                    let born = keep.1.born().clone();
+                    let (row, mut meta) = merge_row(kind, keep, (row, meta));
+                    // 先后照留下的那条：它自己登记得再早，也排在添加它的时候
+                    if kind == SERVER {
+                        meta.born = (born != meta.base).then_some(born);
+                    }
+                    (row, meta)
+                }
                 // 留下的那条这里还没有（另一台并的、它还没传过来）：先用并掉的这条顶上
                 None => (row, meta),
             };
@@ -1095,6 +1361,7 @@ fn fold_merged(
     for (kind, rows) in tables.iter_mut() {
         for (row, _) in rows.values_mut() {
             match *kind {
+                SERVER => fix(row, "jump", SERVER),
                 HOST => {
                     fix(row, "jump", HOST);
                     fix(row, "group", GROUP);
@@ -1156,7 +1423,7 @@ fn move_routes(routes: &mut Routes, to: impl Fn(&str) -> Option<String>) {
 }
 
 /// 这一种里该并的重复项（并掉的 id、留下的 id）：认的特征一样、建它们的主机不同。一组里先建的留下，
-/// 和它不是同一台主机建的都并进它；同一台建的重复是有意的，不并。
+/// 和它不是同一台主机建的都并进它；同一台建的重复是有意的，不并。名单里的主机看的是机器标识，谁建的都并。
 fn duplicates(kind: &str, tables: &BTreeMap<&str, BTreeMap<String, Row>>) -> Vec<(String, String)> {
     let Some(rows) = tables.get(kind) else {
         return Vec::new();
@@ -1169,14 +1436,18 @@ fn duplicates(kind: &str, tables: &BTreeMap<&str, BTreeMap<String, Row>>) -> Vec
         }
     }
     let mut out = Vec::new();
-    for mut same in by_trait.into_values() {
+    for (mark, mut same) in by_trait {
         if same.len() < 2 {
             continue;
         }
         same.sort();
+        // 它自己登记的那条排最后：让给别人添加的
+        if kind == SERVER {
+            same.sort_by_key(|(born, id)| (is_own(id, &mark), *born, *id));
+        }
         let (first, keep) = same[0];
         for (base, id) in &same[1..] {
-            if base.by != first.by {
+            if base.by != first.by || kind == SERVER {
                 out.push(((*id).clone(), keep.clone()));
             }
         }
@@ -1197,6 +1468,10 @@ fn identity(
             .to_string()
     };
     match kind {
+        SERVER => {
+            let machine = text("machine");
+            (!machine.is_empty()).then_some(machine)
+        }
         HOST => {
             // 插件连的：同一种连接方式、填的一样
             if let Some(connect) = row.get("connect").filter(|one| one.is_object()) {

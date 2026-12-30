@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::i18n::{tr, trc};
 use crate::ledger::{self, CHANNEL, Class, DEFAULT, FORGE, Fields, LOOK, PLUGIN, PRESET, SOURCE};
 use crate::look::Part;
-use crate::replica::{FORWARD, GROUP, HOST, KEY, SNIPPET};
+use crate::replica::{FORWARD, GROUP, HOST, KEY, SERVER, SNIPPET, kinds_of};
 use crate::store::Store;
 use crate::sync::{Change as Raw, Did, Item, State, Status};
 use crate::tf;
@@ -14,6 +14,7 @@ use crate::tf;
 /// 一类叫什么。
 pub fn title(class: Class) -> &'static str {
     match class {
+        Class::Hosts => tr("主机"),
         Class::Ssh => tr("远程"),
         Class::Plugins => trc("列表", "插件"),
         Class::Presets => tr("预设"),
@@ -139,7 +140,9 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
     let secrets = status.secrets.get(class.id()).copied().unwrap_or(0);
     let tokens = (secrets > 0).then(|| tf!("{n} 个令牌", n = secrets));
     let some = |n: usize, text: fn(usize) -> String| (n > 0).then(|| text(n));
+    let servers = (store.servers.iter()).filter(|server| server.reach.is_none());
     let all = match class {
+        Class::Hosts => vec![some(servers.count(), |n| tf!("{n} 台主机", n))],
         Class::Ssh => vec![
             some(store.hosts.len(), |n| tf!("{n} 台主机", n)),
             some(store.snippets.len(), |n| tf!("{n} 条快捷命令", n)),
@@ -440,7 +443,7 @@ pub struct Change {
 /// `class` 类最近的更改，新的在前，最多 `most` 条。相邻的同一台、同一种、一秒内的合成一条。
 pub fn changes(store: &Store, status: &Status, class: Class, most: usize) -> Vec<Change> {
     let all = match class {
-        Class::Ssh => remote(store),
+        Class::Hosts | Class::Ssh => logged(store, class),
         _ => (status.changes.get(class.id()))
             .cloned()
             .unwrap_or_default(),
@@ -494,10 +497,25 @@ fn text(me: &str, change: &Raw, n: usize) -> String {
     }
 }
 
-/// 「远程」页的更改，新的在前。
-fn remote(store: &Store) -> Vec<Raw> {
+/// 名单里 `id` 那台的名称：没起名字的用它自己报的，再没有写地址。
+pub fn server_name(store: &Store, id: &str) -> Option<String> {
+    let server = store.servers.iter().find(|server| server.id == id)?;
+    let said = (server.machine.as_ref()).and_then(|machine| store.replica.members.get(machine));
+    let names = [
+        Some(server.name.as_str()),
+        said.map(|one| one.name.as_str()),
+    ];
+    let name = (names.into_iter().flatten()).find(|name| !name.trim().is_empty());
+    Some(name.map_or_else(|| server.shown_target(), str::to_string))
+}
+
+/// 名单里存的几类（[`crate::replica`]）的更改，新的在前。
+fn logged(store: &Store, class: Class) -> Vec<Raw> {
+    let ours =
+        |key: &str| (key.split_once(':')).is_some_and(|(kind, _)| kinds_of(class).contains(&kind));
     let name = |kind: &str, id: &str| -> Option<String> {
         match kind {
+            SERVER => server_name(store, id),
             HOST => store.host(id).map(|host| host.name.clone()),
             GROUP => store.group(id).map(|group| group.name.clone()),
             SNIPPET => {
@@ -511,17 +529,18 @@ fn remote(store: &Store) -> Vec<Raw> {
         }
     };
     let mut all = Vec::new();
-    for (key, meta) in &store.replica.meta {
+    for (key, meta) in (store.replica.meta.iter()).filter(|(key, _)| ours(key)) {
         let named = key.split_once(':').and_then(|(kind, id)| name(kind, id));
         if let Some(name) = named {
-            let did = match meta.latest() == meta.born() {
+            let latest = meta.touched(key.split_once(':').map_or("", |(kind, _)| kind));
+            let did = match latest == meta.born() {
                 true => Did::Add,
                 false => Did::Edit,
             };
-            all.push(ledger::change(key, meta.latest(), did, name));
+            all.push(ledger::change(key, latest, did, name));
         }
     }
-    for (key, gone) in &store.replica.gone {
+    for (key, gone) in (store.replica.gone.iter()).filter(|(key, _)| ours(key)) {
         all.push(ledger::change(
             key,
             &gone.at,
@@ -529,7 +548,7 @@ fn remote(store: &Store) -> Vec<Raw> {
             gone.name.clone(),
         ));
     }
-    for (key, merged) in &store.replica.merged {
+    for (key, merged) in (store.replica.merged.iter()).filter(|(key, _)| ours(key)) {
         all.push(ledger::change(
             key,
             &merged.at,

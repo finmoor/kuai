@@ -96,6 +96,10 @@ pub struct Store {
     /// 这台电脑起的名字：手机、网页、通知和别的主机上看到的。空着用计算机名
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
+    /// 名单里这台自己的那条。只在 kuaid 给各端的快照里：名单（[`Store::servers`]）里只留别的主机（[`Store::lay_own`]），
+    /// 文件里没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Server>,
     /// 这台电脑叫什么（[`Store::name_on`]）：kuaid 叠上去的，文件里没有
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub called: String,
@@ -278,8 +282,11 @@ pub struct RepoRef {
 pub struct Server {
     pub id: String,
     pub name: String,
-    /// ssh 的目标：`~/.ssh/config` 里的主机别名、`user@host` 或 `ssh://user@host:port`
+    /// ssh 的目标：`~/.ssh/config` 里的主机别名、`user@host` 或 `ssh://user@host:port`。自己登记的那条空着
     pub destination: String,
+    /// 另外的地址，写法同 [`Self::destination`]：几条认出是同一台，并的时候留下的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub forward_agent: bool,
     /// 用密码登录，不试密钥
@@ -291,8 +298,8 @@ pub struct Server {
     /// 跳板机：另一台服务器的 id
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<String>,
-    /// 它是哪台电脑：它的 kuaid 握手时报的标识（[`machine_id`]）。这台电脑的 kuaid 连上过它才知道
-    /// （[`Op::SeenServer`]）；改了地址、跳板机就清掉
+    /// 它是哪台机器：它的 kuaid 握手时报的标识（[`machine_id`]）。有一台主机连上过它就知道（[`Op::SeenServer`]），
+    /// 认下了不再变
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     /// 它的主机编号（它的 [`Store::codes`]），跟着 [`Self::machine`] 记下、清掉。指着这台电脑自己的不记
@@ -792,7 +799,7 @@ pub enum Op {
     AddServer {
         server: Server,
     },
-    /// 按 id 换掉一台主机的设置。[`Server::machine`] 不由它改：地址、跳板机没变就留着原来的，变了清掉
+    /// 按 id 换掉一台主机的设置。[`Server::machine`] 不由它改
     SetServer {
         server: Server,
     },
@@ -800,7 +807,7 @@ pub enum Op {
     RemoveServer {
         id: String,
     },
-    /// 记下主机是哪台电脑（[`Server::machine`]）。kuaid 连上时自己记；没有这台主机就不记
+    /// 记下主机是哪台机器（[`Server::machine`]）。kuaid 连上时自己记；没有这台主机、已经认下是别的机器的不记
     SeenServer {
         id: String,
         machine: String,
@@ -944,6 +951,12 @@ pub enum Op {
 /// 名字最多多少个字：手机的标题只有一行
 const LABEL_MAX: usize = 60;
 
+/// 名单里的 `server` 自己报的名称。
+fn said_name(replica: &crate::replica::Replica, server: &Server) -> Option<String> {
+    let member = replica.members.get(server.machine.as_ref()?)?;
+    Some(member.name.trim().to_string()).filter(|name| !name.is_empty())
+}
+
 impl Store {
     /// 这台电脑（机器标识是 `machine`）叫什么：起的名字；没起的看名单里有没有指着自己的那条，用它的；都没有是
     /// `computer`（计算机名）。
@@ -960,6 +973,35 @@ impl Store {
 }
 
 impl Store {
+    /// 给各端的样子：自己（`machine`）那条另放（[`Store::own`]），没起名字的用它自己报的。
+    pub fn lay_own(&mut self, machine: Option<&str>) {
+        let mine =
+            |server: &Server| server.machine.is_some() && server.machine.as_deref() == machine;
+        if let Some(at) = self.servers.iter().position(mine) {
+            self.own = Some(self.servers.remove(at));
+        }
+        for server in &mut self.servers {
+            if server.name.is_empty() {
+                server.name = said_name(&self.replica, server).unwrap_or_default();
+            }
+        }
+    }
+
+    /// 各端照 [`Self::lay_own`] 的样子改了一台，存之前改回来：填上去的名称不当成是起的。
+    pub fn unlaid(&self, op: Op) -> Op {
+        let Op::SetServer { mut server } = op else {
+            return op;
+        };
+        let kept = self.servers.iter().find(|one| one.id == server.id);
+        if let Some(kept) = kept
+            && kept.name.is_empty()
+            && said_name(&self.replica, kept).as_ref() == Some(&server.name)
+        {
+            server.name.clear();
+        }
+        Op::SetServer { server }
+    }
+
     /// 名单里现在用着编号 `code` 的主机。
     fn code_used(&self, code: &str) -> Option<&Server> {
         (self.servers.iter()).find(|server| server.codes.first().is_some_and(|used| used == code))
@@ -1027,6 +1069,11 @@ pub fn same_path(a: &str, b: &str, windows: bool) -> bool {
 impl Server {
     /// 存之前规整一遍：名字、地址去掉首尾空白，空的选项当没填；缺 id、缺地址报错。
     pub fn checked(&self) -> Result<Server> {
+        self.ruled(false)
+    }
+
+    /// 同 [`Self::checked`]；`blank`：地址可以空着（各台自己登记的那条，知道是哪台机器）。
+    fn ruled(&self, blank: bool) -> Result<Server> {
         let text = |value: &Option<String>| {
             (value.as_deref().map(str::trim))
                 .filter(|value| !value.is_empty())
@@ -1063,7 +1110,10 @@ impl Server {
             });
         }
         if server.destination.is_empty() {
-            bail!(tr("主机地址为空"));
+            if !blank {
+                bail!(tr("主机地址为空"));
+            }
+            return Ok(server);
         }
         // 命令行、别的客户端存进来的也照表单的规矩查（主机名里的 shell 元字符见 `plain_host`）
         if !crate::ssh::Target::well_formed(&server.destination) {
@@ -1076,6 +1126,12 @@ impl Server {
             );
         }
         Ok(server)
+    }
+
+    /// 别的主机给的这条能不能收：和表单同一个规矩，另外的地址也查。
+    pub fn sound(&self) -> bool {
+        let ok = |address: &String| crate::ssh::Target::well_formed(address);
+        self.ruled(self.machine.is_some()).is_ok() && self.also.iter().all(ok)
     }
 }
 
@@ -1209,18 +1265,18 @@ impl Store {
                 self.route(&id)?;
             }
             Op::SetServer { server } => {
-                let mut server = server.checked()?;
-                let at = (self.servers.iter())
-                    .position(|old| old.id == server.id)
-                    .with_context(|| tf!("未找到主机 {id}", id = server.id))?;
-                let old = &self.servers[at];
-                let moved = old.destination != server.destination
-                    || old.jump != server.jump
-                    || old.reach != server.reach;
-                // 关了同步的留着：连上、它说了自己是哪台以前照样关着
-                let off = (old.machine.as_deref())
-                    .is_some_and(|machine| !self.replica.offs(machine).is_empty());
-                (server.machine, server.codes) = match moved && !off {
+                let id = server.id.trim();
+                let at = (self.servers.iter()).position(|old| old.id == id);
+                // 本来就没有地址的（它自己登记的）照样空着，填了的不能清掉
+                let old = at.map(|at| &self.servers[at]);
+                let blank = old.is_some_and(|old| old.destination.is_empty());
+                let mut server = server.ruled(blank)?;
+                let (at, old) =
+                    (at.zip(old)).with_context(|| tf!("未找到主机 {id}", id = server.id))?;
+                // 经 ssh 的认下了就不变，改了地址还是它（连上发现是别的机器的，见 [`Op::SeenServer`]）；容器这类换了就
+                // 是另一个
+                let moved = old.reach != server.reach;
+                (server.machine, server.codes) = match moved {
                     true => (None, Vec::new()),
                     false => (old.machine.clone(), old.codes.clone()),
                 };
@@ -1237,28 +1293,12 @@ impl Store {
                 }
             }
             Op::SeenServer { id, machine, codes } => {
-                let was = self.server(id).and_then(|server| server.machine.clone());
-                let was = was.filter(|was| was != machine).unwrap_or_default();
-                let offs = self.replica.offs(&was);
-                if !offs.is_empty() {
-                    // 关了同步的换了标识，还是关着；说自己是别的主机的不认
-                    let other = self.replica.members.contains_key(machine)
-                        || (self.servers.iter())
-                            .any(|server| server.machine.as_deref() == Some(machine));
-                    if machine.is_empty() || other {
+                if let Some(server) = self.servers.iter_mut().find(|server| server.id == *id) {
+                    // 认下的不变：这个地址现在是另一台机器，不是它换了标识
+                    let known = server.machine.as_ref().is_some_and(|was| was != machine);
+                    if known && server.reach.is_none() {
                         return Ok(());
                     }
-                    let member = self.replica.members.entry(machine.clone()).or_default();
-                    let off = |class| {
-                        let switch = crate::replica::Switch {
-                            off: true,
-                            ..Default::default()
-                        };
-                        (class, switch)
-                    };
-                    member.switches = offs.into_iter().map(off).collect();
-                }
-                if let Some(server) = self.servers.iter_mut().find(|server| server.id == *id) {
                     server.machine = Some(machine.clone()).filter(|machine| !machine.is_empty());
                     // 别的主机给的：不合规矩的不收
                     server.codes = (codes.iter())
@@ -2594,13 +2634,13 @@ mod tests {
         assert_eq!(store.by_code("desk"), Some(None));
         assert_eq!(store.by_code("dev2"), Some(Some("s1")));
         assert_eq!(store.by_code("none"), None);
-        // 换了地址，不知道是哪台了
+        // 换了地址，还是那台
         let mut moved = store.servers[0].clone();
         moved.destination = "me@other".into();
         store
             .apply(&[Op::SetServer { server: moved }], false)
             .unwrap();
-        assert!(store.servers[0].codes.is_empty());
+        assert_eq!(store.servers[0].codes, ["dev2", "old"]);
     }
 
     #[test]
@@ -2963,12 +3003,16 @@ mod tests {
             destination: " ".into(),
             ..server("s91", None)
         };
+        assert!(store.apply(&[add(blank.clone())], false).is_err());
+        // 说了是哪台机器的也要有地址：没有地址的只有各台自己登记的那条
+        let machine = Some("m91".to_string());
+        let blank = Server { machine, ..blank };
         assert!(store.apply(&[add(blank)], false).is_err());
         assert!(store.apply(&[add(server("a>b", None))], false).is_err());
         assert!(store.apply(&[add(server("", None))], false).is_err());
         assert_eq!(store, before);
 
-        // 是哪台电脑由 kuaid 连上时记；改设置时不由客户端说，地址、跳板机变了才清掉
+        // 是哪台机器由 kuaid 连上时记；改设置时不由客户端说，认下了就不变
         let seen = |id: &str, machine: &str| Op::SeenServer {
             codes: Vec::new(),
             id: id.into(),
@@ -3003,7 +3047,26 @@ mod tests {
         store
             .apply(&[Op::SetServer { server: moved }], false)
             .unwrap();
-        assert_eq!(store.server("s15").unwrap().machine, None);
+        assert_eq!(store.server("s15").unwrap().machine.as_deref(), Some("m15"));
+        assert!(!store.apply(&[seen("s15", "m16")], false).unwrap());
+        assert_eq!(store.server("s15").unwrap().machine.as_deref(), Some("m15"));
+        // 自己登记的没有地址：改别的设置照样空着；填过的不能清掉
+        let own = Server {
+            destination: String::new(),
+            machine: Some("m92".into()),
+            ..server("m92", None)
+        };
+        store.servers.push(own.clone());
+        let set = |server: Server| Op::SetServer { server };
+        let off = Server {
+            disabled: true,
+            ..own
+        };
+        store.apply(&[set(off.clone())], false).unwrap();
+        assert!(store.server("m92").unwrap().disabled);
+        store.apply(&[set(server("m92", None))], false).unwrap();
+        assert!(store.apply(&[set(off)], false).is_err());
+        store.servers.pop();
         // 没有的改不了；绕成圈的不让改
         assert!(
             store

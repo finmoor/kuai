@@ -256,6 +256,8 @@ fn 经中间那台转达() {
     sync(&a, &b);
     sync(&c, &b);
     assert_eq!(names(&c), ["web"]);
+    // c 自己也进了名单：a 下次从 b 那里知道
+    sync(&a, &b);
     assert_eq!(a.replica.status(&a).digests, c.replica.status(&c).digests);
 }
 
@@ -506,7 +508,7 @@ fn 关掉的同步_登录过去的主机打不开() {
     assert_eq!(on(&a), [true, true]);
 }
 
-/// 刚加的、改过地址的主机，连上了才知道是哪台：是关了同步的就还关着，换了标识也一样，也不能说自己是别的主机。
+/// 刚加的主机，连上了才知道是哪台：是关了同步的就还关着。认下了不变：改了地址还是它，说自己是别的主机的不认。
 #[test]
 fn 连上了才知道是哪台的_关了同步的还关着() {
     let dir = TempDir::new();
@@ -535,11 +537,86 @@ fn 连上了才知道是哪台的_关了同步的还关着() {
     // 说自己是另一台没关的；换成没见过的
     assert!(seen(&a, &now(), "m9", &[]).is_err());
     assert_eq!(now().machine.as_deref(), Some("m1"));
-    seen(&a, &now(), "m2", &[]).unwrap();
-    assert_eq!(now().machine.as_deref(), Some("m2"));
-    assert!(!on("m2"));
-    switch(&a, Class::Ssh, "m2", true);
-    assert!(on("m2"));
+    assert!(seen(&a, &now(), "m2", &[]).is_err());
+    assert_eq!(now().machine.as_deref(), Some("m1"));
+    assert!(!on("m1"));
+    switch(&a, Class::Ssh, "m1", true);
+    assert!(on("m1"));
+}
+
+/// 名单里的主机：（是哪台，名称，地址），按标识排。
+fn hosts_of(shared: &Shared) -> Vec<(String, String, String)> {
+    let mut all: Vec<_> = (shared.workspaces.kept().servers.into_iter())
+        .map(|one| (one.machine.unwrap_or_default(), one.name, one.destination))
+        .collect();
+    all.sort();
+    all
+}
+
+/// 新机器只连一台，就看得到全部主机；自己也在里面，各台都看得到。登录方式、停用不传。
+#[test]
+fn 主机名单_新机器连一台就都有了_各台都看得到它() {
+    let dir = TempDir::new();
+    let [a, b, c] = ["a", "b", "c"].map(|name| machine(&dir, name));
+    for one in [&a, &b, &c] {
+        enroll(one);
+    }
+    // a 平时用着，加过 b
+    sync(&a, &b);
+    let kept = listed(&a, b.workspaces.machine());
+    let mut mine = a.workspaces.get().server(&kept).unwrap().clone();
+    (mine.name, mine.disabled, mine.password_auth) = ("机房".into(), true, true);
+    (a.workspaces.apply(&[Op::SetServer { server: mine }])).unwrap();
+    // c 是新机器，只连 a
+    sync(&c, &a);
+    sync(&c, &a);
+    let all = hosts_of(&c);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all, hosts_of(&a));
+    let there = c.workspaces.get();
+    let there = there.server(&kept).unwrap();
+    assert_eq!(there.name, "机房");
+    assert!(!there.disabled && !there.password_auth);
+    let here = a.workspaces.get();
+    let here = here.server(&kept).unwrap();
+    assert!(
+        here.disabled && here.password_auth,
+        "编号没变，本机的设置还在"
+    );
+    // b 从 a 那里看到 c
+    sync(&a, &b);
+    assert_eq!(hosts_of(&b), all);
+    // 一样了：再交换不改
+    let rev = a.workspaces.get().version;
+    sync(&a, &c);
+    assert_eq!(hosts_of(&a), all);
+    assert!(a.workspaces.get().version <= rev + 1);
+}
+
+/// 关了「主机」这一类的，名单各归各的；「远程」页照样同步。
+#[test]
+fn 主机名单_单独关得掉() {
+    let dir = TempDir::new();
+    let [a, b] = ["a", "b"].map(|name| machine(&dir, name));
+    let put = Op::PutHost {
+        host: host("h1", "web", "web.lan"),
+    };
+    a.workspaces.apply(&[put]).unwrap();
+    sync(&a, &b);
+    let me = a.workspaces.machine().to_string();
+    switch(&a, Class::Hosts, &me, false);
+    let server = Server {
+        id: "s9".into(),
+        destination: "dev@10.0.0.9".into(),
+        ..Default::default()
+    };
+    (a.workspaces.apply(&[Op::AddServer { server }])).unwrap();
+    sync(&a, &b);
+    assert!(b.workspaces.get().server("s9").is_none());
+    assert_eq!(names(&b), ["web"]);
+    switch(&a, Class::Hosts, &me, true);
+    sync(&a, &b);
+    assert!(b.workspaces.get().server("s9").is_some());
 }
 
 /// 关着的那类，对方要什么都不给，给的也不收；一类都没开着的，名单里只说这两台。回答的不是连着的那台就不收。
@@ -666,4 +743,50 @@ fn 对方给的密钥编号指到别处_不碰外面的文件() {
     assert!(a.workspaces.get().keys.is_empty());
     let sent = sent.into_inner();
     assert!(sent.iter().all(|(_, one)| one.value.is_none()), "{sent:?}");
+}
+
+/// 三端看到的名单里没有自己：另放一格。没起名字的写它自己报的名称，改别的设置不把它当成起的名字。
+#[test]
+fn 主机名单_给各端的样子_自己另放_没起名的写它报的() {
+    let dir = TempDir::new();
+    let [a, b] = ["a", "b"].map(|name| machine(&dir, name));
+    let label = "笔记本".to_string();
+    b.workspaces.apply(&[Op::SetLabel { label }]).unwrap();
+    for one in [&a, &b] {
+        enroll(one);
+    }
+    // b 去连 a：a 没有添加过 b，名单里照样有它
+    sync(&b, &a);
+    let shown = a.workspaces.get();
+    let own = shown.own.as_ref().unwrap();
+    assert_eq!(own.machine.as_deref(), Some(a.workspaces.machine()));
+    let one = shown.servers[0].clone();
+    assert_eq!((shown.servers.len(), one.name.as_str()), (1, "笔记本"));
+    // 停用它：名称还是空着，b 改了名跟着变
+    let off = Server {
+        disabled: true,
+        ..one
+    };
+    a.workspaces
+        .apply(&[Op::SetServer { server: off }])
+        .unwrap();
+    let raw = a.workspaces.kept();
+    let raw = raw.server(&shown.servers[0].id).unwrap().clone();
+    assert!(raw.disabled && raw.name.is_empty());
+    let label = "新笔记本".to_string();
+    b.workspaces.apply(&[Op::SetLabel { label }]).unwrap();
+    sync(&b, &a);
+    assert_eq!(a.workspaces.get().servers[0].name, "新笔记本");
+    // 真改了名的算
+    let named = Server {
+        name: "备用".into(),
+        ..a.workspaces.get().servers[0].clone()
+    };
+    a.workspaces
+        .apply(&[Op::SetServer { server: named }])
+        .unwrap();
+    sync(&a, &b);
+    assert_eq!(b.workspaces.kept().own, None);
+    assert_eq!(b.workspaces.get().called, "新笔记本");
+    assert_eq!(b.workspaces.get().own.unwrap().name, "备用");
 }

@@ -37,6 +37,8 @@ pub const HIDDEN: &str = "hid.";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
+    /// 主机名单（[`crate::store::Store::servers`]），见 [`crate::replica`]
+    Hosts,
     /// 「远程」页的数据，见 [`crate::replica`]
     Ssh,
     Plugins,
@@ -48,7 +50,8 @@ pub enum Class {
 }
 
 impl Class {
-    pub const ALL: [Class; 6] = [
+    pub const ALL: [Class; 7] = [
+        Class::Hosts,
         Class::Ssh,
         Class::Plugins,
         Class::Presets,
@@ -60,6 +63,7 @@ impl Class {
     /// 命令行、接口里的写法。
     pub fn id(self) -> &'static str {
         match self {
+            Class::Hosts => "hosts",
             Class::Ssh => "ssh",
             Class::Plugins => "plugins",
             Class::Presets => "presets",

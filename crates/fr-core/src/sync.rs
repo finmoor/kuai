@@ -33,6 +33,9 @@ pub struct Exchange {
     /// 两台都开着的几类
     #[serde(default)]
     pub digests: Digests,
+    /// 主机名单
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Shared>,
     /// 「远程」页的
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<Shared>,

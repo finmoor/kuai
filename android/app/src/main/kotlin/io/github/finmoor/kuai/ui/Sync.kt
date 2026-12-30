@@ -91,6 +91,7 @@ internal fun rememberSync(core: Core, host: String, live: Boolean): SyncRead {
 }
 
 private val ICONS = mapOf(
+    "hosts" to R.drawable.ic_monitor,
     "ssh" to R.drawable.ic_server,
     "plugins" to R.drawable.ic_plug,
     "presets" to R.drawable.ic_rocket,

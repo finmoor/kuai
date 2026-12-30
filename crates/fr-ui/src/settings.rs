@@ -1709,6 +1709,9 @@ pub struct Server {
     /// ssh 的目标：`~/.ssh/config` 里的主机别名、`user@host` 或 `ssh://user@host:port`。
     /// 界面上分成主机、用户名、端口三个框填，见 [`Target`]
     pub destination: String,
+    /// 另外的地址（[`fr_core::store::Server::also`]）。不在表单里，改别的设置时原样带着
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also: Vec<String>,
     /// 连接时转发本机的 ssh-agent，服务器上的 git 推拉可以用本机的密钥
     #[serde(default)]
     pub forward_agent: bool,
@@ -1739,8 +1742,8 @@ pub struct Server {
     /// 终端、定时任务不受影响。不在表单里
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
-    /// 它是哪台电脑：连上时它的 kuaid 报的标识（`fr_core::store::machine_id`），本机的 kuaid 连上它
-    /// 时记下，别的电脑经本机连它时也认得。不在表单里；改了地址、跳板机就清掉，下次连上再记
+    /// 它是哪台机器：它的 kuaid 报的标识（`fr_core::store::machine_id`），有一台主机连上过它就知道，之后不变。不在
+    /// 表单里
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
     /// 不经 ssh 的：插件给出怎么进去（[`fr_core::store::Reach`]）
@@ -1908,6 +1911,7 @@ impl Server {
             id: server.id.clone(),
             name: server.name.clone(),
             destination: server.destination.clone(),
+            also: server.also.clone(),
             forward_agent: server.forward_agent,
             auth: match server.password_auth {
                 true => Auth::Password,
@@ -1939,6 +1943,7 @@ impl Server {
             id: self.id.clone(),
             name: self.name.clone(),
             destination: self.destination.clone(),
+            also: self.also.clone(),
             forward_agent: self.forward_agent,
             password_auth: self.auth == Auth::Password,
             identity_file: self.identity_file.clone(),

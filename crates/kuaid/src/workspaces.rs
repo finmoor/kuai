@@ -91,7 +91,14 @@ impl Workspaces {
         // 机器标识还没取的不为它新建文件：名字先不看名单
         let machine = self.machine.get().map(String::as_str);
         store.called = store.name_on(machine, fr_core::pair::computer_name());
+        store.lay_own(machine);
         store
+    }
+
+    /// 文件里存着的，不叠东西：同步要的是它（名单里有自己）。
+    pub fn kept(&self) -> Store {
+        let mut guard = self.store.locked();
+        guard.insert(store::load(&self.path)).clone()
     }
 
     /// 这台电脑叫什么（[`Store::name_on`]）。
@@ -229,7 +236,7 @@ impl Workspaces {
                     .with_details(serde_json::json!({ "rev": now.version }))
                 );
             }
-            Ok(ops.to_vec())
+            Ok((ops.iter()).map(|op| now.unlaid(op.clone())).collect())
         })?;
         let moved = guard.as_ref() != Some(&updated.after);
         *guard = Some(updated.after.clone());
@@ -238,14 +245,16 @@ impl Workspaces {
         if (updated.changed || moved)
             && let Some(events) = self.events.get()
         {
-            let via = updated.changed.then(|| {
-                (
-                    value(&self.laid(updated.before.clone())),
-                    serde_json::to_value(ops).unwrap_or_default(),
-                )
-            });
+            // 各端照这串改动改自己手里的那份，改出来的名单要和这里的一样；不一样的（认出哪条是自己）推整份
+            let laid = self.laid(updated.before.clone());
+            let after = self.laid(updated.after.clone());
+            let mut theirs = laid.clone();
+            let same = theirs.apply(ops, cfg!(windows)).is_ok()
+                && (&theirs.servers, &theirs.own) == (&after.servers, &after.own);
+            let via = (updated.changed && same)
+                .then(|| (value(&laid), serde_json::to_value(ops).unwrap_or_default()));
             let now = Now::State {
-                store: value(&self.laid(updated.after.clone())),
+                store: value(&after),
                 via,
             };
             events.publish(Topic::State, now);
