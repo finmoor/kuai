@@ -63,6 +63,7 @@ use gpui_kit::*;
 pub(crate) use self::plugin_tabs::{
     has_items, plugin_insert, plugin_items, plugin_open, plugin_place,
 };
+use crate::host_clock::{ChangeZone, HostClock};
 use crate::host_load::{HostLoad, ShowOverview};
 use crate::manager::{ManagerEvent, ManagerView};
 use crate::prompt::{self, Prompts};
@@ -369,6 +370,7 @@ pub struct Workspace {
     overview: Entity<TermOverview>,
     /// 各台主机的占用（标题栏、主机菜单）
     load: Entity<HostLoad>,
+    host_clock: Entity<HostClock>,
     /// 上一次告诉 `board` 的「正显示着哪个终端」
     told_shown: Option<Shown>,
     /// Kuai 不在前台时发的系统通知（终端停下了）
@@ -422,6 +424,7 @@ impl Workspace {
         let overview =
             cx.new(|cx| TermOverview::new(app.clone(), board.clone(), host.clone(), window, cx));
         let load = cx.new(|cx| HostLoad::new(app.clone(), host.clone(), cx));
+        let host_clock = cx.new(|cx| HostClock::new(app.clone(), host.clone(), cx));
         let tasks_page =
             cx.new(|cx| TaskPage::new(app.clone(), board.clone(), host.clone(), window, cx));
         let ssh_page = cx.new(|cx| {
@@ -442,6 +445,9 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&load, window, |this, _, _: &ShowOverview, window, cx| {
                 this.open_host_section(crate::manager::Section::Overview, window, cx)
+            }),
+            cx.subscribe_in(&host_clock, window, |this, _, _: &ChangeZone, window, cx| {
+                this.open_settings_at(SettingsAt::General, window, cx)
             }),
             cx.subscribe_in(&manager, window, |this, _, event, window, cx| match event {
                 ManagerEvent::Open(entry) => this.open(entry.clone(), window, cx),
@@ -907,6 +913,7 @@ impl Workspace {
             board,
             overview,
             load,
+            host_clock,
             told_shown: None,
             toasts,
             toast_jobs,

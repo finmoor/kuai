@@ -312,8 +312,13 @@ fn 握手和未知方法() {
         protocol::CAP_HOST_SYSTEM,
         protocol::CAP_SIDE,
         protocol::CAP_FS_ROTATE,
+        protocol::CAP_TASK_ZONE,
     ]);
     assert_eq!(hello.capabilities, capabilities);
+    assert_eq!(
+        hello.clock.unwrap().offset,
+        crate::clock::now().clock.offset
+    );
     assert_eq!(hello.build, "1.0.0-abc");
     assert!(!hello.daemon);
     // 这台电脑的标识：和状态文件放在一起的那个，再握手一次还是它

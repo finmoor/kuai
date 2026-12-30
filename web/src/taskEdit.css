@@ -97,3 +97,7 @@ textarea.te-prompt.ted-cmd { height: 96px; resize: vertical; font-family: var(--
   .ted-dlg .dbtns { flex-wrap: wrap; }
   .ted-dlg .te-problem { flex: 1 0 100%; }
 }
+/* 表达式接下来几次：两边的钟不一样时各一栏 */
+.te-next { display: flex; gap: 22px; font-size: var(--s); color: var(--mute); font-variant-numeric: tabular-nums; }
+.te-next > div { display: flex; flex-direction: column; gap: 3px; }
+.te-next b { font-weight: 400; color: var(--fg); }

@@ -80,9 +80,6 @@ import io.github.finmoor.kuai.front.TaskView
 import io.github.finmoor.kuai.front.ViewTab
 import io.github.finmoor.kuai.front.WaitWhy
 import io.github.finmoor.kuai.front.WaitingRow
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -1263,8 +1260,8 @@ private fun SessionLine(row: SessionRow, onLong: () -> Unit, onClick: () -> Unit
 /** 时刻写短：今天的写时分，昨天的写「昨天 时分」，更早的写月日，不是今年的写上年份。 */
 @Composable
 fun whenText(secs: ULong): String {
-    val at = Instant.ofEpochSecond(secs.toLong()).atZone(ZoneId.systemDefault())
-    val today = LocalDate.now()
+    val at = wallAt(secs)
+    val today = today()
     val time = at.format(DateTimeFormatter.ofPattern("HH:mm"))
     return when (at.toLocalDate()) {
         today -> time

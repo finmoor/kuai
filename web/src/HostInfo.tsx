@@ -7,7 +7,8 @@ import { system_hosts, system_view } from "./core/fr_web";
 import type { Conn, Stream } from "./conn";
 import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
-import { can, connection, generation, go, hostName, link, quietOn, via } from "./state";
+import { ClockRows } from "./HostClock";
+import { can, connection, generation, go, hostName, link, narrow, quietOn, via } from "./state";
 import { Bar as LoadBar, type Part } from "./marks";
 import { Lead, PrefPage } from "./prefs";
 import { Popup } from "./ui";
@@ -561,6 +562,7 @@ function HostNow(props: { first: InfoView; close: () => void }) {
         <span>{hostName()}</span>
         <small title={info.brief}>{info.brief}</small>
       </h4>
+      {narrow.value && <ClockRows />}
       <div class="kvs">
         {line("cpu", "CPU", info.cpu, info.cores, false, info.cpu_model)}
         {line("mem", t("内存"), info.mem.percent, info.mem.pair, info.mem.high)}

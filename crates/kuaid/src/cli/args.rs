@@ -2070,6 +2070,8 @@ pub struct TaskFields {
     pub after: Vec<String>,
     #[arg(long, value_name = trc("参数名", "时间"), help = tr("manual、hourly、daily 09:00、weekdays 09:00、weekly 1,3,5 09:00、once 2026-12-24 09:00，或 cron 表达式；新建时默认 manual"))]
     pub schedule: Option<String>,
+    #[arg(long, value_name = trc("参数名", "时区"), allow_hyphen_values = true, help = tr("--schedule 按哪个时区，如 Asia/Shanghai；host 表示主机的时区（新建时默认）"))]
+    pub tz: Option<String>,
     #[arg(long, value_name = trc("参数名", "命令"), help = tr("运行前检查：退出码不为 0 时跳过这次；- 表示不检查"))]
     pub check: Option<String>,
     #[arg(long, value_name = trc("参数名", "触发器"), help = tr("由触发器运行，如 file、git（见 kuai task triggers）；- 表示不用"))]

@@ -444,6 +444,10 @@
     <string name="handoff_note">The new session picks up from the original session’s record. The original stays open.</string>
     <string name="switch_to_chat">Switch to chat</string>
     <string name="language">Language</string>
+    <string name="time_zone">Time zone</string>
+    <string name="time_zone_sub">Times are shown in this time zone. If the host’s differs, host time is added.</string>
+    <string name="zone_search">Search city or UTC offset</string>
+    <string name="zone_none">No matching time zones</string>
     <string name="term_font_size">Terminal font size</string>
     <string name="smaller">Smaller</string>
     <string name="larger">Larger</string>

@@ -7,6 +7,7 @@ import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { call, connection, generation, link } from "./state";
 import { copyText, Dialog, menuAt, reason } from "./ui";
+import { wallAt } from "./zone";
 import "./pluginLog.css";
 
 /** 同 fr-core 的 `LogLine` */
@@ -34,7 +35,7 @@ const MARKS: Record<LogLine["kind"], [string, () => string]> = {
 };
 
 function clockOf(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return wallAt(at).hms;
 }
 
 function written(line: LogLine): string {

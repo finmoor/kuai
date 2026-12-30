@@ -76,9 +76,6 @@ import io.github.finmoor.kuai.core.RunnerNow
 import io.github.finmoor.kuai.core.effortName
 import io.github.finmoor.kuai.core.settlePick
 import io.github.finmoor.kuai.front.Tool
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -504,9 +501,9 @@ private fun quotaText(quota: QuotaView): AnnotatedString? {
 
 /** 重置的时刻：今天的写钟点，别的天写日期。 */
 private fun resetText(secs: ULong): String {
-    val at = Instant.ofEpochSecond(secs.toLong()).atZone(ZoneId.systemDefault())
+    val at = wallAt(secs)
     val time = at.format(DateTimeFormatter.ofPattern("HH:mm"))
-    return if (at.toLocalDate() == LocalDate.now()) time else at.format(DateTimeFormatter.ofPattern("M/d ")) + time
+    return if (at.toLocalDate() == today()) time else at.format(DateTimeFormatter.ofPattern("M/d ")) + time
 }
 
 // ---------- 弹层 ----------

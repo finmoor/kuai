@@ -31,7 +31,7 @@ use crate::{failure, hooks, ui};
 
 /// 这台电脑现在几点。
 pub fn clock() -> fr_front::forge::Clock {
-    let now = chrono::Local::now();
+    let now = crate::clock::now();
     fr_front::forge::Clock {
         now: now.timestamp_millis().max(0) as u64,
         zone: now.offset().local_minus_utc() / 60,

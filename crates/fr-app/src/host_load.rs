@@ -138,7 +138,8 @@ impl Render for HostLoad {
         let Some(info) = info else {
             return div().into_any_element();
         };
-        let bare = window.viewport_size().width < px(BARE_BELOW);
+        let clock = crate::host_clock::room(self.app.read(cx), &self.host);
+        let bare = window.viewport_size().width < px(BARE_BELOW + clock);
         let theme = cx.theme();
         let (calm, warning) = match self.now.is_some() {
             true => (theme.link, theme.warning),

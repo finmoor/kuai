@@ -3,6 +3,7 @@
 
 mod command_palette;
 mod forges_page;
+mod host_clock;
 mod host_load;
 mod interlink_page;
 mod keys_page;
@@ -36,6 +37,7 @@ mod web_page;
 mod windows;
 mod workspace;
 mod worktree_page;
+mod zone_pick;
 
 use std::path::{Path, PathBuf};
 
@@ -233,6 +235,9 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         app: app.clone(),
         settings_changed: |settings, cx| {
             terminal::set_prefs(&settings.terminal, cx);
+            if fr_ui::clock::apply(settings) {
+                cx.refresh_windows();
+            }
         },
         front_window: |cx, f| windows::with_front_window(cx, f),
         host_page: |page, cx| {
@@ -541,6 +546,7 @@ fn main() {
     }
     // 语言在画任何界面之前就定下来
     fr_core::i18n::set_lang(settings.language.resolve());
+    fr_ui::clock::apply(&settings);
     fr_ui::instance::introduce();
 
     // git、ssh 要密码时交给界面弹窗

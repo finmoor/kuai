@@ -4,9 +4,10 @@ import { activity, activityOpen, elapsedText } from "./gitActivity";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { copyText, Dialog } from "./ui";
+import { wallAt } from "./zone";
 
 function clockOf(at: number): string {
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return wallAt(at).hms;
 }
 
 export function ActivityDialog() {

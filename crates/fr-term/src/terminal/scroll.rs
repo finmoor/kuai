@@ -21,7 +21,6 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Term, TermMode};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
-use chrono::{Local, TimeZone as _};
 use fr_channel::TermMark;
 use fr_core::i18n::tr;
 use fr_core::term_text::{self, Row, Shade};
@@ -455,10 +454,10 @@ pub(super) fn dragged(track: f32, rows: usize, history: usize, start: usize, dy:
 
 /// 卡片上写的时刻：今天的只写几点几分，别的天加上日期。
 fn sent_at(at: u64) -> String {
-    let Some(time) = Local.timestamp_millis_opt(at as i64).single() else {
+    let Some(time) = fr_ui::clock::at_ms(at as i64) else {
         return String::new();
     };
-    match time.date_naive() == Local::now().date_naive() {
+    match time.date_naive() == fr_ui::clock::now().date_naive() {
         true => time.format("%H:%M").to_string(),
         false => time.format("%m-%d %H:%M").to_string(),
     }
@@ -676,7 +675,7 @@ impl TerminalView {
         let head = tf!(
             "第 {n} 条 · {time}",
             n = (index + 1).to_string(),
-            time = sent_at(mark.at)
+            time = self.both_when(sent_at(mark.at), mark.at as i64 / 1000, cx)
         );
         let reply = look.reply.join(" ");
         Some(

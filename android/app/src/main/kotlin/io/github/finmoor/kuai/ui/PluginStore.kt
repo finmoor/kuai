@@ -60,7 +60,6 @@ import io.github.finmoor.kuai.front.StoreAsk
 import io.github.finmoor.kuai.front.StoreRow
 import io.github.finmoor.kuai.front.StoreTag
 import io.github.finmoor.kuai.front.StoreView
-import java.util.TimeZone
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -153,9 +152,6 @@ internal class PluginActs(private val core: Core, private val host: String, val 
         }
     }
 }
-
-/** 比世界时早几分钟。 */
-internal fun zoneMinutes(): Int = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000
 
 @Composable
 internal fun toneColor(tone: String): Color {

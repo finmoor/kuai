@@ -190,11 +190,11 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
             TaskLacks(core, host.id, task)
             trigger?.error?.takeIf { it.isNotEmpty() && task.enabled }?.let { Notice(R.drawable.ic_triangle_alert, stringResource(R.string.trigger_error, it), kuai.bad) }
             val on = acts.on(task)
-            SwitchRow(stringResource(R.string.enable_task), on, sub = if (on && task.next.isNotEmpty()) stringResource(R.string.task_next, task.next) else null) {
+            SwitchRow(stringResource(R.string.enable_task), on, sub = if (on && task.next.isNotEmpty()) dotted(stringResource(R.string.task_next, task.next), task.nextHost) else null) {
                 acts.enable(task.id, it)
             }
             SectionLabel(stringResource(R.string.task_content))
-            Field(stringResource(R.string.task_when), task.schedule)
+            Field(stringResource(R.string.task_when), task.schedule, note = dotted(task.scheduleHost, task.scheduleBy).ifEmpty { null })
             trigger?.let { Field(stringResource(R.string.trigger), it.text) }
             Field(stringResource(if (task.job.isEmpty()) R.string.program else R.string.type_label), task.program.ifEmpty { "—" })
             // 运行命令的写命令，别的种类写填了什么
@@ -211,6 +211,9 @@ fun TaskScreen(core: Core, host: HostView, task: TaskView, onBack: () -> Unit, o
         }
     }
 }
+
+/** 几段用「 · 」连起来，空的不要。 */
+private fun dotted(vararg parts: String) = parts.filter { it.isNotEmpty() }.joinToString(" · ")
 
 /** 点得开的运行：开着终端的、读得到回答的、存着画面的、启动失败的（看原因），有步骤的、能停下的。跳过的、转成
  * 普通会话的没什么可看。 */
@@ -335,7 +338,7 @@ fun RunScreen(
         Column {
             // 超时的带上等了多久（核心写成「· 1 小时内未回答」）
             val why = if (run.state == RunState.TIMEOUT && run.endedNote.isNotEmpty()) " " + run.endedNote else ""
-            TopBar(task?.name ?: "", onBack, sub = run.at + " · " + stateText(run) + why, mark = run.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } }) {
+            TopBar(task?.name ?: "", onBack, sub = dotted(run.at, run.atHost, stateText(run)) + why, mark = run.runner?.let { { RunnerIcon(it, p.mute, 16.dp) } }) {
                 if (step != null && step.url.isNotEmpty()) BarButton(R.drawable.ic_external_link, stringResource(R.string.open_in_browser)) { openUrl(context, step.url) }
                 if (text.isNotEmpty()) BarButton(R.drawable.ic_copy, stringResource(R.string.copy)) { copyText(clipboard, scope, text) }
                 if (typing && show.switches) TalkSwitch(show.wants) { show.pick(!show.wants) }
@@ -431,7 +434,7 @@ fun RunTermScreen(core: Core, host: HostView, task: TaskView?, run: RunView, onB
     BackHandler(onBack = onBack)
     val term = remember(run.id) { run.term }
     LinkHost(rememberFileNav(core, host, term ?: "run:${run.id}")) {
-        TermPage(head = { TopBar(stringResource(R.string.run_screen), onBack, sub = listOfNotNull(task?.name, run.at).joinToString(" · ")) }) {
+        TermPage(head = { TopBar(stringResource(R.string.run_screen), onBack, sub = dotted(task?.name.orEmpty(), run.at, run.atHost)) }) {
             if (term != null) TerminalBody(core, host.id, term) else RunScreenBody(core, host.id, run.id)
         }
     }

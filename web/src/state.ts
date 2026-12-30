@@ -11,6 +11,7 @@ import type { RunnerMark } from "./Runner";
 import type { KindMark } from "./taskParts";
 import { termPrefs } from "./termPrefs";
 import { confirm, input } from "./ui";
+import { applyZone, hostClock } from "./zone";
 
 // ---------- 看的是哪台主机 ----------
 
@@ -228,6 +229,8 @@ export interface Hello {
   machine: string;
   root: boolean;
   capabilities: string[];
+  /** 主机的时区和现在几点（核心的 `tasks::Clock`）；旧版 kuaid 没有 */
+  clock?: unknown;
   /** 这台主机上插件带来的 AI 程序、哪些程序能开成对话：原样交给核心（`host_programs`） */
   programs?: unknown;
 }
@@ -653,6 +656,7 @@ export interface RunStep {
 
 export interface AnswerView {
   at: string;
+  at_host: string;
   on: string;
   asked: string;
   said: string;
@@ -663,6 +667,8 @@ export interface AnswerView {
 export interface RunView {
   id: string;
   at: string;
+  /** 那时主机几点；一样的是空的 */
+  at_host: string;
   state: RunState;
   label: string;
   going: boolean;
@@ -687,6 +693,7 @@ export interface RunView {
   moved_chat: string | null;
   // 以下见 fr-front `tasks::RunView`（运行记录表格、运行页）
   started: string;
+  started_host: string;
   trigger: string;
   took_cell: string;
   tone: string;
@@ -735,10 +742,13 @@ export interface TaskView {
   icon_color: string;
   manual: boolean;
   event: boolean;
-  zone: string;
+  /** 主机那边几点、按谁的时区；和我这边一样的是空的 */
+  schedule_host: string;
+  schedule_by: string;
+  /** 下一次是多久以后 */
   next_until: string;
-  next_minutes: number | null;
-  offset: number;
+  /** 那时主机几点；一样的是空的 */
+  next_host: string;
   badge: string;
   badge_tone: string;
   badge_dot: boolean;
@@ -834,6 +844,7 @@ async function connect(attempt: number, redial = false): Promise<void> {
     // 重连的还是那台：接着用原来的，列表到了整份换掉；页面不先空一下，打开着的会话留在原处
     const same = hello?.machine === shook.machine && hello.os === shook.os && hello.root === shook.root ? host : null;
     hello = shook;
+    hostClock(shook.clock);
     host_programs(shook.machine, JSON.stringify(shook.programs ?? {}), !via);
     pluginsTurn.value = plugins_turn();
     same?.set_online(true);
@@ -1009,6 +1020,7 @@ export async function openOn(chain: string, who?: AskWho): Promise<{ conn: Conn;
 export async function start(): Promise<void> {
   await init({ module_or_path: wasmUrl });
   set_lang(lang.value);
+  applyZone();
   lang.subscribe((next) => {
     set_lang(next);
     relang(next);

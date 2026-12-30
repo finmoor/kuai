@@ -8,6 +8,7 @@ import type { FormField, FormValues } from "./PluginForm";
 import { call, can, connection, generation, keyed, link, machine, route, tick } from "./state";
 import { fail, reason } from "./ui";
 import { t } from "./i18n";
+import { offsetAt } from "./zone";
 
 export type RequestKind = "open" | "draft" | "merged" | "closed";
 export type CheckKind = "none" | "pass" | "fail" | "running" | "skipped";
@@ -235,7 +236,7 @@ export function pickRemote(remote: string): void {
 /** 这一栏的；`filter` 是过滤框里写着的。 */
 export function listOf(tab: Tab, filter: string): ForgeList | null {
   const book = forges();
-  return book ? (JSON.parse(book.list(tab, filter, Date.now(), -new Date().getTimezoneOffset())) as ForgeList) : null;
+  return book ? (JSON.parse(book.list(tab, filter, Date.now(), offsetAt(Date.now()))) as ForgeList) : null;
 }
 
 export function requestOf(id: string): RequestLine | null {

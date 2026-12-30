@@ -40,6 +40,12 @@ pub fn merge(base: &Task, mine: &Task, now: &Task) -> Result<Task, String> {
             None => drop(merged.remove(key)),
         }
     }
+    // 几点和按谁的时区是一回事：一边改了几点、另一边换了时区，拼在一起两边都不是
+    let when = |task: &Task| (task.schedule.clone(), task.zone.clone());
+    let (was, ours, theirs) = (when(base), when(mine), when(now));
+    if ours != was && theirs != was && ours != theirs && !clash.contains(&label("schedule")) {
+        clash.push(label("schedule"));
+    }
     if !clash.is_empty() {
         let names: Vec<String> = clash.iter().map(|name| format!("「{name}」")).collect();
         return Err(tf!(
@@ -49,7 +55,7 @@ pub fn merge(base: &Task, mine: &Task, now: &Task) -> Result<Task, String> {
     }
     let merged = serde_json::from_value(Value::Object(merged));
     let mut merged: Task = merged.map_err(|err| err.to_string())?;
-    merged.enabled = now.enabled_after(&merged.schedule);
+    merged.enabled = now.enabled_after(&merged.schedule, &merged.zone);
     merged.follow_steps();
     Ok(merged)
 }
@@ -72,7 +78,7 @@ fn label(key: &str) -> &'static str {
         "effort" => tr("思考深度"),
         "confirm" => tr("需要确认时"),
         "launch" | "custom" | "shell" => tr("将运行"),
-        "schedule" => tr("运行时间"),
+        "schedule" | "zone" => tr("运行时间"),
         "missed" => tr("错过运行时间"),
         "overlap" => tr("上次运行尚未结束时"),
         "on" => tr("触发器"),

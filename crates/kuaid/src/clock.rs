@@ -3,13 +3,15 @@
 //! 标准库没有本地时间。Linux 上用 C 库的 `localtime_r`（静态编译的 musl 也读 `TZ` 和
 //! `/etc/localtime`），Windows 上用 `GetLocalTime` 和 `GetTimeZoneInformation`。
 //!
-//! 测试时设 `FR_KUAID_CLOCK=2026-11-27 08:59:50`：钟从这一刻开始走（UTC+0），不用真的等到点。
+//! 测试时设 `FR_KUAID_CLOCK=2026-11-27 08:59:50`：钟从这一刻开始走（UTC+0），不用真的等到点；
+//! `FR_KUAID_ZONE=America/Los_Angeles`：当成在那个时区。
 
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use fr_core::schedule::Wall;
 use fr_core::tasks::Clock;
+use fr_core::zone::Zone;
 
 use crate::sync::LockExt as _;
 
@@ -25,30 +27,37 @@ pub fn now() -> Now {
         return now;
     }
     let (wall, second, offset) = local();
+    let (shifts, iana) = around(offset);
     Now {
         wall,
         clock: Clock {
             now: wall,
             second,
             offset,
-            shifts: shifts(),
+            shifts,
             zone: zone(),
+            iana,
             ..Default::default()
         },
     }
 }
 
-/// 前后一年里各段比 UTC 快几分钟（[`Clock::shifts`]）；一直不变的是空的。一小时算一次。
-fn shifts() -> Vec<(i64, i32)> {
-    static KEPT: Mutex<Option<(i64, Vec<(i64, i32)>)>> = Mutex::new(None);
+/// 前后一年里各段比 UTC 快几分钟（[`Clock::shifts`]，一直不变的是空的），和时区的 IANA 名字。一小时算
+/// 一次，时差变了马上重算。
+fn around(offset: i32) -> (Vec<(i64, i32)>, String) {
+    type Around = (Vec<(i64, i32)>, String);
+    static KEPT: Mutex<Option<((i64, i32), Around)>> = Mutex::new(None);
     let now = (fr_core::store::now_ms() / 1000) as i64;
+    let key = (now / 3600, offset);
     let mut kept = KEPT.locked();
     match &*kept {
-        Some((hour, shifts)) if *hour == now / 3600 => shifts.clone(),
+        Some((old, found)) if *old == key => found.clone(),
         _ => {
-            let shifts = shifts_around(now, offset_at);
-            *kept = Some((now / 3600, shifts.clone()));
-            shifts
+            let name = fr_core::zone::system_name();
+            let known = fr_core::zone::Zone::named(&name).map(|zone| zone.name().to_string());
+            let found = (shifts_around(now, offset_at), known.unwrap_or_default());
+            *kept = Some((key, found.clone()));
+            found
         }
     }
 }
@@ -128,31 +137,45 @@ fn offset_at(secs: i64) -> i32 {
     (wall.minutes() - utc.minutes()) as i32
 }
 
-/// `FR_KUAID_CLOCK` 设的假钟：从设的那一刻起，按真实流逝的时间往后走。
+/// `FR_KUAID_CLOCK` 设的假钟：从设的那一刻起，按真实流逝的时间往后走。`FR_KUAID_ZONE` 设的假时区
+/// （没设是 UTC）：只设它的，钟是真的。
 fn fake() -> Option<Now> {
-    static START: OnceLock<Option<(Instant, i64)>> = OnceLock::new();
+    static START: OnceLock<Option<(Zone, Option<(Instant, i64)>)>> = OnceLock::new();
     let start = START.get_or_init(|| {
-        let text = std::env::var("FR_KUAID_CLOCK").ok()?;
-        let (date, time) = text.trim().split_once(' ')?;
-        let date = fr_core::schedule::Date::parse(date)?;
-        let mut parts = time.split(':');
-        let hour: u32 = parts.next()?.parse().ok()?;
-        let minute: u32 = parts.next()?.parse().ok()?;
-        let second: i64 = parts.next().unwrap_or("0").parse().ok()?;
-        let wall = Wall::new(date.year, date.month, date.day, hour, minute);
-        wall.valid()
-            .then(|| (Instant::now(), wall.minutes() * 60 + second))
+        let zone = std::env::var("FR_KUAID_ZONE").ok();
+        let zone = zone.and_then(|name| Zone::named(&name));
+        let clock = std::env::var("FR_KUAID_CLOCK").ok();
+        let clock = clock.and_then(|text| {
+            let (date, time) = text.trim().split_once(' ')?;
+            let date = fr_core::schedule::Date::parse(date)?;
+            let mut parts = time.split(':');
+            let hour: u32 = parts.next()?.parse().ok()?;
+            let minute: u32 = parts.next()?.parse().ok()?;
+            let second: i64 = parts.next().unwrap_or("0").parse().ok()?;
+            let wall = Wall::new(date.year, date.month, date.day, hour, minute);
+            wall.valid().then_some((wall, second))
+        });
+        (zone.is_some() || clock.is_some()).then(|| {
+            let zone = zone.unwrap_or_else(Zone::utc);
+            let start = clock.map(|(wall, second)| (Instant::now(), zone.secs_of(&wall) + second));
+            (zone, start)
+        })
     });
-    let (at, seconds) = (*start)?;
-    let total = seconds + at.elapsed().as_secs() as i64;
-    let wall = Wall::from_minutes(total.div_euclid(60));
+    let (zone, start) = start.as_ref()?;
+    let secs = match start {
+        Some((at, secs)) => secs + at.elapsed().as_secs() as i64,
+        None => (fr_core::store::now_ms() / 1000) as i64,
+    };
+    let wall = zone.wall_at(secs);
     Some(Now {
         wall,
         clock: Clock {
             now: wall,
-            second: total.rem_euclid(60) as u32,
-            offset: 0,
+            second: secs.rem_euclid(60) as u32,
+            offset: zone.offset_at(secs),
+            shifts: shifts_around(secs, |at| zone.offset_at(at)),
             zone: "test".into(),
+            iana: zone.name().into(),
             ..Default::default()
         },
     })
@@ -214,24 +237,10 @@ fn local() -> (Wall, u32, i32) {
     (wall, u32::from(st.wSecond).min(59), -bias)
 }
 
-/// 时区的名字。Linux 上看 `TZ`、`/etc/localtime` 指向哪、`/etc/timezone`；Windows 上是系统显示的名字。
+/// 时区的名字：Linux 上是 IANA 的，Windows 上是系统显示的名字。
 #[cfg(unix)]
 fn zone() -> String {
-    if let Ok(tz) = std::env::var("TZ") {
-        let tz = tz.trim_start_matches(':').trim();
-        if !tz.is_empty() && !tz.starts_with('/') {
-            return tz.to_string();
-        }
-    }
-    if let Ok(target) = std::fs::read_link("/etc/localtime") {
-        let target = target.to_string_lossy();
-        if let Some((_, name)) = target.split_once("zoneinfo/") {
-            return name.to_string();
-        }
-    }
-    std::fs::read_to_string("/etc/timezone")
-        .map(|text| text.trim().to_string())
-        .unwrap_or_default()
+    fr_core::zone::system_name()
 }
 
 #[cfg(windows)]

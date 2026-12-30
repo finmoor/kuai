@@ -7,6 +7,7 @@ import { logout, rename, type Me } from "./api";
 import { auto_fetch_choices, auto_fetch_label, core_version, term_palette } from "./core/fr_web";
 import { Icon } from "./icons";
 import { languageOptions } from "./languages";
+import { ZoneDrop } from "./HostClock";
 import { lang, langChoice, setLangChoice, t, tf, tk } from "./i18n";
 import { leaving } from "./leave";
 import { autoFetchMinutes, setAutoFetch } from "./gitFetch";
@@ -100,7 +101,7 @@ function pages(me: Me): Page[] {
       title: t("常规"),
       groups: [
         {
-          title: t("语言"),
+          title: t("语言和时区"),
           items: [
             {
               label: t("界面语言"),
@@ -116,6 +117,11 @@ function pages(me: Me): Page[] {
                   onPick={setLangChoice}
                 />
               ),
+            },
+            {
+              label: t("时区"),
+              note: t("界面中的时间按此时区显示，主机时区不同时附主机时间。"),
+              control: () => <ZoneDrop />,
             },
           ],
         },

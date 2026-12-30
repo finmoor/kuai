@@ -23,11 +23,11 @@ fn now_ms() -> i64 {
 
 /// 悬停提示里的时刻：今天的只写时分，今年的写月日，再早的写年。
 fn when(ms: i64) -> String {
-    use chrono::{Datelike as _, TimeZone as _};
-    let Some(at) = chrono::Local.timestamp_millis_opt(ms).single() else {
+    use chrono::Datelike as _;
+    let Some(at) = fr_ui::clock::at_ms(ms) else {
         return String::new();
     };
-    let now = chrono::Local::now();
+    let now = fr_ui::clock::now();
     if at.date_naive() == now.date_naive() {
         at.format("%H:%M").to_string()
     } else if at.year() == now.year() {

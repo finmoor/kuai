@@ -53,9 +53,6 @@ import io.github.finmoor.kuai.core.QuotaRing
 import io.github.finmoor.kuai.core.QuotaRow
 import io.github.finmoor.kuai.core.QuotaSpan
 import io.github.finmoor.kuai.front.Tool
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import kotlinx.coroutines.NonCancellable
@@ -306,7 +303,7 @@ private fun Note(label: String, value: String, small: String = "", after: @Compo
 @Composable
 private fun cardsUntil(n: Int, until: ULong): String {
     if (n == 0 || until == 0uL) return ""
-    val at = Instant.ofEpochSecond(until.toLong()).atZone(ZoneId.systemDefault())
+    val at = wallAt(until)
     return stringResource(R.string.cards_until, at.monthValue, at.dayOfMonth)
 }
 
@@ -353,9 +350,9 @@ private fun Windows(windows: List<QuotaSpan>, tint: Color) = BoxWithConstraints 
 
 /** 重置的时刻：今天的写钟点，七天以内的写星期，再往后写日期。 */
 private fun resetTime(secs: ULong): String {
-    val at = Instant.ofEpochSecond(secs.toLong()).atZone(ZoneId.systemDefault())
+    val at = wallAt(secs)
     val time = at.format(DateTimeFormatter.ofPattern("HH:mm"))
-    return when (ChronoUnit.DAYS.between(LocalDate.now(), at.toLocalDate())) {
+    return when (ChronoUnit.DAYS.between(today(), at.toLocalDate())) {
         0L -> time
         in 1L..6L -> at.format(DateTimeFormatter.ofPattern("EEE ")) + time
         else -> at.format(DateTimeFormatter.ofPattern("M/d ")) + time

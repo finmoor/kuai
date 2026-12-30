@@ -611,6 +611,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let now = chrono::Utc::now().timestamp();
+        let clocks = fr_ui::clock::of(&self.machine(), cx);
         let wide = shows_sha(self.history.list_width());
         let small = |width: f32| {
             div()
@@ -672,7 +673,7 @@ impl RepoView {
                     MouseButton::Right,
                     cx.listener(move |this, _, _, cx| this.select_recover(at, cx)),
                 )
-                .child(time_cell(("recover-time", ix), step.at, now, look).text_left())
+                .child(time_cell(("recover-time", ix), step.at, now, &clocks, look).text_left())
                 .child(small(OP_WIDTH).truncate().child(step.op.label()))
                 .child(
                     div()
@@ -770,11 +771,8 @@ impl RepoView {
 
 /// 时间一栏：今天、昨天写几点，今年写月日，更早的写年月日。
 pub(super) fn when(at: i64, now: i64) -> String {
-    use chrono::{Datelike as _, Local, TimeZone as _};
-    let (Some(time), Some(today)) = (
-        Local.timestamp_opt(at, 0).single(),
-        Local.timestamp_opt(now, 0).single(),
-    ) else {
+    use chrono::Datelike as _;
+    let (Some(time), Some(today)) = (fr_ui::clock::at(at), fr_ui::clock::at(now)) else {
         return String::new();
     };
     let hm = time.format("%H:%M").to_string();

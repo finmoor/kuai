@@ -6,7 +6,6 @@
 
 use std::cell::Cell;
 
-use chrono::{Local, TimeZone as _};
 use fr_core::program::Program;
 use fr_front::past::{PAGE, PastFinder, PastPage, PastRow, PastScope};
 use fr_front::talks::{Outside, TalkOpen};
@@ -214,7 +213,7 @@ impl Past {
     /// 找的、读到的变了：接着读，重新算画什么。
     fn turned(&mut self, board: &fr_front::board::Board, cx: &mut Context<Self>) {
         self.ask(cx);
-        let now = Local::now();
+        let now = fr_ui::clock::now();
         let zone = now.offset().local_minus_utc();
         self.page = self.finder.page(board, now.timestamp().max(0) as u64, zone);
         self.rest(cx);
@@ -400,6 +399,7 @@ impl Past {
             chip(name.to_string())
         });
         let key = row.key.clone();
+        let on_host = fr_ui::clock::of(&self.machine, cx).host_said(row.updated as i64);
         let line = h_flex()
             .id(("past-row", at))
             .test_support()
@@ -443,6 +443,10 @@ impl Past {
             .when(!row.tag.is_empty(), |el| el.child(chip(row.tag.clone())))
             .child(
                 small(when(row.updated).into())
+                    .id("when")
+                    .when_some(on_host, |el, host| {
+                        el.tooltip(move |window, cx| ui::tip(host.clone(), window, cx))
+                    })
                     .flex_none()
                     .min_w(px(40.))
                     .text_right(),
@@ -636,10 +640,10 @@ impl Past {
 
 /// 列表右边写的时间：今天、昨天的写几点，更早的写几月几日。
 fn when(secs: u64) -> String {
-    let Some(at) = Local.timestamp_opt(secs as i64, 0).single() else {
+    let Some(at) = fr_ui::clock::at(secs as i64) else {
         return String::new();
     };
-    let days = (Local::now().date_naive() - at.date_naive()).num_days();
+    let days = (fr_ui::clock::now().date_naive() - at.date_naive()).num_days();
     let form = match days {
         ..=1 => "%H:%M",
         2..=300 => "%m-%d",

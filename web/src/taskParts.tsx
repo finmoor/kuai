@@ -78,6 +78,8 @@ export interface Draft {
   time: string;
   days: number[];
   cron: string;
+  /** 上面的时间按哪个时区；空的是主机的 */
+  zone: string;
   before: Filling[];
   after: Filling[];
   rules: RulesDraft;
@@ -154,8 +156,14 @@ export interface Look {
   prompt_chip: string;
   prompt_via: string;
   place_note: string;
-  time_note: string;
-  next: string[];
+  /** 按谁的时区；一样的不用选，是空的 */
+  zones: { value: string; label: string; offset: string }[];
+  /** 换成另一边是几点；下次什么时候 */
+  other_time: string;
+  next_time: string;
+  /** 表达式接下来几次；`mine` 是我这边怎么叫 */
+  next: { mine: string; host: string }[];
+  mine: string;
   schedule_problem: string;
   kinds: Choice<Kind>[];
   weekdays: Choice<number>[];

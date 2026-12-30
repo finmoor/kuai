@@ -75,12 +75,8 @@ pub fn open(app: &Entity<AppState>, key: &str, name: &str, window: &mut Window, 
 }
 
 fn time(line: &LogLine) -> String {
-    chrono::DateTime::from_timestamp_millis(line.at as i64)
-        .map(|at| {
-            at.with_timezone(&chrono::Local)
-                .format("%H:%M:%S")
-                .to_string()
-        })
+    fr_ui::clock::at_ms(line.at as i64)
+        .map(|at| at.format("%H:%M:%S").to_string())
         .unwrap_or_default()
 }
 

@@ -1660,9 +1660,7 @@ impl ChatView {
                         .on_click(cx.listener(|this, on: &bool, _, cx| this.set_go_on(*on, cx))),
                 )
         });
-        let line = model::limit_line(limit, resets, |secs| {
-            resume_time(secs, chrono::Local::now())
-        });
+        let line = model::limit_line(limit, resets, |secs| resume_time(secs, fr_ui::clock::now()));
         h_flex()
             .gap(px(10.))
             .items_start()
@@ -1933,9 +1931,8 @@ fn bad_mark() -> Div {
 }
 
 /// 自动继续的时刻怎么写：今天的只写几点几分，别的带上日期。
-fn resume_time(at: u64, now: chrono::DateTime<chrono::Local>) -> String {
-    use chrono::TimeZone as _;
-    let Some(when) = chrono::Local.timestamp_opt(at as i64, 0).single() else {
+fn resume_time(at: u64, now: fr_ui::clock::At) -> String {
+    let Some(when) = fr_ui::clock::at(at as i64) else {
         return String::new();
     };
     match when.date_naive() == now.date_naive() {
@@ -2296,16 +2293,12 @@ mod tests {
 
     #[test]
     fn 自动继续的时刻_今天的只写几点() {
-        use chrono::TimeZone as _;
-        let now = chrono::Local
-            .with_ymd_and_hms(2026, 12, 5, 9, 0, 0)
-            .unwrap();
-        let today = chrono::Local
-            .with_ymd_and_hms(2026, 12, 5, 13, 10, 30)
-            .unwrap();
-        let later = chrono::Local
-            .with_ymd_and_hms(2026, 12, 11, 19, 0, 30)
-            .unwrap();
+        let _mine = fr_core::zone::scoped("Asia/Tokyo");
+        let at = |day, hour, minute| {
+            let wall = fr_core::schedule::Wall::new(2026, 12, day, hour, minute);
+            fr_ui::clock::at(fr_core::zone::mine().secs_of(&wall)).unwrap()
+        };
+        let (now, today, later) = (at(5, 9, 0), at(5, 13, 10), at(11, 19, 0));
         assert_eq!(resume_time(today.timestamp() as u64, now), "13:10");
         assert_eq!(resume_time(later.timestamp() as u64, now), "12-11 19:00");
     }

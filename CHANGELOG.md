@@ -20,6 +20,11 @@
 - Messages sent while Claude Code compacts the conversation stay listed as queued instead of disappearing until it finishes.
 - Click an enlarged image to close it, like Esc; double-click to zoom.
 - Images attached to the first message of a new chat now show as previews while the AI program is starting, instead of file paths.
+- Choose your own time zone in Settings › General. Times across the app follow it, with host time added wherever the host is in a different time zone. It syncs between your computers like other settings.
+- The title bar now shows your time and the host's time when the two time zones differ. Click it to see the dates and change your time zone.
+- Scheduled tasks can run on your time zone instead of the host's, so "daily at 09:00" stays 09:00 for you through daylight saving changes on the host. New tasks use your time zone by default, and existing tasks keep running on host time.
+- `kuai task add` and `kuai task set` accept `--tz` to choose the time zone of the schedule.
+- Android: Choose your own time zone in Settings › Display. Tasks, runs and archived sessions show host time next to yours when the host is in a different time zone, and the host page shows both clocks.
 
 ## 3.4.0
 

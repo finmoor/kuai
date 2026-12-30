@@ -13,10 +13,12 @@ use fr_core::schedule::{Cron, Date, Schedule, Time};
 use fr_core::steps::{End, Kinds, When};
 use fr_core::task::{self, Confirm};
 use fr_core::task_text;
+use fr_core::task_time::Times;
 use fr_core::tasks::{
     Missed, On, Outcome, Overlap, PresetRef, Run, Task, TaskFile, TaskOp, TriggerKind, WorktreeBase,
 };
 use fr_core::tf;
+use fr_core::zone::Zone;
 use serde_json::{Value, json};
 
 use super::args::{ConfirmArg, MissedArg, OverlapArg, TaskCmd, TaskFields, Toggle, WorktreeArg};
@@ -115,12 +117,23 @@ fn next_run(file: &TaskFile, task: &Task) -> String {
     let Some(clock) = &file.clock else {
         return String::new();
     };
-    if !task.enabled {
-        return String::new();
-    }
-    (task.schedule.next_after(&clock.host_now()))
-        .map(out::wall)
+    let times = Times::on_host(clock);
+    (times.next(task))
+        .map(|secs| out::wall(times.clocks.mine.wall_at(secs)))
         .unwrap_or_default()
+}
+
+/// 什么时候运行，照填的写；不按主机的钟的带上时区。
+fn runs_at(task: &Task) -> String {
+    let text = task_text::runs(&task.schedule, task.on.is_some());
+    zoned(text, task)
+}
+
+fn zoned(text: String, task: &Task) -> String {
+    match task.zone.as_str() {
+        "" => text,
+        zone => tf!("{text}（{zone}）", text, zone),
+    }
 }
 
 fn run_json(run: &Run) -> Value {
@@ -288,7 +301,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                     task.id.clone(),
                     task.name.clone(),
                     state_of(task).into(),
-                    task_text::when_runs(task),
+                    runs_at(task),
                     next_run(&file, task),
                     last,
                 ]);
@@ -352,7 +365,7 @@ pub fn task(ctx: &Ctx, cmd: TaskCmd) -> Result<()> {
                 (tr("编号"), task.id.clone()),
                 (tr("名称"), task.name.clone()),
                 (tr("状态"), state_of(task).into()),
-                (tr("时间"), task_text::schedule(&task.schedule)),
+                (tr("时间"), zoned(task_text::schedule(&task.schedule), task)),
                 (tr("下次运行"), next_run(&file, task)),
                 (tr("运行目录"), place),
                 (tr("预设"), task.preset.name.clone()),
@@ -698,6 +711,7 @@ fn blank() -> Task {
         custom: false,
         shell: Vec::new(),
         schedule: Schedule::Manual,
+        zone: String::new(),
         check: String::new(),
         enabled: true,
         missed: Missed::CatchUp,
@@ -784,6 +798,16 @@ fn confirm_problem(program: Program, confirm: Confirm, root: bool) -> Option<Str
     ))
 }
 
+/// `--tz`：`host` 是主机的（存成空的），别的是 IANA 的名字。
+fn zone_of(text: &str) -> Result<String> {
+    match text.trim() {
+        "host" | "-" | "" => Ok(String::new()),
+        name => Zone::named(name)
+            .map(|zone| zone.name().to_string())
+            .ok_or_else(|| out::usage(tf!("未知时区：{zone}", zone = name))),
+    }
+}
+
 /// 照选项改任务，再按预设、模型、思考深度、需要确认时重新拼命令。`default_trust`：没给 `--trust`
 /// 时按新建的默认（会问信任的程序替它信任），不然照任务原来的。
 fn edit(
@@ -843,11 +867,23 @@ fn edit(
             task.launch = task::custom_launch(command);
         }
     }
-    if let Some(schedule) = &fields.schedule {
-        let schedule = parse_schedule(schedule)?;
+    if fields.schedule.is_some() || fields.tz.is_some() {
+        let schedule = match &fields.schedule {
+            Some(schedule) => parse_schedule(schedule)?,
+            None => task.schedule.clone(),
+        };
+        let zone = match &fields.tz {
+            Some(zone) => {
+                // 旧的常驻进程不认得这一项，会照主机的钟运行
+                client.require(fr_core::protocol::CAP_TASK_ZONE)?;
+                zone_of(zone)?
+            }
+            None => task.zone.clone(),
+        };
         // 和桌面一样：运行过停用了的一次性任务改了时间算重新安排（`--enabled` 另说的照它）
-        task.enabled = task.enabled_after(&schedule);
+        task.enabled = task.enabled_after(&schedule, &zone);
         task.schedule = schedule;
+        task.zone = zone;
     }
     if let Some(runner) = &fields.runner {
         task.runner = match runner.trim() {

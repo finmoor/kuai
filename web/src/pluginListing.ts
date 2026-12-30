@@ -4,6 +4,7 @@ import { plugin_store_failed } from "./core/fr_web";
 import { loadPlugins } from "./plugins";
 import { call, can, handshake, link } from "./state";
 import { reason } from "./ui";
+import { offsetAt } from "./zone";
 
 /** 主机回的原样；还没读到过是空的 */
 export const listing = signal("");
@@ -52,7 +53,7 @@ export async function sourcesChanged(): Promise<void> {
 
 /** 核心要的：主机的系统、现在几点。 */
 export function here(): string {
-  return JSON.stringify({ os: handshake()?.os ?? "", now: Date.now(), zone: -new Date().getTimezoneOffset() });
+  return JSON.stringify({ os: handshake()?.os ?? "", now: Date.now(), zone: offsetAt(Date.now()) });
 }
 
 /** 认得托管平台 `forge`（平台的名字）的插件，和它在哪个插件源里（官方的是空的）；没有、还没读到是 null。 */

@@ -22,6 +22,8 @@ web-time = "1"
 regex-lite = "0.1.9"
 # 屏幕上的字各占几格（term_text.rs）：和终端仿真用的是同一张表
 unicode-width = "0.2"
+# 时区数据（zone.rs）：只有数据，没有别的依赖
+jiff-tzdb = "1"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 # 列网卡：手机连这台电脑的地址（pair.rs 的 local_addresses）；编成 WebAssembly 时用不着
@@ -32,6 +34,8 @@ if-addrs = "0.16"
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+# 系统时区的 IANA 名字（zone.rs）：Windows 自己报的是「中国标准时间」这样的
+iana-time-zone = "0.1"
 # 只用来取目录的身份（卷序列号加文件编号），认出仓库目录被删掉又在原处建了一个
 winapi-util = "0.1"
 # 用户的 PATH（注册表）、改完通知各程序（user_path.rs）。要的特性加在根 Cargo.toml

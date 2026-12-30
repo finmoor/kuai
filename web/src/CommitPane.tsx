@@ -9,7 +9,7 @@ import { PlusMinus } from "./GitDiff";
 import { FileDiffCard, FileRow, sidesOf, type Changed, type End } from "./GitFileDiff";
 import { trackedFileMenu } from "./gitHistory";
 import { gitUrl } from "./gitState";
-import { stamp } from "./gitTime";
+import { bothStamp } from "./gitTime";
 import { CommitTree, FileList, TreePreview, TreeToggle, useCommitTree } from "./GitTree";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -173,8 +173,8 @@ function Meta(props: { path: string; row: PaneRow; commit: Commit | null; parent
   return (
     <div class="cp-meta">
       <span title={commit?.author_email}>{commit?.author ?? row.author}</span>
-      <span>{stamp(commit?.author_time ?? row.time)}</span>
-      {committer && <span title={commit.committer_email}>{tf("提交者 {name} · {time}", { name: commit.committer, time: stamp(commit.committer_time) })}</span>}
+      <span>{bothStamp(commit?.author_time ?? row.time)}</span>
+      {committer && <span title={commit.committer_email}>{tf("提交者 {name} · {time}", { name: commit.committer, time: bothStamp(commit.committer_time) })}</span>}
       <button class="cp-id" title={t("复制哈希")} onClick={() => void copy()}>
         {short}
       </button>

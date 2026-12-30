@@ -101,6 +101,10 @@ impl Settings {
             Part::Keys => (self.keymap.iter())
                 .map(|(action, keys)| (action.clone(), keys.clone().into()))
                 .collect(),
+            Part::Zone => (!self.zone.is_empty())
+                .then(|| ("zone".to_string(), self.zone.clone().into()))
+                .into_iter()
+                .collect(),
         }
     }
 
@@ -115,6 +119,10 @@ impl Settings {
                     Some((action.clone(), serde_json::from_value(keys.clone()).ok()?))
                 };
                 self.keymap = fields.iter().filter_map(known).collect();
+            }
+            Part::Zone => {
+                let zone = fields.get("zone").and_then(|zone| zone.as_str());
+                self.zone = zone.unwrap_or_default().to_string();
             }
         }
         self.normalize();
@@ -311,6 +319,7 @@ mod tests {
         settings.terminal.font_size = 15.;
         let keys = vec!["ctrl-alt-f".to_string()];
         settings.keymap.insert("palette".into(), keys);
+        settings.zone = "Asia/Tokyo".into();
         let theme = settings.look(Part::Theme);
         assert_eq!(
             theme,

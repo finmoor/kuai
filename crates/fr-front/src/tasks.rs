@@ -6,6 +6,7 @@ use fr_core::i18n::tr;
 use fr_core::protocol::HookState;
 use fr_core::session_state::TermState;
 use fr_core::task_text;
+use fr_core::task_time::Times;
 use fr_core::tasks::{self, Outcome, Run, RunLook, Task, TaskFile};
 use fr_core::tf;
 
@@ -26,15 +27,21 @@ pub struct TaskView {
     /// 每次运行发给程序的提示词；没有的是空的
     pub prompt: String,
     pub enabled: bool,
-    /// 什么时候运行（「每天 02:00」）
+    /// 什么时候运行，按我的时区写（「每天 02:00」）
     pub schedule: String,
+    /// 主机那边是几点（「主机 前一天 17:00」）；一样的、换不了的是空的
+    pub schedule_host: String,
+    /// 不按我的时区运行的：「按主机时区」；按我的是空的
+    pub schedule_by: String,
     /// 在哪运行：仓库的名字，没选仓库的写「不选仓库」
     pub place: String,
     /// 运行的程序（预设的名字）
     pub program: String,
     pub tool: Tool,
-    /// 下一次（「明天 02:00」）；暂停了、不会再运行的是空的
+    /// 下一次，按我的时区写（「明天 02:00」）；暂停了、不会再运行的是空的
     pub next: String,
+    /// 下一次主机那边是几点（「主机 12-30 17:00」）；一样的是空的
+    pub next_host: String,
     /// 要人处理的运行有几次（等待确认、启动失败）
     pub attention: u32,
     /// 新的在前
@@ -46,13 +53,8 @@ pub struct TaskView {
     pub manual: bool,
     /// 挂着触发器
     pub event: bool,
-    /// 主机的时区（「UTC+8」）；没读到主机的钟是空的
-    pub zone: String,
-    /// 下一次（「明天 02:00」）、还有多久（「21 小时后」）；暂停了、不会再运行的是空的
+    /// 下一次是多久以后（「21 小时后」）；暂停了、不会再运行的是空的
     pub next_until: String,
-    /// 下一次是主机时间的第几分钟（`Wall::minutes`）、主机比 UTC 快几分钟：界面换算本机时间
-    pub next_minutes: Option<i64>,
-    pub offset: i32,
     /// 卡片右上角（同电脑版 `render_card`）：运行中、待查看那次的状态、已暂停，别的是多久以后；
     /// `badge_tone` 是颜色（`acc`、`warn`、`ok`、`bad`、`mute`），`badge_dot` 画小圆点
     pub badge: String,
@@ -105,8 +107,10 @@ pub struct TaskView {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RunView {
     pub id: String,
-    /// 本该运行的时间（「今天 02:00」），按主机的时区
+    /// 本该运行的时间（「今天 02:00」），按我的时区
     pub at: String,
+    /// 那时主机是几点（「主机 12-30 17:00」）；一样的是空的
+    pub at_host: String,
     pub state: RunState,
     /// 状态写成的字（「已完成」）
     pub label: String,
@@ -143,6 +147,8 @@ pub struct RunView {
     pub moved_chat: Option<String>,
     /// 运行记录（同电脑版 `render_runs`）：实际开始的时刻（没记的是本该运行的）、「补运行」「手动」
     pub started: String,
+    /// 那时主机是几点；一样的是空的
+    pub started_host: String,
     pub trigger: String,
     /// 「用时」一栏：等代理的是已等多久，没记的是「—」
     pub took_cell: String,
@@ -309,7 +315,7 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
     if file.tasks.is_empty() {
         return Vec::new();
     }
-    let now = file.clock.as_ref().map(|clock| clock.host_now());
+    let times = file.clock.as_ref().map(Times::new);
     let kit = Kit::of(board.machine());
     let presets = board.presets();
     let runners = Runners::of(board.machine());
@@ -325,33 +331,25 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 board,
                 file,
                 kit: &kit,
-                now: now.as_ref(),
+                times: times.as_ref(),
                 online,
             };
             let runs: Vec<RunView> = file
                 .runs_of(&task.id)
                 .map(|run| place.run_view(task, run, &program))
                 .collect();
-            let next = match (task.enabled, &now) {
-                (true, Some(now)) => task
-                    .schedule
-                    .next_after(now)
-                    .map(|at| task_text::when(&at, now))
-                    .unwrap_or_default(),
-                _ => String::new(),
-            };
-            let next_at = match &now {
-                Some(now) if task.enabled => task.schedule.next_after(now),
-                _ => None,
-            };
+            let zone = times.as_ref().map(|times| times.zone(&task.zone));
+            let zoned = times.as_ref().zip(zone.as_ref());
+            // 下一次是哪一刻
+            let next = (times.as_ref()).and_then(|times| Some((times, times.next(task)?)));
             // 卡片右上角：最近一次没跑完、要人处理的那次的状态，不然已暂停、多久以后（同电脑版）
             let latest = runs.iter().find(|run| run.going || run.attention);
             let (badge, badge_tone, badge_dot) = match latest {
                 Some(run) => (run.label.clone(), run.tone.clone(), true),
                 None if !task.enabled => (tr("已暂停").to_string(), "mute".into(), false),
-                None => match (&next_at, &now) {
-                    (Some(next), Some(now)) => (task_text::until(next, now), "mute".into(), false),
-                    _ => (String::new(), "mute".into(), false),
+                None => match next {
+                    Some((times, next)) => (times.until(next), "mute".into(), false),
+                    None => (String::new(), "mute".into(), false),
                 },
             };
             let in_model = task
@@ -362,7 +360,16 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 name: task.name.clone(),
                 prompt: task.prompt.trim().to_string(),
                 enabled: task.enabled,
-                schedule: task_text::when_runs(task),
+                schedule: match &times {
+                    Some(times) => times.runs(task),
+                    None => task_text::runs(&task.schedule, task.on.is_some()),
+                },
+                schedule_host: zoned
+                    .and_then(|(times, zone)| times.host_runs(&task.schedule, zone))
+                    .unwrap_or_default(),
+                schedule_by: zoned
+                    .and_then(|(times, zone)| times.by(&task.schedule, zone))
+                    .unwrap_or_default(),
                 place: place_of(board, task),
                 lost: task_run::lost(&kit, &runners, task, runner.as_ref()),
                 facts: task_run::facts(&kit, task),
@@ -373,26 +380,16 @@ pub fn views(board: &Board, file: &TaskFile, online: bool) -> Vec<TaskView> {
                 mark: kit.job_mark(job),
                 program,
                 tool: tool_of(task),
-                next,
+                next: next.map_or_else(String::new, |(times, next)| times.when(next)),
+                next_host: next
+                    .and_then(|(times, next)| times.clocks.host_said(next))
+                    .unwrap_or_default(),
                 attention: runs.iter().filter(|run| run.attention).count() as u32,
                 icon: task.preset.icon.clone(),
                 icon_color: crate::board::icon_color(&task.preset.icon, task.preset.hue),
                 event: task.on.is_some(),
                 manual: matches!(task.schedule, fr_core::schedule::Schedule::Manual),
-                zone: (file.clock.as_ref())
-                    .map(|clock| clock.offset_text())
-                    .unwrap_or_default(),
-                next_until: match (&next_at, &now) {
-                    (Some(next), Some(now)) => tf!(
-                        "下次运行 {when}（{until}",
-                        when = task_text::when(next, now),
-                        until = task_text::until(next, now)
-                    ),
-                    _ => String::new(),
-                },
-                next_minutes: next_at.map(|at| at.minutes()),
-                offset: (file.clock.as_ref().zip(next_at))
-                    .map_or(0, |(clock, at)| clock.offset_for(&at)),
+                next_until: next.map_or_else(String::new, |(times, next)| times.until(next)),
                 badge,
                 badge_tone,
                 badge_dot,
@@ -553,11 +550,20 @@ pub fn action(
     }
 }
 
+/// 实际开始的时刻（没记的是计划的）。
+pub fn started_at<'a>(run: &Run, times: Option<&'a Times>) -> Option<(&'a Times, i64)> {
+    let times = times?;
+    Some(match i64::try_from(run.started) {
+        Ok(at) if at > 0 => (times, at),
+        _ => (times, times.secs_of(&run.at)),
+    })
+}
+
 /// 运行记录的「最后一行」和颜色（空的是正文色）。
 pub fn last_line(
     run: &Run,
     state: tasks::RunState,
-    clock: Option<&tasks::Clock>,
+    times: Option<&Times>,
 ) -> (String, &'static str) {
     // 失败的那一步，前面的小牌写了是哪一步
     let failed = task_run::failed_step(run);
@@ -575,7 +581,7 @@ pub fn last_line(
         ),
         tasks::RunState::Skipped => (task_text::reason(&run.reason), "mute"),
         // 屏幕最后一行是程序的状态栏，不说明什么
-        tasks::RunState::Quota => (task_run::notice(run, state, clock), ""),
+        tasks::RunState::Quota => (task_run::notice(run, state, times), ""),
         // 前面的小牌写了是哪一步
         tasks::RunState::StepFailed if failed.is_some_and(|step| !step.message.is_empty()) => (
             (failed.map(|step| task_text::reason(&step.message))).unwrap_or_default(),
@@ -657,7 +663,7 @@ struct Place<'a> {
     board: &'a Board,
     file: &'a TaskFile,
     kit: &'a Kit,
-    now: Option<&'a fr_core::schedule::Wall>,
+    times: Option<&'a Times>,
     online: bool,
 }
 
@@ -672,7 +678,7 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         board,
         file,
         kit,
-        now,
+        times,
         online,
     } = *at;
     let term = run
@@ -710,7 +716,8 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
     let failed = task_run::failed_step(run);
     let link = (run.steps.iter()).rfind(|step| !step.url.is_empty());
     let action = action(run, state, online, opens, session.is_some());
-    let (line, line_tone) = last_line(run, state, file.clock.as_ref());
+    let (line, line_tone) = last_line(run, state, times);
+    let planned = times.map(|times| (times, times.secs_of(&run.at)));
     let (tree, changes) = match (&run.worktree, run.changes) {
         (None, _) => ("", 0),
         (Some(_), Some(n)) if n > 0 => ("changed", n),
@@ -720,13 +727,13 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         (Some(_), None) => ("live", 0),
     };
     RunView {
-        started: match (file.clock.as_ref(), now) {
-            (Some(clock), Some(now)) if run.started > 0 => {
-                task_text::when(&clock.wall_at(run.started), now)
-            }
-            (_, Some(now)) => task_text::when(&run.at, now),
-            (_, None) => task_text::short_when(&run.at, None),
+        started: match started_at(run, times) {
+            Some((times, at)) => times.when(at),
+            None => task_text::short_when(&run.at, None),
         },
+        started_host: started_at(run, times)
+            .and_then(|(times, at)| times.clocks.host_said(at))
+            .unwrap_or_default(),
         trigger: trigger_text(run),
         took_cell: match (&run.wait, run.seconds) {
             (Some(wait), _) => {
@@ -749,10 +756,13 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         ended_note: ended_note(task, run),
         kept_tree: (run.worktree.clone()).filter(|_| run.ended.is_some() && run.changes != Some(0)),
         id: run.id.clone(),
-        at: match now {
-            Some(now) => task_text::when(&run.at, now),
+        at: match planned {
+            Some((times, at)) => times.when(at),
             None => task_text::short_when(&run.at, None),
         },
+        at_host: planned
+            .and_then(|(times, at)| times.clocks.host_said(at))
+            .unwrap_or_default(),
         state: state.into(),
         label: state.label().to_string(),
         going: state.going(),
@@ -788,10 +798,10 @@ fn run_view(at: &Place, task: &Task, run: &Run, program: &str) -> RunView {
         }),
         link_url: link.map(|step| step.url.clone()).unwrap_or_default(),
         failed: (failed.map(|step| task_text::reason(&step.name))).unwrap_or_default(),
-        notice: task_run::notice(run, state, file.clock.as_ref()),
-        retry: task_run::retry(run, file.clock.as_ref()),
+        notice: task_run::notice(run, state, times),
+        retry: task_run::retry(run, times),
         cancel: task_run::cancel(run).to_string(),
-        answers: task_run::answers(run, file.clock.as_ref()),
+        answers: task_run::answers(run, times),
         runner: board.runner_mark(run.runner.as_ref()),
     }
 }
@@ -923,7 +933,7 @@ mod tests {
                 board: &board,
                 file: &TaskFile::default(),
                 kit: &Kit::with(Vec::new()),
-                now: None,
+                times: None,
                 online: true,
             };
             let look = |view: &RunView| (view.live_talk, view.live_saved, view.live_export);
@@ -966,7 +976,7 @@ mod tests {
                 board: &board,
                 file: &TaskFile::default(),
                 kit: &Kit::with(Vec::new()),
-                now: None,
+                times: None,
                 online: true,
             };
             let view = place.run_view(&task, &run, "claude");

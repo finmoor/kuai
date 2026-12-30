@@ -6,6 +6,7 @@ import { ApiError, Disconnected } from "./conn";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { losable } from "./leave";
+import { two, wallAt, wallNow } from "./zone";
 
 // ---------- 提示 ----------
 
@@ -1167,14 +1168,10 @@ export function Switch(props: { on: boolean; onChange: (on: boolean) => void; la
   );
 }
 
-/** 多久以前、哪天几点：照浏览器的时区写。`secs` 是 1970 年以来的秒数。 */
+/** 哪天几点，按我的时区写。`secs` 是 1970 年以来的秒数。 */
 export function clock(secs: number): string {
-  const at = new Date(secs * 1000);
-  const now = new Date();
-  const time = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  if (at.toDateString() === now.toDateString()) return time;
-  const date = at.toLocaleDateString([], { month: "numeric", day: "numeric" });
-  return `${date} ${time}`;
+  const at = wallAt(secs * 1000);
+  return at.days === wallNow().days ? at.hm : `${two(at.month)}-${two(at.day)} ${at.hm}`;
 }
 
 /** 点了外面、按了 Esc 就关上。`inside`：点在这些里面不算。 */

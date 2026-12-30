@@ -9,7 +9,7 @@ import { blameUrl, fileHistoryUrl } from "./gitHistory";
 import { customItems } from "./gitCustom";
 import { detailsWidth, saveDetailsWidth } from "./gitLayout";
 import { patchItems } from "./gitPatch";
-import { stamp } from "./gitTime";
+import { bothStamp } from "./gitTime";
 import { FileDiffCard, sidesOf, type Changed, type DiffEnds, type End } from "./GitFileDiff";
 import { FileName, KindMark, PlusMinus, statusLetter } from "./GitDiff";
 import { FileList, TreeToggle } from "./GitTree";
@@ -450,7 +450,7 @@ function Compare(props: { repo: string }) {
         <div
           key={row.id}
           class={`ly-line ${picked === row.id ? "on" : ""}`}
-          title={`${row.subject}\n${row.author} · ${stamp(row.time)}`}
+          title={`${row.subject}\n${row.author} · ${bothStamp(row.time)}`}
           onClick={() => setPicked(row.id)}
           onDblClick={() => go(gitUrl(repo, `/commit/${row.id}`))}
           onContextMenu={(event) =>

@@ -35,6 +35,7 @@ import {
 import { StillTerm } from "./Term";
 import { showsTalk, toggleTalk, veilTerm } from "./termPrefs";
 import { autofocus, confirm, fail, menu, reason, useWide } from "./ui";
+import { two, type Wall, wallAt, wallNow, within } from "./zone";
 import "./archive.css";
 
 /** 右边至少这么宽，归档页才分两栏 */
@@ -48,28 +49,26 @@ let scrolled = 0;
 
 const groupKey = (group: Pick<ArchiveGroup, "kind" | "key">) => `${group.kind}:${group.key}`;
 
-export const pad = (n: number) => String(n).padStart(2, "0");
-
 /** 哪一天：不是今年的带上年。 */
-function dayOf(at: Date): string {
-  const day = `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-  return at.getFullYear() === new Date().getFullYear() ? day : `${at.getFullYear()}-${day}`;
+function dayOf(at: Wall): string {
+  const day = `${two(at.month)}-${two(at.day)}`;
+  return at.year === wallNow().year ? day : `${at.year}-${day}`;
 }
 
 /** 一个时刻：今天的写时分，昨天的写「昨天 时分」，别的写日期（同电脑版 `short_when`）。 */
 export function shortWhen(secs: number): string {
-  const at = new Date(secs * 1000);
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((day(new Date()) - day(at)) / 86_400_000);
+  const at = wallAt(secs * 1000);
+  const time = at.hm;
+  const days = wallNow().days - at.days;
   if (days === 0) return time;
   if (days === 1) return tf("昨天 {time}", { time });
   return dayOf(at);
 }
 
+/** 写全的：主机的钟不一样时附上。 */
 export function fullWhen(secs: number): string {
-  const at = new Date(secs * 1000);
-  return `${dayOf(at)} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  const at = wallAt(secs * 1000);
+  return within(`${dayOf(at)} ${at.hm}`, secs);
 }
 
 /** 搜索：按空白分词，每个词都要在某一段里出现（不分大小写）。 */

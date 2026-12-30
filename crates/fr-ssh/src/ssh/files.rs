@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::anyhow;
-use chrono::{Datelike as _, Local, TimeZone as _};
+use chrono::Datelike as _;
 use fr_core::i18n::{tr, trc};
 use fr_core::protocol::method as m;
 use fr_core::protocol::{Can, Place, SftpAsk, SftpEntry, SftpListing, SftpProgress, sftp_name_ok};
@@ -346,8 +346,8 @@ pub(crate) fn title_dir(title: &str) -> Option<&str> {
 }
 
 /// 修改时间写成「今天 10:12」「昨天 18:40」「11-30 22:10」，不是今年的写日期。
-fn when_text(mtime: u64, now: chrono::DateTime<Local>) -> String {
-    let at = match Local.timestamp_opt(mtime as i64, 0).single() {
+fn when_text(mtime: u64, now: fr_ui::clock::At) -> String {
+    let at = match fr_ui::clock::at(mtime as i64) {
         Some(at) if mtime > 0 => at,
         _ => return String::new(),
     };
@@ -2277,7 +2277,7 @@ impl FilesView {
         };
         let fit = fit(self.width.get());
         let pane = self.pane(side);
-        let now = Local::now();
+        let now = fr_ui::clock::now();
         let view = cx.entity().downgrade();
         let ids: [&'static str; 2] = match side {
             Side::Left => ["files-row-l", "files-name-l"],
@@ -2891,8 +2891,6 @@ fn clash_text(place: &str, clashes: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Local, TimeZone as _};
-
     use super::{Fit, child_name, fit, split_path, title_dir, valid_name, when_text};
 
     #[test]
@@ -2952,13 +2950,18 @@ mod tests {
 
     #[test]
     fn 修改时间按远近写() {
-        let now = Local.with_ymd_and_hms(2026, 12, 5, 12, 0, 0).unwrap();
-        let at = |d: u32, h: u32| Local.with_ymd_and_hms(2026, 12, d, h, 5, 0).unwrap();
+        let _mine = fr_core::zone::scoped("Asia/Tokyo");
+        let at = |day: u32, hour: u32| {
+            let wall = fr_core::schedule::Wall::new(2026, 12, day, hour, 5);
+            fr_ui::clock::at(fr_core::zone::mine().secs_of(&wall)).unwrap()
+        };
+        let now = at(5, 12);
         assert_eq!(when_text(at(5, 9).timestamp() as u64, now), "今天 09:05");
         assert_eq!(when_text(at(4, 23).timestamp() as u64, now), "昨天 23:05");
         assert_eq!(when_text(at(1, 8).timestamp() as u64, now), "12-01 08:05");
-        let old = Local.with_ymd_and_hms(2025, 3, 4, 8, 0, 0).unwrap();
-        assert_eq!(when_text(old.timestamp() as u64, now), "2025-03-04");
+        let old = fr_core::schedule::Wall::new(2025, 3, 4, 8, 0);
+        let old = fr_core::zone::mine().secs_of(&old);
+        assert_eq!(when_text(old as u64, now), "2025-03-04");
         assert_eq!(when_text(0, now), "");
     }
 }

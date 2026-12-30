@@ -5,7 +5,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
@@ -130,8 +129,6 @@ import io.github.finmoor.kuai.front.StepView
 import io.github.finmoor.kuai.front.SubRow
 import io.github.finmoor.kuai.front.TodoMark
 import io.github.finmoor.kuai.front.Tool
-import java.text.DateFormat
-import java.util.Date
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -139,6 +136,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.format.DateTimeFormatter
 
 /** 没做成的一句话；`swap`：换个提供方可能就行。不是 data class：同一句再来一次也要重新计时。 */
 private class Failure(val text: String, val swap: Boolean)
@@ -1806,12 +1804,8 @@ private fun ErrorLine(row: ChatRow.Error) {
 
 /** 主机报的时刻（1970 年以来的秒数）：今天的只写几点，别的带上日期。 */
 private fun clock(at: ULong): String {
-    val date = Date(at.toLong() * 1000)
-    val today = DateUtils.isToday(date.time)
-    return when (today) {
-        true -> DateFormat.getTimeInstance(DateFormat.SHORT).format(date)
-        false -> DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(date)
-    }
+    val date = wallAt(at)
+    return date.format(DateTimeFormatter.ofPattern(if (date.toLocalDate() == today()) "HH:mm" else "MM-dd HH:mm"))
 }
 
 /** 最下面进行中的那一行：「正在处理 · 12 秒」后面「停止」；在等人、出了问题时用提醒的颜色。没起来的、在运行环境

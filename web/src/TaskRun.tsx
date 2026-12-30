@@ -113,7 +113,7 @@ export function RunPage(props: { task: TaskView; run: RunView; back: string; fou
   };
 
   // 什么时候的、用了多久、为什么结束（闲置、超时）、为什么不能接着聊
-  const meta = [run.at, run.elapsed, run.ended ? run.ended_note.replace(/^· /, "") : ""].filter(Boolean).join(" · ");
+  const meta = [run.at, run.at_host, run.elapsed, run.ended ? run.ended_note.replace(/^· /, "") : ""].filter(Boolean).join(" · ");
   const moves = chat
     ? tf("对话将移至会话页的「{repo}」", { repo })
     : task.stays
@@ -280,7 +280,7 @@ function Answers(props: { list: AnswerView[] }) {
       {() =>
         props.list.map((one) => (
           <div class="tkr-a" title={one.rules}>
-            <span>{one.at}</span>
+            <span title={one.at_host || undefined}>{one.at}</span>
             <span>{one.on}</span>
             <code title={one.asked}>{one.asked}</code>
             <b class={one.denied ? "bad" : ""} title={one.said}>

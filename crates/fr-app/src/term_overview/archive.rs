@@ -10,7 +10,7 @@
 //! 右键「归档」、点 AI 会话那一行上的 × 时请 kuaid 存下再结束（`session.archive`）；程序自己退出、
 //! kuaid 停下时 kuaid 自己存（见 kuaid 的 `archive.rs`）。
 
-use chrono::{Datelike as _, TimeZone as _};
+use chrono::Datelike as _;
 use fr_core::protocol::Archived;
 
 use super::*;
@@ -125,10 +125,10 @@ fn archive_term(machine: &str, id: &str) -> TermId {
 
 /// 结束的时刻：今天的写时分，昨天的写「昨天 时分」，别的写月日，不是今年的带年份。
 pub(super) fn short_when(secs: u64) -> String {
-    let Some(at) = chrono::Local.timestamp_opt(secs as i64, 0).single() else {
+    let Some(at) = fr_ui::clock::at(secs as i64) else {
         return String::new();
     };
-    let today = chrono::Local::now().date_naive();
+    let today = fr_ui::clock::now().date_naive();
     match today.signed_duration_since(at.date_naive()).num_days() {
         0 => at.format("%H:%M").to_string(),
         1 => tf!("昨天 {time}", time = at.format("%H:%M").to_string()),
@@ -138,14 +138,19 @@ pub(super) fn short_when(secs: u64) -> String {
 }
 
 pub(super) fn full_when(secs: u64) -> String {
-    let Some(at) = chrono::Local.timestamp_opt(secs as i64, 0).single() else {
+    let Some(at) = fr_ui::clock::at(secs as i64) else {
         return String::new();
     };
-    let form = match at.year() == chrono::Local::now().year() {
+    let form = match at.year() == fr_ui::clock::now().year() {
         true => "%m-%d %H:%M",
         false => "%Y-%m-%d %H:%M",
     };
     at.format(form).to_string()
+}
+
+/// 同 [`full_when`]，主机 `machine` 的钟不一样时附上。
+pub(super) fn both_when(machine: &str, secs: u64, cx: &App) -> String {
+    fr_ui::clock::of(machine, cx).within(full_when(secs), secs as i64)
 }
 
 /// 从归档新开的、从休眠恢复的会话还没连上对话（见 [`TermOverview::raising`]）。
@@ -842,7 +847,8 @@ impl TermOverview {
                 .and_then(|page| page.cursor.as_ref())
                 .is_some_and(|(machine, id)| is(machine, id)),
         };
-        let ended = tf!("{when} 结束", when = full_when(item.info.ended));
+        let ended = both_when(&item.machine, item.info.ended, cx);
+        let ended = tf!("{when} 结束", when = ended);
         let (for_open, for_menu) = (item.clone(), item.clone());
         let view = cx.entity().downgrade();
         h_flex()
@@ -1292,7 +1298,10 @@ impl TermOverview {
             program.map(|program| program.name.to_string()),
             Some(place),
             info.reason_text().map(|reason| reason.to_string()),
-            Some(tf!("{when} 结束", when = full_when(info.ended))),
+            Some(tf!(
+                "{when} 结束",
+                when = both_when(&peek.machine, info.ended, cx)
+            )),
         ];
         let detail = detail.into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let detail = ui::clipped("archive-detail", detail.clone())

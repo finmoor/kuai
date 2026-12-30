@@ -473,6 +473,9 @@ pub struct Settings {
     pub(crate) used_machines: Vec<String>,
     #[serde(default)]
     pub language: Language,
+    /// 界面上的时间按哪个时区（IANA 的名字）；空的是跟随系统
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub zone: String,
     /// 深色还是浅色：跟随系统，或者固定一种
     #[serde(default)]
     pub theme: ThemeChoice,
@@ -1169,6 +1172,7 @@ impl Default for Settings {
             tabs: None,
             used_machines: Vec::new(),
             language: Language::default(),
+            zone: String::new(),
             // 新装的默认深色。设置文件里没有这一项（1.1 以前的）
             // 时取 ThemeChoice 的默认值，照旧跟随系统，见 parse 的测试
             theme: ThemeChoice::Dark,

@@ -2,7 +2,7 @@
 //（fr_front::past），这里管问主机、键盘和滚动。右边是选着的那个的末尾；手机上点一下进去看。
 import { Fragment } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { fullWhen, pad, resumeBy, resuming, shortWhen } from "./Archive";
+import { fullWhen, resumeBy, resuming, shortWhen } from "./Archive";
 import { ChatPane } from "./Chat";
 import type { Stream } from "./conn";
 import { PastSearch } from "./core/fr_web";
@@ -11,6 +11,7 @@ import { lang, t } from "./i18n";
 import { connection, core, generation, go, narrow, see, sessionInfo, tick, type TermInfo } from "./state";
 import { showTalk } from "./termPrefs";
 import { Dialog, reason } from "./ui";
+import { offsetAt, two, wallAt, wallNow } from "./zone";
 import "./past.css";
 
 /** 核心给的（`PastPage`）。 */
@@ -54,11 +55,11 @@ const PEEK = 140;
 
 /** 一行右边的时间：上面写着日子，昨天的也只写时分（同电脑版 past.rs 的 `when`）。 */
 function when(secs: number): string {
-  const at = new Date(secs * 1000);
-  const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / 86_400_000);
-  if (days <= 1) return `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  const day = `${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
-  return days <= 300 ? day : `${at.getFullYear()}-${day}`;
+  const at = wallAt(secs * 1000);
+  const days = wallNow().days - at.days;
+  if (days <= 1) return at.hm;
+  const day = `${two(at.month)}-${two(at.day)}`;
+  return days <= 300 ? day : `${at.year}-${day}`;
 }
 
 /** 在会话 `session` 里打的，`program` 是它的程序；`query`：命令后面带的字。 */
@@ -118,9 +119,10 @@ export function PastDialog(props: { session: string; program: string; cwd: strin
   }, []);
 
   const host = core();
+  const offset = offsetAt(Date.now());
   const page = useMemo(
-    () => (host && !gone.current ? (JSON.parse(finder.page(host, -new Date().getTimezoneOffset() * 60)) as Page) : NONE),
-    [host, turned, tick.value, lang.value],
+    () => (host && !gone.current ? (JSON.parse(finder.page(host, offset * 60)) as Page) : NONE),
+    [host, turned, tick.value, lang.value, offset],
   );
   // 断了又连上：没读成的从头再读
   useEffect(() => {

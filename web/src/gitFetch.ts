@@ -11,6 +11,7 @@ import { t } from "./i18n";
 import { track } from "./gitActivity";
 import { afterWrite, banner, busy, current, head, repoPath, writeCall, type Operation } from "./gitState";
 import { connection, route } from "./state";
+import { two, wallAt, wallNow } from "./zone";
 
 interface Clock {
   clock: FetchClock;
@@ -96,13 +97,11 @@ afterWrite.push((op: Operation) => {
 
 /** 悬停提示里的时刻：今天的只写时分，今年的写月日，再早的写年。 */
 function moment(ms: number): string {
-  const at = new Date(ms);
-  const now = new Date();
-  const two = (n: number) => String(n).padStart(2, "0");
-  const time = `${two(at.getHours())}:${two(at.getMinutes())}`;
-  if (at.toDateString() === now.toDateString()) return time;
-  const date = `${two(at.getMonth() + 1)}-${two(at.getDate())} ${time}`;
-  return at.getFullYear() === now.getFullYear() ? date : `${at.getFullYear()}-${date}`;
+  const at = wallAt(ms);
+  const now = wallNow();
+  if (at.days === now.days) return at.hm;
+  const date = `${two(at.month)}-${two(at.day)} ${at.hm}`;
+  return at.year === now.year ? date : `${at.year}-${date}`;
 }
 
 export interface FetchBrief {

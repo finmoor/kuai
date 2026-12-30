@@ -20,12 +20,13 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use fr_core::protocol::LogonState;
+use fr_core::task_time::Times;
 use fr_ui::app_state::{AppState, ConnStatus};
 use fr_ui::machines::LOCAL;
 use fr_ui::task_state::Turn;
 use fr_ui::{prefs, ui};
 
-use super::{host_now, text};
+use super::text;
 
 /// 问到的情况多久以后再问一遍（主机页显示着时）
 const STALE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -110,12 +111,7 @@ pub fn render(
         facts.push(tf!("已运行 {time}", time = text::uptime(status.uptime)));
         facts.push(tf!("{n} 个终端", n = status.info.terms));
         facts.push(tf!("{n} 个启用的定时任务", n = status.tasks));
-        let now = host_now(&status.clock);
-        facts.push(tf!(
-            "{now}（{zone}）",
-            zone = status.clock.offset_text(),
-            now = format!("{:02}:{:02}", now.hour, now.minute)
-        ));
+        facts.push(Times::new(&status.clock).now_text());
     }
     let state = h_flex()
         .gap(px(8.))

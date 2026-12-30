@@ -14,6 +14,7 @@
 pub mod ai;
 pub mod board;
 pub use fr_front::chat;
+pub mod clock;
 pub mod conn;
 pub mod daemon;
 pub mod fetch;
@@ -482,17 +483,6 @@ pub fn branch_name_from(subject: &str, id: &str) -> String {
 pub fn push_summary(push: &str, branch: &str) -> String {
     let push: fr_core::write::Push = serde_json::from_str(push).unwrap_or_default();
     push.summary((!branch.is_empty()).then_some(branch))
-}
-
-/// 定时任务的时刻写法（「明天 02:00」，同 `task_text::when`）：`at`、`now` 是同一时区的第几分钟
-/// （`Wall::minutes`）。任务详情换算本机时间用。
-#[wasm_bindgen]
-pub fn wall_when(at: f64, now: f64) -> String {
-    use fr_core::schedule::Wall;
-    fr_core::task_text::when(
-        &Wall::from_minutes(at as i64),
-        &Wall::from_minutes(now as i64),
-    )
 }
 
 /// 在改动的这几行里找（同电脑版「在改动中搜索」，见 [`fr_core::diff_find`]）：回 `[行, 起, 止, …]`，起止是

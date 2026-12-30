@@ -189,6 +189,8 @@ impl Workspace {
             .update(cx, |page, cx| page.set_host(host.clone(), cx));
         self.load
             .update(cx, |load, cx| load.set_host(host.clone(), cx));
+        self.host_clock
+            .update(cx, |clock, cx| clock.set_host(host.clone(), cx));
         self.ssh_page.update(cx, |page, cx| page.set_host(host, cx));
         self.sync_title(window, cx);
         cx.notify();
@@ -622,7 +624,9 @@ impl Workspace {
                             .flex_none()
                             .gap(px(TAIL_GAP))
                             .child(tail_gauge)
-                            .when(!welcome, |tail| tail.child(self.load.clone()))
+                            .when(!welcome, |tail| {
+                                tail.child(self.host_clock.clone()).child(self.load.clone())
+                            })
                             .children(pill)
                             .when(!welcome, |tail| tail.child(find))
                             .child(settings.mr(px(4.))),

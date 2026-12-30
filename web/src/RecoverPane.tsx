@@ -9,7 +9,7 @@ import { newBranch } from "./gitActions";
 import { objectMenu } from "./GitLog";
 import { head, refs, reloads, type Node } from "./gitState";
 import { findLoose, loadSteps, type Step } from "./gitRecover";
-import { stamp, when } from "./gitTime";
+import { bothStamp, when } from "./gitTime";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
 import { FilterField, Note } from "./lay";
@@ -174,7 +174,7 @@ export function RecoverPane(props: { repo: string }) {
                 menuAt(event.clientX, event.clientY, objectMenu(one.target, one.target_subject));
               }}
             >
-              <span class="tm" title={stamp(one.at)}>
+              <span class="tm" title={bothStamp(one.at)}>
                 {when(one.at)}
               </span>
               <span class="op">{one.op_label}</span>

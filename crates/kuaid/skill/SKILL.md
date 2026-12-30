@@ -131,7 +131,7 @@ kuai archive delete <归档>… --dry-run
 
 ## 定时任务
 
-到点在此主机上新建会话，运行所选预设并发送首条消息；时间按此主机的时区。
+到点在此主机上新建会话，运行所选预设并发送首条消息；时间默认按此主机的时区。
 
 ```sh
 kuai task list --json
@@ -151,6 +151,7 @@ kuai task delete <任务>… --yes          # 连同运行记录
 ```
 
 - `--schedule`：`manual`、`hourly`、`daily 09:00`、`weekdays 09:00`、`weekly 1,3,5 09:00`、`once 2026-12-24 09:00`，或 cron 表达式。
+- `--tz`：`--schedule` 按哪个时区，如 `Asia/Shanghai`；`host` 为此主机的时区（新建时默认）。用户按所在地说时间、主机在别的时区时使用。
 - `--on <触发器> --with <名称>=<值>`：由触发器运行，如 `--on file --with path=/srv/data`（文件有改动）、`--on git --with repo=<仓库>`（远程仓库有新提交）；`--on -` 不用。
 - `--before <步骤>`、`--after <步骤>`：运行前后的步骤，可重复，按先后执行。`'command npm ci'`、`'check git diff --quiet'`、`'worktree remote'`（仅运行前），或 `'插件名/编号 名称=值'`。会替换原有步骤；以 `+` 开头时加在原有步骤之后，`-` 清空。运行后的步骤只在运行成功后执行。
 - `--job 'command <命令>'`、`--job '插件名/编号 名称=值'`：不运行 AI 程序，直接运行命令或插件的任务，退出码 0 为成功。

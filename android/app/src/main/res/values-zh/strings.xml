@@ -442,6 +442,10 @@
     <string name="handoff_note">新会话读取原会话的记录后继续，原会话保留。</string>
     <string name="switch_to_chat">切换到对话</string>
     <string name="language">语言</string>
+    <string name="time_zone">时区</string>
+    <string name="time_zone_sub">界面中的时间按此时区显示，主机时区不同时附主机时间。</string>
+    <string name="zone_search">搜索城市或 UTC 偏移</string>
+    <string name="zone_none">没有匹配的时区</string>
     <string name="term_font_size">终端字号</string>
     <string name="smaller">减小</string>
     <string name="larger">增大</string>

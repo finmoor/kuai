@@ -264,7 +264,7 @@ impl PluginsPage {
 
     pub(super) fn here(&self, cx: &App) -> StoreHere {
         let conn = self.live(cx);
-        let now = chrono::Local::now();
+        let now = fr_ui::clock::now();
         StoreHere {
             os: conn.map(|conn| conn.hello.os.clone()).unwrap_or_default(),
             now: now.timestamp_millis().max(0) as u64,

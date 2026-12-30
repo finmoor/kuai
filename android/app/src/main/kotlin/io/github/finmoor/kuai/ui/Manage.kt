@@ -319,6 +319,7 @@ fun HostScreen(
                 }
                 Empty(icon, fix?.text ?: said, body = why, bad = status is HostStatus.KeyChanged || status is HostStatus.Revoked)
             }
+            HostTime(core, host.id)
             if ("system" in extras) HostLoads(load) { sub = "overview" }
             if (d == null) return@Rolling
             val route = when {
@@ -453,7 +454,7 @@ private fun levelName(level: NotifyLevel): String = stringResource(
 )
 
 /**
- * 设置 → 显示：外观（跟随系统、浅色、深色）、语言（Android 13 起点了打开系统里本应用的语言设置）、
+ * 设置 → 显示：外观（跟随系统、浅色、深色）、语言（Android 13 起点了打开系统里本应用的语言设置）、时区、
  * 终端字号（同终端上双指缩放的那个）。
  */
 @Composable
@@ -474,6 +475,7 @@ private fun DisplaySection(app: Kuai) {
         appLanguage(context) ?: stringResource(R.string.follow_system),
         onClick = if (perApp) ({ SystemSide.openLanguageSettings(context) }) else null,
     )
+    ZoneSetting(app)
     fun step(by: Float) {
         font = (font.roundToInt() + by).coerceIn(Kuai.TERM_FONT_MIN, Kuai.TERM_FONT_MAX)
         app.setTermFont(font)

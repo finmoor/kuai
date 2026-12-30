@@ -1,9 +1,9 @@
 //! 「定时任务」页：左边一列任务，右边一块圆角的面，是选中的那个的详情和运行记录；窄了上下排。没选过的
 //! 看第一个。
 //!
-//! 时间都是任务所在主机的时间：页头写明是哪台的、哪个时区（经这台连着的主机也有任务时写在各段的标题上）；
-//! 和本机时区不同时「下次运行」另写一遍本机时间。常驻进程不在这里配置：主机重启后任务不会运行时，详情里
-//! 有一条提醒，点了去主机页。
+//! 时间都按我的时区写，主机的钟不一样时后面附主机的，运行记录里悬停才看（见 [`fr_core::task_time`]）；
+//! 不按我的时区运行的任务标明按谁的。常驻进程不在这里配置：主机重启后任务不会运行时，详情里有一条提醒，
+//! 点了去主机页。
 //!
 //! 任务开出来的终端只在这一页里看（第四版原型 `scheduled-tasks-v4.html` 的方向 A，会话页、仓库的
 //! 终端页不列）：运行记录里点会话还在的那一次，右边换成它的终端，可以接着输入，「←」回到任务。
@@ -28,8 +28,9 @@ use fr_chat::chat::{ChatEvent, ChatView};
 use fr_chat::cover::Cover;
 use fr_core::i18n::{tr, trc};
 use fr_core::program::Program;
-use fr_core::schedule::{Schedule, Wall};
+use fr_core::schedule::Schedule;
 use fr_core::task::PromptVia;
+use fr_core::task_time::Times;
 use fr_core::tasks::{Outcome, Run, RunLook, RunState, Task as TaskDef, TaskOp};
 use fr_core::tf;
 use fr_front::runner::Runners;
@@ -54,7 +55,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::{TrustKey, host_now, local_now, text};
+use super::{TrustKey, text};
 
 mod run;
 
@@ -302,14 +303,6 @@ pub(crate) fn run_repo<'a>(task: &'a TaskDef, run: &'a Run) -> &'a str {
 pub(crate) fn kept_worktree(run: &Run) -> Option<&str> {
     let path = run.worktree.as_deref()?;
     (run.ended.is_some() && run.changes != Some(0)).then_some(path)
-}
-
-/// 下一次运行（主机的时间）；暂停了、不会再运行的是 None。
-pub(crate) fn next_run(task: &TaskDef, now: &Wall) -> Option<Wall> {
-    if !task.enabled {
-        return None;
-    }
-    task.schedule.next_after(now)
 }
 
 impl TaskPage {
@@ -1224,7 +1217,8 @@ impl TaskPage {
         let now = app
             .task_book(&machine)
             .and_then(|book| book.file.clock.as_ref())
-            .map(host_now);
+            .map(|clock| clock.host_now());
+        // 名字各台看着都一样：照主机的钟
         let label = format!("{} {}", task.name, text::short_when(&run.at, now.as_ref()));
         let windows = app.machine(&machine).is_some_and(|m| m.windows);
         let repo = app.repo_name(&own_entry(&machine, windows, &task.repo));
@@ -1455,10 +1449,14 @@ impl TaskPage {
             .task_hosts()
             .iter()
             .any(|machine| self.machines(cx).contains(machine) || *machine == self.host);
-        // 只有这台主机的：时区写在页头
+        // 只有这台主机的：没连着写在页头
         let own = tasks.iter().all(|(machine, _)| *machine == self.host);
-        let note = match own && !tasks.is_empty() {
-            true => self.zone_note(&self.host, cx),
+        let live = app.task_book(&self.host).is_some_and(|book| book.live);
+        let note = match own && !tasks.is_empty() && !live {
+            true => tf!(
+                "{host} 未连接",
+                host = app.machine_name(&self.host).to_string()
+            ),
             false => String::new(),
         };
         let add = lay::create("task-new", tr("新建任务"))
@@ -1489,19 +1487,6 @@ impl TaskPage {
             .child(head)
             .child(body)
             .into_any_element()
-    }
-
-    /// 「按本机的时区运行（UTC+08:00）」；没连着时写没连着。
-    fn zone_note(&self, machine: &str, cx: &App) -> String {
-        let app = self.app.read(cx);
-        let host = app.machine_name(machine).to_string();
-        let Some(book) = app.task_book(machine).filter(|book| book.live) else {
-            return tf!("{host} 未连接", host);
-        };
-        match book.file.clock.as_ref().map(|clock| clock.offset_text()) {
-            Some(zone) => tf!("按 {host} 的时区运行（{zone}）", host, zone),
-            None => String::new(),
-        }
     }
 
     fn render_list(
@@ -1579,10 +1564,12 @@ impl TaskPage {
                 shown.then_some(state)
             })
         });
-        let now = book.and_then(|book| book.file.clock.as_ref()).map(host_now);
+        let times = book
+            .and_then(|book| book.file.clock.as_ref())
+            .map(Times::new);
         let until = || {
-            let now = now?;
-            next_run(task, &now).map(|next| text::until(&next, &now))
+            let times = times.as_ref()?;
+            times.next(task).map(|next| times.until(next))
         };
         let right = match latest {
             Some(state) => Some(state_mark(state, cx)),
@@ -1590,7 +1577,7 @@ impl TaskPage {
             None => until().map(|until| until.into_any_element()),
         };
         let icon = job_icon(&self.kit(machine, cx), task, 16., cx);
-        let small = format!("{} · {place}", text::when_runs(task));
+        let small = format!("{} · {place}", runs_at(task, times.as_ref()));
         let (machine, id) = (machine.to_string(), task.id.clone());
         lay::slot(
             lay::row(("task-item", ix), on, look)
@@ -1788,34 +1775,28 @@ impl TaskPage {
             true => text::task_dir(&task.dir).into(),
             false => app.repo_name(&own_entry(machine, windows, &task.repo)),
         };
-        let when = text::when_runs(task);
-        let next: Option<String> = clock.as_ref().and_then(|clock| {
-            let now = host_now(clock);
-            let next = next_run(task, &now)?;
-            let mut text = tf!(
-                "下次运行 {when}（{until}",
-                when = text::when(&next, &now),
-                until = text::until(&next, &now)
-            );
-            let (local, _) = local_now();
-            // 换成这台电脑在那一刻的本地时间（含夏令时）；和主机的写法一样就不重复写
-            let local_next = super::local_of(&next, clock);
-            if local_next != next {
-                text.push_str(&tf!(
-                    "，本机时间 {when}",
-                    when = text::when(&local_next, &local)
-                ));
-            }
-            text.push_str(tr("）"));
-            Some(text)
+        let times = clock.as_ref().map(Times::new);
+        let times = times.as_ref();
+        let when = runs_at(task, times);
+        let zone = times.map(|times| times.zone(&task.zone));
+        let zoned = times.zip(zone.as_ref());
+        // 主机那边几点；不按我的时区运行的标明按谁的
+        let when_host = zoned.and_then(|(times, zone)| times.host_runs(&task.schedule, zone));
+        let when_by = zoned.and_then(|(times, zone)| times.by(&task.schedule, zone));
+        let said = [Some(&when), when_host.as_ref(), when_by.as_ref()];
+        let said = said.into_iter().flatten().cloned().collect::<Vec<_>>();
+        let said = said.join(" · ");
+        let next = times.and_then(|times| {
+            let next = times.next(task)?;
+            Some((times.both(next), times.until(next)))
         });
-        let state_line = match (task.enabled, &task.schedule, &next) {
-            (false, _, _) => Some(tr("已暂停").to_string()),
+        let next = match (task.enabled, &task.schedule, next) {
+            (false, _, _) => Some((tr("已暂停").to_string(), String::new())),
             (_, Schedule::Manual, _) => None,
             // 时间过了、还挂着触发器的仍会运行
-            (_, _, None) if task.on.is_some() => None,
-            (_, _, None) => Some(tr("不会再运行").to_string()),
-            _ => next.clone(),
+            (_, _, None) if task.on.is_some() || times.is_none() => None,
+            (_, _, None) => Some((tr("不会再运行").to_string(), String::new())),
+            (_, _, next) => next,
         };
         let kit = self.kit(machine, cx);
         let (m1, m2, m3, m4, m5) = (
@@ -1908,23 +1889,34 @@ impl TaskPage {
                         )
                     }),
             );
-        let mut facts: Vec<(SharedString, AnyElement)> = vec![
-            (
-                tr("时间").into(),
-                fact(look)
-                    .child(when)
-                    .children(state_line.map(|line| small(line, look)))
-                    .into_any_element(),
-            ),
-            (
-                tr("位置").into(),
-                match machine == self.host {
-                    true => repo,
-                    false => format!("{host} / {repo}").into(),
-                }
+        let mut facts: Vec<(SharedString, AnyElement)> = vec![(
+            tr("时间").into(),
+            fact(look)
+                .id("task-when")
+                .test_support()
+                .aria_label(said)
+                .child(when)
+                .children(when_host.map(|host| small(host, look)))
+                .children(when_by.map(|by| by_chip(by, look)))
                 .into_any_element(),
-            ),
-        ];
+        )];
+        facts.extend(next.map(|(next, until)| {
+            (
+                tr("下次运行").into(),
+                fact(look)
+                    .child(next)
+                    .when(!until.is_empty(), |fact| fact.child(small(until, look)))
+                    .into_any_element(),
+            )
+        }));
+        facts.push((
+            tr("位置").into(),
+            match machine == self.host {
+                true => repo,
+                false => format!("{host} / {repo}").into(),
+            }
+            .into_any_element(),
+        ));
         // 没单独选的照预设
         let runner = task.runner_in(&fr_ui::presets::all(machine, cx));
         let place = runner::mark_on(app, machine, runner.as_ref()).map(|mark| {
@@ -2124,7 +2116,8 @@ impl TaskPage {
         let book = app.task_book(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let clock = book.and_then(|book| book.file.clock.clone());
-        let now = clock.as_ref().map(host_now).unwrap_or_default();
+        let times = clock.as_ref().map(Times::new);
+        let times = times.as_ref();
         let runs: Vec<Run> = book
             .map(|book| book.file.runs_of(&task.id).cloned().collect())
             .unwrap_or_default();
@@ -2169,11 +2162,13 @@ impl TaskPage {
         let mut list = v_flex().relative().child(gauge(&self.runs, short, cx));
         for (ix, run) in runs.iter().enumerate() {
             let state = run_state(run, machine, live, board);
-            // 实际开始的时刻（主机时区）；补运行的计划时刻在前面，靠「补运行」标签区分
-            let started = match (&clock, run.started) {
-                (Some(clock), secs) if secs > 0 => text::when(&clock.wall_at(secs), &now),
-                _ => text::when(&run.at, &now),
+            // 实际开始的时刻；补运行的计划时刻在前面，靠「补运行」标签区分
+            let at = front::started_at(run, times);
+            let started = match at {
+                Some((times, at)) => times.when(at),
+                None => text::short_when(&run.at, None),
             };
+            let on_host = at.and_then(|(times, at)| times.clocks.host_said(at));
             let tag = front::trigger_text(run);
             let took = match (&run.wait, run.seconds) {
                 (Some(wait), _) => fr_ui::proxy::waited(wait.since),
@@ -2214,7 +2209,7 @@ impl TaskPage {
                     .test_support()
                     .aria_label(name)
             });
-            let retry = task_run::retry(run, clock.as_ref());
+            let retry = task_run::retry(run, times);
             let retry = (!retry.is_empty()).then(|| {
                 let close = Icon::new(IconName::Close).size(px(11.));
                 let id = ("task-run-retry", ix);
@@ -2260,7 +2255,7 @@ impl TaskPage {
                     }
                 }
             });
-            let (last, last_tone) = front::last_line(run, state, clock.as_ref());
+            let (last, last_tone) = front::last_line(run, state, times);
             let last_color = match last_tone {
                 "" => muted,
                 tone => tone_color(tone, cx),
@@ -2334,7 +2329,13 @@ impl TaskPage {
                                 None => open(this, window, cx),
                             }))
                     })
-                    .child(small(div()).min_w(px(84.)).text_color(muted).child(started))
+                    .child(
+                        fr_ui::clock::cell(("task-run-at", ix), started, on_host)
+                            .flex_none()
+                            .text_size(ui::text_px(12.5))
+                            .min_w(px(84.))
+                            .text_color(muted),
+                    )
                     .child(match narrow {
                         true => div().flex_1(),
                         false => last.take().unwrap_or_else(div).flex_1(),
@@ -2384,6 +2385,28 @@ fn state_mark(state: RunState, cx: &App) -> AnyElement {
         })
         .child(state.label())
         .into_any_element()
+}
+
+/// 「按主机时区」。
+fn by_chip(text: String, look: Look) -> Div {
+    div()
+        .flex_none()
+        .h(px(20.))
+        .px(px(7.))
+        .rounded(px(6.))
+        .bg(look.chip)
+        .text_size(ui::text_px(12.))
+        .line_height(px(20.))
+        .text_color(look.muted)
+        .child(text)
+}
+
+/// 什么时候运行，按我的时区写。
+fn runs_at(task: &TaskDef, times: Option<&Times>) -> String {
+    match times {
+        Some(times) => times.runs(task),
+        None => text::runs(&task.schedule, task.on.is_some()),
+    }
 }
 
 /// 详情里的一个值，后面可以跟一句小字；放不下时小字换到下一行。

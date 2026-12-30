@@ -21,10 +21,12 @@ use std::rc::Rc;
 
 use fr_core::i18n::tr;
 use fr_core::program::{Models as ModelSource, Program};
+use fr_core::protocol::CAP_TASK_ZONE;
 use fr_core::runners::Picked;
 use fr_core::schedule::{Date, Schedule, Time};
 use fr_core::steps::{COMMAND, WORKTREE, When};
 use fr_core::task::{self, Confirm};
+use fr_core::task_time::Times;
 use fr_core::tasks::{self as model, Missed, Overlap, PresetRef, TaskOp};
 use fr_core::tf;
 use fr_front::runner::{RunnerLook, Runs, Spot, reach, untouched};
@@ -58,7 +60,7 @@ use gpui_kit::*;
 use self::rules::RulesForm;
 use self::steps::Fill;
 use super::trigger::{Edited, TriggerField};
-use super::{Models, TrustKey, host_now, local_now, text};
+use super::{Models, TrustKey, text};
 
 pub use fr_core::task_text::claude_aliases;
 
@@ -388,6 +390,8 @@ pub(crate) struct TaskEditor {
     date: Entity<InputState>,
     days: Vec<u32>,
     cron: Entity<InputState>,
+    /// 上面的时间按哪个时区（[`model::Task::zone`]）；空的是主机的
+    zone: String,
     /// 「触发器」一栏
     trigger: Entity<TriggerField>,
     missed: Missed,
@@ -569,6 +573,9 @@ impl TaskEditor {
             (Some(task), false) => task.name.clone(),
             (None, _) => String::new(),
         };
+        let times = (app.read(cx).task_book(&machine))
+            .and_then(|book| book.file.clock.as_ref())
+            .map(Times::new);
         let base = existing.clone().unwrap_or(model::Task {
             id: String::new(),
             name: String::new(),
@@ -587,6 +594,11 @@ impl TaskEditor {
             // 新建默认每天 09:00
             schedule: Schedule::Daily {
                 time: Time::new(9, 0),
+            },
+            // 新任务按我的时区填；主机的常驻进程不认得的只能按主机的
+            zone: match (&times, app.read(cx).live_conn(&machine)) {
+                (Some(times), Some(conn)) if conn.can(CAP_TASK_ZONE) => times.fresh(),
+                _ => String::new(),
             },
             check: String::new(),
             job: None,
@@ -614,11 +626,10 @@ impl TaskEditor {
         let when = timing::Picked::of(&base.schedule);
         // 「仅一次」默认明天
         let date = when.date.clone().unwrap_or_else(|| {
-            let book = app.read(cx).task_book(&machine);
-            let clock = book.and_then(|book| book.file.clock.as_ref());
-            let tomorrow = clock
-                .map_or_else(|| local_now().0, host_now)
-                .plus_minutes(1440);
+            let tomorrow = match &times {
+                Some(times) => times.zone(&base.zone).wall_at(times.now + 86_400),
+                None => fr_core::zone::mine().wall_at(fr_ui::clock::now().timestamp() + 86_400),
+            };
             Date::new(tomorrow.year, tomorrow.month, tomorrow.day).to_string()
         });
         let time = field(&when.time, "HH:MM", window, cx);
@@ -741,6 +752,7 @@ impl TaskEditor {
             date,
             days: when.days,
             cron,
+            zone: base.zone,
             trigger,
             missed: base.missed,
             overlap: base.overlap,
@@ -1186,7 +1198,8 @@ impl TaskEditor {
                 .map(|book| super::new_task_id(&book.file))
                 .unwrap_or_else(|| super::new_task_id(&Default::default())),
         };
-        let enabled = (self.editing.as_ref()).is_none_or(|task| task.enabled_after(&schedule));
+        let enabled =
+            (self.editing.as_ref()).is_none_or(|task| task.enabled_after(&schedule, &self.zone));
         // 替程序信任运行的目录：程序会问信任时都替它记着（新建的工作树也先信任），除非提示了「尚未
         // 信任」又把「保存时信任此目录」取消了。任务目录一律信任
         let asks = ai && (self.run_program(cx).0).is_some_and(|program| program.asks_trust());
@@ -1222,6 +1235,7 @@ impl TaskEditor {
             custom: ai && self.custom,
             shell,
             schedule,
+            zone: self.zone.clone(),
             enabled,
             missed: self.missed,
             overlap: self.overlap,

@@ -36,10 +36,12 @@ use fr_core::program::Program;
 use fr_core::schedule::{Schedule, Wall};
 use fr_core::steps::End;
 use fr_core::task::{self, PromptVia, Shell, TASK_ENV, TERM_KEY_SEPARATOR};
+use fr_core::task_time::Times;
 use fr_core::tasks::{
     self, Missed, Outcome, Overlap, Run, Task, TaskFile, TaskOp, Trigger, TrustAsk, TrustState,
 };
 use fr_core::tf;
+use fr_core::zone::Zone;
 use fr_plugin::proto::TriggerFired;
 
 use crate::clock;
@@ -235,7 +237,8 @@ struct Queue {
 #[derive(Default)]
 struct Hold {
     inflight: usize,
-    cursor: Option<Wall>,
+    /// 登记之前的 [`TaskFile::checked`]、[`TaskFile::checked_utc`]
+    cursor: Option<(Wall, Option<i64>)>,
 }
 
 pub struct Tasks {
@@ -468,7 +471,7 @@ impl Tasks {
     /// （[`tasks::keep_unknown`]），任务目录换成没人占着的（[`settle_dirs`]），再照 [`Self::apply`] 执行。
     pub fn apply_from(&self, mut ops: Vec<TaskOp>, client: &str) -> Result<TaskFile> {
         let file = self.file.locked().clone();
-        too_late(&ops, &file, clock::now().wall)?;
+        too_late(&ops, &file, &clock::now())?;
         tasks::keep_unknown(&mut ops, &file, client);
         settle_dirs(&mut ops, &file, &crate::dirs::kuai_root().join("tasks"));
         self.apply(&ops)
@@ -482,7 +485,9 @@ impl Tasks {
         if changed {
             // 第一次有任务：从现在算起，之前的不算错过
             if next.checked.is_none() {
-                next.checked = Some(clock::now().wall);
+                let now = clock::now();
+                next.checked = Some(now.wall);
+                next.checked_utc = Some(utc_minute(&now));
             }
             self.save(&next)?;
             let doing: Vec<String> = (file.runs.iter())
@@ -535,9 +540,10 @@ impl Tasks {
     fn save(&self, file: &TaskFile) -> Result<()> {
         let held = self.hold.lock().unwrap_or_else(|e| e.into_inner()).cursor;
         match held {
-            Some(cursor) if file.checked.is_some_and(|checked| checked > cursor) => {
+            Some((wall, utc)) if file.checked > Some(wall) || file.checked_utc > utc => {
                 let mut copy = file.clone();
-                copy.checked = Some(cursor);
+                copy.checked = file.checked.min(Some(wall));
+                copy.checked_utc = file.checked_utc.min(utc);
                 tasks::save(&self.path, &copy)
             }
             _ => tasks::save(&self.path, file),
@@ -826,16 +832,26 @@ impl Tasks {
             .locked()
             .replace(offset)
             .is_some_and(|old| old != offset);
+        let (host, utc) = (Zone::of_clock(&current.clock), utc_minute(&current));
         let mut file = self.file.locked();
-        let before = file.checked;
+        let before = file.checked.map(|checked| (checked, file.checked_utc));
         let mut changed = false;
         let mut jobs: Vec<Job> = Vec::new();
-        if let Some(checked) = before {
+        if let Some((checked, checked_utc)) = before {
+            // 自己带时区的任务另用一个游标，主机的钟跳了、换了时区都不影响
+            let since = checked_utc.unwrap_or_else(|| host.secs_of(&checked).div_euclid(60));
             // 时区偏移变了（夏令时）：墙上的钟跳了，不当成停机或回拨，也不补跑拨快时不存在的时刻；
             // 从这一分钟起算
             let prev = start_from(checked, now, shifted);
-            if now > prev {
-                let (due, skipped, spent) = derive(&file, prev, now, |task, at| {
+            let span = Span {
+                prev,
+                now,
+                since,
+                utc,
+                host,
+            };
+            if now > prev || utc > since {
+                let (due, skipped, spent) = derive(&file, &span, |task, at| {
                     startup && launched(&file, task, at, &retry)
                 });
                 jobs = due;
@@ -851,12 +867,18 @@ impl Tasks {
                 }
             }
             let next = advance(checked, now);
-            if next != checked || prev != checked {
+            let next_utc = match utc < since && since - utc <= BACKWARD {
+                true => since,
+                false => utc,
+            };
+            if next != checked || prev != checked || Some(next_utc) != checked_utc {
                 file.checked = Some(next);
+                file.checked_utc = Some(next_utc);
                 changed |= !file.tasks.is_empty();
             }
         } else {
             file.checked = Some(now);
+            file.checked_utc = Some(utc);
         }
         if !jobs.is_empty() {
             let mut hold = self.hold.locked();
@@ -2548,15 +2570,95 @@ fn advance(checked: Wall, now: Wall) -> Wall {
     }
 }
 
-/// `prev`（不含）到 `now`（含）之间该运行的：到期的、错过选了跳过的运行记录、错过后跳过了所以该
-/// 停用的一次性任务。`seen(任务, 计划时刻)` 为真的是已经启动过的，不再登记。
-fn derive(
-    file: &TaskFile,
+/// 现在是 1970 年以来的第几分钟。
+fn utc_minute(now: &clock::Now) -> i64 {
+    now.clock.reported().div_euclid(60)
+}
+
+/// 这一次要查的一段时间。
+struct Span {
+    /// 主机的钟：从哪一分钟（不含）到哪一分钟（含）
     prev: Wall,
     now: Wall,
+    /// 自己带时区的任务用的：1970 年以来的第几分钟
+    since: i64,
+    utc: i64,
+    /// 主机的时区：运行记录里的计划时刻都是主机的钟
+    host: Zone,
+}
+
+/// 一个任务在一段时间里到点的（计划时刻，主机的钟）。
+#[derive(Default)]
+struct Hits {
+    /// 照常运行的
+    due: Vec<Wall>,
+    /// 停了一阵：错过的里面最近的一次
+    missed: Option<Wall>,
+}
+
+impl Span {
+    fn hits(&self, task: &Task) -> Hits {
+        match Zone::named(&task.zone).filter(|_| !task.zone.is_empty()) {
+            None => self.by_host(&task.schedule),
+            Some(zone) => self.by_zone(&task.schedule, &zone),
+        }
+    }
+
+    /// 照主机的钟。
+    fn by_host(&self, schedule: &Schedule) -> Hits {
+        let (prev, now) = (self.prev, self.now);
+        let mut hits = Hits::default();
+        if now.minutes() - prev.minutes() <= GAP {
+            let mut at = prev;
+            while let Some(next) = schedule.next_after(&at).filter(|next| *next <= now) {
+                hits.due.push(next);
+                at = next;
+            }
+        } else if let Some(latest) = schedule.latest_between(&prev, &now) {
+            // 恢复时这一分钟也到点：之前错过的最近一次另外按设置处理（补运行的和这一次挨着，按
+            // 「上一次仍在运行」的设置决定是否都运行），再照常运行这一次
+            hits.missed = match latest == now {
+                true => {
+                    hits.due.push(now);
+                    schedule.latest_between(&prev, &now.plus_minutes(-1))
+                }
+                false => Some(latest),
+            };
+        }
+        hits
+    }
+
+    /// 照任务自己的时区，规矩同 [`Self::by_host`]。
+    fn by_zone(&self, schedule: &Schedule, zone: &Zone) -> Hits {
+        let (since, utc) = (self.since * 60, self.utc * 60);
+        let on_host = |secs: i64| self.host.wall_at(secs);
+        let mut hits = Hits::default();
+        if self.utc - self.since <= GAP {
+            let mut at = since;
+            while let Some(next) = zone.next(schedule, at).filter(|next| *next <= utc) {
+                hits.due.push(on_host(next));
+                at = next;
+            }
+        } else if let Some(latest) = zone.latest(schedule, since, utc) {
+            hits.missed = match latest == utc {
+                true => {
+                    hits.due.push(on_host(utc));
+                    zone.latest(schedule, since, utc - 60).map(on_host)
+                }
+                false => Some(on_host(latest)),
+            };
+        }
+        hits
+    }
+}
+
+/// 这段时间里该运行的：到期的、错过选了跳过的运行记录、错过后跳过了所以该停用的一次性任务。
+/// `seen(任务, 计划时刻)` 为真的是已经启动过的，不再登记。
+fn derive(
+    file: &TaskFile,
+    span: &Span,
     seen: impl Fn(&str, &Wall) -> bool,
 ) -> (Vec<Job>, Vec<Run>, Vec<String>) {
-    let gap = now.minutes() - prev.minutes();
     let (mut due, mut skipped, mut spent) = (Vec::new(), Vec::new(), Vec::new());
     for task in file.tasks.iter().filter(|task| task.enabled) {
         let mut want = |at: Wall, trigger: Trigger| {
@@ -2568,43 +2670,29 @@ fn derive(
                 });
             }
         };
-        if gap <= GAP {
-            let mut at = prev;
-            while let Some(next) = task.schedule.next_after(&at).filter(|next| *next <= now) {
-                want(next, Trigger::Scheduled);
-                at = next;
-            }
-        } else if let Some(latest) = task.schedule.latest_between(&prev, &now) {
-            // 恢复时这一分钟也到点：之前错过的最近一次另外按设置处理（补运行的和这一次挨着，按
-            // 「上一次仍在运行」的设置决定是否都运行），再照常运行这一次
-            let current = latest == now;
-            let missed = match current {
-                true => task.schedule.latest_between(&prev, &now.plus_minutes(-1)),
-                false => Some(latest),
-            };
-            match (missed, task.missed) {
-                (None, _) => {}
-                (Some(at), Missed::CatchUp) => want(at, Trigger::CatchUp),
-                (Some(at), Missed::Skip) => {
-                    if !seen(&task.id, &at) {
-                        skipped.push(Run {
-                            task: task.id.clone(),
-                            at,
-                            started: now_secs(),
-                            outcome: Outcome::Skipped,
-                            reason: tr("主机未运行").to_string(),
-                            ..Default::default()
-                        });
-                        // 一次性任务只有一个时刻：错过了就用掉了（这一分钟不会再到点）
-                        if matches!(task.schedule, Schedule::Once { .. }) {
-                            spent.push(task.id.clone());
-                        }
+        let hits = span.hits(task);
+        match (hits.missed, task.missed) {
+            (None, _) => {}
+            (Some(at), Missed::CatchUp) => want(at, Trigger::CatchUp),
+            (Some(at), Missed::Skip) => {
+                if !seen(&task.id, &at) {
+                    skipped.push(Run {
+                        task: task.id.clone(),
+                        at,
+                        started: now_secs(),
+                        outcome: Outcome::Skipped,
+                        reason: tr("主机未运行").to_string(),
+                        ..Default::default()
+                    });
+                    // 一次性任务只有一个时刻：错过了就用掉了（这一分钟不会再到点）
+                    if matches!(task.schedule, Schedule::Once { .. }) {
+                        spent.push(task.id.clone());
                     }
                 }
             }
-            if current {
-                want(now, Trigger::Scheduled);
-            }
+        }
+        for at in hits.due {
+            want(at, Trigger::Scheduled);
         }
     }
     (due, skipped, spent)
@@ -2966,7 +3054,7 @@ fn cleanup_changes(
 
 /// 「仅一次」的时刻已经过了（含这一分钟），再也不会运行：新建、改期、重新启用的不收。时刻没动的照收：
 /// 可能正在启动。
-fn too_late(ops: &[TaskOp], file: &TaskFile, now: Wall) -> Result<()> {
+fn too_late(ops: &[TaskOp], file: &TaskFile, now: &clock::Now) -> Result<()> {
     for op in ops {
         let (id, set) = match op {
             TaskOp::Set { task, .. } => (&task.id, Some(&**task)),
@@ -2977,13 +3065,20 @@ fn too_late(ops: &[TaskOp], file: &TaskFile, now: Wall) -> Result<()> {
         let Some(task) = set.or(old).filter(|task| set.is_none() || task.enabled) else {
             continue;
         };
-        let same = old.is_some_and(|old| old.enabled && old.schedule == task.schedule);
+        let same = old.is_some_and(|old| old.enabled && same_time(old, task));
         let once = matches!(task.schedule, Schedule::Once { .. }) && task.on.is_none();
-        if once && !same && task.schedule.next_after(&now).is_none() {
+        let times = Times::on_host(&now.clock);
+        let next = || times.zone(&task.zone).next(&task.schedule, times.now);
+        if once && !same && next().is_none() {
             bail!("{}", tf!("任务「{name}」的计划时间已过", name = task.name));
         }
     }
     Ok(())
+}
+
+/// 两份任务的计划是同一个。
+fn same_time(a: &Task, b: &Task) -> bool {
+    a.schedule == b.schedule && a.zone == b.zone
 }
 
 /// 刚启动时补排以前看：这个任务的这个计划时刻已经启动过（有到点的运行记录；命令没输完、在 `retry`
@@ -3003,7 +3098,7 @@ fn spends_once(run: &Run, task: &Task) -> bool {
 /// 计划已经改了（改到了别的时间）、已经停用了的不动：改期后的那次照常运行。改了返回 true。
 fn spend(file: &mut TaskFile, task: &Task) -> bool {
     match file.task_mut(&task.id) {
-        Some(current) if current.enabled && current.schedule == task.schedule => {
+        Some(current) if current.enabled && same_time(current, task) => {
             current.enabled = false;
             current.rev += 1;
             true
@@ -3319,6 +3414,8 @@ fn type_line(session: &Session, line: String) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use fr_core::tasks::Clock;
+
     use super::*;
     use crate::worktree::{count_changes, try_remove as try_remove_worktree};
 
@@ -3660,6 +3757,7 @@ mod tests {
             custom: false,
             shell: Vec::new(),
             schedule,
+            zone: String::new(),
             check: String::new(),
             enabled: true,
             missed,
@@ -3700,7 +3798,7 @@ mod tests {
         };
         let file = file_of(vec![sample("a", once, Missed::Skip)]);
         // 主机一直没运行，10:30 才看到 9:00 的计划
-        let (due, skipped, spent) = derive(&file, at(8, 0), at(10, 30), |_, _| false);
+        let (due, skipped, spent) = derive(&file, &span(at(8, 0), at(10, 30)), |_, _| false);
         assert!(due.is_empty());
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].outcome, Outcome::Skipped);
@@ -3713,7 +3811,7 @@ mod tests {
             },
             Missed::CatchUp,
         )]);
-        let (due, skipped, spent) = derive(&file, at(8, 0), at(10, 30), |_, _| false);
+        let (due, skipped, spent) = derive(&file, &span(at(8, 0), at(10, 30)), |_, _| false);
         assert_eq!((due.len(), skipped.len(), spent.len()), (1, 0, 0));
         assert_eq!(due[0].trigger, Trigger::CatchUp);
     }
@@ -3721,7 +3819,7 @@ mod tests {
     #[test]
     fn 恢复时这一分钟也到点_之前错过的照设置补运行或记跳过() {
         let file = file_of(vec![sample("a", Schedule::Hourly, Missed::CatchUp)]);
-        let (due, skipped, _) = derive(&file, at(8, 0), at(10, 0), |_, _| false);
+        let (due, skipped, _) = derive(&file, &span(at(8, 0), at(10, 0)), |_, _| false);
         let got: Vec<(Wall, Trigger)> = due.iter().map(|job| (job.at, job.trigger)).collect();
         assert_eq!(
             got,
@@ -3732,13 +3830,13 @@ mod tests {
         );
         assert!(skipped.is_empty());
         let file = file_of(vec![sample("a", Schedule::Hourly, Missed::Skip)]);
-        let (due, skipped, _) = derive(&file, at(8, 0), at(10, 0), |_, _| false);
+        let (due, skipped, _) = derive(&file, &span(at(8, 0), at(10, 0)), |_, _| false);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].at, at(10, 0));
         assert_eq!(skipped.len(), 1);
         assert_eq!(skipped[0].at, at(9, 0));
         // 之前没有错过的（上一次就在恢复前）：只运行这一次
-        let (due, skipped, _) = derive(&file, at(9, 0), at(10, 0), |_, _| false);
+        let (due, skipped, _) = derive(&file, &span(at(9, 0), at(10, 0)), |_, _| false);
         assert_eq!((due.len(), skipped.len()), (1, 0));
     }
 
@@ -4106,7 +4204,13 @@ mod tests {
 
     #[test]
     fn 时刻过了的仅一次任务不收_没动时刻的照收() {
-        let now = at(3, 0);
+        let now = clock::Now {
+            wall: at(3, 0),
+            clock: Clock {
+                now: at(3, 0),
+                ..Default::default()
+            },
+        };
         let set = |schedule: Schedule, enabled: bool| TaskOp::Set {
             task: Box::new(Task {
                 enabled,
@@ -4115,14 +4219,14 @@ mod tests {
             new: false,
         };
         let empty = file_of(Vec::new());
-        assert!(too_late(&[set(once_at(3), true)], &empty, now).is_err());
-        assert!(too_late(&[set(once_at(4), true)], &empty, now).is_ok());
-        assert!(too_late(&[set(once_at(3), false)], &empty, now).is_ok());
-        assert!(too_late(&[set(Schedule::Hourly, true)], &empty, now).is_ok());
+        assert!(too_late(&[set(once_at(3), true)], &empty, &now).is_err());
+        assert!(too_late(&[set(once_at(4), true)], &empty, &now).is_ok());
+        assert!(too_late(&[set(once_at(3), false)], &empty, &now).is_ok());
+        assert!(too_late(&[set(Schedule::Hourly, true)], &empty, &now).is_ok());
         // 正在启动的那次还没停用它：改别的照收，改到更早的不收
         let file = file_of(vec![sample("a", once_at(3), Missed::Skip)]);
-        assert!(too_late(&[set(once_at(3), true)], &file, now).is_ok());
-        assert!(too_late(&[set(once_at(2), true)], &file, now).is_err());
+        assert!(too_late(&[set(once_at(3), true)], &file, &now).is_ok());
+        assert!(too_late(&[set(once_at(2), true)], &file, &now).is_err());
         // 用掉了的重新启用
         let mut used = file.clone();
         used.tasks[0].enabled = false;
@@ -4130,9 +4234,9 @@ mod tests {
             id: "a".into(),
             enabled,
         };
-        assert!(too_late(&[on(true)], &used, now).is_err());
-        assert!(too_late(&[on(false)], &file, now).is_ok());
-        assert!(too_late(&[on(true)], &file, now).is_ok());
+        assert!(too_late(&[on(true)], &used, &now).is_err());
+        assert!(too_late(&[on(false)], &file, &now).is_ok());
+        assert!(too_late(&[on(true)], &file, &now).is_ok());
     }
 
     #[test]
@@ -4398,7 +4502,7 @@ mod tests {
             ),
         ]);
         // 9:00 到了，a 已经启动过（有运行记录），b 还没有
-        let (due, _, _) = derive(&file, at(8, 59), at(9, 0), |task, at| {
+        let (due, _, _) = derive(&file, &span(at(8, 59), at(9, 0)), |task, at| {
             task == "a" && *at == self::at(9, 0)
         });
         assert_eq!(due.len(), 1);
@@ -4439,10 +4543,106 @@ mod tests {
         ]);
         // 01:59 拨快到 03:00：从 02:59 查起，02:30 不存在不补，03:00 的照常运行
         let prev = start_from(at(1, 59), at(3, 0), true);
-        let (due, _, _) = derive(&file, prev, at(3, 0), |_, _| false);
+        let (due, _, _) = derive(&file, &span(prev, at(3, 0)), |_, _| false);
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].task, "after");
         assert_eq!(due[0].trigger, Trigger::Scheduled);
+    }
+
+    /// 主机的钟从 `prev` 到 `now`，主机在 UTC。
+    fn span(prev: Wall, now: Wall) -> Span {
+        Span {
+            prev,
+            now,
+            since: prev.minutes(),
+            utc: now.minutes(),
+            host: Zone::utc(),
+        }
+    }
+
+    #[test]
+    fn 自己带时区的任务照那边的钟到点_记主机的时刻() {
+        use fr_core::schedule::Time;
+        let nine = Schedule::Daily {
+            time: Time::new(9, 0),
+        };
+        let sample = |id: &str, missed: Missed| Task {
+            zone: "Asia/Shanghai".into(),
+            ..sample(id, nine.clone(), missed)
+        };
+        let file = file_of(vec![
+            sample("a", Missed::CatchUp),
+            sample("b", Missed::Skip),
+        ]);
+        let west = Zone::named("America/Los_Angeles").unwrap();
+        // 主机在洛杉矶，`now` 是 UTC 的几点
+        let span = |since: Wall, now: Wall| Span {
+            prev: west.wall_at(since.minutes() * 60),
+            now: west.wall_at(now.minutes() * 60),
+            since: since.minutes(),
+            utc: now.minutes(),
+            host: west.clone(),
+        };
+        let none = |_: &str, _: &Wall| false;
+        // 上海 9:00 是 UTC 1:00、洛杉矶前一天 17:00
+        let (due, skipped, _) = derive(&file, &span(at(0, 59), at(1, 0)), none);
+        let got: Vec<(&str, Wall)> = due.iter().map(|job| (job.task.as_str(), job.at)).collect();
+        let host = Wall::new(2026, 11, 27, 17, 0);
+        assert_eq!(got, [("a", host), ("b", host)]);
+        assert!(skipped.is_empty());
+        let (due, ..) = derive(&file, &span(at(16, 59), at(17, 0)), none);
+        assert!(due.is_empty());
+        // 停了一阵：补运行、记跳过，也是主机的时刻
+        let (due, skipped, _) = derive(&file, &span(at(0, 0), at(5, 0)), none);
+        assert_eq!(
+            (due.len(), due[0].at, due[0].trigger),
+            (1, host, Trigger::CatchUp)
+        );
+        assert_eq!((skipped.len(), skipped[0].at), (1, host));
+        // 主机的钟拨快了一小时（3 月 14 日 UTC 10:00）：和它没关系，到点照常
+        let day = |hour, minute| Wall::new(2027, 3, 15, hour, minute);
+        let (due, ..) = derive(&file, &span(day(0, 59), day(1, 0)), none);
+        assert_eq!(due[0].at, Wall::new(2027, 3, 14, 18, 0));
+    }
+
+    #[test]
+    fn 旧版存的游标没有另一个_照主机的时区换算_改期算上时区() {
+        let dir = crate::files::tests::TempDir::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let shared = daemon(&dir.0);
+        let now = clock::now();
+        let hourly = |zone: &str| Task {
+            zone: zone.into(),
+            ..sample("a", Schedule::Hourly, Missed::Skip)
+        };
+        let set = TaskOp::Set {
+            task: Box::new(hourly("Asia/Tokyo")),
+            new: true,
+        };
+        let file = shared.tasks.apply(&[set]).unwrap();
+        let utc = utc_minute(&now);
+        assert!((utc..utc + 2).contains(&file.checked_utc.unwrap()));
+        shared.tasks.file.locked().checked_utc = None;
+        shared.tasks.tick(&shared);
+        let file = shared.tasks.get();
+        assert!((utc..utc + 3).contains(&file.checked_utc.unwrap()));
+        // 时区写错的不收
+        let bad = TaskOp::Set {
+            task: Box::new(hourly("Mars/Base")),
+            new: false,
+        };
+        assert!(shared.tasks.apply(&[bad]).is_err());
+        let once = |zone: &str| Task {
+            zone: zone.into(),
+            ..sample("b", once_at(9), Missed::Skip)
+        };
+        assert!(!same_time(&once(""), &once("Asia/Tokyo")));
+        let done = Task {
+            enabled: false,
+            ..once("")
+        };
+        assert!(done.enabled_after(&once_at(9), "Asia/Tokyo"));
+        assert!(!done.enabled_after(&once_at(9), ""));
     }
 
     /// 临时目录里建一个有一个提交的仓库，返回（仓库, 起点提交）。

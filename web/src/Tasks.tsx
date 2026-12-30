@@ -3,7 +3,6 @@ import { useEffect, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
 import { useTrigger } from "./triggers";
 import type { Found } from "./Chat";
-import { wall_when } from "./core/fr_web";
 import { gitUrl } from "./gitState";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -89,9 +88,7 @@ export function StateMark(props: { run: RunView }) {
 function TaskList(props: { picked?: TaskView }) {
   const list = tasks.value;
   const live = connection() != null;
-  const zone = list.find((task) => task.zone)?.zone ?? "";
-  const host = hostName();
-  const note = list.length === 0 ? "" : !live ? tf("{host} 未连接", { host }) : zone && tf("按 {host} 的时区运行（{zone}）", { host, zone });
+  const note = list.length > 0 && !live ? tf("{host} 未连接", { host: hostName() }) : "";
   const head = (
     <PageHead title={t("定时任务")} note={note}>
       <CreateButton text={t("新建任务")} title={live ? undefined : t("连接主机后才能新建任务。")} disabled={!live} onClick={() => go("/tasks?new")} />
@@ -154,23 +151,6 @@ function TaskRow(props: { task: TaskView; on: boolean }) {
 
 // ---------- 详情 ----------
 
-/** 「下次运行 明天 09:00（21 小时后）」：浏览器在别的时区时加上本机时间（同电脑版 `local_of`）。 */
-function nextLine(task: TaskView): string {
-  if (!task.next_until) return "";
-  let text = task.next_until;
-  if (task.next_minutes != null) {
-    const utc = task.next_minutes - task.offset;
-    const here = -new Date(utc * 60_000).getTimezoneOffset();
-    const local = utc + here;
-    if (local !== task.next_minutes) {
-      const now = Math.floor(Date.now() / 60_000);
-      const nowLocal = now - new Date(now * 60_000).getTimezoneOffset();
-      text += tf("，本机时间 {when}", { when: wall_when(local, nowLocal) });
-    }
-  }
-  return text + t("）");
-}
-
 interface TrustLook {
   ask: { command: string; repo: string; dir: string };
   program: string;
@@ -216,7 +196,7 @@ function Detail(props: { task: TaskView }) {
       fail(tf("无法信任此目录：{err}", { err: reason(err) }));
     }
   };
-  const state = !task.enabled ? t("已暂停") : task.manual ? "" : task.next_until ? nextLine(task) : task.event ? "" : t("不会再运行");
+  const state = !task.enabled ? t("已暂停") : task.manual ? "" : task.next ? "" : task.event ? "" : t("不会再运行");
   const strips = [
     trust?.trusted === false && !trusted && (
       <Strip key="trust" icon="shieldAlert" tone="warn">
@@ -302,7 +282,15 @@ function TaskFacts(props: { task: TaskView; state: string; trigger?: string }) {
   return (
     <Facts
       rows={[
-        [t("时间"), <Fact small={props.state}>{task.schedule}</Fact>],
+        [
+          t("时间"),
+          <Fact>
+            <span>{task.schedule}</span>
+            {task.schedule_host && <small>{task.schedule_host}</small>}
+            {task.schedule_by && <span class="tk-chip2 by">{task.schedule_by}</span>}
+          </Fact>,
+        ],
+        !!(props.state || task.next) && [t("下次运行"), props.state || <Fact small={task.next_until}>{[task.next, task.next_host].filter(Boolean).join(" · ")}</Fact>],
         [t("位置"), task.location],
         !!task.runner && [
           t("运行环境|字段"),
@@ -455,7 +443,9 @@ function RunRow(props: { task: TaskView; run: RunView; slim: boolean }) {
       onClick={() => opens && open()}
       onKeyDown={(event) => opens && event.key === "Enter" && event.target === event.currentTarget && open()}
     >
-      <span class="at">{run.started}</span>
+      <span class="at" title={run.started_host || undefined}>
+        {run.started}
+      </span>
       {props.slim ? <span class="sp" /> : last}
       {run.took_cell !== "—" && <span class="took">{run.took_cell}</span>}
       {run.action === "cancel" && (

@@ -8,6 +8,7 @@ import type { Conn } from "./conn";
 import { FilesPage, FilesSide } from "./FilesPage";
 import { gitBare, GitPage, GitSide } from "./GitPage";
 import { SessionHead } from "./Head";
+import { HostClock } from "./HostClock";
 import { farHeavy, HostGauge, HostLoadButton, HostSay } from "./HostInfo";
 import { Icon, Logo } from "./icons";
 import { t, tf } from "./i18n";
@@ -545,6 +546,7 @@ function TitleBar(props: { me: Me; login: string }) {
         </div>
       )}
       <span class="sp" />
+      <HostClock />
       <HostLoadButton />
       <UpdatePill />
       <button class="ib" title={withKey(t("快速打开"), "quick")} onClick={() => (paletteOpen.value = true)}>

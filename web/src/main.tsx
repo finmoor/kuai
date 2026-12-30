@@ -9,6 +9,7 @@ import "./log.css";
 import "./git.css";
 import "./files.css";
 import "./ssh.css";
+import { startClock } from "./HostClock";
 import { Login } from "./Login";
 import { Shell } from "./Shell";
 import { account, start } from "./state";
@@ -24,4 +25,4 @@ function App() {
 applyTheme();
 applyLook();
 render(<App />, document.getElementById("app")!);
-void start();
+void start().then(startClock);

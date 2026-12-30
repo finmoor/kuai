@@ -1,6 +1,7 @@
 //! 提交历史的画法：上面提交图和列表，下面一块圆角的面是选中的提交（`pane.rs`）。找回提交共用：列表换成
 //! 那边的，下面照用。
 
+use fr_core::zone::Clocks;
 use fr_ui::graph_paint::Trunk;
 
 use super::*;
@@ -533,6 +534,7 @@ impl RepoView {
             Vec::new()
         };
         let now = chrono::Utc::now().timestamp();
+        let clocks = fr_ui::clock::of(&self.machine(), cx);
         let tones = ui::tones(cx);
         let rows: Vec<AnyElement> = range
             .clone()
@@ -697,7 +699,7 @@ impl RepoView {
                                 .child(SharedString::from(short_id(&commit.id).to_string())),
                         )
                     })
-                    .child(time_cell(("commit-time", ix), time, now, look));
+                    .child(time_cell(("commit-time", ix), time, now, &clocks, look));
                 Some(slot(match menu {
                     Some(menu) => row.context_menu(menu).into_any_element(),
                     None => row.into_any_element(),
@@ -758,8 +760,10 @@ pub(in crate::repo) fn time_cell(
     id: impl Into<ElementId>,
     at: i64,
     now: i64,
+    clocks: &Clocks,
     look: Look,
 ) -> Stateful<Div> {
+    let full = clocks.beside(format_time(at).to_string(), at);
     div()
         .id(id)
         .w(px(TIME_WIDTH))
@@ -769,7 +773,7 @@ pub(in crate::repo) fn time_cell(
         .text_size(ui::text_px(12.5))
         .text_color(look.muted)
         .child(when(at, now))
-        .tooltip(move |window, cx| ui::tip(format_time(at), window, cx))
+        .tooltip(move |window, cx| ui::tip(full.clone(), window, cx))
 }
 
 pub(super) fn short_id(id: &str) -> &str {

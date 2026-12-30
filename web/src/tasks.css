@@ -137,3 +137,4 @@
   .tkr-text { padding: 4px 12px 12px; }
   .ly-acts .btn.h24 { height: 34px; padding: 0 13px; border-radius: 10px; font-size: calc(13.5px * var(--k)); }
 }
+.tk-fact .tk-chip2.by { flex: none; align-self: center; }

@@ -3,6 +3,7 @@
 pub mod batch;
 pub mod board;
 pub mod chat;
+pub mod clock;
 pub mod find;
 pub mod forge;
 pub mod form;

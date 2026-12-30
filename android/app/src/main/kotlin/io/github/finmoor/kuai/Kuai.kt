@@ -1,11 +1,16 @@
 package io.github.finmoor.kuai
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 import io.github.finmoor.kuai.core.Core
 import io.github.finmoor.kuai.core.HostSource
 import io.github.finmoor.kuai.core.HostView
@@ -23,6 +28,7 @@ import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.TaskView
 import io.github.finmoor.kuai.front.WaitingRow
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.concurrent.thread
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -242,6 +248,9 @@ class Kuai : Application() {
     /** 设置 → 安全：打开时验证身份 */
     val lockOn = MutableStateFlow(false)
 
+    /** 界面上的时间按哪个时区（IANA 的名字）；空的是跟随系统 */
+    val zone = MutableStateFlow("")
+
     /** 离开多久（分钟）再回来要重新验证，0 是离开后立即 */
     val lockAfter = MutableStateFlow(LOCK_AFTER)
 
@@ -292,12 +301,21 @@ class Kuai : Application() {
         termFont = ui.getFloat("term_font", TERM_FONT)
         appearance.value = Appearance.entries.firstOrNull { it.key == ui.getString("appearance", null) } ?: Appearance.DARK
         sessionShow.value = SessionShow.entries.firstOrNull { it.key == ui.getString("session_show", null) } ?: SessionShow.CHAT
+        zone.value = ui.getString("zone", null).orEmpty()
         keepOn.value = ui.getBoolean("keep_on", true)
         lockOn.value = ui.getBoolean("lock", false)
         lockAfter.value = ui.getInt("lock_after", LOCK_AFTER).takeIf { it in LOCK_AFTER_CHOICES } ?: LOCK_AFTER
         locked.value = lockOn.value
         notifier = Notifier(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
+        ContextCompat.registerReceiver(
+            this,
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) = syncZone()
+            },
+            IntentFilter(Intent.ACTION_TIMEZONE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         thread(name = "core-start") {
             try {
                 val core = Core(filesDir.path, lang, board)
@@ -316,6 +334,7 @@ class Kuai : Application() {
                 core.setKeep(keep)
                 core.start()
                 this.core = core
+                syncZone()
                 // 建好之前改过的
                 core.setForeground(front.value)
                 core.setKeep(keep)
@@ -353,6 +372,19 @@ class Kuai : Application() {
     fun setTermFont(sp: Float) {
         termFont = sp
         getSharedPreferences("ui", MODE_PRIVATE).edit().putFloat("term_font", sp).apply()
+    }
+
+    /** 换了时区：记下，核心照它重新算界面上的时间。 */
+    fun setZone(name: String) {
+        zone.value = name
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putString("zone", name).apply()
+        syncZone()
+    }
+
+    /** 我的时区、系统的时区告诉核心；系统换了时区也要再调。 */
+    private fun syncZone() {
+        val system = TimeZone.getDefault()
+        core?.setZone(zone.value, system.id, system.getOffset(System.currentTimeMillis()) / 60_000)
     }
 
     fun setAppearance(value: Appearance) {

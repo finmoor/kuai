@@ -98,6 +98,8 @@ def clean_env():
         'FR_KUAID_AUTOSTART_KEY': r'Software\Kuai-test\android\KuaidRun' if os.name == 'nt' else str(WORK / 'autostart.desktop'),
         'GIT_CONFIG_GLOBAL': str(WORK / 'gitconfig'), 'USERPROFILE': str(HOME), 'HOME': str(HOME),
         'CLAUDE_CONFIG_DIR': str(FAKE / 'config'), 'KUAI_PLUGIN_SOURCE': str(WORK / 'store'),
+        # 电脑和手机不在一个时区
+        'FR_KUAID_ZONE': 'America/Los_Angeles',
     })
     if os.name == 'nt':
         env['FR_TEST_SHELL'] = os.environ.get('COMSPEC', 'cmd.exe')

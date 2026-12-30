@@ -1776,6 +1776,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
+        let clocks = fr_ui::clock::of(&self.machine(), cx);
         let word = |text: String| {
             h_flex()
                 .size_full()
@@ -1807,7 +1808,10 @@ impl RepoView {
                             "{}\n{} · {}",
                             commit.subject,
                             commit.author,
-                            super::history::format_time(commit.time)
+                            clocks.beside(
+                                super::history::format_time(commit.time).to_string(),
+                                commit.time
+                            )
                         )
                         .into();
                         let (click_id, menu_id, copy_id) = (id.clone(), id.clone(), id.clone());

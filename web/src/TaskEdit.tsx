@@ -9,7 +9,7 @@ import { Icon } from "./icons";
 import { PresetIcon } from "./ManagePresets";
 import { PluginForm, sourceOf, typedOf, type Typed } from "./PluginForm";
 import { pickRunner, RunnerForm, runnerItems, type Boxes } from "./Runner";
-import { arrived, call, connection, core, generation, go, tasks, tick, type Call } from "./state";
+import { arrived, call, can, connection, core, generation, go, tasks, tick, type Call } from "./state";
 import "./taskEdit.css";
 import { Check, Chip, COMMAND, Drop, Label, Lacking, Line, Mark, nextUid, Note, picks, Seg, WORKTREE } from "./taskParts";
 import type { Draft, Filling, Kind, Look, Page } from "./taskParts";
@@ -556,6 +556,7 @@ function TimePage(props: {
                   spellcheck={false}
                   onInput={(event) => set({ cron: event.currentTarget.value })}
                 />
+                <ZonePick look={look} draft={draft} set={set} />
                 <span class="te-note mono">{t("分 时 日 月 周")}</span>
               </div>
               <div class="te-wrap">
@@ -563,7 +564,7 @@ function TimePage(props: {
                   <Chip key={expr} text={t(label)} title={expr} onClick={() => set({ cron: expr })} />
                 ))}
               </div>
-              {look.next.length > 0 && <Note>{tf("接下来：{list}", { list: look.next.join(t("、")) })}</Note>}
+              {look.next.length > 0 && <Coming look={look} />}
               {look.busy_note && <Note tone="warn">{look.busy_note}</Note>}
             </>
           ) : (
@@ -586,6 +587,7 @@ function TimePage(props: {
                   {needsTime && (
                     <input class="field te-in te-time" aria-label={t("时间")} value={draft.time} onInput={(event) => set({ time: event.currentTarget.value })} />
                   )}
+                  {needsTime && <ZonePick look={look} draft={draft} set={set} />}
                   {draft.kind === "weekly" &&
                     look.weekdays.map((day) => {
                       const on = draft.days.includes(day.id);
@@ -604,7 +606,8 @@ function TimePage(props: {
             </>
           )}
           {look.schedule_problem && <Note tone="bad">{look.schedule_problem}</Note>}
-          {look.time_note && <Note>{look.time_note}</Note>}
+          {look.other_time && <Note>{look.other_time}</Note>}
+          {look.next_time && !advanced && <Note>{look.next_time}</Note>}
         </div>
       </div>
       {props.children}
@@ -625,6 +628,39 @@ function TimePage(props: {
         </Line>
       </div>
     </>
+  );
+}
+
+/** 时间按谁的时区；两边一样的、旧版的主机不用选。 */
+function ZonePick(props: { look: Look; draft: Draft; set: (change: Partial<Draft>) => void }) {
+  const { zones } = props.look;
+  if (zones.length < 2 || !can("task_zone")) return null;
+  const now = zones.find((one) => one.value === props.draft.zone) ?? zones[0];
+  const items = zones.map((one) => ({ id: one.value, name: `${one.label} ${one.offset}` }));
+  return <Drop name={t("时区")} label={`${now.label} ${now.offset}`} items={() => picks(items, now.value, (zone) => props.set({ zone }))} />;
+}
+
+/** 表达式接下来几次：两边的钟不一样时各一栏。 */
+function Coming(props: { look: Look }) {
+  const { next, mine } = props.look;
+  const two = next.some((one) => one.host);
+  return (
+    <div class="te-next">
+      <div>
+        <span>{two ? mine : t("接下来")}</span>
+        {next.map((one) => (
+          <b key={one.mine}>{one.mine}</b>
+        ))}
+      </div>
+      {two && (
+        <div>
+          <span>{t("主机")}</span>
+          {next.map((one) => (
+            <span key={one.mine}>{one.host}</span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

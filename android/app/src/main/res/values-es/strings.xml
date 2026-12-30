@@ -466,6 +466,10 @@
     <string name="handoff_note">La nueva sesión continúa a partir del historial de la original. La sesión original permanece abierta.</string>
     <string name="switch_to_chat">Cambiar al chat</string>
     <string name="language">Idioma</string>
+    <string name="time_zone">Zona horaria</string>
+    <string name="time_zone_sub">Las horas se muestran en esta zona horaria. Si la del host es distinta, se añade la hora del host.</string>
+    <string name="zone_search">Buscar ciudad o diferencia UTC</string>
+    <string name="zone_none">No hay zonas horarias coincidentes</string>
     <string name="term_font_size">Tamaño de letra del terminal</string>
     <string name="smaller">Más pequeño</string>
     <string name="larger">Más grande</string>

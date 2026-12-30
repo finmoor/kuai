@@ -76,6 +76,10 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shell: Vec<String>,
     pub schedule: Schedule,
+    /// `schedule` 按哪个时区的钟（IANA 的名字，`Asia/Shanghai`）；空的是主机的。存名字，不换算成主机时间存：
+    /// 两边的夏令时不一样，换算了存就会差一小时。总是写出来，同 `job`（能力 `task_zone`）
+    #[serde(default)]
+    pub zone: String,
     /// 运行前检查：到点先在仓库（没选仓库的在任务目录）里像在终端里那样运行这条命令，退出码不为 0
     /// 就跳过这次（记「已跳过」和退出码），不建工作树、不开程序。空着不检查（能力 `task_check`）。跟着
     /// `before` 里的 [`steps::CHECK`]（[`Task::align`]）
@@ -404,12 +408,12 @@ impl Task {
         self.job.is_none() && self.program().is_some() && !self.launch.exits
     }
 
-    /// 改成 `schedule` 以后启不启用（没说要启用、暂停时）：仅一次的任务运行过就停用了，改了时间算
+    /// 改成 `schedule`、时区 `zone` 以后启不启用（没说要启用、暂停时）：仅一次的任务运行过就停用了，改了时间算
     /// 重新安排，重新启用；没改时间保持原样（可能是人暂停的）。桌面和命令行同一个规矩。
-    pub fn enabled_after(&self, schedule: &crate::schedule::Schedule) -> bool {
+    pub fn enabled_after(&self, schedule: &Schedule, zone: &str) -> bool {
         self.enabled
-            || (matches!(schedule, crate::schedule::Schedule::Once { .. })
-                && *schedule != self.schedule)
+            || (matches!(schedule, Schedule::Once { .. })
+                && (*schedule != self.schedule || zone != self.zone))
     }
 }
 
@@ -1012,6 +1016,9 @@ pub struct Clock {
     /// 时区的名字（`Asia/Shanghai`、`中国标准时间`）；不知道是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub zone: String,
+    /// 时区的 IANA 名字：`zone` 在 Windows 上是系统显示的名字，这里另外给。旧版的没有
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub iana: String,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
@@ -1031,11 +1038,22 @@ impl Default for Clock {
             offset: 0,
             shifts: Vec::new(),
             zone: String::new(),
+            iana: String::new(),
         }
     }
 }
 
 impl Clock {
+    /// 它报的那一刻是 1970 年以来的第几秒（照主机的钟）。
+    pub fn reported(&self) -> i64 {
+        (self.now.minutes() - i64::from(self.offset)) * 60 + i64::from(self.second)
+    }
+
+    /// 现在是 1970 年以来的第几秒：从它报的那一刻按收到后流逝的时间往后数，不用这台电脑的钟。
+    pub fn now_secs(&self) -> i64 {
+        self.reported() + i64::try_from(self.seen.elapsed().as_secs()).unwrap_or(0)
+    }
+
     /// 主机现在的本地时间：从它报的那一刻（精确到秒）按收到后流逝的时间往后数。
     pub fn host_now(&self) -> Wall {
         let seconds = self.now.minutes() * 60
@@ -1068,12 +1086,7 @@ impl Clock {
 
     /// `UTC+8`、`UTC-3:30`、`UTC+0`。
     pub fn offset_text(&self) -> String {
-        let sign = if self.offset < 0 { '-' } else { '+' };
-        let minutes = self.offset.unsigned_abs();
-        match minutes % 60 {
-            0 => format!("UTC{sign}{}", minutes / 60),
-            rest => format!("UTC{sign}{}:{rest:02}", minutes / 60),
-        }
+        crate::zone::offset_text(self.offset)
     }
 }
 
@@ -1127,6 +1140,10 @@ pub struct TaskFile {
     /// 调度上次看到的时间（主机的本地时间）：kuaid 没在运行的这段时间错过了什么从它算
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<Wall>,
+    /// 同一刻是 1970 年以来的第几分钟：自己带时区的任务从它算，主机的钟跳了、换了时区都不影响。
+    /// 旧版存的没有，照 `checked` 换算
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_utc: Option<i64>,
     /// 下一个运行记录的编号
     #[serde(default)]
     pub next_run: u64,
@@ -1424,7 +1441,7 @@ pub fn keep_unknown(ops: &mut [TaskOp], file: &TaskFile, client: &str) {
 }
 
 /// 不认得就不会写出来的几项（认得的总是写，见 [`Task::job`]）
-const LATER: [&str; 5] = ["job", "before", "after", "rules", "runner"];
+const LATER: [&str; 6] = ["job", "before", "after", "rules", "runner", "zone"];
 
 /// 发来的 `task.apply`（没解析的）里整个换掉的任务少了 [`LATER`] 里的：发来的一方不认得，照存着的补上。
 pub fn fill_absent(params: &mut serde_json::Value, file: &TaskFile) {
@@ -1596,6 +1613,9 @@ pub fn check(task: &Task) -> Result<()> {
     }
     if let Err(err) = task.schedule.check() {
         bail!("{}", cron_error_text(&err));
+    }
+    if !task.zone.is_empty() && crate::zone::Zone::named(&task.zone).is_none() {
+        bail!("{}", tf!("未知时区：{zone}", zone = task.zone.as_str()));
     }
     // 选了命令提示符（Windows 主机，本机设置里选的）：`opencode run` 收不到提示词。没选的由 kuaid 定
     // （默认是 PowerShell），运行前再查一遍
@@ -1925,6 +1945,7 @@ mod tests {
             schedule: Schedule::Daily {
                 time: Time::new(9, 0),
             },
+            zone: String::new(),
             check: String::new(),
             job: None,
             before: Vec::new(),
@@ -2798,15 +2819,15 @@ mod tests {
         let mut done = task("a");
         done.schedule = once(3);
         done.enabled = false;
-        assert!(done.enabled_after(&once(4)));
-        assert!(!done.enabled_after(&once(3)));
+        assert!(done.enabled_after(&once(4), ""));
+        assert!(!done.enabled_after(&once(3), ""));
         // 周期任务停用了是人暂停的，改时间不动
         let daily = Schedule::Daily {
             time: Time::new(3, 0),
         };
-        assert!(!done.enabled_after(&daily));
+        assert!(!done.enabled_after(&daily, ""));
         done.enabled = true;
-        assert!(done.enabled_after(&once(3)));
+        assert!(done.enabled_after(&once(3), ""));
     }
 
     #[test]

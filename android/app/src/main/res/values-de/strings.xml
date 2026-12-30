@@ -466,6 +466,10 @@
     <string name="handoff_note">Die neue Sitzung knüpft an den Verlauf der ursprünglichen Sitzung an. Die ursprüngliche Sitzung bleibt geöffnet.</string>
     <string name="switch_to_chat">Zum Chat wechseln</string>
     <string name="language">Sprache</string>
+    <string name="time_zone">Zeitzone</string>
+    <string name="time_zone_sub">Zeiten werden in dieser Zeitzone angezeigt. Weicht die des Hosts ab, steht die Host-Zeit dabei.</string>
+    <string name="zone_search">Stadt oder UTC-Abweichung suchen</string>
+    <string name="zone_none">Keine passenden Zeitzonen</string>
     <string name="term_font_size">Schriftgröße im Terminal</string>
     <string name="smaller">Kleiner</string>
     <string name="larger">Größer</string>

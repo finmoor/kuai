@@ -509,6 +509,7 @@ fn hello(shared: &Shared, ask: &HelloAsk) -> Result<Value> {
         root: running_as_root(),
         shell: crate::term::default_shell(),
         programs: shared.native.hosted(),
+        clock: Some(crate::clock::now().clock),
     })?)
 }
 

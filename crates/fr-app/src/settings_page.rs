@@ -1,4 +1,4 @@
-//! 设置页：常规（语言、开机自启、退出前确认）、外观（深色浅色、配色、界面和对话视图的字体字号）、
+//! 设置页：常规（语言、时区、开机自启、退出前确认）、外观（深色浅色、配色、界面和对话视图的字体字号）、
 //! 终端（新建终端的预设、字体、光标、滚动和复制）、提醒、AI 会话、快捷键（见 `keys_page.rs`）、手机
 //! （见 `phones.rs`）、关于（版本、检查更新、源代码）。左栏和「管理此主机」一样宽，顶上能搜索；各项的
 //! 画法在 `fr_ui::prefs`。
@@ -65,6 +65,8 @@ pub struct SettingsPage {
     query: Option<(Entity<InputState>, Subscription)>,
     /// 快捷键那一页：第一次画的时候建（里面的搜索框要窗口）
     keys: Option<Entity<crate::keys_page::KeysPage>>,
+    /// 常规页的「时区」：第一次画的时候建（里面的搜索框要窗口）
+    zone: Option<Entity<crate::zone_pick::ZonePick>>,
     /// 手机那一页：第一次画的时候建
     phones: Option<Entity<crate::phones::PhonesPage>>,
     _observe: [Subscription; 2],
@@ -83,6 +85,7 @@ impl SettingsPage {
             page: Page::General,
             query: None,
             keys: None,
+            zone: None,
             phones: None,
             _observe: observe,
         }
@@ -95,7 +98,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// 页头的「已同步」：外观、终端、快捷键各台电脑一致，存在本机。
+    /// 页头的「已同步」：外观、终端、快捷键、时区各台电脑一致，存在本机。
     fn synced(&self) -> impl Fn(&mut App) -> Option<AnyElement> + 'static {
         let app = self.app.clone();
         move |cx| fr_ui::sync::pill(&app, fr_ui::machines::LOCAL, Class::Look, cx)
@@ -150,6 +153,14 @@ impl SettingsPage {
                 ),
             )
             .description(tr("立即生效，已显示的通知不受影响。"))
+        };
+        let zone = {
+            let pick = self.zone.clone();
+            SettingItem::new(
+                tr("时区"),
+                SettingField::render(move |_, _, _| div().children(pick.clone())),
+            )
+            .description(tr("界面中的时间按此时区显示，主机时区不同时附主机时间。"))
         };
         let autostart = SettingItem::new(
             tr("登录时自动启动"),
@@ -395,7 +406,12 @@ impl SettingsPage {
             .description(tr("适用于切换分支、检出或拉取。"))
         };
         SettingPage::new(tr("常规"), IconName::Settings2)
-            .group(SettingGroup::new().title(tr("语言")).item(language))
+            .group(
+                SettingGroup::new()
+                    .title(tr("语言和时区"))
+                    .item(language)
+                    .item(zone),
+            )
             .group(
                 SettingGroup::new()
                     .title(tr("启动和关闭"))
@@ -1698,6 +1714,10 @@ impl Render for SettingsPage {
         if self.keys.is_none() {
             let app = self.app.clone();
             self.keys = Some(cx.new(|cx| crate::keys_page::KeysPage::new(app, window, cx)));
+        }
+        if self.zone.is_none() {
+            let app = self.app.clone();
+            self.zone = Some(cx.new(|cx| crate::zone_pick::ZonePick::new(app, window, cx)));
         }
         if self.phones.is_none() {
             let app = self.app.clone();

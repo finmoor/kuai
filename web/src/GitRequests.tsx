@@ -35,7 +35,7 @@ import { checkoutBranch, checkoutRemote, fetchFrom, pushForRequest } from "./git
 import { compareEnds, type Side } from "./GitCompare";
 import { FileRow, type Changed } from "./GitFileDiff";
 import { allRefs, busy, cancelBusy, rtick, type Branch, type Node } from "./gitState";
-import { stamp } from "./gitTime";
+import { bothStamp } from "./gitTime";
 import { hasTreesItem, newTreeAsk, treeHolding } from "./gitTrees";
 import { createRequest, creating, openWeb, requestUrl } from "./gitWeb";
 import { Icon } from "./icons";
@@ -492,7 +492,7 @@ function Detail(props: { repo: string; line: RequestLine }) {
           <span>{line.state}</span>
           <span>{line.id}</span>
           {line.author && <span>{line.author}</span>}
-          <span>{stamp(line.updated / 1000)}</span>
+          <span>{bothStamp(line.updated / 1000)}</span>
           <code>
             {line.source} → {line.target}
           </code>

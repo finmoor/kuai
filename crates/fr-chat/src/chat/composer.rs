@@ -402,6 +402,7 @@ impl ChatView {
     /// 额度用了 75% 以上：输入框上方一条（第六版 `.ub`），点「详情」看各个时段；用完了的带「转交」。
     fn usage_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let limits = self.state.info.limits.clone();
+        let clocks = fr_ui::clock::of(&self.id.machine, cx);
         let hot = limits
             .iter()
             .filter(|limit| limit.used >= USAGE_WARN)
@@ -483,10 +484,14 @@ impl ChatView {
                                 ),
                             )
                             .children(limit.resets.map(|at| {
-                                div()
-                                    .text_size(fonts::chat_px(12.))
-                                    .text_color(muted)
-                                    .child(reset_label(at))
+                                let host = clocks.host_said(at as i64);
+                                fr_ui::clock::cell(
+                                    ("chat-limit-at", at as usize),
+                                    reset_label(at),
+                                    host,
+                                )
+                                .text_size(fonts::chat_px(12.))
+                                .text_color(muted)
                             }))
                     }))
             });
@@ -1342,10 +1347,10 @@ fn limit_label(name: &str) -> String {
 
 /// 有几张重置卡，最早的那张哪天到期（Unix 秒）：「2 张 · 12 月 30 日到期」。
 pub fn cards_label(count: u32, until: Option<u64>) -> String {
-    use chrono::{Datelike as _, Local, TimeZone as _};
+    use chrono::Datelike as _;
     let when = until
         .filter(|_| count > 0)
-        .and_then(|at| Local.timestamp_opt(at as i64, 0).single());
+        .and_then(|at| fr_ui::clock::at(at as i64));
     match when {
         None => tf!("{n} 张", n = count),
         Some(when) => tf!(
@@ -1359,11 +1364,11 @@ pub fn cards_label(count: u32, until: Option<u64>) -> String {
 
 /// 什么时候重置（Unix 秒）：「19:00 重置」「12 月 10 日 15:28 重置」。会话页左栏的额度也用。
 pub fn reset_label(at: u64) -> String {
-    use chrono::{Datelike as _, Local, TimeZone as _};
-    let Some(when) = Local.timestamp_opt(at as i64, 0).single() else {
+    use chrono::Datelike as _;
+    let Some(when) = fr_ui::clock::at(at as i64) else {
         return String::new();
     };
-    let now = Local::now();
+    let now = fr_ui::clock::now();
     let time = when.format("%H:%M").to_string();
     match when.date_naive() == now.date_naive() {
         true => tf!("{time} 重置", time),

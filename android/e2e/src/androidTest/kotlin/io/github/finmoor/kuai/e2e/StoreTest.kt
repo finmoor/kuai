@@ -10,6 +10,9 @@ class StoreTest : Flow() {
         tap(Host.name(), 30)
         see("主机")
         tap(Host.name())
+        // 在第一屏下面，页面出来了再翻
+        see("主机地址")
+        holds("翻到「插件」") { shows("插件") || run { scroll(down = true); false } }
         tap("插件")
         tap("插件库")
         see("blue", 30)

@@ -457,6 +457,10 @@
     <string name="handoff_note">新工作階段讀取原工作階段的記錄後繼續，原工作階段保留。</string>
     <string name="switch_to_chat">切換到對話</string>
     <string name="language">語言</string>
+    <string name="time_zone">時區</string>
+    <string name="time_zone_sub">介面中的時間依此時區顯示，主機時區不同時附上主機時間。</string>
+    <string name="zone_search">搜尋城市或 UTC 時差</string>
+    <string name="zone_none">沒有符合的時區</string>
     <string name="term_font_size">終端機字號</string>
     <string name="smaller">減小</string>
     <string name="larger">增大</string>

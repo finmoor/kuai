@@ -8,9 +8,10 @@ use anyhow::{Result, anyhow, bail};
 use fr_core::i18n::{tr, trc};
 use fr_core::preset::{self, Preset};
 use fr_core::program::Program;
-use fr_core::schedule::{Date, Schedule, Time, Wall};
+use fr_core::schedule::{Date, Schedule, Time};
 use fr_core::steps::{self, Step, When};
 use fr_core::task::{self, Confirm, Launch, PromptVia};
+use fr_core::task_time::Times;
 use fr_core::tasks::{self, Missed, Overlap, PresetRef, Task, TaskOp};
 use fr_core::{task_text, tf};
 use fr_front::form::FormCell;
@@ -26,6 +27,21 @@ use crate::board::{Board, RepoView, Tool, tool_named};
 use crate::presets::{IconView, icon_view};
 use crate::start::{Call, term_takes_model};
 use fr_core::task::term_efforts;
+
+/// 时间按谁的时区：存的名字（空的是主机的）、怎么叫（「上海（我的时区）」）、时差。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ZoneChoice {
+    pub value: String,
+    pub label: String,
+    pub offset: String,
+}
+
+/// 表达式接下来的一次：我的（「明天 09:00」）、主机的（「12-30 17:00」，一样的是空的）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NextTime {
+    pub mine: String,
+    pub host: String,
+}
 
 /// 表单里填的。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,6 +78,9 @@ pub struct Draft {
     /// 每周的哪几天：0 是周日……6 是周六
     pub days: Vec<u32>,
     pub cron: String,
+    /// 上面的时间按哪个时区（[`Task::zone`]）；空的是主机的
+    #[serde(default)]
+    pub zone: String,
     /// 运行前、运行后的步骤
     #[serde(default)]
     pub before: Vec<Filling>,
@@ -174,10 +193,15 @@ pub struct Look {
     /// 不选仓库时在哪运行
     pub place_note: String,
     pub runner: RunnerLook,
-    /// 按哪台的时间、下次什么时候
-    pub time_note: String,
+    /// 能选按谁的时区，只有一个的不用选
+    pub zones: Vec<ZoneChoice>,
+    /// 时间下面：换成另一边是几点（「主机 前一天 17:00，03-15 起 18:00」，空的不写）、下次什么时候
+    pub other_time: String,
+    pub next_time: String,
     /// 表达式接下来几次
-    pub next: Vec<String>,
+    pub next: Vec<NextTime>,
+    /// 接下来几次两边都写时，前一栏是谁的（「上海」）
+    pub mine: String,
     /// 时间填得不对的说明；没有是空的
     pub schedule_problem: String,
     /// 什么时候运行的几种
@@ -297,9 +321,9 @@ fn first_preset(board: &Board) -> String {
         .unwrap_or_default()
 }
 
-/// 主机现在的本地时间；还没收到任务那一份时不知道。
-fn host_now(board: &Board) -> Option<Wall> {
-    (board.task_file().clock.as_ref()).map(|clock| clock.host_now())
+/// 看时间用的两只钟；还没收到任务那一份时不知道。
+fn times(board: &Board) -> Option<Times> {
+    board.task_file().clock.as_ref().map(Times::new)
 }
 
 /// 打开表单时填好的：编辑的照任务，新建的是默认（头一个 AI 程序的预设、每天 09:00）。
@@ -318,10 +342,25 @@ pub fn draft_from(board: &Board, session: &str, repo: &str) -> Result<Draft> {
 }
 
 pub fn draft(board: &Board, id: &str) -> Result<Draft> {
-    let today = host_now(board).map_or_else(String::new, |now| {
+    let old = match id {
+        "" => None,
+        id => Some(
+            board
+                .task_def(id)
+                .ok_or_else(|| anyhow!(tf!("任务 {id} 不存在", id)))?,
+        ),
+    };
+    let times = times(board);
+    let zone = match (old, &times) {
+        (Some(old), _) => old.zone.clone(),
+        (None, Some(times)) => times.fresh(),
+        (None, None) => String::new(),
+    };
+    let today = times.map_or_else(String::new, |times| {
+        let now = times.zone(&zone).wall_at(times.now);
         Date::new(now.year, now.month, now.day).to_string()
     });
-    if id.is_empty() {
+    let Some(task) = old else {
         return Ok(Draft {
             id: String::new(),
             base: None,
@@ -341,6 +380,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
             time: "09:00".into(),
             days: vec![1],
             cron: String::new(),
+            zone,
             before: Vec::new(),
             after: Vec::new(),
             rules: RulesDraft::default(),
@@ -353,10 +393,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
             trust_on_save: true,
             on: None,
         });
-    }
-    let task = board
-        .task_def(id)
-        .ok_or_else(|| anyhow!(tf!("任务 {id} 不存在", id)))?;
+    };
     let (kind, date, time, days, cron) = match &task.schedule {
         Schedule::Once { date, time } => {
             (Kind::Once, date.to_string(), time.to_string(), vec![1], "")
@@ -396,6 +433,7 @@ pub fn draft(board: &Board, id: &str) -> Result<Draft> {
         time,
         days,
         cron: cron.to_string(),
+        zone,
         before: task.before.iter().map(Filling::from).collect(),
         after: task.after.iter().map(Filling::from).collect(),
         rules: RulesDraft::from(&task.rules),
@@ -617,44 +655,17 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         false => String::new(),
     };
     let schedule = schedule_of(draft);
-    let clock = board.task_file().clock.as_ref();
-    let now = clock.map(|clock| clock.host_now());
-    let mut time_note = String::new();
-    let mut next = Vec::new();
-    if let (Some(clock), Some(now)) = (clock, &now)
-        && draft.kind != Kind::Manual
-    {
-        time_note = tf!(
-            "{host} 时间 {now}（{zone}）。",
-            host,
-            zone = clock.offset_text(),
-            now = format!("{:02}:{:02}", now.hour, now.minute)
-        );
-        if let Ok(schedule) = &schedule {
-            match schedule.next_after(now) {
-                Some(at) => {
-                    time_note.push_str(&tf!(
-                        "下次运行：{when}（{until}",
-                        when = task_text::when(&at, now),
-                        until = task_text::until(&at, now)
-                    ));
-                    time_note.push_str(tr("）"));
-                }
-                None => time_note.push_str(tr("计划时间已过，不再运行。")),
-            }
-            // 表达式：列接下来几次，写错了一眼看得出
-            if draft.kind == Kind::Cron {
-                let mut from = *now;
-                for _ in 0..3 {
-                    let Some(at) = schedule.next_after(&from) else {
-                        break;
-                    };
-                    next.push(task_text::when(&at, now));
-                    from = at;
-                }
-            }
-        }
-    }
+    let times = times(board);
+    // 表达式：列接下来几次，写错了一眼看得出
+    let rows = if draft.kind == Kind::Cron { 3 } else { 0 };
+    let preview = match (&times, &schedule) {
+        (Some(times), Ok(schedule)) => times.preview(schedule, &draft.zone, rows),
+        _ => Default::default(),
+    };
+    let needs_zone = !matches!(draft.kind, Kind::Manual | Kind::Hourly);
+    let zones = (times.as_ref().filter(|_| needs_zone))
+        .map(|times| times.picks(&draft.zone))
+        .unwrap_or_default();
     let usable_model = program.is_some() && !draft.custom;
     let model = draft.model.trim();
     let in_model = program.and_then(|program| program.effort_in_model(model));
@@ -706,13 +717,13 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
                 after,
             })
         });
-    let busy_note = match (&schedule, &now) {
-        (Ok(schedule), Some(now))
-            if ai && draft.kind == Kind::Cron && schedule.per_day(now) > 24. =>
-        {
+    let per_day = (times.as_ref().zip(schedule.as_ref().ok()))
+        .map(|(times, schedule)| schedule.per_day(&times.zone(&draft.zone).wall_at(times.now)));
+    let busy_note = match per_day {
+        Some(per_day) if ai && draft.kind == Kind::Cron && per_day > 24. => {
             tf!(
                 "每天约 {n} 次，每次运行均消耗额度。",
-                n = format!("{:.0}", schedule.per_day(now))
+                n = format!("{per_day:.0}")
             )
         }
         _ => String::new(),
@@ -740,9 +751,11 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
     Look {
         briefs: Briefs {
             content: format!("{run_name} · {place}"),
-            time: (schedule.as_ref().ok())
-                .map(task_text::schedule)
-                .unwrap_or_default(),
+            time: match (&schedule, &times) {
+                (Ok(schedule), Some(times)) => times.brief(schedule, &draft.zone),
+                (Ok(schedule), None) => task_text::schedule(schedule),
+                (Err(_), _) => String::new(),
+            },
             steps: steps_text(draft.before.len(), draft.after.len()),
             rules: draft.rules.text(ai),
         },
@@ -816,8 +829,22 @@ pub fn look(board: &Board, draft: &Draft, host: &str, root: bool) -> Look {
         prompt_chip: task_text::prompt_chip(&launch),
         prompt_via: prompt_via.to_string(),
         place_note,
-        time_note,
-        next,
+        zones: match zones.len() {
+            0 | 1 => Vec::new(),
+            _ => (zones.into_iter())
+                .map(|(value, label, offset)| ZoneChoice {
+                    value,
+                    label,
+                    offset,
+                })
+                .collect(),
+        },
+        other_time: preview.other,
+        next_time: preview.next,
+        next: (preview.rows.into_iter())
+            .map(|(mine, host)| NextTime { mine, host })
+            .collect(),
+        mine: times.map_or_else(String::new, |times| times.clocks.mine.city()),
         schedule_problem: match schedule {
             Ok(_) => String::new(),
             Err(err) => format!("{err:#}"),
@@ -1001,8 +1028,9 @@ pub fn save(board: &Board, draft: &Draft, root: bool, millis: u64) -> Result<Sav
         // Windows 主机上用哪个 shell：编辑的照旧，新建的由主机定
         shell: old.map(|old| old.shell.clone()).unwrap_or_default(),
         // 运行过停用了的一次性任务改了时间算重新安排
-        enabled: old.is_none_or(|old| old.enabled_after(&schedule)),
+        enabled: old.is_none_or(|old| old.enabled_after(&schedule, &draft.zone)),
         schedule,
+        zone: draft.zone.clone(),
         check: String::new(),
         job,
         before,
@@ -1083,7 +1111,8 @@ pub fn detach_label(board: &Board, run: &str) -> Option<String> {
     let file = board.task_file();
     let run = file.runs.iter().find(|one| one.id == run)?;
     let task = file.task(&run.task)?;
-    let now = host_now(board);
+    // 名字各台看着都一样：照主机的钟
+    let now = file.clock.as_ref().map(|clock| clock.host_now());
     Some(format!(
         "{} {}",
         task.name,

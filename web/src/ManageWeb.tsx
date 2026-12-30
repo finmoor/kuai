@@ -8,6 +8,7 @@ import { Strip } from "./lay";
 import { Aside, Btn, Card, Lead, Line, List, ListRow, Nothing, PrefPage, Section, Words } from "./prefs";
 import { call, generation, handshake, link, via } from "./state";
 import { confirm, copyText, Dialog, fail, reason, Switch } from "./ui";
+import { offsetAt } from "./zone";
 
 interface BrowserRow {
   id: string;
@@ -40,9 +41,9 @@ interface Code {
 
 const copy = (text: string) => void copyText(text);
 
-/** 各浏览器到期那一刻这里的时区（比 UTC 快几分钟）：夏令时前后不同，同电脑版按那一刻算日期。 */
+/** 各浏览器到期那一刻我的时区（比 UTC 快几分钟）：夏令时前后不同，同电脑版按那一刻算日期。 */
 function offsets(status: Status): [number, number][] {
-  return (status.browsers ?? []).map((one) => [one.expires, -new Date(one.expires * 1000).getTimezoneOffset()]);
+  return (status.browsers ?? []).map((one) => [one.expires, offsetAt(one.expires * 1000)]);
 }
 
 /** 二维码（同电脑版 phones.rs qr_view）：300 见方的白底，四格白边，每格取整到屏幕像素。 */

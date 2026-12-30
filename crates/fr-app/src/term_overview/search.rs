@@ -15,7 +15,7 @@ use fr_front::talks::{
     Outside, PAGE, SHOWN, TalkCard, TalkFinder, TalkHit, TalkOpen, TalkPage, TalkProgram, opened,
 };
 
-use super::archive::full_when;
+use super::archive::both_when;
 use super::*;
 
 /// 停下打字多久开始搜
@@ -966,7 +966,7 @@ impl TermOverview {
             true => place.clone(),
             false => card.dir.clone(),
         };
-        let full = full_when(card.updated);
+        let full = both_when(&self.host, card.updated, cx);
         let tag = (!card.tag.is_empty()).then(|| {
             let tip = SharedString::from(card.tag_tip.clone());
             div()
@@ -1105,7 +1105,7 @@ impl TermOverview {
                     .text_size(ui::text_px(15.))
                     .font_weight(FontWeight::SEMIBOLD),
             );
-        let when = full_when(peek.talk.updated);
+        let when = both_when(&self.host, peek.talk.updated, cx);
         let detail = [&peek.program, tr("外部对话"), &peek.dir, &when].join(" · ");
         let resume = peek.talk.start.is_some();
         let go = ui::page_button(Button::new("outside-continue").primary(), tr("继续对话"))

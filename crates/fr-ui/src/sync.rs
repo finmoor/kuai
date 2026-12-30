@@ -6,7 +6,6 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{Local, TimeZone as _};
 use fr_core::i18n::tr;
 use fr_core::ledger::Class;
 use fr_core::protocol::{CAP_SYNC, method};
@@ -245,8 +244,8 @@ pub fn with_also(
 
 /// 毫秒时刻写成「刚刚」「14:05」「昨天 21:10」「12-13 09:00」。
 pub fn when(ms: u64) -> String {
-    let now = Local::now();
-    let Some(at) = Local.timestamp_millis_opt(ms as i64).single() else {
+    let now = crate::clock::now();
+    let Some(at) = crate::clock::at_ms(ms as i64) else {
         return String::new();
     };
     let ago = now.signed_duration_since(at);

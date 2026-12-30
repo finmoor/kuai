@@ -1,7 +1,6 @@
 //! 「管理此主机 → 网页」（见 [`fr_core::web`]）：常驻进程内置的网页访问——开关、端口、外部地址，
 //! 已登录的浏览器和登录码。设置存在这台主机上，这里只是读、改。
 
-use chrono::TimeZone as _;
 use fr_core::i18n::tr;
 use fr_core::protocol::CAP_WEB;
 use fr_core::task_text::ago;
@@ -333,7 +332,7 @@ fn browser_name(browser: &Browser) -> String {
 
 /// Unix 秒写成本地的年月日。
 fn date_text(secs: u64) -> String {
-    match chrono::Local.timestamp_opt(secs as i64, 0).single() {
+    match fr_ui::clock::at(secs as i64) {
         Some(at) => at.format("%Y-%m-%d").to_string(),
         None => String::new(),
     }

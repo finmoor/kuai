@@ -861,7 +861,10 @@ impl RepoView {
             .when(!line.author.is_empty(), |meta| {
                 meta.child(line.author.clone())
             })
-            .child(format_time(line.updated as i64 / 1000))
+            .child(fr_ui::clock::of(&self.machine(), cx).beside(
+                format_time(line.updated as i64 / 1000).to_string(),
+                line.updated as i64 / 1000,
+            ))
             .child(
                 div()
                     .min_w_0()

@@ -232,7 +232,7 @@ impl TerminalView {
                     .into_any_element()
             }
             (false, None) => {
-                let when = when_text(slept.at);
+                let when = self.both_when(when_text(slept.at), slept.at as i64, cx);
                 let detail = match (slept.reason, slept.freed) {
                     (SleepReason::Restart, _) => tf!("· {when} 重启时结束", when),
                     (_, Some(bytes)) => tf!(
@@ -307,12 +307,17 @@ fn floored(banner: impl IntoElement) -> AnyElement {
     cell.into_any_element()
 }
 
+impl TerminalView {
+    /// `text` 是 `secs` 那一刻按我的时区写的；开它的主机的钟不一样时附上。
+    pub(super) fn both_when(&self, text: String, secs: i64, cx: &App) -> String {
+        let machine = self.machine.as_deref().unwrap_or_default();
+        fr_ui::clock::of(machine, cx).within(text, secs)
+    }
+}
+
 /// 休眠的时刻写成「12-10 15:23」（和归档的横幅一样）。
 fn when_text(secs: u64) -> String {
-    use chrono::TimeZone as _;
-    chrono::Local
-        .timestamp_opt(secs as i64, 0)
-        .single()
+    fr_ui::clock::at(secs as i64)
         .map(|at| at.format("%m-%d %H:%M").to_string())
         .unwrap_or_default()
 }

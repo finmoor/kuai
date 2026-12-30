@@ -8,7 +8,6 @@ use std::time::Instant;
 use fr_channel::{Connection, DaemonStatus};
 use fr_core::i18n::tr;
 use fr_core::program::Program;
-use fr_core::schedule::Wall;
 use fr_core::tasks::{Clock, ModelAsk, ModelList, Run, TaskFile, TaskOp, TrustAsk};
 use fr_core::tf;
 use futures::StreamExt as _;
@@ -149,42 +148,6 @@ impl TaskState {
     }
 }
 
-/// 现在的 UTC 是 1970 年以来的第几分钟。
-fn utc_minutes() -> i64 {
-    chrono::Utc::now().timestamp().div_euclid(60)
-}
-
-/// 主机现在几点：从它报的那一刻（精确到秒）按收到后流逝的时间往后数，不用这台电脑的钟。
-pub fn host_now(clock: &Clock) -> Wall {
-    clock.host_now()
-}
-
-/// 主机上的 `at`（本地时间）换成这台电脑的本地时间：先按主机在那一刻的偏移（含夏令时）换成 UTC，再按这台
-/// 电脑的换回来。
-pub fn local_of(at: &Wall, clock: &Clock) -> Wall {
-    use chrono::{Datelike as _, TimeZone as _, Timelike as _};
-    let utc = (at.minutes() - i64::from(clock.offset_for(at))) * 60;
-    match chrono::Local.timestamp_opt(utc, 0).single() {
-        Some(time) => Wall::new(
-            time.year(),
-            time.month(),
-            time.day(),
-            time.hour(),
-            time.minute(),
-        ),
-        None => *at,
-    }
-}
-
-/// 这台电脑现在几点、比 UTC 快几分钟。
-pub fn local_now() -> (Wall, i32) {
-    let offset = chrono::Local::now().offset().local_minus_utc() / 60;
-    (
-        Wall::from_minutes(utc_minutes() + i64::from(offset)),
-        offset,
-    )
-}
-
 impl AppState {
     /// 和一台主机接上了（`machine_connected`）：订阅它的任务。
     pub(crate) fn watch_tasks(&mut self, key: &str, conn: Arc<Connection>, cx: &mut Context<Self>) {
@@ -292,6 +255,11 @@ impl AppState {
             ConnStatus::Ready(conn) => Some(conn),
             _ => None,
         })
+    }
+
+    /// 主机 `key` 报的钟；没读到过它的任务是 None。
+    pub fn task_clock(&self, key: &str) -> Option<&Clock> {
+        self.tasks.books.get(key)?.file.clock.as_ref()
     }
 
     /// 终端 `term`（主机 `key` 上的）是哪个任务的哪一次运行。已经结束、转成了普通会话的不算。

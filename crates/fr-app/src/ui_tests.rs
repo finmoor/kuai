@@ -60,6 +60,7 @@ mod title_pill;
 mod unwritable;
 mod woken;
 mod writer;
+mod zone;
 
 /// 本地修改列表里的第一个文件
 const FIRST_FILE: (&str, usize) = ("change-file", 0);

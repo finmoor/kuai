@@ -2471,22 +2471,14 @@ fn loaded_from_rows(rows: &[LogRow], snapshot: &str, lanes: u16, stats: String) 
 
 /// 只要日期，逐行追溯里用。
 pub(super) fn format_date(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d")
-                .to_string()
-        })
+    fr_ui::clock::at(ts)
+        .map(|at| at.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
 }
 
 pub(super) fn format_time(ts: i64) -> SharedString {
-    chrono::DateTime::from_timestamp(ts, 0)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
+    fr_ui::clock::at(ts)
+        .map(|at| at.format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_default()
         .into()
 }

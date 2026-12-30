@@ -1,0 +1,37 @@
+/* 标题栏的两只钟（HostClock.tsx） */
+.ckbox { display: contents; }
+.load.clk svg { width: 14px; height: 14px; margin-right: 6px; color: var(--act); }
+.pop.p-clock { width: 286px; max-width: calc(100vw - 16px); padding: 6px 8px; }
+.ckr { display: flex; align-items: baseline; gap: 10px; min-height: 28px; margin: 0 10px; font-size: calc(13px * var(--k)); line-height: 28px; font-variant-numeric: tabular-nums; }
+.ckr span { flex: none; color: var(--mute); }
+.ckr svg { width: 14px; height: 14px; margin-right: 8px; vertical-align: -2.5px; color: var(--act); }
+.ckr b { font-weight: 500; }
+.ckr em { flex: none; font-style: normal; }
+.ckr small { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; font-size: var(--s); color: var(--mute); }
+.p-clock > .mi { margin-top: 4px; }
+.p-clock > .mi span { flex: 1; text-align: left; }
+.p-now .ckrs .ckr { margin: 0; }
+/* 有钟时占用早些收成竖条；再窄钟收掉（同电脑版 host_clock.rs 的 HIDE_BELOW、WIDTH） */
+@media (max-width: 1230px) {
+  .ckbox + .popbox > .load { width: 32px; padding: 0; gap: 3px; }
+  .ckbox + .popbox > .load b { display: none; }
+}
+@media (max-width: 1060px) { .ckbox { display: none; } }
+
+/* 选时区 */
+.pop.zpop { width: 340px; max-width: calc(100vw - 16px); padding: 8px; }
+.pf-card:has(.zpop) { overflow: visible; }
+.pf-sec:has(.zpop) { position: relative; z-index: 5; }
+.zq { width: 100%; margin: 0 0 6px; }
+.zlist { max-height: 330px; overflow-y: auto; scrollbar-width: thin; }
+.zrow { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 4px 8px; border-radius: 7px; font-size: calc(13px * var(--k)); text-align: left; }
+.zrow:hover { background: var(--hov); }
+.zrow.on { background: var(--sel); }
+.zn { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.zn b { font-weight: 400; white-space: nowrap; }
+.zn small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--dim); }
+.zrow em { flex: none; font-style: normal; font-size: calc(12.5px * var(--k)); color: var(--mute); font-variant-numeric: tabular-nums; }
+.zrow .zt { width: 38px; text-align: right; color: var(--fg); }
+.zrow > svg, .zg { flex: none; width: 14px; height: 14px; color: var(--act); }
+.zno { padding: 14px 8px; }
+@media (max-width: 760px) { .zrow { min-height: 44px; } }

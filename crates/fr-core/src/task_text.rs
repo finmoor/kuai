@@ -67,12 +67,12 @@ pub fn schedule(schedule: &Schedule) -> String {
     }
 }
 
-/// 任务什么时候运行：按时间的写时间；挂着触发器的写「事件触发」，两样都有的都写。
-pub fn when_runs(task: &crate::tasks::Task) -> String {
-    match (&task.schedule, &task.on) {
-        (schedule, None) => self::schedule(schedule),
-        (Schedule::Manual, Some(_)) => tr("事件触发").to_string(),
-        (schedule, Some(_)) => {
+/// 任务什么时候运行：按时间的写时间；挂着触发器的（`event`）写「事件触发」，两样都有的都写。
+pub fn runs(schedule: &Schedule, event: bool) -> String {
+    match (schedule, event) {
+        (schedule, false) => self::schedule(schedule),
+        (Schedule::Manual, true) => tr("事件触发").to_string(),
+        (schedule, true) => {
             format!("{}{}{}", self::schedule(schedule), tr("，"), tr("事件触发"))
         }
     }

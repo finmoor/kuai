@@ -76,7 +76,7 @@ impl Board {
         let can = |cap: &str| caps.iter().any(|have| have == cap);
         let facts = status
             .map(|status| {
-                let now = status.clock.host_now();
+                let times = fr_core::task_time::Times::new(&status.clock);
                 [
                     tf!(
                         "已运行 {time}",
@@ -84,11 +84,7 @@ impl Board {
                     ),
                     tf!("{n} 个终端", n = status.info.terms),
                     tf!("{n} 个启用的定时任务", n = status.tasks),
-                    tf!(
-                        "{now}（{zone}）",
-                        zone = status.clock.offset_text(),
-                        now = format!("{:02}:{:02}", now.hour, now.minute)
-                    ),
+                    times.now_text(),
                 ]
                 .join(" · ")
             })

@@ -466,6 +466,10 @@
     <string name="handoff_note">La nouvelle session reprend à partir de l’historique de la session d’origine. Celle-ci reste ouverte.</string>
     <string name="switch_to_chat">Passer à la conversation</string>
     <string name="language">Langue</string>
+    <string name="time_zone">Fuseau horaire</string>
+    <string name="time_zone_sub">Les heures sont affichées dans ce fuseau. Si celui de l’hôte diffère, l’heure de l’hôte est ajoutée.</string>
+    <string name="zone_search">Rechercher une ville ou un décalage UTC</string>
+    <string name="zone_none">Aucun fuseau correspondant</string>
     <string name="term_font_size">Taille du texte du terminal</string>
     <string name="smaller">Plus petite</string>
     <string name="larger">Plus grand</string>

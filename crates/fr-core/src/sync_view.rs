@@ -163,7 +163,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
         }
         Class::Notify => vec![some(count(CHANNEL), |n| tf!("{n} 个通知渠道", n)), tokens],
         Class::Forges => vec![some(count(FORGE), |n| tf!("{n} 个网址", n)), tokens],
-        Class::Look => vec![Some(tr("外观、终端、快捷键").to_string())],
+        Class::Look => vec![Some(tr("外观、终端、快捷键、时区").to_string())],
     };
     let all: Vec<String> = all.into_iter().flatten().collect();
     match all.is_empty() {

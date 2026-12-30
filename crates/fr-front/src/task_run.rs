@@ -9,7 +9,8 @@ use fr_core::rules::{Do, Quota};
 use fr_core::runners::Picked;
 use fr_core::steps::{self, End, Job, Step, StepRun, StepState, When, filled_cells};
 use fr_core::task_text;
-use fr_core::tasks::{Clock, Outcome, Run, RunState, Task};
+use fr_core::task_time::Times;
+use fr_core::tasks::{Outcome, Run, RunState, Task};
 use fr_core::tf;
 use serde::Serialize;
 
@@ -89,6 +90,8 @@ pub struct RunStep {
 pub struct AnswerView {
     /// 「09:12」
     pub at: String,
+    /// 那时主机是几点（「主机 17:12」）；一样的是空的
+    pub at_host: String,
     /// 「命令」「文件」「网址」「提问」
     pub on: String,
     pub asked: String,
@@ -468,47 +471,51 @@ pub fn cancel(run: &Run) -> &'static str {
     }
 }
 
-/// 主机时间几点（今天的只写时分）。
-fn clock_text(clock: Option<&Clock>, at: u64) -> String {
-    match clock {
-        Some(clock) => task_text::short_when(&clock.wall_at(at), Some(&clock.host_now())),
-        None => String::new(),
-    }
+/// 几点，今天的只写时分。
+fn clock_text(times: Option<&Times>, at: u64) -> String {
+    times.map_or_else(String::new, |times| times.short(at as i64))
+}
+
+/// 同 [`clock_text`]，主机的不一样时附上：写在句子里的。
+fn both(times: Option<&Times>, at: u64) -> String {
+    times.map_or_else(String::new, |times| {
+        times.clocks.within(times.short(at as i64), at as i64)
+    })
 }
 
 /// 要提醒的一句：到时限前没人回答就结束、额度重置后接着跑、什么时候重试；没有是空的。
-pub fn notice(run: &Run, state: RunState, clock: Option<&Clock>) -> String {
+pub fn notice(run: &Run, state: RunState, times: Option<&Times>) -> String {
     let open = run.ended.is_none();
     match (run.deadline, &run.limit, run.retry) {
-        (Some(at), _, _) if open => tf!(
-            "{time} 前未回答将结束本次运行。",
-            time = clock_text(clock, at)
-        ),
+        (Some(at), _, _) if open => tf!("{time} 前未回答将结束本次运行。", time = both(times, at)),
         (_, Some(limit), _) if open && state == RunState::Quota => match limit.resets {
             Some(at) => tf!(
                 "额度将于 {time} 重置，届时自动继续。",
-                time = clock_text(clock, at)
+                time = both(times, at)
             ),
             None => tr("额度已用完，重置后自动继续。").to_string(),
         },
-        (_, _, Some(at)) => tf!("将于 {time} 重试。", time = clock_text(clock, at)),
+        (_, _, Some(at)) => tf!("将于 {time} 重试。", time = both(times, at)),
         _ => String::new(),
     }
 }
 
 /// 等着的重试：「14:30 重试」；没有是空的。
-pub fn retry(run: &Run, clock: Option<&Clock>) -> String {
+pub fn retry(run: &Run, times: Option<&Times>) -> String {
     match run.retry {
-        Some(at) => tf!("{time} 重试", time = clock_text(clock, at)),
+        Some(at) => tf!("{time} 重试", time = clock_text(times, at)),
         None => String::new(),
     }
 }
 
 /// 自动回答过的，先答的在前。
-pub fn answers(run: &Run, clock: Option<&Clock>) -> Vec<AnswerView> {
+pub fn answers(run: &Run, times: Option<&Times>) -> Vec<AnswerView> {
     (run.answered.iter())
         .map(|one| AnswerView {
-            at: clock_text(clock, one.at),
+            at: clock_text(times, one.at),
+            at_host: times
+                .and_then(|times| times.clocks.host_said(one.at as i64))
+                .unwrap_or_default(),
             on: one.on.label().to_string(),
             asked: one.asked.clone(),
             said: match one.r#do {

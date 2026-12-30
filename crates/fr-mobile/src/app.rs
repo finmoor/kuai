@@ -1270,7 +1270,7 @@ impl Inner {
     }
 
     /// 各台都重算一次（状态里有时长，到时候会变）。
-    fn publish_all(&self) {
+    pub(crate) fn publish_all(&self) {
         for id in self.run_ids() {
             self.publish(&id);
         }
@@ -1287,7 +1287,7 @@ impl Inner {
     }
 
     /// 主机列表变了就交给界面。
-    fn publish_hosts(&self) {
+    pub(crate) fn publish_hosts(&self) {
         let _out = self.out.lock().unwrap();
         let views = self.host_views();
         {

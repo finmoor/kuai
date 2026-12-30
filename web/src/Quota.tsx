@@ -9,6 +9,7 @@ import { PresetIcon, type IconView } from "./ManagePresets";
 import { inner, Rings, tint, usedTone } from "./marks";
 import { call, can, core, generation, go, groups, link, quotaOff, route, tick } from "./state";
 import { confirm, fail, Popup } from "./ui";
+import { wallAt, wallNow } from "./zone";
 
 interface QuotaRow {
   program: string;
@@ -104,17 +105,17 @@ function load(refresh: boolean): void {
 
 /** 什么时候重置（同电脑版 `reset_label`）：今天的写钟点，别的天写几月几日。 */
 export function resetLabel(at: number): string {
-  const when = new Date(at * 1000);
-  const time = `${String(when.getHours()).padStart(2, "0")}:${String(when.getMinutes()).padStart(2, "0")}`;
-  if (when.toDateString() === new Date().toDateString()) return tf("{time} 重置", { time });
-  return tf("{month} 月 {day} 日 {time} 重置", { month: when.getMonth() + 1, day: when.getDate(), time });
+  const when = wallAt(at * 1000);
+  const time = when.hm;
+  if (when.days === wallNow().days) return tf("{time} 重置", { time });
+  return tf("{month} 月 {day} 日 {time} 重置", { month: when.month, day: when.day, time });
 }
 
 /** 有几张重置卡，最早的那张哪天到期（同电脑版 `cards_label`）。 */
 function cardsLabel(n: number, until: number | null): string {
   if (n === 0 || until === null) return tf("{n} 张", { n });
-  const when = new Date(until * 1000);
-  return tf("{n} 张 · {month} 月 {day} 日到期", { n, month: when.getMonth() + 1, day: when.getDate() });
+  const when = wallAt(until * 1000);
+  return tf("{n} 张 · {month} 月 {day} 日到期", { n, month: when.month, day: when.day });
 }
 
 /** 正在用哪个预设的重置卡 */

@@ -18,7 +18,7 @@ import { stashMenu } from "./GitPage";
 import { patchItems } from "./gitPatch";
 import { CommitMark, markWidth } from "./GitRequests";
 import { busy, changes, current, gitUrl, head, refs, reloads, repoPath, type StashRow } from "./gitState";
-import { stamp, when } from "./gitTime";
+import { bothStamp, when } from "./gitTime";
 import { commitWebItems } from "./gitWeb";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -807,7 +807,7 @@ export function HistoryPane(props: { path: string; commit?: string; file?: strin
           </span>
         )}
         {cols.sha && <span class="id">{one.id.slice(0, 8)}</span>}
-        <span class="tm" title={stamp(one.time)}>
+        <span class="tm" title={bothStamp(one.time)}>
           {when(one.time)}
         </span>
       </div>

@@ -35,7 +35,7 @@ pub(super) enum Outcome {
 #[derive(Clone)]
 pub(super) struct Entry {
     pub(super) id: u64,
-    pub(super) at: chrono::DateTime<chrono::Local>,
+    pub(super) at: fr_ui::clock::At,
     /// 属于哪个操作：「拉取」「提交」「自动获取」……
     pub(super) label: SharedString,
     /// 完整的命令行
@@ -86,7 +86,7 @@ impl Log {
         }
         self.entries.push_front(Entry {
             id: self.next_id,
-            at: chrono::Local::now(),
+            at: fr_ui::clock::now(),
             label,
             // 带凭据的远程地址（添加、修改远程时）不留在记录里，复制出去的也没有
             command: fr_core::git::redact_urls(&command).into_owned().into(),
@@ -103,7 +103,7 @@ impl Log {
             return;
         };
         let started = entry.at;
-        entry.elapsed = (chrono::Local::now() - started).to_std().ok();
+        entry.elapsed = (fr_ui::clock::now() - started).to_std().ok();
         match result {
             _ if cancelled => entry.outcome = Outcome::Cancelled,
             Ok(out) => {

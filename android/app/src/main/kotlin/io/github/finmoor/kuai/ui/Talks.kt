@@ -331,7 +331,7 @@ fun OutsideScreen(core: Core, host: HostView, talk: OutsideTalk, found: Found?, 
             }
         }
         val foot = @Composable {
-            FootColumn(if (talk.canContinue) whenText(talk.updated) else stringResource(R.string.no_continue), error) {
+            FootColumn(if (talk.canContinue) bothText(core, host.id, talk.updated) else stringResource(R.string.no_continue), error) {
                 if (talk.canContinue) {
                     Btn(stringResource(R.string.continue_chat), kind = Kind.MAIN, wide = true, busy = busy) {
                         busy = true

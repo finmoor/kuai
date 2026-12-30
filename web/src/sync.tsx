@@ -9,6 +9,7 @@ import { Cell, CreateButton } from "./lay";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage, Section, Words } from "./prefs";
 import { call, can, core, generation, go, link, tick } from "./state";
 import { attempt, confirm, fail, Popup, Switch } from "./ui";
+import { offsetAt } from "./zone";
 import "./sync.css";
 
 export type SyncId = "ssh" | "plugins" | "presets" | "notify" | "forges" | "look";
@@ -98,8 +99,8 @@ export function useSync(): void {
   });
 }
 
-/** 浏览器所在时区比 UTC 快几分钟 */
-const offset = () => -new Date().getTimezoneOffset();
+/** 我的时区比 UTC 快几分钟 */
+const offset = () => offsetAt(Date.now());
 
 /** 一类现在的样子；没读到的是空的。 */
 export function syncOf(id: SyncId): SyncClass | null {

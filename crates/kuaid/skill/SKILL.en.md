@@ -131,7 +131,7 @@ kuai archive delete <archive>… --dry-run
 
 ## Scheduled Tasks
 
-At the scheduled time, Kuai creates a session on this host, runs the selected preset, and sends the first message. Schedules use this host's time zone.
+At the scheduled time, Kuai creates a session on this host, runs the selected preset, and sends the first message. Schedules use this host's time zone by default.
 
 ```sh
 kuai task list --json
@@ -151,6 +151,7 @@ kuai task delete <task>… --yes          # Delete the runs too
 ```
 
 - `--schedule`: `manual`, `hourly`, `daily 09:00`, `weekdays 09:00`, `weekly 1,3,5 09:00`, `once 2026-12-24 09:00`, or a cron expression.
+- `--tz`: time zone for `--schedule`, such as `Asia/Shanghai`; `host` means this host's time zone (default for new tasks). Use it when the user gives times in their own time zone and the host is in another one.
 - `--on <trigger> --with <name>=<value>`: run on a trigger, such as `--on file --with path=/srv/data` (files changed) or `--on git --with repo=<repo>` (new commits on the remote); `--on -` removes it.
 - `--before <step>`, `--after <step>`: steps before and after the run, repeatable, run in order. `'command npm ci'`, `'check git diff --quiet'`, `'worktree remote'` (before only), or `'plugin-name/id name=value'`. They replace the existing steps; start with `+` to append instead, or use `-` to clear. Steps after the run only run when it succeeds.
 - `--job 'command <command>'`, `--job 'plugin-name/id name=value'`: run a command or a plugin's task directly instead of an AI program; exit code 0 means success.

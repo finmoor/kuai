@@ -10,6 +10,7 @@ pub mod asks;
 pub mod board;
 pub mod changes;
 pub mod chat;
+pub mod clock;
 pub mod export;
 pub mod fields;
 pub mod files;

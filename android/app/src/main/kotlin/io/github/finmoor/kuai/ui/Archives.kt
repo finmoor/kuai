@@ -120,7 +120,7 @@ fun ArchiveScreen(
                 }
             },
             foot = {
-                FootColumn(listOf(row.reason, stringResource(R.string.ended_at, whenText(row.ended))).filter { it.isNotEmpty() }.joinToString(" · "), error) {
+                FootColumn(listOf(row.reason, stringResource(R.string.ended_at, bothText(core, host.id, row.ended))).filter { it.isNotEmpty() }.joinToString(" · "), error) {
                     // 开着它的插件不在了：继续不了，先写这个
                     row.runner?.takeIf { canContinue }?.let { runner ->
                         Column(Modifier.outdent(20.dp)) {

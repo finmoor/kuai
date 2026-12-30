@@ -70,6 +70,7 @@ pub const API: u32 = 1;
 /// - `quota_set`：查订阅额度的开关和间隔（[`crate::store::Op::SetQuota`]）
 /// - `look`：存着界面设置各台一致的部分（[`crate::store::Op::SetLook`]、`sync.leave`）
 /// - `fs_rotate`：图片转方向存回文件（`fs.rotate`，见 [`crate::rotate`]）
+/// - `task_zone`：任务按自己的时区运行（[`crate::tasks::Task::zone`]）
 /// - `mail`：主机编号（[`crate::store::Op::SetCode`]、[`Hello::codes`]）、会话之间互发消息（`mail.*`，见
 ///   [`crate::mail`]、[`crate::agent::Info::awaits`]）
 /// - `go_on`：额度重置后自动继续（[`crate::store::Op::SetGoOn`]、`chat.go_on`、[`crate::agent::Info::rest`]）
@@ -118,6 +119,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_HOST_SYSTEM,
     CAP_SIDE,
     CAP_FS_ROTATE,
+    CAP_TASK_ZONE,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -224,6 +226,9 @@ pub const CAP_TERM_ARGV: &str = "term_argv";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_MODE: &str = "fs_mode";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_TASK_ZONE: &str = "task_zone";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_ROTATE: &str = "fs_rotate";
@@ -1247,6 +1252,9 @@ pub struct Hello {
     /// 这台主机上另有的 AI 程序（插件带来的）、哪些程序能开成对话
     #[serde(default)]
     pub programs: crate::program::Hosted,
+    /// 主机的钟和时区：界面上附主机时间用。旧版的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock: Option<crate::tasks::Clock>,
 }
 
 /// `daemon.info` 的结果：常驻进程现在的情况。

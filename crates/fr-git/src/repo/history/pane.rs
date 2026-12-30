@@ -659,8 +659,10 @@ impl RepoView {
             tr("作者"),
             who("detail-author", d.author.clone(), &d.author_email),
         )];
+        let clocks = fr_ui::clock::of(&self.machine(), cx);
         if d.committer != d.author || d.committer_time != d.author_time {
-            let text = format!("{} · {}", d.committer, format_time(d.committer_time));
+            let time = clocks.beside(format_time(d.committer_time).to_string(), d.committer_time);
+            let text = format!("{} · {time}", d.committer);
             rows.push((
                 tr("提交者"),
                 who("detail-committer", text, &d.committer_email),
@@ -668,7 +670,9 @@ impl RepoView {
         }
         rows.push((
             tr("时间"),
-            div().child(format_time(d.author_time)).into_any_element(),
+            div()
+                .child(clocks.beside(format_time(d.author_time).to_string(), d.author_time))
+                .into_any_element(),
         ));
         rows.push((tr("提交"), h_flex().child(sha).into_any_element()));
         if !parents.is_empty() {

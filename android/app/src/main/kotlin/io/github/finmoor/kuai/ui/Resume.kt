@@ -40,9 +40,6 @@ import io.github.finmoor.kuai.front.PastRow
 import io.github.finmoor.kuai.front.PastScope
 import io.github.finmoor.kuai.front.TalkOpen
 import io.github.finmoor.kuai.front.Tool
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -168,8 +165,8 @@ private fun PastLine(row: PastRow, onClick: () -> Unit) {
 
 /** 时刻写短：今天、昨天的写时分（上面写着是哪天），更早的写日期。 */
 private fun clockText(secs: ULong): String {
-    val at = Instant.ofEpochSecond(secs.toLong()).atZone(ZoneId.systemDefault())
-    val today = LocalDate.now()
+    val at = wallAt(secs)
+    val today = today()
     val day = at.toLocalDate()
     return at.format(DateTimeFormatter.ofPattern(if (day >= today.minusDays(1)) "HH:mm" else if (day.year == today.year) "MM-dd" else "yyyy-MM-dd"))
 }
@@ -222,7 +219,7 @@ private fun PastScreen(core: Core, host: String, row: PastRow, talk: OutsideTalk
                     TopBar(row.title, onBack, sub = sub, lead = { ToolIco(Tool.Program(talk.agent), 20.dp) })
                 },
                 foot = {
-                    val note = listOf(row.tag, whenText(row.updated), if (can) "" else stringResource(R.string.no_continue)).filter { it.isNotEmpty() }
+                    val note = listOf(row.tag, bothText(core, host, row.updated), if (can) "" else stringResource(R.string.no_continue)).filter { it.isNotEmpty() }
                     FootColumn(note.joinToString(" · "), error) {
                         if (can) Btn(stringResource(R.string.resume), kind = Kind.MAIN, wide = true, enabled = live, busy = busy, onClick = open)
                     }

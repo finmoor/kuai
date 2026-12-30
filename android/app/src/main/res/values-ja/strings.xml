@@ -457,6 +457,10 @@
     <string name="handoff_note">新しいセッションは元のセッションの履歴を引き継ぎます。元のセッションは開いたままです。</string>
     <string name="switch_to_chat">チャットに切り替え</string>
     <string name="language">言語</string>
+    <string name="time_zone">タイムゾーン</string>
+    <string name="time_zone_sub">時刻はこのタイムゾーンで表示されます。ホストと異なる場合はホストの時刻も表示します。</string>
+    <string name="zone_search">都市または UTC オフセットを検索</string>
+    <string name="zone_none">一致するタイムゾーンはありません</string>
     <string name="term_font_size">ターミナルの文字サイズ</string>
     <string name="smaller">小さく</string>
     <string name="larger">大きめ</string>

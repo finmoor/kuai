@@ -22,6 +22,7 @@ import * as S from "./sshState";
 import { ask, closePeers, peerRuns, place, siteName, wire, type Via } from "./sshWire";
 import { core, generation, narrow, otherHosts, tick } from "./state";
 import { autofocus, confirm, confirmAlt, copyText, fail, input, menu, type MenuEntry, Popup, reason } from "./ui";
+import { two, wallAt, wallNow } from "./zone";
 
 interface Entry {
   name: string;
@@ -244,16 +245,14 @@ function termDir(term: string): string | null {
 /** 修改时间：「今天 10:12」「昨天 18:40」「11-30 22:10」，不是今年的写日期（同桌面端）。 */
 function whenText(mtime: number): string {
   if (!mtime) return "";
-  const at = new Date(mtime * 1000);
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  const day = (date: Date) => Math.floor((date.getTime() - date.getTimezoneOffset() * 60000) / 86400000);
-  const days = day(now) - day(at);
+  const at = wallAt(mtime * 1000);
+  const now = wallNow();
+  const time = at.hm;
+  const days = now.days - at.days;
   if (days === 0) return tf("今天 {time}", { time });
   if (days === 1) return tf("昨天 {time}", { time });
-  if (at.getFullYear() === now.getFullYear()) return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`;
+  const date = `${two(at.month)}-${two(at.day)}`;
+  return at.year === now.year ? `${date} ${time}` : `${at.year}-${date}`;
 }
 
 /** 这一处叫什么。 */

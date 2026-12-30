@@ -17,6 +17,7 @@ import { call, connection, core, generation, handshake, machine, reconnect, rowO
 import { attempt, copyText, fail, menu, reason, say } from "./ui";
 import { SIZE, setTermPrefs, termPrefs, type TermPrefs } from "./termPrefs";
 import { isLight, theme } from "./theme";
+import { two, wallAt, wallNow, within } from "./zone";
 
 /** 终端流的第一条。`restore`：后面紧跟着的还原屏幕用的输出分几段、每段多少字节。 */
 interface Opened {
@@ -184,10 +185,9 @@ function ticks(count: number, height: number) {
 
 /** 发出的时刻：今天的写「14:05」，别的天「12-18 14:05」（同电脑版 `sent_at`）。 */
 function sentAt(at: number): string {
-  const when = new Date(at);
-  const two = (n: number) => String(n).padStart(2, "0");
-  const time = `${two(when.getHours())}:${two(when.getMinutes())}`;
-  return when.toDateString() === new Date().toDateString() ? time : `${two(when.getMonth() + 1)}-${two(when.getDate())} ${time}`;
+  const when = wallAt(at);
+  const text = when.days === wallNow().days ? when.hm : `${two(when.month)}-${two(when.day)} ${when.hm}`;
+  return within(text, Math.floor(at / 1000));
 }
 
 /** 终端第 `from` 到 `to` 行（缓冲区里的行号，不含 `to`）的字，交给核心认消息、输入区。 */
@@ -1136,9 +1136,8 @@ function Scrolling(props: {
 
 /** 休眠时刻「12-18 14:05」（同电脑版 `when_text`）。 */
 function whenText(at: number): string {
-  const when = new Date(at * 1000);
-  const two = (n: number) => String(n).padStart(2, "0");
-  return `${two(when.getMonth() + 1)}-${two(when.getDate())} ${two(when.getHours())}:${two(when.getMinutes())}`;
+  const when = wallAt(at * 1000);
+  return within(`${two(when.month)}-${two(when.day)} ${when.hm}`, at);
 }
 
 /** 画面下面的横幅，在对话输入框的位置（同电脑版 `sleep_banner`）：休眠着（「继续」）、恢复中、没接上（「查看输出」「重试」）。 */

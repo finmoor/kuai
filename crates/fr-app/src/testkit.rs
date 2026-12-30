@@ -218,6 +218,13 @@ impl Ui {
         self.stand_in("docker")
     }
 
+    /// 设一个环境变量，测完还原。常驻进程要用的在它起来之前设。
+    pub fn var(&mut self, key: &'static str, value: &str) {
+        self.restore.push((key, std::env::var_os(key)));
+        // SAFETY: 同 `Ui::new`
+        unsafe { std::env::set_var(key, value) };
+    }
+
     /// 叫 `name` 的替身程序，回它的路径。
     fn stand_in(&self, name: &str) -> PathBuf {
         let exe = (self.dir.join(name)).with_extension(std::env::consts::EXE_EXTENSION);

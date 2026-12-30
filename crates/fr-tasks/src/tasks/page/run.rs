@@ -9,6 +9,7 @@ use std::time::Duration;
 use fr_core::files::human_size;
 use fr_core::i18n::tr;
 use fr_core::steps::StepOutput;
+use fr_core::task_time::Times;
 use fr_core::tasks::{Run, RunState, Task as TaskDef};
 use fr_core::tf;
 use fr_front::task_run::{self, AnswerView, RunStep};
@@ -29,7 +30,7 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::super::{host_now, text};
+use super::super::text;
 use super::{
     TaskPage, TaskPageEvent, chat_status, gauge, kept_worktree, link_text, own_chat, place_name,
     run_state, session_of, state_mark, talk_id,
@@ -249,7 +250,12 @@ impl TaskPage {
         let book = app.task_book(machine);
         let live = book.is_some_and(|book| book.live);
         let clock = book.and_then(|book| book.file.clock.clone());
-        let now = clock.as_ref().map(host_now).unwrap_or_default();
+        let times = clock.as_ref().map(Times::new);
+        let times = times.as_ref();
+        let at = match times {
+            Some(times) => times.both(times.secs_of(&run.at)),
+            None => text::short_when(&run.at, None),
+        };
         let host = app.machine_name(machine);
         let windows = app.machine(machine).is_some_and(|m| m.windows);
         let repo = place_name(app, machine, windows, task);
@@ -295,9 +301,9 @@ impl TaskPage {
         }
         .into();
         let cancel = task_run::cancel(run);
-        let answers = task_run::answers(run, clock.as_ref());
+        let answers = task_run::answers(run, times);
         // 什么时候的、用了多久、为什么结束（闲置、超时）、为什么不能接着聊
-        let mut meta = vec![text::when(&run.at, &now), front::elapsed(task, run, state)];
+        let mut meta = vec![at, front::elapsed(task, run, state)];
         if ended {
             let why = front::ended_note(task, run);
             meta.push(why.trim_start_matches("· ").to_string());
@@ -392,7 +398,7 @@ impl TaskPage {
                 head.children(self.go_on(machine, run, cx))
                     .children(self.run_menu(machine, task, run, cx))
             });
-        let notice = task_run::notice(run, state, clock.as_ref());
+        let notice = task_run::notice(run, state, times);
         let notice = (!notice.is_empty()).then(|| {
             let retry = (cancel == "retry").then(|| {
                 link_text("task-run-unretry", tr("取消重试"), cx)

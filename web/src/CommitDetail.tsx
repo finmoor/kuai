@@ -23,7 +23,7 @@ import {
   saveMessageWidth,
 } from "./gitLayout";
 import { diffWs, gitUrl } from "./gitState";
-import { stamp } from "./gitTime";
+import { bothStamp } from "./gitTime";
 import { CommitTree, TreePreview, useCommitTree } from "./GitTree";
 import { Icon } from "./icons";
 import { t, tf } from "./i18n";
@@ -273,8 +273,8 @@ function Message(props: DetailProps & { commit: ReturnType<typeof useCommit> }) 
   const other = commit && (commit.committer !== commit.author || commit.committer_time !== commit.author_time);
   const rows: [string, ComponentChildren][] = [];
   if (author) rows.push([t("作者"), <span title={commit?.author_email}>{author}</span>]);
-  if (other) rows.push([t("提交者"), <span title={commit.committer_email}>{`${commit.committer} · ${stamp(commit.committer_time)}`}</span>]);
-  if (time) rows.push([t("时间"), stamp(time)]);
+  if (other) rows.push([t("提交者"), <span title={commit.committer_email}>{`${commit.committer} · ${bothStamp(commit.committer_time)}`}</span>]);
+  if (time) rows.push([t("时间"), bothStamp(time)]);
   rows.push([
     t("提交"),
     <button class="cp-id" title={t("复制哈希")} onClick={() => void copy()}>
