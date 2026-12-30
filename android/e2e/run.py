@@ -476,6 +476,7 @@ def stop_app(**_):
     shell(f'kill -9 $(pidof {APP})', check=False)
     until(lambda: not shell(f'pidof {APP}', check=False).strip(), 10, '应用没结束')
     # 系统过一会儿才当它没了：马上又打开的话，会被算在没了的那个头上
+    until(lambda: f':{APP}/' not in shell('dumpsys activity lru', check=False), 30, '系统没发现应用结束了')
     time.sleep(1)
     return {}
 
@@ -553,6 +554,8 @@ def prepare_device():
         sys.exit('要能 adb root 的模拟器镜像（google_apis，不是 google_apis_playstore）')
     install(APP, ARGS.apk or APKS / 'app/build/outputs/apk/debug/app-debug.apk')
     install(TEST, APKS / 'e2e/build/outputs/apk/androidTest/debug/e2e-debug-androidTest.apk')
+    # 先编译好：adb 装的没编译过，每次打开都现场校验，机器慢时十几秒打不开，被系统当成没响应结束掉
+    shell(f'cmd package compile -m speed -f {APP}', check=False)
     # 动画关掉，点了就到
     for name in ('window_animation_scale', 'transition_animation_scale', 'animator_duration_scale'):
         shell(f'settings put global {name} 0')
