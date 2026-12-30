@@ -941,7 +941,8 @@ impl Talk {
     }
 
     /// 往终端里写以前的最后一眼：照 `view` 定下按什么键以后，屏幕还是那个样子才许写。不是的一个键也不写，报
-    /// [`NotReady`]：看清了到写下去的这一会儿里，程序可能正好弹出确认框，跟着的回车就替人批准了。
+    /// [`NotReady`]：看清了到写下去的这一会儿里，程序可能正好弹出确认框，跟着的回车就替人批准了。正重画到一半、
+    /// 认不出的，等它画好再比。
     fn still(&self, session: &Session, plugin: &Arc<Running>, view: &View) -> Result<()> {
         #[cfg(test)]
         self.disturb();
@@ -954,10 +955,12 @@ impl Talk {
                     core.tracker.update(shot, plugin.colors);
                 }
                 if let Some(now) = core.standing() {
-                    return match alike(now, view) {
-                        true => Ok(()),
-                        false => Err(changed(view, Some(now))),
-                    };
+                    if alike(now, view) {
+                        return Ok(());
+                    }
+                    if known(now) || late {
+                        return Err(changed(view, Some(now)));
+                    }
                 }
                 core.ask_again = None;
             }
@@ -966,7 +969,7 @@ impl Talk {
             }
             self.look(session, plugin);
             late = Instant::now() >= until;
-            if self.core().standing().is_none() && !late {
+            if !self.core().standing().is_some_and(known) && !late {
                 std::thread::sleep(POLL);
             }
         }
@@ -1169,7 +1172,7 @@ impl Talk {
     }
 
     /// 输入框里有没发的字：清掉。按一次 `key`（几个键的用空格隔开，依次按）清一行，照行数按，看结果，
-    /// 不够再来。给框空着的那一屏。
+    /// 不够再来。给框空着的那一屏。按的键程序是一个个收的：中间画到一半认不出的、只清了一截的，都接着等。
     fn clear(
         &self,
         session: &Arc<Session>,
@@ -1178,6 +1181,7 @@ impl Talk {
         key: Option<String>,
     ) -> Result<View> {
         let mut redrawn = false;
+        let other = |view: &View| matches!(view.screen, ScreenKind::Ask | ScreenKind::Terminal);
         for _ in 0..CLEAR_ROUNDS {
             let draft = &view.draft;
             match draft.state {
@@ -1201,10 +1205,19 @@ impl Talk {
             session.keys(&all)?;
             let slow = if redrawn { SLOW } else { SHOWN };
             let next = self.wait(session, plugin, from, (slow, SHOWN), |next| {
-                next.screen != ScreenKind::Input || next.draft != *draft
+                other(next) || next.screen == ScreenKind::Input && next.draft != *draft
             });
             view = match next {
-                Some(next) => next,
+                Some(next) if other(&next) || next.draft.state == DraftState::Empty => next,
+                Some(next) => {
+                    let from = self.core().tracker.rev;
+                    let empty = self.wait(session, plugin, from, (PASSED, PASSED), |next| {
+                        other(next)
+                            || next.screen == ScreenKind::Input
+                                && next.draft.state == DraftState::Empty
+                    });
+                    (empty.or_else(|| self.now(session, plugin))).unwrap_or(next)
+                }
                 // 可能是没擦干净的残字（Windows 的控制台画泰文这类字会这样）：让程序重画一遍再看
                 None if !redrawn => {
                     redrawn = true;

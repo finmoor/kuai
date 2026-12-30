@@ -85,7 +85,7 @@ fn 屏幕矮得画不全_确认框看得全答得了_能换模型和思考深度
 }
 
 /// 一家 AI 程序，对话记在 `LAYER_LOG`。Ctrl+O 打开完整记录，里面按 `/` 找字，Esc 一层一层关；关掉以后先画
-/// 一屏空的。输入框里能挪光标。屏幕矮的时候，确认框只画得出第一项。
+/// 一屏空的，清输入框时也是。输入框里能挪光标。屏幕矮的时候，确认框只画得出第一项。
 const LAYER: &str = r#"
 const fs = require("node:fs");
 let last = 0, draft = [], at = 0, pasting = false, busy = false, helping = false, pick = -1;
@@ -113,7 +113,7 @@ const press = (key) => {
     if (key === "\r") answer(`选了：${OPTIONS[pick]}`), (pick = -1);
   } else if (key === "\x0f") layers.push("RECORD");
   else if (key === "\x1b[D") at = Math.max(at - 1, 0);
-  else if (key === "\x0b") draft.splice(at);
+  else if (key === "\x0b") draft.splice(at), (blank = 4);
   else if (key === "\x15") draft.splice(0, at), (at = 0);
   else if (key === "\x1b") busy && --busy === 0 && answer("停下了");
   else if (key === "\r" && !pasting) submit();

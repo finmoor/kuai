@@ -17,6 +17,7 @@
 - Android: See a session's number under its title; touch and hold it to copy.
 - The New session page now opens in the view set as the default for AI sessions. Switching between Chat and Terminal on the page applies only to that session.
 - Fixed Codex chats showing the terminal and not sending messages when the thinking effort is Ultra.
+- Fixed messages from a chat sometimes failing to send when the input box in the terminal already contained unsent text.
 - Fixed questions that Codex asks while it keeps working disappearing from the chat after a few seconds.
 - On Windows, closing or archiving a session also ends the background commands its AI program started through Git Bash. Sessions opened before this update need to be reopened first.
 - On Windows, AI sessions with a background command still running, such as a development server, no longer go to sleep automatically.
