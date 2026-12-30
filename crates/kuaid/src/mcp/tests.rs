@@ -218,6 +218,79 @@ fn claude_带上一个文件_有密钥的经_kuai_凭条只开给它的() {
 }
 
 #[test]
+fn 右侧栏_清单后来改过的标出来() {
+    use fr_core::about::Server as Shown;
+    let bench = Bench::new();
+    let mut guarded = url("no key");
+    guarded.vars = vec![token()];
+    for one in [url("a"), url("b"), url("c"), guarded] {
+        bench.put(one, &[]).unwrap();
+    }
+    let show = |term: &str, own: &[&str]| {
+        let mut list: Vec<Shown> = (own.iter())
+            .map(|name| Shown {
+                name: name.to_string(),
+                tools: Some(3),
+                ..Shown::default()
+            })
+            .collect();
+        (bench.hub).show(term, "claude", &bench.app(), &mut list);
+        (list.into_iter())
+            .map(|one| (one.name, one.kuai, one.late, one.why))
+            .collect::<Vec<_>>()
+    };
+    let row = |name: &str, kuai, late, why: &str| (name.to_string(), kuai, late, why.to_string());
+    let restart = "重启会话后生效";
+    bench.carry("claude").unwrap();
+    assert_eq!(
+        show("t1", &["a", "mine"]),
+        [
+            row("a", true, false, ""),
+            row("mine", false, false, ""),
+            row("b", true, false, ""),
+            row("c", true, false, ""),
+            row("no key", true, false, "缺少密钥 Authorization"),
+        ]
+    );
+    // 开关别家的不算改过；改地址、关掉、填了密钥、新加的都算
+    let off = |id: &str, program: &str| {
+        let ask = json!({ "id": id, "program": program, "on": false });
+        bench.hub.request(m::SWITCH, ask, None).unwrap();
+    };
+    off("a", "pi");
+    off("b", "claude");
+    let mut moved = bench.row("c").server;
+    moved.kind = url("elsewhere").kind;
+    bench.put(moved, &[]).unwrap();
+    let filled = bench.row("no-key").server;
+    bench.put(filled, &[("Authorization", "k1")]).unwrap();
+    bench.put(url("d"), &[]).unwrap();
+    bench.put(url("mine"), &[]).unwrap();
+    assert_eq!(
+        show("t1", &["mine"]),
+        [
+            row("mine", false, false, ""),
+            row("a", true, false, ""),
+            row("b", true, true, ""),
+            row("c", true, true, ""),
+            row("no key", true, true, restart),
+            row("d", true, true, restart),
+        ]
+    );
+    // 在终端里敲的：一个也没带，重启就带上
+    let typed = show("t5", &[]);
+    assert_eq!(typed.len(), 5);
+    assert!(
+        typed
+            .iter()
+            .all(|(_, kuai, late, why)| *kuai && *late && why == restart)
+    );
+    // 重启以后就是新的
+    bench.carry("claude").unwrap();
+    assert!(show("t1", &[]).iter().all(|(_, _, late, _)| !late));
+}
+
+#[test]
 fn 不开会话的子命令不带_自己用了这个参数的说一声() {
     let bench = Bench::new();
     bench.put(url("a"), &[]).unwrap();

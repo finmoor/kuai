@@ -6853,5 +6853,6 @@
   "重启会话": "Sitzung neu starten",
   "网址或命令|参数名": "URL oder Befehl",
   "命令过长": "Der Befehl ist zu lang",
-  "不支持的方法": "Nicht unterstützte Methode"
+  "不支持的方法": "Nicht unterstützte Methode",
+  "重启会话后生效": "Wirksam nach Neustart der Sitzung"
 }

@@ -6853,5 +6853,6 @@
   "重启会话": "Redémarrer la session",
   "网址或命令|参数名": "URL ou commande",
   "命令过长": "La commande est trop longue",
-  "不支持的方法": "Méthode non prise en charge"
+  "不支持的方法": "Méthode non prise en charge",
+  "重启会话后生效": "Pris en compte après le redémarrage de la session"
 }

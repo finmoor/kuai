@@ -30,13 +30,13 @@ const HEAD: u64 = 8 * 1024;
 
 /// 程序怎么起的，从哪个目录起的。
 pub struct Seat {
-    program: String,
+    pub program: String,
     home: PathBuf,
     /// 程序的配置目录
     config: PathBuf,
     /// 配置目录是自己设的，不是默认的
     moved: bool,
-    cwd: PathBuf,
+    pub cwd: PathBuf,
     /// 会话所在的仓库（工作树）的根；不在仓库里就是 `cwd`
     root: PathBuf,
 }

@@ -6854,5 +6854,6 @@
   "重启会话": "Restart session",
   "网址或命令|参数名": "URL or command",
   "命令过长": "The command is too long",
-  "不支持的方法": "Unsupported method"
+  "不支持的方法": "Unsupported method",
+  "重启会话后生效": "Takes effect after the session restarts"
 }
