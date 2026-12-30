@@ -368,6 +368,7 @@ fn follow_host(shared: &Arc<Shared>, host: &str, halt: &Halt, tell: Tell) {
                 }
             }
             Err(err) => {
+                let err = crate::let_in::why(shared, host, err);
                 let failure = DialFailure::of(&err);
                 let again = !failure.as_ref().is_some_and(DialFailure::needs_user);
                 let error = ApiError::from_anyhow(&err);

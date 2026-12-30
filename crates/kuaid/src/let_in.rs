@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::pass::{Admitted, Enter, Entered, Pass, PassAsk, PassState, Passes, Settled};
-use fr_core::protocol::{ApiError, Elevate, ErrorCode, method as m};
+use fr_core::protocol::{ApiError, DialFailure, Elevate, ErrorCode, FailedAt, method as m};
 use fr_core::replica::{self, Member, Stamp};
-use fr_core::store::{Op, Store, now_ms};
+use fr_core::store::{Op, Server, Store, now_ms};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 use ssh_key::private::{Ed25519Keypair, KeypairData};
@@ -174,6 +174,50 @@ pub fn refusal(shared: &Shared, machine: &str) -> Option<ApiError> {
     Some(ApiError::new(ErrorCode::Denied, message).with_details(details))
 }
 
+/// 名单 `store` 里的 `server` 还没说放行了这台，而这台可连接其他主机：刚加入、公钥还没转到它那里，或者它上面等着人同意。
+pub fn awaited(shared: &Shared, store: &Store, server: &Server) -> bool {
+    let me = shared.workspaces.machine();
+    let member = (server.machine.as_ref())
+        .filter(|machine| *machine != me)
+        .and_then(|machine| store.replica.members.get(machine));
+    member.is_some_and(|one| !one.login.is_empty() && !one.lets.iter().any(|one| one == me))
+        && refusal(shared, me).is_none()
+}
+
+/// 名单里的 `server`（编号）拒绝了这台登录（`err`）：ssh 只说密钥不对，换成真正的原因。
+pub fn why(shared: &Shared, server: &str, err: anyhow::Error) -> anyhow::Error {
+    let denied = |one: &DialFailure| one.denied && one.at == FailedAt::Login;
+    let Some(mut failure) = DialFailure::of(&err).filter(denied) else {
+        return err;
+    };
+    let store = shared.workspaces.kept();
+    let Some(server) = store.server(server) else {
+        return err;
+    };
+    let me = shared.workspaces.machine();
+    let member = (server.machine.as_ref()).and_then(|one| store.replica.members.get(one));
+    let hint = |hint: &str| {
+        let name = &server.name;
+        let message = tf!("无法连接 {destination}：{hint}", destination = name, hint);
+        (hint.to_string(), message)
+    };
+    let (reason, message) = match refusal(shared, me) {
+        Some(refusal) => (refusal.message.clone(), refusal.message),
+        None if awaited(shared, &store, server) => {
+            hint(tr("该主机尚未添加此主机的公钥，请稍后重试"))
+        }
+        // 说过放行了这台，现在却不认：移除的消息没能送到
+        None if member.is_some_and(|one| one.lets.iter().any(|one| one == me)) => {
+            hint(tr("登录被拒绝，此主机可能已从主机名单中移除"))
+        }
+        None => return err,
+    };
+    failure.reason = reason;
+    let code = ApiError::from_anyhow(&err).code;
+    let details = serde_json::to_value(&failure).unwrap_or_default();
+    ApiError::new(code, message).with_details(details).into()
+}
+
 /// 连别的主机被拒绝了（`err`）：说是移除了、字据也对得上的，这台的名单清掉。随便一台说的不算。
 pub fn refused(shared: &Shared, err: &anyhow::Error) {
     let details = ApiError::from_anyhow(err).details;
@@ -252,7 +296,10 @@ pub fn farewell(shared: &Arc<Shared>, before: Store, gone: Vec<String>) {
                 };
                 let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
                 anyhow::ensure!(link.machine == machine, tr("该地址现在是另一台主机"));
-                crate::replica::bid(&shared, &machine, |ask| crate::replica::call(&link, ask))
+                let told =
+                    crate::replica::bid(&shared, &machine, |ask| crate::replica::call(&link, ask));
+                // 它听到以后就断开这台，多半来不及回话
+                told.or_else(|err| if link.is_down() { Ok(()) } else { Err(err) })
             });
             // 名单里没有它了：这条链路不留着
             shared.hosts.follow(&shared.workspaces.get());
@@ -845,7 +892,10 @@ pub fn fill(shared: &Shared, store: &Store, status: &mut fr_core::sync::Status) 
     status.out = file.out;
     let listed = |id: &&String| store.server(id).is_some();
     status.wishes = file.wishes.iter().filter(listed).cloned().collect();
-    status.waiting = (file.waiting.keys().chain(file.leaving.keys()))
-        .cloned()
-        .collect();
+    // 自己写得了的一会儿就写好。没开 SSH 服务的，写了也没人登录得上：不去要管理员权限，开了再说
+    if shared.facts.get().ssh.on && crate::pair::hosts_need_help() {
+        status.waiting = (file.waiting.keys().chain(file.leaving.keys()))
+            .cloned()
+            .collect();
+    }
 }

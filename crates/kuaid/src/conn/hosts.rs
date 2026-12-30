@@ -73,14 +73,7 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     conn.running.locked().remove(&id);
     let tunnel = match opened {
         Ok(tunnel) => tunnel,
-        Err(err) => {
-            // 登录被拒绝，是因为不许这台连接其他主机：说真正的原因
-            let denied =
-                protocol::DialFailure::of(&err).is_some_and(|failure| failure.needs_user());
-            let refusal = crate::let_in::refusal(shared, shared.workspaces.machine());
-            let err = refusal.filter(|_| denied).map_or(err, Into::into);
-            return conn.reply(id, Err(err));
-        }
+        Err(err) => return conn.reply(id, Err(crate::let_in::why(shared, &ask.host, err))),
     };
     let hello = tunnel.hello.clone();
     // 它是哪台电脑，连上了才知道：和名单里记的不一样就记下（别的电脑靠它认出同一台）

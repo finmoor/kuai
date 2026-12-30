@@ -359,7 +359,7 @@ fn 关了远程页的同步_哪边都不再收() {
 fn 版本不一样的写明原因() {
     let server = Server::default();
     let mut state = State::default();
-    state.tried(&server, Err(Outdated.into()), Instant::now());
+    state.tried(&server, Err(Outdated.into()), false, Instant::now());
     let peer = &state.peers[&server.id];
     assert!(peer.old && peer.error.is_some());
 }
@@ -452,8 +452,8 @@ fn 登录被拒绝的不一直试() {
         ..Default::default()
     };
     assert_eq!(ids(state.due(&peers, &[], |_| false, later(1))), ["a", "b"]);
-    state.tried(&peers[0], failed(true), later(1));
-    state.tried(&peers[1], failed(false), later(1));
+    state.tried(&peers[0], failed(true), false, later(1));
+    state.tried(&peers[1], failed(false), false, later(1));
     // 到了时刻、本机又改了：都只试连不上的那台
     assert_eq!(ids(state.due(&peers, &[], |_| false, later(2))), ["b"]);
     state.dirty = Some(later(3));
@@ -463,13 +463,28 @@ fn 登录被拒绝的不一直试() {
         ids(state.due(&peers, &["a".into()], |_| false, later(5))),
         ["a", "b"]
     );
-    state.tried(&peers[1], Ok(()), later(5));
+    state.tried(&peers[1], Ok(()), false, later(5));
     assert_eq!(ids(state.due(&peers, &[], |_| false, later(300))), [""; 0]);
     assert_eq!(ids(state.due(&peers, &[], |_| false, later(362))), ["a"]);
     // 改了这台主机的设置
-    state.tried(&peers[0], failed(true), later(362));
+    state.tried(&peers[0], failed(true), false, later(362));
     peers[0].destination = "ops@a".into();
     assert_eq!(ids(state.due(&peers, &[], |_| false, later(363))), ["a"]);
+
+    // 还没放行这台的：先等 15 秒，问过放行了的再去；被拒绝了接着试，不等 6 小时；放行了马上去
+    let mut state = State::default();
+    let soon = |secs: u64| now + Duration::from_secs(secs);
+    state.dirty = Some(now);
+    state.hold(&peers[0], now);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(5))), ["b"]);
+    state.tried(&peers[1], Ok(()), false, soon(5));
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(14))), [""; 0]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(15))), ["a"]);
+    assert_eq!(ids(state.ask_first(&peers, &[])), ["b"]);
+    state.tried(&peers[0], failed(true), true, soon(15));
+    state.hold(&peers[0], soon(16));
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(74))), [""; 0]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, soon(75))), ["a"]);
 }
 
 /// `from` 说的，还没带内容。

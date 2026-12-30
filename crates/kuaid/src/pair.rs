@@ -118,6 +118,11 @@ fn needs_help() -> bool {
     false
 }
 
+/// 各台主机的公钥（[`edit_hosts`]）常驻进程自己写不了，要人同意。
+pub fn hosts_need_help() -> bool {
+    !crate::dirs::isolated() && needs_help()
+}
+
 /// 谁来代办（[`needs_help`] 时）。
 #[cfg(windows)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

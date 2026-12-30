@@ -61,6 +61,8 @@ const RETRY: [Duration; 3] = [
 ];
 /// 登录被拒绝、主机密钥要确认的：没人来答，再试也一样，次数多了还会被它当成在猜密码封掉
 const STUCK: Duration = Duration::from_secs(6 * 60 * 60);
+/// 还没放行这台的（见 [`let_in::awaited`]）等这么久再去：刚加入时别处要先把这台的公钥转给它
+const ADMIT: Duration = Duration::from_secs(15);
 /// 没人说改了什么，隔这么久也记一次账：有的（插件的开发目录、换了的登录）变了没人来说
 const LOOK: Duration = Duration::from_secs(60);
 
@@ -107,6 +109,8 @@ struct Peer {
     stuck: Option<Server>,
     /// 上次比摘要的时刻
     checked: Option<Instant>,
+    /// 还没放行这台，等过一次了（[`ADMIT`]）
+    held: bool,
 }
 
 impl State {
@@ -141,8 +145,28 @@ impl State {
             .collect()
     }
 
-    /// 和 `server` 交换过一次。
-    fn tried(&mut self, server: &Server, result: Result<()>, now: Instant) {
+    /// `server` 还没放行这台：头一次先等等再去，免得白白被拒绝。
+    fn hold(&mut self, server: &Server, now: Instant) {
+        let peer = self.peers.entry(server.id.clone()).or_default();
+        if !std::mem::replace(&mut peer.held, true) && peer.checked.is_none() {
+            peer.retry = Some(now + ADMIT);
+            peer.stuck = Some(server.clone());
+        }
+    }
+
+    /// 等着放行这台的（[`Self::hold`]）到时刻了：先问哪几台，它们那里知道得早。`up` 是连着的。
+    fn ask_first(&self, peers: &[Server], up: &[String]) -> Vec<Server> {
+        let well = |server: &&Server| {
+            (self.peers.get(&server.id))
+                .is_some_and(|one| one.ok_at.is_some() && one.error.is_none())
+        };
+        let mut asked: Vec<&Server> = peers.iter().filter(well).collect();
+        asked.sort_by_key(|server| !up.contains(&server.id));
+        asked.into_iter().take(2).cloned().collect()
+    }
+
+    /// 和 `server` 交换过一次。`awaited`：它还没放行这台，被拒绝了也接着试。
+    fn tried(&mut self, server: &Server, result: Result<()>, awaited: bool, now: Instant) {
         let peer = self.peers.entry(server.id.clone()).or_default();
         peer.checked = Some(now);
         match result {
@@ -157,10 +181,10 @@ impl State {
                     .is_some_and(|failure| failure.needs_user())
                     .then(|| server.clone());
                 let wait = match peer.stuck {
-                    Some(_) => STUCK,
+                    Some(_) if !awaited => STUCK,
                     // 换好了标识要认得出来，不越隔越久
                     None if twin::of(&err).is_some() => twin::RETRY,
-                    None => RETRY[peer.failures.min(RETRY.len() - 1)],
+                    _ => RETRY[peer.failures.min(RETRY.len() - 1)],
                 };
                 peer.failures += 1;
                 peer.old = err.is::<Outdated>();
@@ -449,10 +473,26 @@ fn run(weak: Weak<Shared>) {
             let machine = server.machine.as_deref().unwrap_or_default();
             !admitted.hosts.contains_key(machine)
         };
-        let due = (shared.replica.state.locked()).due(&peers, &live, mute, Instant::now());
+        let waits = |server: &Server| let_in::awaited(&shared, &store, server);
+        let due = {
+            let (mut state, now) = (shared.replica.state.locked(), Instant::now());
+            for server in peers.iter().filter(|server| waits(server)) {
+                state.hold(server, now);
+            }
+            let mut due = state.due(&peers, &live, mute, now);
+            if due.iter().any(&waits) {
+                let asked = state.ask_first(&peers, &live).into_iter();
+                let fresh: Vec<Server> = asked.filter(|one| !due.contains(one)).collect();
+                due.extend(fresh);
+                due.sort_by_key(&waits);
+            }
+            due
+        };
         for server in &due {
             let result = exchange(&shared, server);
-            (shared.replica.state.locked()).tried(server, result, Instant::now());
+            let awaited = let_in::awaited(&shared, &shared.workspaces.kept(), server);
+            let result = result.map_err(|err| let_in::why(&shared, &server.id, err));
+            (shared.replica.state.locked()).tried(server, result, awaited, Instant::now());
         }
         if let Err(err) = touch_me(&shared) {
             crate::daemon::log(&format!("Sync: could not update local state: {err:#}"));
@@ -771,11 +811,23 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
             member.at = 0;
         }
     }
-    let gist = shared.workspaces.kept().replica.gist();
+    let was = shared.workspaces.kept();
+    let gist = was.replica.gist();
     let (store, _) = shared.workspaces.change(|store| {
         let changed = store.replica.merge_roll(&roll, &me, from, now);
         Ok((changed, ()))
     })?;
+    // 刚放行这台的：等着的现在就去
+    let lets = |store: &Store, machine: &str| {
+        let member = store.replica.members.get(machine);
+        member.is_some_and(|member| member.lets.contains(&me))
+    };
+    for server in &store.servers {
+        let machine = server.machine.as_deref().unwrap_or_default();
+        if lets(&store, machine) && !lets(&was, machine) {
+            shared.replica.unlocked(&server.id);
+        }
+    }
     // 登录权在名单前面：删主机要看它移除了没有
     let_in::told(shared, &got.roll.passes)?;
     let both = sync::both(&store.replica, &me, &got.from);

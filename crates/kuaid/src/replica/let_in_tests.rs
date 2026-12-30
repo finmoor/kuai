@@ -71,6 +71,29 @@ fn 登录过一台_它放行了的各台都放行_反过来不行() {
     let mine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMINE me@home\n";
     std::fs::write(path.join("authorized_keys"), mine).unwrap();
     let [desk, server, laptop] = three(&dir);
+    // 笔记本还没听服务器说放行了它：被拒绝时说在等什么。放行过又拒绝的，多半是移除了它
+    let refused = || {
+        let failure = DialFailure {
+            at: fr_core::protocol::FailedAt::Login,
+            ssh: String::new(),
+            reason: "密钥或密码错误".into(),
+            denied: true,
+            unfetched: false,
+        };
+        let err = ApiError::new(ErrorCode::Failed, "密钥或密码错误");
+        anyhow::Error::from(err.with_details(serde_json::to_value(failure).unwrap()))
+    };
+    let why = |on: &Shared, to: &Shared| {
+        let err = let_in::why(on, &listed(on, &id(to)), refused());
+        let failure = DialFailure::of(&err).unwrap();
+        assert!(failure.denied);
+        failure.reason
+    };
+    assert!(why(&laptop, &server).contains("尚未添加此主机的公钥"));
+    assert!(why(&laptop, &desk).contains("可能已从主机名单中移除"));
+    pass(&desk, ask(&server, PassState::None, "")).unwrap();
+    sync(&desk, &server);
+    assert_eq!(why(&server, &desk), "此主机未获准连接其他主机");
     // 笔记本没登录过服务器，台式机引荐的
     assert!(lets(&server, &desk) && lets(&server, &laptop) && lets(&desk, &laptop));
     assert!(keys(&server).starts_with(mine), "别的行不碰");
@@ -78,6 +101,7 @@ fn 登录过一台_它放行了的各台都放行_反过来不行() {
     assert!(!lets(&desk, &server) && !lets(&laptop, &server));
     // 各台看得到谁放行了自己：以后凭钥匙登录
     sync(&laptop, &server);
+    assert!(why(&laptop, &server).contains("可能已从主机名单中移除"));
     let store = laptop.workspaces.get();
     let listed = (store.servers.iter())
         .find(|one| one.machine.as_deref() == Some(server.workspaces.machine()))

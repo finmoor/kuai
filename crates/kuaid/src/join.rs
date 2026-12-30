@@ -489,15 +489,26 @@ pub fn join(
     drop(files);
     let server = accept(shared, &derived.check, (&host_key, &hello), welcome, &spot)?;
     let elevate = let_in::write_keys(shared, origin, stopped)?;
-    if let Err(err) = crate::replica::exchange(shared, &server) {
+    let listed = |store: &fr_core::store::Store| -> Option<Server> {
+        let mut servers = store.servers.iter();
+        servers.find(|one| one.machine == server.machine).cloned()
+    };
+    let mut synced = crate::replica::exchange(shared, &server);
+    // 合并名单时这条换了编号、改了写法，正用着的链路跟着断：照现在的再来一次
+    if synced.is_err()
+        && let Some(now) = listed(&shared.workspaces.get())
+    {
+        synced = crate::replica::exchange(shared, &now);
+    }
+    if let Err(err) = synced {
         crate::daemon::log(&format!("Joined, but the first sync failed: {err:#}"));
         shared.replica.poke();
     }
     let store = shared.workspaces.get();
-    let listed = (store.servers.iter()).find(|one| one.machine == server.machine);
+    let listed = listed(&store).unwrap_or_default();
     Ok(Joined {
-        server: listed.map(|one| one.id.clone()).unwrap_or_default(),
-        name: listed.map(|one| one.name.clone()).unwrap_or_default(),
+        server: listed.id,
+        name: listed.name,
         hosts: store.servers.len(),
         limited: false,
         elevate,

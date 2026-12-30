@@ -6218,6 +6218,8 @@
   "原来的主机": "Old host",
   "更换此主机的标识并退出名单，用于克隆出来的主机": "Give this host a new ID and leave the list; for cloned hosts",
   "将使用 {name} 的名称和设置，并将 {name} 从名单中移除。继续？": "The new host will use the name and settings of {name}, and {name} will be removed from the list. Continue?",
+  "该主机尚未添加此主机的公钥，请稍后重试": "That host has not added this host's public key yet. Try again later.",
+  "登录被拒绝，此主机可能已从主机名单中移除": "Sign-in was refused. This host may have been removed from the host list.",
   "可连接其他主机": "Can connect to other hosts",
   "{n} 台可连接其他主机": "{n} can connect to other hosts",
   "自动更新": "Updated automatically",

@@ -562,13 +562,15 @@ impl AppState {
         if let Some(migrated) = self.migrate_store(&path) {
             store = migrated;
         }
-        self.machines
-            .insert(LOCAL.to_string(), Machine::new(store, cfg!(windows)));
         // 本机是哪台：先读文件，连上的服务器、经它们连的服务器是不是本机马上就认得出来
         match fr_core::store::machine_id(&path) {
             Ok(id) => self.local_machine = Some(id),
             Err(err) => log::warn!("Could not read local computer ID: {err:#}"),
         }
+        // 文件里的名单有本机自己（kuaid 推来的没有）：不当成别的主机去连
+        store.lay_own(self.local_machine.as_deref());
+        self.machines
+            .insert(LOCAL.to_string(), Machine::new(store, cfg!(windows)));
         self.refresh_servers(true, cx);
         let mut ops = Vec::new();
         // 每台电脑至少有一个工作区
@@ -1117,7 +1119,8 @@ impl AppState {
         // 和 kuaid 用同一把跨进程的锁：它其实还活着（只是这边连不上）时，谁也不拿旧的盖掉对方的
         let path = fr_core::store::path();
         match fr_core::store::update(&path, &ops, cfg!(windows)) {
-            Ok(updated) => {
+            Ok(mut updated) => {
+                updated.after.lay_own(self.local_machine.as_deref());
                 self.store_arrived(LOCAL, updated.after, cx);
                 true
             }
@@ -1126,6 +1129,7 @@ impl AppState {
                 // 界面上已经先改了：退回文件里的那份。文件读不了时一个工作区都没有，在内存里补一个：
                 // 留给 `store_arrived` 补又要写文件，写不成再回到这里，一直转下去
                 let mut store = fr_core::store::load(&path);
+                store.lay_own(self.local_machine.as_deref());
                 if store.workspaces.is_empty() {
                     let op = default_workspace(&store);
                     let _ = store.apply(&[op], cfg!(windows));
