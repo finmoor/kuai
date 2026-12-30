@@ -335,6 +335,9 @@ kuai mcp add [--name <名称>] <网址>            # 请求头：--header <名�
 kuai mcp add [--name <名称>] <命令> <参数>…     # 环境变量：--env <名称>=<值>，写在命令前面
 kuai mcp check [<编号>]                       # 连一次，列出工具；网址返回 401 的显示「需要登录」
 kuai mcp on|off <编号> <程序>                 # 程序：claude、codex、opencode、agy、pi；用户要求才改
+kuai mcp search <关键词> --json                # 在官方 MCP 目录中搜索；没有把握的服务先让用户挑
+kuai mcp login <编号>                         # 打印网址，由用户在浏览器中登录，等到登录完成；各程序共用这一次登录
+kuai mcp logout <编号>                        # 用户要求才执行
 kuai mcp remove <编号>
 ```
 

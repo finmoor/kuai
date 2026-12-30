@@ -208,6 +208,11 @@ fn jump(exe: &std::path::Path, args: &[String]) -> i32 {
         let done = kuaid.arg(mode).env("FR_KUAID_HOME", home).status();
         return done.ok().and_then(|done| done.code()).unwrap_or(1);
     }
+    // 名单里同步来的、没登记的主机：连不上，不开假的 shell 让它等到超时
+    if mode.is_some() && !daemons.is_empty() {
+        eprintln!("ssh: connect to host unknown port 22: Connection refused");
+        return 255;
+    }
     if args.iter().any(|arg| arg == "-R") {
         eprintln!("{login}");
         return until_dropped();

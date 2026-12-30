@@ -768,4 +768,17 @@
     <string name="mcp_by_plugin">外掛</string>
     <string name="mcp_late">變更在重啟工作階段後生效</string>
     <string name="restart_session">重啟工作階段</string>
+    <string name="mcp_login_ellipsis">登入…</string>
+    <string name="mcp_logout">退出登入</string>
+    <string name="mcp_login_wait">等待登入…</string>
+    <string name="mcp_login_again">重新開始</string>
+    <string name="mcp_login_late">登入已逾時，請重新開始</string>
+    <string name="mcp_client">登入用戶端</string>
+    <string name="mcp_client_id">用戶端 ID</string>
+    <string name="mcp_client_secret">用戶端密鑰（選填）</string>
+    <string name="mcp_callback">回呼網址</string>
+    <string name="mcp_market">官方 MCP 目錄</string>
+    <string name="mcp_market_none">沒有相符的服務</string>
+    <string name="mcp_market_site">開啟專案網頁</string>
+    <string name="mcp_market_wait">正在搜尋…</string>
 </resources>

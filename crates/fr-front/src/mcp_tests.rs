@@ -271,6 +271,18 @@ fn 程序图标的几种样子() {
     };
     use McpLook::*;
     assert_eq!(looks(&board), [Off, Own, Agree, Absent, Unsupported]);
+    let on = |board: &Board| -> Vec<bool> {
+        page(board, &[]).rows[0]
+            .seats
+            .iter()
+            .map(|seat| seat.on)
+            .collect()
+    };
+    assert_eq!(
+        on(&board),
+        [false, true, true, false, false],
+        "用不了的不画成开着"
+    );
     let seats = page(&board, &[]).rows.remove(0).seats;
     assert_eq!(seats[0].tip, "Claude Code：已停用");
     assert_eq!(seats[1].note, "使用自身配置中的同名服务");
@@ -314,7 +326,7 @@ fn 单个服务那一页() {
     row.server.vars = vec![secret("X-Key")];
     let shown = board(vec![row]);
     let one = one(&shown, "linear", &[], clock()).unwrap();
-    assert_eq!(one.note, "正常 · 2 个工具 · 08:00检查");
+    assert_eq!(one.note, "正常 · 2 个工具 · 08:00 检查");
     assert_eq!((one.cmd, one.transport.as_str()), (false, "HTTP"));
     assert_eq!(one.tools, ["list_issues", "get_issue"]);
     assert_eq!(one.vars[0].shown, "••••••••");
@@ -382,6 +394,11 @@ fn 添加页_搜常用的() {
     let none = add(&shown, "没有这个");
     assert_eq!(none.none, "未找到「没有这个」");
     assert!(none.common.is_empty() && none.entries.is_empty());
+    // 官方目录里搜的词：太短的、粘贴的不搜
+    assert_eq!(none.query, "没有这个");
+    assert_eq!(add(&shown, " linear ").query, "linear");
+    assert_eq!(add(&shown, "l").query, "");
+    assert_eq!(add(&shown, "https://a.test/mcp").query, "");
 }
 
 #[test]
@@ -734,6 +751,44 @@ fn 写配置_删除的确认() {
 }
 
 #[test]
+fn 主机给的网址不正经的不打开() {
+    let opens = |url: &str| {
+        let started = mcp::Logging {
+            url: url.into(),
+            ..Default::default()
+        };
+        let found = mcp::Market {
+            list: vec![mcp_market::Listed {
+                site: url.into(),
+                ..Default::default()
+            }],
+        };
+        let site = market(&Board::default(), &found).remove(0).site;
+        let made = login("Notes", &started, true).url;
+        assert_eq!(made, site, "{url}");
+        made
+    };
+    for bad in [
+        "javascript:alert(1)",
+        "javascript://a.test/%0aalert(1)",
+        "JavaScript:alert(1)",
+        "data:text/html,x",
+        "file:///etc/passwd",
+        "http://a.test/authorize",
+        "a.test",
+        "",
+    ] {
+        assert_eq!(opens(bad), "", "{bad}");
+    }
+    for good in [
+        "https://a.test/authorize?x=1",
+        "http://127.0.0.1:9/authorize",
+    ] {
+        assert_eq!(opens(good), good);
+    }
+}
+
+#[test]
 fn 登录_要登录和过期了的给按钮_登记客户端() {
     let checked = |end| {
         Some(Checked {
@@ -754,24 +809,30 @@ fn 登录_要登录和过期了的给按钮_登记客户端() {
     let shown = board(vec![row.clone()]);
     let one_of = |shown: &Board| one(shown, "notes", &[], clock()).unwrap();
     assert_eq!(one_of(&shown).row.state.text, "登录已过期");
+    assert!(one_of(&shown).expired);
     assert_eq!(one_of(&shown).row.state.act, McpAct::Login);
     assert!(page(&shown, &[]).rows[0].need);
     row.signed = Some(Signed::In);
     let shown = board(vec![row.clone()]);
     assert_eq!(one_of(&shown).signed, "已登录");
+    assert!(!one_of(&shown).expired);
     assert_eq!(side(&shown).need, "");
 
     let mut started = mcp::Logging {
         host: "a.test".into(),
         ..Default::default()
     };
-    let made = login("Notes", &started);
+    let made = login("Notes", &started, true);
     assert_eq!(made.title, "登录 Notes");
     assert!(made.text.contains("a.test") && !made.only_paste && !made.client);
+    // 这一端收不到：只能粘贴
+    let deaf = login("Notes", &started, false);
+    assert!(deaf.only_paste && deaf.paste != made.paste);
     started.paste = true;
-    assert!(login("Notes", &started).paste.contains("41873"));
+    let taken = login("Notes", &started, true);
+    assert!(taken.only_paste && taken.paste.contains("41873"));
     started.needs_client = true;
-    let made = login("Notes", &started);
+    let made = login("Notes", &started, true);
     assert!(made.client);
     assert_eq!(made.redirect, "http://127.0.0.1:41873/callback");
 

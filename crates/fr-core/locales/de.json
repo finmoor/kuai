@@ -6884,8 +6884,21 @@
   "登录在浏览器中进行，网站为 {host}。": "Die Anmeldung erfolgt im Browser auf {host}.",
   "端口 {port} 被占用，无法自动完成。登录后请将浏览器地址栏中的网址粘贴到此处": "Port {port} ist belegt, die Anmeldung kann nicht automatisch abgeschlossen werden. Danach die URL aus der Adressleiste des Browsers hier einfügen",
   "未自动完成时，将浏览器地址栏中的网址粘贴到此处": "Falls sie nicht automatisch abgeschlossen wird, die URL aus der Adressleiste des Browsers hier einfügen",
-  "请在各程序中登录。": "Melden Sie sich in den einzelnen Programmen an.",
   "由 Kuai 提供": "Von Kuai bereitgestellt",
   "更改在重启会话后生效": "Änderungen werden nach einem Neustart der Sitzung wirksam",
-  "重启会话": "Sitzung neu starten"
+  "重启会话": "Sitzung neu starten",
+  "登录后浏览器将无法打开页面，请将地址栏中的网址粘贴到此处": "Nach der Anmeldung kann der Browser die Seite nicht öffnen. Fügen Sie die URL aus der Adressleiste hier ein",
+  "仅在服务要求事先登记客户端时填写，回调地址为 {url}": "Nur nötig, wenn der Server einen vorab registrierten Client verlangt. Callback-URL: {url}",
+  "等待登录…": "Warten auf Anmeldung…",
+  "重新开始": "Neu beginnen",
+  "官方 MCP 目录": "Offizielle MCP-Registry",
+  "没有匹配的服务": "Keine passenden Server",
+  "打开项目网页": "Projektseite öffnen",
+  "登录客户端": "Anmelde-Client",
+  "客户端 ID": "Client-ID",
+  "回调地址": "Callback-URL",
+  "此服务由插件提供，无法填写客户端": "Dieser Server stammt aus einem Plugin, daher kann kein Client eingetragen werden",
+  "客户端密钥（可选）": "Client-Secret (optional)",
+  "{when} 检查": "geprüft: {when}",
+  "重启会话后生效": "Wirksam nach Neustart der Sitzung"
 }

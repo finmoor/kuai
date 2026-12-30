@@ -183,14 +183,27 @@ class Notifier(private val app: Kuai) {
         sync()
     }
 
-    /** 开着通知：要在后台保持连接 */
+    /** 开着通知 */
     val keeping: Boolean
         get() = _decided.value && _level.value != NotifyLevel.OFF && _allowed.value
+
+    /** 正在浏览器里登录：没开通知也不能断开（[hold]） */
+    private var holding = false
+
+    /** 开着通知，或者正在浏览器里登录：要在后台保持连接 */
+    val serving: Boolean
+        get() = keeping || holding
+
+    /** 去浏览器里登录的这一会儿（[on]）在后台也保持连接。 */
+    fun hold(on: Boolean) {
+        holding = on
+        sync()
+    }
 
     /** 按设置起停前台服务。起不来（系统不让在后台起）的等下次回到前台。 */
     fun sync() {
         val intent = Intent(app, KeepService::class.java)
-        if (keeping) {
+        if (serving) {
             runCatching { ContextCompat.startForegroundService(app, intent) }
                 .onFailure { Log.w(Kuai.TAG, "Could not start foreground service", it) }
         } else {
@@ -404,7 +417,7 @@ class Notifier(private val app: Kuai) {
     }
 }
 
-/** 开着通知时在后台保持与电脑的连接：一条静默的常驻通知，写连着哪台。 */
+/** 开着通知、去浏览器里登录时在后台保持与电脑的连接：一条静默的常驻通知，写连着哪台。 */
 class KeepService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var watch: Job? = null
@@ -422,7 +435,7 @@ class KeepService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val kuai = application as Kuai
         // 关了通知以后系统又把它拉起来（START_STICKY）：不用了就停
-        if (!kuai.notifier.keeping) stopSelf()
+        if (!kuai.notifier.serving) stopSelf()
         return START_STICKY
     }
 

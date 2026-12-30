@@ -1,5 +1,5 @@
 //! 「管理此主机 → MCP」（同网页 `ManageMcp.tsx`）：由 Kuai 启动的会话用的 MCP 服务。清单、单个服务在这里，添加页在
-//! `add`，添加和编辑、导入、确认的对话框在 `dialogs`。
+//! `add`，添加和编辑、导入、确认的对话框在 `dialogs`，登录的在 `login`。
 //!
 //! 写什么字、点了是什么都由 [`fr_front::mcp`] 定，这里只画、只调接口：改动都回改完以后的整份 [`Board`]，整个换掉。
 
@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 
 mod add;
 mod dialogs;
+mod login;
 
 /// 开着哪一页。
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -56,6 +57,8 @@ pub struct McpPage {
     error: Option<String>,
     /// 正在检查哪几个
     checking: Vec<String>,
+    /// 正在问去哪登录、退出登录的是哪个
+    signing: Option<String>,
     /// 读和改一个一个来：后点的不会先到
     order: Rc<Mutex<()>>,
     /// 有一次读排着，还没开始
@@ -98,6 +101,7 @@ impl McpPage {
             board: None,
             error: None,
             checking: Vec::new(),
+            signing: None,
             order: Rc::default(),
             queued: false,
             seen: None,
@@ -174,7 +178,7 @@ impl McpPage {
         .detach();
     }
 
-    /// 让主机做一件事。检查要等很久，不排在里面。
+    /// 让主机做一件事。要连网的可能等很久，不排在里面。
     fn call<T: DeserializeOwned + Send + 'static>(
         &self,
         method: &'static str,
@@ -185,7 +189,8 @@ impl McpPage {
         let order = self.order.clone();
         async move {
             let conn = conn.ok_or_else(|| tr("主机未连接").to_string())?;
-            let _one = match method == method::CHECK {
+            let slow = matches!(method, method::CHECK | method::LOGOUT | method::MARKET);
+            let _one = match slow {
                 true => None,
                 false => Some(order.lock().await),
             };
@@ -479,18 +484,23 @@ impl McpPage {
             McpAct::Allow => tr("确认…"),
             McpAct::Fill => tr("填写…"),
             McpAct::Retry => tr("重试"),
+            McpAct::Login if !self.can_login(cx) => return None,
+            McpAct::Login => tr("登录…"),
         };
         let id = row.id.clone();
+        let busy = act == McpAct::Login && self.signing.as_ref() == Some(&id);
         Some(
             prefs::button(("mcp-act", at), label)
                 .when(act != McpAct::Retry, |button| button.primary())
                 .flex_none()
-                .disabled(off)
+                .loading(busy)
+                .disabled(off || busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     match act {
                         McpAct::Allow => this.allow_dialog(&id, window, cx),
                         McpAct::Fill => this.edit(&id, window, cx),
+                        McpAct::Login => this.login(&id, window, cx),
                         _ => this.check(vec![id.clone()], window, cx),
                     }
                 })),
@@ -892,7 +902,40 @@ impl McpPage {
                 .child(var.name.clone());
             prefs::line_of(name, control).into_any_element()
         }));
+        if !one.signed.is_empty() {
+            rows.push(self.login_line(one, off, cx));
+        }
         prefs::card(rows, cx)
+    }
+
+    /// 由 Kuai 登录着的：「已登录」和「退出登录」，过期的给「登录…」。
+    fn login_line(&self, one: &McpOne, off: bool, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        let (id, expired) = (one.row.id.clone(), one.expired);
+        let busy = self.signing.as_ref() == Some(&id);
+        let (name, label, color) = match expired {
+            true => ("mcp-signin", tr("登录…"), look.warning),
+            false => ("mcp-signout", tr("退出登录"), look.muted),
+        };
+        let act = self.can_login(cx).then(|| {
+            prefs::button(name, label)
+                .flex_none()
+                .loading(busy)
+                .disabled(off || busy)
+                .on_click(cx.listener(move |this, _, window, cx| match expired {
+                    true => this.login(&id, window, cx),
+                    false => this.logout(&id, window, cx),
+                }))
+        });
+        let said = div()
+            .id("mcp-signed")
+            .test_support()
+            .aria_label(one.signed.clone())
+            .text_size(ui::text_px(13.))
+            .text_color(color)
+            .child(one.signed.clone());
+        let control = h_flex().gap(px(8.)).child(said).children(act);
+        prefs::line(tr("登录"), None, control, cx).into_any_element()
     }
 
     /// 各家程序一行，右边开关；用着自己的能移到 Kuai。

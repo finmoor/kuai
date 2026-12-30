@@ -21,7 +21,7 @@ const LABEL: f32 = 72.;
 const LABEL_WIDE: f32 = 104.;
 
 /// 窗口矮时内容在里面滚，按钮留在下面。
-fn rolling(id: &'static str, room: Pixels, body: impl IntoElement) -> Stateful<Div> {
+pub(super) fn rolling(id: &'static str, room: Pixels, body: impl IntoElement) -> Stateful<Div> {
     div()
         .id(id)
         .max_h((room - px(210.)).max(px(200.)))
@@ -29,7 +29,7 @@ fn rolling(id: &'static str, room: Pixels, body: impl IntoElement) -> Stateful<D
         .child(body)
 }
 
-fn bad_line(why: Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
+pub(super) fn bad_line(why: Option<SharedString>, cx: &App) -> Option<impl IntoElement + use<>> {
     why.map(|why| {
         div()
             .id("mcp-form-bad")
@@ -51,6 +51,13 @@ struct FormDialog {
     name: Entity<InputState>,
     at: Entity<InputState>,
     vars: Vec<Row>,
+    /// 自己登记的登录客户端：ID、密钥。没填过的先收着
+    client: Entity<InputState>,
+    client_secret: Entity<InputState>,
+    client_open: bool,
+    /// 主机上存着密钥：空着就是不改
+    client_kept: bool,
+    client_note: SharedString,
     /// 已经给出去的行号
     given: usize,
     /// 变量下面的几句
@@ -60,7 +67,7 @@ struct FormDialog {
     waiting: bool,
     bad: Option<SharedString>,
     focused: bool,
-    _heard: [Subscription; 2],
+    _heard: [Subscription; 4],
 }
 
 /// 一个环境变量、请求头。
@@ -70,6 +77,8 @@ struct Row {
     value: Entity<InputState>,
     prefix: String,
     secret: bool,
+    /// 发布者写的说明
+    hint: String,
     /// 主机上存着值：空着就是不改
     kept: bool,
     _heard: [Subscription; 2],
@@ -97,12 +106,21 @@ impl FormDialog {
             false => tr("例如 https://mcp.example.com/mcp"),
         };
         let at = input(&draft.at, hint, window, cx);
-        let heard = [&name, &at].map(|input| cx.subscribe_in(input, window, Self::typed));
+        let client = input(&draft.client, "", window, cx);
+        let client_secret = input(&draft.client_secret, "", window, cx);
+        client_secret.update(cx, |secret, cx| secret.set_masked(true, window, cx));
+        let heard = [&name, &at, &client, &client_secret]
+            .map(|input| cx.subscribe_in(input, window, Self::typed));
         let mut form = Self {
             page,
             name,
             at,
             vars: Vec::new(),
+            client,
+            client_secret,
+            client_open: !draft.client.is_empty(),
+            client_kept: false,
+            client_note: SharedString::default(),
             given: 0,
             notes: Vec::new(),
             home,
@@ -143,6 +161,7 @@ impl FormDialog {
             value,
             prefix: var.prefix,
             secret: var.secret,
+            hint: var.hint,
             kept: false,
         });
     }
@@ -173,6 +192,14 @@ impl FormDialog {
         };
         let said = mcp::check(board, &draft);
         self.notes = said.notes;
+        self.client_note = said.client_note.into();
+        if std::mem::replace(&mut self.client_kept, said.client_kept) != said.client_kept {
+            let hint = match said.client_kept {
+                true => tr("已填，留空则不修改"),
+                false => "",
+            };
+            (self.client_secret).update(cx, |secret, cx| secret.set_placeholder(hint, window, cx));
+        }
         for (row, kept) in self.vars.iter_mut().zip(said.kept) {
             if std::mem::replace(&mut row.kept, kept) != kept {
                 let hint = match kept {
@@ -203,8 +230,11 @@ impl FormDialog {
                     value: text(&row.value),
                     prefix: row.prefix.clone(),
                     secret: row.secret,
+                    hint: row.hint.clone(),
                 })
                 .collect(),
+            client: text(&self.client),
+            client_secret: text(&self.client_secret),
             ..self.first.clone()
         }
     }
@@ -252,6 +282,59 @@ impl FormDialog {
         });
     }
 
+    /// 「登录客户端」：多半用不着，收着，点开再填。
+    fn render_client(&self, cx: &mut Context<Self>) -> Div {
+        let muted = cx.theme().muted_foreground;
+        if !self.client_open {
+            let open = Button::new("mcp-client-open")
+                .ghost()
+                .small()
+                .label(tr("填写…"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.client_open = true;
+                    (this.client).update(cx, |client, cx| client.focus(window, cx));
+                    cx.notify();
+                }));
+            return v_flex().child(h_flex().child(open));
+        }
+        let field = |id: &'static str, name: &'static str, input: &Entity<InputState>| {
+            h_flex()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(relative(0.36))
+                        .whitespace_normal()
+                        .text_size(ui::text_px(12.5))
+                        .text_color(muted)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .child(ui::input(input, cx).aria_label(name)),
+                )
+        };
+        let note = div()
+            .whitespace_normal()
+            .text_size(ui::text_px(12.5))
+            .line_height(px(19.))
+            .text_color(muted)
+            .child(self.client_note.clone());
+        v_flex()
+            .gap(px(6.))
+            .child(field("mcp-client", tr("客户端 ID"), &self.client))
+            .child(field(
+                "mcp-client-secret",
+                tr("客户端密钥（可选）"),
+                &self.client_secret,
+            ))
+            .child(note)
+    }
+
     fn render_var(&self, at: usize, row: &Row, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let (lock, gone) = (row.id, row.id);
@@ -261,7 +344,19 @@ impl FormDialog {
             let text = row.prefix.trim_end().to_string();
             div().text_color(muted).child(text)
         });
-        h_flex()
+        let hint = (!row.hint.is_empty()).then(|| {
+            div()
+                .id(("mcp-var-hint", at))
+                .test_support()
+                .aria_label(row.hint.clone())
+                .font_family(cx.theme().font_family.clone())
+                .whitespace_normal()
+                .text_size(ui::text_px(12.5))
+                .line_height(px(19.))
+                .text_color(muted)
+                .child(row.hint.clone())
+        });
+        let line = h_flex()
             .w_full()
             .gap(px(6.))
             .child(
@@ -309,7 +404,8 @@ impl FormDialog {
                         this.vars.remove(at);
                         this.touched(window, cx);
                     })),
-            )
+            );
+        v_flex().w_full().gap(px(3.)).child(line).children(hint)
     }
 }
 
@@ -403,12 +499,14 @@ impl Render for FormDialog {
             true => tr("环境变量"),
             false => tr("请求头"),
         };
+        let client = (!cmd).then(|| self.render_client(cx));
         v_flex()
             .gap(px(14.))
             .text_size(ui::text_px(13.))
             .child(line(tr("名称"), name))
             .child(line(where_label, at))
             .child(line(label, vars))
+            .children(client.map(|client| line(tr("登录客户端"), client)))
             .children(bad_line(self.bad.clone(), cx))
     }
 }

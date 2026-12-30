@@ -13,9 +13,14 @@ import {
   mcp_draft_edit,
   mcp_draft_new,
   mcp_import,
+  mcp_login,
+  mcp_login_client,
+  mcp_market,
+  mcp_market_draft,
   mcp_one,
   mcp_page,
   mcp_range,
+  mcp_redirect,
   mcp_removal,
   mcp_retry,
   mcp_save,
@@ -25,14 +30,15 @@ import {
   mcp_takeover,
   mcp_took,
 } from "./core/fr_web";
+import { Disconnected, type Conn } from "./conn";
 import { lang, t, tf } from "./i18n";
 import { Icon, Logo } from "./icons";
 import { Cell, CreateButton, FilterField, FormLine, FormNote, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { Aside, Btn, Card, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
-import { call, can, core, generation, go, link, tick } from "./state";
+import { call, can, connection, core, generation, go, link, quietOn, tick } from "./state";
 import { SyncButton, useSync, withAlso } from "./sync";
-import { autofocus, Cancel, confirm, Dialog, fail, menu, reason, Switch, useChanged } from "./ui";
+import { autofocus, Cancel, confirm, copyText, Dialog, fail, menu, reason, Switch, useChanged } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMcp.css";
 
@@ -42,7 +48,7 @@ interface State {
   tone: "plain" | "busy" | "warn" | "bad";
   text: string;
   strip: string;
-  act: "none" | "allow" | "fill" | "retry";
+  act: "none" | "allow" | "fill" | "retry" | "login";
 }
 interface Seat {
   id: string;
@@ -85,6 +91,8 @@ interface One {
   vars: Var[];
   only: string[] | null;
   tools: string[];
+  signed: string;
+  expired: boolean;
 }
 interface Range {
   text: string;
@@ -111,12 +119,34 @@ interface Add {
   entries: Entry[];
   common: { name: string; mark: string; about: string; need: string; has: boolean; ask: boolean }[];
   none: string;
+  query: string;
+}
+interface Listed {
+  name: string;
+  mark: string;
+  publisher: string;
+  about: string;
+  at: string;
+  site: string;
+  able: boolean;
+  has: boolean;
+}
+interface Login {
+  title: string;
+  text: string;
+  /** 核心验过的；主机给的不正经时是空的，不给点 */
+  url: string;
+  paste: string;
+  only_paste: boolean;
+  client: boolean;
+  redirect: string;
 }
 interface Field {
   name: string;
   value: string;
   prefix: string;
   secret: boolean;
+  hint: string;
 }
 interface Draft {
   id: string;
@@ -128,10 +158,14 @@ interface Draft {
   sse: boolean;
   vars: Field[];
   link: string;
+  client: string;
+  client_secret: string;
 }
 interface Check {
   notes: { text: string; warn: boolean }[];
   kept: boolean[];
+  client_kept: boolean;
+  client_note: string;
 }
 interface Import {
   groups: {
@@ -185,6 +219,7 @@ type Open =
   | { kind: "form"; draft: Draft; add: boolean }
   | { kind: "import" }
   | { kind: "allow"; id: string }
+  | { kind: "login"; id: string; name: string; begun: Begun }
   | null;
 const dialog = signal<Open>(null);
 
@@ -300,6 +335,103 @@ function edit(id: string): void {
   if (draft) dialog.value = { kind: "form", draft, add: false };
 }
 
+// ---------- 登录 ----------
+
+/** `mcp.login` 回的（核心 `fr_core::mcp::Logging`） */
+interface Started {
+  login: string;
+  needs_client?: boolean;
+  paste?: boolean;
+}
+
+/** 在本机收回调的：登录着的那台 kuaid 和浏览器在同一台电脑上时由它听，用完 [`hush`]。 */
+interface Ear {
+  conn: Conn;
+  redirect: string;
+  wait: string;
+}
+
+/** 开始了的一次登录。主机只认发起它的那条连接。 */
+interface Begun {
+  live: Conn;
+  started: Started;
+  ear: Ear | null;
+}
+
+/** 浏览器和登录着的那台 kuaid 在同一台电脑上：看的是别的主机时，回调也由那台收 */
+const NEARBY = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+
+/** 停下收回调的以后多久端口才空出来 */
+const FREED = 300;
+
+const sleep = (ms: number) => new Promise((done) => window.setTimeout(done, ms));
+
+async function listen(): Promise<Ear | null> {
+  if (!NEARBY) return null;
+  let conn: Conn | null = null;
+  try {
+    const home = await quietOn("");
+    conn = home.conn;
+    if (!home.hello.capabilities.includes("mcp_login")) throw new Error("unsupported");
+    return { conn, ...(await conn.call<{ redirect: string; wait: string }>("mcp.callback")) };
+  } catch {
+    // 收不了：粘贴网址
+    conn?.close();
+    return null;
+  }
+}
+
+/** 不收了，让出端口。 */
+function hush(ear: Ear): void {
+  const close = () => ear.conn.close();
+  void ear.conn.call("mcp.callback.stop", { wait: ear.wait }).then(close, close);
+}
+
+/** 问主机去哪登录，要连网。 */
+async function begin(id: string): Promise<Begun> {
+  const live = connection();
+  if (!live) throw new Disconnected();
+  const ear = await listen();
+  try {
+    const started = await live.call<Started>("mcp.login", { id, redirect: ear?.redirect ?? mcp_redirect() });
+    // 不会跳到这里来的不占着端口
+    if (!ear || (!started.paste && !started.needs_client)) return { live, started, ear };
+    hush(ear);
+    return { live, started, ear: null };
+  } catch (err) {
+    if (ear) hush(ear);
+    throw err;
+  }
+}
+
+/** 正在问去哪登录、退出登录的是哪个 */
+const signing = signal("");
+/** 离开这一页几次了：问到一半走开的不再弹窗口 */
+let left = 0;
+
+/** 「登录…」：问好了再开窗口。 */
+async function login(row: Row): Promise<void> {
+  if (signing.value) return;
+  signing.value = row.id;
+  const mine = left;
+  try {
+    const begun = await begin(row.id);
+    if (mine === left) dialog.value = { kind: "login", id: row.id, name: row.name, begun };
+    else if (begun.ear) hush(begun.ear);
+  } catch (err) {
+    fail(reason(err));
+  } finally {
+    signing.value = "";
+  }
+}
+
+async function logout(id: string): Promise<void> {
+  if (signing.value) return;
+  signing.value = id;
+  await change("mcp.logout", { id });
+  signing.value = "";
+}
+
 // ---------- 小件 ----------
 
 const Tile = (props: { text: string }) => (
@@ -336,6 +468,12 @@ function ActButton(props: { row: Row; off: boolean }) {
           {t("重试")}
         </Btn>
       );
+    case "login":
+      return can("mcp_login") ? (
+        <Btn tone="pri" busy={signing.value === row.id} disabled={off || signing.value !== ""} onClick={click(() => void login(row))}>
+          {t("登录…")}
+        </Btn>
+      ) : null;
     default:
       return null;
   }
@@ -613,6 +751,16 @@ function OnePage(props: { id: string; off: boolean }) {
               )}
             </Line>
           ))}
+          {one.signed && (
+            <Line title={t("登录")}>
+              <span class={`mcp-signed ${one.expired ? "warn" : ""}`}>{one.signed}</span>
+              {can("mcp_login") && (
+                <Btn busy={signing.value === id} disabled={off || signing.value !== ""} onClick={() => void (one.expired ? login(row) : logout(id))}>
+                  {one.expired ? t("登录…") : t("退出登录")}
+                </Btn>
+              )}
+            </Line>
+          )}
         </Card>
       </Section>
       {!row.asked && (
@@ -763,10 +911,95 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
   );
 }
 
+/** 停手多久（毫秒）才去官方目录里搜 */
+const PAUSE = 400;
+
+/** 官方目录里搜 `query` 的结果：还没回来的 `got`、`error` 都空着。换了词，先发出去的不会盖掉后来的。 */
+function useMarket(query: string) {
+  const [found, setFound] = useState({ query: "", got: "", error: "" });
+  const turn = useRef(0);
+  const ask = async (pause: number) => {
+    const mine = ++turn.current;
+    setFound({ query, got: "", error: "" });
+    await sleep(pause);
+    if (mine !== turn.current) return;
+    const now = await call("mcp.market", { query }).then(
+      (got) => ({ query, got: JSON.stringify(got), error: "" }),
+      (err) => ({ query, got: "", error: reason(err) }),
+    );
+    if (mine === turn.current) setFound(now);
+  };
+  useEffect(() => {
+    if (query) void ask(PAUSE);
+    return () => void turn.current++;
+  }, [query]);
+  return { found: found.query === query ? found : { query, got: "", error: "" }, again: () => void ask(0) };
+}
+
+/** 官方目录里搜到的；正在搜、没有、没读到分开写。 */
+function Market(props: { query: string; off: boolean }) {
+  const { found, again } = useMarket(props.query);
+  const list = found.got ? read<Listed[]>(mcp_market(raw.value, found.got)) : [];
+  const pick = (index: number) => {
+    const draft = read<Draft | null>(mcp_market_draft(found.got, index));
+    if (draft) dialog.value = { kind: "form", draft, add: true };
+  };
+  return (
+    <Section title={t("官方 MCP 目录")}>
+      <List>
+        {!found.got && !found.error && (
+          <p class="mcp-said">
+            <i class="spin sm" />
+            {t("正在搜索…")}
+          </p>
+        )}
+        {found.error && (
+          <p class="mcp-said">
+            <span>{tf("读取失败：{err}", { err: found.error })}</span>
+            <Btn disabled={props.off} onClick={again}>
+              {t("重试")}
+            </Btn>
+          </p>
+        )}
+        {found.got && list.length === 0 && <Nothing>{t("没有匹配的服务")}</Nothing>}
+        {list.map((one, index) => (
+          <ListRow key={one.publisher} class="mcp-row tall">
+            <Tile text={one.mark} />
+            <span class="mcp-entry">
+              <b>
+                {one.name}
+                <small class="mcp-by" title={one.publisher}>
+                  {one.publisher}
+                </small>
+              </b>
+              {one.about && <small>{one.about}</small>}
+              {one.able || one.has ? <code>{one.at}</code> : <small>{one.at}</small>}
+            </span>
+            {one.has ? (
+              <Cell>{t("已添加")}</Cell>
+            ) : one.able ? (
+              <Btn disabled={props.off} onClick={() => pick(index)}>
+                {t("添加…")}
+              </Btn>
+            ) : (
+              one.site && (
+                <a class="btn h24" href={one.site} target="_blank" rel="noreferrer">
+                  {t("打开项目网页")}
+                </a>
+              )
+            )}
+          </ListRow>
+        ))}
+      </List>
+    </Section>
+  );
+}
+
 function AddPage(props: { off: boolean }) {
   const [busy, setBusy] = useState("");
   useEffect(() => () => void (typed.value = ""), []);
   const view = raw.value ? read<Add>(mcp_add(raw.value, typed.value)) : null;
+  const query = can("mcp_login") ? (view?.query ?? "") : "";
   const off = props.off || busy !== "";
   const pick = async (name: string, ask: boolean) => {
     setBusy(ask ? "" : name);
@@ -793,7 +1026,7 @@ function AddPage(props: { off: boolean }) {
         </Strip>
       )}
       {view && view.entries.length > 0 && <Pasted key={typed.value} entries={view.entries} off={off} />}
-      {view?.none && (
+      {view?.none && !query && (
         <List>
           <Nothing>{view.none}</Nothing>
         </List>
@@ -820,6 +1053,7 @@ function AddPage(props: { off: boolean }) {
           </div>
         </Section>
       )}
+      {query && <Market query={query} off={off} />}
     </PrefPage>
   );
 }
@@ -831,6 +1065,8 @@ function FormDialog(props: { draft: Draft; add: boolean; onClose: () => void }) 
   const [draft, setDraft] = useState(props.draft);
   const [waiting, setWaiting] = useState(false);
   const [bad, setBad] = useState("");
+  // 「登录客户端」多半用不着，收着
+  const [client, setClient] = useState(props.draft.client !== "");
   const changed = useChanged(draft);
   const put = (part: Partial<Draft>) => {
     setDraft((old) => ({ ...old, ...part }));
@@ -903,10 +1139,11 @@ function FormDialog(props: { draft: Draft; add: boolean; onClose: () => void }) 
               <button type="button" class="ib" title={t("移除")} onClick={() => put({ vars: draft.vars.filter((_, index) => index !== at) })}>
                 <Icon name="x" />
               </button>
+              {one.hint && <p class="ly-fnote">{one.hint}</p>}
             </span>
           ))}
           <span class="mcp-more">
-            <Btn ghost icon="plus" onClick={() => put({ vars: [...draft.vars, { name: "", value: "", prefix: "", secret: true }] })}>
+            <Btn ghost icon="plus" onClick={() => put({ vars: [...draft.vars, { name: "", value: "", prefix: "", secret: true, hint: "" }] })}>
               {t("添加")}
             </Btn>
             {draft.link && (
@@ -921,6 +1158,40 @@ function FormDialog(props: { draft: Draft; add: boolean; onClose: () => void }) 
             </p>
           ))}
         </FormLine>
+        {!draft.cmd && (
+          <FormLine label={t("登录客户端")} aside={client && <FormNote>{said.client_note}</FormNote>}>
+            {client ? (
+              <>
+                <input
+                  class="field mono"
+                  spellcheck={false}
+                  ref={props.draft.client ? undefined : autofocus}
+                  aria-label={t("客户端 ID")}
+                  placeholder={t("客户端 ID")}
+                  value={draft.client}
+                  onInput={(event) => put({ client: event.currentTarget.value })}
+                  onKeyDown={enter}
+                />
+                <input
+                  class="field mono"
+                  type="password"
+                  autocomplete="off"
+                  aria-label={t("客户端密钥（可选）")}
+                  placeholder={said.client_kept ? t("已填，留空则不修改") : t("客户端密钥（可选）")}
+                  value={draft.client_secret}
+                  onInput={(event) => put({ client_secret: event.currentTarget.value })}
+                  onKeyDown={enter}
+                />
+              </>
+            ) : (
+              <span class="mcp-more">
+                <Btn ghost onClick={() => setClient(true)}>
+                  {t("填写…")}
+                </Btn>
+              </span>
+            )}
+          </FormLine>
+        )}
         {bad && <p class="dbad">{bad}</p>}
       </div>
       <div class="dbtns">
@@ -928,6 +1199,180 @@ function FormDialog(props: { draft: Draft; add: boolean; onClose: () => void }) 
         <button class="btn pri" disabled={waiting} onClick={() => void save()}>
           {draft.id ? t("保存") : t("添加")}
         </button>
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * 登录：写明要去的网站，人点了才开浏览器；跳回来的那一下由本机收，没收到的粘贴网址。服务只认事先登记的客户端时，先填客户端，
+ * 存好接着登录。主机只认发起的那条连接，没成的那一次也不能再用：断开、没登录成以后给「重新开始」。
+ */
+function LoginDialog(props: { id: string; name: string; begun: Begun; onClose: () => void }) {
+  const [now, setNow] = useState(props.begun);
+  const [opened, setOpened] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  // 这一次不能用了，要重新开始
+  const [over, setOver] = useState(false);
+  const [bad, setBad] = useState("");
+  const [back, setBack] = useState("");
+  const [client, setClient] = useState("");
+  const [secret, setSecret] = useState("");
+  const busy = useRef(false);
+  const gone = useRef(false);
+  const view = read<Login>(mcp_login(props.name, JSON.stringify(now.started), now.ear !== null));
+
+  /** 做一件要等的事；没成的写原因，返回假。 */
+  const run = async (work: () => Promise<void>): Promise<boolean> => {
+    busy.current = true;
+    setWaiting(true);
+    setBad("");
+    try {
+      await work();
+      return true;
+    } catch (err) {
+      setBad(reason(err));
+      return false;
+    } finally {
+      busy.current = false;
+      setWaiting(false);
+    }
+  };
+  /** 浏览器跳回来的、粘贴的网址交给主机。没成的还能再粘贴一次：粘错了的主机还等着。 */
+  const finish = async (url: string) => {
+    if (busy.current) return;
+    const done = await run(async () => {
+      take(await now.live.call("mcp.login.finish", { login: now.started.login, url }));
+      props.onClose();
+    });
+    if (!done && !gone.current) setOver(true);
+  };
+  const again = async () => {
+    if (busy.current) return;
+    const done = await run(async () => {
+      if (now.ear) {
+        setNow({ ...now, ear: null });
+        await sleep(FREED);
+      }
+      const next = await begin(props.id);
+      if (gone.current) return void (next.ear && hush(next.ear));
+      setNow(next);
+      setOpened(false);
+      setOver(false);
+      setBack("");
+    });
+    if (!done) setOver(true);
+  };
+  const save = async () => {
+    if (busy.current || !client.trim()) return;
+    const ask = read<object | null>(mcp_login_client(raw.value, props.id, client, secret));
+    if (!ask) return setBad(t("此服务由插件提供，无法填写客户端"));
+    if (await run(async () => take(await call("mcp.save", ask)))) await again();
+  };
+
+  useEffect(() => () => void (gone.current = true), []);
+  useEffect(() => {
+    const { ear } = now;
+    if (!ear) return;
+    let mine = true;
+    ear.conn.call<{ url: string }>("mcp.callback.wait", { wait: ear.wait }).then(
+      ({ url }) => {
+        if (!mine) return;
+        if (url) return void finish(url);
+        setOver(true);
+        setBad(t("登录已超时，请重新开始"));
+      },
+      // 收回调的那条断了：只能粘贴
+      () => mine && setNow({ ...now, ear: null }),
+    );
+    return () => {
+      mine = false;
+      hush(ear);
+    };
+  }, [now]);
+  // 断开了、换了一条连接：主机不再认这一次
+  void generation.value;
+  const lost = link.value.phase !== "live" || connection() !== now.live;
+  useEffect(() => {
+    if (!lost || busy.current || view.client) return;
+    if (now.ear) setNow({ ...now, ear: null });
+    setOver(true);
+    setBad(t("主机未连接"));
+  }, [lost]);
+
+  const paste = () => back.trim() && void finish(back.trim());
+  return (
+    <Dialog title={view.title} onClose={props.onClose} width={480} closable={!waiting} pinned changed={view.client && (client !== "" || secret !== "")} class="mdlg mcp-dlg">
+      <div class="mcp-login">
+        <p class="dbody">{view.text}</p>
+        {view.client ? (
+          <>
+            <div class="mcp-lab">
+              <span>{t("回调地址")}</span>
+              <span class="mcp-addr">
+                <code>{view.redirect}</code>
+                <button type="button" class="ib" title={t("复制")} onClick={() => void copyText(view.redirect)}>
+                  <Icon name="copy" />
+                </button>
+              </span>
+            </div>
+            <label>
+              <span>{t("客户端 ID")}</span>
+              <input class="field mono" spellcheck={false} ref={autofocus} value={client} onInput={(event) => setClient(event.currentTarget.value)} onKeyDown={(event) => event.key === "Enter" && void save()} />
+            </label>
+            <label>
+              <span>{t("客户端密钥（可选）")}</span>
+              <input class="field mono" type="password" autocomplete="off" value={secret} onInput={(event) => setSecret(event.currentTarget.value)} onKeyDown={(event) => event.key === "Enter" && void save()} />
+            </label>
+          </>
+        ) : (
+          <>
+            {opened && now.ear && !over && (
+              <p class="mcp-said bare">
+                <i class="spin sm" />
+                {t("等待登录…")}
+              </p>
+            )}
+            <label>
+              <span>{view.paste}</span>
+              <span class="mcp-back">
+                <input
+                  class="field mono"
+                  spellcheck={false}
+                  autocomplete="off"
+                  ref={view.only_paste ? autofocus : undefined}
+                  placeholder="http://127.0.0.1:…"
+                  value={back}
+                  onInput={(event) => setBack(event.currentTarget.value)}
+                  onKeyDown={(event) => event.key === "Enter" && !event.isComposing && paste()}
+                />
+                <button type="button" class="btn" disabled={waiting || !back.trim()} onClick={paste}>
+                  {t("继续")}
+                </button>
+              </span>
+            </label>
+          </>
+        )}
+        {bad && <p class="dbad">{bad}</p>}
+      </div>
+      <div class="dbtns">
+        <Cancel disabled={waiting} />
+        {view.client ? (
+          <button class="btn pri" disabled={waiting || !client.trim()} onClick={() => void save()}>
+            {waiting && <i class="spin sm" />}
+            {t("继续")}
+          </button>
+        ) : over || waiting || !view.url ? (
+          <button class="btn pri" disabled={waiting || !over} onClick={() => void again()}>
+            {waiting && <i class="spin sm" />}
+            {over ? t("重新开始") : t("在浏览器中打开")}
+          </button>
+        ) : (
+          // 链接：点了就开，不会被当成弹出窗口拦下
+          <a class="btn pri" href={view.url} target="_blank" rel="noreferrer" onClick={() => setOpened(true)}>
+            {t("在浏览器中打开")}
+          </a>
+        )}
       </div>
     </Dialog>
   );
@@ -1136,6 +1581,8 @@ function Dialogs() {
       return <ImportDialog onClose={close} />;
     case "allow":
       return <AllowDialog id={now.id} onClose={close} />;
+    case "login":
+      return <LoginDialog id={now.id} name={now.name} begun={now.begun} onClose={close} />;
     default:
       return null;
   }
@@ -1157,7 +1604,13 @@ export function McpSection(props: { add: boolean; server?: string }) {
   useEffect(() => {
     if (none) go("/manage", true);
   }, [none]);
-  useEffect(() => () => void (dialog.value = null), []);
+  useEffect(
+    () => () => {
+      left++;
+      dialog.value = null;
+    },
+    [],
+  );
   return (
     <>
       {props.add ? <AddPage off={!live} /> : props.server ? <OnePage key={props.server} id={props.server} off={!live} /> : <ListPage off={!live} />}

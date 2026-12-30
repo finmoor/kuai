@@ -768,4 +768,17 @@
     <string name="mcp_by_plugin">プラグイン</string>
     <string name="mcp_late">変更はセッションの再起動後に反映されます</string>
     <string name="restart_session">セッションを再起動</string>
+    <string name="mcp_login_ellipsis">サインイン…</string>
+    <string name="mcp_logout">ログアウト</string>
+    <string name="mcp_login_wait">サインインを待っています…</string>
+    <string name="mcp_login_again">やり直す</string>
+    <string name="mcp_login_late">サインインがタイムアウトしました。もう一度やり直してください</string>
+    <string name="mcp_client">サインイン用クライアント</string>
+    <string name="mcp_client_id">クライアント ID</string>
+    <string name="mcp_client_secret">クライアントシークレット（任意）</string>
+    <string name="mcp_callback">コールバック URL</string>
+    <string name="mcp_market">公式 MCP レジストリ</string>
+    <string name="mcp_market_none">一致するサーバーがありません</string>
+    <string name="mcp_market_site">プロジェクトページを開く</string>
+    <string name="mcp_market_wait">検索中…</string>
 </resources>

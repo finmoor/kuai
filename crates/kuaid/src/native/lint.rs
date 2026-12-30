@@ -313,12 +313,18 @@ pub fn undeclared(dir: &Path, manifest: &Manifest) -> Vec<String> {
         }
     }
 
-    let own = fr_core::uses::program(&manifest.run[0]);
+    // 它自己的程序，和自带的 MCP 服务的
+    let own: Vec<&str> = (manifest.run.first().into_iter())
+        .chain(manifest.mcp.iter().filter_map(|mcp| mcp.run.first()))
+        .map(|run| fr_core::uses::program(run))
+        .collect();
     let known: Vec<&str> = uses.programs().into_iter().map(|(name, _)| name).collect();
     let runs = r#"(?:^|[^.\w]|\b(?:child_process|cp|subprocess|os|kuai)\.)(?:run|spawn|spawnSync|execFile|execFileSync|exec|execSync|Popen|check_output|check_call|call|system)\s*\(\s*\[?\s*["']([^"'\s]+)"#;
     let runs: BTreeSet<String> = (every(runs).iter())
         .map(|one| fr_core::uses::program(one).to_string())
-        .filter(|name| name != own && !known.iter().any(|one| one.eq_ignore_ascii_case(name)))
+        .filter(|name| {
+            !own.contains(&name.as_str()) && !known.iter().any(|one| one.eq_ignore_ascii_case(name))
+        })
         .collect();
     miss("run", runs.into_iter().collect());
 
@@ -341,6 +347,7 @@ pub fn undeclared(dir: &Path, manifest: &Manifest) -> Vec<String> {
     let given = |name: &str| {
         let set = Regex::new(&format!(r#"\b{name}["']?\s*:"#));
         set.is_ok_and(|set| set.is_match(&text))
+            || manifest.mcp.iter().any(|mcp| mcp.env.contains_key(name))
     };
     let names =
         r#"process\.env(?:\.|\[["'])(\w+)|os\.(?:getenv\(|environ(?:\.get\(|\[))\s*["'](\w+)"#;
@@ -532,6 +539,21 @@ mod tests {
         assert_eq!(
             look("[uses]\nnet = [\"a.b\"]\n", &bare),
             Vec::<String>::new()
+        );
+        // 自带的 MCP 服务：它的程序、清单里设给它的变量不用声明
+        let mcp = [(
+            "main.js",
+            r#"process.env.DOCS; process.env.TOKEN; run("node", [])"#,
+        )];
+        for file in ["other.py", "test.js"] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        assert_eq!(
+            look(
+                "[uses]\n[[mcp]]\nid = \"m\"\nname = \"m\"\nrun = [\"node\", \"m.js\"]\nenv = { DOCS = \"x\" }",
+                &mcp
+            ),
+            ["[uses] 的 env 中未声明：TOKEN"]
         );
     }
 

@@ -10,14 +10,16 @@
 
 - New MCP page under Manage This Host. Add an MCP server once, and Claude Code, Codex, OpenCode, Antigravity and pi sessions started by Kuai can all use it. MCP servers already set up in those programs keep working.
 - Add an MCP server by pasting a URL, a command or a JSON configuration from its documentation, or pick a common one from the list. Kuai checks the connection and shows how many tools it offers.
+- Sign in to an MCP server once in Kuai, and all five AI programs can use it. Kuai renews the sign-in by itself, shows when it has expired, and signs out on the server too. If the browser cannot return to Kuai, paste the URL from its address bar.
+- Search the official MCP registry while adding a server. Values to fill in come with the publisher's description.
 - Choose which AI programs use each MCP server, and limit it to selected projects. Changes apply to sessions started afterwards.
 - Import MCP servers already set up in your AI programs, by copying them or moving them to Kuai. The original file is backed up before anything is removed from it.
 - Antigravity reads MCP servers only from its own settings file, so Kuai asks before adding any to it.
 - MCP servers sync between your hosts like presets and plugins. Keys and tokens you enter stay with Kuai and are not written to your AI programs' settings files.
 - An AI in a session can suggest an MCP server, which stays off until you allow it.
 - The MCP servers section in a session's details now tells the ones provided by Kuai from the ones in your own settings files, and says why one was left out.
-- New commands: `kuai mcp list`, `add`, `remove`, `on`, `off` and `check`.
-- Android: Add, import, edit and check MCP servers from the host page.
+- New commands: `kuai mcp list`, `add`, `remove`, `on`, `off`, `check`, `login`, `logout` and `search`.
+- Android: Add, import, edit and check MCP servers from the host page, sign in to them in the phone's browser, and search the official registry.
 - Sessions in a run environment can no longer be opened in a directory that contains Kuai's own data, such as your home directory, because programs inside could reach it. Choose a subdirectory instead.
 
 ## 3.5.0

@@ -71,13 +71,13 @@ fn board(ui: &Ui) -> Board {
     serde_json::from_str(&ui.kuai(&["mcp", "list", "--json"])).unwrap()
 }
 
-fn kept(ui: &Ui, name: &str) -> Option<Row> {
+pub(super) fn kept(ui: &Ui, name: &str) -> Option<Row> {
     let rows = board(ui).servers.into_iter();
     rows.into_iter().find(|row| row.server.name == name)
 }
 
 /// 等主机上叫 `name` 的变成 `ready` 要的样子。
-async fn until_kept(
+pub(super) async fn until_kept(
     cx: &mut TestAppContext,
     ui: &Ui,
     name: &str,
@@ -94,18 +94,18 @@ async fn until_kept(
     }
 }
 
-fn label(window: &Window, id: impl Into<ElementId>) -> String {
+pub(super) fn label(window: &Window, id: impl Into<ElementId>) -> String {
     let one = window.try_find(id);
     one.and_then(|one| one.label().map(|label| label.to_string()))
         .unwrap_or_default()
 }
 
-fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
+pub(super) fn click(cx: &mut TestAppContext, handle: AnyWindowHandle, id: impl Into<ElementId>) {
     let id = id.into();
     in_window(cx, handle, |window, cx| window.click(id, cx));
 }
 
-fn open(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) {
+pub(super) fn open(cx: &mut TestAppContext, handle: AnyWindowHandle, ws: &Entity<Workspace>) {
     in_window(cx, handle, |window, cx| {
         ws.update(cx, |ws, cx| ws.open_host_section(Section::Mcp, window, cx))
     });

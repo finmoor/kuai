@@ -228,6 +228,7 @@ pub fn method_allowed(method: &str) -> bool {
         crate::mcp::method::LOGOUT,
         crate::mcp::method::CALLBACK,
         crate::mcp::method::CALLBACK_WAIT,
+        crate::mcp::method::CALLBACK_STOP,
         crate::mcp::method::MARKET,
         // 技能：装的内容 AI 会照着做，和加 MCP 服务是一回事
         crate::skills::method::LIST,

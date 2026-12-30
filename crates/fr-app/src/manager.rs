@@ -798,6 +798,12 @@ impl ManagerView {
         Some(page)
     }
 
+    /// 开着的「MCP」页（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn mcp(&self) -> Option<Entity<crate::mcp_page::McpPage>> {
+        self.mcp.clone()
+    }
+
     /// 「插件」那一页：主机认得 `plugins` 才有，换了主机重新建。
     fn plugins_page(
         &mut self,
