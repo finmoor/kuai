@@ -810,8 +810,7 @@ impl Hub {
         done
     }
 
-    #[cfg(test)]
-    pub fn carried_in(&self, term: &str) -> Option<Made> {
+    pub(super) fn carried_in(&self, term: &str) -> Option<Made> {
         let all = self.launches.made.locked();
         all.values().find(|made| made.terms.contains(term)).cloned()
     }
