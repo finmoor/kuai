@@ -218,7 +218,7 @@ fn verify(app: &Entity<AppState>, ask: PassAsk, window: &mut Window, cx: &mut Ap
 }
 
 /// 请本机的 kuaid 做一件不用等结果的事（`host.ask`、`host.leave`），没做成说一声。
-fn tell(
+pub fn tell(
     app: &Entity<AppState>,
     method: &'static str,
     params: impl Serialize,
@@ -260,6 +260,14 @@ pub fn leave(app: &Entity<AppState>, window: &mut Window, cx: &mut App) {
     let app_ = app.clone();
     confirm(act(app, "leave", "", cx), window, cx, move |window, cx| {
         tell(&app_, method::HOST_LEAVE, json!({}), window, cx)
+    });
+}
+
+/// 「更换标识…」：本机和另一台标识相同，`run` 见 [`RollView::renew`]。先问一句。
+pub fn renew(app: &Entity<AppState>, run: String, window: &mut Window, cx: &mut App) {
+    let app_ = app.clone();
+    confirm(act(app, "renew", "", cx), window, cx, move |window, cx| {
+        tell(&app_, method::HOST_RENEW, json!({ "run": run }), window, cx)
     });
 }
 

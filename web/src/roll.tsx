@@ -34,7 +34,28 @@ export interface Roll {
   asks: RollAsk[];
   /** 有主机的公钥等着以管理员身份写进、删掉：写成一句话，没有是空的 */
   waiting: string;
-  own: { machine: string; name: string; addresses: string[]; public: string; user: string; ssh: boolean; port: number; code: string; note: string };
+  /** 有主机和另一台的标识相同，暂停了同步：写成一句话，没有是空的 */
+  twin: string;
+  /** 说的是本机，能在这里换标识 */
+  renew: string;
+  own: {
+    server: string;
+    machine: string;
+    name: string;
+    addresses: string[];
+    public: string;
+    user: string;
+    ssh: boolean;
+    port: number;
+    code: string;
+    note: string;
+    heirs: Heir[];
+  };
+}
+/** 可以由新加的一台接替的 */
+interface Heir {
+  server: string;
+  name: string;
 }
 interface RollRow {
   server: string;
@@ -44,6 +65,7 @@ interface RollRow {
   fixed: boolean;
   note: string;
   addresses: string[];
+  heirs: Heir[];
 }
 interface Act {
   title: string;
@@ -221,6 +243,62 @@ export function WaitingKeys() {
       <span class="sp">{waiting}</span>
       <Btn onClick={() => void attempt(write)}>{t("完成设置…")}</Btn>
     </Strip>
+  );
+}
+
+/** 「同步」页顶上：有主机和另一台的标识相同（克隆出来的系统）。说的是本机时在这里换。 */
+export function TwinNote() {
+  const roll = rollHere.value;
+  if (!roll?.twin) return null;
+  const renew = async () => {
+    const at = here();
+    if (at && (await agree(says(at, "renew", "", true)))) await attempt(() => call("host.renew", { run: roll.renew }));
+  };
+  return (
+    <Strip icon="triangleAlert" tone="warn">
+      <span class="sp">{roll.twin}</span>
+      {roll.renew && <Btn onClick={() => void renew()}>{t("更换标识…")}</Btn>}
+    </Strip>
+  );
+}
+
+/** 「接替其他主机…」：重装了系统、重新加进来的，用原来那台的名称和设置。没有能接替的不显示。 */
+function SucceedButton(props: { at: Where; server: string; heirs: Heir[]; onDone?: () => void }) {
+  const [picked, setPicked] = useState<string | null>(null);
+  if (!props.heirs.length) return null;
+  const act = says(props.at, "succeed", props.server, true);
+  const close = () => setPicked(null);
+  const run = async () => {
+    const old = picked;
+    close();
+    if (await attempt(() => props.at.call("host.succeed", { old, id: props.server }))) props.onDone?.();
+  };
+  return (
+    <>
+      <Btn onClick={() => setPicked(props.heirs[0].server)}>{t("接替其他主机…")}</Btn>
+      {picked !== null && (
+        <Dialog title={act.title} onClose={close} width={440} class="rdlg">
+          <p class="rtext">{act.body}</p>
+          <div class="rheirs">
+            {props.heirs.map((heir) => (
+              <label key={heir.server}>
+                <input type="radio" name="heir" checked={picked === heir.server} onChange={() => setPicked(heir.server)} />
+                <span>{heir.name}</span>
+              </label>
+            ))}
+          </div>
+          <div class="cdg-btns">
+            <span class="sp" />
+            <button class="btn sm" onClick={close}>
+              {t("取消")}
+            </button>
+            <button class="btn sm pri" onClick={() => void run()}>
+              {act.ok}
+            </button>
+          </div>
+        </Dialog>
+      )}
+    </>
   );
 }
 
@@ -601,6 +679,7 @@ export function AccessLine(props: { conn: Conn; store: unknown; id: string }) {
       <span class="ly-fsw">
         <Switch small on={row.on} label={t("可连接其他主机")} disabled={row.fixed} onChange={(on) => void flip(on)} />
         <FormNote>{row.note}</FormNote>
+        <SucceedButton at={at} server={props.id} heirs={row.heirs} onDone={() => setTurn((n) => n + 1)} />
       </span>
     </FormLine>
   );
@@ -743,6 +822,11 @@ export function OwnConn() {
                 <Btn tone="pri" onClick={openJoin}>
                   {t("加入已有主机…")}
                 </Btn>
+              </div>
+            )}
+            {own.heirs.length > 0 && (
+              <div class="ccard-b">
+                <SucceedButton at={here()!} server={own.server} heirs={own.heirs} />
               </div>
             )}
           </FormCard>

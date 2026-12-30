@@ -93,6 +93,7 @@ mod term;
 #[cfg(windows)]
 mod tray;
 mod trust;
+mod twin;
 mod warm;
 mod web;
 #[cfg(windows)]

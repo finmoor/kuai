@@ -224,6 +224,12 @@ fn admit(shared: &Shared, secret: &Secret, hello: &Hello) -> Result<()> {
     if !proves(&check_of(secret)?, &claim, &hello.proof) {
         bail!("{}", tr("加入码无效或已过期"));
     }
+    if hello.machine == shared.workspaces.machine() {
+        let message = tr("两台主机的标识相同，请先在新主机的「同步」页中更换标识");
+        return Err(ApiError::new(ErrorCode::Conflict, message)
+            .with_details(serde_json::json!({ "twin": hello.machine }))
+            .into());
+    }
     let_in::welcome(shared, &hello.machine, &hello.member)
 }
 
@@ -255,6 +261,7 @@ fn answer(shared: &Shared, secret: &Secret, hello: &Hello) -> Result<Welcome> {
         machine,
         member,
         error: String::new(),
+        twin: false,
     })
 }
 
@@ -289,6 +296,7 @@ pub fn serve(id: &str) -> Result<()> {
     };
     let welcome = run().unwrap_or_else(|err| Welcome {
         error: format!("{err:#}"),
+        twin: crate::twin::of(&err).is_some(),
         ..Welcome::default()
     });
     let mut out = std::io::stdout().lock();
@@ -517,6 +525,9 @@ fn accept(
     spot: &Spot,
 ) -> Result<Server> {
     if !welcome.error.is_empty() {
+        if welcome.twin {
+            crate::replica::twinned(shared);
+        }
         bail!("{}", welcome.error);
     }
     let own = (hello.machine.as_str(), &hello.member);

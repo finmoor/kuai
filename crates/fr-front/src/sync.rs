@@ -85,6 +85,8 @@ pub struct SyncBoard {
     pub recent: Vec<SyncChange>,
     /// 这台的设备码；老的 kuaid 没有
     pub code: String,
+    /// 有主机和另一台的标识相同（[`crate::roll::RollView::twin`]）；没有是空的
+    pub twin: String,
     /// 最底下一行：哪些不同步
     pub apart: String,
 }
@@ -222,6 +224,7 @@ pub fn board(store: &Store, status: &Status, clock: Clock) -> SyncBoard {
             })
             .collect(),
         code: status.code.clone(),
+        twin: crate::roll::twin(store, status),
         apart: sync_view::apart().to_string(),
     }
 }

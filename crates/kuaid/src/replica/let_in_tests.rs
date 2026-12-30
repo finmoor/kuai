@@ -521,3 +521,81 @@ fn 自己关掉的_再打开要别处允许() {
     assert!(lets(&desk, &laptop) && lets(&server, &laptop));
     assert!(let_in::refusal(&laptop, &id(&laptop)).is_none());
 }
+
+#[test]
+fn 重装了系统_新的接替旧的_各台都跟着() {
+    let dir = TempDir::new();
+    let [desk, server, laptop] = three(&dir);
+    let fresh = machine(&dir, "fresh");
+    enroll(&fresh);
+    // 服务器上的工作区里有笔记本上的仓库
+    let old = listed(&server, &id(&laptop));
+    let repo = fr_core::store::RepoRef {
+        server: Some(old),
+        path: "/srv/shop".into(),
+    };
+    let add = |store: &mut Store| {
+        store.workspaces.push(fr_core::store::Workspace {
+            name: "默认".into(),
+            repos: vec![repo.clone()],
+            ..Default::default()
+        });
+        Ok((true, ()))
+    };
+    server.workspaces.change(add).unwrap();
+    enter(&fresh, &desk).unwrap();
+    let row = |one: &Shared, who: &Shared| listed(one, &id(who));
+    // 没有登录权的改不了
+    pass(&desk, ask(&server, PassState::None, "")).unwrap();
+    sync(&desk, &server);
+    assert!(let_in::succeed(&server, &row(&server, &laptop), &row(&server, &fresh)).is_err());
+    let_in::succeed(&desk, &row(&desk, &laptop), &row(&desk, &fresh)).unwrap();
+    sync(&desk, &server);
+    for one in [&desk, &server] {
+        assert_eq!(hosts_of(one).len(), 3);
+        assert!(lets(one, &fresh) && !lets(one, &laptop));
+    }
+    let store = server.workspaces.kept();
+    let moved = store.workspaces[0].repos[0].server.clone();
+    assert_eq!(moved, Some(row(&server, &fresh)));
+    // 旧的那台要是还在，回来也进不了
+    assert!(enter(&laptop, &server).is_err());
+    // 自己接替不了自己，也不能把本机换掉
+    let own = desk.workspaces.get().own.unwrap().id;
+    let other = row(&desk, &server);
+    assert!(let_in::succeed(&desk, &other, &other).is_err());
+    assert!(let_in::succeed(&desk, &own, &other).is_err());
+}
+
+#[test]
+fn 两台的标识一样_不和它们同步_两边都知道() {
+    let dir = TempDir::new();
+    let [desk, server, _] = three(&dir);
+    let say = |run: &str| Exchange {
+        run: run.into(),
+        ..exchange_of(&server, &desk)
+    };
+    answer(&desk, say("a")).unwrap();
+    answer(&desk, say("b")).unwrap();
+    assert!(desk.replica.status(&desk).twins.is_empty(), "只是重启了");
+    let err = answer(&desk, say("a")).unwrap_err();
+    assert_eq!(crate::twin::of(&err), Some(id(&server)));
+    assert_eq!(desk.replica.status(&desk).twins, [id(&server)]);
+    // 那边据此知道说的是自己
+    told_twin(&server, &err);
+    assert_eq!(server.replica.status(&server).twins, [id(&server)]);
+    told_twin(&desk, &err);
+    assert_eq!(desk.replica.status(&desk).twins, [id(&server)]);
+    // 冒出来一台说自己就是本机的
+    let mut own = exchange_of(&server, &desk);
+    (own.from, own.run) = (id(&desk), "c".into());
+    assert!(answer(&desk, own).is_err());
+    assert_eq!(desk.replica.status(&desk).twins.len(), 2);
+    // 换标识要说对是哪台现在的号
+    assert!(crate::twin::renew(&desk, "c").is_err());
+}
+
+/// `from` 对 `to` 说的头一句。
+fn exchange_of(from: &Shared, to: &Shared) -> Exchange {
+    say(from, &BTreeSet::new(), &id(to), &BTreeSet::new()).unwrap()
+}

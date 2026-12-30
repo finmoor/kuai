@@ -249,6 +249,23 @@ impl Render for SyncPage {
         let head = lay::page_head(tr("同步"), note, button, cx);
         let muted = Look::of(cx).muted;
         let mut parts: Vec<AnyElement> = Vec::new();
+        // 克隆出来的机器可能还没加入，暂无其他主机时也要说
+        let roll = (read.as_ref()).map(|(store, status)| fr_front::roll::roll(store, status));
+        if let Some(roll) = roll.filter(|roll| !roll.twin.is_empty()) {
+            let warning = Look::of(cx).warning;
+            let own = !roll.renew.is_empty() && self.key == fr_ui::machines::LOCAL;
+            let renew = cx.listener(move |this, _, window, cx| {
+                fr_ui::roll::renew(&this.app, roll.renew.clone(), window, cx)
+            });
+            parts.push(
+                lay::strip(IconName::TriangleAlert, warning, cx)
+                    .child(div().flex_1().whitespace_normal().child(roll.twin))
+                    .when(own, |strip| {
+                        strip.child(lay::aside("sync-renew", tr("更换标识…")).on_click(renew))
+                    })
+                    .into_any_element(),
+            );
+        }
         match read {
             None => {
                 let said = if live {

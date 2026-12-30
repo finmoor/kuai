@@ -15,11 +15,11 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     let store = shared.workspaces.get();
     let known = store.server(ask.host.trim()).cloned();
     let found = store.found_by(ask.host.trim()).is_some();
-    let opened = own_exe().and_then(|exe| {
+    let open = || -> Result<_> {
         let local = Local {
-            store,
+            store: shared.workspaces.get(),
             build: shared.build.clone(),
-            exe,
+            exe: own_exe()?,
         };
         let front = Front {
             quiet: ask.quiet,
@@ -33,7 +33,30 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
             lang: *conn.lang.locked(),
         });
         shared.hosts.open(&front, &local, ask, sink)
-    });
+    };
+    let mut opened = open();
+    // 刚添加的是克隆出来的，和别的主机一个标识：给它换一个，等它重启好
+    if let (Ok(tunnel), Some(known), false) = (&opened, &known, found) {
+        let machine = tunnel.hello["machine"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let parted = crate::twin::part(shared, known, &machine).unwrap_or_else(|err| {
+            crate::daemon::log(&format!("Could not renew the ID of a clone: {err:#}"));
+            false
+        });
+        for _ in 0..if parted { 20 } else { 0 } {
+            if let Ok(tunnel) = &opened {
+                tunnel.close();
+            }
+            std::thread::sleep(Duration::from_secs(1));
+            opened = open();
+            let renewed = |tunnel: &Tunnel| tunnel.hello["machine"].as_str() != Some(&machine);
+            if abort.fired() || opened.as_ref().is_ok_and(renewed) {
+                break;
+            }
+        }
+    }
     conn.running.locked().remove(&id);
     let tunnel = match opened {
         Ok(tunnel) => tunnel,

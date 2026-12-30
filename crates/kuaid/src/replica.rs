@@ -33,6 +33,7 @@ use fr_core::sync::{self, Digests, Exchange, Forget, Pick, Status, Trust, Vouch}
 use crate::conn::Shared;
 use crate::dial::Local;
 use crate::let_in;
+use crate::twin::{self, Twins};
 
 pub(crate) mod config;
 pub mod homes;
@@ -85,6 +86,8 @@ struct State {
     looked: Option<Instant>,
     /// 上次告诉各台的「这台没在用的」（[`ledger::Part::doubt`]）：不在摘要里，变了要另说。键是机器标识
     told: HashMap<String, BTreeSet<String>>,
+    /// 各台这次运行的号：标识一样的两台认得出来
+    twins: Twins,
     /// 上次给各端看的是什么、是第几次
     shown: String,
     turn: u64,
@@ -155,6 +158,8 @@ impl State {
                     .then(|| server.clone());
                 let wait = match peer.stuck {
                     Some(_) => STUCK,
+                    // 换好了标识要认得出来，不越隔越久
+                    None if twin::of(&err).is_some() => twin::RETRY,
                     None => RETRY[peer.failures.min(RETRY.len() - 1)],
                 };
                 peer.failures += 1;
@@ -250,6 +255,8 @@ impl Replicator {
         self.config.lock(shared).fill(shared, &mut status);
         let_in::fill(shared, &store, &mut status);
         let state = self.state.locked();
+        status.twins = state.twins.list(Instant::now());
+        status.run = twin::run().to_string();
         status.peers = (peers_of(&store, me).into_iter())
             .map(|server| {
                 let peer = state.peers.get(&server.id).cloned().unwrap_or_default();
@@ -400,7 +407,7 @@ pub fn start(shared: &Arc<Shared>) {
 /// 名单里总有自己：没有就登记上（见 [`replica::enroll`]）。被移除了的不自己加回来。
 pub(crate) fn enroll(shared: &Shared) {
     let me = shared.workspaces.machine().to_string();
-    if let_in::removed(shared).contains(&me) {
+    if let_in::left(shared) {
         return;
     }
     let entered = shared.workspaces.change(|store| {
@@ -604,8 +611,9 @@ fn exchange_with(
     call: impl Fn(&Exchange) -> Result<Exchange>,
 ) -> Result<()> {
     let call = |ask: Exchange| -> Result<Exchange> {
-        let got = call(&ask)?;
+        let got = call(&ask).inspect_err(|err| told_twin(shared, err))?;
         anyhow::ensure!(got.from == to, tr("主机的机器标识前后不一致，未同步"));
+        one_of(shared, &got)?;
         absorb(shared, &got, Some(server))?;
         Ok(got)
     };
@@ -626,6 +634,7 @@ fn exchange_with(
 
 /// `sync.exchange`：别的主机来交换。
 pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
+    one_of(shared, &ask)?;
     let known = replica::id_ok(&ask.from) && ask.from != shared.workspaces.machine();
     anyhow::ensure!(known, tr("主机的机器标识无效，未同步"));
     absorb(shared, &ask, None)?;
@@ -633,6 +642,37 @@ pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     // 不一样就回整份（它推过来合并了还不一样：它缺本机的）
     let whole = differ(shared, &ask.digests, &ask.from);
     say(shared, &whole, &ask.from, &ask.need)
+}
+
+/// 说话的（`got`）是独一台，不是和别的主机共用一个标识的两台里的一台（见 [`crate::twin`]）：两台的混在一起，名单里那条
+/// 一会儿是这台的地址，一会儿是那台的。
+fn one_of(shared: &Shared, got: &Exchange) -> Result<()> {
+    let now = Instant::now();
+    let twin = {
+        let mut state = shared.replica.state.locked();
+        if got.from == shared.workspaces.machine() && got.run != twin::run() {
+            state.twins.told(&got.from, now);
+        }
+        state.twins.saw(&got.from, &got.run, now)
+    };
+    match twin {
+        true => Err(twin::refusal(&got.from)),
+        false => Ok(()),
+    }
+}
+
+/// 对方不和这台同步，是因为另有一台的标识和这台一样：记下，给用户看。
+pub(crate) fn told_twin(shared: &Shared, err: &anyhow::Error) {
+    if twin::of(err).is_some_and(|machine| machine == shared.workspaces.machine()) {
+        twinned(shared);
+    }
+}
+
+/// 有另一台的标识和这台一样。
+pub(crate) fn twinned(shared: &Shared) {
+    let me = shared.workspaces.machine();
+    (shared.replica.state.locked().twins).told(me, Instant::now());
+    shared.replica.tell(shared);
 }
 
 /// 和 `to` 的（`theirs`）不一样的几类；没有两台都开着、没读出来的不算。
@@ -678,6 +718,7 @@ fn say(
     }
     let [hosts, ssh] = listed;
     Ok(Exchange {
+        run: twin::run().to_string(),
         now: now_ms(),
         key: config.public(shared),
         roll: store.replica.roll_for(&me, to),
@@ -731,13 +772,24 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
             && both.contains(&class)
         {
             let mut theirs = theirs.clone().only(class);
+            let mut heirs = false;
             if class == Class::Hosts {
-                let removed = let_in::removed(shared);
-                replica::keep_listed(&shared.workspaces.kept(), &mut theirs, &removed);
+                let store = shared.workspaces.kept();
+                let mut removed = let_in::removed(shared);
+                // 等着接替的登记先留着，见 [`replica::waits`]
+                let all = removed.clone();
+                removed.retain(|machine, _| !replica::waits(&store, &all, machine));
+                heirs = removed.len() < all.len();
+                let removed: BTreeSet<String> = removed.into_keys().collect();
+                replica::keep_listed(&store, &mut theirs, &removed);
             }
             absorb_listed(shared, theirs)?;
             if class == Class::Hosts {
                 enroll(shared);
+            }
+            // 接替的那台的登记可能刚到
+            if heirs {
+                let_in::hear(shared, &Default::default())?;
             }
         }
     }

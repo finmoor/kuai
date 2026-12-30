@@ -7,7 +7,7 @@ import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
 import { Cell, CreateButton } from "./lay";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage, Section, Words } from "./prefs";
-import { openJoin, WaitingKeys } from "./roll";
+import { openJoin, TwinNote, WaitingKeys } from "./roll";
 import { call, can, core, generation, go, link, tick, via } from "./state";
 import { attempt, confirm, fail, Popup, Switch } from "./ui";
 import { offsetAt } from "./zone";
@@ -368,6 +368,7 @@ export function SyncSection() {
   const said = !board ? (live ? t("正在读取…") : t("主机未连接")) : board.alone ? t("暂无其他主机。添加后，配置在各台主机之间保持一致。") : "";
   return (
     <PrefPage title={t("同步")} note={board?.note} side={side} back="/manage" wide>
+      <TwinNote />
       {!board || said ? (
         <List>
           <Nothing>{said}</Nothing>

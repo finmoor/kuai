@@ -107,6 +107,9 @@ pub struct Welcome {
     /// 没成的原因；别的都是空的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
+    /// 没成是因为新机器和这台的标识一样：它是克隆出来的
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub twin: bool,
 }
 
 /// `proof` 证明的那段：两台各自的标识和公钥，连的是哪个 SSH 服务。`welcome` 里带上对方的 [`Hello`]。

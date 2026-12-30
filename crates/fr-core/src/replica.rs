@@ -833,16 +833,76 @@ pub fn alone(store: &mut Store, me: &str) {
     store.replica.passes = Passes::default();
 }
 
-/// 从名单里移除了的几台（机器标识）：它们的登记删掉。返回变没变（墓碑、时间戳由之后的 [`stamp`] 记）。
-pub fn expel(store: &mut Store, removed: &BTreeSet<String>) -> bool {
-    let out = |server: &Server| (server.machine.as_ref()).is_some_and(|one| removed.contains(one));
-    let ids: Vec<String> = (store.servers.iter().filter(|server| out(server)))
-        .map(|server| server.id.clone())
-        .collect();
-    let ops: Vec<Op> = (ids.iter().cloned())
-        .map(|id| Op::RemoveServer { id })
-        .collect();
+/// 从名单里移除了的几台（机器标识 → 接替它的那台，没有的是空的）：它们的登记删掉，指着它们的改指接替的。接替的还没登记
+/// 的（[`waits`]）先留着。返回变没变（墓碑、时间戳由之后的 [`stamp`] 记）。
+pub fn expel(store: &mut Store, removed: &BTreeMap<String, String>, me: &str) -> bool {
+    let mut ops = Vec::new();
+    for (machine, heir) in removed {
+        if waits(store, removed, machine) {
+            continue;
+        }
+        let Some(old) = store.server_of(machine).cloned() else {
+            continue;
+        };
+        if let Some(new) = store.server_of(heir).map(|new| new.id.clone()) {
+            hand_over(store, &old, &new, me);
+        }
+        ops.push(Op::RemoveServer { id: old.id });
+    }
     !ops.is_empty() && store.apply(&ops, cfg!(windows)).unwrap_or(false)
+}
+
+/// 移除了的 `machine` 有主机接替，那台的登记还没传过来：先不删，不然指着它的不知道改指谁。
+pub fn waits(store: &Store, removed: &BTreeMap<String, String>, machine: &str) -> bool {
+    let heir = removed.get(machine).filter(|heir| !heir.is_empty());
+    heir.is_some_and(|heir| !removed.contains_key(heir) && store.server_of(heir).is_none())
+}
+
+/// 指着登记 `old` 的都改指 `new`（编号）；只归本机的几项，`new` 没设过的用它的。
+fn hand_over(store: &mut Store, old: &Server, new: &str, me: &str) {
+    let own = (store.server(new)).is_some_and(|one| one.machine.as_deref() == Some(me));
+    for repos in store.workspaces.iter_mut().map(|one| &mut one.repos) {
+        for repo in repos.iter_mut() {
+            if repo.server.as_deref() == Some(&old.id) {
+                repo.server = (!own).then(|| new.to_string());
+            }
+        }
+        let mut had = BTreeSet::new();
+        repos.retain(|repo| had.insert((repo.server.clone(), repo.path.clone())));
+    }
+    for server in &mut store.servers {
+        if server.jump.as_deref() == Some(&old.id) {
+            server.jump = (server.id != new).then(|| new.to_string());
+        }
+        if server.id == new {
+            server.manual_connect |= old.manual_connect;
+        }
+    }
+}
+
+/// 主机 `old` 重装了系统，换成了 `new`（都是编号）：名称和设置用原来的。
+pub fn succeed(store: &mut Store, old: &str, new: &str) {
+    let Some(old) = store.server(old).cloned() else {
+        return;
+    };
+    let called = old.machine.as_ref().and_then(|one| {
+        let member = store.replica.members.get(one)?;
+        Some(member.name.clone())
+    });
+    let Some(new) = store.servers.iter_mut().find(|one| one.id == new) else {
+        return;
+    };
+    new.name = match old.name.is_empty() {
+        true => called.unwrap_or_default(),
+        false => old.name,
+    };
+    new.forward_agent |= old.forward_agent;
+    if old.start_dir.is_some() {
+        new.start_dir = old.start_dir;
+    }
+    if old.jump.as_deref() != Some(&new.id) && old.jump.is_some() {
+        new.jump = old.jump;
+    }
 }
 
 /// 别处给的名单里，删主机的只有两种作数：那台已经移除了（`removed`），或者还不知道它是哪台机器。没有登录权的主机改不了

@@ -22,6 +22,9 @@ pub type Digests = BTreeMap<String, String>;
 pub struct Exchange {
     /// 说话的这台（机器标识）
     pub from: String,
+    /// 它这次运行的号（[`crate::protocol::DaemonInfo::run`]）：分得出克隆出来的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
     /// 它的钟（Unix 毫秒）
     #[serde(default)]
     pub now: u64,
@@ -91,6 +94,12 @@ pub struct Status {
     /// 公钥等着以管理员身份写进、删掉的几台（机器标识）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,
+    /// 和另一台主机的标识相同、暂停了同步的（机器标识，可以是这台自己）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub twins: Vec<String>,
+    /// 这台这次运行的号，换标识（`host.renew`）时带上
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
 }
 
 impl Status {

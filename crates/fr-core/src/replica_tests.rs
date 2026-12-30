@@ -1,5 +1,5 @@
 use super::*;
-use crate::store::{ForwardKind, Op};
+use crate::store::{ForwardKind, Op, RepoRef, Workspace};
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -1316,9 +1316,71 @@ fn 名单_删主机_移除了的才算() {
     assert!(take(&mut a.clone(), &[C]).is_empty());
     // 移除：登记删掉，别的不动；没有的不算改
     let before = a.clone();
-    let out = BTreeSet::from([C.to_string()]);
-    assert!(expel(&mut a, &out) && !expel(&mut a, &out));
+    let out = BTreeMap::from([(C.to_string(), String::new())]);
+    assert!(expel(&mut a, &out, A) && !expel(&mut a, &out, A));
     stamp(&before, &mut a, A, 4000);
     assert_eq!(ids(&a), ["s2"]);
     assert!(a.replica.gone.contains_key("m:s1"));
+}
+
+#[test]
+fn 名单_重装了系统_新的接替旧的() {
+    const NEW: &str = "dddddddddddddddddddddddddddddddd";
+    let mut a = Store::default();
+    let mut old = server("s1", "工作站", "dev@old");
+    (old.start_dir, old.manual_connect) = (Some("/srv".into()), true);
+    let ops = [
+        Op::AddServer { server: old },
+        Op::AddServer {
+            server: Server {
+                jump: Some("s1".into()),
+                ..server("s2", "内网", "dev@inner")
+            },
+        },
+    ];
+    local(&mut a, A, 1000, &ops);
+    met(&mut a, A, 1001, "s1", C);
+    a.workspaces.push(Workspace {
+        name: "默认".into(),
+        repos: vec![RepoRef {
+            server: Some("s1".into()),
+            path: "/srv/shop".into(),
+        }],
+        ..Workspace::default()
+    });
+    let removed = BTreeMap::from([(C.to_string(), NEW.to_string())]);
+    // 新的那台的登记还没传过来：不删旧的
+    assert!(waits(&a, &removed, C) && !expel(&mut a, &removed, A));
+    let add = [Op::AddServer {
+        server: server("s3", "", "dev@new"),
+    }];
+    local(&mut a, A, 2000, &add);
+    met(&mut a, A, 2001, "s3", NEW);
+    succeed(&mut a, "s1", "s3");
+    assert!(expel(&mut a, &removed, A));
+    let new = a.server("s3").unwrap();
+    assert_eq!(
+        (new.name.as_str(), new.destination.as_str()),
+        ("工作站", "dev@new")
+    );
+    assert_eq!(new.start_dir.as_deref(), Some("/srv"));
+    assert!(new.manual_connect && a.server("s1").is_none());
+    assert_eq!(a.server("s2").unwrap().jump.as_deref(), Some("s3"));
+    assert_eq!(a.workspaces[0].repos[0].server.as_deref(), Some("s3"));
+    // 就是本机重装了：它的仓库成了本机的
+    let mut own = Store::default();
+    local(
+        &mut own,
+        NEW,
+        1000,
+        &[Op::AddServer {
+            server: server("s1", "工作站", "dev@old"),
+        }],
+    );
+    met(&mut own, NEW, 1001, "s1", C);
+    enroll(&mut own, NEW);
+    own.workspaces = a.workspaces.clone();
+    own.workspaces[0].repos[0].server = Some("s1".into());
+    assert!(expel(&mut own, &removed, NEW));
+    assert_eq!(own.workspaces[0].repos[0].server, None);
 }

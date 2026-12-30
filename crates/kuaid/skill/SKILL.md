@@ -191,7 +191,7 @@ kuai forge types | set <主机名> --forge <平台> | delete <主机名>   # 自
 
 ## 主机
 
-Kuai 主机菜单中的主机（经 SSH 连接、各装一个 kuaid），名单保存在此主机上。
+Kuai 主机菜单中的主机（经 SSH 连接、各装一个 kuaid）。名单在各台主机之间同步，在一台上添加、移除，各台都变。
 
 ```sh
 kuai host list | show <主机>
@@ -200,8 +200,15 @@ kuai host test <主机>                                      # 测试连接，�
 kuai host code [<编号>]                                    # 此主机的编号（会话号的前一段），带编号的是更改；- 随机生成
 kuai host secret set <主机> --stdin | delete <主机>…        # 登录密码或私钥口令，只能存、删
 kuai host forward <主机> <端口> [--listen <端口>]           # 将主机上的端口转发过来，按 Ctrl+C 停止
+kuai host invite [--address <公网地址>]                     # 生成加入码并等待新主机加入，10 分钟内有效；须在后台运行
+kuai host join <加入码> [--from <user@host:port>]           # 让此主机加入已有主机的名单
+kuai host allow <主机> [--code <设备码>] | deny <主机>       # 允许、不允许它连接其他主机
+kuai host ask [--cancel] | leave                           # 请求允许此主机连接其他主机；退出名单
+kuai host succeed <新主机> --from <原主机>                  # 重装系统后重新加入的接替原来的；新主机是本机时写 -
+kuai host renew                                            # 克隆出来的主机更换标识并退出名单
 ```
 
+- `invite`、`join`、`allow`、`deny`、`ask`、`leave`、`succeed`、`renew` 和 `delete` 会改变哪台主机能登录哪台：只在用户明确要求时运行，加入码不要写进文件或发给别人。
 - 加 `--host <主机>` 在那台主机上执行，例如 `kuai --host dev session list`；名单中 A 名下的 B 写作 `A>B`。命令的路径参数（相对路径和 `~`）从那台主机的主目录算；`--from <JSON 文件>`、`ssh import <来源> <文件>`、`ssh export <文件>`、`ssh key import <文件>`、`api --input`/`--output` 读写的是运行 kuai 的这台电脑上的文件。`daemon upgrade` 不支持 `--host`。不能和 `--current` 同用。
 - 主机的选项：`--jump`（跳板机）、`--identity-file`、`--forward-agent yes|no`、`--password-auth yes|no`、`--start-dir`、`--auto-connect yes|no`、`--enabled yes|no`、`--from <JSON 文件>`。
 - 不经 SSH 的（WSL 随 Kuai 提供，容器等由插件提供）：`kuai host add <名称> --reach docker-reach/docker --with container=web`，可用的见 `kuai plugin reaches`。

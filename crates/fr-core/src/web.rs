@@ -224,6 +224,8 @@ pub fn method_allowed(method: &str) -> bool {
         crate::protocol::method::HOST_ASK,
         crate::protocol::method::HOST_LEAVE,
         crate::protocol::method::HOST_KEYS,
+        crate::protocol::method::HOST_SUCCEED,
+        crate::protocol::method::HOST_RENEW,
         crate::protocol::method::HOST_JOIN_START,
         crate::protocol::method::HOST_JOIN_STATE,
         crate::protocol::method::HOST_JOIN_CANCEL,

@@ -1914,6 +1914,23 @@ impl ManagerView {
                         .into_any_element(),
                 );
             }
+            // 重装了系统、重新加进来的：接替原来那台
+            let heirs = (fr_ui::roll::row(&self.app, key, cx))
+                .map(|row| row.heirs)
+                .unwrap_or_default();
+            if !heirs.is_empty() {
+                let (app, id) = (self.app.clone(), key.to_string());
+                buttons.push(
+                    Button::new("server-succeed")
+                        .secondary()
+                        .small()
+                        .label(tr("接替其他主机…"))
+                        .on_click(move |_, window, cx| {
+                            crate::heir_dialog::show(&app, &id, heirs.clone(), window, cx)
+                        })
+                        .into_any_element(),
+                );
+            }
             // 插件自动列出的只读
             if !fr_ui::settings::auto_listed(key) {
                 buttons.push(

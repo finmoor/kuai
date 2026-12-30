@@ -256,6 +256,19 @@ impl OwnConn {
                     .on_click(move |_, window, cx| crate::join_dialog::show(&app, window, cx)),
             )
         });
+        let heirs = view.own.heirs.clone();
+        let succeed = (!heirs.is_empty()).then(|| {
+            let (app, own) = (self.app.clone(), view.own.server.clone());
+            h_flex().pt(px(6.)).child(
+                Button::new("own-succeed")
+                    .secondary()
+                    .small()
+                    .label(tr("接替其他主机…"))
+                    .on_click(move |_, window, cx| {
+                        crate::heir_dialog::show(&app, &own, heirs.clone(), window, cx)
+                    }),
+            )
+        });
         lay::form_card(cx)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("本机")))
             .children(version.map(|version| row("Kuai", version)))
@@ -264,6 +277,7 @@ impl OwnConn {
                 (view.listed).then(|| row(tr("名单"), tf!("{n} 台主机", n = view.others + 1))),
             )
             .children(join)
+            .children(succeed)
     }
 }
 

@@ -368,6 +368,8 @@ pub(super) fn handle(
         | m::HOST_PASS
         | m::HOST_ASK
         | m::HOST_LEAVE
+        | m::HOST_SUCCEED
+        | m::HOST_RENEW
         | m::HOST_KEYS
         | m::HOST_JOIN_START
         | m::HOST_JOIN_STATE
@@ -1445,6 +1447,18 @@ fn listed_request(
             let_in::ask(shared, cancel).and_then(|()| done())
         }
         m::HOST_LEAVE => let_in::leave(shared).and_then(|()| done()),
+        m::HOST_SUCCEED => {
+            let_in::succeed(
+                shared,
+                &required(&params, "old")?,
+                &required(&params, "id")?,
+            )?;
+            done()
+        }
+        m::HOST_RENEW => {
+            crate::twin::renew(shared, &required(&params, "run")?)?;
+            done()
+        }
         m::HOST_KEYS => {
             let elevate = let_in::write_waiting(shared, origin, stopped)?;
             Ok(json!({ "elevate": elevate }))

@@ -49,6 +49,9 @@ pub struct Pass {
     /// 它登录用的公钥（`authorized_keys` 里的类型和内容）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub login: String,
+    /// 移除的：由哪台（机器标识）接替，重装系统的新、旧两台。指着它的改指那台
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub heir: String,
     /// 什么时候定的；`by` 是签的那台
     pub at: Stamp,
     pub sig: String,
@@ -57,12 +60,35 @@ pub struct Pass {
 impl Pass {
     /// 签的是这一段。
     pub fn text(&self, machine: &str) -> String {
-        let Pass { key, login, at, .. } = self;
+        let Pass {
+            key,
+            login,
+            heir,
+            at,
+            ..
+        } = self;
         let state = self.state.id();
         format!(
-            "kuai-pass\n{machine}\n{key}\n{login}\n{state}\n{}\n{}",
+            "kuai-pass\n{machine}\n{key}\n{login}\n{state}\n{heir}\n{}\n{}",
             at.at, at.by
         )
+    }
+
+    /// 还没签的一份。
+    pub fn of(state: PassState) -> Pass {
+        Pass {
+            state,
+            ..Pass::default()
+        }
+    }
+
+    /// 可登录，两把公钥是 `key`、`login`。还没签。
+    pub fn login(key: &str, login: &str) -> Pass {
+        Pass {
+            key: key.into(),
+            login: login.into(),
+            ..Pass::of(PassState::Login)
+        }
     }
 }
 
@@ -270,6 +296,17 @@ impl Passes {
         let standing = self.standing(machine, me, admitted).map(|pass| pass.state);
         let out = admitted.out.contains_key(machine);
         standing.or_else(|| out.then_some(PassState::None))
+    }
+
+    /// 移除了的几台（不算 `me`），和各由哪台接替（没有的是空的）。
+    pub fn removed(&self, me: &str, admitted: &Admitted) -> BTreeMap<String, String> {
+        (self.0.keys())
+            .filter(|machine| *machine != me)
+            .filter_map(|machine| {
+                let one = self.standing(machine, me, admitted)?;
+                (one.state == PassState::Removed).then(|| (machine.clone(), one.heir.clone()))
+            })
+            .collect()
     }
 
     /// 有别的主机（不是它自己、不是 `me`）说 `machine` 可登录，不管本机听不听那台的：它本来就在登录别的主机，不能当成刚添加

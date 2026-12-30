@@ -21,3 +21,5 @@
 .rdone { display: flex; align-items: center; gap: 8px; margin: 0; }
 .rcmd { white-space: pre-wrap; }
 .rplain.dim { color: var(--dim); }
+.rheirs { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+.rheirs label { display: flex; align-items: center; gap: 10px; }

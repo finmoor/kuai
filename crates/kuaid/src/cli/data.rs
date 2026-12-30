@@ -24,6 +24,7 @@ use super::args::{
 use super::client::{self, Client};
 use super::out::{self, Ctx, Table};
 use super::path::absolute;
+use super::roll;
 
 /// 一个仓库：路径和显示的名字。
 struct Repo {
@@ -1373,6 +1374,25 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 }
             }
         }
+        HostCmd::Invite { address } => roll::invite(ctx, &mut client, address),
+        HostCmd::Join { code, from } => roll::join(ctx, &mut client, code, from),
+        HostCmd::Allow { host, code } => {
+            roll::pass(ctx, &mut client, find_server(&store, &host)?, true, code)
+        }
+        HostCmd::Deny { host } => {
+            roll::pass(ctx, &mut client, find_server(&store, &host)?, false, None)
+        }
+        HostCmd::Ask { cancel } => roll::ask(ctx, &mut client, cancel),
+        HostCmd::Leave => roll::leave(ctx, &mut client),
+        HostCmd::Succeed { host, from } => {
+            let new = match host.as_str() {
+                "-" => store.own.as_ref(),
+                host => Some(find_server(&store, host)?),
+            };
+            let new = new.ok_or_else(|| out::usage(tr("该主机不在名单中")))?;
+            roll::succeed(ctx, &mut client, new, find_server(&store, &from)?)
+        }
+        HostCmd::Renew => roll::renew(ctx, &mut client),
         HostCmd::Show { host } => {
             let server = find_server(&store, &host)?;
             let code = server.codes.first().cloned().unwrap_or_default();
@@ -1404,8 +1424,12 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
             }
             let secret: HostSecret =
                 client.call_as(m::HOST_SECRET_STATUS, json!({ "host": server.id }))?;
+            let access = roll::access(&mut client, &store, &server.id);
             if ctx.json {
                 let mut value = serde_json::to_value(server)?;
+                if let Some(on) = access {
+                    value["access"] = json!(on);
+                }
                 value["secret"] = json!(secret.status);
                 if let Some(from) = &secret.from {
                     value["secret_from"] = json!(from);
@@ -1437,6 +1461,10 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 (secret_name, secret),
                 (tr("初始目录"), server.start_dir.clone().unwrap_or_default()),
                 (tr("启动时自动连接"), out::yes_no(!server.manual_connect)),
+                (
+                    tr("可连接其他主机"),
+                    access.map(out::yes_no).unwrap_or_default(),
+                ),
                 (tr("状态"), state(server).into()),
             ])
         }
@@ -1526,7 +1554,7 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 impact.push(tf!("{n} 个仓库将从工作区移除。", n = repos));
             }
             let question = tf!(
-                "移除 {n} 台主机？已保存的密码将一并删除，主机上的内容不受影响。",
+                "移除 {n} 台主机？将从所有主机的名单中移除，并撤销它们登录其他主机的权限。会话和文件不受影响。",
                 n = picked.len()
             );
             out::confirm(ctx, &impact, &question)?;

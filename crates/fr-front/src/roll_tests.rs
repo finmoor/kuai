@@ -149,3 +149,62 @@ fn 确认框_请求的按机器标识叫名字_离线的多一句() {
     );
     assert!(act(&store, &status, "leave", "", true).danger);
 }
+
+#[test]
+fn 重装以后新加的_能接替一直没再连上的() {
+    use fr_core::replica::stamp;
+    let (mut store, mut status) = three();
+    let was = Store {
+        servers: vec![store.servers[0].clone()],
+        ..Store::default()
+    };
+    // 笔记本先在名单里，服务器后加的
+    let mut first = was.clone();
+    stamp(&Store::default(), &mut first, ME, 1000);
+    let mut both = Store {
+        servers: store.servers.clone(),
+        ..first.clone()
+    };
+    stamp(&first, &mut both, ME, 5000);
+    store.replica.meta = both.replica.meta;
+    let peer = |server: &str, ok_at, error: Option<&str>| fr_core::sync::Peer {
+        server: server.into(),
+        ok_at,
+        error: error.map(str::to_string),
+        ..Default::default()
+    };
+    let names = |store: &Store, status: &Status, id: &str| -> Vec<String> {
+        let row = row(store, status, id).unwrap();
+        row.heirs.into_iter().map(|one| one.name).collect()
+    };
+    status.peers = vec![
+        peer("laptop", Some(2000), Some("超时")),
+        peer("server", Some(6000), None),
+    ];
+    assert_eq!(names(&store, &status, "server"), ["laptop"]);
+    assert!(names(&store, &status, "laptop").is_empty());
+    // 后来又连上过、现在连得上的不列
+    status.peers[0] = peer("laptop", Some(5500), Some("超时"));
+    assert!(names(&store, &status, "server").is_empty());
+    status.peers[0] = peer("laptop", Some(2000), None);
+    assert!(names(&store, &status, "server").is_empty());
+    // 自己不能连接其他主机的改不了名单
+    status.peers[0] = peer("laptop", None, Some("超时"));
+    assert_eq!(names(&store, &status, "server"), ["laptop"]);
+    status.passes.insert(ME.into(), PassState::None);
+    assert!(names(&store, &status, "server").is_empty());
+}
+
+#[test]
+fn 标识相同_本机的能换_别的说到哪里换() {
+    let (store, mut status) = three();
+    status.run = "r1".into();
+    let view = roll(&store, &status);
+    assert!(view.twin.is_empty() && view.renew.is_empty());
+    status.twins = vec!["m1".into()];
+    let view = roll(&store, &status);
+    assert!(view.twin.starts_with("laptop 与另一台主机的标识相同") && view.renew.is_empty());
+    status.twins.push(ME.into());
+    let view = roll(&store, &status);
+    assert!(view.twin.starts_with("此主机") && view.renew == "r1");
+}

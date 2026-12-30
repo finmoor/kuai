@@ -16,6 +16,7 @@ impl Shared {
         }
         // 设了代理的，git 从一开始就带上
         if !cfg!(test) {
+            crate::twin::finish(Workspaces::default_file().path());
             crate::proxy::init(Workspaces::default_file().path().to_path_buf());
         }
         Self::build(
@@ -328,6 +329,7 @@ impl Shared {
             version: VERSION.into(),
             build: self.build.clone(),
             pid: std::process::id(),
+            run: crate::twin::run().to_string(),
             terms: self.terms.count(),
             clients: self.clients(),
             #[cfg(windows)]
@@ -373,7 +375,6 @@ impl Shared {
     }
 
     /// 用自己这一版重新起一遍，会话留着。办成了不返回。
-    #[cfg(windows)]
     pub fn restart(&self) -> anyhow::Error {
         match (&self.control, super::own_exe()) {
             (Some(control), Ok(exe)) => control.upgrade(self, &exe.to_string_lossy()),

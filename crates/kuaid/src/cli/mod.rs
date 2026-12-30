@@ -54,6 +54,7 @@ mod path;
 mod pick;
 mod plugin;
 mod probe;
+mod roll;
 mod session;
 mod sftp;
 mod skill;
@@ -924,5 +925,15 @@ mod tests {
         assert!(parse(&["host", "secret", "set", "web", "--stdin"]).is_ok());
         assert!(parse(&["host", "secret", "delete", "web", "db"]).is_ok());
         assert!(parse(&["host", "secret", "delete"]).is_err());
+        assert!(parse(&["host", "invite", "--address", "example.com:2222"]).is_ok());
+        assert!(parse(&["host", "join"]).is_err());
+        assert!(parse(&["host", "join", "ABCD-EFGH-JKLM", "--from", "dev@web"]).is_ok());
+        assert!(parse(&["host", "allow", "web", "--code", "1234"]).is_ok());
+        assert!(parse(&["host", "deny"]).is_err());
+        assert!(parse(&["host", "ask", "--cancel"]).is_ok());
+        assert!(parse(&["host", "leave", "--yes"]).is_ok());
+        assert!(parse(&["host", "succeed", "-", "--from", "web"]).is_ok());
+        assert!(parse(&["host", "succeed", "web"]).is_err());
+        assert!(parse(&["host", "renew"]).is_ok());
     }
 }

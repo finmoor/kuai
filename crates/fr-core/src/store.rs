@@ -39,7 +39,7 @@ const FILE: &str = "workspaces.json";
 /// 写入前留着的上一份：这一份坏了（写到一半断电）就读它
 const BACKUP: &str = "workspaces.json.bak";
 /// 这台电脑的标识（[`machine_id`]），和状态文件放在一起
-const MACHINE_FILE: &str = "machine-id";
+pub const MACHINE_FILE: &str = "machine-id";
 
 /// 一台电脑保存的东西。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1635,6 +1635,14 @@ impl Store {
             .iter()
             .find(|p| same_path(p, path, windows))
             .map(String::as_str)
+    }
+
+    /// 名单里（含自己那条）是机器 `machine` 的。
+    pub fn server_of(&self, machine: &str) -> Option<&Server> {
+        let is = |server: &&Server| server.machine.as_deref() == Some(machine);
+        (self.servers.iter())
+            .find(is)
+            .filter(|_| !machine.is_empty())
     }
 
     /// 管理的主机 `id`；插件列出来的也算。

@@ -569,6 +569,10 @@ pub mod method {
     pub const HOST_ASK: &str = "host.ask";
     /// 退出主机名单：别处当它移除了，这台的名单只留自己
     pub const HOST_LEAVE: &str = "host.leave";
+    /// 重装了系统的主机换了标识，新的那台（`{id}`，名单里的编号）接替旧的（`{old}`）：用它的名称和设置，旧的移除
+    pub const HOST_SUCCEED: &str = "host.succeed";
+    /// 这台是克隆出来的，换一个标识、退出名单（`{run}`，见 [`super::DaemonInfo::run`]）；办好了常驻进程重启
+    pub const HOST_RENEW: &str = "host.renew";
     /// 写进、删掉等着的各台主机的公钥（[`crate::sync::Status::waiting`]）；回的 `elevate` 要客户端照着运行
     pub const HOST_KEYS: &str = "host.keys";
     /// 生成加入码（[`crate::join::StartAsk`] → [`crate::join::Started`]）
@@ -1294,6 +1298,9 @@ pub struct DaemonInfo {
     pub build: String,
     #[serde(default)]
     pub pid: u32,
+    /// 常驻进程这次运行的号，每次不一样：标识一样、号不一样的是两台（克隆出来的系统）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run: String,
     /// 现在有几个终端会话（含程序已经结束、还没人看过的）
     #[serde(default)]
     pub terms: usize,

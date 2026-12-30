@@ -3,6 +3,7 @@
 
 mod command_palette;
 mod forges_page;
+mod heir_dialog;
 mod host_clock;
 mod host_load;
 mod interlink_page;

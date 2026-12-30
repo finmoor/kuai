@@ -36,6 +36,10 @@ pub struct RollView {
     pub asks: Vec<RollAsk>,
     /// 有主机的公钥等着以管理员身份写进、删掉：写成一句话，没有是空的
     pub waiting: String,
+    /// 有主机和另一台的标识相同（克隆出来的系统），暂停了同步：写成一句话，没有是空的
+    pub twin: String,
+    /// 说的是本机，能在这里换标识：`host.renew` 的 `run`；不是的是空的
+    pub renew: String,
     pub own: RollOwn,
 }
 
@@ -53,6 +57,8 @@ pub struct RollAsk {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RollOwn {
+    /// 名单里自己那条的编号
+    pub server: String,
     pub machine: String,
     pub name: String,
     /// 自动获取的地址（`地址:端口`），不能改
@@ -67,6 +73,17 @@ pub struct RollOwn {
     pub code: String,
     /// 「可连接其他主机」下面那一句
     pub note: String,
+    /// 能接替的几台，见 [`RollRow::heirs`]
+    pub heirs: Vec<RollHeir>,
+}
+
+/// 可以由新加的一台接替的：重装系统以前的那条。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct RollHeir {
+    /// 名单里的编号
+    pub server: String,
+    pub name: String,
 }
 
 /// 名单里别的一台的「可连接其他主机」。
@@ -86,6 +103,8 @@ pub struct RollRow {
     pub note: String,
     /// 它自己报的地址，填着的那个不重复列
     pub addresses: Vec<String>,
+    /// 它能接替的几台：它加入以后再没连上过的。有才给「接替其他主机…」
+    pub heirs: Vec<RollHeir>,
 }
 
 /// 一个确认框。
@@ -156,6 +175,43 @@ fn public<'a>(own: &'a Server, member: Option<&Member>) -> Option<&'a String> {
     filled(own).find(|one| !own_addresses.contains(&address(one)))
 }
 
+/// `new` 能接替的：名单里另外的，`new` 加入以后再没连上过、现在也连不上。
+fn heirs(store: &Store, status: &Status, new: &Server) -> Vec<RollHeir> {
+    let born = (store.replica.meta.get(&format!("m:{}", new.id))).map(|meta| meta.born().at);
+    let (Some(born), true) = (born, can(status) && new.machine.is_some()) else {
+        return Vec::new();
+    };
+    let lost = |server: &&Server| {
+        let peer = status.peers.iter().find(|peer| peer.server == server.id);
+        peer.is_some_and(|peer| peer.error.is_some() && peer.ok_at.is_none_or(|at| at < born))
+    };
+    (store.servers.iter())
+        .filter(|one| one.id != new.id && one.machine.is_some() && one.machine != new.machine)
+        .filter(lost)
+        .map(|one| RollHeir {
+            server: one.id.clone(),
+            name: one.name.clone(),
+        })
+        .collect()
+}
+
+/// 和另一台主机标识相同的，写成一句话。本机的先说：能在这里换。
+pub(crate) fn twin(store: &Store, status: &Status) -> String {
+    if status.twins.contains(&status.me) {
+        return tr("此主机与另一台主机的标识相同，已暂停同步").to_string();
+    }
+    let names: Vec<String> = (status.twins.iter())
+        .map(|machine| host_name(store, status, machine))
+        .collect();
+    match names.is_empty() {
+        true => String::new(),
+        false => tf!(
+            "{names} 与另一台主机的标识相同，已暂停同步。请在克隆出来的主机上打开「管理此主机 › 同步」，更换标识。",
+            names = names.join(tr("、"))
+        ),
+    }
+}
+
 pub fn roll(store: &Store, status: &Status) -> RollView {
     let me = &status.me;
     let mine = member(store, me);
@@ -201,7 +257,18 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
             true => String::new(),
             false => tr("此主机的登录公钥待更新，需要管理员权限").to_string(),
         },
+        twin: twin(store, status),
+        renew: match status.twins.contains(me) {
+            true => status.run.clone(),
+            false => String::new(),
+        },
         own: RollOwn {
+            heirs: (store.own.as_ref())
+                .map(|own| heirs(store, status, own))
+                .unwrap_or_default(),
+            server: (store.own.as_ref())
+                .map(|own| own.id.clone())
+                .unwrap_or_default(),
             machine: me.clone(),
             name: store.called.clone(),
             addresses: (mine.map(said).unwrap_or_default().iter())
@@ -242,16 +309,19 @@ pub fn row(store: &Store, status: &Status, server: &str) -> Option<RollRow> {
             .filter(|one| !known.contains(one))
             .map(|one| one.host.clone())
             .collect(),
+        heirs: heirs(store, status, server),
         server: server.id.clone(),
         machine,
     })
 }
 
 /// 确认框。`what`：`on` 允许、`off` 不允许、`remove` 移除（`server` 是名单里的编号，请求是机器标识），`close` 本机不再
-/// 连接其他主机、`leave` 退出名单（`server` 不看）。`live` 是那台现在连得上。
+/// 连接其他主机、`leave` 退出名单、`renew` 换标识（`server` 不看），`succeed` 接替别的主机。`live` 是那台现在连得上。
 pub fn act(store: &Store, status: &Status, what: &str, server: &str, live: bool) -> RollAct {
     let name = match store.server(server) {
         Some(server) => server.name.clone(),
+        // 手机上问的是电脑自己
+        None if server == status.me => store.called.clone(),
         None => host_name(store, status, server),
     };
     let name = name.as_str();
@@ -279,6 +349,21 @@ pub fn act(store: &Store, status: &Status, what: &str, server: &str, live: bool)
             tr("不再连接其他主机？").to_string(),
             tr("重新打开需要在其他主机上允许。").to_string(),
             trc("开关", "关闭"),
+            false,
+        ),
+        "renew" => says(
+            tr("更换此主机的标识？").to_string(),
+            tr("请仅在克隆出来的主机上更换。更换后此主机退出名单，需重新加入。会话和文件不受影响。").to_string(),
+            tr("更换"),
+            true,
+        ),
+        "succeed" => says(
+            tr("接替其他主机").to_string(),
+            tf!(
+                "{name} 将使用所选主机的名称和设置，所选主机从名单中移除。",
+                name
+            ),
+            tr("接替"),
             false,
         ),
         "leave" => says(

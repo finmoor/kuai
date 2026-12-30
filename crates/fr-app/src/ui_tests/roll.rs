@@ -159,6 +159,12 @@ async fn 添加时就允许_连上生效_移除时说清楚(cx: &mut TestAppCont
     let server = ui.server();
     let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
     ui.local_ready(&app, cx).await;
+    // 菜单打开时有哪几项就定了：读到名单再开
+    let state = app.clone();
+    until(cx, handle, "读到名单", move |_, cx| {
+        fr_ui::roll::view(&state, cx).is_some()
+    })
+    .await;
     in_window(cx, handle, |window, cx| window.click("host", cx));
     until(cx, handle, "主机菜单", |window, _| {
         find_label(window, "添加主机…").is_some() && find_label(window, "加入已有主机…").is_some()

@@ -1383,7 +1383,7 @@ pub enum HostCmd {
         #[command(flatten)]
         fields: ServerSettings,
     },
-    #[command(about = tr("移除主机，主机上的内容不受影响"))]
+    #[command(about = tr("从所有主机的名单中移除主机，主机上的会话和文件不受影响"))]
     Delete {
         #[arg(required = true, value_name = trc("参数名", "主机"), help = tr("编号或名称；- 表示从标准输入读取"))]
         hosts: Vec<String>,
@@ -1409,6 +1409,46 @@ pub enum HostCmd {
         #[arg(value_name = trc("参数名", "编号"), help = tr("以字母开头的 2 到 12 位字母和数字；- 表示随机四位字母"))]
         code: Option<String>,
     },
+    #[command(about = tr("生成加入码，等待新主机加入"))]
+    Invite {
+        #[arg(long, value_name = trc("参数名", "地址"), help = tr("新主机不在同一网络时使用的公网地址，如 example.com:2222"))]
+        address: Option<String>,
+    },
+    #[command(about = tr("用加入码加入已有主机的名单"))]
+    Join {
+        #[arg(value_name = trc("参数名", "加入码"))]
+        code: String,
+        #[arg(long, value_name = trc("参数名", "目标"), help = tr("已有主机的 user@host:port；使用 12 位的短码时需要"))]
+        from: Option<String>,
+    },
+    #[command(about = tr("允许主机连接名单中的其他主机"))]
+    Allow {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+        #[arg(long, value_name = trc("参数名", "设备码"), help = tr("在该主机上核对过的设备码；此主机未直接连接过它时需要"))]
+        code: Option<String>,
+    },
+    #[command(about = tr("不允许主机连接其他主机，其他主机仍可连接它"))]
+    Deny {
+        #[arg(value_name = trc("参数名", "主机"))]
+        host: String,
+    },
+    #[command(about = tr("请求允许此主机连接其他主机"))]
+    Ask {
+        #[arg(long, help = tr("撤回请求，或不再连接其他主机"))]
+        cancel: bool,
+    },
+    #[command(about = tr("退出主机名单，停止同步"))]
+    Leave,
+    #[command(about = tr("重装系统后重新加入的主机接替原来的，原来的从名单中移除"))]
+    Succeed {
+        #[arg(value_name = trc("参数名", "主机"), help = tr("新的主机；本机写 -"))]
+        host: String,
+        #[arg(long, value_name = trc("参数名", "主机"), help = tr("原来的主机"))]
+        from: String,
+    },
+    #[command(about = tr("更换此主机的标识并退出名单，用于克隆出来的主机"))]
+    Renew,
 }
 
 /// 主机菜单里的主机在连接之外的那几项。

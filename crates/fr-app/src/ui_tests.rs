@@ -143,8 +143,12 @@ fn conflicted_repo(ui: &Ui, name: &str) -> PathBuf {
     repo
 }
 
+/// git 换文件是先删再写：正好那一下当成空的，等的地方接着等。
 fn read(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap()
+    match std::fs::read_to_string(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        text => text.unwrap(),
+    }
 }
 
 /// 会话页左栏里第一个叫 `id` 的行的序号（序号按左栏的行数，仓库那一行、会话那一行都算）。

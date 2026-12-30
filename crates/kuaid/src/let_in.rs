@@ -148,15 +148,16 @@ pub fn standing(shared: &Shared, machine: &str) -> Option<PassState> {
     passes.state(machine, shared.workspaces.machine(), &admitted)
 }
 
-/// 从名单里移除了的几台（机器标识），照本机听的算。
-pub fn removed(shared: &Shared) -> BTreeSet<String> {
+/// 从名单里移除了的几台（机器标识），和各由哪台接替（[`Passes::removed`]），照本机听的算。
+pub fn removed(shared: &Shared) -> BTreeMap<String, String> {
     let admitted = admitted(shared);
     let passes = shared.workspaces.kept().replica.passes;
-    let me = shared.workspaces.machine();
-    let out = |machine: &&String| {
-        (passes.standing(machine, me, &admitted)).is_some_and(|one| one.state == PassState::Removed)
-    };
-    passes.0.keys().filter(out).cloned().collect()
+    passes.removed(shared.workspaces.machine(), &admitted)
+}
+
+/// 这台自己退出了，或者被移除了。
+pub fn left(shared: &Shared) -> bool {
+    standing(shared, shared.workspaces.machine()) == Some(PassState::Removed)
 }
 
 /// `machine` 不许连这台：不能登录其他主机、已经移除的。
@@ -269,12 +270,7 @@ pub fn enter(
         .is_some_and(|one| one.key == ask.key && one.login == ask.login);
     if !same {
         judge(shared, |passes, _, sign| {
-            sign(
-                passes,
-                &ask.machine,
-                PassState::Login,
-                (&ask.key, &ask.login),
-            );
+            sign(passes, &ask.machine, Pass::login(&ask.key, &ask.login));
             Ok(())
         })?;
         shared.replica.push();
@@ -292,12 +288,7 @@ pub fn welcome(shared: &Shared, machine: &str, member: &Member) -> Result<()> {
         return Err(ApiError::new(ErrorCode::BadRequest, message).into());
     }
     judge(shared, |passes, _, sign| {
-        sign(
-            passes,
-            machine,
-            PassState::Login,
-            (&member.key, &member.login),
-        );
+        sign(passes, machine, Pass::login(&member.key, &member.login));
         Ok(())
     })?;
     let me = shared.workspaces.machine().to_string();
@@ -321,12 +312,12 @@ pub fn welcome(shared: &Shared, machine: &str, member: &Member) -> Result<()> {
 /// `host.ask`：这台请求登录其他主机，等别处允许；`cancel` 是撤回、不再登录其他主机。
 pub fn ask(shared: &Shared, cancel: bool) -> Result<()> {
     let own = this(shared)?;
-    let (state, keys) = match cancel {
-        true => (PassState::None, ("", "")),
-        false => (PassState::Login, (own.key.as_str(), own.login.as_str())),
-    };
     judge(shared, |passes, _, sign| {
-        sign(passes, &own.machine, state, keys);
+        let pass = match cancel {
+            true => Pass::of(PassState::None),
+            false => Pass::login(&own.key, &own.login),
+        };
+        sign(passes, &own.machine, pass);
         Ok(())
     })?;
     shared.replica.push();
@@ -340,7 +331,7 @@ pub fn leave(shared: &Arc<Shared>) -> Result<()> {
         return told_out(shared, false);
     }
     judge(shared, |passes, _, sign| {
-        sign(passes, &me, PassState::Removed, ("", ""));
+        sign(passes, &me, Pass::of(PassState::Removed));
         Ok(())
     })?;
     let store = shared.workspaces.kept();
@@ -453,13 +444,16 @@ pub fn pass(
     if !replica::id_ok(&ask.machine) || ask.machine == me {
         return Err(bad(tr("主机的机器标识无效")).into());
     }
-    let keys = match ask.state {
-        PassState::Login => pinned(shared, &ask.machine, &ask.code)?,
-        _ => Default::default(),
+    let pass = match ask.state {
+        PassState::Login => {
+            let (key, login) = pinned(shared, &ask.machine, &ask.code)?;
+            Pass::login(&key, &login)
+        }
+        state => Pass::of(state),
     };
     wish(false)?;
     judge(shared, |passes, _, sign| {
-        sign(passes, &ask.machine, ask.state, (&keys.0, &keys.1));
+        sign(passes, &ask.machine, pass);
         Ok(())
     })?;
     shared.replica.push();
@@ -499,7 +493,8 @@ fn plain(code: &str) -> String {
     code.map(|c| c.to_ascii_uppercase()).collect()
 }
 
-type Sign<'a> = &'a mut dyn FnMut(&mut Passes, &str, PassState, (&str, &str));
+/// 给一台（机器标识）签一份：时刻、签名由它填。
+type Sign<'a> = &'a mut dyn FnMut(&mut Passes, &str, Pass);
 
 /// 改登录权（`change`，签的用给它的那个），再照现在的放行、撤掉：记下来，移除了的从名单里删掉，撤掉的断开。公钥由
 /// [`write_keys`] 写。
@@ -517,28 +512,22 @@ fn judge(
     let (_, settled) = shared.workspaces.change(|store| {
         let was = store.clone();
         let mut clock = store.replica.clock;
-        let mut sign = |passes: &mut Passes, machine: &str, state, keys: (&str, &str)| {
+        let mut sign = |passes: &mut Passes, machine: &str, pass: Pass| {
             clock = wall.max(clock + 1);
-            passes.put(machine, signed(&own, &me, machine, state, keys, clock));
+            passes.put(machine, signed(&own, &me, machine, pass, clock));
         };
         change(&mut store.replica.passes, (&me, &admitted), &mut sign)?;
         store.replica.clock = clock;
         let settled = (store.replica.passes).settle(&me, &mut admitted, &verify);
         speak_for(&mut store.replica.passes, &own, &me, &admitted);
-        let passes = &store.replica.passes;
-        let removed: BTreeSet<String> = (passes.0.keys())
-            .filter(|machine| **machine != me)
-            .filter(|machine| {
-                let standing = passes.standing(machine, &me, &admitted);
-                standing.is_some_and(|one| one.state == PassState::Removed)
-            })
-            .cloned()
-            .collect();
-        if replica::expel(store, &removed) {
+        let removed = store.replica.passes.removed(&me, &admitted);
+        if replica::expel(store, &removed, &me) {
             replica::stamp(&was, store, &me, wall);
         }
-        for machine in &removed {
-            store.replica.forget(machine, &me, wall);
+        for machine in removed.keys() {
+            if !replica::waits(store, &removed, machine) {
+                store.replica.forget(machine, &me, wall);
+            }
         }
         Ok((*store != was, settled))
     })?;
@@ -553,21 +542,8 @@ fn judge(
 }
 
 /// 本机给 `machine` 签一份。
-fn signed(
-    own: &Arc<Key>,
-    me: &str,
-    machine: &str,
-    state: PassState,
-    (key, login): (&str, &str),
-    at: u64,
-) -> Pass {
-    let mut pass = Pass {
-        state,
-        key: key.into(),
-        login: login.into(),
-        at: Stamp { at, by: me.into() },
-        sig: String::new(),
-    };
+fn signed(own: &Arc<Key>, me: &str, machine: &str, mut pass: Pass, at: u64) -> Pass {
+    pass.at = Stamp { at, by: me.into() };
     pass.sig = own.sign(&pass.text(machine));
     pass
 }
@@ -577,11 +553,8 @@ fn speak_for(passes: &mut Passes, own: &Arc<Key>, me: &str, admitted: &Admitted)
     for (machine, one) in &admitted.hosts {
         let mine = passes.0.get(machine).and_then(|signed| signed.get(me));
         if mine.is_none_or(|mine| mine.at.at < one.at) {
-            let keys = (one.key.as_str(), one.login.as_str());
-            passes.put(
-                machine,
-                signed(own, me, machine, PassState::Login, keys, one.at),
-            );
+            let pass = Pass::login(&one.key, &one.login);
+            passes.put(machine, signed(own, me, machine, pass, one.at));
         }
     }
 }
@@ -714,10 +687,46 @@ pub fn expel(shared: &Shared, machines: &[String]) -> Result<()> {
     }
     judge(shared, |passes, _, sign| {
         for machine in machines {
-            sign(passes, machine, PassState::Removed, ("", ""));
+            sign(passes, machine, Pass::of(PassState::Removed));
         }
         Ok(())
     })?;
+    shared.replica.push();
+    write_keys(shared, Origin::default(), &|| false).map(drop)
+}
+
+/// `host.succeed`：主机 `old` 重装了系统，换成了 `new`（名单里的编号；`new` 可以是本机）。新的用旧的名称和设置，旧的移除，
+/// 各台指着它的改指新的。
+pub fn succeed(shared: &Shared, old: &str, new: &str) -> Result<()> {
+    if let Some(refusal) = refusal(shared, shared.workspaces.machine()) {
+        return Err(refusal.into());
+    }
+    let me = shared.workspaces.machine().to_string();
+    let before = shared.workspaces.kept();
+    let machine = |id: &str| -> Result<String> {
+        let machine = before.server(id).and_then(|one| one.machine.clone());
+        let missing = || ApiError::new(ErrorCode::NotFound, tr("该主机不在名单中"));
+        Ok(machine.ok_or_else(missing)?)
+    };
+    let (from, to) = (machine(old)?, machine(new)?);
+    if from == to || from == me {
+        return Err(ApiError::new(ErrorCode::BadRequest, tr("主机的机器标识无效")).into());
+    }
+    shared.workspaces.change(|store| {
+        let was = store.clone();
+        replica::succeed(store, old, new);
+        replica::stamp(&was, store, &me, now_ms());
+        Ok((true, ()))
+    })?;
+    judge(shared, |passes, _, sign| {
+        let pass = Pass {
+            heir: to,
+            ..Pass::of(PassState::Removed)
+        };
+        sign(passes, &from, pass);
+        Ok(())
+    })?;
+    shared.follow_servers(&before, &shared.workspaces.kept());
     shared.replica.push();
     write_keys(shared, Origin::default(), &|| false).map(drop)
 }
@@ -741,7 +750,7 @@ pub fn added(shared: &Shared, server: &str, machine: &str) -> Result<()> {
 
 fn withhold(shared: &Shared, machine: &str) -> Result<()> {
     judge(shared, |passes, _, sign| {
-        sign(passes, machine, PassState::None, ("", ""));
+        sign(passes, machine, Pass::of(PassState::None));
         Ok(())
     })
 }

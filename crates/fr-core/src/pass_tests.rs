@@ -16,6 +16,7 @@ fn forged(by: &str, with: &str, machine: &str, state: PassState, at: u64) -> Pas
         state,
         key: key(machine),
         login: format!("ssh-ed25519 {machine}"),
+        heir: String::new(),
         at: Stamp { at, by: by.into() },
         sig: String::new(),
     };

@@ -191,7 +191,7 @@ kuai forge types | set <host-name> --forge <platform> | delete <host-name>   # F
 
 ## Hosts
 
-Hosts in the Kuai host menu are accessed over SSH and each have their own `kuaid` installation. The list is stored on this host.
+Hosts in the Kuai host menu are accessed over SSH and each have their own `kuaid` installation. The list syncs between hosts: adding or removing one changes it on all of them.
 
 ```sh
 kuai host list | show <host>
@@ -200,8 +200,15 @@ kuai host test <host>                                        # Test the connecti
 kuai host code [<code>]                                      # This host's code (the first part of session numbers); add a code to change it, or - for a random one
 kuai host secret set <host> --stdin | delete <host>…          # Login password or private key passphrase; can only be saved or deleted
 kuai host forward <host> <port> [--listen <port>]             # Forward a port on the host; press Ctrl+C to stop
+kuai host invite [--address <public address>]                 # Create a join code and wait for a new host, valid for 10 minutes; run it in the background
+kuai host join <join code> [--from <user@host:port>]          # Add this host to the list of existing hosts
+kuai host allow <host> [--code <device code>] | deny <host>   # Let it connect to other hosts, or stop it
+kuai host ask [--cancel] | leave                              # Ask to let this host connect to other hosts; leave the list
+kuai host succeed <new host> --from <old host>                # A reinstalled host that rejoined takes over from its old entry; use - when the new host is this one
+kuai host renew                                               # Give a cloned host a new ID and leave the list
 ```
 
+- `invite`, `join`, `allow`, `deny`, `ask`, `leave`, `succeed`, `renew`, and `delete` change which hosts can log in to which. Run them only when the user explicitly asks, and never write a join code to a file or share it.
 - Add `--host <host>` to run a command on that host, for example `kuai --host dev session list`. Refer to B under A in the list as `A>B`. Path arguments (relative paths and `~`) are resolved against that host's home directory; `--from <json-file>`, `ssh import <source> <file>`, `ssh export <file>`, `ssh key import <file>`, and `api --input`/`--output` read and write files on the computer running kuai. `daemon upgrade` does not support `--host`. Do not combine `--host` with `--current`.
 - Host options: `--jump` (jump host), `--identity-file`, `--forward-agent yes|no`, `--password-auth yes|no`, `--start-dir`, `--auto-connect yes|no`, `--enabled yes|no`, `--from <json-file>`.
 - Hosts reached without SSH (WSL comes with Kuai; containers and others are provided by plugins): `kuai host add <name> --reach docker-reach/docker --with container=web`; see `kuai plugin reaches`.
