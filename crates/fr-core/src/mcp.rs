@@ -571,11 +571,19 @@ pub fn same_name(a: &str, b: &str) -> bool {
     plain(a) == plain(b)
 }
 
+/// 给程序看的名字，不管重名。插件带来的照它在插件里的编号：名称跟着界面语言变。
+pub fn wire_name(server: &Server) -> String {
+    match server.id.split_once('/') {
+        Some((_, id)) => slug(id, "server"),
+        None => slug(&server.name, &slug(&server.id, "server")),
+    }
+}
+
 /// 给程序看的名字，按 `servers` 的顺序：重名的后面加数字。
 pub fn wire_names<'a>(servers: impl IntoIterator<Item = &'a Server>) -> Vec<String> {
     let mut made: Vec<String> = Vec::new();
     for server in servers {
-        let base = slug(&server.name, &slug(&server.id, "server"));
+        let base = wire_name(server);
         let mut name = base.clone();
         let mut n = 2;
         while made.iter().any(|old| same_name(old, &name)) {
@@ -1012,7 +1020,7 @@ pub fn json_entry(name: &str, value: &Value) -> Option<Entry> {
 
 impl Entry {
     /// 加上变量：名字像密钥、写着值的分出去。
-    fn put(&mut self, vars: Vec<(String, String)>) {
+    pub fn put(&mut self, vars: Vec<(String, String)>) {
         for (name, value) in vars {
             // 占位的（`<token>`、`YOUR_KEY`）算没填
             let blank = value.is_empty() || holds_place(&value);

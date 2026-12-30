@@ -287,7 +287,8 @@ impl Native {
             None => None,
         };
         let mut argv = (plan.as_ref()).map_or_else(|| parts.argv.clone(), |plan| plan.argv.clone());
-        let mut mounts = around(Path::new(want.cwd), &home);
+        let root = crate::dirs::kuai_root();
+        let mut mounts = around(Path::new(want.cwd), &home, &root);
         let mut own = Vec::new();
         if let Some(plan) = &plan {
             env.extend(plan.env.set.clone());
@@ -307,7 +308,7 @@ impl Native {
         let config = config(&env);
         let command = recorded(program, &parts.env, &argv).unwrap_or(want.command.to_string());
         let mut mounts = neat(mounts);
-        if exposes(&mounts, &crate::dirs::kuai_root()) {
+        if exposes(&mounts, &root) {
             return Err(refused(tr(
                 "此目录包含 Kuai 的数据，无法在运行环境中打开。请选择其中的子目录",
             )));
@@ -498,11 +499,13 @@ pub(crate) fn uuid() -> Result<String> {
 }
 
 /// 不管运行什么都要带的：仓库（不在仓库里的是那个目录）、工作树的主仓库的 Git 目录、Git 的用户设置、发给程序的
-/// 附件放在哪。
-fn around(cwd: &Path, home: &str) -> Vec<Mount> {
+/// 附件放在哪。仓库里有 Kuai 的数据 `root` 的（整个主目录是一个仓库），只带那个目录。
+fn around(cwd: &Path, home: &str, root: &Path) -> Vec<Mount> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
     let mut mounts = Vec::new();
-    match talk::worktree_of(cwd) {
+    let whole =
+        talk::worktree_of(cwd).filter(|(top, _)| !exposes(&[Mount::rw("repo", top.clone())], root));
+    match whole {
         Some((top, common)) => {
             if !cwd.starts_with(&top) {
                 // 经链接进来的：里面也要有这个写法的路径

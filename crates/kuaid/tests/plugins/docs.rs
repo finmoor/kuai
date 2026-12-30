@@ -4,6 +4,7 @@ use super::*;
 
 /// 有例子的各篇，和各有几段。`session` 的由 `plugins/sdk/test.js` 跑。
 const PAGES: &[(&str, usize)] = &[
+    ("carry", 1),
     ("command", 1),
     ("connect", 3),
     ("events", 2),
@@ -31,7 +32,7 @@ const PAGES: &[(&str, usize)] = &[
 ];
 
 /// 没有代码的几篇：讲共用的、只写清单的。
-const NONE: [&str; 4] = ["program", "protocol", "shell", "shots"];
+const NONE: [&str; 5] = ["mcp", "program", "protocol", "shell", "shots"];
 
 /// 一篇里的代码块：` ``` ` 后面写的、里面的字。
 fn blocks(page: &str) -> Vec<(String, String)> {
@@ -859,4 +860,16 @@ fn 画面_页面的几篇() {
     let (said, _) = one.ask(&[("view.open".to_string(), ask)]);
     let shown = json!(["目录", home.dir]);
     assert_eq!(said[0]["blocks"][0]["pairs"][0], shown);
+}
+
+#[test]
+fn 带上_mcp_服务的一篇() {
+    let Some(home) = Home::new() else { return };
+    let one = Example::new(&home, "carry", 0);
+    let (said, _) = one.asked(30, |_| {});
+    let file = said["files"][0]["path"].as_str().unwrap();
+    assert_eq!(said["insert"], json!([format!("--servers={file}")]));
+    let made: Value = serde_json::from_str(said["files"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(made["linear"]["run"][1], "mcp");
+    assert_eq!(made["context7"]["address"], "https://mcp.context7.com/mcp");
 }

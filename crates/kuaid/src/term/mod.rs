@@ -1397,6 +1397,7 @@ impl Session {
 
     /// 要在里面运行的是包好的 `wrapped`，插件给的那一句是 `label`：开好终端、输入命令之前记下。
     pub(crate) fn wrap(&self, wrapped: Wrapped, label: &str) {
+        crate::mcp::attach(&wrapped.carried, &self.id);
         if let Some(inner) = self.registry.upgrade() {
             (inner.names).wrap(&self.id, self.created, wrapped, label);
         }

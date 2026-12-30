@@ -6850,5 +6850,8 @@
   "不使用的程序": "Nicht verwendet von",
   "由 Kuai 提供": "Von Kuai bereitgestellt",
   "更改在重启会话后生效": "Änderungen werden nach einem Neustart der Sitzung wirksam",
-  "重启会话": "Sitzung neu starten"
+  "重启会话": "Sitzung neu starten",
+  "网址或命令|参数名": "URL oder Befehl",
+  "命令过长": "Der Befehl ist zu lang",
+  "不支持的方法": "Nicht unterstützte Methode"
 }

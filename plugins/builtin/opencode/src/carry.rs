@@ -30,6 +30,9 @@ pub fn plan(ask: &CarryAsk) -> Reply<CarryPlan> {
             ..CarryPlan::default()
         });
     }
+    if ask.mcp.is_empty() {
+        return Ok(CarryPlan::default());
+    }
     if !ask.ctx.argv.iter().any(|arg| arg == "--standalone") {
         return Ok(refuse(
             "连接的是指定的 OpenCode 服务",
@@ -169,6 +172,11 @@ mod tests {
             read["mcp"]["servers"]["a"]["command"],
             json!(["kuai", "mcp", "run"])
         );
+        let none = CarryAsk {
+            mcp: Vec::new(),
+            ..ask.clone()
+        };
+        assert_eq!(plan(&none).unwrap(), CarryPlan::default());
         // 用户自己指了一份、连着别处的服务：不动
         ask.ctx.env.insert(CONFIG.into(), "/own.json".into());
         assert_eq!(plan(&ask).unwrap().refused.len(), 1);

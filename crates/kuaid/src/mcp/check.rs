@@ -118,7 +118,7 @@ fn over_http(to: &To) -> End {
             message,
             Some(clock.left()),
             &mut hold,
-            &mut |one| {
+            &mut |one, _| {
                 if one["id"] == message["id"] && !message["id"].is_null() {
                     heard = one;
                 }

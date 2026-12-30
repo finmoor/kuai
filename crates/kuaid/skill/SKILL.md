@@ -22,7 +22,7 @@ description: 用 kuai 命令操作 Kuai 在此主机上的常驻进程：列出�
 
 - 查看类命令（`list`、`show`、`capture`、`search`、`runs`、`screen`、`export`（不写文件的）、`status`、`quota`、`models`、`log`、`forge requests`、`fs preview`）随时可用。
 - `send`、`keys` 只发给本次自己新建的会话，或用户点名的会话：其他会话可能是用户正在使用的终端，或正在干活的 AI。
-- 结束、删除、归档会话，修改用户的数据（预设、任务、主机、SSH 主机、代理、通知渠道、托管平台等），须用户点名。其中结束、归档会话，删除（文件、工作树、名单中的项、保存的密码）和覆盖已有文件的命令，不在终端中运行时须带 `--yes`，否则以退出码 2 拒绝执行：用户明确同意后才加；支持 `--dry-run` 的先预览。
+- 结束、删除、归档会话，修改用户的数据（预设、任务、主机、SSH 主机、代理、通知渠道、托管平台、MCP 服务等），须用户点名。其中结束、归档会话，删除（文件、工作树、名单中的项、保存的密码）和覆盖已有文件的命令，不在终端中运行时须带 `--yes`，否则以退出码 2 拒绝执行：用户明确同意后才加；支持 `--dry-run` 的先预览。
 - 自己新建的会话用完后保留，用户可在 Kuai 中查看；用户要求时再结束。
 - 安装、启用插件（它的代码以用户的身份运行），开启网页访问，创建合并请求、发送测试通知（别人看得到），须用户要求。
 - 密码、口令经标准输入传入（`--stdin`），不写进命令行参数、文件或输出；只能输入的（`名称=值` 里的密码），由用户在终端中运行。
@@ -247,12 +247,12 @@ kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts
 
 ## 同步
 
-「远程」页的数据、插件、预设、通知渠道、托管平台在此主机和名单中的主机之间自动同步，包括密码、令牌。
+「远程」页的数据、插件、预设、通知渠道、托管平台、MCP 服务在此主机和名单中的主机之间自动同步，包括密码、令牌。
 
 ```sh
 kuai sync status --json                       # 各台主机、各类内容的同步状态
 kuai sync now                                 # 立即同步
-kuai sync on|off <类别> [<主机>]              # 类别：hosts、ssh、plugins、presets、notify、forges、look；省略主机为全部。用户要求才改
+kuai sync on|off <类别> [<主机>]              # 类别：hosts、ssh、plugins、presets、notify、forges、mcp、look；省略主机为全部。用户要求才改
 kuai sync pending --json                      # 与其他主机不同的内容：等待采用、未能同步、不参与同步
 kuai sync adopt|restore|leave|join|retry <编号>…
 kuai sync trust|untrust <主机>                # 直接采用某台主机的更改，不再逐项确认
@@ -324,6 +324,23 @@ kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear          # Windows 主机：无人登录时常驻进程用的 Windows 密码；用户要求才改
 kuai skill list | install <目录>… | install --preset <预设> | uninstall <目录>… | show   # 本技能装在哪
 ```
+
+## MCP 服务
+
+添加一次，由 Kuai 启动的各 AI 程序都能用；多台主机之间自动同步。各程序自行配置的照常生效，同名时用它自己的。
+
+```sh
+kuai mcp list --json                          # 服务、对哪些程序启用、上次检查的结果，和各程序自行配置的
+kuai mcp add [--name <名称>] <网址>            # 请求头：--header <名称>=<值>
+kuai mcp add [--name <名称>] <命令> <参数>…     # 环境变量：--env <名称>=<值>，写在命令前面
+kuai mcp check [<编号>]                       # 连一次，列出工具；网址返回 401 的显示「需要登录」
+kuai mcp on|off <编号> <程序>                 # 程序：claude、codex、opencode、agy、pi；用户要求才改
+kuai mcp remove <编号>
+```
+
+- 用户要求才添加。在由 Kuai 启动的会话里添加的，要等用户在 Kuai 中允许才生效，告诉用户去「管理此主机 › MCP」；开关、删除只能由用户操作。
+- 密钥只写名称（`--env API_KEY`、`--header Authorization`），由用户在终端中运行后输入，不写进命令。
+- 新开的会话才带上，已经开着的重新启动后生效。
 
 ## 直接调用接口
 

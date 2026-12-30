@@ -38,6 +38,8 @@ mod library;
 mod logs;
 #[path = "plugins/mail.rs"]
 mod mail;
+#[path = "plugins/mcp.rs"]
+mod mcp;
 #[path = "plugins/oneshot.rs"]
 mod oneshot;
 #[path = "plugins/output.rs"]

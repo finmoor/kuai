@@ -61,6 +61,39 @@ features = [
 
 列了 `carry` 的不看 `mcp`。
 
+## 代码
+
+一家用 `--servers <文件>` 带服务、网址和命令写法和别家不一样的程序：
+
+```toml
+[program]
+id = "example"
+name = "Example"
+bins = ["example"]
+
+[agent]
+for = "example"
+
+[[agent.group]]
+id = "session"
+features = [{ id = "carry" }]
+```
+
+```js main.js
+const path = require("node:path");
+const { serve } = require("./kuai.js");
+
+serve({
+  "carry.apply": ({ dir, mcp }) => {
+    const one = ({ type, command, args, env, url, headers }) =>
+      type === "stdio" ? { run: [command, ...(args ?? [])], env } : { address: url, headers };
+    const servers = Object.fromEntries(mcp.filter(({ type }) => type !== "sse").map((server) => [server.name, one(server)]));
+    const file = path.join(dir, "servers.json");
+    return { insert: [`--servers=${file}`], files: [{ path: file, text: JSON.stringify(servers) }] };
+  },
+});
+```
+
 ## 消息
 
 ### `carry.apply`
@@ -79,9 +112,8 @@ features = [
   ]
 }}
 {"jsonrpc": "2.0", "id": 30, "result": {
-  "insert": ["-p", "kuai-t12"],
-  "drop": [3, 4],
-  "files": [{"path": "/home/me/.codex-work/kuai-t12.config.toml", "text": "[mcp_servers.linear]\n…"}]
+  "insert": ["-c", "mcp_servers.linear={command='/home/me/.kuai/bin/kuai',args=['mcp','run','linear','--ticket','/home/me/.kuai/launch/t12/ticket']}"],
+  "refused": [{"option": "context7", "why": "使用自身配置中的同名服务", "why_en": "Using the server of the same name in its own configuration"}]
 }}
 ```
 
@@ -91,6 +123,7 @@ features = [
 - `insert` 接在程序名后面，`drop` 是 `argv` 里要去掉的第几个（从 0 数）。命令别的地方原样。命令会敲进用户的 shell，一行放不下太多：长的内容写成文件，只传路径。
 - `files` 只能写在 `dir` 里，或者程序的配置目录里、名字以 `kuai-` 开头。由 kuaid 写，会话结束后删。
 - `env` 是起程序时另外设的变量。
+- 不要让程序改用另一份配置：它会把用户在会话里换的模型、信任的文件夹存进那一份，会话一关就没了。
 - 用户自己的配置不要丢：命令里已经用了同一个参数的，把那一份的内容合进来。
 - 带不了的放进 `refused`：`[{"option": "linear", "why": "…", "why_en": "…"}]`，右侧栏写给用户看。
 

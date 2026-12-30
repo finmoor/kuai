@@ -30,12 +30,14 @@ use fr_plugin::proto::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{Hub, Ready, gone, hub, own, refuse, wire};
+use super::{Hub, Ready, gone, hub, own, refuse};
 use crate::native::carry::{Carrier, CarryBy};
 use crate::sync::LockExt as _;
 
 /// 启动了这么久（秒）还没有终端认领的不要了
 const UNCLAIMED: u64 = 120;
+/// 命令改完最长多少字符：再长的 cmd 一行放不下（上限 8191，Kuai 自己后面还要加几样）
+pub(super) const LONGEST: usize = 6000;
 /// 隔多久看一眼有没有登记没了的、该收拾的
 const TICK: Duration = Duration::from_secs(3);
 /// 后台服务没在运行：过这么久再说一遍
@@ -213,7 +215,10 @@ impl Words {
         const TALKS: [&str; 7] = ["resume", "fork", "exec", "e", "run", "continue", "chat"];
         let first = spans.get(program + 1).map(|(_, _, word)| word.as_str());
         let opens = first.is_none_or(|word| {
-            word.starts_with('-') || TALKS.contains(&word) || word.contains(char::is_whitespace)
+            // 带空格的是提示词，带斜杠的是目录
+            word.starts_with(['-', '.', '~'])
+                || TALKS.contains(&word)
+                || word.contains(|c: char| c.is_whitespace() || matches!(c, '/' | '\\'))
         });
         opens.then_some(Words { spans, program })
     }
@@ -278,7 +283,6 @@ fn how(argv: &[String]) -> CarryHow {
             "--resume",
             "-r",
             "--continue",
-            "-c",
             "--session",
             "--conversation",
         ]) =>
@@ -334,18 +338,27 @@ impl Hub {
             runner: None,
             mcp: servers,
         };
-        let plan = self.planned(&carrier, &ask, &mut made);
+        let plan = self.planned(&carrier, &ask, &mut made).and_then(|plan| {
+            let edited = words.edited(command, &plan.insert, &plan.drop);
+            match edited.len() > LONGEST.max(command.len()) {
+                true => Err(tr("命令过长").to_string()),
+                false => Ok((plan, edited)),
+            }
+        });
+        // 登记只有共用的后台服务要；单独起的没有要带的，照原来的起
+        if nothing && !plan.as_ref().is_ok_and(|(plan, _)| plan.shared) {
+            if !self.launches.made.locked().contains_key(&made.key) {
+                self.launches.drop_one(&made);
+            }
+            return None;
+        }
         let (command, env) = match plan {
-            Ok(plan) => {
-                let refused: Vec<(String, String)> = (plan.refused.iter())
-                    .map(|one| (self.title(&made, &one.option), one.said().to_string()))
-                    .collect();
-                made.refused.extend(refused);
+            Ok((plan, command)) => {
+                self.leave(&mut made, &plan);
                 if plan.shared {
                     made.shared = Some(ask.ctx.env.clone());
                     made.wired = ask.mcp;
                 }
-                let command = words.edited(command, &plan.insert, &plan.drop);
                 (command, plan.env.into_iter().collect())
             }
             Err(why) => {
@@ -400,6 +413,7 @@ impl Hub {
         let mut env = Vec::new();
         match self.planned(&carrier, &ask, &mut made) {
             Ok(plan) if !argv.is_empty() => {
+                self.leave(&mut made, &plan);
                 let rest: Vec<String> = (argv.drain(1..).enumerate())
                     .filter(|(at, _)| !plan.drop.contains(&(at + 1)))
                     .map(|(_, word)| word)
@@ -536,6 +550,15 @@ impl Hub {
         servers
     }
 
+    /// 程序带不了的几个：记下原因，不算带上了。
+    fn leave(&self, made: &mut Made, plan: &CarryPlan) {
+        for one in &plan.refused {
+            let title = self.title(made, &one.option);
+            made.refused.push((title, one.said().to_string()));
+            made.servers.retain(|(_, wired)| *wired != one.option);
+        }
+    }
+
     /// 问怎么带，照着写文件。
     fn planned(
         &self,
@@ -662,7 +685,8 @@ impl Hub {
             for made in all.values_mut() {
                 let had = made.terms.len();
                 made.terms.retain(|term| (self.around.alive)(term));
-                if made.terms.is_empty() && now.saturating_sub(made.at) > UNCLAIMED {
+                let waited = had > 0 || now.saturating_sub(made.at) > UNCLAIMED;
+                if made.terms.is_empty() && waited {
                     over.push(made.key.clone());
                 } else if made.terms.len() != had {
                     self.launches.save(made);
@@ -893,5 +917,5 @@ pub(super) fn pinned(id: &str) -> Value {
 
 /// 写进配置文件时叫什么：不看范围，`kuai mcp run` 照这次启动给不给。
 pub(super) fn pinned_name(one: &Ready) -> String {
-    wire(&one.server)
+    api::wire_name(&one.server)
 }

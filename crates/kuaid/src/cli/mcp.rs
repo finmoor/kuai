@@ -141,21 +141,15 @@ fn read(name: Option<String>, env: &[String], header: &[String], what: &[String]
             Some((name, value)) => (name, Some(value.to_string())),
             None => (pair.as_str(), None),
         };
-        let var = Var {
-            name: name.to_string(),
-            secret: value.is_none() || api::looks_secret(name),
-            ..Var::default()
-        };
-        entry.server.vars.retain(|old| old.name != var.name);
+        entry.server.vars.retain(|old| old.name != name);
         match value {
-            Some(value) if var.secret => drop(entry.secrets.insert(var.name.clone(), value)),
-            Some(value) => {
-                entry.server.vars.push(Var { value, ..var });
-                continue;
-            }
-            None => {}
+            Some(value) => entry.put(vec![(name.to_string(), value)]),
+            None => entry.server.vars.push(Var {
+                name: name.to_string(),
+                secret: true,
+                ..Var::default()
+            }),
         }
-        entry.server.vars.push(var);
     }
     let blank: Vec<String> = (entry.server.secrets())
         .filter(|var| !entry.secrets.contains_key(*var))
