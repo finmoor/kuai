@@ -757,4 +757,8 @@
     <string name="mcp_client_id">客户端 ID</string>
     <string name="mcp_client_secret">客户端密钥（可选）</string>
     <string name="mcp_callback">回调地址</string>
+    <string name="mcp_market">官方 MCP 目录</string>
+    <string name="mcp_market_none">没有匹配的服务</string>
+    <string name="mcp_market_site">打开项目网页</string>
+    <string name="mcp_market_wait">正在搜索…</string>
 </resources>

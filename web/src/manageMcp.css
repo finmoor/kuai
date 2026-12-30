@@ -40,8 +40,10 @@
 .mcp-var { font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); overflow-wrap: anywhere; }
 .mcp-var > b { margin-right: 6px; font-weight: 400; color: var(--fg); }
 .mcp-var.warn { color: var(--wait); }
-/* 一行话，前面筷子：等待登录 */
+.mcp-entry > b > .mcp-by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--s); color: var(--mute); }
+/* 一行话，前面筷子或后面按钮：正在搜索、没读到、等待登录 */
 .mcp-said { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; padding: 8px 16px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.mcp-said > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .mcp-said.bare { min-height: 0; padding: 0; color: var(--fg); }
 .mcp-signed { font-size: calc(13px * var(--k)); color: var(--mute); }
 .mcp-signed.warn { color: var(--wait); }

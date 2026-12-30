@@ -15,6 +15,8 @@ import {
   mcp_import,
   mcp_login,
   mcp_login_client,
+  mcp_market,
+  mcp_market_draft,
   mcp_one,
   mcp_page,
   mcp_range,
@@ -117,6 +119,17 @@ interface Add {
   entries: Entry[];
   common: { name: string; mark: string; about: string; need: string; has: boolean; ask: boolean }[];
   none: string;
+  query: string;
+}
+interface Listed {
+  name: string;
+  mark: string;
+  publisher: string;
+  about: string;
+  at: string;
+  site: string;
+  able: boolean;
+  has: boolean;
 }
 interface Login {
   title: string;
@@ -898,10 +911,95 @@ function Pasted(props: { entries: Entry[]; off: boolean }) {
   );
 }
 
+/** 停手多久（毫秒）才去官方目录里搜 */
+const PAUSE = 400;
+
+/** 官方目录里搜 `query` 的结果：还没回来的 `got`、`error` 都空着。换了词，先发出去的不会盖掉后来的。 */
+function useMarket(query: string) {
+  const [found, setFound] = useState({ query: "", got: "", error: "" });
+  const turn = useRef(0);
+  const ask = async (pause: number) => {
+    const mine = ++turn.current;
+    setFound({ query, got: "", error: "" });
+    await sleep(pause);
+    if (mine !== turn.current) return;
+    const now = await call("mcp.market", { query }).then(
+      (got) => ({ query, got: JSON.stringify(got), error: "" }),
+      (err) => ({ query, got: "", error: reason(err) }),
+    );
+    if (mine === turn.current) setFound(now);
+  };
+  useEffect(() => {
+    if (query) void ask(PAUSE);
+    return () => void turn.current++;
+  }, [query]);
+  return { found: found.query === query ? found : { query, got: "", error: "" }, again: () => void ask(0) };
+}
+
+/** 官方目录里搜到的；正在搜、没有、没读到分开写。 */
+function Market(props: { query: string; off: boolean }) {
+  const { found, again } = useMarket(props.query);
+  const list = found.got ? read<Listed[]>(mcp_market(raw.value, found.got)) : [];
+  const pick = (index: number) => {
+    const draft = read<Draft | null>(mcp_market_draft(found.got, index));
+    if (draft) dialog.value = { kind: "form", draft, add: true };
+  };
+  return (
+    <Section title={t("官方 MCP 目录")}>
+      <List>
+        {!found.got && !found.error && (
+          <p class="mcp-said">
+            <i class="spin sm" />
+            {t("正在搜索…")}
+          </p>
+        )}
+        {found.error && (
+          <p class="mcp-said">
+            <span>{tf("读取失败：{err}", { err: found.error })}</span>
+            <Btn disabled={props.off} onClick={again}>
+              {t("重试")}
+            </Btn>
+          </p>
+        )}
+        {found.got && list.length === 0 && <Nothing>{t("没有匹配的服务")}</Nothing>}
+        {list.map((one, index) => (
+          <ListRow key={one.publisher} class="mcp-row tall">
+            <Tile text={one.mark} />
+            <span class="mcp-entry">
+              <b>
+                {one.name}
+                <small class="mcp-by" title={one.publisher}>
+                  {one.publisher}
+                </small>
+              </b>
+              {one.about && <small>{one.about}</small>}
+              {one.able || one.has ? <code>{one.at}</code> : <small>{one.at}</small>}
+            </span>
+            {one.has ? (
+              <Cell>{t("已添加")}</Cell>
+            ) : one.able ? (
+              <Btn disabled={props.off} onClick={() => pick(index)}>
+                {t("添加…")}
+              </Btn>
+            ) : (
+              one.site && (
+                <a class="btn h24" href={one.site} target="_blank" rel="noreferrer">
+                  {t("打开项目网页")}
+                </a>
+              )
+            )}
+          </ListRow>
+        ))}
+      </List>
+    </Section>
+  );
+}
+
 function AddPage(props: { off: boolean }) {
   const [busy, setBusy] = useState("");
   useEffect(() => () => void (typed.value = ""), []);
   const view = raw.value ? read<Add>(mcp_add(raw.value, typed.value)) : null;
+  const query = can("mcp_login") ? (view?.query ?? "") : "";
   const off = props.off || busy !== "";
   const pick = async (name: string, ask: boolean) => {
     setBusy(ask ? "" : name);
@@ -928,7 +1026,7 @@ function AddPage(props: { off: boolean }) {
         </Strip>
       )}
       {view && view.entries.length > 0 && <Pasted key={typed.value} entries={view.entries} off={off} />}
-      {view?.none && (
+      {view?.none && !query && (
         <List>
           <Nothing>{view.none}</Nothing>
         </List>
@@ -955,6 +1053,7 @@ function AddPage(props: { off: boolean }) {
           </div>
         </Section>
       )}
+      {query && <Market query={query} off={off} />}
     </PrefPage>
   );
 }

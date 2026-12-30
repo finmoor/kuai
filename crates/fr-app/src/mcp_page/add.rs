@@ -1,12 +1,13 @@
-//! 「添加 MCP 服务」：一个框，粘贴网址、命令、JSON 配置，或者搜常用的。粘贴里认出好几条时能勾，加完没成的留在这里、
-//! 写着原因。
+//! 「添加 MCP 服务」：一个框，粘贴网址、命令、JSON 配置，或者搜常用的，下面接着官方目录里搜到的。粘贴里认出好几条时
+//! 能勾，加完没成的留在这里、写着原因。
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use fr_core::i18n::{tr, trc};
-use fr_core::mcp::{Entry, method};
+use fr_core::mcp::{Entry, Market, method};
 use fr_core::tf;
-use fr_front::mcp::{self, McpAdd, McpCommon, McpEntry};
+use fr_front::mcp::{self, McpAdd, McpCommon, McpEntry, McpListed};
 use fr_ui::ui::Faces as _;
 
 use super::*;
@@ -14,6 +15,8 @@ use super::*;
 /// 常用的一张卡片最窄多宽：放不下就少一列
 const CARD: f32 = 260.;
 const GAP: f32 = 10.;
+/// 停手多久才去官方目录里搜
+const PAUSE: Duration = Duration::from_millis(400);
 
 #[derive(Default)]
 pub(super) struct Adding {
@@ -23,6 +26,17 @@ pub(super) struct Adding {
     failed: BTreeMap<usize, String>,
     /// 正在加粘贴的，或者常用的哪一个
     busy: Option<Busy>,
+    /// 官方目录里搜的
+    market: Option<Searching>,
+}
+
+/// 在官方目录里搜一个词。
+struct Searching {
+    query: String,
+    /// 还没回来的是 None
+    got: Option<Result<Market, String>>,
+    /// 换了词就丢掉：先发出去的不会盖掉后来的
+    _task: Task<()>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -41,6 +55,7 @@ impl McpPage {
             if matches!(event, InputEvent::Change) {
                 this.adding.skipped.clear();
                 this.adding.failed.clear();
+                this.search(cx);
                 cx.notify();
             }
         });
@@ -52,6 +67,52 @@ impl McpPage {
     fn typed(&self, cx: &App) -> String {
         let find = self.adding.find.as_ref();
         find.map_or(String::new(), |(find, _)| find.read(cx).value().to_string())
+    }
+
+    /// 框里的字拿去官方目录里搜；词没变的不再搜，不用搜的收掉。
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let text = self.typed(cx);
+        let board = self.board.as_ref().filter(|_| self.can_login(cx));
+        let query = board.map_or(String::new(), |board| mcp::add(board, &text).query);
+        if query.is_empty() {
+            self.adding.market = None;
+        } else if (self.adding.market.as_ref()).is_none_or(|now| now.query != query) {
+            self.look_up(query, PAUSE, cx);
+        }
+    }
+
+    fn look_up(&mut self, query: String, pause: Duration, cx: &mut Context<Self>) {
+        let ask = json!({ "query": query });
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            let ask = this.update(cx, |this, cx| this.call::<Market>(method::MARKET, ask, cx));
+            let Ok(ask) = ask else { return };
+            let got = ask.await;
+            this.update(cx, |this, cx| {
+                if let Some(market) = &mut this.adding.market {
+                    market.got = Some(got);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.adding.market = Some(Searching {
+            query,
+            got: None,
+            _task: task,
+        });
+        cx.notify();
+    }
+
+    /// 当成官方目录回的是 `got`（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn listed(&mut self, got: Result<Market, String>, cx: &mut Context<Self>) {
+        self.adding.market = Some(Searching {
+            query: mcp::add(&self.board.clone().unwrap_or_default(), &self.typed(cx)).query,
+            got: Some(got),
+            _task: Task::ready(()),
+        });
+        cx.notify();
     }
 
     /// 加一个：有要填的先开对话框，不然直接加。加好了回清单。
@@ -157,6 +218,7 @@ impl McpPage {
                     entries,
                     common,
                     none,
+                    query: _,
                 } = view;
                 let off = off || self.adding.busy.is_some();
                 if !bad.is_empty() {
@@ -175,12 +237,16 @@ impl McpPage {
                 if !entries.is_empty() {
                     parts.push(self.render_pasted(entries, off, cx));
                 }
-                if !none.is_empty() {
+                // 官方目录里还在搜的，搜完才知道有没有
+                if !none.is_empty() && self.adding.market.is_none() {
                     let none = prefs::nothing(none, cx);
                     parts.push(prefs::list([none], cx).into_any_element());
                 }
                 if !common.is_empty() {
                     parts.push(self.render_common(common, off, window, cx));
+                }
+                if self.adding.market.is_some() {
+                    parts.push(self.render_market(off, cx));
                 }
             }
         }
@@ -409,6 +475,142 @@ impl McpPage {
             .children(cards);
         let title = trc("服务", "常用").into();
         prefs::section(Some(title), grid, cx).into_any_element()
+    }
+
+    /// 官方目录里搜到的；正在搜、没有、没读到分开写。
+    fn render_market(&self, off: bool, cx: &mut Context<Self>) -> AnyElement {
+        let look = Look::of(cx);
+        let got = self.adding.market.as_ref().and_then(|one| one.got.as_ref());
+        let said = |text: String| {
+            div()
+                .id("mcp-market-said")
+                .test_support()
+                .aria_label(text.clone())
+                .flex_1()
+                .min_w_0()
+                .whitespace_normal()
+                .text_size(ui::text_px(13.))
+                .text_color(look.muted)
+                .child(text)
+        };
+        let line = || h_flex().w_full().px(px(16.)).py(px(12.)).gap(px(10.));
+        let rows: Vec<AnyElement> = match got {
+            None => {
+                let sticks = fr_ui::marks::sticks(14.);
+                let line = line().child(sticks).child(said(tr("正在搜索…").into()));
+                vec![line.into_any_element()]
+            }
+            Some(Err(why)) => {
+                let again = prefs::button("mcp-market-again", tr("重试"))
+                    .flex_none()
+                    .disabled(off)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(market) = &this.adding.market {
+                            this.look_up(market.query.clone(), Duration::ZERO, cx);
+                        }
+                    }));
+                let text = tf!("读取失败：{err}", err = why);
+                vec![line().child(said(text)).child(again).into_any_element()]
+            }
+            Some(Ok(found)) => {
+                let board = self.board.as_ref();
+                let list = board.map_or(Vec::new(), |board| mcp::market(board, found));
+                match list.is_empty() {
+                    true => {
+                        let none = said(tr("没有匹配的服务").into());
+                        vec![line().child(none).into_any_element()]
+                    }
+                    false => (list.iter().enumerate())
+                        .map(|(at, one)| self.market_row(at, one, off, look, cx))
+                        .collect(),
+                }
+            }
+        };
+        let title = tr("官方 MCP 目录").into();
+        prefs::section(Some(title), prefs::list(rows, cx), cx).into_any_element()
+    }
+
+    fn market_row(
+        &self,
+        at: usize,
+        one: &McpListed,
+        off: bool,
+        look: Look,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let small = |text: &str| {
+            (!text.is_empty()).then(|| {
+                div()
+                    .whitespace_normal()
+                    .text_size(ui::text_px(12.))
+                    .text_color(look.muted)
+                    .child(text.to_string())
+            })
+        };
+        // 不能自动添加的写原因
+        let what = match one.able || one.has {
+            true => code_text(("mcp-market-at", at), &one.at, look.muted)
+                .max_w_full()
+                .text_size(ui::text_px(12.))
+                .into_any_element(),
+            false => div().children(small(&one.at)).into_any_element(),
+        };
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(3.))
+            .line_height(px(18.))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap(px(8.))
+                    .child(
+                        ui::clipped(("mcp-market-name", at), one.name.clone())
+                            .flex_shrink(1.)
+                            .text_size(ui::text_px(13.5)),
+                    )
+                    .child(
+                        ui::clipped(("mcp-market-by", at), one.publisher.clone())
+                            .flex_shrink(2.)
+                            .text_size(ui::text_px(12.))
+                            .text_color(look.muted),
+                    ),
+            )
+            .children(small(&one.about))
+            .child(what);
+        let act = match (one.has, one.able) {
+            (true, _) => Some(lay::cell(look).child(tr("已添加")).into_any_element()),
+            (false, true) => Some(
+                prefs::button(("mcp-market-add", at), tr("添加…"))
+                    .flex_none()
+                    .disabled(off)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let market = this.adding.market.as_ref();
+                        let found = market.and_then(|market| market.got.as_ref()?.as_ref().ok());
+                        let draft = found.and_then(|found| mcp::market_draft(found, at as u32));
+                        if let Some(draft) = draft {
+                            this.form_dialog(draft, true, window, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            ),
+            (false, false) => (!one.site.is_empty()).then(|| {
+                let site = one.site.clone();
+                prefs::button(("mcp-market-site", at), tr("打开项目网页"))
+                    .flex_none()
+                    .on_click(move |_, _, cx| cx.open_url(&site))
+                    .into_any_element()
+            }),
+        };
+        prefs::list_row(("mcp-market", at), cx)
+            .test_support()
+            .aria_label(one.name.clone())
+            .items_start()
+            .py(px(12.))
+            .child(tile(&one.mark, look))
+            .child(words)
+            .children(act)
+            .into_any_element()
     }
 }
 

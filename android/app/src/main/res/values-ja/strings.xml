@@ -777,4 +777,8 @@
     <string name="mcp_client_id">クライアント ID</string>
     <string name="mcp_client_secret">クライアントシークレット（任意）</string>
     <string name="mcp_callback">コールバック URL</string>
+    <string name="mcp_market">公式 MCP レジストリ</string>
+    <string name="mcp_market_none">一致するサーバーがありません</string>
+    <string name="mcp_market_site">プロジェクトページを開く</string>
+    <string name="mcp_market_wait">検索中…</string>
 </resources>

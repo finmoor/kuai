@@ -777,4 +777,8 @@
     <string name="mcp_client_id">클라이언트 ID</string>
     <string name="mcp_client_secret">클라이언트 시크릿(선택 사항)</string>
     <string name="mcp_callback">콜백 URL</string>
+    <string name="mcp_market">공식 MCP 레지스트리</string>
+    <string name="mcp_market_none">일치하는 서버가 없습니다</string>
+    <string name="mcp_market_site">프로젝트 페이지 열기</string>
+    <string name="mcp_market_wait">검색 중…</string>
 </resources>

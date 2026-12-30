@@ -715,9 +715,14 @@ pub struct McpAdd {
     /// 粘贴的：序号交给 [`pasted`]
     pub entries: Vec<McpEntry>,
     pub common: Vec<McpCommon>,
-    /// 「未找到「x」」
+    /// 「未找到「x」」；给了 `query` 的先不写，看官方目录里有没有
     pub none: String,
+    /// 拿去官方目录里搜的词（[`market`]）：粘贴的、太短的是空的
+    pub query: String,
 }
+
+/// 至少几个字才去官方目录里搜
+const SEARCH: usize = 2;
 
 fn asks(entry: &Entry) -> bool {
     entry.server.is_cmd() || !entry.server.vars.is_empty()
@@ -800,6 +805,10 @@ pub fn add(board: &Board, text: &str) -> McpAdd {
             false => String::new(),
         },
         common,
+        query: match query.trim() {
+            short if short.chars().count() < SEARCH => String::new(),
+            query => query.into(),
+        },
         ..McpAdd::default()
     }
 }

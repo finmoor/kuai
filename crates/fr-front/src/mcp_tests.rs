@@ -382,6 +382,11 @@ fn 添加页_搜常用的() {
     let none = add(&shown, "没有这个");
     assert_eq!(none.none, "未找到「没有这个」");
     assert!(none.common.is_empty() && none.entries.is_empty());
+    // 官方目录里搜的词：太短的、粘贴的不搜
+    assert_eq!(none.query, "没有这个");
+    assert_eq!(add(&shown, " linear ").query, "linear");
+    assert_eq!(add(&shown, "l").query, "");
+    assert_eq!(add(&shown, "https://a.test/mcp").query, "");
 }
 
 #[test]

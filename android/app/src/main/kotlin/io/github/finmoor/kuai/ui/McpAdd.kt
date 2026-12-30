@@ -2,14 +2,17 @@ package io.github.finmoor.kuai.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +35,8 @@ import io.github.finmoor.kuai.core.mcpAdd
 import io.github.finmoor.kuai.core.mcpCheck
 import io.github.finmoor.kuai.core.mcpDraftNew
 import io.github.finmoor.kuai.core.mcpImport
+import io.github.finmoor.kuai.core.mcpMarket
+import io.github.finmoor.kuai.core.mcpMarketDraft
 import io.github.finmoor.kuai.front.McpAllow
 import io.github.finmoor.kuai.front.McpChosen
 import io.github.finmoor.kuai.front.McpDraft
@@ -41,16 +46,24 @@ import io.github.finmoor.kuai.front.McpGroup
 import io.github.finmoor.kuai.front.McpTook
 import io.github.finmoor.kuai.front.McpVar
 import io.github.finmoor.kuai.front.Tool
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// MCP 服务怎么来的：添加（搜常用的、粘贴）、填写的表单、导入各程序已有的、确认会话加的。清单在 Mcp.kt。
+// MCP 服务怎么来的：添加（搜常用的和官方目录、粘贴）、填写的表单、导入各程序已有的、确认会话加的。清单在 Mcp.kt。
 
-/** 粘贴的几条里不要的、没加成的；输入框里的字变了重来。 */
+/** 粘贴的几条里不要的、没加成的，官方目录里搜到的；输入框里的字变了重来。 */
 @Stable
 internal class McpPicks {
     var skipped by mutableStateOf<Set<Int>>(emptySet())
     var failed by mutableStateOf<Map<Int, String>>(emptyMap())
+    /** 官方目录里搜到的（核心认的 JSON）；还没回来的是空的 */
+    var found by mutableStateOf<String?>(null)
+    /** 没搜成的原因 */
+    var missed by mutableStateOf<String?>(null)
 }
+
+/** 停手多久（毫秒）才去官方目录里搜 */
+private const val PAUSE = 400L
 
 /** 添加：一个输入框，搜常用的，或者粘贴网址、命令、JSON。 */
 @Composable
@@ -72,6 +85,13 @@ internal fun McpAddPage(
     var error by remember { mutableStateOf<String?>(null) }
     val entries = view?.entries.orEmpty()
     val many = entries.size > 1
+    val query = view?.query.orEmpty().takeIf { desk.core.canMcpLogin(desk.host) }.orEmpty()
+    // 换了词，还没回来的不要了
+    LaunchedEffect(query, picks) {
+        if (query.isEmpty() || picks.found != null || picks.missed != null) return@LaunchedEffect
+        delay(PAUSE)
+        search(desk, picks, query)
+    }
 
     val on = entries.indices.filter { !entries[it].has && it !in picks.skipped }
     /** 有要填的先开表单，不然直接加；回没成的原因。 */
@@ -137,7 +157,7 @@ internal fun McpAddPage(
                     onFill = if (many && entry.blank && !entry.has && live) ({ fill(index, "") }) else null,
                 ) { picks.skipped = if (index in on) picks.skipped + index else picks.skipped - index }
             }
-            if (view.none.isNotEmpty()) Lead(view.none, Modifier.padding(top = 10.dp))
+            if (view.none.isNotEmpty() && query.isEmpty()) Lead(view.none, Modifier.padding(top = 10.dp))
             if (view.common.isNotEmpty()) SectionLabel(stringResource(R.string.mcp_common))
             view.common.forEach { one ->
                 val add = if (one.has || !live) null else ({ addCommon(one.name, one.ask) })
@@ -153,6 +173,50 @@ internal fun McpAddPage(
                         busy == one.name -> Sticks(20.dp)
                         add != null -> TextLink(stringResource(if (one.ask) R.string.mcp_add_ellipsis else R.string.add), onClick = add)
                     }
+                }
+            }
+            if (query.isNotEmpty()) {
+                MarketList(desk, picks, live, onForm) {
+                    picks.missed = null
+                    scope.launch { search(desk, picks, query) }
+                }
+            }
+        }
+    }
+}
+
+private suspend fun search(desk: McpDesk, picks: McpPicks, query: String) =
+    call { desk.core.mcpSearch(desk.host, query) }.fold({ picks.found = it }, { picks.missed = it.reason() })
+
+/** 官方目录里搜到的；正在搜、没有、没读到分开写。 */
+@Composable
+private fun MarketList(desk: McpDesk, picks: McpPicks, live: Boolean, onForm: (McpDraft?) -> Unit, onRetry: () -> Unit) {
+    val context = LocalContext.current
+    val (found, missed) = picks.found to picks.missed
+    val list = remember(desk.board, found) { found?.let { mcpMarket(desk.board.orEmpty(), it) } }
+    SectionLabel(stringResource(R.string.mcp_market))
+    when {
+        missed != null -> Notice(R.drawable.ic_triangle_alert, stringResource(R.string.read_failed, missed)) {
+            TextLink(stringResource(R.string.retry), enabled = live, onClick = onRetry)
+        }
+        list == null -> Notice(0, stringResource(R.string.mcp_market_wait), spin = true)
+        list.isEmpty() -> Lead(stringResource(R.string.mcp_market_none))
+        else -> list.forEachIndexed { index, one ->
+            val add = if (one.able && live) ({ onForm(mcpMarketDraft(found.orEmpty(), index.toUInt())) }) else null
+            RowItem(
+                one.name,
+                sub = listOf(one.publisher, one.about, one.at).filled("\n"),
+                subLines = 6,
+                lead = { McpTile(one.mark) },
+                onClick = add,
+            ) {
+                when {
+                    one.has -> Tail(stringResource(R.string.mcp_has))
+                    add != null -> TextLink(stringResource(R.string.mcp_add_ellipsis), onClick = add)
+                    !one.able && one.site.isNotEmpty() -> Box(
+                        Modifier.tap(stringResource(R.string.mcp_market_site)) { openUrl(context, one.site) }.size(44.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Ico(R.drawable.ic_external_link, kuai.mute, 18.dp) }
                 }
             }
         }

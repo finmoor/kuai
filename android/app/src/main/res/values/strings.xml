@@ -760,4 +760,8 @@
     <string name="mcp_client_id">Client ID</string>
     <string name="mcp_client_secret">Client secret (optional)</string>
     <string name="mcp_callback">Callback URL</string>
+    <string name="mcp_market">Official MCP registry</string>
+    <string name="mcp_market_none">No matching servers</string>
+    <string name="mcp_market_site">Open project page</string>
+    <string name="mcp_market_wait">Searching…</string>
 </resources>

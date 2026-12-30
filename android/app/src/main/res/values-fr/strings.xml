@@ -790,4 +790,8 @@
     <string name="mcp_client_id">ID client</string>
     <string name="mcp_client_secret">Secret client (facultatif)</string>
     <string name="mcp_callback">URL de rappel</string>
+    <string name="mcp_market">Registre MCP officiel</string>
+    <string name="mcp_market_none">Aucun serveur correspondant</string>
+    <string name="mcp_market_site">Ouvrir la page du projet</string>
+    <string name="mcp_market_wait">Recherche en cours…</string>
 </resources>
