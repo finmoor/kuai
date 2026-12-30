@@ -42,6 +42,7 @@ bins = ["pi"]
 | `launch` | 新建对话 | 只能自己在终端里起，起来了照样连得上 |
 | `resume` | 定时任务的运行记录里「继续对话」 | 继续不了。休眠后恢复、归档的「继续」不靠它，照 `[program]` 的 `resume` |
 | `handoff.path` | 把对话转交给别家程序 | 不能从它转交 |
+| `carry`、`carry.sync`、`carry.own` | 带上用户在 Kuai 里加的 MCP 服务，见 [带上 MCP 服务](carry.md) | 带不上 |
 | `caps` | 新建对话时能选的模型、思考深度、权限模式，输入框的 `/` 菜单 | 没得选 |
 | `sessions.list` | 「恢复会话」里列旧对话 | 列不出 |
 | `sessions.search` | 在存着的全部对话里找字 | 搜索时没有这家 |

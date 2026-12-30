@@ -54,6 +54,7 @@ pub fn limit(method: &str, params: &Value) -> Limit {
         "mention.list" => 2,
         "records.read" if params["mode"] == "open" => 60,
         "locate" | "records.read" | "session.open" => 10,
+        "carry.apply" | "carry.own" | "carry.sync" => 10,
         // 页面先开出来再慢慢取数据
         "view.open" => 30,
         "field.options" | "view.select" | "files.list" | "files.stat" => 10,
@@ -107,6 +108,8 @@ struct Inbox {
     pongs: AtomicU64,
     /// 记录变了的会话（`records.dirty`）
     dirty: Mutex<HashSet<String>>,
+    /// 登记的 MCP 没了的程序（`carry.lost`）
+    carry_lost: Mutex<HashSet<String>>,
     /// 触发器的（`trigger.*`）
     triggers: Mutex<Vec<TriggerNews>>,
     /// 开着的页面、面板：`key` → 变了的往哪放
@@ -458,6 +461,16 @@ impl Running {
     }
 
     /// 插件说过这个会话的记录变了没有（问过就清掉）。
+    pub fn take_carry_lost(&self) -> HashSet<String> {
+        std::mem::take(
+            &mut *self
+                .inbox
+                .carry_lost
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
     pub fn take_dirty(&self, session: &str) -> bool {
         (self.inbox.dirty.lock().unwrap_or_else(|e| e.into_inner())).remove(session)
     }
@@ -606,6 +619,12 @@ fn incoming(peer: &Arc<Peer>, inbox: &Inbox, host: &Arc<Host>, incoming: Incomin
                 if let Some(session) = params["at"]["session"].as_str() {
                     (inbox.dirty.lock().unwrap_or_else(|e| e.into_inner()))
                         .insert(session.to_string());
+                }
+            }
+            "carry.lost" => {
+                if let Some(program) = params["program"].as_str() {
+                    (inbox.carry_lost.lock().unwrap_or_else(|e| e.into_inner()))
+                        .insert(program.to_string());
                 }
             }
             "trigger.fired" | "trigger.state" => {

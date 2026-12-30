@@ -12,6 +12,7 @@
 //! 启动：先经服务建好会话，再起 `opencode --session <号>`（会话不存在时界面停在首页、等说第一句话才
 //! 建，那时经服务发的话它不跟）。会话号写在命令里，认会话就看命令。
 
+mod carry;
 #[cfg(test)]
 mod fake;
 pub mod forms;
@@ -22,13 +23,13 @@ pub mod service;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use fr_plugin::manifest::Group;
 use fr_plugin::proto::*;
 use fr_plugin::rpc::RpcError;
-use fr_plugin::serve::{Agent, Builtin, Reply, cancelled};
+use fr_plugin::serve::{Agent, Builtin, Host, Reply, cancelled};
 use serde_json::{Value, json};
 
 use fr_core::agent::Body;
@@ -96,9 +97,16 @@ struct Known {
     windows: HashMap<String, u64>,
     /// 各会话的上级；主会话的是空的
     parents: HashMap<String, String>,
+    /// 替 Kuai 登记的 MCP 服务：（目录，名称）→ 内容
+    carried: HashMap<(String, String), Value>,
 }
 
 impl Served {
+    /// 登记着的：（目录，名称）。
+    fn carried(&self) -> Vec<(String, String)> {
+        self.known().carried.keys().cloned().collect()
+    }
+
     fn known(&self) -> MutexGuard<'_, Known> {
         self.known.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -117,6 +125,7 @@ pub struct OpenCode {
     forms: forms::Forms,
     /// 编号用：同一毫秒里的第几个
     made: Mutex<u64>,
+    host: OnceLock<Host>,
 }
 
 impl Default for OpenCode {
@@ -128,6 +137,7 @@ impl Default for OpenCode {
             views: Mutex::default(),
             forms: forms::Forms::default(),
             made: Mutex::default(),
+            host: OnceLock::new(),
         }
     }
 }
@@ -315,7 +325,13 @@ impl OpenCode {
             http: service::connect(ctx, start)?,
             known: Arc::default(),
         };
-        *kept = Some(found.clone());
+        // 换了一个：以前登记的 MCP 服务没了
+        let lost = kept.replace(found.clone());
+        if lost.is_some_and(|lost| !lost.known().carried.is_empty())
+            && let Some(host) = self.host.get()
+        {
+            host.carry_lost("opencode");
+        }
         Ok(found)
     }
 
@@ -833,6 +849,23 @@ fn ask_of(request: &Value) -> AskView {
 }
 
 impl Agent for OpenCode {
+    fn initialize(&self, _init: Initialize, host: Host) -> Initialized {
+        let _ = self.host.set(host);
+        Initialized {
+            protocol: fr_plugin::PROTOCOL,
+            lanes: Lanes::default(),
+            methods: None,
+        }
+    }
+
+    fn carry_apply(&self, ask: CarryAsk) -> Reply<CarryPlan> {
+        carry::plan(&ask)
+    }
+
+    fn carry_sync(&self, ask: CarrySync) -> Reply<CarrySynced> {
+        self.carried(&ask)
+    }
+
     fn session_open(&self, open: SessionOpen) -> Reply<()> {
         // 两个组记同一份：状态、动作也要知道是哪个会话、哪一套目录。变量只给会话组，画面组的不能盖掉它，单有画面组的
         // 先不认。在运行环境里的、自己另起服务的不经共用的服务，认了也管不着

@@ -7,6 +7,7 @@
 //!
 //! 在程序里新开、换到别的对话（`/new`、`/resume`）时记录里不写，看画面才知道，见 [`Run::look`]。
 
+mod carry;
 pub mod commands;
 pub mod launch;
 pub mod records;
@@ -341,6 +342,10 @@ impl Agent for Pi {
 
     fn launch(&self, ask: LaunchAsk) -> Reply<Plan> {
         launch::plan(&ask, false)
+    }
+
+    fn carry_apply(&self, ask: CarryAsk) -> Reply<CarryPlan> {
+        carry::plan(&ask)
     }
 
     fn resume(&self, ask: LaunchAsk) -> Reply<Plan> {

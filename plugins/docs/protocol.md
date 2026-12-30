@@ -36,7 +36,7 @@
 - `protocol` 是协议号，两边要一样，清单里写的也是它。
 - `os`：`linux`、`macos`、`windows`。
 - 有设置的插件另带 `settings`，见 [settings.md](settings.md)。
-- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`command.run`、`connect.open`、`files.get`、`files.put`、`files.remove`、`forge.create`、`oneshot`、`quota`、`quota.reset`、`reach.command`、`runner.done`、`runner.wrap`、`secret.get`、`secret.list`、`sessions.search`、`step.run`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
+- `lanes`：同时最多给几个请求，不写都是 4。`act` 是做得久的几种（`caps`、`carry.apply`、`carry.own`、`carry.sync`、`command.run`、`connect.open`、`files.get`、`files.put`、`files.remove`、`forge.create`、`oneshot`、`quota`、`quota.reset`、`reach.command`、`runner.done`、`runner.wrap`、`secret.get`、`secret.list`、`sessions.search`、`step.run`、`view.action`），`watch` 是别的，各排各的。多的 kuaid 排着，排队的时间不算进时限；排了 30 秒还轮不到的不给了，用户看到「插件正忙」。
 - `methods`：接了哪几个方法，SDK 会写上。`kuai plugin check` 拿它和清单对，写了 `[[command]]` 却没接 `command.run` 的提出来；不写的不查。
 
 消息里没有的项可以不写，也可以写 `null`。
@@ -92,7 +92,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 |---|---|
 | `view` | 1 秒 |
 | `mention.list` | 2 秒 |
-| `locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat`、`field.options`、`view.select` | 10 秒 |
+| `carry.apply`、`carry.own`、`carry.sync`、`locate`、`session.open`、`records.read`（`mode` 不是 `open` 的）、`files.list`、`files.stat`、`field.options`、`view.select` | 10 秒 |
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch`、`view.open` | 30 秒 |
 | `caps`、`quota`、`quota.reset` | 100 秒 |
 | `secret.get`、`secret.list` | 120 秒 |
@@ -216,6 +216,7 @@ SDK 里是处理函数的第二个参数里的 `signal`（`AbortSignal`），直
 | | |
 |---|---|
 | `host.notice` | 报一件事，见 [notice.md](notice.md) |
+| `carry.lost`（通知） | 登记在后台服务里的 MCP 没了，见 [carry.md](carry.md) |
 | `records.dirty`（通知） | 对话的记录变了，见 [session.md](session.md) |
 | `trigger.fired`（通知） | 触发器该运行了，见 [trigger.md](trigger.md) |
 | `step.output`（通知） | 任务步骤的输出，见 [step.md](step.md) |

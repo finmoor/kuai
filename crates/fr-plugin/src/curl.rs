@@ -3,11 +3,16 @@
 //! 地址、请求头、内容从标准输入给它，不进命令行：别的程序看得到命令行，它们里面有令牌。代理照环境变量走（kuaid
 //! 起插件时设好）。不跟跳转，要跟的自己跟：令牌不能带到别的地址去。
 
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Read, Write as _};
+use std::process::{ChildStdout, Command, Stdio};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use fr_core::exec::{Killer, Tree};
 
 use crate::program::{self, How, Why};
 use crate::rpc::RpcError;
-use crate::serve::Reply;
+use crate::serve::{Reply, cancelled};
 
 /// 内容比这长的不写进 curl 的配置：有的版本一行最多收 100 KB
 const LONG: usize = 64 << 10;
@@ -77,17 +82,11 @@ pub fn send(ask: &Ask) -> Reply<Answer> {
         _ => err.into(),
     })?;
     if ran.code != 0 {
-        // `curl: (7) Failed to connect to …`，后面几行是哪里有说明
-        let said = String::from_utf8_lossy(&ran.stderr);
-        let said = said.lines().next().unwrap_or_default();
-        let why = said.trim_start_matches("curl: ").trim();
-        let why = match why.split_once(") ") {
-            Some((code, why)) if code.starts_with('(') => why.to_string(),
-            _ if why.is_empty() => format!("curl {}", ran.code),
-            _ => why.to_string(),
-        };
-        return Err(RpcError::other(format!("无法连接 {host}（{why}）"))
-            .en(format!("Cannot reach {host} ({why})")));
+        return Err(unreachable(
+            host,
+            &ran.stderr,
+            &format!("curl {}", ran.code),
+        ));
     }
     read(&ran.stdout).ok_or_else(|| {
         RpcError::other(format!("{host} 的回答不是 HTTP"))
@@ -100,14 +99,17 @@ const TAIL: &str = "\\n%{http_code} %{http_connect} %{size_download}";
 
 /// 给 curl 的配置，一行一项。
 fn config(ask: &Ask) -> Reply<Vec<u8>> {
+    options(ask, &format!("write-out = \"{TAIL}\"\n"))
+}
+
+fn options(ask: &Ask, more: &str) -> Reply<Vec<u8>> {
     let mut all = String::from("silent\nshow-error\ninclude\ngloboff\n");
     if cfg!(windows) {
         // 证书吊没吊销查不到的不算错：查询的地址常被挡着，浏览器也这样。旧版不认这一项，跳过
         all.push_str("ssl-revoke-best-effort\n");
     }
-    all.push_str(&format!(
-        "proto = \"=http,https\"\nwrite-out = \"{TAIL}\"\n"
-    ));
+    all.push_str("proto = \"=http,https\"\n");
+    all.push_str(more);
     let mut put = |key: &str, value: &str| {
         // 一项一行：值里带换行的会混进别的请求头
         if value.contains(['\n', '\r']) {
@@ -123,7 +125,10 @@ fn config(ask: &Ask) -> Reply<Vec<u8>> {
         put("header", &format!("{name}: {value}"))?;
     }
     if let Some(body) = ask.body {
-        put("header", "Content-Type: application/json")?;
+        let typed = |(name, _): &(&str, &str)| name.eq_ignore_ascii_case("content-type");
+        if !ask.headers.iter().any(typed) {
+            put("header", "Content-Type: application/json")?;
+        }
         // 不先问收不收：多等一趟，有的代理不认
         put("header", "Expect:")?;
         if body.len() > LONG {
@@ -135,6 +140,153 @@ fn config(ask: &Ask) -> Reply<Vec<u8>> {
         }
     }
     Ok(all.into_bytes())
+}
+
+/// 连接最多等多久（秒）
+const CONNECT_SECS: u32 = 30;
+/// 隔多久看一眼取消了没有
+const WATCH: Duration = Duration::from_millis(50);
+
+/// 边收边读的一次请求：读到响应头就回来，内容用 [`Read`] 接着读。丢掉就断开。
+pub struct Open {
+    pub status: u16,
+    pub headers: Headers,
+    body: BufReader<ChildStdout>,
+    tree: Arc<Tree>,
+}
+
+impl Read for Open {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        self.body.read(into)
+    }
+}
+
+impl BufRead for Open {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.body.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.body.consume(amount);
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.tree.killer().kill();
+        let _ = self.tree.wait();
+    }
+}
+
+/// 发一次，不等它答完。`method` 空着照 [`Ask::body`] 有没有；`limit` 是等响应头多久，内容多久都等；`most` 不看。
+/// `hold` 马上拿到断开它的把手，等响应头的时候也断得开。
+pub fn open(ask: &Ask, method: &str, hold: &mut dyn FnMut(Killer)) -> Reply<Open> {
+    let host = ask.host;
+    let mut more =
+        format!("no-buffer\nsuppress-connect-headers\nconnect-timeout = {CONNECT_SECS}\n");
+    if !method.is_empty() {
+        more.push_str(&format!("request = \"{method}\"\n"));
+    }
+    let input = options(ask, &more)?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let missing = || RpcError::new(RpcError::MISSING, "未安装 curl").en("curl is not installed");
+    let mut command = Command::new(program::find("curl", &path).ok_or_else(missing)?);
+    command
+        .args(["-q", "--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // CREATE_NO_WINDOW：不弹出控制台窗口
+        command.creation_flags(0x0800_0000);
+    }
+    let (tree, pipes) =
+        Tree::spawn_tied(&mut command).map_err(|err| RpcError::other(err.to_string()))?;
+    let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
+        (pipes.stdin, pipes.stdout, pipes.stderr)
+    else {
+        return Err(missing());
+    };
+    hold(tree.killer());
+    std::thread::spawn(move || stdin.write_all(&input));
+    let (tell, told) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut body = BufReader::new(stdout);
+        let _ = tell.send(head(&mut body).map(|(status, headers)| (status, headers, body)));
+    });
+    let until = Instant::now() + ask.limit;
+    let end = |err: RpcError| {
+        tree.killer().kill();
+        let _ = tree.wait();
+        Err(err)
+    };
+    let first = loop {
+        match told.recv_timeout(WATCH) {
+            Ok(first) => break first,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            Err(mpsc::RecvTimeoutError::Timeout) if cancelled() => {
+                return end(RpcError::new(RpcError::CANCELLED, "已取消").en("Cancelled"));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() >= until => {
+                return end(RpcError::new(RpcError::TIMEOUT, format!("{host} 没有响应"))
+                    .en(format!("No response from {host}")));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    match first {
+        Some((status, headers, body)) => {
+            // 出错的话没人看，读掉免得它写满了停住
+            std::thread::spawn(move || std::io::copy(&mut stderr, &mut std::io::sink()));
+            Ok(Open {
+                status,
+                headers,
+                body,
+                tree,
+            })
+        }
+        None => {
+            let mut said = Vec::new();
+            let _ = (&mut stderr).take(4096).read_to_end(&mut said);
+            end(unreachable(host, &said, "curl"))
+        }
+    }
+}
+
+/// 一次的响应头：跳过中间的 `100 Continue`。没答就断了的是 None。
+fn head(from: &mut impl BufRead) -> Option<(u16, Headers)> {
+    loop {
+        let mut text = Vec::new();
+        loop {
+            let at = text.len();
+            if from.read_until(b'\n', &mut text).ok()? == 0 || text.len() > LONG {
+                return None;
+            }
+            if text[at..].trim_ascii().is_empty() {
+                break;
+            }
+        }
+        let (found, _) = block(&text)?;
+        if !(100..200).contains(&found.0) {
+            return Some(found);
+        }
+    }
+}
+
+/// 没连上：照 curl 说的（`said`）写原因。
+fn unreachable(host: &str, said: &[u8], usual: &str) -> RpcError {
+    // `curl: (7) Failed to connect to …`，后面几行是哪里有说明
+    let said = String::from_utf8_lossy(said);
+    let said = said.lines().next().unwrap_or_default();
+    let why = said.trim_start_matches("curl: ").trim();
+    let why = match why.split_once(") ") {
+        Some((code, why)) if code.starts_with('(') => why.to_string(),
+        _ if why.is_empty() => usual.to_string(),
+        _ => why.to_string(),
+    };
+    RpcError::other(format!("无法连接 {host}（{why}）")).en(format!("Cannot reach {host} ({why})"))
 }
 
 /// curl 打出来的 → 对方答的。内容前面可能有几段响应头：中间的 `100 Continue`、代理对 CONNECT 答的，要的是最后
@@ -238,6 +390,44 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(25);
+
+    #[test]
+    fn 边收边读_不等答完() {
+        let reply = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Length: 99\r\n\r\ndata: 1\n\n";
+        let (host, got) = raw(reply.into(), Duration::from_secs(20));
+        let begun = Instant::now();
+        let ask = Ask {
+            url: &format!("http://{host}/mcp"),
+            host: &host,
+            headers: &[("Content-Type", "text/x")],
+            body: Some("{}"),
+            limit: WAIT,
+            most: 0,
+        };
+        let mut open = open(&ask, "", &mut |_| {}).unwrap();
+        assert_eq!(
+            (open.status, open.headers.get("x-a").as_deref()),
+            (200, Some("1"))
+        );
+        let mut line = String::new();
+        open.read_line(&mut line).unwrap();
+        assert_eq!(line, "data: 1\n");
+        drop(open);
+        assert!(begun.elapsed() < Duration::from_secs(15), "不等它答完");
+        let sent = got.recv().unwrap();
+        assert!(sent.starts_with("POST /mcp"), "{sent}");
+        assert_eq!(sent.matches("Content-Type").count(), 1, "{sent}");
+
+        let ask = Ask {
+            url: "http://127.0.0.1:9/",
+            host: "x",
+            headers: &[],
+            body: None,
+            ..ask
+        };
+        let err = super::open(&ask, "DELETE", &mut |_| {}).err().unwrap();
+        assert!(err.message.contains("无法连接 x"), "{}", err.message);
+    }
 
     #[test]
     fn 响应头不止一段的读最后一段() {

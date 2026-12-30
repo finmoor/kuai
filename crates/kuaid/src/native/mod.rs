@@ -10,6 +10,7 @@
 
 mod archives;
 pub mod caller;
+pub mod carry;
 mod compare;
 pub mod connects;
 #[cfg(debug_assertions)]

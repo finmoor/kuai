@@ -19,6 +19,8 @@ id = "session"
 ranges = [{ since = "1.0.0" }]
 features = [
   { id = "launch" },
+  # 0.99 起才有 MCP
+  { id = "carry", ranges = [{ since = "0.99.0" }] },
   { id = "resume" },
   { id = "locate" },
   { id = "records" },

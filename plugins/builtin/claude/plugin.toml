@@ -11,6 +11,10 @@ env = ["CLAUDE_CONFIG_DIR"]
 [agent]
 for = "claude"
 
+[agent.carry]
+sse = true
+mcp = { flag = "--mcp-config" }
+
 # 记录、登记文件的写法在 2.1.347～2.1.353 上核对过；sessions/<进程号>.json 从 2.1.332 起见过
 [[agent.group]]
 id = "session"

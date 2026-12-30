@@ -144,6 +144,9 @@ pub const FROM_KUAID: &[Method] = methods! {
     "sessions.list" SessionsAsk => Sessions;
     "sessions.search" SearchAsk => Searched;
     "handoff.path" HandoffAsk => HandoffPath;
+    "carry.apply" CarryAsk => CarryPlan;
+    "carry.sync" CarrySync => CarrySynced;
+    "carry.own" Ctx => CarryOwned;
     "caps" CapsQuery => Caps;
     "oneshot" OneshotAsk => Oneshot;
     "quota" QuotaQuery => QuotaRead;
@@ -210,6 +213,7 @@ pub const FROM_PLUGIN: &[Method] = methods! {
     "host.keep.delete" HostKeep => Nothing;
     "host.log" HostLog;
     "records.dirty" RecordsDirty;
+    "carry.lost" CarryLost;
     "trigger.fired" TriggerFired;
     "trigger.state" TriggerState;
     "step.output" StepSaid;

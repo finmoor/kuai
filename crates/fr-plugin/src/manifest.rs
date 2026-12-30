@@ -51,6 +51,9 @@ impl Group {
                 "sessions.list",
                 "sessions.search",
                 "handoff.path",
+                "carry",
+                "carry.sync",
+                "carry.own",
                 "caps",
                 "oneshot",
             ],
@@ -203,6 +206,9 @@ pub struct Manifest {
     /// 密钥来源：密码存成引用，要用时向它取（`[[secret]]`）
     #[serde(default)]
     pub secret: Vec<SecretDef>,
+    /// 自带的 MCP 服务（`[[mcp]]`）
+    #[serde(default)]
+    pub mcp: Vec<McpDef>,
     /// 终端里开的 shell 怎么写（`[[shell]]`）
     #[serde(default)]
     pub shell: Vec<ShellDef>,
@@ -235,10 +241,10 @@ struct Shelved {
 }
 
 /// 清单最上面认得的 `[[…]]`。
-const KINDS: [&str; 21] = [
+const KINDS: [&str; 22] = [
     "setting", "notify", "notice", "trigger", "job", "step", "runner", "export", "command",
     "preview", "files", "hosts", "reach", "connect", "link", "mention", "secret", "shell", "page",
-    "panel", "forge",
+    "panel", "forge", "mcp",
 ];
 
 /// 插件库的目录里的一种，这一版认不认得。
@@ -253,6 +259,9 @@ pub struct Agent {
     pub program: String,
     #[serde(default, rename = "group")]
     pub groups: Vec<GroupDef>,
+    /// 起它时怎么带上 Kuai 的 MCP 服务
+    #[serde(default)]
+    pub carry: Option<CarryDef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -369,6 +378,47 @@ pub struct ProgramDef {
     /// 单独贴进去的一个图片路径，它换成附件（框里不再是那行路径）。见 [`fr_core::program::Term::attach`]
     #[serde(default)]
     pub attach: bool,
+    /// 起它时怎么带上 Kuai 的 MCP 服务：没有代码的程序照它写
+    #[serde(default)]
+    pub carry: Option<CarryDef>,
+}
+
+/// 起一家程序时怎么带上 Kuai 替会话准备的（`[program.carry]`；有 agent 实现的写 `[agent.carry]`）。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CarryDef {
+    /// MCP 服务怎么给它；不写是由 `carry.apply` 说，也没有的就不带
+    pub mcp: Option<CarryMcp>,
+    /// 认旧的 SSE 传输
+    pub sse: bool,
+}
+
+/// `flag`、`file` 写一个。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct CarryMcp {
+    /// 写成一个文件，路径传给这个参数（`--mcp-config`）
+    pub flag: String,
+    /// 只认自己的配置文件的：是哪个（`~/…`）。写进去以前问用户，只动 Kuai 加的条目
+    pub file: String,
+    /// 服务放在文件里的哪一项
+    pub at: String,
+    pub format: McpFormat,
+}
+
+/// 一个服务在 JSON 里怎么写。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum McpFormat {
+    /// `command`、`args`、`env`；网址型 `type`、`url`、`headers`
+    #[default]
+    #[serde(rename = "mcpServers")]
+    Servers,
+    /// 网址写成 `httpUrl`（Gemini CLI 一系）
+    #[serde(rename = "httpUrl")]
+    HttpUrl,
+    /// 网址写成 `serverUrl`（Antigravity）
+    #[serde(rename = "serverUrl")]
+    ServerUrl,
 }
 
 // ---------- 各种功能点 ----------
@@ -643,6 +693,23 @@ pub struct MentionDef {
     pub icon: String,
 }
 
+/// 插件自带的 MCP 服务（`[[mcp]]`）：进 Kuai 的清单，用户按程序、按项目开关。`run`、`url` 写一个。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct McpDef {
+    pub id: String,
+    pub name: String,
+    pub name_en: String,
+    pub os: Vec<Os>,
+    pub clients: Vec<Client>,
+    pub icon: String,
+    /// 在插件目录里运行的命令
+    pub run: Vec<String>,
+    pub url: String,
+    /// 环境变量（`run`）、请求头（`url`）。`{setting:名字}` 换成插件设置里填的
+    pub env: BTreeMap<String, String>,
+}
+
 /// 一个密钥来源（`secret.list`、`secret.get`）。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -786,7 +853,7 @@ macro_rules! headed {
 
 headed!(
     Notify NoticeDef CommandDef Export Preview FilesDef HostsDef ReachDef ConnectDef LinkDef MentionDef
-    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef
+    SecretDef ShellDef PageDef PanelDef ForgeDef StepDef McpDef
 );
 
 /// 后缀的写法归一：小写、不带点，去掉空的。
@@ -874,6 +941,12 @@ fn each<'a, T>(
 }
 
 impl Manifest {
+    /// 起它那家程序时怎么带上 Kuai 的 MCP 服务。
+    pub fn carry(&self) -> Option<&CarryDef> {
+        let agent = self.agent.as_ref().and_then(|agent| agent.carry.as_ref());
+        agent.or_else(|| self.program.as_ref()?.carry.as_ref())
+    }
+
     /// 要先装什么，照现在的语言。
     pub fn needs(&self) -> &str {
         either(&self.needs, &self.needs_en, "")
@@ -901,6 +974,7 @@ impl Manifest {
             .chain(each("page", &self.page, PageDef::head))
             .chain(each("panel", &self.panel, PanelDef::head))
             .chain(each("forge", &self.forge, ForgeDef::head))
+            .chain(each("mcp", &self.mcp, McpDef::head))
             .collect()
     }
 
@@ -948,6 +1022,20 @@ impl Manifest {
             }
         }
         check_heads(&manifest.heads())?;
+        if let Some(mcp) = manifest.carry().and_then(|carry| carry.mcp.as_ref())
+            && (mcp.flag.is_empty() == mcp.file.is_empty())
+        {
+            return Err(tr("carry 的 mcp 须在 flag 和 file 中填写一项").to_string());
+        }
+        for mcp in &manifest.mcp {
+            let url = fr_core::mcp::origin(&mcp.url).is_some();
+            if mcp.run.is_empty() == mcp.url.is_empty() || !(mcp.url.is_empty() || url) {
+                return Err(tf!(
+                    "[[mcp]] {id} 须填写 run，或以 http:// 或 https:// 开头的 url",
+                    id = mcp.id
+                ));
+            }
+        }
         manifest.uses.as_ref().map_or(Ok(()), Uses::check)?;
         for hosts in &manifest.hosts {
             fr_core::form::check_fields(&hosts.fields)?;
@@ -1330,6 +1418,13 @@ impl Manifest {
         }
         for one in &self.forge {
             add(one.head(), &one.fields, What::Forge(one.rule.clone()));
+        }
+        for one in &self.mcp {
+            let at = match one.url.is_empty() {
+                true => one.run.join(" "),
+                false => one.url.clone(),
+            };
+            add(one.head(), &[], What::Mcp { at });
         }
         all
     }

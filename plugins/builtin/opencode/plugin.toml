@@ -19,6 +19,8 @@ id = "session"
 ranges = [{ since = "2.4.0" }]
 features = [
   { id = "launch" },
+  { id = "carry" },
+  { id = "carry.sync" },
   { id = "resume" },
   { id = "locate" },
   { id = "records" },

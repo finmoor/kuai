@@ -53,8 +53,11 @@ pub struct Lanes {
 
 impl Lanes {
     /// 走 `act` 那条道的方法。
-    pub const ACT: [&str; 18] = [
+    pub const ACT: [&str; 21] = [
         "caps",
+        "carry.apply",
+        "carry.own",
+        "carry.sync",
         "command.run",
         "connect.open",
         "files.get",
@@ -253,6 +256,150 @@ pub struct Origin {
     pub cwd: String,
 }
 
+/// `carry.apply`：起程序以前，把 Kuai 替会话准备的（MCP 服务）写成这家认的样子。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarryAsk {
+    /// `argv` 是要运行的命令，`env` 是这次真正生效的变量
+    pub ctx: Ctx,
+    #[serde(default)]
+    pub how: CarryHow,
+    /// 接着哪个对话；新开的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation: Option<String>,
+    /// 这次启动的目录：文件写在这里，会话结束后由 kuaid 删
+    pub dir: String,
+    /// 在运行环境里；不在的没有
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<Inside>,
+    #[serde(default)]
+    pub mcp: Vec<CarryServer>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CarryHow {
+    /// 新开一个对话，或者只是打开程序
+    #[default]
+    Start,
+    /// 接着以前的对话
+    Resume,
+    /// 答完就退出的
+    Run,
+}
+
+/// 一个 MCP 服务。这里没有密钥：要密钥的已经写成经 `kuai mcp run` 的命令。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarryServer {
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub kind: CarryKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CarryKind {
+    #[default]
+    Stdio,
+    Http,
+    /// 旧的 SSE 传输：清单的 `[agent.carry]` 写了 `sse = true` 的才会给
+    Sse,
+}
+
+/// 命令怎么改、写哪些文件。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarryPlan {
+    /// 接在程序名后面的参数
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub insert: Vec<String>,
+    /// `ctx.argv` 里要去掉的是第几个
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop: Vec<usize>,
+    /// 要写的文件：只能在 `dir` 里，或者在程序的配置目录里、名字以 `kuai-` 开头
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CarryFile>,
+    /// 起程序时设的变量
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// 这家按目录登记，不跟着这次启动：kuaid 接着用 `carry.sync` 告诉它
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
+    /// 带不了的
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Refused>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarryFile {
+    pub path: String,
+    pub text: String,
+}
+
+/// `carry.sync`：各个目录现在该有的，整份给。没列的目录、没列的服务，是 Kuai 登记的就去掉，别的不动。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarrySync {
+    /// `env` 是哪一套配置；`cwd`、`argv` 空着
+    pub ctx: Ctx,
+    #[serde(default)]
+    pub places: Vec<CarryPlace>,
+    /// Kuai 登记过的全部名字：照它认哪些是自己的
+    #[serde(default)]
+    pub ours: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarryPlace {
+    pub cwd: String,
+    #[serde(default)]
+    pub mcp: Vec<CarryServer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarrySynced {
+    /// 它的后台服务没在运行，什么也没登记：kuaid 过一会儿再说一遍
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub away: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Refused>,
+}
+
+/// 插件发的 `carry.lost`：它连着的服务重启过，登记的没了，请 kuaid 再说一遍。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarryLost {
+    pub program: String,
+}
+
+/// `carry.own` 的回答：它自己配了哪些 MCP 服务。`ctx.cwd` 是会话的目录，空着只要用户级的。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CarryOwned {
+    #[serde(default)]
+    pub mcp: Vec<OwnServer>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OwnServer {
+    #[serde(flatten)]
+    pub server: CarryServer,
+    /// 写在哪个文件里
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    /// 停用着
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub off: bool,
+    /// 在仓库里的，不导入
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shared: bool,
+}
+
 /// `handoff.path`：把这家的一个对话换成别家读得懂的路径（接续时交给新那家）。
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HandoffAsk {
@@ -408,6 +555,15 @@ pub struct Refused {
 }
 
 impl Refused {
+    /// 照现在的语言。
+    pub fn said(&self) -> &str {
+        match fr_core::i18n::lang() {
+            fr_core::i18n::Lang::Zh | fr_core::i18n::Lang::ZhHant => &self.why,
+            _ if self.why_en.is_empty() => &self.why,
+            _ => &self.why_en,
+        }
+    }
+
     pub fn new(option: &str, why: impl Into<String>, en: impl Into<String>) -> Refused {
         Refused {
             option: option.to_string(),

@@ -14,6 +14,7 @@
 //! 往终端里写的动作用 kuaid 的默认做法（清单里声明）。
 
 mod aside;
+mod carry;
 pub mod config;
 mod later;
 pub mod launch;
@@ -158,6 +159,10 @@ impl Agent for Codex {
 
     fn launch(&self, ask: LaunchAsk) -> Reply<Plan> {
         launch::plan(&ask, None)
+    }
+
+    fn carry_apply(&self, ask: CarryAsk) -> Reply<CarryPlan> {
+        carry::plan(&ask)
     }
 
     fn resume(&self, ask: LaunchAsk) -> Reply<Plan> {

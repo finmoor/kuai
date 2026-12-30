@@ -905,6 +905,76 @@ impl Plugins {
         self.offers().into_iter().find(same)
     }
 
+    /// 能用的插件里做 `program` 这家的清单。
+    pub fn manifests_of(&self, program: &str) -> Vec<Arc<Manifest>> {
+        (self.known().iter())
+            .filter(|one| one.usable && one.does(program))
+            .map(|one| one.manifest.clone())
+            .collect()
+    }
+
+    /// 插件 `plugin` 自带的 MCP 服务 `id`：设置代好了，命令在它的目录里运行。
+    pub fn mcp_offer(&self, plugin: &str, id: &str, name: &str) -> Option<super::carry::Offered> {
+        let known = self.find(plugin)?;
+        let def = known.manifest.mcp.iter().find(|one| one.id == id)?;
+        let values = self.settings_of(&known);
+        let mut missing = Vec::new();
+        let env = (def.env.iter())
+            .map(|(var, text)| {
+                let mut text = text.clone();
+                for field in &known.manifest.settings {
+                    let mark = format!("{{setting:{}}}", field.id);
+                    if !text.contains(&mark) {
+                        continue;
+                    }
+                    let value = values
+                        .get(&field.id)
+                        .map_or(String::new(), |value| match value {
+                            serde_json::Value::String(text) => text.clone(),
+                            serde_json::Value::Null => String::new(),
+                            other => other.to_string(),
+                        });
+                    if value.is_empty() {
+                        missing.push(field.shown().to_string());
+                    }
+                    text = text.replace(&mark, &value);
+                }
+                (var.clone(), text)
+            })
+            .collect();
+        let dir = match &known.origin {
+            Origin::Installed { dir, .. } => dir.to_string_lossy().into_owned(),
+            Origin::Builtin { .. } => String::new(),
+        };
+        let kind = match def.run.split_first() {
+            Some((command, args)) => fr_core::mcp::Kind::Cmd {
+                command: command.clone(),
+                args: args.to_vec(),
+            },
+            None => fr_core::mcp::Kind::Url {
+                url: def.url.clone(),
+                sse: false,
+            },
+        };
+        Some(super::carry::Offered {
+            plugin: plugin.to_string(),
+            id: id.to_string(),
+            name: name.to_string(),
+            kind,
+            env,
+            missing,
+            dir,
+        })
+    }
+
+    /// 说登记的 MCP 没了的程序（`carry.lost`）。
+    pub fn take_carry_lost(&self) -> Vec<String> {
+        let running = self.running.locked();
+        (running.values())
+            .flat_map(|one| one.take_carry_lost())
+            .collect()
+    }
+
     /// 能用的插件带来的通知渠道。
     pub fn channels(&self) -> Vec<fr_core::notice::Channel> {
         (self.of_kind("notify"))

@@ -58,6 +58,9 @@ pub struct Wrapped {
     /// 包好的
     pub outer: Vec<String>,
     pub cwd: String,
+    /// 带了哪些 MCP 服务：哪次启动（[`crate::mcp::attach`]），没带的空着
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub carried: String,
     /// 接着、新起的会话号；程序指定不了的没有
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation: Option<String>,
@@ -283,7 +286,7 @@ impl Native {
             }
             None => None,
         };
-        let argv = (plan.as_ref()).map_or_else(|| parts.argv.clone(), |plan| plan.argv.clone());
+        let mut argv = (plan.as_ref()).map_or_else(|| parts.argv.clone(), |plan| plan.argv.clone());
         let mut mounts = around(Path::new(want.cwd), &home);
         let mut own = Vec::new();
         if let Some(plan) = &plan {
@@ -303,11 +306,28 @@ impl Native {
         mounts.extend(want.handoff.map(|path| Mount::ro("handoff", path)));
         let config = config(&env);
         let command = recorded(program, &parts.env, &argv).unwrap_or(want.command.to_string());
-        let mounts = neat(mounts);
+        let mut mounts = neat(mounts);
         if exposes(&mounts, &crate::dirs::kuai_root()) {
             return Err(refused(tr(
                 "此目录包含 Kuai 的数据，无法在运行环境中打开。请选择其中的子目录",
             )));
+        }
+        // MCP 服务：里面连不上常驻进程，只有网址型、没有密钥的带得进去
+        let mut carried = String::new();
+        if let (Some(hub), Some(program)) = (crate::mcp::hub(), program)
+            && let Some((edited, given, dir)) = hub.carry_boxed(
+                Ctx {
+                    argv: argv.clone(),
+                    env: config.clone(),
+                    ..ctx_of(program.id, want.cwd)
+                },
+                &key,
+            )
+        {
+            argv = edited;
+            env.extend(given.env);
+            mounts.push(Mount::ro("carry", dir));
+            carried = given.key;
         }
         // 代理：终端的环境里本来就有，这里只说要带进去哪些
         let mut inner: Vec<(String, String)> = env.clone().into_iter().collect();
@@ -350,6 +370,7 @@ impl Native {
                 argv,
                 outer: made.argv,
                 cwd: want.cwd.to_string(),
+                carried,
                 conversation: (plan.as_ref().and_then(|plan| plan.conversation.clone()))
                     .or(resumed.flatten()),
                 env: config,

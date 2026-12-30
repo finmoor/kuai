@@ -53,6 +53,11 @@ impl Host {
         rpc::answer("host.sessions", answer).map(|found: HostSessions| found.sessions)
     }
 
+    /// 告诉 kuaid：这家的后台服务重启过，登记的 MCP 服务没了（`carry.lost`）。
+    pub fn carry_lost(&self, program: &str) {
+        self.0.notify("carry.lost", json!({ "program": program }));
+    }
+
     /// 报一件事（`host.notice`）。
     pub fn notice(&self, notice: &HostNotice) -> Reply<Value> {
         (self.0).call("host.notice", json!(notice), Duration::from_secs(10))
@@ -167,6 +172,15 @@ pub trait Agent: Send + Sync + 'static {
         Err(RpcError::unsupported())
     }
     fn handoff_path(&self, ask: HandoffAsk) -> Reply<HandoffPath> {
+        Err(RpcError::unsupported())
+    }
+    fn carry_apply(&self, ask: CarryAsk) -> Reply<CarryPlan> {
+        Err(RpcError::unsupported())
+    }
+    fn carry_sync(&self, ask: CarrySync) -> Reply<CarrySynced> {
+        Err(RpcError::unsupported())
+    }
+    fn carry_own(&self, ctx: Ctx) -> Reply<CarryOwned> {
         Err(RpcError::unsupported())
     }
     fn oneshot(&self, ask: OneshotAsk) -> Reply<Oneshot> {
@@ -378,6 +392,9 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "sessions.list" => rpc::result(agent.sessions_list(rpc::params(params)?)?),
         "sessions.search" => rpc::result(agent.sessions_search(rpc::params(params)?)?),
         "handoff.path" => rpc::result(agent.handoff_path(rpc::params(params)?)?),
+        "carry.apply" => rpc::result(agent.carry_apply(rpc::params(params)?)?),
+        "carry.sync" => rpc::result(agent.carry_sync(rpc::params(params)?)?),
+        "carry.own" => rpc::result(agent.carry_own(rpc::params(params)?)?),
         "records.image" => rpc::result(agent.records_image(rpc::params(params)?)?),
         "caps" => rpc::result(agent.caps(rpc::params(params)?)?),
         "oneshot" => rpc::result(agent.oneshot(rpc::params(params)?)?),

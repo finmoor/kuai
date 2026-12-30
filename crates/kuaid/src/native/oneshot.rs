@@ -52,7 +52,7 @@ pub fn nothing(amend: bool) -> anyhow::Error {
 }
 
 /// 起这家程序的命令：用得着的预设里排在最前面的（默认预设在头一个），没有预设的就是程序的名字。
-fn command_of(program: Program, presets: &[Preset]) -> String {
+pub(super) fn command_of(program: Program, presets: &[Preset]) -> String {
     let of = |preset: &&Preset| preset.program() == Some(program);
     (presets.iter().filter(of))
         .find(|preset| preset.shown)
@@ -61,7 +61,7 @@ fn command_of(program: Program, presets: &[Preset]) -> String {
 }
 
 /// 命令里的程序在这台主机上。
-fn installed(command: &str, path: Option<&str>) -> bool {
+pub(super) fn installed(command: &str, path: Option<&str>) -> bool {
     let Some(word) = fr_core::task::program_word(command) else {
         return false;
     };
