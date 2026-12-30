@@ -313,7 +313,7 @@ pub fn undeclared(dir: &Path, manifest: &Manifest) -> Vec<String> {
         }
     }
 
-    let own = fr_core::uses::program(&manifest.run[0]);
+    let own = (manifest.run.first()).map_or("", |run| fr_core::uses::program(run));
     let known: Vec<&str> = uses.programs().into_iter().map(|(name, _)| name).collect();
     let runs = r#"(?:^|[^.\w]|\b(?:child_process|cp|subprocess|os|kuai)\.)(?:run|spawn|spawnSync|execFile|execFileSync|exec|execSync|Popen|check_output|check_call|call|system)\s*\(\s*\[?\s*["']([^"'\s]+)"#;
     let runs: BTreeSet<String> = (every(runs).iter())
