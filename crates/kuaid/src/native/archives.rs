@@ -329,8 +329,8 @@ impl Archives {
             by: Default::default(),
         };
         let running = plugins.get(&at.plugin).map_err(|err| said(at, err))?;
-        let done: FilesOpened = running
-            .call("files.open", ask)
+        let done: FilesOpened = (running)
+            .call_open("files.open", ask, ("files.close", &held.key), None)
             .map_err(|err| said(at, err))?;
         held.opened(&running);
         let opened = Arc::new(Opened {

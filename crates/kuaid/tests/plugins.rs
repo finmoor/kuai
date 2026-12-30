@@ -4569,6 +4569,54 @@ fn 随_kuai_提供的几家编成独立的程序_当另装的一样用() {
     });
 }
 
+/// 页面要两秒才打开得完，这中间就不看了：它打开完以后要有人关，不然它的定时器一直转。
+#[test]
+fn 页面_没打开完就关了_打开完再关() {
+    let Some(home) = Home::new() else { return };
+    let manifest = "protocol = 4\nname = \"slow\"\nversion = \"0.1.0\"\nrun = [\"node\", \"main.js\"]\n\
+                    [uses]\n[[page]]\nid = \"board\"\nname = \"看板\"\nname_en = \"Board\"\n";
+    // 每问一次写一行；`every` 是开着的时候隔多久问一次
+    let main = "\
+        const fs = require('node:fs');\n\
+        const kuai = require('./kuai.js');\n\
+        const say = (text) => fs.appendFileSync(`${kuai.dataDir()}/said.txt`, `${text}\\n`);\n\
+        const pages = kuai.pages({ board: {\n\
+          every: 100,\n\
+          close: () => say('close'),\n\
+          async show(view) {\n\
+            say(view.last.blocks ? 'again' : 'open');\n\
+            if (!view.last.blocks) await new Promise((done) => setTimeout(done, 2000));\n\
+            return { blocks: [{ kind: 'text', text: String(Date.now()) }] };\n\
+          },\n\
+        } });\n\
+        kuai.serve({ ...pages.methods }, { on: pages.on });\n";
+    let dir = home.write("slow/plugin.toml", manifest);
+    home.write("slow/main.js", main);
+    let sdk = std::fs::read_to_string(repo("plugins/sdk/kuai.js")).unwrap();
+    home.write("slow/kuai.js", &sdk);
+    let dir = Path::new(&dir).parent().unwrap().to_string_lossy();
+    home.kuai(&["plugin", "add", &dir, "-q"]);
+    home.kuai(&["plugin", "enable", "slow", "--yes"]);
+    let mut viewing = (home.command().args(["plugin", "view", "slow/board"]))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let file = home.dir.join(".kuai/plugin-data/slow/said.txt");
+    let said = || std::fs::read_to_string(&file).unwrap_or_default();
+    home.wait("开始打开", || said().contains("open").then_some(()));
+    viewing.kill().unwrap();
+    viewing.wait().unwrap();
+    home.wait("打开完，关了", || {
+        said().contains("close").then_some(())
+    });
+    // 关了以后不再问
+    let then = said();
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(said(), then);
+}
+
 #[test]
 fn 生成的插件_不改就能用_开发模式() {
     let Some(home) = Home::new() else { return };

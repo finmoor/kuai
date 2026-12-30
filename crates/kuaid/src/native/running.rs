@@ -19,7 +19,7 @@ use fr_plugin::manifest::{Manifest, Os};
 use fr_plugin::proto::{
     By, ConnectState, Initialize, Initialized, Lanes, TriggerFired, TriggerState,
 };
-use fr_plugin::rpc::{self, Heard, Incoming, Peer, RpcError};
+use fr_plugin::rpc::{self, Answered, Heard, Incoming, Peer, RpcError};
 use fr_plugin::serve::Agent;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -290,7 +290,25 @@ impl Running {
         method: &str,
         params: impl Serialize,
     ) -> Result<T, RpcError> {
-        self.call_with(method, params, || Ok(0), None)
+        self.call_with(method, params, || Ok(0), None, None)
+    }
+
+    /// 打开页面、连接、压缩包这些（`*.open`）：不等了的（取消了、到时候了）它多半接着打开完，没有人再关。它
+    /// 后来答了打开成了，就给它发 `close`（`*.close`，参数是 `key`）。`heard` 同 [`Self::call_heard`]。
+    pub fn call_open<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        params: impl Serialize,
+        (close, key): (&'static str, &str),
+        heard: Option<Heard>,
+    ) -> Result<T, RpcError> {
+        let (peer, key) = (Arc::downgrade(&self.peer), key.to_string());
+        let answered = move |opened: bool| {
+            if let Some(peer) = peer.upgrade().filter(|_| opened) {
+                peer.notify(close, json!({ "key": key }));
+            }
+        };
+        self.call_with(method, params, || Ok(0), heard, Some(Box::new(answered)))
     }
 
     /// 同 [`Self::call`]，`heard` 在读到回答的那一刻先看一眼（[`Peer::call_heard`]）。
@@ -300,7 +318,7 @@ impl Running {
         params: impl Serialize,
         heard: impl FnOnce(&Value) + Send + 'static,
     ) -> Result<T, RpcError> {
-        self.call_with(method, params, || Ok(0), Some(Box::new(heard)))
+        self.call_with(method, params, || Ok(0), Some(Box::new(heard)), None)
     }
 
     /// 同 [`Self::call`]。没动静才算到时候的（[`Limit::Still`]）：`size` 变了、它报了进度都算有动静。`size`
@@ -311,7 +329,7 @@ impl Running {
         params: impl Serialize,
         size: impl Fn() -> Result<u64, RpcError>,
     ) -> Result<T, RpcError> {
-        self.call_with(method, params, size, None)
+        self.call_with(method, params, size, None, None)
     }
 
     fn call_with<T: DeserializeOwned>(
@@ -320,6 +338,7 @@ impl Running {
         params: impl Serialize,
         size: impl Fn() -> Result<u64, RpcError>,
         heard: Option<Heard>,
+        answered: Option<Answered>,
     ) -> Result<T, RpcError> {
         let gone = || RpcError::new(RpcError::CLOSED, "插件已退出").en("The plugin has exited");
         if !self.alive() {
@@ -360,7 +379,8 @@ impl Running {
             }
             doing.left()
         };
-        let answer = (self.peer).call_heard(method, params, heard, wait, || doing.late());
+        let late = || (doing.late(), answered);
+        let answer = (self.peer).call_heard(method, params, heard, wait, late);
         drop(token);
         doing.done();
         let answer = answer.and_then(|answer| {

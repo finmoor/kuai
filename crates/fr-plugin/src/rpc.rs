@@ -180,12 +180,15 @@ pub const LATE: Duration = Duration::from_secs(10);
 /// 发出去、对方还没答的一个请求。
 enum Waiting {
     Answer(mpsc::Sender<Result<Value, RpcError>>, Option<Heard>),
-    /// 不等了的：从什么时候起；给的东西等对方答了、断开了、过了 [`LATE`] 才丢掉
-    Late(Instant, #[allow(dead_code)] Box<dyn Send>),
+    /// 不等了的：从什么时候起；给的东西等对方答了、断开了、过了 [`LATE`] 才丢掉；它答了再做什么（多晚都算）
+    Late(Instant, Box<dyn Send>, Option<Answered>),
 }
 
 /// 读到回答的那一刻、读下一行之前要做的（见 [`Peer::call_heard`]）。
 pub type Heard = Box<dyn FnOnce(&Value) + Send>;
+
+/// 不等了的请求，对方后来还是答了，做成了没有（见 [`Peer::call_heard`]）。
+pub type Answered = Box<dyn FnOnce(bool) + Send>;
 
 /// 一条连接的这一头。
 pub struct Peer {
@@ -256,18 +259,18 @@ impl Peer {
         wait: impl FnMut() -> Result<Duration, RpcError>,
         late: impl FnOnce() -> Box<dyn Send>,
     ) -> Result<Value, RpcError> {
-        self.call_heard(method, params, None, wait, late)
+        self.call_heard(method, params, None, wait, || (late(), None))
     }
 
     /// 同 [`Self::call_while`]。`heard` 在读的那个线程里当场做：回答和紧跟着它来的通知要分先后的，等醒过来
-    /// 再做就晚了。
+    /// 再做就晚了。`late` 另给一样：不等了以后对方还是答了，也在那个线程里当场做。
     pub fn call_heard(
         &self,
         method: &str,
         params: Value,
         heard: Option<Heard>,
         mut wait: impl FnMut() -> Result<Duration, RpcError>,
-        late: impl FnOnce() -> Box<dyn Send>,
+        late: impl FnOnce() -> (Box<dyn Send>, Option<Answered>),
     ) -> Result<Value, RpcError> {
         if self.is_closed() {
             return Err(RpcError::closed());
@@ -301,13 +304,39 @@ impl Peer {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 请求 `id` 不等了。`kept` 见 [`Self::call_while`]；正好已经答了的当场丢掉。
-    fn leave(&self, id: u64, kept: Box<dyn Send>) {
+    /// 请求 `id` 不等了。两样见 [`Self::call_heard`]；正好已经答了的当场丢掉、当场做。
+    fn leave(&self, id: u64, (kept, answered): (Box<dyn Send>, Option<Answered>)) {
         let now = Instant::now();
         let mut waiting = self.waiting();
-        waiting.retain(|_, one| !matches!(one, Waiting::Late(at, _) if now - *at >= LATE));
+        waiting.retain(|_, one| match one {
+            Waiting::Late(at, kept, answered) if now - *at >= LATE => {
+                *kept = Box::new(());
+                answered.is_some()
+            }
+            _ => true,
+        });
         if let Some(one) = waiting.get_mut(&id) {
-            *one = Waiting::Late(now, kept);
+            *one = Waiting::Late(now, kept, answered);
+            return;
+        }
+        drop(waiting);
+        if let Some(answered) = answered {
+            answered(true);
+        }
+    }
+
+    /// 等着的 `id` 有回答了：还等着的拿去交，不等了的在这里了结。
+    fn answered(&self, id: &Value, done: bool) -> Option<Waiting> {
+        let waiting = id.as_u64().and_then(|id| self.waiting().remove(&id));
+        match waiting {
+            Some(Waiting::Late(_, kept, answered)) => {
+                drop(kept);
+                if let Some(answered) = answered {
+                    answered(done);
+                }
+                None
+            }
+            waiting => waiting,
         }
     }
 
@@ -366,8 +395,7 @@ impl Peer {
                     params: map.remove("params").unwrap_or(Value::Null),
                 }),
                 (None, Some(id)) => {
-                    // 不等了的（[`Waiting::Late`]）在这里丢掉
-                    let waiting = id.as_u64().and_then(|id| self.waiting().remove(&id));
+                    let waiting = self.answered(&id, !map.contains_key("error"));
                     if let Some(Waiting::Answer(waiting, heard)) = waiting {
                         let result = match map.remove("error") {
                             Some(error) => {
@@ -394,8 +422,7 @@ impl Peer {
     fn garbled(&self, line: &[u8], err: &serde_json::Error) {
         match about(line) {
             Some((id, true)) => {
-                let waiting = id.as_u64().and_then(|id| self.waiting().remove(&id));
-                if let Some(Waiting::Answer(waiting, _)) = waiting {
+                if let Some(Waiting::Answer(waiting, _)) = self.answered(&id, true) {
                     let _ = waiting.send(Err(RpcError::broken_answer(err)));
                 }
             }
@@ -672,6 +699,36 @@ mod tests {
         assert_eq!(dropped.try_iter().collect::<Vec<_>>(), [1]);
         peer.close();
         assert_eq!(dropped.try_iter().collect::<Vec<_>>(), [2]);
+    }
+
+    #[test]
+    fn 不等了的_对方后来答了_说得出做成了没有() {
+        let peer = Peer::new(std::io::sink());
+        let (told, seen) = mpsc::channel();
+        for n in 1..=4 {
+            let told = told.clone();
+            let then: Answered = Box::new(move |done| {
+                let _ = told.send((n, done));
+            });
+            let stop = || Err(RpcError::cancelled());
+            let late = || (Box::new(()) as Box<dyn Send>, Some(then));
+            let done = peer.call_heard("view.open", json!({}), None, stop, late);
+            assert!(done.unwrap_err().is(RpcError::CANCELLED));
+        }
+        let hear = |line: &str| peer.each(line.as_bytes(), LINE, |_| panic!("是回答"), |_| {});
+        assert!(seen.try_recv().is_err(), "没答以前不做");
+        hear(
+            "{\"id\":1,\"result\":{}}\n{\"id\":2,\"error\":{\"code\":-32007,\"message\":\"x\"}}\n",
+        );
+        // 读不成的回答：多半是做成了
+        hear("{\"id\":3,\"result\":{\"a\":tru}}\n");
+        assert_eq!(
+            seen.try_iter().collect::<Vec<_>>(),
+            [(1, true), (2, false), (3, true)]
+        );
+        // 断开了的，没有答
+        peer.close();
+        assert!(seen.try_recv().is_err());
     }
 
     #[test]

@@ -161,7 +161,8 @@ impl Native {
         let running = self.plugin_for(dial)?;
         let held = self.0.plugins.opens.add(name, "connect", &dial.name);
         let ask = ask_open(dial, &held.key, view);
-        let done: ConnectOpened = (running.call("connect.open", &ask))
+        let close = ("connect.close", &held.key[..]);
+        let done: ConnectOpened = (running.call_open("connect.open", &ask, close, None))
             .map_err(failed(name, "connection"))
             .map_err(|err| dial.explain(err))?;
         held.opened(&running);
@@ -207,7 +208,7 @@ impl Native {
             let _caller = caller::scoped(caller.clone());
             let _lang = i18n::scoped(Some(lang));
             running.hide(&fields, &ask.values);
-            let done = (running.call("connect.open", &ask))
+            let done = (running.call_open("connect.open", &ask, ("connect.close", &key), None))
                 .map_err(failed(&plugin, "connection"))
                 .map_err(|err| err.message)
                 .and_then(|done: ConnectOpened| {

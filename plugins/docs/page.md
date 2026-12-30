@@ -190,7 +190,7 @@ kuai.serve({**board.methods}, on=board.on)
 
 ### `view.close`
 
-关了，或者那台设备断开了。开着的定时器、网页、连接收掉。
+关了，或者那台设备断开了。开着的定时器、网页、连接收掉。没等到 `view.open` 的回答就关了的，回答以后还会再发一次。
 
 ```json
 {"jsonrpc": "2.0", "method": "view.close", "params": {"key": "page-3f9c…"}}

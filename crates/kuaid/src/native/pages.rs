@@ -23,7 +23,7 @@ use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
 use fr_core::view::{ActionAsk, Chunk, Content, OpenAsk, SelectAsk, Shape, State, Terminal};
 use fr_plugin::proto::{TerminalPlan, ViewAction, ViewClose, ViewOpen, ViewSelect};
-use fr_plugin::rpc::RpcError;
+use fr_plugin::rpc::{Heard, RpcError};
 use serde_json::{Map, Value};
 
 use super::Native;
@@ -355,10 +355,11 @@ impl Native {
         running.deliver(key, Some(page.mail.clone()));
         opened.told = Some(running.clone());
         let mail = page.mail.clone();
-        let _: Value = (running.call_heard("view.open", open, move |answer| {
+        let heard: Heard = Box::new(move |answer| {
             mail.put(answer, true);
-        }))
-        .map_err(&not_open)?;
+        });
+        let _: Value = (running.call_open("view.open", open, ("view.close", key), Some(heard)))
+            .map_err(&not_open)?;
         opened.held.opened(&running);
         let Some((raw, _, put)) = page.mail.take(Duration::ZERO) else {
             return Err(not_open(RpcError::other("没有内容").en("No content")).into());

@@ -21,6 +21,7 @@
 - On Windows, closing or archiving a session also ends the background commands its AI program started through Git Bash. Sessions opened before this update need to be reopened first.
 - On Windows, AI sessions with a background command still running, such as a development server, no longer go to sleep automatically.
 - Fixed port forwards staying open, with no way to stop them, after Kuai's background process crashed or was killed.
+- Fixed plugin pages that were closed before they finished opening continuing to refresh in the background.
 
 ## 3.3.0
 
