@@ -1,7 +1,7 @@
-//! 「管理此主机」：左边是这台主机和它的各项（概览、仓库、预设、AI 程序、插件、通知、托管平台、连接、
+//! 「管理此主机」：左边是这台主机和它的各项（概览、仓库、预设、AI 程序、MCP、插件、通知、托管平台、连接、
 //! 常驻进程、网页、目录映射），经它连的别的主机列在后面；右边是选中的那一项，页头不动，下面自己滚。
 //!
-//! 概览、AI 程序、插件、通知、托管平台、网页各是一个视图，页头也由它们画；别的在这里拼。
+//! 概览、AI 程序、MCP、插件、通知、托管平台、网页各是一个视图，页头也由它们画；别的在这里拼。
 //! 仓库按工作区筛，一行一个（见 `repo_rows`）；开着某个仓库的工作树设置时盖住列表。
 
 use std::cell::Cell;
@@ -93,6 +93,8 @@ pub struct ManagerView {
     overview: Option<Entity<crate::overview_page::OverviewPage>>,
     /// 「AI 程序」那一页（哪台主机的）
     programs: Option<(Entity<crate::programs_page::ProgramsPage>, Subscription)>,
+    /// 「MCP」那一页（哪台主机的）：左栏的数、点也读它
+    mcp: Option<Entity<crate::mcp_page::McpPage>>,
     /// 「插件」那一页（哪台主机的）：「AI 程序」的提供方、左栏的数也读它
     plugins: Option<(Entity<crate::plugins_page::PluginsPage>, Subscription)>,
     /// 右边那一块滚到哪了；插件库看完介绍回来停在原处
@@ -131,6 +133,8 @@ pub enum Section {
     Presets,
     /// 主机上的 AI 程序（见 `programs_page.rs`）
     Programs,
+    /// 由 Kuai 启动的会话用的 MCP 服务（见 `mcp_page.rs`）
+    Mcp,
     /// 主机上的插件（见 `plugins_page.rs`）
     Plugins,
     /// 通知渠道（见 `notify_page.rs`）
@@ -241,6 +245,7 @@ impl ManagerView {
             worktrees: None,
             overview: None,
             programs: None,
+            mcp: None,
             plugins: None,
             scroll: ScrollHandle::new(),
             notify: None,
@@ -740,8 +745,19 @@ impl ManagerView {
     fn shown_section(&self, host: &str, cx: &App) -> Section {
         match self.section {
             Section::Overview if !self.has_overview(host, cx) => Section::Repos,
+            // 从有这一页的主机换到旧版的
+            Section::Mcp if self.lacks_mcp(host, cx) => match self.has_overview(host, cx) {
+                true => Section::Overview,
+                false => Section::Repos,
+            },
             section => section,
         }
+    }
+
+    /// 连着、不认得 `mcp` 的主机。
+    fn lacks_mcp(&self, host: &str, cx: &App) -> bool {
+        let conn = self.app.read(cx).live_conn(host);
+        conn.is_some_and(|conn| !conn.can(fr_core::protocol::CAP_MCP))
     }
 
     /// 「概览」那一页：换了主机重新建。
@@ -758,6 +774,28 @@ impl ManagerView {
         let page = cx.new(|cx| OverviewPage::new(app, key, cx));
         self.overview = Some(page.clone());
         page
+    }
+
+    /// 「MCP」那一页：主机认得 `mcp` 才有，换了主机重新建。
+    fn mcp_page(
+        &mut self,
+        key: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::mcp_page::McpPage>> {
+        use crate::mcp_page::McpPage;
+        let can = (self.app.read(cx).live_conn(key))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MCP));
+        let kept = self.mcp.as_ref().filter(|page| page.read(cx).key() == key);
+        // 断开以后页面留着（上面写着没连接），左栏那一项不显示
+        if !can || kept.is_some() {
+            return kept.cloned();
+        }
+        let app = self.app.clone();
+        let page = cx.new(|cx| McpPage::new(app, key, cx));
+        // 左栏的数、点跟着它变
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+        self.mcp = Some(page.clone());
+        Some(page)
     }
 
     /// 「插件」那一页：主机认得 `plugins` 才有，换了主机重新建。
@@ -1026,6 +1064,15 @@ impl ManagerView {
                 page.load(true, cx)
             });
         }
+        // 回到「MCP」的清单：再读一遍（各程序自己的配置可能改过）
+        if section == Section::Mcp
+            && let Some(page) = &self.mcp
+        {
+            page.update(cx, |page, cx| {
+                page.home(cx);
+                page.load(cx)
+            });
+        }
         // 「插件」和「AI 程序」的提供方：再读一遍（命令行可能装过、改过，文件可能变了）
         if matches!(section, Section::Programs | Section::Plugins)
             && let Some((page, _)) = &self.plugins
@@ -1248,6 +1295,9 @@ impl ManagerView {
             && let Some((page, _)) = &self.programs
         {
             page.update(cx, |page, cx| page.load(true, cx));
+        }
+        if let Some(page) = &self.mcp {
+            page.update(cx, |page, cx| page.load(cx));
         }
         if let Some((page, _)) = &self.plugins {
             page.update(cx, |page, cx| page.load(cx));
@@ -1550,6 +1600,15 @@ impl ManagerView {
                     .filter(|page| page.read(cx).key() == host)
                     .and_then(|page| page.read(cx).count())
             });
+        // 主机认得 `mcp` 才有「MCP」；有要处理的画一个点
+        let servers = (app.live_conn(&host))
+            .is_some_and(|conn| conn.can(fr_core::protocol::CAP_MCP))
+            .then(|| {
+                (self.mcp.as_ref())
+                    .filter(|page| page.read(cx).key() == host)
+                    .and_then(|page| page.read(cx).side())
+                    .unwrap_or_default()
+            });
         // 主机认得 `plugins` 才有「插件」；等着确认的有几个写在后面
         let plugins = (app.live_conn(&host))
             .is_some_and(|conn| conn.can(fr_core::protocol::CAP_PLUGINS))
@@ -1595,6 +1654,28 @@ impl ManagerView {
         if programs {
             rows.push(
                 item(Section::Programs, IconName::Bot, tr("AI 程序"), None).into_any_element(),
+            );
+        }
+        if let Some(side) = servers {
+            let dot = (!side.need.is_empty()).then(|| {
+                let tip = SharedString::from(side.need);
+                div()
+                    .id("mcp-need")
+                    .test_support()
+                    .aria_label(tip.clone())
+                    .flex_none()
+                    .mr(px(8.))
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(ui::tones(cx).wait_dot)
+                    .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
+            });
+            let count = (side.count > 0).then(|| side.count.to_string());
+            rows.push(
+                item(Section::Mcp, IconName::Wrench, "MCP", None)
+                    .children(dot)
+                    .children(count.map(|n| side_row::nav_note(n, look.muted).mr(px(6.))))
+                    .into_any_element(),
             );
         }
         if let Some(waiting) = plugins {
@@ -2740,6 +2821,10 @@ impl ManagerView {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(trc("列表", "插件"), cx),
             },
+            Section::Mcp => match self.mcp_page(host, cx) {
+                Some(page) => page.into_any_element(),
+                None => self.offline_page("MCP", cx),
+            },
             Section::Forges => match self.forges_page(host, cx) {
                 Some(page) => page.into_any_element(),
                 None => self.offline_page(tr("托管平台"), cx),
@@ -2824,7 +2909,8 @@ impl Render for ManagerView {
         let width = fr_ui::side_split::sidebar_open(&self.app.read(cx).settings.layout, viewport);
         let selected = self.selected(cx);
         let host = self.host_key(cx);
-        // 左栏要写有几个等着确认、几个主机名
+        // 左栏要写有几个等着确认、几个服务、几个主机名
+        self.mcp_page(&host, cx);
         self.plugins_page(&host, cx);
         self.forges_page(&host, cx);
         let side = self.render_side(&selected, width, cx);

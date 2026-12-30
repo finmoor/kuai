@@ -10,6 +10,7 @@ mod interlink_page;
 mod join_dialog;
 mod keys_page;
 mod manager;
+mod mcp_page;
 mod new_project;
 mod notify_page;
 mod overview_page;
