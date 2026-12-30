@@ -53,6 +53,7 @@ pub mod operation;
 pub mod outline;
 pub mod pair;
 pub mod palette;
+pub mod pass;
 pub mod patch;
 pub mod patchfile;
 pub mod pdf;

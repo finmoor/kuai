@@ -366,7 +366,7 @@ pub fn import(dir: &Path, name: &str, private: &[u8], public: &str) -> Result<St
 }
 
 /// 新建一个文件写进去；私钥建的时候就只有自己能读（Windows 上写之前先改权限）。
-pub(super) fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
+pub(crate) fn write_new(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

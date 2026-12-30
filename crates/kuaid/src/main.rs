@@ -44,6 +44,7 @@ mod dirs;
 mod doze;
 mod entry;
 mod events;
+mod facts;
 mod files;
 mod go_on;
 mod homes;
@@ -53,6 +54,7 @@ mod junction;
 mod kept;
 mod keyring;
 mod launch_env;
+mod let_in;
 mod logfile;
 #[cfg(windows)]
 mod logon;
@@ -170,6 +172,10 @@ fn main() {
         // 远程页的主机的第一台由 kuaid 找路：被 ssh 当作 ProxyCommand 启动（见 `sshx::route`）
         [sshx::route::VIA_FLAG, host, to_host, to_port] => {
             std::process::exit(sshx::route::helper(host, to_host, to_port))
+        }
+        // 名单里的主机经别的主机连（见 `dial::pick`）
+        [sshx::route::THROUGH_FLAG, server, to_host, to_port] => {
+            std::process::exit(sshx::route::through(server, to_host, to_port))
         }
         ["--connect"] => bridge::connect(false),
         // 人明确说启动的：被关闭了的也拉起来（见 `closed`）

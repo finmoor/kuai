@@ -46,7 +46,11 @@ pub fn command(
     askpass_env: &[(String, String)],
 ) -> Result<(Command, Vec<String>, Way)> {
     let way = Way::of(store, server)?;
-    let (cmd, tags) = login::command(way.nodes(), secret_of, asker, askpass_env, remote);
+    let (target, route) = way.nodes();
+    let (mut target, mut route) = (target.clone(), route.to_vec());
+    crate::dial::pick::settle(store, route.first_mut().unwrap_or(&mut target));
+    let nodes = (&target, route.as_slice());
+    let (cmd, tags) = login::command(nodes, secret_of, asker, askpass_env, remote);
     Ok((cmd, tags, way))
 }
 

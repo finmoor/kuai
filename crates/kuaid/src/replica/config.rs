@@ -598,6 +598,16 @@ impl Kept {
             .unwrap_or_default()
     }
 
+    /// 签名用的密钥。
+    pub fn signer(&mut self, shared: &Shared) -> Result<Arc<Key>> {
+        Ok(self.own(shared)?.key)
+    }
+
+    /// `machine` 的公钥，这台登录过去时亲自问到的。
+    pub fn direct_key_of(&mut self, machine: &str) -> Option<String> {
+        self.file.get().direct_key(machine).cloned()
+    }
+
     /// `classes` 里记过账的几类的摘要。
     pub fn digests(&mut self, classes: &BTreeSet<Class>) -> Digests {
         let ledger = &self.file.get().ledger;

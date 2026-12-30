@@ -19,8 +19,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, Result, bail};
 use fr_core::i18n::tr;
 use fr_core::pair::{
-    self, ANSWER, Answer, Hello, PAIR_MARK, PHONE_MARK, Phase, Phone, Probe, Reply, Start, State,
-    TTL, Ticket,
+    self, ANSWER, Answer, HOST_MARK, Hello, PAIR_MARK, PHONE_MARK, Phase, Phone, Probe, Reply,
+    Start, State, TTL, Ticket,
 };
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
@@ -310,8 +310,28 @@ fn pair_line(id: &str, key: &str, forward: &[String]) -> Result<String> {
     Ok(format!("{options} {key} {PAIR_MARK}{id}"))
 }
 
+/// 名单里的一台主机登录这台用的公钥。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKey {
+    /// 机器标识
+    pub machine: String,
+    pub key: String,
+}
+
+/// 主机登录用的公钥：各台自己生成的，都是 ed25519；只有类型和内容，别的不要。
+pub fn host_key_ok(key: &str) -> bool {
+    key.starts_with("ssh-ed25519 ")
+        && pair::phone_key_ok(key)
+        && key_of(key).as_deref() == Some(key)
+}
+
+/// 主机的公钥那一行。不加限制：它连过来要能装、升级 kuaid，转发端口。
+pub fn host_line(machine: &str, key: &str) -> String {
+    format!("{key} {HOST_MARK}{machine}")
+}
+
 /// 交给提权的进程办的改动（`administrators_authorized_keys`）。它只认这几种、行自己拼：加一行临时
-/// 密钥、按编号删临时密钥、按公钥删手机的行；别的行不碰。顺手删掉用过、作废、过期了的临时密钥。
+/// 密钥、按编号删临时密钥、按公钥删手机的行、加删主机的行；别的行不碰。顺手删掉用过、作废、过期了的临时密钥。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeysEdit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -321,6 +341,11 @@ pub struct KeysEdit {
     /// 手机的公钥（类型和内容）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drop_phones: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_hosts: Vec<HostKey>,
+    /// 标识、公钥都对得上的才删
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_hosts: Vec<HostKey>,
 }
 
 /// 一行临时密钥（见 [`pair_line`]）。
@@ -332,7 +357,7 @@ pub struct PairKey {
     pub forward: Vec<String>,
 }
 
-/// [`KeysEdit`] 办完：改完以后 Kuai 的那些行（手机、临时密钥），删了几行手机的。
+/// [`KeysEdit`] 办完：改完以后 Kuai 的那些行（手机、主机、临时密钥），删了几行手机的。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct KeysDone {
     #[serde(default)]
@@ -343,14 +368,45 @@ pub struct KeysDone {
 
 /// 办 [`KeysEdit`]（自己写得了 `authorized_keys` 的进程：提权的转接程序、`kuai --keys-task`）。
 pub fn apply(edit: &KeysEdit) -> Result<KeysDone> {
-    let path = authorized_keys()?;
-    let before = read_lines(&path)?;
+    apply_to(&authorized_keys()?, edit)
+}
+
+/// 主机的公钥（[`KeysEdit::add_hosts`]、[`KeysEdit::drop_hosts`]）写进去。要提权、又没人代办的是 None；返回 Err 的要客户端
+/// 照着运行。这是自己写的，不是人在界面上点的：测试实例写在自己的主目录里（要真的登录就设 `FR_AUTHORIZED_KEYS`）。
+#[cfg_attr(test, allow(dead_code))]
+pub fn edit_hosts(
+    edit: KeysEdit,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<std::result::Result<KeysDone, fr_core::protocol::Elevate>>> {
+    if crate::dirs::isolated() {
+        let path = std::env::var_os("FR_AUTHORIZED_KEYS").map(PathBuf::from);
+        let own = || crate::dirs::home_dir().join(".ssh").join("authorized_keys");
+        return Ok(Some(Ok(apply_to(&path.unwrap_or_else(own), &edit)?)));
+    }
+    if !needs_help() {
+        return Ok(Some(Ok(apply(&edit)?)));
+    }
+    #[cfg(windows)]
+    if helper(origin).is_none() {
+        return Ok(None);
+    }
+    delegate(edit, origin, stopped).map(Some)
+}
+
+/// [`apply`]，写的是 `path`。
+pub fn apply_to(path: &Path, edit: &KeysEdit) -> Result<KeysDone> {
+    let before = read_lines(path)?;
+    let sound = |one: &HostKey| fr_core::replica::id_ok(&one.machine) && host_key_ok(&one.key);
+    if !edit.add_hosts.iter().all(sound) {
+        bail!("{}", tr("主机的机器标识或公钥无效"));
+    }
     let added = (edit.add_pair.as_ref())
         .map(|add| pair_line(&add.id, &add.key, &add.forward))
         .transpose()?;
     let (lines, removed) = edited(&before, edit, added, stale_pair_line);
     if lines != before {
-        write_lines(&path, &lines)?;
+        write_lines(path, &lines)?;
     }
     forget_finished();
     Ok(KeysDone {
@@ -372,6 +428,9 @@ fn edited(
         .iter()
         .filter_map(|key| key_of(key))
         .collect();
+    let host = |one: &HostKey| host_line(&one.machine, &one.key);
+    let drop_hosts: Vec<String> = edit.drop_hosts.iter().map(host).collect();
+    let add_hosts: Vec<String> = edit.add_hosts.iter().map(host).collect();
     let adding = edit.add_pair.as_ref().map(|add| add.id.as_str());
     let mut removed = 0;
     let mut lines: Vec<String> = before
@@ -381,6 +440,7 @@ fn edited(
                 && key_of(line).is_some_and(|key| drop_phones.contains(&key));
             removed += usize::from(phone);
             !phone
+                && !drop_hosts.contains(line)
                 && !stale(line)
                 && !(edit.drop_pairs.iter().map(String::as_str))
                     .chain(adding)
@@ -389,13 +449,20 @@ fn edited(
         .cloned()
         .collect();
     lines.extend(added);
+    for line in add_hosts {
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
     (lines, removed)
 }
 
-/// Kuai 写的行：手机的公钥、临时密钥。
+/// Kuai 写的行：手机的公钥、主机的公钥、临时密钥。
 fn kuai_line(line: &str) -> bool {
     let comment = comment_of(line);
-    comment.starts_with(PHONE_MARK) || comment.starts_with(PAIR_MARK)
+    [PHONE_MARK, HOST_MARK, PAIR_MARK]
+        .iter()
+        .any(|mark| comment.starts_with(mark))
 }
 
 /// 用不着了的临时密钥：这次配对已经不在等手机（用过、作废、过期）。进度文件不在的不动（可能是测试
@@ -511,7 +578,7 @@ fn pair_command(id: &str) -> Result<String> {
 
 /// 主机公钥：手机优先用的排前面（ed25519、ECDSA；手机不用 RSA）。读不了文件的向本机的 sshd 要：
 /// Windows 上这几个文件常常只许管理员读，没提权的常驻进程、普通账户都读不了。
-fn host_keys() -> Vec<String> {
+pub(crate) fn host_keys() -> Vec<String> {
     let dir = pair::sshd_dir();
     let read: Vec<String> = ["ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub"]
         .iter()
@@ -1186,7 +1253,13 @@ mod tests {
             pair("b2"),
             pair("c3"),
             pair("d4"),
+            host_line("m1", &key("6")),
+            host_line("m2", &key("7")),
         ];
+        let of = |machine: &str, n: &str| HostKey {
+            machine: machine.into(),
+            key: key(n),
+        };
         let edit = KeysEdit {
             add_pair: Some(PairKey {
                 id: "d4".into(),
@@ -1195,6 +1268,9 @@ mod tests {
             }),
             drop_pairs: vec!["c3".into()],
             drop_phones: vec![format!("{} 带注释也认", key("2"))],
+            // 标识对得上、公钥对不上的不删；已经有的不重复加
+            add_hosts: vec![of("m2", "7"), of("m3", "8")],
+            drop_hosts: vec![of("m1", "6"), of("m2", "9")],
         };
         let (lines, removed) = edited(&before, &edit, Some("NEW d4".into()), |line| {
             is_pair_line(line, "a1")
@@ -1203,11 +1279,44 @@ mod tests {
         // 用户自己的行、别的手机、还在等的临时密钥留着；用过的、要删的、同编号旧的去掉，新的加在后面
         assert_eq!(
             lines,
-            vec![user, other_phone, pair("b2"), "NEW d4".to_string()]
+            vec![
+                user,
+                other_phone,
+                pair("b2"),
+                host_line("m2", &key("7")),
+                "NEW d4".to_string(),
+                host_line("m3", &key("8")),
+            ]
         );
         // 什么都不改：原样
         let (same, removed) = edited(&before, &KeysEdit::default(), None, |_| false);
         assert_eq!((same, removed), (before, 0));
+    }
+
+    #[test]
+    fn 主机的公钥_带选项_换行_别的类型的不写() {
+        let good = format!("ssh-ed25519 {}", "A".repeat(68));
+        assert!(host_key_ok(&good));
+        let bad = [
+            String::new(),
+            format!("command=\"x\" {good}"),
+            format!("{good} me@home"),
+            format!("{good}\n{good}"),
+            format!("ssh-rsa {}", "A".repeat(68)),
+        ];
+        assert!(!bad.iter().any(|key| host_key_ok(key)));
+        let dir = crate::files::tests::TempDir::new();
+        let path = dir.0.join("authorized_keys");
+        for (machine, key) in [("m1", &bad[1]), ("m1\nssh-ed25519 AAAA", &good)] {
+            let edit = KeysEdit {
+                add_hosts: vec![HostKey {
+                    machine: machine.into(),
+                    key: key.clone(),
+                }],
+                ..Default::default()
+            };
+            assert!(apply_to(&path, &edit).is_err() && !path.exists());
+        }
     }
 
     #[test]

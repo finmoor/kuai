@@ -359,6 +359,9 @@ fn 冒充别的主机的_设备码对不上() {
         let mut roll = server.workspaces.get().replica.roll();
         let member = roll.members.get_mut(id).unwrap();
         (member.key, member.at) = (own.clone(), now_ms() + 5000);
+        // 签名也是它自己签的，对得上
+        let signer = server.replica.config.lock(&server).signer(&server).unwrap();
+        member.sig = signer.sign(&member.text(id));
         Ok(Exchange {
             from: id.into(),
             key: own.clone(),
@@ -454,7 +457,7 @@ fn 说了不直接采用的_登录进来的也要等() {
     assert_eq!(presets(&server)["审查"], "c");
 }
 
-/// 不用了的主机从同步里去掉：各台都不再信它，名单里也没有了。它再来，能登录的那台照旧认，别的要重新核对。
+/// 不用了的主机从同步里去掉：各台都不再信它，名单里也没有了。它再来，各台都不接。
 #[test]
 fn 从同步里去掉的主机_不再信它() {
     let dir = TempDir::new();
@@ -467,8 +470,10 @@ fn 从同步里去掉的主机_不再信它() {
     };
     // 在主机名单里的、自己，都去不掉
     assert!(forget(&pc, &gone(&server)).is_err() && forget(&pc, &gone(&pc)).is_err());
-    // 名单各台共用，经服务器知道的笔记本也在里面：先移除
+    // 名单各台共用，经服务器知道的笔记本也在里面：先从名单里删
     assert!(forget(&pc, &gone(&laptop)).is_err());
+    let hello = let_in::this(&pc).unwrap();
+    let_in::enter(&server, &hello, Default::default(), &|| false).unwrap();
     let id = listed(&pc, laptop.workspaces.machine());
     pc.workspaces.apply(&[Op::RemoveServer { id }]).unwrap();
     forget(&pc, &gone(&laptop)).unwrap();
@@ -485,13 +490,9 @@ fn 从同步里去掉的主机_不再信它() {
     // 已经用上的照旧
     assert_eq!(presets(&pc)["审查"], "claude --a");
 
-    command(&laptop, "custom-1", "claude --b");
-    sync(&laptop, &server);
-    sync(&pc, &server);
-    assert!(rows(&pc) && trusts(&server, &laptop) && !trusts(&pc, &laptop));
-    assert_eq!(presets(&server)["审查"], "claude --b");
-    assert_eq!(presets(&pc)["审查"], "claude --a");
-    waiting(&pc, &key("custom-1"));
+    for shared in [&pc, &server] {
+        assert!(let_in::refusal(shared, laptop.workspaces.machine()).is_some());
+    }
 }
 
 /// 有一条一直换不上：每次记账不再反复写盘；用户后来改了那一条，也不当成换到一半的。

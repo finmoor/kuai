@@ -24,7 +24,7 @@ use fr_core::protocol::{
     Request, Response, Scope, ScopeOpen, SecretKind, SessionStart, SshOpen, SystemAsk, SystemInfo,
     TermCapture, TermKeys, TermOpen, TermOpened, TermSend, method as m,
 };
-use fr_core::store::Store;
+use fr_core::store::{Server, Store};
 use fr_core::tf;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -123,6 +123,10 @@ pub struct Shared {
     pub awake: crate::awake::Awake,
     /// 远程页的数据和名单里各台主机同步
     pub replica: crate::replica::Replicator,
+    /// 这台自己报的：地址、SSH 服务
+    pub facts: crate::facts::Told,
+    /// 名单里的哪几台能登录这台
+    pub let_in: crate::let_in::LetIn,
     /// 插件列出来的主机
     pub sources: crate::sources::Sources,
     /// 问过是什么系统的 SSH 主机
@@ -162,6 +166,8 @@ pub struct Conn {
     lang: Mutex<Option<Lang>>,
     /// 客户端握手时报的程序和版本（`kuai/2.6.0`）：旧客户端改任务时留下它不认得的字段
     client: Mutex<String>,
+    /// 连过来的是哪台主机的 kuaid（[`HelloAsk::from`]）；客户端是空的
+    from: Mutex<String>,
     /// 同一个文件的 `fs.pwrite` 排着队做（见 [`Writes`]）
     writes: Arc<Writes>,
     /// 远程页「文件」用的 SFTP 连接，断开时跟着结束
@@ -756,6 +762,7 @@ impl Conn {
             relays: Arc::default(),
             lang: Mutex::default(),
             client: Mutex::default(),
+            from: Mutex::default(),
             writes: Arc::default(),
             sftp: Arc::default(),
             hangup,

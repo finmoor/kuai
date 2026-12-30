@@ -6,6 +6,8 @@ use fr_core::store::{Host, Op};
 
 #[path = "replica/config_tests.rs"]
 mod config_tests;
+#[path = "replica/let_in_tests.rs"]
+mod let_in_tests;
 #[path = "replica/plugins_tests.rs"]
 mod plugins_tests;
 #[path = "replica/values_tests.rs"]

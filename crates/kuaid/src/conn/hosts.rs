@@ -48,9 +48,16 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
                 shared.sources.seen(shared, &known.id, machine);
             }
         } else {
+            // 认下的是另一台：不接上去，不然在这台上做的都落到别的机器上
+            let other = known.machine.as_ref().is_some_and(|was| was != machine);
+            if other && known.reach.is_none() {
+                let message = tr("该地址现在是另一台主机");
+                let refused = ApiError::new(ErrorCode::Conflict, message);
+                return conn.reply(id, Err(refused.into()));
+            }
             let codes = hello.get("codes").cloned().unwrap_or_default();
             let codes: Vec<String> = serde_json::from_value(codes).unwrap_or_default();
-            if let Err(err) = shared.workspaces.seen(&known, machine, &codes) {
+            if let Err(err) = crate::replica::seen(shared, &known, machine, &codes) {
                 crate::daemon::log(&format!("Could not save host ID: {err:#}"));
             }
         }

@@ -28,7 +28,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 
 use crate::ledger::Class;
-use crate::store::{Forward, Group, Host, Key, RouteTry, Server, Snippet, Store};
+use crate::pass::Passes;
+use crate::store::{Forward, Group, Host, Key, Op, RouteTry, Server, Snippet, Store};
 
 /// 种类：记录的键是「种类:id」（[`key`]）。
 pub const HOST: &str = "h";
@@ -182,6 +183,24 @@ pub struct Member {
     /// 它手上各类的摘要（键是 [`Class::id`]，关着的没有）：和本机的一样就是已同步
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub digests: BTreeMap<String, String>,
+    /// 它登录别的主机用的公钥（见 [`crate::pass`]）
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub login: String,
+    /// 登录它用的账户
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    /// 它的 SSH 服务
+    #[serde(skip_serializing_if = "SshState::is_unknown")]
+    pub ssh: SshState,
+    /// 它的网卡地址，好的在前。不签名：换成别的地址，过不了主机公钥那关
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub addrs: Vec<String>,
+    /// 它给自己报的登录公钥、主机公钥签的名（[`Member::text`]）
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub sig: String,
+    /// 它放行了哪几台凭钥匙登录（机器标识）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lets: Vec<String>,
     /// 它最后一次更新上面这些的时刻（Unix 毫秒）
     pub at: u64,
     /// 各类在它上面开没开（键同上，没有的是开着）
@@ -192,7 +211,34 @@ pub struct Member {
     pub gone: Option<Stamp>,
 }
 
+/// 一台主机的 SSH 服务。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshState {
+    pub on: bool,
+    pub port: u16,
+    /// 主机公钥（类型和内容）
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+impl SshState {
+    /// 没报过。
+    pub fn is_unknown(&self) -> bool {
+        *self == SshState::default()
+    }
+}
+
 impl Member {
+    /// 机器 `machine` 签的是这一段：它的几把公钥、登录账户。别处转来时换不了。
+    pub fn text(&self, machine: &str) -> String {
+        let Member {
+            key, login, user, ..
+        } = self;
+        let keys = self.ssh.keys.join("\n");
+        format!("kuai-host\n{machine}\n{key}\n{login}\n{user}\n{keys}")
+    }
+
     /// 去掉了，之后它自己没再来过。
     pub fn is_gone(&self) -> bool {
         self.gone.as_ref().is_some_and(|gone| gone.at >= self.at)
@@ -206,6 +252,12 @@ struct KeptMember {
     name: String,
     key: String,
     digests: BTreeMap<String, String>,
+    login: String,
+    user: String,
+    ssh: SshState,
+    addrs: Vec<String>,
+    sig: String,
+    lets: Vec<String>,
     at: u64,
     switches: BTreeMap<String, Switch>,
     gone: Option<Stamp>,
@@ -227,6 +279,12 @@ impl From<KeptMember> for Member {
             name: kept.name,
             key: kept.key,
             digests: kept.digests,
+            login: kept.login,
+            user: kept.user,
+            ssh: kept.ssh,
+            addrs: kept.addrs,
+            sig: kept.sig,
+            lets: kept.lets,
             at: kept.at,
             switches,
             gone: kept.gone,
@@ -249,6 +307,9 @@ pub struct Roll {
     pub members: BTreeMap<String, Member>,
     #[serde(default)]
     pub classes: BTreeMap<String, Switch>,
+    /// 登录权。合并要验签名，不在 [`Replica::merge_roll`] 里做（见 [`Passes::merge`]）
+    #[serde(default, skip_serializing_if = "Passes::is_empty")]
+    pub passes: Passes,
 }
 
 /// 给名单的是哪台。
@@ -308,6 +369,9 @@ pub struct Replica {
     /// 各类的总开关（键是 [`Class::id`]，没有的是开着）
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<String, Switch>,
+    /// 各台的登录权
+    #[serde(default, skip_serializing_if = "Passes::is_empty")]
+    pub passes: Passes,
     /// 本机发过、见过的最大的时间戳（毫秒）。只归本机，不同步
     #[serde(default, skip_serializing_if = "is_zero")]
     pub clock: u64,
@@ -367,6 +431,7 @@ impl Replica {
         Roll {
             members: self.members.clone(),
             classes: self.classes.clone(),
+            passes: self.passes.clone(),
         }
     }
 
@@ -379,6 +444,15 @@ impl Replica {
         roll
     }
 
+    /// 名单里要告诉别处的变没变，凭它比：各台的摘要、时刻每次交换都在变，不算。
+    pub fn gist(&self) -> Roll {
+        let mut roll = self.roll();
+        for member in roll.members.values_mut() {
+            (member.digests, member.at) = (BTreeMap::new(), 0);
+        }
+        roll
+    }
+
     /// 并进 `from` 给的名单和开关。`me` 是本机：它的名称、摘要只由本机写。本机登录过去的那些说重新打开了哪个不算数，
     /// 用户关掉的只能在能登录本机的主机上打开。返回变没变。
     pub fn merge_roll(&mut self, theirs: &Roll, me: &str, from: Teller, wall: u64) -> bool {
@@ -387,9 +461,20 @@ impl Replica {
         for (machine, member) in theirs.members.iter().filter(|(id, _)| id_ok(id)) {
             let mine = self.members.entry(machine.clone()).or_default();
             // 取新的；它自己来说的就是现在的，别处转来过更新的也照它
-            let said = |one: &Member| (one.name.clone(), one.key.clone(), one.digests.clone());
+            let said = |one: &Member| Member {
+                at: 0,
+                switches: BTreeMap::new(),
+                gone: None,
+                ..one.clone()
+            };
             let own = machine == from.machine && said(member) != said(mine);
-            if (member.at > mine.at || own) && member.at <= limit && machine != me {
+            // 签名公钥认下了，别处说它换了不算，要它自己来说
+            let same = mine.key.is_empty() || mine.key == member.key || machine == from.machine;
+            if (member.at > mine.at || own)
+                && same
+                && (1..=limit).contains(&member.at)
+                && machine != me
+            {
                 *mine = Member {
                     at: member.at.max(mine.at + 1),
                     switches: std::mem::take(&mut mine.switches),
@@ -723,6 +808,48 @@ fn enrolled(row: &Map<String, Value>, now: Stamp) -> Meta {
 /// `id` 是机器 `machine` 自己登记的那条（[`enroll`]）。
 fn is_own(id: &str, machine: &str) -> bool {
     (id.strip_prefix(machine)).is_some_and(|rest| rest.is_empty() || rest.starts_with('~'))
+}
+
+/// 从名单里移除了的几台（机器标识）：它们的登记删掉。返回变没变（墓碑、时间戳由之后的 [`stamp`] 记）。
+pub fn expel(store: &mut Store, removed: &BTreeSet<String>) -> bool {
+    let out = |server: &Server| (server.machine.as_ref()).is_some_and(|one| removed.contains(one));
+    let ids: Vec<String> = (store.servers.iter().filter(|server| out(server)))
+        .map(|server| server.id.clone())
+        .collect();
+    let ops: Vec<Op> = (ids.iter().cloned())
+        .map(|id| Op::RemoveServer { id })
+        .collect();
+    !ops.is_empty() && store.apply(&ops, cfg!(windows)).unwrap_or(false)
+}
+
+/// 别处给的名单里，删主机的只有两种作数：那台已经移除了（`removed`），或者还不知道它是哪台机器。没有登录权的主机改不了
+/// 别人在不在名单里。
+pub fn keep_listed(store: &Store, theirs: &mut Shared, removed: &BTreeSet<String>) {
+    theirs.gone.retain(|gone, _| {
+        let id = gone
+            .strip_prefix(SERVER)
+            .and_then(|rest| rest.strip_prefix(':'));
+        let listed = id.and_then(|id| store.servers.iter().find(|server| server.id == id));
+        let machine = listed.and_then(|server| server.machine.as_ref());
+        machine.is_none_or(|machine| removed.contains(machine))
+    });
+    // 两台机器的登记并不到一起
+    theirs.merged.retain(|from, merged| {
+        let machine = |id: Option<&str>| {
+            let listed = store
+                .servers
+                .iter()
+                .find(|server| Some(server.id.as_str()) == id);
+            listed.and_then(|server| server.machine.clone())
+        };
+        let id = from
+            .strip_prefix(SERVER)
+            .and_then(|rest| rest.strip_prefix(':'));
+        id.is_none()
+            || machine(id)
+                .zip(machine(Some(&merged.to)))
+                .is_none_or(|(a, b)| a == b)
+    });
 }
 
 /// 名单里没有本机 `me` 就登记上。返回变没变（时间戳由之后的 [`stamp`] 盖）。编号是机器标识；登记过、后来并给了别的

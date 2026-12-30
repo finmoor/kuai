@@ -71,6 +71,8 @@ impl Shared {
         let events = Arc::new(Events::default());
         if !cfg!(test) {
             crate::sshx::vault::init(workspaces.path());
+            crate::let_in::init(workspaces.path());
+            crate::dial::pick::init(workspaces.path());
         }
         workspaces.attach(events.clone());
         tasks.attach(events.clone());
@@ -100,6 +102,8 @@ impl Shared {
             mail: Default::default(),
             awake: Default::default(),
             replica: Default::default(),
+            facts: Default::default(),
+            let_in: Default::default(),
             sources: Default::default(),
             ssh_asked: Default::default(),
             events,
@@ -422,6 +426,44 @@ impl Shared {
                     old.id
                 ));
             }
+        }
+    }
+
+    /// 同 [`Self::follow_servers`]，名单是和别的主机的合并出来的。`folded`：并掉的编号和留下的编号，存着的密码跟着换。别处
+    /// 改了地址的，存着的密码留着：对不上现在的地址就用不了，改回来还能用。
+    pub fn follow_merged(&self, before: &Store, after: &Store, folded: &[(String, String)]) {
+        if before.servers == after.servers {
+            return;
+        }
+        for (from, to) in folded {
+            if let Err(err) = self.secrets.rename(from, to) {
+                crate::daemon::log(&format!("Could not move saved password: {err:#}"));
+            }
+        }
+        self.hosts.follow(after);
+        let conns: Vec<Arc<Conn>> = self.conns.locked().values().cloned().collect();
+        for conn in conns {
+            conn.relays.follow(after);
+        }
+        let gone = |old: &&Server| {
+            after.server(&old.id).is_none() && !folded.iter().any(|(from, _)| *from == old.id)
+        };
+        for old in before.servers.iter().filter(gone) {
+            self.hosts.forget(&old.id);
+            if let Err(err) = self.secrets.delete(&old.id) {
+                crate::daemon::log(&format!("Could not delete saved password: {err:#}"));
+            }
+        }
+    }
+
+    /// 断开主机 `machine` 连过来的：不再放行它了。
+    pub fn cut(&self, machine: &str) {
+        let conns: Vec<Arc<Conn>> = (self.conns.locked().values())
+            .filter(|conn| *conn.from.locked() == machine)
+            .cloned()
+            .collect();
+        for conn in conns {
+            (conn.hangup)();
         }
     }
 

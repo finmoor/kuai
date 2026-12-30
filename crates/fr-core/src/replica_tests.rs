@@ -628,6 +628,7 @@ fn 登录过去的主机_只能关_不能开() {
         )]
         .into(),
         classes: [("ssh".to_string(), switch(off, at))].into(),
+        ..Roll::default()
     };
     let on = |mine: &Replica| [mine.on(Class::Ssh, C), mine.class_on(Class::Ssh)];
     let mut mine = Replica::default();
@@ -1287,4 +1288,37 @@ fn 名单_同一个地址在两个网络里是两台机器_不并成一台() {
         codes: Vec::new(),
     };
     assert!(!a.apply(&[op], false).unwrap());
+}
+
+/// 没有登录权的主机删别人的登记不算：只有那台确实移除了才删。还不知道是哪台机器的照删。
+#[test]
+fn 名单_删主机_移除了的才算() {
+    let mut a = Store::default();
+    let ops = ["s1", "s2"].map(|id| Op::AddServer {
+        server: server(id, id, &format!("dev@{id}")),
+    });
+    local(&mut a, A, 1000, &ops);
+    met(&mut a, A, 1001, "s1", C);
+    let mut b = Store::default();
+    pull(&mut b, B, &mut a, A, 1002);
+    let drop = ["s1", "s2"].map(|id| Op::RemoveServer { id: id.into() });
+    local(&mut b, B, 2000, &drop);
+    let ids =
+        |store: &Store| -> Vec<String> { store.servers.iter().map(|one| one.id.clone()).collect() };
+    let take = |a: &mut Store, removed: &[&str]| {
+        let mut theirs = shared(&mut b.clone(), B, 3000);
+        let removed: BTreeSet<String> = removed.iter().map(|one| one.to_string()).collect();
+        keep_listed(a, &mut theirs, &removed);
+        merge(a, &mut theirs, A, 3000);
+        ids(a)
+    };
+    assert_eq!(take(&mut a.clone(), &[]), ["s1"]);
+    assert!(take(&mut a.clone(), &[C]).is_empty());
+    // 移除：登记删掉，别的不动；没有的不算改
+    let before = a.clone();
+    let out = BTreeSet::from([C.to_string()]);
+    assert!(expel(&mut a, &out) && !expel(&mut a, &out));
+    stamp(&before, &mut a, A, 4000);
+    assert_eq!(ids(&a), ["s2"]);
+    assert!(a.replica.gone.contains_key("m:s1"));
 }

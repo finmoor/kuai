@@ -561,6 +561,10 @@ pub mod method {
     pub const SSH_LOAD: &str = "ssh.load";
     /// 两台主机的 kuaid 互相交换（[`crate::sync::Exchange`]）。同步的种类、字段变了就换末尾的号
     pub const SYNC_EXCHANGE: &str = "sync.exchange.3";
+    /// 登录进来的主机说自己是谁、以后凭哪把钥匙登录（[`crate::pass::Enter`]）
+    pub const HOST_ENTER: &str = "host.enter";
+    /// 允许、不允许一台主机登录其他主机，或者从名单里移除它（[`crate::pass::PassAsk`]）
+    pub const HOST_PASS: &str = "host.pass";
     /// 这台和各台同步得怎么样（[`crate::sync::Status`]）；`now` 为真时马上同步一次
     pub const SYNC_STATUS: &str = "sync.status";
     /// 采用别处改的（[`crate::sync::Pick`]）
@@ -874,6 +878,9 @@ pub struct HelloAsk {
     /// 它；那头断了，回一条 `id` 为 0 的错误再关掉这条连接
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub host: String,
+    /// 连过来的是哪台主机的 kuaid（机器标识）：没有登录权的不接，撤掉时断开它。客户端不填
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
     /// 连 `host` 时不许问人（后台重连）：要密码、要确认主机密钥就失败
     #[serde(default, skip_serializing_if = "is_false")]
     pub quiet: bool,

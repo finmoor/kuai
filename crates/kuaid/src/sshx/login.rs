@@ -6,12 +6,12 @@ use std::process::Command;
 
 use fr_core::hop::{self, Hop};
 use fr_core::ssh;
-use fr_core::store::{Host, Server};
+use fr_core::store::{Host, Server, Store};
 
 use super::answers;
 
 /// 要登录的一台机器。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Node {
     pub id: String,
     pub destination: String,
@@ -20,6 +20,78 @@ pub struct Node {
     pub forward_agent: bool,
     /// 不经 ssh 的：怎么进去（见 [`crate::dial::reach`]）
     pub reach: Option<fr_core::store::Reach>,
+    /// 它在 Kuai 的 `known_hosts` 里的名字：主机密钥照那里严格核对（[`crate::dial::pick`]）；没有的照 ssh 平常的
+    pub known: Option<String>,
+    /// 直连不通，经名单里的哪台（编号）去：它替这台开 TCP（[`super::route::through_command`]）
+    pub through: Option<String>,
+    /// 它放行了这台：先用这台自己的钥匙（[`crate::let_in::own_key`]），不行再照上面几项
+    pub own_key: bool,
+}
+
+/// 是不是同一种走法：只看名单里填的那几项。放行没放行、连的是哪个地址、经的谁，变了不用为它断开重连。
+impl PartialEq for Node {
+    fn eq(&self, other: &Node) -> bool {
+        let of = |node: &Node| {
+            (
+                node.id.clone(),
+                node.destination.clone(),
+                node.identity_file.clone(),
+                node.password_auth,
+                node.forward_agent,
+                node.reach.clone(),
+            )
+        };
+        of(self) == of(other)
+    }
+}
+
+impl Eq for Node {}
+
+impl Node {
+    /// 名单 `store` 里的 `server`。
+    pub fn of(store: &Store, server: &Server) -> Node {
+        let me = store.own.as_ref().and_then(|own| own.machine.as_ref());
+        let member = (server.machine.as_ref()).and_then(|one| store.replica.members.get(one));
+        Node {
+            own_key: (me.zip(member)).is_some_and(|(me, member)| member.lets.contains(me)),
+            ..Node::from(server)
+        }
+    }
+}
+
+/// 登录选项 `args` 里加上先试这台自己的钥匙 `key`；`others` 是 ssh 平常自己会试的私钥文件（写了 `-i` 它就不试了）。
+fn with_own_key(node: &Node, key: &str, others: &[String], args: Vec<String>) -> Vec<String> {
+    let mut all: Vec<String> = vec!["-i".into(), key.into()];
+    if node.password_auth {
+        // 同一个选项 ssh 用最先写的
+        let ways = "PreferredAuthentications=publickey,keyboard-interactive,password";
+        all.extend(["-o", ways, "-o", "IdentitiesOnly=yes"].map(String::from));
+    } else if node.identity_file.is_none() {
+        all.extend(
+            others
+                .iter()
+                .flat_map(|one| ["-i".to_string(), one.clone()]),
+        );
+    }
+    all.extend(args);
+    all
+}
+
+/// `~/.ssh` 里 ssh 平常自己会试的私钥文件，有的才算。
+fn usual_keys() -> Vec<String> {
+    let dir = Path::new(&fr_core::dir::home()).join(".ssh");
+    [
+        "id_ed25519",
+        "id_ecdsa",
+        "id_rsa",
+        "id_ed25519_sk",
+        "id_ecdsa_sk",
+    ]
+    .iter()
+    .map(|name| dir.join(name))
+    .filter(|path| path.is_file())
+    .map(|path| path.to_string_lossy().into_owned())
+    .collect()
 }
 
 impl From<&Host> for Node {
@@ -31,6 +103,9 @@ impl From<&Host> for Node {
             password_auth: host.password_auth,
             forward_agent: host.forward_agent,
             reach: None,
+            known: None,
+            through: None,
+            own_key: false,
         }
     }
 }
@@ -45,6 +120,9 @@ impl From<&Server> for Node {
             password_auth: server.password_auth,
             forward_agent: server.forward_agent,
             reach: server.reach.clone(),
+            known: None,
+            through: None,
+            own_key: false,
         }
     }
 }
@@ -76,7 +154,16 @@ pub fn command(
     askpass_env: &[(String, String)],
     remote: &str,
 ) -> (Command, Vec<String>) {
-    command_via(nodes, secret_of, asker, askpass_env, (remote, None))
+    let first = nodes.1.first().unwrap_or(nodes.0);
+    let proxy = (first.through.as_deref())
+        .and_then(|server| super::route::through_command(asker.helper, server));
+    command_via(
+        nodes,
+        secret_of,
+        asker,
+        askpass_env,
+        (remote, proxy.as_deref()),
+    )
 }
 
 /// 同 [`command`]；`proxy` 是第一台（第一台跳板机，没有是目标）的 `ProxyCommand`（远程页的主机由
@@ -106,6 +193,18 @@ pub fn command_via(
             forward_agent,
             asking,
         );
+        let args = match crate::let_in::own_key().filter(|_| node.own_key) {
+            Some(key) => with_own_key(node, &key.to_string_lossy(), &usual_keys(), args),
+            None => args,
+        };
+        // ssh 用最先写的
+        let known = node
+            .known
+            .iter()
+            .flat_map(|alias| crate::dial::pick::args(alias));
+        // 经的那台不问人，等得出时限
+        let wait = (node.through.iter()).flat_map(|_| ["-o".into(), "ConnectTimeout=20".into()]);
+        let args: Vec<String> = known.chain(wait).chain(args).collect();
         let tag = match asking {
             true => {
                 let tag = answers::register_for(
@@ -170,4 +269,47 @@ pub fn command_via(
     cmd.args(ssh::KEEP_OPTIONS);
     cmd.args(["--", target.destination.as_str(), remote]);
     (cmd, tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 放行了这台的：先试自己的钥匙，不行再照原来的登录方式。
+    #[test]
+    fn 先用自己的钥匙_原来的登录方式还在() {
+        let node = |password_auth: bool, file: Option<&str>| {
+            let server = Server {
+                destination: "dev@10.0.0.5".into(),
+                password_auth,
+                identity_file: file.map(str::to_string),
+                ..Default::default()
+            };
+            Node::from(&server)
+        };
+        let args = |node: &Node| {
+            let file = node.identity_file.as_deref();
+            let args = ssh::login_args(file, node.password_auth, false, false, true);
+            with_own_key(node, "own", &["usual".to_string()], args).join(" ")
+        };
+        let password = args(&node(true, None));
+        // ssh 用最先写的那个
+        let ways = "-i own -o PreferredAuthentications=publickey,keyboard-interactive,password";
+        assert!(password.starts_with(ways), "{password}");
+        assert!(password.contains("IdentitiesOnly=yes") && !password.contains("usual"));
+        let file = args(&node(false, Some("mine")));
+        assert!(
+            file.starts_with("-i own -i mine -o IdentitiesOnly=yes"),
+            "{file}"
+        );
+        let usual = args(&node(false, None));
+        assert!(usual.starts_with("-i own -i usual"), "{usual}");
+        assert!(!usual.contains("IdentitiesOnly"), "ssh-agent 里的也试");
+        // 放行没放行不算换了走法
+        let same = Node {
+            own_key: true,
+            ..node(true, None)
+        };
+        assert_eq!(same, node(true, None));
+    }
 }

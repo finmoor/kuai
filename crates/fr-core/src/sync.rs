@@ -76,6 +76,15 @@ pub struct Status {
     /// 核对过设备码的
     #[serde(default)]
     pub trusted: BTreeSet<String>,
+    /// 各台能不能登录其他主机（机器标识），照这台听的；没有的是没人说过
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub passes: BTreeMap<String, crate::pass::PassState>,
+    /// 请求登录其他主机、还没人答复的几台（机器标识）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<String>,
+    /// 公钥等着以管理员身份写进、删掉的几台（机器标识）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
 }
 
 impl Status {

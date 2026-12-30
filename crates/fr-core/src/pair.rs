@@ -24,6 +24,8 @@ pub const ANSWER: u64 = 120;
 pub const PHONE_MARK: &str = "kuai-phone:";
 /// 临时密钥那一行的注释开头：`kuai-pair:<编号>`
 pub const PAIR_MARK: &str = "kuai-pair:";
+/// 名单里的主机登录这台用的公钥，那一行的注释开头：`kuai-host:<机器标识>`（见 [`crate::pass`]）
+pub const HOST_MARK: &str = "kuai-host:";
 /// 二维码的格式版本。2：跳板机可以是 SSH 主机（不装常驻进程，[`QrHost::t`] 是空的），手机只经它转发、
 /// 不在它上面交公钥。3：手机只登录这台电脑（[`Qr::h`] 只有它），其他主机经它连接（[`Qr::s`]）；
 /// 1、2 两版是手机逐台登录，不再读

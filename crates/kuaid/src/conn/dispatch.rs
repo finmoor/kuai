@@ -343,11 +343,42 @@ pub(super) fn handle(
         | m::PHONE_REMOVE => {
             let (method, params, conn) = (request.method.clone(), request.params, conn.clone());
             let origin = conn.pair_origin();
+            let shared = shared.clone();
             let stop = Arc::new(AtomicBool::new(false));
             (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
             spawn(move || {
                 let stopped = || stop.load(Ordering::Relaxed);
                 let result = crate::pair::request(&method, params, origin, &stopped);
+                // 提权的进程写过公钥了：主机的那些也在里面
+                if method == m::PAIR_WAIT
+                    && let Ok(done) = &result
+                    && let Ok(done) = serde_json::from_value(done.clone())
+                    && let Err(err) = crate::let_in::written(&shared, &done)
+                {
+                    crate::daemon::log(&format!("Could not save host keys: {err:#}"));
+                }
+                conn.running.locked().remove(&id);
+                if !stopped() {
+                    conn.reply(id, result);
+                }
+            });
+        }
+        // 名单里的主机登录这台（见 `let_in`）：写公钥可能要等提权的进程
+        m::HOST_ENTER | m::HOST_PASS => {
+            let (shared, conn) = (shared.clone(), conn.clone());
+            let origin = conn.pair_origin();
+            let stop = Arc::new(AtomicBool::new(false));
+            (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
+            spawn(move || {
+                let stopped = || stop.load(Ordering::Relaxed);
+                let result = match request.method.as_str() {
+                    m::HOST_ENTER => (serde_json::from_value(request.params).map_err(bad))
+                        .and_then(|ask| crate::let_in::enter(&shared, &ask, origin, &stopped))
+                        .and_then(|done| Ok(serde_json::to_value(done)?)),
+                    _ => (serde_json::from_value(request.params).map_err(bad))
+                        .and_then(|ask| crate::let_in::pass(&shared, &ask, origin, &stopped))
+                        .map(|elevate| json!({ "elevate": elevate })),
+                };
                 conn.running.locked().remove(&id);
                 if !stopped() {
                     conn.reply(id, result);
@@ -968,7 +999,10 @@ pub(super) fn handle(
                     use fr_core::store::Op;
                     // 插件连的主机：地址代好，密码另存
                     let filed = crate::sshx::plugged::settle(shared, &mut params.ops)?;
+                    // 删知道是哪台机器的主机，等于移除它
+                    let leaving = crate::let_in::leaving(shared, &params.ops)?;
                     let (before, store) = shared.workspaces.apply_seen(&params.ops, params.rev)?;
+                    crate::let_in::expel(shared, &leaving)?;
                     crate::sshx::plugged::file(shared, &store, filed)?;
                     shared.follow_servers(&before, &store);
                     shared.follow_presets(&before, &store, None);
@@ -1256,7 +1290,16 @@ pub(super) fn handle(
             // 握手时说的语言马上就用：版本对不上的错误也照它的语言写
             let _lang = fr_core::i18n::scoped(lang);
             if ask.host.is_empty() {
-                conn.reply(id, hello(shared, &ask));
+                // 别的主机连过来的：没有登录权的不接
+                let refused = match ask.from.is_empty() {
+                    true => None,
+                    false => crate::let_in::refusal(shared, &ask.from),
+                };
+                *conn.from.locked() = ask.from.clone();
+                conn.reply(
+                    id,
+                    refused.map_or_else(|| hello(shared, &ask), |no| Err(no.into())),
+                );
             } else if conn.scoped {
                 // 别的电脑的 kuaid 经这台去连再往后一台，走的是转接（`relay.open`），不在虚拟连接里套
                 let nested =

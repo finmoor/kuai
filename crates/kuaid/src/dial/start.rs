@@ -39,6 +39,8 @@ pub struct Watch {
     pub destination: String,
     /// 不经 ssh 的（[`super::reach`]）：报错照原话说，不提登录
     pub reach: bool,
+    /// 这台是哪台机器：握手时告诉对方（[`HelloAsk::from`]）
+    pub me: String,
     /// 里面有会话时，没人用也不断开
     pub keep: bool,
     /// 依次经过的跳板机
@@ -147,6 +149,7 @@ pub fn start(pipes: Pipes, expect_marker: bool, watch: &Watch) -> Result<Started
             api: protocol::API,
             client: format!("kuaid/{}", crate::VERSION),
             lang: fr_core::i18n::lang().code().into(),
+            from: watch.me.clone(),
             ..Default::default()
         }),
         bytes: 0,

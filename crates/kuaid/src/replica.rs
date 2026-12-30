@@ -32,10 +32,11 @@ use fr_core::sync::{self, Digests, Exchange, Forget, Pick, Status, Trust, Vouch}
 
 use crate::conn::Shared;
 use crate::dial::Local;
+use crate::let_in;
 
-mod config;
+pub(crate) mod config;
 pub mod homes;
-mod keys;
+pub mod keys;
 
 /// 本机改了以后等这么久再交换：一串改动合成一次
 const SETTLE: Duration = Duration::from_secs(2);
@@ -63,7 +64,7 @@ const LOOK: Duration = Duration::from_secs(60);
 pub struct Replicator {
     state: Mutex<State>,
     wake: Condvar,
-    config: config::Config,
+    pub(crate) config: config::Config,
 }
 
 #[derive(Default)]
@@ -172,6 +173,14 @@ impl Replicator {
         self.wake.notify_all();
     }
 
+    /// 名单、登录权变了（不在各类的摘要里）：排一次交换。
+    pub fn push(&self) {
+        let mut state = self.state.locked();
+        state.stale = true;
+        state.dirty = Some(Instant::now());
+        self.wake.notify_all();
+    }
+
     /// 马上和各台交换一次（前端点了「立即同步」）。
     pub fn poke(&self) {
         let mut state = self.state.locked();
@@ -227,6 +236,7 @@ impl Replicator {
             (status.digests).insert(class.id().to_string(), digest);
         }
         self.config.lock(shared).fill(shared, &mut status);
+        let_in::fill(shared, &store, &mut status);
         let state = self.state.locked();
         status.peers = (peers_of(&store, me).into_iter())
             .map(|server| {
@@ -361,6 +371,7 @@ pub fn start(shared: &Arc<Shared>) {
     }));
     refresh(shared);
     shared.replica.state.locked().dirty = Some(Instant::now() + START - SETTLE);
+    crate::facts::start(weak.clone());
     let fetching = weak.clone();
     std::thread::spawn(move || run(weak));
     // 取插件要很久，另外做，不挡着别的
@@ -374,9 +385,12 @@ pub fn start(shared: &Arc<Shared>) {
     });
 }
 
-/// 名单里总有自己：没有就登记上（见 [`replica::enroll`]）。
+/// 名单里总有自己：没有就登记上（见 [`replica::enroll`]）。被移除了的不自己加回来。
 fn enroll(shared: &Shared) {
     let me = shared.workspaces.machine().to_string();
+    if let_in::removed(shared).contains(&me) {
+        return;
+    }
     let entered = shared.workspaces.change(|store| {
         let before = store.clone();
         let new = replica::enroll(store, &me);
@@ -455,14 +469,29 @@ fn mine(shared: &Shared) -> Result<Part> {
 /// 更新本机在「参与的主机」里的那项（名称、公钥、摘要）：别的主机据此看出和它同步了没有。
 fn touch_me(shared: &Shared) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
-    let key = shared.replica.config.lock(shared).public(shared);
+    let signer = shared.replica.config.lock(shared).signer(shared).ok();
+    let key = signer.as_ref().map(|key| key.public()).unwrap_or_default();
     let digests = digests_of(shared);
-    let now = Member {
+    // 一时读不出来的照旧
+    let login = let_in::login(shared).unwrap_or_else(|err| {
+        crate::daemon::log(&format!("Could not read login key: {err:#}"));
+        let was = (shared.workspaces.kept().replica.members).remove(&me);
+        was.map(|was| was.login).unwrap_or_default()
+    });
+    let facts = shared.facts.get();
+    let mut now = Member {
         name: shared.workspaces.called(),
         key,
         digests,
+        login,
+        user: facts.user,
+        ssh: facts.ssh,
+        addrs: facts.addrs,
+        lets: let_in::lets(shared),
         ..Member::default()
     };
+    let text = now.text(&me);
+    now.sig = signer.map(|key| key.sign(&text)).unwrap_or_default();
     shared.workspaces.change(|store| {
         let changed = replica::touch_member(store, &me, now, now_ms());
         Ok((changed, ()))
@@ -483,12 +512,18 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
     if link.machine == shared.workspaces.machine() {
         return Ok(());
     }
+    let_in::introduce(shared, &link)?;
     exchange_with(shared, &server.id, &link.machine, |ask| call(&link, ask))
 }
 
 /// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台、开着哪几类；
 /// 各处也才认得出、叫得出名字。`codes` 是它的主机编号。
-fn seen(shared: &Shared, server: &Server, machine: &str, codes: &[String]) -> Result<()> {
+pub(crate) fn seen(
+    shared: &Shared,
+    server: &Server,
+    machine: &str,
+    codes: &[String],
+) -> Result<()> {
     if !shared.workspaces.seen(server, machine, codes)? {
         return Ok(());
     }
@@ -499,7 +534,8 @@ fn seen(shared: &Shared, server: &Server, machine: &str, codes: &[String]) -> Re
     // 认下的是另一台：这个地址现在是别的机器的
     anyhow::ensure!(known == Some(machine), tr("该地址现在是另一台主机"));
     // 认出和名单里另一条是同一台：并起来
-    absorb_listed(shared, Part::default())
+    absorb_listed(shared, Part::default())?;
+    let_in::added(shared, machine)
 }
 
 /// 和名单里的 `server`（编号）、也就是 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。
@@ -617,16 +653,31 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
         machine: &got.from,
         login: server.is_none() && !shared.replica.config.lock(shared).refuses(&got.from),
     };
+    // 各台自己报的，签名对不上的不听（开关谁都能拨，照听）
+    let mut roll = got.roll.clone();
+    for (machine, member) in &mut roll.members {
+        if !keys::verify(&member.key, &member.text(machine), &member.sig) {
+            member.at = 0;
+        }
+    }
+    let gist = shared.workspaces.kept().replica.gist();
     let (store, _) = shared.workspaces.change(|store| {
-        let changed = store.replica.merge_roll(&got.roll, &me, from, now);
+        let changed = store.replica.merge_roll(&roll, &me, from, now);
         Ok((changed, ()))
     })?;
+    // 登录权在名单前面：删主机要看它移除了没有
+    let_in::hear(shared, &got.roll.passes)?;
     let both = sync::both(&store.replica, &me, &got.from);
     for (class, theirs) in LISTED.into_iter().zip([&got.hosts, &got.ssh]) {
         if let Some(theirs) = theirs
             && both.contains(&class)
         {
-            absorb_listed(shared, theirs.clone().only(class))?;
+            let mut theirs = theirs.clone().only(class);
+            if class == Class::Hosts {
+                let removed = let_in::removed(shared);
+                replica::keep_listed(&shared.workspaces.kept(), &mut theirs, &removed);
+            }
+            absorb_listed(shared, theirs)?;
             if class == Class::Hosts {
                 enroll(shared);
             }
@@ -639,8 +690,15 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
         part: got.config.as_ref(),
     };
     settle(shared, Some(&got));
+    let kept = shared.workspaces.kept();
+    if let Err(err) = crate::dial::pick::write(&kept) {
+        crate::daemon::log(&format!("Could not write known hosts: {err:#}"));
+    }
     // 有新东西再转给自己名单里的
-    shared.replica.changed();
+    match kept.replica.gist() == gist {
+        true => shared.replica.changed(),
+        false => shared.replica.push(),
+    }
     Ok(())
 }
 
@@ -685,6 +743,11 @@ fn absorb_listed(shared: &Shared, mut theirs: Part) -> Result<()> {
         &store.replica.merged,
     )?;
     shared.ssh_store_changed(&before, &store);
+    let folded: Vec<(String, String)> = (outcome.folded.iter())
+        .filter(|(kind, ..)| kind == replica::SERVER)
+        .map(|(_, from, to)| (from.clone(), to.clone()))
+        .collect();
+    shared.follow_merged(&before, &store, &folded);
     Ok(())
 }
 
@@ -744,22 +807,19 @@ pub fn retry(shared: &Shared, pick: &Pick) {
     refresh(shared);
 }
 
-/// 不用了的主机，从同步里去掉。
+/// 不用了的主机，从同步里去掉：等于移除它（见 [`let_in::expel`]），要重新添加才又参与。
 pub fn forget(shared: &Shared, ask: &Forget) -> Result<()> {
-    let me = shared.workspaces.machine().to_string();
-    shared.workspaces.change(|store| {
-        // 还在名单里的，下次交换又算参与了
-        let mut servers = store.servers.iter();
-        let listed = servers.any(|server| server.machine.as_deref() == Some(&ask.machine));
-        let why = match ask.machine == me {
-            true => Some(tr("不能移除本机")),
-            false => listed.then(|| tr("该主机仍在主机列表中。请先从列表中移除")),
-        };
-        if let Some(why) = why {
-            return Err(ApiError::new(ErrorCode::BadRequest, why).into());
-        }
-        Ok((store.replica.forget(&ask.machine, &me, now_ms()), ()))
-    })?;
+    let store = shared.workspaces.kept();
+    let mut servers = store.servers.iter();
+    let listed = servers.any(|server| server.machine.as_deref() == Some(&ask.machine));
+    let why = match ask.machine == shared.workspaces.machine() {
+        true => Some(tr("不能移除本机")),
+        false => listed.then(|| tr("该主机仍在主机列表中。请先从列表中移除")),
+    };
+    if let Some(why) = why {
+        return Err(ApiError::new(ErrorCode::BadRequest, why).into());
+    }
+    let_in::expel(shared, std::slice::from_ref(&ask.machine))?;
     refresh(shared);
     Ok(())
 }

@@ -26,6 +26,7 @@ mod carry;
 pub mod forward;
 pub mod kit;
 pub mod link;
+pub mod pick;
 pub mod pipes;
 pub mod reach;
 pub mod start;
@@ -38,7 +39,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::exec::Killer;
@@ -64,6 +65,8 @@ use crate::sshx::login::{self, Asker, Node};
 
 /// 最后一条虚拟连接关掉以后，链路再留这么久：前端重连、接着开别的窗口不用重新登录
 const IDLE: Duration = Duration::from_secs(60);
+/// 直连不通，找一台能经的一共花多久
+const VIA: Duration = Duration::from_secs(20);
 /// 每隔这么久看一遍有没有该收的链路
 const SWEEP: Duration = Duration::from_secs(5);
 /// 首次安装上传 kuaid：这么久没有进展（写不进去，或者写完以后主机上的安装一直不结束）就放弃，
@@ -145,9 +148,9 @@ impl Way {
         // 跳板机上不转发 ssh-agent（见 `login::command`），它的这一项改了不算
         let jumps = route.into_iter().map(|jump| Node {
             forward_agent: false,
-            ..Node::from(jump)
+            ..Node::of(store, jump)
         });
-        Ok(Way(jumps.chain([Node::from(target)]).collect()))
+        Ok(Way(jumps.chain([Node::of(store, target)]).collect()))
     }
 
     /// 目标主机，和依次经过的跳板机。
@@ -398,7 +401,7 @@ impl Hosts {
     ) -> Result<Plan<'a>> {
         let (target, route) = (local.store.route(key))
             .map_err(|err| ApiError::new(ErrorCode::NotFound, format!("{err:#}")))?;
-        let mut watch = watch(front, target, &route);
+        let mut watch = watch(front, &local.store, target, &route);
         let (hop, os) = match &target.reach {
             Some(reach) => {
                 // 后台重连、只看一眼的不把它开起来：多半是人关的
@@ -408,11 +411,18 @@ impl Hosts {
                 (Hop::Reach(reached), os)
             }
             None => {
-                let hop = Hop::Ssh {
-                    target: Node::from(target),
-                    route: route.into_iter().map(Node::from).collect(),
-                };
-                (hop, None)
+                let first = route.first().copied().unwrap_or(target);
+                let mut target = Node::of(&local.store, target);
+                let mut route: Vec<Node> = (route.into_iter())
+                    .map(|jump| Node::of(&local.store, jump))
+                    .collect();
+                self.settle(
+                    front,
+                    local,
+                    first,
+                    route.first_mut().unwrap_or(&mut target),
+                )?;
+                (Hop::Ssh { target, route }, None)
             }
         };
         Ok(Plan {
@@ -425,6 +435,91 @@ impl Hosts {
             relay_keyed: AtomicBool::new(false),
             os,
         })
+    }
+
+    /// 名单里的 `server`（要直接连的那台）连哪个地址、经不经别的主机，记在 `node` 上（见 [`pick`]）。认不出它的照名单里
+    /// 填的连。都连不上的也照填的连一次，由 ssh 说为什么。
+    fn settle(&self, front: &Front, local: &Local, server: &Server, node: &mut Node) -> Result<()> {
+        let unreachable = || {
+            let name = &server.name;
+            ApiError::new(
+                ErrorCode::Failed,
+                tf!("无法连接 {name}：没有可用的地址", name = name),
+            )
+        };
+        let filled = !server.destination.is_empty();
+        // `~/.ssh/config` 里配了怎么转的照它的
+        let picks = !filled || crate::sshx::route::routable(&server.destination);
+        let Some(known) = pick::Known::of(&local.store, server).filter(|_| picks) else {
+            return if filled {
+                Ok(())
+            } else {
+                Err(unreachable().into())
+            };
+        };
+        let spots = pick::spots(&local.store, server, &fr_core::pair::resolve);
+        node.known = Some(known.alias.clone());
+        let miss = match pick::direct(&spots, &known) {
+            Ok(spot) => {
+                node.destination = spot.destination;
+                return Ok(());
+            }
+            Err(miss) => miss,
+        };
+        let until = Instant::now() + VIA;
+        for peer in self.peers(front, &local.store, server) {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || front.abort.fired() {
+                break;
+            }
+            let Some((link, _hold)) = self.peer_link(&peer, local, left) else {
+                continue;
+            };
+            if let Ok(spot) = pick::through(&link, &spots, &known) {
+                node.destination = spot.destination;
+                node.through = Some(peer);
+                return Ok(());
+            }
+        }
+        match miss {
+            pick::Miss::Other => bail!(ApiError::new(
+                ErrorCode::Conflict,
+                tr("该地址现在是另一台主机。如果它更换了 SSH 主机密钥，请移除后重新添加。")
+            )),
+            pick::Miss::Silent if !filled => bail!(unreachable()),
+            pick::Miss::Silent => Ok(()),
+        }
+    }
+
+    /// 能经哪几台（名单里的编号）去 `server`：连着的在前；没人等着的（后台同步）只用连着的，不为它去连别的。
+    fn peers(&self, front: &Front, store: &Store, server: &Server) -> Vec<String> {
+        let phases = self.phases();
+        let up = |one: &Server| phases.get(&one.id).copied();
+        let mut peers: Vec<&Server> = (store.servers.iter())
+            .filter(|one| one.id != server.id && !one.disabled && one.reach.is_none())
+            .filter(|one| match up(one) {
+                Some(up) => up,
+                None => !front.quiet && !front.attach && !one.manual_connect,
+            })
+            .collect();
+        peers.sort_by_key(|one| up(one).is_none());
+        peers.into_iter().map(|one| one.id.clone()).collect()
+    }
+
+    /// 到名单里 `id` 的链路，没连着的不问人地连，最多等 `wait`。
+    fn peer_link(&self, id: &str, local: &Local, wait: Duration) -> Option<(Arc<Link>, Hold)> {
+        let abort = Arc::new(Abort::default());
+        let (timer, over) = (abort.clone(), Arc::new(AtomicBool::new(false)));
+        let done = over.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            if !done.load(Ordering::Acquire) {
+                timer.fire();
+            }
+        });
+        let linked = self.unattended(id, local, &Front::nobody(&abort));
+        over.store(true, Ordering::Release);
+        linked.ok()
     }
 
     /// 先用哪种写法问：接入的插件说了的照它，上次是 Windows 的用 Windows 的，不然是 Linux 的。
@@ -458,20 +553,32 @@ impl Plan<'_> {
         match (self.targets(id), self.given) {
             (true, Some(given)) => Some(given.to_string()),
             (true, None) if self.no_saved => None,
-            _ => hosts.secret(server),
+            _ => {
+                // 认得出是这台机器的：给它别的地址存的密码也作数
+                let known = (self.nodes()).any(|node| node.id == id && node.known.is_some());
+                let others = server.also.iter().filter(|_| known).map(|other| Server {
+                    destination: other.clone(),
+                    ..server.clone()
+                });
+                (hosts.secret(server))
+                    .or_else(|| others.into_iter().find_map(|one| hosts.secret(&one)))
+            }
         }
     }
 }
 
 /// 等的是 `target`（经 `route`）、进度报给 `front`。
-fn watch(front: &Front, target: &Server, route: &[&Server]) -> Watch {
+fn watch(front: &Front, store: &Store, target: &Server, route: &[&Server]) -> Watch {
     let progress = front.progress.clone();
     Watch {
         destination: match target.reach {
-            Some(_) => target.name.clone(),
-            None => target.destination.clone(),
+            None if !target.destination.is_empty() => target.destination.clone(),
+            _ => target.name.clone(),
         },
         reach: target.reach.is_some(),
+        me: (store.own.as_ref())
+            .and_then(|own| own.machine.clone())
+            .unwrap_or_default(),
         keep: false,
         jumps: (route.iter())
             .map(|jump| Jump {
@@ -893,7 +1000,7 @@ impl Hosts {
         let listed: Store =
             serde_json::from_value(listed).context(tr("常驻进程返回的结果格式错误"))?;
         let (target, route) = routed(&listed, server)?;
-        let mut watch = watch(front, target, &route);
+        let mut watch = watch(front, &local.store, target, &route);
         // 不经 ssh 的：它那边的插件说是什么系统、要不要一直连着
         let mut os = None;
         if target.reach.is_some() {

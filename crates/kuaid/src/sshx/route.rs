@@ -36,6 +36,8 @@ use crate::conn::Shared;
 
 /// `kuaid --ssh-via <主机> <地址> <端口>`
 pub const VIA_FLAG: &str = "--ssh-via";
+/// `kuaid --ssh-through <经的主机> <地址> <端口>`
+pub const THROUGH_FLAG: &str = "--ssh-through";
 /// 自动找路时直连等多久（毫秒）
 const DIRECT_WAIT: u64 = 3_000;
 /// 经别的主机时它连第一台等多久
@@ -53,6 +55,12 @@ pub fn proxy_command(helper: &Path, host: &str) -> Option<String> {
     // % 在 ProxyCommand 里是占位符的开头，路径里的要写两遍
     let helper = helper.to_string_lossy().replace('%', "%%");
     fr_core::replica::id_ok(host).then(|| format!("\"{helper}\" {VIA_FLAG} {host} %h %p"))
+}
+
+/// 经名单里的 `server` 连的 `ProxyCommand`（名单里的主机，路已经找好了，见 [`crate::dial::pick`]）。
+pub fn through_command(helper: &Path, server: &str) -> Option<String> {
+    let helper = helper.to_string_lossy().replace('%', "%%");
+    (fr_core::replica::id_ok(server)).then(|| format!("\"{helper}\" {THROUGH_FLAG} {server} %h %p"))
 }
 
 /// 第一台能不能由 kuaid 找路：`~/.ssh/config` 里给它配了 ProxyJump、ProxyCommand 的照它的。
@@ -507,6 +515,32 @@ pub fn helper(host: &str, to_host: &str, to_port: &str) -> i32 {
             255
         }
     }
+}
+
+/// `kuaid --ssh-through <经的主机> <地址> <端口>`：被 ssh 当作 ProxyCommand 启动，搬字节到连接结束。返回退出码。
+pub fn through(server: &str, to_host: &str, to_port: &str) -> i32 {
+    let run = || -> Result<Relayed> {
+        let port: u16 = to_port
+            .parse()
+            .with_context(|| tf!("端口无效：{port}", port = to_port))?;
+        let mut client = crate::cli::client::Client::connect(false)?;
+        let open = NetOpen {
+            host: to_host.to_string(),
+            port,
+            wait: PINNED_WAIT,
+            via: server.to_string(),
+            ..Default::default()
+        };
+        let id = client.send(m::NET_OPEN, serde_json::to_value(&open)?, &[])?;
+        relayed(&mut client, id)
+    };
+    let said = match run() {
+        Ok(Relayed::Done(code)) => return code,
+        Ok(Relayed::Failed(said)) => said,
+        Err(err) => format!("{err:#}"),
+    };
+    eprintln!("{said}");
+    255
 }
 
 fn run_helper(host: &str, to_host: &str, to_port: &str) -> Result<i32> {

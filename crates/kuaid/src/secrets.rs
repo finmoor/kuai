@@ -158,12 +158,15 @@ impl Secrets {
 
     /// [`Self::set`]：持着 [`LOCK`] 调。
     fn put(&self, server: &Server, secret: &str) -> Result<()> {
-        let binding = binding_of(server);
+        self.keep(&server.id, &server.destination, &binding_of(server), secret)
+    }
+
+    /// 存下一条。持着 [`LOCK`] 调。
+    fn keep(&self, id: &str, account: &str, binding: &str, secret: &str) -> Result<()> {
         match &self.0 {
             #[cfg(windows)]
             Place::Credman(prefix) => {
-                let target = format!("{prefix}{}", server.id);
-                kept::credman::write(&target, &server.destination, &binding, secret)
+                kept::credman::write(&format!("{prefix}{id}"), account, binding, secret)
                     .map_err(|err| anyhow::anyhow!("{err}"))
             }
             Place::File(path) => {
@@ -171,13 +174,26 @@ impl Secrets {
                 let mut all: BTreeMap<String, Kept> = private::read(path)?;
                 let kept = Kept {
                     secret: secret.into(),
-                    account: server.destination.clone(),
-                    binding,
+                    account: account.into(),
+                    binding: binding.into(),
                 };
-                all.insert(server.id.clone(), kept);
+                all.insert(id.into(), kept);
                 private::save(path, Some(&all))
             }
         }
+    }
+
+    /// 主机的编号从 `from` 换成了 `to`：存着的跟过去。`to` 已经有了的用它的。
+    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        let _lock = LOCK.locked();
+        let read = |id: &str| self.read(id).map_err(|err| anyhow::anyhow!("{err}"));
+        let Some(entry) = read(from)?.into_iter().next() else {
+            return Ok(());
+        };
+        if let (true, Some(binding)) = (read(to)?.is_empty(), &entry.binding) {
+            self.keep(to, &entry.account, binding, &entry.secret)?;
+        }
+        self.remove(from)
     }
 
     /// 删掉主机 `id` 存着的；本来就没有也算成。
