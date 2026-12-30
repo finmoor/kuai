@@ -122,6 +122,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_FS_ROTATE,
     CAP_TASK_ZONE,
     CAP_MCP,
+    CAP_MCP_LOGIN,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -234,6 +235,9 @@ pub const CAP_TASK_ZONE: &str = "task_zone";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_MCP: &str = "mcp";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_MCP_LOGIN: &str = "mcp_login";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_ROTATE: &str = "fs_rotate";

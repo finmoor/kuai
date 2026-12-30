@@ -1,0 +1,534 @@
+//! 官方的 MCP 目录（registry.modelcontextprotocol.io）：搜到的怎么列、换成清单里的一条。只算，由 kuaid 去取。
+//!
+//! 照条目写的结构拼命令，不套模板。要用户填的做成变量，参数里写 `${名称}`，启动时换（`Hub::resolve`）。版本写死：
+//! 发布者以后改了包，不会自己进来。
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::i18n::tr;
+use crate::mcp::{self, Entry, Kind, Server, Var};
+
+const BASE: &str = "https://registry.modelcontextprotocol.io/v0.1/servers";
+/// 一次最多列多少
+pub const MOST: usize = 30;
+
+pub fn search(query: &str) -> String {
+    let query = crate::oauth::encode(query.trim());
+    format!("{BASE}?limit={MOST}&version=latest&search={query}")
+}
+
+/// 目录里的一个。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Listed {
+    /// 目录里的全名（`io.github.me/thing`）：看得出是谁发布的
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+    #[serde(default)]
+    pub version: String,
+    /// 项目的网页
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    /// 能直接添加的；不能的是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry: Option<Entry>,
+    /// 各个变量的说明，按名称
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub hints: BTreeMap<String, String>,
+    /// 还能填、没列进去的变量
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub optional: Vec<String>,
+}
+
+/// 目录回的 → 各条；停用了的不列。读不出来的是 None。
+pub fn read(body: &[u8]) -> Option<Vec<Listed>> {
+    let all: Value = serde_json::from_slice(body).ok()?;
+    let servers = all["servers"].as_array()?;
+    let active = |one: &&Value| {
+        let meta = &one["_meta"]["io.modelcontextprotocol.registry/official"];
+        meta["status"]
+            .as_str()
+            .is_none_or(|status| status == "active")
+    };
+    Some(
+        (servers.iter().filter(active))
+            .filter_map(|one| listed(&one["server"]))
+            .take(MOST)
+            .collect(),
+    )
+}
+
+fn text<'a>(value: &'a Value, name: &str) -> &'a str {
+    value[name].as_str().unwrap_or_default()
+}
+
+fn list<'a>(value: &'a Value, name: &str) -> &'a [Value] {
+    value[name].as_array().map_or(&[], Vec::as_slice)
+}
+
+fn listed(server: &Value) -> Option<Listed> {
+    let id = text(server, "name").to_string();
+    let short = id.rsplit('/').next().unwrap_or(&id);
+    let name = match text(server, "title") {
+        "" => short,
+        title => title,
+    };
+    let site = [
+        text(server, "websiteUrl"),
+        text(&server["repository"], "url"),
+    ];
+    let site = site
+        .into_iter()
+        .find(|url| url.starts_with("https://"))
+        .unwrap_or_default();
+    let mut made = Listed {
+        name: clean(name),
+        about: clean(text(server, "description")),
+        version: text(server, "version").into(),
+        site: site.into(),
+        ..Listed::default()
+    };
+    let remote = list(server, "remotes").iter().find_map(remote);
+    let found = remote.or_else(|| {
+        let packages = list(server, "packages");
+        let kinds = ["npm", "pypi", "oci"];
+        let mut first = (kinds.iter()).flat_map(|kind| {
+            packages
+                .iter()
+                .filter(|one| text(one, "registryType") == *kind)
+        });
+        first.find_map(package)
+    });
+    if let Some(form) = found {
+        made.entry = Some(Entry {
+            server: Server {
+                name: made.name.clone(),
+                kind: form.kind,
+                vars: form.vars,
+                ..Server::default()
+            },
+            ..Entry::default()
+        });
+        made.hints = form.hints;
+        made.optional = form.optional;
+    }
+    made.id = id;
+    (!made.id.is_empty()).then_some(made)
+}
+
+/// 目录里谁都能写：去掉控制字符，一行放得下。
+fn clean(text: &str) -> String {
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    text.trim().chars().take(300).collect()
+}
+
+/// 拼着的一条。
+#[derive(Default)]
+struct Form {
+    kind: Kind,
+    vars: Vec<Var>,
+    hints: BTreeMap<String, String>,
+    optional: Vec<String>,
+}
+
+impl Form {
+    /// 要用户填的一个，回它的名称。
+    fn ask(&mut self, name: &str, input: &Value) -> String {
+        let mut made = String::new();
+        for c in name.trim_start_matches('-').chars() {
+            match c {
+                c if c.is_ascii_alphanumeric() => made.push(c.to_ascii_uppercase()),
+                _ if !made.is_empty() && !made.ends_with('_') => made.push('_'),
+                _ => {}
+            }
+        }
+        let made = match made.trim_matches('_') {
+            "" => "VALUE".to_string(),
+            made if made.starts_with(|c: char| c.is_ascii_digit()) => format!("_{made}"),
+            made => made.to_string(),
+        };
+        self.var(&made, input);
+        made
+    }
+
+    fn var(&mut self, name: &str, input: &Value) {
+        if !self.vars.iter().any(|one| one.name == name) {
+            self.vars.push(Var {
+                name: name.to_string(),
+                value: match text(input, "default") {
+                    _ if secret(name, input) => String::new(),
+                    usual => usual.to_string(),
+                },
+                secret: secret(name, input),
+                ..Var::default()
+            });
+        }
+        let about = clean(text(input, "description"));
+        if !about.is_empty() {
+            self.hints.entry(name.to_string()).or_insert(about);
+        }
+    }
+
+    /// `{名称}` 换成 `${名称}`，要填的记下来。
+    fn fill(&mut self, value: &str, input: &Value) -> String {
+        let mut made = String::new();
+        let mut rest = value;
+        while let Some(at) = rest.find('{') {
+            made.push_str(&rest[..at]);
+            let after = &rest[at + 1..];
+            let Some(end) = after.find('}') else {
+                rest = &rest[at..];
+                break;
+            };
+            let name = &after[..end];
+            let known = &input["variables"][name];
+            if known.is_object() {
+                let name = self.ask(name, known);
+                made.push_str(&format!("${{{name}}}"));
+            } else {
+                made.push_str(&rest[at..at + end + 2]);
+            }
+            rest = &after[end + 1..];
+        }
+        made.push_str(rest);
+        made
+    }
+
+    /// 一个参数写成几个词；不用写的是空的。
+    fn words(&mut self, input: &Value) -> Vec<String> {
+        let name = text(input, "name");
+        let must = input["isRequired"] == true;
+        let value = match (text(input, "value"), text(input, "default")) {
+            ("", "") if !must => {
+                let hint = [name, text(input, "valueHint")];
+                let hint = hint.into_iter().find(|text| !text.is_empty());
+                self.optional.extend(hint.map(str::to_string));
+                return Vec::new();
+            }
+            ("", "") if text(input, "format") == "boolean" => None,
+            ("", "") => {
+                let hint = [text(input, "valueHint"), name]
+                    .into_iter()
+                    .find(|text| !text.is_empty());
+                Some(format!("${{{}}}", self.ask(hint.unwrap_or("value"), input)))
+            }
+            ("", usual) => Some(usual.to_string()),
+            (value, _) => Some(self.fill(value, input)),
+        };
+        let flag = (text(input, "type") == "named" && !name.is_empty()).then(|| name.to_string());
+        flag.into_iter().chain(value).collect()
+    }
+
+    fn args(&mut self, inputs: &[Value]) -> Vec<String> {
+        inputs.iter().flat_map(|one| self.words(one)).collect()
+    }
+
+    fn env(&mut self, inputs: &[Value]) {
+        for one in inputs {
+            let name = text(one, "name");
+            if name.is_empty() {
+                continue;
+            }
+            let value = text(one, "value");
+            if !value.is_empty() {
+                let value = self.fill(value, one);
+                self.vars.push(Var {
+                    name: name.into(),
+                    value,
+                    ..Var::default()
+                });
+            } else if one["isRequired"] == true {
+                self.var(name, one);
+            } else {
+                self.optional.push(name.into());
+            }
+        }
+    }
+}
+
+fn secret(name: &str, input: &Value) -> bool {
+    input["isSecret"] == true || mcp::looks_secret(name)
+}
+
+/// 一个包 → 命令。版本没写死、不会装的是 None。
+fn package(one: &Value) -> Option<Form> {
+    if text(&one["transport"], "type") != "stdio" {
+        return None;
+    }
+    let (id, version) = (text(one, "identifier"), text(one, "version"));
+    // 名称、版本拼进命令：只认正常的写法
+    let plain = |text: &str, more: &str| {
+        !text.is_empty()
+            && !text.starts_with('-')
+            && (text.chars()).all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+    };
+    let mut form = Form::default();
+    let before = form.args(list(one, "runtimeArguments"));
+    let after = form.args(list(one, "packageArguments"));
+    form.env(list(one, "environmentVariables"));
+    let versioned = plain(version, ".-_+") && version != "latest";
+    let (command, args) = match text(one, "registryType") {
+        "npm" if versioned && plain(id, "@/.-_") && usual_hint(one, "npx") => {
+            let mut args = before;
+            if !args.iter().any(|arg| arg == "-y" || arg == "--yes") {
+                args.push("-y".into());
+            }
+            args.push(format!("{id}@{version}"));
+            ("npx", args)
+        }
+        "pypi" if versioned && plain(id, ".-_") && usual_hint(one, "uvx") => {
+            let mut args = before;
+            args.push(format!("{id}@{version}"));
+            ("uvx", args)
+        }
+        "oci" if plain(id, "@/.-_:") && usual_hint(one, "docker") => {
+            let mut args: Vec<String> = ["run", "-i", "--rm"].map(String::from).into();
+            args.extend(
+                before
+                    .into_iter()
+                    .filter(|arg| !matches!(arg.as_str(), "run" | "-i" | "--rm")),
+            );
+            for var in form.vars.iter().filter(|var| !refers(&after, &var.name)) {
+                if !args.contains(&var.name) {
+                    args.extend(["-e".to_string(), var.name.clone()]);
+                }
+            }
+            let tagged =
+                id.contains('@') || id.rsplit('/').next().is_some_and(|last| last.contains(':'));
+            args.push(match (tagged, versioned) {
+                (true, _) => id.to_string(),
+                (false, true) => format!("{id}:{version}"),
+                (false, false) => return None,
+            });
+            ("docker", args)
+        }
+        _ => return None,
+    };
+    let args = args.into_iter().chain(after).collect();
+    form.kind = Kind::Cmd {
+        command: command.into(),
+        args,
+    };
+    Some(form)
+}
+
+fn usual_hint(one: &Value, usual: &str) -> bool {
+    let hint = text(one, "runtimeHint");
+    hint.is_empty() || hint == usual
+}
+
+fn refers(args: &[String], name: &str) -> bool {
+    args.iter().any(|arg| mcp::refs(arg).contains(&name))
+}
+
+/// 一个网址；旧的传输、网址里有要填的是 None。
+fn remote(one: &Value) -> Option<Form> {
+    if text(one, "type") != "streamable-http" {
+        return None;
+    }
+    let mut url = text(one, "url").to_string();
+    for (name, input) in one["variables"].as_object().into_iter().flatten() {
+        let usual = text(input, "default");
+        if !usual.is_empty() {
+            url = url.replace(&format!("{{{name}}}"), usual);
+        }
+    }
+    if url.contains('{') || !crate::oauth::is_safe(&url) {
+        return None;
+    }
+    let mut form = Form {
+        kind: Kind::Url { url, sse: false },
+        ..Form::default()
+    };
+    for header in list(one, "headers") {
+        let name = text(header, "name");
+        if name.is_empty() {
+            continue;
+        }
+        let value = text(header, "value");
+        // `Bearer {token}`：前面固定，后面用户填。别的写法拼不了
+        let (prefix, input) = match value.split_once('{') {
+            Some((prefix, rest)) => {
+                let name = rest.strip_suffix('}')?;
+                (prefix, &header["variables"][name])
+            }
+            None => ("", header),
+        };
+        if value.contains('{') || value.is_empty() {
+            if header["isRequired"] != true && value.is_empty() {
+                form.optional.push(name.into());
+                continue;
+            }
+            form.var(name, input);
+            let Some(var) = form.vars.last_mut() else {
+                continue;
+            };
+            var.secret |= secret(name, header);
+            if var.secret {
+                var.value.clear();
+                var.prefix = match name.eq_ignore_ascii_case("authorization") && prefix.is_empty() {
+                    true => "Bearer ".into(),
+                    false => prefix.into(),
+                };
+            } else if !prefix.is_empty() {
+                return None;
+            }
+        } else {
+            form.vars.push(Var {
+                name: name.into(),
+                value: value.into(),
+                ..Var::default()
+            });
+        }
+    }
+    Some(form)
+}
+
+/// 不能自动添加的写的那句。
+pub fn unable() -> &'static str {
+    tr("暂不支持自动添加")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn one(server: Value) -> Listed {
+        let body = json!({ "servers": [{ "server": server }] }).to_string();
+        read(body.as_bytes()).unwrap().remove(0)
+    }
+
+    fn at(listed: &Listed) -> String {
+        listed.entry.as_ref().unwrap().server.at()
+    }
+
+    #[test]
+    fn 包换成命令_要填的做成变量() {
+        let made = one(json!({
+            "name": "io.github.me/pg", "title": "PG", "version": "0.1.3",
+            "repository": { "url": "https://github.com/me/pg" },
+            "packages": [{
+                "registryType": "npm", "identifier": "@me/pg", "version": "0.1.3", "transport": { "type": "stdio" },
+                "packageArguments": [
+                    { "type": "positional", "valueHint": "database_url", "isRequired": true, "isSecret": true, "description": "地址\n第二行" },
+                    { "type": "named", "name": "--schema", "default": "public" },
+                    { "type": "named", "name": "--max" },
+                ],
+                "environmentVariables": [
+                    { "name": "PG_HOST", "isRequired": true, "default": "localhost" },
+                    { "name": "PG_DSN", "value": "h={host};p={pass}", "variables": { "host": {}, "pass": { "isSecret": true } } },
+                    { "name": "PG_LOG" },
+                ],
+            }],
+        }));
+        assert_eq!(
+            at(&made),
+            "npx -y @me/pg@0.1.3 ${DATABASE_URL} --schema public"
+        );
+        let vars = &made.entry.as_ref().unwrap().server.vars;
+        let shown: Vec<_> = (vars.iter())
+            .map(|var| (&*var.name, &*var.value, var.secret))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("DATABASE_URL", "", true),
+                ("PG_HOST", "localhost", false),
+                ("HOST", "", false),
+                ("PASS", "", true),
+                ("PG_DSN", "h=${HOST};p=${PASS}", false),
+            ]
+        );
+        assert_eq!(made.hints["DATABASE_URL"], "地址 第二行");
+        assert_eq!(made.optional, ["--max", "PG_LOG"]);
+        assert_eq!(made.site, "https://github.com/me/pg");
+    }
+
+    #[test]
+    fn 各种包_不认的说不出命令() {
+        let of = |package: Value| {
+            let mut package = package;
+            package["transport"] = json!({ "type": "stdio" });
+            one(json!({ "name": "a/b", "packages": [package] }))
+        };
+        let py = of(json!({ "registryType": "pypi", "identifier": "x-y", "version": "1.0" }));
+        assert_eq!((at(&py), py.name), ("uvx x-y@1.0".into(), "b".into()));
+        let image = of(json!({
+            "registryType": "oci", "identifier": "ghcr.io/a/b", "version": "2",
+            "environmentVariables": [{ "name": "KEY", "isRequired": true }],
+        }));
+        assert_eq!(at(&image), "docker run -i --rm -e KEY ghcr.io/a/b:2");
+        let tagged = of(json!({ "registryType": "oci", "identifier": "ghcr.io/a/b:3" }));
+        assert_eq!(at(&tagged), "docker run -i --rm ghcr.io/a/b:3");
+        for bad in [
+            json!({ "registryType": "nuget", "identifier": "x", "version": "1" }),
+            json!({ "registryType": "npm", "identifier": "x", "version": "latest" }),
+            json!({ "registryType": "npm", "identifier": "x;rm", "version": "1" }),
+            json!({ "registryType": "npm", "identifier": "--evil", "version": "1" }),
+            json!({ "registryType": "npm", "identifier": "x", "version": "1", "runtimeHint": "sh" }),
+        ] {
+            assert!(of(bad.clone()).entry.is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 网址_请求头里的令牌() {
+        let of = |remote: Value| one(json!({ "name": "a/b", "remotes": [remote] }));
+        let made = of(json!({
+            "type": "streamable-http", "url": "https://{region}.a.com/mcp", "variables": { "region": { "default": "eu" } },
+            "headers": [
+                { "name": "Authorization", "value": "Bearer {key}", "isRequired": true, "variables": { "key": { "isSecret": true } } },
+                { "name": "X-Team", "isRequired": true },
+                { "name": "X-Api-Key", "isRequired": true, "isSecret": true },
+                { "name": "X-Mode", "value": "fast" },
+                { "name": "X-More" },
+            ],
+        }));
+        assert_eq!(at(&made), "https://eu.a.com/mcp");
+        let vars = &made.entry.as_ref().unwrap().server.vars;
+        let shown: Vec<_> = (vars.iter())
+            .map(|var| (&*var.name, &*var.prefix, &*var.value, var.secret))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("Authorization", "Bearer ", "", true),
+                ("X-Team", "", "", false),
+                ("X-Api-Key", "", "", true),
+                ("X-Mode", "", "fast", false),
+            ]
+        );
+        assert_eq!(made.optional, ["X-More"]);
+        for bad in [
+            json!({ "type": "sse", "url": "https://a.com/sse" }),
+            json!({ "type": "streamable-http", "url": "http://a.com/mcp" }),
+            json!({ "type": "streamable-http", "url": "https://a.com/{team}/mcp", "variables": { "team": {} } }),
+        ] {
+            assert!(of(bad.clone()).entry.is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn 停用的不列_读不懂的说得出() {
+        let meta = |status: &str| json!({ "io.modelcontextprotocol.registry/official": { "status": status } });
+        let body = json!({ "servers": [
+            { "server": { "name": "a/old" }, "_meta": meta("deprecated") },
+            { "server": { "name": "a/new", "title": "\u{1b}[2J新" }, "_meta": meta("active") },
+        ] });
+        let all = read(body.to_string().as_bytes()).unwrap();
+        assert_eq!((all.len(), &*all[0].name), (1, "[2J新"));
+        assert!(read(b"<html>").is_none());
+        assert_eq!(
+            search(" a b&"),
+            format!("{BASE}?limit=30&version=latest&search=a%20b%26")
+        );
+    }
+}

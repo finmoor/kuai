@@ -17,11 +17,14 @@ const WAIT: Duration = Duration::from_secs(60);
 /// 工具一页一页列，最多几页
 const PAGES: usize = 20;
 
+/// 说自己是哪一版协议
+pub const PROTOCOL: &str = "2025-06-18";
+
 pub fn hello(id: u64) -> Value {
     json!({
         "jsonrpc": "2.0", "id": id, "method": "initialize",
         "params": {
-            "protocolVersion": "2025-06-18",
+            "protocolVersion": PROTOCOL,
             "capabilities": {},
             "clientInfo": { "name": "Kuai", "version": env!("CARGO_PKG_VERSION") },
         },

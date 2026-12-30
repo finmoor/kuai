@@ -3,12 +3,19 @@
 //! 界面拿着主机回的那一份（[`fr_core::mcp::Board`] 的 JSON）：看的几样是照它算的函数，不联网，边填边算；改动的几样是
 //! [`Core`] 的方法，回改完以后的那一份。
 
-use fr_core::mcp::{Agree, Board, Check, Entry, Import, Imported, Range, Save, Switch, method};
-use fr_core::protocol::CAP_MCP;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use fr_core::callback::{self, Listening, Stop};
+use fr_core::mcp::{
+    Agree, Board, Check, Entry, Import, Imported, Logging, Login, LoginEnd, Market, Range, Save,
+    Switch, method,
+};
+use fr_core::protocol::{CAP_MCP, CAP_MCP_LOGIN};
 use fr_core::store::now_ms;
 use fr_front::mcp::{
-    self as front, McpAdd, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpImport, McpOne,
-    McpPage, McpPick, McpRange, McpSide, McpTook,
+    self as front, McpAdd, McpAllow, McpAsk, McpCheck, McpChosen, McpDraft, McpImport, McpListed,
+    McpLogin, McpOne, McpPage, McpPick, McpRange, McpSide, McpTook,
 };
 use fr_front::sync::Clock;
 use serde_json::{Value, json};
@@ -123,6 +130,65 @@ pub fn mcp_allow(board: String, id: String) -> Option<McpAllow> {
     front::allow(&read(&board), &id)
 }
 
+/// 登录的窗口：`started` 是 [`Core::mcp_login`] 回的。
+#[uniffi::export]
+pub fn mcp_login_view(name: String, started: String) -> McpLogin {
+    let started: Logging = serde_json::from_str(&started).unwrap_or_default();
+    front::login(&name, &started)
+}
+
+/// 官方目录里搜到的：`found` 是 [`Core::mcp_search`] 回的。
+#[uniffi::export]
+pub fn mcp_market(board: String, found: String) -> Vec<McpListed> {
+    let found: Market = serde_json::from_str(&found).unwrap_or_default();
+    front::market(&read(&board), &found)
+}
+
+/// 添加搜到的第 `index` 个要填的；不能自动添加的是 None。
+#[uniffi::export]
+pub fn mcp_market_draft(found: String, index: u32) -> Option<McpDraft> {
+    let found: Market = serde_json::from_str(&found).unwrap_or_default();
+    front::market_draft(&found, index)
+}
+
+/// 在手机上收浏览器跳回来的那一下。用完、不等了都要 [`McpCallback::stop`]。
+#[derive(uniffi::Object)]
+pub struct McpCallback {
+    listening: Mutex<Option<Listening>>,
+    redirect: String,
+    stop: Stop,
+}
+
+#[uniffi::export]
+impl McpCallback {
+    #[uniffi::constructor]
+    pub fn open() -> Result<Arc<McpCallback>, CoreError> {
+        let listening = callback::listen().map_err(anyhow::Error::from)?;
+        Ok(Arc::new(McpCallback {
+            redirect: listening.redirect(),
+            stop: listening.stopper(),
+            listening: Mutex::new(Some(listening)),
+        }))
+    }
+
+    pub fn redirect(&self) -> String {
+        self.redirect.clone()
+    }
+
+    /// 等到了回那个网址；叫停了、等了十分钟的是 None。占着调用的线程。
+    pub fn wait(&self) -> Option<String> {
+        let taken = self.listening.lock().ok()?.take();
+        taken?.wait(Duration::from_secs(600))
+    }
+
+    pub fn stop(&self) {
+        self.stop.stop();
+        if let Ok(mut listening) = self.listening.lock() {
+            listening.take();
+        }
+    }
+}
+
 impl Core {
     fn mcp(&self, host: &str, method: &str, params: Value) -> Result<String, CoreError> {
         let conn = self.live(host)?;
@@ -149,6 +215,65 @@ impl Core {
     /// 主机页有没有「MCP」一行：连着、主机有这项功能。
     pub fn can_mcp(&self, host: String) -> bool {
         (self.inner.conn_of(&host)).is_some_and(|conn| conn.can(CAP_MCP))
+    }
+
+    /// 能在 Kuai 里登录、搜官方目录。
+    pub fn can_mcp_login(&self, host: String) -> bool {
+        (self.inner.conn_of(&host)).is_some_and(|conn| conn.can(CAP_MCP_LOGIN))
+    }
+
+    /// 开始登录：回 [`Logging`] 的 JSON，交给 [`mcp_login_view`]，打开里面的 `url`。
+    pub fn mcp_login(
+        &self,
+        host: String,
+        id: String,
+        redirect: String,
+    ) -> Result<String, CoreError> {
+        let conn = self.live(&host)?;
+        let ask = Login { id, redirect };
+        let started: Logging = runtime().block_on(conn.mcp(method::LOGIN, json!(ask)))?;
+        Ok(json!(started).to_string())
+    }
+
+    /// 浏览器跳回来的、用户粘贴的网址交回去。
+    pub fn mcp_login_finish(
+        &self,
+        host: String,
+        started: String,
+        url: String,
+    ) -> Result<String, CoreError> {
+        let started: Logging = serde_json::from_str(&started).map_err(anyhow::Error::from)?;
+        let end = LoginEnd {
+            login: started.login,
+            url,
+        };
+        self.mcp(&host, method::LOGIN_DONE, json!(end))
+    }
+
+    pub fn mcp_logout(&self, host: String, id: String) -> Result<String, CoreError> {
+        self.mcp(&host, method::LOGOUT, json!({ "id": id }))
+    }
+
+    /// 存下登记好的客户端。
+    pub fn mcp_login_client(
+        &self,
+        host: String,
+        board: String,
+        id: String,
+        client: String,
+        secret: String,
+    ) -> Result<String, CoreError> {
+        let save = front::login_client(&read(&board), &id, &client, &secret)
+            .ok_or_else(|| anyhow::anyhow!("no server {id}"))?;
+        self.mcp_put(&host, save)
+    }
+
+    /// 在官方目录里搜：回 [`Market`] 的 JSON，交给 [`mcp_market`]。
+    pub fn mcp_search(&self, host: String, query: String) -> Result<String, CoreError> {
+        let conn = self.live(&host)?;
+        let found: Market =
+            runtime().block_on(conn.mcp(method::MARKET, json!({ "query": query })))?;
+        Ok(json!(found).to_string())
     }
 
     pub fn mcp_list(&self, host: String) -> Result<String, CoreError> {

@@ -524,8 +524,15 @@ impl Hub {
                 made.refused.push((title, tr("不支持 SSE 传输").into()));
                 continue;
             }
+            // 由 Kuai 登录着的由它代发；没登录过的给程序，让它自己登录
+            let signed = self.signed(&one.server);
+            if signed == Some(api::Signed::Expired) {
+                made.refused.push((title, tr("登录已过期").into()));
+                continue;
+            }
             // Windows 上 `npx` 这些是 `.cmd`，有的程序起不了
-            let through = one.server.guarded()
+            let through = signed.is_some()
+                || one.server.guarded()
                 || one.offered.is_some()
                 || (one.server.is_cmd() && cfg!(windows));
             if inside && (through || one.server.is_cmd()) {
@@ -823,8 +830,8 @@ impl Hub {
         }
     }
 
-    /// 凭条要的那个服务，变量代好了。
-    pub fn open(&self, ask: &api::Open) -> Result<api::Opened> {
+    /// 凭条要的那个服务，变量代好了。`spent`：刚用过、服务器不认的令牌。
+    pub fn open(&self, ask: &api::Open, spent: Option<&str>) -> Result<api::Opened> {
         let allowed = (self.launches.made.locked().values()).any(|made| {
             !made.ticket.is_empty()
                 && made.ticket == ask.ticket
@@ -836,13 +843,13 @@ impl Hub {
         let one = (self.all().into_iter())
             .find(|one| one.server.id == ask.id && one.asked.is_none())
             .ok_or_else(gone)?;
-        self.resolve(&one)
+        self.resolve(&one, spent)
             .map_err(|why| refuse(ErrorCode::Failed, why))
     }
 }
 
 /// 32 字节。
-fn secret_token() -> Option<String> {
+pub(super) fn secret_token() -> Option<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).ok()?;
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())

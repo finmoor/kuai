@@ -314,6 +314,7 @@ fn 握手和未知方法() {
         protocol::CAP_FS_ROTATE,
         protocol::CAP_TASK_ZONE,
         protocol::CAP_MCP,
+        protocol::CAP_MCP_LOGIN,
     ]);
     assert_eq!(hello.capabilities, capabilities);
     assert_eq!(

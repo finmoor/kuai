@@ -37,6 +37,9 @@ fn fields_of(server: &Server) -> Fields {
     if !server.vars.is_empty() {
         fields.insert("vars".into(), json!(server.vars));
     }
+    if let Some(client) = &server.client {
+        fields.insert("client".into(), json!(client));
+    }
     if !server.off.is_empty() {
         fields.insert("off".into(), json!(server.off));
     }
@@ -68,6 +71,7 @@ fn server_of(id: &str, fields: &Fields, now: Option<&Server>) -> Option<Server> 
         name: read(fields, "name")?,
         kind,
         vars,
+        client: read(fields, "client"),
         off: read(fields, "off").unwrap_or_default(),
         only,
     };

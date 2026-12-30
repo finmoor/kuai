@@ -11,6 +11,8 @@
 mod check;
 mod http;
 pub mod launch;
+mod login;
+mod market;
 mod own;
 mod owned;
 mod project;
@@ -29,7 +31,7 @@ use fr_core::program::Program;
 use fr_core::protocol::{ApiError, ErrorCode};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::keyring::{Kepts, Keyring};
 use crate::native::Native;
@@ -98,6 +100,15 @@ pub struct Hub {
     around: Around,
     launches: launch::Launches,
     projects: project::Projects,
+    logins: login::Logins,
+}
+
+/// 谁发来的请求。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct From {
+    pub conn: u64,
+    /// 直接连上来的那个进程
+    pub pid: Option<u32>,
 }
 
 /// 一个能带的服务，不分是谁加的。
@@ -118,12 +129,12 @@ pub fn hub() -> Option<&'static Arc<Hub>> {
 }
 
 /// `mcp.*`（不含 [`m::SEND`]）。
-pub fn answer(method: &str, params: Value, peer: Option<u32>) -> Result<Value> {
+pub fn answer(method: &str, params: Value, from: From) -> Result<Value> {
     let hub = hub().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
     if method == m::OPEN {
         let ask = serde_json::from_value(params)
             .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))?;
-        let mut opened = hub.open(&ask)?;
+        let mut opened = hub.open(&ask, None)?;
         // 网址型的由这里代发：地址、请求头不给出去
         if let Kind::Url { url, .. } = &mut opened.kind {
             url.clear();
@@ -131,7 +142,7 @@ pub fn answer(method: &str, params: Value, peer: Option<u32>) -> Result<Value> {
         }
         return Ok(serde_json::to_value(opened)?);
     }
-    hub.request(method, params, peer)
+    hub.request(method, params, from)
 }
 
 /// `mcp.send`：替凭条说的那次启动发一条，收到的一条条交给 `each`；`hold` 拿到断开它的把手。
@@ -143,33 +154,46 @@ pub fn send(
     let ask: api::Send = serde_json::from_value(params)
         .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))?;
     let hub = hub().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
-    let opened = hub.open(&api::Open {
+    let open = api::Open {
         ticket: ask.ticket,
         id: ask.id,
-    })?;
-    let Kind::Url { url, .. } = opened.kind else {
-        return Err(gone());
     };
-    let to = http::To {
-        url,
-        headers: opened.env.into_iter().collect(),
+    let failed = |why| refuse(ErrorCode::Failed, why);
+    let mut spent: Option<String> = None;
+    let got = loop {
+        let opened = hub.open(&open, spent.as_deref())?;
+        let Kind::Url { url, .. } = opened.kind else {
+            return Err(gone());
+        };
+        let to = http::To {
+            url,
+            headers: opened.env.into_iter().collect(),
+        };
+        let place = (&*ask.session, &*ask.version);
+        let got = http::send(
+            &to,
+            place,
+            &ask.message,
+            None,
+            hold,
+            &mut |message, session| {
+                each(api::Sent {
+                    message,
+                    session: session.to_string(),
+                    status: None,
+                });
+            },
+        )
+        .map_err(failed)?;
+        // 令牌提前作废了：换一个再发一次，没收下的消息不会做两遍
+        let used = opened
+            .token
+            .filter(|_| got.status == 401 && spent.is_none());
+        match used {
+            Some(token) => spent = Some(token),
+            None => break got,
+        }
     };
-    let place = (&*ask.session, &*ask.version);
-    let got = http::send(
-        &to,
-        place,
-        &ask.message,
-        None,
-        hold,
-        &mut |message, session| {
-            each(api::Sent {
-                message,
-                session: session.to_string(),
-                status: None,
-            });
-        },
-    )
-    .map_err(|why| refuse(ErrorCode::Failed, why))?;
     Ok(serde_json::to_value(api::Sent {
         message: Value::Null,
         session: got.session,
@@ -203,19 +227,20 @@ impl Hub {
             safe: Mutex::default(),
             launches: launch::Launches::load(&root),
             projects: Default::default(),
+            logins: Default::default(),
             root,
             native,
             around,
         })
     }
 
-    /// `mcp.*`（不含 [`m::OPEN`]、[`m::SEND`]）。`peer`：直接连上来的那个进程，会话里的 AI 由它认出来。
-    pub fn request(&self, method: &str, params: Value, peer: Option<u32>) -> Result<Value> {
+    /// `mcp.*`（不含 [`m::OPEN`]、[`m::SEND`]）。会话里的 AI 由连上来的进程认出来。
+    pub fn request(&self, method: &str, params: Value, from: From) -> Result<Value> {
         fn read<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
             serde_json::from_value(params)
                 .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))
         }
-        let asker = || peer.and_then(|pid| self.asker(pid));
+        let asker = || from.pid.and_then(|pid| self.asker(pid));
         let person = || match asker() {
             Some(_) => Err(by_person()),
             None => Ok(()),
@@ -266,6 +291,32 @@ impl Hub {
                 let board = self.board();
                 return Ok(serde_json::to_value(api::Imported { board, done })?);
             }
+            m::LOGIN => {
+                person()?;
+                let made = self.login(&read(params)?, from.conn)?;
+                return Ok(serde_json::to_value(made)?);
+            }
+            m::LOGIN_DONE => {
+                person()?;
+                self.login_done(&read(params)?, from.conn)?;
+            }
+            m::LOGOUT => {
+                person()?;
+                self.logout(params["id"].as_str().unwrap_or_default())?;
+            }
+            m::CALLBACK => {
+                person()?;
+                return Ok(serde_json::to_value(self.logins.listen()?)?);
+            }
+            m::CALLBACK_WAIT => {
+                let wait = params["wait"].as_str().unwrap_or_default();
+                return Ok(json!({ "url": self.logins.heard(wait) }));
+            }
+            m::MARKET => {
+                let list = market::search(params["query"].as_str().unwrap_or_default());
+                let list = list.map_err(|why| refuse(ErrorCode::Failed, why))?;
+                return Ok(serde_json::to_value(api::Market { list })?);
+            }
             _ => return Err(refuse(ErrorCode::Unsupported, tr("不支持的方法"))),
         }
         Ok(serde_json::to_value(self.board())?)
@@ -277,7 +328,9 @@ impl Hub {
         let values = self.values();
         let mut all: Vec<Ready> = (kept.servers.into_iter())
             .map(|one| Ready {
+                // 客户端密钥登录时才用
                 missing: (one.server.secrets())
+                    .filter(|var| *var != api::CLIENT_SECRET)
                     .filter(|var| self.secret_in(&values, &one.server, var).is_none())
                     .map(str::to_string)
                     .collect(),
@@ -295,6 +348,7 @@ impl Hub {
                     name: offered.name.clone(),
                     kind: offered.kind.clone(),
                     vars: Vec::new(),
+                    client: None,
                     off: choice.off,
                     only: choice.only,
                 },
@@ -337,6 +391,7 @@ impl Hub {
                     asked: one.asked,
                     plugin: one.offered.map_or(String::new(), |offered| offered.plugin),
                     missing: one.missing,
+                    signed: self.signed(&one.server),
                     shadowed: shadowed.into_iter().collect(),
                     checked,
                     server: one.server,
@@ -529,13 +584,19 @@ impl Hub {
     }
 
     fn drop_secrets(&self, server: &Server) {
+        let mut names: Vec<&str> = server.secrets().collect();
+        names.push(login::LOGIN);
+        self.drop_named(server, &names);
+    }
+
+    fn drop_named(&self, server: &Server, names: &[&str]) {
         let _safe = self.safe.locked();
         let file = self.secrets_file();
         let Ok(mut all) = private::read::<Kepts>(&file) else {
             return;
         };
         let mut changed = false;
-        for var in server.secrets() {
+        for var in names {
             let name = format!("{}/{var}", server.id);
             let _ = RING.forget(&name);
             changed |= all.remove(&name).is_some();
@@ -545,34 +606,65 @@ impl Hub {
         }
     }
 
-    /// 启动、连接 `one` 真正要用的：变量代好，`${名称}` 换成主机上的环境变量。缺什么是 Err（给人看的）。
-    fn resolve(&self, one: &Ready) -> Result<api::Opened, String> {
+    /// 启动、连接 `one` 真正要用的，登录着的带上令牌。`spent`：刚用过、服务器不认的那个。
+    fn resolve(&self, one: &Ready, spent: Option<&str>) -> Result<api::Opened, String> {
+        let mut opened = self.filled(one)?;
+        let header = "Authorization";
+        let given = opened
+            .env
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(header));
+        if matches!(opened.kind, Kind::Url { .. })
+            && !given
+            && let Some(token) = self.token(&one.server, spent)?
+        {
+            opened.env.insert(header.into(), format!("Bearer {token}"));
+            opened.token = Some(token);
+        }
+        Ok(opened)
+    }
+
+    /// 变量代好：`${名称}` 换成它自己的变量，没有的换成主机上的环境变量。缺什么是 Err（给人看的）。
+    fn filled(&self, one: &Ready) -> Result<api::Opened, String> {
         if let Some(var) = one.missing.first() {
             return Err(tf!("缺少密钥 {name}", name = var));
         }
-        let host = crate::launch_env::Env::for_command("");
-        let get = |name: &str| {
-            let there = host.get(name).map(str::to_string);
-            there.or_else(|| std::env::var(name).ok())
-        };
-        let fill = |text: &str| {
-            api::expand(text, get).map_err(|name| tf!("未设置环境变量 {name}", name = name))
-        };
         if let Some(offered) = &one.offered {
             return Ok(api::Opened {
                 name: one.server.name.clone(),
                 kind: offered.kind.clone(),
                 env: offered.env.clone(),
                 dir: offered.dir.clone(),
+                token: None,
             });
         }
         let values = self.values();
-        let mut env = BTreeMap::new();
+        let mut known = BTreeMap::new();
         for var in &one.server.vars {
             let value = match var.secret {
                 true => (self.secret_in(&values, &one.server, &var.name))
                     .ok_or_else(|| tf!("缺少密钥 {name}", name = var.name))?,
-                false => fill(&var.value)?,
+                // 自己又写着别的变量的，等别的都有了再换
+                false if !api::refs(&var.value).is_empty() => continue,
+                false => var.value.clone(),
+            };
+            known.insert(var.name.as_str(), value);
+        }
+        let host = crate::launch_env::Env::for_command("");
+        let get = |name: &str| {
+            let there = known.get(name).cloned();
+            there
+                .or_else(|| host.get(name).map(str::to_string))
+                .or_else(|| std::env::var(name).ok())
+        };
+        let fill = |text: &str| {
+            api::expand(text, get).map_err(|name| tf!("未设置环境变量 {name}", name = name))
+        };
+        let mut env = BTreeMap::new();
+        for var in &one.server.vars {
+            let value = match known.get(var.name.as_str()) {
+                Some(value) => value.clone(),
+                None => fill(&var.value)?,
             };
             env.insert(var.name.clone(), format!("{}{value}", var.prefix));
         }
@@ -591,6 +683,7 @@ impl Hub {
             kind,
             env,
             dir: String::new(),
+            token: None,
         })
     }
 
@@ -606,8 +699,11 @@ impl Hub {
             let jobs: Vec<_> = (wanted.iter())
                 .map(|one| {
                     scope.spawn(move || {
-                        let end = match self.resolve(one) {
+                        let end = match self.resolve(one, None) {
                             Ok(opened) => check::run(&opened),
+                            Err(_) if self.signed(&one.server) == Some(api::Signed::Expired) => {
+                                End::Login
+                            }
                             Err(why) => End::Failed { why },
                         };
                         let at = fr_core::store::now_ms() / 1000;
@@ -646,5 +742,7 @@ fn digest_of_run(server: &Server) -> String {
     bare.digest()
 }
 
+#[cfg(test)]
+mod login_tests;
 #[cfg(test)]
 mod tests;

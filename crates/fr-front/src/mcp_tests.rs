@@ -135,8 +135,8 @@ fn 每种状态写什么_给什么按钮() {
 
     let login = said(end(base(), End::Login));
     assert_eq!(login.1, "需要登录");
-    assert_eq!(login.2, "需要登录。请在各程序中登录。");
-    assert_eq!((login.0, login.3), (McpTone::Warn, McpAct::None));
+    assert_eq!(login.2, "需要登录");
+    assert_eq!((login.0, login.3), (McpTone::Warn, McpAct::Login));
 
     let none = |command: &str| {
         let command = command.to_string();
@@ -731,4 +731,98 @@ fn 写配置_删除的确认() {
         body,
         "将从此主机删除，包括保存的密钥。dev 上的也将删除。此操作无法撤销。"
     );
+}
+
+#[test]
+fn 登录_要登录和过期了的给按钮_登记客户端() {
+    let checked = |end| {
+        Some(Checked {
+            at: NOW - HOUR,
+            end,
+        })
+    };
+    let mut row = server("notes", "Notes", url("https://a.test/mcp"));
+    row.checked = checked(End::Login);
+    let shown = board(vec![row.clone()]);
+    let state = page(&shown, &[]).rows[0].state.clone();
+    assert_eq!((&*state.text, state.act), ("需要登录", McpAct::Login));
+    assert_eq!(side(&shown).need, "1 个需要处理");
+
+    // 过期了：上次检查还是通的也写过期
+    row.checked = checked(End::Ok { tools: Vec::new() });
+    row.signed = Some(Signed::Expired);
+    let shown = board(vec![row.clone()]);
+    let one_of = |shown: &Board| one(shown, "notes", &[], clock()).unwrap();
+    assert_eq!(one_of(&shown).row.state.text, "登录已过期");
+    assert_eq!(one_of(&shown).row.state.act, McpAct::Login);
+    assert!(page(&shown, &[]).rows[0].need);
+    row.signed = Some(Signed::In);
+    let shown = board(vec![row.clone()]);
+    assert_eq!(one_of(&shown).signed, "已登录");
+    assert_eq!(side(&shown).need, "");
+
+    let mut started = mcp::Logging {
+        host: "a.test".into(),
+        ..Default::default()
+    };
+    let made = login("Notes", &started);
+    assert_eq!(made.title, "登录 Notes");
+    assert!(made.text.contains("a.test") && !made.only_paste && !made.client);
+    started.paste = true;
+    assert!(login("Notes", &started).paste.contains("41873"));
+    started.needs_client = true;
+    let made = login("Notes", &started);
+    assert!(made.client);
+    assert_eq!(made.redirect, "http://127.0.0.1:41873/callback");
+
+    let made = login_client(&shown, "notes", " c1 ", "s1").unwrap();
+    let client = made.server.client.clone().unwrap();
+    assert_eq!((&*client.id, client.secret), ("c1", true));
+    assert_eq!(made.secrets[mcp::CLIENT_SECRET], "s1");
+    // 编辑时：没动的照旧，密钥空着是照存着的；换了 ID 的要重填
+    row.server.client = Some(client.clone());
+    let shown = board(vec![row]);
+    let mut draft = draft_edit(&shown, "notes").unwrap();
+    assert_eq!(draft.client, "c1");
+    assert!(check(&shown, &draft).client_kept);
+    let same = save(&shown, &draft).unwrap();
+    assert!(same.server.client == Some(client) && same.secrets.is_empty());
+    draft.client = "c2".into();
+    assert!(!check(&shown, &draft).client_kept);
+    assert!(!save(&shown, &draft).unwrap().server.client.unwrap().secret);
+    draft.client.clear();
+    assert_eq!(save(&shown, &draft).unwrap().server.client, None);
+}
+
+#[test]
+fn 官方目录_加过的_不能自动添加的_要填的带说明() {
+    let found = |servers: serde_json::Value| mcp::Market {
+        list: mcp_market::read(
+            serde_json::json!({ "servers": servers })
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap(),
+    };
+    let found = found(serde_json::json!([
+        { "server": { "name": "me/pg", "title": "PG", "packages": [{
+            "registryType": "npm", "identifier": "pg", "version": "1.0", "transport": { "type": "stdio" },
+            "environmentVariables": [{ "name": "PG_URL", "isRequired": true, "isSecret": true, "description": "Where" }],
+        }] } },
+        { "server": { "name": "me/net", "packages": [{ "registryType": "nuget", "transport": { "type": "stdio" } }] } },
+        { "server": { "name": "me/web", "remotes": [{ "type": "streamable-http", "url": "https://a.test/mcp" }] } },
+    ]));
+    let shown = board(vec![server("web", "Web", url("https://a.test/mcp"))]);
+    let list = market(&shown, &found);
+    let able: Vec<_> = list.iter().map(|one| (one.able, one.has)).collect();
+    assert_eq!(able, [(true, false), (false, false), (false, true)]);
+    assert_eq!(
+        (&*list[0].at, &*list[0].publisher),
+        ("npx -y pg@1.0", "me/pg")
+    );
+    assert_eq!(list[1].at, "暂不支持自动添加");
+    let draft = market_draft(&found, 0).unwrap();
+    assert_eq!((&*draft.name, &*draft.vars[0].hint), ("PG", "Where"));
+    assert_eq!(save(&shown, &draft), Err("请填写 PG_URL".into()));
+    assert!(market_draft(&found, 1).is_none() && market_draft(&found, 9).is_none());
 }

@@ -30,6 +30,8 @@ pub struct Got {
     pub status: u16,
     /// 服务器给的 `Mcp-Session-Id`
     pub session: String,
+    /// 401 时的 `WWW-Authenticate`
+    pub asks: String,
 }
 
 /// 发一次请求，同一个地址上的跳转跟着走：带着密钥，别的地址不去。
@@ -122,6 +124,7 @@ pub fn send(
     let got = Got {
         status: open.status,
         session: open.headers.get("mcp-session-id").unwrap_or_default(),
+        asks: open.headers.get("www-authenticate").unwrap_or_default(),
     };
     if !(200..300).contains(&open.status) {
         return Ok(got);

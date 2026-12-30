@@ -35,6 +35,18 @@ pub mod method {
     pub const IMPORT: &str = "mcp.import";
     /// 同意、不再同意往一家程序的配置文件里写（[`super::Agree`]）。回新的 [`super::Board`]
     pub const AGREE: &str = "mcp.agree";
+    /// 开始登录一个（[`super::Login`] → [`super::Logging`]）：浏览器由发起的那一端打开
+    pub const LOGIN: &str = "mcp.login";
+    /// 浏览器跳回来了（[`super::LoginEnd`]）。回新的 [`super::Board`]
+    pub const LOGIN_DONE: &str = "mcp.login.finish";
+    /// 退出登录（`id`）。回新的 [`super::Board`]
+    pub const LOGOUT: &str = "mcp.logout";
+    /// 网页和这台 kuaid 在同一台电脑上：替它在本机收回调（[`super::Callback`]）
+    pub const CALLBACK: &str = "mcp.callback";
+    /// 等回调来（`wait`），回 `{url}`；等不到的 `url` 空着
+    pub const CALLBACK_WAIT: &str = "mcp.callback.wait";
+    /// 在官方目录里搜（`query`），回 [`super::Market`]
+    pub const MARKET: &str = "mcp.market";
     /// `kuai mcp run` 要启动一个：凭条换来命令和变量（[`super::Open`] → [`super::Opened`]）
     pub const OPEN: &str = "mcp.open";
     /// `kuai mcp run` 交来一条消息，kuaid 代发（[`super::Send`]），回答一条条推
@@ -52,6 +64,9 @@ pub struct Server {
     /// 环境变量（命令型）、请求头（网址型）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vars: Vec<Var>,
+    /// 用户自己在服务那边登记的客户端（登录用）；没有的由 Kuai 自动注册
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Client>,
     /// 不带给它的程序（程序表里的编号）：以后装的程序默认带
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub off: BTreeSet<String>,
@@ -59,6 +74,17 @@ pub struct Server {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<Vec<String>>,
 }
+
+/// 登记的客户端。密钥和别的密钥存在一起，名字是 [`CLIENT_SECRET`]。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Client {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
+}
+
+/// 客户端密钥的名字：变量名里不会有 `@`。
+pub const CLIENT_SECRET: &str = "@client";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -175,9 +201,64 @@ pub struct Row {
     /// 自己也配了同名服务的程序：用它自己的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shadowed: Vec<String>,
+    /// 由 Kuai 登录着；没登录过的是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed: Option<Signed>,
     /// 上次检查的结果
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked: Option<Checked>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Signed {
+    In,
+    /// 续不了了，要重新登录
+    Expired,
+}
+
+/// `mcp.login`：`redirect` 是发起的那一端收回调的地址（[`crate::callback`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Login {
+    pub id: String,
+    pub redirect: String,
+}
+
+/// 开始了：打开 `url`，收到回调交回来（[`LoginEnd`]）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Logging {
+    #[serde(default)]
+    pub login: String,
+    #[serde(default)]
+    pub url: String,
+    /// 要去哪个网站登录
+    pub host: String,
+    /// 它只认事先登记的客户端：要用户去那边登记一个，填进 [`Server::client`]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_client: bool,
+    /// 登记的回调地址是 [`crate::oauth::PORT`] 的，发起的那一端没占到：收不到，只能粘贴
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paste: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginEnd {
+    pub login: String,
+    /// 回调的整个网址
+    pub url: String,
+}
+
+/// 正在本机收回调。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Callback {
+    pub redirect: String,
+    /// 等的时候带回来
+    pub wait: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Market {
+    pub list: Vec<crate::mcp_market::Listed>,
 }
 
 /// 谁在哪个会话里加的。
@@ -329,6 +410,9 @@ pub struct Opened {
     /// 在哪个目录里运行：插件自带的是插件的目录，别的空着，照程序的
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub dir: String,
+    /// 用的是登录的哪个令牌：只在 kuaid 里用
+    #[serde(skip)]
+    pub token: Option<String>,
 }
 
 /// `mcp.send`：一条消息，kuaid 加上请求头发出去。
@@ -416,8 +500,12 @@ impl Server {
         sum[..12].iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
+    /// 要存密钥的几个名字，客户端密钥也在里面。
     pub fn secrets(&self) -> impl Iterator<Item = &str> {
-        (self.vars.iter().filter(|var| var.secret)).map(|var| var.name.as_str())
+        let client = self.client.iter().filter(|client| client.secret);
+        (self.vars.iter().filter(|var| var.secret))
+            .map(|var| var.name.as_str())
+            .chain(client.map(|_| CLIENT_SECRET))
     }
 
     /// 存以前核对：写得不对的说哪里。

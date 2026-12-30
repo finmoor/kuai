@@ -8,9 +8,11 @@ use std::collections::BTreeMap;
 use fr_core::i18n::{sentences, tr};
 use fr_core::mcp::{
     self, Allow, Board, End, Entry, Import, Imported, Kind, Own, Pasted, Pick, Row, Save,
-    SeatState, Server, Var, same_name, slug,
+    SeatState, Server, Signed, Var, same_name, slug,
 };
 use fr_core::mcp_common::{self, Auth, Common};
+use fr_core::mcp_market::{self, Listed};
+use fr_core::oauth::{self, PORT};
 use fr_core::program::Program;
 use fr_core::project;
 use fr_core::tf;
@@ -50,6 +52,8 @@ pub enum McpAct {
     Fill,
     /// 「重试」：再检查一次
     Retry,
+    /// 「登录…」：[`login`]
+    Login,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -267,13 +271,14 @@ fn state(board: &Board, row: &Row, checking: &[String]) -> McpState {
         text,
         ..McpState::default()
     };
+    let login = |text: &str| made(McpTone::Warn, text.into(), "", McpAct::Login);
+    if row.signed == Some(Signed::Expired) {
+        return login(tr("登录已过期"));
+    }
     match row.checked.as_ref().map(|checked| &checked.end) {
         None => plain(tr("未检查").into()),
         Some(End::Ok { tools }) => plain(tf!("{n} 个工具", n = tools.len())),
-        Some(End::Login) => {
-            let how = tr("请在各程序中登录。");
-            made(McpTone::Warn, tr("需要登录").into(), how, McpAct::None)
-        }
+        Some(End::Login) => login(tr("需要登录")),
         Some(End::NoCommand { command }) => {
             let how = match installs(command) {
                 Some(what) => tf!("请在此主机上安装 {what}。", what),
@@ -301,7 +306,9 @@ fn asked_by(board: &Board, program: &str) -> String {
 fn needs(row: &Row) -> bool {
     let end = row.checked.as_ref().map(|checked| &checked.end);
     let missing = !row.missing.is_empty() && !sse_secret(&row.server);
-    row.asked.is_some() || missing || matches!(end, Some(End::Login | End::NoCommand { .. }))
+    let expired = row.signed == Some(Signed::Expired);
+    let stuck = matches!(end, Some(End::Login | End::NoCommand { .. }));
+    row.asked.is_some() || missing || expired || stuck
 }
 
 fn seats(board: &Board, row: &Row) -> Vec<McpSeat> {
@@ -509,6 +516,8 @@ pub struct McpOne {
     /// 存着的使用范围（交给 [`range`]）；所有项目的是 None
     pub only: Option<Vec<String>>,
     pub tools: Vec<String>,
+    /// 由 Kuai 登录着：「已登录」「登录已过期」，旁边给「退出登录」；没登录过的是空的
+    pub signed: String,
 }
 
 fn var(var: &Var, missing: bool) -> McpVar {
@@ -564,6 +573,11 @@ pub fn one(board: &Board, id: &str, checking: &[String], clock: Clock) -> Option
             .collect(),
         only: found.server.only.clone(),
         tools,
+        signed: match found.signed {
+            None => String::new(),
+            Some(Signed::In) => tr("已登录").into(),
+            Some(Signed::Expired) => tr("登录已过期").into(),
+        },
         row,
     })
 }
@@ -834,6 +848,10 @@ pub struct McpDraft {
     pub vars: Vec<McpField>,
     /// 在哪申请密钥（网址）；没有是空的
     pub link: String,
+    /// 用户自己登记的登录客户端；没有是空的
+    pub client: String,
+    /// 它的密钥：空着就是没有，或者照存着的
+    pub client_secret: String,
 }
 
 /// 一个环境变量、请求头。
@@ -845,6 +863,9 @@ pub struct McpField {
     /// 值前面固定的一段（`Bearer `），画在框的前面
     pub prefix: String,
     pub secret: bool,
+    /// 发布者写的说明，写在框的下面；没有是空的
+    #[serde(default)]
+    pub hint: String,
 }
 
 /// 对话框里跟着填的变的几样。
@@ -855,6 +876,8 @@ pub struct McpCheck {
     pub notes: Vec<McpNote>,
     /// 各个变量的主机上存没存着值：存着的空着就是不改
     pub kept: Vec<bool>,
+    /// 客户端密钥存没存着
+    pub client_kept: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -880,8 +903,10 @@ fn draft(server: &Server, secrets: &BTreeMap<String, String>) -> McpDraft {
                 },
                 prefix: one.prefix.clone(),
                 secret: one.secret,
+                hint: String::new(),
             })
             .collect(),
+        client: (server.client.as_ref()).map_or_else(String::new, |client| client.id.clone()),
         ..McpDraft::default()
     }
 }
@@ -985,6 +1010,17 @@ fn built(board: &Board, draft: &McpDraft) -> Result<Save, String> {
         }
         save.server.vars.push(made);
     }
+    let id = draft.client.trim();
+    let had = (old.and_then(|row| row.server.client.as_ref()))
+        .is_some_and(|client| client.secret && client.id == id);
+    save.server.client = (!draft.cmd && !id.is_empty()).then(|| mcp::Client {
+        id: id.into(),
+        secret: had || !draft.client_secret.is_empty(),
+    });
+    if save.server.client.is_some() {
+        let secret = draft.client_secret.trim().to_string();
+        save.secrets.insert(mcp::CLIENT_SECRET.into(), secret);
+    }
     save.secrets.retain(|_, value| !value.is_empty());
     Ok(save)
 }
@@ -1045,7 +1081,13 @@ pub fn check(board: &Board, draft: &McpDraft) -> McpCheck {
             false,
         );
     }
-    McpCheck { notes, kept }
+    let same = |row: &Row| server.is_some_and(|server| server.target() == row.server.target());
+    let client = (old.filter(|row| same(row))).and_then(|row| row.server.client.as_ref());
+    McpCheck {
+        client_kept: client.is_some_and(|one| one.secret && one.id == draft.client.trim()),
+        notes,
+        kept,
+    }
 }
 
 /// 填好的收成 `mcp.save` 的参数；没填对的写哪里。新加的要填的都要填，改的能空着（写「缺少密钥」）。
@@ -1472,6 +1514,111 @@ pub fn allowed(ask: &McpAllow) -> Allow {
         id: ask.id.clone(),
         digest: ask.digest.clone(),
     }
+}
+
+// ---------- 登录 ----------
+
+/// 登录的窗口。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct McpLogin {
+    pub title: String,
+    /// 打开浏览器以前写出要去哪：「将在浏览器中打开 linear.app」
+    pub text: String,
+    /// 粘贴的那一格上面写的
+    pub paste: String,
+    /// 收不到回调，只能粘贴
+    pub only_paste: bool,
+    /// 要先登记客户端：写着回调地址，填好客户端 ID 再来（[`login_client`]）
+    pub client: bool,
+    /// 要登记的回调地址
+    pub redirect: String,
+}
+
+/// 开始登录后主机回的 [`mcp::Logging`] 写成窗口上的字；`name` 是服务的名称。
+pub fn login(name: &str, started: &mcp::Logging) -> McpLogin {
+    let host = started.host.as_str();
+    McpLogin {
+        title: tf!("登录 {name}", name),
+        text: match started.needs_client {
+            true => tf!(
+                "{host} 要求先登记客户端。请在其网站上创建 OAuth 应用，填入下面的回调地址，再将客户端 ID 填到这里。",
+                host
+            ),
+            false => tf!("登录在浏览器中进行，网站为 {host}。", host),
+        },
+        paste: match started.paste {
+            true => tf!(
+                "端口 {port} 被占用，无法自动完成。登录后请将浏览器地址栏中的网址粘贴到此处",
+                port = PORT
+            ),
+            false => tr("未自动完成时，将浏览器地址栏中的网址粘贴到此处").into(),
+        },
+        only_paste: started.paste,
+        client: started.needs_client,
+        redirect: oauth::redirect(PORT),
+    }
+}
+
+/// 登记好的客户端存进服务里（`mcp.save`）；没有这个服务的是 None。
+pub fn login_client(board: &Board, id: &str, client: &str, secret: &str) -> Option<Save> {
+    let row = find(board, id).filter(|row| row.plugin.is_empty())?;
+    let mut draft = draft(&row.server, &BTreeMap::new());
+    draft.id = id.into();
+    draft.client = client.into();
+    draft.client_secret = secret.into();
+    built(board, &draft).ok()
+}
+
+// ---------- 官方目录 ----------
+
+/// 搜到的一个。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct McpListed {
+    pub name: String,
+    pub mark: String,
+    /// 谁发布的：目录里的全名 `io.github.me/thing`
+    pub publisher: String,
+    pub about: String,
+    /// 命令或网址；不能自动添加的写原因
+    pub at: String,
+    /// 项目的网页；没有是空的
+    pub site: String,
+    /// 能添加（[`market_draft`]）
+    pub able: bool,
+    pub has: bool,
+}
+
+pub fn market(board: &Board, found: &mcp::Market) -> Vec<McpListed> {
+    let one = |one: &Listed| {
+        let server = one.entry.as_ref().map(|entry| &entry.server);
+        let has = server.is_some_and(|server| {
+            let same = |row: &Row| row.server.kind == server.kind;
+            board.servers.iter().any(same)
+        });
+        McpListed {
+            name: one.name.clone(),
+            mark: mark(&one.name),
+            publisher: one.id.clone(),
+            about: one.about.clone(),
+            at: server.map_or_else(|| mcp_market::unable().into(), Server::at),
+            site: one.site.clone(),
+            able: server.is_some() && !has,
+            has,
+        }
+    };
+    found.list.iter().map(one).collect()
+}
+
+/// 添加搜到的第 `index` 个：先开对话框，看清运行什么、填好要填的。
+pub fn market_draft(found: &mcp::Market, index: u32) -> Option<McpDraft> {
+    let one = found.list.get(index as usize)?;
+    let mut made = draft_new(one.entry.as_ref()?);
+    for field in &mut made.vars {
+        field.hint = one.hints.get(&field.name).cloned().unwrap_or_default();
+    }
+    Some(made)
 }
 
 #[cfg(test)]

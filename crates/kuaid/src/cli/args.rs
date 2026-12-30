@@ -348,6 +348,25 @@ pub enum McpCmd {
         #[arg(value_name = trc("参数名", "编号"))]
         ids: Vec<String>,
     },
+    #[command(about = tr("在浏览器中登录 MCP 服务，各程序共用"))]
+    Login {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+        #[arg(long, value_name = trc("参数名", "编号"), help = tr("在服务网站上登记的客户端 ID，仅在要求登记时需要"))]
+        client_id: Option<String>,
+        #[arg(long, requires = "client_id", help = tr("该客户端有密钥，随后输入"))]
+        client_secret: bool,
+    },
+    #[command(about = tr("退出登录 MCP 服务"))]
+    Logout {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+    },
+    #[command(about = tr("在官方 MCP 目录中搜索"))]
+    Search {
+        #[arg(required = true, value_name = trc("参数名", "关键词"))]
+        words: Vec<String>,
+    },
     // 写进各家程序配置里的
     #[command(hide = true)]
     Run {

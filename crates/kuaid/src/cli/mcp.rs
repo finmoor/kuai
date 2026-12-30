@@ -1,19 +1,27 @@
 //! `kuai mcp`：此主机上的 MCP 服务清单（见 `crate::mcp`），由 Kuai 启动的各家 AI 程序都带上。
 //!
-//! 会话里的 AI 也能用它添加，要人在 Kuai 中允许了才生效；改、删、开关只能人来。
+//! 会话里的 AI 也能用它添加，要人在 Kuai 中允许了才生效；改、删、开关、登录只能人来。
+
+use std::io::{BufRead as _, IsTerminal as _};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::mcp::{
-    self as api, Board, Check, End, Entry, Kind, Pasted, Row, Save, SeatState, Switch, Var,
-    method as m,
+    self as api, Board, Check, End, Entry, Kind, Logging, Login, LoginEnd, Market, Pasted, Row,
+    Save, SeatState, Signed, Switch, Var, method as m,
 };
-use fr_core::tf;
+use fr_core::protocol::CAP_MCP_LOGIN;
+use fr_core::{callback, tf};
 use serde_json::json;
 
 use super::args::McpCmd;
 use super::client::Client;
 use super::out::{self, Ctx, Table};
+
+/// 等人在浏览器里登录完
+const PATIENCE: Duration = Duration::from_secs(600);
 
 pub fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<()> {
     // 由 AI 程序启动：标准输出是给它的，出错也在里面说
@@ -90,8 +98,148 @@ pub fn mcp(ctx: &Ctx, cmd: McpCmd) -> Result<()> {
             }
             table.print()
         }
+        McpCmd::Login {
+            id,
+            client_id,
+            client_secret,
+        } => {
+            client.require(CAP_MCP_LOGIN)?;
+            let row = find(&board, &id)?;
+            if let Some(client_id) = client_id {
+                let mut save = Save {
+                    server: row.server.clone(),
+                    ..Save::default()
+                };
+                save.server.client = Some(api::Client {
+                    id: client_id,
+                    secret: client_secret,
+                });
+                if client_secret {
+                    let secret = super::tty::secret(&format!("{}: ", tr("客户端密钥")))?;
+                    save.secrets.insert(api::CLIENT_SECRET.into(), secret);
+                }
+                let _: Board = client.call_as(m::SAVE, json!(save))?;
+            }
+            login(ctx, &mut client, id)
+        }
+        McpCmd::Logout { id } => {
+            client.require(CAP_MCP_LOGIN)?;
+            find(&board, &id)?;
+            let after: Board = client.call_as(m::LOGOUT, json!({ "id": id }))?;
+            done(ctx, &after, tf!("已退出登录 {id}", id = id.as_str()))
+        }
+        McpCmd::Search { words } => {
+            client.require(CAP_MCP_LOGIN)?;
+            let found: Market = client.call_as(m::MARKET, json!({ "query": words.join(" ") }))?;
+            search(ctx, &found)
+        }
         McpCmd::Run { .. } => Ok(()),
     }
+}
+
+/// 打开浏览器，等它跳回来；浏览器在别的电脑上的，把地址栏里的网址粘贴进来。
+fn login(ctx: &Ctx, client: &mut Client, id: String) -> Result<()> {
+    let listening = callback::listen()?;
+    let ask = Login {
+        id: id.clone(),
+        redirect: listening.redirect(),
+    };
+    let started: Logging = client.call_as(m::LOGIN, json!(ask))?;
+    if started.needs_client {
+        return Err(out::usage(tf!(
+            "{host} 要求先登记客户端：在其网站上登记，回调地址填 {url}，再用 --client-id 提供客户端 ID",
+            host = started.host,
+            url = ask.redirect
+        )));
+    }
+    errln!("{}", tr("在浏览器中打开以下网址登录："));
+    errln!("{}", started.url);
+    let (tell, told) = mpsc::channel();
+    let heard = tell.clone();
+    std::thread::spawn(move || {
+        if let Some(url) = listening.wait(PATIENCE) {
+            let _ = heard.send(url);
+        }
+    });
+    if std::io::stdin().is_terminal() {
+        open_browser(&started.url);
+        errln!(
+            "{}",
+            tr("浏览器不在此电脑上时，登录后将地址栏中的网址粘贴到此处：")
+        );
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if !line.trim().is_empty() && tell.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let until = std::time::Instant::now() + PATIENCE;
+    loop {
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        let url =
+            (told.recv_timeout(left)).map_err(|_| anyhow::anyhow!(tr("登录已超时，请重新开始")))?;
+        let end = LoginEnd {
+            login: started.login.clone(),
+            url,
+        };
+        match client.call_as::<Board>(m::LOGIN_DONE, json!(end)) {
+            Ok(after) => return done(ctx, &after, tf!("已登录 {id}", id = id.as_str())),
+            // 粘贴错了的可以再来
+            Err(err) if out::exit_code(&err) == out::USAGE => errln!("{err:#}"),
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// 打不开的不管：网址已经写出来了。
+fn open_browser(url: &str) {
+    let mut cmd = match cfg!(windows) {
+        true => {
+            let mut cmd = std::process::Command::new("rundll32.exe");
+            cmd.arg("url.dll,FileProtocolHandler");
+            cmd
+        }
+        false
+            if std::env::var_os("DISPLAY").is_none()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none() =>
+        {
+            return;
+        }
+        false => std::process::Command::new("xdg-open"),
+    };
+    let none = std::process::Stdio::null;
+    let _ = (cmd.arg(url).stdin(none()).stdout(none()).stderr(none())).spawn();
+}
+
+fn search(ctx: &Ctx, found: &Market) -> Result<()> {
+    if ctx.json {
+        return out::json(found);
+    }
+    if ctx.quiet {
+        return out::ids(found.list.iter().map(|one| one.id.as_str()));
+    }
+    if found.list.is_empty() {
+        errln!("{}", tr("未找到"));
+        return Ok(());
+    }
+    let mut table = Table::new(&[tr("名称"), tr("发布者"), tr("网址或命令"), tr("说明")])
+        .cap(2, 60)
+        .cap(3, 60);
+    for one in &found.list {
+        let at = match &one.entry {
+            Some(entry) => entry.server.at(),
+            None => fr_core::mcp_market::unable().to_string(),
+        };
+        table.row(vec![
+            one.name.clone(),
+            one.id.clone(),
+            at,
+            one.about.clone(),
+        ]);
+    }
+    table.print()
 }
 
 /// 要添加的那一条；密钥写了名称没写值的随后问，问不了的留空。
@@ -214,6 +362,9 @@ fn state(row: &Row) -> String {
     }
     if !row.missing.is_empty() {
         return tf!("缺少密钥 {name}", name = row.missing.join(tr("、")));
+    }
+    if row.signed == Some(Signed::Expired) {
+        return tr("登录已过期").to_string();
     }
     match row.checked.as_ref().map(|checked| &checked.end) {
         None => tr("未检查").to_string(),

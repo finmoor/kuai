@@ -5,13 +5,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// 一份单独的：主目录、清单都在临时目录里。`t9` 是关了的终端。
-struct Bench {
-    hub: Arc<Hub>,
-    home: PathBuf,
+pub(super) struct Bench {
+    pub hub: Arc<Hub>,
+    pub home: PathBuf,
 }
 
 impl Bench {
-    fn new() -> Bench {
+    pub fn new() -> Bench {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!(
             "kuai-mcp-{}-{}",
@@ -43,19 +43,19 @@ impl Bench {
         self.home.join("app").to_string_lossy().into_owned()
     }
 
-    fn put(&self, server: Server, secrets: &[(&str, &str)]) -> Result<()> {
+    pub fn put(&self, server: Server, secrets: &[(&str, &str)]) -> Result<()> {
         let secrets = (secrets.iter())
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
         self.hub.save(Save { server, secrets }, None)
     }
 
-    fn row(&self, id: &str) -> Row {
+    pub fn row(&self, id: &str) -> Row {
         let all = self.hub.board().servers;
         all.into_iter().find(|row| row.server.id == id).unwrap()
     }
 
-    fn carry(&self, command: &str) -> Option<super::launch::Carried> {
+    pub fn carry(&self, command: &str) -> Option<super::launch::Carried> {
         self.hub.carry(command, &self.app(), Some("t1"))
     }
 }
@@ -108,7 +108,7 @@ fn 加_改_删_同名的不让加_密钥认着地方() {
     let text = std::fs::read_to_string(bench.home.join(".kuai/mcp.json")).unwrap();
     assert!(!text.contains("k1"), "清单里不写密钥");
     let ready = bench.hub.all().remove(0);
-    let opened = bench.hub.resolve(&ready).unwrap();
+    let opened = bench.hub.resolve(&ready, None).unwrap();
     assert_eq!(opened.env["Authorization"], "Bearer k1");
 
     let same = bench.put(url("my_docs"), &[]).unwrap_err();
@@ -191,10 +191,13 @@ fn claude_带上一个文件_有密钥的经_kuai_凭条只开给它的() {
 
     let ticket: launch::Ticket = serde_json::from_value(read(args[4].as_str().unwrap())).unwrap();
     let open = |ticket: &str, id: &str| {
-        bench.hub.open(&api::Open {
-            ticket: ticket.into(),
-            id: id.into(),
-        })
+        bench.hub.open(
+            &api::Open {
+                ticket: ticket.into(),
+                id: id.into(),
+            },
+            None,
+        )
     };
     assert_eq!(
         open(&ticket.key, "secret").unwrap().env["Authorization"],
@@ -309,7 +312,7 @@ fn 只认自己配置文件的先问人_不要了去掉() {
 
     let agree = |on: bool| {
         let ask = json!({ "program": "agy", "on": on });
-        bench.hub.request(m::AGREE, ask, None).unwrap()
+        bench.hub.request(m::AGREE, ask, From::default()).unwrap()
     };
     agree(true);
     assert_eq!(names(), ["mine", "a"]);
@@ -326,10 +329,10 @@ fn 只认自己配置文件的先问人_不要了去掉() {
     bench.carry("agy").unwrap();
     assert_eq!(bench.hub.carried_in("t1").unwrap().servers.len(), 1);
     let off = json!({ "id": "a", "program": "agy", "on": false });
-    bench.hub.request(m::SWITCH, off, None).unwrap();
+    bench.hub.request(m::SWITCH, off, From::default()).unwrap();
     assert_eq!(names(), ["mine"]);
     let on = json!({ "id": "a", "program": "agy", "on": true });
-    bench.hub.request(m::SWITCH, on, None).unwrap();
+    bench.hub.request(m::SWITCH, on, From::default()).unwrap();
     agree(false);
     assert_eq!(names(), ["mine"]);
 }
@@ -366,7 +369,7 @@ fn 导入_移过来的从原来的配置里删掉_有备份() {
     assert!(left["mcpServers"].get("a").is_none() && left["z"] == 1);
     let ready = bench.hub.all().remove(0);
     assert_eq!(
-        bench.hub.resolve(&ready).unwrap().env["Authorization"],
+        bench.hub.resolve(&ready, None).unwrap().env["Authorization"],
         "Bearer k9"
     );
     // 变了的、已经有的说原因
@@ -429,7 +432,7 @@ fn 同步_一条一行_只在本机的范围不往外说_密钥认着地方() {
     assert!(two.row("docs").missing.is_empty());
     let ready = two.hub.all().remove(0);
     assert_eq!(
-        two.hub.resolve(&ready).unwrap().env["Authorization"],
+        two.hub.resolve(&ready, None).unwrap().env["Authorization"],
         "Bearer k1"
     );
     // 又变了的不盖

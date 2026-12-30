@@ -650,8 +650,11 @@ pub(super) fn handle(
         method if method.starts_with("mcp.") => {
             let conn = conn.clone();
             let (method, params) = (method.to_string(), request.params);
-            let peer = (conn.origin.as_ref()).and_then(|peer| peer.pid);
-            spawn(move || conn.reply(id, crate::mcp::answer(&method, params, peer)));
+            let from = crate::mcp::From {
+                conn: conn.id,
+                pid: (conn.origin.as_ref()).and_then(|peer| peer.pid),
+            };
+            spawn(move || conn.reply(id, crate::mcp::answer(&method, params, from)));
         }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {

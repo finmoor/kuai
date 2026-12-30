@@ -1,7 +1,7 @@
 //! 「管理此主机 › MCP」给界面的（规则、写的字都在 [`fr_front::mcp`]）。`board` 都是 `mcp.*` 回的那一份（JSON），
 //! `checking` 是正在检查的几个的编号。
 
-use fr_core::mcp::{Board, Entry, Imported};
+use fr_core::mcp::{Board, Entry, Imported, Logging, Market};
 use fr_front::mcp::{self as front, McpAllow, McpChosen, McpDraft, McpPick};
 use fr_front::sync::Clock;
 use serde::Serialize;
@@ -173,4 +173,41 @@ pub fn mcp_allow(board: &str, id: &str) -> Result<String, JsError> {
         let ask = front::allowed(&view);
         Some(value!({ "view": view, "ask": ask }))
     })
+}
+
+/// 登录的窗口（[`front::McpLogin`]）：`started` 是 `mcp.login` 回的。
+#[wasm_bindgen]
+pub fn mcp_login(name: &str, started: &str) -> Result<String, JsError> {
+    Ok(json(&front::login(name, &read::<Logging>(started)?)))
+}
+
+/// 登记好的客户端存进服务里：`mcp.save` 的参数；没有这个服务的是 null。
+#[wasm_bindgen]
+pub fn mcp_login_client(
+    board: &str,
+    id: &str,
+    client: &str,
+    secret: &str,
+) -> Result<String, JsError> {
+    Ok(json(&front::login_client(
+        &read::<Board>(board)?,
+        id,
+        client,
+        secret,
+    )))
+}
+
+/// 官方目录里搜到的（[`front::McpListed`]）：`found` 是 `mcp.market` 回的。
+#[wasm_bindgen]
+pub fn mcp_market(board: &str, found: &str) -> Result<String, JsError> {
+    Ok(json(&front::market(
+        &read::<Board>(board)?,
+        &read::<Market>(found)?,
+    )))
+}
+
+/// 添加搜到的第 `index` 个要填的（[`McpDraft`]）；不能自动添加的是 null。
+#[wasm_bindgen]
+pub fn mcp_market_draft(found: &str, index: u32) -> Result<String, JsError> {
+    Ok(json(&front::market_draft(&read::<Market>(found)?, index)))
 }
