@@ -165,7 +165,10 @@ const KINDS: [Kind; 8] = [
         id: MCP,
         class: Class::Mcp,
         // 带给谁也在里面：别的主机放宽了范围，和换了命令一样要核对
-        groups: &[("run", &["name", "run", "vars", "off", "only", "hid.*"])],
+        groups: &[(
+            "run",
+            &["name", "run", "vars", "client", "off", "only", "hid.*"],
+        )],
     },
     Kind {
         id: LOOK,

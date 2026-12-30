@@ -272,7 +272,7 @@ fn code(dir: &Path) -> String {
 
 /// 代码里明显用了、`[uses]` 里没声明的：照字面找的，会漏（地址、程序名是拼出来的），也会多。
 pub fn undeclared(dir: &Path, manifest: &Manifest) -> Vec<String> {
-    if manifest.run.is_empty() {
+    if manifest.run.is_empty() && manifest.mcp.iter().all(|one| one.run.is_empty()) {
         return Vec::new();
     }
     let text = code(dir);

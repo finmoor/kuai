@@ -61,6 +61,39 @@ features = [
 
 列了 `carry` 的不看 `mcp`。
 
+## 代码
+
+一家用 `--servers <文件>` 带服务、网址和命令写法和别家不一样的程序：
+
+```toml
+[program]
+id = "example"
+name = "Example"
+bins = ["example"]
+
+[agent]
+for = "example"
+
+[[agent.group]]
+id = "session"
+features = [{ id = "carry" }]
+```
+
+```js main.js
+const path = require("node:path");
+const { serve } = require("./kuai.js");
+
+serve({
+  "carry.apply": ({ dir, mcp }) => {
+    const one = ({ type, command, args, env, url, headers }) =>
+      type === "stdio" ? { run: [command, ...(args ?? [])], env } : { address: url, headers };
+    const servers = Object.fromEntries(mcp.filter(({ type }) => type !== "sse").map((server) => [server.name, one(server)]));
+    const file = path.join(dir, "servers.json");
+    return { insert: [`--servers=${file}`], files: [{ path: file, text: JSON.stringify(servers) }] };
+  },
+});
+```
+
 ## 消息
 
 ### `carry.apply`

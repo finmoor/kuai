@@ -6847,5 +6847,8 @@
   "从原程序的配置中移除并备份，不经 Kuai 启动时无法使用": "Wird gesichert und aus der ursprünglichen Konfiguration entfernt. Bei Start außerhalb von Kuai nicht verfügbar",
   "导入已有的配置": "Vorhandene Konfigurationen importieren",
   "导入 {n} 个": "{n} importieren",
-  "不使用的程序": "Nicht verwendet von"
+  "不使用的程序": "Nicht verwendet von",
+  "网址或命令|参数名": "URL oder Befehl",
+  "命令过长": "Der Befehl ist zu lang",
+  "不支持的方法": "Nicht unterstützte Methode"
 }

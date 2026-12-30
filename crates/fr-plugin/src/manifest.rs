@@ -1197,8 +1197,8 @@ impl Manifest {
         agent.or(self.program.as_ref().map(|def| def.id.as_str()))
     }
 
-    /// 写明了怎么运行，或者用不着运行：只写了 AI 程序的定义、shell、带网址的链接、只能打开网页的托管平台的，都是
-    /// kuaid 和各端照清单做的。
+    /// 写明了怎么运行，或者用不着运行：只写了 AI 程序的定义、shell、带网址的链接、只能打开网页的托管平台、MCP 服务
+    /// 的，都是 kuaid 和各端照清单做的。
     pub fn runnable(&self) -> bool {
         let links = self.link.iter().filter(|link| !link.url.is_empty());
         let forges = self.forge.iter().filter(|one| one.rule.features.is_empty());
@@ -1207,6 +1207,7 @@ impl Manifest {
             link: links.cloned().collect(),
             forge: forges.cloned().collect(),
             settings: self.settings.clone(),
+            mcp: self.mcp.clone(),
             program: self.program.clone().filter(|_| self.agent.is_none()),
             unknown: self.unknown.clone(),
             protocol: self.protocol,
@@ -1220,6 +1221,7 @@ impl Manifest {
             ..Manifest::default()
         };
         let some = !(self.shell.is_empty() && self.link.is_empty() && self.forge.is_empty())
+            || !self.mcp.is_empty()
             || self.program.is_some();
         !self.run.is_empty() || (some && *self == declared)
     }
@@ -1318,7 +1320,7 @@ impl Manifest {
             uses: self.uses.clone(),
             events: self.events.subscribe.clone(),
             resident: self.resident,
-            declared: self.run.is_empty(),
+            declared: self.run.is_empty() && self.mcp.iter().all(|one| one.run.is_empty()),
             shells: self.shell.iter().map(|one| one.rule.clone()).collect(),
             ..Item::default()
         }
@@ -1481,6 +1483,7 @@ impl Manifest {
             for feature in group.features.iter().filter(|one| one.by == By::Plugin) {
                 let method = match feature.id.as_str() {
                     "records" => "records.read",
+                    "carry" => "carry.apply",
                     // 按键、开面板换的由 kuaid 做
                     one if one.starts_with("option:") => match feature.turns() {
                         true => continue,
@@ -1781,6 +1784,8 @@ features = [
         let link = |url: &str| format!("[[link]]\nid = 'a'\npattern = 'x'\n{url}\n");
         let web = link("url = 'https://a.example'");
         assert!(parse(shell).runnable());
+        let mcp = "[[mcp]]\nid = 'm'\nname = 'M'\nrun = ['node', 'm.js']\n";
+        assert!(parse(mcp).runnable());
         assert!(parse(&format!("{shell}{web}[[setting]]\nid = 'b'\n")).runnable());
         assert!(!parse("").runnable());
         assert!(!parse(&link("")).runnable());

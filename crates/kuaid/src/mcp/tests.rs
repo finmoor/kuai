@@ -55,7 +55,7 @@ impl Bench {
         all.into_iter().find(|row| row.server.id == id).unwrap()
     }
 
-    fn carry(&self, command: &str) -> Option<Carried> {
+    fn carry(&self, command: &str) -> Option<super::launch::Carried> {
         self.hub.carry(command, &self.app(), Some("t1"))
     }
 }
@@ -225,6 +225,7 @@ fn 不开会话的子命令不带_自己用了这个参数的说一声() {
         "claude update",
         "claude mcp list",
         "codex login",
+        "opencode serve",
         "npm test",
         "vim",
     ] {
@@ -271,6 +272,20 @@ fn codex_写在启动参数里_不碰它的配置目录() {
     );
     assert!(made.command.ends_with(" resume 0199 -p work"));
     assert!(!bench.home.join(".codex").exists());
+    let made = bench.hub.carried_in("t9").unwrap();
+    assert_eq!((made.servers.len(), made.refused.len()), (1, 0));
+    // 用户选的那份里有同名的：不带，也不算带上了
+    let work = bench.home.join(".codex/work.config.toml");
+    std::fs::create_dir_all(work.parent().unwrap()).unwrap();
+    std::fs::write(work, "[mcp_servers.a]\nurl = 'https://own'").unwrap();
+    let same = bench.hub.carry("codex -p work", &bench.app(), Some("t8"));
+    assert_eq!(same.unwrap().command, "codex -p work");
+    let made = bench.hub.carried_in("t8").unwrap();
+    assert_eq!((made.servers.len(), made.refused.len()), (0, 1));
+    // 太长的一行 cmd 放不下
+    let long = format!("codex -m {}", "x".repeat(super::launch::LONGEST));
+    let made = bench.hub.carry(&long, &bench.app(), Some("t7")).unwrap();
+    assert_eq!(made.command, long);
     bench.hub.tidy_at(u64::MAX / 2);
     assert!(bench.hub.carried_in("t9").is_none());
 }

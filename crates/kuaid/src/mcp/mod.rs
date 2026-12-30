@@ -327,7 +327,9 @@ impl Hub {
                     .filter(|(of, _)| *of == digest_of_run(&one.server))
                     .map(|(_, checked)| checked.clone());
                 let shadowed = (own.iter())
-                    .filter(|own| !own.off && api::same_name(&own.name, &wire(&one.server)))
+                    .filter(|own| {
+                        !own.off && api::same_name(&own.name, &api::wire_name(&one.server))
+                    })
                     .map(|own| own.program.clone())
                     .collect::<BTreeSet<_>>();
                 Row {
@@ -371,7 +373,8 @@ impl Hub {
         }
         let all = self.all();
         let taken = |one: &&Ready| {
-            one.server.id != server.id && api::same_name(&wire(&one.server), &wire(&server))
+            one.server.id != server.id
+                && api::same_name(&api::wire_name(&one.server), &api::wire_name(&server))
         };
         if let Some(one) = all.iter().find(taken) {
             let name = one.server.name.as_str();
@@ -629,11 +632,6 @@ impl Hub {
         let (program, session) = self.native.asker(pid)?;
         Some(Asked { program, session })
     }
-}
-
-/// 给程序看的名字，不管重名。
-fn wire(server: &Server) -> String {
-    api::slug(&server.name, &api::slug(&server.id, "server"))
 }
 
 /// 连得通连不通看的那几样：开关、范围变了不用重新检查。

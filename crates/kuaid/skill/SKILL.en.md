@@ -22,7 +22,7 @@ description: "Use the kuai command to control the Kuai daemon on this host: list
 
 - Use inspection commands (`list`, `show`, `capture`, `search`, `runs`, `screen`, `export` (when not writing a file), `status`, `quota`, `models`, `log`, `forge requests`, `fs preview`) at any time.
 - Use `send` and `keys` only with sessions you created for the current task or sessions the user explicitly named. Other sessions may be terminals the user is using or AI sessions already doing work.
-- Close, delete, or archive sessions or modify user data (presets, tasks, hosts, SSH hosts, proxies, notification channels, hosting platforms, etc.) only when the user explicitly specifies the target. Outside a terminal, commands that close or archive sessions, delete (files, worktrees, list entries, saved passwords), or overwrite existing files require `--yes`; otherwise they refuse to run and exit with code 2. Add it only after the user explicitly agrees. Preview the changes first with `--dry-run` where supported.
+- Close, delete, or archive sessions or modify user data (presets, tasks, hosts, SSH hosts, proxies, notification channels, hosting platforms, MCP servers, etc.) only when the user explicitly specifies the target. Outside a terminal, commands that close or archive sessions, delete (files, worktrees, list entries, saved passwords), or overwrite existing files require `--yes`; otherwise they refuse to run and exit with code 2. Add it only after the user explicitly agrees. Preview the changes first with `--dry-run` where supported.
 - Keep sessions you create after you finish so the user can inspect them in Kuai. Close them only when the user asks.
 - Install or enable plugins (their code runs as the user), turn on web access, create merge requests, or send test notifications (other people see them) only at the user's request.
 - Pass passwords and passphrases through standard input (`--stdin`). Do not put them in command-line arguments, files, or output. Where they can only be typed in (passwords among `name=value` fields), have the user run the command in a terminal.
@@ -247,12 +247,12 @@ kuai ssh export <file> [--format kuai|openssh|csv] [--group <group>] [--hosts <h
 
 ## Sync
 
-Data on the Remote page, plugins, presets, notification channels and hosting platforms sync automatically between this host and the hosts in its list, including passwords and tokens.
+Data on the Remote page, plugins, presets, notification channels, hosting platforms and MCP servers sync automatically between this host and the hosts in its list, including passwords and tokens.
 
 ```sh
 kuai sync status --json                       # Sync status of each host and category
 kuai sync now                                 # Sync immediately
-kuai sync on|off <category> [<host>]          # Categories: hosts, ssh, plugins, presets, notify, forges, look; all hosts if omitted. Change only when the user asks
+kuai sync on|off <category> [<host>]          # Categories: hosts, ssh, plugins, presets, notify, forges, mcp, look; all hosts if omitted. Change only when the user asks
 kuai sync pending --json                      # Items that differ from other hosts: waiting to be adopted, failed to sync, not synced
 kuai sync adopt|restore|leave|join|retry <item>…
 kuai sync trust|untrust <host>                # Adopt changes from a host directly, without confirming each one
@@ -324,6 +324,23 @@ kuai daemon start | stop | restart | upgrade
 kuai daemon password status | set [--stdin] | clear         # Windows hosts: the Windows password the daemon uses when nobody is signed in; change only at the user's request
 kuai skill list | install <dir>… | install --preset <preset> | uninstall <dir>… | show   # Where this skill is installed
 ```
+
+## MCP Servers
+
+Add a server once and every AI program started by Kuai can use it; the list syncs between hosts. Servers configured in a program itself keep working and win over one with the same name.
+
+```sh
+kuai mcp list --json                          # Servers, the programs they are on for, the last check, and those configured in each program
+kuai mcp add [--name <name>] <url>            # Headers: --header <name>=<value>
+kuai mcp add [--name <name>] <command> <argument>…   # Environment variables: --env <name>=<value>, before the command
+kuai mcp check [<id>]                         # Connect once and list the tools; a URL that answers 401 shows "Sign-in required"
+kuai mcp on|off <id> <program>                # Programs: claude, codex, opencode, agy, pi. Change only when the user asks
+kuai mcp remove <id>
+```
+
+- Add one only when the user asks. A server added from a session started by Kuai takes effect after the user allows it in Kuai: point them to Manage this host › MCP. Only the user can turn servers on or off, or remove them.
+- For secrets give only the name (`--env API_KEY`, `--header Authorization`); the user runs the command in a terminal and enters the value. Never put it in the command.
+- New sessions get the change; sessions already open need a restart.
 
 ## Direct API Calls
 
