@@ -233,12 +233,7 @@ pub fn remote_head(url: &str, login: &str, plugins: &Path) -> Result<String, Str
 }
 
 /// 同 [`remote_head`]，分支、标签 `branch` 的（空着是默认的）。
-pub fn branch_head(
-    url: &str,
-    branch: &str,
-    login: &str,
-    plugins: &Path,
-) -> Result<String, String> {
+pub fn branch_head(url: &str, branch: &str, login: &str, plugins: &Path) -> Result<String, String> {
     let what = match branch {
         "" => "HEAD",
         branch => branch,

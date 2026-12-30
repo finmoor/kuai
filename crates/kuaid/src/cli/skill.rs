@@ -36,7 +36,10 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
         SkillCmd::Remove { name } => {
             let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
             find(&shelf, &name)?;
-            let impact = [tf!("将从各程序的技能目录中移除 {name}。", name = name.as_str())];
+            let impact = [tf!(
+                "将从各程序的技能目录中移除 {name}。",
+                name = name.as_str()
+            )];
             out::confirm(ctx, &impact, tr("确认删除？"))?;
             let after: Shelf = client.call_as(m::REMOVE, json!({ "name": name }))?;
             done(ctx, &after, tf!("已删除技能 {name}", name = name.as_str()))
@@ -58,7 +61,11 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
             }
             let mut table = Table::new(&[tr("名称"), tr("来源"), tr("安装次数")]);
             for one in &found.list {
-                table.row(vec![one.name.clone(), one.source.clone(), one.installs.to_string()]);
+                table.row(vec![
+                    one.name.clone(),
+                    one.source.clone(),
+                    one.installs.to_string(),
+                ]);
             }
             table.print()
         }
@@ -85,7 +92,10 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
                 let item: SkillDir = client.call_as(old::SKILL_INSTALL, json!(ask))?;
                 if !ctx.json && !ctx.quiet {
                     let target = format!("{}/{}", item.dir, fr_core::skill::NAME);
-                    outln!("{}", tf!("已安装到 {dir}", dir = shown(&target, &client.hello.home)));
+                    outln!(
+                        "{}",
+                        tf!("已安装到 {dir}", dir = shown(&target, &client.hello.home))
+                    );
                 }
                 made.push(item);
             }
@@ -104,7 +114,10 @@ pub fn skill(ctx: &Ctx, cmd: SkillCmd) -> Result<()> {
                 if !ctx.json && !ctx.quiet {
                     let dir = gone["dir"].as_str().unwrap_or(&ask.dir);
                     let target = format!("{dir}/{}", fr_core::skill::NAME);
-                    outln!("{}", tf!("已卸载 {dir}", dir = shown(&target, &client.hello.home)));
+                    outln!(
+                        "{}",
+                        tf!("已卸载 {dir}", dir = shown(&target, &client.hello.home))
+                    );
                 }
             }
             Ok(())
@@ -119,8 +132,9 @@ fn list(ctx: &Ctx, shelf: &Shelf) -> Result<()> {
     if ctx.quiet {
         return out::ids(shelf.skills.iter().map(|row| row.skill.name.as_str()));
     }
-    let mut table =
-        Table::new(&[tr("名称"), tr("来源"), tr("程序"), tr("状态")]).cap(1, 40).cap(3, 60);
+    let mut table = Table::new(&[tr("名称"), tr("来源"), tr("程序"), tr("状态")])
+        .cap(1, 40)
+        .cap(3, 60);
     for row in &shelf.skills {
         let on: Vec<&str> = (row.seen.iter())
             .filter(|(_, seen)| matches!(seen, Seen::On | Seen::Shared { .. }))
@@ -189,7 +203,13 @@ fn done(ctx: &Ctx, after: &Shelf, said: String) -> Result<()> {
 /// 要留意的几处写在标准错误上。
 fn tell(name: &str, findings: &[Finding]) {
     for one in findings {
-        errln!("{name} {}:{} {}: {}", one.file, one.line, one.risk.said(), one.text);
+        errln!(
+            "{name} {}:{} {}: {}",
+            one.file,
+            one.line,
+            one.risk.said(),
+            one.text
+        );
     }
 }
 
@@ -202,7 +222,8 @@ fn add(
     anyway: bool,
 ) -> Result<()> {
     // 像路径的写成绝对的：常驻进程不知道在哪个目录里敲的
-    let local = source.starts_with(['.', '/', '~', '\\']) || std::path::Path::new(&source).is_absolute();
+    let local =
+        source.starts_with(['.', '/', '~', '\\']) || std::path::Path::new(&source).is_absolute();
     let ask = Fetch {
         source: match local {
             true => path_arg(&source),
@@ -233,7 +254,10 @@ fn add(
                 table.row(vec![one.name.clone(), one.about.clone(), state]);
             }
             table.print()?;
-            errln!("{}", tr("用 --skill <名称> 指定要安装的，或用 --all 全部安装"));
+            errln!(
+                "{}",
+                tr("用 --skill <名称> 指定要安装的，或用 --all 全部安装")
+            );
             return Ok(());
         }
     };
@@ -245,7 +269,9 @@ fn add(
         risky |= !one.findings.is_empty();
     }
     if risky && !anyway {
-        return Err(out::usage(tr("有需要留意的内容，确认安全后加上 --anyway 安装")));
+        return Err(out::usage(tr(
+            "有需要留意的内容，确认安全后加上 --anyway 安装",
+        )));
     }
     let ask = Add {
         key: got.key,
@@ -253,8 +279,13 @@ fn add(
         anyway,
     };
     let after: Shelf = client.call_as(m::ADD, json!(ask))?;
-    let asked = (after.skills.iter()).any(|row| names.contains(&row.skill.name) && row.skill.asked.is_some());
-    done(ctx, &after, tf!("已安装技能 {name}", name = names.join(tr("、"))))?;
+    let asked = (after.skills.iter())
+        .any(|row| names.contains(&row.skill.name) && row.skill.asked.is_some());
+    done(
+        ctx,
+        &after,
+        tf!("已安装技能 {name}", name = names.join(tr("、"))),
+    )?;
     if asked && !ctx.json && !ctx.quiet {
         outln!("{}", tr("需在 Kuai 中允许后才会生效。"));
     }
@@ -264,17 +295,29 @@ fn add(
 fn switch(ctx: &Ctx, client: &mut Client, name: String, program: String, on: bool) -> Result<()> {
     let shelf: Shelf = client.call_as(m::LIST, json!({}))?;
     find(&shelf, &name)?;
-    let ask = Switch { name: name.clone(), program: program.clone(), on };
+    let ask = Switch {
+        name: name.clone(),
+        program: program.clone(),
+        on,
+    };
     let after: Shelf = client.call_as(m::SWITCH, json!(ask))?;
     let said = match (on, find(&after, &name)?.seen.get(&program)) {
-        (true, _) => tf!("已为 {program} 启用 {name}", program = program.as_str(), name = name.as_str()),
+        (true, _) => tf!(
+            "已为 {program} 启用 {name}",
+            program = program.as_str(),
+            name = name.as_str()
+        ),
         (false, Some(Seen::Shared { by })) => tf!(
             "已为 {program} 停用 {name}；它与 {by} 共用目录，仍会使用",
             program = program.as_str(),
             name = name.as_str(),
             by = by.as_str()
         ),
-        (false, _) => tf!("已为 {program} 停用 {name}", program = program.as_str(), name = name.as_str()),
+        (false, _) => tf!(
+            "已为 {program} 停用 {name}",
+            program = program.as_str(),
+            name = name.as_str()
+        ),
     };
     done(ctx, &after, said)
 }
@@ -292,7 +335,11 @@ fn update(ctx: &Ctx, client: &mut Client, names: Vec<String>, anyway: bool) -> R
     let mut held = false;
     let mut made = Vec::new();
     for name in newer {
-        let ask = Update { name: name.clone(), anyway, ..Update::default() };
+        let ask = Update {
+            name: name.clone(),
+            anyway,
+            ..Update::default()
+        };
         let got: Value = client.call(m::UPDATE, json!(ask))?;
         let findings: Vec<Finding> = serde_json::from_value(got["findings"].clone())?;
         if !findings.is_empty() {
@@ -311,7 +358,9 @@ fn update(ctx: &Ctx, client: &mut Client, names: Vec<String>, anyway: bool) -> R
         _ => outln!("{}", tf!("已更新技能 {name}", name = made.join(tr("、")))),
     }
     match held {
-        true => Err(out::usage(tr("有需要留意的内容，确认安全后加上 --anyway 安装"))),
+        true => Err(out::usage(tr(
+            "有需要留意的内容，确认安全后加上 --anyway 安装",
+        ))),
         false => Ok(()),
     }
 }

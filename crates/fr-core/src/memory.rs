@@ -17,7 +17,9 @@ pub const INDEX_MOST: usize = 3000;
 pub const INDEX: &str = "MEMORY.md";
 
 /// 哪一类。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// 用户的要求、纠正
@@ -100,7 +102,10 @@ pub fn name_of(text: &str) -> String {
 
 /// 一行放得下的：换行变空格。
 fn line(text: &str) -> String {
-    let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let text: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -113,7 +118,10 @@ fn yaml(text: &str) -> String {
         || text.contains(": ")
         || text.contains(" #")
         || text.ends_with(':')
-        || matches!(text.as_str(), "true" | "false" | "null" | "yes" | "no" | "~")
+        || matches!(
+            text.as_str(),
+            "true" | "false" | "null" | "yes" | "no" | "~"
+        )
         || text.parse::<f64>().is_ok();
     match odd {
         true => format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\"")),
@@ -123,7 +131,11 @@ fn yaml(text: &str) -> String {
 
 fn unquote(value: &str) -> String {
     let value = value.trim();
-    let inside = |mark: char| (value.len() > 1).then(|| value.strip_prefix(mark)?.strip_suffix(mark)).flatten();
+    let inside = |mark: char| {
+        (value.len() > 1)
+            .then(|| value.strip_prefix(mark)?.strip_suffix(mark))
+            .flatten()
+    };
     if let Some(text) = inside('"') {
         let mut made = String::new();
         let mut chars = text.chars();
@@ -144,9 +156,17 @@ fn unquote(value: &str) -> String {
 impl Note {
     /// 写成文件。
     pub fn write(&self) -> String {
-        let mut made = format!("---\nname: {}\ndescription: {}\n", self.name, yaml(&self.about));
+        let mut made = format!(
+            "---\nname: {}\ndescription: {}\n",
+            self.name,
+            yaml(&self.about)
+        );
         made.push_str(&format!("metadata:\n  type: {}\n", self.kind.code()));
-        for (key, value) in [("by", &self.by), ("quote", &self.quote), ("title", &self.title)] {
+        for (key, value) in [
+            ("by", &self.by),
+            ("quote", &self.quote),
+            ("title", &self.title),
+        ] {
             if !value.is_empty() {
                 made.push_str(&format!("  {key}: {}\n", yaml(value)));
             }
@@ -168,11 +188,17 @@ impl Note {
         if note.name != stem {
             note.title = stem.to_string();
         }
-        let Some((head, body)) = (text.strip_prefix("---\n")).and_then(|rest| rest.split_once("\n---")) else {
+        let Some((head, body)) =
+            (text.strip_prefix("---\n")).and_then(|rest| rest.split_once("\n---"))
+        else {
             note.text = text.trim().to_string();
             return note;
         };
-        note.text = body.split_once('\n').map_or("", |(_, body)| body).trim().to_string();
+        note.text = body
+            .split_once('\n')
+            .map_or("", |(_, body)| body)
+            .trim()
+            .to_string();
         let mut under = "";
         for one in head.lines() {
             let Some((key, value)) = one.split_once(':') else {
@@ -222,7 +248,9 @@ impl Note {
             return Some(Wrong::Quote);
         }
         let all = [&self.about, &self.quote, &self.text];
-        (all.iter()).find_map(|text| secret_line(text)).map(Wrong::Secret)
+        (all.iter())
+            .find_map(|text| secret_line(text))
+            .map(Wrong::Secret)
     }
 }
 
@@ -263,15 +291,30 @@ fn is_secret(line: &str) -> bool {
     }
     let long = |word: &str, head: &str, least: usize| {
         (word.strip_prefix(head)).is_some_and(|rest| {
-            let run = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || "-_".contains(*c)).count();
+            let run = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
+                .count();
             run >= least
         })
     };
     let words = line.split(|c: char| !(c.is_ascii_alphanumeric() || "-_.".contains(c)));
     for word in words {
         let known = [
-            ("sk-", 20), ("ghp_", 30), ("gho_", 30), ("ghs_", 30), ("github_pat_", 30), ("glpat-", 18), ("xoxb-", 20),
-            ("xoxp-", 20), ("AKIA", 16), ("ASIA", 16), ("AIza", 30), ("npm_", 30), ("hf_", 30), ("eyJ", 60),
+            ("sk-", 20),
+            ("ghp_", 30),
+            ("gho_", 30),
+            ("ghs_", 30),
+            ("github_pat_", 30),
+            ("glpat-", 18),
+            ("xoxb-", 20),
+            ("xoxp-", 20),
+            ("AKIA", 16),
+            ("ASIA", 16),
+            ("AIza", 30),
+            ("npm_", 30),
+            ("hf_", 30),
+            ("eyJ", 60),
         ];
         if known.iter().any(|(head, least)| long(word, head, *least)) {
             return true;
@@ -279,7 +322,18 @@ fn is_secret(line: &str) -> bool {
     }
     // `password=值`、`api_key: 值`：值得像个真的
     let low = line.to_ascii_lowercase();
-    ["password", "passwd", "secret", "api_key", "apikey", "api-key", "access_token", "token"].iter().any(|name| {
+    [
+        "password",
+        "passwd",
+        "secret",
+        "api_key",
+        "apikey",
+        "api-key",
+        "access_token",
+        "token",
+    ]
+    .iter()
+    .any(|name| {
         let Some(at) = low.find(name) else {
             return false;
         };
@@ -290,7 +344,8 @@ fn is_secret(line: &str) -> bool {
         let value: String = (rest.trim_start_matches(['"', '\'', ' ', '`']).chars())
             .take_while(|c| !c.is_whitespace() && !"\"'`,;，。；）)".contains(*c))
             .collect();
-        let mixed = value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(|c| c.is_ascii_alphabetic());
+        let mixed = value.chars().any(|c| c.is_ascii_digit())
+            && value.chars().any(|c| c.is_ascii_alphabetic());
         let holds = value.contains(['$', '<', '{', '*', '.', '/', '(']);
         value.len() >= 12 && value.is_ascii() && mixed && !holds
     })
@@ -298,7 +353,9 @@ fn is_secret(line: &str) -> bool {
 
 /// 交给模型以前：像密钥的整行换掉。
 pub fn masked(text: &str) -> String {
-    let lines: Vec<&str> = (text.lines()).map(|line| if is_secret(line) { "[已隐去]" } else { line }).collect();
+    let lines: Vec<&str> = (text.lines())
+        .map(|line| if is_secret(line) { "[已隐去]" } else { line })
+        .collect();
     lines.join("\n")
 }
 
@@ -314,7 +371,12 @@ pub fn index_line(note: &Note) -> String {
         true => note.name.as_str(),
         false => note.title.as_str(),
     };
-    format!("- [{}]({}.md) — {}", line(title).replace(['[', ']'], ""), note.name, line(&note.about))
+    format!(
+        "- [{}]({}.md) — {}",
+        line(title).replace(['[', ']'], ""),
+        note.name,
+        line(&note.about)
+    )
 }
 
 /// 放进索引的几条（在 `notes` 里的位置），和放不下的几条：先置顶的，再用户的要求、关于用户，再项目、资料，各自
@@ -329,7 +391,12 @@ pub fn pick(notes: &[Note], pinned: &BTreeSet<String>) -> (Vec<usize>, Vec<usize
             Kind::Project => 2,
             Kind::Reference => 3,
         };
-        (!pinned.contains(&note.name), rank, std::cmp::Reverse(note.at), note.name.clone())
+        (
+            !pinned.contains(&note.name),
+            rank,
+            std::cmp::Reverse(note.at),
+            note.name.clone(),
+        )
     });
     let mut used = 0;
     let mut cut = order.len();
@@ -436,13 +503,27 @@ mod tests {
         one.quote = "- 先跑 一遍".into();
         assert_eq!(back, one);
         assert_eq!(back.rev(), one.rev());
-        let same = Note { at: 5, by: "you".into(), ..one.clone() };
+        let same = Note {
+            at: 5,
+            by: "you".into(),
+            ..one.clone()
+        };
         assert_eq!(same.rev(), one.rev(), "谁写的、什么时候不算改过");
-        assert_ne!(Note { text: "x".into(), ..one.clone() }.rev(), one.rev());
+        assert_ne!(
+            Note {
+                text: "x".into(),
+                ..one.clone()
+            }
+            .rev(),
+            one.rev()
+        );
 
         let theirs = "---\r\nname: x\r\ndescription: 一句话\r\nmetadata:\r\n  node_type: memory\r\n  type: user\r\n---\r\n\r\n正文\r\n";
         let read = Note::read("My_Note.md", theirs);
-        assert_eq!((&*read.name, &*read.title, read.kind), ("my-note", "My_Note", Kind::User));
+        assert_eq!(
+            (&*read.name, &*read.title, read.kind),
+            ("my-note", "My_Note", Kind::User)
+        );
         assert_eq!((&*read.about, &*read.text), ("一句话", "正文"));
         assert_eq!(Note::read("a.md", "# 只有正文").text, "# 只有正文");
     }
@@ -460,9 +541,31 @@ mod tests {
     fn 不该记的() {
         let good = note("a", Kind::Feedback, 1);
         assert_eq!(good.wrong(), None);
-        assert_eq!(Note { quote: String::new(), ..good.clone() }.wrong(), Some(Wrong::Quote));
-        assert_eq!(Note { kind: Kind::Project, quote: String::new(), ..good.clone() }.wrong(), None);
-        assert_eq!(Note { about: "长".repeat(121), ..good.clone() }.wrong(), Some(Wrong::Long));
+        assert_eq!(
+            Note {
+                quote: String::new(),
+                ..good.clone()
+            }
+            .wrong(),
+            Some(Wrong::Quote)
+        );
+        assert_eq!(
+            Note {
+                kind: Kind::Project,
+                quote: String::new(),
+                ..good.clone()
+            }
+            .wrong(),
+            None
+        );
+        assert_eq!(
+            Note {
+                about: "长".repeat(121),
+                ..good.clone()
+            }
+            .wrong(),
+            Some(Wrong::Long)
+        );
         let secret = |text: &str| secret_line(text);
         for bad in [
             "-----BEGIN OPENSSH PRIVATE KEY-----",
@@ -494,11 +597,20 @@ mod tests {
             note("link", Kind::Reference, 99),
             note("me", Kind::User, 3),
         ];
-        let names = |list: &[usize]| list.iter().map(|at| notes[*at].name.clone()).collect::<Vec<_>>();
+        let names = |list: &[usize]| {
+            list.iter()
+                .map(|at| notes[*at].name.clone())
+                .collect::<Vec<_>>()
+        };
         let (picked, left) = pick(&notes, &BTreeSet::from(["link".to_string()]));
-        assert_eq!(names(&picked), ["link", "ask", "me", "new-project", "old-project"]);
+        assert_eq!(
+            names(&picked),
+            ["link", "ask", "me", "new-project", "old-project"]
+        );
         assert!(left.is_empty());
-        let many: Vec<Note> = (0..400).map(|at| note(&format!("n{at}"), Kind::Project, at)).collect();
+        let many: Vec<Note> = (0..400)
+            .map(|at| note(&format!("n{at}"), Kind::Project, at))
+            .collect();
         let (picked, left) = pick(&many, &BTreeSet::new());
         assert_eq!(picked.len() + left.len(), 400);
         assert_eq!(many[picked[0]].at, 399);
@@ -515,7 +627,12 @@ mod tests {
         a.text = "Linux 上先跑".into();
         let b = note("linux-vm", Kind::Project, 2);
         let all = [a, b];
-        let found = |query: &str| search(&all, query).iter().map(|note| note.name.as_str()).collect::<Vec<_>>();
+        let found = |query: &str| {
+            search(&all, query)
+                .iter()
+                .map(|note| note.name.as_str())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(found("linux"), ["linux-vm", "release"]);
         assert_eq!(found("LINUX release"), ["release"]);
         assert!(found("mac").is_empty());

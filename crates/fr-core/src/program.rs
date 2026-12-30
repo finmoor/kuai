@@ -1652,7 +1652,11 @@ static SPECS: [Spec; 14] = [
         quota: None,
         trust: None,
         skills: Some(Skills::Home(".agents/skills")),
-        reads: &[Skills::Config(".config/opencode"), Skills::Home(".claude/skills"), Skills::Home(".agents/skills")],
+        reads: &[
+            Skills::Config(".config/opencode"),
+            Skills::Home(".claude/skills"),
+            Skills::Home(".agents/skills"),
+        ],
         config_env: None,
         config_dir: None,
         config_also: &[

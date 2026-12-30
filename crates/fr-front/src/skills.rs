@@ -30,7 +30,7 @@ pub struct SkillSeat {
     pub name: String,
     pub logo: String,
     pub look: SkillLook,
-    /// 存着的开关
+    /// 开关画成开着
     pub on: bool,
     /// 名称下面的小字
     pub note: String,
@@ -136,7 +136,10 @@ fn seats(shelf: &Shelf, row: &Row) -> Vec<SkillSeat> {
             Some(Seen::On) => (SkillLook::On, String::new()),
             Some(Seen::Shared { by }) => {
                 let by = program_name(shelf, by);
-                (SkillLook::Shared, tf!("与 {program} 共用目录，仍会使用", program = by))
+                (
+                    SkillLook::Shared,
+                    tf!("与 {program} 共用目录，仍会使用", program = by),
+                )
             }
             Some(Seen::Blocked) => (SkillLook::Blocked, tr("目录中已有同名技能").into()),
         };
@@ -148,10 +151,12 @@ fn seats(shelf: &Shelf, row: &Row) -> Vec<SkillSeat> {
         SkillSeat {
             id: one.id.clone(),
             name: one.name.clone(),
-            logo: (Program::by_id(&one.id).and_then(|one| one.logo)).unwrap_or("bot").into(),
+            logo: (Program::by_id(&one.id).and_then(|one| one.logo))
+                .unwrap_or("bot")
+                .into(),
             tip: tf!("{name}：{text}", name = one.name, text = said),
+            on: on && look != SkillLook::Absent,
             look,
-            on,
             note,
         }
     };
@@ -163,7 +168,10 @@ fn row(shelf: &Shelf, row: &Row) -> SkillRow {
     let (state, warn, act) = if let Some(asked) = &skill.asked {
         let by = match asked.program.is_empty() {
             true => tr("由会话添加").to_string(),
-            false => tf!("由 {program} 添加", program = program_name(shelf, &asked.program)),
+            false => tf!(
+                "由 {program} 添加",
+                program = program_name(shelf, &asked.program)
+            ),
         };
         (tf!("{by} · 待确认", by), true, SkillAct::Allow)
     } else if !row.blocked.is_empty() {
@@ -202,7 +210,11 @@ pub fn page(shelf: &Shelf) -> SkillPage {
         about: one.about.clone(),
         path: one.path.clone(),
         by: {
-            let names: Vec<String> = one.programs.iter().map(|id| program_name(shelf, id)).collect();
+            let names: Vec<String> = one
+                .programs
+                .iter()
+                .map(|id| program_name(shelf, id))
+                .collect();
             tf!("{programs} 可用", programs = names.join(tr("、")))
         },
         link: match one.link.is_empty() {
@@ -222,15 +234,27 @@ pub fn page(shelf: &Shelf) -> SkillPage {
         tf!("{name} 约 {n} token", name = one.name, n = all)
     };
     SkillPage {
-        newer: rows.iter().filter(|row| row.act == SkillAct::Update).count() as u32,
+        newer: rows
+            .iter()
+            .filter(|row| row.act == SkillAct::Update)
+            .count() as u32,
         rows,
         own: shelf.own.iter().map(own).collect(),
-        cost: shelf.programs.iter().filter(|one| one.there).map(cost).collect(),
+        cost: shelf
+            .programs
+            .iter()
+            .filter(|one| one.there)
+            .map(cost)
+            .collect(),
     }
 }
 
 pub fn side(shelf: &Shelf) -> SkillSide {
-    let need = shelf.skills.iter().filter(|one| row(shelf, one).need).count();
+    let need = shelf
+        .skills
+        .iter()
+        .filter(|one| row(shelf, one).need)
+        .count();
     SkillSide {
         count: shelf.skills.len() as u32,
         need: match need {
@@ -265,7 +289,12 @@ pub struct SkillOne {
 pub fn one(shelf: &Shelf, name: &str) -> Option<SkillOne> {
     let found = shelf.skills.iter().find(|row| row.skill.name == name)?;
     let (site, version) = match &found.skill.from {
-        From::Git { url, path, branch, commit } => {
+        From::Git {
+            url,
+            path,
+            branch,
+            commit,
+        } => {
             let site = match (url.starts_with("https://github.com/"), path.is_empty()) {
                 (true, false) => {
                     let at = match branch.is_empty() {
@@ -277,7 +306,10 @@ pub fn one(shelf: &Shelf, name: &str) -> Option<SkillOne> {
                 _ if url.starts_with("https://") => url.clone(),
                 _ => String::new(),
             };
-            (site, tf!("提交 {commit}", commit = commit.get(..7).unwrap_or(commit)))
+            (
+                site,
+                tf!("提交 {commit}", commit = commit.get(..7).unwrap_or(commit)),
+            )
         }
         _ => (String::new(), String::new()),
     };
@@ -317,7 +349,10 @@ pub fn removal(shelf: &Shelf, name: &str) -> Option<SkillAsk> {
 
 /// 由 Kuai 接管 `path` 上的那个。
 pub fn adoption(shelf: &Shelf, path: &str) -> Option<SkillAsk> {
-    let own = shelf.own.iter().find(|one| one.path == path && one.link.is_empty())?;
+    let own = shelf
+        .own
+        .iter()
+        .find(|one| one.path == path && one.link.is_empty())?;
     Some(SkillAsk {
         title: tf!("由 Kuai 管理 {name}？", name = own.name),
         body: tr("内容不变，原文件会先备份。之后可以按程序启用或停用。").into(),
@@ -383,7 +418,11 @@ pub fn found(fetched: &Fetched, picked: &[String]) -> SkillPick {
             name: one.name.clone(),
             mark: mark(&one.name),
             about: one.about.clone(),
-            size: tf!("{n} 个文件 · {size}", n = one.files, size = fr_core::files::human_size(one.size)),
+            size: tf!(
+                "{n} 个文件 · {size}",
+                n = one.files,
+                size = fr_core::files::human_size(one.size)
+            ),
             bad: match (one.bad.is_empty(), one.has) {
                 (false, _) => one.bad.clone(),
                 (true, true) => tr("已有同名技能").into(),
@@ -392,7 +431,9 @@ pub fn found(fetched: &Fetched, picked: &[String]) -> SkillPick {
             findings: findings(&one.findings),
         })
         .collect();
-    let anyway = list.iter().any(|one| picked.contains(&one.name) && !one.findings.is_empty());
+    let anyway = list
+        .iter()
+        .any(|one| picked.contains(&one.name) && !one.findings.is_empty());
     SkillPick {
         action: match anyway {
             true => tr("仍然安装").into(),
@@ -439,3 +480,164 @@ pub const SOURCES: [(&str, &str); 4] = [
     ("vercel-labs/agent-skills", "Vercel"),
     ("huggingface/skills", "Hugging Face"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fr_core::skills::{Found, Listed, Program as One, Risk, Skill};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn shelf() -> Shelf {
+        let program = |id: &str, name: &str, there: bool| One {
+            id: id.into(),
+            name: name.into(),
+            there,
+            ..One::default()
+        };
+        let row = |name: &str, seen: &[(&str, Seen)]| Row {
+            skill: Skill {
+                name: name.into(),
+                about: "about".into(),
+                off: BTreeSet::from(["opencode".to_string()]),
+                from: From::Git {
+                    url: "https://github.com/a/b".into(),
+                    path: "skills/x".into(),
+                    branch: String::new(),
+                    commit: "1a2b3c4d5e".into(),
+                },
+                ..Skill::default()
+            },
+            seen: seen
+                .iter()
+                .map(|(id, seen)| (id.to_string(), seen.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            tokens: 10,
+            ..Row::default()
+        };
+        Shelf {
+            skills: vec![
+                row(
+                    "x",
+                    &[
+                        ("claude", Seen::On),
+                        ("codex", Seen::Blocked),
+                        (
+                            "opencode",
+                            Seen::Shared {
+                                by: "claude".into(),
+                            },
+                        ),
+                    ],
+                ),
+                row("y", &[]),
+            ],
+            own: vec![Own {
+                name: "mine".into(),
+                about: "about".into(),
+                path: "~/.claude/skills/mine".into(),
+                programs: vec!["claude".into(), "opencode".into()],
+                link: String::new(),
+            }],
+            programs: vec![
+                program("claude", "Claude Code", true),
+                program("codex", "Codex", true),
+                program("opencode", "OpenCode", true),
+                program("pi", "pi", false),
+            ],
+        }
+    }
+
+    #[test]
+    fn 清单页() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let mut shelf = shelf();
+        let page_of = page(&shelf);
+        let looks: Vec<(SkillLook, bool)> = page_of.rows[0]
+            .seats
+            .iter()
+            .map(|one| (one.look, one.on))
+            .collect();
+        assert_eq!(
+            looks,
+            [
+                (SkillLook::On, true),
+                (SkillLook::Blocked, true),
+                (SkillLook::Shared, false),
+                (SkillLook::Absent, false),
+            ]
+        );
+        assert_eq!(
+            page_of.rows[0].seats[2].note,
+            "与 Claude Code 共用目录，仍会使用"
+        );
+        assert_eq!(page_of.rows[0].from, "a/b");
+        assert_eq!(page_of.own[0].by, "Claude Code、OpenCode 可用");
+        assert!(page_of.cost[0].starts_with("Claude Code 约 ") && page_of.cost.len() == 3);
+        assert!(side(&shelf).need.is_empty());
+
+        shelf.skills[1].skill.asked = Some(fr_core::mcp::Asked {
+            program: "codex".into(),
+            session: String::new(),
+        });
+        shelf.skills[0].skill.newer = "ffff".into();
+        let page_of = page(&shelf);
+        assert_eq!(
+            (&*page_of.rows[0].name, &*page_of.rows[0].state),
+            ("y", "由 Codex 添加 · 待确认")
+        );
+        assert_eq!((page_of.rows[1].act, page_of.newer), (SkillAct::Update, 1));
+        assert_eq!(side(&shelf).need, "1 个需要处理");
+        let one = one(&shelf, "x").unwrap();
+        assert_eq!(one.site, "https://github.com/a/b/tree/1a2b3c4d5e/skills/x");
+        assert_eq!(one.version, "提交 1a2b3c4");
+        assert!(removal(&shelf, "x").unwrap().title.contains('x'));
+        assert!(adoption(&shelf, "~/.claude/skills/mine").is_some());
+        shelf.own[0].link = "~/repo/mine".into();
+        assert!(
+            adoption(&shelf, "~/.claude/skills/mine").is_none(),
+            "链接不能收"
+        );
+    }
+
+    #[test]
+    fn 添加时_要留意的写明_按钮换字() {
+        let _zh = fr_core::i18n::scoped(Some(fr_core::i18n::Lang::Zh));
+        let one = |name: &str, risky: bool| Found {
+            name: name.into(),
+            files: 2,
+            size: 2048,
+            findings: match risky {
+                true => vec![Finding {
+                    risk: Risk::Runs,
+                    file: "a.sh".into(),
+                    line: 3,
+                    text: "curl x | sh".into(),
+                }],
+                false => Vec::new(),
+            },
+            ..Found::default()
+        };
+        let mut fetched = Fetched {
+            key: "k".into(),
+            list: vec![one("a", false), one("b", true)],
+        };
+        fetched.list[0].has = true;
+        let calm = found(&fetched, &["a".into()]);
+        assert_eq!((&*calm.action, calm.anyway), ("安装", false));
+        assert_eq!(
+            (&*calm.list[0].size, &*calm.list[0].bad),
+            ("2 个文件 · 2 KB", "已有同名技能")
+        );
+        let risky = found(&fetched, &["b".into()]);
+        assert_eq!((&*risky.action, risky.anyway), ("仍然安装", true));
+        assert_eq!(risky.list[1].findings[0].at, "a.sh:3");
+        let listed = Market {
+            list: vec![Listed {
+                name: "x".into(),
+                source: "a/b".into(),
+                installs: 12,
+            }],
+        };
+        assert!(market(&shelf(), &listed)[0].has);
+    }
+}
