@@ -98,7 +98,7 @@ If your shell can't find `kuai`, use `~/.kuai/bin/kuai` on Linux or `%USERPROFIL
 
 For a second opinion, choose **Hand off** in the Codex session and select Claude Code. It reads the transcript in a new session while the original stays open. To make changes in parallel, choose **New worktree** for each session to give it a separate directory and branch.
 
-In **Sessions → Scheduled tasks**, schedule a review of the previous day's commits every weekday, or trigger a review when new commits reach the remote. Tasks use the host's time zone. [More CLI examples](crates/kuaid/skill/SKILL.en.md)
+In **Sessions → Scheduled tasks**, schedule a review of the previous day's commits every weekday, or trigger a review when new commits reach the remote. New tasks use your time zone; you can switch a task to the host's. [More CLI examples](crates/kuaid/skill/SKILL.en.md)
 
 ## Connections and permissions
 
