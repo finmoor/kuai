@@ -73,6 +73,7 @@ pub const API: u32 = 1;
 /// - `task_zone`：任务按自己的时区运行（[`crate::tasks::Task::zone`]）
 /// - `mail`：主机编号（[`crate::store::Op::SetCode`]、[`Hello::codes`]）、会话之间互发消息（`mail.*`，见
 ///   [`crate::mail`]、[`crate::agent::Info::awaits`]）
+/// - `mcp`：MCP 服务的清单，由 Kuai 启动的会话带上（`mcp.*`，见 [`crate::mcp`]）
 /// - `go_on`：额度重置后自动继续（[`crate::store::Op::SetGoOn`]、`chat.go_on`、[`crate::agent::Info::rest`]）
 pub const CAPABILITIES: &[&str] = &[
     CAP_PROXY,
@@ -120,6 +121,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_SIDE,
     CAP_FS_ROTATE,
     CAP_TASK_ZONE,
+    CAP_MCP,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -229,6 +231,9 @@ pub const CAP_FS_MODE: &str = "fs_mode";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_TASK_ZONE: &str = "task_zone";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_MCP: &str = "mcp";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_ROTATE: &str = "fs_rotate";

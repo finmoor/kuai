@@ -212,6 +212,17 @@ pub fn method_allowed(method: &str) -> bool {
         "state.get",
         "state.apply",
         "programs.status",
+        // 管理此主机 › MCP：加的是在主机上运行的命令，和能开终端是一回事。`mcp.open`、`mcp.send` 只给
+        // `kuai mcp run`
+        crate::mcp::method::LIST,
+        crate::mcp::method::SAVE,
+        crate::mcp::method::SWITCH,
+        crate::mcp::method::RANGE,
+        crate::mcp::method::ALLOW,
+        crate::mcp::method::REMOVE,
+        crate::mcp::method::CHECK,
+        crate::mcp::method::IMPORT,
+        crate::mcp::method::AGREE,
         // 管理此主机
         "preset.homes",
         "preset.inspect",
@@ -477,6 +488,8 @@ mod tests {
             "logon.set",
             "git.exec",
             "skill.install",
+            crate::mcp::method::OPEN,
+            crate::mcp::method::SEND,
             "sessionx",
         ] {
             assert!(!method_allowed(method), "{method}");
