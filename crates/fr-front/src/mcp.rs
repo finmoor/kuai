@@ -547,7 +547,11 @@ pub fn one(board: &Board, id: &str, checking: &[String], clock: Clock) -> Option
         note = [
             tr("正常").to_string(),
             row.state.text.clone(),
-            tf!("{when}检查", when),
+            // 「刚刚检查」「06:28 检查」
+            match when.ends_with(|c: char| c.is_ascii_digit()) {
+                true => tf!("{when} 检查", when),
+                false => tf!("{when}检查", when),
+            },
         ]
         .join(" · ");
         tools = names.clone();

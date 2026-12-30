@@ -326,7 +326,7 @@ fn 单个服务那一页() {
     row.server.vars = vec![secret("X-Key")];
     let shown = board(vec![row]);
     let one = one(&shown, "linear", &[], clock()).unwrap();
-    assert_eq!(one.note, "正常 · 2 个工具 · 08:00检查");
+    assert_eq!(one.note, "正常 · 2 个工具 · 08:00 检查");
     assert_eq!((one.cmd, one.transport.as_str()), (false, "HTTP"));
     assert_eq!(one.tools, ["list_issues", "get_issue"]);
     assert_eq!(one.vars[0].shown, "••••••••");

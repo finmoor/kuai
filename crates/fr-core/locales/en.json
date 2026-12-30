@@ -6778,6 +6778,7 @@
   "仓库配置": "Repository config",
   "未填写": "Not set",
   "{when}检查": "checked {when}",
+  "{when} 检查": "checked {when}",
   "仅 {name}": "Only {name}",
   "仅 {n} 个项目": "{n} {n|project|projects} only",
   "工作树沿用主仓库的设置": "Worktrees follow their main repository",

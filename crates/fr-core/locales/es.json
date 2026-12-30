@@ -6777,6 +6777,7 @@
   "仓库配置": "Configuración del repositorio",
   "未填写": "Sin rellenar",
   "{when}检查": "comprobado: {when}",
+  "{when} 检查": "comprobado: {when}",
   "仅 {name}": "Solo {name}",
   "仅 {n} 个项目": "Solo {n} {n|proyecto|proyectos}",
   "工作树沿用主仓库的设置": "Los árboles de trabajo siguen a su repositorio principal",

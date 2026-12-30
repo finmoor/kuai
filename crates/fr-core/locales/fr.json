@@ -6777,6 +6777,7 @@
   "仓库配置": "Configuration du dépôt",
   "未填写": "Non renseigné",
   "{when}检查": "vérifié : {when}",
+  "{when} 检查": "vérifié : {when}",
   "仅 {name}": "{name} uniquement",
   "仅 {n} 个项目": "{n} {n|projet|projets} uniquement",
   "工作树沿用主仓库的设置": "Les arbres de travail suivent leur dépôt principal",
