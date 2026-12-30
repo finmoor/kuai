@@ -5542,6 +5542,7 @@
   "在运行环境中运行，如 docker 或 \"docker image=node:22\"（见 kuai session runners）；- 表示不使用": "Ejecutar en un entorno, p. ej., docker o \"docker image=node:22\" (consulta kuai session runners). - no usa ningún entorno",
   "运行环境|参数名": "entorno",
   "运行环境要填的项，可重复，如 --with image=node:22": "Valor para el entorno de ejecución. Se puede especificar varias veces, p. ej., --with image=node:22",
+  "此目录包含 Kuai 的数据，无法在运行环境中打开。请选择其中的子目录": "Este directorio contiene datos de Kuai y no se puede abrir en un entorno. Elija un subdirectorio",
   "没有可用的运行环境，请先安装并启用提供运行环境的插件": "No hay entornos de ejecución disponibles. Instala y activa un complemento que proporcione uno",
   "使用 --runner 时须指定 --preset 或要运行的命令": "--runner requiere --preset o un comando que ejecutar",
   "此运行环境不支持传入提示词": "Este entorno no admite entradas de tipo prompt",

@@ -303,6 +303,12 @@ impl Native {
         mounts.extend(want.handoff.map(|path| Mount::ro("handoff", path)));
         let config = config(&env);
         let command = recorded(program, &parts.env, &argv).unwrap_or(want.command.to_string());
+        let mounts = neat(mounts);
+        if exposes(&mounts, &crate::dirs::kuai_root()) {
+            return Err(refused(tr(
+                "此目录包含 Kuai 的数据，无法在运行环境中打开。请选择其中的子目录",
+            )));
+        }
         // 代理：终端的环境里本来就有，这里只说要带进去哪些
         let mut inner: Vec<(String, String)> = env.clone().into_iter().collect();
         crate::proxy::add_env(&mut inner);
@@ -317,7 +323,7 @@ impl Native {
             argv: argv.clone(),
             env: inner.into_iter().collect(),
             cwd: want.cwd.to_string(),
-            mounts: neat(mounts),
+            mounts,
             tty: want.tty,
             by: Default::default(),
         };
@@ -515,6 +521,16 @@ fn neat(mounts: Vec<Mount>) -> Vec<Mount> {
         }
     }
     kept
+}
+
+/// 带进去的里面有 Kuai 自己的数据目录 `root`（会话开在主目录、`/`）：常驻进程的套接字、保存的密码都在那里，
+/// 里面的程序拿着它们就能控制整台主机。
+fn exposes(mounts: &[Mount], root: &Path) -> bool {
+    // 经链接指到的也算
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let (root, run) = (real(root), real(&root.join("run")));
+    (mounts.iter().map(|one| real(Path::new(&one.path))))
+        .any(|path| root.starts_with(&path) || path.starts_with(&run))
 }
 
 /// 一次还没收拾的。
@@ -777,6 +793,28 @@ mod tests {
         );
         let made = uuid().unwrap();
         assert!(made.len() == 36 && made.as_bytes()[14] == b'4', "{made}");
+    }
+
+    #[test]
+    fn 里面有常驻进程套接字的目录不带进去() {
+        let home = std::env::temp_dir().join(format!("kuaid-exposes-{}", std::process::id()));
+        let root = home.join(".kuai");
+        for dir in ["app", ".kuai/run", ".kuai/tasks/t1"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+        }
+        let bad = |dir: &str| {
+            let path = home.join(dir).to_string_lossy().into_owned();
+            exposes(&[Mount::rw("repo", path)], &root)
+        };
+        assert!(bad("") && bad(".kuai") && bad(".kuai/run"));
+        assert!(bad("app/.."), "绕一下也认得出");
+        assert!(!bad("app") && !bad(".kuai/tasks/t1"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&home, home.join("app/up")).unwrap();
+            assert!(bad("app/up"), "经链接指到的也算");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
