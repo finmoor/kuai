@@ -115,7 +115,7 @@ struct Peer {
 
 impl State {
     /// 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的。`mute` 是不能登录这台的（见
-    /// [`live_check`]）。
+    /// [`live_check`]）。一台一台来，连着的在前：没连着的可能要等到超时，不耽误它们。
     fn due(
         &mut self,
         peers: &[Server],
@@ -129,7 +129,7 @@ impl State {
         }
         self.peers
             .retain(|id, _| peers.iter().any(|server| server.id == *id));
-        (peers.iter())
+        let mut due: Vec<Server> = (peers.iter())
             .filter(|server| {
                 let peer = self.peers.entry(server.id.clone()).or_default();
                 let up = live.contains(&server.id);
@@ -142,7 +142,9 @@ impl State {
                 (all || retry || check || edited) && (up || !server.manual_connect)
             })
             .cloned()
-            .collect()
+            .collect();
+        due.sort_by_key(|server| !live.contains(&server.id));
+        due
     }
 
     /// `server` 还没放行这台：头一次先等等再去，免得白白被拒绝。

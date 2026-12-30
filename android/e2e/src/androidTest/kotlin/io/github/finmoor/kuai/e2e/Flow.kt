@@ -63,16 +63,19 @@ abstract class Flow {
     private fun pick(pattern: Pattern): UiObject2? =
         device.findObject(By.text(pattern)) ?: device.findObject(By.desc(pattern))
 
+    /** 机器慢时等几倍久（`run.py --slow`） */
+    private val slow = InstrumentationRegistry.getArguments().getString("slow")?.toIntOrNull() ?: 1
+
     /** 等到 `find` 给出东西；等不到就说在等什么。 */
     protected fun <T : Any> until(what: String, secs: Int = 15, find: () -> T?): T {
-        val end = SystemClock.uptimeMillis() + secs * 1000
+        val end = SystemClock.uptimeMillis() + secs * 1000 * slow
         while (true) {
             try {
                 find()?.let { return it }
             } catch (_: StaleObjectException) {
                 // 刚重画过，再找
             }
-            if (SystemClock.uptimeMillis() > end) throw AssertionError("等了 $secs 秒还没有：$what")
+            if (SystemClock.uptimeMillis() > end) throw AssertionError("等了 ${secs * slow} 秒还没有：$what")
             SystemClock.sleep(80)
         }
     }
