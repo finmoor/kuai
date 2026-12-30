@@ -512,6 +512,29 @@ fn 添加本来就能登录别处的主机_不断它的权限() {
     assert!(lets(&laptop, &desk));
 }
 
+/// 升级前就认出来的，没经过「添加主机」：一直只被别人连的照默认不能登录其他主机，自己有名单的不动。
+#[test]
+fn 升级前就在名单里的_没有自己名单的照默认_有的不动() {
+    let dir = TempDir::new();
+    let [desk, server, laptop] = named(&dir, ["desk", "server", "laptop"]);
+    listed(&laptop, &id(&desk));
+    for one in [&server, &laptop] {
+        let entry = listed(&desk, &id(one));
+        enter(&desk, one).unwrap();
+        let_in::fulfil(&desk, &entry, &id(one)).unwrap();
+        sync(&desk, one);
+    }
+    assert_eq!(let_in::standing(&desk, &id(&server)), Some(PassState::None));
+    assert_eq!(let_in::standing(&desk, &id(&laptop)), None);
+    // 服务器上看得到自己不能，好去请求
+    assert!(let_in::refusal(&server, &id(&server)).is_some());
+    assert!(enter(&server, &desk).is_err());
+    // 笔记本照旧登录得上台式机，台式机引荐到服务器
+    enter(&laptop, &desk).unwrap();
+    sync(&desk, &server);
+    assert!(lets(&desk, &laptop) && lets(&server, &laptop));
+}
+
 /// 用密码加入到一台服务器上：它引荐不了，替新机器请求；台式机连着服务器时看到，核对设备码后允许。
 #[test]
 fn 用密码加入不能引荐的_替它请求() {

@@ -841,6 +841,15 @@ pub fn added(shared: &Shared, server: &str, machine: &str) -> Result<()> {
     }
 }
 
+/// 名单里的 `server`（`machine`）自己没有名单。3.4.0 以前就认出来的不经过 [`added`]，没人说过它的照刚添加的算：不然它以为自己
+/// 能登录其他主机，去了又全被拒绝。
+pub fn unlisted(shared: &Shared, server: &str, machine: &str) -> Result<()> {
+    match standing(shared, machine) {
+        None => added(shared, server, machine),
+        Some(_) => Ok(()),
+    }
+}
+
 fn withhold(shared: &Shared, machine: &str) -> Result<()> {
     judge(shared, |passes, _, sign| {
         sign(passes, machine, Pass::of(PassState::None));

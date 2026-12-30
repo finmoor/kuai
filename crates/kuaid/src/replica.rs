@@ -654,6 +654,10 @@ fn exchange_with(
         let got = call(&ask).inspect_err(|err| told_twin(shared, err))?;
         anyhow::ensure!(got.from == to, tr("主机的机器标识前后不一致，未同步"));
         one_of(shared, &got)?;
+        // 合并以后就看不出来了
+        if bare(&got) {
+            let_in::unlisted(shared, server, to)?;
+        }
         absorb(shared, &got, Some(server))?;
         Ok(got)
     };
@@ -670,6 +674,12 @@ fn exchange_with(
         (shared.replica.state.locked().told).insert(to.to_string(), doubt);
     }
     agreed(shared, &last)
+}
+
+/// `got` 给的名单里除了它自己没有别的主机：它一直只被别人连。
+fn bare(got: &Exchange) -> bool {
+    let own = |one: &Server| one.machine.as_deref() == Some(&got.from);
+    (got.hosts.as_ref()).is_some_and(|list| list.servers.iter().all(own))
 }
 
 /// 只把名单和登录权告诉 `to`（机器标识），不管它回什么：刚移除了它，它听了自己清名单。
