@@ -50,6 +50,7 @@ mod go_on;
 mod homes;
 mod hooks;
 mod inspect;
+mod join;
 mod junction;
 mod kept;
 mod keyring;

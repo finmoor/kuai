@@ -6,7 +6,6 @@
 //!
 //! 直连都不通的，经连得上的别的主机：它只搬字节，ssh 还是这台到那台（[`crate::sshx::route::through_command`]）。
 
-use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -14,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use fr_core::pair::Address;
+use fr_core::socket::Socket;
 use fr_core::ssh::Target;
 use fr_core::ssh_hello;
 use fr_core::store::{Server, Store};
@@ -59,6 +59,16 @@ impl Known {
             keys,
         })
     }
+
+    /// 主机公钥是 `keys`（类型和内容）的。
+    pub fn by(alias: &str, keys: &[String]) -> Known {
+        Known {
+            alias: alias.to_string(),
+            keys: (keys.iter().filter_map(|key| blob(key)))
+                .map(str::to_string)
+                .collect(),
+        }
+    }
 }
 
 /// 能试的一个地址。
@@ -67,6 +77,19 @@ pub struct Spot {
     /// 交给 ssh 的目标：填的照原样（`~/.ssh/config` 里的别名也认）
     pub destination: String,
     pub address: Address,
+}
+
+impl Spot {
+    /// 写全了的目标，不用解析。
+    pub fn of(target: &Target) -> Spot {
+        Spot {
+            destination: target.compose(),
+            address: Address {
+                host: target.host.clone(),
+                port: target.port.parse().unwrap_or(22),
+            },
+        }
+    }
 }
 
 /// `server` 的各个地址：填的在前，再是它自己报的；重复的只留前面的。`resolve` 把 ssh 目标换成地址。
@@ -85,18 +108,11 @@ pub fn spots(
     let member = (server.machine.as_ref()).and_then(|one| store.replica.members.get(one));
     let said = member.into_iter().flat_map(|member| {
         member.addrs.iter().map(|host| {
-            let target = Target {
+            Spot::of(&Target {
                 host: host.clone(),
                 user: member.user.clone(),
                 port: member.ssh.port.to_string(),
-            };
-            Spot {
-                destination: target.compose(),
-                address: Address {
-                    host: host.clone(),
-                    port: member.ssh.port,
-                },
-            }
+            })
         })
     });
     let mut all: Vec<Spot> = Vec::new();
@@ -119,13 +135,16 @@ pub enum Miss {
     Other,
 }
 
+/// 选中的地址和它的主机公钥（base64），或者都没成的原因。
+type Picked = std::result::Result<(Spot, String), Miss>;
+
 /// 各个地址错开着一起试，先对上 `known` 的用。`ask` 问一个地址的主机密钥（base64），连不上是 None。
 fn first(
     spots: &[Spot],
     known: &Known,
     wait: Duration,
     ask: impl Fn(&Address, Duration) -> Option<String> + Send + Sync + 'static,
-) -> std::result::Result<Spot, Miss> {
+) -> Picked {
     let deadline = Instant::now() + wait;
     let left = |until: Instant| until.saturating_duration_since(Instant::now());
     let (ask, over) = (Arc::new(ask), Arc::new(AtomicBool::new(false)));
@@ -146,7 +165,7 @@ fn first(
         match key {
             Some(key) if known.keys.contains(&key) => {
                 over.store(true, Ordering::Release);
-                return Ok(spot);
+                return Ok((spot, key));
             }
             Some(_) => miss = Miss::Other,
             None => {}
@@ -157,26 +176,28 @@ fn first(
 }
 
 /// 直连哪个地址。会阻塞。
-pub fn direct(spots: &[Spot], known: &Known) -> std::result::Result<Spot, Miss> {
+pub fn direct(spots: &[Spot], known: &Known) -> Picked {
     first(spots, known, DIRECT, |address, wait| {
         let mut stream = connect(address, wait)?;
-        stream.set_read_timeout(Some(wait)).ok()?;
-        let mut writer = stream.try_clone().ok()?;
+        // 不 `try_clone`：Windows 上刚连上就克隆的，有时还记着「没连上」（见 `pipes::tcp`）
+        let mut writer = stream.clone();
         ssh_hello::greeting(&mut stream).ok()?;
         ssh_hello::host_key(&mut stream, &mut writer).ok()?
     })
 }
 
-fn connect(address: &Address, wait: Duration) -> Option<TcpStream> {
-    use std::net::ToSocketAddrs as _;
+fn connect(address: &Address, wait: Duration) -> Option<Socket> {
+    use std::net::{TcpStream, ToSocketAddrs as _};
     let mut addrs = (address.host.as_str(), address.port)
         .to_socket_addrs()
         .ok()?;
-    addrs.find_map(|addr| TcpStream::connect_timeout(&addr, wait).ok())
+    let stream = addrs.find_map(|addr| TcpStream::connect_timeout(&addr, wait).ok())?;
+    stream.set_read_timeout(Some(wait)).ok()?;
+    Some(Socket::from(stream))
 }
 
 /// 经 `link` 那台连哪个地址。会阻塞。
-pub fn through(link: &Arc<Link>, spots: &[Spot], known: &Known) -> std::result::Result<Spot, Miss> {
+pub fn through(link: &Arc<Link>, spots: &[Spot], known: &Known) -> Picked {
     let link = link.clone();
     first(spots, known, THROUGH, move |address, wait| {
         let to = (address.host.as_str(), address.port);
@@ -204,7 +225,7 @@ pub fn settle(store: &Store, node: &mut crate::sshx::login::Node) {
     };
     let spots = spots(store, server, &fr_core::pair::resolve);
     node.known = Some(known.alias.clone());
-    if let Ok(spot) = direct(&spots, &known) {
+    if let Ok((spot, _)) = direct(&spots, &known) {
         node.destination = spot.destination;
     }
 }
@@ -356,8 +377,11 @@ mod tests {
         };
         let started = Instant::now();
         let long = Duration::from_secs(20);
-        let picked = first(&spots, &known, long, ask).unwrap();
-        assert_eq!(picked.destination, "home");
+        let (picked, key) = first(&spots, &known, long, ask).unwrap();
+        assert_eq!(
+            (picked.destination.as_str(), key.as_str()),
+            ("home", "AAAAhome")
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         let short = Duration::from_secs(2);
         assert_eq!(first(&spots[..2], &known, short, ask), Err(Miss::Other));

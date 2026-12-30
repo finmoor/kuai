@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result, anyhow};
 use fr_core::i18n::tr;
 use fr_core::pass::{Admitted, Enter, Entered, Pass, PassAsk, PassState, Passes, Settled};
 use fr_core::protocol::{ApiError, Elevate, ErrorCode, method as m};
-use fr_core::replica::{self, Stamp};
+use fr_core::replica::{self, Member, Stamp};
 use fr_core::store::{Op, Store, now_ms};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
@@ -160,8 +160,27 @@ pub fn refusal(shared: &Shared, machine: &str) -> Option<ApiError> {
         PassState::Removed => tr("此主机已从主机名单中移除"),
         _ => tr("此主机未获准连接其他主机"),
     };
-    let details = serde_json::json!({ "pass": state });
+    // 带上字据：它自己核对了才算数（见 [`refused`]）
+    let mut told = shared.workspaces.kept().replica.passes;
+    told.0.retain(|one, _| one == machine);
+    let details = serde_json::json!({ "pass": state, "passes": told });
     Some(ApiError::new(ErrorCode::Denied, message).with_details(details))
+}
+
+/// 连别的主机被拒绝了（`err`）：说是移除了、字据也对得上的，这台的名单清掉。随便一台说的不算。
+pub fn refused(shared: &Shared, err: &anyhow::Error) {
+    let details = ApiError::from_anyhow(err).details;
+    let Ok(passes) = serde_json::from_value::<Passes>(details["passes"].clone()) else {
+        return;
+    };
+    let me = shared.workspaces.machine();
+    let done = hear(shared, &passes).and_then(|()| match standing(shared, me) {
+        Some(PassState::Removed) => clear(shared),
+        _ => Ok(()),
+    });
+    if let Err(err) = done {
+        crate::daemon::log(&format!("Could not follow removal: {err:#}"));
+    }
 }
 
 /// 收下别处给的登录权 `theirs`，照它放行、撤掉。
@@ -240,6 +259,120 @@ pub fn enter(
     write_keys(shared, origin, stopped)?;
     let ready = !(shared.let_in.lock(shared).file.get().waiting).contains_key(&ask.machine);
     Ok(Entered { ready })
+}
+
+/// 凭加入码认下的 `machine`（`member` 是它自己报的）：两边都放行。公钥另写（[`write_keys`]）。
+pub fn welcome(shared: &Shared, machine: &str, member: &Member) -> Result<()> {
+    if machine == shared.workspaces.machine() || !crate::join::sound(machine, member) {
+        let message = tr("主机的机器标识或公钥无效");
+        return Err(ApiError::new(ErrorCode::BadRequest, message).into());
+    }
+    judge(shared, |passes, _, sign| {
+        sign(
+            passes,
+            machine,
+            PassState::Login,
+            (&member.key, &member.login),
+        );
+        Ok(())
+    })?;
+    let me = shared.workspaces.machine().to_string();
+    let roll = replica::Roll {
+        members: [(machine.to_string(), member.clone())].into(),
+        ..Default::default()
+    };
+    // 它自己说的
+    let from = replica::Teller {
+        machine,
+        login: false,
+    };
+    let (store, ()) = shared
+        .workspaces
+        .change(|store| Ok((store.replica.merge_roll(&roll, &me, from, now_ms()), ())))?;
+    crate::dial::pick::write(&store)?;
+    shared.replica.push();
+    Ok(())
+}
+
+/// `host.ask`：这台请求登录其他主机，等别处允许。
+pub fn ask(shared: &Shared) -> Result<()> {
+    let own = this(shared)?;
+    judge(shared, |passes, _, sign| {
+        sign(
+            passes,
+            &own.machine,
+            PassState::Login,
+            (&own.key, &own.login),
+        );
+        Ok(())
+    })?;
+    shared.replica.push();
+    Ok(())
+}
+
+/// `host.leave`：退出名单。先告诉连得上的各台，再把这台的清掉。
+pub fn leave(shared: &Arc<Shared>) -> Result<()> {
+    let me = shared.workspaces.machine().to_string();
+    judge(shared, |passes, _, sign| {
+        sign(passes, &me, PassState::Removed, ("", ""));
+        Ok(())
+    })?;
+    let store = shared.workspaces.kept();
+    let others = (store.servers.iter()).filter(|one| !one.disabled && one.reach.is_none());
+    for server in others.filter(|one| one.machine.as_deref() != Some(&me)) {
+        if let Err(err) = crate::replica::exchange(shared, server) {
+            crate::daemon::log(&format!("Could not tell {}: {err:#}", server.id));
+        }
+    }
+    clear(shared)
+}
+
+/// 名单只留自己，谁都不再放行：退出了，或者在别处被移除了。
+pub fn clear(shared: &Shared) -> Result<()> {
+    let me = shared.workspaces.machine().to_string();
+    let before = shared.workspaces.kept();
+    let (store, ()) = shared.workspaces.change(|store| {
+        replica::alone(store, &me);
+        Ok((true, ()))
+    })?;
+    shared.follow_merged(&before, &store, &[]);
+    let gone: Vec<String> = {
+        let mut kept = shared.let_in.lock(shared);
+        let gone = kept.file.get().let_in.hosts.keys().cloned().collect();
+        kept.file.change(|file| {
+            for (machine, one) in std::mem::take(&mut file.let_in).hosts {
+                file.leaving.insert(machine, one.login);
+            }
+            file.waiting.clear();
+        })?;
+        kept.told.clear();
+        gone
+    };
+    for machine in &gone {
+        shared.cut(machine);
+    }
+    crate::replica::enroll(shared);
+    shared.replica.push();
+    write_keys(shared, Origin::default(), &|| false).map(drop)
+}
+
+/// 等着写进、删掉的公钥。
+pub fn pending(shared: &Shared) -> KeysEdit {
+    let mut kept = shared.let_in.lock(shared);
+    let file = kept.file.get();
+    let list = |all: &BTreeMap<String, String>| -> Vec<HostKey> {
+        (all.iter())
+            .map(|(machine, key)| HostKey {
+                machine: machine.clone(),
+                key: key.clone(),
+            })
+            .collect()
+    };
+    KeysEdit {
+        add_hosts: list(&file.waiting),
+        drop_hosts: list(&file.leaving),
+        ..Default::default()
+    }
 }
 
 /// `host.pass`：这台上的用户允许、不允许 `ask` 那台登录其他主机，或者移除它。返回的要客户端照着运行（弹 UAC）。
@@ -426,23 +559,7 @@ pub fn write_keys(
     origin: Origin,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Option<Elevate>> {
-    let edit = {
-        let mut kept = shared.let_in.lock(shared);
-        let file = kept.file.get();
-        let list = |all: &BTreeMap<String, String>| -> Vec<HostKey> {
-            (all.iter())
-                .map(|(machine, key)| HostKey {
-                    machine: machine.clone(),
-                    key: key.clone(),
-                })
-                .collect()
-        };
-        KeysEdit {
-            add_hosts: list(&file.waiting),
-            drop_hosts: list(&file.leaving),
-            ..Default::default()
-        }
-    };
+    let edit = pending(shared);
     if edit.add_hosts.is_empty() && edit.drop_hosts.is_empty() {
         return Ok(None);
     }

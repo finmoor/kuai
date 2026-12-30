@@ -596,7 +596,7 @@ fn 它自己说的_盖得掉别处转来的() {
         }
     };
     let mut mine = Replica::default();
-    mine.merge_roll(&roll("真的", NOW), A, said_by(C, false), NOW);
+    // 头一次听说它，是冒充的先到
     mine.merge_roll(&roll("冒充的", NOW + 1000), A, said_by(B, false), NOW);
     assert_eq!(mine.members[C].key, "冒充的");
     assert!(mine.merge_roll(&roll("真的", NOW), A, said_by(C, false), NOW));

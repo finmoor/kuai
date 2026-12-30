@@ -460,7 +460,7 @@ impl Hosts {
         let spots = pick::spots(&local.store, server, &fr_core::pair::resolve);
         node.known = Some(known.alias.clone());
         let miss = match pick::direct(&spots, &known) {
-            Ok(spot) => {
+            Ok((spot, _)) => {
                 node.destination = spot.destination;
                 return Ok(());
             }
@@ -475,7 +475,7 @@ impl Hosts {
             let Some((link, _hold)) = self.peer_link(&peer, local, left) else {
                 continue;
             };
-            if let Ok(spot) = pick::through(&link, &spots, &known) {
+            if let Ok((spot, _)) = pick::through(&link, &spots, &known) {
                 node.destination = spot.destination;
                 node.through = Some(peer);
                 return Ok(());

@@ -565,6 +565,22 @@ pub mod method {
     pub const HOST_ENTER: &str = "host.enter";
     /// 允许、不允许一台主机登录其他主机，或者从名单里移除它（[`crate::pass::PassAsk`]）
     pub const HOST_PASS: &str = "host.pass";
+    /// 请求登录其他主机：在能登录的主机上点允许
+    pub const HOST_ASK: &str = "host.ask";
+    /// 退出主机名单：别处当它移除了，这台的名单只留自己
+    pub const HOST_LEAVE: &str = "host.leave";
+    /// 生成加入码（[`crate::join::StartAsk`] → [`crate::join::Started`]）
+    pub const HOST_JOIN_START: &str = "host.join.start";
+    /// 加入码用了没有（`{id}` → [`crate::join::State`]）
+    pub const HOST_JOIN_STATE: &str = "host.join.state";
+    /// 作废加入码（`{id}`）
+    pub const HOST_JOIN_CANCEL: &str = "host.join.cancel";
+    /// 拿着加入码加入（[`crate::join::JoinAsk`] → [`crate::join::Joined`]）
+    pub const HOST_JOIN: &str = "host.join";
+    /// `kuai --pair` 转来新机器交上来的
+    pub const HOST_JOIN_TAKE: &str = "host.join.take";
+    /// `kuai --pair` 写好了公钥，要回答新机器的
+    pub const HOST_JOIN_FINISH: &str = "host.join.finish";
     /// 这台和各台同步得怎么样（[`crate::sync::Status`]）；`now` 为真时马上同步一次
     pub const SYNC_STATUS: &str = "sync.status";
     /// 采用别处改的（[`crate::sync::Pick`]）

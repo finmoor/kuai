@@ -291,3 +291,95 @@ fn 移除一台_各台都移除_它加不回来_重新添加才行() {
         Some(PassState::None)
     );
 }
+
+const CODE: &str = "K7QM4XPD9R2T";
+
+/// 新机器只拿一个加入码：两边互相能登录，全部主机到位，别的主机也放行它。
+#[test]
+fn 凭加入码加入_各台都通() {
+    use crate::join::tests::meet;
+    let dir = TempDir::new();
+    let [desk, server, _] = three(&dir);
+    let [fresh] = named(&dir, ["fresh"]);
+    let entry = meet(&desk, &fresh, (CODE, CODE), |_| {}).unwrap();
+    assert_eq!(entry.machine.as_deref(), Some(id(&desk).as_str()));
+    assert!(lets(&desk, &fresh) && lets(&fresh, &desk));
+    // 头一次连就能凭钥匙
+    let store = fresh.workspaces.get();
+    let listed = store.server(&entry.id).unwrap();
+    assert!(crate::sshx::login::Node::of(&store, listed).own_key);
+    sync(&fresh, &desk);
+    sync(&fresh, &desk);
+    assert_eq!(hosts_of(&fresh).len(), 4);
+    sync(&desk, &server);
+    assert!(lets(&server, &fresh), "台式机引荐的");
+    assert_eq!(hosts_of(&server).len(), 4);
+    // 笔记本是台式机放行的：新机器也放行
+    let laptop = machine(&dir, "laptop");
+    assert!(lets(&fresh, &laptop));
+    assert!(!lets(&fresh, &server));
+}
+
+#[test]
+fn 加入码不对_对方是冒充的_什么都不改() {
+    use crate::join::tests::meet;
+    let dir = TempDir::new();
+    let [desk, fresh, evil] = named(&dir, ["desk", "fresh", "evil"]);
+    assert!(meet(&desk, &fresh, (CODE, "K7QM4XPD9R2U"), |_| {}).is_err());
+    assert!(!lets(&desk, &fresh) && !lets(&fresh, &desk));
+    // 半路换成自己：不知道短码，证明不了
+    let own = own_member(&evil).unwrap();
+    let swap = |welcome: &mut fr_core::join::Welcome| {
+        (welcome.machine, welcome.member) = (id(&evil), own);
+    };
+    assert!(meet(&desk, &fresh, (CODE, CODE), swap).is_err());
+    assert!(!lets(&fresh, &evil) && !lets(&fresh, &desk));
+    assert_eq!(hosts_of(&fresh).len(), 1);
+}
+
+/// 添加的主机上请求：台式机连着它时看到，允许了就通。
+#[test]
+fn 请求登录_允许了才行() {
+    let dir = TempDir::new();
+    let [desk, server, laptop] = three(&dir);
+    let_in::ask(&server).unwrap();
+    sync(&desk, &server);
+    assert_eq!(desk.replica.status(&desk).asks, [id(&server)]);
+    assert!(!lets(&desk, &server));
+    pass(&desk, ask(&server, PassState::Login, "")).unwrap();
+    assert!(lets(&desk, &server) && desk.replica.status(&desk).asks.is_empty());
+    // 笔记本没放行过台式机，不听它的；台式机登录过以后才听
+    sync(&laptop, &desk);
+    assert!(!lets(&laptop, &server));
+    enter(&desk, &laptop).unwrap();
+    assert!(lets(&laptop, &server));
+}
+
+/// 被移除的那台连不上了，拿到字据才清自己的名单；随便一台说移除了它不算。
+#[test]
+fn 被移除的_核对了才清掉名单() {
+    let dir = TempDir::new();
+    let [desk, server, laptop] = three(&dir);
+    enter(&desk, &laptop).unwrap();
+    sync(&laptop, &server);
+    let refusal = |on: &Shared| anyhow::Error::from(let_in::refusal(on, &id(&laptop)).unwrap());
+    // 服务器自己说的：笔记本没放行过它，不听
+    let row = [Op::RemoveServer {
+        id: listed(&server, &id(&laptop)),
+    }];
+    let leaving = let_in::leaving(&server, &row).unwrap();
+    let_in::expel(&server, &leaving).unwrap();
+    let_in::refused(&laptop, &refusal(&server));
+    assert_eq!(hosts_of(&laptop).len(), 3);
+    // 台式机移除它
+    let_in::expel(&desk, &[id(&laptop)]).unwrap();
+    let_in::refused(&laptop, &refusal(&desk));
+    let left = hosts_of(&laptop);
+    assert_eq!((left.len(), left[0].0.as_str()), (1, id(&laptop).as_str()));
+    assert!(!lets(&laptop, &desk));
+    // 再凭加入码加入
+    crate::join::tests::meet(&desk, &laptop, (CODE, CODE), |_| {}).unwrap();
+    sync(&laptop, &desk);
+    assert_eq!(hosts_of(&laptop).len(), 3);
+    assert!(lets(&desk, &laptop));
+}

@@ -364,21 +364,23 @@ pub(super) fn handle(
             });
         }
         // 名单里的主机登录这台（见 `let_in`）：写公钥可能要等提权的进程
-        m::HOST_ENTER | m::HOST_PASS => {
+        m::HOST_ENTER
+        | m::HOST_PASS
+        | m::HOST_ASK
+        | m::HOST_LEAVE
+        | m::HOST_JOIN_START
+        | m::HOST_JOIN_STATE
+        | m::HOST_JOIN_CANCEL
+        | m::HOST_JOIN
+        | m::HOST_JOIN_TAKE
+        | m::HOST_JOIN_FINISH => {
             let (shared, conn) = (shared.clone(), conn.clone());
             let origin = conn.pair_origin();
             let stop = Arc::new(AtomicBool::new(false));
             (conn.running.locked()).insert(id, Stop::Flag(stop.clone()));
             spawn(move || {
                 let stopped = || stop.load(Ordering::Relaxed);
-                let result = match request.method.as_str() {
-                    m::HOST_ENTER => (serde_json::from_value(request.params).map_err(bad))
-                        .and_then(|ask| crate::let_in::enter(&shared, &ask, origin, &stopped))
-                        .and_then(|done| Ok(serde_json::to_value(done)?)),
-                    _ => (serde_json::from_value(request.params).map_err(bad))
-                        .and_then(|ask| crate::let_in::pass(&shared, &ask, origin, &stopped))
-                        .map(|elevate| json!({ "elevate": elevate })),
-                };
+                let result = listed_request(&shared, request, origin, &stopped);
                 conn.running.locked().remove(&id);
                 if !stopped() {
                     conn.reply(id, result);
@@ -1413,6 +1415,50 @@ fn connect_web(
         }
     }
     Ok(())
+}
+
+/// 名单里的主机互相登录、加入（`host.enter`、`host.pass`、`host.join.*` 这些，见 `let_in`、`join`）。
+fn listed_request(
+    shared: &Arc<Shared>,
+    request: Request,
+    origin: crate::pair::Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Value> {
+    use crate::{join, let_in};
+    fn of<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
+        serde_json::from_value(params).map_err(bad)
+    }
+    let params = request.params;
+    let done = || Ok(json!({}));
+    match request.method.as_str() {
+        m::HOST_ENTER => {
+            let entered = let_in::enter(shared, &of(params)?, origin, stopped)?;
+            Ok(serde_json::to_value(entered)?)
+        }
+        m::HOST_PASS => {
+            let elevate = let_in::pass(shared, &of(params)?, origin, stopped)?;
+            Ok(json!({ "elevate": elevate }))
+        }
+        m::HOST_ASK => let_in::ask(shared).and_then(|()| done()),
+        m::HOST_LEAVE => let_in::leave(shared).and_then(|()| done()),
+        m::HOST_JOIN_START => {
+            let started = join::start(shared, &of(params)?, origin, stopped)?;
+            Ok(serde_json::to_value(started)?)
+        }
+        m::HOST_JOIN_STATE => Ok(serde_json::to_value(join::state(&required(
+            &params, "id",
+        )?))?),
+        m::HOST_JOIN_CANCEL => {
+            crate::pair::cancel(&required(&params, "id")?, origin, stopped)?;
+            done()
+        }
+        m::HOST_JOIN => {
+            let joined = join::join(shared, &of(params)?, origin, stopped)?;
+            Ok(serde_json::to_value(joined)?)
+        }
+        m::HOST_JOIN_TAKE => Ok(serde_json::to_value(join::take(shared, &of(params)?)?)?),
+        _ => Ok(serde_json::to_value(join::finish(shared, &of(params)?)?)?),
+    }
 }
 
 /// `sync.*`。

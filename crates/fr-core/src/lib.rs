@@ -34,6 +34,7 @@ pub mod hosting;
 pub mod i18n;
 pub mod ignore;
 pub mod impact;
+pub mod join;
 pub mod keys;
 pub mod ledger;
 pub mod library;

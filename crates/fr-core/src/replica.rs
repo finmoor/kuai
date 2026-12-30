@@ -810,6 +810,29 @@ fn is_own(id: &str, machine: &str) -> bool {
     (id.strip_prefix(machine)).is_some_and(|rest| rest.is_empty() || rest.starts_with('~'))
 }
 
+/// 名单只留自己 `me`，和别的主机有关的都清掉，不留墓碑：不是删了它们，是这台退出了。
+pub fn alone(store: &mut Store, me: &str) {
+    let mine = |server: &Server| server.machine.as_deref() == Some(me);
+    let ops: Vec<Op> = (store
+        .servers
+        .iter()
+        .filter(|server| !mine(server) && server.reach.is_none()))
+    .map(|server| Op::RemoveServer {
+        id: server.id.clone(),
+    })
+    .collect();
+    let _ = store.apply(&ops, cfg!(windows));
+    let kept: BTreeSet<String> = (store.servers.iter())
+        .map(|one| key(SERVER, &one.id))
+        .collect();
+    let ours = |key: &String| !key.starts_with("m:") || kept.contains(key);
+    store.replica.meta.retain(|key, _| ours(key));
+    store.replica.gone.retain(|key, _| !key.starts_with("m:"));
+    store.replica.merged.retain(|key, _| !key.starts_with("m:"));
+    store.replica.members.retain(|machine, _| machine == me);
+    store.replica.passes = Passes::default();
+}
+
 /// 从名单里移除了的几台（机器标识）：它们的登记删掉。返回变没变（墓碑、时间戳由之后的 [`stamp`] 记）。
 pub fn expel(store: &mut Store, removed: &BTreeSet<String>) -> bool {
     let out = |server: &Server| (server.machine.as_ref()).is_some_and(|one| removed.contains(one));

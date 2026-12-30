@@ -59,6 +59,18 @@ fn ssh() -> SshState {
     }
 }
 
+/// 还没看过的（刚启动）现在就看。
+pub fn ensure(shared: &Shared) {
+    if shared.facts.get().ssh.is_unknown() {
+        let now = Facts {
+            user: crate::pair::user_name(),
+            addrs: addrs(),
+            ssh: ssh(),
+        };
+        *shared.facts.0.locked() = now;
+    }
+}
+
 /// 常驻进程启动时起一个线程看着。
 pub fn start(shared: Weak<Shared>) {
     std::thread::spawn(move || {

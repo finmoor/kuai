@@ -386,7 +386,7 @@ pub fn start(shared: &Arc<Shared>) {
 }
 
 /// 名单里总有自己：没有就登记上（见 [`replica::enroll`]）。被移除了的不自己加回来。
-fn enroll(shared: &Shared) {
+pub(crate) fn enroll(shared: &Shared) {
     let me = shared.workspaces.machine().to_string();
     if let_in::removed(shared).contains(&me) {
         return;
@@ -499,6 +499,15 @@ fn touch_me(shared: &Shared) -> Result<()> {
     Ok(())
 }
 
+/// 本机自己报的那份，现在的。
+pub(crate) fn own_member(shared: &Shared) -> Result<Member> {
+    touch_me(shared)?;
+    let mut members = shared.workspaces.kept().replica.members;
+    Ok(members
+        .remove(shared.workspaces.machine())
+        .unwrap_or_default())
+}
+
 /// 和名单里的 `server` 交换一次。
 pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
     let local = Local {
@@ -506,7 +515,8 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
         build: shared.build.clone(),
         exe: crate::exe()?,
     };
-    let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
+    let linked = shared.hosts.quiet_link(&server.id, &local);
+    let (link, _hold) = linked.inspect_err(|err| let_in::refused(shared, err))?;
     seen(shared, server, &link.machine, &link.codes)?;
     // 名单里的这台就是自己
     if link.machine == shared.workspaces.machine() {

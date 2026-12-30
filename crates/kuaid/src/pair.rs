@@ -50,6 +50,9 @@ struct Record {
     #[serde(default)]
     jump_only: bool,
     expires: u64,
+    /// 是加入码的，不是添加手机的（见 [`crate::join`]）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    join: Option<crate::join::Secret>,
     #[serde(flatten)]
     phase: Phase,
 }
@@ -82,8 +85,10 @@ fn load(id: &str) -> Result<Record> {
 fn save(record: &Record) -> Result<()> {
     let path = record_path(&record.id)?;
     std::fs::create_dir_all(dir())?;
+    // 加入码的里面有核对短码用的那段：只有自己能读
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(record)?)?;
+    let _ = std::fs::remove_file(&tmp);
+    crate::sshx::keys::write_new(&tmp, &serde_json::to_vec_pretty(record)?, true)?;
     std::fs::rename(&tmp, &path)?;
     Ok(())
 }
@@ -834,21 +839,36 @@ pub fn start(start: &Start, origin: Origin, stopped: &dyn Fn() -> bool) -> Resul
     if !pair::phone_key_ok(&start.key) {
         bail!("{}", tr("临时公钥格式无效"));
     }
-    let id = new_id();
-    let key = key_of(&start.key).unwrap_or_default();
     let record = Record {
-        id: id.clone(),
+        id: new_id(),
         batch: start.batch.clone(),
-        temp_key: key.clone(),
+        temp_key: key_of(&start.key).unwrap_or_default(),
         forward: start.forward.clone(),
         jump_only: start.jump_only && !start.forward.is_empty(),
         expires: now() + TTL,
+        join: None,
         phase: Phase::Waiting,
     };
+    let elevate = register(&record, origin, stopped)?;
+    Ok(Ticket {
+        id: record.id,
+        user: user_name(),
+        host_keys: host_keys(),
+        elevate,
+    })
+}
+
+/// 登记 `record` 的临时密钥。要提权代办、弹 UAC 的返回要客户端运行的。
+fn register(
+    record: &Record,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<fr_core::protocol::Elevate>> {
+    let (id, key) = (&record.id, &record.temp_key);
     // 先存进度：代办的进程照它认哪些临时密钥还有用
-    save(&record)?;
+    save(record)?;
     let added = match needs_help() {
-        false => pair_line(&id, &key, &start.forward)
+        false => pair_line(id, key, &record.forward)
             .and_then(|line| add_line(&line, |_| false))
             .map(|()| None),
         true => {
@@ -856,27 +876,59 @@ pub fn start(start: &Start, origin: Origin, stopped: &dyn Fn() -> bool) -> Resul
                 add_pair: Some(PairKey {
                     id: id.clone(),
                     key: key.clone(),
-                    forward: start.forward.clone(),
+                    forward: record.forward.clone(),
                 }),
                 ..KeysEdit::default()
             };
             delegate(edit, origin, stopped).map(Result::err)
         }
     };
-    let elevate = match added {
-        Ok(elevate) => elevate,
-        Err(err) => {
-            let _ = std::fs::remove_file(record_path(&id)?);
-            return Err(err);
-        }
+    if added.is_err() {
+        let _ = std::fs::remove_file(record_path(id)?);
+    } else {
+        crate::daemon::log(&format!("Pairing: registered temporary key {id}"));
+    }
+    added
+}
+
+/// 登记加入码的临时公钥 `key`。返回编号、什么时候过期（1970 年以来的秒数）、要客户端运行的。
+pub fn register_join(
+    key: &str,
+    secret: crate::join::Secret,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(String, u64, Option<fr_core::protocol::Elevate>)> {
+    sweep();
+    let record = Record {
+        id: new_id(),
+        batch: String::new(),
+        temp_key: key_of(key).unwrap_or_default(),
+        forward: Vec::new(),
+        jump_only: false,
+        expires: now() + fr_core::join::TTL,
+        join: Some(secret),
+        phase: Phase::Waiting,
     };
-    crate::daemon::log(&format!("Phone pairing: registered temporary key {id}"));
-    Ok(Ticket {
-        id,
-        user: user_name(),
-        host_keys: host_keys(),
-        elevate,
-    })
+    let elevate = register(&record, origin, stopped)?;
+    Ok((record.id, record.expires, elevate))
+}
+
+/// 加入码 `id` 还能不能用，和它存着的。没有这个编号、不是加入码的是 None。
+pub fn join_state(id: &str) -> Option<(bool, crate::join::Secret)> {
+    let record = load(id).ok()?;
+    let waiting = record.phase == Phase::Waiting && record.expires >= now();
+    Some((waiting, record.join?))
+}
+
+/// 加入码 `id` 用过了（`joined` 记着谁加入的），或者作废了。
+pub fn close_join(id: &str, joined: Option<crate::join::Secret>) -> Result<()> {
+    let mut record = load(id)?;
+    record.phase = match joined {
+        Some(_) => Phase::Done,
+        None => Phase::Expired,
+    };
+    record.join = joined.or(record.join);
+    save(&record)
 }
 
 /// `pair.wait`：等弹 UAC 代办的那件（`cancel` 是不办了）。
@@ -900,6 +952,7 @@ pub fn list() -> Vec<State> {
         .flatten()
         .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
         .filter_map(|text| serde_json::from_str::<Record>(&text).ok())
+        .filter(|record| record.join.is_none())
         .map(|record| record.state())
         .collect();
     states.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1110,6 +1163,9 @@ fn pair_once(id: &str) -> Result<()> {
     }
     // 临时密钥只能用一次
     remove_lines(|line| is_pair_line(line, id))?;
+    if record.join.is_some() {
+        return crate::join::serve(id);
+    }
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     let hello: Hello = serde_json::from_str(line.trim()).context(tr("手机发来的内容格式错误"))?;
@@ -1190,6 +1246,7 @@ mod tests {
             forward: vec!["10.0.0.2:22".into()],
             jump_only: true,
             expires: 1,
+            join: None,
             phase: Phase::Asked {
                 name: "Pixel".into(),
                 key: "ecdsa-sha2-nistp256 AAAAphone".into(),
