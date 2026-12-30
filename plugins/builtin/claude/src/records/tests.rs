@@ -1410,6 +1410,28 @@ fn 终端里敲的命令_当成一轮_输出换回原文() {
 }
 
 #[test]
+fn 压缩对话时说的_记录里不写内容_留空列着() {
+    let mut log = Log::new("compact-queue");
+    log.user("u1", None, "做个慢的");
+    log.done("d1", "u1", 100);
+    let op = |log: &mut Log, operation: &str| {
+        log.add(json!({"type": "queue-operation", "operation": operation,
+            "timestamp": "2026-12-19T10:00:02.500Z"}));
+    };
+    let queued = |records: &Records| -> Vec<(String, usize)> {
+        let queued = records.info.as_ref().and_then(|info| info.queued.clone());
+        (queued.unwrap_or_default().into_iter())
+            .map(|one| (one.text, one.images))
+            .collect()
+    };
+    op(&mut log, "enqueue");
+    assert_eq!(queued(&log.open()), [(String::new(), 0)]);
+    op(&mut log, "dequeue");
+    log.user("u2", Some("d1"), "压缩时说的");
+    assert_eq!(queued(&log.open()), []);
+}
+
+#[test]
 fn 排着队的命令_轮到了就不再排着() {
     let mut log = Log::new("typed-queue");
     log.user("u1", None, "跑一条命令");

@@ -1,5 +1,6 @@
 //! 排着队的话：人在程序干活时说的，程序收下了、还没交给模型。记录里写着的照记录（[`fr_plugin::proto::RecInfo`]
-//! 的 `queued`）；记录里不写的，照经对话交出去、对话里还没有的算。各端都照它显示：换了页面、换了一端也看得到。
+//! 的 `queued`）；记录里不写的，照经对话交出去、对话里还没有的算；写着排了一句、没写是什么的（Claude Code 压缩
+//! 对话时说的），也照交出去的补上。各端都照它显示：换了页面、换了一端也看得到。
 
 use std::time::{Duration, Instant};
 
@@ -91,11 +92,10 @@ impl Queue {
                 None => at += 1,
             }
         }
-        if listed.is_some() {
-            self.handed.retain(|one| since(one.at) < SETTLED);
-        }
-        let mut out: Vec<Queued> = (listed.unwrap_or_default().iter())
+        let (blank, told): (Vec<&RecQueued>, Vec<&RecQueued>) = (listed.unwrap_or_default().iter())
             .filter(|one| one.at >= started && !self.stale.contains(&one.id))
+            .partition(|one| one.text.is_empty() && one.images == 0);
+        let mut out: Vec<Queued> = (told.iter())
             .map(|one| Queued {
                 id: one.id.clone(),
                 text: one.text.clone(),
@@ -104,17 +104,31 @@ impl Queue {
             .collect();
         // 记录里也列着的不列两遍
         let mut known: Vec<String> = out.iter().map(|one| one.text.clone()).collect();
-        for one in &self.handed {
-            match known.iter().position(|own| same_words(own, &one.text)) {
-                Some(at) => {
-                    known.swap_remove(at);
+        let mut own: Vec<&Handed> = (self.handed.iter())
+            .filter(|one| {
+                let at = known.iter().position(|own| same_words(own, &one.text));
+                at.map(|at| known.swap_remove(at)).is_none()
+            })
+            .collect();
+        // 记录里没有的只等一阵；没写内容的有几句，就留最近的几句
+        let old = own.len().saturating_sub(blank.len());
+        let backed: Vec<String> = own.iter().skip(old).map(|one| one.id.clone()).collect();
+        if listed.is_some() {
+            own.retain(|one| backed.contains(&one.id) || since(one.at) < SETTLED);
+        }
+        out.extend(own.iter().map(|one| Queued {
+            id: one.id.clone(),
+            text: one.text.clone(),
+            images: one.images,
+        }));
+        if listed.is_some() {
+            // 出队先写、那句话后写：从不再列着起再等一阵，中间不闪没
+            for one in &mut self.handed {
+                if backed.contains(&one.id) {
+                    one.at = now;
                 }
-                None => out.push(Queued {
-                    id: one.id.clone(),
-                    text: one.text.clone(),
-                    images: one.images,
-                }),
             }
+            self.handed.retain(|one| since(one.at) < SETTLED);
         }
         out
     }
@@ -185,6 +199,39 @@ mod tests {
         let rest = now + SETTLED * 2;
         assert!(queue.now(false, &[], None, 0, rest).is_empty());
         assert!(queue.now(true, &[], None, 0, rest).is_empty());
+    }
+
+    #[test]
+    fn 记录只写着排了一句_照交出去的补上() {
+        let blank = |id: &str| RecQueued {
+            id: id.into(),
+            at: 60,
+            ..RecQueued::default()
+        };
+        let mut queue = Queue::default();
+        let now = Instant::now();
+        let later = now + SETTLED * 20;
+        for text in ["取回去了的", "压缩时说的", "又一句"] {
+            queue.hand(text, 0, String::new());
+        }
+        let listed = [blank("q1"), blank("q2")];
+        // 一直排着，换了几次也还在
+        for _ in 0..2 {
+            let queued = queue.now(true, &[], Some(&listed), 50, later);
+            assert_eq!(texts(&queued), ["压缩时说的", "又一句"]);
+        }
+        // 轮到了一句
+        let items = vec![said("u1", "压缩时说的")];
+        let queued = queue.now(true, &items, Some(&listed[1..]), 50, later);
+        assert_eq!(texts(&queued), ["又一句"]);
+        // 出队了、对话里还没有：再等一阵
+        let queued = queue.now(true, &items, Some(&[]), 50, later);
+        assert_eq!(texts(&queued), ["又一句"]);
+        let later = later + SETTLED;
+        assert!(queue.now(true, &items, Some(&[]), 50, later).is_empty());
+        // 不是从对话交的不知道写了什么：不显示
+        let queued = queue.now(true, &items, Some(&listed), 50, later);
+        assert!(queued.is_empty(), "{queued:?}");
     }
 
     #[test]

@@ -743,7 +743,7 @@ struct Reader {
 struct Lined {
     id: String,
     at: u64,
-    /// 闲着时说的马上就交给模型，不写内容；别的会话捎来的也不写
+    /// 闲着时说的马上就交给模型，不写内容；压缩对话时说的（要排到压缩完）、别的会话捎来的也不写
     text: Option<String>,
     images: usize,
 }
@@ -807,7 +807,7 @@ impl Reader {
         }
     }
 
-    /// 人说的、还排着的写进会话信息，别的不列。
+    /// 人说的、还排着的写进会话信息，别的不列。没写内容的分不出是谁说的，留空列着。
     fn list_queue(&mut self) {
         let Some(queue) = &mut self.queue else {
             return;
@@ -817,9 +817,10 @@ impl Reader {
             self.taken = 0;
         }
         let listed = (queue.iter()).filter_map(|one| {
-            let text = one.text.as_deref()?.trim();
+            let text = one.text.as_deref().unwrap_or_default().trim();
             let ours = text.starts_with('<') && text.contains("</");
-            (!ours && (!text.is_empty() || one.images > 0)).then(|| RecQueued {
+            let empty = one.text.is_some() && text.is_empty() && one.images == 0;
+            (!ours && !empty).then(|| RecQueued {
                 id: one.id.clone(),
                 at: one.at,
                 text: text.to_string(),

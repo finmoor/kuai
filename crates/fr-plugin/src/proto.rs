@@ -1804,6 +1804,7 @@ pub struct RecQueued {
     pub id: String,
     /// 什么时候排上的（Unix 毫秒）。程序启动以前排的不算：上次没说完就退出了
     pub at: u64,
+    /// 空的（也没有图）是记录里只写着排上了一句，没写是什么：kuaid 照经对话交出去的补上，补不上的不显示
     pub text: String,
     /// 附了几张图
     #[serde(default, skip_serializing_if = "is_zero")]
