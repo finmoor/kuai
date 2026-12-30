@@ -153,6 +153,11 @@
     <string name="chat_hint_steer">Nachricht zur laufenden Runde hinzufügen</string>
     <string name="chat_hint_queue">Nachricht für die Warteschlange</string>
     <string name="chat_hint_side">Nachricht an Teilaufgabe · @ Dateien</string>
+    <string name="aside_more">Nachfragen</string>
+    <string name="aside_fork">An Teilaufgabe übergeben</string>
+    <string name="aside_busy">Antwort läuft</string>
+    <string name="aside_prev">Vorherige</string>
+    <string name="aside_next">Nächste</string>
     <string name="side_over">Die Teilaufgabe ist beendet</string>
     <string name="context">Kontext</string>
     <string name="context_used">%1$d%% belegt</string>

@@ -149,6 +149,11 @@
     <string name="chat_hint_steer">輸入訊息，加入這一輪</string>
     <string name="chat_hint_queue">輸入訊息，排隊傳送</string>
     <string name="chat_hint_side">給子任務發訊息 · @ 檔案</string>
+    <string name="aside_more">追問</string>
+    <string name="aside_fork">交給子任務</string>
+    <string name="aside_busy">正在回答</string>
+    <string name="aside_prev">上一則</string>
+    <string name="aside_next">下一則</string>
     <string name="side_over">子任務已結束</string>
     <string name="context">上下文</string>
     <string name="context_used">已使用 %1$d%%</string>

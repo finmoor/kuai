@@ -12,6 +12,7 @@
 //!
 //! 归档的会话只读：订阅推完整份就结束，没有输入框。
 
+mod aside;
 pub mod attach;
 pub mod caps;
 mod composer;
@@ -477,6 +478,8 @@ pub struct ChatView {
     menu: menu::TokenMenu,
     /// 插件正在做的命令（输入框里打的）：同一条不连着做两遍
     commanding: HashSet<String>,
+    /// 旁问的卡片翻到哪了
+    aside: aside::Card,
     /// 上下文的明细（弹层打开时读的），正在读的，点开了哪几项
     usage: Option<fr_front::mods::ContextView>,
     usage_task: Option<Task<()>>,
@@ -831,6 +834,7 @@ impl ChatView {
             placeholder: None,
             menu: Default::default(),
             commanding: HashSet::new(),
+            aside: aside::Card::default(),
             usage: None,
             usage_task: None,
             usage_open: HashSet::new(),
@@ -1928,7 +1932,10 @@ impl ChatView {
         }
         let text = self.input.read(cx).value().trim().to_string();
         let commands = self.sub.is_empty();
-        if commands && (self.resume_past(&text, window, cx) || self.run_command(&text, window, cx))
+        if commands
+            && (self.ask_aside(&text, window, cx)
+                || self.resume_past(&text, window, cx)
+                || self.run_command(&text, window, cx))
         {
             return;
         }

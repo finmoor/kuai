@@ -306,6 +306,7 @@ impl ChatView {
         });
         let usage = self.usage_banner(cx);
         let subs = self.render_subs(cx);
+        let aside = self.render_aside(cx);
         let menu = super::menu::render(self, super::menu::Side::Above, cx);
         // 程序的 mod 画的；要答的事开着时让位
         let band = (!off).then(|| fr_front::mods::ModTree::of(&self.state.info.band));
@@ -353,6 +354,7 @@ impl ChatView {
                     .children(usage)
                     .children(notice)
                     .children(tucked)
+                    .children(aside)
                     .children(card)
                     .children(band)
                     .child(

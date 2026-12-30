@@ -666,6 +666,7 @@ pub(super) fn agent_request(
         "chat.send"
         | "chat.cancel"
         | "chat.push"
+        | m::CHAT_ASIDE
         | "chat.answer"
         | "chat.set"
         | fr_core::mods::PANE_CLOSE
@@ -676,7 +677,7 @@ pub(super) fn agent_request(
                 let native = &shared.native;
                 native.spoken(&target);
                 // 程序还在起的先等着：换程序不用等它
-                if method == "chat.send"
+                if matches!(method.as_str(), "chat.send" | m::CHAT_ASIDE)
                     && let Err(err) = native.ready(&target)
                 {
                     return conn.reply(id, Err(err));
@@ -703,6 +704,10 @@ pub(super) fn agent_request(
                         })
                         .map(|()| json!({})),
                     "chat.push" => native.push(&target).map(|()| json!({})),
+                    m::CHAT_ASIDE => serde_json::from_value(params)
+                        .map_err(bad)
+                        .and_then(|ask| native.aside(&ask))
+                        .and_then(|sent| Ok(serde_json::to_value(sent)?)),
                     fr_core::about::RECONNECT => serde_json::from_value(params)
                         .map_err(bad)
                         .and_then(|ask| native.reconnect(&ask))

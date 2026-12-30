@@ -59,6 +59,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -114,6 +115,7 @@ import io.github.finmoor.kuai.front.AskView
 import io.github.finmoor.kuai.front.AskViewKind
 import io.github.finmoor.kuai.front.ChatChange
 import io.github.finmoor.kuai.front.ChatInfo
+import io.github.finmoor.kuai.front.AsideBox
 import io.github.finmoor.kuai.front.AwaitRow
 import io.github.finmoor.kuai.front.ChatRow
 import io.github.finmoor.kuai.front.ChatStatus
@@ -854,6 +856,9 @@ fun ChatBody(
                 upload?.let { SendingStrip(it.now.collectAsState().value, side = 0.dp) { it.cancel() } }
                 val now = info
                 if (live && ask == null && !WindowInsets.isImeVisible) now?.let { Subs(it.subs, it.awaits) { one -> watching = Side(one.id, one.name, one.title) } }
+                if (live && main && !headerHidden()) now?.aside?.let {
+                    AsideCard(it, ask?.id.orEmpty(), Modifier.weight(1f, fill = false), { word -> draft = word }) { fork -> handle.asideDone(fork) }
+                }
                 // 横屏打字时只剩一条缝：横条先让开
                 if (live && ask == null && now != null && !headerHidden()) ModBand(now.band)
                 if (ask != null && now != null) {
@@ -1059,6 +1064,81 @@ private fun Subs(rows: List<SubRow>, awaits: List<AwaitRow>, onOpen: (SubRow) ->
             }
         }
     }
+}
+
+/** 旁问（/btw）的答案，在输入框上方（同电脑版）。[asking]：主对话在等的确认，开着时收成一行。 */
+@Composable
+private fun AsideCard(box: AsideBox, asking: String, modifier: Modifier, onMore: (String) -> Unit, onDone: (fork: Boolean) -> Unit) {
+    val p = kuai
+    val last = box.rows.lastIndex
+    // 又问了一条就回到最新的
+    var at by remember(box.rows[last].id) { mutableIntStateOf(last) }
+    var over by remember { mutableStateOf("") }
+    val row = box.rows[at.coerceAtMost(last)]
+    val tucked = asking.isNotEmpty() && over != asking
+    Column(modifier.fillMaxWidth().padding(bottom = 8.dp).glass(RoundedCornerShape(22.dp))) {
+        Row(
+            Modifier.fillMaxWidth().then(if (tucked) Modifier.tap { over = asking } else Modifier).heightIn(min = 46.dp).padding(start = 18.dp, end = if (tucked) 18.dp else 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(box.word, color = p.act, fontSize = 14.sp, lineHeight = 20.sp, fontFamily = FontFamily.Monospace)
+            Text(
+                row.ask,
+                color = p.fg,
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+                fontWeight = if (tucked) FontWeight.Normal else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 10.dp),
+            )
+            if (tucked) {
+                Ico(R.drawable.ic_chevron_up, p.mute, size = 15.dp)
+            } else {
+                if (last > 0) {
+                    AsideIcon(R.drawable.ic_chevron_left, R.string.aside_prev, at > 0) { at-- }
+                    Text("${at + 1}/${last + 1}", color = p.mute, fontSize = 13.sp, lineHeight = 18.sp)
+                    AsideIcon(R.drawable.ic_chevron_right, R.string.aside_next, at < last) { at++ }
+                }
+                AsideIcon(R.drawable.ic_x, R.string.close) { onDone(false) }
+            }
+        }
+        if (tucked) return@Column
+        if (row.busy || row.error.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (row.busy) Sticks(17.dp) else Ico(R.drawable.ic_triangle_alert, p.mute, size = 17.dp)
+                Text(if (row.busy) stringResource(R.string.aside_busy) else row.error, color = p.mute, fontSize = 14.sp, lineHeight = 20.sp)
+            }
+        } else {
+            Column(Modifier.weight(1f, fill = false).heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+                Markdown(row.md, size = 15.5.sp)
+            }
+        }
+        if (!row.busy) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextLink(stringResource(R.string.aside_more)) { onMore("${box.word} ") }
+                if (box.fork && at == last && row.md.isNotEmpty()) TextLink(stringResource(R.string.aside_fork)) { onDone(true) }
+                Spacer(Modifier.weight(1f))
+                if (row.md.isNotEmpty()) CopyButton(row.md)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AsideIcon(icon: Int, label: Int, enabled: Boolean = true, onClick: () -> Unit) {
+    val name = stringResource(label)
+    Box(
+        Modifier.size(38.dp).clip(CircleShape).clickable(enabled, onClick = onClick).semantics { contentDescription = name },
+        contentAlignment = Alignment.Center,
+    ) { Ico(icon, if (enabled) kuai.mute else kuai.dim, size = 17.dp) }
 }
 
 /** 先列几个，多的点开再列 */

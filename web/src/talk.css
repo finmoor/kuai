@@ -230,6 +230,19 @@ button.ln:not(.wt):hover { color: var(--fg); }
 .csay span { flex: 1; min-width: 0; }
 .csay .ib { width: 22px; height: 22px; } .csay .ib svg { width: 14px; height: 14px; }
 /* 输入框上方：额度 */
+/* 输入框上面：旁问（/btw）的答案 */
+.casd { display: block; width: 100%; margin-bottom: 8px; border-radius: 14px; background: var(--field); box-shadow: var(--face); overflow: hidden; color: var(--fg); text-align: left; }
+.casd header, .casd.tuck { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 6px 0 14px; font-size: calc(13.5px * var(--k)); }
+.casd.tuck { height: 36px; padding-right: 14px; cursor: pointer; } .casd.tuck > svg { flex: none; width: 14px; height: 14px; color: var(--mute); }
+.casd code { flex: none; padding: 0; background: none; font: calc(12.5px * var(--k)) var(--mono); color: var(--act); }
+.casd .q { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .casd header .q { font-weight: 600; }
+.casd .turns { flex: none; display: flex; align-items: center; font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.casd .ib { flex: none; width: 28px; height: 28px; }
+.casd .a { max-height: 340px; overflow-y: auto; padding: 2px 16px 12px 14px; }
+.casd .a > .md > :first-child { margin-top: 0; } .casd .a > .md > :last-child { margin-bottom: 0; }
+.casd .ing { display: flex; align-items: center; gap: 9px; padding: 0 14px 13px; font-size: calc(13px * var(--k)); color: var(--mute); }
+.casd .ing > svg { flex: none; width: 14px; height: 14px; }
+.casd footer { display: flex; align-items: center; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--line); } .casd footer .sp { flex: 1; }
 /* 输入框上面：派出去、还在跑的子会话 */
 .stasks { margin-bottom: 8px; padding: 5px; border-radius: 14px; background: var(--field); box-shadow: var(--face); }
 .stasks button { display: flex; align-items: center; gap: 10px; width: 100%; height: 30px; padding: 0 10px; border-radius: 9px; font-size: calc(13px * var(--k)); text-align: left; color: var(--fg); }

@@ -1,0 +1,212 @@
+{
+  "about": "旁问：主对话有要批准的，关掉才出来",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 0,
+      "row": 33,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": " ▐▛███▛█   Claude Code v2.1.358"
+      },
+      {
+        "at": 6,
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "at": 6,
+        "text": " ▝▝   ▝▝   ~\\code"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "fills": [
+          {
+            "color": "48;2;50;50;50",
+            "from": 0,
+            "to": 110
+          }
+        ],
+        "text": "❯ 你好"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": "● 你好，我在。"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": "✻ Worked for 0s · done 1:56 PM"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 8,
+        "fills": [
+          {
+            "color": "48;2;50;50;50",
+            "from": 0,
+            "to": 110
+          }
+        ],
+        "text": "❯ 建个目录"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 47,
+        "text": "● 先说两句再建目录。先说两句再建目录。先说两句再建目录。先说两句再建目录。先说两句再建目录。先说两句再建目录。"
+      },
+      {
+        "at": 47,
+        "text": "  先说两句再建目录。先说两句再建目录。先说两句再建目录。先说两句再建目录。"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 55,
+        "text": "  建一个目录"
+      },
+      {
+        "at": 47,
+        "text": "  ⎿  $ mkdir btw-made"
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 6,
+        "text": ""
+      },
+      {
+        "at": 47,
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "at": 47,
+        "text": "  /btw 在干嘛？"
+      },
+      {
+        "at": 47,
+        "text": ""
+      },
+      {
+        "at": 47,
+        "text": "    旁边的答案。"
+      },
+      {
+        "at": 19,
+        "text": ""
+      },
+      {
+        "at": 47,
+        "text": "  A request is waiting for your answer. It shows once this panel closes."
+      },
+      {
+        "at": 19,
+        "text": ""
+      },
+      {
+        "at": 20,
+        "text": "  c to copy · f to fork · esc to close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 55,
+    "rows": 34,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "aside": {
+      "ask": "在干嘛？",
+      "left": 4,
+      "rows": [
+        29,
+        29
+      ]
+    },
+    "ask": {
+      "choices": [
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "kind": "dialog",
+      "mark": "5320b3836c3165dd",
+      "state": "present",
+      "title": "/btw"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着旁问",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        25
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

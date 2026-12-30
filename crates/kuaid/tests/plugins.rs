@@ -2612,6 +2612,22 @@ impl Events {
         ask
     }
 
+    /// 等旁问 `id` 答完。
+    fn aside(&self, id: &str) -> Value {
+        let found = |event: &Value| {
+            let info = match event["ev"].as_str() {
+                Some("snapshot") => &event["info"],
+                Some("info") => event,
+                _ => return None,
+            };
+            let mut list = info["asides"]["list"].as_array()?.iter();
+            let one = list.find(|one| one["id"] == id)?;
+            (one["answer"].is_string() || one["error"].is_string()).then(|| one.clone())
+        };
+        let event = self.until("旁问答完", |event| found(event).is_some());
+        found(&event).unwrap()
+    }
+
     /// 等到会话信息里的这一项是 `value`。
     fn info(&self, name: &str, value: &str) {
         self.until(value, |event| match event["ev"].as_str() {

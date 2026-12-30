@@ -1,0 +1,195 @@
+{
+  "about": "旁问：第二条，露不全，要滚动",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 0,
+      "row": 33,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 30,
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "at": 30,
+        "text": " ▝▝   ▝▝   ~\\code"
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "fills": [
+          {
+            "color": "48;2;50;50;50",
+            "from": 0,
+            "to": 110
+          }
+        ],
+        "text": "❯ 你好"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "● 你好，我在。"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "✻ Baked for 0s · done 1:47 PM"
+      },
+      {
+        "at": 30,
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "at": 30,
+        "text": "  /btw 刚才用的是哪个函数？"
+      },
+      {
+        "at": 30,
+        "text": "  /btw 讲细一点"
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "    结论"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "    用的是 usage.ts 里的 bucket()："
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "    export function bucket(rows: Row[]) {"
+      },
+      {
+        "at": 30,
+        "text": "      return rows.map((row) => row.units);"
+      },
+      {
+        "at": 30,
+        "text": "    }"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "    - 第一条：按小时分组"
+      },
+      {
+        "at": 30,
+        "text": "    - 第二条：没有事件的小时被跳过"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "    ┌───────┬──────┐"
+      },
+      {
+        "at": 30,
+        "text": "    │  列   │ 含义 │"
+      },
+      {
+        "at": 30,
+        "text": "    ├───────┼──────┤"
+      },
+      {
+        "at": 30,
+        "text": "    │ start │ 起点 │"
+      },
+      {
+        "at": 30,
+        "text": "    ├───────┼──────┤"
+      },
+      {
+        "at": 30,
+        "text": "    │ units │ 用量 │"
+      },
+      {
+        "at": 30,
+        "text": "    └───────┴──────┘"
+      },
+      {
+        "at": 30,
+        "text": "                                                                                                             ↓"
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "  ↑/↓ to scroll · tab to browse · c to copy · f to fork · x to clear history · esc to close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 30,
+    "rows": 34,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "aside": {
+      "ask": "讲细一点",
+      "folded": true,
+      "left": 4,
+      "rows": [
+        13,
+        30
+      ]
+    },
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着旁问",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        8
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

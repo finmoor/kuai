@@ -40,6 +40,8 @@ features = [
   { id = "act.send", by = "default", clear = "end ctrl+u backspace delete" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
+  # 旁问：答案画在输入框上面，长的收着，Tab 展开；哪也不存。在 1.6.6 上核对过
+  { id = "act.aside", by = "default", words = ["/btw"] },
   # 权限模式：Shift+Tab 轮着换，看状态行。「完全访问」只有启动时能选
   { id = "option:mode", by = "default", cycle = "shift+tab", order = ["auto", "plan", "supervised", "edits"] },
   { id = "option:model", by = "default", open = "/model" },

@@ -196,6 +196,42 @@ class TalkTest : Flow() {
         reads("收到：接着说")
     }
 
+    /** 旁问：答案在输入框上方的卡片里，不进对话；能追问、翻前一条，等确认时收成一行。 */
+    @Test
+    fun 干活时用btw问一句_答案在卡片里() {
+        val term = Host.chat("第一句话")
+        enter("第一句话")
+        type("slow 慢慢来")
+        send()
+        see("停止")
+        type("/btw 第一个")
+        send()
+        reads("旁边答：第一个", 30)
+        shot("旁问")
+        tap("追问")
+        holds("填好了命令") { box().text.startsWith("/btw") }
+        type("/btw 第二个")
+        send()
+        reads("旁边答：第二个", 30)
+        see("交给子任务")
+        tap("上一条")
+        reads("旁边答：第一个")
+        gone("交给子任务")
+        tap("下一条")
+        reads("旁边答：第二个")
+        gone("停止", 30)
+        holds("不进对话") { "/btw" !in Host.said(term) }
+        Host.enter(term, "run: echo hi")
+        see("允许运行命令？", 30)
+        holds("收成一行") { !mentions("旁边答：") }
+        shot("旁问收起")
+        tap("第二个")
+        reads("旁边答：第二个")
+        tap("关闭")
+        gone("第二个")
+        answer("批准")
+    }
+
     @Test
     fun 在对话和终端之间切换() {
         Host.chat("第一句话")

@@ -1793,6 +1793,41 @@ fn chat_history(
     Ok(())
 }
 
+/// 说的是旁问（`/btw …`）：等它答完，写出答案。
+fn aside_follow(ctx: &Ctx, client: &mut Client, id: &str, aside: &str) -> Result<()> {
+    let watch = client.send(m::CHAT_WATCH, json!({ "id": id }), &[])?;
+    let mut done = None;
+    client.follow(watch, &mut |chunk: Chunk| {
+        let Some(result) = chunk.result else {
+            return Ok(!chunk.last);
+        };
+        let events: Vec<ChatEvent> =
+            serde_json::from_value(result["events"].clone()).unwrap_or_default();
+        for event in events {
+            let info = match event {
+                ChatEvent::Snapshot(shot) => shot.info,
+                ChatEvent::Info(info) => *info,
+                _ => continue,
+            };
+            let list = info.asides.unwrap_or_default().list;
+            done = (list.into_iter()).find(|one| one.id == aside && !one.busy());
+            if done.is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+    let done = done.ok_or_else(|| out::failed(tr("会话已结束")))?;
+    if ctx.json {
+        return out::json(&done);
+    }
+    if !done.error.is_empty() {
+        return Err(out::failed(&done.error));
+    }
+    outln!("{}", done.answer);
+    Ok(())
+}
+
 /// 跟着对话会话：回复逐字写出来，`--json` 时每件事原样一行。`send` 给了就先说这句话，等它所在的
 /// 那一轮结束，只写这一轮里它之后的（`--json` 时也只给这些条）：程序等人确认时、到了 `limit` 时
 /// 停下，退出码 1；没给就一直跟着，到 Ctrl+C。`limit` 从发出这句话算起：发送、订阅、等回复都算。
@@ -1812,6 +1847,9 @@ fn chat_follow(
     let mut wait = match &send {
         Some(send) => {
             let sent: agent::Sent = client.call_as(m::CHAT_SEND, json!(send)).map_err(late)?;
+            if !sent.aside.is_empty() {
+                return aside_follow(ctx, client, id, &sent.aside).map_err(late);
+            }
             Some(Wait::new(sent.after, send.text.clone()))
         }
         None => None,

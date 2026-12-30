@@ -195,6 +195,15 @@ export interface AwaitRow {
   queued: boolean;
 }
 
+/** 旁问（`/btw`）的卡片 */
+export interface AsideBox {
+  word: string;
+  /** 先问的在前，至少一条 */
+  rows: { id: string; ask: string; md: string; error: string; busy: boolean }[];
+  /** 最新的一条能「交给子任务」 */
+  fork: boolean;
+}
+
 export interface ChatInfo {
   status: "starting" | "idle" | "running" | "waiting" | "stopped" | "failed";
   agent: string;
@@ -216,6 +225,7 @@ export interface ChatInfo {
   subs: SubRow[];
   /** 发给别的会话、在等回复的，和 `subs` 列在一起 */
   awaits: AwaitRow[];
+  aside: AsideBox | null;
   asks: AskView[];
   older: boolean;
   loading_older: boolean;

@@ -13,6 +13,7 @@
 //!
 //! 往终端里写的动作用 kuaid 的默认做法（清单里声明）。
 
+mod aside;
 pub mod config;
 mod later;
 pub mod launch;
@@ -80,6 +81,7 @@ pub struct Codex {
     books: records::Books,
     watches: fr_plugin::watch::Watches,
     originals: original::Originals,
+    sides: aside::Sides,
 }
 
 impl Codex {
@@ -349,7 +351,10 @@ impl Agent for Codex {
         let mut view = view::view(&ask.screen);
         let session = &ask.at.session;
         let foot = view::foot(&ask.screen);
+        let mut main = None;
         let path = (self.sessions().get_mut(session)).and_then(|open| {
+            let claim = open.claim.as_ref();
+            main = claim.map(|claim| (open.dir.clone(), claim.conversation.clone()));
             if !foot.is_empty() && open.foot != foot {
                 open.foot = foot;
                 view.rebind = open.several;
@@ -358,6 +363,15 @@ impl Agent for Codex {
         });
         let cols = view::columns(&ask.screen);
         (self.originals).fill(session, path.as_deref(), cols, &mut view);
+        if view::side_chat(&ask.screen)
+            && let Some((home, conversation)) = main
+        {
+            view.aside = self.sides.latest(&home, &conversation);
+            // 画完了、记录还没写完的，屏幕不再变也再看
+            if view.aside.as_ref().is_some_and(|aside| aside.busy) {
+                view.ttl_ms = 300;
+            }
+        }
         Ok(view)
     }
 }

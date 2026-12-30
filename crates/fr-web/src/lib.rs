@@ -2719,6 +2719,11 @@ impl Chat {
         self.state.older = older;
     }
 
+    /// 要发的是旁问（`/btw …`）：问的是什么。走 `chat.aside`，不当成一句话发。
+    pub fn aside_of(&self, text: &str) -> Option<String> {
+        fr_front::chat::aside_of(&self.state.chat, text)
+    }
+
     /// 刚发出去的话：到会话里之前先淡显着。
     pub fn set_pending(&mut self, text: Option<String>) {
         self.state.pending = text.map(Pending::new);

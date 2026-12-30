@@ -1291,9 +1291,30 @@ impl Native {
         images: &[fr_core::agent::NewImage],
     ) -> Result<fr_core::agent::Sent> {
         let talk = self.talk(term)?;
+        if images.is_empty()
+            && let Some(asked) = talk.aside_of(text)
+        {
+            let aside = talk.aside(fr_core::agent::AsideAct::Ask, &asked)?;
+            return Ok(fr_core::agent::Sent {
+                aside,
+                ..Default::default()
+            });
+        }
         let after = talk.last_said();
+        talk.tuck_aside();
         talk.say(&self.attach(text, images)?)?;
-        Ok(fr_core::agent::Sent { after })
+        Ok(fr_core::agent::Sent {
+            after,
+            ..Default::default()
+        })
+    }
+
+    /// `chat.aside`（编号是终端的），见 [`talk::Talk::aside`]。
+    pub fn aside(&self, ask: &fr_core::agent::AsideAsk) -> Result<fr_core::agent::Sent> {
+        Ok(fr_core::agent::Sent {
+            aside: self.talk(&ask.id)?.aside(ask.act, &ask.text)?,
+            ..Default::default()
+        })
     }
 
     /// `chat.send` 带着 `sub`：把这句话交给派出去的子任务。

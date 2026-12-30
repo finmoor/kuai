@@ -60,6 +60,7 @@ impl Group {
                 "act.interrupt",
                 "act.push",
                 "act.answer",
+                "act.aside",
                 "option:model",
                 "option:effort",
                 "option:mode",
@@ -84,7 +85,13 @@ pub enum By {
 }
 
 /// 有默认做法的功能点。
-pub const DEFAULTS: [&str; 4] = ["act.send", "act.interrupt", "act.push", "act.answer"];
+pub const DEFAULTS: [&str; 5] = [
+    "act.send",
+    "act.interrupt",
+    "act.push",
+    "act.answer",
+    "act.aside",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -268,6 +275,15 @@ pub struct Feature {
     pub ranges: Vec<Range>,
     #[serde(default)]
     pub os: Vec<Os>,
+    /// 旁问用：用户以这几个词开头的话是旁问（`/btw`）。默认做法用头一个，后面接上问的话敲进去
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// 旁问用：再问一句时，程序看得到前几条
+    #[serde(default)]
+    pub again: bool,
+    /// 旁问用，默认做法：只敲 `words` 的头一个、回车重新打开答案，再按这个键把它交给子任务
+    #[serde(default)]
+    pub fork: Option<String>,
     /// 打断用：依次按哪几个键（不写是一个 `esc`）。按到程序停下为止
     #[serde(default)]
     pub keys: Vec<String>,

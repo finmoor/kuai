@@ -144,6 +144,11 @@
     <string name="chat_hint_steer">Message to join this turn</string>
     <string name="chat_hint_queue">Message to queue</string>
     <string name="chat_hint_side">Message subtask · @ files</string>
+    <string name="aside_more">Ask more</string>
+    <string name="aside_fork">Hand to subtask</string>
+    <string name="aside_busy">Answering</string>
+    <string name="aside_prev">Previous</string>
+    <string name="aside_next">Next</string>
     <string name="side_over">The subtask has ended</string>
     <string name="context">Context</string>
     <string name="context_used">%1$d%% used</string>

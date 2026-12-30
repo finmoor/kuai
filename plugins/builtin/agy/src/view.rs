@@ -10,8 +10,8 @@
 use fr_core::agent::{Body, FileEdit, Item};
 use fr_core::term_text::{cells, width};
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence, Progress,
-    Screen, ScreenKind, Status, Tri, View,
+    AsideView, AskChoice, AskView, Draft, DraftState, Line, Nav, Panel, PanelOption, Presence,
+    Progress, Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
 
@@ -1214,7 +1214,8 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
         return found;
     }
     if let Some((top, bottom)) = input_box(&rows[..=end], cols) {
-        return typing(screen, &rows, (top, bottom, last), &foot, names, read);
+        let seen = typing(screen, &rows, (top, bottom, last), &foot, names, read);
+        return aside(&rows[..top], seen);
     }
     if keys(under) {
         let rows = &rows[..=last];
@@ -1231,6 +1232,69 @@ pub fn view(screen: &Screen, names: &Names, read: impl Fn(&str) -> Option<Docume
     {
         true => starting(),
         false => View::default(),
+    }
+}
+
+/// 旁问（`/btw`）画在输入框上面，左边一道竖线；开着时回车是关掉它，发不了话。`rows`：输入框以上的几行，
+/// `seen`：照没有它认的。
+///
+/// ```text
+///  ┃ /btw 刚才用的是哪个函数？
+///  ┃
+///  ┃   用的是 bucket()。
+///  ┃ Tab to expand · Enter/Esc to dismiss
+/// ```
+fn aside(rows: &[&str], seen: View) -> View {
+    let barred = |at: &usize| rows[*at].trim_start().starts_with('┃');
+    let text = |at: usize| rows[at].trim_start().trim_start_matches('┃').trim();
+    let Some(end) = rows.iter().rposition(|row| !row.is_empty()).filter(barred) else {
+        return seen;
+    };
+    let top = (0..=end).rev().take_while(barred).last().unwrap_or(end);
+    if !text(top).starts_with("/btw") {
+        return seen;
+    }
+    let head = (top..=end).find(|at| text(*at).is_empty()).unwrap_or(end);
+    let keys = text(end);
+    let busy = keys.contains("Working...");
+    let inside = (head..end).filter(|at| !text(*at).is_empty());
+    let span = inside.fold(None::<[u16; 2]>, |span, at| match span {
+        None => Some([at as u16; 2]),
+        Some([from, _]) => Some([from, at as u16]),
+    });
+    let known = busy || keys.contains("to dismiss") && span.is_some();
+    if !known || head == end {
+        return seen;
+    }
+    let ask = (top..head).map(text).collect::<Vec<_>>().join(" ");
+    View {
+        screen: ScreenKind::Terminal,
+        can_send: false,
+        draft: Draft::default(),
+        hint: "终端里开着旁问".into(),
+        leave: "esc".into(),
+        aside: Some(AsideView {
+            ask: ask.trim_start_matches("/btw").trim().to_string(),
+            busy,
+            rows: span.filter(|_| !busy),
+            left: 5,
+            folded: keys.contains("to scroll"),
+            expand: match keys.contains("(truncated)") {
+                true => "tab".into(),
+                false => String::new(),
+            },
+            ..AsideView::default()
+        }),
+        // 它上面的照旧不依据
+        noise: (top.checked_sub(1).map(|last| [0, last as u16]).into_iter())
+            .chain(
+                seen.noise
+                    .iter()
+                    .copied()
+                    .filter(|[from, _]| usize::from(*from) > end),
+            )
+            .collect(),
+        ..seen
     }
 }
 

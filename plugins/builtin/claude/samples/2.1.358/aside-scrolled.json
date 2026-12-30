@@ -1,0 +1,195 @@
+{
+  "about": "旁问：滚到中间，上下都有箭头",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 0,
+      "row": 33,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 30,
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "at": 30,
+        "text": " ▝▝   ▝▝   ~\\code"
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "fills": [
+          {
+            "color": "48;2;50;50;50",
+            "from": 0,
+            "to": 110
+          }
+        ],
+        "text": "❯ 你好"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "● 你好，我在。"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "✻ Baked for 0s · done 1:47 PM"
+      },
+      {
+        "at": 30,
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "at": 30,
+        "text": "  /btw 刚才用的是哪个函数？"
+      },
+      {
+        "at": 30,
+        "text": "  /btw 讲细一点"
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 31,
+        "text": "    - 第二条：没有事件的小时被跳过                                                                           ↑"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 31,
+        "text": "    ┌───────┬──────┐"
+      },
+      {
+        "at": 31,
+        "text": "    │  列   │ 含义 │"
+      },
+      {
+        "at": 31,
+        "text": "    ├───────┼──────┤"
+      },
+      {
+        "at": 31,
+        "text": "    │ start │ 起点 │"
+      },
+      {
+        "at": 31,
+        "text": "    ├───────┼──────┤"
+      },
+      {
+        "at": 31,
+        "text": "    │ units │ 用量 │"
+      },
+      {
+        "at": 31,
+        "text": "    └───────┴──────┘"
+      },
+      {
+        "at": 31,
+        "text": ""
+      },
+      {
+        "at": 31,
+        "text": "    第 1 段。这一段说明为什么要这样做，写得长一些，好看折行以后是什么样子，中间带着 code 和 链接"
+      },
+      {
+        "at": 31,
+        "text": "    (https://example.com)。"
+      },
+      {
+        "at": 31,
+        "text": ""
+      },
+      {
+        "at": 31,
+        "text": "    第 2 段。这一段说明为什么要这样做，写得长一些，好看折行以后是什么样子，中间带着 code 和 链接"
+      },
+      {
+        "at": 31,
+        "text": "    (https://example.com)。"
+      },
+      {
+        "at": 31,
+        "text": ""
+      },
+      {
+        "at": 31,
+        "text": "    第 3 段。这一段说明为什么要这样做，写得长一些，好看折行以后是什么样子，中间带着 code 和 链接"
+      },
+      {
+        "at": 31,
+        "text": "    (https://example.com)。"
+      },
+      {
+        "at": 30,
+        "text": "                                                                                                             ↓"
+      },
+      {
+        "at": 30,
+        "text": ""
+      },
+      {
+        "at": 30,
+        "text": "  ↑/↓ to scroll · tab to browse · c to copy · f to fork · x to clear history · esc to close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 31,
+    "rows": 34,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "aside": {
+      "ask": "讲细一点",
+      "folded": true,
+      "left": 4,
+      "rows": [
+        13,
+        30
+      ]
+    },
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着旁问",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        8
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

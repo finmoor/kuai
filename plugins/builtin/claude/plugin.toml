@@ -49,6 +49,8 @@ features = [
   # 屏幕上写着「ctrl+x ctrl+s to send now」的按它写的（在跑的命令转到后台）；没写的打断，排着的接着就交
   { id = "act.push", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
+  # 旁问：答案盖在屏幕上、哪也不存。关掉以后只敲 `/btw` 重新打开，`f` 交给带工具的子任务。在 2.1.358 上核对过
+  { id = "act.aside", by = "default", words = ["/btw"], again = true, fork = "f" },
   # 权限模式：Shift+Tab 轮着换，只管这一个会话。后两样要能用才轮得到
   { id = "option:mode", by = "default", cycle = "shift+tab", order = ["supervised", "edits", "plan", "full", "auto"] },
   # 模型、思考深度：打开面板、挪到要的那个，按面板上写的「只管这一个会话」的键（多数是 s，回车是

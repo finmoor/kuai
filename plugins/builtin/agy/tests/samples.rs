@@ -284,3 +284,55 @@ fn 一轮是怎么停的_打断的_出错的只写在画面上() {
     assert!(text.ends_with(": Bad Gateway"), "{text}");
     assert_eq!(how("idle"), None);
 }
+
+/// 旁问（`/btw`）画在输入框上面。
+#[test]
+fn 旁问_给问题和答案在哪几行_收着的先展开_没露全的要改高() {
+    let (screen, _) = sample("idle");
+    let top = (screen.lines.iter())
+        .rposition(|line| line.text.starts_with('>'))
+        .unwrap()
+        - 1;
+    let with = |rows: &[&str]| {
+        let mut screen = screen.clone();
+        let rows = rows.iter().map(|text| Line {
+            text: text.to_string(),
+            ..Line::default()
+        });
+        screen.lines.splice(top - 1..top, rows);
+        seen(&screen)
+    };
+    let from = top as u16 - 1;
+    let head = [" ┃ /btw 刚才用的是", " ┃ 哪个函数？", " ┃"];
+    let after = |rows: &[&'static str]| with(&[&head, rows].concat());
+    let done = after(&[
+        " ┃   用的是 bucket()。",
+        " ┃",
+        " ┃   没有别的。",
+        " ┃ Enter/Esc to dismiss",
+    ]);
+    assert_eq!(done.screen, ScreenKind::Terminal);
+    assert_eq!((done.can_send, done.leave.as_str()), (false, "esc"));
+    let aside = done.aside.unwrap();
+    assert_eq!(aside.ask, "刚才用的是 哪个函数？");
+    assert_eq!((aside.rows, aside.left), (Some([from + 3, from + 5]), 5));
+    assert!(!aside.busy && !aside.folded && aside.expand.is_empty());
+
+    let busy = after(&[" ┃ Working... (Enter/Esc to cancel)"]);
+    assert!(
+        busy.aside
+            .is_some_and(|aside| aside.busy && aside.rows.is_none())
+    );
+    let shut = after(&[
+        " ┃   一",
+        " ┃ ... (truncated) — Tab to expand · Enter/Esc to dismiss",
+    ]);
+    assert_eq!(shut.aside.unwrap().expand, "tab");
+    let part = after(&[
+        " ┃   一",
+        " ┃ ↑/↓ to scroll (1-17 of 28) — Tab to collapse · Enter/Esc to dismiss",
+    ]);
+    assert!(part.aside.is_some_and(|aside| aside.folded));
+    // 别的带竖线的不是
+    assert!(with(&[" ┃ 引用一句"]).aside.is_none());
+}

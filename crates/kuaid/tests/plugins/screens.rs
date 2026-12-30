@@ -96,6 +96,11 @@ const submit = () => {
   const text = draft.join("");
   (draft = []), (at = 0);
   if (!text) return;
+  if (/^\/btw/.test(text)) {
+    if (text !== "/btw") (wide = 1), (asked = text.slice(5)), (answering = asked === "没完" ? 1e9 : 3);
+    side = true;
+    return;
+  }
   put("user", text);
   const stop = { 慢慢来: 1, 停两下: 2, 派出去: 99, 停不下: 99 }[text];
   helping = text === "派出去";
@@ -105,7 +110,11 @@ const submit = () => {
 };
 const press = (key) => {
   if (/^\x1b\[20[01]~$/.test(key)) return void (pasting = key === "\x1b[200~");
-  if (layers.length) {
+  if (side) {
+    if (key === "\t") wide = 2;
+    if (key === "f") answer(`子任务：${asked}`);
+    if (key === "f" || key === "\x1b") (side = false), (answering = 0);
+  } else if (layers.length) {
     if (key === "/" && layers.length === 1) layers.push("FIND");
     if (key === "\x1b") layers.pop(), (blank = 4);
   } else if (pick >= 0) {
@@ -120,10 +129,21 @@ const press = (key) => {
   else if (key >= " " && key[0] !== "\x1b") draft.splice(at++, 0, key);
 };
 
+// 旁问盖在屏幕上，哪也不记。先收着，Tab 展开，屏幕不够高的还露不全
+let side = false, asked = "", answering = 0, wide = 1;
+const beside = () => {
+  if (answering) return [`? ${asked}`, "  ...", "ASIDE"];
+  const all = Array.from({ length: 60 }, (_, n) => `  - 第 ${n + 1} 条：${asked}`);
+  const room = Math.min(wide === 1 ? 2 : process.stdout.rows - 3, all.length);
+  const rest = wide === 1 ? " TAB" : room < all.length ? " MORE" : "";
+  return [`? ${asked}`, ...all.slice(0, room), `ASIDE${rest}`];
+};
+
 let blank = 0;
 const RULE = "─".repeat(40);
 const body = () => {
   if (blank) return ["", "..."];
+  if (side) return beside();
   if (layers.length) return ["· 第一句", "· 第二句", RULE, layers.join(" ")];
   if (pick >= 0 && process.stdout.rows < 10) return [`> ${OPTIONS[0]}`, "+2 more", "ASK"];
   if (pick >= 0) return ["Run it?", "", "npm test", "", ...OPTIONS.map((one, n) => `${n === pick ? ">" : " "} ${one}`), "", "ASK"];
@@ -133,6 +153,7 @@ const draw = () => process.stdout.write("\x1b[H\x1b[2J" + body().join("\r\n"));
 const tick = () => {
   draw();
   if (blank) blank--, setTimeout(tick, 60);
+  else if (answering) answering--, setTimeout(tick, 100);
 };
 process.stdout.write("\x1b[?1049h\x1b[?2004h");
 draw();
@@ -171,6 +192,7 @@ features = [
   { id = "act.send", by = "default", clear = "ctrl+k ctrl+u" },
   { id = "act.interrupt", by = "default", keys = ["esc", "esc"] },
   { id = "act.answer", by = "default" },
+  { id = "act.aside", by = "default", words = ["/btw"], fork = "f" },
 ]
 "#,
     r#"
@@ -196,6 +218,11 @@ serve({
     const foot = rows[end] ?? "";
     // 看不出底下在不在干活，照实说
     if (foot.startsWith("RECORD")) return { screen: "terminal", busy: "unknown", ask: { state: "none" }, leave: "esc", hint: foot };
+    if (foot.startsWith("ASIDE")) {
+      const busy = rows[1] === "  ...";
+      const aside = { ask: rows[0].slice(2), busy, rows: [1, end - 1], left: 2, folded: foot.endsWith("MORE"), expand: foot.endsWith("TAB") ? "tab" : "" };
+      return { screen: "terminal", busy: "unknown", ask: { state: "none" }, leave: "esc", hint: foot, aside };
+    }
     const cancel = { id: "cancel", kind: "cancel", label: "", key: "esc" };
     const shut = { state: "present", mark: "shut", kind: "dialog", title: "Run it?", complete: true, choices: [cancel] };
     if (foot === "ASK" && rows[end - 1] === "+2 more") return { screen: "terminal", folded: true, ask: shut };
@@ -286,6 +313,57 @@ fn 盖着几层只给人看的屏幕_先一层层关掉再操作_看不出忙闲
         "running"
     );
     home.kuai(&["session", "cancel", &term]);
+    home.talking(&term, "idle");
+
+    // 旁问：先展开、再拉高，读得全；读完关掉，不进对话。盖着别的时照样问得了
+    let asides = || home.api("talk.inspect", json!({ "id": term }));
+    let one = |id: &str| -> Value {
+        let ask = json!({ "id": term, "act": "ask", "text": id });
+        let sent = home.api("chat.aside", ask);
+        assert_eq!(sent["after"], Value::Null, "{sent}");
+        watch.aside(sent["aside"].as_str().unwrap())
+    };
+    cover(&["Ctrl+O", "/"], "RECORD FIND");
+    let first = one("哪个函数？");
+    let want: Vec<String> = (1..=60)
+        .map(|n| format!("- 第 {n} 条：哪个函数？"))
+        .collect();
+    assert_eq!(first["answer"], want.join("\n"), "{first}");
+    home.wait("关掉了", || {
+        let seen = asides();
+        let mut all = seen.as_array().unwrap().iter();
+        let own = all.find(|one| one["term"] == *term)?;
+        (own["screen"]["kind"] == "input").then_some(())
+    });
+    assert_eq!(said().len(), 3, "不进对话");
+    // 照平常发话写的也是旁问，命令行等到的是答案
+    let told = home.kuai(&["session", "send", &term, "--wait", "/btw 第二个"]);
+    assert!(told.starts_with("- 第 1 条：第二个\n"), "{told}");
+    // 干活时也能问，不打断
+    send("慢慢来");
+    home.talking(&term, "running");
+    one("在干嘛");
+    home.talking(&term, "running");
+    home.kuai(&["session", "cancel", &term]);
+    home.talking(&term, "idle");
+    // 还在答的时候照常发话：等它答完，两边都不丢
+    let before = said().len();
+    let sent = json!({ "id": term, "act": "ask", "text": "又一个" });
+    let sent = home.api("chat.aside", sent);
+    send("别丢");
+    assert_eq!(said().len(), before + 1);
+    let kept = watch.aside(sent["aside"].as_str().unwrap());
+    assert!(
+        kept["answer"].as_str().unwrap().contains("又一个"),
+        "{kept}"
+    );
+    home.talking(&term, "idle");
+    // 交给子任务的是最新的一条
+    home.api("chat.aside", json!({ "id": term, "act": "fork" }));
+    home.wait("交给子任务", || {
+        let text = std::fs::read_to_string(&log).unwrap();
+        text.contains("子任务：又一个").then_some(())
+    });
     home.talking(&term, "idle");
 
     // 矮屏幕上只剩一项的确认框：看得全，没有快捷键的挪过去选

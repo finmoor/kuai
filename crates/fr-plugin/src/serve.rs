@@ -204,6 +204,9 @@ pub trait Agent: Send + Sync + 'static {
     fn act_answer(&self, act: ActAnswer) -> Reply<()> {
         Err(RpcError::unsupported())
     }
+    fn act_aside(&self, act: ActAside) -> Reply<Asided> {
+        Err(RpcError::unsupported())
+    }
     fn option_set(&self, set: OptionSet) -> Reply<()> {
         Err(RpcError::unsupported())
     }
@@ -385,6 +388,7 @@ fn request(agent: &dyn Agent, method: &str, params: Value) -> Reply<Value> {
         "act.interrupt" => done(agent.act_interrupt(rpc::params(params)?)),
         "act.push" => done(agent.act_push(rpc::params(params)?)),
         "act.answer" => done(agent.act_answer(rpc::params(params)?)),
+        "act.aside" => rpc::result(agent.act_aside(rpc::params(params)?)?),
         "option.set" => done(agent.option_set(rpc::params(params)?)),
         "preview.open" => rpc::result(agent.preview_open(rpc::params(params)?)?),
         "hosts.list" => rpc::result(agent.hosts_list(rpc::params(params)?)?),

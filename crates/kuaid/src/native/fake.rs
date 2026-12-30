@@ -353,6 +353,8 @@ enum Overlay {
     Switch(usize, usize),
     /// `/mobile`：一张图，对话里答不了，按 Esc 关
     Mobile,
+    /// `/btw`：问过的在 [`Fake::asked`] 里
+    Aside,
 }
 
 /// 不在终端里问的（控制协议）：额度照 `usage.json`，没有的退出。
@@ -439,6 +441,9 @@ struct Fake {
     act: Option<Act>,
     todo: std::collections::VecDeque<Option<Act>>,
     overlay: Option<Overlay>,
+    /// `/btw` 问过的几条，最后一条什么时候答完
+    asked: Vec<String>,
+    answers: Instant,
     /// 画着认不出的界面（`/blur`）
     blurred: bool,
     model: usize,
@@ -578,6 +583,8 @@ impl Fake {
             act: None,
             todo: Default::default(),
             overlay,
+            asked: Vec::new(),
+            answers: Instant::now(),
             blurred: false,
             model: model.unwrap_or(2),
             effort: effort.unwrap_or(2),
@@ -823,20 +830,25 @@ impl Fake {
         self.act = Some(act);
     }
 
+    /// 在 `acts.log` 里记一行。
+    fn wrote(&self, line: &str) {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.dir.join("acts.log"));
+        if let Ok(mut file) = file {
+            let _ = writeln!(file, "{line}");
+        }
+    }
+
     /// 批了、拒绝了话里写的那件事。
     fn acted(&mut self, text: String, act: Act, allowed: bool) {
         let what = match act.tool {
             "Edit" => act.about.clone(),
             _ => act.body.clone(),
         };
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.dir.join("acts.log"));
-        if let Ok(mut file) = file {
-            let mark = if allowed { '+' } else { '-' };
-            let _ = writeln!(file, "{mark} {what}");
-        }
+        let mark = if allowed { '+' } else { '-' };
+        self.wrote(&format!("{mark} {what}"));
         let id = format!("toolu_{}", self.lines - 1);
         let said = match allowed {
             true => "ok",
@@ -913,7 +925,13 @@ impl Fake {
                 self.log.push(said(format!("Exported: {}", EXPORTS[at].0)));
                 None
             }
-            (Overlay::Mobile, "esc") => None,
+            (Overlay::Mobile | Overlay::Aside, "esc") => None,
+            (Overlay::Aside, "f") if Instant::now() >= self.answers => {
+                let asked = self.asked.last().cloned().unwrap_or_default();
+                self.wrote(&format!("fork: {asked}"));
+                None
+            }
+            (Overlay::Aside, _) => Some(Overlay::Aside),
             (Overlay::Mobile, _) => Some(Overlay::Mobile),
             (Overlay::Export(at), _) => Some(Overlay::Export(step(at, 2, "up", "down"))),
             (Overlay::Model(_), "esc") => {
@@ -1099,6 +1117,15 @@ impl Fake {
                     if self.blurred {
                         continue;
                     }
+                    // 干活时也开得了；只有 `/btw` 的重新打开上一条
+                    if let Some(rest) = said.trim().strip_prefix("/btw") {
+                        if !rest.trim().is_empty() {
+                            self.asked.push(rest.trim().to_string());
+                            self.answers = Instant::now() + Duration::from_millis(600);
+                        }
+                        self.overlay = (!self.asked.is_empty()).then_some(Overlay::Aside);
+                        continue;
+                    }
                     let open = match said.trim() {
                         "/export" => Some(Overlay::Export(0)),
                         "/mobile" => Some(Overlay::Mobile),
@@ -1223,6 +1250,20 @@ impl Fake {
                     ]
                     .map(String::from),
                 ),
+                Overlay::Aside => {
+                    lines.pop();
+                    lines.push("▔".repeat(cols as usize));
+                    lines.extend(self.asked.iter().map(|one| format!("  /btw {one}")));
+                    lines.push(String::new());
+                    if Instant::now() < self.answers {
+                        lines.extend(["    · Answering…", "", "  esc to close"].map(String::from));
+                    } else {
+                        let asked = self.asked.last().cloned().unwrap_or_default();
+                        lines.push(format!("    旁边答：{asked}"));
+                        lines.extend(["", "    - 甲", "    - 乙", ""].map(String::from));
+                        lines.push("  c to copy · f to fork · esc to close".into());
+                    }
+                }
                 Overlay::Model(at) => {
                     lines.extend([
                         "  Select model".to_string(),

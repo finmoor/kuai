@@ -6,8 +6,8 @@
 use fr_core::task::EFFORTS;
 use fr_core::term_text::{self, Prompt, Row, cells, rejoin, width};
 use fr_plugin::proto::{
-    AskChoice, AskView, Draft, DraftState, Line, Mate, Mates, Nav, Panel, PanelOption, Presence,
-    Progress, Screen, ScreenKind, Status, Tri, View,
+    AsideView, AskChoice, AskView, Draft, DraftState, Line, Mate, Mates, Nav, Panel, PanelOption,
+    Presence, Progress, Screen, ScreenKind, Status, Tri, View,
 };
 use sha2::{Digest, Sha256};
 
@@ -157,6 +157,13 @@ fn look(mut rows: Vec<Row>, cols: u16) -> View {
     let spinner = spinner_row.and_then(|at| term_text::claude_spinner(&rows[at..=at]));
     let interruptible = (rows[end.saturating_sub(12)..end].iter())
         .any(|row| row.text.to_lowercase().contains(INTERRUPT));
+
+    if let Some(mut shown) = aside(&rows, end) {
+        if spinner.is_some() || interruptible {
+            shown.busy = Tri::Yes;
+        }
+        return shown;
+    }
 
     // 提问、确认计划：也是编号的选项加「esc to cancel」，先于一般的确认框认
     let cols = usize::from(cols);
@@ -396,6 +403,73 @@ fn transcript(rows: &[Row], end: usize) -> Option<View> {
     // 在问什么要关掉这一屏才看得到
     if text.starts_with("dialog waiting") {
         view.ask = dialog(shown.to_string(), true);
+    }
+    above(&mut view, top);
+    Some(view)
+}
+
+/// 旁问（`/btw`）盖住了输入框。问过的几条列在上面，最后一条是现在这个；答案缩进四格：
+///
+/// ```text
+/// ▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+///   /btw 刚才用的是哪个函数？
+///
+///     用的是 bucket()。
+///
+///   c to copy · f to fork · esc to close
+/// ```
+fn aside(rows: &[Row], end: usize) -> Option<View> {
+    let blank = |at: &usize| rows[*at].text.trim().is_empty();
+    let top = (0..end).rev().find(|&at| rule(&rows[at].text))?;
+    if !rows[top].text.trim_start().starts_with('▔') {
+        return None;
+    }
+    let head = (top + 1..end).find(blank)?;
+    let asked: Vec<&str> = (rows[top + 1..head].iter())
+        .map(|row| row.text.trim())
+        .collect();
+    let last = asked.iter().rposition(|row| row.starts_with("/btw"))?;
+    // 底下的提示窄了会折行
+    let foot = (head..end).rev().find(blank)? + 1;
+    let keys = rows[foot..end].iter().map(|row| row.text.trim());
+    let keys = keys.collect::<Vec<_>>().join(" ");
+    if !keys.contains("esc to close") {
+        return None;
+    }
+    // 主对话有要人答的，关掉这一屏才出来
+    let waits = |at: &usize| rows[*at].text.starts_with("  A request is waiting for");
+    let waiting = (head..foot).rev().find(waits);
+    // 没露全的，上下两头的行尾画着箭头
+    let edge = |at: &usize| matches!(rows[*at].text.trim(), "↑" | "↓");
+    let inside = head..waiting.unwrap_or(foot);
+    let mut inside = inside.filter(|at| !blank(at) && !edge(at));
+    let (from, to) = match (inside.next(), inside.next_back()) {
+        (Some(from), to) => (from, to.unwrap_or(from)),
+        (None, _) => return None,
+    };
+    let busy = from == to && rows[from].text.trim_end().ends_with("Answering…");
+    let mut view = View {
+        screen: ScreenKind::Terminal,
+        busy: Tri::Unknown,
+        hint: "终端里开着旁问".into(),
+        leave: "esc".into(),
+        aside: Some(AsideView {
+            ask: asked[last..]
+                .join(" ")
+                .trim_start_matches("/btw")
+                .trim()
+                .to_string(),
+            busy,
+            rows: (!busy).then_some([from as u16, to as u16]),
+            left: 4,
+            folded: keys.contains("to scroll"),
+            ..AsideView::default()
+        }),
+        ..View::default()
+    };
+    view.ask.state = Presence::None;
+    if waiting.is_some() {
+        view.ask = dialog("/btw".into(), true);
     }
     above(&mut view, top);
     Some(view)

@@ -986,6 +986,25 @@ impl ChatHandle {
             });
             return stop;
         };
+        let asked = match images.is_empty() && files.is_empty() && self.shared.sub.is_empty() {
+            true => {
+                let state = self.shared.state.lock().unwrap();
+                fr_front::chat::aside_of(&state.core.chat, &text)
+            }
+            false => None,
+        };
+        // 旁问（`/btw …`）：不进对话，不淡显
+        if let Some(asked) = asked {
+            let call = conn.agent_aside(&agent::AsideAsk {
+                id: self.shared.id.clone(),
+                act: agent::AsideAct::Ask,
+                text: asked,
+            });
+            runtime().spawn(async move {
+                settled(&*listener, turn, text, call.await, |err| err);
+            });
+            return stop;
+        }
         // 手机上没有对话的设置：照主机记着的
         let send = agent::Send {
             id: self.shared.id.clone(),
@@ -1107,6 +1126,22 @@ impl ChatHandle {
         if let Some(conn) = self.shared.conn() {
             let call = conn.agent_push(&self.shared.id);
             (self.shared).call_as(call, |err| tf!("发送失败：{err}", err));
+        }
+    }
+
+    /// 旁问的卡片：收起，或者把最新的一条交给子任务（`fork`）。
+    pub fn aside_done(&self, fork: bool) {
+        if let Some(conn) = self.shared.conn() {
+            let act = match fork {
+                true => agent::AsideAct::Fork,
+                false => agent::AsideAct::Close,
+            };
+            let call = conn.agent_aside(&agent::AsideAsk {
+                id: self.shared.id.clone(),
+                act,
+                text: String::new(),
+            });
+            (self.shared).call_as(call, |err| err);
         }
     }
 

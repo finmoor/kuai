@@ -1,0 +1,259 @@
+{
+  "about": "旁问：旁支对话开在右边，焦点在那边",
+  "screen": {
+    "alt": true,
+    "cols": 170,
+    "cursor": {
+      "col": 116,
+      "row": 28,
+      "shown": true
+    },
+    "lines": [
+      {
+        "at": 17,
+        "text": "                                                                                                                 │ 刚才用的是…  ×                                   +  ›"
+      },
+      {
+        "at": 16,
+        "faint": 97,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 114,
+            "to": 170
+          }
+        ],
+        "text": "  >_ OpenAI Codex (v0.179.0)                                                                                     │"
+      },
+      {
+        "at": 16,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 114,
+            "to": 170
+          }
+        ],
+        "text": "     ~\\code                                                                                                      │› 刚才用的是哪个函数？"
+      },
+      {
+        "at": 16,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 114,
+            "to": 170
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 17,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "› 你好                                                                                                           │• 旁边的答案：加粗 和 code。"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 17,
+        "text": "                                                                                                                 │  • 一"
+      },
+      {
+        "at": 17,
+        "text": "• 你好，我在。                                                                                                   │  • 二"
+      },
+      {
+        "at": 17,
+        "text": "                                                                                                                 │  └ Tip: Use /archive to archive the current session."
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "  Worked for <1s • 13:57                                                                                         │"
+      },
+      {
+        "at": 17,
+        "faint": 138,
+        "text": "                                                                                                                 │  Worked for <1s • 13:57"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 106,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "› 跑一下                                                                                                         │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "▸ Worked for 1s • 13:57                                                                                          │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 81,
+        "text": "✗ Request denied for codex to run sleep 20                                                                       │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 110,
+        "text": "• 好                                                                                                             │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 16,
+        "text": "                                                                                                                 │────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 16,
+        "faint": 25,
+        "text": "                                                                                                                 │› Ask a follow-up question"
+      },
+      {
+        "at": 16,
+        "text": "                                                                                                                 │────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 16,
+        "text": "›                                                                                                                │  GPT-6.2-Sol medium ·"
+      },
+      {
+        "at": 16,
+        "text": "                                                                                                                 │  ~\\code                                                "
+      },
+      {
+        "at": 17,
+        "text": "  GPT-6.2-Sol medium · ~\\code                                                         · 你好                     │            · 刚才用的是哪个函数？ · Agent"
+      },
+      {
+        "at": 16,
+        "text": "                                                                                                                 │  ← for agents · ? for shortcuts"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 17,
+    "rows": 34,
+    "title": "刚才用的是哪个函数？ | cwd"
+  },
+  "view": {
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着侧栏：← for agents · ? for shortcuts",
+    "leave": "ctrl+x -",
+    "noise": [],
+    "screen": "terminal",
+    "status": {}
+  }
+}

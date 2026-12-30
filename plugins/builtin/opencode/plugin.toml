@@ -44,6 +44,8 @@ features = [
   { id = "act.interrupt", subs = true },
   { id = "act.push" },
   { id = "act.answer" },
+  # 旁问：服务照会话现在的内容答一句，不写进会话
+  { id = "act.aside", words = ["/btw"], again = true },
   { id = "option:model" },
   { id = "option:effort" },
   { id = "option:mode" },

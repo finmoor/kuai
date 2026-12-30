@@ -96,7 +96,7 @@ kuaid 每 10 秒发一次，照抄 `n` 回去。连着 3 次没回算卡死了�
 | `notify.send`、`events.push`、`trigger.watch`、`trigger.unwatch`、`view.open` | 30 秒 |
 | `caps`、`quota`、`quota.reset` | 100 秒 |
 | `secret.get`、`secret.list` | 120 秒 |
-| `oneshot` | 5 分钟 |
+| `oneshot`、`act.aside` | 5 分钟 |
 | `step.run` | 10 分钟 |
 | `files.get`、`files.put`、`files.remove` | 30 秒没报[进度](#hostprogress)；`files.get` 写的文件在变大也算 |
 | 别的，`records.read` 第一次读 | 60 秒 |

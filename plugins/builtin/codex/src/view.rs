@@ -283,9 +283,30 @@ fn aside(first: &str, last: &str) -> Option<(String, &'static str)> {
     let leave = match away {
         true => "",
         false if selecting(last) => "q",
+        // 旁支对话里 Esc 关不掉这一栏
+        false if tabs && chats(first) && !last.contains("esc ") => "ctrl+x -",
         false => "esc",
     };
     Some((format!("终端里开着{name}：{last}"), leave))
+}
+
+/// 旁边开着侧栏，里面有旁支对话（不只是 ` Diff  ×`）。
+pub fn side_chat(screen: &Screen) -> bool {
+    let end = used(&screen.lines);
+    let Some(first) = screen.lines[..end].iter().find(|row| !blank(row)) else {
+        return false;
+    };
+    let tabs = match split(&screen.lines[..end], screen.cols) {
+        Some(split) if split.from == 0 => slice(&first.text, split.to + 1, screen.cols.into()),
+        Some(_) => return false,
+        None => &first.text,
+    };
+    aside(tabs, "").is_some_and(|(hint, _)| hint.contains("侧栏")) && chats(tabs)
+}
+
+/// 侧栏的标签里有旁支对话的。
+fn chats(tabs: &str) -> bool {
+    (tabs.rsplit(" ×").skip(1)).any(|tab| !matches!(tab.trim(), "" | "Diff"))
 }
 
 /// 提示行写着正在选择文字（`Ctrl+X [`）：按 `q` 退出来。写法随宽度、选没选中变。

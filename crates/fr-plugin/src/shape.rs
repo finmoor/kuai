@@ -153,6 +153,7 @@ pub const FROM_KUAID: &[Method] = methods! {
     "act.interrupt" ActInterrupt => Nothing;
     "act.push" ActPush => Nothing;
     "act.answer" ActAnswer => Nothing;
+    "act.aside" ActAside => Asided;
     "option.set" OptionSet => Nothing;
     "preview.open" PreviewAsk => Preview;
     "hosts.list" HostsAsk => HostsListed;

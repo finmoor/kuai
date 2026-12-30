@@ -6488,5 +6488,21 @@
   "以上由另一个会话的 AI 发来，不是用户本人。答完后，这一轮的最后一段回复自动送回 {number}，不用另外发送。": "Ce qui précède a été envoyé par l’IA d’une autre session, pas par l’utilisateur. À la fin, la dernière réponse de ce tour est renvoyée automatiquement à {number} ; ne l’envoyez pas vous-même.",
   "{numbers} 是 Kuai 会话。发消息并等它回复：kuai session send <会话号> '<消息>' --reply；发完结束这一轮，回复会自动送来。看它的对话：kuai session capture <会话号> -n 20": "{numbers} : sessions Kuai. Pour envoyer un message et recevoir une réponse : kuai session send <numéro> '<message>' --reply ; terminez ensuite ce tour, la réponse arrivera d’elle-même. Pour lire le chat d’une session : kuai session capture <numéro> -n 20",
   "各主机的会话可以按会话号互相发送消息": "Les sessions de tous les hôtes peuvent s’envoyer des messages par numéro de session",
-  "其他主机|标题": "Autres hôtes"
+  "其他主机|标题": "Autres hôtes",
+  "该程序不支持 /btw": "Ce programme ne prend pas en charge /btw.",
+  "上一个 /btw 问题尚未答完": "La question /btw précédente n'a pas encore reçu de réponse.",
+  "程序未给出答案": "Le programme n'a pas donné de réponse.",
+  "/btw 已在终端中关闭": "/btw a été fermé dans le terminal.",
+  "终端中未显示答案，请切换到终端查看": "La réponse n'est pas apparue dans le terminal. Basculez vers le terminal pour vérifier.",
+  "等待答案超时，请切换到终端查看": "Délai d'attente de la réponse dépassé. Basculez vers le terminal pour vérifier.",
+  "未能交给子任务，请切换到终端": "Impossible de confier la question à une sous-tâche. Basculez vers le terminal.",
+  "该程序不支持此操作": "Ce programme ne prend pas en charge cette action.",
+  "顺带提问，不打断当前工作": "Poser une question en passant sans interrompre le travail en cours",
+  "请输入问题": "Saisissez une question.",
+  "正在回答": "Réponse en cours",
+  "追问": "Question de suivi",
+  "交给子任务": "Confier à une sous-tâche",
+  "由子任务继续，可使用工具": "Une sous-tâche prend le relais et peut utiliser des outils",
+  "上一条": "Précédente",
+  "下一条": "Suivante"
 }

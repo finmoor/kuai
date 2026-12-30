@@ -1,0 +1,299 @@
+{
+  "about": "旁问：问要不要归档这条旁支",
+  "screen": {
+    "alt": true,
+    "cols": 170,
+    "cursor": {
+      "col": 155,
+      "row": 33,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 17,
+        "text": "                                                                                                                 │ 刚才用的是…  ×                                   +  ›"
+      },
+      {
+        "at": 16,
+        "faint": 97,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 114,
+            "to": 170
+          }
+        ],
+        "text": "  >_ OpenAI Codex (v0.179.0)                                                                                     │"
+      },
+      {
+        "at": 16,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 114,
+            "to": 170
+          }
+        ],
+        "text": "     ~\\code                                                                                                      │› 刚才用的是哪个函数？"
+      },
+      {
+        "at": 16,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 114,
+            "to": 170
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 17,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "› 你好                                                                                                           │• 旁边的答案：加粗 和 code。"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 113
+          }
+        ],
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 17,
+        "text": "                                                                                                                 │  • 一"
+      },
+      {
+        "at": 17,
+        "text": "• 你好，我在。                                                                                                   │  • 二"
+      },
+      {
+        "at": 18,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 18,
+        "faint": 138,
+        "text": "  Worked for <1s • 13:57                                                                                         │  Worked for <1s • 13:57"
+      },
+      {
+        "at": 18,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 21,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 49
+          },
+          {
+            "color": "48;2;68;68;68",
+            "from": 121,
+            "to": 170
+          }
+        ],
+        "text": ""
+      },
+      {
+        "at": 21,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 49
+          },
+          {
+            "color": "48;2;68;68;68",
+            "from": 121,
+            "to": 170
+          }
+        ],
+        "text": "› 跑一下                                           Archive this session?                                                  句"
+      },
+      {
+        "at": 21,
+        "faint": 87,
+        "fills": [
+          {
+            "color": "48;2;68;68;68",
+            "from": 0,
+            "to": 49
+          },
+          {
+            "color": "48;2;68;68;68",
+            "from": 121,
+            "to": 170
+          }
+        ],
+        "text": "                                                   This will remove it from Side chats."
+      },
+      {
+        "at": 21,
+        "text": ""
+      },
+      {
+        "at": 21,
+        "faint": 23,
+        "text": "▸ Worked for 1s • 13:57"
+      },
+      {
+        "at": 21,
+        "text": "                                                 › 1. No, don't archive  Return to the current session"
+      },
+      {
+        "at": 21,
+        "faint": 72,
+        "text": "✗ Request denied for codex to run sleep 20         2. Yes, archive       Archive this session now                        d for <1s • 13:57"
+      },
+      {
+        "at": 21,
+        "text": ""
+      },
+      {
+        "at": 21,
+        "faint": 5,
+        "text": "• 好                                               enter select · esc back"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 15,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 21,
+        "faint": 114,
+        "text": "                                                                                                                 │"
+      },
+      {
+        "at": 21,
+        "text": "                                                                                                                 │────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 21,
+        "faint": 25,
+        "text": "                                                                                                                 │› Ask a follow-up question"
+      },
+      {
+        "at": 21,
+        "text": "›                                                                                                                │────────────────────────────────────────────────────────"
+      },
+      {
+        "at": 21,
+        "text": "                                                                                                                 │  GPT-6.2-Sol medium ·"
+      },
+      {
+        "at": 21,
+        "text": "  GPT-6.2-Sol medium · ~\\code                                                         · 你好                     │  ~\\code                                                "
+      },
+      {
+        "at": 21,
+        "text": "                                                                                                                 │            · 刚才用的是哪个函数？ · Agent"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 21,
+    "rows": 34,
+    "title": "刚才用的是哪个函数？ | cwd"
+  },
+  "view": {
+    "ask": {
+      "choices": [
+        {
+          "hint": "Return to the current session",
+          "id": "o1",
+          "kind": "other",
+          "label": "No, don't archive",
+          "selected": true
+        },
+        {
+          "hint": "Archive this session now",
+          "id": "o2",
+          "kind": "other",
+          "label": "Yes, archive"
+        },
+        {
+          "id": "cancel",
+          "key": "esc",
+          "kind": "cancel",
+          "label": ""
+        }
+      ],
+      "complete": true,
+      "detail": "│› 刚才用│\n│\n│• 旁边的│\n│  • 一│  • 二│\n│  Worke │\nArchive this session?\nThis will remove it from Side chats.",
+      "kind": "menu",
+      "mark": "12e8736897941588",
+      "nav": {
+        "confirm": "enter",
+        "next": "down",
+        "prev": "up"
+      },
+      "state": "present",
+      "title": "│ 刚才用│"
+    },
+    "busy": "no",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "noise": [],
+    "screen": "ask",
+    "status": {}
+  }
+}

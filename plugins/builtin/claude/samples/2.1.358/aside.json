@@ -1,0 +1,194 @@
+{
+  "about": "旁问：答完了，一屏放得下",
+  "screen": {
+    "alt": true,
+    "cols": 110,
+    "cursor": {
+      "col": 0,
+      "row": 33,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": " ▐▛███▛█   Claude Code v2.1.358"
+      },
+      {
+        "at": 7,
+        "text": "▝▜██████▀  Haiku 5.5 · API Usage Billing"
+      },
+      {
+        "at": 7,
+        "text": " ▝▝   ▝▝   ~\\code"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "fills": [
+          {
+            "color": "48;2;50;50;50",
+            "from": 0,
+            "to": 110
+          }
+        ],
+        "text": "❯ 你好"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": "● 你好，我在。"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": "✻ Baked for 0s · done 1:47 PM"
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 7,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 10,
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "at": 10,
+        "text": "  /btw 刚才用的是哪个函数？"
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "    短的答案：用的是 bucket()。"
+      },
+      {
+        "at": 10,
+        "text": ""
+      },
+      {
+        "at": 26,
+        "text": "  c to copy · f to fork · esc to close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 26,
+    "rows": 34,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "aside": {
+      "ask": "刚才用的是哪个函数？",
+      "left": 4,
+      "rows": [
+        31,
+        31
+      ]
+    },
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着旁问",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        27
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

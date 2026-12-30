@@ -1693,6 +1693,12 @@ impl Connection {
         async move { call.await.map(|_| ()) }.boxed()
     }
 
+    /// 旁问：问一句、打开、收起、交给子任务。
+    pub fn agent_aside(&self, ask: &fr_core::agent::AsideAsk) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::CHAT_ASIDE, json!(ask), Vec::new());
+        async move { call.await.map(|_| ()) }.boxed()
+    }
+
     /// 这个会话额度重置后替不替人继续。
     pub fn agent_go_on(&self, id: &str, on: bool) -> BoxFuture<'static, Result<()>> {
         let ask = fr_core::agent::GoOn { id: id.into(), on };

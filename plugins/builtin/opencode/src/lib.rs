@@ -53,6 +53,10 @@ pub const PROGRAM: &str = "opencode";
 const VIEW_KEEP: Duration = Duration::from_millis(400);
 /// 问一句最多等这么久：比 kuaid 的时限（5 分钟）早一点，好说得出原因
 const ONESHOT_WAIT: Duration = Duration::from_secs(290);
+/// 旁问前面交代的，和它自己的界面写的一样
+const ASIDE: &str = "The user is asking a quick side question about the conversation so far. \
+                     Answer directly and concisely in markdown from what you already know. \
+                     Do not call any tools and do not take any actions.";
 /// 服务刚起来、模型列表还是空的：最多等这么久
 const MODELS_WAIT: Duration = Duration::from_secs(15);
 /// 屏幕不变时 kuaid 隔这么久再来问一次（状态在服务那边，不看屏幕）
@@ -1224,6 +1228,35 @@ impl Agent for OpenCode {
             std::thread::sleep(Duration::from_millis(100));
         }
         Ok(())
+    }
+
+    /// 界面上的 `/btw` 用的也是这个接口。它只看会话里的，前几条旁问另外带上。
+    fn act_aside(&self, act: ActAside) -> Reply<Asided> {
+        let (open, id) = (self.open(&act.at)?, self.conversation(&act.at)?);
+        let mut parts = vec![ASIDE.to_string()];
+        if !act.before.is_empty() {
+            let said = (act.before.iter()).map(|one| format!("Q: {}\nA: {}", one.ask, one.answer));
+            parts.push(format!(
+                "Earlier side questions and your answers:\n\n{}",
+                said.collect::<Vec<_>>().join("\n\n")
+            ));
+        }
+        parts.push(act.text);
+        let body = json!({ "prompt": parts.join("\n\n") });
+        let http = self.served(&open.open.ctx, false)?.http;
+        let path = format!("/api/session/{id}/generate");
+        let found =
+            (http.call("POST", &path, Some(&body), ONESHOT_WAIT)).map_err(|err| match err {
+                Failed::Said(404, text) if text == "null" => RpcError::other(
+                    "此版本的 OpenCode 不支持 /btw，请更新",
+                )
+                .en(
+                    "This version of OpenCode does not support /btw. Update it to use this command",
+                ),
+                err => failed(err),
+            })?;
+        let text = found["data"]["text"].as_str().unwrap_or_default().trim();
+        Ok(Asided { text: text.into() })
     }
 
     fn act_answer(&self, act: ActAnswer) -> Reply<()> {

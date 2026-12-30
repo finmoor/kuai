@@ -540,7 +540,12 @@ impl ChatView {
     }
 
     /// 回复里的 Markdown（见 [`ChatView::linked_text`]）。
-    fn markdown(&mut self, key: &str, text: String, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn markdown(
+        &mut self,
+        key: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         self.linked_text(key, &text, cx)
             .text_size(fonts::chat_px(15.))
             .line_height(relative(1.7))

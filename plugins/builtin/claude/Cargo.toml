@@ -17,3 +17,6 @@ serde.workspace = true
 serde_json.workspace = true
 # 提问的记号（按内容算的摘要）
 sha2.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true

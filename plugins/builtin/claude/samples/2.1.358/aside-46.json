@@ -1,0 +1,179 @@
+{
+  "about": "旁问：46 列，底下的提示折行",
+  "screen": {
+    "alt": true,
+    "cols": 46,
+    "cursor": {
+      "col": 0,
+      "row": 29,
+      "shown": false
+    },
+    "lines": [
+      {
+        "at": 11,
+        "text": " ▝▝   ▝▝   ~\\code"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "fills": [
+          {
+            "color": "48;2;50;50;50",
+            "from": 0,
+            "to": 46
+          }
+        ],
+        "text": "❯ 你好"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "● 你好，我在。"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "✻ Sautéed for 0s · done 1:48 PM"
+      },
+      {
+        "at": 11,
+        "text": "▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔"
+      },
+      {
+        "at": 11,
+        "text": "  /btw 讲细一点"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "    结论"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "    用的是 usage.ts 里的 bucket()："
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "    export function bucket(rows: Row[]) {"
+      },
+      {
+        "at": 11,
+        "text": "      return rows.map((row) => row.units);"
+      },
+      {
+        "at": 11,
+        "text": "    }"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "    - 第一条：按小时分组"
+      },
+      {
+        "at": 11,
+        "text": "    - 第二条：没有事件的小时被跳过"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "    ┌───────┬──────┐"
+      },
+      {
+        "at": 11,
+        "text": "    │  列   │ 含义 │"
+      },
+      {
+        "at": 11,
+        "text": "    ├───────┼──────┤"
+      },
+      {
+        "at": 11,
+        "text": "    │ start │ 起点 │"
+      },
+      {
+        "at": 11,
+        "text": "    ├───────┼──────┤                         ↓"
+      },
+      {
+        "at": 11,
+        "text": ""
+      },
+      {
+        "at": 11,
+        "text": "  ↑/↓ to scroll · c to copy · f to fork ·"
+      },
+      {
+        "at": 11,
+        "text": "  esc to close"
+      }
+    ],
+    "modes": {
+      "app_cursor": false,
+      "mouse": true,
+      "paste": true
+    },
+    "rev": 11,
+    "rows": 30,
+    "title": "✳ Claude Code"
+  },
+  "view": {
+    "aside": {
+      "ask": "讲细一点",
+      "folded": true,
+      "left": 4,
+      "rows": [
+        11,
+        26
+      ]
+    },
+    "ask": {
+      "complete": false,
+      "state": "none"
+    },
+    "busy": "unknown",
+    "can_send": false,
+    "draft": {
+      "state": "unknown"
+    },
+    "hint": "终端里开着旁问",
+    "leave": "esc",
+    "noise": [
+      [
+        0,
+        7
+      ]
+    ],
+    "screen": "terminal",
+    "status": {}
+  }
+}

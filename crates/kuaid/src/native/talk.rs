@@ -709,6 +709,8 @@ struct Core {
     awaits: Vec<fr_core::mail::Await>,
     /// 放到后台的命令（[`jobs`]）
     jobs: jobs::Jobs,
+    /// 旁问
+    asides: act::Kept,
     /// 先不给看的那一个，和从什么时候起
     hushed: Option<(String, Instant)>,
     /// 人自己打开的菜单、对话框（[`OWN`]），和它是什么时候冒出来的（毫秒）：对话里照样能选，会话列表不当成
@@ -1140,6 +1142,7 @@ impl Talk {
                 rest: None,
                 awaits: Vec::new(),
                 jobs: jobs::Jobs::default(),
+                asides: act::Kept::default(),
                 hushed: None,
                 own: None,
                 settled: HashSet::new(),
@@ -1486,6 +1489,7 @@ impl Talk {
                     core.conversation = Some(conversation.clone());
                     core.drop_records();
                     if claimed.is_some() {
+                        core.asides.clear();
                         core.state.asks.clear();
                         // 屏幕上正有提问的（新对话的确认框先出来了）：照当时的屏幕重新出卡片
                         core.ask_id.clear();
@@ -2224,9 +2228,11 @@ impl Talk {
         let typing = (view.as_ref()).is_some_and(|view| view.screen == ScreenKind::Input);
         // 人自己打开的面板不算在等人
         let own = !core.ask_id.is_empty() && self.opened_by_hand(&core, &core.ask_id);
+        // 旁问开着时它也登记成在等人
+        let aside = core.asides.typed() || (view.as_ref()).is_some_and(|view| view.aside.is_some());
         let asking = !own
             && (!core.ask_id.is_empty()
-                || (core.registered == "waiting" && !typing)
+                || (core.registered == "waiting" && !typing && !aside)
                 || (view.is_none() && hooked(HookState::Asking)));
         // 钩子报了开始：画面上还没转起来的那一下、画面看不清时就算在干活；画面明说没在干的照画面
         // （打断、答了「不」，钩子要过一阵才改回来）
@@ -2238,7 +2244,11 @@ impl Talk {
         let hidden = away
             || (view.as_ref())
                 .is_some_and(|view| view.busy == Tri::Unknown && !view.leave.is_empty());
-        let busy_now = view.as_ref().is_some_and(|view| view.busy == Tri::Yes)
+        // 旁问也会报开始、转圈：主对话没有开着的一轮就不是它在干活
+        let own = !core.asides.typed() || core.open_turn;
+        let started = started && own;
+        let spins = view.as_ref().is_some_and(|view| view.busy == Tri::Yes);
+        let busy_now = spins && own
             || ((core.half || hidden) && core.open_turn)
             || (view.is_none() && core.registered == "busy")
             || started;
@@ -2443,6 +2453,7 @@ impl Talk {
             parts: usage.is_some(),
             rest: core.rest.clone(),
             awaits: core.awaits.clone(),
+            asides: self.asides(&core),
             ..Info::default()
         };
         if info != core.state.info {

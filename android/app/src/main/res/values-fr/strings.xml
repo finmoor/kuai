@@ -153,6 +153,11 @@
     <string name="chat_hint_steer">Message à ajouter au tour en cours</string>
     <string name="chat_hint_queue">Message à mettre en attente</string>
     <string name="chat_hint_side">Message à la sous-tâche · @ fichiers</string>
+    <string name="aside_more">Question de suivi</string>
+    <string name="aside_fork">Confier à une sous-tâche</string>
+    <string name="aside_busy">Réponse en cours</string>
+    <string name="aside_prev">Précédente</string>
+    <string name="aside_next">Suivante</string>
     <string name="side_over">La sous-tâche est terminée</string>
     <string name="context">Contexte</string>
     <string name="context_used">%1$d%% utilisés</string>

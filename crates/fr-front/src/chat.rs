@@ -478,6 +478,8 @@ pub struct ChatInfo {
     pub subs: Vec<SubRow>,
     /// 发给别的会话、在等回复的，和 `subs` 列在一起
     pub awaits: Vec<AwaitRow>,
+    /// 旁问的卡片，没开着的是 None
+    pub aside: Option<AsideBox>,
     /// 要回答的事，最前面的是现在要答的
     pub asks: Vec<AskView>,
     /// 前面还有更早的对话；`loading_older`：正在读
@@ -525,6 +527,16 @@ pub fn commands(chat: &agent::State) -> Vec<agent::Command> {
             detail: detail.to_string(),
             ..agent::Command::default()
         });
+    }
+    let words = (chat.info.asides.iter()).flat_map(|asides| &asides.words);
+    for name in words.filter_map(|word| word.strip_prefix('/')) {
+        if !all.iter().any(|one| !one.skill && one.name == name) {
+            all.push(agent::Command {
+                name: name.to_string(),
+                detail: tr("顺带提问，不打断当前工作").to_string(),
+                ..agent::Command::default()
+            });
+        }
     }
     all
 }
@@ -1603,6 +1615,7 @@ fn info_of(state: &ChatState) -> ChatInfo {
         activity: activity(state, &ctx),
         subs: sub_rows(&state.chat, host_now(state)),
         awaits: await_rows(&state.chat, host_now(state)),
+        aside: aside_box(&state.chat),
         asks: match state.archived {
             true => Vec::new(),
             false => (chat.asks.iter())
@@ -1836,6 +1849,50 @@ pub fn await_rows(chat: &agent::State, host_now: u64) -> Vec<AwaitRow> {
         }
     };
     chat.info.awaits.iter().map(row).collect()
+}
+
+/// 输入框上方旁问（`/btw`）的卡片。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct AsideBox {
+    /// 写在问题前面的，也是「追问」往输入框里填的：`/btw`
+    pub word: String,
+    /// 先问的在前，至少一条
+    pub rows: Vec<AsideRow>,
+    /// 最新的一条能「交给子任务」
+    pub fork: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct AsideRow {
+    pub id: String,
+    pub ask: String,
+    pub md: String,
+    pub error: String,
+    pub busy: bool,
+}
+
+pub fn aside_box(chat: &agent::State) -> Option<AsideBox> {
+    let asides = (chat.info.asides.as_ref()).filter(|one| one.open && !one.list.is_empty())?;
+    let row = |one: &agent::Aside| AsideRow {
+        id: one.id.clone(),
+        ask: one.ask.clone(),
+        md: one.answer.clone(),
+        error: one.error.clone(),
+        busy: one.busy(),
+    };
+    Some(AsideBox {
+        word: asides.words.first().cloned().unwrap_or_default(),
+        rows: asides.list.iter().map(row).collect(),
+        fork: asides.fork,
+    })
+}
+
+/// 输入框里的字是旁问的话，问的是什么：不当成一句话发，走 `chat.aside`。
+pub fn aside_of(chat: &agent::State, text: &str) -> Option<String> {
+    let asides = chat.info.asides.as_ref()?;
+    agent::aside_of(text, &asides.words).map(str::to_string)
 }
 
 /// 同 [`activity`]，给自己排行的电脑版用（归档的它不画）。`host_now`：主机现在的时刻（Unix 毫秒）；

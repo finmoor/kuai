@@ -162,6 +162,7 @@ dependencies = [
 name = "agent-claude"
 version = "3.4.0"
 dependencies = [
+ "chrono",
  "fr-core",
  "fr-plugin",
  "memchr",

@@ -52,6 +52,8 @@ features = [
   { id = "act.send", by = "default", clear = "ctrl+k ctrl+u backspace" },
   { id = "act.interrupt", by = "default", keys = ["esc"] },
   { id = "act.answer", by = "default" },
+  # 旁问：另开一条旁支对话，画在右边一栏，答案从它的记录里读。每问一句新开一条，看不到前几条
+  { id = "act.aside", by = "default", words = ["/btw", "/side"] },
   # 模型、思考深度：`/model` 开出来先选模型、再选思考深度，回车只管这一个会话。换模型时思考深度那一层
   # 由人选；换思考深度时模型那一层照指着的（现在用的）走过去
   { id = "option:model", by = "default", open = "/model" },

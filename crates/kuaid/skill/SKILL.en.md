@@ -87,6 +87,7 @@ kuai session send <chat> '<follow-up>' --wait
 - Stop the current turn: `kuai session cancel <chat>`.
 - When the program is waiting for approval (`talk.status` is `waiting`), `--wait` stops and exits with code 1. Tell the user to handle it in Kuai. Do not approve on their behalf.
 - If the turn fails or is stopped, `--wait` exits with code 1.
+- To ask a chat something without interrupting its work: `kuai session send <chat> '/btw <question>' --wait`. This prints the answer and keeps it out of the conversation (not supported by pi).
 - New sessions appear in the Kuai sidebar, where the user can view them and join the conversation.
 - Hand-off (when the user asks to continue with another program): `kuai session new --chat <program> --from <chat> '<what to do next>'`. The new session starts in the original session's directory, and its first message carries the path of the original conversation's transcript; the original session is left as is. When a conversation is handed off to you, read the transcript named at the start and continue from there.
 

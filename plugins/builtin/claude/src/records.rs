@@ -258,6 +258,9 @@ impl Book {
         for (id, task) in self.subs.tasks() {
             let call = task.call.as_ref().or_else(|| self.reader.born.get(id));
             let Some(call) = call else {
+                if task.forked() {
+                    going.push(task.listed(id));
+                }
                 continue;
             };
             let entry =

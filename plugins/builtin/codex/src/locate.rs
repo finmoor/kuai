@@ -502,7 +502,9 @@ fn read_head(path: &Path) -> Option<Option<Head>> {
         return Some(None);
     }
     let payload = &value["payload"];
-    let child = (payload["parent_thread_id"].as_str()).is_some_and(|id| !id.is_empty());
+    // 旁问的旁支也不是一个会话
+    let child = (payload["parent_thread_id"].as_str()).is_some_and(|id| !id.is_empty())
+        || payload["thread_source"] == crate::aside::SOURCE;
     let terminal = match &payload["source"] {
         Value::Null => true,
         Value::String(source) => source == "cli",

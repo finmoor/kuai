@@ -149,6 +149,11 @@
     <string name="chat_hint_steer">진행 중인 턴에 보낼 메시지</string>
     <string name="chat_hint_queue">대기열에 추가할 메시지</string>
     <string name="chat_hint_side">하위 작업에 보낼 메시지 · @ 파일</string>
+    <string name="aside_more">추가 질문</string>
+    <string name="aside_fork">하위 작업에 넘기기</string>
+    <string name="aside_busy">답변 중</string>
+    <string name="aside_prev">이전</string>
+    <string name="aside_next">다음</string>
     <string name="side_over">하위 작업이 종료되었습니다</string>
     <string name="context">컨텍스트</string>
     <string name="context_used">%1$d%% 사용됨</string>

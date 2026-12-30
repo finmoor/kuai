@@ -13,6 +13,7 @@ import type {
   SubRow,
   AwaitRow,
 } from "./chat-types";
+import { Aside } from "./ChatAside";
 import { ChatFind } from "./ChatFind";
 import { CopyButton, Diff, Markdown, Row, topSpace, type RowActions, type RowKind } from "./ChatRows";
 import { AttachStrip, dropDraft, fetchImage, Gallery, prepare, toDrafts, Zoom, type Draft, type Shown } from "./attach";
@@ -1352,6 +1353,12 @@ function Composer(props: {
     void answer(null, "", answers, wants.length > 0 ? typed : "");
   };
 
+  /** 旁问：问一句、收起、交给子任务。没做成的把写的字 `back` 放回去 */
+  const aside = (act: "ask" | "close" | "fork", asked = "", back = "") =>
+    call("chat.aside", { id: session, act, text: asked }).catch((err) => {
+      if (back) setText((now) => now || back);
+      failed(reason(err), err);
+    });
   const sending = useRef(false);
   /** 正在做的插件命令：同一条不连着做两遍 */
   const running = useRef(new Set<string>());
@@ -1368,6 +1375,13 @@ function Composer(props: {
       return;
     }
     if (!info.say) return;
+    const asked = sub || images.length > 0 ? undefined : props.chat.aside_of(said);
+    if (asked !== undefined) {
+      setNotice("");
+      setText("");
+      void aside("ask", asked, said);
+      return;
+    }
     if (!sub && resumes(said)) return;
     // 插件的命令：不发给程序，做成了清掉这一条，没成的留着
     const command = !sub && said.startsWith("/") ? slashed(said, commands) : null;
@@ -1508,6 +1522,7 @@ function Composer(props: {
           <Icon name="chevUp" />
         </button>
       )}
+      {info.aside && <Aside box={info.aside} asking={ask?.id ?? ""} onMore={(word) => (put({ text: word, caret: word.length }), area.current?.focus())} act={(act) => void aside(act)} />}
       {ask && (
         <AskCard
           key={ask.id}

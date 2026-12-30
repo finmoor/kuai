@@ -468,6 +468,9 @@ pub mod method {
     pub const CHAT_PUSH: &str = "chat.push";
     /// 这个会话额度重置后替不替人继续（参数 [`crate::agent::GoOn`]）
     pub const CHAT_GO_ON: &str = "chat.go_on";
+    /// 旁问（参数 [`crate::agent::AsideAsk`]）：问一句、收起、打开、交给子任务。能不能看
+    /// [`crate::agent::Info::asides`]
+    pub const CHAT_ASIDE: &str = "chat.aside";
     /// 从「新建对话」开的没起来（[`crate::agent::Status::Failed`]）：再来一次；第一句话没交成
     /// （[`crate::agent::Status::Unsent`]）：再交一次
     pub const CHAT_RESTART: &str = "chat.restart";

@@ -8,6 +8,10 @@
 
 ## Unreleased
 
+- Type `/btw` and a question in a Claude Code, Codex, OpenCode or Antigravity chat to ask something on the side. The answer appears in a card above the input box, without interrupting the current work or joining the conversation. Ask follow-ups, copy the answer, or, in Claude Code, hand it to a subtask.
+- `kuai session send <chat> '/btw <question>' --wait` prints the answer to a side question.
+- Subtasks you fork yourself in Claude Code now show above the input box while they run.
+- Fixed Codex side conversations (`/side`) showing up as separate sessions, and chats refusing to send while one was open in the terminal.
 - Typing `@` in a chat now lists every session instead of only the eight oldest, with the project name in front. Sessions in the same project come first, then the most recently active ones, and typing a project name finds its sessions.
 - Sessions whose AI program is still running a command in the background now show the working icon in the session list, even after it has replied. Commands that only wait for connections, such as a development server, do not count.
 - Fixed saved sign-ins (Git, GitHub CLI, Antigravity, network shares) being erased from Windows Credential Manager on a Windows host that restarted with no one signed in, when Kuai then connected to it over SSH.

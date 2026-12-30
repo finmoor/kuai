@@ -153,6 +153,11 @@
     <string name="chat_hint_steer">Mensaje para intervenir en este turno</string>
     <string name="chat_hint_queue">Mensaje para poner en cola</string>
     <string name="chat_hint_side">Mensaje para la subtarea · @ archivos</string>
+    <string name="aside_more">Preguntar más</string>
+    <string name="aside_fork">Pasar a una subtarea</string>
+    <string name="aside_busy">Respondiendo</string>
+    <string name="aside_prev">Anterior</string>
+    <string name="aside_next">Siguiente</string>
     <string name="side_over">La subtarea ha terminado</string>
     <string name="context">Contexto</string>
     <string name="context_used">%1$d%% de uso</string>

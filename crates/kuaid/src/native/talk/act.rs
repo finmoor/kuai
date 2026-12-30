@@ -20,7 +20,9 @@ use fr_plugin::proto::{
 use fr_plugin::version::Version;
 use unicode_normalization::UnicodeNormalization as _;
 
+mod aside;
 mod later;
+pub(super) use aside::Kept;
 pub(super) use later::Listed;
 
 use super::super::images::{is_path, split};
@@ -672,7 +674,7 @@ impl Talk {
             if view.leave.is_empty() {
                 break;
             }
-            let keys = [view.leave.clone()];
+            let keys = view.leaves();
             // 刚关掉、还没重新画好的一屏认不出，或者认成别的，等它画好
             view = (self.press(session, plugin, &view, &keys, |next| {
                 match next.leave.is_empty() {

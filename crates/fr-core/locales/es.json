@@ -6488,5 +6488,21 @@
   "以上由另一个会话的 AI 发来，不是用户本人。答完后，这一轮的最后一段回复自动送回 {number}，不用另外发送。": "Lo anterior lo envió la IA de otra sesión, no el usuario. Al terminar, la última respuesta de este turno se envía automáticamente a {number}; no la envíe por separado.",
   "{numbers} 是 Kuai 会话。发消息并等它回复：kuai session send <会话号> '<消息>' --reply；发完结束这一轮，回复会自动送来。看它的对话：kuai session capture <会话号> -n 20": "{numbers}: sesiones de Kuai. Para enviar un mensaje y recibir respuesta: kuai session send <número> '<mensaje>' --reply; después termine este turno y la respuesta llegará sola. Para leer el chat de una sesión: kuai session capture <número> -n 20",
   "各主机的会话可以按会话号互相发送消息": "Las sesiones de cualquier host pueden enviarse mensajes por número de sesión",
-  "其他主机|标题": "Otros hosts"
+  "其他主机|标题": "Otros hosts",
+  "该程序不支持 /btw": "Este programa no admite /btw.",
+  "上一个 /btw 问题尚未答完": "La pregunta /btw anterior aún no tiene respuesta.",
+  "程序未给出答案": "El programa no dio ninguna respuesta.",
+  "/btw 已在终端中关闭": "/btw se cerró en el terminal.",
+  "终端中未显示答案，请切换到终端查看": "La respuesta no apareció en el terminal. Cambia al terminal para comprobarlo.",
+  "等待答案超时，请切换到终端查看": "Se agotó el tiempo de espera de la respuesta. Cambia al terminal para comprobarlo.",
+  "未能交给子任务，请切换到终端": "No se pudo pasar a una subtarea. Cambia al terminal.",
+  "该程序不支持此操作": "Este programa no admite esta acción.",
+  "顺带提问，不打断当前工作": "Haz una pregunta aparte sin interrumpir el trabajo actual",
+  "请输入问题": "Escribe una pregunta.",
+  "正在回答": "Respondiendo",
+  "追问": "Preguntar más",
+  "交给子任务": "Pasar a una subtarea",
+  "由子任务继续，可使用工具": "Una subtarea continúa y puede usar herramientas",
+  "上一条": "Anterior",
+  "下一条": "Siguiente"
 }

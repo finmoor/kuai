@@ -260,6 +260,80 @@ pub struct Info {
     /// 发给别的会话、在等回复的消息
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub awaits: Vec<crate::mail::Await>,
+    /// 旁问（`/btw`）；程序没有的是 None
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asides: Option<Asides>,
+}
+
+/// 旁问：不打断主对话问的一句。不进对话记录，也不算在等人；kuaid 记着最近几条，它重启就没了。用
+/// [`crate::protocol::method::CHAT_ASIDE`] 问、收起、打开。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asides {
+    /// 从对话里发的话以这几个词开头就是旁问（`/btw`）
+    pub words: Vec<String>,
+    /// 卡片开着
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
+    /// 再问一句时，程序看得到前几条的问和答
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub again: bool,
+    /// 最新的一条能交给子任务接着做
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fork: bool,
+    /// 先问的在前
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub list: Vec<Aside>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Aside {
+    pub id: String,
+    pub ask: String,
+    /// Markdown。只画在屏幕上的程序，是照画面还原的
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub answer: String,
+    /// 没答成的原因。它和 `answer` 都空着是还在答
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+impl Aside {
+    pub fn busy(&self) -> bool {
+        self.answer.is_empty() && self.error.is_empty()
+    }
+}
+
+/// `text` 是旁问的话，问的是什么（只有那个词的是空的）。
+pub fn aside_of<'a>(text: &'a str, words: &[String]) -> Option<&'a str> {
+    let text = text.trim();
+    (words.iter()).find_map(|word| {
+        // 中文输入法打出来的全角 `／` 一样认
+        let full = || (text.strip_prefix('／')?).strip_prefix(word.strip_prefix('/')?);
+        let rest = text.strip_prefix(word.as_str()).or_else(full)?;
+        (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+    })
+}
+
+/// `chat.aside` 的参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsideAsk {
+    pub id: String,
+    pub act: AsideAct,
+    /// 问什么
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AsideAct {
+    #[default]
+    Ask,
+    /// 重新打开收起了的
+    Open,
+    Close,
+    /// 最新的一条交给子任务
+    Fork,
 }
 
 /// 见 [`Info::rest`]。开关用 [`crate::protocol::method::CHAT_GO_ON`] 改。
@@ -1491,6 +1565,9 @@ pub struct Sent {
     /// 要认出它就在这一条后面找原文一样的：前面可能说过一模一样的话
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub after: String,
+    /// 是旁问，没进对话：[`Aside::id`]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub aside: String,
 }
 
 /// `chat.answer` 的参数。

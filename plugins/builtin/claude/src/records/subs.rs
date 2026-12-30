@@ -41,6 +41,8 @@ pub struct Subs {
 pub struct Task {
     /// 主对话里起它的那次调用。起了名字的（能接着给它发消息的）不写，照调用的结果对（[`super::Reader::born`]）
     pub call: Option<String>,
+    /// 人分出来的（`/btw` 的「交给子任务」、`/fork`）：不是哪次调用起的
+    fork: bool,
     name: String,
     title: String,
     /// 这一次的活：什么时候派的、派的什么、从第几步开始。做完了又来话的换成新的
@@ -75,6 +77,8 @@ struct Round {
 struct Meta {
     #[serde(rename = "toolUseId")]
     call: Option<String>,
+    #[serde(default, rename = "isFork")]
+    fork: bool,
     #[serde(default)]
     finished: bool,
     #[serde(default)]
@@ -135,6 +139,7 @@ impl Subs {
             moved |= task.call != meta.call || task.finished != meta.finished;
             task.call = meta.call;
             task.finished = meta.finished;
+            task.fork = meta.fork;
             task.name = meta.name.unwrap_or_default();
             task.title = meta.description.unwrap_or_default();
             moved |= task.feed(&record);
@@ -160,6 +165,13 @@ impl Task {
         self.finished || self.ended
     }
 
+    /// 人分出来的，还在跑。程序退了没写做完的，过一阵不再算。
+    pub fn forked(&self) -> bool {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+        let since = now.as_millis().saturating_sub(self.last.into());
+        self.fork && !self.done() && !self.cut && since < IDLE.as_millis()
+    }
+
     /// 读新增的行。有变化返回 true。
     fn feed(&mut self, path: &Path) -> bool {
         let Ok(mut file) = File::open(path) else {
@@ -170,6 +182,7 @@ impl Task {
         if len < self.offset {
             *self = Task {
                 call: self.call.take(),
+                fork: self.fork,
                 name: std::mem::take(&mut self.name),
                 title: std::mem::take(&mut self.title),
                 finished: self.finished,

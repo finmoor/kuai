@@ -149,6 +149,11 @@
     <string name="chat_hint_steer">進行中のターンにメッセージを追加</string>
     <string name="chat_hint_queue">キューに追加するメッセージ</string>
     <string name="chat_hint_side">サブタスクにメッセージ · @ ファイル</string>
+    <string name="aside_more">さらに質問</string>
+    <string name="aside_fork">サブタスクに引き継ぐ</string>
+    <string name="aside_busy">回答中</string>
+    <string name="aside_prev">前へ</string>
+    <string name="aside_next">次へ</string>
     <string name="side_over">サブタスクは終了しました</string>
     <string name="context">コンテキスト</string>
     <string name="context_used">%1$d%% 使用済み</string>

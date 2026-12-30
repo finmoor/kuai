@@ -1150,6 +1150,50 @@ fn 子任务做的事_挂在起它的那次调用上() {
     let _ = std::fs::remove_dir_all(log.path.with_extension(""));
 }
 
+/// `/btw` 按 `f` 交给子任务、`/fork`：没有哪次调用起它，照样列着；说完了、停下了、断了很久的不列。
+#[test]
+fn 人分出来的子任务_跑着的时候列着() {
+    use std::io::Write as _;
+    let mut log = Log::new("fork");
+    let dir = log.path.with_extension("").join("subagents");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    log.user("u1", None, "你好");
+    let meta =
+        json!({"agentType": "fork", "isFork": true, "description": "讲细一点", "name": "fork"});
+    let row = |id: &str, ago: i64, role: &str, stop: Value, text: &str| {
+        std::fs::write(dir.join(format!("agent-{id}.meta.json")), meta.to_string()).unwrap();
+        let at = chrono::Utc::now() - chrono::Duration::seconds(ago);
+        let value = json!({"type": role, "uuid": format!("{id}{role}{ago}"), "isSidechain": true,
+            "timestamp": at.to_rfc3339(), "message": {"role": role, "stop_reason": stop,
+                "content": [{"type": "text", "text": text}]}});
+        let mut file = (std::fs::OpenOptions::new().create(true).append(true))
+            .open(dir.join(format!("agent-{id}.jsonl")))
+            .unwrap();
+        writeln!(file, "{value}").unwrap();
+    };
+    row("run", 3, "user", Value::Null, "接着上面的答案做");
+    row("old", 3600, "user", Value::Null, "接着上面的答案做");
+    row(
+        "cut",
+        3,
+        "user",
+        Value::Null,
+        "[Request interrupted by user]",
+    );
+    let going = |records: &Records| -> Vec<(String, String)> {
+        let subs = records.info.clone().and_then(|info| info.subs);
+        (subs.unwrap_or_default().into_iter())
+            .map(|one| (one.talk.id, one.talk.title))
+            .collect()
+    };
+    let first = log.open();
+    assert_eq!(going(&first), [("run".to_string(), "讲细一点".to_string())]);
+    row("run", 1, "assistant", json!("end_turn"), "做完了");
+    assert!(going(&log.open()).is_empty());
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 #[test]
 fn 起了名字放到后台的子任务_列在会话信息里_自己的对话单独读() {
     use std::io::Write as _;

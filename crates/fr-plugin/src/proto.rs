@@ -2006,6 +2006,9 @@ pub struct View {
     /// 只给人看的一屏（完整的对话记录）盖着输入框：按这个键关掉。要发话、打断、换选项时 kuaid 先按它
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub leave: String,
+    /// 旁问（`/btw`）的答案盖在屏幕上：`leave` 写关掉它的键
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aside: Option<AsideView>,
     /// 有话排着队，屏幕上写着按什么键马上交出去（`ctrl+x ctrl+s`，几个键的用空格隔开）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub push: String,
@@ -2020,7 +2023,37 @@ pub struct View {
     pub ttl_ms: u64,
 }
 
+/// 屏幕上开着的旁问。答案给一样：原文（`text`），或者画在哪几行（`rows`，kuaid 照样子还原成 Markdown）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsideView {
+    /// 问的是什么；屏幕上看不出的不写
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ask: String,
+    /// 还在答
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub busy: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// 从第几行到第几行（含两头）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<[u16; 2]>,
+    /// 这几行左边有几格不是答案（缩进、竖线）
+    #[serde(default, skip_serializing_if = "is_zero_u16")]
+    pub left: u16,
+    /// 没露全、要滚动才看得到剩下的：kuaid 把终端临时改高再看
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub folded: bool,
+    /// 收着的，先按这个键展开
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expand: String,
+}
+
 impl View {
+    /// [`View::leave`] 依次按哪几个键。
+    pub fn leaves(&self) -> Vec<String> {
+        self.leave.split_whitespace().map(str::to_string).collect()
+    }
+
     /// 屏幕上正看着的是派出去的一个子任务，不是主对话：框里的字、在不在工作都是它的。
     pub fn away(&self) -> bool {
         (self.mates.iter().flat_map(|mates| &mates.rows)).any(|mate| mate.shown && !mate.main)
@@ -2311,6 +2344,29 @@ pub struct ActAnswer {
     /// 提问（`question`）的回答：选的各项的 `label`、自己写的
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Vec<String>>,
+}
+
+/// `act.aside`：旁问，不打断手上的，也不进对话记录。答完了再回。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ActAside {
+    pub at: At,
+    pub text: String,
+    /// 前几条的问和答，先问的在前
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<AsideSaid>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsideSaid {
+    pub ask: String,
+    pub answer: String,
+}
+
+/// `act.aside` 的回答。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Asided {
+    /// Markdown
+    pub text: String,
 }
 
 /// `option.set`：运行中换模型、思考深度、权限模式。
