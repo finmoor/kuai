@@ -2345,23 +2345,66 @@ pub enum DropCmd {
 
 // ---------- 技能 ----------
 
-/// 给 AI 程序的 kuai 技能：写进程序读技能的目录（`~/.claude/skills` 这样的）下的 `kuai/`。
+/// 技能库；`install`、`uninstall` 是把 kuai 技能装到 AI 程序以外的目录。
 #[derive(Subcommand)]
 pub enum SkillCmd {
-    #[command(about = tr("列出技能目录和安装状态"))]
+    #[command(about = tr("列出技能，包括各程序目录中已有的"))]
     List,
-    #[command(about = tr("安装到技能目录；已安装的更新为此版本"))]
-    Install {
-        #[arg(required_unless_present = "preset", value_name = trc("参数名", "目录"), help = tr("如 ~/.claude/skills；装在其中的 kuai 子目录"))]
-        dirs: Vec<String>,
-        #[arg(long, value_name = trc("参数名", "预设"), conflicts_with = "dirs", help = tr("安装到此预设的程序读取的目录"))]
-        preset: Option<String>,
+    #[command(about = tr("安装技能"))]
+    Add {
+        #[arg(value_name = trc("参数名", "来源"), help = tr("GitHub 的 所有者/仓库、Git 地址，或主机上的目录"))]
+        source: String,
+        #[arg(long, value_name = trc("参数名", "名称"), help = tr("要安装的技能，可多次使用；来源中只有一个时可省略"))]
+        skill: Vec<String>,
+        #[arg(long, conflicts_with = "skill", help = tr("安装来源中的全部技能"))]
+        all: bool,
+        #[arg(long, help = tr("有需要留意的内容时仍然安装"))]
+        anyway: bool,
     },
-    #[command(about = tr("卸载"))]
+    #[command(about = tr("删除技能"))]
+    Remove {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+    },
+    #[command(about = tr("让一个 AI 程序使用"))]
+    On {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(value_name = trc("参数名", "程序"))]
+        program: String,
+    },
+    #[command(about = tr("不让一个 AI 程序使用"))]
+    Off {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: String,
+        #[arg(value_name = trc("参数名", "程序"))]
+        program: String,
+    },
+    #[command(about = tr("检查并更新技能；不写名称更新全部"))]
+    Update {
+        #[arg(value_name = trc("参数名", "名称"))]
+        names: Vec<String>,
+        #[arg(long, help = tr("有需要留意的内容时仍然安装"))]
+        anyway: bool,
+    },
+    #[command(about = tr("在 skills.sh 中搜索"))]
+    Search {
+        #[arg(required = true, value_name = trc("参数名", "关键词"))]
+        words: Vec<String>,
+    },
+    #[command(about = tr("输出技能的内容；不写名称输出 kuai 技能"))]
+    Show {
+        #[arg(value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+    },
+    #[command(about = tr("将 kuai 技能安装到其他技能目录"))]
+    Install {
+        #[arg(required = true, value_name = trc("参数名", "目录"), help = tr("技能目录；- 表示从标准输入读取"))]
+        dirs: Vec<String>,
+    },
+    #[command(about = tr("从其他技能目录卸载 kuai 技能"))]
     Uninstall {
         #[arg(required = true, value_name = trc("参数名", "目录"), help = tr("技能目录；- 表示从标准输入读取"))]
         dirs: Vec<String>,
     },
-    #[command(about = tr("输出技能的内容"))]
-    Show,
 }

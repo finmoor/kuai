@@ -33,7 +33,7 @@ pub struct Seat {
     program: String,
     home: PathBuf,
     /// 程序的配置目录
-    config: PathBuf,
+    pub config: PathBuf,
     /// 配置目录是自己设的，不是默认的
     moved: bool,
     cwd: PathBuf,

@@ -366,6 +366,22 @@ pub fn uninstall(ask: &UninstallAsk, records_path: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// 技能目录 `dir` 里的由技能库接着管（`crate::skills`）：不再记着。
+pub fn forget(dir: &Path) {
+    let _changing = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = fr_core::skill::path();
+    let Ok(mut list) = Records::load(&path) else {
+        return;
+    };
+    let (key, before) = (dir_key(dir), list.dirs.len());
+    (list.dirs).retain(|record| dir_key(Path::new(&record.dir)) != key);
+    if list.dirs.len() != before
+        && let Err(err) = list.save(&path)
+    {
+        crate::daemon::log(&format!("Could not save skill records: {err:#}"));
+    }
+}
+
 /// 常驻进程启动时：记着的目录换成这一版的内容（语言照记下的）。`kuai/` 已经不在、换成了别人的，
 /// 不再记着（用户自己删了的不再装回去）。
 pub fn refresh() {

@@ -54,6 +54,8 @@ pub struct Spec {
     pub trust: Option<Trust>,
     /// 读技能的目录
     pub skills: Option<Skills>,
+    /// 读技能的全部几处（官方文档写明的）：头一处是只放给它的，后面的别家也读
+    pub reads: &'static [Skills],
     /// 配置目录的环境变量（`CLAUDE_CONFIG_DIR`）：同一个程序、同一个配置目录是同一个登录
     pub config_env: Option<&'static str>,
     /// 没设 [`Self::config_env`] 时的配置目录，主目录下的这个（`.claude`）；没有这个变量的是 None
@@ -1265,6 +1267,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
         quota: None,
         trust: None,
         skills: None,
+        reads: &[],
         config_env: None,
         config_dir: None,
         config_files: &[],
@@ -1419,6 +1422,7 @@ static SPECS: [Spec; 14] = [
         quota: Some(Quota::Claude),
         trust: Some(Trust::Claude),
         skills: Some(Skills::Config(".claude")),
+        reads: &[Skills::Config(".claude")],
         config_env: Some("CLAUDE_CONFIG_DIR"),
         config_dir: Some(".claude"),
         config_files: &[".claude.json", ".credentials.json"],
@@ -1538,6 +1542,7 @@ static SPECS: [Spec; 14] = [
         quota: Some(Quota::Codex),
         trust: Some(Trust::Codex),
         skills: Some(Skills::Home(".agents/skills")),
+        reads: &[Skills::Home(".agents/skills")],
         config_env: Some("CODEX_HOME"),
         config_dir: Some(".codex"),
         config_files: &["auth.json", "config.toml"],
@@ -1647,6 +1652,7 @@ static SPECS: [Spec; 14] = [
         quota: None,
         trust: None,
         skills: Some(Skills::Home(".agents/skills")),
+        reads: &[Skills::Config(".config/opencode"), Skills::Home(".claude/skills"), Skills::Home(".agents/skills")],
         config_env: None,
         config_dir: None,
         config_also: &[
@@ -1747,6 +1753,7 @@ static SPECS: [Spec; 14] = [
         quota: Some(Quota::Agy),
         trust: Some(Trust::Agy),
         skills: Some(Skills::Home(".gemini/config/skills")),
+        reads: &[Skills::Home(".gemini/config/skills")],
         config_env: None,
         config_dir: None,
         config_also: &[],
@@ -1818,6 +1825,7 @@ static SPECS: [Spec; 14] = [
         quota: None,
         trust: Some(Trust::Pi),
         skills: Some(Skills::Home(".agents/skills")),
+        reads: &[Skills::Config(".pi/agent"), Skills::Home(".agents/skills")],
         config_env: Some("PI_CODING_AGENT_DIR"),
         config_dir: Some(".pi/agent"),
         config_files: &["auth.json", "settings.json"],

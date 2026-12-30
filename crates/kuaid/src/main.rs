@@ -86,6 +86,7 @@ mod resume;
 mod rotate;
 mod secrets;
 mod skill;
+mod skills;
 mod sources;
 mod sshx;
 mod sync;

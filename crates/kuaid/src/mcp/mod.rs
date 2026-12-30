@@ -724,7 +724,7 @@ impl Hub {
     // ---------- 谁在改 ----------
 
     /// 进程 `pid` 是哪个会话里的 AI 程序起的；人在终端里敲的、不在会话里的是 None。不看环境变量：那是它自己能改的。
-    fn asker(&self, pid: u32) -> Option<Asked> {
+    pub fn asker(&self, pid: u32) -> Option<Asked> {
         let (program, session) = self.native.asker(pid)?;
         Some(Asked { program, session })
     }

@@ -144,7 +144,7 @@ pub fn shown(source: &str) -> String {
 pub fn fetch(source: &str, login: &str, plugins: &Path) -> Result<Staged, String> {
     let mut staged = Staged::new(plugins);
     if is_git(source) {
-        staged.commit = clone(source, login, plugins, staged.dir())?;
+        staged.commit = clone(source, "", login, plugins, staged.dir())?;
         return Ok(staged);
     }
     let from = Path::new(source);
@@ -177,10 +177,28 @@ pub fn late() -> String {
     tr("git 未在时限内完成").to_string()
 }
 
+/// 取 `url` 的分支、标签 `branch`（空着是默认的），放在 `beside` 里的一边。
+pub fn fetch_at(url: &str, branch: &str, login: &str, beside: &Path) -> Result<Staged, String> {
+    let mut staged = Staged::new(beside);
+    staged.commit = clone(url, branch, login, beside, staged.dir())?;
+    Ok(staged)
+}
+
 /// `git clone --depth 1`，取完去掉 `.git`（目录里的每个文件都算进摘要）。回取下来的提交。
-fn clone(url: &str, login: &str, plugins: &Path, into: &Path) -> Result<String, String> {
+fn clone(
+    url: &str,
+    branch: &str,
+    login: &str,
+    plugins: &Path,
+    into: &Path,
+) -> Result<String, String> {
     let target = into.to_string_lossy();
-    let args = ["clone", "--quiet", "--depth", "1", "--", url, &target];
+    let picked = format!("--branch={branch}");
+    let mut args = vec!["clone", "--quiet", "--depth", "1"];
+    if !branch.is_empty() {
+        args.push(&picked);
+    }
+    args.extend(["--", url, &target]);
     let big = || tree::over(into, tree::COPY_MAX);
     let bounds = Bounds {
         time: CLONE,
@@ -211,7 +229,21 @@ fn clone(url: &str, login: &str, plugins: &Path, into: &Path) -> Result<String, 
 
 /// 远端现在的提交（`git ls-remote <地址> HEAD`）。
 pub fn remote_head(url: &str, login: &str, plugins: &Path) -> Result<String, String> {
-    let (out, done) = git(url, login, plugins, ASK, &["ls-remote", "--", url, "HEAD"])?;
+    branch_head(url, "", login, plugins)
+}
+
+/// 同 [`remote_head`]，分支、标签 `branch` 的（空着是默认的）。
+pub fn branch_head(
+    url: &str,
+    branch: &str,
+    login: &str,
+    plugins: &Path,
+) -> Result<String, String> {
+    let what = match branch {
+        "" => "HEAD",
+        branch => branch,
+    };
+    let (out, done) = git(url, login, plugins, ASK, &["ls-remote", "--", url, what])?;
     let text = String::from_utf8_lossy(&out);
     let head = text.split_whitespace().next().unwrap_or_default();
     match done.code == Some(0) && head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()) {
