@@ -627,6 +627,38 @@ pub fn take_code(code: &Code, login: &str, plugins: &Path) -> Result<Staged, Str
     Ok(staged)
 }
 
+/// 仓库 `url` 的提交 `commit` 里的目录 `path`（空着是整个），放在 `beside` 里的一边。
+pub fn take_dir(url: &str, commit: &str, path: &str, beside: &Path) -> Result<Staged, String> {
+    // 这几样是别的主机说的
+    let id = commit.len() >= 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let inside = path.is_empty()
+        || !(path.split('/')).any(|part| matches!(part, "" | "." | "..") || part.contains(':'));
+    // 测试里从本机的仓库取
+    let known = source::is_git(url) || (cfg!(test) && Path::new(url).is_dir());
+    if !(id && inside && known) {
+        return Err(tr("无法识别此地址").to_string());
+    }
+    let work = Staged::new(beside);
+    let repo = Repo {
+        dir: &work.dir().join("git"),
+        url,
+        login: "",
+    };
+    let code = Code {
+        source: url.to_string(),
+        commit: commit.to_string(),
+        path: path.to_string(),
+        ..Code::default()
+    };
+    let mut staged = Staged::new(beside);
+    (repo.init())
+        .and_then(|()| repo.find(&code))
+        .and_then(|tree| repo.write_out(TAKE, &tree, staged.dir(), tree::COPY_MAX))
+        .map_err(|err| tf!("下载失败：{err}", err))?;
+    staged.commit = commit.to_string();
+    Ok(staged)
+}
+
 /// 这台主机装不了 `item` 的原因；能装是 None。
 pub fn blocked(item: &Item) -> Option<String> {
     if item.protocol < fr_plugin::PROTOCOL {

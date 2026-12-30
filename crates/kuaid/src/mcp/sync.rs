@@ -117,6 +117,12 @@ impl Hub {
         (fields, home, lost)
     }
 
+    /// 清单变没变：开着的页面据此重读。
+    pub fn mark(&self) -> String {
+        let mut kept = self.kept.locked();
+        fr_core::mcp::digest_of(&json!(kept.get().servers).to_string())
+    }
+
     pub fn read_sync(&self, ledger: &Ledger, others: bool) -> Result<Home, String> {
         let servers = {
             let mut kept = self.kept.locked();

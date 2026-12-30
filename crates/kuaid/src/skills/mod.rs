@@ -28,6 +28,7 @@ use crate::native::{source, tree};
 use crate::private::Stored;
 use crate::sync::LockExt as _;
 
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +52,8 @@ pub struct Around {
     pub builtin: Box<dyn Fn() -> String + Send + Sync>,
     /// 这个技能目录里以前装的 kuai 技能由技能库接着管
     pub took: Box<dyn Fn(&Path) + Send + Sync>,
+    /// 库里的变了：同步给别的主机，叫开着的页面重读
+    pub changed: Box<dyn Fn() + Send + Sync>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -83,6 +86,8 @@ pub struct Lib {
     root: PathBuf,
     kept: Mutex<Stored<Kept>>,
     stages: Mutex<BTreeMap<String, Stage>>,
+    /// 别的主机加的，正在取正文
+    taking: Mutex<BTreeMap<String, sync::Taking>>,
     /// 放、收一个一个来
     settling: Mutex<()>,
     around: Around,
@@ -198,6 +203,7 @@ impl Lib {
         Arc::new(Lib {
             kept: Mutex::new(Stored::open(root.join("skill-lib.json"))),
             stages: Mutex::default(),
+            taking: Mutex::default(),
             settling: Mutex::default(),
             root,
             around,
@@ -722,11 +728,23 @@ impl Lib {
         let stage = self.stages.locked().remove(&ask.key);
         let stage =
             stage.ok_or_else(|| refuse(ErrorCode::NotFound, tr("下载的内容已清理，请重新添加")))?;
+        let done = self.add_from(&stage, ask, asked);
+        // 没装成的留着，改了再来不用重新下载
+        if done.is_err() {
+            self.stages.locked().insert(ask.key.clone(), stage);
+        }
+        done?;
+        self.settle();
+        Ok(())
+    }
+
+    fn add_from(&self, stage: &Stage, ask: &Add, asked: Option<fr_core::mcp::Asked>) -> Result<()> {
         let root = match &stage.from {
             Staging::Git { staged, .. } => staged.dir().to_path_buf(),
             Staging::Dir => PathBuf::new(),
         };
         let known = self.kept.locked().get().skills.clone();
+        let mut ready = Vec::new();
         for name in &ask.names {
             let dir = stage.found.get(name).ok_or_else(gone)?;
             // 再看一遍：本机目录的可能又变了
@@ -764,9 +782,11 @@ impl Lib {
                     path: crate::dirs::shown(&dir.to_string_lossy()),
                 },
             };
+            ready.push((name, dir, from));
+        }
+        for (name, dir, from) in ready {
             self.keep(name, dir, from, asked.clone())?;
         }
-        self.settle();
         Ok(())
     }
 
@@ -820,8 +840,8 @@ impl Lib {
     // ---------- 更新 ----------
 
     /// 问各个来源有没有新的；问不到的照旧。
-    fn check(&self, names: &[String]) {
-        let mut asked: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
+    fn check(&self, names: &[String]) -> Result<()> {
+        let mut asked: BTreeMap<(String, String), Result<String, String>> = BTreeMap::new();
         let skills = self.kept.locked().get().skills.clone();
         let mut newer = BTreeMap::new();
         for skill in &skills {
@@ -839,8 +859,8 @@ impl Lib {
             }
             let head = asked
                 .entry((url.clone(), branch.clone()))
-                .or_insert_with(|| source::branch_head(url, branch, "", &self.root).ok());
-            if let Some(head) = head {
+                .or_insert_with(|| source::branch_head(url, branch, "", &self.root));
+            if let Ok(head) = head {
                 newer.insert(
                     skill.name.clone(),
                     if head == commit {
@@ -858,6 +878,13 @@ impl Lib {
                 }
             }
         });
+        // 一个来源也没问到：说清为什么
+        match asked.values().find_map(|one| one.as_ref().err()) {
+            Some(why) if asked.values().all(Result::is_err) => {
+                Err(refuse(ErrorCode::Failed, why.clone()))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// 更新一个：用户改过的文件默认留着，`take` 里的换成新的。检查出新的问题先不动，回那几处。
@@ -942,12 +969,7 @@ impl Lib {
             false => file,
         };
         let dir = std::fs::canonicalize(&dir)?;
-        let files = tree::walk(&dir, false).map_err(|why| refuse(ErrorCode::Failed, why))?;
-        Ok(Shown {
-            text: tree::read(&dir, file, TEXT)
-                .map_err(|_| refuse(ErrorCode::Failed, tr("此文件无法显示")))?,
-            files: files.into_iter().map(|item| item.relative).collect(),
-        })
+        self.shown(&dir, file)
     }
 
     /// 下载来、还没装的一个的文件。
@@ -958,11 +980,16 @@ impl Lib {
             true => FILE,
             false => file,
         };
-        let files = tree::walk(&dir, false).map_err(|why| refuse(ErrorCode::Failed, why))?;
+        self.shown(&dir, file)
+    }
+
+    fn shown(&self, dir: &Path, file: &str) -> Result<Shown> {
+        let files = tree::walk(dir, false).map_err(|why| refuse(ErrorCode::Failed, why))?;
         Ok(Shown {
-            text: tree::read(&dir, file, TEXT)
+            text: tree::read(dir, file, TEXT)
                 .map_err(|_| refuse(ErrorCode::Failed, tr("此文件无法显示")))?,
             files: files.into_iter().map(|item| item.relative).collect(),
+            findings: self.seen_in(dir, dir, &[]).findings,
         })
     }
 
@@ -1024,14 +1051,13 @@ impl Lib {
                 let list = market(&text("query")).map_err(|why| refuse(ErrorCode::Failed, why))?;
                 return Ok(serde_json::to_value(api::Market { list })?);
             }
-            m::CHECK => self.check(
-                &params["names"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
+            m::CHECK => {
+                let names = params["names"].as_array().into_iter().flatten();
+                let names: Vec<String> = names
                     .filter_map(|one| Some(one.as_str()?.to_string()))
-                    .collect::<Vec<_>>(),
-            ),
+                    .collect();
+                self.check(&names)?;
+            }
             m::SWITCH => {
                 person()?;
                 let ask: Switch = read(params)?;
@@ -1076,6 +1102,9 @@ impl Lib {
             m::UPDATE => {
                 person()?;
                 let findings = self.update(&read(params)?)?;
+                if findings.is_empty() {
+                    (self.around.changed)();
+                }
                 return Ok(json!({ "shelf": self.shelf(), "findings": findings }));
             }
             _ => {
@@ -1084,6 +1113,9 @@ impl Lib {
                     tf!("未知方法：{method}", method),
                 ));
             }
+        }
+        if method != m::LIST {
+            (self.around.changed)();
         }
         Ok(serde_json::to_value(self.shelf())?)
     }

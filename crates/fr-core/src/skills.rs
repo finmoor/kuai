@@ -255,6 +255,9 @@ pub struct Shown {
     pub text: String,
     /// 全部文件
     pub files: Vec<String>,
+    /// 整个技能里要留意的几处
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

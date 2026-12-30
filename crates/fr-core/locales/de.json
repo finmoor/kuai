@@ -6974,5 +6974,6 @@
   "在 skills.sh 中搜索": "skills.sh durchsuchen",
   "输出技能的内容；不写名称输出 kuai 技能": "Inhalt eines Skills ausgeben; ohne Namen den kuai-Skill",
   "将 kuai 技能安装到其他技能目录": "Den kuai-Skill in ein anderes Skill-Verzeichnis installieren",
-  "从其他技能目录卸载 kuai 技能": "Den kuai-Skill aus einem anderen Skill-Verzeichnis entfernen"
+  "从其他技能目录卸载 kuai 技能": "Den kuai-Skill aus einem anderen Skill-Verzeichnis entfernen",
+  "{n} 个技能": "{n} {n|Skill|Skills}"
 }

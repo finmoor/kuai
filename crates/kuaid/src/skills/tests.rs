@@ -92,6 +92,7 @@ fn open(dir: &Path) -> Arc<Lib> {
             programs: Box::new(move || known(&at)),
             builtin: Box::new(|| "---\nname: kuai\ndescription: builtin\n---\n".into()),
             took: Box::new(|_| {}),
+            changed: Box::new(|| {}),
         },
     )
 }
@@ -432,4 +433,103 @@ fn 更新_用户改过的文件留着_答应的才换() {
     let done = bench.ask(m::UPDATE, json!({ "name": "a" })).unwrap();
     assert_eq!(done["findings"].as_array().unwrap().len(), 2);
     assert_eq!(bench.read("claude/a/b.md").as_deref(), Some("three"));
+}
+
+#[test]
+fn 同步_照提交号自己取_同名的不盖掉() {
+    use crate::replica::homes::{Held, Swap};
+    use fr_core::ledger::{Fields, Step};
+    let (here, there) = (Bench::new(), Bench::new());
+    let repo = here.at("repo");
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        cmd.current_dir(&repo).args(who).args(args);
+        assert!(cmd.output().unwrap().status.success(), "{args:?}");
+    };
+    here.write("repo/s/a/SKILL.md", &skill("a", "one"));
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "one"]);
+    let mut head = std::process::Command::new("git");
+    let head = head
+        .current_dir(&repo)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let commit = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    let url = repo.to_string_lossy().replace('\\', "/");
+    here.add("repo", &["a"]).unwrap();
+    here.lib.kept.locked().apply(|kept| {
+        let one = kept.skills.iter_mut().find(|one| one.name == "a").unwrap();
+        one.from = From::Git {
+            url,
+            path: "s/a".into(),
+            branch: String::new(),
+            commit,
+        };
+    });
+    here.switch("a", "codex", false);
+    here.write("src/b/SKILL.md", &skill("b", ""));
+    here.add("src", &["b"]).unwrap();
+    let items = here.lib.read_sync().unwrap().items;
+    assert_eq!(items.len(), 1, "从目录装的、内置的不同步");
+
+    let put = |from: Option<Fields>, to: Option<Fields>| {
+        let step = Step {
+            key: "skl:a".into(),
+            from,
+            to,
+            into: None,
+        };
+        let secrets = BTreeMap::new();
+        loop {
+            let swap = Swap {
+                step: &step,
+                secrets: &secrets,
+                fresh: false,
+                folded: &|_| None,
+                foreign: true,
+            };
+            match there.lib.put_sync(&swap) {
+                Err(Held::Busy) => std::thread::sleep(Duration::from_millis(50)),
+                Err(Held::Moved) => return Err("moved".to_string()),
+                Err(Held::Failed(why)) => return Err(why),
+                Err(Held::Part(_)) => unreachable!(),
+                Ok(now) => return Ok(now),
+            }
+        }
+    };
+    let fields = items[0].fields.clone();
+    assert_eq!(
+        put(None, Some(fields.clone())).unwrap(),
+        Some(fields.clone())
+    );
+    assert!(there.at("claude/a/SKILL.md").is_file() && !there.at("agents/a").exists());
+    assert!(
+        put(None, Some(fields.clone())).is_err(),
+        "已经变了的不照着换"
+    );
+    // 只改开关：不用再取
+    std::fs::remove_dir_all(&repo).unwrap();
+    let mut open = fields.clone();
+    open.remove("off");
+    assert_eq!(
+        put(Some(fields.clone()), Some(open.clone())).unwrap(),
+        Some(open.clone())
+    );
+    assert!(there.at("agents/a/SKILL.md").is_file());
+    // 摘要对不上、来源没了的不换，原来的留着
+    let mut other = open.clone();
+    other.insert("tree".into(), json!("0"));
+    assert!(put(Some(open.clone()), Some(other)).is_err());
+    assert!(there.at("claude/a/SKILL.md").is_file());
+    assert_eq!(put(Some(open.clone()), None).unwrap(), None);
+    assert!(!there.at("claude/a").exists());
+    there.write("src/a/SKILL.md", &skill("a", "own"));
+    there.add("src", &["a"]).unwrap();
+    assert!(
+        put(None, Some(open)).unwrap_err().contains('a'),
+        "从别处装的同名技能不盖掉"
+    );
 }
