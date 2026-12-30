@@ -264,6 +264,11 @@ pub(crate) fn wire(app: &Entity<AppState>, cx: &mut App) {
         workspace_open: |id, cx| {
             (windows::all(cx).iter()).any(|open| open.workspace.entity_id() == id)
         },
+        shown_hosts: |cx| {
+            let open = windows::all(cx).into_iter();
+            open.filter_map(|open| Some(open.workspace.upgrade()?.read(cx).host().to_string()))
+                .collect()
+        },
         repo_busy: |entry, cx| {
             (windows::all(cx).iter())
                 .filter_map(|open| open.workspace.upgrade())

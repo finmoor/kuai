@@ -188,7 +188,7 @@ pub fn finish(path: &std::path::Path) {
         let workspaces = crate::workspaces::Workspaces::new(path.to_path_buf());
         workspaces.change(|store| {
             // 自己原来那条也不要了，开起来以后照新的登记
-            fr_core::replica::alone(store, "");
+            fr_core::replica::alone(store, "", 0);
             // 主机编号也和原来那台一样：另挑一个
             store.codes.clear();
             Ok((true, ()))

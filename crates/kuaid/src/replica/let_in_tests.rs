@@ -389,6 +389,28 @@ fn 被移除的_核对了才清掉名单() {
     assert!(lets(&desk, &laptop));
 }
 
+/// 移除的那台当场去告诉一声：它的公钥已经删了，自己登录不上，不说它不会知道。
+#[test]
+fn 移除以后告诉它_它清掉名单() {
+    let dir = TempDir::new();
+    let [desk, server, laptop] = three(&dir);
+    enter(&desk, &laptop).unwrap();
+    sync(&laptop, &server);
+    // 还在名单里的听了没有变化
+    bid(&desk, &id(&laptop), |ask| answer(&laptop, ask.clone())).unwrap();
+    assert_eq!(hosts_of(&laptop).len(), 3);
+    let_in::expel(&desk, &[id(&laptop)]).unwrap();
+    bid(&desk, &id(&laptop), |ask| answer(&laptop, ask.clone())).unwrap();
+    assert_eq!(hosts_of(&laptop).len(), 1);
+    assert!(!lets(&laptop, &desk));
+    assert!(laptop.replica.status(&laptop).out, "要告诉用户");
+    // 凭加入码又加入了的，再听到旧的不算
+    crate::join::tests::meet(&desk, &laptop, (CODE, CODE), |_| {}).unwrap();
+    sync(&laptop, &desk);
+    assert_eq!(hosts_of(&laptop).len(), 3);
+    assert!(!laptop.replica.status(&laptop).out);
+}
+
 /// 添加时就打开开关：还不知道是哪台机器，先记着，连上、拿到公钥了再办。
 #[test]
 fn 添加时就允许_连上以后才生效() {
@@ -520,6 +542,46 @@ fn 自己关掉的_再打开要别处允许() {
     all();
     assert!(lets(&desk, &laptop) && lets(&server, &laptop));
     assert!(let_in::refusal(&laptop, &id(&laptop)).is_none());
+}
+
+/// 退出、被移除以后编号不能用回原来的：别处记着那个编号删掉了，并进过哪条。
+#[test]
+fn 退出或被移除以后_凭加入码回来_各台又看得到它() {
+    let dir = TempDir::new();
+    let [desk, server, laptop] = three(&dir);
+    sync(&desk, &server);
+    for turn in 0..2 {
+        match turn {
+            0 => let_in::leave(&laptop).unwrap(),
+            _ => {
+                pass(&desk, ask(&laptop, PassState::Removed, "")).unwrap();
+                let_in::clear(&laptop).unwrap();
+            }
+        }
+        // 退出时没连上谁：下一次它们自己听到
+        if turn == 0 {
+            let told = laptop.workspaces.kept();
+            assert_eq!(told.servers.len(), 1);
+            pass(&desk, ask(&laptop, PassState::Removed, "")).unwrap();
+        }
+        sync(&desk, &server);
+        assert_eq!((hosts_of(&desk).len(), hosts_of(&server).len()), (2, 2));
+        // 凭加入码：两边都放行
+        let member = own_member(&laptop).unwrap();
+        let_in::welcome(&desk, &id(&laptop), &member).unwrap();
+        let member = own_member(&desk).unwrap();
+        let_in::welcome(&laptop, &id(&desk), &member).unwrap();
+        for _ in 0..2 {
+            sync(&laptop, &desk);
+            sync(&desk, &server);
+        }
+        for one in [&desk, &server, &laptop] {
+            assert_eq!(hosts_of(one).len(), 3, "第 {turn} 次");
+            let listed = hosts_of(one).iter().any(|row| row.0 == id(&laptop));
+            assert!(listed, "第 {turn} 次");
+        }
+        assert!(lets(&server, &laptop));
+    }
 }
 
 #[test]

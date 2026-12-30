@@ -1350,7 +1350,7 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 table.row(vec![
                     server.id.clone(),
                     server.name.clone(),
-                    server.shown_target(),
+                    roll::target(&store, server),
                     name_of(&server.jump),
                     state,
                 ]);
@@ -1450,7 +1450,7 @@ fn host_once(ctx: &Ctx, cmd: HostCmd) -> Result<()> {
                 (tr("编号"), server.id.clone()),
                 (tr("名称"), server.name.clone()),
                 (tr("主机编号"), code),
-                (tr("目标"), server.destination.clone()),
+                (tr("目标"), roll::target(&store, server)),
                 (tr("跳板机"), name_of(&server.jump)),
                 (
                     tr("私钥文件"),

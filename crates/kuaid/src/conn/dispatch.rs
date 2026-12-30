@@ -1010,6 +1010,7 @@ pub(super) fn handle(
                     crate::let_in::expel(shared, &leaving)?;
                     crate::sshx::plugged::file(shared, &store, filed)?;
                     shared.follow_servers(&before, &store);
+                    crate::let_in::farewell(shared, before.clone(), leaving);
                     shared.follow_presets(&before, &store, None);
                     // 远程页的主机删了、登录变了（含分组带来的用户名、私钥）：密码、口令不再交给它
                     shared.ssh_logins_changed(&crate::sshx::changed_logins(&before, &store));

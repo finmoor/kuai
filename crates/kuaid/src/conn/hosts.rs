@@ -13,7 +13,20 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     (conn.running.locked()).insert(id, Stop::Abort(abort.clone()));
     let _caller = conn.dialing(id, &abort, ask.quiet);
     let store = shared.workspaces.get();
-    let known = store.server(ask.host.trim()).cloned();
+    // 认出是同一台、并掉了的编号：开着的页面还拿着它，照留下的那条连
+    let (first, rest) = match ask.host.trim().split_once('>') {
+        Some((first, rest)) => (first, format!(">{rest}")),
+        None => (ask.host.trim(), String::new()),
+    };
+    let first = match store.server(first) {
+        Some(_) => first,
+        None => store.replica.kept_as(first),
+    };
+    let ask = &HelloAsk {
+        host: format!("{first}{rest}"),
+        ..ask.clone()
+    };
+    let known = store.server(&ask.host).cloned();
     let found = store.found_by(ask.host.trim()).is_some();
     let open = || -> Result<_> {
         let local = Local {
@@ -60,7 +73,14 @@ pub(super) fn connect_host(shared: &Arc<Shared>, conn: &Arc<Conn>, id: u64, ask:
     conn.running.locked().remove(&id);
     let tunnel = match opened {
         Ok(tunnel) => tunnel,
-        Err(err) => return conn.reply(id, Err(err)),
+        Err(err) => {
+            // 登录被拒绝，是因为不许这台连接其他主机：说真正的原因
+            let denied =
+                protocol::DialFailure::of(&err).is_some_and(|failure| failure.needs_user());
+            let refusal = crate::let_in::refusal(shared, shared.workspaces.machine());
+            let err = refusal.filter(|_| denied).map_or(err, Into::into);
+            return conn.reply(id, Err(err));
+        }
     };
     let hello = tunnel.hello.clone();
     // 它是哪台电脑，连上了才知道：和名单里记的不一样就记下（别的电脑靠它认出同一台）

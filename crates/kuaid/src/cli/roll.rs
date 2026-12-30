@@ -204,6 +204,21 @@ pub fn renew(ctx: &Ctx, client: &mut Client) -> Result<()> {
         .map(drop)
 }
 
+/// 名单里的 `server` 连到哪：没填地址的是它自己报的头一个。
+pub fn target(store: &Store, server: &Server) -> String {
+    let shown = server.shown_target();
+    let machine = server.machine.as_deref().unwrap_or_default();
+    match store.replica.members.get(machine) {
+        Some(member) if shown.is_empty() => (member.addrs.first())
+            .map(|address| match member.user.is_empty() {
+                true => address.clone(),
+                false => format!("{}@{address}", member.user),
+            })
+            .unwrap_or_default(),
+        _ => shown,
+    }
+}
+
 /// 名单里的 `server` 能不能连接其他主机；没连上过的、插件接入的说不上来。
 pub fn access(client: &mut Client, store: &Store, server: &str) -> Option<bool> {
     let machine = store.server(server)?.machine.clone()?;

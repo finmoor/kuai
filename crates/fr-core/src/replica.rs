@@ -386,6 +386,11 @@ impl Replica {
         *self == Replica::default()
     }
 
+    /// 名单里编号 `id` 的那条并进了哪条（认出是同一台主机）；没并的是它自己。
+    pub fn kept_as<'a>(&'a self, id: &'a str) -> &'a str {
+        settle(&self.merged, SERVER, id)
+    }
+
     /// `class` 类的总开关。
     pub fn class_on(&self, class: Class) -> bool {
         (self.classes.get(class.id())).is_none_or(|switch| !switch.off)
@@ -810,8 +815,9 @@ fn is_own(id: &str, machine: &str) -> bool {
     (id.strip_prefix(machine)).is_some_and(|rest| rest.is_empty() || rest.starts_with('~'))
 }
 
-/// 名单只留自己 `me`，和别的主机有关的都清掉，不留墓碑：不是删了它们，是这台退出了。
-pub fn alone(store: &mut Store, me: &str) {
+/// 名单只留自己 `me`，和别的主机有关的都清掉，不留墓碑：不是删了它们，是这台退出了。自己那条换一个编号（`wall` 是现在，
+/// Unix 毫秒）：原来的在别处已经删了、可能还并进过哪条，再加入时用回它，别处照旧当成删了的。
+pub fn alone(store: &mut Store, me: &str, wall: u64) {
     let mine = |server: &Server| server.machine.as_deref() == Some(me);
     let ops: Vec<Op> = (store
         .servers
@@ -822,11 +828,10 @@ pub fn alone(store: &mut Store, me: &str) {
     })
     .collect();
     let _ = store.apply(&ops, cfg!(windows));
-    let kept: BTreeSet<String> = (store.servers.iter())
-        .map(|one| key(SERVER, &one.id))
-        .collect();
-    let ours = |key: &String| !key.starts_with("m:") || kept.contains(key);
-    store.replica.meta.retain(|key, _| ours(key));
+    for server in store.servers.iter_mut().filter(|server| mine(server)) {
+        server.id = format!("{me}~{wall}");
+    }
+    store.replica.meta.retain(|key, _| !key.starts_with("m:"));
     store.replica.gone.retain(|key, _| !key.starts_with("m:"));
     store.replica.merged.retain(|key, _| !key.starts_with("m:"));
     store.replica.members.retain(|machine, _| machine == me);

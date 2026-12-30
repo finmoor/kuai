@@ -448,8 +448,10 @@ impl Hosts {
             )
         };
         let filled = !server.destination.is_empty();
-        // `~/.ssh/config` 里配了怎么转的照它的
-        let picks = !filled || crate::sshx::route::routable(&server.destination);
+        // `~/.ssh/config` 里配了怎么转的照它的。集成测试里替身的 ssh 只认填的地址，几台又都是这台电脑：开着真的 SSH 服务时
+        // 会连到它上面去
+        let test = cfg!(debug_assertions) && std::env::var_os("FR_TEST_SSH").is_some();
+        let picks = !filled || !test && crate::sshx::route::routable(&server.destination);
         let Some(known) = pick::Known::of(&local.store, server).filter(|_| picks) else {
             return if filled {
                 Ok(())

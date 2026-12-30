@@ -123,6 +123,9 @@ const CONNECT_RETRY_GAP: Duration = Duration::from_secs(2);
 /// 等到握手期限 60 秒才结束），再试也一样，五次就是五六分钟。断网时 ssh 10 秒就超时
 const CONNECT_RETRY_SLOW: Duration = Duration::from_secs(50);
 
+/// 接连这么多次（每次里已经重试过几回）没连上就不再自己连，等人点「重新连接」
+const GIVE_UP: u32 = 2;
+
 /// 后台连接线程报给界面的进度
 enum Progress {
     /// 经跳板机的：登录上几台了
@@ -196,6 +199,12 @@ pub struct AppState {
     pub(crate) watches: HashMap<String, Task<()>>,
     /// 断开、连不上以后在后台重连的任务（见 `AppState::schedule_reconnect`），连上、不用了就去掉
     pub(crate) reconnects: HashMap<String, Task<()>>,
+    /// 从上次连上以后去连了几次，见 [`Self::gave_up`]
+    tries: HashMap<String, u32>,
+    /// 不再自己连的那几台里，正悄悄试一次的（见 [`Self::try_given_up`]）：界面上照旧写没连上
+    hushed: std::collections::HashSet<String>,
+    /// 上一次因为窗口回到前台试那几台是什么时候
+    pub(crate) given_up_kicked: Option<Instant>,
     /// 上一次因为窗口回到前台马上重连是什么时候（`AppState::retry_now`）
     pub(crate) reconnect_kicked: Option<Instant>,
     /// 本机的标识（`fr_core::store::machine_id`）：启动时读文件，本机的 kuaid 握手时报的为准
@@ -209,6 +218,8 @@ pub struct AppState {
     /// 连接时弹窗里输入的密码、口令（见 `offer_typed_secret`）：哪一种、内容、输入时那种登录
     /// （[`fr_core::secrets::binding_of`]，存的时候核对）
     typed_secrets: HashMap<String, (SecretKind, String, String)>,
+    /// 这次运行里并掉的主机（原来的编号 → 现在的），见 [`Self::moved`]
+    moved: HashMap<String, String>,
     /// 各台主机上的定时任务和常驻进程的情况（见 `tasks`）
     pub(crate) tasks: crate::task_state::TaskState,
 }
@@ -235,11 +246,15 @@ impl AppState {
             waiters: HashMap::new(),
             watches: HashMap::new(),
             reconnects: HashMap::new(),
+            tries: HashMap::new(),
+            hushed: Default::default(),
+            given_up_kicked: None,
             reconnect_kicked: None,
             local_machine: None,
             machine_ids: HashMap::new(),
             programs_turn: 0,
             typed_secrets: HashMap::new(),
+            moved: HashMap::new(),
             tasks: crate::task_state::TaskState::default(),
         };
         this.start_machines(cx);
@@ -248,6 +263,20 @@ impl AppState {
 
     pub fn server(&self, id: &str) -> Option<&Server> {
         self.settings.server(id)
+    }
+
+    /// 主机 `id` 和名单里的哪台认出是同一台、并进去了：现在的编号。
+    pub fn moved(&self, id: &str) -> Option<&String> {
+        self.moved.get(id).filter(|to| self.server(to).is_some())
+    }
+
+    /// 仓库 `entry` 所在的主机并掉了的（[`Self::moved`]），写成现在的。
+    pub fn moved_entry(&self, entry: &RepoEntry) -> Option<RepoEntry> {
+        let to = self.moved(entry.server.as_deref()?)?.clone();
+        Some(RepoEntry {
+            server: Some(to),
+            path: entry.path.clone(),
+        })
     }
 
     /// 窗口看的主机 `id` 不在了：移除了，或者来源不再列出它。
@@ -428,13 +457,17 @@ impl AppState {
 
     /// 正在连的这一次连不上、在第几次重试了（见 [`CONNECT_RETRIES`]）；没在连、没重试的是 None。
     pub fn retrying(&self, id: &str) -> Option<u32> {
-        let connecting = matches!(self.conns.get(id).map(|c| c.peek()), Some(None));
+        let connecting = matches!(self.status(id), ConnStatus::Connecting);
         connecting.then(|| self.retrying.get(id).copied()).flatten()
     }
 
     pub fn status(&self, id: &str) -> ConnStatus {
         match self.conns.get(id).map(|c| c.peek()) {
             None => ConnStatus::Idle,
+            Some(None) if self.hushed.contains(id) => {
+                let why = self.last_failure(id);
+                ConnStatus::Failed(why.unwrap_or_else(|| tr("连接失败").into()))
+            }
             Some(None) => ConnStatus::Connecting,
             Some(Some(Ok(conn))) if conn.is_alive() => ConnStatus::Ready(conn.clone()),
             Some(Some(Ok(_))) => ConnStatus::Failed(tr("连接已断开").into()),
@@ -468,7 +501,47 @@ impl AppState {
 
     /// 最近一次连这台是不是没连上（连上以后又断开的不算）。
     pub fn connect_failed(&self, id: &str) -> bool {
-        matches!(self.conns.get(id).map(|c| c.peek()), Some(Some(Err(_))))
+        self.hushed.contains(id)
+            || matches!(self.conns.get(id).map(|c| c.peek()), Some(Some(Err(_))))
+    }
+
+    /// 接连几次没连上这台，不再自己连了（多半是关机了）：等人点「重新连接」。
+    pub fn gave_up(&self, id: &str) -> bool {
+        id != crate::machines::LOCAL && self.tries.get(id).is_some_and(|n| *n >= GIVE_UP)
+    }
+
+    /// 正等着自己再连这台。
+    pub fn reconnecting(&self, id: &str) -> bool {
+        self.reconnects.contains_key(id)
+    }
+
+    /// 没连上的 `id` 还要不要自己接着连。几次都没连上的就停；窗口正看着它、别的主机也都没连着的，多半是
+    /// 这台电脑断网了，网回来要能自己接上，不停。
+    pub(crate) fn keep_on(&self, id: &str, cx: &App) -> bool {
+        if !self.gave_up(id) {
+            return true;
+        }
+        // 不经 ssh 的（容器这类）多半就在这台电脑上，连着也说明不了网是通的
+        let far = |key: &str| self.server(key).is_none_or(|server| server.reach.is_none());
+        let online = (self.links.iter())
+            .any(|(key, conn)| key != crate::machines::LOCAL && far(key) && conn.is_alive());
+        !online && crate::hooks::shows_host(id, cx)
+    }
+
+    /// 不再自己连的那几台各悄悄试一次：窗口回到前台了，或者别的主机刚连上（网回来了）。
+    pub(crate) fn try_given_up(&mut self, cx: &mut Context<Self>) {
+        let idle = |key: &&String| {
+            matches!(self.conns.get(*key).map(|c| c.peek()), Some(Some(Err(_))))
+                && !self.reconnects.contains_key(*key)
+        };
+        let keys: Vec<String> = (self.tries.keys())
+            .filter(|key| self.gave_up(key) && self.worth_retrying(key) && self.keep_trying(key))
+            .filter(idle)
+            .cloned()
+            .collect();
+        for key in keys {
+            drop(self.connect_with(&key, true, cx));
+        }
     }
 
     /// 连这台电脑上的 kuaid（本机仓库的终端开在它里面）；已经连上或正在连就沿用。和本机仓库的读
@@ -579,7 +652,14 @@ impl AppState {
         }
         if let Some(existing) = self.conns.get(id) {
             match existing.peek() {
-                None => return existing.clone(),
+                None => {
+                    let existing = existing.clone();
+                    // 正悄悄试着的，人点了：写出来
+                    if !how.no_prompt && self.hushed.remove(id) {
+                        cx.notify();
+                    }
+                    return existing;
+                }
                 Some(Ok(conn)) if conn.is_alive() => return existing.clone(),
                 _ => {}
             }
@@ -587,6 +667,11 @@ impl AppState {
         // 经跳板机的：后台线程每登录上一台报一次；连不上要重试时也报。这边记下来、刷新列表上的那句话
         self.stages.remove(id);
         self.retrying.remove(id);
+        match how.no_prompt && self.gave_up(id) {
+            true => self.hushed.insert(id.to_string()),
+            false => self.hushed.remove(id),
+        };
+        *self.tries.entry(id.to_string()).or_default() += 1;
         let failure_slot = FailureSlot::default();
         self.faults.insert(id.to_string(), failure_slot.clone());
         let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -730,6 +815,7 @@ impl AppState {
                 Err(err) => log::warn!("Failed to connect to host {id}: {err}"),
             }
             this.update(cx, |this, cx| {
+                this.hushed.remove(&id);
                 // 最近的错误里记一条（诊断用）
                 if let Some(Err(err)) = this.conns.get(&id).and_then(|c| c.peek()) {
                     let err = err.clone();
@@ -740,8 +826,8 @@ impl AppState {
                         this.last_failures.insert(id.clone(), err);
                     }
                     // 连不上（断网、电脑刚醒、启动时还没网）：过一会儿自己再连，连上以后打开着的仓库、
-                    // 终端跟着接上。登录被拒绝这类要人来处理的不再试
-                    if this.worth_retrying(&id) {
+                    // 终端跟着接上。登录被拒绝这类要人来处理的、几次都没连上的不再试
+                    if this.worth_retrying(&id) && this.keep_on(&id, cx) {
                         this.schedule_reconnect(&id, cx);
                     }
                 }
@@ -750,6 +836,7 @@ impl AppState {
                 if let Some(Ok(conn)) = this.conns.get(&id).and_then(|c| c.peek()) {
                     let conn = conn.clone();
                     this.last_failures.remove(&id);
+                    this.tries.remove(&id);
                     this.offer_typed_secret(&id, &conn, cx);
                     this.learn_machine(&id, &conn.hello.machine, cx);
                     // 浏览器里开着的这台主机上的网页：之后的请求经新连接读
@@ -844,6 +931,17 @@ impl AppState {
             return;
         };
         let old: Vec<Server> = self.settings.every_server().cloned().collect();
+        // 认出是同一台、并掉了的：记在它名下的跟着换
+        let store = &local.store;
+        let moved: Vec<(String, String)> = (self.settings.servers().iter())
+            .filter(|one| store.server(&one.id).is_none())
+            .map(|one| (one.id.clone(), store.replica.kept_as(&one.id).to_string()))
+            .filter(|(from, to)| from != to && store.server(to).is_some())
+            .collect();
+        for (from, to) in moved {
+            self.settings.rename_server(&from, &to);
+            self.moved.insert(from, to);
+        }
         // 不是 kuaid 推来的（直接读的状态文件）里没有自动列出的：照原来的
         let found = local.heard && self.settings.set_found(&local.store.found);
         if !self.settings.set_servers(&local.store.servers, confirmed) && !found {
@@ -970,6 +1068,8 @@ impl AppState {
         }
         // 改了设置：上次按旧设置失败的原因不算数了
         self.last_failures.retain(|key, _| !gone(key));
+        self.tries.retain(|key, _| !gone(key));
+        self.hushed.retain(|key| !gone(key));
         let keys: Vec<String> = self.conns.keys().filter(|key| gone(key)).cloned().collect();
         for key in keys {
             let Some(connecting) = self.conns.remove(&key) else {

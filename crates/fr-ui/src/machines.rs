@@ -93,6 +93,8 @@ const RECONNECT_FIRST: Duration = Duration::from_secs(2);
 const RECONNECT_MAX: Duration = Duration::from_secs(30);
 /// 窗口回到前台时马上重连（[`AppState::retry_now`]）至少隔这么久
 const RECONNECT_KICK_GAP: Duration = Duration::from_secs(5);
+/// 不再自己连的那几台，窗口回到前台时试一次，至少隔这么久
+const GIVEN_UP_GAP: Duration = Duration::from_secs(60);
 
 /// 一个工作区：在哪台电脑上（本机为空，服务器是它在本机的 id），和它在那台电脑上的 id。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1224,6 +1226,10 @@ impl AppState {
         }
         self.links.insert(key.to_string(), conn.clone());
         self.reconnects.remove(key);
+        // 网是通的：停下来的那几台再试一次
+        if key != LOCAL {
+            self.try_given_up(cx);
+        }
         cx.emit(crate::app_state::HostConnected(key.to_string()));
         let windows = conn.hello.os == "windows";
         let merge = merge_ops(&self.settings, key);
@@ -1396,7 +1402,7 @@ impl AppState {
     ///
     /// 常驻进程被人关闭了的也不连：每连一次都要登录一遍，等点「启动」。本机的不用登录，接着看，在别处启动了
     /// 就跟着连上。
-    fn keep_trying(&self, key: &str) -> bool {
+    pub(crate) fn keep_trying(&self, key: &str) -> bool {
         key == LOCAL || (self.knows_server(key) && !self.daemon_closed(key))
     }
 
@@ -1424,7 +1430,7 @@ impl AppState {
     /// 过一会儿重连，连不上隔得越来越久（2 秒起，最多 30 秒；窗口回到前台时马上试一次，见
     /// [`Self::retry_now`]）。每一轮里直接连的 ssh 连不上还先重试几次（`connect_with`）。断开了的、连不上的服务器都在这里接着连，连上以后它上面的仓库标签页、
     /// 终端跟着接上（[`HostConnected`]）。要密码的不弹窗：存着密码的照样连得上，没存的、登录被拒绝的
-    /// 不再试，等用户点「重试」。不用了（删掉了、已经连上了）就不连了。
+    /// 不再试，等用户点「重试」；几次都连不上的也停下（见 [`Self::keep_on`]）。不用了（删掉了、已经连上了）就不连了。
     pub(crate) fn schedule_reconnect(&mut self, key: &str, cx: &mut Context<Self>) {
         self.schedule_reconnect_after(key, RECONNECT_FIRST, cx);
     }
@@ -1462,11 +1468,11 @@ impl AppState {
                         .ok();
                         break;
                     }
-                    let give_up = this.update(cx, |this, _| !this.worth_retrying(&key));
-                    if give_up.unwrap_or(true) {
-                        log::info!(
-                            "Connection to {key} requires user action, stopping automatic retries"
-                        );
+                    let again = this.update(cx, |this, cx| {
+                        this.worth_retrying(&key) && this.keep_on(&key, cx)
+                    });
+                    if !again.unwrap_or(false) {
+                        log::info!("Stopping automatic reconnection to {key}");
                         break;
                     }
                     // 窗口回到前台时马上试的那一次（`retry_now`，从 0 起）没连上：照常从
@@ -1483,6 +1489,10 @@ impl AppState {
     /// 窗口回到前台：在等着重连的马上试一次（人回来了，多半想马上用；断网时多半已经等到 30 秒一次了）。
     /// 隔几秒才算一次，来回切窗口不会一直连。
     pub fn retry_now(&mut self, cx: &mut Context<Self>) {
+        if (self.given_up_kicked).is_none_or(|at| at.elapsed() >= GIVEN_UP_GAP) {
+            self.given_up_kicked = Some(Instant::now());
+            self.try_given_up(cx);
+        }
         if self.reconnects.is_empty()
             || self
                 .reconnect_kicked

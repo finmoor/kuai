@@ -198,9 +198,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// 窗口看的那台主机被移除了：回到本机。
+    /// 窗口看的那台主机被移除了：回到本机。只是和名单里另一条并成了一条的，换到留下的那条。
     pub(super) fn leave_removed_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.app.read(cx).server_gone(&self.host) {
+        let app = self.app.read(cx);
+        if app.server_gone(&self.host) {
+            if let Some(to) = app.moved(&self.host).cloned() {
+                return self.adopt_host(to, window, cx);
+            }
             self.adopt_host(LOCAL.to_string(), window, cx);
             if matches!(self.page, Page::Empty | Page::Plugin) {
                 self.show_terms(window, cx);
@@ -662,7 +666,7 @@ impl Workspace {
             ..RollView::default()
         });
         let app = self.app.read(cx);
-        let mut groups = host_groups(app, self.board.read(cx), cx);
+        let mut groups = host_groups(app, self.board.read(cx));
         if !roll.can {
             // 本机不可连接其他主机：名单里的连不上，只列本机（和正看着的）
             for group in groups.iter_mut().filter(|group| group.id.is_empty()) {
@@ -749,7 +753,7 @@ impl Workspace {
                             for row in group.rows.iter() {
                                 let (this, host) = (this.clone(), row.host.clone());
                                 let on = host == current;
-                                menu = menu.item(host_item(at, row, on, &load).on_click(
+                                menu = menu.item(host_item(at, row, on, &app, &load).on_click(
                                     move |_, window, cx| {
                                         let host = host.clone();
                                         this.update(cx, |this, cx| {
@@ -1225,10 +1229,8 @@ fn menu_height(groups: &[HostGroup]) -> Pixels {
 struct HostRow {
     host: String,
     name: SharedString,
-    /// 没连着的写连接状态
-    status: SharedString,
-    connecting: bool,
-    failed: bool,
+    /// 来源说它没开着
+    off: bool,
     way: ServerWay,
     /// 停用的、来源说没开着的：名字淡一点
     faint: bool,
@@ -1246,28 +1248,36 @@ struct HostGroup {
     rows: Vec<HostRow>,
 }
 
+impl HostRow {
+    /// 没连着的写什么，正在连的（真）还是没连上的（假）；连着的是 None。菜单开着的时候也会变，画的时候现问。
+    fn down(&self, app: &AppState, cx: &App) -> Option<(SharedString, Option<bool>)> {
+        use fr_ui::app_state::ConnStatus;
+        if self.host == LOCAL || app.machine(&self.host).is_some_and(|loaded| loaded.live) {
+            return None;
+        }
+        let text = match self.off {
+            true => tr("离线").into(),
+            false => machine_status(app, &self.host, cx).0,
+        };
+        let state = match app.status(&self.host) {
+            ConnStatus::Connecting => Some(true),
+            ConnStatus::Failed(_) => Some(false),
+            _ => None,
+        };
+        Some((text, state))
+    }
+}
+
 /// 名单在本机上的各台，本机在最前。
-fn host_groups(app: &AppState, board: &TermBoard, cx: &App) -> Vec<HostGroup> {
-    use fr_ui::app_state::ConnStatus;
+fn host_groups(app: &AppState, board: &TermBoard) -> Vec<HostGroup> {
     let machine = app.ssh_machine(LOCAL).unwrap_or_default();
     let store = app.machine(LOCAL).map(|loaded| &loaded.store);
     let listed = store.map(|store| servers::menu(store, &machine));
     let row = |one: ServerItem| {
-        let live = app.machine(&one.id).is_some_and(|loaded| loaded.live);
-        let status = match one.off && !one.disabled && !live {
-            true => tr("离线").into(),
-            false => machine_status(app, &one.id, cx).0,
-        };
         let (waiting, fresh) = board.attention(&one.id);
         HostRow {
             name: one.name.into(),
-            status: if live {
-                SharedString::default()
-            } else {
-                status
-            },
-            connecting: !live && matches!(app.status(&one.id), ConnStatus::Connecting),
-            failed: !live && matches!(app.status(&one.id), ConnStatus::Failed(_)),
+            off: one.off && !one.disabled,
             way: one.way,
             faint: one.disabled || one.off,
             host: one.id,
@@ -1287,9 +1297,7 @@ fn host_groups(app: &AppState, board: &TermBoard, cx: &App) -> Vec<HostGroup> {
     let local = HostRow {
         host: LOCAL.to_string(),
         name: app.machine_name(LOCAL),
-        status: SharedString::default(),
-        connecting: false,
-        failed: false,
+        off: false,
         way: ServerWay::default(),
         faint: false,
         waiting,
@@ -1307,22 +1315,31 @@ fn host_groups(app: &AppState, board: &TermBoard, cx: &App) -> Vec<HostGroup> {
     groups
 }
 
-/// 主机菜单里的一台：名字，下面小字写系统、怎么连、没连上的原因；右边是占用，正在连的是筷子，没连着的是
-/// 断开的云。有等着处理的、有新回复的会话时名字旁带一个点，个数在提示里。
-fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> PopupMenuItem {
-    let (row, load) = (row.clone(), load.downgrade());
+/// 主机菜单里的一台：名字，下面小字写系统、怎么连、没连上的原因；右边是占用，正在连的是筷子，没连上的是
+/// 「重新连接」，没去连的是断开的云。有等着处理的、有新回复的会话时名字旁带一个点，个数在提示里。
+///
+/// 菜单开着时 kuaid 会去量没连着的各台（[`HostLoad::ask_all`]），量着的不写「正在连接…」：没人叫它连，
+/// 关着机的那台会每次打开都写一遍。
+fn host_item(
+    at: usize,
+    row: &HostRow,
+    on: bool,
+    app: &Entity<AppState>,
+    load: &Entity<HostLoad>,
+) -> PopupMenuItem {
+    let (row, app, load) = (row.clone(), app.downgrade(), load.downgrade());
     PopupMenuItem::element(move |_, cx| {
-        use fr_core::system::HostState;
         let theme = cx.theme();
-        let (muted, act, danger) = (theme.muted_foreground, theme.link, theme.danger);
+        let (muted, act) = (theme.muted_foreground, theme.link);
         let tones = ui::tones(cx);
         let known = load.upgrade();
         let known = known.as_ref().and_then(|load| load.read(cx).at(&row.host));
         let info = known.and_then(|one| one.info.as_ref());
         let info = info.map(|info| fr_front::system::view(info, &row.name));
-        let connecting =
-            row.connecting || known.is_some_and(|one| one.state == HostState::Connecting);
-        let up = row.status.is_empty() || info.is_some();
+        let down = (app.upgrade()).and_then(|app| row.down(app.read(cx), cx));
+        let up = down.is_none() || info.is_some();
+        let (status, state) = down.unwrap_or_default();
+        let (connecting, failed) = (state == Some(true), state == Some(false));
         // 小字：连着的写系统，没连着的写状态和原因
         let why = known
             .map(|one| one.why.as_str())
@@ -1332,7 +1349,7 @@ fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> Pop
                 .and_then(|info| info.system.first().cloned())
                 .unwrap_or_default(),
             (false, true) => tr("正在连接…").to_string(),
-            (false, false) => why.map_or_else(|| row.status.to_string(), str::to_string),
+            (false, false) => why.map_or_else(|| status.to_string(), str::to_string),
         };
         let way = match (row.way.missing.is_empty(), row.way.name.is_empty()) {
             (false, _) => tf!("缺少插件「{name}」", name = &row.way.missing),
@@ -1344,9 +1361,23 @@ fn host_item(at: usize, row: &HostRow, on: bool, load: &Entity<HostLoad>) -> Pop
         let mark = match (up, connecting) {
             (true, _) => marks::gauge(info.as_ref(), 16., cx).into_any_element(),
             (false, true) => marks::sticks(17.).into_any_element(),
+            (false, false) if failed => {
+                let (app, host) = (app.clone(), row.host.clone());
+                Button::new(("host-again", at))
+                    .ghost()
+                    .xsmall()
+                    .icon(ui::icon(IconName::RotateCw))
+                    .tooltip(tr("重新连接"))
+                    .on_click(move |_, _, cx| {
+                        // 不换到那台，菜单也开着，看得见连没连上
+                        cx.stop_propagation();
+                        app.update(cx, |app, cx| drop(app.connect(&host, cx))).ok();
+                    })
+                    .into_any_element()
+            }
             (false, false) => Icon::new(IconName::CloudOff)
                 .size(px(16.))
-                .text_color(if row.failed { danger } else { muted })
+                .text_color(muted)
                 .into_any_element(),
         };
         let dot = match (row.waiting, row.fresh) {

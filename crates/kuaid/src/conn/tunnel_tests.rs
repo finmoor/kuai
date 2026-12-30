@@ -1492,7 +1492,9 @@ fn 主机停用了_删掉了_连着的断开_不再连() {
         refused(&mut c, world.hello(json!({}))).code,
         ErrorCode::NotFound
     );
-    assert!(!world.local.hosts.busy());
+    // 另连一次告诉它被移除了，说完就断开
+    wait_until("说完了", || world.host.runs().len() == 3);
+    wait_until("不留着", || !world.local.hosts.busy());
 }
 
 #[test]

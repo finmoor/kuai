@@ -1714,8 +1714,10 @@ impl Workspace {
     /// 先留着（它手上的连接还在，还能存），说一声；存好、做完以后再关（原来直接关，修改就丢了）。
     fn drop_tabs_of_removed_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = self.app.read(cx);
+        // 并进了另一条的不关，见 `remap_duplicate_tabs`
         let gone = |entry: &RepoEntry| {
-            entry.server.as_deref().is_some_and(|id| {
+            let left = |id: &&str| app.moved(id).is_none();
+            entry.server.as_deref().filter(left).is_some_and(|id| {
                 let direct = fr_ui::machines::split_relay(id).map_or(id, |(via, _)| via);
                 app.server_gone(direct)
             })
@@ -1751,7 +1753,8 @@ impl Workspace {
 
     /// 经别的电脑连的那台认出来就是本机、就是它经由的那台，或者就是本机直接配置的一台（见
     /// `machines::Identities`）：它上面开着的仓库标签页换成那一台的，不再绕路连；那一台的同一个
-    /// 已经开着就只留那一个。显示着的跟着换过去，固定着的照样固定。
+    /// 已经开着就只留那一个。显示着的跟着换过去，固定着的照样固定。名单里认出是同一台、并成了一条的
+    /// （[`AppState::moved`]）也一样。
     fn remap_duplicate_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let repos: Vec<(usize, RepoEntry)> = {
             let app = self.app.read(cx);
@@ -1762,7 +1765,8 @@ impl Workspace {
                 // 有没保存的文件、正在做操作的先不换（换就是丢掉这个视图）：处理完以后下一次再换
                 .filter(|(_, tab)| !Self::unsafe_to_drop(tab, cx))
                 .filter_map(|(ix, tab)| {
-                    let to = ids.entry(tab.entry.clone());
+                    let now = app.moved_entry(&tab.entry);
+                    let to = ids.entry(now.unwrap_or_else(|| tab.entry.clone()));
                     (to != tab.entry).then_some((ix, to))
                 })
                 .collect()

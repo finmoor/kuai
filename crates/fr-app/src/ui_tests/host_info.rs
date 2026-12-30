@@ -87,3 +87,53 @@ async fn 标题栏的主机占用_点开看进程和概览_主机菜单列全部
     .await;
     ui.finish(cx);
 }
+
+/// 关着机的主机：几次没连上就停，菜单里那台后面是「重新连接」，点了才再连，窗口和菜单都不动。
+#[gpui_kit::test]
+async fn 几次没连上的主机不再自己连_菜单里能重新连接(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (handle, ws, app) = ui.workspace(Ui::settings(), cx);
+    ui.local_ready(&app, cx).await;
+    // 1 号端口没人听：每次都马上被拒绝
+    let add = ["host", "add", "asleep", "ssh://nobody@127.0.0.1:1", "-q"];
+    let asleep = ui.kuai(&add).trim().to_string();
+    cx.wait_for(handle, WAIT, |_, cx| ws.read(cx).knows_host(&asleep, cx))
+        .await;
+    cx.update(|cx| app.update(cx, |app, cx| drop(app.connect(&asleep, cx))));
+    in_window(cx, handle, |window, cx| window.click("host", cx));
+    let connecting =
+        |window: &gpui_kit::Window| menu_row(window, 1).is_some_and(|row| row.contains("正在连接"));
+    let again = |window: &gpui_kit::Window| ready(window, ("host-again", 1usize));
+    cx.wait_for(handle, WAIT, |window, _| connecting(window))
+        .await;
+    // 两轮，每轮试六次
+    cx.wait_for(handle, WAIT * 4, |_, cx| {
+        let app = app.read(cx);
+        app.gave_up(&asleep) && !app.reconnecting(&asleep) && app.connect_failed(&asleep)
+    })
+    .await;
+    cx.wait_for(handle, WAIT, |window, _| again(window)).await;
+
+    // 窗口回到前台：悄悄试，界面上还是没连上
+    in_window(cx, handle, |window, cx| {
+        app.update(cx, |app, cx| app.retry_now(cx));
+        assert!(again(window) && !connecting(window));
+    });
+    cx.run_until_parked();
+    in_window(cx, handle, |window, _| {
+        assert!(again(window) && !connecting(window));
+    });
+
+    // 点了：写出正在连，还在原来的主机上，菜单没关
+    in_window(cx, handle, |window, cx| {
+        window.click(("host-again", 1usize), cx)
+    });
+    cx.wait_for(handle, WAIT, |window, _| connecting(window))
+        .await;
+    cx.read(|cx| assert_eq!(ws.read(cx).host_id(), LOCAL));
+    // 还是没连上：不从头来一遍
+    cx.wait_for(handle, WAIT * 2, |window, _| again(window))
+        .await;
+    cx.read(|cx| assert!(!app.read(cx).reconnecting(&asleep)));
+    ui.finish(cx);
+}

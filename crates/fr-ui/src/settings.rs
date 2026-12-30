@@ -1405,6 +1405,50 @@ impl Settings {
         changed
     }
 
+    /// 主机 `from` 和 `to`（都是编号）认出是同一台、并成了一条：记在 `from` 名下的（上次看的、标签页、映射……）都改到 `to`
+    /// 名下。写在哪些地方不一一列举：存的样子里整个换一遍，编号是随机的，别的字不会和它一样。
+    pub(crate) fn rename_server(&mut self, from: &str, to: &str) {
+        fn walk(value: &mut serde_json::Value, rename: &dyn Fn(&str) -> Option<String>) {
+            use serde_json::Value;
+            match value {
+                Value::String(text) => {
+                    if let Some(now) = rename(text) {
+                        *text = now;
+                    }
+                }
+                Value::Array(list) => list.iter_mut().for_each(|one| walk(one, rename)),
+                Value::Object(map) => {
+                    for (key, mut value) in std::mem::take(map) {
+                        walk(&mut value, rename);
+                        let key = rename(&key).unwrap_or(key);
+                        // 留下的那条自己记过的不盖掉
+                        map.entry(key).or_insert(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let relayed = format!("{from}>");
+        let rename = |text: &str| match text.strip_prefix(&relayed) {
+            Some(rest) => Some(format!("{to}>{rest}")),
+            None => (text == from).then(|| to.to_string()),
+        };
+        let Ok(mut value) = serde_json::to_value(&*self) else {
+            return;
+        };
+        walk(&mut value, &rename);
+        let Ok(mut next) = serde_json::from_value::<Settings>(value) else {
+            return;
+        };
+        // 不存盘的几项照旧
+        next.layout.narrow_open = self.layout.narrow_open;
+        next.servers = std::mem::take(&mut self.servers);
+        next.found = self.found.take();
+        next.servers_loaded = self.servers_loaded;
+        next.unconfirmed = std::mem::take(&mut self.unconfirmed);
+        *self = next;
+    }
+
     /// 换上新读到的名单：`servers` 是本机 kuaid 存着的那几项，各台拼上这台电脑记的偏好。换完按它把
     /// 已移除的主机名下记的东西清掉。`confirmed`：名单是存下了的（kuaid 推来、从文件读的）；不是的
     /// （这边刚改、还没存成）移除了的主机名下记的先留着，等确认了再清。返回名单变没变（头一次读到
@@ -2779,6 +2823,37 @@ mod tests {
         // 主机移除了：它的偏好不留
         assert!(settings.set_servers(&[], true));
         assert!(settings.host_prefs.is_empty());
+    }
+
+    #[test]
+    fn 两台主机并成一条_记在它名下的跟着换() {
+        let mut settings = Settings::default();
+        settings.set_servers(&[listed("s1"), listed("s2")], true);
+        settings.host = "s2".into();
+        settings.current.machine = "s2>x".into();
+        settings.edit_host_pref("s2", |prefs| prefs.last_dir = Some("/data".into()));
+        settings.used_machines = vec!["s2".into(), "s1".into()];
+        settings.folded_subs = vec![RepoEntry {
+            server: Some("s2".into()),
+            path: "/srv/s2".into(),
+        }];
+        settings.rename_server("s2", "s1");
+        assert_eq!(settings.host, "s1");
+        assert_eq!(settings.current.machine, "s1>x");
+        assert_eq!(settings.used_machines, ["s1", "s1"]);
+        let sub = &settings.folded_subs[0];
+        assert_eq!(
+            (sub.server.as_deref(), sub.path.as_str()),
+            (Some("s1"), "/srv/s2")
+        );
+        // 名单还是读到的那份，换上新的以后照常
+        assert_eq!(settings.servers().len(), 2);
+        settings.set_servers(&[listed("s1")], true);
+        assert_eq!(settings.used_machines, ["s1"]);
+        assert_eq!(
+            settings.server("s1").unwrap().last_dir.as_deref(),
+            Some("/data")
+        );
     }
 
     #[test]

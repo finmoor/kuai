@@ -632,6 +632,18 @@ fn exchange_with(
     agreed(shared, &last)
 }
 
+/// 只把名单和登录权告诉 `to`（机器标识），不管它回什么：刚移除了它，它听了自己清名单。
+pub(crate) fn bid(
+    shared: &Shared,
+    to: &str,
+    call: impl Fn(&Exchange) -> Result<Exchange>,
+) -> Result<()> {
+    match call(&say(shared, &BTreeSet::new(), to, &BTreeSet::new())?) {
+        Err(err) if ApiError::code_of(&err) != Some(ErrorCode::Denied) => Err(err),
+        _ => Ok(()),
+    }
+}
+
 /// `sync.exchange`：别的主机来交换。
 pub fn answer(shared: &Shared, ask: Exchange) -> Result<Exchange> {
     one_of(shared, &ask)?;
@@ -731,7 +743,7 @@ fn say(
     })
 }
 
-fn call(link: &crate::dial::link::Link, ask: &Exchange) -> Result<Exchange> {
+pub(crate) fn call(link: &crate::dial::link::Link, ask: &Exchange) -> Result<Exchange> {
     let value = link
         .call(m::SYNC_EXCHANGE, serde_json::to_value(ask)?)
         .map_err(|err| match err.to_string().contains(m::SYNC_EXCHANGE) {
@@ -765,7 +777,7 @@ fn absorb(shared: &Shared, got: &Exchange, server: Option<&str>) -> Result<()> {
         Ok((changed, ()))
     })?;
     // 登录权在名单前面：删主机要看它移除了没有
-    let_in::hear(shared, &got.roll.passes)?;
+    let_in::told(shared, &got.roll.passes)?;
     let both = sync::both(&store.replica, &me, &got.from);
     for (class, theirs) in LISTED.into_iter().zip([&got.hosts, &got.ssh]) {
         if let Some(theirs) = theirs

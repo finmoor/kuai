@@ -218,6 +218,52 @@ pub fn hear(shared: &Shared, theirs: &Passes) -> Result<()> {
     Ok(())
 }
 
+/// 同 [`hear`]。从里面得知这台被移除了的：名单清掉，返回 Err，后面的不用再听。
+pub fn told(shared: &Shared, theirs: &Passes) -> Result<()> {
+    let was = left(shared);
+    hear(shared, theirs)?;
+    if was || !left(shared) {
+        return Ok(());
+    }
+    clear(shared)?;
+    told_out(shared, true)?;
+    let message = tr("此主机已从主机名单中移除");
+    Err(ApiError::new(ErrorCode::Denied, message).into())
+}
+
+/// 移除了 `gone`（原来名单 `before` 里的编号）以后告诉它们：各台都不再连它，它的公钥也删了，不说它不会知道。连不上的不再
+/// 试：它登录不了别的主机，用户可以在它上面退出名单。
+pub fn farewell(shared: &Arc<Shared>, before: Store, gone: Vec<String>) {
+    if gone.is_empty() {
+        return;
+    }
+    let shared = shared.clone();
+    std::thread::spawn(move || {
+        for machine in gone {
+            let mut servers = before.servers.iter();
+            let Some(server) = servers.find(|one| one.machine.as_ref() == Some(&machine)) else {
+                continue;
+            };
+            let done = crate::exe().map_err(Into::into).and_then(|exe| {
+                let local = crate::dial::Local {
+                    store: before.clone(),
+                    build: shared.build.clone(),
+                    exe,
+                };
+                let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
+                anyhow::ensure!(link.machine == machine, tr("该地址现在是另一台主机"));
+                crate::replica::bid(&shared, &machine, |ask| crate::replica::call(&link, ask))
+            });
+            // 名单里没有它了：这条链路不留着
+            shared.hosts.follow(&shared.workspaces.get());
+            if let Err(err) = done {
+                let name = &server.name;
+                crate::daemon::log(&format!("Could not tell {name} it was removed: {err:#}"));
+            }
+        }
+    });
+}
+
 /// 这台登录别的主机时说的。
 pub fn this(shared: &Shared) -> Result<Enter> {
     Ok(Enter {
@@ -349,7 +395,7 @@ pub fn clear(shared: &Shared) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
     let before = shared.workspaces.kept();
     let (store, ()) = shared.workspaces.change(|store| {
-        replica::alone(store, &me);
+        replica::alone(store, &me, now_ms());
         Ok((true, ()))
     })?;
     shared.follow_merged(&before, &store, &[]);

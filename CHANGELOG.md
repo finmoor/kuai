@@ -8,6 +8,15 @@
 
 ## Unreleased
 
+- Your hosts are now one shared list. Add, rename or remove a host anywhere and every host follows. Each computer shows itself as This computer; turning a host off and connecting at startup stay per computer.
+- On a new computer, choose Join existing hosts and enter a join code from any host you already use. All your hosts, plugins, presets and settings arrive, with nothing to add again.
+- Hosts sign in to each other with their own keys, so saved passwords are no longer needed between them. Removing a host removes its key everywhere.
+- New switch for each host: Can connect to other hosts. It is off for hosts you add and on for computers you join yourself. A host with the switch off can ask, and you allow it from another host.
+- Hosts with several addresses connect through whichever one works, and through another host when none does. Kuai checks the host key, so two networks using the same address no longer mix up.
+- After reinstalling a computer, Take over another host… on its Connection page moves the old name and settings to it. Cloned systems get their own identity instead of being mistaken for the original.
+- New commands: `kuai host invite`, `join`, `allow`, `deny`, `ask`, `leave`, `succeed` and `renew`.
+- Kuai stops reconnecting to a host after several failed attempts, for example when it is turned off. Click the reconnect icon next to it in the host menu to try again. It also reconnects on its own once the network is back.
+- Android: See and manage the shared host list, allow or remove hosts, and join with a code.
 - Type `/btw` and a question in a Claude Code, Codex, OpenCode or Antigravity chat to ask something on the side. The answer appears in a card above the input box, without interrupting the current work or joining the conversation. Ask follow-ups, copy the answer, or, in Claude Code, hand it to a subtask.
 - `kuai session send <chat> '/btw <question>' --wait` prints the answer to a side question.
 - Subtasks you fork yourself in Claude Code now show above the input box while they run.

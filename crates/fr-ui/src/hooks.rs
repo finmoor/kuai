@@ -52,6 +52,8 @@ pub struct Hooks {
     pub host_page: fn(HostPage, &mut App),
     /// 工作区（一个窗口）还开着没有
     pub workspace_open: fn(EntityId, &App) -> bool,
+    /// 各窗口看的主机（键）
+    pub shown_hosts: fn(&App) -> Vec<String>,
     /// 当前窗口换到工作区 `key`，选中仓库 `entry`
     pub go_to_workspace: fn(WorkspaceKey, Option<RepoEntry>, &mut Window, &mut App),
     /// 各窗口里开着仓库 `entry` 的标签页中，有没保存的文件、正在做操作的有几个
@@ -104,6 +106,12 @@ pub fn host_page(page: HostPage, cx: &mut App) {
 pub fn workspace_open(id: EntityId, cx: &App) -> bool {
     cx.try_global::<Hooks>()
         .is_some_and(|hooks| (hooks.workspace_open)(id, cx))
+}
+
+/// 有窗口看着主机 `key`（没登记时当作没有）。
+pub(crate) fn shows_host(key: &str, cx: &App) -> bool {
+    (cx.try_global::<Hooks>())
+        .is_some_and(|hooks| (hooks.shown_hosts)(cx).iter().any(|host| host == key))
 }
 
 /// 各窗口里开着仓库 `entry` 的标签页中，有没保存的文件、正在做操作的有几个（没登记时是 0）。
