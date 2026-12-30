@@ -13,7 +13,7 @@ import { attempt, confirm, fail, Popup, Switch } from "./ui";
 import { offsetAt } from "./zone";
 import "./sync.css";
 
-export type SyncId = "hosts" | "ssh" | "plugins" | "presets" | "notify" | "forges" | "look";
+export type SyncId = "hosts" | "ssh" | "plugins" | "presets" | "notify" | "forges" | "mcp" | "look";
 
 interface SyncLine {
   machine: string;
@@ -118,7 +118,7 @@ export function syncShared(id: SyncId): boolean {
   return syncOf(id)?.shared ?? false;
 }
 
-/** 删 `key`（`plg:名字`、`pre:编号`、`not:编号`、`frg:主机名`）的确认框里写的：`body`，别处跟着删的后面再写一句。 */
+/** 删 `key`（`plg:名字`、`pre:编号`、`not:编号`、`frg:主机名`、`mcp:编号`）的确认框里写的：`body`，别处跟着删的后面再写一句。 */
 export function withAlso(key: string, body = ""): string {
   const also = status.value ? (core()?.sync_also_gone(status.value, key) ?? "") : "";
   return [body, also].filter(Boolean).join("\n");
@@ -289,7 +289,7 @@ export function SyncButton(props: { of: SyncId }) {
 
 // ---------- 「管理此主机 › 同步」 ----------
 
-const ICONS: Record<SyncId, string> = { hosts: "monitor", ssh: "server", plugins: "plug", presets: "rocket", notify: "bell", forges: "pr", look: "palette" };
+const ICONS: Record<SyncId, string> = { hosts: "monitor", ssh: "server", plugins: "plug", presets: "rocket", notify: "bell", forges: "pr", mcp: "wrench", look: "palette" };
 
 /** 一类：图标、名称和数量、右边只写最要紧的一样、整类的开关；点开看各台、不一样的几条、最近的更改。 */
 function ClassRow(props: { view: SyncClass; open: boolean; onToggle: () => void }) {

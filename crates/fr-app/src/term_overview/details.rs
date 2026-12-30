@@ -456,7 +456,9 @@ impl TermOverview {
         if about.servers.is_empty() {
             return None;
         }
-        let (muted, hover) = (cx.theme().muted_foreground, cx.theme().list_hover);
+        let theme = cx.theme();
+        let (muted, hover, warning) = (theme.muted_foreground, theme.list_hover, theme.warning);
+        let late = about.late.then(|| self.late_strip(row, cx));
         let rows = about.servers.iter().enumerate().map(|(at, server)| {
             let name = server.name.clone();
             Self::line(("details-mcp", at), cx)
@@ -478,14 +480,68 @@ impl TermOverview {
                         .child(server.mark.clone()),
                 )
                 .child(ui::clipped(("details-mcp-name", at), server.name.clone()).flex_1())
-                .child(Item::end(server.state.clone(), cx))
+                .child(match server.warn {
+                    false => Item::end(server.state.clone(), cx).into_any_element(),
+                    // 没带上的原因可能很长：最多占一半多，点开看全文
+                    true => ui::clipped(("details-mcp-why", at), server.state.clone())
+                        .test_support()
+                        .aria_label(server.state.clone())
+                        .flex_shrink(1.)
+                        .max_w(relative(0.6))
+                        .text_size(ui::text_px(12.5))
+                        .text_color(warning)
+                        .into_any_element(),
+                })
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.server_dialog(&name, window, cx)),
                 )
         });
         let rows: Vec<_> = rows.collect();
-        let part = v_flex().child(Self::title(tr("MCP 服务"))).children(rows);
+        let part = v_flex()
+            .child(Self::title(tr("MCP 服务")))
+            .children(late)
+            .children(rows);
         Some(part.into_any_element())
+    }
+
+    /// MCP 服务的清单改过，会话带着的还是旧的那份：重启会话后生效。正在干活的先不给按钮。
+    fn late_strip(&self, row: &Row, cx: &mut Context<Self>) -> Div {
+        let busy = row.talk.as_ref().is_some_and(|talk| talk.status.busy());
+        let id = row.id.clone();
+        let text = tr("更改在重启会话后生效");
+        let restart = (!busy).then(|| {
+            Button::new("details-restart")
+                .secondary()
+                .small()
+                .flex_none()
+                .label(tr("重启会话"))
+                .loading(self.restarting(&id))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.restart_session(&id, window, cx)),
+                )
+        });
+        h_flex()
+            .w_full()
+            .mb(px(6.))
+            .min_h(px(38.))
+            .pl(px(12.))
+            .pr(px(6.))
+            .py(px(5.))
+            .gap(px(8.))
+            .rounded(px(10.))
+            .card_face(cx)
+            .text_size(ui::text_px(12.5))
+            .child(
+                div()
+                    .id("details-late")
+                    .test_support()
+                    .aria_label(text)
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(text),
+            )
+            .children(restart)
     }
 
     /// 存了指令、改了记忆以后右侧栏再问一次。

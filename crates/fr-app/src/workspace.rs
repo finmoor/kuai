@@ -2349,6 +2349,12 @@ impl Workspace {
             .update(cx, |overview, cx| overview.split_listed(window, cx));
     }
 
+    /// 右侧栏当成主机回的是 `about`（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn told(&mut self, about: &fr_core::about::About, cx: &mut Context<Self>) {
+        (self.overview).update(cx, |overview, cx| overview.told(about, cx));
+    }
+
     /// 会话页右边显示的是不是对话页（界面测试核对用）。
     #[cfg(test)]
     pub(crate) fn chat_shown(&self, cx: &App) -> bool {

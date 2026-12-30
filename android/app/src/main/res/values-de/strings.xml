@@ -779,4 +779,6 @@
     <string name="mcp_import_count">%1$d importieren</string>
     <string name="mcp_unused">Nicht verwendet von</string>
     <string name="mcp_by_plugin">Plugins</string>
+    <string name="mcp_late">Änderungen werden nach einem Neustart der Sitzung wirksam</string>
+    <string name="restart_session">Sitzung neu starten</string>
 </resources>

@@ -30,8 +30,8 @@ import { Icon, Logo } from "./icons";
 import { Cell, CreateButton, FilterField, FormLine, FormNote, Strip } from "./lay";
 import { PCheck } from "./ManagePresets";
 import { Aside, Btn, Card, Free, Line, List, ListRow, Name, Nothing, PrefPage, RefreshButton, Section, Words } from "./prefs";
-import { call, can, generation, go, link } from "./state";
-import { useSync, withAlso } from "./sync";
+import { call, can, core, generation, go, link, tick } from "./state";
+import { SyncButton, useSync, withAlso } from "./sync";
 import { autofocus, Cancel, confirm, Dialog, fail, menu, reason, Switch, useChanged } from "./ui";
 import { offsetAt } from "./zone";
 import "./manageMcp.css";
@@ -411,6 +411,7 @@ function ListPage(props: { off: boolean }) {
   const page = raw.value ? read<Page>(mcp_page(raw.value, checking.value)) : null;
   const side = (
     <>
+      <SyncButton of="mcp" />
       <RefreshButton busy={checking.value.length > 0} title={t("检查连接")} disabled={off || !page || checking.value.length > 0 || checkable().length === 0} onClick={() => void check(checkable())} />
       <CreateButton text={t("添加…")} disabled={off || !page} onClick={() => go(`${HOME}/add`)} />
     </>
@@ -1144,11 +1145,13 @@ export function McpSection(props: { add: boolean; server?: string }) {
   // 删除时写别的主机跟不跟着删
   useSync();
   void lang.value;
+  void tick.value;
   const live = link.value.phase === "live";
-  // 回到这一页、重连上：再读一遍（命令行、会话里可能加过）
+  // 回到这一页、重连上、同步过来新的：再读一遍（命令行、会话里可能加过）
+  const turn = core()?.sync_turn() ?? 0;
   useEffect(() => {
     void loadMcp();
-  }, [live, generation.value]);
+  }, [live, generation.value, turn]);
   // 旧版主机没有这一页（换过来的、收藏的网址）
   const none = live && !can("mcp");
   useEffect(() => {

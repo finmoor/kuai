@@ -6848,5 +6848,8 @@
   "从原程序的配置中移除并备份，不经 Kuai 启动时无法使用": "Removed from the original configuration and backed up. Not available when the program is started outside Kuai",
   "导入已有的配置": "Import existing configurations",
   "导入 {n} 个": "Import {n}",
-  "不使用的程序": "Not used by"
+  "不使用的程序": "Not used by",
+  "由 Kuai 提供": "Provided by Kuai",
+  "更改在重启会话后生效": "Changes take effect after restarting the session",
+  "重启会话": "Restart session"
 }

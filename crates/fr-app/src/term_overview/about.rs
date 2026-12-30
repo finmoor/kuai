@@ -28,6 +28,8 @@ pub(super) struct About {
     closing: Option<(String, Task<()>)>,
     /// 正在重新连接的 MCP 服务
     joining: Option<(String, Task<()>)>,
+    /// 正在重启会话
+    restarting: bool,
 }
 
 /// 读到的一个面板。
@@ -238,6 +240,54 @@ impl TermOverview {
         cx.notify();
     }
 
+    /// 当成主机回的是 `about`（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn told(&mut self, about: &fr_core::about::About, cx: &mut Context<Self>) {
+        self.about.view = Some(fr_front::mods::about(about));
+        cx.notify();
+    }
+
+    pub(super) fn restarting(&self, id: &TermId) -> bool {
+        self.about.at.as_ref() == Some(id) && self.about.restarting
+    }
+
+    /// 「重启会话」：休眠了马上接上。休眠不了的（在干活、有没发的字）说原因，会话不动。
+    pub(super) fn restart_session(
+        &mut self,
+        id: &TermId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(conn) = self.board.read(cx).conn(&id.machine) else {
+            return;
+        };
+        if self.restarting(id) {
+            return;
+        }
+        let id = id.clone();
+        self.about.restarting = true;
+        cx.notify();
+        // 换去看别的会话也要做完：停在一半的话，它就一直休眠着
+        cx.spawn_in(window, async move |this, cx| {
+            let done = match conn.session_sleep(&id.term).await {
+                Ok(()) => conn.term_wake(&id.term).await,
+                Err(err) => Err(err),
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this.about.at.as_ref() == Some(&id) {
+                    this.about.restarting = false;
+                }
+                if let Err(err) = done {
+                    let text = format!("{err:#}");
+                    window.push_notification(fr_ui::failure::from_text(&text), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// 一个 MCP 服务：状态、写在哪、重新连接。
     pub(super) fn server_dialog(
         &mut self,
@@ -247,7 +297,7 @@ impl TermOverview {
     ) {
         let (view, name) = (cx.entity(), name.to_string());
         window.open_dialog(cx, move |dialog, _, cx| {
-            let muted = cx.theme().muted_foreground;
+            let (muted, warning) = (cx.theme().muted_foreground, cx.theme().warning);
             let dialog = dialog.title(name.clone()).w(px(460.));
             let Some((row, joining)) = view.read(cx).server(&name) else {
                 return dialog;
@@ -282,11 +332,17 @@ impl TermOverview {
                                 .min_h(px(30.))
                                 .gap(px(8.))
                                 .when(!state.is_empty(), |line| {
-                                    line.child(div().size(px(7.)).rounded_full().bg(dot)).child(
+                                    line.child(
+                                        div().flex_none().size(px(7.)).rounded_full().bg(dot),
+                                    )
+                                    .child(
                                         div()
                                             .id("mcp-state")
                                             .test_support()
                                             .aria_label(state.clone())
+                                            .min_w_0()
+                                            .whitespace_normal()
+                                            .when(row.warn, |el| el.text_color(warning))
                                             .child(state.clone()),
                                     )
                                 })
@@ -303,7 +359,11 @@ impl TermOverview {
                                     .text_color(muted)
                                     .child(trc("字段", "来源")),
                             )
-                            .child(ui::clipped("mcp-from", row.from.clone())),
+                            .child(
+                                ui::clipped("mcp-from", row.from.clone())
+                                    .test_support()
+                                    .aria_label(row.from.clone()),
+                            ),
                     ),
             )
         });
