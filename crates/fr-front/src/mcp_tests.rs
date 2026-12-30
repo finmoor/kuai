@@ -271,6 +271,18 @@ fn 程序图标的几种样子() {
     };
     use McpLook::*;
     assert_eq!(looks(&board), [Off, Own, Agree, Absent, Unsupported]);
+    let on = |board: &Board| -> Vec<bool> {
+        page(board, &[]).rows[0]
+            .seats
+            .iter()
+            .map(|seat| seat.on)
+            .collect()
+    };
+    assert_eq!(
+        on(&board),
+        [false, true, true, false, false],
+        "用不了的不画成开着"
+    );
     let seats = page(&board, &[]).rows.remove(0).seats;
     assert_eq!(seats[0].tip, "Claude Code：已停用");
     assert_eq!(seats[1].note, "使用自身配置中的同名服务");

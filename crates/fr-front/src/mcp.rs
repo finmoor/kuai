@@ -90,7 +90,7 @@ pub struct McpSeat {
     /// 标志的名字（程序表的 `logo`，没有的是 `bot`）
     pub logo: String,
     pub look: McpLook,
-    /// 存着的开关：没装的也照样存着
+    /// 开关画成开着；没装的存着的那个不在这里看
     pub on: bool,
     /// 名称下面的小字
     pub note: String,
@@ -338,8 +338,9 @@ fn seats(board: &Board, row: &Row) -> Vec<McpSeat> {
             id: seat.id.clone(),
             name: seat.name.clone(),
             logo: logo(&seat.id),
+            // 用不了的开关是灰的，画成开着会当是在用
+            on: on && !matches!(look, McpLook::Absent | McpLook::Unsupported),
             look,
-            on,
         }
     };
     board.programs.iter().map(seat).collect()
