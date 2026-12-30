@@ -29,6 +29,8 @@ export interface ServerItem {
   disabled: boolean;
   /** 来源说它现在没开着 */
   off: boolean;
+  /** 连过的：机器标识 */
+  machine: string;
 }
 
 /** 一段：自己加的 `id` 是空的，来源的是 `插件/编号`。 */
@@ -61,6 +63,16 @@ export const groupsHere = computed<ServerGroup[]>(() => {
 
 /** 登录的这台名单里的：看着别的主机时另问一次。 */
 export const groupsHome = signal<ServerGroup[]>([]);
+/** 登录的这台的机器标识，同上 */
+const homeMachine = signal("");
+
+/** 只能经看着的这台连的（同电脑版 `relay_keys`）：是登录的这台、登录的这台名单里有的不算。 */
+export const relaysHere = computed<ServerGroup[]>(() => {
+  if (!via || !homeMachine.value) return [];
+  const known = new Set([homeMachine.value, ...groupsHome.value.flatMap((group) => group.servers.map((one) => one.machine))]);
+  const beyond = (one: ServerItem) => !one.machine || !known.has(one.machine);
+  return groupsHere.value.map((group) => ({ ...group, servers: group.servers.filter(beyond) })).filter((group) => group.servers.length > 0);
+});
 
 export async function loadGroupsHome(): Promise<void> {
   try {
@@ -68,6 +80,7 @@ export async function loadGroupsHome(): Promise<void> {
     try {
       const store = await conn.call("state.get", {});
       if (!via.includes(">")) learnName(store);
+      homeMachine.value = hello.machine;
       groupsHome.value = JSON.parse(server_menu(JSON.stringify(store), hello.machine)) as ServerGroup[];
     } finally {
       conn.close();

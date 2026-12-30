@@ -309,6 +309,7 @@ pub struct Workspace {
     /// 说过的请求连接其他主机的几台（机器标识）、说过本机被移除了，见 [`Self::roll_changed`]
     roll_told: std::collections::BTreeSet<String>,
     gone_told: bool,
+    keys_told: bool,
     /// 这个窗口，和它的 `Workspace` 是哪个实体（在别的窗口里找自己时用）
     handle: AnyWindowHandle,
     me: EntityId,
@@ -892,6 +893,7 @@ impl Workspace {
             parked_at: Cell::new(None),
             roll_told: Default::default(),
             gone_told: false,
+            keys_told: false,
             handle: window.window_handle(),
             me: cx.entity_id(),
             host,
@@ -3663,6 +3665,26 @@ impl Workspace {
             );
         }
         self.gone_told = view.gone;
+        let waiting = !view.waiting.is_empty();
+        if waiting && !self.keys_told {
+            let app = self.app.clone();
+            notes.push(ui::action_note(
+                NotificationType::Warning,
+                view.waiting.clone(),
+                move |_, _, cx| {
+                    let (app, note) = (app.clone(), cx.entity().downgrade());
+                    Button::new("roll-keys")
+                        .small()
+                        .primary()
+                        .label(tr("完成设置…"))
+                        .on_click(move |_, window, cx| {
+                            note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
+                            fr_ui::roll::write_keys(&app, window, cx);
+                        })
+                },
+            ));
+        }
+        self.keys_told = waiting;
         let front =
             (crate::windows::front(cx)).is_none_or(|front| front.workspace.entity_id() == self.me);
         if notes.is_empty() || !front {

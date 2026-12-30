@@ -569,6 +569,8 @@ pub mod method {
     pub const HOST_ASK: &str = "host.ask";
     /// 退出主机名单：别处当它移除了，这台的名单只留自己
     pub const HOST_LEAVE: &str = "host.leave";
+    /// 写进、删掉等着的各台主机的公钥（[`crate::sync::Status::waiting`]）；回的 `elevate` 要客户端照着运行
+    pub const HOST_KEYS: &str = "host.keys";
     /// 生成加入码（[`crate::join::StartAsk`] → [`crate::join::Started`]）
     pub const HOST_JOIN_START: &str = "host.join.start";
     /// 加入码用了没有（`{id}` → [`crate::join::State`]）

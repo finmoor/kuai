@@ -12,12 +12,12 @@ import {
   conn_card,
   conn_collect,
   conn_disable,
-  conn_removal,
   conn_save,
   conn_split,
   conn_summary,
   conn_view,
   form_cleared,
+  roll_view,
   server_way,
 } from "./core/fr_web";
 import { Icon } from "./icons";
@@ -29,13 +29,13 @@ import { introUrl } from "./PluginStore";
 import { Btn, Lead, PrefPage } from "./prefs";
 import { JumpPick } from "./RemoteParts";
 import { SourceSettings } from "./RemoteSource";
+import { AccessLine, AddWays, CodePage, confirmRemoval, MoreAddresses, type Roll, useStatusOn, wishAccess } from "./roll";
 import type { ServerWay } from "./ServerList";
 import {
   account,
   closeAdmin,
   connectMs,
   connection,
-  core,
   failure,
   go,
   handshake,
@@ -49,7 +49,7 @@ import {
   via,
   viaName,
 } from "./state";
-import { autofocus, confirm, fail, reason } from "./ui";
+import { autofocus, fail, reason } from "./ui";
 
 interface ConnForm {
   id: string;
@@ -131,6 +131,8 @@ function ConnFormView(props: {
   /** 添加时：最上面选接入方式的一排、改选时留着的 */
   kinds?: (busy: boolean) => ComponentChildren;
   drafts?: { current: AddDrafts<Draft> };
+  /** 添加时能不能打开「可连接其他主机」：名单所在那台自己可以才行 */
+  access?: boolean;
   /** 名单改了（`state.apply` 回的） */
   onStore: (store: unknown) => void;
   /** 存好了：添加时是新的 id */
@@ -171,6 +173,8 @@ function ConnFormView(props: {
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState<{ server: ServerJson; secret: string; noSaved: boolean } | null>(null);
   const { conn } = props.owner;
+  /** 添加时：它可连接其他主机 */
+  const [access, setAccess] = useState(false);
   useEffect(() => {
     if (key !== null) drafts.set(key, secret && !typedIn ? { ...draft, [form.key ? "passphrase" : "password"]: "" } : draft);
     if (!secret) setSeen("");
@@ -253,6 +257,7 @@ function ConnFormView(props: {
         setNote(done.unbound === "password" ? t("地址已修改，保存的密码已清除。") : t("私钥文件已修改，保存的口令已清除。"));
       }
       askStatus();
+      if (adding) wishAccess(conn, done.id, access);
       props.onSaved(done, form);
     } catch (err) {
       fail(reason(err));
@@ -284,7 +289,12 @@ function ConnFormView(props: {
   const owner = props.owner.name;
   const jump = view.jumps.find((choice) => choice.id === form.jump);
   // 登录的这台（同电脑版的本机）：地址下面一句 VPS 控制台的提示；别的主机上的名单不写
-  const addressAside = owner === null && <FormNote>{t("VPS 控制台中的公网 IP")}</FormNote>;
+  const addressAside = (
+    <>
+      {owner === null && <FormNote>{t("VPS 控制台中的公网 IP")}</FormNote>}
+      {!adding && <MoreAddresses conn={conn} store={props.store} id={props.id} />}
+    </>
+  );
   const homeUser = props.owner.hello.home.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? "";
   const userHint =
     owner !== null
@@ -373,6 +383,10 @@ function ConnFormView(props: {
       <FormLine label={t("用户名")}>
         <input class="field" aria-label={t("用户名")} placeholder={userHint} value={form.user} onInput={(event) => set({ user: event.currentTarget.value })} />
       </FormLine>
+      {!adding && <AccessLine conn={conn} store={props.store} id={props.id} />}
+      {adding && props.access && (
+        <SwitchLine label={t("可连接其他主机")} note={access ? t("可连接名单中的所有主机") : t("仅供其他主机连接")} on={access} onChange={setAccess} />
+      )}
       <FormLine label={t("登录方式")}>
         <span class="seg" role="group" aria-label={t("登录方式")}>
           <button type="button" class={form.key ? "" : "on"} aria-pressed={!form.key} onClick={() => set({ key: false })}>
@@ -488,6 +502,9 @@ export function AddHostPage() {
   const hello = handshake();
   const [store, setStore] = useState<unknown>(null);
   const [way, setWay] = useState("");
+  /** 选着「加入码」 */
+  const [byCode, setByCode] = useState(false);
+  const status = useStatusOn(link.value.phase === "live" ? live : null, 0);
   /** 填过字：离开这个网页前问一句 */
   const typed = useRef(false);
   useEffect(() => losable("forms", () => (typed.current ? 1 : 0)), []);
@@ -501,12 +518,20 @@ export function AddHostPage() {
   const ways = reachesOn(owner);
   // 选着的插件停用了：回到 SSH
   const now = ways.some((one) => one.id === way) ? way : "";
+  const roll = store && status ? (JSON.parse(roll_view(JSON.stringify(store), status)) as Roll) : null;
+  if (byCode && roll) return <CodePage conn={live} public={roll.own.public} onPick={setByCode} onClose={closeAdmin} />;
   const shared = {
+    access: roll?.can,
     owner,
     store,
     id: "",
     drafts,
-    kinds: (busy: boolean) => ways.length > 1 && <ReachKinds ways={ways} now={now} busy={busy} onPick={setWay} />,
+    kinds: (busy: boolean) => (
+      <>
+        {roll?.can && <AddWays code={false} busy={busy} onPick={setByCode} />}
+        {ways.length > 1 && <ReachKinds ways={ways} now={now} busy={busy} onPick={setWay} />}
+      </>
+    ),
     onStore: setStore,
     onClose: closeAdmin,
   };
@@ -527,17 +552,6 @@ export function AddHostPage() {
 
 // ---------- 管理此主机 → 连接 ----------
 
-/** 这台自己的仓库列表有几个（读到过才知道）。 */
-function repoCount(): number | undefined {
-  const host = core();
-  if (!host) return undefined;
-  try {
-    return (JSON.parse(host.repos_page("")) as { total: number }).total;
-  } catch {
-    return undefined;
-  }
-}
-
 /** 「移除主机…」（管理此主机左下角）：问一下，从上一台的名单里移除，换到上一台。 */
 export function removeHost(): void {
   const { parent, id } = place();
@@ -547,11 +561,7 @@ export function removeHost(): void {
     try {
       const got = await openOn(parent);
       opened = got.conn;
-      const store = await got.conn.call("state.get", {});
-      const text = JSON.parse(conn_removal(JSON.stringify(store), id, repoCount())) as [string, string] | null;
-      if (!text) return;
-      const ok = await confirm({ title: text[0], body: text[1], action: t("移除主机"), danger: true });
-      if (!ok) return;
+      if (!(await confirmRemoval(got.conn, id))) return;
       await got.conn.call("state.apply", { ops: [{ op: "remove_server", id }] });
       switchHost(parent, chainName(parent));
     } catch (err) {

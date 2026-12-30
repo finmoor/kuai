@@ -64,6 +64,8 @@ pub struct ServerItem {
     pub disabled: bool,
     /// 来源说它现在没开着
     pub off: bool,
+    /// 连过的：机器标识
+    pub machine: String,
 }
 
 /// 表单（插件的接入方式）里填着的。
@@ -182,6 +184,7 @@ pub fn menu(store: &Store, machine: &str) -> Vec<ServerGroup> {
         way: server_way(store, machine, &server.id).unwrap_or_default(),
         disabled: server.disabled,
         off,
+        machine: server.machine.clone().unwrap_or_default(),
     };
     let own = ServerGroup {
         servers: store.servers.iter().map(|one| item(one, false)).collect(),

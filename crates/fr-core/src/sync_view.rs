@@ -44,6 +44,8 @@ pub struct SyncRow {
     pub why: String,
     /// 这一类里它改的有几项还没用上：要先核对它的设备码（没直接连过）
     pub check: usize,
+    /// 主机名单这一类里：它可连接其他主机
+    pub can: bool,
 }
 
 /// 参与同步的各台：连着的那台在前，别的按名称。名单里有、还没同步过的也列上。
@@ -74,6 +76,7 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
             old: old(machine),
             why: why(machine).unwrap_or_default(),
             check: check(machine),
+            can: false,
         })
         .collect();
     for peer in &status.peers {
@@ -93,6 +96,7 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
             old: peer.old,
             why: peer.error.clone().unwrap_or_default(),
             check: 0,
+            can: false,
         });
     }
     if !rows.iter().any(|row| row.me) {
@@ -106,7 +110,13 @@ pub fn rows(store: &Store, status: &Status, class: Class) -> Vec<SyncRow> {
             old: false,
             why: String::new(),
             check: 0,
+            can: false,
         });
+    }
+    if class == Class::Hosts {
+        for row in &mut rows {
+            row.can = !row.machine.is_empty() && status.able(&row.machine);
+        }
     }
     rows.sort_by_key(|row| (!row.me, row.name.to_lowercase()));
     rows
@@ -143,10 +153,11 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
     let servers = (store.servers.iter()).filter(|server| server.reach.is_none());
     let all = match class {
         Class::Hosts => {
-            let able = |state: &&crate::pass::PassState| **state == crate::pass::PassState::Login;
+            let others = status.passes.keys().filter(|one| **one != status.me);
+            let able = std::iter::once(&status.me).chain(others);
             vec![
                 some(servers.count() + 1, |n| tf!("{n} 台主机", n)),
-                some(status.passes.values().filter(able).count(), |n| {
+                some(able.filter(|one| status.able(one)).count(), |n| {
                     tf!("{n} 台可连接其他主机", n)
                 }),
             ]
@@ -185,7 +196,7 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
 
 /// 一台下面那行小字；`when` 把毫秒时刻写成字。
 pub fn sub(row: &SyncRow, when: impl Fn(u64) -> String) -> String {
-    match (row.me, row.off, row.synced, row.at) {
+    let state = match (row.me, row.off, row.synced, row.at) {
         (true, true, ..) => tr("本机 · 已关闭").to_string(),
         (true, ..) => tr("本机").to_string(),
         (_, true, ..) => tr("已关闭").to_string(),
@@ -194,6 +205,10 @@ pub fn sub(row: &SyncRow, when: impl Fn(u64) -> String) -> String {
         (_, _, true, at) => tf!("已同步 · {time}", time = when(at)),
         (_, _, false, 0) => tr("未连接").to_string(),
         (_, _, false, at) => tf!("未连接 · 上次同步 {time}", time = when(at)),
+    };
+    match row.can {
+        true => format!("{state} · {}", tr("可连接其他主机")),
+        false => state,
     }
 }
 
@@ -451,7 +466,13 @@ pub struct Change {
 /// `class` 类最近的更改，新的在前，最多 `most` 条。相邻的同一台、同一种、一秒内的合成一条。
 pub fn changes(store: &Store, status: &Status, class: Class, most: usize) -> Vec<Change> {
     let all = match class {
-        Class::Hosts | Class::Ssh => logged(store, class),
+        // 头一次连上认出是哪台，两条并成一条：不是谁改的
+        Class::Hosts => {
+            let mut log = logged(store, class);
+            log.retain(|change| change.did != Did::Merge);
+            log
+        }
+        Class::Ssh => logged(store, class),
         _ => (status.changes.get(class.id()))
             .cloned()
             .unwrap_or_default(),
@@ -639,6 +660,39 @@ mod tests {
         // 总开关关了
         set(&mut store, Class::Plugins, "");
         assert_eq!(label(&rows(&store, &status)), Some(tr("未开启同步")));
+    }
+
+    #[test]
+    fn 主机名单一类_写哪几台可连接其他主机_本机没人作证也算() {
+        use crate::pass::PassState::{Login, None as No};
+        let mut store = Store::default();
+        store.servers = vec![Default::default(), Default::default()];
+        for (machine, name) in [("m1", "本台"), ("m2", "b"), ("m3", "c")] {
+            (store.replica.members).insert(machine.into(), member(name, "d"));
+        }
+        let mut status = Status {
+            me: "m1".into(),
+            passes: [("m2".to_string(), Login), ("m3".to_string(), No)].into(),
+            ..Default::default()
+        };
+        let able = |status: &Status| -> Vec<bool> {
+            let rows = rows(&store, status, Class::Hosts).into_iter();
+            rows.map(|row| row.can).collect()
+        };
+        assert_eq!(able(&status), [true, true, false]);
+        assert_eq!(
+            counts(&store, &status, Class::Hosts)[1],
+            tf!("{n} 台可连接其他主机", n = 2)
+        );
+        let own = &rows(&store, &status, Class::Hosts)[0];
+        assert_eq!(
+            sub(own, |_| String::new()),
+            format!("{} · {}", tr("本机"), tr("可连接其他主机"))
+        );
+        // 别的类不写
+        assert!(!rows(&store, &status, Class::Plugins)[0].can);
+        status.passes.insert("m1".into(), No);
+        assert_eq!(able(&status), [false, true, false]);
     }
 
     #[test]

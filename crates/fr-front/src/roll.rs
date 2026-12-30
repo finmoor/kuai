@@ -30,10 +30,12 @@ pub struct RollView {
     pub others: u32,
     /// 能允许本机的几台（名称）
     pub able: Vec<String>,
+    /// 「在其他主机上允许」下面那一句
+    pub ask: String,
     /// 等在本机上答复的请求；本机自己不能连接其他主机的答复不了，是空的
     pub asks: Vec<RollAsk>,
-    /// 有主机的公钥等着以管理员身份写
-    pub waiting: bool,
+    /// 有主机的公钥等着以管理员身份写进、删掉：写成一句话，没有是空的
+    pub waiting: String,
     pub own: RollOwn,
 }
 
@@ -112,14 +114,9 @@ fn member<'a>(store: &'a Store, machine: &str) -> Option<&'a Member> {
     (store.replica.members.get(machine)).filter(|one| !one.is_gone())
 }
 
-/// `machine` 能登录其他主机。
-fn able(status: &Status, machine: &str) -> bool {
-    status.passes.get(machine) == Some(&PassState::Login)
-}
-
 /// 本机能连接其他主机：没人说过不行就行。
 pub fn can(status: &Status) -> bool {
-    (status.passes.get(&status.me)).is_none_or(|state| *state == PassState::Login)
+    status.able(&status.me)
 }
 
 /// 它自己报的地址，写成 `地址:端口`。
@@ -173,13 +170,22 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
     let mut others_able = (status.passes.iter())
         .filter(|(machine, state)| *machine != me && **state == PassState::Login)
         .map(|(machine, _)| machine);
+    let able = names(&mut others_able);
+    let ssh = mine.is_none_or(|one| one.ssh.is_unknown() || one.ssh.on);
+    // 登录不了别的主机，请求靠它们连过来取：没开 SSH 的送不到
+    let ask = match (ssh, able.is_empty()) {
+        (false, _) => tr("此主机未开启 SSH 服务，其他主机收不到请求").to_string(),
+        (true, true) => tr("向其他主机发送请求").to_string(),
+        (true, false) => tf!("向 {names} 发送请求", names = able.join(tr("、"))),
+    };
     RollView {
         listed: others > 0,
         can,
         asked: !can && status.asks.contains(me),
         gone: status.out,
         others: others as u32,
-        able: names(&mut others_able),
+        able,
+        ask,
         asks: (status.asks.iter())
             .filter(|machine| can && *machine != me)
             .map(|machine| {
@@ -191,7 +197,10 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
                 }
             })
             .collect(),
-        waiting: !status.waiting.is_empty(),
+        waiting: match status.waiting.is_empty() {
+            true => String::new(),
+            false => tr("此主机的登录公钥待更新，需要管理员权限").to_string(),
+        },
         own: RollOwn {
             machine: me.clone(),
             name: store.called.clone(),
@@ -206,7 +215,7 @@ pub fn roll(store: &Store, status: &Status) -> RollView {
                 })
                 .unwrap_or_default(),
             user: mine.map(|one| one.user.clone()).unwrap_or_default(),
-            ssh: mine.is_none_or(|one| one.ssh.is_unknown() || one.ssh.on),
+            ssh,
             port: mine.map_or(22, |one| one.ssh.port.max(1)),
             code: status.code.clone(),
             note: note(can),
@@ -220,7 +229,7 @@ pub fn row(store: &Store, status: &Status, server: &str) -> Option<RollRow> {
     let machine = server.machine.clone().unwrap_or_default();
     let on = match machine.is_empty() {
         true => status.wishes.contains(&server.id),
-        false => able(status, &machine) || status.wishes.contains(&server.id),
+        false => status.able(&machine) || status.wishes.contains(&server.id),
     };
     let known: Vec<Address> = filled(server).map(|one| address(one)).collect();
     Some(RollRow {
@@ -262,10 +271,7 @@ pub fn act(store: &Store, status: &Status, what: &str, server: &str, live: bool)
         ),
         "off" => says(
             tf!("不允许 {name} 连接其他主机？", name),
-            tf!(
-                "{name} 与其他主机的连接将断开。其他主机仍可连接它。",
-                name
-            ),
+            tf!("{name} 与其他主机的连接将断开。其他主机仍可连接它。", name),
             tr("不允许"),
             false,
         ),
@@ -281,23 +287,49 @@ pub fn act(store: &Store, status: &Status, what: &str, server: &str, live: bool)
             trc("名单", "退出"),
             true,
         ),
-        _ => RollAct {
-            warn: match live {
+        _ => {
+            // 经它连接的几台
+            let users: Vec<&str> = (store.servers.iter())
+                .filter(|one| one.jump.as_deref() == Some(server))
+                .map(|one| one.name.as_str())
+                .collect();
+            let jump = match users.is_empty() {
                 true => String::new(),
                 false => tf!(
-                    "{name} 离线。如已丢失，请修改其中保存过的主机密码。",
-                    name
+                    "{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n",
+                    names = users.join(tr("、"))
                 ),
-            },
-            ..says(
-                tf!("移除 {name}？", name),
-                tr("将从所有主机的名单中移除，并撤销它登录其他主机的权限。它的会话和文件不受影响。")
-                    .to_string(),
-                tr("移除主机"),
-                true,
-            )
-        },
+            };
+            let body = tr(
+                "将从所有主机的名单中移除，并撤销它登录其他主机的权限。它的会话和文件不受影响。",
+            );
+            RollAct {
+                warn: match live {
+                    true => String::new(),
+                    false => tf!("{name} 离线。如已丢失，请修改其中保存过的主机密码。", name),
+                },
+                ..says(
+                    tf!("移除 {name}？", name),
+                    format!("{jump}{body}"),
+                    tr("移除主机"),
+                    true,
+                )
+            }
+        }
     }
+}
+
+/// 核对请求、要允许的那台（机器标识；空的看名单里的编号 `server`）：叫什么、设备码（还没收到是空的）。
+pub fn check_of(store: &Store, status: &Status, machine: &str, server: &str) -> (String, String) {
+    let listed = store.server(server).and_then(|one| one.machine.clone());
+    let machine = match machine.is_empty() {
+        true => listed.unwrap_or_default(),
+        false => machine.to_string(),
+    };
+    (
+        host_name(store, status, &machine),
+        check_code(store, &machine),
+    )
 }
 
 /// 本机那一页的「保存」：改名称、公网地址。填得不对的是原因。
@@ -360,8 +392,8 @@ pub fn given_name(store: &Store) -> String {
         .unwrap_or_else(|| store.label.clone())
 }
 
-/// 核对 `machine` 时给人看的设备码；还没收到它的公钥是空的。
-pub fn check_code(store: &Store, machine: &str) -> String {
+/// `machine` 的设备码；还没收到它的公钥是空的。
+fn check_code(store: &Store, machine: &str) -> String {
     member(store, machine).map_or(String::new(), |member| code(&member.key))
 }
 

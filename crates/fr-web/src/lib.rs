@@ -840,11 +840,78 @@ pub fn git_label(raw: &str) -> String {
     fr_core::git::label(raw)
 }
 
-/// 「移除主机…」的确认：`[标题, 正文]`；没有这台是 `null`。`repos`：这台自己的仓库数，不知道不给。
+fn rolled(
+    store: &str,
+    status: &str,
+) -> Result<(fr_core::store::Store, fr_core::sync::Status), JsError> {
+    let store = serde_json::from_str(store).map_err(bad)?;
+    Ok((store, serde_json::from_str(status).map_err(bad)?))
+}
+
+/// 主机名单（[`fr_front::roll::RollView`]）。`store` 是名单所在那台的状态，`status` 是它的 `sync.status`，下面几个同。
 #[wasm_bindgen]
-pub fn conn_removal(store: &str, id: &str, repos: Option<u32>) -> Result<String, JsError> {
-    let store: fr_core::store::Store = serde_json::from_str(store).map_err(bad)?;
-    Ok(json(&conn::removal(&store, id, repos.map(|n| n as usize))))
+pub fn roll_view(store: &str, status: &str) -> Result<String, JsError> {
+    let (store, status) = rolled(store, status)?;
+    Ok(json(&fr_front::roll::roll(&store, &status)))
+}
+
+/// 名单里 `id` 的「可连接其他主机」（[`fr_front::roll::RollRow`]）；没有这台是 `null`。
+#[wasm_bindgen]
+pub fn roll_row(store: &str, status: &str, id: &str) -> Result<String, JsError> {
+    let (store, status) = rolled(store, status)?;
+    Ok(json(&fr_front::roll::row(&store, &status, id)))
+}
+
+/// 确认框（[`fr_front::roll::RollAct`]），参数见 [`fr_front::roll::act`]。
+#[wasm_bindgen]
+pub fn roll_act(
+    store: &str,
+    status: &str,
+    what: &str,
+    id: &str,
+    live: bool,
+) -> Result<String, JsError> {
+    let (store, status) = rolled(store, status)?;
+    Ok(json(&fr_front::roll::act(&store, &status, what, id, live)))
+}
+
+/// 要核对设备码的那台：`[名称, 设备码]`，见 [`fr_front::roll::check_of`]。
+#[wasm_bindgen]
+pub fn roll_code(
+    store: &str,
+    status: &str,
+    machine: &str,
+    server: &str,
+) -> Result<String, JsError> {
+    let (store, status) = rolled(store, status)?;
+    Ok(json(&fr_front::roll::check_of(
+        &store, &status, machine, server,
+    )))
+}
+
+/// 本机那一页存成什么（`Op` 的数组）；填得不对的报原因。
+#[wasm_bindgen]
+pub fn roll_save_own(
+    store: &str,
+    status: &str,
+    name: &str,
+    public: &str,
+) -> Result<String, JsError> {
+    let (store, status) = rolled(store, status)?;
+    let ops = fr_front::roll::save_own(&store, &status, name, public);
+    Ok(json(&ops.map_err(|problem| JsError::new(&problem))?))
+}
+
+/// 填的加入码是哪种：`full` 整串、`short` 短码，都不是是空的。
+#[wasm_bindgen]
+pub fn join_code_kind(text: &str) -> String {
+    use fr_core::join::{Invite, clean};
+    match (Invite::decode(text), clean(text)) {
+        (Some(_), _) => "full",
+        (_, Some(_)) => "short",
+        _ => "",
+    }
+    .into()
 }
 
 /// 「连接」的状态卡（[`conn::Card`]）。`link`：[`conn::LinkState`] 的 JSON。

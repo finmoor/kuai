@@ -19,8 +19,9 @@ import { DaemonSection } from "./ManageDaemon";
 import { AddHostPage, ConnSection, removeHost } from "./ManageConn";
 import { WebSection } from "./ManageWeb";
 import { InterlinkSection } from "./ManageInterlink";
+import { LeaveButton, OwnConn } from "./roll";
 import { SyncSection } from "./sync";
-import { groupsHere, listedHost, WayIcon } from "./ServerList";
+import { listedHost, relaysHere, WayIcon } from "./ServerList";
 import { termMenu } from "./termMenu";
 import { Icon } from "./icons";
 import { lang, sentences, t, tf } from "./i18n";
@@ -76,8 +77,8 @@ const SECTIONS: {
   { key: "forges", icon: "pr", text: () => t("托管平台"), when: () => can("forges"), count: () => board.value?.now?.sites.length || undefined },
   { key: "sync", icon: "refresh", text: () => t("同步"), when: () => can("sync") },
   { key: "interlink", icon: "waypoints", text: () => t("会话互联"), when: () => can("mail") },
-  // 经由转接看的这台：它在上一台名单里的连接设置（登录的这台没有）
-  { key: "conn", icon: "network", text: () => t("连接|标题"), when: () => Boolean(via) },
+  // 经由转接看的这台：它在上一台名单里的连接设置；登录的这台是它自己的那条
+  { key: "conn", icon: "network", text: () => t("连接|标题"), when: () => Boolean(via) || can("sync") },
   { key: "daemon", icon: "cpu", text: () => t("常驻进程") },
   { key: "web", icon: "globe", text: () => t("网页"), when: () => can("web") },
 ];
@@ -134,7 +135,7 @@ export function ManageSide(props: { at: ManageRoute }) {
     if (can("forges")) void loadForges();
   }, [phase, generation.value]);
   // 经此主机连接的（它名单里的主机，同电脑版 relays）：点了换到那台的管理页。插件自动列出的按来源分开
-  const relays = groupsHere.value;
+  const relays = relaysHere.value;
   return (
     <div class="side mside">
       {/* 顶上是这台主机（同电脑版）：名字，下面是连接状态 */}
@@ -157,13 +158,13 @@ export function ManageSide(props: { at: ManageRoute }) {
         })}
         {relays.map((group) => (
           <Fragment key={group.id}>
-            {group.servers.length > 0 && <div class="mnav-h">{group.id ? group.name : t("经此主机连接")}</div>}
+            <div class="mnav-h">{group.id ? group.name : t("经此主机连接")}</div>
             {group.servers.map((server) => (
               <button
                 key={server.id}
                 class={`nr ${server.off ? "off" : ""}`}
                 title={tf("{place} · 经由 {via}", { place: server.name, via: hostName() })}
-                onClick={() => switchHost(via ? `${via}>${server.id}` : server.id, server.name)}
+                onClick={() => switchHost(`${via}>${server.id}`, server.name)}
               >
                 {server.way.id ? <WayIcon way={server.way} /> : <Icon name="corner" />}
                 <span class="nt">{server.name}</span>
@@ -180,6 +181,7 @@ export function ManageSide(props: { at: ManageRoute }) {
           </button>
         </div>
       )}
+      <LeaveButton />
     </div>
   );
 }
@@ -206,7 +208,7 @@ export function ManagePage(props: { at: ManageRoute }) {
     case "interlink":
       return <InterlinkSection />;
     case "conn":
-      return <ConnSection />;
+      return via ? <ConnSection /> : <OwnConn />;
     case "add":
       return <AddHostPage />;
     case "daemon":

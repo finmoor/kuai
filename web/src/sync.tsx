@@ -7,7 +7,8 @@ import { Icon } from "./icons";
 import { lang, t, tf } from "./i18n";
 import { Cell, CreateButton } from "./lay";
 import { Aside, Btn, List, ListRow, Nothing, PrefPage, Section, Words } from "./prefs";
-import { call, can, core, generation, go, link, tick } from "./state";
+import { openJoin, WaitingKeys } from "./roll";
+import { call, can, core, generation, go, link, tick, via } from "./state";
 import { attempt, confirm, fail, Popup, Switch } from "./ui";
 import { offsetAt } from "./zone";
 import "./sync.css";
@@ -98,6 +99,9 @@ export function useSync(): void {
     if (live) refresh(false);
   });
 }
+
+/** 上一次问到的 `sync.status`（JSON）；没读到的是 null。用之前叫 [`useSync`]。 */
+export const syncStatus = (): string | null => status.value;
 
 /** 我的时区比 UTC 快几分钟 */
 const offset = () => offsetAt(Date.now());
@@ -355,7 +359,7 @@ export function SyncSection() {
     window.setTimeout(() => poked.value === at && (poked.value = 0), PATIENCE);
   };
   const side = board?.alone ? (
-    <CreateButton text={t("添加主机…")} onClick={() => go("/manage/add")} />
+    via ? <CreateButton text={t("添加主机…")} onClick={() => go("/manage/add")} /> : <CreateButton text={t("加入已有主机…")} onClick={openJoin} />
   ) : (
     <Aside disabled={!live || busy} onClick={poke}>
       {busy ? t("正在同步…") : t("立即同步")}
@@ -370,6 +374,7 @@ export function SyncSection() {
         </List>
       ) : (
         <>
+          <WaitingKeys />
           <Section>
             <List>
               {board.classes.map((view) => (

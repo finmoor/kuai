@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use fr_core::i18n::tr;
 use fr_core::pass::{Admitted, Enter, Entered, Pass, PassAsk, PassState, Passes, Settled};
 use fr_core::protocol::{ApiError, Elevate, ErrorCode, method as m};
@@ -645,6 +645,23 @@ pub fn write_keys(
         Some(Err(elevate)) => Ok(Some(elevate)),
         None => Ok(None),
     }
+}
+
+/// `host.keys`：同 [`write_keys`]，写不了、又没人代办的是错误。
+pub fn write_waiting(
+    shared: &Shared,
+    origin: Origin,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Option<Elevate>> {
+    let elevate = write_keys(shared, origin, stopped)?;
+    let left = pending(shared);
+    if elevate.is_none() && !(left.add_hosts.is_empty() && left.drop_hosts.is_empty()) {
+        bail!(
+            "{}",
+            tr("此主机须以管理员身份写入公钥，请在该主机上的 Kuai 中操作。")
+        );
+    }
+    Ok(elevate)
 }
 
 /// 公钥写过了（`done` 是现在 Kuai 的那些行）：写上了的、删掉了的不再等。

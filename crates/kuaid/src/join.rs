@@ -128,9 +128,13 @@ pub fn start(
         return Err(refusal.into());
     }
     crate::facts::ensure(shared);
-    let keys = shared.facts.get().ssh.keys;
+    let ssh = shared.facts.get().ssh;
+    let (on, keys) = (ssh.on, ssh.keys);
     let host_key = keys.first().and_then(|key| key.split(' ').nth(1));
-    let host_key = host_key.with_context(|| tr("此主机未运行 SSH 服务"))?;
+    let host_key = host_key.with_context(|| match on {
+        true => tr("无法读取此主机的 SSH 主机密钥"),
+        false => tr("此主机未运行 SSH 服务"),
+    })?;
     let filled = ask.address.trim();
     if !filled.is_empty() && !Target::well_formed(filled) {
         return Err(bad(tr("主机地址格式不正确")));

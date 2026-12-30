@@ -1227,24 +1227,8 @@ impl ManagerView {
         let Some(server) = self.app.read(cx).server(&key).cloned() else {
             return;
         };
-        let users: Vec<String> = self
-            .app
-            .read(cx)
-            .settings
-            .jump_users(&key)
-            .iter()
-            .map(|user| user.name.clone())
-            .collect();
-        let jump = match users.is_empty() {
-            true => String::new(),
-            false => tf!(
-                "{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n",
-                names = users.join(tr("、"))
-            ),
-        };
         let (app, id) = (self.app.clone(), server.id.clone());
-        let mut says = fr_ui::roll::act(&self.app, "remove", &id, cx);
-        says.body = format!("{jump}{}", says.body);
+        let says = fr_ui::roll::act(&self.app, "remove", &id, cx);
         fr_ui::roll::confirm(says, window, cx, move |_, cx| {
             app.update(cx, |app, cx| app.remove_server(&id, cx))
         });

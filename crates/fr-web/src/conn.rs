@@ -623,36 +623,6 @@ pub fn set_disabled(store: &Store, id: &str, disabled: bool) -> Option<Vec<Op>> 
     }])
 }
 
-/// 「移除主机…」的确认：标题、正文。`repos`：这台主机自己的仓库列表有几个（去重后的；不知道是 None，
-/// 不写个数），同电脑版 `remove_host`。
-pub fn removal(store: &Store, id: &str, repos: Option<usize>) -> Option<(String, String)> {
-    let server = store.servers.iter().find(|server| server.id == id)?;
-    let users: Vec<&str> = (store.servers.iter())
-        .filter(|one| one.jump.as_deref() == Some(id))
-        .map(|one| one.name.as_str())
-        .collect();
-    let jump = match users.is_empty() {
-        true => String::new(),
-        false => tf!(
-            "{names} 经此主机连接，移除后改为直接连接，需重新选择跳板机。\n",
-            names = users.join(tr("、"))
-        ),
-    };
-    let repos = match repos {
-        Some(n) if n > 0 => tf!("将从列表移除 {n} 个仓库。", n),
-        _ => String::new(),
-    };
-    Some((
-        tf!("移除主机 {name}？", name = server.name.as_str()),
-        tf!(
-            "{destination}\n{jump}{repos}主机上的内容不受影响。",
-            destination = server.shown_target(),
-            jump,
-            repos
-        ),
-    ))
-}
-
 /// 「测试连接」的一步：`state` 是 `wait`、`ok`、`bad`、`skip`、`note`；`raw` 是 ssh 的原话或要运行的命令。
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Check {

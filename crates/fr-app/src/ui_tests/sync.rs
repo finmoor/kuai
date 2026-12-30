@@ -54,7 +54,7 @@ async fn 同步页_各类点开看各台_关掉一类_删预设先说别处也�
     // 只有本机：请加一台
     open(Section::Sync, &ws, handle, cx).await;
     until(cx, handle, "请加一台", |window, _| {
-        ready(window, "sync-add")
+        ready(window, "sync-join")
     })
     .await;
     assert!(!in_window(cx, handle, |window, _| shown(

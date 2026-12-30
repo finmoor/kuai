@@ -59,6 +59,10 @@ fn 名单_能连的看得到请求_不能的只看得到自己() {
     assert!(view.listed && view.can && !view.asked);
     assert_eq!((view.others, view.able.clone()), (2, vec!["laptop".into()]));
     assert_eq!(view.asks[0].text, "server 请求连接其他主机");
+    assert_eq!(view.ask, "向 laptop 发送请求");
+    assert!(view.waiting.is_empty());
+    status.waiting = vec!["m2".into()];
+    assert!(roll(&store, &status).waiting.contains("管理员"));
     assert_eq!(view.own.addresses, ["10.0.0.1:22", "100.64.0.1:22"]);
     // 轮到自己不行：答复不了别人的
     status.passes.insert(ME.into(), PassState::None);
@@ -66,6 +70,11 @@ fn 名单_能连的看得到请求_不能的只看得到自己() {
     let view = roll(&store, &status);
     assert!(!view.can && view.asked && view.asks.is_empty());
     assert!(row(&store, &status, "laptop").unwrap().fixed);
+    // 自己没开 SSH：请求送不出去
+    let mut shut = store.clone();
+    shut.replica.members.get_mut(ME).unwrap().ssh.on = false;
+    let view = roll(&shut, &status);
+    assert!(!view.own.ssh && view.ask.contains("SSH"), "{}", view.ask);
     // 只有自己
     let alone = roll(&Store::default(), &Status::default());
     assert!(!alone.listed && alone.can && alone.own.ssh);

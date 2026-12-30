@@ -94,6 +94,16 @@ pub struct Status {
 }
 
 impl Status {
+    /// `machine` 可连接其他主机。本机是没人说过不行就行：替它作证的都不在了，它自己听不到
+    pub fn able(&self, machine: &str) -> bool {
+        match self.passes.get(machine) {
+            Some(state) => *state == crate::pass::PassState::Login,
+            None => machine == self.me,
+        }
+    }
+}
+
+impl Status {
     /// `machine` 的更改直接采用。
     pub fn trusts(&self, machine: &str) -> bool {
         self.logins.contains(machine) || self.trusted.contains(machine)

@@ -36,6 +36,7 @@ import { ManagePage, ManageSide, manageListing } from "./Manage";
 import { tint } from "./marks";
 import { Quota } from "./Quota";
 import { SourceSettings } from "./RemoteSource";
+import { loadRollHome, RollNotes, rollHome, rollMenu } from "./roll";
 import { groupsHere, groupsHome, loadGroupsHome, type ServerGroup, type ServerItem } from "./ServerList";
 import { SshPage, SshSide, sshLayered } from "./SshPage";
 import {
@@ -170,6 +171,7 @@ export function Shell(props: { me: Me }) {
   return (
     <>
       <TitleBar me={props.me} login={login} />
+      <RollNotes />
       {(at.page === "git" || at.page === "files") && <RepoTabs at={at} />}
       {/* 窄屏上一次只显示一栏：在首页是列表，别的页是主区 */}
       <div class={`body ${listing(at) && !bare ? "at-list" : "at-main"} ${sideHidden.value || bare ? "noside" : ""}`}>
@@ -416,7 +418,10 @@ function TitleBar(props: { me: Me; login: string }) {
   // 提示里写的状态：连着的不写；经登录的这台连的另一台照它的状态
   const own = via ? hostStatus(via, false) : live ? null : hostStatus("", false);
   useEffect(() => {
-    if (via && live) void loadGroupsHome();
+    if (via && live) {
+      void loadGroupsHome();
+      void loadRollHome();
+    }
   }, [live]);
   const [source, setSource] = useState<string | null>(null);
   const at = route.value;
@@ -425,7 +430,10 @@ function TitleBar(props: { me: Me; login: string }) {
   const openMenu = (event: { currentTarget: HTMLElement }) => {
     // 同电脑版：本机和本机名单里的主机（当前的打勾，右边是占用），在新窗口打开，添加主机，管理这一台。
     // 看着的是更深一层的（a>b）：也列上，免得找不到当前这台
-    if (via) void loadGroupsHome();
+    if (via) {
+      void loadGroupsHome();
+      void loadRollHome();
+    }
     const listed = hosts.flatMap((group) => group.servers);
     const deep = via && !listed.some((one) => one.id === via);
     const item = (one: ServerItem): MenuEntry => ({
@@ -459,7 +467,10 @@ function TitleBar(props: { me: Me; login: string }) {
         </button>
       ),
     });
-    const [own, ...sources] = hosts;
+    const [all, ...sources] = hosts;
+    const roll = rollHome.value;
+    // 登录的这台不可连接其他主机：名单里的连不上，只列它自己和正看着的
+    const own = all && roll && !roll.can ? { ...all, servers: all.servers.filter((one) => one.id === via) } : all;
     const windows: MenuEntry = {
       text: t("在新窗口打开"),
       children: [
@@ -474,6 +485,7 @@ function TitleBar(props: { me: Me; login: string }) {
       ],
     };
     const manage: MenuEntry[] = [
+      ...rollMenu(roll, live || Boolean(via)),
       { text: t("添加主机…"), disabled: !live, run: () => go("/manage/add") },
       { text: tf("管理 {name}…", { name: props.me.host }), run: () => go("/manage") },
     ];
@@ -502,7 +514,7 @@ function TitleBar(props: { me: Me; login: string }) {
         </button>
         <button class="hostb" title={[own && own.state !== "ok" ? tf("{name}（{state}）", { name, state: own.say }) : name, ...far].join("\n")} onClick={openMenu}>
           <b>{props.me.host}</b>
-          {far.length > 0 && <i class="dot w" />}
+          {(far.length > 0 || (rollHome.value?.asks.length ?? 0) > 0) && <i class="dot w" />}
           <Icon name="down" />
         </button>
         <span class="hist">

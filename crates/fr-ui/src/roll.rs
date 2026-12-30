@@ -162,17 +162,35 @@ pub fn pass(app: &Entity<AppState>, ask: PassAsk, window: &mut Window, cx: &mut 
     .detach();
 }
 
+/// 写等着的公钥：要提权的弹 UAC。
+pub fn write_keys(app: &Entity<AppState>, window: &mut Window, cx: &mut App) {
+    let Some(conn) = app.read(cx).live_conn(LOCAL) else {
+        return;
+    };
+    let call = conn.host_act::<Passed>(method::HOST_KEYS, &serde_json::json!({}));
+    (window.spawn(cx, async move |cx| {
+        let done = async {
+            match call.await?.elevate {
+                Some(elevate) => crate::elevate::run_for(&conn, elevate).await,
+                None => Ok(()),
+            }
+        };
+        if let Err(err) = done.await {
+            let text = format!("{err:#}");
+            cx.update(|window, cx| window.push_notification(crate::failure::from_text(&text), cx))
+                .ok();
+        }
+    }))
+    .detach();
+}
+
 /// 这台没亲自连过它，公钥是别的主机转来的：核对设备码再允许。
 fn verify(app: &Entity<AppState>, ask: PassAsk, window: &mut Window, cx: &mut App) {
     let sync = HostSync::of(app, LOCAL, cx);
-    let read = sync.read(cx).read(cx).map(|(store, status)| {
-        let machine = match store.server(&ask.server) {
-            Some(server) => server.machine.clone().unwrap_or_default(),
-            None => ask.machine.clone(),
-        };
-        let name = fr_core::sync_view::host_name(store, status, &machine);
-        (name, roll::check_code(store, &machine))
-    });
+    let read = sync
+        .read(cx)
+        .read(cx)
+        .map(|(store, status)| roll::check_of(store, status, &ask.machine, &ask.server));
     let Some((name, code)) = read.filter(|(_, code)| !code.is_empty()) else {
         let note = crate::failure::from_text(tr("尚未收到该主机的设备码"));
         return window.push_notification(note, cx);

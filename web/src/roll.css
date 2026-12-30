@@ -1,0 +1,23 @@
+/* 主机名单：加入、加入码、本机的「连接」页（roll.tsx） */
+.rdlg .rform { display: flex; flex-direction: column; gap: 14px; }
+.rdlg .rform > .lnk { align-self: flex-start; }
+.rtext { margin: 0; color: var(--mute); line-height: 1.6; }
+.rwait { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.rwait span { display: flex; flex-direction: column; gap: 3px; }
+.rwait small { color: var(--mute); }
+.rway { display: flex; align-items: flex-start; gap: 10px; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.rway .radio { margin-top: 2px; }
+.rway span { display: flex; flex-direction: column; gap: 3px; }
+.rway b { font-weight: 500; }
+.rway small { color: var(--mute); }
+.rcode { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 14px 16px; border-radius: 11px; background: var(--field); box-shadow: var(--hair); }
+.rcode b { font: 600 calc(20px * var(--k)) var(--mono); letter-spacing: .5px; user-select: all; overflow-wrap: anywhere; }
+.rcode small { flex: none; color: var(--mute); }
+.rcode.off b { opacity: .4; }
+.rbtns { display: flex; gap: 8px; margin-top: 10px; }
+.rplain { display: inline-flex; align-items: center; min-height: 32px; overflow-wrap: anywhere; }
+.rplain.warn { color: var(--wait); }
+.radrs { display: flex; flex-direction: column; justify-content: center; gap: 4px; min-height: 32px; }
+.rdone { display: flex; align-items: center; gap: 8px; margin: 0; }
+.rcmd { white-space: pre-wrap; }
+.rplain.dim { color: var(--dim); }

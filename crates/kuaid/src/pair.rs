@@ -113,7 +113,7 @@ pub struct Origin {
 /// 写 sshd 读的公钥文件要提权的进程代办：Windows 上管理员组的账户，常驻进程没提权。
 fn needs_help() -> bool {
     #[cfg(windows)]
-    return admin_account() && !crate::win::elevated();
+    return set_keys().is_none() && admin_account() && !crate::win::elevated();
     #[cfg(not(windows))]
     false
 }
@@ -145,8 +145,17 @@ fn needs_admin() -> String {
     tr("写入 administrators_authorized_keys 需要管理员权限").to_string()
 }
 
+/// 测试实例写到哪：设了 `FR_AUTHORIZED_KEYS` 的是那里。正式的不看它。
+fn set_keys() -> Option<PathBuf> {
+    let path = std::env::var_os("FR_AUTHORIZED_KEYS").filter(|_| crate::dirs::isolated());
+    path.map(PathBuf::from)
+}
+
 /// sshd 读的 `authorized_keys`。
 fn authorized_keys() -> Result<PathBuf> {
+    if let Some(path) = set_keys() {
+        return Ok(path);
+    }
     #[cfg(windows)]
     if admin_account() {
         return Ok(PathBuf::from(
@@ -385,9 +394,8 @@ pub fn edit_hosts(
     stopped: &dyn Fn() -> bool,
 ) -> Result<Option<std::result::Result<KeysDone, fr_core::protocol::Elevate>>> {
     if crate::dirs::isolated() {
-        let path = std::env::var_os("FR_AUTHORIZED_KEYS").map(PathBuf::from);
         let own = || crate::dirs::home_dir().join(".ssh").join("authorized_keys");
-        return Ok(Some(Ok(apply_to(&path.unwrap_or_else(own), &edit)?)));
+        return Ok(Some(Ok(apply_to(&set_keys().unwrap_or_else(own), &edit)?)));
     }
     if !needs_help() {
         return Ok(Some(Ok(apply(&edit)?)));

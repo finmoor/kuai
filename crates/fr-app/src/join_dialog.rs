@@ -117,7 +117,10 @@ impl JoinDialog {
         Self {
             app,
             open,
-            way: if open { Way::Ask } else { Way::Code },
+            way: match open && view.own.ssh {
+                true => Way::Ask,
+                false => Way::Code,
+            },
             phase: match open && view.asked {
                 true => Phase::Waiting,
                 false => Phase::Form,
@@ -337,13 +340,7 @@ impl JoinDialog {
     fn radio(&self, way: Way, id: &'static str, view: &RollView, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let (label, note): (_, SharedString) = match way {
-            Way::Ask => (
-                tr("在其他主机上允许"),
-                match view.able.is_empty() {
-                    true => tr("向其他主机发送请求").into(),
-                    false => tf!("向 {names} 发送请求", names = view.able.join(tr("、"))).into(),
-                },
-            ),
+            Way::Ask => (tr("在其他主机上允许"), view.ask.clone().into()),
             _ => (
                 tr("输入加入码"),
                 tr("在其他主机的「添加主机」中生成").into(),

@@ -182,7 +182,7 @@ async function on<T>(jumper: Jumper, method: string, params: object): Promise<T>
 }
 
 /** 网页办不了要以管理员身份代写的（Windows 主机，`pair.wait` 等 UAC）。 */
-function adminOnly(): Error {
+export function adminOnly(): Error {
   return new Error(t("此主机须以管理员身份写入公钥，请在该主机上的 Kuai 中操作。"));
 }
 

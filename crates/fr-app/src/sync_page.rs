@@ -263,6 +263,19 @@ impl Render for SyncPage {
                 parts.push(prefs::list([prefs::nothing(said, cx)], cx).into_any_element());
             }
             Some((store, status)) => {
+                let waiting = fr_front::roll::roll(&store, &status).waiting;
+                if !waiting.is_empty() && self.key == fr_ui::machines::LOCAL {
+                    let warning = Look::of(cx).warning;
+                    let write = cx.listener(|this, _, window, cx| {
+                        fr_ui::roll::write_keys(&this.app, window, cx)
+                    });
+                    parts.push(
+                        lay::strip(IconName::TriangleAlert, warning, cx)
+                            .child(div().flex_1().whitespace_normal().child(waiting))
+                            .child(lay::aside("sync-keys", tr("完成设置…")).on_click(write))
+                            .into_any_element(),
+                    );
+                }
                 let rows: Vec<AnyElement> = (Class::ALL.into_iter())
                     .map(|class| self.class_row(class, &store, &status, cx))
                     .collect();

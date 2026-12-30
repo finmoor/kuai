@@ -368,6 +368,7 @@ pub(super) fn handle(
         | m::HOST_PASS
         | m::HOST_ASK
         | m::HOST_LEAVE
+        | m::HOST_KEYS
         | m::HOST_JOIN_START
         | m::HOST_JOIN_STATE
         | m::HOST_JOIN_CANCEL
@@ -1444,6 +1445,10 @@ fn listed_request(
             let_in::ask(shared, cancel).and_then(|()| done())
         }
         m::HOST_LEAVE => let_in::leave(shared).and_then(|()| done()),
+        m::HOST_KEYS => {
+            let elevate = let_in::write_waiting(shared, origin, stopped)?;
+            Ok(json!({ "elevate": elevate }))
+        }
         m::HOST_JOIN_START => {
             let started = join::start(shared, &of(params)?, origin, stopped)?;
             Ok(serde_json::to_value(started)?)
