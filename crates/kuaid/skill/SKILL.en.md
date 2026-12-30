@@ -252,7 +252,7 @@ Data on the Remote page, plugins, presets, notification channels and hosting pla
 ```sh
 kuai sync status --json                       # Sync status of each host and category
 kuai sync now                                 # Sync immediately
-kuai sync on|off <category> [<host>]          # Categories: ssh, plugins, presets, notify, forges; all hosts if omitted. Change only when the user asks
+kuai sync on|off <category> [<host>]          # Categories: hosts, ssh, plugins, presets, notify, forges, look; all hosts if omitted. Change only when the user asks
 kuai sync pending --json                      # Items that differ from other hosts: waiting to be adopted, failed to sync, not synced
 kuai sync adopt|restore|leave|join|retry <item>…
 kuai sync trust|untrust <host>                # Adopt changes from a host directly, without confirming each one

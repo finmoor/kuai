@@ -75,13 +75,14 @@ Choose a package on the [releases page](https://github.com/finmoor/kuai/releases
 
 Kuai follows your system language by default, or your browser language on the web. To override it, open **Settings → General → Language** on desktop or the web. On Android 13 or later, use the system's app language settings.
 
-> **Check what syncs before you connect.** Kuai syncs the host entries, passwords and imported private keys saved in **Remote** by default. Plugins, presets, notification channels and Git hosting settings also sync and may include tokens. Add only hosts you trust.
+> **Check what syncs before you connect.** Kuai shares one host list across your hosts and syncs the host entries, passwords and imported private keys saved in **Remote** by default. Plugins, presets, notification channels and Git hosting settings also sync and may include tokens. Add only hosts you trust.
 >
 > To keep **Remote** entries on this computer, start the desktop app and run `kuai sync off ssh` in a local terminal before adding a host. This disables only that category across all hosts. Run `kuai help sync off` for the other categories.
 
 1. **Open a repository.** Choose **Add local repository…** for a local project. For a remote project, open the host menu in the upper left, choose **Add host…** and enter an SSH address or an alias from `~/.ssh/config`. Verify the host key fingerprint, connect and choose **Open repository…**.
-2. **Install an assistant and sign in.** Open the host menu in the upper left. Choose **Manage this computer…** or the entry for your remote host, such as **Manage dev-server…**. In **AI programs**, install Claude Code, Codex, OpenCode, Antigravity CLI or pi. Choose **Sign in…** if needed. Each program uses your own account and quota. Skip this step if you only need Git, a terminal or the editor.
-3. **Start a session.** Press `Ctrl+Shift+N` and choose a repository and a program. For your first chat, choose **Ask every time** if the program offers it. Type your request and press Enter. Press `Ctrl+1` to see what changed.
+2. **Add your other computers.** On a new computer, choose **Join existing hosts** and enter a join code from **Add host…** on one you already use. Your hosts, plugins, presets and settings follow. Hosts you add yourself can't connect to the others until you turn on **Can connect to other hosts**.
+3. **Install an assistant and sign in.** Open the host menu in the upper left. Choose **Manage this computer…** or the entry for your remote host, such as **Manage dev-server…**. In **AI programs**, install Claude Code, Codex, OpenCode, Antigravity CLI or pi. Choose **Sign in…** if needed. Each program uses your own account and quota. Skip this step if you only need Git, a terminal or the editor.
+4. **Start a session.** Press `Ctrl+Shift+N` and choose a repository and a program. For your first chat, choose **Ask every time** if the program offers it. Type your request and press Enter. Press `Ctrl+1` to see what changed.
 
 Switch between **Chat** and **Terminal** in the same session. The **Details panel** on the right shows the current directory, branch and MCP servers. You can also edit project instructions such as `CLAUDE.md` and `AGENTS.md` there.
 

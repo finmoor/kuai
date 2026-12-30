@@ -252,7 +252,7 @@ kuai ssh export <文件> [--format kuai|openssh|csv] [--group <分组>] [--hosts
 ```sh
 kuai sync status --json                       # 各台主机、各类内容的同步状态
 kuai sync now                                 # 立即同步
-kuai sync on|off <类别> [<主机>]              # 类别：ssh、plugins、presets、notify、forges；省略主机为全部。用户要求才改
+kuai sync on|off <类别> [<主机>]              # 类别：hosts、ssh、plugins、presets、notify、forges、look；省略主机为全部。用户要求才改
 kuai sync pending --json                      # 与其他主机不同的内容：等待采用、未能同步、不参与同步
 kuai sync adopt|restore|leave|join|retry <编号>…
 kuai sync trust|untrust <主机>                # 直接采用某台主机的更改，不再逐项确认

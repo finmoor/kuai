@@ -125,6 +125,7 @@ pub enum Cmd {
 /// 同步的几类。
 #[derive(Clone, Copy, ValueEnum)]
 pub enum ClassArg {
+    Hosts,
     Ssh,
     Plugins,
     Presets,
@@ -136,6 +137,7 @@ pub enum ClassArg {
 impl From<ClassArg> for fr_core::ledger::Class {
     fn from(arg: ClassArg) -> Self {
         match arg {
+            ClassArg::Hosts => Self::Hosts,
             ClassArg::Ssh => Self::Ssh,
             ClassArg::Plugins => Self::Plugins,
             ClassArg::Presets => Self::Presets,
