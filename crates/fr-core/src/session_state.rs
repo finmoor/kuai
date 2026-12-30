@@ -189,15 +189,16 @@ pub fn agent_state(
 }
 
 /// 连着对话的终端的状态（[`agent_state`]）。刚打开、还没问过的不算待查看：程序起来时屏幕也在变，`work`
-/// 是那时的。
+/// 是那时的。停下了、派出去的子会话还在跑的算运行中：活没完，等它们做完再提醒。
 pub fn chat_state(
     brief: &crate::agent::Brief,
     work: Option<Moment>,
     seen: Option<Moment>,
 ) -> TermState {
-    match brief.blank && brief.status == crate::agent::Status::Idle {
-        true => TermState::Idle,
-        false => agent_state(brief.status, work, seen),
+    match brief.status {
+        Status::Idle if brief.subs => TermState::Running,
+        Status::Idle if brief.blank => TermState::Idle,
+        status => agent_state(status, work, seen),
     }
 }
 
@@ -444,6 +445,19 @@ mod tests {
         assert_eq!(state(Status::Idle, true, None), TermState::Idle);
         // 一打开就问信任目录的照样要人处理
         assert_eq!(state(Status::Waiting, true, None), TermState::Waiting);
+        // 答完了、子会话还在跑：运行中，看没看过都一样；等确认、出错的照样要人处理
+        let subs = |status, seen| {
+            let brief = Brief {
+                status,
+                subs: true,
+                ..Brief::default()
+            };
+            chat_state(&brief, ago(10), seen)
+        };
+        assert_eq!(subs(Status::Idle, None), TermState::Running);
+        assert_eq!(subs(Status::Idle, ago(5)), TermState::Running);
+        assert_eq!(subs(Status::Waiting, None), TermState::Waiting);
+        assert_eq!(subs(Status::Failed, None), TermState::Waiting);
     }
 
     #[test]

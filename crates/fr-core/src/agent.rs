@@ -82,6 +82,9 @@ pub struct Brief {
     /// 刚打开（接着以前的对话开的也算）、还没问过它：停在输入框上不算做完了一轮，没有回复可看
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blank: bool,
+    /// 派出去的子会话还有在跑的（[`Info::subs`]）：自己停下了，活还没完
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub subs: bool,
     /// 等着回答的第一件事
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<AskBrief>,
@@ -321,6 +324,7 @@ impl Info {
             work: self.work.clone(),
             home: None,
             blank: false,
+            subs: !self.subs.is_empty(),
             ask: None,
             by: self.by.clone(),
             error: match self.status.stuck() {

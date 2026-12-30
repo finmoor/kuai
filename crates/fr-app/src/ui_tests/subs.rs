@@ -1,6 +1,7 @@
 //! 派出去的子任务：列在输入框上面，点进去看它自己的那个对话，边做边更新。
 
-use fr_term::term_board::TermId;
+use fr_core::session_state::TermState;
+use fr_term::term_board::{BoardHandle, TermId};
 use gpui_kit::SharedString;
 
 use super::*;
@@ -75,9 +76,28 @@ async fn 子任务列在输入框上面_点进去看它的对话_做完了不再
         !shown(window, "chat-side-name") && shown(window, SUB)
     })
     .await;
+    // 主对话早就答完了，左栏这一行照样是在干活（筷子），子任务做完才变
+    let row = |cx: &gpui_kit::App| {
+        let id = TermId {
+            machine: LOCAL.to_string(),
+            term: id.clone(),
+        };
+        let row = cx.global::<BoardHandle>().0.read(cx).row(&id).unwrap();
+        let idle =
+            (row.talk.as_ref()).is_some_and(|talk| talk.status == fr_core::agent::Status::Idle);
+        (idle, row.state == TermState::Running)
+    };
+    wait(cx, "主对话答完了，还算在干活", |cx| {
+        row(cx) == (true, true)
+    })
+    .await;
     say("kuaihelper-2", "end_turn");
     cx.wait_for(handle, WAIT, |window, _| !shown(window, SUB))
         .await;
+    wait(cx, "子任务做完了，不算在干活了", |cx| {
+        row(cx) == (true, false)
+    })
+    .await;
     ui.kuai(&["session", "close", &id, "-y"]);
     ui.finish(cx);
 }
