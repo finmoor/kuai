@@ -47,6 +47,7 @@ parser.add_argument('--kuaid', default=str(ROOT / 'target' / 'debug' / f'kuaid{E
 parser.add_argument('--serial', help='设备，默认是唯一连着的那个')
 parser.add_argument('--build', action='store_true', help='先编安装包和测试包')
 parser.add_argument('--shots', action='store_true', help='过了的也留最后一张截图')
+parser.add_argument('--slow', type=int, default=1, metavar='倍数', help='机器慢时每处多等几倍')
 parser.add_argument('--hold', action='store_true', help='跑完不收拾，等回车：手动看看')
 ARGS = parser.parse_args()
 
@@ -565,6 +566,8 @@ def run_tests(port):
     asks = ['-e', 'bridge', f'10.0.2.2:{port}']
     if ARGS.shots:
         asks += ['-e', 'shots', 'all']
+    if ARGS.slow > 1:
+        asks += ['-e', 'slow', str(ARGS.slow)]
     if ARGS.only:
         asks += ['-e', 'tests_regex', "'.*(" + '|'.join(re.escape(one) for one in ARGS.only) + ").*'"]
     proc = subprocess.Popen([ADB, '-s', SERIAL, 'shell', 'am', 'instrument', '-w', '-r', *asks, f'{TEST}/androidx.test.runner.AndroidJUnitRunner'],
