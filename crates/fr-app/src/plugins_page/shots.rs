@@ -12,6 +12,7 @@ use fr_core::i18n::tr;
 use fr_core::library::ShotAsk;
 use fr_front::store::StoreShot;
 use fr_ui::enlarge::Enlarge;
+use fr_ui::images::KeptImage;
 use fr_ui::ui;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
@@ -335,7 +336,7 @@ impl PluginsPage {
                     false => {
                         let open =
                             move |this: &mut Self, _, _: &mut Window, cx: &mut Context<Self>| {
-                                this.zoom = Some(at);
+                                this.zoom = Some((at, None));
                                 cx.notify();
                             };
                         self.reach(frame, &stop, open, cx)
@@ -379,7 +380,7 @@ impl PluginsPage {
         shots: &[StoreShot],
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let at = self.zoom?.min(shots.len().checked_sub(1)?);
+        let at = self.zoom.as_ref()?.0.min(shots.len().checked_sub(1)?);
         // 前后两张先取着
         for near in [Some(at), at.checked_sub(1), Some(at + 1)] {
             if let Some(shot) = near.and_then(|near| shots.get(near)) {
@@ -397,11 +398,13 @@ impl PluginsPage {
                 .ok();
             }
         };
-        let (id, all) = (&shots[at].id, self.shots.read(cx));
-        let big = match all.whole(id) {
+        let id = &shots[at].id;
+        let whole = self.shots.read(cx).whole(id);
+        let image = whole.map(|image| KeptImage::new(image, cx));
+        let big = match &image {
             Some(image) => Enlarge::new("plugin-shot", image, close),
             None => {
-                let body = match all.failed(&self.key, id) {
+                let body = match self.shots.read(cx).failed(&self.key, id) {
                     true => div()
                         .text_size(ui::text_px(14.))
                         .text_color(white())
@@ -412,13 +415,15 @@ impl PluginsPage {
                 Enlarge::empty("plugin-shot", body, close)
             }
         };
+        self.zoom = Some((at, image));
         let last = shots.len() - 1;
         let turn = move |forward: bool, _: &mut Window, cx: &mut App| {
             page.update(cx, |page, cx| {
-                page.zoom = Some(match forward {
+                let to = match forward {
                     true => (at + 1).min(last),
                     false => at.saturating_sub(1),
-                });
+                };
+                page.zoom = Some((to, None));
                 cx.notify();
             })
             .ok();

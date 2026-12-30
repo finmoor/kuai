@@ -379,7 +379,7 @@ impl ChatView {
                     .cursor_pointer()
                     .hover(|s| s.border_color(primary))
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                    .child(img(data.clone()).size_full().object_fit(ObjectFit::Contain))
+                    .child(img(data).size_full().object_fit(ObjectFit::Contain))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.show_among(images.clone(), at, cx)),
                     )

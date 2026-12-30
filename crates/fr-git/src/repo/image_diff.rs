@@ -10,13 +10,13 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use fr_channel::Channel;
 use fr_core::i18n::tr;
 use fr_core::repo::BlobAsk;
 use fr_core::tf;
 use fr_ui::app_state::AppState;
+use fr_ui::images::KeptImage;
 use fr_ui::text::human_size;
 use fr_ui::ui;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState, SliderValue};
@@ -84,7 +84,7 @@ fn blob_ask(repo: &str, source: &Source) -> Option<BlobAsk> {
 }
 
 struct Pane {
-    image: Arc<Image>,
+    image: KeptImage,
     /// 宽、高（读得出来的话）
     size: Option<(u32, u32)>,
     bytes: u64,
@@ -218,8 +218,8 @@ impl ImageDiff {
         let (old, new) = self.sources.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
             let (old, new) = futures::join!(
-                load_side(&channel, &repo, old.as_ref()),
-                load_side(&channel, &repo, new.as_ref())
+                load_side(&channel, &repo, old.as_ref(), cx.clone()),
+                load_side(&channel, &repo, new.as_ref(), cx.clone())
             );
             this.update(cx, |this, cx| {
                 this.old = old;
@@ -327,7 +327,7 @@ impl ImageDiff {
                     .bg(theme.foreground.opacity(0.06))
                     .overflow_hidden()
                     .child(
-                        img(pane.image.clone())
+                        img(&pane.image)
                             .max_w_full()
                             .max_h_full()
                             .object_fit(ObjectFit::ScaleDown),
@@ -404,7 +404,7 @@ impl ImageDiff {
                 .absolute()
                 .left(px(((box_w - w) / 2.).floor()))
                 .top(px(((box_h - h) / 2.).floor()))
-                .child(img(pane.image.clone()).w(px(w)).h(px(h)))
+                .child(img(&pane.image).w(px(w)).h(px(h)))
         };
         let ratio = self.ratio;
         let frame = div()
@@ -578,7 +578,7 @@ impl Render for ImageDiff {
 }
 
 /// 取一边的图并解出尺寸。
-async fn load_side(channel: &Channel, repo: &str, source: Option<&Source>) -> Side {
+async fn load_side(channel: &Channel, repo: &str, source: Option<&Source>, cx: AsyncApp) -> Side {
     let Some(source) = source else {
         return Side::Absent;
     };
@@ -611,7 +611,7 @@ async fn load_side(channel: &Channel, repo: &str, source: Option<&Source>) -> Si
         .and_then(|reader| reader.into_dimensions().ok());
     Side::Ready(Pane {
         bytes: bytes.len() as u64,
-        image: Arc::new(Image::from_bytes(format, bytes)),
+        image: cx.update(|cx| KeptImage::new(Image::from_bytes(format, bytes), cx)),
         size,
     })
 }

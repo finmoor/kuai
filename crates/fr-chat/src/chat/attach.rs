@@ -11,6 +11,7 @@ use fr_core::agent::{IMAGE_MAX, NewImage};
 use fr_core::i18n::tr;
 use fr_core::tf;
 use fr_term::terminal::Attachment;
+use fr_ui::images::KeptImage;
 use fr_ui::ui::Faces as _;
 use fr_ui::{fonts, ui};
 use futures::StreamExt as _;
@@ -25,19 +26,19 @@ pub struct Draft {
     pub attachment: Attachment,
     pub(crate) name: SharedString,
     /// 图片的预览；不是图片是 None
-    pub(crate) preview: Option<ImageSource>,
+    pub(crate) preview: Option<KeptImage>,
 }
 
 impl Draft {
-    pub fn new(attachment: Attachment) -> Draft {
+    pub fn new(attachment: Attachment, cx: &mut App) -> Draft {
         let (name, preview) = match &attachment {
             Attachment::File(path) => (
                 SharedString::from(attachment.name()),
-                is_image_path(path).then(|| ImageSource::from(path.clone())),
+                is_image_path(path).then(|| KeptImage::file(path, cx)),
             ),
             Attachment::Image { name, image } => (
                 SharedString::from(name.clone()),
-                Some(ImageSource::from(Arc::new(image.clone()))),
+                Some(KeptImage::new(image.clone(), cx)),
             ),
         };
         Draft {
@@ -192,7 +193,7 @@ pub fn strip(
     id: &'static str,
     drafts: &[Draft],
     remove: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
-    open: impl Fn(ImageSource, &mut Window, &mut App) + Clone + 'static,
+    open: impl Fn(KeptImage, &mut Window, &mut App) + Clone + 'static,
     cx: &App,
 ) -> Option<AnyElement> {
     if drafts.is_empty() {
@@ -238,8 +239,8 @@ pub fn strip(
             .text_size(fonts::chat_px(12.5));
         match &draft.preview {
             // 图片：小图，点了看大图
-            Some(source) => {
-                let shown = source.clone();
+            Some(image) => {
+                let shown = image.clone();
                 chip.pl(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.bg(hover))
@@ -250,7 +251,7 @@ pub fn strip(
                             .size(px(20.))
                             .rounded(px(4.))
                             .overflow_hidden()
-                            .child(img(source.clone()).size_full().object_fit(ObjectFit::Cover)),
+                            .child(img(image).size_full().object_fit(ObjectFit::Cover)),
                     )
             }
             None => chip.child(

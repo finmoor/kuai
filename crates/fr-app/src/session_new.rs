@@ -26,6 +26,7 @@ use fr_core::tf;
 use fr_tasks::tasks::Models;
 use fr_ui::app_state::AppState;
 use fr_ui::enlarge::Enlarge;
+use fr_ui::images::KeptImage;
 use fr_ui::plugin_form::Layout;
 use fr_ui::presets::effort_levels;
 use fr_ui::presets::{self, Preset, Start};
@@ -183,7 +184,7 @@ pub struct NewSession {
     input: Entity<TextareaState>,
     drafts: Entity<Drafts>,
     /// 正在看大图的那张附的图
-    zoom: Option<ImageSource>,
+    zoom: Option<KeptImage>,
     /// None 是不选仓库
     repo: Option<RepoEntry>,
     /// 预设的 id；None 是只开 shell
@@ -969,7 +970,8 @@ impl NewSession {
         if items.is_empty() || !self.takes_text(cx) {
             return;
         }
-        let added: Vec<Draft> = items.into_iter().map(Draft::new).collect();
+        let added = items.into_iter().map(|item| Draft::new(item, cx));
+        let added: Vec<Draft> = added.collect();
         self.drafts.update(cx, |drafts, cx| {
             drafts.0.extend(added);
             cx.notify();

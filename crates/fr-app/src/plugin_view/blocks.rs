@@ -249,11 +249,7 @@ impl PluginView {
                         .overflow_hidden()
                         .cursor_pointer()
                         .tooltip(|window, cx| ui::tip(tr("放大"), window, cx))
-                        .child(
-                            img(ImageSource::Image(image.clone()))
-                                .max_w_full()
-                                .rounded(px(9.)),
-                        )
+                        .child(img(image).max_w_full().rounded(px(9.)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.zoom = Some(big.clone());
                             cx.notify();

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use fr_ui::images::{image_format, sniff_image};
+use fr_ui::images::{KeptImage, image_format, sniff_image};
 use fr_ui::open_with::is_markdown;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
@@ -27,7 +27,7 @@ use super::files::{Class, IMAGE_LIMIT, OpenFile, classify, split};
 enum Fetch {
     Reading,
     /// 读回来了；读不了、不是图片的是 None
-    Done(Option<Arc<Image>>),
+    Done(Option<KeptImage>),
 }
 
 /// 一个文件排好的那一面。
@@ -206,8 +206,9 @@ impl RepoView {
                         }
                     }
                 };
-                let image = read.map(|(format, bytes)| Arc::new(Image::from_bytes(format, bytes)));
+                let image = read.map(|(format, bytes)| Image::from_bytes(format, bytes));
                 let alive = this.update(cx, |this, cx| {
+                    let image = image.map(|image| KeptImage::new(image, cx));
                     this.files.md_images.set(path, Fetch::Done(image));
                     cx.notify();
                 });
@@ -342,7 +343,7 @@ impl RepoView {
             };
             let mut got = got.lock().unwrap_or_else(|err| err.into_inner());
             match got.get(&path) {
-                Some(Fetch::Done(Some(image))) => ImageSource::Image(image.clone()),
+                Some(Fetch::Done(Some(image))) => image.into(),
                 Some(Fetch::Done(None)) => missing(),
                 Some(Fetch::Reading) => ImageSource::Custom(Arc::new(|_, _| None)),
                 None => match &want {

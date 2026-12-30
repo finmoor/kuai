@@ -22,6 +22,7 @@
 - On Windows, AI sessions with a background command still running, such as a development server, no longer go to sleep automatically.
 - Fixed port forwards staying open, with no way to stop them, after Kuai's background process crashed or was killed.
 - Fixed plugin pages that were closed before they finished opening continuing to refresh in the background.
+- Fixed images you had viewed on the desktop staying in memory until Kuai was restarted.
 
 ## 3.3.0
 

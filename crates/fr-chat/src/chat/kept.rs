@@ -53,12 +53,15 @@ impl Kept {
         self.text == other.text && self.files == other.files
     }
 
-    fn back(&self) -> (String, Vec<Draft>) {
-        let files = (self.files.iter())
-            .map(|path| Draft::new(Attachment::File(path.clone())))
-            .collect();
-        (self.text.clone(), files)
+    fn back(&self) -> (String, Vec<PathBuf>) {
+        (self.text.clone(), self.files.clone())
     }
+}
+
+/// 存着的文字、文件放回输入框。
+fn restored((text, files): (String, Vec<PathBuf>), cx: &mut App) -> (String, Vec<Draft>) {
+    let files = files.into_iter().map(Attachment::File);
+    (text, files.map(|file| Draft::new(file, cx)).collect())
 }
 
 /// 盘上的样子。
@@ -214,7 +217,8 @@ pub fn note(id: &TermId, text: &str, drafts: &[Draft], cx: &mut App) {
 /// 会话 `id` 存着的。
 pub fn saved(id: &TermId, cx: &mut App) -> Option<(String, Vec<Draft>)> {
     let list = store(cx).book.sessions.get(&id.machine)?;
-    Some(list.get(&id.term)?.back())
+    let back = list.get(&id.term)?.back();
+    Some(restored(back, cx))
 }
 
 /// 主机 `host` 的新建会话页 `page` 里现在是这些。空着的页不动别的窗口里那一页写着的。
@@ -237,7 +241,8 @@ pub fn saved_new(host: &str, cx: &mut App) -> Option<(String, Vec<Draft>)> {
     if store.pages.contains_key(host) {
         return None;
     }
-    Some(store.book.fresh.get(host)?.back())
+    let back = store.book.fresh.get(host)?.back();
+    Some(restored(back, cx))
 }
 
 /// 新建会话页 `page` 没了（窗口关了）：写着的留在盘上，下一页接着写。
@@ -277,7 +282,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kuai-drafts-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.drafts.json");
-        let files = [Draft::new(Attachment::File(dir.join("a.txt")))];
+        let files = [Draft {
+            attachment: Attachment::File(dir.join("a.txt")),
+            name: "a.txt".into(),
+            preview: None,
+        }];
 
         let mut book = Book::default();
         assert!(book.put_session(&id("t1"), Kept::of("一", &files)));

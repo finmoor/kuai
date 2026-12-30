@@ -1,9 +1,14 @@
-//! 文件页里看文件的几样：大纲点了跳、滚动时跟着，图片转了存回去，PDF 有没有那一页。
+//! 文件页里看文件的几样：大纲点了跳、滚动时跟着，图片转了存回去、不看了不留着，PDF 有没有那一页。
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use fr_ui::images::LINGER;
 use gpui_kit::test::{TestAppContextExt as _, TestWindowExt as _};
-use gpui_kit::{AnyWindowHandle, ScrollDelta, TestAppContext, Window, point, px};
+use gpui_kit::{
+    AnyWindowHandle, Image, ImageFormat, ImageSource, ScrollDelta, TestAppContext, Window, point,
+    px,
+};
 
 use super::file_plugins::{click_row, open_files};
 use super::{Ui, WAIT, in_window, shown};
@@ -239,6 +244,34 @@ async fn 图片转了存回文件_磁盘上变了的不覆盖_存不回的写原
     });
     cx.executor().timer(Duration::from_millis(300)).await;
     assert_eq!(std::fs::read(repo.join("b.gif")).unwrap(), &gif[..]);
+    ui.finish(cx);
+}
+
+/// GPUI 自己不会把看过的图去掉，见 [`fr_ui::images::KeptImage`]。
+#[gpui_kit::test]
+async fn 图片换成别的文件以后_解开的不留着(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let first = bitmap(1);
+    // Git 页的改动里先选着第一个文件，选着图的话那边也拿着它
+    let files = [("a.txt", &b"a"[..]), ("b.bmp", &first[..])];
+    let (handle, _) = open_files(&ui, &files, cx).await;
+    // 认内容，不认是哪一份
+    let image = Image::from_bytes(ImageFormat::Bmp, first.clone());
+    let image = ImageSource::Image(Arc::new(image));
+    click_row("b.bmp", handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, cx| {
+        shown(window, "zoom-right") && image.is_asset_cached(cx)
+    })
+    .await;
+    // 单击打开的那一页换成别的文件
+    click_row("a.txt", handle, cx).await;
+    cx.wait_for(handle, WAIT, |window, _| !shown(window, "zoom-right"))
+        .await;
+    cx.run_until_parked();
+    // 直接拨过去：一帧一帧等满要画上千帧
+    cx.executor().advance_clock(LINGER);
+    cx.wait_for(handle, WAIT, |_, cx| !image.is_asset_cached(cx))
+        .await;
     ui.finish(cx);
 }
 

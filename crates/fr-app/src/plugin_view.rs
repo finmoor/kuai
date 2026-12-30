@@ -8,7 +8,6 @@ mod blocks;
 pub mod parts;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fr_channel::Channel;
@@ -20,6 +19,7 @@ use fr_front::view::{Drawn, Open, ViewBlock, ViewButton, ViewGoes, ViewShape, Vi
 use fr_term::terminal::{Launch, TerminalView};
 use fr_ui::app_state::AppState;
 use fr_ui::enlarge::Enlarge;
+use fr_ui::images::KeptImage;
 use fr_ui::machines::LOCAL;
 use fr_ui::plugin_form::{Changed, Layout, PluginForm};
 use fr_ui::plugin_work::{self, Job};
@@ -70,7 +70,7 @@ struct FormUi {
 
 enum Picture {
     /// 图、读到时文件的大小和修改时间
-    Done(Arc<Image>, (u64, u64)),
+    Done(KeptImage, (u64, u64)),
     Failed(String),
 }
 
@@ -102,7 +102,7 @@ pub struct PluginView {
     /// 正在读的图；读着时内容又更新了的读完再读一遍
     reading: HashMap<String, (Task<()>, bool)>,
     /// 点开看大图
-    zoom: Option<Arc<Image>>,
+    zoom: Option<KeptImage>,
     /// 各张表格的列宽：字号 → 宽
     widths: HashMap<String, (Pixels, Vec<Pixels>)>,
     /// 刚复制的那段代码
@@ -408,8 +408,7 @@ impl PluginView {
                 }
                 let format = fr_ui::images::image_format(mime(&path), &bytes);
                 let format = format.ok_or_else(|| tr("图片无法显示").to_string())?;
-                let image = Arc::new(Image::from_bytes(format, bytes));
-                Ok((image, (stat.size, stat.mtime)))
+                Ok((Image::from_bytes(format, bytes), (stat.size, stat.mtime)))
             };
             let got = read.await;
             this.update(cx, |this, cx| {
@@ -421,7 +420,7 @@ impl PluginView {
                     // 没变的不换（换了要重新解码，动图从头放）；再看时没读到的留着原来的
                     (Ok((_, now)), Some(Picture::Done(_, mark))) if *mark == now => return,
                     (Err(_), Some(Picture::Done(..))) => return,
-                    (Ok((image, mark)), _) => Picture::Done(image, mark),
+                    (Ok((image, mark)), _) => Picture::Done(KeptImage::new(image, cx), mark),
                     (Err(err), _) => Picture::Failed(err),
                 };
                 this.pictures.insert(path, got);

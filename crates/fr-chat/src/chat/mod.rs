@@ -54,6 +54,7 @@ use serde_json::Value;
 
 use attach::{Draft, Drafts};
 use fr_term::term_board::TermId;
+use fr_ui::images::KeptImage;
 use fr_ui::settings::RepoEntry;
 
 /// 打开时更早的条目一次取这么多
@@ -324,7 +325,7 @@ pub fn append(id: &TermId, text: &str, window: &mut Window, cx: &mut App) {
 /// 发出去了、会话里还没出现的话（淡显）。
 struct Pending {
     text: String,
-    images: Vec<ImageSource>,
+    images: Vec<KeptImage>,
     /// 请求已经回来了：等它出现在会话里，最多等到这个时刻
     until: Option<Instant>,
     /// 请求还没回来就已经出现在会话里了：回来时直接去掉
@@ -335,7 +336,7 @@ struct Pending {
 enum Picture {
     Loading,
     Ready {
-        image: Arc<Image>,
+        image: KeptImage,
         width: u32,
         height: u32,
     },
@@ -426,7 +427,7 @@ impl Layout {
 #[derive(Clone)]
 enum Zoom {
     /// 还没发出去的一张
-    One(ImageSource),
+    One(KeptImage),
     /// 对话里的几张，看着第几张
     Among(Vec<AgentImage>, usize),
 }
@@ -2326,7 +2327,8 @@ impl ChatView {
         if items.is_empty() || !self.says() {
             return;
         }
-        let added: Vec<Draft> = items.into_iter().map(Draft::new).collect();
+        let added = items.into_iter().map(|item| Draft::new(item, cx));
+        let added: Vec<Draft> = added.collect();
         self.drafts.update(cx, |drafts, cx| {
             drafts.0.extend(added);
             cx.notify();
@@ -2388,7 +2390,7 @@ impl ChatView {
         &mut self,
         image: &AgentImage,
         cx: &mut Context<Self>,
-    ) -> Option<(Arc<Image>, u32, u32)> {
+    ) -> Option<(KeptImage, u32, u32)> {
         let key = image.id.clone();
         self.picture_tick += 1;
         self.picture_used.insert(key.clone(), self.picture_tick);
@@ -2428,7 +2430,7 @@ impl ChatView {
             this.update(cx, |this, cx| {
                 let picture = match decoded {
                     Some((image, width, height)) => Picture::Ready {
-                        image,
+                        image: KeptImage::new(image, cx),
                         width,
                         height,
                     },
@@ -2472,8 +2474,8 @@ impl ChatView {
         }
     }
 
-    fn show_image(&mut self, image: impl Into<ImageSource>, cx: &mut Context<Self>) {
-        self.zoom = Some(Zoom::One(image.into()));
+    fn show_image(&mut self, image: KeptImage, cx: &mut Context<Self>) {
+        self.zoom = Some(Zoom::One(image));
         cx.notify();
     }
 
@@ -2519,7 +2521,7 @@ fn typed_answers(typed: &str, n: usize) -> Option<Vec<String>> {
 }
 
 /// 取回来的图：认格式、量大小。
-fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
+fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Image, u32, u32)> {
     if bytes.len() > PICTURE_MAX_BYTES {
         return None;
     }
@@ -2538,7 +2540,7 @@ fn decode(mime: &str, bytes: Vec<u8>) -> Option<(Arc<Image>, u32, u32)> {
         .ok()?
         .decode()
         .ok()?;
-    Some((Arc::new(Image::from_bytes(format, bytes)), width, height))
+    Some((Image::from_bytes(format, bytes), width, height))
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ use fr_core::sync_view::{Act, Odd};
 use fr_front::store::{InstalledRow, installed_view};
 use fr_ui::app_state::AppState;
 use fr_ui::hooks::PluginPlace;
+use fr_ui::images::KeptImage;
 use fr_ui::sync::HostSync;
 use fr_ui::{lay, prefs, ui};
 use gpui_kit::assets::IconName;
@@ -95,8 +96,8 @@ pub struct PluginsPage {
     asked: Option<String>,
     /// 配图，各台主机共用一份
     shots: Entity<Shots>,
-    /// 介绍里点开的是第几张
-    zoom: Option<usize>,
+    /// 介绍里点开的：第几张，和正画着的那张
+    zoom: Option<(usize, Option<KeptImage>)>,
     /// 内容那一列多宽：排版时量的，头一次画之前是 0
     room: f32,
     /// 键盘走得到的各处，和上一次滚到了哪一处（见 [`batch::Stop`]）

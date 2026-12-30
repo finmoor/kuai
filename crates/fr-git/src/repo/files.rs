@@ -42,6 +42,7 @@ use super::html::WebPreview;
 use super::outline::Outline;
 use super::{Page, RepoView};
 pub(crate) use fr_ui::copies::{copies_dir, local_file_name, modified, same_version};
+use fr_ui::images::KeptImage;
 use fr_ui::open_with::{is_html, is_markdown};
 
 // 编码和换行、扩展名、名字和过滤的规矩在 fr-core（和网页端共用）
@@ -131,7 +132,7 @@ pub(super) struct TextDoc {
 
 /// 直接显示的图片。
 pub(super) struct ImageDoc {
-    pub(crate) image: Arc<Image>,
+    pub(crate) image: KeptImage,
     /// 宽、高（读得出来的话），照片照 EXIF 转正以后的
     pub(crate) size: Option<(u32, u32)>,
     /// 顺时针转了几个 90°，还没存。只是显示，关掉不问
@@ -1837,10 +1838,10 @@ impl RepoView {
                     true => fr_core::rotate::savable(&bytes).err().map(Into::into),
                 };
                 let size = image_size(&bytes);
-                let image = Arc::new(Image::from_bytes(format, bytes));
+                let image = KeptImage::new(Image::from_bytes(format, bytes), cx);
                 // 重新读了一遍、内容没变的：转到哪还是哪
                 let old = tab.image();
-                let turns = old.filter(|old| old.image.id == image.id);
+                let turns = old.filter(|old| old.image == image);
                 let turns = turns.map_or(0, |old| old.turns);
                 let focus = old.map(|old| old.focus.clone());
                 tab.body = Body::Image(ImageDoc {
@@ -2082,8 +2083,11 @@ impl RepoView {
         cx.notify();
     }
 
-    /// 标签关掉以后的收尾：下载到本机的那份副本删掉。
+    /// 标签关掉以后的收尾：下载到本机的那份副本删掉；没有别的预览了，预览里的图片不留着。
     fn forget_tab(&mut self, tab: OpenFile) {
+        if !self.files.tabs.iter().any(OpenFile::previewing) {
+            self.files.md_images.clear();
+        }
         if let Body::Opaque(OpaqueDoc {
             local: Some(copy), ..
         }) = &tab.body
