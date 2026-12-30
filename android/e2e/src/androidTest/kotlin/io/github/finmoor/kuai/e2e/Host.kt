@@ -32,8 +32,13 @@ object Host {
         call("line", JSONObject().put("up", up))
     }
 
-    fun kuai(vararg args: String): String {
-        val said = call("kuai", JSONObject().put("args", JSONArray(args)))
+    fun kuai(vararg args: String): String = kuai(false, args)
+
+    /** 在另一台主机（`ops@server`，叫 study）上跑一条。 */
+    fun other(vararg args: String): String = kuai(true, args)
+
+    private fun kuai(other: Boolean, args: Array<out String>): String {
+        val said = call("kuai", JSONObject().put("args", JSONArray(args)).put("other", other))
         check(said.getInt("code") == 0) { "kuai ${args.joinToString(" ")}：${said.getString("err")}${said.getString("out")}" }
         return said.getString("out").trim()
     }

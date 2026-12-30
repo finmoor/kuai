@@ -193,6 +193,7 @@ fun SyncScreen(core: Core, host: String, name: String, onBack: () -> Unit) {
     ) { pad ->
         Pulled(pad, now, acts, scroll, shown = true) {
             ErrorLine(acts.error)
+            if (board != null && board.twin.isNotEmpty()) Lead(board.twin)
             when {
                 board == null -> when {
                     !live -> Empty(R.drawable.ic_cloud_off, stringResource(R.string.host_not_connected))

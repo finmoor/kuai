@@ -32,6 +32,7 @@ pub mod plog;
 pub mod plugins;
 pub mod prompts;
 pub mod remote;
+pub mod roll;
 pub mod send;
 pub mod servers;
 pub mod side;

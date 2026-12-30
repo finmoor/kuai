@@ -33,7 +33,8 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding='utf-8')
 ROOT = Path(__file__).resolve().parents[2]
 WORK = ROOT / 'target' / 'android-e2e'
-HOME, BIN, FAKE, CODE, OUT = (WORK / name for name in ('home', 'bin', 'fake', 'code', 'out'))
+HOME, BIN, FAKE, CODE, OUT = (WORK / name for name in ('home', '9.9.9-e2e', 'fake', 'code', 'out'))  # 目录名像版本号的 kuaid 才肯连别的主机
+OTHER = WORK / 'other'  # 另一台主机：登录写 ops@server，见 kuaid 的 native/fake.rs
 EXE = '.exe' if os.name == 'nt' else ''
 APP, TEST = 'io.github.finmoor.kuai', 'io.github.finmoor.kuai.e2e.test'
 APKS = ROOT / 'android'
@@ -103,11 +104,13 @@ def clean_env():
     })
     if os.name == 'nt':
         env['FR_TEST_SHELL'] = os.environ.get('COMSPEC', 'cmd.exe')
+    env.update({'FR_TEST_SSH': str(WORK / f'ssh{EXE}'), 'FR_TEST_KUAID': KUAID})
     return env
 
 
-def kuai(*args, wait=60):
-    done = subprocess.run([KUAID, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=wait, env=ENV, cwd=CODE, **QUIET)
+def kuai(*args, wait=60, home=None):
+    env = dict(ENV, FR_KUAID_HOME=str(home)) if home else ENV
+    done = subprocess.run([KUAID, *args], stdin=subprocess.DEVNULL, capture_output=True, timeout=wait, env=env, cwd=CODE, **QUIET)
     return {'code': done.returncode, 'out': done.stdout.decode('utf-8', 'replace'), 'err': done.stderr.decode('utf-8', 'replace')}
 
 
@@ -290,6 +293,7 @@ def leftover():
         return
     ENV = clean_env()
     kuai('daemon', 'stop', '--yes')
+    kuai('daemon', 'stop', '--yes', home=OTHER)
     pid = WORK / 'sshd.pid'
     if pid.exists():
         try:
@@ -320,7 +324,7 @@ def start_host():
     KUAID = str(BIN / f'kuaid{EXE}')
     leftover()
     wipe()
-    for one in (HOME, BIN, FAKE / 'config', CODE, OUT):
+    for one in (HOME, OTHER, BIN, FAKE / 'config', CODE, OUT):
         one.mkdir(parents=True)
     ENV = clean_env()
     shutil.copy(ARGS.kuaid, KUAID)
@@ -333,6 +337,10 @@ def start_host():
     make_docs(make_repo('shop'))
     make_store()
     LINE = Line()
+    shutil.copy(ARGS.kuaid, WORK / f'ssh{EXE}')
+    (WORK / 'ssh.daemons').write_text(f'ops@server={OTHER}', encoding='utf-8')
+    kuai('daemon', 'start', home=OTHER)
+    kuai('api', 'state.apply', '{"ops":[{"op":"set_label","label":"study"}]}', home=OTHER)
     said = kuai('daemon', 'start')
     if said['code']:
         sys.exit(f'kuaid 没起来：{said}')
@@ -356,6 +364,7 @@ def start_host():
 def stop_host():
     LINE.down()
     kuai('daemon', 'stop', '--yes')
+    kuai('daemon', 'stop', '--yes', home=OTHER)
 
 
 # ---------- 给手机上的测试叫的 ----------
@@ -373,6 +382,8 @@ def fresh(**_):
         kuai('plugin', 'remove', one, '--yes')
     for one in json.loads(kuai('archive', 'list', '--json')['out'] or '{}').get('items', []):
         kuai('archive', 'delete', one['id'], '--yes')
+    for one in json.loads(kuai('api', 'state.get', '{}')['out']).get('servers', []):
+        kuai('api', 'state.apply', json.dumps({'ops': [{'op': 'remove_server', 'id': one['id']}]}))
     # 权限、通知、语言跟着一起清掉；界面固定用中文找字
     shell(f'pm clear {APP}; cmd locale set-app-locales {APP} --user 0 --locales zh-CN')
     key = (Path(str(HOME) + '.host_key_ed25519.pub')).read_text().split()
@@ -391,8 +402,8 @@ def line(up, **_):
     return {}
 
 
-def do_kuai(args, **_):
-    return kuai(*args)
+def do_kuai(args, other=False, **_):
+    return kuai(*args, home=OTHER if other else None)
 
 
 def read(path, **_):

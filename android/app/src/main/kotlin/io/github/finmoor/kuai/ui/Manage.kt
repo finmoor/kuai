@@ -55,6 +55,8 @@ import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
+import io.github.finmoor.kuai.front.RollAct
+import io.github.finmoor.kuai.front.RollView
 import io.github.finmoor.kuai.front.RunnerMark
 import io.github.finmoor.kuai.front.ViewTab
 import kotlin.math.roundToInt
@@ -210,14 +212,15 @@ private const val REDIAL = 15_000L
 
 /** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「插件」「通知」
  * 「同步」（各进一页，见 Plugins.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
- * 电脑另有主机密钥和「移除主机…」；经它连接的主机由电脑核对主机密钥，在电脑版中管理。
- * `hub` 是电脑，`others` 是经它连接的主机有几台。 */
+ * 电脑另有主机密钥；经它连接的主机由电脑核对主机密钥。「移除主机…」：电脑是从手机上移除，别的从各台的名单里移除。
+ * `hub` 是电脑，`others` 是经它连接的主机有几台，`roll` 是电脑的主机名单。 */
 @Composable
 fun HostScreen(
     core: Core,
     host: HostView,
     hub: HostView?,
     others: Int,
+    roll: RollView?,
     onBack: () -> Unit,
     onRemoved: () -> Unit,
     onScan: () -> Unit,
@@ -235,6 +238,7 @@ fun HostScreen(
     // 主机编号；旧版主机没有
     var code by remember { mutableStateOf("") }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
+    val access = rememberAccess()
     LaunchedEffect(host.id, host.status) { detail = call { core.hostDetail(host.id) }.getOrNull() }
     // 从那两页回来再读一遍（可能刚确认过）
     LaunchedEffect(host.id, host.status, sub) {
@@ -341,6 +345,8 @@ fun HostScreen(
             d.rows.forEach { row -> Field(row.name, row.value, note = row.from.ifEmpty { null }?.let { stringResource(R.string.value_from, it) }) }
             Field(stringResource(R.string.route), route)
             if (d.hub) Field(stringResource(R.string.host_key), d.hostKey, mono = true)
+            AccessRow(core, host, hub, access)
+            ErrorLine(access.error)
             val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
             if (programs || plugins || notify || connected) {
                 SectionLabel(stringResource(R.string.this_host))
@@ -357,7 +363,9 @@ fun HostScreen(
                 }
             }
             Spacer(Modifier.height(18.dp))
-            if (d.hub) {
+            // 自己加的 SSH 主机从名单里移除；电脑自己不可连接其他主机的移除不了
+            val listed = !d.hub && roll?.can == true && host.way.id.isEmpty() && host.way.source.isEmpty()
+            if (d.hub || listed) {
                 RowItem(stringResource(R.string.remove_host_ellipsis), icon = R.drawable.ic_trash, danger = true, onClick = { removing = true })
             } else {
                 val source = host.way.source
@@ -366,7 +374,24 @@ fun HostScreen(
             ErrorLine(error)
         }
     }
-    if (removing) {
+    AccessSheet(access)
+    if (removing && !host.hub) {
+        var act by remember { mutableStateOf<RollAct?>(null) }
+        LaunchedEffect(host.id) {
+            call { core.rollAct("remove", host.id, connected) }.fold({ act = it }, {
+                removing = false
+                error = it.reason()
+            })
+        }
+        act?.let { says ->
+            val body = listOf(says.body, says.warn).filter { it.isNotEmpty() }.joinToString("\n\n")
+            Confirm(says.title, body, says.ok, onDismiss = { removing = false }) {
+                removing = false
+                scope.launch { call { core.removeListed(host.id) }.fold({ onRemoved() }, { error = it.reason() }) }
+            }
+        }
+    }
+    if (removing && host.hub) {
         Confirm(
             title = stringResource(R.string.remove_host_title, host.name),
             body = if (others > 0) {

@@ -62,22 +62,27 @@ import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.LoadsListener
 import io.github.finmoor.kuai.front.InfoView
 import io.github.finmoor.kuai.front.RemoteLack
+import io.github.finmoor.kuai.front.RollView
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /** 切换主机：一台一张，点了切换；当前这台打勾、写着占用，点了看全部。点右边的占用图标、按住都是看那台。插件自动列出的一个
- * 来源（[sources]）一段。主机在电脑版中添加、移除、停用：停用了的不列（当前这台除外）。 */
+ * 来源（[sources]）一段。停用了的不列（当前这台除外）。最后是「添加主机」：加进电脑的名单（[roll]）。 */
 @Composable
 fun HostSheet(
     core: Core,
     all: List<HostView>,
     sources: List<HostSource>,
     current: String?,
+    roll: RollView?,
     onPick: (String) -> Unit,
     onInfo: (String) -> Unit,
+    onAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val hosts = all.filter { it.id == current || it.status !is HostStatus.Disabled }
+    // 电脑不可连接其他主机的：只列它自己
+    val shut = roll?.can == false
+    val hosts = all.filter { it.id == current || it.hub || !shut && it.status !is HostStatus.Disabled }
     val hub = hosts.firstOrNull { it.hub }
     val loads = rememberLoads(core, on = hub?.status is HostStatus.Connected && hosts.size > 1)
     var setting by remember { mutableStateOf<HostSource?>(null) }
@@ -92,6 +97,9 @@ fun HostSheet(
         sources.forEach { source ->
             SourceHead(source, on = hub?.status is HostStatus.Connected) { setting = source }
             hosts.filter { it.way.sourceId == source.id }.forEach { key(it.id) { card(it) } }
+        }
+        if (roll?.can == true && hub?.status is HostStatus.Connected) {
+            MenuRow(R.drawable.ic_plus, stringResource(R.string.add_host), onClick = onAdd)
         }
     }
     // 来源、插件都在电脑上

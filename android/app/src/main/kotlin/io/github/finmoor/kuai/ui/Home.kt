@@ -72,6 +72,7 @@ import io.github.finmoor.kuai.core.CommandPlace
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.OutsideTalk
+import io.github.finmoor.kuai.front.RollAsk
 import io.github.finmoor.kuai.front.GroupKind
 import io.github.finmoor.kuai.front.SessionGroup
 import io.github.finmoor.kuai.front.SessionRow
@@ -107,6 +108,9 @@ fun App(app: Kuai) {
     // 手机登录的电脑：别的主机都经它连接
     val hub = hosts.firstOrNull { it.hub }
     val sources by app.board.sources.collectAsState()
+    val roll = rememberRoll(app.core, hub)
+    // 「添加主机」开着
+    var adding by remember { mutableStateOf(false) }
     var sheet by remember { mutableStateOf(false) }
     // 更新说明开着（首页的小牌、设置里「检查更新」点开）
     var updating by remember { mutableStateOf(false) }
@@ -374,6 +378,7 @@ fun App(app: Kuai) {
                 hosts.first { it.id == hostPage },
                 hub = hub,
                 others = hosts.count { !it.hub },
+                roll = roll,
                 onBack = { hostPage = null },
                 onRemoved = { hostPage = null },
                 onScan = {
@@ -643,6 +648,8 @@ fun App(app: Kuai) {
                 onStore = { store = true },
                 hosts = hosts,
                 waiting = waiting.filter { !it.notice },
+                asks = roll?.asks.orEmpty(),
+                ask = { one -> if (core != null) AskCard(core, one) },
                 onWaiting = { if (it.run.isNotEmpty()) openRun(it.host, it.task, it.run) else openAt(it.host, it.session) },
                 menu = { row, name, close ->
                     if (core != null) {
@@ -729,6 +736,11 @@ fun App(app: Kuai) {
                 all = hosts,
                 sources = sources,
                 current = host?.id,
+                roll = roll,
+                onAdd = {
+                    sheet = false
+                    adding = true
+                },
                 onPick = {
                     app.select(it)
                     sheet = false
@@ -740,6 +752,12 @@ fun App(app: Kuai) {
                 },
                 onDismiss = { sheet = false },
             )
+        }
+        if (adding && core != null) {
+            AddHostSheet(core, onAdded = {
+                adding = false
+                app.select(it)
+            }) { adding = false }
         }
         if (updating) UpdateSheet(app.updater) { updating = false }
         if (quotaOpen && core != null && host != null) {
@@ -862,6 +880,9 @@ private fun Home(
     hosts: List<HostView>,
     waiting: List<WaitingRow>,
     onWaiting: (WaitingRow) -> Unit,
+    // 请求连接其他主机的
+    asks: List<RollAsk>,
+    ask: @Composable (RollAsk) -> Unit,
     // 按住一行会话：它的菜单（仓库的名称，关掉）
     menu: @Composable (SessionRow, String, () -> Unit) -> Unit,
     optin: (@Composable () -> Unit)?,
@@ -901,7 +922,7 @@ private fun Home(
     Page(
         head = {
             when (at) {
-                HomeTab.SESSIONS -> HomeBar(title = { HostTitle(host, hosts, busy = again, onHosts) }, floats = true) {
+                HomeTab.SESSIONS -> HomeBar(title = { HostTitle(host, hosts, busy = again, asked = asks.isNotEmpty(), onHosts) }, floats = true) {
                     if (onSearch != null) BarButton(R.drawable.ic_search, stringResource(R.string.search_chats), onClick = onSearch)
                     // 读到了、一个能查额度的账号都没有的不画
                     if (connected && quota.board?.rows?.isEmpty() != true) BarButton(R.drawable.ic_circle_gauge, stringResource(R.string.quota), onClick = onQuota)
@@ -965,6 +986,8 @@ private fun Home(
                     scroll.sessions,
                     pad,
                     needs,
+                    asks,
+                    ask,
                     { row -> hosts.firstOrNull { it.id == row.host }?.takeIf { it.id != host.id } },
                     onWaiting,
                     shown,
@@ -1005,7 +1028,7 @@ private fun AddButton(icon: Int, label: Int, onClick: () -> Unit) {
 
 /** 大标题是当前主机的名称，点开是主机列表。`busy`：正在重新连接，下面还是上次读到的。别的主机上有待查看的，后面有个点。 */
 @Composable
-private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Boolean, onClick: () -> Unit) {
+private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Boolean, asked: Boolean, onClick: () -> Unit) {
     val p = kuai
     val others = hosts.filter { it.id != host.id && it.status !is HostStatus.Disabled }
     Row(
@@ -1036,7 +1059,7 @@ private fun RowScope.HostTitle(host: HostView, hosts: List<HostView>, busy: Bool
             Ico(R.drawable.ic_chevron_down, p.mute, 18.dp)
         }
         when {
-            others.any { it.waiting > 0u } -> Dot(p.wdot, stringResource(R.string.others_waiting))
+            asked || others.any { it.waiting > 0u } -> Dot(p.wdot, stringResource(R.string.others_waiting))
             others.any { it.unread > 0u } -> Dot(p.ndot, stringResource(R.string.others_new))
         }
     }
@@ -1161,6 +1184,8 @@ private fun SessionList(
     state: LazyListState,
     pad: PaddingValues,
     needs: List<WaitingRow>,
+    asks: List<RollAsk>,
+    ask: @Composable (RollAsk) -> Unit,
     other: (WaitingRow) -> HostView?,
     onWaiting: (WaitingRow) -> Unit,
     groups: List<SessionGroup>,
@@ -1187,8 +1212,9 @@ private fun SessionList(
         val around = PaddingValues(start = side, end = side, top = pad.calculateTopPadding(), bottom = pad.calculateBottomPadding())
         LazyColumn(Modifier.fillMaxSize(), state, around) {
             item(key = "header") { Column { header() } }
-            if (needs.isNotEmpty()) {
+            if (needs.isNotEmpty() || asks.isNotEmpty()) {
                 item(key = "needs") { SectionLabel(stringResource(R.string.waiting_title), first = true) }
+                items(asks, key = { "ask:" + it.machine }) { ask(it) }
                 items(needs, key = { "need:" + it.host + it.session + it.run }) { row ->
                     val here = other(row) == null && row.run.isEmpty()
                     WaitingLine(row, other(row), if (here) ({ held = row.session }) else null) { onWaiting(row) }
@@ -1197,11 +1223,11 @@ private fun SessionList(
             itemsIndexed(groups, key = { _, it -> it.kind.name + it.key }) { i, group ->
                 Column {
                     val open = if (commands.isEmpty() || group.kind != GroupKind.REPO) null else ({ more = group })
-                    SectionLabel(group.name, group.workspace, first = i == 0 && needs.isEmpty(), onClick = open, trail = open?.let { { More(it) } })
+                    SectionLabel(group.name, group.workspace, first = i == 0 && needs.isEmpty() && asks.isEmpty(), onClick = open, trail = open?.let { { More(it) } })
                     group.sessions.forEach { row -> SessionLine(row, onLong = { held = row.id }) { onOpen(row.id) } }
                 }
             }
-            if (all.isEmpty() && needs.isEmpty()) item(key = "none") { Blank(R.drawable.ic_message_square, stringResource(R.string.no_sessions)) }
+            if (all.isEmpty() && needs.isEmpty() && asks.isEmpty()) item(key = "none") { Blank(R.drawable.ic_message_square, stringResource(R.string.no_sessions)) }
             item(key = "footer") { Column { footer() } }
         }
     }

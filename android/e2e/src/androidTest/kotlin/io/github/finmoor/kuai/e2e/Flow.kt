@@ -104,6 +104,11 @@ abstract class Flow {
         shows(name).also { if (!it) scroll(down = false) }
     }
 
+    /** 往下翻，翻到看得见正好写着 `name` 的。 */
+    protected fun downTo(name: String) = holds("往下翻到「$name」", 30) {
+        shows(name).also { if (!it) scroll(down = true) }
+    }
+
     protected fun hold(name: String, secs: Int = 15) = press(name, secs) { it.longClick() }
 
     private fun press(name: String, secs: Int, act: (UiObject2) -> Unit) {

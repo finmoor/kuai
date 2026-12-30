@@ -105,10 +105,15 @@ impl Core {
 fn name_this(board: &mut SyncBoard, me: &str) {
     let lines = (board.classes.iter_mut()).flat_map(|class| class.lines.iter_mut());
     for line in lines.filter(|line| line.machine == me) {
-        line.sub = match line.off {
-            true => format!("{} · {}", tr("此主机"), tr("已关闭")),
-            false => tr("此主机").to_string(),
+        // 主机名单一类后面还有「可连接其他主机」
+        let (said, now) = match line.off {
+            true => (
+                tr("本机 · 已关闭"),
+                format!("{} · {}", tr("此主机"), tr("已关闭")),
+            ),
+            false => (tr("本机"), tr("此主机").to_string()),
         };
+        line.sub = format!("{now}{}", line.sub.strip_prefix(said).unwrap_or_default());
     }
 }
 
@@ -171,7 +176,11 @@ mod tests {
         name_this(&mut board, "a");
         for class in &board.classes {
             let of = |machine: &str| class.lines.iter().find(|line| line.machine == machine);
-            assert_eq!(of("a").unwrap().sub, tr("此主机"));
+            let me = match class.id == "hosts" {
+                true => format!("{} · {}", tr("此主机"), tr("可连接其他主机")),
+                false => tr("此主机").to_string(),
+            };
+            assert_eq!(of("a").unwrap().sub, me);
             assert_eq!(of("b").unwrap().sub, tr("未连接"));
         }
     }
