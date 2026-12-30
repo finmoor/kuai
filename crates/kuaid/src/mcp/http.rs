@@ -96,14 +96,15 @@ fn is_events(open: &Open) -> bool {
         .is_some_and(|kind| kind.to_ascii_lowercase().contains("text/event-stream"))
 }
 
-/// 发一条消息（空的是结束会话），收到的一条条交给 `each`。`hold` 拿到断开它的把手。
+/// 发一条消息（空的是结束会话），收到的一条条交给 `each`，连同服务器给的会话号：程序收到握手的回答，下一条
+/// 紧跟着就来。`hold` 拿到断开它的把手。
 pub fn send(
     to: &To,
     (session, version): (&str, &str),
     message: &Value,
     wait: Option<Duration>,
     hold: &mut dyn FnMut(Killer),
-    each: &mut dyn FnMut(Value),
+    each: &mut dyn FnMut(Value, &str),
 ) -> Result<Got, String> {
     let mut more = vec![("Accept", "application/json, text/event-stream")];
     if !session.is_empty() {
@@ -133,7 +134,7 @@ pub fn send(
                 return true;
             };
             let last = !waits.is_null() && message["method"].is_null() && message["id"] == *waits;
-            each(message);
+            each(message, &got.session);
             !last
         });
         return Ok(got);
@@ -141,9 +142,9 @@ pub fn send(
     let mut text = Vec::new();
     let _ = (&mut open).take(MOST as u64).read_to_end(&mut text);
     match serde_json::from_slice(&text) {
-        Ok(Value::Array(all)) => all.into_iter().for_each(each),
+        Ok(Value::Array(all)) => (all.into_iter()).for_each(|one| each(one, &got.session)),
         Ok(Value::Null) | Err(_) => {}
-        Ok(one) => each(one),
+        Ok(one) => each(one, &got.session),
     }
     Ok(got)
 }
@@ -326,7 +327,7 @@ pub(super) mod tests {
                 &init,
                 None,
                 &mut |_| {},
-                &mut |one| heard.push(one),
+                &mut |one, _| heard.push(one),
             )
             .unwrap();
             assert_eq!((got.status, got.session.as_str()), (200, "s1"));
@@ -341,7 +342,7 @@ pub(super) mod tests {
                     message,
                     None,
                     &mut |_| {},
-                    &mut |_| {},
+                    &mut |_, _| {},
                 )
                 .unwrap()
                 .status

@@ -1012,7 +1012,7 @@ pub fn json_entry(name: &str, value: &Value) -> Option<Entry> {
 
 impl Entry {
     /// 加上变量：名字像密钥、写着值的分出去。
-    fn put(&mut self, vars: Vec<(String, String)>) {
+    pub fn put(&mut self, vars: Vec<(String, String)>) {
         for (name, value) in vars {
             // 占位的（`<token>`、`YOUR_KEY`）算没填
             let blank = value.is_empty() || holds_place(&value);

@@ -662,7 +662,8 @@ impl Hub {
             for made in all.values_mut() {
                 let had = made.terms.len();
                 made.terms.retain(|term| (self.around.alive)(term));
-                if made.terms.is_empty() && now.saturating_sub(made.at) > UNCLAIMED {
+                let waited = had > 0 || now.saturating_sub(made.at) > UNCLAIMED;
+                if made.terms.is_empty() && waited {
                     over.push(made.key.clone());
                 } else if made.terms.len() != had {
                     self.launches.save(made);

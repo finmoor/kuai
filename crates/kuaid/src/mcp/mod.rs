@@ -37,7 +37,7 @@ use crate::native::carry::Offered;
 use crate::private::{self, Stored};
 use crate::sync::LockExt as _;
 
-pub use launch::{Carried, attach};
+pub use launch::attach;
 pub use owned::ours;
 
 const RING: Keyring = Keyring::new("kuai:mcp:");
@@ -155,12 +155,20 @@ pub fn send(
         headers: opened.env.into_iter().collect(),
     };
     let place = (&*ask.session, &*ask.version);
-    let got = http::send(&to, place, &ask.message, None, hold, &mut |message| {
-        each(api::Sent {
-            message,
-            ..api::Sent::default()
-        });
-    })
+    let got = http::send(
+        &to,
+        place,
+        &ask.message,
+        None,
+        hold,
+        &mut |message, session| {
+            each(api::Sent {
+                message,
+                session: session.to_string(),
+                status: None,
+            });
+        },
+    )
     .map_err(|why| refuse(ErrorCode::Failed, why))?;
     Ok(serde_json::to_value(api::Sent {
         message: Value::Null,

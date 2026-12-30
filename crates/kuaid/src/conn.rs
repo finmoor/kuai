@@ -936,9 +936,11 @@ fn serve_from(
             Ok(Some(frame)) => frame,
             Ok(None) => break,
             Err(err) => {
+                // 只写哪里不对：消息里可能有密码、凭条
                 crate::daemon::log(&format!(
-                    "Could not read message from client {}: {err:#}",
-                    root.id
+                    "Could not read message from client {}: {}",
+                    root.id,
+                    err.root_cause()
                 ));
                 break;
             }

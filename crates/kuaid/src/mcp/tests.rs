@@ -258,22 +258,21 @@ fn 范围照项目算_自己配了同名的用它自己的() {
 }
 
 #[test]
-fn codex_写一份单独的配置_会话关了删掉() {
+fn codex_写在启动参数里_不碰它的配置目录() {
     let bench = Bench::new();
     bench.put(url("a"), &[]).unwrap();
-    let made = (bench.hub).carry("codex resume 0199 -p work", &bench.app(), Some("t9"));
-    // 用户指的那份没有：照原来的起
-    assert_eq!(made.unwrap().command, "codex resume 0199 -p work");
     let made = (bench.hub)
-        .carry("codex -m x", &bench.app(), Some("t9"))
+        .carry("codex resume 0199 -p work", &bench.app(), Some("t9"))
         .unwrap();
-    let name = made.command.split(' ').nth(2).unwrap();
-    assert!(made.command.starts_with("codex -p kuai-") && made.command.ends_with(" -m x"));
-    let file = bench.home.join(format!(".codex/{name}.config.toml"));
-    let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("https://a.example.com/mcp"), "{text}");
+    assert!(made.command.starts_with("codex -c "), "{}", made.command);
+    assert!(
+        made.command
+            .contains("mcp_servers.a={url='https://a.example.com/mcp'}")
+    );
+    assert!(made.command.ends_with(" resume 0199 -p work"));
+    assert!(!bench.home.join(".codex").exists());
     bench.hub.tidy_at(u64::MAX / 2);
-    assert!(!file.exists() && bench.hub.carried_in("t9").is_none());
+    assert!(bench.hub.carried_in("t9").is_none());
 }
 
 #[test]
