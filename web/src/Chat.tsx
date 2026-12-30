@@ -12,6 +12,7 @@ import type {
   ScreenView,
   SubRow,
   AwaitRow,
+  ImageRef,
 } from "./chat-types";
 import { Aside } from "./ChatAside";
 import { ChatFind } from "./ChatFind";
@@ -80,14 +81,17 @@ const keyOf = (source: ChatSource): string =>
   `${source.kind}:${source.kind === "outside" ? source.talk : source.id}${source.sub ? `#${source.sub}` : ""}`;
 
 /** 刚从新建会话页开的：主机的那份到以前先照它画，不写「正在读取」 */
-let fresh = { id: "", agent: "", text: "" };
+let fresh = { id: "", agent: "", text: "", shots: 0 };
 
-export function opened(id: string, agent: string, text: string): void {
-  fresh = { id, agent, text };
+/** `shots`：附了几张图（见 `keepFresh`） */
+export function opened(id: string, agent: string, text: string, shots: number): void {
+  fresh = { id, agent, text, shots };
 }
 
 /** 正在开的对话，还没有编号：先摆出对话页，写的第一句话已经在上面（同电脑版 `opening`）。 */
-export function Opening(props: { name: string; text: string; place: string }) {
+export function Opening(props: { name: string; text: string; images: ImageRef[]; place: string }) {
+  const { text, images } = props;
+  const said = !!text || images.length > 0;
   return (
     <div class="chatcol opening">
       <div class="hd">
@@ -98,12 +102,12 @@ export function Opening(props: { name: string; text: string; place: string }) {
       </div>
       <div class="chat">
         <div class="cw">
-          {props.text && (
+          {said && (
             <div style={{ paddingTop: `${topSpace("queued", undefined, false, false)}px` }}>
-              <Row row={{ kind: "queued", key: "first", text: props.text, first: true, push: false }} actions={IDLE} />
+              <Row row={{ kind: "queued", key: "first", text, images, first: true, push: false }} actions={IDLE} />
             </div>
           )}
-          <div style={{ paddingTop: `${topSpace("working", props.text ? "queued" : undefined, false, false)}px` }}>
+          <div style={{ paddingTop: `${topSpace("working", said ? "queued" : undefined, false, false)}px` }}>
             <ActivityLine session="" activity={{ kind: "busy", text: tf("正在启动 {name}…", { name: props.name }), note: "", stop: false, again: "", terminal: false }} />
           </div>
         </div>
@@ -140,7 +144,7 @@ function useChat(source: ChatSource, raising: boolean) {
     made.set_archived(source.kind !== "live");
     made.set_side(!!source.sub);
     if (source.kind === "live") made.set_inside(source.inside ?? "");
-    if (first) made.opening(fresh.agent, fresh.text);
+    if (first) made.opening(fresh.agent, fresh.text, fresh.shots);
     else if (own) recalled.current = made.recall(own);
     return made;
   }, [key]);

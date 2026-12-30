@@ -19,6 +19,7 @@
 - Fixed the saved Windows password of a host being lost when Kuai connected while the host was shutting down.
 - Messages sent while Claude Code compacts the conversation stay listed as queued instead of disappearing until it finishes.
 - Click an enlarged image to close it, like Esc; double-click to zoom.
+- Images attached to the first message of a new chat now show as previews while the AI program is starting, instead of file paths.
 
 ## 3.4.0
 

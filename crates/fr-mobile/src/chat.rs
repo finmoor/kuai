@@ -509,7 +509,7 @@ impl Shared {
 
     /// 刚开的，主机的那份还没到：在启动 `agent`，写的第一句话是 `text`。
     pub(crate) fn opened(self: &Arc<Self>, agent: Program, text: &str) {
-        let first = agent::Snapshot::opening(agent, text);
+        let first = agent::Snapshot::opening(agent, text, 0);
         let first = Event::Snapshot(Box::new(first));
         self.state.lock().unwrap().core.chat.apply(first);
         self.draw_early();

@@ -379,6 +379,7 @@ pub enum ChatRow {
     Queued {
         key: String,
         text: String,
+        images: Vec<ImageRef>,
         first: bool,
         push: bool,
     },
@@ -1140,17 +1141,10 @@ fn rows_with(state: &ChatState, linker: &Linker) -> Vec<ChatRow> {
             rows.push(mail_row(&queued.id, mail));
             continue;
         }
-        let text = match queued.images {
-            0 => queued.text.clone(),
-            n => tf!(
-                "{text}（{n} 张图片）",
-                text = queued.text.as_str(),
-                n = n.to_string()
-            ),
-        };
         rows.push(ChatRow::Queued {
             key: queued.id.clone(),
-            text,
+            text: queued.shown(),
+            images: queued.shots.iter().map(image_ref).collect(),
             first: queued.is_first(),
             push: chat.info.push && last == Some(&queued.id),
         });
@@ -2200,7 +2194,7 @@ mod tests {
         chat.chat.info.queued.push(agent::Queued {
             id: "q1".into(),
             text: letter(fr_core::mail::Kind::Ask),
-            images: 0,
+            ..Default::default()
         });
         let rows = rows_of(&mut chat);
         let cards: Vec<_> = (rows.iter())
@@ -2225,11 +2219,25 @@ mod tests {
         let mut chat = state(Vec::new());
         chat.chat.info.agent = fr_core::program::Program::CLAUDE;
         chat.chat.info.status = agent::Status::Starting;
-        // 第一句话照发出去的画
-        let first = agent::Queued::first("补充测试");
+        // 第一句话照发出去的画，附的图也在
+        let first = agent::Queued::first("补充测试", vec![agent::Image::fresh(0)]);
         chat.chat.info.queued.push(first);
         let rows = rows_of(&mut chat);
-        assert!(matches!(rows[..], [ChatRow::Queued { first: true, .. }]));
+        let [
+            ChatRow::Queued {
+                text,
+                images,
+                first: true,
+                ..
+            },
+        ] = &rows[..]
+        else {
+            panic!("{rows:?}")
+        };
+        assert_eq!(
+            (text.as_str(), images[0].id.as_str()),
+            ("补充测试", "new:0")
+        );
         // 没什么能停的；接着发的话一直画着
         assert!(!info_of(&chat).busy);
         let long_ago = web_time::Instant::now().checked_sub(super::PENDING * 2);
@@ -2730,7 +2738,7 @@ mod tests {
         chat.chat.info.queued.push(Queued {
             id: "q1".into(),
             text: "再看看".into(),
-            images: 0,
+            ..Default::default()
         });
         chat.chat.asks.push(Ask {
             id: "k1".into(),

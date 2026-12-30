@@ -10,6 +10,8 @@ pub(crate) struct Begun {
     agent: Program,
     repo: Option<RepoEntry>,
     text: String,
+    /// 附的图
+    shots: Vec<fr_chat::chat::attach::Shot>,
     /// 开它时右边显示着哪个会话
     from: Option<TermSlot>,
 }
@@ -134,7 +136,12 @@ impl TermOverview {
                             .child(repo),
                     ),
             )
-            .child(fr_chat::chat::opening::page(begun.agent, &begun.text, cx))
+            .child(fr_chat::chat::opening::page(
+                begun.agent,
+                &begun.text,
+                &begun.shots,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -339,6 +346,7 @@ impl TermOverview {
             agent,
             repo: Some(entry.clone()),
             text: String::new(),
+            shots: Vec::new(),
             from: self.shown.clone(),
         });
         cx.notify();
@@ -457,7 +465,9 @@ impl TermOverview {
         let entry = slot.entry.clone();
         self.make_chat(slot, id, entry, conn, true, window, cx);
         if let (Some(begun), Some(chat)) = (begun, &self.chat) {
-            (chat.view).update(cx, |view, cx| view.opened(begun.agent, &begun.text, cx));
+            (chat.view).update(cx, |view, cx| {
+                view.opened(begun.agent, &begun.text, begun.shots, cx)
+            });
         }
         self.leave_aside(cx);
         cx.notify();
@@ -493,6 +503,7 @@ impl TermOverview {
             agent: begin.agent,
             repo: repo.clone(),
             text: begin.text.clone(),
+            shots: fr_chat::chat::attach::shots(&drafts),
             from: self.shown.clone(),
         });
         cx.notify();

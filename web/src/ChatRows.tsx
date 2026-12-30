@@ -357,7 +357,19 @@ function Shots(props: { of: object; images: ImageRef[]; onZoom: (at: number) => 
   );
 }
 
-/** 话里附的一张图：取来以后显示缩略图，点开看大图。`lazy`：在能滑的一行里，滑到附近才取。 */
+/** 用户的话上面附的图。按第几张认：新建对话时先画手上的，主机给了编号再换上，中间不空着。 */
+function Pictures(props: { of: object; images: ImageRef[]; onZoom: (at: number) => void }) {
+  if (props.images.length === 0) return null;
+  return (
+    <div class="pics">
+      {props.images.map((image, at) => (
+        <Picture key={at} of={props.of} image={image} onZoom={() => props.onZoom(at)} />
+      ))}
+    </div>
+  );
+}
+
+/** 话里附的一张图：取来以后显示缩略图，点开看大图；换了一张的，取来以前还是原来的。`lazy`：在能滑的一行里，滑到附近才取。 */
 function Picture(props: { of: object; image: ImageRef; lazy?: boolean; onZoom: () => void }) {
   const blank = useRef<HTMLSpanElement>(null);
   const [near, setNear] = useState(!props.lazy);
@@ -374,25 +386,25 @@ function Picture(props: { of: object; image: ImageRef; lazy?: boolean; onZoom: (
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [size, setSize] = useState("");
-  const made = useRef<string | null>(null);
+  const made = useRef<{ which: string; url: string } | null>(null);
   const which = JSON.stringify([props.of, props.image.id]);
   useEffect(
     () => () => {
-      if (made.current) URL.revokeObjectURL(made.current);
+      if (made.current) URL.revokeObjectURL(made.current.url);
       made.current = null;
-      setUrl(null);
     },
-    [which],
+    [],
   );
   useEffect(() => {
     // 重连以后：没读到的再读，读到了的不动
-    if (made.current || !near) return;
+    if (made.current?.which === which || !near) return;
     let gone = false;
     setFailed(false);
     void fetchImage(props.of, props.image.id)
       .then((url) => {
         if (gone) return URL.revokeObjectURL(url);
-        made.current = url;
+        if (made.current) URL.revokeObjectURL(made.current.url);
+        made.current = { which, url };
         setUrl(url);
       })
       .catch(() => !gone && setFailed(true));
@@ -425,13 +437,7 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
     case "user":
       return (
         <div class="urow">
-          {row.images.length > 0 && (
-            <div class="pics">
-              {row.images.map((image, at) => (
-                <Picture key={image.id} of={actions.of} image={image} onZoom={() => actions.zoom(row.images, at)} />
-              ))}
-            </div>
-          )}
+          <Pictures of={actions.of} images={row.images} onZoom={(at) => actions.zoom(row.images, at)} />
           {row.text && (
             <div class="u" data-item={row.key}>
               {row.text}
@@ -593,7 +599,8 @@ export function Row(props: { row: ChatRow; actions: RowActions }) {
     case "queued":
       return row.first ? (
         <div class="urow">
-          <div class="u">{row.text}</div>
+          <Pictures of={actions.of} images={row.images} onZoom={(at) => actions.zoom(row.images, at)} />
+          {row.text && <div class="u">{row.text}</div>}
         </div>
       ) : (
         <div class="urow">

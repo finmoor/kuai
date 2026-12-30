@@ -21,6 +21,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::attach::Shot;
 use super::find::{LIST_BOTTOM, LIST_TOP, Target};
 use super::model::{self, End, Glyph, Line, Step, chip_of, edit_verb, read_verb};
 use super::{Banner, ChatView, HISTORY_PAGE, ListRow, Picture, Role, Zoom};
@@ -213,25 +214,11 @@ impl ChatView {
         }
         let undelivered = item.status == ItemStatus::Failed;
         let danger = cx.theme().danger;
-        let thumbs: Vec<AnyElement> = (0..images.len())
-            .map(|index| {
-                let id = SharedString::from(format!("chat-img-{}-{index}", item.id));
-                self.render_image(id, images, index, (THUMB_WIDE, THUMB_HIGH), cx)
-            })
-            .collect();
         v_flex()
             .w_full()
             .items_end()
             .gap(px(6.))
-            .when(!thumbs.is_empty(), |el| {
-                el.child(
-                    h_flex()
-                        .gap(px(6.))
-                        .flex_wrap()
-                        .justify_end()
-                        .children(thumbs),
-                )
-            })
+            .children(self.user_shots(&item.id, images, cx))
             .when(!text.is_empty(), |el| {
                 let (said, at) = self.marked_text(&item.id, text, cx);
                 *target = at;
@@ -246,6 +233,22 @@ impl ChatView {
                 )
             })
             .into_any_element()
+    }
+
+    /// 用户的话上面附的图。
+    fn user_shots(
+        &mut self,
+        key: &str,
+        images: &[AgentImage],
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let shown = (0..images.len())
+            .map(|index| {
+                let id = SharedString::from(format!("chat-img-{key}-{index}"));
+                self.render_image(id, images, index, (THUMB_WIDE, THUMB_HIGH), cx)
+            })
+            .collect();
+        thumbs(shown)
     }
 
     /// 别的会话发来的、送回来的：一张卡片，头上写是哪个会话，点会话号打开它。
@@ -361,25 +364,19 @@ impl ChatView {
         let theme = cx.theme();
         let (border, muted, primary) = (theme.border, theme.muted_foreground, theme.primary);
         match self.picture(image, cx) {
-            Some((data, width, height)) => {
-                let (w, h) = fit(width, height, max_w, max_h);
+            Some((image, width, height)) => {
                 let images = images.to_vec();
                 let tip = format!("{width} × {height}");
-                div()
-                    .id(id)
+                let shot = Shot {
+                    image,
+                    width,
+                    height,
+                };
+                framed(id, &shot, (max_w, max_h), cx)
                     .test_support()
-                    .flex_none()
-                    .w(px(w))
-                    .h(px(h))
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(border)
-                    .bg(white())
                     .cursor_pointer()
                     .hover(|s| s.border_color(primary))
                     .tooltip(move |window, cx| ui::tip(tip.clone(), window, cx))
-                    .child(img(data).size_full().object_fit(ObjectFit::Contain))
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.show_among(images.clone(), at, cx)),
                     )
@@ -1453,19 +1450,17 @@ impl ChatView {
             return self.render_mail(&id, mail, cx);
         }
         let muted = cx.theme().muted_foreground;
-        let text = match queued.images {
-            0 => queued.text.clone(),
-            n => tf!(
-                "{text}（{n} 张图片）",
-                text = queued.text.as_str(),
-                n = n.to_string()
-            ),
-        };
+        let text = queued.shown();
         if queued.is_first() {
+            let (id, shots) = (queued.id.clone(), queued.shots.clone());
             return v_flex()
                 .w_full()
                 .items_end()
-                .child(bubble(StyledText::new(text), cx))
+                .gap(px(6.))
+                .children(self.user_shots(&id, &shots, cx))
+                .when(!text.is_empty(), |el| {
+                    el.child(bubble(StyledText::new(text), cx))
+                })
                 .into_any_element();
         }
         // 排着几句的一起交，写在最后一句下面
@@ -1962,6 +1957,42 @@ pub(super) fn bubble(text: StyledText, cx: &App) -> Div {
         .line_height(relative(1.52))
         .whitespace_normal()
         .child(text)
+}
+
+/// 用户的话上面的一排图，靠右；没有图是 None。
+pub(super) fn thumbs(shown: Vec<AnyElement>) -> Option<Div> {
+    (!shown.is_empty()).then(|| {
+        h_flex()
+            .gap(px(6.))
+            .flex_wrap()
+            .justify_end()
+            .children(shown)
+    })
+}
+
+/// 用户的话里的一张图，还点不开的。
+pub(super) fn thumb(id: SharedString, shot: &Shot, cx: &App) -> Stateful<Div> {
+    framed(id, shot, (THUMB_WIDE, THUMB_HIGH), cx)
+}
+
+/// 一张缩略图：带框，最大 `max`。
+fn framed(id: SharedString, shot: &Shot, max: (f32, f32), cx: &App) -> Stateful<Div> {
+    let (w, h) = fit(shot.width, shot.height, max.0, max.1);
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(8.))
+        .overflow_hidden()
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(white())
+        .child(
+            img(shot.image.clone())
+                .size_full()
+                .object_fit(ObjectFit::Contain),
+        )
 }
 
 /// 待办的每一项：做完的打勾，在做的是筷子，没做的是点。

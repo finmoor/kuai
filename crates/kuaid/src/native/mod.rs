@@ -201,7 +201,7 @@ impl Pending {
             model: self.picks.model.clone(),
             effort: self.picks.effort.clone(),
             mode: self.picks.mode.clone(),
-            queued: talk::held_queue(self.first.as_deref()),
+            queued: self.first.iter().map(|text| images::held(text)).collect(),
             unseen: self.slow,
             wait: self.wait.clone(),
             ..Info::default()

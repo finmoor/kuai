@@ -100,6 +100,7 @@ impl Queue {
                 id: one.id.clone(),
                 text: one.text.clone(),
                 images: one.images,
+                shots: Vec::new(),
             })
             .collect();
         // 记录里也列着的不列两遍
@@ -120,6 +121,7 @@ impl Queue {
             id: one.id.clone(),
             text: one.text.clone(),
             images: one.images,
+            shots: Vec::new(),
         }));
         if listed.is_some() {
             // 出队先写、那句话后写：从不再列着起再等一阵，中间不闪没

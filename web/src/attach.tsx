@@ -160,8 +160,22 @@ export interface Shown {
   at: number;
 }
 
+/** 新建对话附的图，主机给编号以前照手上的画：编号 `new:<第几张>`（同核心的 `Image::fresh`） */
+let fresh: Blob[] = [];
+
+/** 新建对话要发的图留一份，返回它们的编号。 */
+export function keepFresh(drafts: Draft[]): ImageRef[] {
+  fresh = drafts.flatMap(({ file, image }) => {
+    if (image) return [new Blob([Uint8Array.from(atob(image.data), (c) => c.charCodeAt(0))], { type: image.mime })];
+    return file && isImage(file) ? [file] : [];
+  });
+  return fresh.map((_, at) => ({ id: `new:${at}`, name: "" }));
+}
+
 /** 取对话里的一张图，返回它的地址（用完要 `revokeObjectURL`）。 */
 export async function fetchImage(of: object, image: string): Promise<string> {
+  const own = image.startsWith("new:") && fresh[Number(image.slice(4))];
+  if (own) return URL.createObjectURL(own);
   const conn = connection();
   if (!conn) throw new Error(t("主机未连接"));
   const { result, payload } = await conn.fetch<{ mime: string }>("chat.image", { ...of, image });

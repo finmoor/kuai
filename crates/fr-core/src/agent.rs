@@ -488,17 +488,34 @@ pub struct Context {
 pub struct Queued {
     pub id: String,
     pub text: String,
+    /// 附了几张图
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
+    /// 这几张图，取得到的才有（新建对话的第一句）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<Image>,
 }
 
 impl Queued {
     /// 新建对话的第一句话，程序起来就交。
-    pub fn first(text: &str) -> Queued {
+    pub fn first(text: &str, shots: Vec<Image>) -> Queued {
         Queued {
             id: "first".into(),
             text: text.to_string(),
-            images: 0,
+            images: shots.len(),
+            shots,
+        }
+    }
+
+    /// 气泡里写的字：图画不出来的写上有几张。
+    pub fn shown(&self) -> String {
+        match self.images {
+            n if n > self.shots.len() => crate::tf!(
+                "{text}（{n} 张图片）",
+                text = self.text.as_str(),
+                n = n.to_string()
+            ),
+            _ => self.text.clone(),
         }
     }
 
@@ -1080,6 +1097,16 @@ pub struct Image {
     pub name: String,
 }
 
+impl Image {
+    /// 新建对话附的第 `nth` 张图，主机还没给编号：界面拿手上的画，不去取。
+    pub fn fresh(nth: usize) -> Image {
+        Image {
+            id: format!("new:{nth}"),
+            ..Image::default()
+        }
+    }
+}
+
 /// 发给人的一个文件。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SentFile {
@@ -1318,9 +1345,11 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// 刚开的对话，主机的那份还没到：在启动 `agent`，写的第一句话已经在上面。
-    pub fn opening(agent: Program, text: &str) -> Snapshot {
-        let first = (!text.trim().is_empty()).then(|| Queued::first(text));
+    /// 刚开的对话，主机的那份还没到：在启动 `agent`，写的第一句话、附的 `shots` 张图（[`Image::fresh`]）
+    /// 已经在上面。
+    pub fn opening(agent: Program, text: &str, shots: usize) -> Snapshot {
+        let first = (shots > 0 || !text.trim().is_empty())
+            .then(|| Queued::first(text, (0..shots).map(Image::fresh).collect()));
         Snapshot {
             info: Info {
                 agent,

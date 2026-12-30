@@ -4399,6 +4399,29 @@ fn 新建对话的第一句话_没交之前算正在启动_交了算在干活() 
 }
 
 #[test]
+fn 新建对话附的图_没交之前就收成图() {
+    let stage = Stage::new("held-shots");
+    stage.register(FIRST);
+    let dir = crate::files::default_dir();
+    let path = dir.join("kuai-img-9-0.png");
+    stage.talk.hold(super::images::with_paths(
+        "看这张",
+        &[path.to_string_lossy().into()],
+    ));
+    let state = stage.step();
+    let first = &state.info.queued[0];
+    assert_eq!((first.text.as_str(), first.images), ("看这张", 1));
+    assert_eq!(first.shots[0].id, "drop:kuai-img-9-0.png");
+    // 画得出来的不再写有几张；只有张数的才写
+    assert_eq!(first.shown(), "看这张");
+    let bare = fr_core::agent::Queued {
+        shots: Vec::new(),
+        ..first.clone()
+    };
+    assert_ne!(bare.shown(), "看这张");
+}
+
+#[test]
 fn 刚启动的读不到命令行_过一会儿再认_一直读不到的照样认() {
     let now = 1_000_000;
     assert!(loading(Some(now - 200), now));

@@ -49,6 +49,39 @@ impl Draft {
     }
 }
 
+/// 新建对话附的一张图：主机给编号以前照手上的画。
+#[derive(Clone)]
+pub struct Shot {
+    pub(crate) image: KeptImage,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// 附着的里面的图（大小只读文件头）。
+pub fn shots(drafts: &[Draft]) -> Vec<Shot> {
+    let size = |draft: &Draft| match &draft.attachment {
+        Attachment::File(path) => {
+            let reader = image::ImageReader::open(path).ok()?;
+            reader.with_guessed_format().ok()?.into_dimensions().ok()
+        }
+        Attachment::Image { image, .. } => {
+            let reader = image::ImageReader::new(std::io::Cursor::new(&image.bytes));
+            reader.with_guessed_format().ok()?.into_dimensions().ok()
+        }
+    };
+    (drafts.iter())
+        .filter_map(|draft| {
+            let image = draft.preview.clone()?;
+            let (width, height) = size(draft)?;
+            Some(Shot {
+                image,
+                width,
+                height,
+            })
+        })
+        .collect()
+}
+
 /// 输入框下面附着的。
 #[derive(Default)]
 pub struct Drafts(pub Vec<Draft>);

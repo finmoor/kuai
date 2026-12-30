@@ -2361,7 +2361,9 @@ impl Talk {
         }
         let on_screen = on_screen.filter(|_| core.stale_effort.is_none());
         let picked_effort = value(&core.picked_effort);
-        let mut queued = held_queue(core.held.as_ref().map(|held| held.text.as_str()));
+        let mut queued: Vec<_> = (core.held.iter())
+            .map(|held| super::images::held(&held.text))
+            .collect();
         {
             let busy = matches!(status, Status::Running | Status::Waiting);
             let Core {
@@ -3418,13 +3420,6 @@ fn began(since: Option<u64>, secs: u64, seen: u64) -> u64 {
     since
         .filter(|since| since.abs_diff(start) <= slack)
         .unwrap_or(start)
-}
-
-/// kuaid 替人拿着的第一句话，照「排着的话」报（已经算交出去了的：撤不回）。
-pub(super) fn held_queue(text: Option<&str>) -> Vec<fr_core::agent::Queued> {
-    text.map(fr_core::agent::Queued::first)
-        .into_iter()
-        .collect()
 }
 
 /// 这一条是在哪个目录里干的：改的文件所在的目录、命令的工作目录。

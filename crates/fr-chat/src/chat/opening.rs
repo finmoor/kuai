@@ -10,19 +10,29 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::attach::Shot;
 use super::find::LIST_TOP;
-use super::render::{COLUMN, bubble};
+use super::render::{COLUMN, bubble, thumb, thumbs};
 
-pub fn page(agent: Program, text: &str, cx: &App) -> AnyElement {
+pub fn page(agent: Program, text: &str, shots: &[Shot], cx: &App) -> AnyElement {
     let muted = cx.theme().muted_foreground;
     let column = |child: AnyElement| {
         (div().w_full().flex().justify_center().px(px(24.)))
             .child(div().w_full().max_w(px(COLUMN)).child(child))
     };
-    let first = (!text.is_empty()).then(|| {
-        let own = v_flex().w_full().items_end();
+    let first = (!text.is_empty() || !shots.is_empty()).then(|| {
+        let shots = (shots.iter().enumerate())
+            .map(|(at, shot)| {
+                let id = SharedString::from(format!("chat-img-first-{at}"));
+                thumb(id, shot, cx).test_support().into_any_element()
+            })
+            .collect();
         column(
-            own.child(bubble(StyledText::new(text.to_string()), cx))
+            (v_flex().w_full().items_end().gap(px(6.)))
+                .children(thumbs(shots))
+                .when(!text.is_empty(), |el| {
+                    el.child(bubble(StyledText::new(text.to_string()), cx))
+                })
                 .into_any_element(),
         )
     });

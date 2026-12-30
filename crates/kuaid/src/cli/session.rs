@@ -2647,7 +2647,7 @@ mod tests {
                 .map(|(id, text)| agent::Queued {
                     id: id.to_string(),
                     text: text.to_string(),
-                    images: 0,
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()

@@ -2674,11 +2674,11 @@ impl Chat {
         }
     }
 
-    /// 刚开的，主机的那份还没到：在启动程序 `agent`（程序表里的编号），写的第一句话是 `text`。
-    pub fn opening(&mut self, agent: &str, text: &str) {
+    /// 刚开的，主机的那份还没到：在启动程序 `agent`（程序表里的编号），写的第一句话是 `text`，附了 `shots` 张图。
+    pub fn opening(&mut self, agent: &str, text: &str, shots: usize) {
         let agent =
             fr_core::program::Program::by_id(agent).unwrap_or(fr_core::program::Program::OTHER);
-        let first = fr_core::agent::Snapshot::opening(agent, text);
+        let first = fr_core::agent::Snapshot::opening(agent, text, shots);
         let first = fr_core::agent::Event::Snapshot(Box::new(first));
         self.state.chat.apply(first);
     }

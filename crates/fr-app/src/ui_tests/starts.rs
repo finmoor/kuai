@@ -167,6 +167,45 @@ async fn 新建对话_点了开始就是对话页_第一句话已经在上面(
 }
 
 #[gpui_kit::test]
+async fn 新建对话附了图_启动时就画着(cx: &mut TestAppContext) {
+    let mut ui = Ui::new(cx);
+    let (handle, ws) = super::drafts::ready_to_open(&mut ui, "shots", SessionShow::Chat, cx).await;
+    super::drafts::write(handle, "首条消息", "kuai-shots-test", cx);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(40, 20)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let image = gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, png.into_inner());
+    in_window(cx, handle, |window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&image));
+        window.press("ctrl-v", cx);
+    });
+    until(cx, handle, "附上了", |window, _| {
+        shown(window, ("new-draft", 0usize))
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("new-begin", cx));
+    // 主机回话以前、会话开成以后，图都在
+    until(cx, handle, "摆出了对话页", |window, _| {
+        shown(window, "chat-opening")
+    })
+    .await;
+    in_window(cx, handle, |window, _| {
+        assert!(shown(window, "chat-img-first-0"))
+    });
+    until(cx, handle, "会话开成了，图还在", |window, cx| {
+        ws.read(cx).chat_shown(cx) && shown(window, "chat-img-first-0")
+    })
+    .await;
+    let config = ui.dir.join("fake-claude").join("config");
+    wait(cx, "假 Claude Code 收到第一句话", |_| {
+        fake_recorded(&config, "收到：kuai-shots-test")
+    })
+    .await;
+    ui.finish(cx);
+}
+
+#[gpui_kit::test]
 async fn 从预设的菜单开的_也直接是对话页(cx: &mut TestAppContext) {
     let mut ui = Ui::new(cx);
     let (handle, ws) =

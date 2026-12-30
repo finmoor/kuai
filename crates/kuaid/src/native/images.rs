@@ -5,11 +5,13 @@
 //!   （[`super::talk`] 的 `send`）。记录里是图本身，由 agent 实现给（`records.image`）。
 //! - 插件自己发话的：路径另外给它（`act.send` 的 `images`）。
 //! - 别的：路径跟着这句话一起交，程序自己去读。记录里这句话末尾是那几行路径，显示时收成图（[`lift`]）。
+//!
+//! 新建对话的第一句话还没交以前也这样收（[`held`]）。
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use fr_core::agent::{Body, Image, Item, NewImage};
+use fr_core::agent::{Body, Image, Item, NewImage, Queued};
 use fr_core::i18n::tr;
 use fr_core::protocol::ApiError;
 
@@ -169,17 +171,26 @@ pub fn lift(item: &mut Item) {
         *text = written.to_string();
     }
     let (kept, found) = split(text);
-    if found.is_empty() {
-        return;
-    }
+    images.extend(shots(&found));
+    *text = kept;
+}
+
+/// 这几个路径收成的图。
+fn shots(paths: &[String]) -> Vec<Image> {
     let dir = dir();
-    let names = found.iter().filter_map(|path| dropped_name(path, &dir));
-    images.extend(names.map(|name| Image {
+    let names = paths.iter().filter_map(|path| dropped_name(path, &dir));
+    (names.map(|name| Image {
         mime: mime_of(&name).unwrap_or_default().to_string(),
         id: format!("{DROPPED}{name}"),
         name: String::new(),
-    }));
-    *text = kept;
+    }))
+    .collect()
+}
+
+/// kuaid 替人拿着的第一句话，照「排着的话」报（已经算交出去了的：撤不回）：附在后面给 AI 的说明不显示，图片路径收成图。
+pub fn held(text: &str) -> Queued {
+    let (kept, found) = split(fr_core::mail::unhinted(text));
+    Queued::first(&kept, shots(&found))
 }
 
 /// `chat.image`：编号是收成的图（`drop:<文件名>`）的给它；不是的回 None（问 agent 实现）。

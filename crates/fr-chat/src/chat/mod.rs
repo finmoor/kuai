@@ -513,6 +513,8 @@ pub struct ChatView {
     copied: Option<String>,
     copy_task: Option<Task<()>>,
     pictures: HashMap<String, Picture>,
+    /// 新建对话附的图，还没进记录（见 [`Self::dress_first`]）
+    fresh_shots: Vec<attach::Shot>,
     /// 每一行图滑到了哪，按行的名字
     strips: HashMap<String, strip::Strip>,
     /// 每张图最近一次要画的序号（淘汰最久没看的）和下一个序号
@@ -855,6 +857,7 @@ impl ChatView {
             copied: None,
             copy_task: None,
             pictures: HashMap::new(),
+            fresh_shots: Vec::new(),
             strips: HashMap::new(),
             picture_used: HashMap::new(),
             picture_tick: 0,
@@ -885,16 +888,52 @@ impl ChatView {
         view
     }
 
-    /// 刚开的，`text` 是写的第一句话：主机的那份到以前先照它画，不写「正在读取」。
-    pub fn opened(&mut self, agent: Program, text: &str, cx: &mut Context<Self>) {
+    /// 刚开的，`text`、`shots` 是写的第一句话、附的图：主机的那份到以前先照它们画，不写「正在读取」。
+    pub fn opened(
+        &mut self,
+        agent: Program,
+        text: &str,
+        shots: Vec<attach::Shot>,
+        cx: &mut Context<Self>,
+    ) {
+        self.fresh_shots = shots;
         if self.loaded {
-            return;
+            return self.dress_first();
         }
-        let first = Snapshot::opening(agent, text);
+        let first = Snapshot::opening(agent, text, self.fresh_shots.len());
         self.state.apply(Event::Snapshot(Box::new(first)));
+        self.dress_first();
         self.fresh = true;
         self.sync_list();
         cx.notify();
+    }
+
+    /// 新建对话附的图换了编号（主机收下了、进了记录）：接着画手上的，不重新取，中间不空着。
+    fn dress_first(&mut self) {
+        if self.fresh_shots.is_empty() {
+            return;
+        }
+        let queued = self.state.info.queued.iter().find(|one| one.is_first());
+        let said = (self.state.items.iter()).find_map(|item| match &item.body {
+            Body::User { images, .. } => Some(images),
+            _ => None,
+        });
+        let Some(images) = queued.map(|one| &one.shots).or(said) else {
+            return;
+        };
+        if images.len() == self.fresh_shots.len() {
+            for (image, shot) in images.iter().zip(&self.fresh_shots) {
+                (self.pictures.entry(image.id.clone())).or_insert_with(|| Picture::Ready {
+                    image: shot.image.clone(),
+                    width: shot.width,
+                    height: shot.height,
+                });
+            }
+        }
+        // 进了记录，编号不再换
+        if queued.is_none() {
+            self.fresh_shots.clear();
+        }
     }
 
     /// 对着的程序；还不知道的是 [`Program::OTHER`]。
@@ -1069,6 +1108,7 @@ impl ChatView {
             }
             self.state.apply(event);
         }
+        self.dress_first();
         if self.state.info.work != work {
             self.rebase_links(cx);
         }
@@ -1432,7 +1472,7 @@ impl ChatView {
                 let queued = &self.state.info.queued[at];
                 (
                     format!("~q{}", queued.id),
-                    hash(&|h| (queued.text.len(), queued.images).hash(h)),
+                    hash(&|h| (queued.text.len(), queued.images, queued.shots.len()).hash(h)),
                 )
             }
             ListRow::Pending => {

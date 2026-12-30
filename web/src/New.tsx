@@ -3,8 +3,8 @@
 import { effect, signal } from "@preact/signals";
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { AttachStrip, dropDraft, prepare, toDrafts, Zoom, type Draft } from "./attach";
-import type { CommandView, ModelView, ModeView } from "./chat-types";
+import { AttachStrip, dropDraft, keepFresh, prepare, toDrafts, Zoom, type Draft } from "./attach";
+import type { CommandView, ImageRef, ModelView, ModeView } from "./chat-types";
 import { AddButton, ModeChip, ModeKept, Trigger, typeMark } from "./chatPick";
 import { effort_name, fit_tabs } from "./core/fr_web";
 import { DirBrowser } from "./DirBrowser";
@@ -132,7 +132,7 @@ const typed = signal(sessionStorage.getItem(TEXT_KEY) ?? "");
 const attached = signal<Draft[]>([]);
 const starting = signal(false);
 /** 正在开的是对话：先摆出对话页 */
-const begun = signal<{ name: string; text: string; place: string } | null>(null);
+const begun = signal<{ name: string; text: string; images: ImageRef[]; place: string } | null>(null);
 /** 目录写在标题下的名字；没选目录的是临时会话 */
 const placeOf = (dir: string) => (dir ? dir.replace(/[\\/]+$/, "").split(/[\\/]/).pop()! : t("临时会话"));
 
@@ -141,7 +141,7 @@ export async function beginTalk(dir: string, preset: { id: string; program: stri
   const host = core();
   if (!host || starting.value) return;
   starting.value = true;
-  begun.value = { name: preset.program || preset.chat_name, text: "", place: placeOf(dir) };
+  begun.value = { name: preset.program || preset.chat_name, text: "", images: [], place: placeOf(dir) };
   const from = location.pathname + location.search;
   go("/new");
   const page = location.pathname;
@@ -149,7 +149,7 @@ export async function beginTalk(dir: string, preset: { id: string; program: stri
     const { cols, rows } = termSize();
     const what = JSON.parse(host.start(JSON.stringify({ chat: true, preset: preset.id }), dir, await listedKeys(), cols, rows)) as Call;
     const id = await open(what);
-    opened(id, (what.params as { agent: string }).agent, "");
+    opened(id, (what.params as { agent: string }).agent, "", 0);
     await listed(id);
     // 等的时候去了别的页：不拉过来
     if (location.pathname !== page) return;
@@ -388,7 +388,8 @@ export function NewPage(props: { dir?: string }) {
     if (busy || !host) return;
     if (env && (env.problem || env.missing)) return setTried((n) => n + 1);
     starting.value = true;
-    begun.value = asChat && chosen ? { name: chosen.program || chosen.chat_name, text: takesText ? text.trim() : "", place: placeOf(dir) } : null;
+    const shots = asChat && takesText ? keepFresh(drafts) : [];
+    begun.value = asChat && chosen ? { name: chosen.program || chosen.chat_name, text: takesText ? text.trim() : "", images: shots, place: placeOf(dir) } : null;
     const page = location.pathname;
     try {
       let where = spot.kind === "tree" ? spot.path : dir;
@@ -405,7 +406,7 @@ export function NewPage(props: { dir?: string }) {
       const { cols, rows } = termSize();
       const what = JSON.parse(host.start(JSON.stringify(request), where, await listedKeys(), cols, rows)) as Call;
       const id = await open(what);
-      if (asChat) opened(id, (what.params as { agent: string }).agent, ready.text);
+      if (asChat) opened(id, (what.params as { agent: string }).agent, ready.text, shots.length);
       else showTerminal(id);
       // 「其他目录…」选的就是仓库：登记进列表，它的分支、改动、Git 页才看得到
       if (dir) void recognizeDir(dir);
@@ -466,7 +467,7 @@ export function NewPage(props: { dir?: string }) {
       {body}
     </section>
   );
-  if (busy && begun.value) return <Opening name={begun.value.name} text={begun.value.text} place={begun.value.place} />;
+  if (busy && begun.value) return <Opening name={begun.value.name} text={begun.value.text} images={begun.value.images} place={begun.value.place} />;
   return (
     <div
       class="ns"

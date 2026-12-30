@@ -98,7 +98,7 @@ export type ChatRow =
   | { kind: "notice"; key: string; text: string; warn: boolean }
   | { kind: "error"; key: string; text: string; title: string }
   | { kind: "limit"; key: string; head: string; resets: number | null; go_on: boolean | null }
-  | { kind: "queued"; key: string; text: string; first: boolean; push: boolean }
+  | { kind: "queued"; key: string; text: string; images: ImageRef[]; first: boolean; push: boolean }
   | { kind: "pending"; key: string; text: string };
 
 export interface Activity {
