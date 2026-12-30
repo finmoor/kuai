@@ -158,7 +158,7 @@ export function DaemonSection() {
           note={view.facts}
           more={
             view.guarded &&
-            !restarting && <WarnNote text={t("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")} />
+            !restarting && <WarnNote text={t("常驻进程经 SSH 启动，终端中无法读取 Windows 凭据管理器，也无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。")} />
           }
         >
           <Btn disabled={busy} title={t("保留会话")} onClick={() => void restart()}>

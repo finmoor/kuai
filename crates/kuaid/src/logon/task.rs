@@ -94,8 +94,9 @@ pub fn find() -> Result<Option<Found>> {
     }))
 }
 
-/// 用 `password` 注册（已有的换掉）：`boot` 带开机触发器（要提权）。注册完运行一次核对这个账户能
-/// 以这种方式登录，不能的删掉、报错。
+/// 用 `password` 注册（已有的换掉）：`boot` 带开机触发器（要提权）。密码对不对注册时系统就核对了；
+/// 注册完运行一次，核对这个账户能以这种方式登录，不能的删掉、报错。原来就有这个任务的不删：账户早就
+/// 核对过，这次没跑起来是一时的（例如正在关机）。删了的话下次开机就没有能读凭据的方式拉起常驻进程。
 pub fn register(password: &str, boot: bool) -> Result<()> {
     let session = Session::open()?;
     let account = crate::pipe::account_name()?;
@@ -114,6 +115,7 @@ pub fn register(password: &str, boot: bool) -> Result<()> {
     // 本人能改、能删：没提权的常驻进程也管得了提权注册的这个（改要再给密码）
     let sddl = format!("D:(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{sid})");
     let xml = task_xml(&account, &entry, &arguments, &home, boot);
+    let existed = session.get()?.is_some();
     // SAFETY: 参数都是有效的 BSTR、VARIANT，调用期间活着
     let registered = unsafe {
         session.folder.RegisterTask(
@@ -127,8 +129,11 @@ pub fn register(password: &str, boot: bool) -> Result<()> {
         )
     };
     let task = registered.map_err(|err| anyhow!(describe(&err)))?;
-    if !run_task(&task, "check", VERIFY_WAIT)? {
+    // 运行不了（报错）和没起来一样看
+    let ran = run_task(&task, "check", VERIFY_WAIT);
+    if !existed && !matches!(ran, Ok(true)) {
         let _ = session.delete();
+        ran?;
         bail!("{}", tr("此账户缺少「作为批处理作业登录」权限"));
     }
     // 旧版本注册的（不分账户、最高权限）：换成了新的，删掉

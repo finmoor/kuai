@@ -6,6 +6,11 @@
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
+## Unreleased
+
+- Fixed saved sign-ins (Git, GitHub CLI, Antigravity, network shares) being erased from Windows Credential Manager on a Windows host that restarted with no one signed in, when Kuai then connected to it over SSH.
+- Fixed the saved Windows password of a host being lost when Kuai connected while the host was shutting down.
+
 ## 3.4.0
 
 - Every session now has a number like `dev2-t001`, shown in the title bar next to the branch. Click it to copy.

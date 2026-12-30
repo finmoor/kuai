@@ -2252,7 +2252,7 @@
   "已运行 {time}": "Seit {time} in Betrieb",
   "开机时启动": "Beim Systemstart ausführen",
   "{now}（{zone}）": "{now} ({zone})",
-  "常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "Der Daemon wurde über SSH gestartet. Seine Terminals können deshalb nicht auf Verzeichnisverbindungen oder symbolische Links zugreifen, etwa bei einer Installation von Node.js über nvm. Öffnen Sie Kuai auf diesem Host.",
+  "常驻进程经 SSH 启动，终端中无法读取 Windows 凭据管理器，也无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "Der Daemon wurde über SSH gestartet. Seine Terminals können deshalb weder die Windows-Anmeldeinformationsverwaltung lesen noch auf Verzeichnisverbindungen oder symbolische Links zugreifen, etwa bei einer Installation von Node.js über nvm. Öffnen Sie Kuai auf diesem Host.",
   "正在重启…": "Wird neu gestartet…",
   "登录时启动": "Bei der Anmeldung starten",
   "常驻进程|标题": "Daemon",

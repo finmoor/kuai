@@ -2252,7 +2252,7 @@
   "已运行 {time}": "En ejecución desde hace {time}",
   "开机时启动": "Ejecutar al arrancar el sistema",
   "{now}（{zone}）": "{now} ({zone})",
-  "常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "El demonio se inició por SSH, por lo que sus terminales no pueden acceder a uniones de directorio ni a enlaces simbólicos, como los de Node.js instalado con nvm. Abre Kuai en este equipo.",
+  "常驻进程经 SSH 启动，终端中无法读取 Windows 凭据管理器，也无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "El demonio se inició por SSH, por lo que sus terminales no pueden leer el Administrador de credenciales de Windows ni acceder a uniones de directorio o enlaces simbólicos, como los de Node.js instalado con nvm. Abre Kuai en este equipo.",
   "正在重启…": "Reiniciando…",
   "登录时启动": "Ejecutar al iniciar sesión",
   "常驻进程|标题": "Servicio en segundo plano",

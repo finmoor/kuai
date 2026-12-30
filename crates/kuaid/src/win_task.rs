@@ -9,15 +9,17 @@
 //!   经 ssh 起的一样是高完整性（S4U 不拆分管理员的令牌）。
 //! - 管理员在自己的 ssh 会话里能注册。没提权的进程（UAC 拆过的令牌）注册时被拒绝；普通用户默认没有
 //!   「作为批处理作业登录」的权限，任务不运行。这两种调用方都照旧自己起。
-//! - 没人登录时 DPAPI 用不了，凭据管理器里的登录信息读不出（agy 的登录；常驻进程自己存的主机密码在
-//!   ssh 会话里本来也读不出，见 `secrets.rs`）。用户登录着时读得出。
+//! - 没人登录时 DPAPI 用不了，凭据管理器里存着的一条都解不开，而且**一读系统就把它们的文件全删了**
+//!   （有别的会话以密码登录着也一样）：git、gh、agy、网络共享的登录都没了。所以存着凭据时不经它拉
+//!   （[`credentials_saved`]）。拉起时还没有、之后才存的，读得出，不会删。ssh 会话里直接起的读不到
+//!   （ERROR_NO_SUCH_LOGON_SESSION），不会删。
 //! - WMI 的 `Win32_Process.Create` 起的照样带着（父进程 WmiPrvSE 也带），不行。
 //!
 //! 每次现注册一个任务（名字带进程号，几条连接同时起互不相干），运行，等常驻进程起来以后删掉
 //! （[`Scheduled`] 丢弃时）。动作是 `kuaid --spawn-daemon`：拉起常驻进程，自己马上退出。
 
 use std::os::windows::process::CommandExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
@@ -34,6 +36,27 @@ pub struct Scheduled {
 impl Drop for Scheduled {
     fn drop(&mut self) {
         let _ = schtasks(&["/Delete", "/TN", &self.name, "/F"]);
+    }
+}
+
+/// 当前用户的凭据管理器里存着东西：经任务拉起的常驻进程（和它开的程序）一读就全没了，不能经它拉。
+pub fn credentials_saved() -> bool {
+    let home = PathBuf::from(fr_core::dir::home());
+    [("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")]
+        .into_iter()
+        .map(|(name, folder)| {
+            std::env::var_os(name)
+                .filter(|dir| !dir.is_empty())
+                .map_or_else(|| home.join("AppData").join(folder), PathBuf::from)
+        })
+        .any(|dir| has_files(&dir.join("Microsoft").join("Credentials")))
+}
+
+/// 目录里有没有东西；读不了（不是「没有这个目录」）当作有。
+fn has_files(dir: &Path) -> bool {
+    match std::fs::read_dir(dir) {
+        Ok(mut entries) => entries.next().is_some(),
+        Err(err) => err.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -164,6 +187,19 @@ mod tests {
             r"<Arguments>--home &quot;C:\Users\A&amp;B&quot; --spawn-daemon</Arguments>"
         ));
         assert!(!xml.contains("<Triggers>"));
+    }
+
+    #[test]
+    fn 存没存着凭据_看目录里有没有文件_没有目录算没有() {
+        let dir = crate::files::tests::TempDir::new();
+        let creds = dir.0.join("Credentials");
+        assert!(!has_files(&creds));
+        std::fs::create_dir_all(&creds).unwrap();
+        assert!(!has_files(&creds));
+        std::fs::write(creds.join("DFBE70A7"), b"x").unwrap();
+        assert!(has_files(&creds));
+        // 读不了：当作有
+        assert!(has_files(&creds.join("DFBE70A7")));
     }
 
     #[test]

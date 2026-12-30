@@ -195,15 +195,15 @@ pub fn render(
             .child(restart)
             .children(close),
     );
-    // 常驻进程经 ssh 拉起、带着 Redirection Guard（没能交给任务计划程序起：普通用户默认没有批处理
-    // 登录的权限，见 kuaid 的 `win_task`）：它开的终端进不了目录联接。这台的 Kuai 起来后会搬到桌面上
+    // 常驻进程经 ssh 拉起、带着 Redirection Guard（没能交给任务计划程序起：没存 Windows 密码，凭据管理器里
+    // 又存着东西，或者账户没有批处理登录的权限，见 kuaid 的 `win_task`）：它开的终端进不了目录联接。这台的 Kuai 起来后会搬到桌面上
     let guarded = (!local && !busy)
         .then_some(status.as_ref())
         .flatten()
         .filter(|status| status.info.guarded && status.info.session == Some(0))
         .map(|_| {
             warning_note(
-                tr("常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。"),
+                tr("常驻进程经 SSH 启动，终端中无法读取 Windows 凭据管理器，也无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。"),
                 warning,
             )
             .into_any_element()

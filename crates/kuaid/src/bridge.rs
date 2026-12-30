@@ -345,7 +345,8 @@ fn start_daemon(paths: &Paths, _previous: Option<&Child>) -> Result<Child> {
 /// 2. 我们在会话 0（经 ssh 来的）、存着 Windows 密码（[`crate::logon`]）：运行那个任务，常驻进程以
 ///    完整登录运行，读得到凭据管理器。起不来（密码改了）接着往下。
 /// 3. 我们带着 Redirection Guard（经 sshd 来的都带），自己拉的常驻进程跟着带、它开的终端进不了目录
-///    联接：交给任务计划程序拉（不存密码的临时任务，[`crate::win_task`]），只试一次。
+///    联接：交给任务计划程序拉（不存密码的临时任务，[`crate::win_task`]），只试一次。凭据管理器里
+///    存着东西的不行：那样起的一读凭据，系统就把它们全删了。
 /// 4. 自己拉：脱离这条 ssh 连接的作业（不然连接一断就被 sshd 杀掉），不带着我们的标准输入输出（它
 ///    自己把输出接到日志文件上）。
 #[cfg(windows)]
@@ -373,10 +374,19 @@ fn start_daemon(paths: &Paths, previous: Option<&Child>) -> Result<Child> {
         }
         // 存着密码的任务起了、常驻进程没起来：还可以试临时任务
         Some(Started::ByTask { task: None, .. }) | None | Some(Started::ByKuai(_))
+            if crate::win::redirect_guarded() && crate::win_task::credentials_saved() =>
+        {
+            note(
+                paths,
+                "Starting daemon in the SSH session: Windows would erase the saved credentials if it ran from a task without a password",
+            );
+        }
+        Some(Started::ByTask { task: None, .. }) | None | Some(Started::ByKuai(_))
             if crate::win::redirect_guarded() =>
         {
             match crate::win_task::run(&paths.run, &exe, &["--spawn-daemon"]) {
                 Ok(task) => {
+                    note(paths, "Starting daemon via a task without a password");
                     return Ok(Started::ByTask {
                         at: Instant::now(),
                         task: Some(task),

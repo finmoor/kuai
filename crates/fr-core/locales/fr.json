@@ -2252,7 +2252,7 @@
   "已运行 {time}": "En service depuis {time}",
   "开机时启动": "Lancer au démarrage du système",
   "{now}（{zone}）": "{now} ({zone})",
-  "常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "Le démon a été lancé via SSH. Ses terminaux ne peuvent donc pas accéder aux jonctions de répertoires ni aux liens symboliques, comme ceux de Node.js installé avec nvm. Ouvrez Kuai sur cet hôte.",
+  "常驻进程经 SSH 启动，终端中无法读取 Windows 凭据管理器，也无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "Le démon a été lancé via SSH. Ses terminaux ne peuvent donc ni lire le Gestionnaire d’informations d’identification de Windows, ni accéder aux jonctions de répertoires et aux liens symboliques, comme ceux de Node.js installé avec nvm. Ouvrez Kuai sur cet hôte.",
   "正在重启…": "Redémarrage…",
   "登录时启动": "Lancer à l’ouverture de session",
   "常驻进程|标题": "Démon",

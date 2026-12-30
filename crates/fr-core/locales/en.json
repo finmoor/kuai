@@ -2252,7 +2252,7 @@
   "已运行 {time}": "Up {time}",
   "开机时启动": "Start at boot",
   "{now}（{zone}）": "{now} ({zone})",
-  "常驻进程经 SSH 启动，终端中无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "The daemon was started over SSH, so its terminals cannot open junctions or symlinks (such as Node.js installed by nvm). Open Kuai on this host.",
+  "常驻进程经 SSH 启动，终端中无法读取 Windows 凭据管理器，也无法访问目录联接和符号链接（例如 nvm 的 Node.js）。请在该主机上打开 Kuai。": "The daemon was started over SSH, so its terminals cannot read Windows Credential Manager or open junctions and symlinks (such as Node.js installed by nvm). Open Kuai on this host.",
   "正在重启…": "Restarting…",
   "登录时启动": "Start when I sign in",
   "常驻进程|标题": "Daemon",
