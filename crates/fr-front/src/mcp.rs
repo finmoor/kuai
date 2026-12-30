@@ -1178,7 +1178,8 @@ pub fn import(board: &Board, chosen: &[McpChosen], take: bool) -> McpImport {
             let others = (group.iter().enumerate()).filter(|(at, _)| *at != pick);
             made.keeps.extend(others.map(|(_, same)| {
                 let program = names_of(board, same);
-                tf!("{program} 中的同名服务内容不同，保留", program)
+                let text = tf!("{program} 中的同名服务内容不同，保留", program);
+                tf!("{name}：{text}", name = picked[0].name, text)
             }));
         }
         let all: Vec<&Own> = group.iter().flatten().copied().collect();

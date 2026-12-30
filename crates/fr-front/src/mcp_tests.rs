@@ -619,7 +619,10 @@ fn 导入按名称合并_内容不同的要选() {
             "从 ~/.codex/config.toml 中移除 Context7"
         ]
     );
-    assert_eq!(taken.keeps, ["Antigravity 中的同名服务内容不同，保留"]);
+    assert_eq!(
+        taken.keeps,
+        ["context7：Antigravity 中的同名服务内容不同，保留"]
+    );
     assert_eq!(names(import_items(&shown, &[], true)), ["claude", "codex"]);
     let chosen = [
         McpChosen {
@@ -637,7 +640,7 @@ fn 导入按名称合并_内容不同的要选() {
     assert_eq!(other.count, 2);
     assert_eq!(
         other.keeps,
-        ["Claude Code、Codex 中的同名服务内容不同，保留"]
+        ["context7：Claude Code、Codex 中的同名服务内容不同，保留"]
     );
     assert_eq!(names(import_items(&shown, &chosen, true)), ["agy", "codex"]);
 }
