@@ -1438,6 +1438,59 @@ fn 结束终端时放过别处正连着的后台服务() {
     }
 }
 
+/// 照 AI 程序的样子经 Git Bash 起后台命令：起它们的 bash 马上退出，它们都在终端的作业外面。
+#[test]
+fn 结束终端时连_git_bash_起的后台命令一起结束_自己脱离终端的服务留下() {
+    let bash = std::env::var("ProgramFiles").unwrap_or_default() + r"\Git\bin\bash.exe";
+    if !Path::new(&bash).is_file() {
+        eprintln!("没有 Git Bash，跳过");
+        return;
+    }
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let me = std::env::current_exe().unwrap().display().to_string();
+    let me = me.replace('\\', "/");
+    let service = |set: &str| {
+        format!("{set} nohup '{me}' --ignored --exact stand_in_service >/dev/null 2>&1 &\n")
+    };
+    let script = [
+        // Windows 的程序、MSYS 的程序各一个
+        &service("KUAI_TEST_FILE=command")[..],
+        "nohup sh -c 'cat /proc/$$/winpid > loop.tmp; mv loop.tmp loop; while :; do sleep 1; done' \
+         >/dev/null 2>&1 &\n",
+        // 自己脱离了终端的（DETACHED_PROCESS）
+        &service("KUAI_TEST_FILE=service KUAI_TEST_DETACH=8"),
+    ];
+    std::fs::write(home.dir.join("background.sh"), script.concat()).unwrap();
+    let (stream, opened) = client.open("a", &home.dir);
+    client.output_until(stream, "PS ");
+    // AI 程序给命令开的是看不见的控制台，不是终端的那个
+    let line = format!("Start-Process '{bash}' background.sh -WindowStyle Hidden");
+    client.line(&opened.term, &line);
+    let pid = |name: &str| {
+        let file = home.dir.join(name);
+        wait_until(name, || file.exists());
+        let text = std::fs::read_to_string(&file).unwrap();
+        text.split_whitespace().next().unwrap().to_string()
+    };
+    let (command, repeat, service) = (pid("command"), pid("loop"), pid("service"));
+    for pid in [&command, &repeat, &service] {
+        assert!(process_exists(pid));
+    }
+    client.call("session.close", json!({ "id": opened.term }));
+    client.exit_of(stream);
+    wait_until("后台命令结束", || {
+        !process_exists(&command) && !process_exists(&repeat)
+    });
+    // 托管进程收拾完才退出
+    wait_until("托管进程退出", || pty_hosts(&home).is_empty());
+    assert!(process_exists(&service), "自己脱离终端的服务留下");
+    std::fs::remove_file(home.dir.join("service")).unwrap();
+    wait_until("替身退出", || !process_exists(&service));
+}
+
 #[test]
 fn 没人看着时结束的终端_归档里看得到() {
     let home = Home::new();

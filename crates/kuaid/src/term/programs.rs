@@ -7,9 +7,13 @@
 //! - Windows：没有前台进程组，看 shell 起的子进程。只替别的程序开路的（[`WRAPPERS`]、[`RUNNERS`]）
 //!   看它起的程序。Git Bash 里有的程序从 shell 往下找不到（npm 装的命令就是），照连着的控制台认
 //!   （[`Procs::strays`]）。
+//! - Windows 上跑到终端作业外面的另外认（[`escaped`]）：不列在这里，结束终端时一起结束。
 //! - npm 装的命令报命令名，不报 node（[`npm_command`]）：Windows 上敲 `codex` 运行的是 npm 生成的
 //!   `.ps1`、`.cmd` 包装，里面用 node 运行包里的脚本（Codex 的 node 下面才是 `codex.exe`）；Linux 上
 //!   没改进程名的（Gemini CLI、旧版 Node 上的 Codex）也叫 node。
+
+#[cfg(windows)]
+pub mod escaped;
 
 use fr_core::program::Program;
 
@@ -120,6 +124,9 @@ pub struct Procs {
     /// 控制台主机的进程号 → 连着它的进程，用到时才查
     #[cfg(windows)]
     consoles: std::sync::OnceLock<std::collections::HashMap<u32, Vec<u32>>>,
+    /// 读过的终端标记，见 [`escaped`]
+    #[cfg(windows)]
+    marks: std::sync::Mutex<std::collections::HashMap<u32, Option<String>>>,
 }
 
 impl Procs {
@@ -129,6 +136,8 @@ impl Procs {
             all: win::snapshot(),
             #[cfg(windows)]
             consoles: Default::default(),
+            #[cfg(windows)]
+            marks: Default::default(),
         }
     }
 
@@ -372,8 +381,9 @@ fn shell_name(name: &str) -> bool {
 const HELPER_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// 终端的 `shell` 里运行的程序下面有没有命令在跑：有它启动 [`HELPER_GRACE`] 以后起的 shell（Claude Code
-/// 的后台任务、Codex 的后台终端都是这样）。定时任务用它判断回答完、闲着的 AI 程序是不是在等后台命令。
-/// 拍不了进程快照时当作在跑。
+/// 的后台任务、Codex 的后台终端都是这样），Windows 上还有起它的 shell 已经退了的（`nohup … &`，只等人来连的
+/// 不算，见 [`left_running`]）。定时任务用它判断回答完、闲着的 AI 程序是不是在等后台命令。拍不了进程快照时
+/// 当作在跑。
 pub fn commands_running(procs: &Procs, shell: u32) -> bool {
     #[cfg(windows)]
     {
@@ -395,7 +405,7 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
             process_args,
             // FILETIME 是 100 纳秒一格
             HELPER_GRACE.as_secs() * 10_000_000,
-        )
+        ) || escaped::loose(procs, shell) == escaped::Loose::Working
     }
     #[cfg(target_os = "linux")]
     {
@@ -417,6 +427,20 @@ pub fn commands_running(procs: &Procs, shell: u32) -> bool {
         )
     }
     #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (procs, shell);
+        false
+    }
+}
+
+/// 终端里有起它的 shell 已经退了的后台命令，等人来连的（开发服务器）也算：休眠会把它们一起结束。只有
+/// Windows 上认得出；Linux 上休眠不结束它们。
+pub fn left_running(procs: &Procs, shell: u32) -> bool {
+    #[cfg(windows)]
+    {
+        escaped::loose(procs, shell) != escaped::Loose::None
+    }
+    #[cfg(not(windows))]
     {
         let _ = (procs, shell);
         false
@@ -1176,8 +1200,9 @@ mod win {
         K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        PROCESS_VM_READ, QueryFullProcessImageNameW,
+        GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+        QueryFullProcessImageNameW, TerminateProcess,
     };
 
     use super::Proc;
@@ -1317,22 +1342,47 @@ mod win {
 
     /// 进程什么时候启动的（FILETIME 的值）。打不开是 None。
     pub fn created(pid: u32) -> Option<u64> {
-        // SAFETY: 句柄用完关掉；四个时间都是有效的指针
+        // SAFETY: 句柄用完关掉
         unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if process.is_null() {
                 return None;
             }
-            let zero = FILETIME {
-                dwLowDateTime: 0,
-                dwHighDateTime: 0,
-            };
-            let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
-            let ok = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user);
+            let created = born(process);
             CloseHandle(process);
-            (ok != 0).then(|| {
-                (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
-            })
+            created
+        }
+    }
+
+    /// 同 [`created`]，照打开着的句柄问。
+    fn born(process: HANDLE) -> Option<u64> {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: 四个时间都是有效的指针
+        let ok =
+            unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+        (ok != 0)
+            .then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    /// 结束 `at` 那时启动的进程 `pid`：号给了别的进程的不动。返回结束了没有；已经退了的、打不开的是 false。
+    pub fn end(pid: u32, at: u64) -> bool {
+        const STILL_ACTIVE: u32 = 259;
+        // SAFETY: 句柄用完关掉；开着句柄时号不会给别的进程
+        unsafe {
+            let access = PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION;
+            let process = OpenProcess(access, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut code = 0;
+            let alive = GetExitCodeProcess(process, &mut code) != 0 && code == STILL_ACTIVE;
+            let ended = alive && born(process) == Some(at) && TerminateProcess(process, 1) != 0;
+            CloseHandle(process);
+            ended
         }
     }
 
@@ -1475,6 +1525,12 @@ mod win {
         fn pointer(&self, at: usize) -> Option<usize> {
             self.read::<usize>(at, 1).map(|v| v[0]).filter(|v| *v != 0)
         }
+
+        /// 命令行程序是 3，窗口程序是 2。
+        fn subsystem(&self) -> Option<u32> {
+            const SUBSYSTEM: usize = 0x128;
+            Some(self.read::<u32>(self.peb + SUBSYSTEM, 1)?[0])
+        }
     }
 
     impl Drop for Memory {
@@ -1500,12 +1556,45 @@ mod win {
     /// 的是 None。
     pub fn console(pid: u32) -> Option<bool> {
         const CONSOLE: usize = 0x10;
-        const SUBSYSTEM: usize = 0x128;
         const COMMAND_LINE: u32 = 3;
         let memory = Memory::open(pid)?;
-        let subsystem = memory.read::<u32>(memory.peb + SUBSYSTEM, 1)?[0];
         let handle = memory.read::<usize>(memory.parameters + CONSOLE, 1)?[0];
-        (subsystem == COMMAND_LINE).then_some(handle != 0 && handle != usize::MAX)
+        (memory.subsystem()? == COMMAND_LINE).then_some(handle != 0 && handle != usize::MAX)
+    }
+
+    /// 是窗口程序。读不出的不算。
+    pub fn windowed(pid: u32) -> bool {
+        const WINDOWS: u32 = 2;
+        Memory::open(pid).and_then(|memory| memory.subsystem()) == Some(WINDOWS)
+    }
+
+    /// 开着看得见的窗口的进程。命令行窗口不算：那是里面的命令的。
+    pub fn with_windows() -> std::collections::HashSet<u32> {
+        use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        unsafe extern "system" fn each(window: HWND, into: LPARAM) -> BOOL {
+            // SAFETY: `into` 是下面给的那个集合，EnumWindows 返回以前一直在；缓冲区的长度如实给了
+            unsafe {
+                if IsWindowVisible(window) != 0 {
+                    let mut name = [0u16; 64];
+                    let len = GetClassNameW(window, name.as_mut_ptr(), name.len() as i32).max(0);
+                    let console = String::from_utf16_lossy(&name[..len as usize]);
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(window, &mut pid);
+                    if console != "ConsoleWindowClass" {
+                        (*(into as *mut std::collections::HashSet<u32>)).insert(pid);
+                    }
+                }
+            }
+            1
+        }
+        let mut found = std::collections::HashSet::new();
+        // SAFETY: 只在这次调用里用 `found`
+        unsafe { EnumWindows(Some(each), (&raw mut found) as LPARAM) };
+        found
     }
 
     /// 进程的命令行（启动它时给的那一整行）。打不开、读不出是 None。

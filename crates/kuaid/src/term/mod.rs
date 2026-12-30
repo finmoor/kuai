@@ -55,8 +55,8 @@ use crate::events::{Events, Item, Now};
 use crate::native::runners::Wrapped;
 use crate::out::Outbox;
 pub use programs::{
-    Procs, descendants, descends, find_program, is_program, is_service, opened_by, process_args,
-    process_cwd, process_env, process_started, process_var, started_as, tree_memory,
+    Procs, descendants, descends, find_program, is_program, is_service, left_running, opened_by,
+    process_args, process_cwd, process_env, process_started, process_var, started_as, tree_memory,
 };
 #[cfg(windows)]
 pub use programs::{process_image, started_after};

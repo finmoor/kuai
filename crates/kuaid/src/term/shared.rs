@@ -1,8 +1,9 @@
-//! 关终端、停插件时放过别的会话正用着的后台服务（Windows）。
+//! 关终端、停插件时结束里面的程序，放过别的会话正用着的后台服务（Windows）。
 //!
-//! 终端里的程序起的一切都在一个作业里，终端一关全部结束（[`super::conpty`]）。共用的后台服务不该
-//! 跟着走：MCP 头一次用到时拉起的、OpenCode 的 `serve --service`，谁先用到就在谁的终端里，关了
-//! 它，别的会话全断开。Linux 上这类程序自成一个会话（`setsid`），收不到挂断，本来就留着。
+//! 终端里的程序起的都在一个作业里，终端一关全部结束（[`super::conpty`]）；跑到作业外面的另外找
+//! （[`super::programs::escaped`]）。共用的后台服务不该跟着走：MCP 头一次用到时拉起的、OpenCode 的
+//! `serve --service`，谁先用到就在谁的终端里，关了它，别的会话全断开。Linux 上这类程序自成一个会话
+//! （`setsid`），收不到挂断，本来就留着。
 //!
 //! 两条都满足的才放过，连同它起的：
 //!
@@ -31,9 +32,10 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess,
 };
 
-use super::programs::{self, Procs};
+use super::programs::{self, Procs, escaped::Escaped};
 
-/// 终端的作业：一关就全部结束，自己要脱离的（`CREATE_BREAKAWAY_FROM_JOB`）可以脱离。
+/// 终端的作业：一关就全部结束，自己要脱离的（`CREATE_BREAKAWAY_FROM_JOB`）可以脱离。Git Bash 看到这个
+/// 许可，让它起的程序都脱离，见 [`escaped`](super::programs::escaped)。
 pub const TOGETHER: JOB_OBJECT_LIMIT =
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
 
@@ -55,10 +57,20 @@ pub fn limit(job: HANDLE, flags: JOB_OBJECT_LIMIT) {
 /// 结束作业里的程序，别的会话正用着的后台服务除外：它们不再归这个作业管。
 pub fn end(job: HANDLE) {
     let inside = members(job);
-    let keep = match inside.is_empty() {
-        true => Vec::new(),
-        false => in_use(&inside),
-    };
+    end_members(job, &in_use(&inside));
+}
+
+/// 结束一个终端里的程序：作业里的同 [`end`]，连同跑到作业外面的。
+pub fn end_terminal(job: HANDLE, escaped: &mut Escaped) {
+    let inside = members(job);
+    let mut all = escaped.look(&inside);
+    all.extend(inside);
+    let keep = in_use(&all);
+    end_members(job, &keep);
+    escaped.end(&keep);
+}
+
+fn end_members(job: HANDLE, keep: &[u32]) {
     if keep.is_empty() {
         // SAFETY: 句柄由调用方留着
         unsafe { TerminateJobObject(job, 1) };
@@ -140,9 +152,12 @@ fn members(job: HANDLE) -> Vec<u32> {
     }
 }
 
-/// 作业里（`inside`）别的会话正用着的后台服务，各给最外层的那个进程。
+/// 一个终端、插件的程序（`inside`）里，别的会话正用着的后台服务，各给最外层的那个进程。
 fn in_use(inside: &[u32]) -> Vec<u32> {
     let inside: HashSet<u32> = inside.iter().copied().collect();
+    if inside.is_empty() {
+        return Vec::new();
+    }
     let sockets = connections();
     if !(sockets.iter()).any(|s| s.listening && inside.contains(&s.pid)) {
         return Vec::new();
@@ -223,6 +238,12 @@ fn serving(
         }
     }
     found
+}
+
+/// 现在有哪些进程在听着口。
+pub fn listening() -> HashSet<u32> {
+    let sockets = connections().into_iter();
+    sockets.filter(|s| s.listening).map(|s| s.pid).collect()
 }
 
 /// 现在监听着的口和连着的 TCP 连接。

@@ -164,7 +164,7 @@ pub fn sleep_now(shared: &Shared, session: &Session) -> Result<(), String> {
         return Err(unknown());
     }
     // 休眠会连它们一起结束
-    if unfinished(shared, session, &procs) || hosts_service(&procs, shell) {
+    if unfinished(shared, session, &procs) || leaves_running(&procs, shell) {
         return Err(tr("终端中有命令在运行，无法休眠。").to_string());
     }
     let freed = freed_of(session, &procs, shell);
@@ -241,7 +241,7 @@ fn idle_plan(
     }
     let shell = session.shell_pid()?;
     // 在跑的命令上面看过了。程序自己起的常驻进程不算
-    if !runs(session, procs, &agent.program) || hosts_service(procs, shell) {
+    if !runs(session, procs, &agent.program) || leaves_running(procs, shell) {
         return None;
     }
     let freed = freed_of(session, procs, shell);
@@ -342,11 +342,15 @@ fn runs(session: &Session, procs: &Procs, program: &str) -> bool {
     (session.running(procs).iter()).any(|name| agent_of(name).is_some_and(|p| p.bin() == program))
 }
 
-/// 终端里跑着 AI 程序的后台服务（`opencode serve --service`、`agy server run`）：第一个用到它的拉起、挂在
-/// 那个终端下面，别的共用。休眠结束整个终端，会连它一起结束。
-fn hosts_service(procs: &Procs, shell: u32) -> bool {
+/// 休眠结束整个终端，会连这些一起结束，AI 程序闲着也不休眠：
+///
+/// - AI 程序的后台服务（`opencode serve --service`、`agy server run`）：第一个用到它的拉起、挂在那个终端
+///   下面，别的共用；
+/// - 用 `nohup` 这样留在后台的命令（[`crate::term::left_running`]）。
+fn leaves_running(procs: &Procs, shell: u32) -> bool {
     (crate::term::descendants(procs, shell).into_iter())
         .any(|pid| crate::term::is_service(procs, pid))
+        || crate::term::left_running(procs, shell)
 }
 
 /// 终端的程序结束时（[`crate::archive::Archive::ended`]，`code` 是退出码）：终端是被结束的（电脑重启、

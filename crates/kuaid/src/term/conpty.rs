@@ -1,8 +1,8 @@
 //! Windows 的伪终端（ConPTY）：开一个伪控制台，在里面启动 shell。只在终端托管进程（[`super::host`]）里用。
 //!
 //! shell 放进一个作业对象：托管进程退出（或者明说结束）时，里面的程序连同它们起的子进程一起结束。
-//! 留下的只有两种：自己声明要脱离作业的（`CREATE_BREAKAWAY_FROM_JOB`），相当于 Linux 上的 nohup；
-//! 别的会话正用着的后台服务（[`super::shared`]）。
+//! 脱离了作业的（Git Bash 起的都是）在明说结束时另外找出来，一起结束（[`escaped`]，留下哪几种写在那里）。
+//! 别的会话正用着的后台服务留下（[`super::shared`]）。
 //!
 //! 伪控制台优先用 kuaid 旁边的新版 ConPTY（`conpty.dll` 加 `OpenConsole.exe`，Windows 终端用的那套，
 //! 随 Kuai 带来，见 `vendor/conpty`），没有或开不了才用系统自带的。系统自带的把程序要鼠标的请求
@@ -14,8 +14,8 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::FromRawHandle as _;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context as _, Result, bail};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -36,7 +36,9 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::HRESULT;
 use windows_sys::s;
 
+use super::programs::escaped::{self, Escaped};
 use super::{Size, shared};
+use crate::sync::LockExt as _;
 
 /// 一套伪控制台的函数：系统自带的，或者随带的 `conpty.dll` 里的（签名一样，见它的 `conpty.h`）。
 #[derive(Clone, Copy)]
@@ -113,6 +115,7 @@ pub struct Console {
     job: HANDLE,
     pub pid: u32,
     closed: AtomicBool,
+    escaped: Mutex<Escaped>,
 }
 
 // SAFETY: 里面都是内核句柄，哪个线程用都一样；关伪控制台只做一次（`closed`）
@@ -162,7 +165,12 @@ impl Console {
                 code = format!("0x{created:08x}")
             ));
         }
-        let started = start_process(hpc, program, cwd, env);
+        let mark = escaped::new_mark();
+        let mut env = env.to_vec();
+        // 在 Kuai 的终端里起的开发版，环境里带着外面那个终端的
+        env.retain(|(name, _)| !name.eq_ignore_ascii_case(escaped::MARK));
+        env.push((escaped::MARK.into(), mark.clone()));
+        let started = start_process(hpc, program, cwd, &env);
         let (process, pid) = match started {
             Ok(started) => started,
             Err(err) => {
@@ -179,6 +187,7 @@ impl Console {
                 job: process.job,
                 pid,
                 closed: AtomicBool::new(false),
+                escaped: Mutex::new(Escaped::new(pid, mark)),
             },
             output,
             input,
@@ -196,6 +205,8 @@ impl Console {
     /// 所以放在自己的线程里调用。只做一次。
     pub fn close(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
+            // 关了以后，靠连着哪个控制台认的就认不出了
+            self.escaped.locked().look(&[]);
             // SAFETY: 只关这一次，用创建它的那套函数
             unsafe { (self.api.close)(self.hpc) };
         }
@@ -214,10 +225,10 @@ impl Console {
         }
     }
 
-    /// 强行结束 shell 和它起的所有程序，别的会话正用着的后台服务除外。
+    /// 强行结束 shell 和它起的所有程序，除了要留下的几种（见 [`escaped`]、[`shared`]）。
     pub fn terminate(&self) {
         if !self.job.is_null() {
-            shared::end(self.job);
+            shared::end_terminal(self.job, &mut self.escaped.locked());
         }
         // SAFETY: 句柄一直留着
         unsafe { TerminateProcess(self.process, 1) };
