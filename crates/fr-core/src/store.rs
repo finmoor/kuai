@@ -1014,7 +1014,7 @@ impl Op {
 
 /// 同一个仓库的几种写法认作一个：Windows 上不分大小写、两种斜杠都认，末尾的斜杠不算。别的系统上
 /// 只认 `/`：反斜杠是文件名里合法的字。
-fn same_path(a: &str, b: &str, windows: bool) -> bool {
+pub fn same_path(a: &str, b: &str, windows: bool) -> bool {
     match windows {
         true => {
             let trim = |path: &str| path.trim_end_matches(['/', '\\']).to_string();
@@ -1561,6 +1561,17 @@ impl Store {
             .iter()
             .find(|(key, _)| same_path(key, path, windows))
             .map(|(_, name)| name.as_str())
+    }
+
+    /// 仓库在列表里写的：起的名字，没起的是目录名。
+    pub fn shown_name(&self, path: &str, windows: bool) -> String {
+        let last = || {
+            let path = path.trim_end_matches(['/', '\\']);
+            path.rsplit(['/', '\\']).next().unwrap_or(path)
+        };
+        (self.name_of(path, windows))
+            .unwrap_or_else(last)
+            .to_string()
     }
 
     /// 这台电脑的仓库列表里有没有这个仓库。

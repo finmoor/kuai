@@ -51,6 +51,19 @@ fn send(home: &Home, term: &str, args: &[&str]) -> (bool, String) {
     (out.status.success(), text(&out.stdout) + &text(&out.stderr))
 }
 
+/// `@` 候选里的会话是这几个。
+fn lists(home: &Home, ask: &Value, want: &[&str]) {
+    let list = || home.api("plugin.mention", ask.clone())["items"].clone();
+    let same = || {
+        let items = list();
+        let all = items.as_array().unwrap().iter();
+        (all.map(|item| item["detail"].as_str().unwrap())
+            .eq(want.iter().copied()))
+        .then_some(())
+    };
+    home.wait_or("会话的候选", same, || list().to_string())
+}
+
 #[test]
 fn 两台主机的会话互发_答完自动送回_只连得上一个方向也行() {
     let (Some(mut pc), Some(laptop)) = (Home::new(), Home::new()) else {
@@ -88,6 +101,12 @@ fn 两台主机的会话互发_答完自动送回_只连得上一个方向也行
     assert!(ok, "{out}");
     said(&pc, &near, "那边改好了吗");
     said(&laptop, &far, "kind=\"reply\"");
+
+    // `@` 候选：写着项目和名称，别的主机的加上主机；`limit` 只管插件给的
+    let ask = json!({ "query": "", "cwd": pc.dir.join("code"), "limit": 1 });
+    lists(&pc, &ask, &["code · 退款回调", "code · 退款页 · laptop"]);
+    let ask = json!({ "query": "CODE", "session": near });
+    lists(&pc, &ask, &["code · 退款页 · laptop"]);
 
     // 告知的不送回；没有这个会话的当场说
     let (ok, out) = send(&pc, &near, &[&there, "我先合并了", "--note"]);

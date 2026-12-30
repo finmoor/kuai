@@ -13,6 +13,7 @@
 //!
 //! 谁都不用先问：连得上的主机彼此信得过。两个会话来回 [`fr_core::mail::ROUNDS`] 次、中间没有人说话的，不再往下发。
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Weak};
@@ -22,9 +23,9 @@ use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::mail::{self, Await, Find, Found, Kind, Letter, Party, Pull, Pulled, Send, Sent};
 use fr_core::plugins::MentionItem;
-use fr_core::protocol::{ApiError, ErrorCode, TermInfo, method as m};
+use fr_core::protocol::{ApiError, ErrorCode, TermInfo, is_session_dir, method as m};
 use fr_core::session_no;
-use fr_core::store::{Server, Store, now_ms};
+use fr_core::store::{Server, Store, now_ms, same_path};
 use fr_core::tf;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -56,6 +57,8 @@ const GIVE_UP: u64 = 24 * 60 * 60 * 1000;
 const SEND_WAIT: Duration = Duration::from_secs(10);
 /// 交给了会话，这么久还没在对话里看到的不等了（毫秒）
 const LOST: u64 = 10 * 60 * 1000;
+/// `@` 候选里最多列这么多个会话
+const LISTED: usize = 50;
 /// 收过的记这么多条，重复送来的不再交
 const SEEN: usize = 500;
 
@@ -371,24 +374,60 @@ fn party(shared: &Shared, term: &str) -> Result<Party> {
         name: fr_core::session_name::shown(&info),
         host: shared.workspaces.called(),
         program: (info.talk.as_ref()).map_or_else(String::new, |talk| talk.agent.label().into()),
+        ..Party::default()
     })
 }
 
-/// 这台上能收消息的会话。
+/// 这台上能收消息的会话：休眠的在后，各按最近动过的在前。
 fn sessions(shared: &Shared) -> Vec<Party> {
+    parties(shared, "")
+}
+
+/// 同 [`sessions`]，开在 `dir` 的排在最前。
+fn parties(shared: &Shared, dir: &str) -> Vec<Party> {
     let codes = shared.workspaces.codes();
-    let (machine, host) = (shared.workspaces.machine(), shared.workspaces.called());
-    (shared.terms.sessions().iter())
-        .filter(|info| talks(info))
+    let (machine, store) = (shared.workspaces.machine(), shared.workspaces.get());
+    let mut all = shared.terms.sessions();
+    all.retain(talks);
+    all.sort_by_key(|info| rank(info, dir));
+    (all.iter())
         .map(|info| Party {
             machine: machine.to_string(),
             number: session_no::full(&codes, &info.term).unwrap_or_default(),
             term: info.term.clone(),
             name: fr_core::session_name::shown(info),
-            host: host.clone(),
-            program: String::new(),
+            host: store.called.clone(),
+            project: project(&store, info, cfg!(windows)),
+            ..Party::default()
         })
         .collect()
+}
+
+/// 排在哪儿，小的在前。
+fn rank(info: &TermInfo, dir: &str) -> (bool, bool, Reverse<Option<u64>>) {
+    let here = !dir.is_empty() && same_path(dir_of(info), dir, cfg!(windows));
+    (
+        !here,
+        info.slept.is_some(),
+        Reverse(info.work_at.or(info.idle_at)),
+    )
+}
+
+/// 会话在哪个项目里，和会话列表的分组写得一样；临时会话是空的。Windows 上键里的路径是小写的，照仓库列表、
+/// 工作目录里的写法。
+fn project(store: &Store, info: &TermInfo, windows: bool) -> String {
+    let dir = dir_of(info);
+    if is_session_dir(dir) {
+        return String::new();
+    }
+    let written = (store.listed(dir, windows))
+        .or_else(|| same_path(&info.cwd, dir, windows).then_some(info.cwd.as_str()));
+    store.shown_name(written.unwrap_or(dir), windows)
+}
+
+/// 会话开在哪个仓库：工作树里的是主仓库，和会话列表的分组一样。
+fn dir_of(info: &TermInfo) -> &str {
+    fr_core::session_name::split_key(&info.key).0
 }
 
 fn talks(info: &TermInfo) -> bool {
@@ -402,10 +441,12 @@ fn call(store: &Store, party: &mut Party) {
     }
 }
 
-/// `@` 候选里的会话：会话号、名称里有 `query` 的，除了 `current` 自己。本机的在前。
-pub fn mentions(shared: &Shared, query: &str, current: &str, limit: usize) -> Vec<MentionItem> {
+/// `@` 候选里的会话：会话号、名称、项目里有 `query` 的，除了 `current` 自己。先是同一个项目的（还没有会话的
+/// 照 `cwd`），再是本机别的、别的主机的。
+pub fn mentions(shared: &Shared, query: &str, current: &str, cwd: &str) -> Vec<MentionItem> {
     let query = query.to_lowercase();
-    let mut all = sessions(shared);
+    let mine = info(shared, current);
+    let mut all = parties(shared, mine.as_ref().map_or(cwd, dir_of));
     all.retain(|one| one.term != current);
     let store = shared.workspaces.get();
     let others = shared.mail.state.locked();
@@ -426,14 +467,24 @@ pub fn mentions(shared: &Shared, query: &str, current: &str, limit: usize) -> Ve
         .filter(|one| {
             one.number.contains(&query)
                 || one.name.to_lowercase().contains(&query)
+                || one.project.to_lowercase().contains(&query)
                 || wanted.as_ref().is_some_and(|number| one.number == *number)
         })
-        .take(limit)
-        .map(|one| MentionItem {
-            text: format!("@{}", one.number),
-            label: one.number,
-            detail: format!("{} · {}", one.name, one.host),
-            mention: mail::MENTION.into(),
+        .take(LISTED)
+        .map(|one| {
+            // 本机的不写主机
+            let host = match one.machine == shared.workspaces.machine() {
+                true => String::new(),
+                false => one.host,
+            };
+            let mut detail = vec![one.project, one.name, host];
+            detail.retain(|part| !part.is_empty());
+            MentionItem {
+                text: format!("@{}", one.number),
+                label: one.number,
+                detail: detail.join(" · "),
+                mention: mail::MENTION.into(),
+            }
         })
         .collect()
 }

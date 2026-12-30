@@ -77,6 +77,9 @@ pub struct Party {
     /// 跑的是哪家程序
     #[serde(skip_serializing_if = "String::is_empty")]
     pub program: String,
+    /// 在哪个项目里（仓库在那台的列表里的名字），`@` 候选用；临时会话是空的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub project: String,
 }
 
 /// 一条消息。

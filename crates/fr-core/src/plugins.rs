@@ -403,7 +403,7 @@ pub struct MentionAsk {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub session: String,
-    /// 一种最多几条；0 是 20
+    /// 插件的一种最多几条；0 是 20
     #[serde(default)]
     pub limit: usize,
 }

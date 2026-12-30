@@ -162,18 +162,63 @@ fn 主机写名单里给它起的名字() {
     let mut listed = Party {
         name: "表格".into(),
         host: "PC-0001".into(),
+        project: "账本".into(),
         ..at("mb", "bbbb-t001")
     };
     let others = vec![listed.clone()];
     (shared.mail.state.locked().others).insert("mb".into(), (Instant::now(), others));
-    let found = mentions(&shared, "BBBB-T1", "", 8);
+    let found = mentions(&shared, "BBBB-T1", "", "");
     assert_eq!(found[0].text, "@bbbb-t001");
-    assert_eq!(found[0].detail, "表格 · 办公室");
-    assert!(mentions(&shared, "没有的", "", 8).is_empty());
+    assert_eq!(found[0].detail, "账本 · 表格 · 办公室");
+    assert_eq!(mentions(&shared, "账本", "", "").len(), 1);
+    assert!(mentions(&shared, "没有的", "", "").is_empty());
     // 名单里没有的照它自己说的
     listed.machine = "mx".into();
     call(&shared.workspaces.get(), &mut listed);
     assert_eq!(listed.host, "PC-0001");
+}
+
+#[test]
+fn 候选先列同一个项目的_再按最近动过_休眠的在后() {
+    let info = |key: &str, at: u64, slept: bool| TermInfo {
+        key: key.into(),
+        work_at: Some(at),
+        slept: slept.then(Default::default),
+        ..TermInfo::default()
+    };
+    let second = fr_core::task::term_key("/r/app", 2);
+    let mut all = [
+        info("/r/web", 9, true),
+        info("/r/web", 5, false),
+        info("/r/app", 1, true),
+        info("/r/api", 7, false),
+        info(&second, 2, false),
+    ];
+    all.sort_by_key(|info| rank(info, "/r/app/"));
+    let order: Vec<_> = all.iter().map(|info| info.work_at.unwrap()).collect();
+    assert_eq!(order, [2, 1, 7, 5, 9]);
+}
+
+#[test]
+fn 项目名和会话列表写得一样() {
+    let store = Store {
+        repos: vec!["C:\\src\\Ledger".into(), "C:/src/web".into()],
+        names: [("C:/src/web".to_string(), "官网".to_string())].into(),
+        ..Store::default()
+    };
+    let name = |key: &str, cwd: &str| {
+        let info = TermInfo {
+            key: key.into(),
+            cwd: cwd.into(),
+            ..TermInfo::default()
+        };
+        project(&store, &info, true)
+    };
+    assert_eq!(name("c:/src/ledger", "C:\\src\\Ledger\\docs"), "Ledger");
+    assert_eq!(name("c:/src/web", "C:/src/web-fix"), "官网");
+    assert_eq!(name("c:/tmp/Notes", "C:\\tmp\\Notes"), "Notes");
+    assert_eq!(name("c:/tmp/notes", "C:\\tmp\\Notes"), "Notes");
+    assert_eq!(name("c:/u/.kuai/sessions/20261230-0900", "C:/u"), "");
 }
 
 #[test]

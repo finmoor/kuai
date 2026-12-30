@@ -436,9 +436,8 @@ pub(super) fn handle(
                     .map_err(bad)
                     .and_then(|mut ask| {
                         place(&shared, &ask.session, &mut ask.cwd);
-                        let limit = if ask.limit == 0 { 20 } else { ask.limit };
                         let sessions =
-                            crate::mail::mentions(&shared, &ask.query, &ask.session, limit);
+                            crate::mail::mentions(&shared, &ask.query, &ask.session, &ask.cwd);
                         // 只打了 `@`：先回会话，再叫插件起来
                         if ask.query.is_empty() {
                             let found = fr_core::plugins::Mentions {
