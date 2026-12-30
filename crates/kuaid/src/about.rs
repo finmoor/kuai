@@ -8,7 +8,7 @@
 //! | Codex | `AGENTS.md`、`AGENTS.override.md`，配置目录的 `AGENTS.md` | `config.toml` 的 `[mcp_servers]` |
 //! | OpenCode | `AGENTS.md`，配置目录的 `AGENTS.md` | `opencode.json(c)` 的 `mcp` |
 //! | Antigravity CLI | `AGENTS.md`、`GEMINI.md`，`~/.gemini/GEMINI.md` | `~/.gemini/config/mcp_config.json` |
-//! | pi | `AGENTS.md`，配置目录的 `AGENTS.md` | 没有 |
+//! | pi | `AGENTS.md`，配置目录的 `AGENTS.md` | `.pi/mcp.json`、配置目录的 `mcp.json` |
 //!
 //! Claude Code 的 MCP 服务有几个工具照小 mod 说的（[`crate::mods`]）：插件、账号带来的服务不在配置文件里，也
 //! 从那里知道。
@@ -39,6 +39,18 @@ pub struct Seat {
     cwd: PathBuf,
     /// 会话所在的仓库（工作树）的根；不在仓库里就是 `cwd`
     root: PathBuf,
+}
+
+/// 程序自己的配置里写的一个 MCP 服务。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Own {
+    pub name: String,
+    pub path: PathBuf,
+    /// 照原样（TOML 的转成 JSON）
+    pub value: Value,
+    pub off: bool,
+    /// 在仓库里
+    pub shared: bool,
 }
 
 /// 小 mod 说的：各个 MCP 服务有几个工具，记忆的索引在哪。
@@ -101,6 +113,10 @@ impl Seat {
         (head.trim().strip_prefix("ref: refs/heads/"))
             .unwrap_or_default()
             .to_string()
+    }
+
+    pub fn config_dir(&self) -> PathBuf {
+        self.config.clone()
     }
 
     pub fn about(&self, told: &Told) -> About {
@@ -242,45 +258,47 @@ impl Seat {
 
     // ---------- MCP ----------
 
-    fn servers(&self, told: &Told) -> Vec<Server> {
-        let mut list: Vec<Server> = Vec::new();
-        let mut add = |name: &str, from: &Path, off: bool| {
+    /// 程序自己配的：排在前面的先生效，同名的只留头一个。
+    pub fn own(&self) -> Vec<Own> {
+        let mut list: Vec<Own> = Vec::new();
+        // `shared`：项目里的那份；主目录就是会话的目录时，它就是用户自己的
+        let mut add = |name: &str, path: &Path, value: &Value, off: bool, shared: bool| {
             if !list.iter().any(|one| one.name == name) {
-                list.push(Server {
+                list.push(Own {
                     name: name.to_string(),
-                    from: self.brief(from),
-                    tools: None,
+                    path: path.to_path_buf(),
+                    value: value.clone(),
                     off,
+                    shared: shared && !path.starts_with(&self.config),
                 });
             }
         };
         match &*self.program {
             "claude" => {
-                let own = match self.moved {
-                    true => self.config.join(".claude.json"),
-                    false => self.home.join(".claude.json"),
-                };
+                let own = self.claude_file();
                 let read = json(&own);
                 let project = self.claude_project(&read);
                 let listed = |key: &str, name: &str| {
                     (project[key].as_array().into_iter().flatten()).any(|one| one == name)
                 };
-                let shared = self.root.join(".mcp.json");
-                for (name, _) in fields(&json(&shared)["mcpServers"]) {
-                    let off = listed("disabledMcpjsonServers", name)
-                        || listed("disabledMcpServers", name);
-                    add(name, &shared, off);
+                // 先后：这个目录自己的、仓库里共用的、所有项目的
+                let off = |name: &str| listed("disabledMcpServers", name);
+                for (name, one) in fields(&project["mcpServers"]) {
+                    add(name, &own, one, off(name), false);
                 }
-                for servers in [&project["mcpServers"], &read["mcpServers"]] {
-                    for (name, _) in fields(servers) {
-                        add(name, &own, listed("disabledMcpServers", name));
-                    }
+                let shared = self.root.join(".mcp.json");
+                for (name, one) in fields(&json(&shared)["mcpServers"]) {
+                    let off = off(name) || listed("disabledMcpjsonServers", name);
+                    add(name, &shared, one, off, true);
+                }
+                for (name, one) in fields(&read["mcpServers"]) {
+                    add(name, &own, one, off(name), false);
                 }
             }
             "codex" => {
-                for path in [
-                    self.root.join(".codex/config.toml"),
-                    self.config.join("config.toml"),
+                for (path, shared) in [
+                    (self.root.join(".codex/config.toml"), true),
+                    (self.config.join("config.toml"), false),
                 ] {
                     let text = std::fs::read_to_string(&path).unwrap_or_default();
                     let Ok(read) = text.parse::<toml_edit::DocumentMut>() else {
@@ -289,12 +307,12 @@ impl Seat {
                     let servers = read.get("mcp_servers").and_then(|one| one.as_table_like());
                     for (name, one) in servers.iter().flat_map(|servers| servers.iter()) {
                         let on = one.get("enabled").and_then(|on| on.as_bool());
-                        add(name, &path, on == Some(false));
+                        add(name, &path, &plain(one), on == Some(false), shared);
                     }
                 }
             }
             "opencode" => {
-                for dir in [&self.root, &self.config] {
+                for (dir, shared) in [(&self.root, true), (&self.config, false)] {
                     for name in ["opencode.json", "opencode.jsonc"] {
                         let path = dir.join(name);
                         let read = json(&path);
@@ -306,7 +324,7 @@ impl Seat {
                         };
                         for (name, one) in fields(servers).filter(|(_, one)| one.is_object()) {
                             let off = one["enabled"] == false || one["disabled"] == true;
-                            add(name, &path, off);
+                            add(name, &path, one, off, shared);
                         }
                     }
                 }
@@ -314,11 +332,46 @@ impl Seat {
             "agy" => {
                 let path = self.config.join("config/mcp_config.json");
                 for (name, one) in fields(&json(&path)["mcpServers"]) {
-                    add(name, &path, one["disabled"] == true);
+                    // Kuai 写进去的不算它自己的
+                    if !crate::mcp::ours(one) {
+                        add(name, &path, one, one["disabled"] == true, false);
+                    }
+                }
+            }
+            "pi" => {
+                for (path, shared) in [
+                    (self.root.join(".pi/mcp.json"), true),
+                    (self.config.join("mcp.json"), false),
+                ] {
+                    for (name, one) in fields(&json(&path)["mcpServers"]) {
+                        let off = one["enabled"] == false || one["disabled"] == true;
+                        add(name, &path, one, off, shared);
+                    }
                 }
             }
             _ => {}
         }
+        list
+    }
+
+    /// Claude Code 记着各个目录的配置的那个文件。
+    fn claude_file(&self) -> PathBuf {
+        match self.moved {
+            true => self.config.join(".claude.json"),
+            false => self.home.join(".claude.json"),
+        }
+    }
+
+    fn servers(&self, told: &Told) -> Vec<Server> {
+        let own = self.own().into_iter();
+        let mut list: Vec<Server> = own
+            .map(|one| Server {
+                from: self.brief(&one.path),
+                name: one.name,
+                off: one.off,
+                ..Server::default()
+            })
+            .collect();
         // 有工具的是连上了；配置文件里没有的（插件、账号带来的）排在后面
         if let Some(tools) = &told.tools {
             for one in list.iter_mut().filter(|one| !one.off) {
@@ -351,7 +404,7 @@ impl Seat {
 }
 
 /// 工作树的主仓库；不是工作树的是 None。
-fn main_repo(root: &Path) -> Option<PathBuf> {
+pub(crate) fn main_repo(root: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(root.join(".git")).ok()?;
     let dir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
     let dir = match dir.is_absolute() {
@@ -378,6 +431,31 @@ fn files_in(dir: &Path) -> impl Iterator<Item = (String, PathBuf)> {
         let fits = name.to_ascii_lowercase().ends_with(".md") && !name.starts_with('.');
         (fits && file.path().is_file()).then(|| (name, file.path()))
     })
+}
+
+/// TOML 的一项 → JSON。
+fn plain(item: &toml_edit::Item) -> Value {
+    fn value(one: &toml_edit::Value) -> Value {
+        use toml_edit::Value as T;
+        match one {
+            T::String(text) => text.value().as_str().into(),
+            T::Integer(number) => (*number.value()).into(),
+            T::Float(number) => (*number.value()).into(),
+            T::Boolean(on) => (*on.value()).into(),
+            T::Datetime(at) => at.value().to_string().into(),
+            T::Array(list) => list.iter().map(value).collect(),
+            T::InlineTable(table) => (table.iter())
+                .map(|(name, one)| (name.to_string(), value(one)))
+                .collect(),
+        }
+    }
+    match item {
+        toml_edit::Item::Value(one) => value(one),
+        toml_edit::Item::Table(table) => (table.iter())
+            .map(|(name, one)| (name.to_string(), plain(one)))
+            .collect(),
+        _ => Value::Null,
+    }
 }
 
 fn fields(value: &Value) -> impl Iterator<Item = (&str, &Value)> {

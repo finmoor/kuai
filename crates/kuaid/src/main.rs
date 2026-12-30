@@ -61,6 +61,7 @@ mod logfile;
 #[cfg(windows)]
 mod logon;
 mod mail;
+mod mcp;
 mod mentions;
 mod models;
 mod mods;

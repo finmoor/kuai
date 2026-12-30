@@ -649,7 +649,13 @@ pub(super) fn agent_request(
                         return Ok(json!({}));
                     };
                     Ok(match method.as_str() {
-                        fr_core::about::ABOUT => serde_json::to_value(seat.about(&told))?,
+                        fr_core::about::ABOUT => {
+                            let mut about = seat.about(&told);
+                            if let Some(hub) = crate::mcp::hub() {
+                                hub.show(&target, &mut about.servers);
+                            }
+                            serde_json::to_value(about)?
+                        }
                         fr_core::about::MEMORY => serde_json::to_value(seat.memories(&told))?,
                         _ => {
                             let ask: fr_core::about::MemoryAsk =

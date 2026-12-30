@@ -46,6 +46,7 @@ mod files;
 mod forge;
 mod form;
 mod library;
+mod mcp;
 mod notify;
 mod oneshot;
 pub mod out;
@@ -293,6 +294,7 @@ fn dispatch(which: Cmd, ctx: &Ctx) -> anyhow::Result<()> {
         Cmd::Skill(cmd) => skill::skill(ctx, cmd),
         Cmd::Plugin(cmd) => plugin::plugin(ctx, cmd),
         Cmd::Notify(cmd) => notify::notify(ctx, cmd),
+        Cmd::Mcp(cmd) => mcp::mcp(ctx, cmd),
         Cmd::Forge(cmd) => forge::forge(ctx, cmd),
         Cmd::Sync(cmd) => sync::run(ctx, cmd),
     }

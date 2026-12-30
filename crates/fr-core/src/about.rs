@@ -83,6 +83,12 @@ pub struct Server {
     /// 停用了
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub off: bool,
+    /// Kuai 带上的（[`crate::mcp`]），`from` 空着
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kuai: bool,
+    /// 没带上的原因
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub why: String,
 }
 
 impl Server {
@@ -90,6 +96,7 @@ impl Server {
     pub fn state(&self) -> String {
         match self.tools {
             _ if self.off => tr("已停用").to_string(),
+            _ if !self.why.is_empty() => self.why.clone(),
             Some(0) => tr("未连接").to_string(),
             Some(tools) => crate::tf!("{tools} 个工具", tools = tools),
             None => String::new(),

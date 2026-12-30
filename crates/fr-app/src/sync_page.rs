@@ -41,6 +41,7 @@ fn icon_of(class: Class) -> IconName {
         Class::Presets => IconName::Rocket,
         Class::Notify => IconName::Bell,
         Class::Forges => IconName::GitPullRequest,
+        Class::Mcp => IconName::Wrench,
         Class::Look => IconName::Palette,
     }
 }

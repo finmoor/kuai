@@ -22,11 +22,12 @@ use serde_json::Value;
 use crate::conn::Shared;
 
 /// 归这里的几类。
-pub const CLASSES: [Class; 5] = [
+pub const CLASSES: [Class; 6] = [
     Class::Plugins,
     Class::Presets,
     Class::Notify,
     Class::Forges,
+    Class::Mcp,
     Class::Look,
 ];
 
@@ -163,6 +164,10 @@ pub fn read(shared: &Shared, class: Class, ledger: &Ledger) -> Result<Home, Stri
         Class::Notify => (native.notices()).read(native.plugins(), machine, ledger, others()),
         Class::Forges => native.plugins().read_forges(ledger, others()),
         Class::Plugins => native.plugins().read_plugins(ledger),
+        Class::Mcp => match crate::mcp::hub() {
+            Some(hub) => hub.read_sync(ledger, others()),
+            None => Ok(Home::default()),
+        },
         Class::Hosts | Class::Ssh => Err(String::new()),
     }
 }
@@ -184,6 +189,10 @@ pub fn apply(shared: &Shared, swap: &Swap) -> Result<Option<Fields>, Held> {
         Some(ledger::CHANNEL) => (shared.native.notices()).put(shared.native.plugins(), swap),
         Some(ledger::FORGE) => shared.native.plugins().put_forge(swap),
         Some(ledger::LOOK) => put_look(shared, swap),
+        Some(ledger::MCP) => match crate::mcp::hub() {
+            Some(hub) => hub.put_sync(swap),
+            None => Err(Held::Failed(String::new())),
+        },
         _ => Err(Held::Failed(String::new())),
     }
 }

@@ -541,10 +541,12 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                         // 对方是不是提权的进程：读到它发的东西以后才问得出（见 `logon`）
                         let peer = closer.try_clone().ok().map(|pipe| {
                             let interactive = pipe.client_interactive();
+                            let pid = pipe.client_pid();
                             let pipe = std::sync::Mutex::new(pipe);
                             conn::Peer {
                                 elevated: Box::new(move || pipe.locked().client_elevated()),
                                 interactive,
+                                pid,
                             }
                         });
                         // 挂断：两头都读到结尾

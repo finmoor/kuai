@@ -85,10 +85,10 @@ fn claude_的指令_mcp_和记忆() {
     assert_eq!(
         servers(&seat(&[]), &Told::default()),
         [
-            "github .mcp.json ?",
-            "old .mcp.json ? off",
             "db ~/.claude.json ?",
             "both ~/.claude.json ?",
+            "github .mcp.json ?",
+            "old .mcp.json ? off",
             "fetch ~/.claude.json ? off",
         ]
     );
@@ -98,9 +98,9 @@ fn claude_的指令_mcp_和记忆() {
         memory: None,
     };
     let shown = servers(&seat(&[]), &told);
-    assert_eq!(shown[0], "github .mcp.json 26");
-    assert_eq!(shown[1], "old .mcp.json ? off");
-    assert_eq!(shown[2], "db ~/.claude.json 0");
+    assert_eq!(shown[0], "db ~/.claude.json 0");
+    assert_eq!(shown[2], "github .mcp.json 26");
+    assert_eq!(shown[3], "old .mcp.json ? off");
     assert_eq!(shown[5], "claude.ai Docs  9");
 
     // 换了配置目录：都跟着换

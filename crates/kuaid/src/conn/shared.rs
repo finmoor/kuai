@@ -123,6 +123,8 @@ impl Shared {
             shared.workspaces.codes();
             let machine = shared.workspaces.machine();
             (shared.native).load_plugins(crate::dirs::kuai_root(), machine);
+            // 起程序以前：会话要带的 MCP 服务从这里来
+            crate::mcp::install(shared.mcp_hub());
             start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);
@@ -233,6 +235,32 @@ impl Shared {
     }
 
     /// 主机上现在的预设，内置的也在里面。
+    /// MCP 服务的清单，存在仓库列表旁边。
+    fn mcp_hub(self: &Arc<Self>) -> Arc<crate::mcp::Hub> {
+        fn with<T: Default>(shared: &std::sync::Weak<Shared>, ask: impl FnOnce(&Shared) -> T) -> T {
+            (shared.upgrade()).map_or_else(T::default, |shared| ask(&shared))
+        }
+        let weak = || Arc::downgrade(self);
+        let (presets, repos, alive, changed) = (weak(), weak(), weak(), weak());
+        let around = crate::mcp::Around {
+            home: fr_core::dir::home(),
+            machine: self.workspaces.machine().to_string(),
+            presets: Box::new(move || with(&presets, Shared::presets)),
+            repos: Box::new(move || {
+                with(&repos, |shared| {
+                    let store = shared.workspaces.get();
+                    store.repos.clone()
+                })
+            }),
+            // 正在关机的都当还在
+            alive: Box::new(move |term| {
+                (alive.upgrade()).is_none_or(|shared| shared.terms.find(term).is_some())
+            }),
+            changed: Box::new(move || with(&changed, |shared| shared.replica.changed())),
+        };
+        crate::mcp::Hub::new(crate::dirs::kuai_root(), self.native.clone(), around)
+    }
+
     pub fn presets(&self) -> Vec<fr_core::preset::Preset> {
         fr_core::preset::resolved("", &self.workspaces.get())
     }

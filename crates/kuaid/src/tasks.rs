@@ -44,7 +44,7 @@ use fr_core::tf;
 use fr_core::zone::Zone;
 use fr_plugin::proto::TriggerFired;
 
-use crate::carry::{Line, Way, prepare};
+use crate::carry::{For, Line, Way, prepare};
 use crate::clock;
 use crate::conn::{Shared, TermSource};
 use crate::deliver;
@@ -1396,7 +1396,8 @@ impl Tasks {
         }
         run.direct = task.direct();
         let runner = runner_of(shared, task);
-        // 直接运行的：命令经 shell，插件给的程序直接起
+        // 直接运行的：命令经 shell，插件给的程序直接起。带了什么等终端开出来再认领
+        let mut carried = String::new();
         let (mut shell, mut program) = match (run.direct, &task.job) {
             (false, _) => (task.shell.clone(), None),
             (true, Some(job)) if job.plugged().is_some() => {
@@ -1407,7 +1408,11 @@ impl Tasks {
                 let plan = (shared.native).job_plan(job, &cwd, about)?;
                 (Vec::new(), Some(plan))
             }
-            (true, _) => (direct_shell(task, &cwd), None),
+            (true, _) => {
+                let (shell, key) = direct_shell(task, &cwd, runner.is_none());
+                carried = key;
+                (shell, None)
+            }
         };
         let boxed = match runner {
             Some(picked) => {
@@ -1425,7 +1430,7 @@ impl Tasks {
             }
             Some(boxed) => {
                 let launch = boxed.launch(&task.launch.typed(), own_shell)?;
-                let launch = prepare(&launch, &cwd, Way::Boxed).carrying(&task.prompt);
+                let launch = prepare(&launch, &cwd, Way::Boxed, For::Nobody).carrying(&task.prompt);
                 if run.direct {
                     shell = in_shell(task, &launch.line(own_shell, true, &[], ""));
                 }
@@ -1469,6 +1474,7 @@ impl Tasks {
             }
         };
         let session = opened?;
+        crate::mcp::attach(&carried, &session.id);
         run.term = Some(session.id.clone());
         run.term_at = session.created_at();
         let shell = own_shell;
@@ -1479,7 +1485,8 @@ impl Tasks {
             let paste = (task.job.is_none())
                 .then(|| {
                     let launch = launch.unwrap_or_else(|| {
-                        prepare(&task.launch, &session.cwd, Way::Own).carrying(&task.prompt)
+                        prepare(&task.launch, &session.cwd, Way::Own, For::Nobody)
+                            .carrying(&task.prompt)
                     });
                     Paste::of(launch.launch(), shell, task.prompt.clone())
                 })
@@ -1496,7 +1503,9 @@ impl Tasks {
         let (launch, mode) = match launch {
             Some(launch) => (launch, None),
             None => {
-                let launch = prepare(&task.launch, &session.cwd, Way::Own).carrying(&task.prompt);
+                let who = For::Term(&session.id);
+                let launch =
+                    prepare(&task.launch, &session.cwd, Way::Own, who).carrying(&task.prompt);
                 match chosen_mode(&shared.native, launch.launch()) {
                     Some(mode) => (launch.pasted(), Some(mode)),
                     None => (launch, None),
@@ -2481,7 +2490,7 @@ fn box_task(
     match &task.job {
         Some(job) => {
             want.argv = match cfg!(windows) {
-                true => direct_shell(task, cwd),
+                true => direct_shell(task, cwd, false).0,
                 false => ["sh", "-c", job.line()].map(String::from).to_vec(),
             }
         }
@@ -2506,18 +2515,24 @@ fn in_shell(task: &Task, line: &Line) -> Vec<String> {
         .collect()
 }
 
-/// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数。
-fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
+/// 直接运行命令的（[`Task::direct`]）：开哪个 shell、带什么参数；哪次启动（[`crate::carry::Carried::key`]），
+/// `real` 是真的照它起，不再另外包。
+fn direct_shell(task: &Task, cwd: &str, real: bool) -> (Vec<String>, String) {
     let shell = shell_kind(&task.shell);
-    let line = match &task.job {
-        Some(job) => Line::plain(job.line().to_string()),
+    let (line, key) = match &task.job {
+        Some(job) => (Line::plain(job.line().to_string()), String::new()),
         None => {
-            let launch = prepare(&task.launch, cwd, Way::Own).carrying(&task.prompt);
+            let who = match real {
+                true => For::Later,
+                false => For::Nobody,
+            };
+            let launch = prepare(&task.launch, cwd, Way::Own, who).carrying(&task.prompt);
             let lifted = crate::launch_env::lift(&launch.launch().command);
-            launch.line(shell, true, &lifted, "")
+            let key = launch.key().to_string();
+            (launch.line(shell, true, &lifted, ""), key)
         }
     };
-    in_shell(task, &line)
+    (in_shell(task, &line), key)
 }
 
 fn schedule_loop(shared: Weak<Shared>, tick: Duration) {
@@ -3303,7 +3318,8 @@ pub(crate) fn first_line(
         Some(_) => Way::Boxed,
         None => Way::Own,
     };
-    let launch = prepare(&first.launch, &session.cwd, way).carrying(&first.prompt);
+    let who = For::Term(&session.id);
+    let launch = prepare(&first.launch, &session.cwd, way, who).carrying(&first.prompt);
     // 带第一句话的加上界面上不写的参数（Codex 不在启动时问要不要更新）；只运行命令的照原样输入
     let asked = !first.prompt.trim().is_empty();
     // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的

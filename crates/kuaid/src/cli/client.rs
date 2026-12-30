@@ -129,6 +129,11 @@ impl Client {
         Client::connect(true)
     }
 
+    /// 连这台电脑上正在运行的，不拉起来。
+    pub fn nearby() -> Result<Client> {
+        Client::existing().and_then(Client::over)
+    }
+
     /// 另开一条连接，就到这台电脑的常驻进程为止，不管 `--host`。
     pub fn here() -> Result<Client> {
         crate::bridge::open()

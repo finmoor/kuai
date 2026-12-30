@@ -197,6 +197,8 @@ pub struct Peer {
     /// 它在桌面会话里（不是经 sshd 来的）：弹得出 UAC
     #[cfg_attr(not(windows), allow(dead_code))]
     pub interactive: bool,
+    /// 进程号；认不出是 None
+    pub pid: Option<u32>,
 }
 
 /// 把一条链路挂断：两头都读到结尾。

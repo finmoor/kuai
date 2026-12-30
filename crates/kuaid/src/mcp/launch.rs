@@ -1,0 +1,897 @@
+//! 一次启动带上哪些 MCP 服务、怎么带。[`crate::carry`] 拼命令时来问（[`Hub::carry`]）。
+//!
+//! 每次启动一个目录 `~/.kuai/launch/<编号>/`：
+//!
+//! - `ticket`：凭条，`kuai mcp run` 拿着它来要这次启动的服务，别的服务要不到。会话结束就作废。
+//! - `made.json`：带了什么（[`Made`]）。常驻进程重启、升级以后照它接着认。
+//! - 各家要的文件：`mcp.json`、`kuai.ts`……
+//!
+//! MCP 按目录登记在后台服务里的（OpenCode，`carry.sync`）：同一套配置、同一个目录的几个会话共用一个，凭条是给目录的。
+//! 只认自己配置文件的（Antigravity）：文件里写的没有凭条，照终端找到这次启动的（`launch/at/<终端>`）。
+//!
+//! 带不上不挡着启动：照原来的命令起，原因记在 [`Made::refused`]，右侧栏写给人看。
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use fr_core::i18n::tr;
+use fr_core::mcp::{self as api, Kind, Seat, SeatState};
+use fr_core::program::Program;
+use fr_core::protocol::ErrorCode;
+use fr_core::tf;
+use fr_plugin::manifest::{CarryMcp, McpFormat};
+use fr_plugin::proto::{
+    CarryAsk, CarryFile, CarryHow, CarryKind, CarryPlace, CarryPlan, CarryServer, CarrySync, Ctx,
+    Inside,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use super::{Hub, Ready, gone, hub, own, refuse, wire};
+use crate::native::carry::{Carrier, CarryBy};
+use crate::sync::LockExt as _;
+
+/// 启动了这么久（秒）还没有终端认领的不要了
+const UNCLAIMED: u64 = 120;
+/// 隔多久看一眼有没有登记没了的、该收拾的
+const TICK: Duration = Duration::from_secs(3);
+/// 后台服务没在运行：过这么久再说一遍
+const AGAIN: [u64; 5] = [2, 4, 8, 15, 30];
+
+/// 一次启动。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Made {
+    pub key: String,
+    ticket: String,
+    pub program: String,
+    pub cwd: String,
+    /// 用着它的终端
+    pub terms: BTreeSet<String>,
+    /// Unix 秒
+    at: u64,
+    /// 给了哪几个：编号、给程序看的名字
+    pub servers: Vec<(String, String)>,
+    /// 没带上的：名称、原因
+    pub refused: Vec<(String, String)>,
+    /// 目录外面写的文件
+    files: Vec<String>,
+    /// 按目录登记的：哪一套配置（环境变量）、登记什么
+    shared: Option<BTreeMap<String, String>>,
+    wired: Vec<CarryServer>,
+}
+
+/// 凭条的内容。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct Ticket {
+    pub key: String,
+    /// 测试实例的主目录（`FR_KUAID_HOME`）：有的程序不把环境变量给 MCP 服务
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home: String,
+}
+
+/// 命令改成什么样。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Carried {
+    pub command: String,
+    /// 起它以前设的变量
+    pub env: Vec<(String, String)>,
+    /// 哪次启动，等终端开出来认领（[`attach`]）；按终端来问的已经认了
+    pub key: String,
+}
+
+/// 常驻进程记着的各次启动。
+pub struct Launches {
+    root: PathBuf,
+    made: Mutex<HashMap<String, Made>>,
+    /// 一次只对一家后台服务说
+    syncing: Mutex<()>,
+}
+
+impl Launches {
+    pub fn load(root: &Path) -> Launches {
+        let root = root.join("launch");
+        let dirs = std::fs::read_dir(&root).into_iter().flatten().flatten();
+        let made = dirs
+            .filter_map(|dir| {
+                let text = std::fs::read(dir.path().join("made.json")).ok()?;
+                let made: Made = serde_json::from_slice(&text).ok()?;
+                Some((made.key.clone(), made))
+            })
+            .collect();
+        Launches {
+            root,
+            made: Mutex::new(made),
+            syncing: Mutex::default(),
+        }
+    }
+
+    fn dir(&self, key: &str) -> PathBuf {
+        self.root.join(key)
+    }
+
+    #[cfg(test)]
+    pub fn has(&self, term: &str) -> bool {
+        (self.made.locked().values()).any(|made| made.terms.contains(term))
+    }
+
+    /// 终端 `term` 现在用着哪次启动，写给 `kuai mcp run` 看。
+    fn point(&self, term: &str, key: &str) {
+        let at = self.root.join("at");
+        let _ = private_dir(&at);
+        let _ = std::fs::write(at.join(term), key);
+    }
+
+    fn save(&self, made: &Made) {
+        let file = self.dir(&made.key).join("made.json");
+        if let Err(err) = crate::private::save(&file, Some(made)) {
+            crate::daemon::log(&format!("{err:#}"));
+        }
+    }
+
+    fn drop_one(&self, made: &Made) {
+        for file in &made.files {
+            let _ = std::fs::remove_file(file);
+        }
+        let _ = std::fs::remove_dir_all(self.dir(&made.key));
+    }
+}
+
+fn private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// 写一个只有自己能读的文件。
+fn private_file(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(text.as_bytes())
+}
+
+/// 命令行里用正斜杠：各种 shell 都认，不用转义。
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// `kuai` 在哪。
+pub(super) fn entry() -> String {
+    slashed(&crate::entry::path())
+}
+
+/// 管理页上的一家。没装、也没有插件会带的不列。
+pub(super) fn seat(
+    program: Program,
+    carrier: &Carrier,
+    there: bool,
+    agreed: &BTreeSet<String>,
+) -> Option<Seat> {
+    let state = match (there, &carrier.by) {
+        (false, CarryBy::No) => return None,
+        (true, CarryBy::No) => SeatState::Unsupported,
+        (false, _) => SeatState::Absent,
+        (true, _) => SeatState::Ready,
+    };
+    let writes = match &carrier.by {
+        CarryBy::Def(def) => def.file.clone(),
+        _ => String::new(),
+    };
+    Some(Seat {
+        id: program.id.to_string(),
+        name: program.label().to_string(),
+        state,
+        writes,
+        agreed: agreed.contains(program.id),
+    })
+}
+
+/// 命令拆开：程序是第几个词，后面的参数要不要带（`claude update`、`codex login` 这些不开会话的不带）。
+struct Words {
+    spans: Vec<(usize, usize, String)>,
+    program: usize,
+}
+
+impl Words {
+    fn of(command: &str) -> Option<Words> {
+        let spans = fr_core::task::word_spans(command);
+        let (start, _) = fr_core::task::program_span(command)?;
+        let program = spans.iter().position(|(from, ..)| *from == start)?;
+        const TALKS: [&str; 7] = ["resume", "fork", "exec", "e", "run", "continue", "chat"];
+        let first = spans.get(program + 1).map(|(_, _, word)| word.as_str());
+        let opens = first.is_none_or(|word| {
+            word.starts_with('-') || TALKS.contains(&word) || word.contains(char::is_whitespace)
+        });
+        opens.then_some(Words { spans, program })
+    }
+
+    fn argv(&self) -> Vec<String> {
+        (self.spans[self.program..].iter())
+            .map(|(_, _, word)| word.clone())
+            .collect()
+    }
+
+    /// 去掉参数表里的第几个（`drop`），程序名后面接上 `insert`。
+    fn edited(&self, command: &str, insert: &[String], drop: &[usize]) -> String {
+        let end = self.spans[self.program].1;
+        let head = &command[..end];
+        let gone: Vec<bool> = (0..self.spans.len())
+            .map(|at| at > self.program && drop.contains(&(at - self.program)))
+            .collect();
+        let rest = fr_core::task::drop_words(command, &self.spans, &gone);
+        let rest = &rest[end..];
+        let words: String = (insert.iter())
+            .map(|word| format!(" {}", fr_core::task::shell_word(word)))
+            .collect();
+        format!("{head}{words}{rest}")
+    }
+}
+
+/// 一个服务照清单写的格式写。
+fn formatted(server: &CarryServer, format: McpFormat) -> Value {
+    if server.kind == CarryKind::Stdio {
+        let mut made = json!({ "command": server.command, "args": server.args });
+        if !server.env.is_empty() {
+            made["env"] = json!(server.env);
+        }
+        return made;
+    }
+    let mut made = Map::new();
+    match format {
+        McpFormat::Servers => {
+            let kind = match server.kind {
+                CarryKind::Sse => "sse",
+                _ => "http",
+            };
+            made.insert("type".into(), kind.into());
+            made.insert("url".into(), server.url.clone().into());
+        }
+        McpFormat::HttpUrl => drop(made.insert("httpUrl".into(), server.url.clone().into())),
+        McpFormat::ServerUrl => drop(made.insert("serverUrl".into(), server.url.clone().into())),
+    }
+    if !server.headers.is_empty() {
+        made.insert("headers".into(), json!(server.headers));
+    }
+    Value::Object(made)
+}
+
+/// 起会话的哪一种。
+fn how(argv: &[String]) -> CarryHow {
+    let has = |words: &[&str]| argv.iter().skip(1).any(|arg| words.contains(&arg.as_str()));
+    match () {
+        _ if has(&["exec", "run", "-p", "--print"]) => CarryHow::Run,
+        _ if has(&[
+            "resume",
+            "--resume",
+            "-r",
+            "--continue",
+            "-c",
+            "--session",
+            "--conversation",
+        ]) =>
+        {
+            CarryHow::Resume
+        }
+        _ => CarryHow::Start,
+    }
+}
+
+impl Hub {
+    /// 在后台看着：登记没了的再登记，没有会话用着的收拾掉。
+    pub fn start(self: &Arc<Self>) {
+        let hub = Arc::downgrade(self);
+        self.write_files();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(TICK);
+                let Some(hub) = hub.upgrade() else { return };
+                for program in hub.native.take_carry_lost() {
+                    hub.sync(&program);
+                }
+                hub.tidy_at(fr_core::store::now_ms() / 1000);
+            }
+        });
+    }
+
+    /// 要在 `cwd` 里起的命令 `command`：带上该带的，改成什么样。不带、带不上的是 None，照原来的起。
+    pub fn carry(&self, command: &str, cwd: &str, term: Option<&str>) -> Option<Carried> {
+        let program = Program::of_command(command)?;
+        let words = Words::of(command)?;
+        let carrier = self.native.carrier(program.id);
+        if carrier.by == CarryBy::No {
+            return None;
+        }
+        let ctx = Ctx {
+            argv: words.argv(),
+            ..self.ctx(program.id, command, cwd)
+        };
+        let syncs = self.native.carry_syncs(program.id);
+        let mut made = self.begin(&ctx, syncs)?;
+        let servers = self.wanted(&ctx, &carrier, false, &mut made);
+        let nothing = servers.is_empty() && made.refused.is_empty();
+        // 以前登记过的要去掉；别家没有要带的就不用写什么
+        if nothing && !syncs {
+            return None;
+        }
+        let ask = CarryAsk {
+            how: how(&ctx.argv),
+            ctx,
+            conversation: None,
+            dir: self.launches.dir(&made.key).to_string_lossy().into_owned(),
+            runner: None,
+            mcp: servers,
+        };
+        let plan = self.planned(&carrier, &ask, &mut made);
+        let (command, env) = match plan {
+            Ok(plan) => {
+                let refused: Vec<(String, String)> = (plan.refused.iter())
+                    .map(|one| (self.title(&made, &one.option), one.said().to_string()))
+                    .collect();
+                made.refused.extend(refused);
+                if plan.shared {
+                    made.shared = Some(ask.ctx.env.clone());
+                    made.wired = ask.mcp;
+                }
+                let command = words.edited(command, &plan.insert, &plan.drop);
+                (command, plan.env.into_iter().collect())
+            }
+            Err(why) => {
+                crate::daemon::log(&format!(
+                    "Could not pass MCP servers to {}: {why}",
+                    program.id
+                ));
+                let names: Vec<String> = ask
+                    .mcp
+                    .iter()
+                    .map(|one| self.title(&made, &one.name))
+                    .collect();
+                made.refused
+                    .extend(names.into_iter().map(|name| (name, why.clone())));
+                made.servers.clear();
+                (command.to_string(), Vec::new())
+            }
+        };
+        let key = self.keep(made, term);
+        if syncs {
+            self.sync(program.id);
+        }
+        Some(Carried { command, env, key })
+    }
+
+    /// 运行环境里的：参数表 `ctx.argv` 改成什么样，另外设的变量、要带进去的目录。里面连不上常驻进程，只带网址型、
+    /// 没有密钥的。
+    pub fn carry_boxed(&self, ctx: Ctx, key: &str) -> Option<(Vec<String>, Carried, String)> {
+        let program = ctx.program.clone();
+        let carrier = self.native.carrier(&program);
+        if carrier.by == CarryBy::No {
+            return None;
+        }
+        let mut made = self.begin(&ctx, false)?;
+        let servers = self.wanted(&ctx, &carrier, true, &mut made);
+        if servers.is_empty() && made.refused.is_empty() {
+            return None;
+        }
+        let dir = self.launches.dir(&made.key).to_string_lossy().into_owned();
+        let ask = CarryAsk {
+            how: how(&ctx.argv),
+            conversation: None,
+            dir: dir.clone(),
+            runner: Some(Inside {
+                key: key.to_string(),
+                cwd: ctx.cwd.clone(),
+            }),
+            mcp: servers,
+            ctx,
+        };
+        let mut argv = ask.ctx.argv.clone();
+        let mut env = Vec::new();
+        match self.planned(&carrier, &ask, &mut made) {
+            Ok(plan) if !argv.is_empty() => {
+                let rest: Vec<String> = (argv.drain(1..).enumerate())
+                    .filter(|(at, _)| !plan.drop.contains(&(at + 1)))
+                    .map(|(_, word)| word)
+                    .collect();
+                argv.extend(plan.insert);
+                argv.extend(rest);
+                env = plan.env.into_iter().collect();
+            }
+            Ok(_) => {}
+            Err(why) => {
+                crate::daemon::log(&format!("Could not pass MCP servers to {program}: {why}"))
+            }
+        }
+        let key = self.keep(made, None);
+        let carried = Carried {
+            command: String::new(),
+            env,
+            key,
+        };
+        Some((argv, carried, dir))
+    }
+
+    /// 起 `program` 时给插件看的：在哪、哪套配置目录。
+    pub(super) fn ctx(&self, program: &str, command: &str, cwd: &str) -> Ctx {
+        Ctx {
+            home: self.around.home.clone(),
+            ..self.native.carry_ctx(program, command, cwd)
+        }
+    }
+
+    /// 起头：目录、凭条。按目录登记的一直是同一个。
+    fn begin(&self, ctx: &Ctx, by_dir: bool) -> Option<Made> {
+        let fresh = || format!("t{}", &fr_core::askpass::random_token()[..12]);
+        let key = match by_dir {
+            false => fresh(),
+            true => {
+                use sha2::{Digest as _, Sha256};
+                let place = json!([ctx.program, ctx.env, ctx.cwd]).to_string();
+                let sum = Sha256::digest(place.as_bytes());
+                let sum: String = sum[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+                format!("d{sum}")
+            }
+        };
+        if let Some(old) = self.launches.made.locked().get(&key) {
+            return Some(Made {
+                servers: Vec::new(),
+                refused: Vec::new(),
+                wired: Vec::new(),
+                ..old.clone()
+            });
+        }
+        let made = Made {
+            ticket: secret_token()?,
+            program: ctx.program.clone(),
+            cwd: ctx.cwd.clone(),
+            at: fr_core::store::now_ms() / 1000,
+            key,
+            ..Made::default()
+        };
+        let dir = self.launches.dir(&made.key);
+        let ticket = Ticket {
+            key: made.ticket.clone(),
+            home: std::env::var("FR_KUAID_HOME").unwrap_or_default(),
+        };
+        let text = serde_json::to_string(&ticket).ok()?;
+        let wrote = private_dir(&dir).and_then(|()| private_file(&dir.join("ticket"), &text));
+        if let Err(err) = wrote {
+            crate::daemon::log(&format!("Cannot write {}: {err}", dir.display()));
+            return None;
+        }
+        Some(made)
+    }
+
+    /// 给程序 `ctx.program` 在 `ctx.cwd` 里带哪些。`inside`：在运行环境里。
+    fn wanted(
+        &self,
+        ctx: &Ctx,
+        carrier: &Carrier,
+        inside: bool,
+        made: &mut Made,
+    ) -> Vec<CarryServer> {
+        let project = self.projects.of(&self.around.machine, &ctx.cwd);
+        let keys = project.map(|project| project.keys());
+        let all: Vec<Ready> = (self.all().into_iter())
+            .filter(|one| one.asked.is_none())
+            .filter(|one| one.server.applies(&ctx.program, keys.as_deref()))
+            .collect();
+        if all.is_empty() {
+            return Vec::new();
+        }
+        let own = own::scan(&self.native, ctx);
+        let names = api::wire_names(all.iter().map(|one| &one.server));
+        let ticket = self.launches.dir(&made.key).join("ticket");
+        let mut servers = Vec::new();
+        for (one, name) in all.into_iter().zip(names) {
+            // 它自己配了同名的，用它自己的
+            if (own.iter()).any(|own| !own.off && api::same_name(own.name(), &name)) {
+                continue;
+            }
+            let title = one.server.name.clone();
+            if let Some(var) = one.missing.first() {
+                let why = tf!("缺少密钥 {name}", name = var);
+                made.refused.push((title, why));
+                continue;
+            }
+            let sse = matches!(one.server.kind, Kind::Url { sse: true, .. });
+            if sse && (!carrier.sse || one.server.guarded()) {
+                made.refused.push((title, tr("不支持 SSE 传输").into()));
+                continue;
+            }
+            // Windows 上 `npx` 这些是 `.cmd`，有的程序起不了
+            let through = one.server.guarded()
+                || one.offered.is_some()
+                || (one.server.is_cmd() && cfg!(windows));
+            if inside && (through || one.server.is_cmd()) {
+                made.refused
+                    .push((title, tr("在运行环境中无法使用").into()));
+                continue;
+            }
+            let wired = match through {
+                true => CarryServer {
+                    name: name.clone(),
+                    command: entry(),
+                    args: ["mcp", "run", &one.server.id, "--ticket", &slashed(&ticket)]
+                        .map(str::to_string)
+                        .to_vec(),
+                    ..CarryServer::default()
+                },
+                false => direct(&one, &name),
+            };
+            made.servers.push((one.server.id, name));
+            servers.push(wired);
+        }
+        servers
+    }
+
+    /// 问怎么带，照着写文件。
+    fn planned(
+        &self,
+        carrier: &Carrier,
+        ask: &CarryAsk,
+        made: &mut Made,
+    ) -> Result<CarryPlan, String> {
+        let plan = match &carrier.by {
+            CarryBy::No => CarryPlan::default(),
+            CarryBy::Plugin => self.native.carry_apply(&ask.ctx.program, ask)?,
+            CarryBy::Def(def) => self.by_def(def, ask)?,
+        };
+        let failed =
+            |file: &str, err: std::io::Error| tf!("无法写入 {path}：{err}", path = file, err = err);
+        for file in &plan.files {
+            let path = Path::new(&file.path);
+            if !may_write(path, &ask.dir, &ask.ctx) {
+                return Err(tf!("插件不能写入 {path}", path = file.path));
+            }
+            let dir = path.parent().unwrap_or(path);
+            (std::fs::create_dir_all(dir))
+                .and_then(|()| private_file(path, &file.text))
+                .map_err(|err| failed(&file.path, err))?;
+            if !path.starts_with(&ask.dir) {
+                made.files.push(file.path.clone());
+            }
+        }
+        Ok(plan)
+    }
+
+    /// 清单里写了一种参数、一个文件的。
+    fn by_def(&self, def: &CarryMcp, ask: &CarryAsk) -> Result<CarryPlan, String> {
+        // 文件早写好了（[`Hub::write_files`]），这里只是要不要
+        if def.flag.is_empty() {
+            let agreed = (self.kept.locked().get().agreed).contains(&ask.ctx.program);
+            return match agreed {
+                true => Ok(CarryPlan::default()),
+                false => Err(tr("尚未允许写入其配置文件").into()),
+            };
+        }
+        let given = |arg: &String| {
+            (arg.strip_prefix(&def.flag))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        };
+        if ask.ctx.argv.iter().any(given) {
+            return Err(tf!("命令已使用 {flag}", flag = def.flag));
+        }
+        if ask.mcp.is_empty() {
+            return Ok(CarryPlan::default());
+        }
+        let servers: Map<String, Value> = (ask.mcp.iter())
+            .map(|one| (one.name.clone(), formatted(one, def.format)))
+            .collect();
+        let at = match def.at.is_empty() {
+            true => "mcpServers",
+            false => &def.at,
+        };
+        let path = slashed(&Path::new(&ask.dir).join("mcp.json"));
+        Ok(CarryPlan {
+            // 写成一个词：这个参数能带好几个值，分开写会把后面的提示词也吞掉
+            insert: vec![format!("{}={path}", def.flag)],
+            files: vec![CarryFile {
+                path,
+                text: json!({ at: servers }).to_string(),
+            }],
+            ..CarryPlan::default()
+        })
+    }
+
+    /// 没带上的写成给人看的名称。
+    fn title(&self, made: &Made, name: &str) -> String {
+        let id = (made.servers.iter()).find(|(_, wired)| wired == name);
+        let title = id.and_then(|(id, _)| {
+            (self.all().into_iter())
+                .find(|one| one.server.id == *id)
+                .map(|one| one.server.name)
+        });
+        title.unwrap_or_else(|| name.to_string())
+    }
+
+    /// 记下来；`term` 是这次启动的终端，还没开出来的等 [`attach`]。
+    fn keep(&self, mut made: Made, term: Option<&str>) -> String {
+        let key = made.key.clone();
+        if let Some(term) = term {
+            made.terms.insert(term.to_string());
+            self.launches.point(term, &key);
+        }
+        let mut all = self.launches.made.locked();
+        // 同一个终端里上一次启动的程序已经退出了
+        if let Some(term) = term {
+            let old: Vec<String> = (all.values_mut())
+                .filter(|one| one.key != key)
+                .filter_map(|one| {
+                    let last = one.terms.remove(term) && one.terms.is_empty();
+                    last.then(|| one.key.clone())
+                })
+                .collect();
+            for key in old {
+                if let Some(made) = all.remove(&key) {
+                    self.launches.drop_one(&made);
+                }
+            }
+        }
+        self.launches.save(&made);
+        all.insert(key.clone(), made);
+        key
+    }
+
+    fn attach(&self, key: &str, term: &str) {
+        let mut all = self.launches.made.locked();
+        if let Some(made) = all.get_mut(key) {
+            made.terms.insert(term.to_string());
+            self.launches.save(made);
+            self.launches.point(term, key);
+        }
+    }
+
+    /// 终端都关了的收拾掉。
+    pub(super) fn tidy_at(&self, now: u64) {
+        let mut lost = BTreeSet::new();
+        {
+            let mut all = self.launches.made.locked();
+            let mut over = Vec::new();
+            for made in all.values_mut() {
+                let had = made.terms.len();
+                made.terms.retain(|term| (self.around.alive)(term));
+                if made.terms.is_empty() && now.saturating_sub(made.at) > UNCLAIMED {
+                    over.push(made.key.clone());
+                } else if made.terms.len() != had {
+                    self.launches.save(made);
+                }
+            }
+            for key in over {
+                if let Some(made) = all.remove(&key) {
+                    self.launches.drop_one(&made);
+                    if made.shared.is_some() {
+                        lost.insert(made.program);
+                    }
+                }
+            }
+        }
+        for program in lost {
+            self.sync(&program);
+        }
+        let at = std::fs::read_dir(self.launches.root.join("at"));
+        for file in at.into_iter().flatten().flatten() {
+            let term = file.file_name().to_string_lossy().into_owned();
+            if !(self.around.alive)(&term) {
+                let _ = std::fs::remove_file(file.path());
+            }
+        }
+    }
+
+    /// 告诉 `program` 的后台服务各个目录现在该有哪些。头一遍在这里说，服务没在运行的过一会儿另起线程再说。
+    fn sync(&self, program: &str) {
+        if self.sync_once(program) {
+            return;
+        }
+        let program = program.to_string();
+        std::thread::spawn(move || {
+            for wait in AGAIN {
+                std::thread::sleep(Duration::from_secs(wait));
+                if hub().is_none_or(|hub| hub.sync_once(&program)) {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// 说一遍；服务没在运行、没问成的是 false。
+    fn sync_once(&self, program: &str) -> bool {
+        let _one = self.launches.syncing.locked();
+        let made: Vec<Made> = (self.launches.made.locked().values())
+            .filter(|made| made.program == program && made.shared.is_some())
+            .cloned()
+            .collect();
+        // 登记过的名字都记着：没有会话用着了也要去掉
+        let wired: BTreeSet<String> = (made.iter())
+            .flat_map(|made| made.wired.iter().map(|one| one.name.clone()))
+            .collect();
+        let ours = {
+            let mut kept = self.kept.locked();
+            if !wired.is_subset(&kept.get().wired) {
+                kept.apply(|kept| kept.wired.extend(wired));
+            }
+            kept.get().wired.iter().cloned().collect::<Vec<_>>()
+        };
+        if ours.is_empty() {
+            return true;
+        }
+        let mut groups: BTreeMap<BTreeMap<String, String>, Vec<CarryPlace>> = BTreeMap::new();
+        // 默认的那套：最后一个会话关了也要说
+        groups.entry(BTreeMap::new()).or_default();
+        for one in &made {
+            let env = one.shared.clone().unwrap_or_default();
+            groups.entry(env).or_default().push(CarryPlace {
+                cwd: one.cwd.clone(),
+                mcp: one.wired.clone(),
+            });
+        }
+        let mut done = true;
+        for (env, places) in groups {
+            let used = !places.is_empty();
+            let ask = CarrySync {
+                ctx: Ctx {
+                    env,
+                    ..self.ctx(program, "", "")
+                },
+                places,
+                ours: ours.clone(),
+            };
+            match self.native.carry_sync(program, &ask) {
+                Ok(synced) => {
+                    done &= !(synced.away && used);
+                    for one in synced.refused {
+                        crate::daemon::log(&format!(
+                            "{program} did not take MCP server {}: {}",
+                            one.option, one.why
+                        ));
+                    }
+                }
+                Err(why) => {
+                    crate::daemon::log(&format!("Could not register MCP servers: {why}"));
+                    done &= !used;
+                }
+            }
+        }
+        done
+    }
+
+    #[cfg(test)]
+    pub fn carried_in(&self, term: &str) -> Option<Made> {
+        let all = self.launches.made.locked();
+        all.values().find(|made| made.terms.contains(term)).cloned()
+    }
+
+    /// 终端 `term` 里的程序实际带上了哪些、没带上哪些，写进右侧栏的 `list`：程序说得出有几个工具的已经在里面。
+    pub fn show(&self, term: &str, list: &mut Vec<fr_core::about::Server>) {
+        use fr_core::about::Server;
+        let all = self.launches.made.locked();
+        let Some(made) = all.values().find(|made| made.terms.contains(term)) else {
+            return;
+        };
+        for (_, name) in &made.servers {
+            match list.iter_mut().find(|one| api::same_name(&one.name, name)) {
+                Some(one) => one.kuai = true,
+                None => list.push(Server {
+                    name: name.clone(),
+                    kuai: true,
+                    ..Server::default()
+                }),
+            }
+        }
+        for (name, why) in &made.refused {
+            list.push(Server {
+                name: name.clone(),
+                kuai: true,
+                why: why.clone(),
+                ..Server::default()
+            });
+        }
+    }
+
+    /// 凭条要的那个服务，变量代好了。
+    pub fn open(&self, ask: &api::Open) -> Result<api::Opened> {
+        let allowed = (self.launches.made.locked().values()).any(|made| {
+            !made.ticket.is_empty()
+                && made.ticket == ask.ticket
+                && made.servers.iter().any(|(id, _)| *id == ask.id)
+        });
+        if !allowed {
+            return Err(gone());
+        }
+        let one = (self.all().into_iter())
+            .find(|one| one.server.id == ask.id && one.asked.is_none())
+            .ok_or_else(gone)?;
+        self.resolve(&one)
+            .map_err(|why| refuse(ErrorCode::Failed, why))
+    }
+}
+
+/// 32 字节。
+fn secret_token() -> Option<String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// 没有密钥的照原样给程序。
+fn direct(one: &Ready, name: &str) -> CarryServer {
+    let vars: BTreeMap<String, String> = (one.server.vars.iter())
+        .map(|var| (var.name.clone(), format!("{}{}", var.prefix, var.value)))
+        .collect();
+    match &one.server.kind {
+        Kind::Cmd { command, args } => CarryServer {
+            name: name.to_string(),
+            command: command.clone(),
+            args: args.clone(),
+            env: vars,
+            ..CarryServer::default()
+        },
+        Kind::Url { url, sse } => CarryServer {
+            name: name.to_string(),
+            kind: match sse {
+                true => CarryKind::Sse,
+                false => CarryKind::Http,
+            },
+            url: url.clone(),
+            headers: vars,
+            ..CarryServer::default()
+        },
+    }
+}
+
+/// 插件要写的文件只能在这次启动的目录里，或者配置目录里名字以 `kuai-` 开头的。
+fn may_write(path: &Path, dir: &str, ctx: &Ctx) -> bool {
+    let climbs = |part: std::path::Component| part == std::path::Component::ParentDir;
+    if !path.is_absolute() || path.components().any(climbs) {
+        return false;
+    }
+    let named = (path.file_name()).is_some_and(|name| name.to_string_lossy().starts_with("kuai-"));
+    let config = crate::about::Seat::of(ctx).config_dir();
+    path.starts_with(dir) || named && path.parent() == Some(&*config)
+}
+
+/// 终端 `term` 认领 `key` 这次启动（直接运行、放进运行环境的：起的时候还没有终端）。
+pub fn attach(key: &str, term: &str) {
+    if let Some(hub) = hub().filter(|_| !key.is_empty()) {
+        hub.attach(key, term);
+    }
+}
+
+/// 凭条在哪：给了的照给的，没给的照终端找（只认自己配置文件的程序）。
+pub(super) fn ticket(given: Option<&Path>) -> Option<Ticket> {
+    let file = match given {
+        Some(file) => file.to_path_buf(),
+        None => {
+            let term = std::env::var("KUAI_TERM").ok()?;
+            let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+            if term.is_empty() || !term.chars().all(plain) {
+                return None;
+            }
+            let root = crate::dirs::kuai_root().join("launch");
+            let key = std::fs::read_to_string(root.join("at").join(term)).ok()?;
+            root.join(key.trim()).join("ticket")
+        }
+    };
+    serde_json::from_slice(&std::fs::read(file).ok()?).ok()
+}
+
+/// Kuai 写进配置文件的一条（[`super::owned`]）：没有凭条，照终端找。
+pub(super) fn pinned(id: &str) -> Value {
+    json!({ "command": entry(), "args": ["mcp", "run", id] })
+}
+
+/// 写进配置文件时叫什么：不看范围，`kuai mcp run` 照这次启动给不给。
+pub(super) fn pinned_name(one: &Ready) -> String {
+    wire(&one.server)
+}

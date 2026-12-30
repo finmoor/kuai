@@ -2,6 +2,27 @@
 
 use super::*;
 
+/// `mcp.send`：收到一条推一条，取消、断开时停下。
+fn send_mcp(conn: &Arc<Conn>, id: u64, params: Value) {
+    let conn = conn.clone();
+    spawn(move || {
+        let mut hold = |killer| {
+            (conn.running.locked()).insert(id, Stop::Kill(killer));
+        };
+        let done = crate::mcp::send(params, &mut hold, &mut |sent| {
+            let response = Response {
+                id,
+                chunk: true,
+                result: serde_json::to_value(sent).ok(),
+                ..Default::default()
+            };
+            conn.send(&response, &[]);
+        });
+        conn.running.locked().remove(&id);
+        conn.reply(id, done);
+    });
+}
+
 pub(super) fn handle(
     shared: &Arc<Shared>,
     conn: &Arc<Conn>,
@@ -623,6 +644,14 @@ pub(super) fn handle(
             let (conn, shared) = (conn.clone(), shared.clone());
             let (method, params) = (method.to_string(), request.params);
             spawn(move || conn.reply(id, crate::mail::request(&shared, &method, params)));
+        }
+        // MCP 服务的清单。`mcp.open`、`mcp.send` 只给 `kuai mcp run`，凭条说得出是哪次启动
+        fr_core::mcp::method::SEND => send_mcp(conn, id, request.params),
+        method if method.starts_with("mcp.") => {
+            let conn = conn.clone();
+            let (method, params) = (method.to_string(), request.params);
+            let peer = (conn.origin.as_ref()).and_then(|peer| peer.pid);
+            spawn(move || conn.reply(id, crate::mcp::answer(&method, params, peer)));
         }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {

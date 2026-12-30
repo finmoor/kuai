@@ -1,0 +1,644 @@
+//! MCP 服务的清单（[`fr_core::mcp`]，`mcp.*`）：加一次，由 Kuai 启动的各家 AI 程序都带上。
+//!
+//! - 清单在 `~/.kuai/mcp.json`（[`Kept`]）；密钥在凭据管理器或 `mcp-secrets.json`，认着给谁用
+//!   （[`Server::target`]）：地址、命令改了，原来的值不再用。
+//! - 会话带哪些、怎么带：[`launch`]。[`crate::carry`] 起程序以前来问。
+//! - 有密钥的服务写进程序配置的是 `kuai mcp run <编号>`（[`run`]），拿着凭条回来要；网址型的由常驻进程代发
+//!   （[`http`]），令牌不出常驻进程。
+//! - 各家自己配的只看（[`own`]），导入时才动；要写程序自己配置文件的（Antigravity）先问人（[`owned`]）。
+//! - 会话里的 AI 能加（`kuai mcp add`），但要人允许才生效；改、删、开关只能人来（[`Hub::asker`]）。
+
+mod check;
+mod http;
+pub mod launch;
+mod own;
+mod owned;
+mod project;
+pub mod run;
+mod sync;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use anyhow::Result;
+use fr_core::i18n::tr;
+use fr_core::mcp::{self as api, Asked, Board, Checked, End, Kind, Row, Save, Server, method as m};
+use fr_core::preset::Preset;
+use fr_core::program::Program;
+use fr_core::protocol::{ApiError, ErrorCode};
+use fr_core::tf;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::keyring::{Kepts, Keyring};
+use crate::native::Native;
+use crate::native::carry::Offered;
+use crate::private::{self, Stored};
+use crate::sync::LockExt as _;
+
+pub use launch::{Carried, attach};
+pub use owned::ours;
+
+const RING: Keyring = Keyring::new("kuai:mcp:");
+
+/// 存盘的。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    servers: Vec<One>,
+    /// 插件提供的（`<插件>/<编号>`）怎么开关
+    plugins: BTreeMap<String, Choice>,
+    /// 同意往它的配置文件里写的程序
+    agreed: BTreeSet<String>,
+    /// 上次检查的结果，和检查的是哪一版
+    checked: BTreeMap<String, (String, Checked)>,
+    /// 在程序的后台服务里登记过的名字（[`launch`]）
+    wired: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct One {
+    #[serde(flatten)]
+    server: Server,
+    /// AI 加的，还没人允许
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<Asked>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Choice {
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    off: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    only: Option<Vec<String>>,
+}
+
+/// 清单要问别处的。
+pub struct Around {
+    /// 各家程序的配置在哪个主目录下
+    pub home: String,
+    pub machine: String,
+    pub presets: Box<dyn Fn() -> Vec<Preset> + Send + Sync>,
+    /// 仓库清单里的目录
+    pub repos: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// 这个终端还在不在
+    pub alive: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    /// 清单变了：同步给别的主机
+    pub changed: Box<dyn Fn() + Send + Sync>,
+}
+
+pub struct Hub {
+    root: PathBuf,
+    kept: Mutex<Stored<Kept>>,
+    /// 写密钥的文件时拿着
+    safe: Mutex<()>,
+    native: Native,
+    around: Around,
+    launches: launch::Launches,
+    projects: project::Projects,
+}
+
+/// 一个能带的服务，不分是谁加的。
+#[derive(Debug, Clone, Default)]
+struct Ready {
+    server: Server,
+    asked: Option<Asked>,
+    /// 插件提供的
+    offered: Option<Offered>,
+    missing: Vec<String>,
+}
+
+static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
+
+/// 常驻进程里只有一份；命令行、单元测试里没有。
+pub fn hub() -> Option<&'static Arc<Hub>> {
+    HUB.get()
+}
+
+/// `mcp.*`（不含 [`m::SEND`]）。
+pub fn answer(method: &str, params: Value, peer: Option<u32>) -> Result<Value> {
+    let hub = hub().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
+    if method == m::OPEN {
+        let ask = serde_json::from_value(params)
+            .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))?;
+        let mut opened = hub.open(&ask)?;
+        // 网址型的由这里代发：地址、请求头不给出去
+        if let Kind::Url { url, .. } = &mut opened.kind {
+            url.clear();
+            opened.env.clear();
+        }
+        return Ok(serde_json::to_value(opened)?);
+    }
+    hub.request(method, params, peer)
+}
+
+/// `mcp.send`：替凭条说的那次启动发一条，收到的一条条交给 `each`；`hold` 拿到断开它的把手。
+pub fn send(
+    params: Value,
+    hold: &mut dyn FnMut(fr_core::exec::Killer),
+    each: &mut dyn FnMut(api::Sent),
+) -> Result<Value> {
+    let ask: api::Send = serde_json::from_value(params)
+        .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))?;
+    let hub = hub().ok_or_else(|| refuse(ErrorCode::Unsupported, tr("不支持的方法")))?;
+    let opened = hub.open(&api::Open {
+        ticket: ask.ticket,
+        id: ask.id,
+    })?;
+    let Kind::Url { url, .. } = opened.kind else {
+        return Err(gone());
+    };
+    let to = http::To {
+        url,
+        headers: opened.env.into_iter().collect(),
+    };
+    let place = (&*ask.session, &*ask.version);
+    let got = http::send(&to, place, &ask.message, None, hold, &mut |message| {
+        each(api::Sent {
+            message,
+            ..api::Sent::default()
+        });
+    })
+    .map_err(|why| refuse(ErrorCode::Failed, why))?;
+    Ok(serde_json::to_value(api::Sent {
+        message: Value::Null,
+        session: got.session,
+        status: Some(got.status),
+    })?)
+}
+
+/// 常驻进程启动时设。
+pub fn install(hub: Arc<Hub>) {
+    if HUB.set(hub.clone()).is_ok() {
+        hub.start();
+    }
+}
+
+fn refuse(code: ErrorCode, said: impl Into<String>) -> anyhow::Error {
+    ApiError::new(code, said).into()
+}
+
+fn gone() -> anyhow::Error {
+    refuse(ErrorCode::NotFound, tr("没有这个 MCP 服务"))
+}
+
+fn by_person() -> anyhow::Error {
+    refuse(ErrorCode::Unsupported, tr("请在 Kuai 中操作"))
+}
+
+impl Hub {
+    pub fn new(root: PathBuf, native: Native, around: Around) -> Arc<Hub> {
+        Arc::new(Hub {
+            kept: Mutex::new(Stored::open(root.join("mcp.json"))),
+            safe: Mutex::default(),
+            launches: launch::Launches::load(&root),
+            projects: Default::default(),
+            root,
+            native,
+            around,
+        })
+    }
+
+    /// `mcp.*`（不含 [`m::OPEN`]、[`m::SEND`]）。`peer`：直接连上来的那个进程，会话里的 AI 由它认出来。
+    pub fn request(&self, method: &str, params: Value, peer: Option<u32>) -> Result<Value> {
+        fn read<T: serde::de::DeserializeOwned>(params: Value) -> Result<T> {
+            serde_json::from_value(params)
+                .map_err(|err| refuse(ErrorCode::BadRequest, tf!("参数无效：{err}", err = err)))
+        }
+        let asker = || peer.and_then(|pid| self.asker(pid));
+        let person = || match asker() {
+            Some(_) => Err(by_person()),
+            None => Ok(()),
+        };
+        match method {
+            m::LIST => {}
+            m::SAVE => self.save(read(params)?, asker())?,
+            m::CHECK => {
+                let ask: api::Check = read(params)?;
+                self.check(&ask.ids);
+            }
+            m::SWITCH => {
+                person()?;
+                let ask: api::Switch = read(params)?;
+                self.choose(&ask.id, |off, _| match ask.on {
+                    true => drop(off.remove(&ask.program)),
+                    false => drop(off.insert(ask.program.clone())),
+                })?;
+            }
+            m::RANGE => {
+                person()?;
+                let ask: api::Range = read(params)?;
+                if ask.only.as_ref().is_some_and(Vec::is_empty) {
+                    return Err(refuse(ErrorCode::BadRequest, tr("请至少选择一个项目")));
+                }
+                self.choose(&ask.id, |_, only| *only = ask.only.clone())?;
+            }
+            m::ALLOW => {
+                person()?;
+                self.allow(&read(params)?)?;
+            }
+            m::REMOVE => {
+                person()?;
+                self.remove(params["id"].as_str().unwrap_or_default())?;
+            }
+            m::AGREE => {
+                person()?;
+                let ask: api::Agree = read(params)?;
+                self.kept.locked().change(|kept| match ask.on {
+                    true => kept.agreed.insert(ask.program.clone()),
+                    false => kept.agreed.remove(&ask.program),
+                })?;
+                self.write_files();
+            }
+            m::IMPORT => {
+                person()?;
+                let done = self.import(&read(params)?)?;
+                let board = self.board();
+                return Ok(serde_json::to_value(api::Imported { board, done })?);
+            }
+            _ => return Err(refuse(ErrorCode::Unsupported, tr("不支持的方法"))),
+        }
+        Ok(serde_json::to_value(self.board())?)
+    }
+
+    /// 清单里的和插件带来的，还没允许的也在里面。
+    fn all(&self) -> Vec<Ready> {
+        let kept = self.kept.locked().get().clone();
+        let values = self.values();
+        let mut all: Vec<Ready> = (kept.servers.into_iter())
+            .map(|one| Ready {
+                missing: (one.server.secrets())
+                    .filter(|var| self.secret_in(&values, &one.server, var).is_none())
+                    .map(str::to_string)
+                    .collect(),
+                server: one.server,
+                asked: one.asked,
+                offered: None,
+            })
+            .collect();
+        all.extend(self.native.mcp_offers().into_iter().map(|offered| {
+            let id = format!("{}/{}", offered.plugin, offered.id);
+            let choice = kept.plugins.get(&id).cloned().unwrap_or_default();
+            Ready {
+                server: Server {
+                    id,
+                    name: offered.name.clone(),
+                    kind: offered.kind.clone(),
+                    vars: Vec::new(),
+                    off: choice.off,
+                    only: choice.only,
+                },
+                asked: None,
+                missing: offered.missing.clone(),
+                offered: Some(offered),
+            }
+        }));
+        all
+    }
+
+    pub fn board(&self) -> Board {
+        let presets = (self.around.presets)();
+        let kept = self.kept.locked().get().clone();
+        let mut programs = Vec::new();
+        let mut own = Vec::new();
+        for program in Program::all() {
+            let there = self.native.has_program(program, &presets);
+            let carrier = self.native.carrier(program.id);
+            let Some(seat) = launch::seat(program, &carrier, there, &kept.agreed) else {
+                continue;
+            };
+            programs.push(seat);
+            own.extend(own::listed(self, program.id));
+        }
+        let servers = (self.all().into_iter())
+            .map(|one| {
+                let digest = one.server.digest();
+                let checked = (kept.checked.get(&one.server.id))
+                    .filter(|(of, _)| *of == digest_of_run(&one.server))
+                    .map(|(_, checked)| checked.clone());
+                let shadowed = (own.iter())
+                    .filter(|own| !own.off && api::same_name(&own.name, &wire(&one.server)))
+                    .map(|own| own.program.clone())
+                    .collect::<BTreeSet<_>>();
+                Row {
+                    digest,
+                    asked: one.asked,
+                    plugin: one.offered.map_or(String::new(), |offered| offered.plugin),
+                    missing: one.missing,
+                    shadowed: shadowed.into_iter().collect(),
+                    checked,
+                    server: one.server,
+                }
+            })
+            .collect();
+        Board {
+            servers,
+            own,
+            programs,
+            projects: self
+                .projects
+                .known(&self.around.machine, &(self.around.repos)()),
+        }
+    }
+
+    // ---------- 改 ----------
+
+    fn save(&self, save: Save, asker: Option<Asked>) -> Result<()> {
+        let Save {
+            mut server,
+            secrets,
+        } = save;
+        server.name = server.name.trim().to_string();
+        if let Some(wrong) = server.wrong() {
+            return Err(refuse(ErrorCode::BadRequest, wrong));
+        }
+        for var in server.vars.iter_mut().filter(|var| var.secret) {
+            var.value.clear();
+        }
+        // AI 只能加新的
+        if asker.is_some() && !server.id.is_empty() {
+            return Err(by_person());
+        }
+        let all = self.all();
+        let taken = |one: &&Ready| {
+            one.server.id != server.id && api::same_name(&wire(&one.server), &wire(&server))
+        };
+        if let Some(one) = all.iter().find(taken) {
+            let name = one.server.name.as_str();
+            return Err(refuse(
+                ErrorCode::Conflict,
+                tf!("已有名为「{name}」的 MCP 服务", name),
+            ));
+        }
+        if server.id.is_empty() {
+            let base = api::slug(&server.name, "server");
+            let used = |id: &str| all.iter().any(|one| one.server.id == id);
+            let mut id = base.clone();
+            let mut n = 2;
+            while used(&id) {
+                id = format!("{base}-{n}");
+                n += 1;
+            }
+            server.id = id;
+        } else if !(all.iter()).any(|one| one.server.id == server.id && one.offered.is_none()) {
+            return Err(gone());
+        }
+        let given = (server.secrets())
+            .filter_map(|var| Some((var, secrets.get(var).filter(|value| !value.is_empty())?)));
+        let given: Vec<(String, String)> = given
+            .map(|(var, value)| (var.to_string(), value.clone()))
+            .collect();
+        self.kept.locked().change(|kept| {
+            match (kept.servers.iter_mut()).find(|one| one.server.id == server.id) {
+                // 人改过的就是允许了的
+                Some(one) => {
+                    one.server = server.clone();
+                    one.asked = None;
+                }
+                None => kept.servers.push(One {
+                    server: server.clone(),
+                    asked: asker,
+                }),
+            }
+        })?;
+        for (var, value) in given {
+            self.put_secret(&server, &var, &value)?;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// 开关、范围：插件提供的另外记。
+    fn choose(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut BTreeSet<String>, &mut Option<Vec<String>>),
+    ) -> Result<()> {
+        let offered = || {
+            (self.native.mcp_offers().iter())
+                .any(|offered| format!("{}/{}", offered.plugin, offered.id) == id)
+        };
+        let plugin = id.contains('/') && offered();
+        let found = self.kept.locked().change(|kept| {
+            if plugin {
+                let one = kept.plugins.entry(id.to_string()).or_default();
+                change(&mut one.off, &mut one.only);
+                return true;
+            }
+            match (kept.servers.iter_mut()).find(|one| one.server.id == id) {
+                Some(one) => {
+                    change(&mut one.server.off, &mut one.server.only);
+                    true
+                }
+                None => false,
+            }
+        })?;
+        if !found {
+            return Err(gone());
+        }
+        self.changed();
+        Ok(())
+    }
+
+    fn allow(&self, ask: &api::Allow) -> Result<()> {
+        let done = self.kept.locked().change(|kept| {
+            let one = (kept.servers.iter_mut()).find(|one| one.server.id == ask.id)?;
+            let same = one.server.digest() == ask.digest;
+            if same {
+                one.asked = None;
+            }
+            Some(same)
+        })?;
+        match done {
+            None => Err(gone()),
+            Some(false) => Err(refuse(ErrorCode::Conflict, tr("内容已变化，请重新查看"))),
+            Some(true) => {
+                self.changed();
+                Ok(())
+            }
+        }
+    }
+
+    fn remove(&self, id: &str) -> Result<()> {
+        let gone_one = self.kept.locked().change(|kept| {
+            let at = (kept.servers.iter()).position(|one| one.server.id == id)?;
+            kept.checked.remove(id);
+            Some(kept.servers.remove(at).server)
+        })?;
+        let server = gone_one.ok_or_else(gone)?;
+        self.drop_secrets(&server);
+        self.changed();
+        Ok(())
+    }
+
+    /// 清单变了：程序的配置文件跟着改，告诉别的主机。
+    fn changed(&self) {
+        self.write_files();
+        (self.around.changed)();
+    }
+
+    // ---------- 密钥 ----------
+
+    fn secrets_file(&self) -> PathBuf {
+        self.root.join("mcp-secrets.json")
+    }
+
+    fn values(&self) -> Kepts {
+        private::load(&self.secrets_file())
+    }
+
+    fn put_secret(&self, server: &Server, var: &str, value: &str) -> Result<()> {
+        let _safe = self.safe.locked();
+        let file = self.secrets_file();
+        let mut all: Kepts = private::read(&file)?;
+        let name = format!("{}/{var}", server.id);
+        let about = (server.name.as_str(), &*server.target());
+        match RING.put(&mut all, &name, about, value) {
+            true => crate::keyring::save(&file, &all),
+            false => Ok(()),
+        }
+    }
+
+    /// 存着、又是给现在这个地方用的。
+    fn secret_in(&self, all: &Kepts, server: &Server, var: &str) -> Option<String> {
+        let name = format!("{}/{var}", server.id);
+        let target = server.target();
+        let stored = RING.stored(&name).unwrap_or_default();
+        let found = (stored.into_iter())
+            .find(|one| one.binding.as_deref() == Some(&target))
+            .map(|one| one.secret);
+        found.or_else(|| match all.get(&name)? {
+            crate::keyring::Kept::Bound { secret, binding } if *binding == target => {
+                Some(secret.clone())
+            }
+            _ => None,
+        })
+    }
+
+    fn drop_secrets(&self, server: &Server) {
+        let _safe = self.safe.locked();
+        let file = self.secrets_file();
+        let Ok(mut all) = private::read::<Kepts>(&file) else {
+            return;
+        };
+        let mut changed = false;
+        for var in server.secrets() {
+            let name = format!("{}/{var}", server.id);
+            let _ = RING.forget(&name);
+            changed |= all.remove(&name).is_some();
+        }
+        if changed && let Err(err) = crate::keyring::save(&file, &all) {
+            crate::daemon::log(&format!("{err:#}"));
+        }
+    }
+
+    /// 启动、连接 `one` 真正要用的：变量代好，`${名称}` 换成主机上的环境变量。缺什么是 Err（给人看的）。
+    fn resolve(&self, one: &Ready) -> Result<api::Opened, String> {
+        if let Some(var) = one.missing.first() {
+            return Err(tf!("缺少密钥 {name}", name = var));
+        }
+        let host = crate::launch_env::Env::for_command("");
+        let get = |name: &str| {
+            let there = host.get(name).map(str::to_string);
+            there.or_else(|| std::env::var(name).ok())
+        };
+        let fill = |text: &str| {
+            api::expand(text, get).map_err(|name| tf!("未设置环境变量 {name}", name = name))
+        };
+        if let Some(offered) = &one.offered {
+            return Ok(api::Opened {
+                name: one.server.name.clone(),
+                kind: offered.kind.clone(),
+                env: offered.env.clone(),
+                dir: offered.dir.clone(),
+            });
+        }
+        let values = self.values();
+        let mut env = BTreeMap::new();
+        for var in &one.server.vars {
+            let value = match var.secret {
+                true => (self.secret_in(&values, &one.server, &var.name))
+                    .ok_or_else(|| tf!("缺少密钥 {name}", name = var.name))?,
+                false => fill(&var.value)?,
+            };
+            env.insert(var.name.clone(), format!("{}{value}", var.prefix));
+        }
+        let kind = match &one.server.kind {
+            Kind::Cmd { command, args } => Kind::Cmd {
+                command: fill(command)?,
+                args: args.iter().map(|arg| fill(arg)).collect::<Result<_, _>>()?,
+            },
+            Kind::Url { url, sse } => Kind::Url {
+                url: fill(url)?,
+                sse: *sse,
+            },
+        };
+        Ok(api::Opened {
+            name: one.server.name.clone(),
+            kind,
+            env,
+            dir: String::new(),
+        })
+    }
+
+    // ---------- 检查 ----------
+
+    /// 连一次，等连完；还没允许的不连。
+    fn check(&self, ids: &[String]) {
+        let wanted: Vec<Ready> = (self.all().into_iter())
+            .filter(|one| one.asked.is_none())
+            .filter(|one| ids.is_empty() || ids.contains(&one.server.id))
+            .collect();
+        let done: Vec<(String, String, Checked)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (wanted.iter())
+                .map(|one| {
+                    scope.spawn(move || {
+                        let end = match self.resolve(one) {
+                            Ok(opened) => check::run(&opened),
+                            Err(why) => End::Failed { why },
+                        };
+                        let at = fr_core::store::now_ms() / 1000;
+                        let checked = Checked { at, end };
+                        (one.server.id.clone(), digest_of_run(&one.server), checked)
+                    })
+                })
+                .collect();
+            jobs.into_iter().filter_map(|job| job.join().ok()).collect()
+        });
+        self.kept.locked().apply(|kept| {
+            for (id, digest, checked) in done {
+                kept.checked.insert(id, (digest, checked));
+            }
+        });
+    }
+
+    // ---------- 谁在改 ----------
+
+    /// 进程 `pid` 是哪个会话里的 AI 程序起的；人在终端里敲的、不在会话里的是 None。不看环境变量：那是它自己能改的。
+    fn asker(&self, pid: u32) -> Option<Asked> {
+        let (program, session) = self.native.asker(pid)?;
+        Some(Asked { program, session })
+    }
+}
+
+/// 给程序看的名字，不管重名。
+fn wire(server: &Server) -> String {
+    api::slug(&server.name, &api::slug(&server.id, "server"))
+}
+
+/// 连得通连不通看的那几样：开关、范围变了不用重新检查。
+fn digest_of_run(server: &Server) -> String {
+    let bare = Server {
+        id: String::new(),
+        name: String::new(),
+        off: BTreeSet::new(),
+        only: None,
+        ..server.clone()
+    };
+    bare.digest()
+}
+
+#[cfg(test)]
+mod tests;

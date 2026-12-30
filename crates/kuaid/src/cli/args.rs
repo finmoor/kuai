@@ -118,6 +118,8 @@ pub enum Cmd {
     Notify(NotifyCmd),
     #[command(subcommand, about = tr("托管平台：GitHub、GitLab 等，查看和创建合并请求"))]
     Forge(ForgeCmd),
+    #[command(subcommand, about = tr("MCP 服务：添加一次，由 Kuai 启动的各 AI 程序都能使用"))]
+    Mcp(McpCmd),
     #[command(subcommand, about = tr("同步：各台主机的 SSH 主机、插件、预设、通知、托管平台保持一致"))]
     Sync(SyncCmd),
 }
@@ -131,6 +133,7 @@ pub enum ClassArg {
     Presets,
     Notify,
     Forges,
+    Mcp,
     Look,
 }
 
@@ -143,6 +146,7 @@ impl From<ClassArg> for fr_core::ledger::Class {
             ClassArg::Presets => Self::Presets,
             ClassArg::Notify => Self::Notify,
             ClassArg::Forges => Self::Forges,
+            ClassArg::Mcp => Self::Mcp,
             ClassArg::Look => Self::Look,
         }
     }
@@ -303,6 +307,54 @@ pub enum RequestStateArg {
     Closed,
     #[value(help = tr("全部"))]
     All,
+}
+
+#[derive(Subcommand)]
+pub enum McpCmd {
+    #[command(about = tr("列出 MCP 服务"))]
+    List,
+    #[command(about = tr("添加 MCP 服务"))]
+    Add {
+        #[arg(long, value_name = trc("参数名", "名称"))]
+        name: Option<String>,
+        #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("环境变量，可多次使用；密钥只写名称，随后输入"))]
+        env: Vec<String>,
+        #[arg(long, value_name = trc("参数名", "名称=值"), help = tr("请求头，可多次使用；密钥只写名称，随后输入"))]
+        header: Vec<String>,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = trc("参数名", "网址或命令"), help = tr("如 https://example.com/mcp、npx -y some-mcp，或一段 JSON 配置"))]
+        what: Vec<String>,
+    },
+    #[command(about = tr("删除 MCP 服务"))]
+    Remove {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+    },
+    #[command(about = tr("让一个 AI 程序使用"))]
+    On {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+        #[arg(value_name = trc("参数名", "程序"))]
+        program: String,
+    },
+    #[command(about = tr("不让一个 AI 程序使用"))]
+    Off {
+        #[arg(value_name = trc("参数名", "编号"))]
+        id: String,
+        #[arg(value_name = trc("参数名", "程序"))]
+        program: String,
+    },
+    #[command(about = tr("检查连接，列出工具；不写编号检查全部"))]
+    Check {
+        #[arg(value_name = trc("参数名", "编号"))]
+        ids: Vec<String>,
+    },
+    // 写进各家程序配置里的
+    #[command(hide = true)]
+    Run {
+        id: String,
+        #[arg(long)]
+        ticket: Option<std::path::PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]

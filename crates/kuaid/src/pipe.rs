@@ -296,6 +296,15 @@ impl Pipe {
         ok != 0 && session != 0
     }
 
+    /// 常驻进程这一头：对方是哪个进程。
+    pub fn client_pid(&self) -> Option<u32> {
+        use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+        let mut pid = 0u32;
+        // SAFETY: 句柄是这条连接的
+        let ok = unsafe { GetNamedPipeClientProcessId(self.shared.handle.0, &mut pid) };
+        (ok != 0 && pid != 0).then_some(pid)
+    }
+
     /// 发起一次重叠读写、等它结束：`timeout` 到了或者 `shutdown` 了就取消。取消的也等它真的结束
     /// 才返回（OVERLAPPED 和缓冲区要活到那时）。返回传了多少字节。
     fn io(

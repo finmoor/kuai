@@ -3,8 +3,9 @@
 //!
 //! **漏不了**：输入一行、直接运行的只收 [`Line`]，它只有这里造得出来。加新的入口时，会话要带什么不用再想一遍。
 //!
-//! 现在带上的：代理的设置（[`crate::proxy::adjust`]）、状态钩子（[`crate::hooks`]）。运行环境包好的
-//! （[`crate::native::runners`]）看不出里面是哪家了，照原样。
+//! 现在带上的：代理的设置（[`crate::proxy::adjust`]）、状态钩子（[`crate::hooks`]）、MCP 服务
+//! （[`crate::mcp::launch`]，带不上的照没带的命令起）。运行环境包好的看不出里面是哪家了，照原样：包以前已经带上了
+//! （[`crate::native::runners`]）。
 //!
 //! 真要输入的那一刻才拼：等代理、运行准备命令的时候，设置可能改了。
 
@@ -50,26 +51,63 @@ pub(crate) enum Way {
     Boxed,
 }
 
+/// 替谁起。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum For<'a> {
+    /// 这个终端
+    Term(&'a str),
+    /// 终端还没开出来：开好了用 [`crate::mcp::attach`] 说是哪个（[`Carried::key`]）
+    Later,
+    /// 只看命令是什么样，不起：不发凭条
+    Nobody,
+}
+
 /// 带好了的命令。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Carried {
     launch: Launch,
     way: Way,
+    /// 起它以前设的变量
+    env: Vec<(String, Option<String>)>,
+    key: String,
 }
 
 /// 给要起的命令 `launch` 带上该带的。`cwd`：终端的目录。
-pub(crate) fn prepare(launch: &Launch, cwd: &str, way: Way) -> Carried {
-    let launch = match way {
+pub(crate) fn prepare(launch: &Launch, cwd: &str, way: Way, who: For) -> Carried {
+    let mut launch = match way {
         Way::Own => crate::hooks::adjust(&crate::proxy::adjust(launch), cwd),
         Way::Linked => crate::hooks::adjust(launch, cwd),
         Way::Boxed => launch.clone(),
     };
-    Carried { launch, way }
+    let term = match who {
+        For::Term(term) => Some(term),
+        For::Later | For::Nobody => None,
+    };
+    let carried = (crate::mcp::hub())
+        .filter(|_| way != Way::Boxed && who != For::Nobody)
+        .and_then(|hub| hub.carry(&launch.command, cwd, term))
+        .unwrap_or_default();
+    if !carried.command.is_empty() {
+        launch.command = carried.command;
+    }
+    Carried {
+        launch,
+        way,
+        env: (carried.env.into_iter())
+            .map(|(name, value)| (name, Some(value)))
+            .collect(),
+        key: carried.key,
+    }
 }
 
 impl Carried {
     pub fn launch(&self) -> &Launch {
         &self.launch
+    }
+
+    /// 哪次启动；没带什么的是空的。
+    pub fn key(&self) -> &str {
+        &self.key
     }
 
     /// 带着提示词 `prompt`（见 [`Launch::carrying`]）。末尾附着图的也改成粘贴：写进命令的只是一行路径，图没附上。
@@ -102,7 +140,11 @@ impl Carried {
             true => self.launch.typed_line(shell),
             false => self.launch.line(shell),
         };
-        Line(prefix.to_string() + &crate::launch_env::typed(&line, lifted))
+        let set = shell.env_prefix(&self.env);
+        Line(format!(
+            "{prefix}{set}{}",
+            crate::launch_env::typed(&line, lifted)
+        ))
     }
 }
 
@@ -128,12 +170,12 @@ mod tests {
 
     #[test]
     fn 用户的命令带上钩子_包好的照原样() {
-        let own = prepare(&launch("claude --model opus"), "/w", Way::Own);
+        let own = prepare(&launch("claude --model opus"), "/w", Way::Own, For::Nobody);
         let line = own.line(Shell::Posix, true, &[], "");
         assert!(line.text().contains("--settings"), "{}", line.text());
         assert!(line.text().contains("--model opus"));
         let boxed = "docker run --rm node:22 claude --model opus";
-        let kept = prepare(&launch(boxed), "/w", Way::Boxed);
+        let kept = prepare(&launch(boxed), "/w", Way::Boxed, For::Nobody);
         assert_eq!(kept.launch().command, boxed);
         let line = kept.carrying("").line(Shell::Posix, true, &[], "");
         assert_eq!(line.text(), boxed, "界面上不写的参数包之前就加过了");
@@ -141,7 +183,7 @@ mod tests {
 
     #[test]
     fn 界面上不写的参数_只运行命令的不加() {
-        let codex = prepare(&launch("codex"), "/w", Way::Own).carrying("");
+        let codex = prepare(&launch("codex"), "/w", Way::Own, For::Nobody).carrying("");
         let typed = |full| {
             codex
                 .line(Shell::Posix, full, &[], "")
@@ -155,17 +197,16 @@ mod tests {
     fn 设进环境的不再写_换环境的写在最前面() {
         let lifted = vec![("CLAUDE_CONFIG_DIR".to_string(), "/home/me/.c2".to_string())];
         let own = launch("CLAUDE_CONFIG_DIR=/home/me/.c2 aider --yes");
-        let line =
-            prepare(&own, "/w", Way::Own)
-                .carrying("")
-                .line(Shell::Posix, true, &lifted, "A=1 ");
+        let line = prepare(&own, "/w", Way::Own, For::Nobody)
+            .carrying("")
+            .line(Shell::Posix, true, &lifted, "A=1 ");
         assert_eq!(line.text(), "A=1 aider --yes");
         assert_eq!(line.keys(), b"A=1 aider --yes\r");
     }
 
     #[test]
     fn 附着图的提示词改成粘贴() {
-        let own = prepare(&launch("claude"), "/w", Way::Own);
+        let own = prepare(&launch("claude"), "/w", Way::Own, For::Nobody);
         assert_eq!(own.clone().carrying("你好").launch().prompt, PromptVia::Arg);
         assert_eq!(own.pasted().launch().prompt, PromptVia::Paste);
     }

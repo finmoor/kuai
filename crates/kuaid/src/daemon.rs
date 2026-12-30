@@ -440,6 +440,7 @@ pub fn run(resume: Option<&str>) -> Result<()> {
         if !same_user(&stream) {
             continue;
         }
+        let pid = peer_pid(&stream);
         let shared = shared.clone();
         let spawned = std::thread::Builder::new()
             .name("kuaid-conn".into())
@@ -451,7 +452,12 @@ pub fn run(resume: Option<&str>) -> Result<()> {
                     Ok((reader, closer)) => {
                         // 挂断：两头都读到结尾
                         let hangup = move || drop(closer.shutdown(std::net::Shutdown::Both));
-                        conn::serve(&shared, reader, stream, hangup)
+                        let peer = conn::Peer {
+                            elevated: Box::new(|| false),
+                            interactive: false,
+                            pid,
+                        };
+                        conn::serve_peer(&shared, reader, stream, hangup, Some(peer))
                     }
                     Err(err) => log(&format!("New connection unusable: {err}")),
                 }
@@ -485,6 +491,31 @@ pub(crate) fn same_user(stream: &Stream) -> bool {
     {
         let _ = stream;
         true
+    }
+}
+
+/// 连上来的是哪个进程。
+fn peer_pid(stream: &Stream) -> Option<u32> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: 同 [`same_user`]
+        unsafe {
+            let mut cred: libc::ucred = std::mem::zeroed();
+            let mut len = size_of::<libc::ucred>() as libc::socklen_t;
+            let got = libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len,
+            );
+            (got == 0).then_some(cred.pid as u32).filter(|pid| *pid > 0)
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = stream;
+        None
     }
 }
 

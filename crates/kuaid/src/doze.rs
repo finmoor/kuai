@@ -27,7 +27,7 @@ use agent_claude::launch::{native_mode, unified_mode};
 use fr_core::program::Program;
 
 use crate::archive::{Recovered, agent_of};
-use crate::carry::{Line, Way, prepare};
+use crate::carry::{For, Line, Way, prepare};
 use crate::conn::Shared;
 use crate::deliver::{self, Look};
 use crate::homes::Used;
@@ -927,7 +927,7 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
             };
             // 配置目录开终端时设进去了（见 `Registry::wake_begin`）
             let lifted = crate::launch_env::lift(&plan.command);
-            prepare(&launch, dir, way).line(shell, true, &lifted, &prefix)
+            prepare(&launch, dir, way, For::Term(&woke.id)).line(shell, true, &lifted, &prefix)
         }
     };
     let begun = Instant::now();

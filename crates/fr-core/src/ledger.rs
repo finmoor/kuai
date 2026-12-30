@@ -45,18 +45,21 @@ pub enum Class {
     Presets,
     Notify,
     Forges,
+    /// MCP 服务的清单（[`crate::mcp`]）
+    Mcp,
     /// 电脑版的外观、终端、快捷键
     Look,
 }
 
 impl Class {
-    pub const ALL: [Class; 7] = [
+    pub const ALL: [Class; 8] = [
         Class::Hosts,
         Class::Ssh,
         Class::Plugins,
         Class::Presets,
         Class::Notify,
         Class::Forges,
+        Class::Mcp,
         Class::Look,
     ];
 
@@ -69,6 +72,7 @@ impl Class {
             Class::Presets => "presets",
             Class::Notify => "notify",
             Class::Forges => "forges",
+            Class::Mcp => "mcp",
             Class::Look => "look",
         }
     }
@@ -90,6 +94,8 @@ pub const DEFAULT: &str = "def";
 pub const CHANNEL: &str = "not";
 /// 托管平台，编号是主机名。
 pub const FORGE: &str = "frg";
+/// MCP 服务。
+pub const MCP: &str = "mcp";
 /// 界面设置，编号是 [`crate::look::Part::id`]。
 pub const LOOK: &str = "ui";
 
@@ -111,7 +117,7 @@ pub struct Kind {
 ///
 /// 各台的这张表要一样：加了种类、字段，改了分组，`sync.exchange` 的名字跟着换（加上版本号），两边不一样的不
 /// 互相同步，等另一台也更新。
-const KINDS: [Kind; 7] = [
+const KINDS: [Kind; 8] = [
     Kind {
         id: SOURCE,
         class: Class::Plugins,
@@ -154,6 +160,12 @@ const KINDS: [Kind; 7] = [
         id: FORGE,
         class: Class::Forges,
         groups: &[("to", &["forge", "set.*", "hid.*"])],
+    },
+    Kind {
+        id: MCP,
+        class: Class::Mcp,
+        // 带给谁也在里面：别的主机放宽了范围，和换了命令一样要核对
+        groups: &[("run", &["name", "run", "vars", "off", "only", "hid.*"])],
     },
     Kind {
         id: LOOK,
