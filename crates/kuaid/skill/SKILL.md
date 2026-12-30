@@ -113,7 +113,7 @@ kuai session capture <会话号> -n 20            # 看它的对话
 - 马上休眠（结束程序、留下会话，释放内存）：`kuai session sleep <会话>`；AI 在工作、等确认、有命令在跑时不休眠。
 - 不自动休眠：`kuai session no-sleep <会话>`，`--off` 取消。
 - 额度重置后自动继续：`kuai session auto-continue <会话>`，`--off` 关闭。
-- 归档后结束：`kuai session archive <会话> [--name <名称>] --yes`；结束：`kuai session close <会话>… --yes`。继续归档、继续定时任务运行的对话在 Kuai 中操作，命令行暂不支持。
+- 归档后结束：`kuai session archive <会话> [--name <名称>] --yes`；结束：`kuai session close <会话>… --yes`。AI 程序留在后台的命令（包括 `nohup` 起的）一并结束，需要一直运行的服务用 systemd、tmux 或 Docker 启动。继续归档、继续定时任务运行的对话在 Kuai 中操作，命令行暂不支持。
 - `kuai session attach`（`--read-only` 只看，`--detach-key` 换退出键）供人交互接入，不会自行结束，不要使用。`kuai session events --json`（`--target <会话>` 只看一个，`--since <修订号>` 接着上次）、`kuai session list --watch` 持续输出，须加超时。
 
 ## 归档

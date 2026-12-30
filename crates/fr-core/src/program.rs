@@ -88,6 +88,13 @@ pub fn tells() -> impl Iterator<Item = (&'static str, &'static str)> {
     SPECS.iter().filter_map(|spec| spec.term.tell)
 }
 
+/// AI 程序运行的命令，环境里带着其中一个：表里各家的（[`Term::command_vars`]），和好几家都设的 `AI_AGENT`（插件
+/// 支持的程序照它）。
+pub fn command_vars() -> Vec<&'static str> {
+    let own = SPECS.iter().flat_map(|spec| spec.term.command_vars);
+    own.copied().chain(["AI_AGENT"]).collect()
+}
+
 /// 这一行是 AI 程序的回答、调用的工具：以某家的 [`Term::reply`] 开头。
 pub fn is_reply(text: &str) -> bool {
     let Some(first) = text.chars().next() else {
@@ -196,6 +203,9 @@ pub struct Term {
     pub server: Option<Server>,
     /// 它的后台服务的子命令（`opencode serve`、`agy server run`）：第一个用到的起，几个终端连着同一个
     pub service: &'static [&'static str],
+    /// 它运行命令时加在环境里的变量：Linux 上关闭会话时，照它分清后台命令是 AI 起的还是人敲的（见
+    /// [`command_vars`]）。核对过的：Claude Code 2.1.358、Codex 0.179.0、OpenCode 2.5.1、pi 1.12.0
+    pub command_vars: &'static [&'static str],
     /// 往终端报状态（[`crate::term_status`]）的：终端认、却答不了它问的，设上这个环境变量照样报
     pub tell: Option<(&'static str, &'static str)>,
     /// Windows 上收不到粘贴标记、照按键来得快不快认粘贴的（Codex）：几行的话，行与行之间按这个键（见
@@ -1245,6 +1255,7 @@ const fn only(id: &'static str, name: &'static str, bins: &'static [&'static str
             args: None,
             server: None,
             service: &[],
+            command_vars: &[],
             tell: None,
             newline: None,
             attach: false,
@@ -1289,6 +1300,7 @@ const NO_TERM: Term = Term {
     args: None,
     server: None,
     service: &[],
+    command_vars: &[],
     tell: None,
     newline: None,
     attach: false,
@@ -1386,6 +1398,7 @@ static SPECS: [Spec; 14] = [
             }),
             server: None,
             service: &[],
+            command_vars: &["CLAUDECODE"],
             tell: None,
             newline: None,
             attach: true,
@@ -1503,6 +1516,7 @@ static SPECS: [Spec; 14] = [
             }),
             server: None,
             service: &[],
+            command_vars: &["CODEX_THREAD_ID"],
             tell: None,
             newline: Some("alt+enter"),
             attach: true,
@@ -1616,6 +1630,7 @@ static SPECS: [Spec; 14] = [
                 ],
             }),
             service: &["serve"],
+            command_vars: &["OPENCODE_SESSION_ID"],
             tell: None,
             newline: None,
             attach: true,
@@ -1722,6 +1737,7 @@ static SPECS: [Spec; 14] = [
             }),
             server: None,
             service: &["server", "run"],
+            command_vars: &["ANTIGRAVITY_CONVERSATION_ID"],
             tell: Some(("AGY_CLI_OSC7501", "on")),
             newline: None,
             attach: true,
@@ -1777,6 +1793,7 @@ static SPECS: [Spec; 14] = [
             }),
             // 1.12.0
             title_frame: Some(("π - ", " - ")),
+            command_vars: &["PI_CODING_AGENT"],
             args: Some(Args {
                 // 没有权限模式：做什么都不问
                 confirm: [None; 4],

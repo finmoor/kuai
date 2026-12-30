@@ -23,22 +23,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use super::{ANCESTRY, HELPER_GRACE, Procs, plain, process_args, win};
+use super::{ANCESTRY, HELPER_GRACE, MARK, Procs, SHARED, headless, plain, process_args, win};
 use crate::sync::LockExt as _;
-
-/// 环境变量：终端的标记（[`new_mark`]）。名字里不能有 KEY、TOKEN 这类字：Codex 运行命令时把它们去掉。
-pub const MARK: &str = "KUAI_TERM_MARK";
-
-/// 各个终端共用的 MSYS 后台程序：谁先用到就在谁的终端里，别的终端照它写的文件接着用。
-const SHARED: [&str; 7] = [
-    "ssh-agent",
-    "gpg-agent",
-    "keyboxd",
-    "scdaemon",
-    "dirmngr",
-    "tmux",
-    "screen",
-];
 
 /// 终端的标记：它的托管进程（就是调用的这个）的进程号和启动时刻。
 pub fn new_mark() -> String {
@@ -236,11 +222,6 @@ fn stays(procs: &Procs, all: &[Look], found: &HashSet<u32>) -> HashSet<u32> {
         found,
         found.iter().copied().filter(|pid| settled(*pid)),
     )
-}
-
-/// 命令行说了不开窗口（Chrome、Edge 的 `--headless`）。
-fn headless(args: &[String]) -> bool {
-    (args.iter().skip(1)).any(|arg| arg == "--headless" || arg.starts_with("--headless="))
 }
 
 /// 一个终端跑到外面的程序：结束终端时托管进程用。

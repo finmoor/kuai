@@ -535,6 +535,46 @@ fn 结束终端会把里面的程序都带走() {
     client.call("ping", json!({}));
 }
 
+/// AI 程序跑命令：另起一个会话，命令的环境里带着自己的变量；`&` 起的留在后台，那个 shell 马上退出。
+#[test]
+fn 关闭会话时_ai_留在后台的命令一起结束_人敲的和自己脱离了的服务留下() {
+    let home = Home::new();
+    let exe = home.install("1.0.0-aaaaaaaaaaaa");
+    let mut client = home.connect(&exe);
+    client.hello();
+    let script = "CLAUDECODE=1 setsid sh -c 'nohup sleep 600 >/dev/null 2>&1 & echo $! > nohup.tmp; \
+                  sh -c \"trap : TERM; while :; do sleep 1; done\" >/dev/null 2>&1 & echo $! > stubborn.tmp; \
+                  setsid sleep 601 >/dev/null 2>&1 & echo $! > service.tmp'\n\
+                  for one in nohup stubborn service; do mv $one.tmp $one; done\n";
+    std::fs::write(home.dir.join("agent.sh"), script).unwrap();
+    let (stream, opened) = client.open("repo", &home.dir);
+    client.input(
+        &opened.term,
+        "sh agent.sh; nohup sleep 602 >/dev/null 2>&1 &\n",
+    );
+    client.input(&opened.term, "echo $! > typed.tmp; mv typed.tmp typed\n");
+    let pid = |name: &str| {
+        let file = home.dir.join(name);
+        wait_until(name, || file.exists());
+        std::fs::read_to_string(&file).unwrap().trim().to_string()
+    };
+    let (nohup, stubborn) = (pid("nohup"), pid("stubborn"));
+    let (service, typed) = (pid("service"), pid("typed"));
+    for pid in [&nohup, &stubborn, &service, &typed] {
+        assert!(process_exists(pid));
+    }
+    client.call("session.close", json!({ "id": opened.term }));
+    client.exit_of(stream);
+    wait_until("后台命令结束", || !process_exists(&nohup));
+    // 叫停不理的，过一会儿强杀
+    wait_until("不理叫停的也结束", || !process_exists(&stubborn));
+    for pid in [&service, &typed] {
+        assert!(process_exists(pid));
+        // SAFETY: 只结束这条测试起的
+        unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+    }
+}
+
 #[test]
 fn 没人看着时结束的终端_归档里看得到() {
     let home = Home::new();

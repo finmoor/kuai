@@ -113,7 +113,7 @@ Other operations:
 - Sleep now (ends the program, keeps the session, frees memory): `kuai session sleep <session>`; refused while the AI is working, waiting for approval, or a command is running.
 - Don't sleep automatically: `kuai session no-sleep <session>`; `--off` clears it.
 - Continue after the usage limit resets: `kuai session auto-continue <session>`; `--off` turns it off.
-- Archive and close: `kuai session archive <session> [--name <name>] --yes`; close: `kuai session close <session>… --yes`. Resuming an archive or the chat of a task run is done in Kuai; the command line does not support it yet.
+- Archive and close: `kuai session archive <session> [--name <name>] --yes`; close: `kuai session close <session>… --yes`. Background commands the AI program left running, including those started with `nohup`, end with the session; start services that must keep running with systemd, tmux or Docker. Resuming an archive or the chat of a task run is done in Kuai; the command line does not support it yet.
 - `kuai session attach` (`--read-only` to watch, `--detach-key` to change the detach key) is for interactive use and does not exit on its own. Do not use it. `kuai session events --json` (`--target <session>` for one session, `--since <revision>` to continue from a revision) and `kuai session list --watch` stream output continuously, so set a timeout.
 
 ## Archives

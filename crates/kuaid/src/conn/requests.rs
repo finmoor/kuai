@@ -224,6 +224,7 @@ pub(super) fn archive_term(
         .ok_or_else(|| ApiError::new(ErrorCode::Unsupported, tr("当前主机未开启归档")))?;
     session.discard();
     shared.terms.close(term);
+    session.end_left();
     Ok(saved)
 }
 

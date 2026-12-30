@@ -730,8 +730,12 @@ pub(super) fn handle(
                 let (conn, shared) = (conn.clone(), shared.clone());
                 spawn(move || {
                     let made = made_of(&shared, &term);
+                    let session = shared.terms.get(&term);
                     let closed =
                         shared.tasks.close_term(&shared, &term) || shared.terms.close(&term);
+                    if let Some(session) = session {
+                        session.end_left();
+                    }
                     shared.archive.forget_live(&term);
                     conn.reply(id, Ok(json!({ "closed": closed })));
                     worktree_after(&shared, made);

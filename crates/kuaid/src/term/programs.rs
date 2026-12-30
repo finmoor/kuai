@@ -7,15 +7,40 @@
 //! - Windows：没有前台进程组，看 shell 起的子进程。只替别的程序开路的（[`WRAPPERS`]、[`RUNNERS`]）
 //!   看它起的程序。Git Bash 里有的程序从 shell 往下找不到（npm 装的命令就是），照连着的控制台认
 //!   （[`Procs::strays`]）。
-//! - Windows 上跑到终端作业外面的另外认（[`escaped`]）：不列在这里，结束终端时一起结束。
+//! - Windows 上跑到终端作业外面的（[`escaped`]）、Linux 上 AI 程序留在后台的（[`left`]）另外认：不列在这里，
+//!   结束会话时一起结束。
 //! - npm 装的命令报命令名，不报 node（[`npm_command`]）：Windows 上敲 `codex` 运行的是 npm 生成的
 //!   `.ps1`、`.cmd` 包装，里面用 node 运行包里的脚本（Codex 的 node 下面才是 `codex.exe`）；Linux 上
 //!   没改进程名的（Gemini CLI、旧版 Node 上的 Codex）也叫 node。
 
 #[cfg(windows)]
 pub mod escaped;
+#[cfg(any(target_os = "linux", test))]
+pub mod left;
 
 use fr_core::program::Program;
+
+/// 环境变量：会话的标记，照它认出跑到终端外面的程序是哪个会话里的（[`escaped`]、[`left`]）。名字里不能有 KEY、
+/// TOKEN 这类字：Codex 运行命令时把它们去掉。
+pub const MARK: &str = "KUAI_TERM_MARK";
+
+/// 各个终端共用的后台程序：谁先用到就在谁的终端里，别的终端照它写的文件接着用。
+#[cfg(any(windows, target_os = "linux"))]
+const SHARED: [&str; 7] = [
+    "ssh-agent",
+    "gpg-agent",
+    "keyboxd",
+    "scdaemon",
+    "dirmngr",
+    "tmux",
+    "screen",
+];
+
+/// 命令行说了不开窗口（Chrome、Edge 的 `--headless`）。
+#[cfg(any(windows, target_os = "linux"))]
+fn headless(args: &[String]) -> bool {
+    (args.iter().skip(1)).any(|arg| arg == "--headless" || arg.starts_with("--headless="))
+}
 
 /// 前台那一组进程不是 shell 自己时，返回它的名字；shell 在等输入时是空的。查不到名字（/proc 挂了
 /// hidepid 看不到别的用户的进程、组长刚退出）时是一个空串：客户端照样当作有程序在跑，结束前先问，

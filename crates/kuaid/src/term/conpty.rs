@@ -36,6 +36,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::core::HRESULT;
 use windows_sys::s;
 
+use super::programs::MARK;
 use super::programs::escaped::{self, Escaped};
 use super::{Size, shared};
 use crate::sync::LockExt as _;
@@ -168,8 +169,8 @@ impl Console {
         let mark = escaped::new_mark();
         let mut env = env.to_vec();
         // 在 Kuai 的终端里起的开发版，环境里带着外面那个终端的
-        env.retain(|(name, _)| !name.eq_ignore_ascii_case(escaped::MARK));
-        env.push((escaped::MARK.into(), mark.clone()));
+        env.retain(|(name, _)| !name.eq_ignore_ascii_case(MARK));
+        env.push((MARK.into(), mark.clone()));
         let started = start_process(hpc, program, cwd, &env);
         let (process, pid) = match started {
             Ok(started) => started,

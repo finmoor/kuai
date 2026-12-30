@@ -111,6 +111,12 @@ impl Pty {
             true => cmd.env_remove("KUAI_TERM"),
             false => cmd.env("KUAI_TERM", &spawn.term),
         };
+        // 关闭会话时照它找 AI 程序留在后台的命令
+        #[cfg(target_os = "linux")]
+        if !spawn.term.is_empty() {
+            let mark = super::programs::left::mark(&spawn.term, spawn.created);
+            cmd.env(super::programs::MARK, mark);
+        }
         // SAFETY: 闭包在 fork 之后、exec 之前的子进程里跑，只做系统调用
         unsafe {
             cmd.pre_exec(|| {
@@ -516,13 +522,16 @@ pub fn passwd_shell() -> Option<String> {
     usable.then(|| shell.to_string())
 }
 
-/// shell 的环境变量：kuaid 自己的那些，去掉只属于某一条 ssh 连接的和 kuaid 内部用的，
-/// 再加上终端的类型和调用方给的。
+/// shell 的环境变量：kuaid 自己的那些，去掉只属于某一条 ssh 连接的、kuaid 内部用的，和 AI 程序给命令加的
+/// （kuaid 是它拉起来的时候有：留着的话，人在终端里敲的也像是它起的），再加上终端的类型和调用方给的。
 pub(crate) fn shell_env(shell: &str, extra: &[(String, String)]) -> Vec<(String, String)> {
+    let commands = fr_core::program::command_vars();
     let internal = |key: &str| {
         key.starts_with("SSH_")
             || key.starts_with("FR_")
             || matches!(key, "GIT_ASKPASS" | "TERM" | "COLORTERM" | "SHELL")
+            || key == super::programs::MARK
+            || commands.contains(&key)
     };
     let mut env: Vec<(String, String)> = std::env::vars_os()
         .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))

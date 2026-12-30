@@ -860,6 +860,19 @@ impl Session {
         self.discard.load(Ordering::Acquire)
     }
 
+    /// 用户刚关闭、归档了它：AI 程序留在后台的命令也结束，不等做完。休眠的也一样，休眠时没动它们。只有 Linux
+    /// 上另外做（[`programs::left`]），Windows 上结束终端时已经一起结束了。
+    pub fn end_left(self: Arc<Self>) {
+        #[cfg(target_os = "linux")]
+        if self.ssh.is_none() {
+            let mark = programs::left::mark(&self.id, self.created);
+            programs::left::end_after(mark, move || match &self.asleep {
+                Some(asleep) => asleep.next().is_some_and(|next| next.is_alive()),
+                None => self.is_alive(),
+            });
+        }
+    }
+
     /// 屏幕上的字最后一次变的时候（没变过是 None）。
     pub fn changed_at(&self) -> Option<Moment> {
         self.state.locked().activity.last_change
