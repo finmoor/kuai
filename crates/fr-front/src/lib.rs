@@ -9,6 +9,7 @@ pub mod forge;
 pub mod form;
 pub mod interlink;
 pub mod links;
+pub mod mcp;
 pub mod message;
 pub mod mods;
 pub mod os;

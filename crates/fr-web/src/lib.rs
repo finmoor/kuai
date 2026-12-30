@@ -29,6 +29,7 @@ pub mod hosts;
 pub use fr_front::links;
 use fr_front::{remote, servers, tokens};
 pub mod manage;
+pub mod mcp;
 pub mod message;
 pub mod mods;
 pub mod pair;

@@ -55,6 +55,8 @@ import io.github.finmoor.kuai.core.HostDetail
 import io.github.finmoor.kuai.core.HostStatus
 import io.github.finmoor.kuai.core.HostView
 import io.github.finmoor.kuai.core.SessionActions
+import io.github.finmoor.kuai.core.mcpSide
+import io.github.finmoor.kuai.front.McpSide
 import io.github.finmoor.kuai.front.RollAct
 import io.github.finmoor.kuai.front.RollView
 import io.github.finmoor.kuai.front.RunnerMark
@@ -210,8 +212,8 @@ internal fun Field(label: String, value: String, mono: Boolean = false, note: St
 /** 「重新连接」最多转多久（毫秒） */
 private const val REDIAL = 15_000L
 
-/** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「插件」「通知」
- * 「同步」（各进一页，见 Plugins.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
+/** 主机页：占用、网速、占用最多的进程（点占用进「概览」，见 HostInfo.kt），地址、账户、连接方式；下面是「AI 程序」「MCP」「插件」
+ * 「通知」「同步」（各进一页，见 Plugins.kt、Mcp.kt、Notify.kt、Sync.kt）。主机有这几项功能才有。没连着的写原因，底下是去连接、去处理的按钮。
  * 电脑另有主机密钥；经它连接的主机由电脑核对主机密钥。「移除主机…」：电脑是从手机上移除，别的从各台的名单里移除。
  * `hub` 是电脑，`others` 是经它连接的主机有几台，`roll` 是电脑的主机名单。 */
 @Composable
@@ -235,6 +237,8 @@ fun HostScreen(
     var extras by remember { mutableStateOf<List<String>>(emptyList()) }
     var waiting by remember { mutableStateOf(0u) }
     var notify by remember { mutableStateOf(false) }
+    // MCP 服务有几个、要处理的；旧版主机没有这一行
+    var mcp by remember { mutableStateOf<McpSide?>(null) }
     // 主机编号；旧版主机没有
     var code by remember { mutableStateOf("") }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
@@ -246,6 +250,8 @@ fun HostScreen(
         extras = call { core.hostExtras(host.id) }.getOrDefault(emptyList())
         waiting = if ("plugins" in extras) call { core.plugins(host.id).waiting }.getOrDefault(0u) else 0u
         notify = call { core.canNotify(host.id) }.getOrDefault(false)
+        val servers = call { core.canMcp(host.id) }.getOrDefault(false)
+        mcp = if (servers) call { mcpSide(core.mcpList(host.id)) }.getOrDefault(McpSide(0u, "")) else null
         code = call { core.interlink(host.id).code }.getOrDefault("")
     }
     val connected = host.status is HostStatus.Connected
@@ -257,6 +263,7 @@ fun HostScreen(
     when (sub) {
         "overview" -> return LoadScreen(stringResource(R.string.overview), host.name, connected, load) { sub = null }
         "programs" -> return ProgramsScreen(core, host.id) { sub = null }
+        "mcp" -> return McpScreen(core, host.id, connected, onPlugins = { sub = "plugins" }) { sub = null }
         "plugins" -> return PluginsScreen(core, host.id) { sub = null }
         "notify" -> return NotifyScreen(core, host.id) { sub = null }
         "sync" -> return SyncScreen(core, host.id, host.name) { sub = null }
@@ -348,9 +355,14 @@ fun HostScreen(
             AccessRow(core, host, hub, access)
             ErrorLine(access.error)
             val (programs, plugins) = listOf("programs" in extras, "plugins" in extras)
-            if (programs || plugins || notify || connected) {
+            val servers = mcp
+            if (programs || plugins || notify || servers != null || connected) {
                 SectionLabel(stringResource(R.string.this_host))
                 if (programs) ValueRow(stringResource(R.string.ai_programs), "") { sub = "programs" }
+                if (servers != null) {
+                    val text = servers.need.ifEmpty { if (servers.count > 0u) servers.count.toString() else "" }
+                    ValueRow("MCP", text, valueColor = if (servers.need.isEmpty()) null else p.wait) { sub = "mcp" }
+                }
                 if (plugins) {
                     // 等着确认的插件有几个（未确认、文件变了）
                     ValueRow(stringResource(R.string.plugins), if (waiting > 0u) waiting.toString() else "", valueColor = p.wait) { sub = "plugins" }

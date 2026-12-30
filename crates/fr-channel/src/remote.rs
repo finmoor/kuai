@@ -1221,6 +1221,17 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// MCP 服务的清单（`mcp.*`，能力 `mcp`，见 [`fr_core::mcp`]）：改动都回改完以后的整份
+    /// （[`fr_core::mcp::Board`]），导入的回 [`fr_core::mcp::Imported`]。
+    pub fn mcp<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> BoxFuture<'static, Result<T>> {
+        let call = self.call(method, params, Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
     /// 有哪些触发器、哪些任务的没生效（`task.triggers`，能力 `notify`）。
     pub fn task_triggers(&self) -> BoxFuture<'static, Result<fr_core::tasks::Triggers>> {
         let call = self.call(fr_core::tasks::TRIGGERS, json!({}), Vec::new());

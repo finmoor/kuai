@@ -473,9 +473,10 @@ impl Server {
     }
 }
 
-/// 给人看的一个词：有空格、引号的加引号。
+/// 给人看的一个词：有空格、引号的加引号，[`words`] 会当成转义的反斜杠（`\\srv\x`、`C:\dir\`）也加。
 fn shown_word(word: &str) -> String {
-    match word.is_empty() || word.contains([' ', '\t', '"', '\'']) {
+    let slashed = word.contains("\\\\") || word.ends_with('\\');
+    match word.is_empty() || slashed || word.contains([' ', '\t', '"', '\'']) {
         true => format!("\"{}\"", word.replace('\\', "\\\\").replace('"', "\\\"")),
         false => word.to_string(),
     }
@@ -1058,7 +1059,8 @@ fn holds_place(value: &str) -> bool {
 }
 
 /// 照 shell 的写法拆成词：单双引号、反斜杠（只在引号、空格前面，Windows 的路径照原样）。引号没收尾的是 None。
-fn words(text: &str) -> Option<Vec<String>> {
+/// 编辑时把 [`Server::at`] 写出来的一行拆回去也用它。
+pub fn words(text: &str) -> Option<Vec<String>> {
     let mut made: Vec<String> = Vec::new();
     let mut word: Option<String> = None;
     let mut quote = None;

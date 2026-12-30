@@ -1,0 +1,104 @@
+/* 管理此主机 → MCP（同电脑版 mcp_page.rs） */
+.mcp .ly-words b { display: flex; align-items: center; gap: 8px; }
+.mcp .ly-words .mono { font-size: calc(12px * var(--k)); }
+.mcp .plg-chip { font-style: normal; }
+.mcp-tile { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; background: var(--cur); color: var(--mute); font-size: calc(13px * var(--k)); font-weight: 600; }
+.mcp-st { min-width: 84px; max-width: 260px; }
+.mcp-st > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* 各家程序的图标：开着的亮，关着的暗；用自己的带一个点 */
+.mcp-seats { flex: none; display: inline-flex; gap: 2px; }
+.mcp-seats button { position: relative; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 7px; color: var(--fg); opacity: .24; }
+.mcp-seats button:hover:not(:disabled) { background: var(--hov); opacity: .7; }
+.mcp-seats button:is(.on, .own), .mcp-seats button:is(.on, .own):hover:not(:disabled) { opacity: 1; }
+.mcp-seats button:disabled { cursor: default; }
+.mcp-seats button:is(.absent, .unsupported) { opacity: .1; }
+.mcp-seats .own::after { content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--act); }
+.mcp-seats svg { width: 15px; height: 15px; }
+.mcp-strip { margin-bottom: 16px; }
+/* 单个服务 */
+.mcp-at { max-width: 420px; overflow-wrap: anywhere; font: calc(12.5px * var(--k))/calc(19px * var(--k)) var(--mono); color: var(--mute); user-select: text; }
+.mcp-prog { gap: 12px; }
+.mcp-prog > svg { flex: none; width: 16px; height: 16px; }
+.mcp-proj { min-height: 40px; gap: 11px; padding: 6px 16px; cursor: pointer; }
+.mcp-proj:hover { background: var(--hov); }
+.mcp-proj .pf-name { flex-direction: row; align-items: baseline; gap: 10px; }
+.mcp-proj .pf-name > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-proj .pf-name > b { flex: none; max-width: 60%; }
+.mcp-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+.mcp-tools code { padding: 2px 8px; border-radius: 6px; background: var(--hov); font: calc(12px * var(--k))/calc(20px * var(--k)) var(--mono); overflow-wrap: anywhere; user-select: text; }
+/* 添加 */
+.gfilter.mcp-find { flex: 1; min-width: 0; height: 36px; padding: 0 8px 0 12px; border-radius: 10px; }
+.mcp-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.mcp-card { min-width: 0; height: 60px; padding: 0 12px; display: flex; align-items: center; gap: 11px; border-radius: 12px; background: var(--field); box-shadow: var(--face); white-space: nowrap; }
+.mcp-row.tall { align-items: flex-start; padding: 12px 16px; white-space: normal; }
+.mcp-row.tall > .pchk { margin-top: 6px; }
+.mcp-entry { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: var(--s); line-height: calc(18px * var(--k)); overflow-wrap: anywhere; }
+.mcp-entry > b { display: flex; align-items: center; gap: 8px; font-size: calc(13.5px * var(--k)); line-height: calc(20px * var(--k)); font-weight: 400; }
+.mcp-entry > code { font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); user-select: text; }
+.mcp-entry > small { font-size: var(--s); color: var(--mute); }
+.mcp-entry > small.warn { color: var(--wait); } .mcp-entry > small.bad { color: var(--bad); }
+.mcp-var { font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); overflow-wrap: anywhere; }
+.mcp-var > b { margin-right: 6px; font-weight: 400; color: var(--fg); }
+.mcp-var.warn { color: var(--wait); }
+/* 对话框：窗口矮时在里面滚，按钮留在下面 */
+.mcp-form, .mcp-imp { overflow-y: auto; }
+.mcp-form { max-height: max(200px, calc(100vh - 180px)); display: flex; flex-direction: column; gap: 14px; margin: 0 -4px; padding: 4px; }
+.mcp-form .ly-fl { width: 72px; }
+:not(:lang(zh)) > body .mcp-form .ly-fl { width: 104px; }
+.mcp-kv { width: 100%; display: flex; align-items: center; gap: 6px; }
+.mcp-kv > .field { flex: 1; min-width: 0; }
+.mcp-kv > .field.mcp-val { flex: 1.4; }
+.mcp-val { display: flex; align-items: center; gap: 4px; }
+.mcp-val > i { flex: none; font: normal calc(12.5px * var(--k)) var(--mono); color: var(--mute); white-space: pre; }
+.mcp-val > input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: none; font-size: inherit; }
+.mcp-val:focus-within { box-shadow: var(--fring); }
+.mcp-more { display: flex; gap: 6px; }
+.mcp-form .mcp-more .btn { height: 24px; }
+.mcp-form .ly-fnote.warn { color: var(--wait); }
+.mcp-imp { max-height: max(200px, calc(100vh - 260px)); display: flex; flex-direction: column; gap: 12px; margin-bottom: 14px; }
+.mcp-gh { display: flex; align-items: center; gap: 10px; min-height: 26px; }
+.mcp-gh small { font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mcp-cb { display: block; }
+.mcp-gh + .mcp-cb { margin-left: 24px; }
+.mcp-cb code, .mcp-what code { display: block; font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--mute); overflow-wrap: anywhere; }
+.mcp-cb small { display: block; margin-top: 2px; font: calc(12px * var(--k))/calc(18px * var(--k)) var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+.mcp-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; margin: 4px 0 0 24px; }
+.mcp-two button { min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--hov); text-align: left; }
+.mcp-two button.on { background: var(--sel); box-shadow: var(--ring); }
+.mcp-two button:disabled { opacity: .5; }
+.mcp-two button > span:first-child { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; font-size: calc(13px * var(--k)); }
+.mcp-two svg { width: 14px; height: 14px; }
+.mcp-drops { display: flex; flex-direction: column; gap: 3px; margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: var(--hov); font-size: calc(12.5px * var(--k)); line-height: calc(19px * var(--k)); color: var(--mute); overflow-wrap: anywhere; }
+.mcp-took { max-height: max(200px, calc(100vh - 260px)); overflow-y: auto; border-radius: 12px; background: var(--hov); }
+.mcp-took > div { display: flex; align-items: flex-start; gap: 11px; padding: 10px 14px; }
+.mcp-took > div + div { border-top: 1px solid var(--line); }
+.mcp-took svg { flex: none; width: 15px; height: 15px; margin-top: 3px; color: var(--act); }
+.mcp-took .bad svg, .mcp-took .bad small:first-of-type { color: var(--bad); }
+.mcp-took span { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.mcp-took b { font-weight: 400; }
+.mcp-took b > i { margin-left: 8px; font-style: normal; font-size: var(--s); color: var(--mute); }
+.mcp-took small { font-size: calc(12.5px * var(--k)); line-height: calc(19px * var(--k)); color: var(--mute); }
+.mcp-what { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; padding: 12px 14px; border-radius: 12px; background: var(--code); }
+.mcp-what small { font-size: calc(12.5px * var(--k)); color: var(--mute); }
+.mcp-what code { max-height: 220px; overflow-y: auto; color: var(--fg); user-select: text; }
+.mcp-facts { display: flex; flex-direction: column; gap: 4px; margin: 12px 0 0; font-size: calc(13px * var(--k)); }
+.mcp-facts > div { display: flex; gap: 14px; }
+.mcp-facts dt { flex: none; width: 96px; color: var(--mute); }
+.mcp-facts dd { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.mcp-dlg .mcp-left { margin-right: auto; background: none; }
+.mcp-dlg .mcp-left:hover:not(:disabled) { background: var(--hov); }
+@media (max-width: 760px) {
+  /* 手机宽：状态、按钮、图标另起一行 */
+  .mcp-row { flex-wrap: wrap; padding: 9px 14px; }
+  .mcp-row .ly-words { flex-basis: calc(100% - 40px); }
+  .mcp-row:not(.tall) > .ly-cell { margin-left: 40px; justify-content: flex-start; max-width: 100%; }
+  .mcp-row > .mcp-seats { margin-left: auto; }
+  .mcp-seats button { width: 34px; height: 34px; }
+  .mcp-seats svg { width: 17px; height: 17px; }
+  .mcp-row.tall { flex-wrap: nowrap; }
+  .mcp-at { max-width: 60vw; }
+  .mcp-card { height: 64px; }
+  .mcp-kv { flex-wrap: wrap; }
+  .mcp-kv > .field { flex: 1 1 100%; }
+  .mcp-kv > .field.mcp-val { flex: 1 1 60%; }
+}
