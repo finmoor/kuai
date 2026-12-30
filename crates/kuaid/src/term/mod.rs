@@ -1612,11 +1612,6 @@ impl Session {
             .map(|(_, dir)| dir.into())
     }
 
-    /// 往这个终端里输入的一行（见 `crate::launch_env::typed`）。
-    pub fn typed_line(&self, line: &str) -> String {
-        crate::launch_env::typed(line, &self.lifted())
-    }
-
     /// shell 的进程号：程序已经结束、查不到时是 None。对话视图靠它认出终端里的 Claude Code（`chat.rs`）。
     pub fn shell_pid(&self) -> Option<u32> {
         if !self.is_alive() {

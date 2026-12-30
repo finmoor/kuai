@@ -18,6 +18,7 @@ use fr_plugin::proto::{Plan, Ref};
 
 use super::requests::{log_failed, term_env, term_source};
 use super::*;
+use crate::carry::Line;
 use crate::deliver::{Typed, finished, last_words, taken};
 use crate::native::runners::{Boxed, Want};
 use crate::native::{Native, Picks};
@@ -782,7 +783,7 @@ impl Typist<'_> {
                     if !wait_prompt(&self.session) {
                         return;
                     }
-                    self.enter(prep, Step::Prepping);
+                    self.enter(Line::plain(prep), Step::Prepping);
                 }
                 Step::Prepping => {
                     if !prep_over(&self.session) {
@@ -850,10 +851,10 @@ impl Typist<'_> {
     }
 
     /// 输入一行、回车，就到了 `step`。
-    fn enter(&mut self, line: String, step: Step) {
+    fn enter(&mut self, line: Line, step: Step) {
         let (session, kept) = (&self.session, &mut self.kept);
         self.starts.act(&session.id, || {
-            session.input(format!("{line}\r").into_bytes());
+            session.input(line.keys());
             kept.step = step;
             ((), Some(kept.note()))
         });

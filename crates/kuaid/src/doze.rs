@@ -27,6 +27,7 @@ use agent_claude::launch::{native_mode, unified_mode};
 use fr_core::program::Program;
 
 use crate::archive::{Recovered, agent_of};
+use crate::carry::{Line, Way, prepare};
 use crate::conn::Shared;
 use crate::deliver::{self, Look};
 use crate::homes::Used;
@@ -898,7 +899,7 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
             return Came::Failed(crate::proxy::timed_out(&proxy));
         }
     }
-    // 和新开时一样带上代理、状态钩子
+    // 和新开时一样带上该带的
     let launch = Launch {
         command: plan.command.clone(),
         prompt: PromptVia::Paste,
@@ -907,9 +908,10 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
     };
     let dir = plan.cwd.as_deref().unwrap_or(&woke.cwd);
     // 等的时候改了代理：shell 里还是开的时候那份，先换成现在的
+    let prefix = crate::proxy::env_prefix(opened.as_ref(), shell);
     let line = match woke.wrapped() {
         // 运行环境包好的（刚重新包过）照原样
-        Some(wrapped) => match shell.argv_line(&wrapped.outer) {
+        Some(wrapped) => match Line::wrapped(&wrapped.outer, shell, &prefix) {
             Ok(line) => line,
             Err(word) => {
                 return Came::Failed(tf!(
@@ -919,16 +921,15 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
             }
         },
         None => {
-            let launch = match plan.linked {
-                true => launch,
-                false => crate::proxy::adjust(&launch),
+            let way = match plan.linked {
+                true => Way::Linked,
+                false => Way::Own,
             };
-            crate::hooks::adjust(&launch, dir).typed_line(shell)
+            // 配置目录开终端时设进去了（见 `Registry::wake_begin`）
+            let lifted = crate::launch_env::lift(&plan.command);
+            prepare(&launch, dir, way).line(shell, true, &lifted, &prefix)
         }
     };
-    // 配置目录开终端时设进去了（见 `Registry::wake_begin`）
-    let line = crate::launch_env::typed(&line, &crate::launch_env::lift(&plan.command));
-    let line = crate::proxy::env_prefix(opened.as_ref(), shell) + &line;
     let begun = Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(100));
@@ -945,7 +946,7 @@ fn bring_up(shared: &Shared, woke: &Arc<Session>, plan: &Plan) -> Came {
             break;
         }
     }
-    woke.input(format!("{line}\r").into_bytes());
+    woke.input(line.keys());
     // 停在要人答的框上（要登录、问信不信任目录、恢复前问要不要压缩）的不等到最后，停在输入框上的也不等满。画面由插件认的
     // 问它；程序自己说在等人的马上算
     let mut eye = deliver::eye(&shared.native, Some(&plan.program));

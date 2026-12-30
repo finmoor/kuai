@@ -44,6 +44,7 @@ use fr_core::tf;
 use fr_core::zone::Zone;
 use fr_plugin::proto::TriggerFired;
 
+use crate::carry::{Line, Way, prepare};
 use crate::clock;
 use crate::conn::{Shared, TermSource};
 use crate::deliver;
@@ -128,19 +129,8 @@ struct Job {
 /// 开了终端、等着输入的命令（[`Tasks::launch`] 返回，记下运行记录以后才输）。直接运行命令的没有 `line`。
 struct Typing {
     session: Arc<Session>,
-    line: Option<String>,
+    line: Option<Line>,
     paste: Option<Paste>,
-}
-
-/// 带着提示词 `prompt` 的命令（见 [`task::Launch::carrying`]）。末尾附着图的也改成粘贴：写进命令的只是一行路径，
-/// 图没附上。
-fn carrying(launch: task::Launch, prompt: &str) -> task::Launch {
-    let mut launch = launch.carrying(prompt);
-    let attach = Program::of_command(&launch.command).is_some_and(|program| program.term.attach);
-    if attach && !launch.exits && !crate::native::apart(prompt).1.is_empty() {
-        launch.prompt = PromptVia::Paste;
-    }
-    launch
 }
 
 /// 命令里选了「需要确认时」的，对应哪种权限模式：等程序起来、核对过生效了（[`Native::too_loose`]）再交提示词。运行完就
@@ -1435,9 +1425,9 @@ impl Tasks {
             }
             Some(boxed) => {
                 let launch = boxed.launch(&task.launch.typed(), own_shell)?;
-                let launch = carrying(launch, &task.prompt);
+                let launch = prepare(&launch, &cwd, Way::Boxed).carrying(&task.prompt);
                 if run.direct {
-                    shell = in_shell(task, &launch.line(own_shell));
+                    shell = in_shell(task, &launch.line(own_shell, true, &[], ""));
                 }
                 Some(launch)
             }
@@ -1488,9 +1478,10 @@ impl Tasks {
         if run.direct {
             let paste = (task.job.is_none())
                 .then(|| {
-                    let launch = launch.unwrap_or_else(|| task.launch.clone());
-                    let launch = carrying(launch, &task.prompt);
-                    Paste::of(&launch, shell, task.prompt.clone())
+                    let launch = launch.unwrap_or_else(|| {
+                        prepare(&task.launch, &session.cwd, Way::Own).carrying(&task.prompt)
+                    });
+                    Paste::of(launch.launch(), shell, task.prompt.clone())
                 })
                 .flatten();
             run.pending = paste.is_some();
@@ -1502,26 +1493,19 @@ impl Tasks {
         }
         run.pending = true;
         // 带上状态钩子（见 `crate::hooks`）：程序做完了就知道，不用看屏幕猜
-        let (launch, line, mode) = match launch {
-            Some(launch) => {
-                let line = launch.line(shell);
-                (launch, line, None)
-            }
+        let (launch, mode) = match launch {
+            Some(launch) => (launch, None),
             None => {
-                let launch = crate::proxy::adjust(&task.launch);
-                let launch = crate::hooks::adjust(&launch, &session.cwd);
-                let mut launch = carrying(launch, &task.prompt);
-                let mode = chosen_mode(&shared.native, &launch);
-                if mode.is_some() {
-                    launch.prompt = PromptVia::Paste;
+                let launch = prepare(&task.launch, &session.cwd, Way::Own).carrying(&task.prompt);
+                match chosen_mode(&shared.native, launch.launch()) {
+                    Some(mode) => (launch.pasted(), Some(mode)),
+                    None => (launch, None),
                 }
-                let line = launch.typed_line(shell);
-                (launch, line, mode)
             }
         };
-        let line = session.typed_line(&line);
-        let paste =
-            Paste::of(&launch, shell, task.prompt.clone()).map(|paste| Paste { mode, ..paste });
+        let line = launch.line(shell, true, &session.lifted(), "");
+        let paste = Paste::of(launch.launch(), shell, task.prompt.clone())
+            .map(|paste| Paste { mode, ..paste });
         Ok(Some(Typing {
             session,
             line: Some(line),
@@ -2512,13 +2496,13 @@ fn box_task(
 }
 
 /// 经任务的 shell 直接运行一行（不在 shell 里输入）的参数表。
-fn in_shell(task: &Task, line: &str) -> Vec<String> {
+fn in_shell(task: &Task, line: &Line) -> Vec<String> {
     let program = match task.shell.first() {
         Some(program) => program.clone(),
         None => crate::term::default_shell(),
     };
     std::iter::once(program)
-        .chain(shell_kind(&task.shell).run_args(line))
+        .chain(shell_kind(&task.shell).run_args(line.text()))
         .collect()
 }
 
@@ -2526,12 +2510,11 @@ fn in_shell(task: &Task, line: &str) -> Vec<String> {
 fn direct_shell(task: &Task, cwd: &str) -> Vec<String> {
     let shell = shell_kind(&task.shell);
     let line = match &task.job {
-        Some(job) => job.line().to_string(),
+        Some(job) => Line::plain(job.line().to_string()),
         None => {
-            let launch = crate::hooks::adjust(&crate::proxy::adjust(&task.launch), cwd);
-            let launch = carrying(launch, &task.prompt);
-            let lifted = crate::launch_env::lift(&launch.command);
-            crate::launch_env::typed(&launch.typed_line(shell), &lifted)
+            let launch = prepare(&task.launch, cwd, Way::Own).carrying(&task.prompt);
+            let lifted = crate::launch_env::lift(&launch.launch().command);
+            launch.line(shell, true, &lifted, "")
         }
     };
     in_shell(task, &line)
@@ -3314,24 +3297,19 @@ pub(crate) fn first_line(
     if session.wait_launch(&run, None, || false) != crate::proxy::Waited::Ready {
         return None;
     }
-    // 等完再拼：等的时候代理的设置可能改了。带上状态钩子（见 `crate::hooks`）。运行环境包好的照原样
+    // 等完再拼：等的时候代理的设置可能改了
     let wrapped = session.wrapped();
-    let launch = match wrapped {
-        Some(_) => first.launch,
-        None => crate::hooks::adjust(&crate::proxy::adjust(&first.launch), &session.cwd),
+    let way = match wrapped {
+        Some(_) => Way::Boxed,
+        None => Way::Own,
     };
-    let launch = carrying(launch, &first.prompt);
+    let launch = prepare(&first.launch, &session.cwd, way).carrying(&first.prompt);
+    // 带第一句话的加上界面上不写的参数（Codex 不在启动时问要不要更新）；只运行命令的照原样输入
     let asked = !first.prompt.trim().is_empty();
-    // 带第一句话的：Codex 不在启动时问要不要更新（见 `typed_line`）；只运行命令的照原样输入
-    let line = match asked && wrapped.is_none() {
-        true => launch.typed_line(shell),
-        false => launch.line(shell),
-    };
-    let line = session.typed_line(&line);
     // 等的时候改了、清了代理：shell 里还是开的时候那份，先换成现在的
-    let line = within.prefix(shell) + &line;
+    let line = launch.line(shell, asked, &session.lifted(), &within.prefix(shell));
     let paste = asked
-        .then(|| Paste::of(&launch, shell, first.prompt))
+        .then(|| Paste::of(launch.launch(), shell, first.prompt))
         .flatten()
         .map(|paste| paste.inside(wrapped.as_ref()));
     if !wait_prompt(session) {
@@ -3365,7 +3343,7 @@ pub(crate) fn type_prep(
 
 /// [`type_prep`] 的前一半，在调用的线程里做：输入准备命令 `prep`，等它运行完才返回。会话结束了是 false。
 fn type_prep_now(session: &Session, prep: String) -> bool {
-    type_line(session, prep) && prep_over(session)
+    type_line(session, Line::plain(prep)) && prep_over(session)
 }
 
 /// 等输入了的准备命令运行完。会话结束了是 false。
@@ -3404,10 +3382,10 @@ pub(crate) fn wait_prompt(session: &Session) -> bool {
 }
 
 /// 提示符出来了就输入命令、回车；等不到也照样输入。会话结束了是 false。
-fn type_line(session: &Session, line: String) -> bool {
+fn type_line(session: &Session, line: Line) -> bool {
     let ready = wait_prompt(session);
     if ready {
-        session.input(format!("{line}\r").into_bytes());
+        session.input(line.keys());
     }
     ready
 }

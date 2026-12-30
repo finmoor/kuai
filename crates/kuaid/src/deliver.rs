@@ -15,6 +15,7 @@ use fr_core::protocol::HookState;
 use fr_core::{keys, term_status, term_text};
 
 use crate::archive::agent_of;
+use crate::carry::Line;
 use crate::native::{Native, talk::Eye};
 use crate::term::{Procs, Session};
 
@@ -291,7 +292,7 @@ fn confirm(session: &Session, program: Option<&str>, at: u64, press: impl Fn()) 
 /// 输入到终端里的一行命令。
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Typed {
-    pub line: String,
+    pub line: Line,
     /// 输入以前屏幕上的字：重新启动时再输入的是同一行，以前的不算
     pub before: String,
 }
@@ -303,7 +304,7 @@ impl Typed {
             let line = text.lines().rev().find(|line| !line.trim().is_empty());
             line.unwrap_or_default().trim().to_string()
         };
-        let line = solid(&self.line);
+        let line = solid(self.line.text());
         let times = |text: &str| places(&solid(text), &line).len();
         let prompt = last(&self.before);
         !prompt.is_empty() && last(screen) == prompt && times(screen) > times(&self.before)
@@ -312,7 +313,7 @@ impl Typed {
     /// shell 收下了这一行：屏幕 `screen` 上它后面又写了别的。启动脚本还没跑完的 shell，先打的字只回显在那里，
     /// 或者还看不到。
     fn read(&self, screen: &str) -> bool {
-        let (line, screen) = (solid(&self.line), solid(screen));
+        let (line, screen) = (solid(self.line.text()), solid(screen));
         let found = places(&screen, &line);
         found.len() > places(&solid(&self.before), &line).len()
             && (found.last()).is_some_and(|at| at + line.len() < screen.len())
@@ -372,7 +373,7 @@ fn said_after<'a>(screen: &'a str, typed: &Typed) -> Vec<&'a str> {
         let this = found.get(places(&before, part).len()).or(found.last());
         Some((*this?, *found.first()?))
     };
-    let typed = solid(&typed.line);
+    let typed = solid(typed.line.text());
     let whole = find(&typed);
     // 命令的开头滚出屏幕了的，照它的末尾找
     let end = whole.map(|(at, _)| at + typed.len()).or_else(|| {

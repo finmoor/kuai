@@ -27,6 +27,7 @@ mod archive;
 mod autostart;
 mod awake;
 mod bridge;
+mod carry;
 mod chat_files;
 mod claude_code;
 mod cli;
