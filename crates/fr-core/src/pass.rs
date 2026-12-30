@@ -99,6 +99,12 @@ impl Admitted {
     fn hears(&self, by: &str, at: u64) -> bool {
         (self.hosts.get(by)).is_some_and(|one| at >= one.since)
     }
+
+    /// `pass` 是撤掉 `machine` 之前签的「可登录」：不作数，要重新允许。
+    fn past(&self, machine: &str, pass: &Pass) -> bool {
+        let out = self.out.get(machine);
+        pass.state == PassState::Login && out.is_some_and(|out| pass.at.at <= *out)
+    }
 }
 
 /// 各台的登录权：机器标识 → 签的那台 → 字据。分开存，谁也盖不掉别人签的。
@@ -164,6 +170,12 @@ impl Passes {
     /// 照现在手上的字据，本机该放行谁、不该再放行谁，改好 `admitted`。同一批里先签的先算：两台互相撤，先撤的算数。
     pub fn settle(&mut self, me: &str, admitted: &mut Admitted, verify: Verify) -> Settled {
         let before = admitted.clone();
+        // 本机自己退出过：和别处一样，之前的都不作数
+        let own = self.0.get(me).and_then(|signed| signed.get(me));
+        if let Some(own) = own.filter(|own| own.state != PassState::Login) {
+            let out = admitted.out.entry(me.into()).or_default();
+            *out = own.at.at.max(*out);
+        }
         loop {
             // 刚放行的那台以前签的，这时才验得了
             for (machine, signed) in &mut self.0 {
@@ -248,8 +260,23 @@ impl Passes {
                 true => pass.state != PassState::Login,
                 false => *by == me || admitted.hears(by, pass.at.at),
             })
+            .filter(|(_, pass)| !admitted.past(machine, pass))
             .map(|(_, pass)| pass)
             .max_by_key(|pass| &pass.at)
+    }
+
+    /// `machine` 现在能不能登录其他主机。撤掉以后没人重新允许的（又请求了也一样）还是不能；从没人说过是 None。
+    pub fn state(&self, machine: &str, me: &str, admitted: &Admitted) -> Option<PassState> {
+        let standing = self.standing(machine, me, admitted).map(|pass| pass.state);
+        let out = admitted.out.contains_key(machine);
+        standing.or_else(|| out.then_some(PassState::None))
+    }
+
+    /// 有别的主机（不是它自己、不是 `me`）说 `machine` 可登录，不管本机听不听那台的：它本来就在登录别的主机，不能当成刚添加
+    /// 的服务器。只用来决定要不要替它定默认，不放行谁。
+    pub fn vouched(&self, machine: &str, me: &str) -> bool {
+        (self.0.get(machine).into_iter().flatten())
+            .any(|(by, pass)| by != machine && by != me && pass.state == PassState::Login)
     }
 
     /// `machine` 请求登录其他主机，还没人答复。
@@ -278,12 +305,18 @@ pub struct Enter {
 pub struct Entered {
     /// 公钥已经写好，可以凭钥匙登录了；没有的要在那台上以管理员身份写
     pub ready: bool,
+    /// 回答的这台自己能登录其他主机
+    #[serde(default)]
+    pub can: bool,
 }
 
 /// `host.pass` 的参数：允许、不允许 `machine` 登录其他主机，或者从名单里移除它。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassAsk {
     pub machine: String,
+    /// `machine` 空着时：名单里的编号。刚添加、还没连上的那台不知道是哪台机器，允许先记着，连上了再办
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
     pub state: PassState,
     /// 用户核对过的设备码（[`crate::sync::code`]）：这台没亲自连过 `machine` 时要
     #[serde(default, skip_serializing_if = "String::is_empty")]

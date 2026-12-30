@@ -205,34 +205,6 @@ fn pair_conn(app: &AppState, id: &str) -> Result<Arc<Connection>, String> {
     }
 }
 
-/// Windows 主机上要以管理员身份写 `administrators_authorized_keys`（本机的常驻进程没提权）：弹 UAC
-/// 照办，等它办完。在 UAC 里取消了是错误。
-async fn run_elevated(
-    conn: &Connection,
-    elevate: fr_core::protocol::Elevate,
-) -> anyhow::Result<()> {
-    let token = elevate.token.clone();
-    let (tx, rx) = futures::channel::oneshot::channel();
-    // UAC 等人点：在自己的线程上
-    let spawned = std::thread::Builder::new()
-        .name("kuai-uac".into())
-        .spawn(move || {
-            let _ = tx.send(fr_ui::elevate::run(&elevate.program, &elevate.args));
-        });
-    let ran = match spawned {
-        Ok(_) => rx.await.unwrap_or(Ok(false)),
-        Err(err) => Err(err.into()),
-    };
-    match ran {
-        Ok(true) => conn.pair_wait(&token, false).await,
-        other => {
-            let _ = conn.pair_wait(&token, true).await;
-            other?;
-            anyhow::bail!("{}", tr("已取消"))
-        }
-    }
-}
-
 /// 在 `conn` 那台登记临时密钥（`pair.start`），要以管理员身份写的弹 UAC。
 fn start_pair(
     conn: &Arc<Connection>,
@@ -243,7 +215,7 @@ fn start_pair(
     async move {
         let mut ticket = call.await?;
         if let Some(elevate) = ticket.elevate.take()
-            && let Err(err) = run_elevated(&conn, elevate).await
+            && let Err(err) = fr_ui::elevate::run_for(&conn, elevate).await
         {
             let _ = conn.pair_cancel(&ticket.id).await;
             return Err(err);
@@ -345,7 +317,7 @@ impl Jumper {
                 let call = conn.phone_remove(key);
                 async move {
                     if let Some(elevate) = call.await?.elevate {
-                        run_elevated(&conn, elevate).await?;
+                        fr_ui::elevate::run_for(&conn, elevate).await?;
                     }
                     Ok(())
                 }
@@ -753,7 +725,7 @@ impl PhonesPage {
 
     fn change_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let label = (self.app.read(cx).machine(LOCAL))
-            .map(|loaded| loaded.store.label.clone())
+            .map(|loaded| fr_front::roll::given_name(&loaded.store))
             .unwrap_or_default();
         let app = self.app.clone();
         fr_ui::ui::ask_name(

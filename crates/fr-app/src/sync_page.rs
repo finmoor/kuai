@@ -227,6 +227,11 @@ impl Render for SyncPage {
         };
         let button =
             match alone {
+                true if self.key == fr_ui::machines::LOCAL => {
+                    lay::create("sync-join", tr("加入已有主机…")).on_click(cx.listener(
+                        |this, _, window, cx| crate::join_dialog::show(&this.app, window, cx),
+                    ))
+                }
                 true => lay::create("sync-add", tr("添加主机…"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(AddHost))),
                 false => {

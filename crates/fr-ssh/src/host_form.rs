@@ -650,6 +650,8 @@ pub struct HostForm {
     problem: Option<SharedString>,
     /// 添加时：已经存下、正在连或者连过的那台
     added: Option<String>,
+    /// 添加管理的主机时：它可连接其他主机，见 [`fr_front::roll`]
+    can_login: bool,
     /// 按钮画在外面那一页的顶上（见 [`Self::render_buttons`]）
     pub(crate) apart: bool,
     /// 主机地址那一格上次有几个字：一下子多出几个字的是粘贴进来的（见 [`split_pasted`]）
@@ -784,6 +786,7 @@ impl HostForm {
             from: None,
             problem: None,
             added: None,
+            can_login: false,
             apart: false,
             address_len: 0,
             ssh,
@@ -1475,6 +1478,9 @@ impl HostForm {
                 id
             }
         };
+        if self.can_login || again {
+            fr_ui::roll::wish(&self.app, &id, self.can_login, cx);
+        }
         // 密码、口令先交给本机的 kuaid 存，存完再连：连接时它用存着的。上一次填的这次清空了：存着的
         // 那份不要了
         let job = match (secret.is_empty(), again) {
@@ -1501,6 +1507,43 @@ impl HostForm {
         })
         .detach();
         cx.notify();
+    }
+
+    /// 「可连接其他主机」：添加时跟着表单走；改已有的拨了先问一句，当场生效。远程页的、插件接入的没有。
+    fn render_access(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.ssh.is_some() {
+            return None;
+        }
+        let label = tr("可连接其他主机");
+        let notes = [tr("仅供其他主机连接"), tr("可连接名单中的所有主机")];
+        let Mode::Edit(id) = &self.mode else {
+            // 本机自己都不能的给不了
+            let can = fr_ui::roll::view(&self.app, cx).is_none_or(|view| view.can);
+            return can.then(|| {
+                let (on, note) = (self.can_login, notes[usize::from(self.can_login)]);
+                Self::switch_row(
+                    "can-login",
+                    label,
+                    note.into(),
+                    on,
+                    |this, on| this.can_login = on,
+                    cx,
+                )
+            });
+        };
+        let row = fr_ui::roll::row(&self.app, id, cx).filter(|row| row.shown)?;
+        let (app, id) = (self.app.clone(), id.clone());
+        let switch = Switch::new("can-login")
+            .small()
+            .checked(row.on)
+            .disabled(row.fixed)
+            .on_click(move |on: &bool, window, cx| fr_ui::roll::switch(&app, &id, *on, window, cx));
+        let body = h_flex()
+            .min_h(px(32.))
+            .gap(px(10.))
+            .child(switch)
+            .child(lay::form_note(row.note, cx).flex_1());
+        Some(field(label, None, body, cx))
     }
 
     /// 「连接」，远程页的主机：存进窗口那台电脑的主机表，再由它开一个 SSH 会话试着连，连上了那个
@@ -2511,11 +2554,27 @@ impl Render for HostForm {
         let advanced_toggle = advanced_head(self.advanced, summary, toggle, cx);
         let advanced = self.advanced.then(|| self.render_advanced(&choices, cx));
         let buttons = (!self.apart).then(|| self.render_buttons(cx)).flatten();
+        let access = self.render_access(cx);
+        let more = match &self.mode {
+            Mode::Edit(id) if self.ssh.is_none() => fr_ui::roll::row(&self.app, id, cx)
+                .map(|row| row.addresses.join(tr("、")))
+                .filter(|all| !all.is_empty()),
+            _ => None,
+        };
+        let more = more.map(|all| {
+            let note = lay::form_note(tf!("自动获取：{addresses}", addresses = all), cx);
+            lay::form_row(Empty, note, cx).mt(px(-8.))
+        });
         let group = self.render_group(cx);
         let jump = (self.ssh.is_some()).then(|| self.render_jump(&choices, cx));
         let address = h_flex()
             .gap(px(10.))
-            .child(div().flex_1().min_w_0().child(ui::input(&self.address, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(ui::input(&self.address, cx).aria_label(tr("主机地址"))),
+            )
             .child(
                 div()
                     .flex_none()
@@ -2533,13 +2592,20 @@ impl Render for HostForm {
             .w_full()
             .gap(px(14.))
             .child(field(tr("主机地址"), address_aside, address, cx))
+            .children(more)
             .child(field(
                 tr("名称"),
                 None,
                 ui::input(&self.name, cx).aria_label(tr("名称")),
                 cx,
             ))
-            .child(field(tr("用户名"), None, ui::input(&self.user, cx), cx))
+            .child(field(
+                tr("用户名"),
+                None,
+                ui::input(&self.user, cx).aria_label(tr("用户名")),
+                cx,
+            ))
+            .children(access)
             .child(field(
                 tr("登录方式"),
                 None,

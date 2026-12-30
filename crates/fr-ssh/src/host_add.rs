@@ -21,6 +21,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::host_form::{HostForm, HostFormEvent, Mode, Step, field, way_chips};
+use crate::join_code::JoinCode;
 use crate::reach_form::{ReachForm, machine};
 
 pub enum HostAddEvent {
@@ -35,6 +36,8 @@ pub struct HostAdd {
     /// 选着的接入方式（`插件/编号`）；SSH 是空的
     way: String,
     ssh: Entity<HostForm>,
+    /// 用加入码添加：由新主机来加入
+    code: Option<Entity<JoinCode>>,
     /// 选过的插件接入方式的表单：改选回来填过的还在
     plug: HashMap<String, Entity<ReachForm>>,
     _subscriptions: Vec<Subscription>,
@@ -60,6 +63,7 @@ impl HostAdd {
             app,
             way: String::new(),
             ssh: form,
+            code: None,
             plug: HashMap::new(),
             _subscriptions: subscriptions,
         }
@@ -135,6 +139,56 @@ impl HostAdd {
             }
         };
         (step, added.cloned().unwrap_or_default())
+    }
+
+    /// 「添加方式」：从这里用 SSH 连过去，或者生成加入码由新主机来加入。本机自己不可连接其他主机的引荐不了，不摆。
+    fn render_how(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let can = fr_ui::roll::view(&self.app, cx).is_some_and(|view| view.can);
+        if !can && self.code.is_none() {
+            return None;
+        }
+        let fixed = matches!(self.step(cx).0, Step::Connecting(_) | Step::Ready(_));
+        let seg = |id: &'static str, label: &'static str, code: bool, cx: &mut Context<Self>| {
+            let on = self.code.is_some() == code;
+            ui::seg(id, label, on, cx)
+                .test_support()
+                .when(!on && !fixed, |el| {
+                    el.on_click(cx.listener(move |this, _, window, cx| {
+                        this.code = code.then(|| {
+                            let app = this.app.clone();
+                            cx.new(|cx| JoinCode::new(app, window, cx))
+                        });
+                        cx.notify();
+                    }))
+                })
+        };
+        let list = ui::segs(cx)
+            .child(seg("add-by-ssh", tr("SSH 连接"), false, cx))
+            .child(seg("add-by-code", tr("加入码"), true, cx));
+        let list = h_flex().min_h(px(32.)).child(list);
+        Some(field(tr("添加方式"), None, list, cx))
+    }
+
+    /// 选着「加入码」时右边的卡片：加入以后有什么。
+    fn render_after(&self, cx: &App) -> Div {
+        let muted = cx.theme().muted_foreground;
+        let row = |label: &'static str, value: &'static str| {
+            h_flex()
+                .items_start()
+                .gap(px(12.))
+                .text_size(ui::text_px(13.))
+                .child(div().w(px(46.)).flex_none().text_color(muted).child(label))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(value))
+        };
+        lay::form_card(cx)
+            .child(
+                div()
+                    .text_size(ui::text_px(12.))
+                    .text_color(muted)
+                    .child(tr("加入后")),
+            )
+            .child(row(tr("同步"), tr("主机名单、远程、插件、预设和界面设置")))
+            .child(row(tr("连接"), tr("可连接名单中的所有主机")))
     }
 
     /// 「接入方式」；本机没装这种插件时只有 SSH，不摆。
@@ -296,6 +350,12 @@ impl Render for HostAdd {
         if !(servers::reaches(&machine).iter()).any(|way| way.id == self.way) {
             self.pick("", window, cx);
         }
+        let how = self.render_how(cx);
+        if let Some(code) = self.code.clone() {
+            let form = v_flex().w_full().gap(px(14.)).children(how).child(code);
+            let after = self.render_after(cx);
+            return lay::form_page("host-add", tr("添加主机"), div(), form, after, cx);
+        }
         let ways = self.render_ways(cx);
         let (form, buttons) = match self.reach().cloned() {
             Some(form) => {
@@ -308,7 +368,12 @@ impl Render for HostAdd {
             }
         };
         let progress = self.render_progress(cx);
-        let form = v_flex().w_full().gap(px(14.)).children(ways).child(form);
+        let form = v_flex()
+            .w_full()
+            .gap(px(14.))
+            .children(how)
+            .children(ways)
+            .child(form);
         let buttons = h_flex().children(buttons);
         lay::form_page("host-add", tr("添加主机"), buttons, form, progress, cx)
     }

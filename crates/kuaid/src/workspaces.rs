@@ -236,7 +236,10 @@ impl Workspaces {
                     .with_details(serde_json::json!({ "rev": now.version }))
                 );
             }
-            Ok((ops.iter()).map(|op| now.unlaid(op.clone())).collect())
+            let machine = self.machine.get().map(String::as_str);
+            Ok((ops.iter())
+                .flat_map(|op| now.unlaid(op.clone(), machine))
+                .collect())
         })?;
         let moved = guard.as_ref() != Some(&updated.after);
         *guard = Some(updated.after.clone());

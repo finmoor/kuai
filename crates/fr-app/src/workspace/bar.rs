@@ -3,7 +3,9 @@
 //! 占用（`host_load.rs`）、更新小牌、搜索、设置；设置、管理主机开着时页面后面多一个能关的标签。第二行是仓库的
 //! （`repo_tabs.rs`），只在 Git、文件页有。两行左边那一段都和左栏一样宽，换页时不移位。
 
+use fr_front::roll::RollView;
 use fr_front::servers::{self, ServerItem, ServerWay};
+use fr_ui::machines::LOCAL;
 use fr_ui::marks;
 use fr_ui::settings::WsPick;
 use fr_ui::ui::Faces as _;
@@ -654,19 +656,33 @@ impl Workspace {
     /// 主机按钮：这个窗口看的是哪台主机，其他主机上有等着处理的名字旁带一个点。点开列出各台主机（换过去）、
     /// 「添加主机…」和「管理 <这台>…」。
     fn render_host_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let roll = fr_ui::roll::view(&self.app, cx).unwrap_or(RollView {
+            can: true,
+            listed: true,
+            ..RollView::default()
+        });
         let app = self.app.read(cx);
-        let groups = host_groups(app, self.board.read(cx), cx);
+        let mut groups = host_groups(app, self.board.read(cx), cx);
+        if !roll.can {
+            // 本机不可连接其他主机：名单里的连不上，只列本机（和正看着的）
+            for group in groups.iter_mut().filter(|group| group.id.is_empty()) {
+                (group.rows).retain(|row| row.host == LOCAL || row.host == self.host);
+            }
+        }
         let name = app.machine_name(&self.host);
         let (muted, waiting) = (cx.theme().muted_foreground, ui::tones(cx).wait_dot);
+        let asked = roll.asks.first().map(|ask| ask.text.clone());
         let elsewhere = (groups.iter().flat_map(|group| &group.rows))
-            .any(|row| row.host != self.host && row.waiting > 0);
+            .any(|row| row.host != self.host && row.waiting > 0)
+            || asked.is_some();
         let current = self.host.clone();
         let (app, load) = (self.app.clone(), self.load.clone());
         let menu_name = name.clone();
         let this = cx.entity().downgrade();
-        let tip: SharedString = match elsewhere {
-            true => tr("其他主机有待查看的会话").into(),
-            false => tf!("主机：{name}", name = name.clone()).into(),
+        let tip: SharedString = match (asked, elsewhere) {
+            (Some(asked), _) => asked.into(),
+            (None, true) => tr("其他主机有待查看的会话").into(),
+            (None, false) => tf!("主机：{name}", name = name.clone()).into(),
         };
         div()
             .min_w_0()
@@ -777,6 +793,25 @@ impl Workspace {
                                 sub
                             },
                         );
+                        // 还没有别的主机的，多半是在别处已经用着；不可连接其他主机的，先请求
+                        let join = match (roll.listed, roll.can) {
+                            (false, _) => Some(tr("加入已有主机…").to_string()),
+                            (true, false) => Some(tf!("连接其他主机…（{n} 台）", n = roll.others)),
+                            (true, true) => None,
+                        };
+                        if let Some(label) = join {
+                            let app = app.clone();
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, window, cx| crate::join_dialog::show(&app, window, cx),
+                            ));
+                        }
+                        for ask in &roll.asks {
+                            let label = tf!("允许 {name} 连接其他主机…", name = ask.name.as_str());
+                            let (app, machine) = (app.clone(), ask.machine.clone());
+                            menu = menu.item(PopupMenuItem::new(label).on_click(
+                                move |_, window, cx| fr_ui::roll::allow(&app, &machine, window, cx),
+                            ));
+                        }
                         // 加一台，和管当前这台，是两件事
                         let add = manage.clone();
                         menu.item(PopupMenuItem::new(tr("添加主机…")).on_click(

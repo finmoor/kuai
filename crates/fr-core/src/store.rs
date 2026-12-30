@@ -958,17 +958,15 @@ fn said_name(replica: &crate::replica::Replica, server: &Server) -> Option<Strin
 }
 
 impl Store {
-    /// 这台电脑（机器标识是 `machine`）叫什么：起的名字；没起的看名单里有没有指着自己的那条，用它的；都没有是
+    /// 这台电脑（机器标识是 `machine`）叫什么：名单里自己那条的名称（在哪台改的都算）；没有的用起的名字，也没有是
     /// `computer`（计算机名）。
     pub fn name_on(&self, machine: Option<&str>, computer: String) -> String {
-        if !self.label.is_empty() {
-            return self.label.clone();
-        }
         let mine = (self.servers.iter())
             .find(|server| server.machine.is_some() && server.machine.as_deref() == machine);
-        mine.map(|server| server.name.clone())
-            .filter(|name| !name.is_empty())
-            .unwrap_or(computer)
+        [mine.map_or("", |server| &server.name), &self.label]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .map_or(computer, str::to_string)
     }
 }
 
@@ -987,10 +985,22 @@ impl Store {
         }
     }
 
-    /// 各端照 [`Self::lay_own`] 的样子改了一台，存之前改回来：填上去的名称不当成是起的。
-    pub fn unlaid(&self, op: Op) -> Op {
+    /// 各端照 [`Self::lay_own`] 的样子改的，存之前改回来：填上去的名称不当成是起的；给这台电脑（机器标识是 `machine`）
+    /// 起名字，名单里自己那条跟着改。
+    pub fn unlaid(&self, op: Op, machine: Option<&str>) -> Vec<Op> {
+        if let Op::SetLabel { label } = &op {
+            let mine =
+                |server: &&Server| server.machine.is_some() && server.machine.as_deref() == machine;
+            let named = self.servers.iter().find(mine).map(|own| Op::SetServer {
+                server: Server {
+                    name: label.trim().chars().take(LABEL_MAX).collect(),
+                    ..own.clone()
+                },
+            });
+            return std::iter::once(op).chain(named).collect();
+        }
         let Op::SetServer { mut server } = op else {
-            return op;
+            return vec![op];
         };
         let kept = self.servers.iter().find(|one| one.id == server.id);
         if let Some(kept) = kept
@@ -999,7 +1009,7 @@ impl Store {
         {
             server.name.clear();
         }
-        Op::SetServer { server }
+        vec![Op::SetServer { server }]
     }
 
     /// 名单里现在用着编号 `code` 的主机。
@@ -2592,12 +2602,27 @@ mod tests {
         let label = |label: &str| Op::SetLabel {
             label: label.into(),
         };
-        store.apply(&[label("  书房  ")], false).unwrap();
-        assert_eq!(name(&store), "书房");
-        store.apply(&[label(&"长".repeat(100))], false).unwrap();
-        assert_eq!(store.label.chars().count(), LABEL_MAX);
-        store.apply(&[label(" ")], false).unwrap();
+        // 名单里自己那条跟着改，别处看到的也是它
+        let set = |store: &mut Store, text: &str| {
+            let ops = store.unlaid(label(text), Some("m1"));
+            store.apply(&ops, false).unwrap();
+        };
+        set(&mut store, "  书房  ");
+        assert_eq!(
+            (name(&store).as_str(), store.servers[0].name.as_str()),
+            ("书房", "书房")
+        );
+        // 在别处又改了的
+        store.servers[0].name = "工作站".into();
         assert_eq!(name(&store), "工作站");
+        set(&mut store, &"长".repeat(100));
+        assert_eq!(store.label.chars().count(), LABEL_MAX);
+        assert_eq!(store.servers[0].name, store.label);
+        set(&mut store, " ");
+        assert_eq!(name(&store), "PC-1");
+        store.servers.clear();
+        set(&mut store, "书房");
+        assert_eq!(name(&store), "书房");
     }
 
     #[test]

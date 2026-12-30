@@ -42,6 +42,12 @@ struct File {
     waiting: BTreeMap<String, String>,
     /// 还没从那里删掉的（同上）
     leaving: BTreeMap<String, String>,
+    /// 要允许登录其他主机，等连上的几台（名单里的编号）
+    wishes: BTreeSet<String>,
+    /// 这台上刚添加的几台（名单里的编号），还没定它能不能登录其他主机（[`fulfil`]）
+    fresh: BTreeSet<String>,
+    /// 在别处被移除了（[`refused`]）：告诉用户，直到又加入了，或者用户说知道了
+    out: bool,
 }
 
 #[derive(Default)]
@@ -139,7 +145,7 @@ pub fn admitted(shared: &Shared) -> Admitted {
 pub fn standing(shared: &Shared, machine: &str) -> Option<PassState> {
     let admitted = admitted(shared);
     let passes = shared.workspaces.kept().replica.passes;
-    (passes.standing(machine, shared.workspaces.machine(), &admitted)).map(|pass| pass.state)
+    passes.state(machine, shared.workspaces.machine(), &admitted)
 }
 
 /// 从名单里移除了的几台（机器标识），照本机听的算。
@@ -175,12 +181,26 @@ pub fn refused(shared: &Shared, err: &anyhow::Error) {
     };
     let me = shared.workspaces.machine();
     let done = hear(shared, &passes).and_then(|()| match standing(shared, me) {
-        Some(PassState::Removed) => clear(shared),
+        Some(PassState::Removed) => {
+            clear(shared)?;
+            told_out(shared, true)
+        }
         _ => Ok(()),
     });
     if let Err(err) = done {
         crate::daemon::log(&format!("Could not follow removal: {err:#}"));
     }
+}
+
+/// 记下被移除了没有；变了叫各端重读。
+fn told_out(shared: &Shared, out: bool) -> Result<()> {
+    let mut kept = shared.let_in.lock(shared);
+    if kept.file.get().out != out {
+        kept.file.change(|file| file.out = out)?;
+        drop(kept);
+        shared.replica.push();
+    }
+    Ok(())
 }
 
 /// 收下别处给的登录权 `theirs`，照它放行、撤掉。
@@ -216,14 +236,17 @@ pub fn introduce(shared: &Shared, link: &crate::dial::link::Link) -> Result<()> 
     if lets && shared.let_in.lock(shared).told.contains(&link.machine) {
         return Ok(());
     }
-    match link.call(m::HOST_ENTER, serde_json::to_value(this(shared)?)?) {
-        Ok(_) => {
-            (shared.let_in.lock(shared).told).insert(link.machine.clone());
-            Ok(())
-        }
+    match knock(shared, link) {
         Err(err) if ApiError::code_of(&err) == Some(ErrorCode::UnknownMethod) => Ok(()),
-        Err(err) => Err(err),
+        done => done.map(drop),
     }
+}
+
+/// 同上，不管说过没有。
+pub fn knock(shared: &Shared, link: &crate::dial::link::Link) -> Result<Entered> {
+    let said = link.call(m::HOST_ENTER, serde_json::to_value(this(shared)?)?)?;
+    (shared.let_in.lock(shared).told).insert(link.machine.clone());
+    Ok(serde_json::from_value(said)?)
 }
 
 /// `host.enter`：`ask` 说的那台登录进来了。它本来就登录得了，记下它的钥匙，以后凭钥匙。
@@ -258,7 +281,8 @@ pub fn enter(
     }
     write_keys(shared, origin, stopped)?;
     let ready = !(shared.let_in.lock(shared).file.get().waiting).contains_key(&ask.machine);
-    Ok(Entered { ready })
+    let can = refusal(shared, shared.workspaces.machine()).is_none();
+    Ok(Entered { ready, can })
 }
 
 /// 凭加入码认下的 `machine`（`member` 是它自己报的）：两边都放行。公钥另写（[`write_keys`]）。
@@ -294,25 +318,27 @@ pub fn welcome(shared: &Shared, machine: &str, member: &Member) -> Result<()> {
     Ok(())
 }
 
-/// `host.ask`：这台请求登录其他主机，等别处允许。
-pub fn ask(shared: &Shared) -> Result<()> {
+/// `host.ask`：这台请求登录其他主机，等别处允许；`cancel` 是撤回、不再登录其他主机。
+pub fn ask(shared: &Shared, cancel: bool) -> Result<()> {
     let own = this(shared)?;
+    let (state, keys) = match cancel {
+        true => (PassState::None, ("", "")),
+        false => (PassState::Login, (own.key.as_str(), own.login.as_str())),
+    };
     judge(shared, |passes, _, sign| {
-        sign(
-            passes,
-            &own.machine,
-            PassState::Login,
-            (&own.key, &own.login),
-        );
+        sign(passes, &own.machine, state, keys);
         Ok(())
     })?;
     shared.replica.push();
     Ok(())
 }
 
-/// `host.leave`：退出名单。先告诉连得上的各台，再把这台的清掉。
+/// `host.leave`：退出名单。先告诉连得上的各台，再把这台的清掉。已经被移除了的：用户知道了，不用再说。
 pub fn leave(shared: &Arc<Shared>) -> Result<()> {
     let me = shared.workspaces.machine().to_string();
+    if shared.let_in.lock(shared).file.get().out {
+        return told_out(shared, false);
+    }
     judge(shared, |passes, _, sign| {
         sign(passes, &me, PassState::Removed, ("", ""));
         Ok(())
@@ -384,17 +410,54 @@ pub fn pass(
 ) -> Result<Option<Elevate>> {
     let me = shared.workspaces.machine().to_string();
     let bad = |message: &str| ApiError::new(ErrorCode::BadRequest, message);
-    if !replica::id_ok(&ask.machine) || ask.machine == me {
-        return Err(bad(tr("主机的机器标识无效")).into());
-    }
     // 自己都不行的，签了别处也不听
     if let Some(refusal) = refusal(shared, &me) {
         return Err(refusal.into());
+    }
+    let listed = match ask.server.is_empty() {
+        true => None,
+        false => {
+            let store = shared.workspaces.kept();
+            let server = store.server(&ask.server).cloned();
+            Some(server.ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("该主机不在名单中")))?)
+        }
+    };
+    let machine = match &listed {
+        Some(server) => server.machine.clone().unwrap_or_default(),
+        None => ask.machine.clone(),
+    };
+    let ask = &PassAsk {
+        machine,
+        ..ask.clone()
+    };
+    let wish = |on: bool| -> Result<()> {
+        let Some(server) = &listed else {
+            return Ok(());
+        };
+        let mut kept = shared.let_in.lock(shared);
+        if kept.file.get().wishes.contains(&server.id) != on {
+            kept.file.change(|file| match on {
+                true => drop(file.wishes.insert(server.id.clone())),
+                false => drop(file.wishes.remove(&server.id)),
+            })?;
+            drop(kept);
+            shared.replica.push();
+        }
+        Ok(())
+    };
+    // 刚添加、还没连上的：先记着
+    if listed.is_some() && ask.machine.is_empty() {
+        wish(ask.state == PassState::Login)?;
+        return Ok(None);
+    }
+    if !replica::id_ok(&ask.machine) || ask.machine == me {
+        return Err(bad(tr("主机的机器标识无效")).into());
     }
     let keys = match ask.state {
         PassState::Login => pinned(shared, &ask.machine, &ask.code)?,
         _ => Default::default(),
     };
+    wish(false)?;
     judge(shared, |passes, _, sign| {
         sign(passes, &ask.machine, ask.state, (&keys.0, &keys.1));
         Ok(())
@@ -479,7 +542,7 @@ fn judge(
         }
         Ok((*store != was, settled))
     })?;
-    if !settled.is_empty() {
+    if admitted != before {
         record(&mut kept.file, &before, admitted, &settled)?;
     }
     drop(kept);
@@ -548,6 +611,8 @@ fn record(
                 None => file.waiting.remove(machine),
             };
         }
+        // 又有主机放行了：加入了别的名单
+        file.out &= admitted.hosts.is_empty();
         file.let_in = admitted;
     })
 }
@@ -640,18 +705,55 @@ pub fn expel(shared: &Shared, machines: &[String]) -> Result<()> {
     write_keys(shared, Origin::default(), &|| false).map(drop)
 }
 
-/// 刚认出名单里的一台是 `machine`，是这台上的用户添加的：没人说过它能不能登录其他主机的，照默认不能；移除过又加回来的也是。
-pub fn added(shared: &Shared, machine: &str) -> Result<()> {
+/// 刚认出名单里的 `server`（编号）是 `machine`，是这台上的用户添加的：移除过又加回来的，默认不能登录其他主机。没人说过它的，
+/// 交换过才知道是不是新的，见 [`fulfil`]。
+pub fn added(shared: &Shared, server: &str, machine: &str) -> Result<()> {
     if machine == shared.workspaces.machine() {
         return Ok(());
     }
     match standing(shared, machine) {
         Some(PassState::Login | PassState::None) => Ok(()),
-        None | Some(PassState::Removed) => judge(shared, |passes, _, sign| {
-            sign(passes, machine, PassState::None, ("", ""));
-            Ok(())
-        }),
+        Some(PassState::Removed) => withhold(shared, machine),
+        None => {
+            let mut kept = shared.let_in.lock(shared);
+            kept.file
+                .change(|file| _ = file.fresh.insert(server.to_string()))
+        }
     }
+}
+
+fn withhold(shared: &Shared, machine: &str) -> Result<()> {
+    judge(shared, |passes, _, sign| {
+        sign(passes, machine, PassState::None, ("", ""));
+        Ok(())
+    })
+}
+
+/// 和名单里的 `server`（`machine`）交换过了，它的公钥这台亲自拿到了：添加时说好要允许的现在办。没说的照默认不能；已经在登录
+/// 别的主机的不动它：它也是用户坐在前面用的，不能因为这台添加了它就断了它的。
+pub fn fulfil(shared: &Shared, server: &str, machine: &str) -> Result<()> {
+    let (wished, fresh) = {
+        let mut kept = shared.let_in.lock(shared);
+        let file = kept.file.get();
+        (file.wishes.contains(server), file.fresh.contains(server))
+    };
+    if fresh {
+        let vouched =
+            (shared.workspaces.kept().replica.passes).vouched(machine, shared.workspaces.machine());
+        if !wished && !vouched && standing(shared, machine).is_none() {
+            withhold(shared, machine)?;
+        }
+        (shared.let_in.lock(shared).file).change(|file| _ = file.fresh.remove(server))?;
+    }
+    if !wished {
+        return Ok(());
+    }
+    let ask = PassAsk {
+        server: server.to_string(),
+        state: PassState::Login,
+        ..PassAsk::default()
+    };
+    pass(shared, &ask, Origin::default(), &|| false).map(drop)
 }
 
 /// 填进 `status` 里归登录权的，照本机听的：给各端看。
@@ -661,13 +763,16 @@ pub fn fill(shared: &Shared, store: &Store, status: &mut fr_core::sync::Status) 
     let me = shared.workspaces.machine();
     let passes = &store.replica.passes;
     for machine in passes.0.keys() {
-        if let Some(pass) = passes.standing(machine, me, &file.let_in) {
-            status.passes.insert(machine.clone(), pass.state);
+        if let Some(state) = passes.state(machine, me, &file.let_in) {
+            status.passes.insert(machine.clone(), state);
         }
-        if machine != me && passes.asks(machine, me, &file.let_in) {
+        if passes.asks(machine, me, &file.let_in) {
             status.asks.push(machine.clone());
         }
     }
+    status.out = file.out;
+    let listed = |id: &&String| store.server(id).is_some();
+    status.wishes = file.wishes.iter().filter(listed).cloned().collect();
     status.waiting = (file.waiting.keys().chain(file.leaving.keys()))
         .cloned()
         .collect();

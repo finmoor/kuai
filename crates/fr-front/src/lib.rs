@@ -16,6 +16,7 @@ pub mod past;
 pub mod recent;
 pub mod remote;
 pub mod resume;
+pub mod roll;
 pub mod runner;
 pub mod servers;
 pub mod ssh;

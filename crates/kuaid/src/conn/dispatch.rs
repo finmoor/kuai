@@ -1439,7 +1439,10 @@ fn listed_request(
             let elevate = let_in::pass(shared, &of(params)?, origin, stopped)?;
             Ok(json!({ "elevate": elevate }))
         }
-        m::HOST_ASK => let_in::ask(shared).and_then(|()| done()),
+        m::HOST_ASK => {
+            let cancel = params["cancel"].as_bool().unwrap_or(false);
+            let_in::ask(shared, cancel).and_then(|()| done())
+        }
         m::HOST_LEAVE => let_in::leave(shared).and_then(|()| done()),
         m::HOST_JOIN_START => {
             let started = join::start(shared, &of(params)?, origin, stopped)?;

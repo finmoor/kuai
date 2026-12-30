@@ -82,6 +82,12 @@ pub struct Status {
     /// 请求登录其他主机、还没人答复的几台（机器标识）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<String>,
+    /// 在别处被移除了，名单已经清掉
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub out: bool,
+    /// 要允许登录其他主机，等连上的几台（名单里的编号）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wishes: Vec<String>,
     /// 公钥等着以管理员身份写进、删掉的几台（机器标识）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,

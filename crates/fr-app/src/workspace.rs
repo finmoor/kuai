@@ -306,6 +306,9 @@ pub struct Workspace {
     parked: Cell<bool>,
     /// 主窗口藏起来的时刻（Wayland 上藏起来是最小化，见 [`Self::unpark_if_restored`]）
     parked_at: Cell<Option<std::time::Instant>>,
+    /// 说过的请求连接其他主机的几台（机器标识）、说过本机被移除了，见 [`Self::roll_changed`]
+    roll_told: std::collections::BTreeSet<String>,
+    gone_told: bool,
     /// 这个窗口，和它的 `Workspace` 是哪个实体（在别的窗口里找自己时用）
     handle: AnyWindowHandle,
     me: EntityId,
@@ -442,6 +445,7 @@ impl Workspace {
                 .unwrap_or_default(),
         };
         let group = app.read(cx).host_view(&host).group;
+        let roll_sync = fr_ui::sync::HostSync::of(&app, fr_ui::machines::LOCAL, cx);
         let subscriptions = vec![
             cx.subscribe_in(&load, window, |this, _, _: &ShowOverview, window, cx| {
                 this.open_host_section(crate::manager::Section::Overview, window, cx)
@@ -644,6 +648,11 @@ impl Workspace {
             ),
             cx.subscribe_in(&board, window, |this, _, event: &Waiting, window, cx| {
                 this.terminal_waiting(&event.0, window, cx)
+            }),
+            // 有主机请求连接其他主机、本机在别处被移除了
+            cx.observe_in(&roll_sync, window, |this, _, _, cx| {
+                this.roll_changed(cx);
+                cx.notify();
             }),
             // 升级：小牌跟着检查、下载的进度变；点了「重启完成升级」先问一下再重启
             cx.observe(&updater, |_, _, cx| cx.notify()),
@@ -881,6 +890,8 @@ impl Workspace {
             primary,
             parked: Cell::new(false),
             parked_at: Cell::new(None),
+            roll_told: Default::default(),
+            gone_told: false,
             handle: window.window_handle(),
             me: cx.entity_id(),
             host,
@@ -3586,6 +3597,84 @@ impl Workspace {
 
     // ---- 标题栏 ----
 
+    /// 主机名单变了：新来的请求、本机被移除了，各说一声。各个窗口都记着，由最前面的那个说。
+    fn roll_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = fr_ui::roll::view(&self.app, cx) else {
+            return;
+        };
+        let app = self.app.clone();
+        let mut notes: Vec<Notification> = Vec::new();
+        for ask in &view.asks {
+            if self.roll_told.contains(&ask.machine) {
+                continue;
+            }
+            let (app, machine) = (app.clone(), ask.machine.clone());
+            let button =
+                move |id: &'static str, label, allow: bool, cx: &mut Context<Notification>| {
+                    let (app, machine, note) =
+                        (app.clone(), machine.clone(), cx.entity().downgrade());
+                    Button::new(id)
+                        .small()
+                        .label(label)
+                        .map(|button| match allow {
+                            true => button.primary(),
+                            false => button.secondary(),
+                        })
+                        .on_click(move |_, window, cx| {
+                            note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
+                            fr_ui::roll::answer(&app, &machine, allow, window, cx);
+                        })
+                };
+            let key: SharedString = ask.machine.clone().into();
+            let note = ui::actions_note(
+                NotificationType::Info,
+                None,
+                ask.text.clone(),
+                move |_, _, cx| {
+                    vec![
+                        button("roll-deny", tr("拒绝"), false, cx),
+                        button("roll-allow", tr("允许"), true, cx),
+                    ]
+                },
+            );
+            notes.push(note.id1::<RollAsked>(key));
+        }
+        // 答复过的、撤回了的：下次再请求还说
+        self.roll_told = view.asks.iter().map(|ask| ask.machine.clone()).collect();
+        if view.gone && !self.gone_told {
+            let (join, seen) = (app.clone(), app);
+            let note = ui::action_note(
+                NotificationType::Warning,
+                tr("此主机已从主机名单中移除"),
+                move |_, _, cx| {
+                    let (app, note) = (join.clone(), cx.entity().downgrade());
+                    Button::new("roll-again")
+                        .small()
+                        .primary()
+                        .label(tr("重新加入…"))
+                        .on_click(move |_, window, cx| {
+                            note.update(cx, |note, cx| note.dismiss(window, cx)).ok();
+                            crate::join_dialog::show(&app, window, cx);
+                        })
+                },
+            );
+            notes.push(
+                note.on_close(move |window, cx| fr_ui::roll::dismiss_gone(&seen, window, cx)),
+            );
+        }
+        self.gone_told = view.gone;
+        let front =
+            (crate::windows::front(cx)).is_none_or(|front| front.workspace.entity_id() == self.me);
+        if notes.is_empty() || !front {
+            return;
+        }
+        crate::windows::with_front_window(cx, move |window, cx| {
+            for note in notes {
+                window.push_notification(note, cx);
+            }
+        });
+    }
+
     /// 第一次用（`docs/design/first-run/` 方向 B）：没有远程主机、本机也没有仓库、没开
     /// 标签页，也没点过「暂时跳过」时，整个窗口是欢迎页。本机的仓库列表还没读到时不算（不然老用户
     /// 启动的那一下会闪出欢迎页）。添加了主机、打开了仓库，它就不再出现。
@@ -3602,8 +3691,8 @@ impl Workspace {
                 .is_some_and(|repos| repos.is_empty())
     }
 
-    /// 欢迎页：三张卡片，底下「暂时跳过」。「连接远程主机」「远程」整张可点；「在本机开始」里列三件事
-    /// （打开仓库、新建项目、克隆），各点各的（`docs/design/sandbox-1126/` 第 3 题方向 A）。
+    /// 欢迎页：三张卡片，底下「暂时跳过」。「加入已有主机」「连接远程主机」整张可点；「在本机开始」里列三件事
+    /// （打开仓库、新建项目、克隆），各点各的（`docs/design/host-list/`）。
     fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (primary, on_primary, act, active, muted, fg, secondary, hover) = (
@@ -3732,6 +3821,31 @@ impl Workspace {
                     .gap(px(16.))
                     .child(
                         shell(true)
+                            .id("welcome-join")
+                            .cursor_pointer()
+                            .hover(|s| s.bg(tones.card_hover))
+                            .children(head(
+                                IconName::Monitor,
+                                tr("加入已有主机"),
+                                tr("已在其他主机上使用 Kuai：同步主机名单、插件和预设。"),
+                                true,
+                            ))
+                            .child(div().flex_1().min_h(px(14.)))
+                            .child(
+                                h_flex()
+                                    .gap(px(4.))
+                                    .text_size(fr_ui::ui::text_px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(act)
+                                    .child(tr("加入…"))
+                                    .child(Icon::new(IconName::ChevronRight).size(px(14.))),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                crate::join_dialog::show(&this.app, window, cx)
+                            })),
+                    )
+                    .child(
+                        shell(false)
                             .id("welcome-host")
                             .cursor_pointer()
                             .hover(|s| s.bg(tones.card_hover))
@@ -3739,7 +3853,7 @@ impl Workspace {
                                 IconName::Server,
                                 tr("连接远程主机"),
                                 tr("通过 SSH 使用主机上的仓库和终端。"),
-                                true,
+                                false,
                             ))
                             .child(div().flex_1().min_h(px(14.)))
                             .child(
@@ -3760,7 +3874,7 @@ impl Workspace {
                     .child(
                         shell(false)
                             .children(head(
-                                IconName::Monitor,
+                                IconName::Laptop,
                                 tr("在本机开始"),
                                 tr("使用本机 Git 仓库。"),
                                 false,
@@ -3820,29 +3934,6 @@ impl Workspace {
                                         ),
                                     ),
                             ),
-                    )
-                    .child(
-                        shell(false)
-                            .id("welcome-ssh")
-                            .cursor_pointer()
-                            .hover(|s| s.bg(tones.card_hover))
-                            .children(head(
-                                IconName::SquareTerminal,
-                                trc("标签", "远程"),
-                                tr("登录任意主机的终端和文件，无需安装 kuaid。"),
-                                false,
-                            ))
-                            .child(div().flex_1().min_h(px(14.)))
-                            .child(
-                                h_flex()
-                                    .gap(px(4.))
-                                    .text_size(fr_ui::ui::text_px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(act)
-                                    .child(tr("打开远程页"))
-                                    .child(Icon::new(IconName::ChevronRight).size(px(14.))),
-                            )
-                            .on_click(cx.listener(|this, _, window, cx| this.show_ssh(window, cx))),
                     ),
             )
             .child(
@@ -3890,6 +3981,9 @@ pub(crate) fn machine_status(state: &AppState, machine: &str, cx: &App) -> (Shar
 
 /// 「终端待查看」那条提醒的类别（同一个终端只留一条，前往以后去掉）。
 struct TerminalStopped;
+
+/// 有主机请求连接其他主机的那条提醒的类别（同一台只留一条）。
+struct RollAsked;
 
 /// 定时任务的运行那条提醒的类别（同一次运行只留一条）。
 struct TaskRunNote;

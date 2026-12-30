@@ -44,6 +44,7 @@ mod reach;
 mod recent;
 mod remote;
 mod requests;
+mod roll;
 mod row_menu;
 mod run_talk;
 mod runners;

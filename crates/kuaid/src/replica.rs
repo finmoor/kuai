@@ -8,7 +8,7 @@
 //! - **什么时候**：
 //!   - 本机改了：等 2 秒，合成一次；
 //!   - 常驻进程启动 10 秒后；
-//!   - 已经连着的链路，每 30 秒比一次摘要；
+//!   - 已经连着的链路，每 30 秒比一次摘要；那台不能登录其他主机的，10 秒；
 //!   - 失败的，隔 1、5、30 分钟再试；要人处理的（登录被拒绝）隔 6 小时，本机改了别的不去试。
 //! - **不许问人**：要密码、要确认主机密钥而没存着的连不上，记下原因，等前端连过、记住了再说。
 //! - **交换**（`sync.exchange`，见 [`Exchange`]）：先发各类的摘要，对方的不一样就回整份；合并以后还和对方不
@@ -42,11 +42,15 @@ pub mod keys;
 const SETTLE: Duration = Duration::from_secs(2);
 /// 常驻进程启动后等这么久先交换一次
 const START: Duration = Duration::from_secs(10);
-/// 连着的链路隔这么久比一次摘要
-fn live_check() -> Duration {
+/// 连着的链路隔这么久比一次摘要；`mute` 的主机不能登录这台，有事（请求、改动）没法自己来说，问得勤些
+fn live_check(mute: bool) -> Duration {
     // 集成测试（经替身的 ssh 连的）不等那么久
     let test = cfg!(debug_assertions) && std::env::var_os("FR_TEST_KUAID").is_some();
-    Duration::from_secs(if test { 3 } else { 30 })
+    Duration::from_secs(match (test, mute) {
+        (true, _) => 3,
+        (_, true) => 10,
+        (_, false) => 30,
+    })
 }
 /// 失败以后隔多久再试（次数越多隔得越久）
 const RETRY: [Duration; 3] = [
@@ -103,8 +107,15 @@ struct Peer {
 }
 
 impl State {
-    /// 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的。
-    fn due(&mut self, peers: &[Server], live: &[String], now: Instant) -> Vec<Server> {
+    /// 这一轮要交换的：本机改过（等够了）的全部、到了重试时刻的、连着而该比摘要的。`mute` 是不能登录这台的（见
+    /// [`live_check`]）。
+    fn due(
+        &mut self,
+        peers: &[Server],
+        live: &[String],
+        mute: impl Fn(&Server) -> bool,
+        now: Instant,
+    ) -> Vec<Server> {
         let all = self.dirty.is_some_and(|at| now >= at + SETTLE);
         if all {
             self.dirty = None;
@@ -116,7 +127,8 @@ impl State {
                 let peer = self.peers.entry(server.id.clone()).or_default();
                 let up = live.contains(&server.id);
                 let retry = peer.retry.is_some_and(|at| now >= at);
-                let check = up && peer.checked.is_none_or(|at| now >= at + live_check());
+                let every = live_check(mute(server));
+                let check = up && peer.checked.is_none_or(|at| now >= at + every);
                 let all = all && (up || peer.stuck.is_none());
                 let edited = peer.stuck.as_ref().is_some_and(|then| then != *server);
                 // 设了「不自动连接」的：连着才交换，不为同步去拨
@@ -425,7 +437,12 @@ fn run(weak: Weak<Shared>) {
             .filter(|server| live.contains(&server.id) || shares(&store, &me, server))
             .cloned()
             .collect();
-        let due = (shared.replica.state.locked()).due(&peers, &live, Instant::now());
+        let admitted = let_in::admitted(&shared);
+        let mute = |server: &Server| {
+            let machine = server.machine.as_deref().unwrap_or_default();
+            !admitted.hosts.contains_key(machine)
+        };
+        let due = (shared.replica.state.locked()).due(&peers, &live, mute, Instant::now());
         for server in &due {
             let result = exchange(&shared, server);
             (shared.replica.state.locked()).tried(server, result, Instant::now());
@@ -436,9 +453,9 @@ fn run(weak: Weak<Shared>) {
         if !due.is_empty() {
             shared.replica.tell(&shared);
         }
-        // 等到下一件事：改动等够了、最早的重试、下一次比摘要；最多等 15 秒再看名单
+        // 等到下一件事：改动等够了、最早的重试、下一次比摘要；最多等 10 秒再看名单
         let state = shared.replica.state.locked();
-        let mut wait = Duration::from_secs(15);
+        let mut wait = Duration::from_secs(10);
         if state.stale {
             continue;
         }
@@ -523,7 +540,38 @@ pub(crate) fn exchange(shared: &Arc<Shared>, server: &Server) -> Result<()> {
         return Ok(());
     }
     let_in::introduce(shared, &link)?;
-    exchange_with(shared, &server.id, &link.machine, |ask| call(&link, ask))
+    exchange_with(shared, &server.id, &link.machine, |ask| call(&link, ask))?;
+    let_in::fulfil(shared, &server.id, &link.machine)
+}
+
+/// 名单里的 `server` 是用密码登录上的、已有的主机，这台要加入它那边：它放行这台（登录得上就放行），这台也放行它。返回它自己能不能
+/// 登录其他主机：不能的引荐不了这台。
+pub(crate) fn join_listed(shared: &Arc<Shared>, server: &Server) -> Result<bool> {
+    let local = Local {
+        store: shared.workspaces.get(),
+        build: shared.build.clone(),
+        exe: crate::exe()?,
+    };
+    let (link, _hold) = shared.hosts.quiet_link(&server.id, &local)?;
+    let entered = let_in::knock(shared, &link)?;
+    drop((link, _hold));
+    exchange(shared, server)?;
+    joined(shared, &server.id, entered.can)?;
+    Ok(entered.can)
+}
+
+/// 交换过了：对方能登录其他主机的（`can`）放行它，不能的替这台请求。
+fn joined(shared: &Shared, server: &str, can: bool) -> Result<()> {
+    if !can {
+        return let_in::ask(shared, false);
+    }
+    let ask = fr_core::pass::PassAsk {
+        server: server.to_string(),
+        state: fr_core::pass::PassState::Login,
+        ..Default::default()
+    };
+    // 公钥由调用的人写：要不要弹 UAC 它才知道
+    let_in::pass(shared, &ask, crate::pair::Origin::default(), &|| false).map(drop)
 }
 
 /// 连上了 `server`，它说自己是 `machine`：和记着的不一样就记下。刚加的、改过地址的，这时才知道是哪台、开着哪几类；
@@ -545,7 +593,7 @@ pub(crate) fn seen(
     anyhow::ensure!(known == Some(machine), tr("该地址现在是另一台主机"));
     // 认出和名单里另一条是同一台：并起来
     absorb_listed(shared, Part::default())?;
-    let_in::added(shared, machine)
+    let_in::added(shared, &server.id, machine)
 }
 
 /// 和名单里的 `server`（编号）、也就是 `to`（机器标识）交换一次；`call` 把一次 `sync.exchange` 发给对方、等回答。

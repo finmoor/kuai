@@ -55,6 +55,7 @@ pub mod presets;
 pub mod proxy;
 pub mod quota_state;
 pub mod redirect_guard;
+pub mod roll;
 pub mod runner;
 mod secret_pick;
 pub mod secrets;

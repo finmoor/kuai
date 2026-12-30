@@ -142,7 +142,15 @@ pub fn counts(store: &Store, status: &Status, class: Class) -> Vec<String> {
     let some = |n: usize, text: fn(usize) -> String| (n > 0).then(|| text(n));
     let servers = (store.servers.iter()).filter(|server| server.reach.is_none());
     let all = match class {
-        Class::Hosts => vec![some(servers.count(), |n| tf!("{n} 台主机", n))],
+        Class::Hosts => {
+            let able = |state: &&crate::pass::PassState| **state == crate::pass::PassState::Login;
+            vec![
+                some(servers.count() + 1, |n| tf!("{n} 台主机", n)),
+                some(status.passes.values().filter(able).count(), |n| {
+                    tf!("{n} 台可连接其他主机", n)
+                }),
+            ]
+        }
         Class::Ssh => vec![
             some(store.hosts.len(), |n| tf!("{n} 台主机", n)),
             some(store.snippets.len(), |n| tf!("{n} 条快捷命令", n)),

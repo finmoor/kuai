@@ -454,6 +454,20 @@ pub fn join(
     origin: Origin,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Joined> {
+    if !ask.server.is_empty() {
+        let store = shared.workspaces.get();
+        let server = (store.server(&ask.server).cloned())
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, tr("该主机不在名单中")))?;
+        let can = crate::replica::join_listed(shared, &server)?;
+        let elevate = let_in::write_keys(shared, origin, stopped)?;
+        return Ok(Joined {
+            limited: !can,
+            elevate,
+            hosts: shared.workspaces.get().servers.len(),
+            server: server.id,
+            name: server.name,
+        });
+    }
     let (code, spot, host_key) = found(ask)?;
     let derived = derive(&code, &host_key)?;
     crate::facts::ensure(shared);
@@ -473,6 +487,7 @@ pub fn join(
         server: listed.map(|one| one.id.clone()).unwrap_or_default(),
         name: listed.map(|one| one.name.clone()).unwrap_or_default(),
         hosts: store.servers.len(),
+        limited: false,
         elevate,
     })
 }

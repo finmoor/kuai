@@ -1869,6 +1869,27 @@ impl Connection {
         async move { parsed(call.await?.0) }.boxed()
     }
 
+    /// 主机名单里的登录权、加入（`host.*`，见 [`fr_core::pass`]、[`fr_core::join`]）。
+    pub fn host_act<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        method: &'static str,
+        params: impl serde::Serialize,
+    ) -> BoxFuture<'static, Result<T>> {
+        let call = self.call(method, json!(params), Vec::new());
+        async move { parsed(call.await?.0) }.boxed()
+    }
+
+    /// 加入码 `id` 用了没有。
+    pub fn join_state(&self, id: &str) -> BoxFuture<'static, Result<fr_core::join::State>> {
+        self.host_act(m::HOST_JOIN_STATE, json!({ "id": id }))
+    }
+
+    /// 作废加入码 `id`。
+    pub fn join_cancel(&self, id: &str) -> BoxFuture<'static, Result<()>> {
+        let call = self.call(m::HOST_JOIN_CANCEL, json!({ "id": id }), Vec::new());
+        async move { call.await.map(drop) }.boxed()
+    }
+
     /// 同步的一条、一台主机怎么办（`sync.retry`、`sync.join`、`sync.trust`、`sync.forget`）。
     pub fn sync_act(
         &self,

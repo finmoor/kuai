@@ -103,6 +103,8 @@ pub struct ManagerView {
     forges: Option<Entity<crate::forges_page::ForgesPage>>,
     /// 「同步」那一页（哪台主机的）
     sync: Option<(Entity<crate::sync_page::SyncPage>, Subscription)>,
+    /// 本机的「连接」页
+    own: Option<Entity<crate::own_conn::OwnConn>>,
     interlink: Option<Entity<crate::interlink_page::InterlinkPage>>,
     /// 「网页」那一页（哪台主机的）
     web: Option<Entity<crate::web_page::WebPage>>,
@@ -244,6 +246,7 @@ impl ManagerView {
             notify: None,
             forges: None,
             sync: None,
+            own: None,
             interlink: None,
             web: None,
             _subscriptions: subscriptions,
@@ -1239,26 +1242,12 @@ impl ManagerView {
                 names = users.join(tr("、"))
             ),
         };
-        // 仓库列表保存在服务器上，不跟着没；这里只是不再连它
-        let repos = match self.app.read(cx).repos_on(&key).map(|repos| repos.len()) {
-            Some(n) if n > 0 => tf!("将从列表移除 {n} 个仓库。", n = n),
-            _ => String::new(),
-        };
         let (app, id) = (self.app.clone(), server.id.clone());
-        fr_ui::ui::confirm(
-            tf!("移除主机 {name}？", name = server.name),
-            tf!(
-                "{destination}\n{jump}{repos}主机上的内容不受影响。",
-                destination = server.stored().shown_target(),
-                jump = &jump,
-                repos = repos
-            ),
-            tr("移除主机"),
-            true,
-            window,
-            cx,
-            move |cx| app.update(cx, |app, cx| app.remove_server(&id, cx)),
-        );
+        let mut says = fr_ui::roll::act(&self.app, "remove", &id, cx);
+        says.body = format!("{jump}{}", says.body);
+        fr_ui::roll::confirm(says, window, cx, move |_, cx| {
+            app.update(cx, |app, cx| app.remove_server(&id, cx))
+        });
     }
 
     /// 这一页显示出来了：读一遍选中那台上各个仓库的子仓库、分支、改动数。
@@ -1547,6 +1536,7 @@ impl ManagerView {
         let look = Look::of(cx);
         let panel = cx.theme().sidebar;
         let host = self.host_key(cx);
+        let roll = fr_ui::roll::view(&self.app, cx);
         let local = host == LOCAL;
         let on_host = selected == host;
         let app = self.app.read(cx);
@@ -1663,7 +1653,7 @@ impl ManagerView {
                 .into_any_element(),
             );
         }
-        if !local {
+        if !local || syncs {
             rows.push(
                 item(Section::Conn, IconName::Network, trc("标题", "连接"), None)
                     .into_any_element(),
@@ -1725,7 +1715,23 @@ impl ManagerView {
             }
         }
         let own = server.is_some() && !fr_ui::settings::auto_listed(&host);
-        let remove = own.then(|| {
+        let leave =
+            (local && roll.as_ref().is_some_and(|roll| roll.listed)).then(|| {
+                div().flex_none().p(px(8.)).child(
+                    Button::new("leave-roll")
+                        .small()
+                        .ghost()
+                        .w_full()
+                        .label(tr("退出主机名单…"))
+                        .text_color(look.danger)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            fr_ui::roll::leave(&this.app, window, cx)
+                        })),
+                )
+            });
+        // 本机自己不可连接其他主机的移除不了别的
+        let can = roll.is_none_or(|roll| roll.can);
+        let remove = (own && can).then(|| {
             div().flex_none().p(px(8.)).child(
                 Button::new("remove-host")
                     .small()
@@ -1770,6 +1776,7 @@ impl ManagerView {
                     .overflow_y_scroll()
                     .children(rows),
             )
+            .children(leave)
             .children(remove)
             .child(fr_ui::side_split::handle("servers-side-split", &self.app))
             .into_any_element()
@@ -2738,6 +2745,13 @@ impl ManagerView {
             },
             Section::Sync => self.sync_page(host, cx).into_any_element(),
             Section::Interlink => self.interlink_page(host, cx).into_any_element(),
+            Section::Conn if host == LOCAL => {
+                let page = self.own.get_or_insert_with(|| {
+                    let app = self.app.clone();
+                    cx.new(|cx| crate::own_conn::OwnConn::new(app, window, cx))
+                });
+                page.clone().into_any_element()
+            }
             Section::Conn => {
                 // 表单在左（和添加主机页是同一张），状态在右；窄了状态排到下面
                 let form = self.conn_form(host, cx);

@@ -451,22 +451,25 @@ fn 登录被拒绝的不一直试() {
         dirty: Some(now),
         ..Default::default()
     };
-    assert_eq!(ids(state.due(&peers, &[], later(1))), ["a", "b"]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, later(1))), ["a", "b"]);
     state.tried(&peers[0], failed(true), later(1));
     state.tried(&peers[1], failed(false), later(1));
     // 到了时刻、本机又改了：都只试连不上的那台
-    assert_eq!(ids(state.due(&peers, &[], later(2))), ["b"]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, later(2))), ["b"]);
     state.dirty = Some(later(3));
-    assert_eq!(ids(state.due(&peers, &[], later(4))), ["b"]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, later(4))), ["b"]);
     // 人连上了就接着同步；一直没人连的隔 6 小时试一次
-    assert_eq!(ids(state.due(&peers, &["a".into()], later(5))), ["a", "b"]);
+    assert_eq!(
+        ids(state.due(&peers, &["a".into()], |_| false, later(5))),
+        ["a", "b"]
+    );
     state.tried(&peers[1], Ok(()), later(5));
-    assert_eq!(ids(state.due(&peers, &[], later(300))), [""; 0]);
-    assert_eq!(ids(state.due(&peers, &[], later(362))), ["a"]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, later(300))), [""; 0]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, later(362))), ["a"]);
     // 改了这台主机的设置
     state.tried(&peers[0], failed(true), later(362));
     peers[0].destination = "ops@a".into();
-    assert_eq!(ids(state.due(&peers, &[], later(363))), ["a"]);
+    assert_eq!(ids(state.due(&peers, &[], |_| false, later(363))), ["a"]);
 }
 
 /// `from` 说的，还没带内容。
@@ -789,6 +792,7 @@ fn 主机名单_给各端的样子_自己另放_没起名的写它报的() {
         .unwrap();
     sync(&a, &b);
     assert_eq!(b.workspaces.kept().own, None);
-    assert_eq!(b.workspaces.get().called, "新笔记本");
+    // 名单只有一份：别处改的也是它的名字
+    assert_eq!(b.workspaces.get().called, "备用");
     assert_eq!(b.workspaces.get().own.unwrap().name, "备用");
 }

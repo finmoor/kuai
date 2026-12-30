@@ -163,10 +163,14 @@ pub struct State {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinAsk {
     /// 整串，或者短码
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub code: String,
     /// 只有短码时填的地址（ssh 的目标，`用户名@地址:端口`）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub destination: String,
+    /// 没有加入码，用密码登录的：名单里的编号，已经添加、连上了
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub server: String,
 }
 
 /// `host.join` 的回答。
@@ -177,6 +181,9 @@ pub struct Joined {
     pub name: String,
     /// 现在名单里另外有几台
     pub hosts: usize,
+    /// 那台自己不能连接其他主机，引荐不了：已经替这台请求，等别处允许
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited: bool,
     /// 各台要登录这台，得以管理员身份写公钥：客户端照着运行（弹 UAC），再用 `pair.wait` 等它办完
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub elevate: Option<crate::protocol::Elevate>,

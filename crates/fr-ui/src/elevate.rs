@@ -7,6 +7,33 @@ pub fn run(program: &str, args: &[String]) -> anyhow::Result<bool> {
     imp::run(program, args)
 }
 
+/// `conn` 那台要以管理员身份写公钥（它是本机，常驻进程没提权）：弹 UAC 照办，等它办完。在 UAC 里取消了是错误。
+pub async fn run_for(
+    conn: &fr_channel::Connection,
+    elevate: fr_core::protocol::Elevate,
+) -> anyhow::Result<()> {
+    let token = elevate.token.clone();
+    let (tx, rx) = futures::channel::oneshot::channel();
+    // UAC 等人点：在自己的线程上
+    let spawned = std::thread::Builder::new()
+        .name("kuai-uac".into())
+        .spawn(move || {
+            let _ = tx.send(run(&elevate.program, &elevate.args));
+        });
+    let ran = match spawned {
+        Ok(_) => rx.await.unwrap_or(Ok(false)),
+        Err(err) => Err(err.into()),
+    };
+    match ran {
+        Ok(true) => conn.pair_wait(&token, false).await,
+        other => {
+            let _ = conn.pair_wait(&token, true).await;
+            other?;
+            anyhow::bail!("{}", fr_core::i18n::tr("已取消"))
+        }
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED};
