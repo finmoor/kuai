@@ -320,7 +320,8 @@ impl Hosts {
             "-L".to_string(),
             format!("127.0.0.1:{listen}:{host}:{port}"),
         ];
-        let pipes = (self.runner).spawn(crate::sshx::forward::forwarding(&cmd, &rule))?;
+        let ssh = crate::sshx::forward::forwarding(&cmd, &rule);
+        let pipes = self.runner.spawn_forward(ssh)?;
         front.abort.watch(&pipes.ctl);
         live.running(&pipes.ctl);
         let started = start::forward(pipes, &plan.watch, listen);

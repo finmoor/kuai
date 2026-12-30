@@ -75,6 +75,11 @@ pub trait Runner: Send + Sync {
     /// 起一条命令、接上它的管子。
     fn spawn(&self, cmd: Command) -> Result<Pipes>;
 
+    /// 同 [`Self::spawn`]，起的是只做转发的 ssh（[`crate::sshx::forward::forwarding`]）。
+    fn spawn_forward(&self, cmd: Command) -> Result<Pipes> {
+        self.spawn(cmd)
+    }
+
     /// 密码转发要的环境变量（见 `Shared::start_askpass`）；没开成是空的。
     fn askpass_env(&self) -> Vec<(String, String)> {
         fr_core::git::extra_env().to_vec()
@@ -87,6 +92,10 @@ pub struct Ssh;
 impl Runner for Ssh {
     fn spawn(&self, cmd: Command) -> Result<Pipes> {
         pipes::spawn(cmd)
+    }
+
+    fn spawn_forward(&self, cmd: Command) -> Result<Pipes> {
+        pipes::spawn_tied(cmd)
     }
 }
 

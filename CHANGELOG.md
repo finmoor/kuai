@@ -20,6 +20,7 @@
 - Fixed questions that Codex asks while it keeps working disappearing from the chat after a few seconds.
 - On Windows, closing or archiving a session also ends the background commands its AI program started through Git Bash. Sessions opened before this update need to be reopened first.
 - On Windows, AI sessions with a background command still running, such as a development server, no longer go to sleep automatically.
+- Fixed port forwards staying open, with no way to stop them, after Kuai's background process crashed or was killed.
 
 ## 3.3.0
 

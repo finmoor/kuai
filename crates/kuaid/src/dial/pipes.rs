@@ -57,8 +57,19 @@ impl Ctl for Process {
     }
 }
 
-/// 起本机的进程（ssh，或者插件给的命令），接上它的标准输入输出。
-pub fn spawn(mut cmd: Command) -> Result<Pipes> {
+/// 起本机的进程（ssh，或者插件给的命令），接上它的标准输入输出。kuaid 没了，它读到标准输入的头，自己退出。
+pub fn spawn(cmd: Command) -> Result<Pipes> {
+    start(cmd, Tree::spawn)
+}
+
+/// 同 [`spawn`]，给不读标准输入的（只做转发的 ssh）：kuaid 没了由系统结束。
+pub fn spawn_tied(cmd: Command) -> Result<Pipes> {
+    start(cmd, Tree::spawn_tied)
+}
+
+type Start = fn(&mut Command) -> std::io::Result<(Arc<Tree>, fr_core::exec::Pipes)>;
+
+fn start(mut cmd: Command, start: Start) -> Result<Pipes> {
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -66,7 +77,7 @@ pub fn spawn(mut cmd: Command) -> Result<Pipes> {
     let name = (std::path::Path::new(cmd.get_program()).file_stem())
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let missing = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
-    let (tree, pipes) = Tree::spawn(&mut cmd).map_err(|err| match name == "ssh" {
+    let (tree, pipes) = start(&mut cmd).map_err(|err| match name == "ssh" {
         true if missing(&err) => anyhow!("{}", ssh::missing()),
         true => anyhow::Error::new(err).context(tr("无法启动 ssh")),
         false if missing(&err) => anyhow!("{}", tf!("未找到命令 {name}", name)),

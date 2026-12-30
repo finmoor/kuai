@@ -13,7 +13,7 @@ use fr_core::system::Gpu;
 /// 问哪几样：编号、型号、占用、显存用了多少和一共多少（MiB）、温度
 pub const QUERY: &str = "--query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits";
 
-/// 开着的 `nvidia-smi`；丢掉就结束它。
+/// 开着的 `nvidia-smi`；丢掉就结束它，kuaid 没了也是。
 pub struct Gpus {
     latest: Arc<Mutex<BTreeMap<u32, Gpu>>>,
     killer: Killer,
@@ -33,7 +33,7 @@ impl Gpus {
     }
 
     fn run(cmd: &mut Command) -> Option<Gpus> {
-        let (tree, pipes) = Tree::spawn(cmd).ok()?;
+        let (tree, pipes) = Tree::spawn_tied(cmd).ok()?;
         let killer = tree.killer();
         let latest = Arc::new(Mutex::new(BTreeMap::new()));
         let sink = latest.clone();

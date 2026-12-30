@@ -83,7 +83,8 @@ pub fn watch(
                 .stdout(Stdio::piped())
                 .stderr(Stdio::from(file));
             ssh::no_window(&mut cmd);
-            Tree::spawn(&mut cmd).map_err(|err| match err.kind() {
+            // 主机上的那段一直循环，标准输入又是空的：kuaid 没了由系统结束
+            Tree::spawn_tied(&mut cmd).map_err(|err| match err.kind() {
                 std::io::ErrorKind::NotFound => anyhow!(ssh::missing()),
                 _ => anyhow!(err).context(tr("无法启动 ssh")),
             })

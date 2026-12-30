@@ -77,7 +77,8 @@ impl Tree {
     }
 
     /// 同 [`Self::spawn`]；我们自己没了（崩溃、被结束），最外层还没结束的，Windows 上由系统连同它起的
-    /// 一起结束。Unix 上没有这样的办法，要自己记下进程号，下次启动时结束。
+    /// 一起结束。Unix 上没有这样的办法，要自己记下进程号，下次启动时结束；只要最外层结束就行的，Linux 上
+    /// 可以用 [`end_with_us`]。
     pub fn spawn_tied(cmd: &mut Command) -> io::Result<(Arc<Tree>, Pipes)> {
         Self::start(cmd, true)
     }
@@ -223,6 +224,29 @@ impl Tree {
         proc.reaped = true;
         self.ended.notify_all();
     }
+}
+
+/// 我们自己没了（崩溃、被结束），`cmd` 起的跟着结束，它起的不管。只有 Linux 上有用：起它的**线程**一退，
+/// 内核就给它发 SIGTERM，所以那个线程要一直等到它结束。Windows 上用 [`Tree::spawn_tied`]。
+pub fn end_with_us(cmd: &mut Command) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let us = std::process::id();
+        // SAFETY: 在 fork 以后、换成新程序以前运行，只有两个系统调用，不分配内存
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                // 设上以前我们就没了，等不到那个信号
+                match libc::getppid() as u32 == us {
+                    true => Ok(()),
+                    false => Err(ErrorKind::BrokenPipe.into()),
+                }
+            });
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
 }
 
 /// 我们起的、还没回收的 `pid` 退了没有。只看，不回收。
@@ -806,6 +830,25 @@ mod tests {
         out.read_to_end(&mut said).unwrap();
         let said = String::from_utf8_lossy(&said).into_owned();
         assert!(said.matches("127.0.0.1").count() >= 5, "{said}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn 起它的线程没了_跟着结束() {
+        use std::os::unix::process::ExitStatusExt as _;
+        let start = |tied: bool| {
+            let starting = std::thread::spawn(move || {
+                let mut cmd = Command::new("sleep");
+                cmd.arg(if tied { "60" } else { "1" });
+                if tied {
+                    end_with_us(&mut cmd);
+                }
+                Tree::spawn(&mut cmd).unwrap().0
+            });
+            starting.join().unwrap().wait().unwrap()
+        };
+        assert_eq!(start(true).signal(), Some(libc::SIGTERM));
+        assert!(start(false).success());
     }
 
     #[test]

@@ -59,6 +59,9 @@ pub fn command(
 /// 参数和环境变量，`--` 前面加上 `-N` 和 `rule`（`-L 监听:目标` 这样的两项），最后那条远程命令不要。
 /// 转发不了（端口被占、主机不让转发）时 ssh 退出，不会悄悄只连上一半；登录上了打一行
 /// （[`ssh::STAGE_OPTIONS`]），拿来看开没开起来。
+///
+/// 它不读标准输入，我们没了它也不知道，会一直占着端口：Windows 上用 [`Tree::spawn_tied`] 起；Linux 上起它的
+/// 线程要等到它结束（见 [`fr_core::exec::end_with_us`]）。
 pub fn forwarding(cmd: &Command, rule: &[String]) -> Command {
     let mut args: Vec<_> = cmd.get_args().collect();
     args.pop();
@@ -76,6 +79,7 @@ pub fn forwarding(cmd: &Command, rule: &[String]) -> Command {
             None => ssh.env_remove(name),
         };
     }
+    fr_core::exec::end_with_us(&mut ssh);
     ssh
 }
 
@@ -158,7 +162,7 @@ fn attempt(
                 .stdout(Stdio::null())
                 .stderr(Stdio::from(file));
             ssh::no_window(&mut cmd);
-            Tree::spawn(&mut cmd).map_err(|err| match err.kind() {
+            Tree::spawn_tied(&mut cmd).map_err(|err| match err.kind() {
                 std::io::ErrorKind::NotFound => anyhow!(ssh::missing()),
                 _ => anyhow!(err).context(tr("无法启动 ssh")),
             })
