@@ -988,6 +988,11 @@ fn capture(
     let text = captured["text"].as_str().unwrap_or_default();
     match ctx.json {
         true => out::json(&json!({ "term": term, "text": text })),
+        // `outln!` 会把样式一起去掉
+        false if ansi => {
+            let _ = writeln!(out::stdout(), "{}", fr_core::printable::styled(text));
+            Ok(())
+        }
         false => {
             outln!("{text}");
             Ok(())

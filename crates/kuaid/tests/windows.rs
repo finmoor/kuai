@@ -559,6 +559,13 @@ fn 命令行_逐条() {
             .lines()
             .any(|line| line.trim() == "CLI-42")
     });
+    // 要样式的带着颜色，不要的一个转义也没有
+    let paint = r#"Write-Host "PAINT-$(6*7)" -ForegroundColor Red"#;
+    ok(&["session", "send", &term, paint, "--enter"]);
+    wait_until("带样式的有颜色", || {
+        ok(&["session", "capture", &term, "--ansi"]).contains("mPAINT-42\u{1b}[0m")
+    });
+    assert!(!ok(&["session", "capture", &term]).contains('\u{1b}'));
     ok(&[
         "session", "keys", &term, "e", "c", "h", "o", "Space", "K", "E", "Y", "S", "Enter",
     ]);
