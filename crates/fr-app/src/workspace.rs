@@ -2349,6 +2349,12 @@ impl Workspace {
             .update(cx, |overview, cx| overview.split_listed(window, cx));
     }
 
+    /// 「管理此主机 › MCP」（界面测试用）。
+    #[cfg(test)]
+    pub(crate) fn mcp(&self, cx: &App) -> Entity<crate::mcp_page::McpPage> {
+        self.manager.read(cx).mcp().expect("没开着 MCP 页")
+    }
+
     /// 右侧栏当成主机回的是 `about`（界面测试用）。
     #[cfg(test)]
     pub(crate) fn told(&mut self, about: &fr_core::about::About, cx: &mut Context<Self>) {
