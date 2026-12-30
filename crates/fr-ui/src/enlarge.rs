@@ -1,13 +1,14 @@
-//! 看大图：盖住整个窗口（同网页 `web/src/enlarge.tsx`）。滚轮、捏合、加减号缩放，拖着挪，左右转；单击图在适应
-//! 窗口和原始大小之间换，单击空白处、按 Esc 关掉。几张的左右键、两边的箭头换一张。
+//! 看大图：盖住整个窗口（同网页 `web/src/enlarge.tsx`）。滚轮、捏合、加减号缩放，拖着挪，左右转；双击图在适应
+//! 窗口和原始大小之间换，单击、按 Esc 关掉。几张的左右键、两边的箭头换一张。
 //!
-//! 文件页里的图片也用它（[`Enlarge::inline`]）：放在页面里，占满所在的框，工具条浮在下面，没有关闭。
+//! 文件页里的图片也用它（[`Enlarge::inline`]）：放在页面里，占满所在的框，工具条浮在下面，没有关闭，单击图就换大小。
 //!
 //! 转方向：GPUI 画图时不能转，转的是像素（[`rotated`]，在后台），转好以前照旧画着原来的。照片的 EXIF 方向 GPUI
 //! 解图时已经转正，这里转的是转正以后的。
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme as _, Icon};
@@ -27,6 +28,8 @@ const STEP: f32 = 1.25;
 const NOTCH: f32 = 1.2;
 /// 挪了这么多就不算单击
 const SLOP: f32 = 4.;
+/// 单击图以后等这么久没有第二下，才关掉
+const TWICE: Duration = Duration::from_millis(300);
 /// 放在页面里的：图往上让这么多，别压着下面的工具条
 const LIFT: f32 = 22.;
 
@@ -90,6 +93,8 @@ struct Press {
     last: Point<Pixels>,
     slid: bool,
     image: bool,
+    /// 刚单击过图，这是第二下
+    again: bool,
 }
 
 /// 转好了的图：哪张转的、顺时针转了几个 90°。
@@ -115,6 +120,8 @@ struct Look {
     turned: Option<Turned>,
     turning: Option<(ImageId, u8, Task<()>)>,
     press: Option<Press>,
+    /// 单击了图，在等有没有第二下
+    closing: Option<Task<()>>,
     close: Option<Close>,
     turn: Option<Turn>,
     _keys: Option<Subscription>,
@@ -152,6 +159,7 @@ impl Look {
             turned: None,
             turning: None,
             press: None,
+            closing: None,
             close: None,
             turn: None,
             _keys: keys,
@@ -249,8 +257,17 @@ impl Look {
         self.image.clone()
     }
 
+    /// 单击了图：没有第二下就关掉。
+    fn close_soon(&mut self, close: Close, window: &mut Window, cx: &mut Context<Look>) {
+        self.closing = Some(cx.spawn_in(window, async move |_, cx| {
+            cx.background_executor().timer(TWICE).await;
+            let _ = cx.update(|window, cx| close(window, cx));
+        }));
+    }
+
     /// 缩放成现在的 `times` 倍。
     fn zoom(&mut self, times: f32, at: Sides, cx: &mut Context<Look>) {
+        self.closing = None;
         if let Some(size) = self.size {
             self.place = zoomed(self.place, self.scale() * times, at, size, self.room());
             cx.notify();
@@ -615,6 +632,7 @@ impl RenderOnce for Enlarge {
         look.update(cx, |look, cx| {
             if look.page != page {
                 (look.page, look.place, look.press) = (page, None, None);
+                look.closing = None;
                 (look.image, look.size, look.turns) = (None, None, 0);
             }
             if inline.is_none() {
@@ -720,6 +738,7 @@ impl RenderOnce for Enlarge {
                         last: event.position,
                         slid: false,
                         image: on_image(event.position),
+                        again: look.closing.take().is_some(),
                     });
                     cx.notify();
                 })
@@ -737,11 +756,17 @@ impl RenderOnce for Enlarge {
                     cx.notify();
                     look.press.take()
                 });
-                // 双击缩略图打开的，第二下落在这里，不算
-                let Some(press) = press.filter(|press| !press.slid && event.click_count < 2) else {
+                let Some(press) = press.filter(|press| !press.slid) else {
                     return;
                 };
+                // 双击缩略图打开的，第二下落在这里，不算
+                if event.click_count > 1 && !press.again {
+                    return;
+                }
                 match (press.image, &close) {
+                    (true, Some(close)) if !press.again => up.update(cx, |look, cx| {
+                        look.close_soon(close.clone(), window, cx);
+                    }),
                     (true, _) => up.update(cx, |look, cx| {
                         look.swap(look.from_center(event.position), cx);
                     }),

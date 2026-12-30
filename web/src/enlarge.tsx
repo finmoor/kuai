@@ -1,5 +1,5 @@
-// 看大图：盖住整页（同电脑版 fr-ui/src/enlarge.rs）。滚轮、双指、加减号缩放，拖着挪，左右转；单击图在适应窗口和
-// 原始大小之间换，单击空白处、按 Esc 关掉。文件页里的图片也用它，不盖住整页（`inline`）。
+// 看大图：盖住整页（同电脑版 fr-ui/src/enlarge.rs）。滚轮、双指、加减号缩放，拖着挪，左右转；双击图在适应窗口和
+// 原始大小之间换，单击、按 Esc 关掉。文件页里的图片也用它，不盖住整页（`inline`），单击图就换大小。
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Icon } from "./icons";
@@ -13,6 +13,8 @@ const MOST = 8;
 const STEP = 1.25;
 /** 挪了这么多就不算单击 */
 const SLOP = 4;
+/** 单击图以后等这么久没有第二下，才关掉 */
+const TWICE = 300;
 /** 手指横着滑这么多换一张 */
 const SWIPE = 48;
 /** 不盖住整页时：图往上让这么多，别压着下面的工具条 */
@@ -85,8 +87,17 @@ export function Enlarge(props: {
   const seen = useRef({ size, room, at });
   seen.current = { size, room, at };
   const opened = useRef(Date.now());
+  // 单击了图，在等有没有第二下
+  const closing = useRef(0);
+  const stay = () => {
+    const waiting = closing.current !== 0;
+    clearTimeout(closing.current);
+    closing.current = 0;
+    return waiting;
+  };
 
   useLayoutEffect(() => {
+    stay();
     setSize(null);
     setAt(null);
     setOwn(0);
@@ -101,6 +112,7 @@ export function Enlarge(props: {
 
   /** 缩放成现在的 `times` 倍；（`x`、`y`）是离中心多远。 */
   const zoom = (times: number, x = 0, y = 0) => {
+    stay();
     const { size, room } = seen.current;
     if (size) setAt((at) => zoomed(at, (at?.scale ?? fitted(size, room)) * times, x, y, size, room));
   };
@@ -144,6 +156,7 @@ export function Enlarge(props: {
     keys.addEventListener("keydown", key as EventListener, !inline);
     el.addEventListener("wheel", wheel, { passive: false });
     return () => {
+      stay();
       resized.disconnect();
       keys.removeEventListener("keydown", key as EventListener, !inline);
       el.removeEventListener("wheel", wheel);
@@ -152,11 +165,11 @@ export function Enlarge(props: {
 
   // 按着的手指（鼠标算一个）
   const fingers = useRef(new Map<number, { x: number; y: number }>());
-  const press = useRef({ x: 0, y: 0, image: false, slid: false, many: false });
+  const press = useRef({ x: 0, y: 0, image: false, again: false, slid: false, many: false });
   const down = (event: PointerEvent) => {
     if (event.button !== 0 || (event.target as Element).closest("button")) return;
     const held = fingers.current;
-    if (!held.size) press.current = { x: event.clientX, y: event.clientY, image: event.target instanceof HTMLImageElement, slid: false, many: false };
+    if (!held.size) press.current = { x: event.clientX, y: event.clientY, image: event.target instanceof HTMLImageElement, again: stay(), slid: false, many: false };
     held.set(event.pointerId, { x: event.clientX, y: event.clientY });
     if (held.size > 1) press.current.many = true;
     root.current!.setPointerCapture(event.pointerId);
@@ -185,7 +198,7 @@ export function Enlarge(props: {
   const up = (event: PointerEvent) => {
     if (!fingers.current.delete(event.pointerId) || fingers.current.size) return;
     setHeld(false);
-    const { x, image, slid, many } = press.current;
+    const { x, image, again, slid, many } = press.current;
     if (event.type === "pointercancel" || many) return;
     const gone = event.clientX - x;
     if (slid) {
@@ -194,8 +207,13 @@ export function Enlarge(props: {
     }
     // 双击缩略图打开的：第二下落在这里，不算
     if (Date.now() - opened.current < 350) return;
-    if (image) swap(...fromCenter(event));
-    else props.onClose?.();
+    if (!image) props.onClose?.();
+    else if (again || !props.onClose) swap(...fromCenter(event));
+    else
+      closing.current = window.setTimeout(() => {
+        closing.current = 0;
+        now.current.onClose?.();
+      }, TWICE);
   };
 
   const scale = at?.scale ?? (size ? fitted(size, room) : 1);

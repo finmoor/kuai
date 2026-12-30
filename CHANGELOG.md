@@ -17,6 +17,7 @@
 - Fixed saved sign-ins (Git, GitHub CLI, Antigravity, network shares) being erased from Windows Credential Manager on a Windows host that restarted with no one signed in, when Kuai then connected to it over SSH.
 - Fixed the saved Windows password of a host being lost when Kuai connected while the host was shutting down.
 - Messages sent while Claude Code compacts the conversation stay listed as queued instead of disappearing until it finishes.
+- Click an enlarged image to close it, like Esc; double-click to zoom.
 
 ## 3.4.0
 

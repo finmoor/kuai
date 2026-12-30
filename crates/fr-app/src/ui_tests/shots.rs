@@ -112,7 +112,7 @@ async fn 过程里的图直接摆出来_大图能换上一张下一张(cx: &mut 
     };
     in_window(cx, handle, |window, cx| window.click(shot(1), cx));
     until(cx, handle, "第二张", arrows(true, true)).await;
-    // 加号放大，单击图回到适应窗口，换一张也是；看着大图按的键不进输入框
+    // 加号放大，双击图回到适应窗口，换一张也是；看着大图按的键不进输入框
     let sized = |pick: fn(&str) -> bool| {
         move |window: &mut Window, _: &mut App| {
             let scale = window.try_find("zoom-scale");
@@ -124,7 +124,10 @@ async fn 过程里的图直接摆出来_大图能换上一张下一张(cx: &mut 
     until(cx, handle, "放大了", sized(|now| now == "125%")).await;
     in_window(cx, handle, |window, cx| window.click("zoom-in", cx));
     until(cx, handle, "又大一点", sized(|now| now == "156%")).await;
-    in_window(cx, handle, |window, cx| window.click("zoom-image", cx));
+    in_window(cx, handle, |window, cx| {
+        window.click("zoom-image", cx);
+        window.click("zoom-image", cx);
+    });
     until(cx, handle, "适应窗口", sized(|now| now == "100%")).await;
     in_window(cx, handle, |window, cx| window.press("=", cx));
     in_window(cx, handle, |window, cx| window.press("left", cx));
@@ -141,4 +144,11 @@ async fn 过程里的图直接摆出来_大图能换上一张下一张(cx: &mut 
     // 直接点一张
     in_window(cx, handle, |window, cx| window.click(shot(5), cx));
     until(cx, handle, "点的那张", arrows(true, false)).await;
+    // 单击图也是关掉
+    until(cx, handle, "画出来了", |window, _| {
+        shown(window, "zoom-image")
+    })
+    .await;
+    in_window(cx, handle, |window, cx| window.click("zoom-image", cx));
+    until(cx, handle, "单击关了", arrows(false, false)).await;
 }
