@@ -31,14 +31,18 @@ import io.github.finmoor.kuai.front.StorePick
 
 /** 勾选框；不能勾的画淡一点。点按归它那一行。 */
 @Composable
-internal fun PickMark(pick: StorePick, modifier: Modifier = Modifier) {
+internal fun PickMark(pick: StorePick, modifier: Modifier = Modifier) = CheckMark(pick.on, pick.act.isNotEmpty(), modifier)
+
+/** 同 [PickMark]，`can`：能勾、能去掉。 */
+@Composable
+internal fun CheckMark(on: Boolean, can: Boolean = true, modifier: Modifier = Modifier) {
     val p = kuai
-    val state = if (pick.on) ToggleableState.On else ToggleableState.Off
+    val state = if (on) ToggleableState.On else ToggleableState.Off
     val shape = RoundedCornerShape(6.dp)
     Box(
         modifier
             .size(20.dp)
-            .border(if (pick.on) 6.dp else 1.6.dp, if (pick.on) p.pri else if (pick.act.isEmpty()) p.line else p.dim, shape)
+            .border(if (on) 6.dp else 1.6.dp, if (on) p.pri else if (can) p.dim else p.line, shape)
             .semantics { toggleableState = state },
     )
 }

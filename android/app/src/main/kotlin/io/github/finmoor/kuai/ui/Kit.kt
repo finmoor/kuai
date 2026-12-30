@@ -668,13 +668,14 @@ internal fun ValueRow(
     }
 }
 
-/** 一行开关：名称，下面可有一句说明；点整行切换。 */
+/** 一行开关：名称，下面可有一句说明；点整行切换。`lead`：不画 `icon`，画这个。 */
 @Composable
 internal fun SwitchRow(
     title: String,
     on: Boolean,
     sub: String? = null,
     icon: Int = 0,
+    lead: (@Composable () -> Unit)? = null,
     enabled: Boolean = true,
     beside: (@Composable RowScope.() -> Unit)? = null,
     onChange: (Boolean) -> Unit,
@@ -687,6 +688,7 @@ internal fun SwitchRow(
         subLines = 4,
         lines = 2,
         icon = icon,
+        lead = lead,
         enabled = enabled,
         beside = beside,
     ) { Toggle(on, title, enabled, onChange = null) }

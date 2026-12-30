@@ -271,7 +271,7 @@ private fun Route(text: String, pinned: Boolean) {
     }
 }
 
-/** 表单里的一个输入框：上面是名称，下面可以有说明。 */
+/** 表单里的一个输入框：上面是名称，下面可以有说明。`before`：框里固定写在前面的一段，不用填。 */
 @Composable
 internal fun FormField(
     label: String,
@@ -283,6 +283,7 @@ internal fun FormField(
     number: Boolean = false,
     secret: Boolean = false,
     note: String? = null,
+    before: String = "",
 ) {
     val p = kuai
     Column(modifier.padding(top = 14.dp)) {
@@ -308,11 +309,14 @@ internal fun FormField(
             ),
             modifier = Modifier.fillMaxWidth(),
             decorationBox = { inner ->
-                Box(Modifier.fillMaxWidth().field(focused).heightIn(min = 50.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-                    if (value.isEmpty() && hint.isNotEmpty()) {
-                        Text(hint, color = p.mute, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth().field(focused).heightIn(min = 50.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (before.isNotEmpty()) Text(before, color = p.mute, fontSize = 16.sp, maxLines = 1)
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty() && hint.isNotEmpty()) {
+                            Text(hint, color = p.mute, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        inner()
                     }
-                    inner()
                 }
             },
         )

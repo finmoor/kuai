@@ -22,6 +22,7 @@ pub mod interlink;
 pub mod keys;
 mod looks;
 pub mod manage;
+pub mod mcp;
 pub mod md;
 pub mod notify;
 pub mod offers;
