@@ -6,7 +6,7 @@
      Prefix Android-specific changes with "Android: " so the mobile app lists them first.
      tools/release-notes.ps1 reads Unreleased for previews and the version heading for stable releases. -->
 
-## Unreleased
+## 3.4.0
 
 - Every session now has a number like `dev2-t001`, shown in the title bar next to the branch. Click it to copy.
 - Sessions can message each other, on the same host or across hosts. Type `@` in a chat to pick a session, or let the AI use `kuai session send <number> '…' --reply`. The reply comes back to the chat on its own.
