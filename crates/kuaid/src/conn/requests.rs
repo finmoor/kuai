@@ -58,6 +58,12 @@ pub(super) fn subscribe(
         return Ok(());
     }
     let (events, out) = (&shared.events, &conn.out);
+    // 别的电脑连上来把这边换成了新版，这台电脑上开着的界面还是旧的：见 `Events::whole`
+    let other = (conn.client.locked().split_once('/'))
+        .is_some_and(|(_, version)| version != crate::VERSION);
+    if other {
+        events.whole(conn.id);
+    }
     for topic in ask.topics {
         let since = ask.since.get(&topic).copied();
         match topic {

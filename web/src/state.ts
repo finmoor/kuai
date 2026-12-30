@@ -843,19 +843,28 @@ async function connect(attempt: number, redial = false): Promise<void> {
     if (until > 0) host.came_back(until, termPrefs.value.away);
     conn = next;
     const topics = ["state", "sessions", "archives", "tasks"];
-    const feed = next.stream("events.subscribe", { topics }, (head) => {
-      try {
-        if (host?.event(JSON.stringify(head.result)) === "sessions") {
-          arrived.value = true;
-          pluginsTurn.value = plugins_turn();
+    let renewed = -Infinity;
+    const follow = () => {
+      const feed = next.stream("events.subscribe", { topics }, (head) => {
+        try {
+          if (host?.event(JSON.stringify(head.result)) === "sessions") {
+            arrived.value = true;
+            pluginsTurn.value = plugins_turn();
+          }
+          bump();
+          stillHere();
+        } catch (err) {
+          console.error("events", err);
+          // 主机换了新版、推来这个页面不认识的改动：重新订阅，拿一份整份。整份也读不了的不一直要
+          if (performance.now() - renewed < 30000) return;
+          renewed = performance.now();
+          feed.leave();
+          follow();
         }
-        bump();
-        stillHere();
-      } catch (err) {
-        console.error("events", err);
-      }
-    });
-    feed.done.catch(() => undefined);
+      });
+      feed.done.catch(() => undefined);
+    };
+    follow();
     next.onClose = () => {
       host?.set_online(false);
       bump();

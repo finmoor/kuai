@@ -1365,7 +1365,7 @@ impl AppState {
     /// 和一台电脑断开了：读到的留着、只读，过一会儿自己重连（断网、电脑睡眠时都会断，网回来要能
     /// 自己接上；原来只重连现在用的工作区所在的那台，别的服务器、它们上面的仓库标签页和终端一直断着）。
     /// 本机的照样能改（直接读写状态文件），也过一会儿重连。
-    fn machine_dropped(&mut self, key: &str, conn: &Arc<Connection>, cx: &mut Context<Self>) {
+    pub fn machine_dropped(&mut self, key: &str, conn: &Arc<Connection>, cx: &mut Context<Self>) {
         // 已经换上了新的连接（重连过了）：旧的断了不算
         if !self
             .links
@@ -1382,7 +1382,12 @@ impl AppState {
         {
             machine.live = false;
         }
-        self.schedule_reconnect(key, cx);
+        // 连接还在，只是订阅断了（推来的整份这一版读不了，等它换了版本才读得了）：隔久一点再订
+        let first = match conn.is_alive() {
+            true => RECONNECT_MAX,
+            false => RECONNECT_FIRST,
+        };
+        self.schedule_reconnect_after(key, first, cx);
         cx.notify();
     }
 
@@ -1436,10 +1441,7 @@ impl AppState {
                 loop {
                     cx.background_executor().timer(wait).await;
                     let connecting = this.update(cx, |this, cx| {
-                        let linked = match key == LOCAL {
-                            true => this.links.get(&key).is_some_and(|link| link.is_alive()),
-                            false => matches!(this.status(&key), ConnStatus::Ready(_)),
-                        };
+                        let linked = this.links.get(&key).is_some_and(|link| link.is_alive());
                         // 自己在重连：要密码、口令时不弹窗（只管这一次连接，别的操作照常问）
                         (this.keep_trying(&key) && !linked).then(|| match key == LOCAL {
                             true => this.connect_local(cx),
@@ -1449,7 +1451,15 @@ impl AppState {
                     let Ok(Some(connecting)) = connecting else {
                         break;
                     };
-                    if connecting.await.is_ok() {
+                    if let Ok(conn) = connecting.await {
+                        // 沿用的是还连着的那条（只是订阅断了）：没有「连上了」这一步，在这里重新订阅。
+                        // 新连上的已经订阅了，不会再订一次
+                        this.update(cx, |this, cx| {
+                            if key == LOCAL || !this.ids().duplicate(&key) {
+                                this.machine_connected(&key, conn, cx);
+                            }
+                        })
+                        .ok();
                         break;
                     }
                     let give_up = this.update(cx, |this, _| !this.worth_retrying(&key));

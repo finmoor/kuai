@@ -1,5 +1,8 @@
 //! 本机的数据目录用不了（没权限、路径不对）：照样能开，界面上有一个默认的工作区。
 
+use fr_ui::app_state::AppState;
+use gpui_kit::App;
+
 use super::*;
 use crate::testkit::until;
 
@@ -54,5 +57,31 @@ async fn 启动时本机没连上_自己再连_列出原来的会话(cx: &mut Te
         side_row(window, "hub-term").is_some()
     })
     .await;
+    ui.finish(cx);
+}
+
+/// 本机的订阅断了、连接还在（推来的读不了）：过一会儿在这条连接上重新订阅。原来沿用了这条连接就当连上
+/// 了，没人再订阅，一直显示断开，要重启常驻进程才好。
+#[gpui_kit::test]
+async fn 订阅断了连接还在_重新订阅(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx);
+    let (_, _, app) = ui.workspace(Ui::settings(), cx);
+    let linked = |app: &Entity<AppState>| {
+        let app = app.clone();
+        move |cx: &App| app.read(cx).links.contains_key(LOCAL)
+    };
+    wait(cx, "本机连上", linked(&app)).await;
+    let conn = cx.update(|cx| app.read(cx).links[LOCAL].clone());
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.machine_dropped(LOCAL, &conn, cx);
+            assert!(!app.links.contains_key(LOCAL));
+            // 不等满那 30 秒：和窗口回到前台一样马上试
+            app.retry_now(cx);
+        })
+    });
+    wait(cx, "本机重新订阅", linked(&app)).await;
+    let again = cx.update(|cx| app.read(cx).links[LOCAL].clone());
+    assert!(std::sync::Arc::ptr_eq(&conn, &again) && conn.is_alive());
     ui.finish(cx);
 }

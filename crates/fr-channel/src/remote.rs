@@ -79,6 +79,9 @@ pub(crate) struct Inner {
     /// 交给写线程的请求；取走（变成 None）就关闭连接
     outgoing: Mutex<Option<Outgoing>>,
     pending: Mutex<HashMap<u64, Pending>>,
+    /// 开着的订阅（`events.subscribe`）：再要一份整份时照原样再发（见 [`Inner::renew`]）。锁的先后：
+    /// `pending` 在外
+    subscribed: Mutex<HashMap<u64, Subscribed>>,
     /// 途中要人填过表单的请求：结束时告诉界面收起来（见 [`crate::init_forms`]）
     forms: Mutex<HashSet<u64>>,
     /// 连的是哪台主机（`hello.machine`）
@@ -89,6 +92,33 @@ pub(crate) struct Inner {
     alive: AtomicBool,
     link: Arc<Link>,
     stderr: Arc<StderrLog>,
+}
+
+/// 一个开着的订阅。
+struct Subscribed {
+    params: Value,
+    /// 又要了一份整份、还没到：之前发出来的改动不作数
+    renewing: bool,
+}
+
+/// 订阅推来的一条照做、交出去以后。
+enum Applied {
+    Fine,
+    /// 改动读不懂、照做不了（新版的 kuaid 推来这一版不认识的改动）：再要一份整份
+    Renew,
+    /// 整份也读不了：流以错误结束
+    Broken,
+}
+
+/// 把还原的结果交给流的那一头；`whole`：这一条是整份。改动没照做成的不交，等再要来的整份。
+fn deliver<T>(tx: &mpsc::UnboundedSender<Result<T>>, item: Result<T>, whole: bool) -> Applied {
+    let applied = match (&item, whole) {
+        (Ok(_), _) => Applied::Fine,
+        (Err(_), false) => return Applied::Renew,
+        (Err(_), true) => Applied::Broken,
+    };
+    let _ = tx.unbounded_send(item);
+    applied
 }
 
 /// 交给写线程的一条请求和它附带的字节
@@ -1540,6 +1570,13 @@ impl Connection {
     ) -> Box<dyn Send> {
         let id = self.inner.next_id();
         self.inner.pending.lock().unwrap().insert(id, pending);
+        if method == m::EVENTS_SUBSCRIBE {
+            let subscribed = Subscribed {
+                params: params.clone(),
+                renewing: false,
+            };
+            (self.inner.subscribed.lock().unwrap()).insert(id, subscribed);
+        }
         let request = Request {
             id,
             method: method.into(),
@@ -1548,6 +1585,7 @@ impl Connection {
         };
         if let Err(err) = self.inner.send(request, payload) {
             self.inner.pending.lock().unwrap().remove(&id);
+            self.inner.subscribed.lock().unwrap().remove(&id);
             fail(err);
         }
         Box::new(CancelOnDrop {
@@ -3011,6 +3049,25 @@ impl Inner {
         let _ = self.send(cancel, Vec::new());
     }
 
+    /// 订阅 `id` 再要一份整份：同一个编号再订一次，kuaid 不重复登记，只推现在的整份。连接还好好的，
+    /// 不能就此结束订阅：上层当成断开去重连，又会沿用这条连接，再也收不到东西。
+    fn renew(&self, id: u64) {
+        let params = match self.subscribed.lock().unwrap().get_mut(&id) {
+            Some(subscribed) => {
+                subscribed.renewing = true;
+                subscribed.params.clone()
+            }
+            None => return,
+        };
+        let request = Request {
+            id,
+            method: m::EVENTS_SUBSCRIBE.into(),
+            params,
+            bytes: 0,
+        };
+        let _ = self.send(request, Vec::new());
+    }
+
     /// kuaid 替主机上的 git、替连主机的 ssh 要密码、口令、确认主机密钥：在另一个线程里问用户（要等
     /// 用户填），再把回答发回去。
     fn ask(self: &Arc<Self>, mut ask: Ask) {
@@ -3107,8 +3164,27 @@ impl Inner {
         if response.chunk {
             // 终端那一头取得太慢（见 [`TermItem::Lagging`]）：不再收，告诉 kuaid 别发了
             let mut lagging = false;
-            // 订阅推来的还原不了：流以错误结束，不再订阅
-            let mut broken = false;
+            // 订阅推来的：先看是不是整份，是不是还在等再要的整份
+            let mut applied = Applied::Fine;
+            let subscribed = self
+                .subscribed
+                .lock()
+                .unwrap()
+                .get(&response.id)
+                .map(|s| s.renewing);
+            let pushed = subscribed.map(|_| event(&mut response));
+            let whole = matches!(&pushed, Some(Ok(event)) if event.snapshot.is_some());
+            if subscribed == Some(true) {
+                if matches!(&pushed, Some(Ok(_))) && !whole {
+                    return;
+                }
+                if let Some(subscribed) = self.subscribed.lock().unwrap().get_mut(&response.id) {
+                    subscribed.renewing = false;
+                }
+            }
+            // 再要来的也读不懂：和整份读不了一样，不一直要
+            let whole = whole || subscribed == Some(true);
+            let pushed = pushed.unwrap_or_else(|| Err(anyhow!(tr("常驻进程返回的结果格式错误"))));
             // 连主机的进度：放了锁再报
             let mut staged: Option<(StageHandler, usize)> = None;
             match pending.get_mut(&response.id) {
@@ -3162,34 +3238,28 @@ impl Inner {
                     let _ = tx.unbounded_send(item);
                 }
                 Some(Pending::State(tx, feed)) => {
-                    let store = event(&mut response).and_then(|e| feed.apply(e).cloned());
-                    broken = store.is_err();
-                    let _ = tx.unbounded_send(store);
+                    let store = pushed.and_then(|e| feed.apply(e).cloned());
+                    applied = deliver(tx, store, whole);
                 }
                 Some(Pending::TermList(tx, items)) => {
-                    let list = event(&mut response)
-                        .and_then(|e| items.apply(e))
-                        .and_then(|()| {
-                            let here = self.here.load(Ordering::Acquire);
-                            items.note_programs(&self.machine.lock().unwrap(), here);
-                            sessions(items)
-                        });
-                    broken = list.is_err();
-                    let _ = tx.unbounded_send(list);
+                    let list = pushed.and_then(|e| items.apply(e)).and_then(|()| {
+                        let here = self.here.load(Ordering::Acquire);
+                        items.note_programs(&self.machine.lock().unwrap(), here);
+                        sessions(items)
+                    });
+                    applied = deliver(tx, list, whole);
                 }
                 Some(Pending::Archives(tx, items)) => {
-                    let list = event(&mut response)
+                    let list = pushed
                         .and_then(|e| items.apply(e))
                         .and_then(|()| items.list("archive"));
-                    broken = list.is_err();
-                    let _ = tx.unbounded_send(list);
+                    applied = deliver(tx, list, whole);
                 }
                 Some(Pending::Tasks(tx, items, root)) => {
-                    let file = event(&mut response)
+                    let file = pushed
                         .and_then(|e| items.apply(e))
                         .and_then(|()| task_file(items, *root));
-                    broken = file.is_err();
-                    let _ = tx.unbounded_send(file);
+                    applied = deliver(tx, file, whole);
                 }
                 Some(Pending::Agent(tx)) => {
                     if let Some(mut result) = response.result.take() {
@@ -3216,11 +3286,10 @@ impl Inner {
                     }
                 }
                 Some(Pending::Repo(tx, items)) => {
-                    let snapshot = event(&mut response)
+                    let snapshot = pushed
                         .and_then(|e| items.apply(e))
                         .and_then(|()| Snapshot::from_items(items));
-                    broken = snapshot.is_err();
-                    let _ = tx.unbounded_send(snapshot);
+                    applied = deliver(tx, snapshot, whole);
                 }
                 Some(Pending::Operation(tx)) => {
                     if let Some(now) = response.result.take() {
@@ -3237,13 +3306,16 @@ impl Inner {
                 }
                 _ => {}
             }
-            let stop = lagging || broken;
+            let stop = lagging || matches!(applied, Applied::Broken);
             if stop {
                 pending.remove(&response.id);
+                self.subscribed.lock().unwrap().remove(&response.id);
             }
             drop(pending);
             if stop {
                 self.cancel(response.id);
+            } else if matches!(applied, Applied::Renew) {
+                self.renew(response.id);
             }
             if let Some((on_stage, stage)) = staged {
                 on_stage(stage);
@@ -3254,6 +3326,7 @@ impl Inner {
         let Some(waiter) = pending.remove(&response.id) else {
             return;
         };
+        self.subscribed.lock().unwrap().remove(&response.id);
         drop(pending);
         self.end_forms(response.id);
         let outcome = match response.error {
@@ -3369,6 +3442,7 @@ impl Inner {
         for id in asked {
             self.end_forms(id);
         }
+        self.subscribed.lock().unwrap().clear();
         for (_, waiter) in self.pending.lock().unwrap().drain() {
             match waiter {
                 Pending::Call(tx) => {
@@ -3434,6 +3508,7 @@ impl Drop for CancelOnDrop {
             return;
         };
         let was_pending = inner.pending.lock().unwrap().remove(&self.id).is_some();
+        inner.subscribed.lock().unwrap().remove(&self.id);
         if was_pending {
             inner.cancel(self.id);
         }
@@ -3525,6 +3600,7 @@ fn start(pipes: Pipes, remote: Option<&str>) -> Result<(Arc<Inner>, Hello)> {
     let inner = Arc::new(Inner {
         outgoing: Mutex::new(Some(tx)),
         pending: Mutex::default(),
+        subscribed: Mutex::default(),
         forms: Mutex::default(),
         machine: Mutex::new(hello.machine.clone()),
         here: AtomicBool::new(remote.is_none()),
@@ -3915,6 +3991,92 @@ mod tests {
             typed: TypedSecret::default(),
             inner,
         }
+    }
+
+    /// 新版的 kuaid 推来这一版没有的改动：订阅不断，在原来的连接上再要一份整份接着收。
+    #[test]
+    fn 读不懂的改动_再要整份接着收_整份也读不懂才结束() {
+        use futures::StreamExt as _;
+        let store = |port: &str| {
+            let mut store = Store::default();
+            let ops = [Op::AddRepo { path: port.into() }];
+            store.apply(&ops, false).unwrap();
+            json!(store)
+        };
+        let mut asked = Vec::new();
+        let mut rev = 0;
+        let (seen, asks) = std::sync::mpsc::channel();
+        let conn = fake_kuaid(move |request, reply| {
+            if request.method != m::EVENTS_SUBSCRIBE {
+                seen.send(request.method).unwrap();
+                return;
+            }
+            asked.push((request.id, request.params));
+            assert_eq!(asked[0], *asked.last().unwrap(), "照原样再订");
+            seen.send(request.method).unwrap();
+            let mut push = |what: &str, value: Value| {
+                rev += 1;
+                reply(Response {
+                    id: request.id,
+                    chunk: true,
+                    result: Some(json!({ "topic": "state", "rev": rev, what: value })),
+                    ..Response::default()
+                });
+            };
+            match asked.len() {
+                1 => {
+                    push("snapshot", store("/srv/one"));
+                    push(
+                        "changes",
+                        json!({ "ops": [{ "op": "only_in_the_new_version" }] }),
+                    );
+                    // 再要之前已经在路上的：不照做，也不再要一次
+                    let ops = [Op::AddRepo {
+                        path: "/srv/late".into(),
+                    }];
+                    push("changes", json!({ "ops": ops }));
+                }
+                2 => {
+                    push("snapshot", store("/srv/two"));
+                    push(
+                        "changes",
+                        json!({ "ops": [{ "op": "only_in_the_new_version" }] }),
+                    );
+                }
+                _ => push("snapshot", json!({ "repos": 1 })),
+            }
+        });
+        let mut updates = conn.state_watch();
+        let list = within(
+            async move {
+                let mut list = Vec::new();
+                while let Some(update) = updates.next().await {
+                    let update = update.map(|store| store.repos);
+                    let end = update.is_err();
+                    list.push(update.ok());
+                    if end {
+                        break;
+                    }
+                }
+                list
+            }
+            .boxed(),
+        );
+        let repos = |path: &str| Some(vec![path.to_string()]);
+        assert_eq!(list, [repos("/srv/one"), repos("/srv/two"), None]);
+        assert!(conn.is_alive());
+        let asks: Vec<String> = (0..4)
+            .map(|_| asks.recv_timeout(Duration::from_secs(10)).unwrap())
+            .collect();
+        assert_eq!(
+            asks,
+            [
+                m::EVENTS_SUBSCRIBE,
+                m::EVENTS_SUBSCRIBE,
+                m::EVENTS_SUBSCRIBE,
+                m::CANCEL
+            ]
+        );
     }
 
     #[cfg(target_os = "linux")]

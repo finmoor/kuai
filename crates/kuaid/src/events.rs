@@ -8,7 +8,7 @@
 //! 没发出去又有改动时，那一条换成最新的快照（见 `Outbox::push_change`）。
 
 use crate::sync::LockExt as _;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -244,6 +244,8 @@ struct State {
     start: u64,
     feeds: HashMap<Line, Feed>,
     subs: Vec<Sub>,
+    /// 只收整份的客户端，见 [`Events::whole`]
+    whole: HashSet<u64>,
 }
 
 /// 现在（微秒）。
@@ -261,6 +263,7 @@ impl Default for State {
             start: micros(),
             feeds: HashMap::new(),
             subs: Vec::new(),
+            whole: HashSet::new(),
         }
     }
 }
@@ -280,7 +283,10 @@ impl State {
     /// 这一路现在是 `now`：有改动就推给订阅了它的。
     fn advance(&mut self, line: &Line, now: Now) {
         let State {
-            start, feeds, subs, ..
+            start,
+            feeds,
+            subs,
+            whole,
         } = self;
         let feed = State::feed(feeds, *start, line);
         let Some(change) = feed.advance(now) else {
@@ -295,10 +301,12 @@ impl State {
         let pushed = event(topic, feed.rev, &change).unwrap_or_else(|| feed.snapshot(topic));
         for sub in subs.iter().filter(|sub| sub.lines.contains(line)) {
             let id = sub.id;
-            sub.out
-                .push_change(key(id, topic), &frame(id, &pushed), || {
-                    frame(id, &feed.snapshot(topic))
-                });
+            let snapshot = || frame(id, &feed.snapshot(topic));
+            let change = match topic == Topic::State && whole.contains(&sub.conn) {
+                true => snapshot(),
+                false => frame(id, &pushed),
+            };
+            sub.out.push_change(key(id, topic), &change, snapshot);
         }
     }
 }
@@ -384,9 +392,13 @@ impl Events {
         // 订阅的收到这次改动，新来的从这里接上
         state.advance(&line, now);
         let State {
-            start, feeds, subs, ..
+            start,
+            feeds,
+            subs,
+            whole,
         } = &mut *state;
         let feed = &*State::feed(feeds, *start, &line);
+        let since = since.filter(|_| topic != Topic::State || !whole.contains(&conn));
         match since.and_then(|since| feed.since(since)) {
             Some(missed) => {
                 let count = missed.len();
@@ -428,7 +440,15 @@ impl Events {
         state
             .subs
             .retain(|sub| !(sub.conn == conn && id.is_none_or(|id| id == sub.id)));
-        if id.is_none() {}
+        if id.is_none() {
+            state.whole.remove(&conn);
+        }
+    }
+
+    /// 客户端 `conn` 的版本和这边不一样：`state` 只推整份，不推改动。改动是一串 [`fr_core::store::Op`]，
+    /// 旧版遇到它没有的就整条读不了；整份里多出来的字段它会略过。订阅之前说。
+    pub fn whole(&self, conn: u64) {
+        self.0.locked().whole.insert(conn);
     }
 
     /// 有人订阅这个主题（会话列表没人订阅就不盯）。
@@ -653,6 +673,39 @@ mod tests {
         events.join(2, 1, &back.out, Topic::State, now, Some(delta.rev));
         assert_eq!(back.next().unwrap().snapshot, Some(store(6)));
         back.finish();
+    }
+
+    #[test]
+    fn 版本不一样的客户端_主机状态只推整份() {
+        let events = Events::default();
+        let (mut same, mut other) = (client(), client());
+        let store = |n: u64| json!({ "version": n });
+        let now = |n: u64| Now::State {
+            store: store(n),
+            via: None,
+        };
+        events.whole(2);
+        events.join(1, 1, &same.out, Topic::State, now(1), None);
+        events.join(2, 1, &other.out, Topic::State, now(1), None);
+        let rev = same.next().unwrap().rev;
+        other.next().unwrap();
+        let ops = json!([{ "op": "only_in_the_new_version" }]);
+        let changed = Now::State {
+            store: store(2),
+            via: Some((store(1), ops.clone())),
+        };
+        events.publish(Topic::State, changed);
+        assert_eq!(same.next().unwrap().changes, Some(json!({ "ops": ops })));
+        assert_eq!(other.next().unwrap().snapshot, Some(store(2)));
+        // 带着修订号重连的也不补发改动
+        events.leave(2, None);
+        events.whole(2);
+        let mut back = client();
+        events.join(2, 2, &back.out, Topic::State, now(2), Some(rev));
+        assert_eq!(back.next().unwrap().snapshot, Some(store(2)));
+        for client in [same, other, back] {
+            client.finish();
+        }
     }
 
     #[test]
