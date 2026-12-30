@@ -6898,5 +6898,7 @@
   "客户端 ID": "Client-ID",
   "回调地址": "Callback-URL",
   "此服务由插件提供，无法填写客户端": "Dieser Server stammt aus einem Plugin, daher kann kein Client eingetragen werden",
-  "客户端密钥（可选）": "Client-Secret (optional)"
+  "客户端密钥（可选）": "Client-Secret (optional)",
+  "{when} 检查": "geprüft: {when}",
+  "重启会话后生效": "Wirksam nach Neustart der Sitzung"
 }

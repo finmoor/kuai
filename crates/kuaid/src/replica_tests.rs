@@ -485,6 +485,12 @@ fn 登录被拒绝的不一直试() {
     state.hold(&peers[0], soon(16));
     assert_eq!(ids(state.due(&peers, &[], |_| false, soon(74))), [""; 0]);
     assert_eq!(ids(state.due(&peers, &[], |_| false, soon(75))), ["a"]);
+
+    // 连着的先来，不等连不上的那台超时
+    let mut state = State::default();
+    state.dirty = Some(now);
+    let up = ["b".to_string()];
+    assert_eq!(ids(state.due(&peers, &up, |_| false, soon(5))), ["b", "a"]);
 }
 
 /// `from` 说的，还没带内容。

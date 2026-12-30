@@ -6898,5 +6898,7 @@
   "客户端 ID": "ID client",
   "回调地址": "URL de rappel",
   "此服务由插件提供，无法填写客户端": "Ce serveur provient d’une extension : impossible de renseigner un client",
-  "客户端密钥（可选）": "Secret client (facultatif)"
+  "客户端密钥（可选）": "Secret client (facultatif)",
+  "{when} 检查": "vérifié : {when}",
+  "重启会话后生效": "Pris en compte après le redémarrage de la session"
 }

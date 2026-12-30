@@ -652,7 +652,8 @@ pub(super) fn agent_request(
                         fr_core::about::ABOUT => {
                             let mut about = seat.about(&told);
                             if let Some(hub) = crate::mcp::hub() {
-                                hub.show(&target, &mut about.servers);
+                                let cwd = seat.cwd.to_string_lossy();
+                                hub.show(&target, &seat.program, &cwd, &mut about.servers);
                             }
                             serde_json::to_value(about)?
                         }

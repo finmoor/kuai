@@ -815,7 +815,10 @@ impl AppState {
                 Err(err) => log::warn!("Failed to connect to host {id}: {err}"),
             }
             this.update(cx, |this, cx| {
-                this.hushed.remove(&id);
+                // 这会儿又在连了的，是新的那次标的，留着
+                if !matches!(this.conns.get(&id).map(|c| c.peek()), Some(None)) {
+                    this.hushed.remove(&id);
+                }
                 // 最近的错误里记一条（诊断用）
                 if let Some(Err(err)) = this.conns.get(&id).and_then(|c| c.peek()) {
                     let err = err.clone();

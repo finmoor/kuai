@@ -6899,5 +6899,7 @@
   "客户端 ID": "Client ID",
   "回调地址": "Callback URL",
   "此服务由插件提供，无法填写客户端": "This server comes from a plugin, so a client cannot be entered",
-  "客户端密钥（可选）": "Client secret (optional)"
+  "客户端密钥（可选）": "Client secret (optional)",
+  "{when} 检查": "checked {when}",
+  "重启会话后生效": "Takes effect after the session restarts"
 }

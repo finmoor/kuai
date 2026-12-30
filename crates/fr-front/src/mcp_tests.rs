@@ -271,6 +271,18 @@ fn 程序图标的几种样子() {
     };
     use McpLook::*;
     assert_eq!(looks(&board), [Off, Own, Agree, Absent, Unsupported]);
+    let on = |board: &Board| -> Vec<bool> {
+        page(board, &[]).rows[0]
+            .seats
+            .iter()
+            .map(|seat| seat.on)
+            .collect()
+    };
+    assert_eq!(
+        on(&board),
+        [false, true, true, false, false],
+        "用不了的不画成开着"
+    );
     let seats = page(&board, &[]).rows.remove(0).seats;
     assert_eq!(seats[0].tip, "Claude Code：已停用");
     assert_eq!(seats[1].note, "使用自身配置中的同名服务");
@@ -314,7 +326,7 @@ fn 单个服务那一页() {
     row.server.vars = vec![secret("X-Key")];
     let shown = board(vec![row]);
     let one = one(&shown, "linear", &[], clock()).unwrap();
-    assert_eq!(one.note, "正常 · 2 个工具 · 08:00检查");
+    assert_eq!(one.note, "正常 · 2 个工具 · 08:00 检查");
     assert_eq!((one.cmd, one.transport.as_str()), (false, "HTTP"));
     assert_eq!(one.tools, ["list_issues", "get_issue"]);
     assert_eq!(one.vars[0].shown, "••••••••");

@@ -6898,5 +6898,7 @@
   "客户端 ID": "ID de cliente",
   "回调地址": "URL de retorno",
   "此服务由插件提供，无法填写客户端": "Este servidor lo proporciona un complemento, por lo que no se puede indicar un cliente",
-  "客户端密钥（可选）": "Secreto de cliente (opcional)"
+  "客户端密钥（可选）": "Secreto de cliente (opcional)",
+  "{when} 检查": "comprobado: {when}",
+  "重启会话后生效": "Se aplica al reiniciar la sesión"
 }

@@ -59,6 +59,8 @@ pub struct Made {
     pub servers: Vec<(String, String)>,
     /// 没带上的：名称、原因
     pub refused: Vec<(String, String)>,
+    /// 那时清单里该给它的几个（带没带上都算）：编号、内容的摘要。和现在的不一样就是改过了
+    had: BTreeMap<String, String>,
     /// 目录外面写的文件
     files: Vec<String>,
     /// 按目录登记的：哪一套配置（环境变量）、登记什么
@@ -487,6 +489,28 @@ impl Hub {
         Some(made)
     }
 
+    /// 清单里该给 `cwd` 里的 `program` 的几个。
+    fn meant(&self, program: &str, cwd: &str) -> Vec<Ready> {
+        let project = self.projects.of(&self.around.machine, cwd);
+        let keys = project.map(|project| project.keys());
+        (self.all().into_iter())
+            .filter(|one| one.asked.is_none())
+            .filter(|one| one.server.applies(program, keys.as_deref()))
+            .collect()
+    }
+
+    /// 各个的编号、内容的摘要：名称、连哪里、缺不缺密钥，程序自己的配置文件让不让写。
+    fn stamps(&self, program: &str, all: &[Ready]) -> BTreeMap<String, String> {
+        let agreed = self.kept.locked().get().agreed.contains(program);
+        (all.iter())
+            .map(|one| {
+                let (name, missing) = (one.server.name.as_str(), &one.missing);
+                let stamp = json!([super::digest_of_run(&one.server), name, missing, agreed]);
+                (one.server.id.clone(), stamp.to_string())
+            })
+            .collect()
+    }
+
     /// 给程序 `ctx.program` 在 `ctx.cwd` 里带哪些。`inside`：在运行环境里。
     fn wanted(
         &self,
@@ -495,12 +519,8 @@ impl Hub {
         inside: bool,
         made: &mut Made,
     ) -> Vec<CarryServer> {
-        let project = self.projects.of(&self.around.machine, &ctx.cwd);
-        let keys = project.map(|project| project.keys());
-        let all: Vec<Ready> = (self.all().into_iter())
-            .filter(|one| one.asked.is_none())
-            .filter(|one| one.server.applies(&ctx.program, keys.as_deref()))
-            .collect();
+        let all = self.meant(&ctx.program, &ctx.cwd);
+        made.had = self.stamps(&ctx.program, &all);
         if all.is_empty() {
             return Vec::new();
         }
@@ -797,36 +817,71 @@ impl Hub {
         done
     }
 
-    #[cfg(test)]
-    pub fn carried_in(&self, term: &str) -> Option<Made> {
+    pub(super) fn carried_in(&self, term: &str) -> Option<Made> {
         let all = self.launches.made.locked();
         all.values().find(|made| made.terms.contains(term)).cloned()
     }
 
     /// 终端 `term` 里的程序实际带上了哪些、没带上哪些，写进右侧栏的 `list`：程序说得出有几个工具的已经在里面。
-    pub fn show(&self, term: &str, list: &mut Vec<fr_core::about::Server>) {
+    /// 清单后来改过的标出来；没经 Kuai 起的（在终端里敲的 `program`）一个也没带，重新启动就带上。
+    pub fn show(
+        &self,
+        term: &str,
+        program: &str,
+        cwd: &str,
+        list: &mut Vec<fr_core::about::Server>,
+    ) {
         use fr_core::about::Server;
-        let all = self.launches.made.locked();
-        let Some(made) = all.values().find(|made| made.terms.contains(term)) else {
+        if self.native.carrier(program).by == CarryBy::No {
             return;
-        };
-        for (_, name) in &made.servers {
-            match list.iter_mut().find(|one| api::same_name(&one.name, name)) {
-                Some(one) => one.kuai = true,
-                None => list.push(Server {
+        }
+        let made = self.carried_in(term);
+        let place = made.as_ref().map_or(cwd, |made| made.cwd.as_str());
+        let now = self.meant(program, place);
+        let fresh = self.stamps(program, &now);
+        let made = made.unwrap_or_default();
+        let late = |id: &str| made.had.get(id) != fresh.get(id);
+        for (id, name) in &made.servers {
+            let at = list.iter().position(|one| api::same_name(&one.name, name));
+            let at = at.unwrap_or_else(|| {
+                list.push(Server {
                     name: name.clone(),
-                    kuai: true,
                     ..Server::default()
-                }),
-            }
+                });
+                list.len() - 1
+            });
+            (list[at].kuai, list[at].late) = (true, late(id));
         }
         for (name, why) in &made.refused {
+            // 补上了密钥、去掉了的：原因已经过时
+            let one = now.iter().find(|one| one.server.name == *name);
+            let late = one.is_none_or(|one| late(&one.server.id));
             list.push(Server {
                 name: name.clone(),
                 kuai: true,
-                why: why.clone(),
+                why: match late {
+                    true => tr("重启会话后生效").into(),
+                    false => why.clone(),
+                },
+                late,
                 ..Server::default()
             });
+        }
+        for one in now
+            .iter()
+            .filter(|one| !made.had.contains_key(&one.server.id))
+        {
+            // 它自己配着同名的，重启了也用它自己的
+            let name = api::wire_name(&one.server);
+            if !list.iter().any(|own| api::same_name(&own.name, &name)) {
+                list.push(Server {
+                    name: one.server.name.clone(),
+                    kuai: true,
+                    why: tr("重启会话后生效").into(),
+                    late: true,
+                    ..Server::default()
+                });
+            }
         }
     }
 
