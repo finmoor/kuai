@@ -178,7 +178,12 @@ fn claude_带上一个文件_有密钥的经_kuai_凭条只开给它的() {
     bench.put(other, &[]).unwrap();
 
     let made = bench.carry("CLAUDE_X=1 claude --model opus").unwrap();
-    assert!(made.command.starts_with("CLAUDE_X=1 claude --mcp-config="));
+    // 临时目录的路径里有 `~`（`RUNNER~1`）的加了引号
+    let head = made.command.replace(['"', '\''], "");
+    assert!(
+        head.starts_with("CLAUDE_X=1 claude --mcp-config="),
+        "{head}"
+    );
     assert!(made.command.ends_with(" --model opus"), "{}", made.command);
     let servers = &config(&made.command)["mcpServers"];
     assert_eq!(servers["plain"]["url"], "https://plain.example.com/mcp");

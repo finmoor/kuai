@@ -532,7 +532,7 @@ fn 命令行_逐条() {
     let marker = home.dir.join(r"tool\skills\kuai\.kuai-skill");
     assert!(marker.is_file(), "带标记");
     let listed: Value = serde_json::from_str(&ok(&["skill", "list", "--json"])).unwrap();
-    let mine = (listed["items"].as_array().unwrap().iter())
+    let mine = (listed["dirs"].as_array().unwrap().iter())
         .find(|item| item["dir"].as_str() == Some(&skills.replace('\\', "/")))
         .unwrap_or_else(|| panic!("列出装过的目录：{listed}"));
     assert_eq!(mine["state"], "installed");

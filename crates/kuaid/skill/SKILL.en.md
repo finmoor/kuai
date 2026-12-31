@@ -329,7 +329,7 @@ kuai daemon password status | set [--stdin] | clear         # Windows hosts: the
 Install a skill once and Kuai puts it in the directory each program reads. Those installed from Git sync between hosts.
 
 ```sh
-kuai skill list --json                        # Skills, the programs that use them, and those in each program's own directory
+kuai skill list --json                        # Skills, the programs that use them, those in each program's own directory, and directories used with install
 kuai skill add <source> [--skill <name>]      # Source: owner/repo on GitHub, a Git URL or a directory on the host. Lists them when there are several and no --skill
 kuai skill search <keyword> --json            # Search skills.sh; let the user choose when unsure
 kuai skill show [<name>]                      # Print a skill, or this one without a name
