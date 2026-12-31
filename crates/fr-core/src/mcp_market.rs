@@ -33,11 +33,14 @@ pub fn searches(query: &str) -> Vec<String> {
     asks.into_iter().map(url).collect()
 }
 
-/// 几次问到的合在一起，重复的只留头一个。
+/// 几次问到的合在一起，重复的（同一个、连法也一样）只留头一个。
 pub fn join(found: Vec<Vec<Listed>>) -> Vec<Listed> {
     let mut seen = BTreeSet::new();
     (found.into_iter().flatten())
-        .filter(|one| seen.insert(one.id.clone()))
+        .filter(|one| {
+            let at = one.entry.as_ref().map(|entry| entry.server.at());
+            seen.insert((one.id.clone(), at))
+        })
         .collect()
 }
 
@@ -65,7 +68,7 @@ pub struct Listed {
     pub optional: Vec<String>,
 }
 
-/// 目录回的 → 各条；停用了的不列。读不出来的是 None。
+/// 目录回的 → 各条；停用了的不列。读不出来的是 None。又有网址、又能在本机运行的列两条，网址在前。
 pub fn read(body: &[u8]) -> Option<Vec<Listed>> {
     let all: Value = serde_json::from_slice(body).ok()?;
     let servers = all["servers"].as_array()?;
@@ -77,8 +80,8 @@ pub fn read(body: &[u8]) -> Option<Vec<Listed>> {
     };
     Some(
         (servers.iter().filter(active))
-            .filter_map(|one| listed(&one["server"]))
             .take(MOST)
+            .flat_map(|one| listed(&one["server"]))
             .collect(),
     )
 }
@@ -91,7 +94,7 @@ fn list<'a>(value: &'a Value, name: &str) -> &'a [Value] {
     value[name].as_array().map_or(&[], Vec::as_slice)
 }
 
-fn listed(server: &Value) -> Option<Listed> {
+fn listed(server: &Value) -> Vec<Listed> {
     let id = text(server, "name").to_string();
     let short = id.rsplit('/').next().unwrap_or(&id);
     let name = match text(server, "title") {
@@ -106,39 +109,45 @@ fn listed(server: &Value) -> Option<Listed> {
         .into_iter()
         .find(|url| url.starts_with("https://"))
         .unwrap_or_default();
-    let mut made = Listed {
+    let made = Listed {
         name: clean(name),
         about: clean(text(server, "description")),
         version: text(server, "version").into(),
         site: site.into(),
+        id,
         ..Listed::default()
     };
-    let remote = list(server, "remotes").iter().find_map(remote);
-    let found = remote.or_else(|| {
-        let packages = list(server, "packages");
-        let kinds = ["npm", "pypi", "oci"];
-        let mut first = (kinds.iter()).flat_map(|kind| {
-            packages
-                .iter()
-                .filter(|one| text(one, "registryType") == *kind)
-        });
-        first.find_map(package)
-    });
-    if let Some(form) = found {
-        made.entry = Some(Entry {
-            server: Server {
-                name: made.name.clone(),
-                kind: form.kind,
-                vars: form.vars,
-                ..Server::default()
-            },
-            ..Entry::default()
-        });
-        made.hints = form.hints;
-        made.optional = form.optional;
+    if made.id.is_empty() {
+        return Vec::new();
     }
-    made.id = id;
-    (!made.id.is_empty()).then_some(made)
+    let packages = list(server, "packages");
+    let mut packed = ["npm", "pypi", "oci"]
+        .iter()
+        .flat_map(|kind| (packages.iter()).filter(|one| text(one, "registryType") == *kind));
+    let ways = [
+        list(server, "remotes").iter().find_map(remote),
+        packed.find_map(package),
+    ];
+    let mut all: Vec<Listed> = (ways.into_iter().flatten())
+        .map(|form| Listed {
+            entry: Some(Entry {
+                server: Server {
+                    name: made.name.clone(),
+                    kind: form.kind,
+                    vars: form.vars,
+                    ..Server::default()
+                },
+                ..Entry::default()
+            }),
+            hints: form.hints,
+            optional: form.optional,
+            ..made.clone()
+        })
+        .collect();
+    if all.is_empty() {
+        all.push(made);
+    }
+    all
 }
 
 /// 目录里谁都能写：去掉控制字符，一行放得下。
@@ -567,5 +576,29 @@ mod tests {
         };
         let all = join(vec![vec![one("b")], vec![], vec![one("a"), one("b")]]);
         assert_eq!(all, [one("b"), one("a")]);
+    }
+
+    #[test]
+    fn 又有网址又有包的_各列一条() {
+        let body = json!({ "servers": [{ "server": {
+            "name": "io.x/docs", "title": "Docs", "version": "2.0.0",
+            "packages": [
+                { "registryType": "mcpb", "identifier": "https://x.example/a.mcpb", "transport": { "type": "stdio" } },
+                { "registryType": "npm", "identifier": "@x/docs", "version": "2.0.0", "transport": { "type": "stdio" } },
+            ],
+            "remotes": [{ "type": "streamable-http", "url": "https://x.example/mcp" }],
+        } }] });
+        let all = read(body.to_string().as_bytes()).unwrap();
+        let at = |one: &Listed| one.entry.as_ref().unwrap().server.at();
+        assert_eq!(
+            all.iter().map(at).collect::<Vec<_>>(),
+            ["https://x.example/mcp", "npx -y @x/docs@2.0.0"]
+        );
+        assert!(
+            all.iter()
+                .all(|one| one.id == "io.x/docs" && one.name == "Docs")
+        );
+        // 两次都搜到的不重复，两种连法都留着
+        assert_eq!(join(vec![all.clone(), all.clone()]), all);
     }
 }
