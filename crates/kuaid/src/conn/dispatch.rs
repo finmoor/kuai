@@ -672,6 +672,23 @@ pub(super) fn handle(
                 conn.reply(id, done)
             });
         }
+        // 项目记忆。`memory.tool` 只给 `kuai mcp run`，凭条说得出是哪次启动
+        method if method.starts_with("memory.") => {
+            let conn = conn.clone();
+            let (method, params) = (method.to_string(), request.params);
+            let pid = (conn.origin.as_ref()).and_then(|peer| peer.pid);
+            spawn(move || {
+                let asker = || pid.and_then(|pid| crate::mcp::hub()?.asker(pid));
+                let done = match method == fr_core::memory::method::TOOL {
+                    true => crate::memory::told(params),
+                    false => {
+                        let by = asker().map(|asked| asked.program);
+                        crate::memory::answer(&method, params, by.as_deref())
+                    }
+                };
+                conn.reply(id, done)
+            });
+        }
         // 通知渠道：配、测试。测试要等插件发完
         method if method.starts_with("notify.") => {
             let called = Called::new(conn, id, &request.params);

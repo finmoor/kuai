@@ -36,6 +36,9 @@ pub fn run(id: &str, given: Option<&Path>) -> i32 {
         // SAFETY: 还没有别的线程
         unsafe { std::env::set_var("FR_KUAID_HOME", &ticket.home) };
     }
+    if id == fr_core::memory::SERVICE {
+        return crate::memory::serve::run(&ticket.key);
+    }
     let opened = connect().and_then(|mut client| {
         let ask = Open {
             ticket: ticket.key.clone(),
@@ -92,7 +95,7 @@ fn start(opened: &Opened, name: &str, args: &[String]) -> i32 {
     }
 }
 
-fn say(message: &Value) {
+pub(crate) fn say(message: &Value) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{message}").and_then(|()| out.flush());
 }
@@ -102,7 +105,7 @@ fn error(id: &Value, why: &str) -> Value {
 }
 
 /// 标准输入里的一条条消息；一行里有一批的拆开。
-fn heard() -> impl Iterator<Item = Value> {
+pub(crate) fn heard() -> impl Iterator<Item = Value> {
     (std::io::stdin().lock().lines().map_while(Result::ok))
         .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
         .flat_map(|message| match message {

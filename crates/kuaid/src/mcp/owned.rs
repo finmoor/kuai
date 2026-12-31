@@ -115,6 +115,10 @@ impl Hub {
                         wanted.insert(name, launch::pinned(&one.server.id));
                     }
                 }
+                if (self.around.memory)(None) {
+                    use fr_core::memory::{SERVICE, WIRE};
+                    wanted.insert(WIRE.to_string(), launch::pinned(SERVICE));
+                }
             }
             let at = match def.at.is_empty() {
                 true => "mcpServers",

@@ -126,6 +126,7 @@ impl Shared {
             // 起程序以前：会话要带的 MCP 服务从这里来
             crate::mcp::install(shared.mcp_hub());
             crate::skills::start(shared.skill_lib());
+            crate::memory::start(Arc::new(shared.memory()));
             start::resume(&shared);
             shared.native.start(&shared.terms);
             let weak = Arc::downgrade(&shared);
@@ -257,6 +258,35 @@ impl Shared {
         crate::skills::Lib::new(crate::dirs::kuai_root(), around)
     }
 
+    /// 项目记忆。
+    fn memory(self: &Arc<Self>) -> crate::memory::Memory {
+        let weak = || Arc::downgrade(self);
+        let (repos, presets, changed) = (weak(), weak(), weak());
+        let around = crate::memory::Around {
+            machine: self.workspaces.machine().to_string(),
+            repos: Box::new(move || {
+                let shared = repos.upgrade();
+                shared.map_or_else(Vec::new, |shared| shared.workspaces.get().repos.clone())
+            }),
+            claude: Box::new(move || {
+                let shared = presets.upgrade();
+                shared.map_or_else(Vec::new, |shared| {
+                    crate::skills::configs(&shared.native, &shared.presets(), "claude")
+                })
+            }),
+            changed: Box::new(move || {
+                // 只认自己配置文件的那家跟着写、去掉
+                if let Some(hub) = crate::mcp::hub() {
+                    hub.refresh();
+                }
+                if let Some(shared) = changed.upgrade() {
+                    shared.replica.changed();
+                }
+            }),
+        };
+        crate::memory::Memory::load(&crate::dirs::kuai_root(), around)
+    }
+
     fn mcp_hub(self: &Arc<Self>) -> Arc<crate::mcp::Hub> {
         fn with<T: Default>(shared: &std::sync::Weak<Shared>, ask: impl FnOnce(&Shared) -> T) -> T {
             (shared.upgrade()).map_or_else(T::default, |shared| ask(&shared))
@@ -278,6 +308,12 @@ impl Shared {
                 (alive.upgrade()).is_none_or(|shared| shared.terms.find(term).is_some())
             }),
             changed: Box::new(move || with(&changed, |shared| shared.replica.changed())),
+            memory: Box::new(|dir| {
+                crate::memory::here().is_some_and(|memory| match dir {
+                    Some(dir) => memory.carries(dir),
+                    None => memory.any(),
+                })
+            }),
         };
         crate::mcp::Hub::new(crate::dirs::kuai_root(), self.native.clone(), around)
     }

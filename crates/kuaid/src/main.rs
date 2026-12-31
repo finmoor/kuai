@@ -62,6 +62,7 @@ mod logfile;
 mod logon;
 mod mail;
 mod mcp;
+mod memory;
 mod mentions;
 mod models;
 mod mods;

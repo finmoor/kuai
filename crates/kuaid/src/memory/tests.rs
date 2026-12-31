@@ -1,0 +1,354 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use serde_json::json;
+
+use super::*;
+
+struct Bench {
+    memory: Memory,
+    home: PathBuf,
+}
+
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.home);
+    }
+}
+
+impl Bench {
+    fn new() -> Bench {
+        static NTH: AtomicUsize = AtomicUsize::new(0);
+        let nth = NTH.fetch_add(1, Ordering::Relaxed);
+        let home = std::env::temp_dir().join(format!("kuai-memory-{}-{nth}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join("app/.git")).unwrap();
+        let (repo, config) = (home.join("app"), home.join("claude"));
+        let around = Around {
+            machine: "m1".into(),
+            repos: Box::new(move || vec![repo.to_string_lossy().into_owned()]),
+            claude: Box::new(move || vec![config.clone()]),
+            changed: Box::new(|| {}),
+        };
+        let memory = Memory::load(&home.join(".kuai"), around);
+        Bench { memory, home }
+    }
+
+    fn app(&self) -> String {
+        self.home.join("app").to_string_lossy().into_owned()
+    }
+
+    fn ask(&self, method: &str, params: Value) -> Result<Value> {
+        self.memory.request(method, params, None)
+    }
+
+    fn open(&self, take: &str) -> Place {
+        let ask = json!({ "dir": self.app(), "on": true, "take": take });
+        let shelf = self.ask(method::SWITCH, ask).unwrap();
+        serde_json::from_value::<Shelf>(shelf)
+            .unwrap()
+            .projects
+            .remove(0)
+    }
+
+    fn book(&self) -> Book {
+        let ask = json!({ "dir": self.app() });
+        serde_json::from_value(self.ask(method::BOOK, ask).unwrap()).unwrap()
+    }
+
+    fn item(&self, name: &str) -> Option<Item> {
+        self.book().items.into_iter().find(|item| item.name == name)
+    }
+
+    fn tool(&self, name: &str, args: Value) -> Told {
+        self.memory.tool("codex", &self.app(), name, &args)
+    }
+
+    /// Claude Code 自己原来的目录。
+    fn own(&self) -> PathBuf {
+        let one = self.memory.find("", &self.app()).unwrap();
+        let name = fr_core::claude_code::project_dir(&one.dir);
+        let dir = self.home.join("claude/projects").join(name).join("memory");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Kuai 给 Claude Code 的那份。
+    fn theirs(&self) -> PathBuf {
+        self.memory.for_claude(&self.app()).unwrap()
+    }
+
+    fn align(&self) {
+        let one = self.memory.on(&self.app()).unwrap();
+        self.memory.align(&one, true).unwrap();
+    }
+}
+
+fn file(about: &str, kind: &str, text: &str) -> String {
+    format!("---\nname: x\ndescription: {about}\nmetadata:\n  type: {kind}\n---\n\n{text}\n")
+}
+
+#[test]
+fn 开着才有_别家用工具读写_带着版本改() {
+    let bench = Bench::new();
+    assert!(!bench.memory.carries(&bench.app()) && bench.tool("memory_index", json!({})).error);
+    let place = bench.open("none");
+    assert!(place.on && place.alone && bench.memory.any());
+
+    let save = |rev: &str, text: &str| {
+        let args = json!({
+            "name": "build", "description": "Build with make", "type": "project", "text": text, "rev": rev
+        });
+        bench.tool("memory_save", args)
+    };
+    assert!(!save("", "Run make.").error);
+    let item = bench.item("build").unwrap();
+    assert_eq!(
+        (item.by.as_str(), item.kind, item.out),
+        ("codex", Kind::Project, false)
+    );
+    let index = bench.tool("memory_index", json!({})).text;
+    assert!(index.contains("[build](build.md)") && index.contains("memory_save"));
+    assert!(
+        bench
+            .tool("memory_read", json!({ "name": "build" }))
+            .text
+            .contains(&item.rev)
+    );
+    // 没带版本、版本旧了的：回现在的内容
+    let stale = save("", "Run ninja.");
+    assert!(stale.error && stale.text.contains("Run make.") && stale.text.contains(&item.rev));
+    assert!(!save(&item.rev, "Run ninja.").error);
+    // 用户的要求要有原话
+    let args =
+        json!({ "name": "tone", "description": "Short", "type": "feedback", "text": "Be brief" });
+    assert!(bench.tool("memory_save", args.clone()).error);
+    let mut quoted = args;
+    quoted["quote"] = json!("keep it short");
+    assert!(!bench.tool("memory_save", quoted).error);
+    assert_eq!(bench.item("tone").unwrap().quote, "keep it short");
+    // 密钥不收
+    let secret = json!({
+        "name": "key", "description": "d", "type": "project", "text": "ghp_0123456789abcdefghij0123456789abcdef"
+    });
+    assert!(
+        bench
+            .tool("memory_save", secret)
+            .text
+            .contains("credential")
+    );
+    // 归档了还搜得到，不在索引里
+    let rev = bench.item("build").unwrap().rev;
+    assert!(
+        bench
+            .tool("memory_archive", json!({ "name": "build", "rev": "x" }))
+            .error
+    );
+    assert!(
+        !bench
+            .tool("memory_archive", json!({ "name": "build", "rev": rev }))
+            .error
+    );
+    assert!(
+        bench
+            .tool("memory_search", json!({ "query": "ninja" }))
+            .text
+            .contains("(archived)")
+    );
+    assert!(
+        !bench
+            .tool("memory_index", json!({}))
+            .text
+            .contains("build.md")
+    );
+
+    // 关了：工具不能用，内容还在，再开接着用
+    let off = json!({ "dir": bench.app(), "on": false });
+    bench.ask(method::SWITCH, off).unwrap();
+    assert!(bench.tool("memory_index", json!({})).error && !bench.memory.any());
+    assert_eq!(bench.open("none").count, 1);
+}
+
+#[test]
+fn 界面上改_会话里的_ai_不能开关和删() {
+    let bench = Bench::new();
+    let key = bench.open("none").key;
+    let save = |params: Value| {
+        let note = bench.ask(method::SAVE, params)?;
+        anyhow::Ok(serde_json::from_value::<Note>(note).unwrap())
+    };
+    let note =
+        save(json!({ "key": key, "about": "发版前先跑测试", "kind": "feedback", "text": "先跑" }));
+    let note = note.unwrap();
+    assert!(note.name.starts_with("note-") && note.by == "you");
+    let rev = note.rev();
+    let edit = json!({ "key": key, "name": note.name, "rev": rev, "about": "A", "kind": "project", "text": "b" });
+    save(edit.clone()).unwrap();
+    assert!(save(edit).is_err(), "已经改过了");
+    let change = |act: &str, by: Option<&str>| {
+        let ask = json!({ "key": key, "names": [note.name], "act": act });
+        bench.memory.request(method::CHANGE, ask, by)
+    };
+    change("pin", None).unwrap();
+    assert!(bench.item(&note.name).unwrap().pinned);
+    change("archive", Some("claude")).unwrap();
+    let item = bench.item(&note.name).unwrap();
+    assert!(item.archived && !item.pinned);
+    assert!(change("remove", Some("claude")).is_err());
+    let off = json!({ "key": key, "on": false });
+    assert!(
+        bench
+            .memory
+            .request(method::SWITCH, off, Some("claude"))
+            .is_err()
+    );
+    change("remove", None).unwrap();
+    assert!(bench.item(&note.name).is_none() && change("remove", None).is_err());
+}
+
+#[test]
+fn 导入_原件不动_以后新增的再补() {
+    let bench = Bench::new();
+    let own = bench.own();
+    std::fs::write(own.join("MEMORY.md"), "- [a](a.md)\n").unwrap();
+    std::fs::write(own.join("a.md"), file("About a", "feedback", "Text a")).unwrap();
+    std::fs::write(
+        own.join("Big_Note.md"),
+        file(&"long ".repeat(60), "project", "Text b"),
+    )
+    .unwrap();
+    std::fs::write(own.join("key.md"), "password = abcdef123456789").unwrap();
+    let place = bench.open("copy");
+    assert_eq!(
+        (place.count, place.own, place.fresh),
+        (2, 3, 1),
+        "像密钥的没导"
+    );
+    let big = bench.item("big-note").unwrap();
+    assert!(big.about.chars().count() <= ABOUT_MOST && big.by == "claude");
+    let ask = json!({ "key": place.key, "name": "big-note" });
+    let note: Note = serde_json::from_value(bench.ask(method::READ, ask).unwrap()).unwrap();
+    assert!(note.text.contains("Text b") && note.text.starts_with("long long"));
+    assert!(
+        std::fs::read_to_string(own.join("a.md"))
+            .unwrap()
+            .contains("Text a")
+    );
+
+    // 原件改了、又多了一个；这边没改过的照着更新，改过的另存
+    std::fs::write(own.join("a.md"), file("About a", "feedback", "Text a2")).unwrap();
+    std::fs::write(own.join("c.md"), file("About c", "project", "Text c")).unwrap();
+    let import = || {
+        bench
+            .ask(method::IMPORT, json!({ "dir": bench.app() }))
+            .unwrap()
+    };
+    import();
+    assert_eq!(bench.book().items.len(), 3);
+    let edit = json!({
+        "key": place.key, "name": "a", "rev": bench.item("a").unwrap().rev, "about": "mine", "kind": "project",
+        "text": "mine"
+    });
+    bench.ask(method::SAVE, edit).unwrap();
+    std::fs::write(own.join("a.md"), file("About a", "feedback", "Text a3")).unwrap();
+    import();
+    assert!(bench.item("a").unwrap().about == "mine" && bench.item("a-2").unwrap().clash);
+}
+
+#[test]
+fn 和_claude_code_那份对齐() {
+    let bench = Bench::new();
+    bench.open("none");
+    let save = |name: &str, text: &str| {
+        let rev = bench.item(name).map(|item| item.rev).unwrap_or_default();
+        let args = json!({
+            "name": name, "description": format!("About {name}"), "type": "project", "text": text, "rev": rev
+        });
+        let told = bench.tool("memory_save", args);
+        assert!(!told.error, "{}", told.text);
+    };
+    save("one", "First");
+    let dir = bench.theirs();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+    assert!(read("one.md").contains("First") && read("MEMORY.md").contains("[one](one.md)"));
+
+    // 它写的收进来，文件名换算过的跟着改名；索引里多写的一行也收
+    std::fs::write(
+        dir.join("Two_X.md"),
+        file("About two", "feedback", "Second"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("MEMORY.md"),
+        read("MEMORY.md") + "- Tests need Node 22\n",
+    )
+    .unwrap();
+    bench.align();
+    let two = bench.item("two-x").unwrap();
+    assert!(two.by == "claude" && two.kind == Kind::Feedback);
+    assert!(!dir.join("Two_X.md").exists() && read("two-x.md").contains("Second"));
+    assert!(
+        bench
+            .book()
+            .items
+            .iter()
+            .any(|item| item.about == "Tests need Node 22")
+    );
+    let count = bench.book().items.len();
+    bench.align();
+    assert_eq!(bench.book().items.len(), count, "再对齐一次不多不少");
+
+    // 这边改了，它那份跟着改；它改了，正本跟着改，它的文件不重写
+    save("one", "First, changed");
+    assert!(read("one.md").contains("First, changed"));
+    let text = file("About one", "project", "By Claude");
+    std::fs::write(dir.join("one.md"), &text).unwrap();
+    bench.align();
+    assert!(read("one.md") == text);
+    assert!(
+        bench
+            .tool("memory_read", json!({ "name": "one" }))
+            .text
+            .contains("By Claude")
+    );
+
+    // 都改了：正本留着，它的另存
+    std::fs::write(dir.join("one.md"), file("About one", "project", "Theirs")).unwrap();
+    let one = bench.memory.on(&bench.app()).unwrap();
+    let mut mine = bench.memory.whole(&one).get("one").unwrap().clone();
+    mine.text = "Mine".into();
+    bench.memory.write_note(&one, &mine).unwrap();
+    bench.align();
+    assert!(read("one.md").contains("Mine") && read("one-2.md").contains("Theirs"));
+    assert!(bench.item("one-2").unwrap().clash && !bench.item("one").unwrap().clash);
+
+    // 它删了的归档；像密钥的留在它那里
+    std::fs::remove_file(dir.join("one-2.md")).unwrap();
+    std::fs::write(dir.join("key.md"), "token: abcdef123456789").unwrap();
+    bench.align();
+    assert!(bench.item("one-2").unwrap().archived && bench.item("key").is_none());
+    assert_eq!(bench.book().held, [("key.md".to_string(), 1)]);
+    assert!(dir.join("key.md").exists());
+    // 归档的从它那份里去掉
+    let rev = bench.item("one").unwrap().rev;
+    bench.tool("memory_archive", json!({ "name": "one", "rev": rev }));
+    assert!(!dir.join("one.md").exists() && !read("MEMORY.md").contains("one.md"));
+}
+
+#[test]
+fn 正写着的不收_静下来再收() {
+    let bench = Bench::new();
+    bench.open("none");
+    let dir = bench.theirs();
+    let one = bench.memory.on(&bench.app()).unwrap();
+    std::fs::write(dir.join("new.md"), file("New", "project", "Text")).unwrap();
+    assert!(!bench.memory.align(&one, false).unwrap() && bench.item("new").is_none());
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.join("new.md"))
+        .unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+        .unwrap();
+    drop(file);
+    assert!(bench.memory.align(&one, false).unwrap() && bench.item("new").is_some());
+    assert!(!bench.memory.align(&one, false).unwrap());
+}

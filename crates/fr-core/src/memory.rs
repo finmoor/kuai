@@ -476,6 +476,398 @@ pub fn search<'a>(notes: &'a [Note], query: &str) -> Vec<&'a Note> {
     found.into_iter().map(|(_, note)| note).take(20).collect()
 }
 
+// ---------- 接口 ----------
+
+pub mod method {
+    /// 各个项目、整理的设置（[`super::Shelf`]），能力 `memory`
+    pub const LIST: &str = "memory.list";
+    /// 一个项目的各条（[`super::Ask`] → [`super::Book`]）
+    pub const BOOK: &str = "memory.book";
+    /// 一条的正文（[`super::Pick`] → [`super::Note`]）
+    pub const READ: &str = "memory.read";
+    /// 开、关一个项目的（[`super::Switch`]）。以下几个都回新的 [`super::Shelf`]
+    pub const SWITCH: &str = "memory.switch";
+    /// 新增、修改一条（[`super::Save`]），回写成的 [`super::Note`]
+    pub const SAVE: &str = "memory.save";
+    /// 归档、放回，置顶、取消，删除（[`super::Change`]）
+    pub const CHANGE: &str = "memory.change";
+    /// 把 Claude Code 自己目录里新增的导进来（[`super::Ask`]）
+    pub const IMPORT: &str = "memory.import";
+    /// 改整理的设置（[`super::Setup`]）
+    pub const SETUP: &str = "memory.setup";
+    /// 开始整理（[`super::Tidy`]）：先回，进度看 [`super::Shelf::run`]
+    pub const TIDY: &str = "memory.tidy";
+    pub const CANCEL: &str = "memory.cancel";
+    /// 上次整理的结果（[`super::Ask`] → [`super::Tidied`]）
+    pub const TIDIED: &str = "memory.tidied";
+    /// 撤销、采用上次整理的几条（[`super::Undo`] → [`super::Tidied`]）
+    pub const UNDO: &str = "memory.undo";
+    /// `kuai mcp run` 替会话里的 AI 问的（[`super::Tool`] → [`super::Told`]），要凭条
+    pub const TOOL: &str = "memory.tool";
+}
+
+/// 会话里的 AI 看到的 MCP 服务：清单里没有它，记忆开着就带上。
+pub const SERVICE: &str = "kuai.memory";
+/// 给程序看的名字
+pub const WIRE: &str = "kuai_memory";
+
+/// `memory.list`。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shelf {
+    /// 这台主机上的仓库，加上别处同步来的
+    pub projects: Vec<Place>,
+    pub setup: Setup,
+    /// 正在整理的
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
+}
+
+/// 一个项目的记忆。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    /// 项目的键（[`crate::project`]）
+    pub key: String,
+    pub name: String,
+    /// 在这台主机上的哪个目录；没有的空着
+    pub dir: String,
+    pub on: bool,
+    /// 使用中的几条，归档的几条
+    pub count: usize,
+    pub archived: usize,
+    /// 索引大约多少 token，没放进索引的几条
+    pub tokens: usize,
+    pub left: usize,
+    /// Claude Code 自己的目录里有几条、索引大约多少 token
+    pub own: usize,
+    pub own_tokens: usize,
+    /// 其中开着以后新增的、改过的
+    pub fresh: usize,
+    /// 上次整理以后有新内容的会话
+    pub talks: usize,
+    /// 上次整理的时候（Unix 秒）；没整理过是 0
+    pub tidied: u64,
+    /// 上次整理没做完的原因
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub trouble: String,
+    /// 不同步的（只在这台主机上的项目）
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
+}
+
+/// 整理的设置，只管这台主机。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    pub auto: bool,
+    /// 隔几小时
+    pub every: u32,
+    /// 额度剩下的低于百分之几不整理；0 是不看额度
+    pub floor: u8,
+    /// 用哪家、哪个模型；空着沿用一次性问答的
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::oneshot::Choice>,
+}
+
+impl Default for Setup {
+    fn default() -> Setup {
+        Setup {
+            auto: false,
+            every: 24,
+            floor: 30,
+            model: None,
+        }
+    }
+}
+
+/// 正在整理的。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Run {
+    pub key: String,
+    /// 做到第几步，一共几步；还没算出来是 0
+    pub done: usize,
+    pub all: usize,
+}
+
+/// 哪个项目：写键，或者这台主机上的目录（在仓库里就行）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ask {
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    /// 只要名称、说明、正文里有这几个词的
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub query: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Book {
+    pub place: Place,
+    pub items: Vec<Item>,
+    /// Claude Code 写了、像有密钥没收进来的：文件名、第几行
+    pub held: Vec<(String, usize)>,
+}
+
+/// 一条，不带正文。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Item {
+    pub name: String,
+    pub about: String,
+    pub kind: Kind,
+    pub by: String,
+    pub at: u64,
+    pub quote: String,
+    pub rev: String,
+    pub pinned: bool,
+    pub archived: bool,
+    /// 没放进索引：会话开始时不加载
+    pub out: bool,
+    /// 两边都改了、另存的一份
+    pub clash: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Pick {
+    pub key: String,
+    pub name: String,
+}
+
+/// 开着时怎么对待 Claude Code 已有的。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Take {
+    /// 全部导入，再整理
+    Tidy,
+    /// 放得进索引的放进去，其余归档
+    Copy,
+    #[default]
+    None,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Switch {
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    pub on: bool,
+    pub take: Take,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Save {
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    /// 空着照说明起一个
+    pub name: String,
+    /// 改哪一版；新增的空着
+    pub rev: String,
+    pub about: String,
+    pub kind: Kind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Act {
+    #[default]
+    Archive,
+    Restore,
+    Pin,
+    Unpin,
+    /// 几台主机上的一起删掉
+    Remove,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Change {
+    pub key: String,
+    pub names: Vec<String>,
+    pub act: Act,
+}
+
+/// 整理哪些。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// 上次整理以后的会话
+    New,
+    /// 这一个会话（终端编号）
+    Session(String),
+    /// 只整理已有的记忆
+    #[default]
+    Own,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tidy {
+    pub key: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub dir: String,
+    pub scope: Scope,
+}
+
+/// 整理改了什么。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tidied {
+    pub at: u64,
+    /// 索引原来、现在大约多少 token
+    pub before: usize,
+    pub after: usize,
+    /// 大约用了多少 token
+    pub used: usize,
+    pub steps: Vec<Step>,
+    /// 还有几个会话没整理
+    pub left: usize,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepKind {
+    #[default]
+    Add,
+    Edit,
+    Archive,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    #[default]
+    Done,
+    /// 等人采用：自动整理不改用户的要求、关于用户的
+    Asked,
+    Undone,
+    /// 整理以后又改过，没撤销
+    Moved,
+}
+
+/// 整理的一处改动。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub kind: StepKind,
+    pub state: StepState,
+    pub name: String,
+    pub why: String,
+    /// 改以前的、改以后的
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<Note>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new: Option<Note>,
+}
+
+/// 撤销做了的、采用等着的：第几条，空着是全部。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Undo {
+    pub key: String,
+    pub steps: Vec<usize>,
+    /// 采用等着的；不是的话是撤销
+    pub accept: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tool {
+    pub ticket: String,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Told {
+    pub text: String,
+    pub error: bool,
+}
+
+// ---------- 会话里的工具 ----------
+
+/// 握手时说的话。Codex 只留约 250 个字符，要紧的都在里面。
+pub const INSTRUCTIONS: &str = "Project memory shared by all AI programs. Call memory_index before starting \
+    work to see what is known. Call memory_save when the user corrects you or makes a decision.";
+
+/// `tools/list` 的回答。
+pub fn tools() -> serde_json::Value {
+    use serde_json::json;
+    let text = |about: &str| json!({ "type": "string", "description": about });
+    let tool = |name: &str, about: &str, fields: serde_json::Value, needs: &[&str], reads: bool| {
+        json!({
+            "name": name,
+            "description": about,
+            "inputSchema": {
+                "type": "object", "properties": fields, "required": needs, "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": reads, "destructiveHint": false, "openWorldHint": false },
+        })
+    };
+    let known = "Name of the note, as listed in the index";
+    json!([
+        tool(
+            "memory_index",
+            "List what earlier sessions in this project recorded, one line per note, with the rules for \
+             using them. Call it once before starting work.",
+            json!({}),
+            &[],
+            true
+        ),
+        tool(
+            "memory_search",
+            "Find notes by words in their name, description or text, archived ones included.",
+            json!({ "query": text("Words that must all appear") }),
+            &["query"],
+            true
+        ),
+        tool(
+            "memory_read",
+            "Read one note in full, with its `rev`.",
+            json!({ "name": text(known) }),
+            &["name"],
+            true
+        ),
+        tool(
+            "memory_save",
+            "Record something later sessions need: the user corrected you, the user made a decision, or you \
+             found a cause the code does not show. Search first and update an existing note on the same \
+             subject. One subject per note. No secrets, nothing the code or git history already records.",
+            json!({
+                "name": text("Short name: a-z, 0-9 and -"),
+                "description": text("One line shown in the index, up to 120 characters"),
+                "type": {
+                    "type": "string",
+                    "enum": ["feedback", "user", "project", "reference"],
+                    "description": "feedback: how the user wants work done. user: about the user. \
+                        project: facts and decisions. reference: where to find things",
+                },
+                "text": text("The note, with the reason and what to do"),
+                "quote": text("The user's own words. Required for feedback and user"),
+                "rev": text("Required when changing a note: the `rev` you read"),
+            }),
+            &["name", "description", "type", "text"],
+            false
+        ),
+        tool(
+            "memory_archive",
+            "Move a note that no longer applies out of the index. It can still be found by searching.",
+            json!({ "name": text(known), "rev": text("The `rev` you read") }),
+            &["name", "rev"],
+            false
+        ),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

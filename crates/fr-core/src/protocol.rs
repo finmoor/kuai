@@ -124,6 +124,7 @@ pub const CAPABILITIES: &[&str] = &[
     CAP_MCP,
     CAP_MCP_LOGIN,
     CAP_SKILL_LIB,
+    CAP_MEMORY,
 ];
 
 /// 预设的程序和配置目录：主机上这家程序的配置目录和登录的账号（`preset.homes`）、命令是包装脚本时读出它
@@ -242,6 +243,9 @@ pub const CAP_MCP_LOGIN: &str = "mcp_login";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_SKILL_LIB: &str = "skill_lib";
+
+/// 见 [`CAPABILITIES`]。
+pub const CAP_MEMORY: &str = "memory";
 
 /// 见 [`CAPABILITIES`]。
 pub const CAP_FS_ROTATE: &str = "fs_rotate";

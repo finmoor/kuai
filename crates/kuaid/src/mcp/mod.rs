@@ -41,6 +41,7 @@ use crate::sync::LockExt as _;
 
 pub use launch::attach;
 pub use owned::ours;
+pub use project::Projects;
 
 const RING: Keyring = Keyring::new("kuai:mcp:");
 
@@ -89,6 +90,8 @@ pub struct Around {
     pub alive: Box<dyn Fn(&str) -> bool + Send + Sync>,
     /// 清单变了：同步给别的主机
     pub changed: Box<dyn Fn() + Send + Sync>,
+    /// 这个目录的项目开没开记忆（[`crate::memory`]）；不给目录是有没有哪个项目开着
+    pub memory: Box<dyn Fn(Option<&str>) -> bool + Send + Sync>,
 }
 
 pub struct Hub {
@@ -541,6 +544,11 @@ impl Hub {
         self.drop_secrets(&server);
         self.changed();
         Ok(())
+    }
+
+    /// 记忆开了、关了：程序的配置文件跟着改。
+    pub fn refresh(&self) {
+        self.write_files();
     }
 
     /// 清单变了：程序的配置文件跟着改，告诉别的主机。

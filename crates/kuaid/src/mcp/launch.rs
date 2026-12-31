@@ -19,6 +19,7 @@ use std::time::Duration;
 use anyhow::Result;
 use fr_core::i18n::tr;
 use fr_core::mcp::{self as api, Kind, Seat, SeatState};
+use fr_core::memory;
 use fr_core::program::Program;
 use fr_core::protocol::ErrorCode;
 use fr_core::tf;
@@ -493,10 +494,26 @@ impl Hub {
     fn meant(&self, program: &str, cwd: &str) -> Vec<Ready> {
         let project = self.projects.of(&self.around.machine, cwd);
         let keys = project.map(|project| project.keys());
-        (self.all().into_iter())
+        let mut all: Vec<Ready> = (self.all().into_iter())
             .filter(|one| one.asked.is_none())
             .filter(|one| one.server.applies(program, keys.as_deref()))
-            .collect()
+            .collect();
+        // Claude Code 自己会读写记忆的目录（[`crate::memory`]），别家用工具
+        if program != "claude" && (self.around.memory)(Some(cwd)) {
+            all.push(Ready {
+                server: api::Server {
+                    id: memory::SERVICE.into(),
+                    name: memory::WIRE.into(),
+                    kind: Kind::Cmd {
+                        command: entry(),
+                        args: Vec::new(),
+                    },
+                    ..api::Server::default()
+                },
+                ..Ready::default()
+            });
+        }
+        all
     }
 
     /// 各个的编号、内容的摘要：名称、连哪里、缺不缺密钥，程序自己的配置文件让不让写。
@@ -551,7 +568,8 @@ impl Hub {
                 continue;
             }
             // Windows 上 `npx` 这些是 `.cmd`，有的程序起不了
-            let through = signed.is_some()
+            let through = one.server.id == memory::SERVICE
+                || signed.is_some()
                 || one.server.guarded()
                 || one.offered.is_some()
                 || (one.server.is_cmd() && cfg!(windows));
@@ -657,6 +675,9 @@ impl Hub {
 
     /// 没带上的写成给人看的名称。
     fn title(&self, made: &Made, name: &str) -> String {
+        if name == memory::WIRE {
+            return tr("项目记忆").to_string();
+        }
         let id = (made.servers.iter()).find(|(_, wired)| wired == name);
         let title = id.and_then(|(id, _)| {
             (self.all().into_iter())
@@ -883,6 +904,17 @@ impl Hub {
                 });
             }
         }
+    }
+
+    /// 会话里的 AI 用记忆的工具：凭条说得出是哪家、在哪。
+    pub fn remember(&self, ask: &memory::Tool) -> Result<memory::Told> {
+        let made = self.launches.made.locked();
+        let made = (made.values())
+            .find(|made| !made.ticket.is_empty() && made.ticket == ask.ticket)
+            .map(|made| (made.program.clone(), made.cwd.clone()));
+        let (program, cwd) = made.ok_or_else(gone)?;
+        let here = crate::memory::here().ok_or_else(gone)?;
+        Ok(here.tool(&program, &cwd, &ask.name, &ask.args))
     }
 
     /// 凭条要的那个服务，变量代好了。`spent`：刚用过、服务器不认的令牌。

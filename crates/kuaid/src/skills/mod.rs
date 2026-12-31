@@ -1288,3 +1288,24 @@ pub fn known(native: &crate::native::Native, presets: &[fr_core::preset::Preset]
         })
         .collect()
 }
+
+/// 程序 `program` 的各套配置目录：各个预设的命令用的，加上没有预设时的那一套。
+pub fn configs(
+    native: &crate::native::Native,
+    presets: &[fr_core::preset::Preset],
+    program: &str,
+) -> Vec<PathBuf> {
+    let place = |command: &str| {
+        crate::about::Seat::of(&native.carry_ctx(program, command, "")).config_dir()
+    };
+    let mut all = vec![place(program)];
+    for command in presets.iter().map(|preset| preset.run()) {
+        if Program::of_command(&command).is_some_and(|one| one.id == program) {
+            let made = place(&command);
+            if !all.contains(&made) {
+                all.push(made);
+            }
+        }
+    }
+    all
+}

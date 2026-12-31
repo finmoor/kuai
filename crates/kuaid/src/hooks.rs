@@ -188,6 +188,7 @@ pub fn adjust(launch: &Launch, cwd: &str) -> Launch {
         plugin: &|| crate::mods::install(&files),
         cwd: Path::new(cwd),
         codex_notify: codex_notify_set,
+        memory: &|| crate::memory::here()?.for_claude(cwd),
     };
     let mut launch = launch.clone();
     if let Some(command) = with_hooks(&launch.command, &found) {
@@ -206,6 +207,8 @@ struct Found<'a> {
     /// 参数是命令前面设的环境变量
     /// 预设命令运行时用户的 Codex 配的 `notify`（[`codex_notify_set`]）
     codex_notify: fn(&str) -> Notify,
+    /// 这个项目的记忆给 Claude Code 用的目录；没开的不改它自己的
+    memory: &'a dyn Fn() -> Option<PathBuf>,
 }
 
 /// 用户的 Codex 配的 `notify`。
@@ -296,6 +299,9 @@ fn claude(
         }
     };
     add_claude_hooks(&mut settings, &hook_command(found.entry, "claude"))?;
+    if let Some(dir) = (found.memory)() {
+        settings["autoMemoryDirectory"] = json!(forward(&dir));
+    }
     let path = write_settings(found.files, &settings)?;
     let word = |path: &Path| fr_core::task::shell_word(&forward(path));
     let mut arg = format!("--settings {}", word(&path));
@@ -458,6 +464,7 @@ mod tests {
             plugin: &|| None,
             cwd,
             codex_notify: |_| Notify::None,
+            memory: &|| None,
         }
     }
 

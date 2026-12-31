@@ -34,6 +34,7 @@ impl Bench {
             repos: Box::new(move || vec![repo.clone()]),
             alive: Box::new(|term| term != "t9"),
             changed: Box::new(|| {}),
+            memory: Box::new(|_| false),
         };
         let hub = Hub::new(home.join(".kuai"), Native::default(), around);
         Bench { hub, home }
